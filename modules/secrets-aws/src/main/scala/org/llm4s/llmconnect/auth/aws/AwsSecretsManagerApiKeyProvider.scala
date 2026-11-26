@@ -121,11 +121,11 @@ final class AwsSecretsManagerApiKeyProvider private (
         // Without a field the whole string is sent as the key: a JSON object (the console's key/value secret) would
         // leak its sibling fields to the vendor. Only the key names are reported, never a value.
         val objectKeys =
-          if settings.field.isEmpty then Try(ujson.read(secret.trim)).toOption.flatMap(_.objOpt).map(_.value.keys.toSeq)
+          if settings.field.isEmpty then Try(ujson.read(ApiKeyProvider.keyText(secret))).toOption.flatMap(_.objOpt).map(_.value.keys.toSeq)
           else None
         settings.field
-          .fold(Option(secret))(field => Try(ujson.read(secret)(field)).toOption.flatMap(_.strOpt))
-          .map(_.trim)
+          .fold(Option(secret))(field => Try(ujson.read(ApiKeyProvider.keyText(secret))(field)).toOption.flatMap(_.strOpt))
+          .map(ApiKeyProvider.keyText)
           .filter(_.nonEmpty)
           .toRight(failure(settings.field.fold("has a blank SecretString")(f => s"has no non-blank string field '$f'")))
           .flatMap { key =>
@@ -139,9 +139,9 @@ final class AwsSecretsManagerApiKeyProvider private (
             }
           }
           .flatMap { key =>
-            // A line break in a header value would be refused by the HTTP client, or split the header.
-            if key.exists(c => c == '\n' || c == '\r') then Left(failure("holds more than one line"))
-            else Right(ApiKey(key))
+            ApiKeyProvider.keyFault(key) match
+              case Some(reason) => Left(failure(reason))
+              case None         => Right(ApiKey(key))
           }
 
   private def failure(reason: String): ConfigurationError =
