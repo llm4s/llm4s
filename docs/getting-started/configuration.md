@@ -294,6 +294,10 @@ val rotating: Result[LLMClient] = for {
 } yield client
 ```
 
+Applied this way, the section must still resolve a key of its own when it loads. To take the key
+from the provider alone, with no `apiKey` or vendor variable set, load the section with
+`Llm4sConfig.provider(ProviderName("openai-main"), keys)` instead ([Secrets](../guide/secrets#how-a-provider-is-attached)).
+
 `ApiKeyProvider.file(path)` is the provider `apiKeyFile` sets, and `ApiKeyProvider.static(key)` one
 that never changes. A key created as an `ApiKey` is registered for redaction, so an error that echoes
 a rotated key is scrubbed of it.
