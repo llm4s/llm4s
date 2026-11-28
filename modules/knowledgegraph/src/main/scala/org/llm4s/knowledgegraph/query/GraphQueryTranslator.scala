@@ -21,8 +21,15 @@ import org.llm4s.types.Result
  *
  * @param llmClient The LLM client to use for translation
  * @param graphStore The graph store whose schema is used as context
+ * @param maxSchemaEntries The most node labels, relationship types and property keys per label the schema context
+ *                         lists, so the prompt stays bounded on a large graph; at least 1
  */
-class GraphQueryTranslator(llmClient: LLMClient, graphStore: GraphStore) {
+class GraphQueryTranslator(
+  llmClient: LLMClient,
+  graphStore: GraphStore,
+  maxSchemaEntries: Int = GraphQueryTranslator.DefaultMaxSchemaEntries
+) {
+  require(maxSchemaEntries >= 1, s"maxSchemaEntries must be at least 1, was $maxSchemaEntries")
 
   /**
    * Translates a natural language question into a structured graph query.
@@ -54,41 +61,30 @@ class GraphQueryTranslator(llmClient: LLMClient, graphStore: GraphStore) {
   } yield query
 
   /**
-   * Builds a schema context string from the graph store for the LLM.
-   * Includes node labels, relationship types, and sample properties.
+   * Builds a schema context string from the graph store for the LLM: node labels, relationship types, the property
+   * keys of one node per label and one edge pattern per relationship type. It reads [[GraphStore.schema]], never the
+   * whole graph, and lists at most `maxSchemaEntries` of each, saying when it cut (#3336).
    */
   private[query] def buildSchemaContext(): Result[String] =
-    graphStore.loadAll().map { graph =>
-      val labels        = graph.nodes.values.map(_.label).toSet
-      val relationships = graph.edges.map(_.relationship).toSet
-
-      val sampleProperties = graph.nodes.values
-        .groupBy(_.label)
-        .map { case (label, nodes) =>
-          val props = nodes.headOption.map(_.properties.keys.mkString(", ")).getOrElse("none")
-          s"  $label: properties=[$props]"
-        }
+    graphStore.schema(maxSchemaEntries).map { schema =>
+      def listed(entries: Seq[String], truncated: Boolean): String = {
+        val names = if (entries.isEmpty) "none" else entries.mkString(", ")
+        if (truncated) s"$names (truncated: the graph has more than $maxSchemaEntries)" else names
+      }
+      val sampleProperties = schema.nodeLabels
+        .map(label => s"  $label: properties=[${schema.propertyKeys.getOrElse(label, Seq.empty).mkString(", ")}]")
+        .mkString("\n")
+      val edgePatterns = schema.edgePatterns
+        .map(p => s"  (${p.sourceLabel})-[:${p.relationship}]->(${p.targetLabel})")
         .mkString("\n")
 
-      val edgePatterns = graph.edges
-        .map { e =>
-          val sourceLabel = graph.nodes.get(e.source).map(_.label).getOrElse("?")
-          val targetLabel = graph.nodes.get(e.target).map(_.label).getOrElse("?")
-          s"($sourceLabel)-[:${e.relationship}]->($targetLabel)"
-        }
-        .toSet
-        .take(20)
-        .mkString("\n  ")
-
       s"""Graph Schema:
-         |Node Labels: ${labels.mkString(", ")}
-         |Relationship Types: ${relationships.mkString(", ")}
-         |Node Properties by Label:
+         |Node Labels: ${listed(schema.nodeLabels, schema.labelsTruncated)}
+         |Relationship Types: ${listed(schema.relationshipTypes, schema.relationshipTypesTruncated)}
+         |Node Properties by Label (one node each):
          |$sampleProperties
-         |Edge Patterns (sample):
-         |  $edgePatterns
-         |Total Nodes: ${graph.nodes.size}
-         |Total Edges: ${graph.edges.size}""".stripMargin
+         |Edge Patterns (one per relationship type):
+         |$edgePatterns""".stripMargin
     }
 
   private val systemPrompt: String =
@@ -223,4 +219,10 @@ class GraphQueryTranslator(llmClient: LLMClient, graphStore: GraphStore) {
           .map(steps => GraphQuery.CompositeQuery(steps))
       case _ => Left(ProcessingError("query_parse", "composite requires 'steps' array"))
     }
+}
+
+object GraphQueryTranslator {
+
+  /** How many node labels, relationship types and property keys per label the schema context lists by default. */
+  val DefaultMaxSchemaEntries: Int = 50
 }

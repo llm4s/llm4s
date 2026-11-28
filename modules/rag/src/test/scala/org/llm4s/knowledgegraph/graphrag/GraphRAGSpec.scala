@@ -269,6 +269,33 @@ class GraphRAGSpec extends AnyFunSuite with Matchers with LoneElement {
     rag.route("qwerty asdfgh zxcvbn").toOption.get shouldBe GraphRAGMode.Global
   }
 
+  test("route never picks Hybrid by default, even when a vector search is available (#3336)") {
+    val rag = new GraphRAG(seededStore(), new DeterministicLLM())
+
+    rag.route("What does Alice do?", vectorSearchAvailable = true).toOption.get shouldBe GraphRAGMode.Local
+    rag.route("qwerty asdfgh zxcvbn", vectorSearchAvailable = true).toOption.get shouldBe GraphRAGMode.Global
+  }
+
+  test("routeToHybrid: route picks Hybrid for a specific question when a vector search is available (#3336)") {
+    val rag = new GraphRAG(seededStore(), new DeterministicLLM(), GraphRAGConfig(routeToHybrid = true))
+
+    rag.route("What does Alice do?", vectorSearchAvailable = true).toOption.get shouldBe GraphRAGMode.Hybrid
+    rag.route("qwerty asdfgh zxcvbn", vectorSearchAvailable = true).toOption.get shouldBe GraphRAGMode.Hybrid
+    rag
+      .route("Give an overall summary of themes across the corpus", vectorSearchAvailable = true)
+      .toOption
+      .get shouldBe GraphRAGMode.Global
+    // Without a vector search, the opt-in changes nothing
+    rag.route("What does Alice do?").toOption.get shouldBe GraphRAGMode.Local
+    rag.route("What does Alice do?", vectorSearchAvailable = false).toOption.get shouldBe GraphRAGMode.Local
+  }
+
+  test("routeToHybrid: answer with no vector results still runs Local or Global (#3336)") {
+    val rag = new GraphRAG(seededStore(), new DeterministicLLM(), GraphRAGConfig(routeToHybrid = true))
+
+    rag.answer("What does Alice do?").toOption.get.mode shouldBe GraphRAGMode.Local
+  }
+
   test("answer routes to local/global when no vector hits and hybrid when vector hits exist") {
     val rag = new GraphRAG(seededStore(), new DeterministicLLM())
     val vectorResults = Seq(

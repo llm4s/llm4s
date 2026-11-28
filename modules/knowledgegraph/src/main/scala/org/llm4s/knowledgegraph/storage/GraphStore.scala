@@ -65,6 +65,36 @@ case class GraphStats(
 case class EdgeNodePair(edge: Edge, node: Node)
 
 /**
+ * A relationship type as it appears between two node labels: `(sourceLabel)-[:relationship]->(targetLabel)`.
+ */
+final case class EdgePattern(sourceLabel: String, relationship: String, targetLabel: String)
+
+/**
+ * The vocabulary of a graph, as [[GraphStore.schema]] returns it (#3336).
+ *
+ * @param nodeLabels Distinct node labels, sorted, at most the `maxEntries` asked for
+ * @param relationshipTypes Distinct relationship types, sorted, at most the `maxEntries` asked for
+ * @param propertyKeys For each listed label, the property keys of one node with it, sorted, at most `maxEntries`
+ * @param edgePatterns One example per listed relationship type, in the order of `relationshipTypes`
+ * @param labelsTruncated Whether the graph has more labels than `nodeLabels` lists
+ * @param relationshipTypesTruncated Whether the graph has more relationship types than `relationshipTypes` lists
+ */
+final case class GraphSchema(
+  nodeLabels: Seq[String],
+  relationshipTypes: Seq[String],
+  propertyKeys: Map[String, Seq[String]],
+  edgePatterns: Seq[EdgePattern],
+  labelsTruncated: Boolean,
+  relationshipTypesTruncated: Boolean
+)
+
+object GraphSchema {
+
+  /** The schema of an empty graph. */
+  val empty: GraphSchema = GraphSchema(Seq.empty, Seq.empty, Map.empty, Seq.empty, false, false)
+}
+
+/**
  * Abstract interface for persisting and querying Knowledge Graphs.
  *
  * Every implementation behaves the same way on the points below; `GraphStoreContract` (the knowledgegraph tests,
@@ -196,4 +226,19 @@ trait GraphStore {
    * @return Right(stats) on success, Left(error) on failure
    */
   def stats(): Result[GraphStats]
+
+  /**
+   * The graph's vocabulary, for a prompt that describes the graph (#3336): its distinct node labels and relationship
+   * types, sorted, at most `maxEntries` of each, with the property keys of one node of each listed label and one
+   * [[EdgePattern]] per listed relationship type. A relationship whose ends are not both in the store is not counted.
+   *
+   * This default loads the whole graph with [[loadAll]], which costs nothing more for a store that already holds the
+   * graph in memory ([[InMemoryGraphStore]], [[JsonGraphStore]]). A store backed by a database should override it
+   * with bounded reads, as `Neo4jGraphStore` does.
+   *
+   * @param maxEntries The most labels, relationship types, and property keys per label to return; at least 1
+   * @return Right(schema) on success, Left(error) when `maxEntries` is below 1 or the store fails
+   */
+  def schema(maxEntries: Int): Result[GraphSchema] =
+    GraphTraversal.checkSchemaLimit(maxEntries).flatMap(_ => loadAll().map(GraphTraversal.schema(_, maxEntries)))
 }

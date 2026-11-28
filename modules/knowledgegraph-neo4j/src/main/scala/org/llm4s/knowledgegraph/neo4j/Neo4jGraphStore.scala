@@ -350,6 +350,72 @@ final class Neo4jGraphStore private (
       }
     }
 
+  /**
+   * Bounded reads, never the whole graph (#3336): the distinct `llm4s_label` values (served by `llm4s_label_index`),
+   * one node per listed label, and, for the relationship types `db.relationshipTypes()` names in sorted order, one
+   * relationship of each type between two `:LLM4S` nodes until `maxEntries + 1` are found. A type no `:LLM4S` pair
+   * uses (another application's, or one whose relationships were deleted) is skipped, as is one with a backslash,
+   * which this store never writes.
+   */
+  override def schema(maxEntries: Int): Result[GraphSchema] =
+    GraphTraversal.checkSchemaLimit(maxEntries).flatMap { _ =>
+      withSession { session =>
+        session.executeRead { tx =>
+          val labelParams = new java.util.HashMap[String, AnyRef]()
+          labelParams.put("limit", java.lang.Long.valueOf(maxEntries + 1L))
+          val allLabels = tx
+            .run("MATCH (n:LLM4S) RETURN DISTINCT n.llm4s_label AS label ORDER BY label LIMIT $limit", labelParams)
+            .list()
+            .asScala
+            .map(_.get("label").asString())
+            .toVector
+          val labels = allLabels.take(maxEntries)
+          val propertyKeys = labels.map { label =>
+            val params = new java.util.HashMap[String, AnyRef]()
+            params.put("label", label)
+            val rs = tx.run("MATCH (n:LLM4S) WHERE n.llm4s_label = $label RETURN n LIMIT 1", params)
+            val keys =
+              if (rs.hasNext) recordToNode(rs.next().get("n").asNode()).properties.keys.toVector.sorted.take(maxEntries)
+              else Vector.empty
+            label -> keys
+          }.toMap
+
+          val candidateTypes = tx
+            .run("CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType ORDER BY relationshipType")
+            .list()
+            .asScala
+            .map(_.get("relationshipType").asString())
+            .filter(t => t.nonEmpty && !t.contains('\\'))
+            .toVector
+          val found = candidateTypes.iterator
+            .flatMap { relType =>
+              val rs = tx.run(
+                s"MATCH (a:LLM4S)-[:${Neo4jGraphStore.quote(relType)}]->(b:LLM4S) " +
+                  "RETURN a.llm4s_label AS source, b.llm4s_label AS target LIMIT 1"
+              )
+              if (rs.hasNext) {
+                val rec = rs.next()
+                Some(EdgePattern(rec.get("source").asString(), relType, rec.get("target").asString()))
+              } else None
+            }
+            .take(maxEntries + 1)
+            .toVector
+          val patterns = found.take(maxEntries)
+
+          Right(
+            GraphSchema(
+              nodeLabels = labels,
+              relationshipTypes = patterns.map(_.relationship),
+              propertyKeys = propertyKeys,
+              edgePatterns = patterns,
+              labelsTruncated = allLabels.size > maxEntries,
+              relationshipTypesTruncated = found.size > maxEntries
+            )
+          )
+        }
+      }
+    }
+
   /** Closes the driver if this store owns it. */
   override def close(): Unit =
     if (ownsDriver) driver.close()

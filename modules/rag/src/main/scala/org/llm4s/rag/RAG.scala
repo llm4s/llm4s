@@ -1095,8 +1095,10 @@ final class RAG private (
 
   /**
    * Query through GraphRAG in the mode `GraphRAG.route` selects: Global for a broad question or one that names no
-   * entity of the graph, Local when a whole word of the question matches a node. The router never selects Hybrid, so
-   * this runs no vector retrieval; for Hybrid, call `queryWithGraphRAGMode(question, GraphRAGMode.Hybrid)`.
+   * entity of the graph, Local when a whole word of the question matches a node. By default the router never selects
+   * Hybrid, so this runs no vector retrieval; for Hybrid, call `queryWithGraphRAGMode(question, GraphRAGMode.Hybrid)`,
+   * or set `GraphRAGConfig.routeToHybrid` to have every question that is not broad run Hybrid, at the cost of a query
+   * embedding and a vector search each (#3336).
    */
   def queryWithGraphRAG(question: String, topK: Option[Int] = None): Result[GraphRAGAnswer] =
     graphRAG match {
@@ -1110,7 +1112,7 @@ final class RAG private (
         for {
           // Checked before routing, so a refused query never reaches the model
           _      <- graphRAGAllowed
-          routed <- engine.route(question)
+          routed <- engine.route(question, vectorSearchAvailable = true)
           answer <- queryWithGraphRAGMode(question, routed, topK)
         } yield answer
     }

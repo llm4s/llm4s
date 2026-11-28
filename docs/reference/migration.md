@@ -468,6 +468,20 @@ decides Global, Local or Hybrid, and now says what it does. Call `queryWithGraph
 or `GraphRAG.answer(question, vectorResults)` for Hybrid. A query that relied on a short or common word matching a
 node (`"AI"` still matches; `"it"`, `"the"`, `"show"` do not) now seeds differently or routes to Global.
 
+## Graph schema prompts read `GraphStore.schema`; GraphRAG can route to Hybrid (#3336)
+
+`llm4s-knowledgegraph` and `llm4s-rag` are Beta. Nothing changes unless you opt in, but three signatures grew:
+
+| Before | After |
+|---|---|
+| `GraphQueryTranslator` (and so `GraphQAPipeline`) loaded the whole graph for every prompt to list its labels and relationship types, and listed them all | It calls the new `GraphStore.schema(maxEntries)`: at most `maxSchemaEntries` (default 50) labels, relationship types and property keys per label, with one edge pattern per type, and the prompt says when a list was cut. The total node and edge counts are no longer in the prompt |
+| `GraphStore` had no `schema` | `schema(maxEntries): Result[GraphSchema]` has a default built on `loadAll`, so your own store compiles unchanged; override it with bounded reads if `loadAll` is costly. `Neo4jGraphStore` overrides it |
+| `GraphRAGConfig` had seven fields | It gains `routeToHybrid` (default `false`): a positional pattern on `GraphRAGConfig(...)` needs one more `_` |
+| `GraphRAG.route(query)` | Still there; `route(query, vectorSearchAvailable)` is beside it, so `rag.route _` needs its type, as in `rag.route(_: String)` |
+
+With `GraphRAGConfig(routeToHybrid = true)`, `RAG.queryWithGraphRAG` runs Hybrid for every question that is not broad,
+which costs a query embedding and a vector search each; broad questions still go to Global.
+
 ## Memory stores embed what they store, and `PostgresMemoryStore` filters like `matches` (#3030, #3031)
 
 `llm4s-memory` and `llm4s-memory-postgres` are Beta. No signature changed; `PostgresMemoryStore` gains `embedAll`.
