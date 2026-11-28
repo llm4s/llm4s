@@ -148,13 +148,27 @@ trait EncryptionKeySource:
 - `StaticKeySource(key)` is the shipped one: a default key, `withTenantKey` for a tenant's own, `withRetiredKey` for
   reading; `StaticKeySource.tenantsOnly` has no default, so a tenant with no key cannot write.
 - **Rotation** is `current` answering a key with a new id. Every envelope names its key, so old rows stay readable
-  while `key` still answers the old id, and new writes use the new key. Nothing is re-encrypted in place. Retention
-  does not make an old key droppable (#3242): it keeps every thread's latest checkpoint and pending writes and never
-  removes effect records, so a thread not written since the rotation keeps values under the old key indefinitely. A
-  retired key stays in the key source while any thread written before the rotation exists, and so does
-  `plaintextReads` after switching encryption on over a store. A store scan reporting the key ids still referenced,
-  and a rewrap re-sealing a thread's latest checkpoint, pending writes and effects under its claim, are left for
-  later.
+  while `key` still answers the old id, and new writes use the new key. Retention does not make an old key droppable
+  (#3242): it keeps every thread's latest checkpoint and pending writes and never removes effect records, so a thread
+  not written since the rotation keeps values under the old key indefinitely. Two operations on
+  `EncryptingCheckpointer` retire it (#3242):
+  - `scanKeys(after, batchSize)`: a bounded page of the store's threads, in the sweep's order (the sweep's guard is
+    asked for the page's ids and refuses, so nothing changes), with the count of values under each key id and in
+    plain - read from the envelopes, nothing opened - and the threads it could not read.
+  - `rewrap(after, RewrapPolicy)`: for each thread of a page that holds a value under a key other than its current
+    one, or in plain, claim it (`ThreadBusy` leaves it for a later pass), read it again under the claim, open and
+    re-seal each such row - every checkpoint of the history, the latest one's pending writes, the effect records, the
+    custom events - and write them back with the store's `rewrite`, which replaces rows in place: ids, sequence
+    numbers, positions and commit times stay. Up to 100 rows a store call, the claim renewed between calls. Idempotent
+    and resumable: a thread already under its current key is only read. Bounded by `batchSize` and a time `budget`,
+    finishing the thread it is in.
+  The store side is two members with refusing defaults, `effectRecords` (a thread's records, which `effect` cannot list)
+  and `rewrite` (`StoredRewrite`: checkpoints by id, pending writes one for one, effects by key, events by seq,
+  fenced by the claim), both `private[agent]` and overridden by the three llm4s stores and both wrappers;
+  `CheckpointerContract` checks them and `KeyRotationContract` the procedure: rotate, rewrap, scan, drop the key, and
+  the threads still read, recover and resume. A retired key, and `plaintextReads` after switching encryption on over
+  a store, can go once a full scan after the last rewrap pass counts nothing under it and lists no failed thread. The
+  envelope format does not change (`EnvelopeFormatPinSpec`).
 - **Per tenant**: a commit is sealed with the key of its checkpoint's tenant; a commit with no checkpoint (a pending
   write, an effect, an event) with the key of the thread's latest checkpoint's tenant, read once per claim
   (`Checkpointer.owner`) and remembered. Reads choose the key by the id in the envelope, so `key` is not
@@ -175,9 +189,9 @@ in place of one it could not open, and a write never falls back to plaintext.
 **Migration.** A store that already holds threads has plaintext rows. By default a plaintext value where a ciphertext
 belongs is `NotEncrypted`: otherwise a writer to the database could swap any ciphertext for a plaintext of their
 choosing. `EncryptionSettings().withPlaintextReads(true)` reads such values as they are, while still encrypting every
-write; an application turns it on to switch encryption on, and off once retention has pruned the old rows. With it on,
-a value that *is* an envelope must still open. There is no bulk re-encryption tool: history cannot be rewritten through
-the SPI.
+write; an application turns it on to switch encryption on, rewraps the store with it on (#3242; retention never
+prunes the old rows away), and turns it off once a scan counts no plaintext. With it on, a value that *is* an envelope
+must still open.
 
 A value is taken for an envelope when it is an object of exactly the key `llm4s:enc` and a string. An application
 value of that shape is safe under encryption (it is sealed like any other, and comes back as itself); in a legacy

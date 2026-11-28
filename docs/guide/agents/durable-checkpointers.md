@@ -1001,20 +1001,59 @@ val keys = StaticKeySource(december)            // every thread without a key of
 - **Per tenant.** A thread is sealed with its tenant's key. `StaticKeySource.tenantsOnly` has no default, so a tenant
   you gave no key cannot write at all.
 - **Rotation.** Give the new key a new `KeyId` and keep the old one as retired. Every stored value names its key, so
-  old rows stay readable and new writes use the new key. Nothing is re-encrypted in place, and **retention never
-  removes every row an old key wrote**: it always keeps each thread's latest checkpoint and its pending writes, and
-  never removes effect records. A thread idle since the rotation holds values sealed under the old key for as long as
-  it exists. So **keep every retired key in the key source for good**, or until each thread that may hold its values
-  has been deleted (`forget`, `deleteThread`): a read of a row whose key is gone is `UnknownKey`, and `latest`,
-  `history`, `recover` and `resume` of that thread fail ([#3242](https://github.com/llm4s/llm4s/issues/3242)). There is no inventory of the key ids in use and no
-  rewrap yet.
+  old rows stay readable and new writes use the new key. **Retention never makes a retired key droppable**: it always
+  keeps each thread's latest checkpoint and its pending writes, and never removes effect records, so a thread idle
+  since the rotation holds values sealed under the old key for as long as it exists, and a read of a row whose key is
+  gone is `UnknownKey` - `latest`, `history`, `recover` and `resume` of that thread fail
+  ([#3242](https://github.com/llm4s/llm4s/issues/3242)). To retire a key, **rewrap** the store, then **scan** it:
+```scala
+// 1. rotate: the new key is current, the old one retired
+val rotated = EncryptingCheckpointer(store, StaticKeySource(december).withRetiredKey(november))
+
+// 2. rewrap the whole store, a bounded page at a time; run it again for the threads it lists as busy or failed
+@tailrec def rewrapFrom(after: Option[ThreadId], left: Vector[ThreadId]): Result[Vector[ThreadId]] =
+  rotated.rewrap(after, RewrapPolicy(batchSize = 100, budget = 5.seconds)) match
+    case Left(error) => Left(error)
+    case Right(page) =>
+      val notDone = left ++ page.busy ++ page.failed.keys
+      page.next match
+        case None       => Right(notDone)
+        case Some(next) => rewrapFrom(Some(next), notDone)
+
+// 3. scan the whole store: what it still holds, by key id
+@tailrec def scanFrom(after: Option[ThreadId], found: KeyInventory, failed: Int): Result[(KeyInventory, Int)] =
+  rotated.scanKeys(after) match
+    case Left(error) => Left(error)
+    case Right(page) =>
+      val (all, unread) = (found ++ page.inventory, failed + page.failed.size)
+      page.next match
+        case None       => Right(all -> unread)
+        case Some(next) => scanFrom(Some(next), all, unread)
+
+// 4. drop `november` - and plaintextReads - only once the scan counts nothing else and read every thread
+val droppable = scanFrom(None, KeyInventory.empty, 0).map((found, unread) => unread == 0 && found.onlyUnder(Set(december.id)))
+```
+
+  - `rewrap` re-seals, in place, each checkpoint of every thread's history, the latest one's pending writes, its
+    effect records and its custom events: ids, sequence numbers and commit times stay as they were, and every value
+    opens to what it held, so a replay, `recover` or `resume` sees the thread exactly as before.
+  - It claims each thread it changes, as a run would, so a live run is never raced: a thread a run holds is listed in
+    `busy` and left for a later pass, and a run that asks for a thread while the rewrap holds it is refused
+    `ThreadBusy` for that moment. A thread already under its current key is only read. So a rewrap is idempotent, and
+    safe to stop and start again from any cursor.
+  - Each call visits at most `batchSize` threads for about `budget`, finishing the thread it is in, and returns the
+    cursor to call again with until it is `None`.
+  - `scanKeys` reads without opening anything, so it also counts values under a key the source no longer holds. Drop a
+    retired key only once a full scan, made after the last rewrap pass, counts nothing under it and lists no failed
+    thread.
+  - Both need a store that can list its effect records and rewrite rows in place: `InMemoryCheckpointer`,
+    `SqliteCheckpointer` and `PostgresCheckpointer` can; another store's threads come back in `failed`.
 - **Switching it on over an existing store.** Rows written before are plaintext, and by default reading one is
   refused (`NotEncrypted`), so that nobody who can write to the database can swap a ciphertext for a plaintext. Pass
   `EncryptionSettings().withPlaintextReads(true)` to the wrappers while old rows remain - writes are encrypted
-  either way. For the same reason as a retired key, retention does not remove the old rows of a thread that is not
-  written again, so the setting cannot be removed while any thread from before the switch exists; with it on, the
-  swap protection above does not hold. To have it from the start, switch encryption on over an empty store, or
-  delete the threads written before the switch first.
+  either way. Retention does not remove them either, so rewrap the store with the setting on, scan it, and turn the
+  setting off once the scan counts no plaintext; until then the swap protection above does not hold.
+
 - **Losing a key loses the data.** There is no recovery without it.
 
 A thread put back to an earlier state of itself by someone who can write to the database still opens: encryption

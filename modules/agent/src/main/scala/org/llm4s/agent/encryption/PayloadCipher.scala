@@ -215,8 +215,18 @@ private[encryption] object PayloadCipher:
     case obj: ujson.Obj if obj.value.size == 1 => obj.value.get(Marker).flatMap(_.strOpt)
     case _                                     => None
 
+  /**
+   * The key id the envelope `stored` names, read without opening it (#3242): `None` for a value that is not an
+   * envelope, a plaintext; `Some(Left(()))` for an envelope this build cannot read.
+   */
+  def sealedUnder(stored: ujson.Value): Option[Either[Unit, KeyId]] =
+    envelope(stored).map(_.split('.') match
+      case Array(Format, id, _) => KeyId.of(id).left.map(_ => ())
+      case _                    => Left(())
+    )
+
   /** A place as an error names it: its kind and what it is of, never a payload. */
-  private def describe(place: Vector[String]): String = place.filter(_.nonEmpty).mkString("/")
+  def describe(place: Vector[String]): String = place.filter(_.nonEmpty).mkString("/")
 
   /** `f` over each of `items` in turn, stopping at the first `Left`. */
   def traverse[A, B](items: Vector[A])(f: A => Result[B]): Result[Vector[B]] =

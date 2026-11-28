@@ -797,6 +797,89 @@ final class PostgresCheckpointer private (
       if queued then Right(false) else deleting(c, threadId, token, None).map(_ => true)
     }
 
+  override private[agent] def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
+    reading("effectRecords") { c =>
+      Right(
+        query(c, s"SELECT record_json FROM ${t.effects} WHERE thread_id = ? ORDER BY effect_key", threadId.value)(
+          _.getString(1)
+        )
+      )
+    }.flatMap { rows =>
+      sequence(rows.map { json =>
+        decoding("effectRecords", "effect record")(ujson.read(json)).flatMap { parsed =>
+          EffectRecord.fromJson(parsed).left.map(e => undecodable("effectRecords", "effect record", e.message, None))
+        }
+      })
+    }
+
+  /** In one transaction, under the thread's row lock and fenced by its claim: only the JSON of rows still stored changes (#3242). */
+  override private[agent] def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
+    writing("rewrite") { c =>
+      val current = lockRow(c, threadId)
+      val misfit =
+        if !current.flatMap(_.claim).exists(_.token == token.value) then Some(stale(threadId, current, token))
+        else if rewrite.pendingWrites.isEmpty then None
+        else
+          val stored = query(c, Sql.pendingWrites(t), threadId.value)(_.getString(1))
+          decoding("rewrite", "pending write")(stored.map(upickle.default.read[PendingWrite](_))) match
+            case Left(error)   => Some(error)
+            case Right(writes) => rewrite.misfits(threadId, writes)
+      misfit.toLeft(()).map { _ =>
+        val latestId = current.flatMap(_.checkpointId)
+        rewrite.checkpoints.foreach { checkpoint =>
+          val json = ujson.write(Checkpoint.toJson(checkpoint), escapeUnicode = true)
+          update(
+            c,
+            s"UPDATE ${t.history} SET checkpoint_json = ? WHERE thread_id = ? AND checkpoint_id = ?",
+            json,
+            threadId.value,
+            checkpoint.id
+          )
+          if latestId.contains(checkpoint.id) then
+            update(
+              c,
+              s"UPDATE ${t.threads} SET checkpoint_json = ? WHERE thread_id = ? AND checkpoint_id = ?",
+              json,
+              threadId.value,
+              checkpoint.id
+            )
+        }
+        rewrite.pendingWrites.foreach { writes =>
+          val positions =
+            query(c, s"SELECT position FROM ${t.pendingWrites} WHERE thread_id = ? ORDER BY position", threadId.value)(
+              _.getLong(1)
+            )
+          positions.zip(writes).foreach { (position, write) =>
+            update(
+              c,
+              s"UPDATE ${t.pendingWrites} SET write_json = ? WHERE thread_id = ? AND position = ?",
+              upickle.default.write(write, escapeUnicode = true),
+              threadId.value,
+              position
+            )
+          }
+        }
+        rewrite.effects.foreach { record =>
+          update(
+            c,
+            s"UPDATE ${t.effects} SET record_json = ? WHERE thread_id = ? AND effect_key = ?",
+            ujson.write(EffectRecord.toJson(record), escapeUnicode = true),
+            threadId.value,
+            record.key.value
+          )
+        }
+        rewrite.events.foreach { record =>
+          update(
+            c,
+            s"UPDATE ${t.events} SET record_json = ? WHERE thread_id = ? AND seq = ?",
+            upickle.default.write(record, escapeUnicode = true),
+            threadId.value,
+            record.seq
+          )
+        }
+      }
+    }
+
   private def deleting(
     c: Connection,
     threadId: ThreadId,
