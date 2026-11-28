@@ -51,20 +51,22 @@ and is run in CI:
 | [Playground](#playground) | Offline demo — no API key needed |
 | [Jupyter Notebooks](#jupyter-notebooks) | Almond notebooks, offline: completion, streaming, structured output, a tool, RAG |
 | [Java Offline Example](#java-offline-example) | Test application code with a scripted model |
-| [Basic Examples](#basic-examples) | Getting started, streaming, tracing |
-| [Agent Examples](#agent-examples) | Multi-turn agents, persistence, built-in tools, the harness exit examples |
-| [Tool Examples](#tool-examples) | Tool calling, built-in tools, parallel execution |
+| [Basic Examples](#basic-examples) | Getting started, streaming, tracing, structured output, named providers, model listing |
+| [Agent Examples](#agent-examples) | Multi-turn agents, persistence, built-in tools, adaptive windowing, restart recovery |
+| [Tool Examples](#tool-examples) | Tool calling, built-in tools, parallel execution, typed tools |
 | [Guardrails Examples](#guardrails-examples) | Input/output validation, LLM-as-Judge |
 | [Handoff Examples](#handoff-examples) | Agent-to-agent delegation |
 | [Memory Examples](#memory-examples) | Short/long-term memory, vector search, RAG |
 | [Streaming Examples](#streaming-examples) | Real-time responses, agent event streams |
 | [Reasoning Examples](#reasoning-examples) | Extended thinking modes |
-| [Context Management](#context-management) | Token windows, compression |
+| [Context Management](#context-management) | Token windows, compression, history digests, tool-output externalization |
 | [Embeddings](#embeddings) | Vector search, RAG, document extraction |
 | [RAG in a Box](#rag-in-a-box) | Production RAG server (external project) |
 | [MCP Examples](#mcp-examples) | Model Context Protocol |
 | [Model Examples](#model-examples) | Model metadata and capabilities |
-| [Other Examples](#other-examples) | Speech, actions, utilities |
+| [Effect Systems](#effect-systems) | Agents from cats-effect, ZIO and Pekko Streams |
+| [Reliability and Caching](#reliability-and-caching) | Retries, circuit breakers, semantic and embedding caches |
+| [Other Examples](#other-examples) | Speech, actions, metrics, image generation, Jev, a terminal chat client |
 
 ---
 
@@ -369,6 +371,193 @@ sbt "samples/runMain org.llm4s.samples.basic.ProviderDiscoveryExample"
 
 
 
+### StructuredOutputExample {#structured-output}
+
+**File:** [`StructuredOutputExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/StructuredOutputExample.scala)
+
+Extracts an invoice from free text with `completeStructured`. The JSON schema is derived from the `Invoice` case class with `SchemaOf`, so the type is written once. OpenAI and Gemini enforce the schema while generating; Anthropic gets it as a system-message instruction.
+
+**Needs:** the default provider: Ollama with the samples' `ollama-local` section, or any section you select (see [Choosing a Provider](#choosing-a-provider)). Use OpenAI or Gemini to see the schema enforced.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.StructuredOutputExample"
+```
+
+---
+
+### RetryCompletionExample {#retry-completion}
+
+**File:** [`RetryCompletionExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/RetryCompletionExample.scala)
+
+One completion through a `ReliableClient`, which retries a transient failure (a rate limit, a timeout, a 5xx) and returns any other error at once.
+
+**Needs:** the default provider: Ollama with the samples' `ollama-local` section, or any section you select (see [Choosing a Provider](#choosing-a-provider)).
+
+```bash
+export OLLAMA_MODEL=llama2
+sbt "samples/runMain org.llm4s.samples.basic.RetryCompletionExample"
+```
+
+---
+
+### DefaultNamedProviderExample {#default-named-provider}
+
+**File:** [`DefaultNamedProviderExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/DefaultNamedProviderExample.scala)
+
+Loads the provider that `llm4s.defaultProvider` names, sends one prompt and prints the reply: the named-providers configuration path in a few lines.
+
+**Needs:** the default provider: Ollama with the samples' `ollama-local` section, or any section you select (see [Choosing a Provider](#choosing-a-provider)).
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.DefaultNamedProviderExample"
+```
+
+---
+
+### Llm4sConfigProviderExample {#llm4s-config-provider}
+
+**File:** [`Llm4sConfigProviderExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/Llm4sConfigProviderExample.scala)
+
+Reads a typed `ProviderConfig` with `Llm4sConfig.defaultProvider()`, builds a client from it and prints the provider and model it selected.
+
+**Needs:** the default provider: Ollama with the samples' `ollama-local` section, or any section you select (see [Choosing a Provider](#choosing-a-provider)).
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.Llm4sConfigProviderExample"
+```
+
+---
+
+### ProviderKeyValidationMain {#provider-key-validation}
+
+**File:** [`ProviderKeyValidationMain.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/ProviderKeyValidationMain.scala)
+
+A small credentials check: it sends a fixed prompt ("Reply with exactly: CONNECTED") through the configured provider. A successful run shows that config loading, client creation, authentication and a completion all work.
+
+**Needs:** the provider whose key you want to check, configured in the samples' `application.local.conf`.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.ProviderKeyValidationMain"
+```
+
+---
+
+### ParallelNamedProvidersExample {#parallel-named-providers}
+
+**File:** [`ParallelNamedProvidersExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/ParallelNamedProvidersExample.scala)
+
+Sends the same prompt to six named providers at once (`openai-main`, `anthropic-main`, `gemini-main`, `deepseek-main`, `mistral-main`, `ollama-local`) and prints each reply or error.
+
+**Needs:** a section for each provider you want answering, in the samples' `application.local.conf`, with its API key. Only `ollama-local` is there by default; the others fail with their configuration error.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.ParallelNamedProvidersExample"
+```
+
+---
+
+### SerialNamedProvidersExample {#serial-named-providers}
+
+**File:** [`SerialNamedProvidersExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/SerialNamedProvidersExample.scala)
+
+The same six named providers as [ParallelNamedProvidersExample](#parallel-named-providers), called one after another.
+
+**Needs:** as for [ParallelNamedProvidersExample](#parallel-named-providers).
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.SerialNamedProvidersExample"
+```
+
+---
+
+### NamedProviderModelListingExample {#named-provider-model-listing}
+
+**File:** [`NamedProviderModelListingExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/NamedProviderModelListingExample.scala)
+
+Lists the models of the `ollama-local` section through the provider's model-listing capability. Sections are loaded one by one with `Llm4sConfig.providerConfigs()`, so a broken section elsewhere is logged and does not stop the listing.
+
+**Needs:** a running Ollama server. No API key.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.NamedProviderModelListingExample"
+```
+
+---
+
+### ParallelNamedProviderModelListingExample {#parallel-model-listing}
+
+**File:** [`ParallelNamedProviderModelListingExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/ParallelNamedProviderModelListingExample.scala)
+
+Lists the models of every section under `llm4s.providers` in parallel. A section that fails to load (an unset key, a provider module missing from the classpath) is reported as FAILED with its error, and the others are still listed.
+
+**Needs:** the provider sections you want listed. With only the default config, it lists Ollama's models.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.ParallelNamedProviderModelListingExample"
+```
+
+---
+
+### SerialNamedProviderModelListingExample {#serial-model-listing}
+
+**File:** [`SerialNamedProviderModelListingExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/SerialNamedProviderModelListingExample.scala)
+
+The same listing as [ParallelNamedProviderModelListingExample](#parallel-model-listing), one section at a time.
+
+**Needs:** as for [ParallelNamedProviderModelListingExample](#parallel-model-listing).
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.SerialNamedProviderModelListingExample"
+```
+
+---
+
+### GeminiTestExample {#gemini-test}
+
+**File:** [`GeminiTestExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/GeminiTestExample.scala)
+
+Exercises the Google Gemini provider: a plain completion, a streamed one and a tool call.
+
+**Needs:** a Gemini section selected as the default provider, and `GOOGLE_API_KEY` (or `GEMINI_API_KEY`).
+
+```bash
+export GOOGLE_API_KEY=...
+export LLM4S_PROVIDER=gemini-main
+sbt "samples/runMain org.llm4s.samples.basic.GeminiTestExample"
+```
+
+---
+
+### DeepSeekTestExample {#deepseek-test}
+
+**File:** [`DeepSeekTestExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/DeepSeekTestExample.scala)
+
+The same three checks against DeepSeek: a plain completion, a streamed one and a tool call.
+
+**Needs:** a DeepSeek section selected as the default provider, and `DEEPSEEK_API_KEY`.
+
+```bash
+export DEEPSEEK_API_KEY=...
+export LLM4S_PROVIDER=deepseek-main
+sbt "samples/runMain org.llm4s.samples.basic.DeepSeekTestExample"
+```
+
+---
+
+### VertexAIExample {#vertex-ai}
+
+**File:** [`VertexAIExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/VertexAIExample.scala)
+
+A completion through Gemini on Google Cloud's Vertex AI. The sample's Scaladoc shows the `vertexai` section to add (`project`, `location`, `model`).
+
+**Needs:** a GCP project with Vertex AI, and credentials: `gcloud auth application-default login`, `GOOGLE_ACCESS_TOKEN`, `GOOGLE_APPLICATION_CREDENTIALS` or Workload Identity.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.VertexAIExample"
+```
+
+---
+
 ## Agent Examples
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/agent/`
@@ -594,6 +783,49 @@ cancel, streams and cleanup.
 
 ---
 
+### AdaptiveWindowingExample {#adaptive-windowing}
+
+**File:** [`AdaptiveWindowingExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/AdaptiveWindowingExample.scala)
+
+Runs multi-turn agents whose context window comes from `PruningStrategy.AdaptiveWindowing`: balanced, cost-optimised and quality-optimised settings, then a multi-model production setup. The window follows the model's context size and prices.
+
+**Needs:** the default provider: Ollama with the samples' `ollama-local` section, or any section you select (see [Choosing a Provider](#choosing-a-provider)).
+
+```bash
+sbt "samples/runMain org.llm4s.samples.agent.AdaptiveWindowingExample"
+```
+
+---
+
+### ResearcherAgentExample {#researcher-agent}
+
+**File:** [`ResearcherAgentExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/ResearcherAgentExample.scala)
+
+An agent that plans a research strategy, searches the web, news, images and videos with the four Brave Search tools, choosing which to use, and writes up a report.
+
+**Needs:** the default provider: Ollama with the samples' `ollama-local` section, or any section you select (see [Choosing a Provider](#choosing-a-provider)), and `BRAVE_SEARCH_API_KEY`.
+
+```bash
+export BRAVE_SEARCH_API_KEY=your-brave-api-key
+sbt "samples/runMain org.llm4s.samples.agent.ResearcherAgentExample"
+```
+
+---
+
+### SqliteRestartRecoveryExample {#sqlite-restart-recovery}
+
+**File:** [`SqliteRestartRecoveryExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/durable/SqliteRestartRecoveryExample.scala)
+
+Restart and recovery with the SQLite checkpointer. A run fetching three reports in parallel stops part-way, as after `kill -9`; a second "process" opens the same file, waits for the dead run's claim to expire, and finishes the run, reusing the two fetches that had completed. Pass a path to keep the database file.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.durable.SqliteRestartRecoveryExample"
+```
+
+---
+
 ## Tool Examples
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/toolapi/`
@@ -710,6 +942,20 @@ sbt "samples/runMain org.llm4s.samples.toolapi.ParallelToolExecutionExample"
 ```
 
 [View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/toolapi/ParallelToolExecutionExample.scala)
+
+---
+
+### TypedCalculatorExample {#typed-calculator}
+
+**File:** [`TypedCalculatorExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/toolapi/TypedCalculatorExample.scala)
+
+The built-in calculator tool three ways: built by hand, as a typed tool whose schema is derived from a case class (`Tool.of`), and with a named tuple for its arguments. It prints the three schemas so you can compare them.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.toolapi.TypedCalculatorExample"
+```
 
 ---
 
@@ -1046,11 +1292,26 @@ client.complete(conversation)
 
 ---
 
+### MemoryConsolidationExample {#memory-consolidation}
+
+**File:** [`MemoryConsolidationExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/memory/MemoryConsolidationExample.scala)
+
+An `LLMMemoryManager` fills its store with conversations, user facts, entity facts and knowledge, then has the model consolidate related memories into fewer entries, and prints the result with its metadata.
+
+**Needs:** the default provider: Ollama with the samples' `ollama-local` section, or any section you select (see [Choosing a Provider](#choosing-a-provider)).
+
+```bash
+sbt "samples/runMain org.llm4s.samples.memory.MemoryConsolidationExample"
+```
+
+---
+
 ## Context Management
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/context/`
 
-The context management examples demonstrate advanced token window management, compression, and optimization strategies.
+Token windows, compression, digests and tool-output externalization. Each example below runs one part of the
+pipeline on its own; `ContextPipelineExample` runs them together through `ContextManager`.
 
 ### ContextPipelineExample {#context-pipeline}
 
@@ -1060,9 +1321,80 @@ End-to-end context management pipeline with compaction and squeezing.
 sbt "samples/runMain org.llm4s.samples.context.ContextPipelineExample"
 ```
 
-[View all context examples →](#context-management)
+---
+
+### DeterministicCompressionExample {#deterministic-compression}
+
+**File:** [`DeterministicCompressionExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/context/DeterministicCompressionExample.scala)
+
+`DeterministicCompressor` on five fixtures, from mostly prose to large tool outputs: tool outputs are externalized or compacted first, then optional text rules (filler cleanup, repetition squeeze) run until the cap is met or nothing more can be removed.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.context.DeterministicCompressionExample"
+```
 
 ---
+
+### HistoryDigestExample {#history-digest}
+
+**File:** [`HistoryDigestExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/context/HistoryDigestExample.scala)
+
+`HistoryCompressor.compressToDigest` replaces older messages with `[HISTORY_SUMMARY]` digests and keeps the last K messages as they are. It reports the token counts for several budgets and values of K.
+
+**Needs:** no API key and no model call. It reads the model name of the default provider section to count tokens.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.context.HistoryDigestExample"
+```
+
+---
+
+### LlmDigestSqueezeExample {#llm-digest-squeeze}
+
+**File:** [`LlmDigestSqueezeExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/context/LlmDigestSqueezeExample.scala)
+
+`LLMCompressor.squeezeDigest` has the model rewrite `[HISTORY_SUMMARY]` digests down to a token cap, leaving recent messages untouched, and reports the reduction for several caps and kinds of content.
+
+**Needs:** the default provider: Ollama with the samples' `ollama-local` section, or any section you select (see [Choosing a Provider](#choosing-a-provider)).
+
+```bash
+sbt "samples/runMain org.llm4s.samples.context.LlmDigestSqueezeExample"
+```
+
+---
+
+### ToolExternalizationExample {#tool-externalization}
+
+**File:** [`ToolExternalizationExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/context/ToolExternalizationExample.scala)
+
+`ToolOutputCompressor` on large tool outputs (JSON, logs, a stack trace, a base64 image, a database result): each is compressed inline or moved into an in-memory `ArtifactStore` with a pointer, depending on the size threshold.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.context.ToolExternalizationExample"
+```
+
+---
+
+### TokenWindowExample {#token-window}
+
+**File:** [`TokenWindowExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/context/tokens/TokenWindowExample.scala)
+
+Token counting and conversation trimming, checked against real calls. It works with OpenAI, Anthropic and Azure OpenAI models.
+
+**Needs:** an OpenAI, Anthropic or Azure section selected as the default provider, with its API key.
+
+```bash
+export OPENAI_API_KEY=sk-...
+export LLM4S_PROVIDER=openai-main
+sbt "samples/runMain org.llm4s.samples.context.tokens.TokenWindowExample"
+```
+
+---
+
 
 ## Embeddings
 
@@ -1375,6 +1707,116 @@ sbt "samples/runMain org.llm4s.samples.basic.MultiProviderComparisonExample open
 
 ---
 
+## Effect Systems
+
+The same agent from cats-effect, ZIO and Apache Pekko Streams, through `llm4s-effect`, `llm4s-zio` and `llm4s-pekko`.
+
+### CatsEffectAgentExample {#cats-effect-agent}
+
+**File:** [`CatsEffectAgentExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/catseffect/CatsEffectAgentExample.scala)
+
+Runs an agent as a cats-effect `IO` and streams it with fs2, through `llm4s-effect`.
+
+**Needs:** the default provider: Ollama with the samples' `ollama-local` section, or any section you select (see [Choosing a Provider](#choosing-a-provider)).
+
+```bash
+sbt "samples/runMain org.llm4s.samples.catseffect.CatsEffectAgentExample"
+```
+
+---
+
+### ZIOAgentExample {#zio-agent}
+
+**File:** [`ZIOAgentExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/zio/ZIOAgentExample.scala)
+
+Runs an agent as a ZIO effect and streams it with ZIO Streams, through `llm4s-zio`.
+
+**Needs:** the default provider: Ollama with the samples' `ollama-local` section, or any section you select (see [Choosing a Provider](#choosing-a-provider)).
+
+```bash
+sbt "samples/runMain org.llm4s.samples.zio.ZIOAgentExample"
+```
+
+---
+
+### AgentStreamPekkoExample {#pekko-agent-stream}
+
+**File:** [`AgentStreamPekkoExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/pekko/AgentStreamPekkoExample.scala)
+
+An agent turn as an Apache Pekko Streams `Source`: text deltas print as they arrive, then the turn's result. Cancelling the stream cancels the run.
+
+**Needs:** the default provider: Ollama with the samples' `ollama-local` section, or any section you select (see [Choosing a Provider](#choosing-a-provider)).
+
+```bash
+sbt "samples/runMain org.llm4s.samples.pekko.AgentStreamPekkoExample"
+```
+
+---
+
+## Reliability and Caching
+
+Retries, circuit breakers and caches around a client.
+
+### ReliableClientExample {#reliable-client}
+
+**File:** [`ReliableClientExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/reliability/ReliableClientExample.scala)
+
+Three `ReliableClient` configurations on a mock client: exponential-backoff retries, a circuit breaker that opens after repeated failures, and a deadline for a hanging request. A fourth part wraps the real default provider.
+
+**Needs:** nothing for the first three parts. The last uses the default provider: Ollama with the samples' `ollama-local` section, or any section you select (see [Choosing a Provider](#choosing-a-provider)).
+
+```bash
+sbt "samples/runMain org.llm4s.samples.reliability.ReliableClientExample"
+```
+
+---
+
+### ErrorRecoveryExample {#error-recovery}
+
+**File:** [`ErrorRecoveryExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/reliability/ErrorRecoveryExample.scala)
+
+What `ReliableClient` retries and what it does not, in four deterministic scenarios on a scripted client: a flaky 503 that recovers, a `ValidationError` returned after one attempt, attempts running out, and a circuit that opens and lets one call through after its recovery timeout.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.reliability.ErrorRecoveryExample"
+```
+
+---
+
+### SemanticCachingSample {#semantic-caching}
+
+**File:** [`SemanticCachingSample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/cache/SemanticCachingSample.scala)
+
+Semantic response caching with a similarity threshold and a TTL: a similar question is a cache hit, a different one or an expired entry is a miss.
+
+**Needs:** an OpenAI section selected as the default provider, and `OPENAI_API_KEY`.
+
+```bash
+export OPENAI_API_KEY=sk-...
+export LLM4S_PROVIDER=openai-main
+sbt "samples/runMain org.llm4s.samples.cache.SemanticCachingSample"
+```
+
+---
+
+### EmbeddingCacheExample {#embedding-cache}
+
+**File:** [`EmbeddingCacheExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/cache/EmbeddingCacheExample.scala)
+
+`CachedEmbeddingClient` with a counting provider: the second embedding of the same text is served from the cache, and a batch with one new text sends only that text.
+
+**Needs:** an embedding provider, for example `EMBEDDING_MODEL=openai/text-embedding-3-small` with `OPENAI_API_KEY`.
+
+```bash
+export EMBEDDING_MODEL=openai/text-embedding-3-small
+export OPENAI_API_KEY=sk-...
+sbt "samples/runMain org.llm4s.samples.cache.EmbeddingCacheExample"
+```
+
+---
+
 ## Other Examples
 
 ### Interactive Assistant
@@ -1411,6 +1853,79 @@ sbt "samples/runMain org.llm4s.samples.SpeechSamples"
 
 ```bash
 sbt "samples/runMain org.llm4s.samples.actions.SummarizationExample"
+```
+
+---
+
+### TranslationExample {#translation}
+
+**File:** [`TranslationExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/actions/TranslationExample.scala)
+
+A reusable translation function with a formal or informal tone, chosen by changing the system prompt.
+
+**Needs:** the default provider: Ollama with the samples' `ollama-local` section, or any section you select (see [Choosing a Provider](#choosing-a-provider)).
+
+```bash
+sbt "samples/runMain org.llm4s.samples.actions.TranslationExample"
+```
+
+---
+
+### PrometheusMetricsExample {#prometheus-metrics}
+
+**File:** [`PrometheusMetricsExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/metrics/PrometheusMetricsExample.scala)
+
+Starts a Prometheus endpoint, makes LLM calls that record metrics, and prints them in Prometheus format (`curl http://localhost:9090/metrics`).
+
+**Needs:** `llm4s.metrics.enabled = true` and an OpenAI section in the samples' `application.local.conf`, selected as the default provider, and `OPENAI_API_KEY`.
+
+```bash
+export OPENAI_API_KEY=sk-...
+export LLM4S_PROVIDER=openai-main
+sbt "samples/runMain org.llm4s.samples.metrics.PrometheusMetricsExample"
+```
+
+---
+
+### ImageGenerationExample {#image-generation}
+
+**File:** [`ImageGenerationExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/imagegeneration/ImageGenerationExample.scala)
+
+Image generation with Stable Diffusion: one image, several, custom size and seed, error handling, and saving to disk. An opt-in last part uses OpenAI's GPT Image model when the default provider is OpenAI.
+
+**Needs:** a Stable Diffusion WebUI API at `http://localhost:7860`. The OpenAI part needs an OpenAI default provider.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.imagegeneration.ImageGenerationExample"
+```
+
+---
+
+### JevTicketTriageExample {#jev-ticket-triage}
+
+**File:** [`JevTicketTriageExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/jev/JevTicketTriageExample.scala)
+
+Routes support tickets with Jev: Jev answers narrow typed questions with probabilities and a confidence, and ordinary code decides where each ticket goes. See the [Jev guide](../guide/jev).
+
+**Needs:** `TYPESAFE_API_KEY`.
+
+```bash
+export TYPESAFE_API_KEY=...
+sbt "samples/runMain org.llm4s.samples.jev.JevTicketTriageExample"
+```
+
+---
+
+### ChatTuiMain {#chat-tui}
+
+**File:** [`ChatTuiMain.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/chat/tui/ChatTuiMain.scala)
+
+A streaming chat client in the terminal, built on TermFlow, with one `read_file` tool. `sbt chatTuiDemo` runs it too.
+
+**Needs:** the default provider, or `LLM_MODEL=<provider>/<model>`, which this sample reads itself.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.chat.tui.ChatTuiMain"
 ```
 
 ---
