@@ -25,6 +25,8 @@ import scala.util.Try
  *    adding documents never renames a node that already exists), else the smallest id in the deterministic pass and
  *    the longest name (then the smallest id) in the model-driven one.
  *  - The canonical node's properties win; a property the canonical node lacks is taken from the others, in id order.
+ *    Each value dropped because the merged nodes disagreed is logged at DEBUG and, from [[linkTracked]], reported as a
+ *    [[PropertyConflict]] in [[SourceTrackedGraph.propertyConflicts]] (#3335).
  *  - Confirmed model merges are grouped transitively (`A = B` and `B = C` merge all three), and each group is merged
  *    once against the current graph.
  *  - After rewriting, edges are one per (source, target, relationship), their properties merged as nodes' are. A
@@ -63,10 +65,11 @@ class EntityLinker(llmClient: Option[LLMClient] = None) {
    * @param tracked The source-tracked graph to link
    * @param preferredIds Ids that stay canonical when they merge with others, such as the node ids of a graph built
    *                     before; adding documents then never renames a node that already exists
-   * @return A new SourceTrackedGraph with entities linked and provenance updated
+   * @return A new SourceTrackedGraph with entities linked, provenance updated, and each property value the merges
+   *         dropped appended to its `propertyConflicts` (#3335)
    */
   def linkTracked(tracked: SourceTrackedGraph, preferredIds: Set[String] = Set.empty): Result[SourceTrackedGraph] =
-    linkWithMapping(tracked.graph, preferredIds).map { case (finalGraph, idMapping) =>
+    linkWithMapping(tracked.graph, preferredIds).map { case (finalGraph, idMapping, conflicts) =>
       def canonical(id: String): String = idMapping.getOrElse(id, id)
 
       val newNodeSources: Map[String, Set[String]] =
@@ -85,21 +88,28 @@ class EntityLinker(llmClient: Option[LLMClient] = None) {
         .withGraph(finalGraph)
         .withUpdatedNodeSources(newNodeSources)
         .withUpdatedEdgeSources(newEdgeSources)
+        .withPropertyConflicts(tracked.propertyConflicts ++ conflicts)
     }
 
-  /** Both passes, returning every removed id mapped to the id it ends up merged into. */
-  private def linkWithMapping(graph: Graph, preferredIds: Set[String]): Result[(Graph, Map[String, String])] = {
-    val (afterDeterministic, deterministic) = deterministicMergeWithMapping(graph, preferredIds)
-    val afterModel: Result[(Graph, Map[String, String])] = llmClient match {
+  /**
+   * Both passes, returning every removed id mapped to the id it ends up merged into, and the property conflicts of
+   * both passes' merges, in order.
+   */
+  private def linkWithMapping(graph: Graph, preferredIds: Set[String]): Result[Merged] = {
+    val (afterDeterministic, deterministic, deterministicConflicts) = deterministicMergeTracked(graph, preferredIds)
+    val afterModel: Result[Merged] = llmClient match {
       case Some(client) => llmDisambiguate(afterDeterministic, client, preferredIds)
-      case None         => Right((afterDeterministic, Map.empty))
+      case None         => Right((afterDeterministic, Map.empty, Nil))
     }
-    afterModel.map { case (finalGraph, modelMapping) =>
+    afterModel.map { case (finalGraph, modelMapping, modelConflicts) =>
       val composed = deterministic.map { case (old, mid) => old -> modelMapping.getOrElse(mid, mid) } ++
         modelMapping.filterNot { case (id, _) => deterministic.contains(id) }
-      (finalGraph, composed)
+      (finalGraph, composed, deterministicConflicts ++ modelConflicts)
     }
   }
+
+  /** A merged graph, every removed id mapped to its canonical id, and the property values the merges dropped. */
+  private type Merged = (Graph, Map[String, String], List[PropertyConflict])
 
   /**
    * Deterministic merge: groups nodes by (label, normalized name) and merges duplicates.
@@ -120,6 +130,11 @@ class EntityLinker(llmClient: Option[LLMClient] = None) {
     graph: Graph,
     preferredIds: Set[String] = Set.empty
   ): (Graph, Map[String, String]) = {
+    val (merged, mapping, _) = deterministicMergeTracked(graph, preferredIds)
+    (merged, mapping)
+  }
+
+  private def deterministicMergeTracked(graph: Graph, preferredIds: Set[String]): Merged = {
     val groups = graph.nodes.values.toList.groupBy(nodeKey).values.toList
     mergeGroups(graph, groups.map(g => chooseCanonical(g, preferredIds, byLongestName = false)))
   }
@@ -137,28 +152,42 @@ class EntityLinker(llmClient: Option[LLMClient] = None) {
 
   /**
    * Merges each group (canonical node first) into its canonical node, against the current graph, and rewrites the
-   * edges. Returns the graph and every removed id mapped to its canonical id.
+   * edges. Returns the graph, every removed id mapped to its canonical id, and each property value a merge dropped
+   * because the nodes disagreed (one [[PropertyConflict]] per canonical node and key, ordered by canonical id, then key, so the order does not
+   * depend on Map iteration order).
    */
-  private def mergeGroups(graph: Graph, groups: List[List[Node]]): (Graph, Map[String, String]) = {
+  private def mergeGroups(graph: Graph, groups: List[List[Node]]): Merged = {
     val merging                      = groups.filter(_.size > 1)
     val mapping: Map[String, String] = merging.flatMap(g => g.tail.map(_.id -> g.head.id)).toMap
-    if (mapping.isEmpty) (graph.copy(edges = EntityLinker.rewriteEdges(graph.edges, Map.empty)), Map.empty)
+    if (mapping.isEmpty) (graph.copy(edges = EntityLinker.rewriteEdges(graph.edges, Map.empty)), Map.empty, Nil)
     else {
-      val mergedNodes = merging.map { g =>
+      val merged = merging.map { g =>
         val current = g.flatMap(n => graph.nodes.get(n.id))
         val keep    = current.head
-        val props = current.tail.foldLeft(keep.properties) { (acc, other) =>
-          val conflicting = other.properties.keySet.filter(k => acc.get(k).exists(_ != other.properties(k)))
-          if (conflicting.nonEmpty)
-            logger.debug(
-              s"Merging ${other.id} into ${keep.id}: kept ${keep.id}'s value of ${conflicting.toSeq.sorted.mkString(", ")}"
-            )
-          other.properties ++ acc
+        val (props, dropped) =
+          current.tail.foldLeft((keep.properties, Map.empty[String, Map[String, ujson.Value]])) {
+            case ((acc, droppedByKey), other) =>
+              val conflicting = other.properties.keySet.filter(k => acc.get(k).exists(_ != other.properties(k)))
+              if (conflicting.nonEmpty)
+                logger.debug(
+                  s"Merging ${other.id} into ${keep.id}: kept ${keep.id}'s value of ${conflicting.toSeq.sorted.mkString(", ")}"
+                )
+              val updated = conflicting.foldLeft(droppedByKey) { (d, k) =>
+                d.updated(k, d.getOrElse(k, Map.empty) + (other.id -> other.properties(k)))
+              }
+              (other.properties ++ acc, updated)
+          }
+        val conflicts = dropped.toList.sortBy(_._1).map { case (k, values) =>
+          PropertyConflict(keep.id, k, props(k), values)
         }
-        keep.id -> keep.copy(properties = props)
+        (keep.id -> keep.copy(properties = props), conflicts)
       }
-      val nodes = (graph.nodes -- mapping.keys) ++ mergedNodes
-      (Graph(nodes, EntityLinker.rewriteEdges(graph.edges, mapping)), mapping)
+      val nodes = (graph.nodes -- mapping.keys) ++ merged.map(_._1)
+      (
+        Graph(nodes, EntityLinker.rewriteEdges(graph.edges, mapping)),
+        mapping,
+        merged.flatMap(_._2).sortBy(c => (c.canonicalId, c.key))
+      )
     }
   }
 
@@ -186,11 +215,11 @@ class EntityLinker(llmClient: Option[LLMClient] = None) {
     graph: Graph,
     client: LLMClient,
     preferredIds: Set[String]
-  ): Result[(Graph, Map[String, String])] = {
+  ): Result[Merged] = {
     val candidates = findDisambiguationCandidates(graph)
 
     if (candidates.isEmpty) {
-      Right((graph, Map.empty))
+      Right((graph, Map.empty, Nil))
     } else {
       resolveDisambiguationCandidates(graph, candidates, client, preferredIds)
     }
@@ -242,7 +271,7 @@ class EntityLinker(llmClient: Option[LLMClient] = None) {
     candidates: List[(Node, Node)],
     client: LLMClient,
     preferredIds: Set[String]
-  ): Result[(Graph, Map[String, String])] = {
+  ): Result[Merged] = {
     val prompt = buildDisambiguationPrompt(candidates)
     val conversation = Conversation(
       messages = List(
@@ -285,7 +314,7 @@ ${pairs.mkString("\n\n")}"""
     candidates: List[(Node, Node)],
     graph: Graph,
     preferredIds: Set[String]
-  ): (Graph, Map[String, String]) = {
+  ): Merged = {
     val cleanJson = jsonStr.trim
       .stripPrefix("```json")
       .stripPrefix("```")
@@ -300,7 +329,7 @@ ${pairs.mkString("\n\n")}"""
         logger.warn(
           s"Failed to parse disambiguation response, falling back to pre-disambiguation graph: ${error.message}"
         )
-        (graph, Map.empty)
+        (graph, Map.empty, Nil)
       case Right(elements) =>
         val confirmed = elements.flatMap { m =>
           Try((m("pair").num.toInt - 1, m("merge").bool)).toOption match {

@@ -415,6 +415,18 @@ should name that kind, such as `"RELATED_TO"`.
 A disambiguation candidate now needs a non-blank `name` on both nodes. `ExtractionSchema.simple` matches its
 `properties` keys to type names ignoring case.
 
+## `EntityLinker` reports the property values a merge drops (#3335)
+
+`llm4s-knowledgegraph` is Experimental. When merged nodes disagree on a property, the canonical node's value still
+wins, and the merge is still logged at DEBUG. `linkTracked` (and so `MultiDocumentGraphBuilder`) now also appends a
+`PropertyConflict(canonicalId, key, keptValue, droppedValues)` per canonical node and key to
+`SourceTrackedGraph.propertyConflicts`, where `droppedValues` maps each merged node's id to the value it lost.
+Conflicts accumulate across links of one tracked graph.
+
+`SourceTrackedGraph` has a fifth field, `propertyConflicts` (default `Nil`), so constructing one with four arguments
+still compiles, but a four-binder pattern `case SourceTrackedGraph(g, s, n, e)` does not: add `_`, or read the
+fields by name. Two tracked graphs that differ only in their conflicts are no longer equal.
+
 ## Graph queries: robust translation, bounded execution, and QA context the question picks (#2973, #2974, #2975)
 
 `llm4s-knowledgegraph` is Experimental.

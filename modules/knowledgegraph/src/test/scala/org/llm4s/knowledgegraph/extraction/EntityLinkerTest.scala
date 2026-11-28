@@ -488,4 +488,104 @@ class EntityLinkerTest extends AnyFunSuite with Matchers with MockFactory {
     linked.nodeSources shouldBe Map("z_existing" -> Set("old", "new"))
     new EntityLinker().link(graph).toOption.get.nodes.keySet shouldBe Set("a_new")
   }
+
+  // ─── #3335 ────────────────────────────────────────────────────────────────────────────────
+
+  private def tracked(nodes: Node*): SourceTrackedGraph =
+    SourceTrackedGraph.fromGraph(Graph(nodes.map(n => n.id -> n).toMap, Nil), DocumentSource("d1", "One"))
+
+  test("linkTracked reports each property a merge drops, the canonical value still winning (#3335)") {
+    val linked = new EntityLinker()
+      .linkTracked(
+        tracked(
+          person("a", "Alice", "age" -> ujson.Num(30), "city" -> ujson.Str("Paris")),
+          person("b", "Alice", "age" -> ujson.Num(31), "city" -> ujson.Str("Paris")),
+          person("c", "Alice", "age" -> ujson.Num(32), "role" -> ujson.Str("CEO"))
+        )
+      )
+      .toOption
+      .get
+    linked.graph.nodes("a").properties("age") shouldBe ujson.Num(30)
+    linked.graph.nodes("a").properties("role") shouldBe ujson.Str("CEO")
+    linked.propertyConflicts shouldBe List(
+      PropertyConflict("a", "age", ujson.Num(30), Map("b" -> ujson.Num(31), "c" -> ujson.Num(32)))
+    )
+    linked.propertyConflicts.head.mergedIds shouldBe Set("b", "c")
+  }
+
+  test("a value taken from a merged node can conflict with a later merged node (#3335)") {
+    val linked = new EntityLinker()
+      .linkTracked(
+        tracked(
+          person("a", "Alice"),
+          person("b", "Alice", "role" -> ujson.Str("CEO")),
+          person("c", "Alice", "role" -> ujson.Str("CTO"))
+        )
+      )
+      .toOption
+      .get
+    linked.graph.nodes("a").properties("role") shouldBe ujson.Str("CEO")
+    linked.propertyConflicts shouldBe List(
+      PropertyConflict("a", "role", ujson.Str("CEO"), Map("c" -> ujson.Str("CTO")))
+    )
+  }
+
+  test("conflicts of several merges are ordered by canonical id, then key (#3335)") {
+    val linked = new EntityLinker()
+      .linkTracked(
+        tracked(
+          person("z1", "Zed", "age"  -> ujson.Num(1)),
+          person("z2", "Zed", "age"  -> ujson.Num(2)),
+          person("a1", "Ann", "role" -> ujson.Str("x"), "age" -> ujson.Num(1)),
+          person("a2", "Ann", "role" -> ujson.Str("y"), "age" -> ujson.Num(2))
+        )
+      )
+      .toOption
+      .get
+    linked.propertyConflicts
+      .map(c => (c.canonicalId, c.key)) shouldBe List(("a1", "age"), ("a1", "role"), ("z1", "age"))
+  }
+
+  test("merges that agree, or only add properties, report no conflict (#3335)") {
+    val linked = new EntityLinker()
+      .linkTracked(
+        tracked(
+          person("a", "Alice", "age" -> ujson.Num(30)),
+          person("b", "Alice", "age" -> ujson.Num(30), "role" -> ujson.Str("CEO"))
+        )
+      )
+      .toOption
+      .get
+    linked.graph.nodes.keySet shouldBe Set("a")
+    linked.propertyConflicts shouldBe empty
+  }
+
+  test("a model-driven merge reports its conflicts too (#3335)") {
+    val linker = new EntityLinker(Some(llmReplying("""{"merges": [{"pair": 1, "merge": true}]}""")))
+    val linked = linker
+      .linkTracked(tracked(person("jobs", "Jobs", "born" -> ujson.Num(1955)), person("steve", "Steve Jobs")))
+      .toOption
+      .get
+    linked.graph.nodes.keySet shouldBe Set("steve")
+    // The longer name is canonical, so its name wins over the shorter one
+    linked.propertyConflicts shouldBe List(
+      PropertyConflict("steve", "name", ujson.Str("Steve Jobs"), Map("jobs" -> ujson.Str("Jobs")))
+    )
+  }
+
+  test("conflicts accumulate across links of one tracked graph (#3335)") {
+    val linker = new EntityLinker()
+    val first = linker
+      .linkTracked(tracked(person("a", "Alice", "age" -> ujson.Num(30)), person("b", "Alice", "age" -> ujson.Num(31))))
+      .toOption
+      .get
+    val next =
+      first.addDocument(Graph(Map("a" -> person("a", "Alice", "age" -> ujson.Num(40))), Nil), DocumentSource("d2"))
+    next.propertyConflicts should have size 1
+    val second = linker.linkTracked(next).toOption.get
+    second.propertyConflicts shouldBe List(
+      PropertyConflict("a", "age", ujson.Num(30), Map("b" -> ujson.Num(31))),
+      PropertyConflict("a", "age", ujson.Num(30), Map("d2__a" -> ujson.Num(40)))
+    )
+  }
 }
