@@ -71,14 +71,14 @@ class AnswerRelevancySpec extends AnyFlatSpec with Matchers {
     val result = metric.evaluate(sample)
 
     result.isRight shouldBe true
-    // With identical embeddings, cosine similarity is 1.0, normalized to 1.0
+    // With identical embeddings, cosine similarity is 1.0, so the score is 1.0
     result.toOption.get.score shouldBe 1.0
   }
 
   it should "return lower score when generated questions are dissimilar" in {
     val questionsResponse = """["What is the weather today?", "How tall is the building?", "What time is it?"]"""
 
-    // Orthogonal embeddings (zero similarity, normalizes to 0.5)
+    // Orthogonal embeddings (zero similarity, so the raw-mean score is 0.0)
     val originalEmbedding  = Seq(1.0, 0.0, 0.0)
     val differentEmbedding = Seq(0.0, 1.0, 0.0)
 
@@ -103,8 +103,73 @@ class AnswerRelevancySpec extends AnyFlatSpec with Matchers {
     val result = metric.evaluate(sample)
 
     result.isRight shouldBe true
-    // Orthogonal embeddings have cosine similarity 0, normalized to 0.5
-    result.toOption.get.score shouldBe 0.5
+    // Orthogonal embeddings have cosine similarity 0, so the raw-mean score is 0.0
+    // (the old (s + 1) / 2 remap floored it at 0.5)
+    result.toOption.get.score shouldBe 0.0
+  }
+
+  it should "return a near-zero score for an irrelevant answer" in {
+    val questionsResponse = """["What is the weather today?", "How tall is the building?", "What time is it?"]"""
+
+    // Near-orthogonal embeddings: cosine similarity ~0.05 with the original question
+    val originalEmbedding  = Seq(1.0, 0.0, 0.0)
+    val unrelatedEmbedding = Seq(0.05, 0.998749217771909, 0.0)
+
+    val mockLLM = new MockLLMClients.SimpleMock(questionsResponse)
+    val mockEmbedding = createMockEmbeddingClient(
+      Map(
+        "What is the capital of France?" -> originalEmbedding,
+        "What is the weather today?"     -> unrelatedEmbedding,
+        "How tall is the building?"      -> unrelatedEmbedding,
+        "What time is it?"               -> unrelatedEmbedding
+      )
+    )
+
+    val metric = AnswerRelevancy(mockLLM, mockEmbedding, testEmbeddingConfig)
+
+    val sample = EvalSample(
+      question = "What is the capital of France?",
+      answer = "It's sunny outside today.",
+      contexts = Seq("Weather information")
+    )
+
+    val result = metric.evaluate(sample)
+
+    result.isRight shouldBe true
+    // An irrelevant answer's generated questions are unrelated to the original question,
+    // so the RAGAS raw-mean score is near zero (the old (s + 1) / 2 remap floored it at ~0.5)
+    result.toOption.get.score should be < 0.1
+  }
+
+  it should "return 0.0 when generated questions are opposite to the original" in {
+    val questionsResponse = """["What is the weather today?", "How tall is the building?", "What time is it?"]"""
+
+    // Opposite embeddings: cosine similarity -1, floored to 0 per generated question
+    val originalEmbedding = Seq(1.0, 0.0, 0.0)
+    val oppositeEmbedding = Seq(-1.0, 0.0, 0.0)
+
+    val mockLLM = new MockLLMClients.SimpleMock(questionsResponse)
+    val mockEmbedding = createMockEmbeddingClient(
+      Map(
+        "What is the capital of France?" -> originalEmbedding,
+        "What is the weather today?"     -> oppositeEmbedding,
+        "How tall is the building?"      -> oppositeEmbedding,
+        "What time is it?"               -> oppositeEmbedding
+      )
+    )
+
+    val metric = AnswerRelevancy(mockLLM, mockEmbedding, testEmbeddingConfig)
+
+    val sample = EvalSample(
+      question = "What is the capital of France?",
+      answer = "It's sunny outside today.",
+      contexts = Seq("Weather information")
+    )
+
+    val result = metric.evaluate(sample)
+
+    result.isRight shouldBe true
+    result.toOption.get.score shouldBe 0.0
   }
 
   it should "return score 0.0 for empty answer" in {

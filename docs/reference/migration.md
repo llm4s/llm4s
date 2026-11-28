@@ -557,6 +557,21 @@ one more `_`.
 A query that relied on every word being required, or on FTS5 operators, now finds more chunks: put the words that
 must appear together in a phrase. Nothing is needed for stale full-text rows; opening the index repairs them.
 
+## Answer relevancy scores the raw mean cosine (#3018)
+
+`llm4s-rag` is Beta, and no signature changed. `AnswerRelevancy` now scores the mean cosine similarity
+between the original question and the questions generated from the answer, as RAGAS defines it, with each
+negative similarity floored at 0.
+
+| Before (1.0.0) | After |
+|---|---|
+| Each cosine was remapped with `(s + 1) / 2`, so an irrelevant answer scored about 0.5 and a typical unrelated pair about 0.62 | The score is the mean of `max(0, cosine)` over the generated questions, so an irrelevant answer scores near 0 and a related one near 1 |
+
+Scores recorded before this change are not comparable with scores after it: an answer relevancy around 0.5
+that used to read as middling now reads as unrelated. Re-run an evaluation to compare, or rescale an old
+score with `max(0, 2 * old - 1)` as a rough guide (it recovers the raw mean only where no similarity was
+negative).
+
 ## `SemanticMemoryMiddleware` bounds only what it wrote, and tenants never share storage (#3032, #3034)
 
 `llm4s-agent-memory` is Experimental, `llm4s-memory` and `llm4s-memory-postgres` Beta. `MemoryStore` gains

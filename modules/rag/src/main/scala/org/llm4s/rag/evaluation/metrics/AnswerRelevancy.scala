@@ -20,7 +20,9 @@ import scala.util.Try
  * 2. Compute embedding for the original question
  * 3. Compute embeddings for the generated questions
  * 4. Calculate cosine similarity between original and generated question embeddings
- * 5. Score = average similarity across generated questions
+ * 5. Score = mean cosine similarity across generated questions, with negative
+ *    similarities floored at 0 (the RAGAS definition: an irrelevant answer scores
+ *    near 0, not the ~0.5 the old (cosine + 1) / 2 remap produced)
  *
  * The intuition: if the answer is relevant to the question, then questions
  * generated from the answer should be semantically similar to the original question.
@@ -83,9 +85,11 @@ class AnswerRelevancy(
       originalEmbedding   <- embedText(sample.question)
       generatedEmbeddings <- embedTexts(generatedQuestions)
       similarities = generatedEmbeddings.map(ge => SimilarityUtils.cosineSimilarity(originalEmbedding, ge))
-      // Normalize similarities to 0-1 range (cosine can be -1 to 1)
-      normalizedSimilarities = similarities.map(s => (s + 1.0) / 2.0)
-      score = if (normalizedSimilarities.isEmpty) 0.0 else normalizedSimilarities.sum / normalizedSimilarities.size
+      // RAGAS scores the raw mean cosine similarity. A negative cosine means the generated
+      // question is unrelated to the original, so it contributes 0; the old (s + 1) / 2
+      // remap floored every answer at 0.5 instead.
+      flooredSimilarities = similarities.map(s => math.max(0.0, s))
+      score = if (flooredSimilarities.isEmpty) 0.0 else flooredSimilarities.sum / flooredSimilarities.size
     } yield MetricResult(
       metricName = name,
       score = math.max(0.0, math.min(1.0, score)),
