@@ -1,6 +1,7 @@
 package org.llm4s.knowledgegraph.extraction
 
 import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
+import org.llm4s.knowledgegraph.storage.GraphTraversal
 import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
 import org.llm4s.error.ProcessingError
@@ -37,6 +38,9 @@ private[extraction] object GraphJsonParser {
    *   "edges": [{"source": "...", "target": "...", "relationship": "...", "properties": {...}}]
    * }
    * }}}
+   *
+   * An edge whose `relationship` is empty or whitespace-only is dropped, with a WARN line, because no store accepts
+   * one (#3334).
    *
    * @param jsonStr   Raw string returned by the LLM (may contain ```json fences)
    * @param errorCode Error code used in [[org.llm4s.error.ProcessingError ProcessingError]] on failure
@@ -94,7 +98,13 @@ private[extraction] object GraphJsonParser {
               Edge(source, target, rel, props)
             }.toList
 
-            Graph(nodes, edges)
+            // No store accepts an edge with a blank relationship type (#3334); a model that answers with one has named
+            // no relationship, so the edge is dropped rather than failing the store write after the nodes are in.
+            val (blank, typed) = edges.partition(e => GraphTraversal.checkRelationshipType(e.relationship).isLeft)
+            if (blank.nonEmpty)
+              logger.warn(s"Dropped ${blank.size} extracted edge(s) with an empty or whitespace-only relationship type")
+
+            Graph(nodes, typed)
           }
           .toResult
           .left

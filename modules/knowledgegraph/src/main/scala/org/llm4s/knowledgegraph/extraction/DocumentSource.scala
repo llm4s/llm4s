@@ -66,6 +66,29 @@ case class ValidationResult(
 }
 
 /**
+ * A property that merged nodes disagreed on: [[EntityLinker]] kept one value and dropped the others (#3335).
+ *
+ * The canonical node's value wins; a property it lacks is taken from the merged nodes in id order, and a later merged
+ * node's different value is then dropped. Ids are those of the merge that dropped the values: a canonical node merged
+ * again later (by the model-driven pass, or a later link) appears under its own id here.
+ *
+ * @param canonicalId The id of the node the others merged into
+ * @param key The property key
+ * @param keptValue The value the merged node kept
+ * @param droppedValues Each merged node's dropped value, by that node's id
+ */
+final case class PropertyConflict(
+  canonicalId: String,
+  key: String,
+  keptValue: ujson.Value,
+  droppedValues: Map[String, ujson.Value]
+) {
+
+  /** The ids of the merged nodes whose value was dropped. */
+  def mergedIds: Set[String] = droppedValues.keySet
+}
+
+/**
  * A graph with source provenance tracking.
  *
  * Wraps a standard `Graph` with metadata about which documents contributed
@@ -87,12 +110,15 @@ case class ValidationResult(
  * @param sources All document sources that contributed to this graph
  * @param nodeSources Mapping of node ID to the set of source document IDs that contributed it
  * @param edgeSources Mapping of (source, target, relationship) to the set of source document IDs
+ * @param propertyConflicts Every property value [[EntityLinker.linkTracked]] dropped when merging nodes that disagreed,
+ *                          in the order the merges happened, accumulated across links of this graph (#3335)
  */
 case class SourceTrackedGraph(
   graph: Graph,
   sources: Seq[DocumentSource],
   nodeSources: Map[String, Set[String]],
-  edgeSources: Map[(String, String, String), Set[String]]
+  edgeSources: Map[(String, String, String), Set[String]],
+  propertyConflicts: List[PropertyConflict] = Nil
 ) {
 
   /**
@@ -125,7 +151,12 @@ case class SourceTrackedGraph(
 
     val updatedSources = if (sources.exists(_.id == source.id)) sources else sources :+ source
 
-    SourceTrackedGraph(mergedGraph, updatedSources, updatedNodeSources, updatedEdgeSources)
+    copy(
+      graph = mergedGraph,
+      sources = updatedSources,
+      nodeSources = updatedNodeSources,
+      edgeSources = updatedEdgeSources
+    )
   }
 
   /**
@@ -180,6 +211,15 @@ case class SourceTrackedGraph(
    */
   def withUpdatedEdgeSources(newEdgeSources: Map[(String, String, String), Set[String]]): SourceTrackedGraph =
     copy(edgeSources = newEdgeSources)
+
+  /**
+   * Returns a new SourceTrackedGraph with these property conflicts in place of the current ones.
+   *
+   * @param conflicts The replacement property conflicts
+   * @return A new SourceTrackedGraph with the given conflicts
+   */
+  def withPropertyConflicts(conflicts: List[PropertyConflict]): SourceTrackedGraph =
+    copy(propertyConflicts = conflicts)
 }
 
 object SourceTrackedGraph {

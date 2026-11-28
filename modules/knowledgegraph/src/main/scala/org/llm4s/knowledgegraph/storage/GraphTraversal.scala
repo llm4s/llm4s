@@ -51,6 +51,31 @@ private[knowledgegraph] object GraphTraversal {
       }
 
   /**
+   * The relationship type check every store applies to an edge it writes and to a filter's `relationshipType`: an
+   * empty or whitespace-only type is a `Left` (#3334). Neo4j cannot store an empty relationship type, and a blank one
+   * names nothing a reader could ask for, so no store accepts either.
+   */
+  def checkRelationshipType(relationship: String): Result[Unit] =
+    if (relationship.trim.isEmpty)
+      Left(
+        ProcessingError(
+          "graph-relationship-type",
+          s"A relationship type must not be empty or whitespace-only, got '$relationship'"
+        )
+      )
+    else Right(())
+
+  /**
+   * The checks every store applies to a [[GraphFilter]]: [[checkPropertyFilter]], and [[checkRelationshipType]] on a
+   * given `relationshipType` (#2970, #3334).
+   */
+  def checkFilter(filter: GraphFilter): Result[Unit] =
+    for {
+      _ <- checkPropertyFilter(filter)
+      _ <- filter.relationshipType.fold[Result[Unit]](Right(()))(checkRelationshipType)
+    } yield ()
+
+  /**
    * The half-specified property filter check every store applies: a `propertyKey` without a `propertyValue`, or the
    * reverse, is a `Left` rather than a filter that is silently ignored (#2970).
    */
@@ -80,5 +105,40 @@ private[knowledgegraph] object GraphTraversal {
     }
     val densestNodeId = graph.nodes.keys.toVector.sorted.maxByOption(id => degree.getOrElse(id, 0))
     GraphStats(nodeCount, edgeCount, avgDegree, densestNodeId)
+  }
+
+  /** [[GraphStore.schema]] needs room for at least one entry. */
+  def checkSchemaLimit(maxEntries: Int): Result[Unit] =
+    if (maxEntries >= 1) Right(())
+    else Left(ProcessingError("graph-schema", s"maxEntries must be at least 1, was $maxEntries"))
+
+  /**
+   * [[GraphStore.schema]] of a graph held in memory. The sample node of a label is its smallest id, and the example
+   * edge of a type the smallest (source, target) pair whose ends are both in the graph.
+   */
+  def schema(graph: org.llm4s.knowledgegraph.Graph, maxEntries: Int): GraphSchema = {
+    val byLabel   = graph.nodes.values.groupBy(_.label)
+    val allLabels = byLabel.keys.toVector.sorted
+    val labels    = allLabels.take(maxEntries)
+    val propertyKeys = labels.map { label =>
+      label -> byLabel(label).minBy(_.id).properties.keys.toVector.sorted.take(maxEntries)
+    }.toMap
+    val byType = graph.edges
+      .filter(e => graph.nodes.contains(e.source) && graph.nodes.contains(e.target))
+      .groupBy(_.relationship)
+    val allTypes = byType.keys.toVector.sorted
+    val types    = allTypes.take(maxEntries)
+    val patterns = types.map { relationship =>
+      val e = byType(relationship).minBy(e => (e.source, e.target))
+      EdgePattern(graph.nodes(e.source).label, relationship, graph.nodes(e.target).label)
+    }
+    GraphSchema(
+      labels,
+      types,
+      propertyKeys,
+      patterns,
+      labelsTruncated = allLabels.size > maxEntries,
+      relationshipTypesTruncated = allTypes.size > maxEntries
+    )
   }
 }

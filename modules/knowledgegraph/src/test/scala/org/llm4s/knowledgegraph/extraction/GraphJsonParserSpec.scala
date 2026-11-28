@@ -227,6 +227,19 @@ class GraphJsonParserSpec extends AnyFunSuite with Matchers {
     }
   }
 
+  test("an edge with an empty or whitespace-only relationship is dropped, the rest kept (#3334)") {
+    val json =
+      """{
+        |  "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+        |  "edges": [
+        |    {"source": "a", "target": "b", "relationship": ""},
+        |    {"source": "a", "target": "b", "relationship": "KNOWS"},
+        |    {"source": "b", "target": "a", "relationship": "  "}
+        |  ]
+        |}""".stripMargin
+    parsed(json).edges shouldBe List(Edge("a", "b", "KNOWS"))
+  }
+
   test("two nodes with the same id leave one node under that id and keep the edges") {
     val graph = parsed(
       """{"nodes": [{"id": "a", "label": "X"}, {"id": "a", "label": "Y"}, {"id": "b", "label": "Z"}],

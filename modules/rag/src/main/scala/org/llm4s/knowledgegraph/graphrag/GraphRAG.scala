@@ -10,6 +10,13 @@ import org.llm4s.vectorstore.HybridSearchResult
 
 import scala.collection.mutable
 
+/**
+ * GraphRAG settings.
+ *
+ * @param routeToHybrid Let `GraphRAG.route` choose Hybrid for a question that is not broad when the caller can run a
+ *                      vector search, as `RAG.queryWithGraphRAG` can. Off by default, because it adds a query
+ *                      embedding and a vector search to each such question (#3336).
+ */
 final case class GraphRAGConfig(
   maxCommunityLevels: Int = 3,
   communityIterations: Int = 8,
@@ -17,7 +24,8 @@ final case class GraphRAGConfig(
   globalTopCommunities: Int = 4,
   localTraversalDepth: Int = 2,
   hybridVectorWeight: Double = 0.6,
-  hybridGraphWeight: Double = 0.4
+  hybridGraphWeight: Double = 0.4,
+  routeToHybrid: Boolean = false
 ) {
   require(maxCommunityLevels >= 1, "maxCommunityLevels must be >= 1")
   require(communityIterations >= 1, "communityIterations must be >= 1")
@@ -231,18 +239,33 @@ final class GraphRAG(
   /**
    * Chooses Global or Local for a query from the graph alone: Global for a broad question ("overall", "themes",
    * "summarize", ...) or one that names no entity of the graph, Local when a whole word of the query matches a node.
-   * It never returns Hybrid, which needs vector results: [[answer]] runs Hybrid when it is given them, and
-   * `RAG.queryWithGraphRAGMode(question, GraphRAGMode.Hybrid)` runs it explicitly.
+   * It never returns Hybrid, which needs vector results; `route(query, vectorSearchAvailable = true)` may (#3336).
    */
-  def route(query: String): Result[GraphRAGMode] =
+  def route(query: String): Result[GraphRAGMode] = route(query, vectorSearchAvailable = false)
+
+  /**
+   * Chooses a mode for a query, as `route(query)` does, except that with
+   * `GraphRAGConfig.routeToHybrid` set and a vector search available it returns Hybrid for every question that is
+   * not broad, rather than Local or the Global fallback: Hybrid seeds from the vector results as well as the graph,
+   * so it can answer a question that names no node. Broad questions stay Global.
+   *
+   * Hybrid is opt-in because it adds a query embedding and a vector search to every such question (#3336). Without
+   * the setting, or with `vectorSearchAvailable = false`, this never returns Hybrid: [[answer]] runs Hybrid when it
+   * is given vector results, and `RAG.queryWithGraphRAGMode(question, GraphRAGMode.Hybrid)` runs it explicitly.
+   * `RAG.queryWithGraphRAG` passes `vectorSearchAvailable = true`.
+   *
+   * @param query The question
+   * @param vectorSearchAvailable Whether the caller can run a vector search for the question if Hybrid is chosen
+   */
+  def route(query: String, vectorSearchAvailable: Boolean): Result[GraphRAGMode] =
     loadBaseGraph().map { graph =>
       val broadIndicators =
         Set("overall", "themes", "theme", "across", "summarize", "summary", "landscape", "big picture")
       val q              = query.toLowerCase
       val hasBroadIntent = broadIndicators.exists(indicator => q.contains(indicator))
-      val hasEntities    = GraphRAG.findSeedNodes(query, graph).nonEmpty
       if (hasBroadIntent) GraphRAGMode.Global
-      else if (hasEntities) GraphRAGMode.Local
+      else if (config.routeToHybrid && vectorSearchAvailable) GraphRAGMode.Hybrid
+      else if (GraphRAG.findSeedNodes(query, graph).nonEmpty) GraphRAGMode.Local
       else GraphRAGMode.Global
     }
 

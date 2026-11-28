@@ -38,6 +38,30 @@ Elasticsearch and OpenSearch stores and the Redis and Valkey store are separate 
 - **[Caching](caching)** - Cache embeddings (exact) and model responses (semantic)
 - **[RAG Benchmark Results](../reference/rag-benchmark-results)** - The RAG benchmarking harness and the results it produced
 
+## Knowledge graphs (GraphRAG)
+
+With a graph store (`RAGConfig.withGraphStore`) and a model, `RAG.queryWithGraphRAG` answers from the graph in the
+mode `GraphRAG.route` picks: **Global** (community summaries) for a broad question ("overall", "themes",
+"summarize", ...) or one that names no node, **Local** (a traversal from the nodes it names) otherwise. By default it
+never picks **Hybrid**, which adds a query embedding and a vector search to the question; call
+`queryWithGraphRAGMode(question, GraphRAGMode.Hybrid)` to run Hybrid for one question, or opt in for all of them:
+
+```scala
+import org.llm4s.knowledgegraph.graphrag.GraphRAGConfig
+import org.llm4s.knowledgegraph.storage.InMemoryGraphStore
+import org.llm4s.rag.RAGConfig
+
+val graphStore = new InMemoryGraphStore() // or a JsonGraphStore, Neo4jGraphStore, ...
+val config = RAGConfig.default
+  .withGraphStore(graphStore)
+  .withGraphRAG(GraphRAGConfig(routeToHybrid = true)) // questions that are not broad run Hybrid
+```
+
+The graph question-answering pipeline (`GraphQAPipeline`, `GraphQueryTranslator`) describes the graph to the model from
+`GraphStore.schema`: at most 50 node labels, relationship types and property keys per label by default
+(`maxSchemaEntries`), saying when it cut a list, so the prompt stays bounded on a large graph. A store backed by a
+database overrides `schema` with bounded reads, as `Neo4jGraphStore` does; the default loads the graph.
+
 ## Data pipelines
 
 Calling a model from a batch or streaming job rather than a request handler:

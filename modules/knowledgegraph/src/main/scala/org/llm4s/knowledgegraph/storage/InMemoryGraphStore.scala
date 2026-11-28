@@ -38,21 +38,25 @@ class InMemoryGraphStore(initialGraph: Graph = Graph.empty) extends GraphStore {
   }
 
   override def upsertEdge(edge: Edge): Result[Unit] = {
-    val updated = atomicUpdate { graph =>
-      // CAS correctness: re-check node existence on every retry
-      if (!graph.hasNode(edge.source) || !graph.hasNode(edge.target)) {
-        Left(ProcessingError("validation", "source or target node does not exist"))
-      } else {
-        // Enforce upsert semantics: remove any existing edge with the same
-        // source, target, and relationship before adding the new edge
-        val updatedEdges = graph.edges.filterNot { e =>
-          e.source == edge.source &&
-          e.target == edge.target &&
-          e.relationship == edge.relationship
-        } :+ edge
-        Right(graph.copy(edges = updatedEdges))
-      }
-    }
+    val updated = GraphTraversal
+      .checkRelationshipType(edge.relationship)
+      .flatMap(_ =>
+        atomicUpdate { graph =>
+          // CAS correctness: re-check node existence on every retry
+          if (!graph.hasNode(edge.source) || !graph.hasNode(edge.target)) {
+            Left(ProcessingError("validation", "source or target node does not exist"))
+          } else {
+            // Enforce upsert semantics: remove any existing edge with the same
+            // source, target, and relationship before adding the new edge
+            val updatedEdges = graph.edges.filterNot { e =>
+              e.source == edge.source &&
+              e.target == edge.target &&
+              e.relationship == edge.relationship
+            } :+ edge
+            Right(graph.copy(edges = updatedEdges))
+          }
+        }
+      )
     updated.map(_ => ())
   }
 
@@ -80,7 +84,7 @@ class InMemoryGraphStore(initialGraph: Graph = Graph.empty) extends GraphStore {
     }
   }
 
-  override def query(filter: GraphFilter): Result[Graph] = GraphTraversal.checkPropertyFilter(filter).map { _ =>
+  override def query(filter: GraphFilter): Result[Graph] = GraphTraversal.checkFilter(filter).map { _ =>
     val graph = graphRef.get()
 
     // Apply label filter

@@ -376,6 +376,21 @@ gets a `Left`: have an administrator create `llm4s_id_unique` and `llm4s_label_i
 `Neo4jGraphStore`'s Scaladoc); the factories then find them and succeed. Code that relied on traversal order within a
 level should sort by its own key.
 
+## Graph stores refuse an empty or whitespace-only relationship type (#3334)
+
+`llm4s-knowledgegraph` and `llm4s-knowledgegraph-neo4j` are Experimental, and no signature changed.
+
+| Before (1.0.0) | After |
+|---|---|
+| `InMemoryGraphStore` and `JsonGraphStore` stored an edge with `relationship = ""` (or `" "`); `Neo4jGraphStore` refused `""` and stored `" "` | Every store's `upsertEdge` refuses an empty or whitespace-only type with a `Left`, and writes nothing |
+| `GraphFilter(relationshipType = Some(""))` matched the stored blank edges, or none on Neo4j | `query` returns a `Left` for an empty or whitespace-only `relationshipType` |
+| `JsonGraphStore.save` wrote a graph with such an edge | It is a `Left`, and the file is unchanged |
+| The extractors passed a model's blank `relationship` through, so `KnowledgeGraphGenerator.extract` could store it | The edge is dropped with a WARN line, and the rest of the graph is kept |
+
+A JSON file that already holds a blank-typed edge still loads; give the edge a type (or delete it with `deleteEdge`,
+which takes any type) before saving the graph back. Code that wrote a blank type to mean "related, kind unknown"
+should name that kind, such as `"RELATED_TO"`.
+
 ## `EntityLinker` merges transitively and keeps provenance; schema extraction enforces the schema (#2967, #2962, #2971)
 
 `llm4s-knowledgegraph` is Experimental.
@@ -399,6 +414,18 @@ level should sort by its own key.
 
 A disambiguation candidate now needs a non-blank `name` on both nodes. `ExtractionSchema.simple` matches its
 `properties` keys to type names ignoring case.
+
+## `EntityLinker` reports the property values a merge drops (#3335)
+
+`llm4s-knowledgegraph` is Experimental. When merged nodes disagree on a property, the canonical node's value still
+wins, and the merge is still logged at DEBUG. `linkTracked` (and so `MultiDocumentGraphBuilder`) now also appends a
+`PropertyConflict(canonicalId, key, keptValue, droppedValues)` per canonical node and key to
+`SourceTrackedGraph.propertyConflicts`, where `droppedValues` maps each merged node's id to the value it lost.
+Conflicts accumulate across links of one tracked graph.
+
+`SourceTrackedGraph` has a fifth field, `propertyConflicts` (default `Nil`), so constructing one with four arguments
+still compiles, but a four-binder pattern `case SourceTrackedGraph(g, s, n, e)` does not: add `_`, or read the
+fields by name. Two tracked graphs that differ only in their conflicts are no longer equal.
 
 ## Graph queries: robust translation, bounded execution, and QA context the question picks (#2973, #2974, #2975)
 
@@ -440,6 +467,20 @@ A disambiguation candidate now needs a non-blank `name` on both nodes. `Extracti
 decides Global, Local or Hybrid, and now says what it does. Call `queryWithGraphRAGMode(question, GraphRAGMode.Hybrid)`
 or `GraphRAG.answer(question, vectorResults)` for Hybrid. A query that relied on a short or common word matching a
 node (`"AI"` still matches; `"it"`, `"the"`, `"show"` do not) now seeds differently or routes to Global.
+
+## Graph schema prompts read `GraphStore.schema`; GraphRAG can route to Hybrid (#3336)
+
+`llm4s-knowledgegraph` and `llm4s-rag` are Beta. Nothing changes unless you opt in, but three signatures grew:
+
+| Before | After |
+|---|---|
+| `GraphQueryTranslator` (and so `GraphQAPipeline`) loaded the whole graph for every prompt to list its labels and relationship types, and listed them all | It calls the new `GraphStore.schema(maxEntries)`: at most `maxSchemaEntries` (default 50) labels, relationship types and property keys per label, with one edge pattern per type, and the prompt says when a list was cut. The total node and edge counts are no longer in the prompt |
+| `GraphStore` had no `schema` | `schema(maxEntries): Result[GraphSchema]` has a default built on `loadAll`, so your own store compiles unchanged; override it with bounded reads if `loadAll` is costly. `Neo4jGraphStore` overrides it |
+| `GraphRAGConfig` had seven fields | It gains `routeToHybrid` (default `false`): a positional pattern on `GraphRAGConfig(...)` needs one more `_` |
+| `GraphRAG.route(query)` | Still there; `route(query, vectorSearchAvailable)` is beside it, so `rag.route _` needs its type, as in `rag.route(_: String)` |
+
+With `GraphRAGConfig(routeToHybrid = true)`, `RAG.queryWithGraphRAG` runs Hybrid for every question that is not broad,
+which costs a query embedding and a vector search each; broad questions still go to Global.
 
 ## Memory stores embed what they store, and `PostgresMemoryStore` filters like `matches` (#3030, #3031)
 

@@ -375,6 +375,25 @@ abstract class GraphStoreContract extends AnyFunSuite with Matchers {
     ok(store.loadAll()).edges shouldBe empty
   }
 
+  // ─── #3334: an empty or whitespace-only relationship type is refused ─────────────────────
+
+  private val blankTypes = Seq("", " ", "\t", " \n ")
+
+  contract("Edge: an empty or whitespace-only relationship type is refused, and nothing is written") { store =>
+    ok(store.upsertNode(Node("1", "A")))
+    ok(store.upsertNode(Node("2", "B")))
+    blankTypes.foreach(t => store.upsertEdge(Edge("1", "2", t)) shouldBe a[Left[_, _]])
+    ok(store.loadAll()).edges shouldBe empty
+    ok(store.stats()).edgeCount shouldBe 0L
+  }
+
+  contract("Query: an empty or whitespace-only relationshipType filter is a Left") { store =>
+    ok(store.upsertNode(Node("1", "A")))
+    ok(store.upsertNode(Node("2", "B")))
+    ok(store.upsertEdge(Edge("1", "2", "KNOWS")))
+    blankTypes.foreach(t => store.query(GraphFilter(relationshipType = Some(t))) shouldBe a[Left[_, _]])
+  }
+
   contract("Edge: deleting an edge that does not exist is a Right, whatever its type") { store =>
     ok(store.upsertNode(Node("1", "A")))
     store.deleteEdge("1", "2", "WORKS FOR") shouldBe Right(())
@@ -457,6 +476,63 @@ abstract class GraphStoreContract extends AnyFunSuite with Matchers {
   }
 
   contract("Stats: an empty store")(store => ok(store.stats()) shouldBe GraphStats(0L, 0L, 0.0, None))
+
+  // schema(maxEntries): the labels and relationship types the store holds, without loading the graph (#3336)
+  contract("Schema: an empty store")(store => ok(store.schema(10)) shouldBe GraphSchema.empty)
+
+  contract("Schema: distinct labels and relationship types, sorted, with a pattern per type") { store =>
+    ok(store.upsertNode(Node("a", "Person", Map("name" -> ujson.Str("Alice"), "age" -> ujson.Num(30)))))
+    ok(store.upsertNode(Node("b", "Person", Map("name" -> ujson.Str("Bob"), "age" -> ujson.Num(40)))))
+    ok(store.upsertNode(Node("c", "Organization", Map("name" -> ujson.Str("Acme")))))
+    ok(store.upsertEdge(Edge("a", "b", "KNOWS")))
+    ok(store.upsertEdge(Edge("b", "a", "KNOWS")))
+    ok(store.upsertEdge(Edge("a", "c", "WORKS_FOR")))
+    val s = ok(store.schema(10))
+    s.nodeLabels shouldBe Seq("Organization", "Person")
+    s.relationshipTypes shouldBe Seq("KNOWS", "WORKS_FOR")
+    s.propertyKeys shouldBe Map("Organization" -> Seq("name"), "Person" -> Seq("age", "name"))
+    s.edgePatterns shouldBe Seq(
+      EdgePattern("Person", "KNOWS", "Person"),
+      EdgePattern("Person", "WORKS_FOR", "Organization")
+    )
+    s.labelsTruncated shouldBe false
+    s.relationshipTypesTruncated shouldBe false
+  }
+
+  contract("Schema: at most maxEntries labels, types and property keys, saying when it cut") { store =>
+    (0 until 4).foreach { i =>
+      ok(store.upsertNode(Node(s"n$i", s"L$i", (0 until 4).map(k => s"k$k" -> ujson.Str("v")).toMap)))
+    }
+    (0 until 3).foreach(i => ok(store.upsertEdge(Edge(s"n$i", s"n${i + 1}", s"R$i"))))
+    val cut = ok(store.schema(2))
+    cut.nodeLabels shouldBe Seq("L0", "L1")
+    cut.relationshipTypes shouldBe Seq("R0", "R1")
+    cut.propertyKeys shouldBe Map("L0" -> Seq("k0", "k1"), "L1" -> Seq("k0", "k1"))
+    cut.edgePatterns shouldBe Seq(EdgePattern("L0", "R0", "L1"), EdgePattern("L1", "R1", "L2"))
+    cut.labelsTruncated shouldBe true
+    cut.relationshipTypesTruncated shouldBe true
+
+    val exact = ok(store.schema(4))
+    exact.nodeLabels should have size 4
+    exact.relationshipTypes should have size 3
+    exact.labelsTruncated shouldBe false
+    exact.relationshipTypesTruncated shouldBe false
+  }
+
+  contract("Schema: a deleted node's label and a deleted edge's type are no longer listed") { store =>
+    ok(store.upsertNode(Node("1", "Person")))
+    ok(store.upsertNode(Node("2", "Robot")))
+    ok(store.upsertEdge(Edge("1", "2", "BUILT")))
+    ok(store.upsertEdge(Edge("1", "1", "SELF")))
+    ok(store.deleteEdge("1", "2", "BUILT"))
+    ok(store.schema(10)).relationshipTypes shouldBe Seq("SELF")
+    ok(store.deleteNode("2"))
+    val s = ok(store.schema(10))
+    s.nodeLabels shouldBe Seq("Person")
+    s.edgePatterns shouldBe Seq(EdgePattern("Person", "SELF", "Person"))
+  }
+
+  contract("Schema: maxEntries below 1 is a Left")(store => store.schema(0) shouldBe a[Left[_, _]])
 
   contract("Query: any property key a node is written with can be filtered on") { store =>
     val keys = Seq("first-name", "first name", "na`me", "\u540d\u524d", "x) OR true //")

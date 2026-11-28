@@ -966,6 +966,28 @@ class RAGWithMocksSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach
     result.toOption.get.communityIds should not be empty
   }
 
+  "RAG.queryWithGraphRAG" should "route a specific question to Hybrid only with routeToHybrid (#3336)" in {
+    def ragWith(routeToHybrid: Boolean) = {
+      val config = RAGConfig.default
+        .withGraphStore(createSeededGraphStore())
+        .withGraphRAG(GraphRAGConfig(localTraversalDepth = 1, routeToHybrid = routeToHybrid))
+      mockLLMClient.responseOverride = Some("routed answer")
+      val rag = createMockRAG(withLLM = true, config = config).toOption.get
+      rag.ingestText("Alice works with Bob at Acme Corp.", "doc1").isRight shouldBe true
+      mockEmbeddingProvider.reset()
+      rag
+    }
+
+    val default = ragWith(routeToHybrid = false).queryWithGraphRAG("What does Alice do?")
+    default.toOption.get.mode shouldBe GraphRAGMode.Local
+    mockEmbeddingProvider.embedCalls shouldBe 0
+
+    val optedIn = ragWith(routeToHybrid = true).queryWithGraphRAG("What does Alice do?")
+    optedIn.toOption.get.mode shouldBe GraphRAGMode.Hybrid
+    optedIn.toOption.get.answer shouldBe "routed answer"
+    mockEmbeddingProvider.embedCalls should be > 0
+  }
+
   // ==========================================================================
   // Configuration Tests
   // ==========================================================================

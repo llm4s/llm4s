@@ -645,6 +645,18 @@ class JsonGraphStoreSpec extends AnyFunSuite with Matchers {
     new JsonGraphStore(path).loadAll().map(_.nodes.keySet) shouldBe Right(Set("a"))
   }
 
+  test("save refuses a graph with an edge whose relationship type is blank, as upsertEdge does (#3334)") {
+    val path  = createTempJsonPath()
+    val store = new JsonGraphStore(path)
+    store.upsertNode(Node("a", "A")) shouldBe Right(())
+    val before = Files.readAllBytes(path)
+
+    val nodes = Map("a" -> Node("a", "A"), "b" -> Node("b", "B"))
+    store.save(Graph(nodes, List(Edge("a", "b", " ")))).isLeft shouldBe true
+    Files.readAllBytes(path) shouldBe before
+    store.loadAll().map(_.nodes.keySet) shouldBe Right(Set("a"))
+  }
+
   test("load re-reads the file and refreshes what the store serves") {
     val path  = createTempJsonPath()
     val store = new JsonGraphStore(path)

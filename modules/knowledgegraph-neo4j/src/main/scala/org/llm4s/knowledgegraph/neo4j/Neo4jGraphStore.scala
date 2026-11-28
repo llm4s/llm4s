@@ -25,8 +25,8 @@ import scala.util.{ Try, Using }
  * `llm4s_json` property. Property keys starting with `llm4s_` are reserved for the store: an `upsertNode` or
  * `upsertEdge` that uses one is a `Left` (#2969).
  *
- * Relationship types and property keys may be any non-empty string, as in the other stores, except that a
- * relationship type with a backslash is refused: a relationship type is written backtick-quoted, and a property key is
+ * Relationship types may be any string that is not empty or whitespace-only, and property keys any non-empty string,
+ * as in the other stores, except that a relationship type with a backslash is refused: a relationship type is written backtick-quoted, and a property key is
  * passed as a parameter (#2970). The factories create the schema, and return a `Left` when they cannot (a user
  * without schema rights needs an administrator to run these once):
  * {{{
@@ -350,6 +350,72 @@ final class Neo4jGraphStore private (
       }
     }
 
+  /**
+   * Bounded reads, never the whole graph (#3336): the distinct `llm4s_label` values (served by `llm4s_label_index`),
+   * one node per listed label, and, for the relationship types `db.relationshipTypes()` names in sorted order, one
+   * relationship of each type between two `:LLM4S` nodes until `maxEntries + 1` are found. A type no `:LLM4S` pair
+   * uses (another application's, or one whose relationships were deleted) is skipped, as is one with a backslash,
+   * which this store never writes.
+   */
+  override def schema(maxEntries: Int): Result[GraphSchema] =
+    GraphTraversal.checkSchemaLimit(maxEntries).flatMap { _ =>
+      withSession { session =>
+        session.executeRead { tx =>
+          val labelParams = new java.util.HashMap[String, AnyRef]()
+          labelParams.put("limit", java.lang.Long.valueOf(maxEntries + 1L))
+          val allLabels = tx
+            .run("MATCH (n:LLM4S) RETURN DISTINCT n.llm4s_label AS label ORDER BY label LIMIT $limit", labelParams)
+            .list()
+            .asScala
+            .map(_.get("label").asString())
+            .toVector
+          val labels = allLabels.take(maxEntries)
+          val propertyKeys = labels.map { label =>
+            val params = new java.util.HashMap[String, AnyRef]()
+            params.put("label", label)
+            val rs = tx.run("MATCH (n:LLM4S) WHERE n.llm4s_label = $label RETURN n LIMIT 1", params)
+            val keys =
+              if (rs.hasNext) recordToNode(rs.next().get("n").asNode()).properties.keys.toVector.sorted.take(maxEntries)
+              else Vector.empty
+            label -> keys
+          }.toMap
+
+          val candidateTypes = tx
+            .run("CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType ORDER BY relationshipType")
+            .list()
+            .asScala
+            .map(_.get("relationshipType").asString())
+            .filter(t => t.nonEmpty && !t.contains('\\'))
+            .toVector
+          val found = candidateTypes.iterator
+            .flatMap { relType =>
+              val rs = tx.run(
+                s"MATCH (a:LLM4S)-[:${Neo4jGraphStore.quote(relType)}]->(b:LLM4S) " +
+                  "RETURN a.llm4s_label AS source, b.llm4s_label AS target LIMIT 1"
+              )
+              if (rs.hasNext) {
+                val rec = rs.next()
+                Some(EdgePattern(rec.get("source").asString(), relType, rec.get("target").asString()))
+              } else None
+            }
+            .take(maxEntries + 1)
+            .toVector
+          val patterns = found.take(maxEntries)
+
+          Right(
+            GraphSchema(
+              nodeLabels = labels,
+              relationshipTypes = patterns.map(_.relationship),
+              propertyKeys = propertyKeys,
+              edgePatterns = patterns,
+              labelsTruncated = allLabels.size > maxEntries,
+              relationshipTypesTruncated = found.size > maxEntries
+            )
+          )
+        }
+      }
+    }
+
   /** Closes the driver if this store owns it. */
   override def close(): Unit =
     if (ownsDriver) driver.close()
@@ -454,24 +520,25 @@ final class Neo4jGraphStore private (
     Neo4jProperties.decode(rel.asMap())
 
   /**
-   * A relationship type upsertEdge can write: any non-empty string without a backslash. Cypher reads a `\u0060` in a
+   * A relationship type upsertEdge can write: any string that is not blank (the check every store applies, #3334) and
+   * has no backslash. Cypher reads a `\u0060` in a
    * quoted name as a backtick before it parses the name, so a backslash could end the quoting; it is refused rather
    * than escaped.
    */
   private def validateRelType(relType: String): Result[String] =
-    if (relType.isEmpty)
-      Left(ProcessingError("neo4j-store", "A relationship type must not be empty: Neo4j cannot store one"))
-    else if (relType.contains('\\'))
-      Left(
-        ProcessingError(
-          "neo4j-store",
-          s"Relationship type '$relType' contains a backslash, which Neo4jGraphStore refuses"
+    GraphTraversal.checkRelationshipType(relType).flatMap { _ =>
+      if (relType.contains('\\'))
+        Left(
+          ProcessingError(
+            "neo4j-store",
+            s"Relationship type '$relType' contains a backslash, which Neo4jGraphStore refuses"
+          )
         )
-      )
-    else Right(relType)
+      else Right(relType)
+    }
 
   private def buildWhereClause(filter: GraphFilter): Result[(List[String], java.util.Map[String, AnyRef])] =
-    GraphTraversal.checkPropertyFilter(filter).map { _ =>
+    GraphTraversal.checkFilter(filter).map { _ =>
       val clauses = scala.collection.mutable.ListBuffer.empty[String]
       val params  = new java.util.HashMap[String, AnyRef]()
 
