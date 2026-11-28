@@ -71,9 +71,10 @@ object ApiKeyProvider:
    * Why `key` cannot be sent in an HTTP header, or `None`. A line break, a control character other than a tab, or
    * a character above U+00FF is refused by every HTTP client llm4s sends through (the JDK `HttpClient` and the
    * OkHttp client of the OpenAI and Anthropic SDKs), on every request and with an error that names no key source,
-   * so each key source refuses it when it reads the key (#3109). A tab and a Latin-1 character (U+0080 to U+00FF)
-   * are left alone: the JDK client sends them. The reason names the kind of character and its position in the
-   * trimmed key, never the key.
+   * so it is refused where the key is read (#3109): by `ApiKeyProvider.file`, the Vault and AWS Secrets Manager
+   * providers, a configured `apiKey` or `llm4s.credentials` key (#3116), and the Vault token and AWS credentials
+   * (#3115). A tab and a Latin-1 character (U+0080 to U+00FF) are left alone: the JDK client sends them. The reason
+   * names the kind of character and its position in the trimmed key, never the key.
    */
   private[llm4s] def keyFault(key: String): Option[String] =
     // A line break in a header value would be refused by the HTTP client, or split the header.

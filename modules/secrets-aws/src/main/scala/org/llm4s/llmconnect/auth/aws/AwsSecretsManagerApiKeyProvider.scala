@@ -39,7 +39,7 @@ import scala.util.Try
  *               AwsSecretsManagerSettings("eu-west-1", AwsCredentials(accessKeyId, Secret(secretAccessKey)), "llm4s/openai")
  *                 .withField("apiKey")
  *             )
- *   config <- Llm4sConfig.provider(ProviderName("openai-main")).flatMap(_.withApiKeyProvider(keys))
+ *   config <- Llm4sConfig.provider(ProviderName("openai-main"), keys)
  *   client <- LLMConnect.getClient(config)
  * yield client
  * }}}
@@ -123,10 +123,13 @@ final class AwsSecretsManagerApiKeyProvider private (
         // Without a field the whole string is sent as the key: a JSON object (the console's key/value secret) would
         // leak its sibling fields to the vendor. Only the key names are reported, never a value.
         val objectKeys =
-          if settings.field.isEmpty then Try(ujson.read(ApiKeyProvider.keyText(secret))).toOption.flatMap(_.objOpt).map(_.value.keys.toSeq)
+          if settings.field.isEmpty then
+            Try(ujson.read(ApiKeyProvider.keyText(secret))).toOption.flatMap(_.objOpt).map(_.value.keys.toSeq)
           else None
         settings.field
-          .fold(Option(secret))(field => Try(ujson.read(ApiKeyProvider.keyText(secret))(field)).toOption.flatMap(_.strOpt))
+          .fold(Option(secret))(field =>
+            Try(ujson.read(ApiKeyProvider.keyText(secret))(field)).toOption.flatMap(_.strOpt)
+          )
           .map(ApiKeyProvider.keyText)
           .filter(_.nonEmpty)
           .toRight(failure(settings.field.fold("has a blank SecretString")(f => s"has no non-blank string field '$f'")))
@@ -224,19 +227,30 @@ object AwsSecretsManagerApiKeyProvider:
       .validated(settings)
       .map(valid => new AwsSecretsManagerApiKeyProvider(valid, httpClient, ownsClient = false, clock))
 
-  /** Refuses credentials with a blank part or a line break, naming the part but never its value. */
+  /**
+   * Refuses credentials with a blank part, a line break, a control character other than a tab or a character above
+   * U+00FF, naming the part but never its value, and drops a leading byte-order mark from each part (#3115). A part
+   * that changes is rewrapped as a [[Secret.token]], so a rotated credential is not kept registered for good.
+   */
   private def validCredentials(credentials: AwsCredentials): Result[AwsCredentials] =
-    def blank(s: Secret)      = Option(s).forall(_.reveal.trim.isEmpty)
-    def multiLine(s: Secret)  = s.reveal.exists(c => c == '\n' || c == '\r')
     def invalid(what: String) = Left(ConfigurationError(s"AWS credentials: $what"))
+    def part(name: String, s: Secret): Result[Secret] =
+      val text = ApiKeyProvider.keyText(Option(s).map(_.reveal).getOrElse(""))
+      if text.isEmpty then invalid(s"$name is blank")
+      else
+        ApiKeyProvider.keyFault(text) match
+          case Some(reason)             => invalid(s"$name $reason")
+          case None if text == s.reveal => Right(s)
+          case None                     => Right(Secret.token(text))
     Option(credentials) match
       case None => invalid("none were given")
       case Some(c) =>
-        val id = Option(c.accessKeyId).getOrElse("").trim
+        val id = ApiKeyProvider.keyText(Option(c.accessKeyId).getOrElse(""))
         if id.isEmpty then invalid("accessKeyId is blank")
         else if id.exists(_.isWhitespace) then invalid("accessKeyId holds whitespace")
-        else if blank(c.secretAccessKey) then invalid("secretAccessKey is blank")
-        else if multiLine(c.secretAccessKey) then invalid("secretAccessKey holds more than one line")
-        else if c.sessionToken.exists(blank) then invalid("sessionToken is blank")
-        else if c.sessionToken.exists(multiLine) then invalid("sessionToken holds more than one line")
-        else Right(AwsCredentials(id, c.secretAccessKey).withSessionToken(c.sessionToken))
+        else
+          for
+            _      <- ApiKeyProvider.keyFault(id).fold[Result[Unit]](Right(()))(r => invalid(s"accessKeyId $r"))
+            secret <- part("secretAccessKey", c.secretAccessKey)
+            token <- c.sessionToken.fold[Result[Option[Secret]]](Right(None))(t => part("sessionToken", t).map(Some(_)))
+          yield AwsCredentials(id, secret).withSessionToken(token)

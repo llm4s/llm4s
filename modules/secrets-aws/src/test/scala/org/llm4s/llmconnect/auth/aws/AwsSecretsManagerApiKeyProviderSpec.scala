@@ -475,6 +475,16 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     key(provider(settings("llm4s/bom"))) shouldBe "sk-aws-bom-key"
   }
 
+  it should "read a BOM-prefixed JSON SecretString as JSON: refused without a field, its field used with one" in {
+    val json = "\uFEFF" + """{"apiKey":"sk-bom-json-key-value","dbPassword":"db-pass-value"}"""
+    replies.put("llm4s/bomjson", 200 -> secretString(json))
+    val e = error(provider(settings("llm4s/bomjson")))
+    e shouldBe a[ConfigurationError]
+    e.message should include("withField")
+    assertNoSecrets(e, "sk-bom-json-key-value", "db-pass-value")
+    key(provider(settings("llm4s/bomjson").withField("apiKey"))) shouldBe "sk-bom-json-key-value"
+  }
+
   it should "refuse a key holding a control character or one above U+00FF, naming the kind, without the key (#3109)" in {
     val cases = Seq(
       "esc"      -> secretString("sk-esc\u001bsecret-value") -> "a control character at position 7",
@@ -507,6 +517,16 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
       (() => Right(AwsCredentials(AccessKeyId, null)))                           -> "secretAccessKey is blank",
       (() => Right(AwsCredentials(AccessKeyId, Secret(s"$SecretAccessKey\nx")))) -> "more than one line",
       (() => Right(credentials.withSessionToken(Secret(" "))))                   -> "sessionToken is blank",
+      (() => Right(AwsCredentials("AKIA\u0000X", Secret(SecretAccessKey)))) -> "accessKeyId holds a control character",
+      (
+        () => Right(AwsCredentials(AccessKeyId, Secret(s"ab\u0001$SecretAccessKey")))
+      ) -> "secretAccessKey holds a control character",
+      (
+        () => Right(AwsCredentials(AccessKeyId, Secret(s"$SecretAccessKey\u2028")))
+      ) -> "secretAccessKey holds a character above U+00FF",
+      (
+        () => Right(credentials.withSessionToken(Secret("tok\u0000en-value")))
+      ) -> "sessionToken holds a control character",
       (() => Right(credentials.withSessionToken(Secret(s"$SessionToken\r\nx")))) -> "sessionToken holds",
       (() => Left(ConfigurationError("no instance profile")))                    -> "no instance profile",
       (() => throw new IllegalStateException(s"leaked $SecretAccessKey"))        -> "could not be obtained"

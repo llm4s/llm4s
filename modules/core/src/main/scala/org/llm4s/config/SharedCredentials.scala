@@ -74,7 +74,8 @@ final private[llm4s] case class SharedCredentials(
           case Some(entry) =>
             entry.flatMap {
               case SharedCredentials.Entry.Key(key) =>
-                Right(Some(SharedCredentials.Resolved(key, SharedCredentials.apiKeyPath(id))))
+                val path = SharedCredentials.apiKeyPath(id)
+                SharedCredentials.checked(key, path, apiKeyEnv).map(k => Some(SharedCredentials.Resolved(k, path)))
               case SharedCredentials.Entry.File(file) =>
                 SharedCredentials.fromFile(file, SharedCredentials.apiKeyFilePath(id)).map(Some(_))
               case SharedCredentials.Entry.Both(entryPath) =>
@@ -103,7 +104,7 @@ final private[llm4s] case class SharedCredentials(
     apiKeyEnv: Seq[String] = Seq.empty
   ): Result[Option[SharedCredentials.Resolved]] =
     val ownFilePath = SharedCredentials.siblingFilePath(ownPath)
-    (own.map(_.trim).filter(_.nonEmpty), ownFile) match
+    (own.map(ApiKeyProvider.keyText).filter(_.nonEmpty), ownFile) match
       case (Some(_), Some(_)) =>
         Left(
           ConfigurationError(
@@ -112,7 +113,10 @@ final private[llm4s] case class SharedCredentials(
             List("apiKeyFile")
           )
         )
-      case (Some(key), None)  => Right(Some(SharedCredentials.Resolved(Secret(key), ownPath)))
+      case (Some(key), None) =>
+        SharedCredentials
+          .checked(Secret(key), ownPath, Seq.empty)
+          .map(k => Some(SharedCredentials.Resolved(k, ownPath)))
       case (None, Some(file)) => SharedCredentials.fromFile(file, ownFilePath).map(Some(_))
       case (None, None)       => apiKey(id, apiKeyEnv)
 
@@ -154,6 +158,19 @@ private[llm4s] object SharedCredentials:
       .left
       .map(error => ConfigurationError(s"$configPath: ${error.message}", List("apiKeyFile")))
       .map(key => Resolved(Secret(key.asKey), s"file $file ($configPath)", Some(file)))
+
+  /**
+   * `key`, already passed through `ApiKeyProvider.keyText` (so without a leading byte-order mark), or refused with a `ConfigurationError` naming
+   * `path` (and `apiKeyEnv`, the variables bound to it) when it holds a character no HTTP header can carry, as a key
+   * file's is (#3116). Never the value. Called when a client resolves its key, so only the section being loaded is
+   * checked.
+   */
+  private def checked(key: Secret, path: String, apiKeyEnv: Seq[String]): Result[Secret] =
+    ApiKeyProvider.keyFault(key.reveal) match
+      case Some(reason) =>
+        val variable = if apiKeyEnv.isEmpty then "" else s" (bound to ${apiKeyEnv.mkString(" or ")})"
+        Left(ConfigurationError(s"$path$variable $reason"))
+      case None => Right(key)
 
   /**
    * The error for a shared entry that sets both `apiKey` and `apiKeyFile`. `apiKey` is usually bound to the
@@ -267,7 +284,7 @@ private[llm4s] object SharedCredentials:
                 entryCursor <- objCursor.atKey(key).flatMap(_.asObjectCursor)
                 apiKey      <- optional(entryCursor, "apiKey")
                 apiKeyFile  <- optional(entryCursor, "apiKeyFile")
-              yield (apiKey.map(_.trim).filter(_.nonEmpty), apiKeyFile)
+              yield (apiKey.map(ApiKeyProvider.keyText).filter(_.nonEmpty), apiKeyFile)
 
             val entry: Result[Option[Entry]] =
               read.left
