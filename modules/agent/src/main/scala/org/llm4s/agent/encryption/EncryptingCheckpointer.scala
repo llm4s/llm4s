@@ -235,7 +235,7 @@ final class EncryptingCheckpointer private (
    */
   def scanKeys(after: Option[ThreadId], batchSize: Int = SweepPolicy.DefaultBatchSize): Result[KeyScanPage] =
     listed(after, batchSize).map { (page, next) =>
-      val found = page.map(t => t -> rowsOf(t).flatMap(_.fold(Right(KeyInventory.empty))(inventoryOf(t, _))))
+      val found = page.map(t => t -> rowsOf(t).flatMap(inventoryOf(t, _)))
       KeyScanPage(
         page.size,
         found.collect { case (_, Right(inventory)) => inventory }.foldLeft(KeyInventory.empty)(_ ++ _),
@@ -260,7 +260,9 @@ final class EncryptingCheckpointer private (
    *
    * A call visits at most `policy.batchSize` threads for about `policy.budget`, finishing the thread it is in, and
    * hands back the cursor to call again with until it is `None`. Then run [[scanKeys]] over the store: a retired key
-   * is droppable once it counts nothing under it and nothing failed. Needs every key the store's values name.
+   * is droppable once it counts nothing under it and nothing failed - and once every entry of an
+   * [[EncryptingRunQueue]] over the same keys submitted before the rotation has closed, for neither visits the queue.
+   * Needs every key the store's values name.
    */
   def rewrap(after: Option[ThreadId], policy: RewrapPolicy = RewrapPolicy()): Result[RewrapPage] =
     listed(after, policy.batchSize).flatMap { (page, next) =>
@@ -290,17 +292,19 @@ final class EncryptingCheckpointer private (
       cancelled.toLeft(RewrapPage(examined, rewrapped, rows, busy.result(), failed.result(), cursor))
     }
 
-  /** Everything of a thread that holds a sealed value, as the store holds it; `None` for a thread with no checkpoint. */
-  private def rowsOf(threadId: ThreadId): Result[Option[Rows]] =
-    inner.latest(threadId).flatMap {
-      case None => Right(None)
-      case Some(latest) =>
-        for
-          history <- wholeHistory(threadId, None, Vector.empty)
-          effects <- inner.effectRecords(threadId)
-          events  <- customEvents(threadId, 0L, Vector.empty)
-        yield Some(Rows(latest, history, effects, events))
-    }
+  /**
+   * Everything of a thread that holds a sealed value, as the store holds it - also of a thread with no checkpoint,
+   * whose commits of effect records or custom events alone are sealed as well.
+   */
+  private def rowsOf(threadId: ThreadId): Result[Rows] =
+    for
+      latest <- inner.latest(threadId)
+      history <- latest.fold[Result[Vector[Checkpoint]]](Right(Vector.empty))(_ =>
+        wholeHistory(threadId, None, Vector.empty)
+      )
+      effects <- inner.effectRecords(threadId)
+      events  <- customEvents(threadId, 0L, Vector.empty)
+    yield Rows(latest, history, effects, events)
 
   @scala.annotation.tailrec
   private def wholeHistory(
@@ -328,7 +332,7 @@ final class EncryptingCheckpointer private (
     val counted = Counted(threadId)
     for
       _ <- traverse(rows.history)(checkpointed(counted, _, sealing = false))
-      _ <- traverse(rows.latest.pendingWrites)(written(counted, _))
+      _ <- traverse(rows.pendingWrites)(written(counted, _))
       _ <- traverse(rows.effects)(effected(counted, _))
       _ <- traverse(rows.events)(record(counted, _))
     yield counted.inventory
@@ -350,13 +354,13 @@ final class EncryptingCheckpointer private (
         if fresh then Right(None)
         else through(open, item, false).flatMap(through(sealer(key), _, true)).map(Some(_))
       }
-    val tenant = rows.latest.checkpoint.tenantId
+    val tenant = rows.tenant
     for
       threadKey <- keyOf(tenant)
       checkpoints <- traverse(rows.history)(c =>
         keyOf(c.tenantId).flatMap(resealed(_, c)((codec, c0, sealing) => checkpointed(codec, c0, sealing)))
       )
-      writes <- traverse(rows.latest.pendingWrites)(w =>
+      writes <- traverse(rows.pendingWrites)(w =>
         resealed(threadKey, w)((codec, w0, _) => written(codec, w0)).map(_.toRight(w))
       )
       effects <- traverse(rows.effects)(e => resealed(threadKey, e)((codec, e0, _) => effected(codec, e0)))
@@ -370,52 +374,48 @@ final class EncryptingCheckpointer private (
 
   /** Rewraps one thread under a claim of its own, page by page, renewing the claim between them. */
   private def rewrapThread(threadId: ThreadId, policy: RewrapPolicy): Result[Rewrapped] =
-    rowsOf(threadId).flatMap {
-      case None => Right(Rewrapped.Clean)
-      case Some(rows) =>
-        planned(threadId, rows).flatMap { plan =>
-          if plan.isEmpty then Right(Rewrapped.Clean)
-          else
-            val tenant  = rows.latest.checkpoint.tenantId.map(TenantId(_))
-            val request = ClaimRequest(RunId(s"llm4s-rewrap-${java.util.UUID.randomUUID()}"), tenant, policy.claimTtl)
-            inner.claim(threadId, request) match
-              case Left(_: GraphError.ThreadBusy) => Right(Rewrapped.Busy)
-              case Left(error)                    => Left(error)
-              case Right(claim) =>
-                val token = claim.token
-                // read again under the claim: nothing changes the thread from here but this rewrap, and prune
-                val written = rowsOf(threadId).flatMap {
-                  case None => Right(Rewrapped.Clean)
-                  case Some(held) =>
-                    planned(threadId, held).flatMap { plan =>
-                      val first = StoredRewrite(
-                        plan.checkpoints.take(RowsPerCall),
-                        plan.pendingWrites,
-                        plan.effects,
-                        plan.events.take(RowsPerCall)
-                      )
-                      val rest = (plan.checkpoints
-                        .drop(RowsPerCall)
-                        .grouped(RowsPerCall)
-                        .map(cs => StoredRewrite(checkpoints = cs)) ++
-                        plan.events
-                          .drop(RowsPerCall)
-                          .grouped(RowsPerCall)
-                          .map(es => StoredRewrite(events = es))).toVector
-                      val steps = (first +: rest).filterNot(_.isEmpty)
-                      traverse(steps.zipWithIndex) { (step, i) =>
-                        (if i == 0 then Right(()) else inner.renew(threadId, token, policy.claimTtl).map(_ => ()))
-                          .flatMap(_ => inner.rewrite(threadId, token, step))
-                      }.map(_ =>
-                        val rows = plan.checkpoints.size + plan.pendingWrites.fold(0)(_.size) + plan.effects.size +
-                          plan.events.size
-                        if rows == 0 then Rewrapped.Clean else Rewrapped.Resealed(rows.toLong)
-                      )
-                    }
+    rowsOf(threadId).flatMap { rows =>
+      planned(threadId, rows).flatMap { plan =>
+        if plan.isEmpty then Right(Rewrapped.Clean)
+        else
+          val tenant  = rows.tenant.map(TenantId(_))
+          val request = ClaimRequest(RunId(s"llm4s-rewrap-${java.util.UUID.randomUUID()}"), tenant, policy.claimTtl)
+          inner.claim(threadId, request) match
+            case Left(_: GraphError.ThreadBusy) => Right(Rewrapped.Busy)
+            case Left(error)                    => Left(error)
+            case Right(claim) =>
+              val token = claim.token
+              // read again under the claim: nothing changes the thread from here but this rewrap, and prune
+              val written = rowsOf(threadId).flatMap { held =>
+                planned(threadId, held).flatMap { plan =>
+                  val first = StoredRewrite(
+                    plan.checkpoints.take(RowsPerCall),
+                    plan.pendingWrites,
+                    plan.effects,
+                    plan.events.take(RowsPerCall)
+                  )
+                  val rest = (plan.checkpoints
+                    .drop(RowsPerCall)
+                    .grouped(RowsPerCall)
+                    .map(cs => StoredRewrite(checkpoints = cs)) ++
+                    plan.events
+                      .drop(RowsPerCall)
+                      .grouped(RowsPerCall)
+                      .map(es => StoredRewrite(events = es))).toVector
+                  val steps = (first +: rest).filterNot(_.isEmpty)
+                  traverse(steps.zipWithIndex) { (step, i) =>
+                    (if i == 0 then Right(()) else inner.renew(threadId, token, policy.claimTtl).map(_ => ()))
+                      .flatMap(_ => inner.rewrite(threadId, token, step))
+                  }.map(_ =>
+                    val rows = plan.checkpoints.size + plan.pendingWrites.fold(0)(_.size) + plan.effects.size +
+                      plan.events.size
+                    if rows == 0 then Rewrapped.Clean else Rewrapped.Resealed(rows.toLong)
+                  )
                 }
-                val released = inner.release(threadId, token)
-                written.flatMap(outcome => released.map(_ => outcome))
-        }
+              }
+              val released = inner.release(threadId, token)
+              written.flatMap(outcome => released.map(_ => outcome))
+      }
     }
 
   /** The ids of one page of the store's threads, in its sweep order, and the cursor of the next. */
@@ -444,12 +444,16 @@ object EncryptingCheckpointer:
   /** The most rows - checkpoints, or events - a rewrap reads or rewrites in one call to the store. */
   private val RowsPerCall = 100
 
+  /** A thread's sealed rows; `latest` is `None` for a thread whose commits held only effect records or events. */
   final private case class Rows(
-    latest: StoredCheckpoint,
+    latest: Option[StoredCheckpoint],
     history: Vector[Checkpoint],
     effects: Vector[EffectRecord],
     events: Vector[EventRecord]
-  )
+  ):
+    /** Whose the thread is, as a commit with no checkpoint is keyed: its latest checkpoint's tenant, else none. */
+    def tenant: Option[String]              = latest.flatMap(_.checkpoint.tenantId)
+    def pendingWrites: Vector[PendingWrite] = latest.fold(Vector.empty[PendingWrite])(_.pendingWrites)
 
   private enum Rewrapped:
     case Clean, Busy

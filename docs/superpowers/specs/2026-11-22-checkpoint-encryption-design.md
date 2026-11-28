@@ -168,7 +168,12 @@ trait EncryptionKeySource:
   `CheckpointerContract` checks them and `KeyRotationContract` the procedure: rotate, rewrap, scan, drop the key, and
   the threads still read, recover and resume. A retired key, and `plaintextReads` after switching encryption on over
   a store, can go once a full scan after the last rewrap pass counts nothing under it and lists no failed thread. The
-  envelope format does not change (`EnvelopeFormatPinSpec`).
+  envelope format does not change (`EnvelopeFormatPinSpec`). A thread with no checkpoint - its commits held only
+  effect records or custom events - is scanned and rewrapped too, keyed as its commits were, by no tenant.
+  `EncryptingRunQueue`'s open entries are neither scanned nor rewrapped: the queue lists open entries only by tenant
+  and thread, so nothing can enumerate them store-wide, and an entry is short-lived. The procedure waits instead
+  until every entry submitted before the rotation has closed (`allDepths`), since an open one fails `take` with
+  `UnknownKey` once its key is gone.
 - **Per tenant**: a commit is sealed with the key of its checkpoint's tenant; a commit with no checkpoint (a pending
   write, an effect, an event) with the key of the thread's latest checkpoint's tenant, read once per claim
   (`Checkpointer.owner`) and remembered. Reads choose the key by the id in the envelope, so `key` is not

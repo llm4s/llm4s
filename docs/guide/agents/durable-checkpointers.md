@@ -1030,12 +1030,14 @@ val rotated = EncryptingCheckpointer(store, StaticKeySource(december).withRetire
         case None       => Right(all -> unread)
         case Some(next) => scanFrom(Some(next), all, unread)
 
-// 4. drop `november` - and plaintextReads - only once the scan counts nothing else and read every thread
+// 4. drain the run queue: every entry submitted before the rotation closed (see below)
+// 5. drop `november` - and plaintextReads - only once the scan counts nothing else and read every thread
 val droppable = scanFrom(None, KeyInventory.empty, 0).map((found, unread) => unread == 0 && found.onlyUnder(Set(december.id)))
 ```
 
   - `rewrap` re-seals, in place, each checkpoint of every thread's history, the latest one's pending writes, its
-    effect records and its custom events: ids, sequence numbers and commit times stay as they were, and every value
+    effect records and its custom events - also of a thread with no checkpoint, whose commits held only effect
+    records or events: ids, sequence numbers and commit times stay as they were, and every value
     opens to what it held, so a replay, `recover` or `resume` sees the thread exactly as before.
   - It claims each thread it changes, as a run would, so a live run is never raced: a thread a run holds is listed in
     `busy` and left for a later pass, and a run that asks for a thread while the rewrap holds it is refused
@@ -1046,6 +1048,14 @@ val droppable = scanFrom(None, KeyInventory.empty, 0).map((found, unread) => unr
   - `scanKeys` reads without opening anything, so it also counts values under a key the source no longer holds. Drop a
     retired key only once a full scan, made after the last rewrap pass, counts nothing under it and lists no failed
     thread.
+  - **The run queue is not scanned or rewrapped.** `EncryptingRunQueue` seals each open entry's input with the key
+    current when it was submitted, and opens it at every `take`. An entry submitted before the rotation and still
+    open - waiting, or leased and retaken after its lease expires - fails its `take` with `UnknownKey` once the old
+    key is gone, and stays at the head of its thread's queue. So before dropping a key, drain what was submitted
+    under it: wait until every entry submitted before the rotation has closed. `queue.allDepths()` shows it when no
+    agent's `oldestWaiting` is older than the rotation and no entry leased then is still leased - or stop submitting,
+    let the workers empty the queue (every depth `0`), and drop the key then. Queue entries are short-lived, so this
+    is a wait, not a migration.
   - Both need a store that can list its effect records and rewrite rows in place: `InMemoryCheckpointer`,
     `SqliteCheckpointer` and `PostgresCheckpointer` can; another store's threads come back in `failed`.
 - **Switching it on over an existing store.** Rows written before are plaintext, and by default reading one is

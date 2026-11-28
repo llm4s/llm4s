@@ -125,6 +125,28 @@ trait KeyRotationContract extends AnyFlatSpecLike with Matchers with EitherValue
     agent(dropped, Scripted(text("second answer"))).run(done, "again").value.answer.value shouldBe "second answer"
   }
 
+  it should "re-seal a thread that has no checkpoint, only effect records and events, so its key can go too" in {
+    val raw         = newStore()
+    val (old, next) = (newKey("old"), newKey("new"))
+    val on          = thread("bare")
+    val first       = EncryptingCheckpointer(raw, StaticKeySource(old))
+    val token       = claimed(first, on, None)
+    first.commit(on, Commit(token, None, events = Vector(custom("none")), effects = Vector(effect(on)))).value
+    first.release(on, token).value
+    raw.latest(on).value shouldBe None
+
+    val rotated = EncryptingCheckpointer(raw, StaticKeySource(next).withRetiredKey(old))
+    val events  = rotated.eventsAfter(on, 0L, 10).value
+    val record  = rotated.effect(on, effectKey(on)).value
+    scanned(rotated).keyIds shouldBe Set(old.id)
+    rewrapped(rotated).map(_.rewrapped).sum shouldBe 1
+    onlyUnder(scanned(rotated), next)
+
+    val dropped = EncryptingCheckpointer(raw, StaticKeySource(next))
+    dropped.eventsAfter(on, 0L, 10).value shouldBe events
+    dropped.effect(on, effectKey(on)).value shouldBe record
+  }
+
   it should "leave a thread a live run holds as it is, and finish it on a later call" in {
     val raw         = newStore()
     val (old, next) = (newKey("old"), newKey("new"))
