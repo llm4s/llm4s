@@ -52,12 +52,16 @@ final private[postgres] class PostgresLongTermStore(store: PostgresCheckpointer,
 
   // ---- an operator's deletes (#3269) ----
 
+  // refused from inside a change, as modify and forget are (Codex): its own transaction would commit even if the
+  // change then failed
   override def deleteNamespace(ns: Namespace): Result[Int] =
-    if unstorable(ns) then Right(0)
+    if store.inStoreChange then Left(LongTermStore.reentered("deleteNamespace"))
+    else if unstorable(ns) then Right(0)
     else store.writing("store.deleteNamespace")(c => Right(updated(c, Sql.deleteStoreNamespace(t), id(ns))))
 
   override def deleteTenant(tenant: Option[TenantId]): Result[Int] =
-    if tenant.exists(t => unstorable(t.value)) then Right(0)
+    if store.inStoreChange then Left(LongTermStore.reentered("deleteTenant"))
+    else if tenant.exists(t => unstorable(t.value)) then Right(0)
     else store.writing("store.deleteTenant")(c => Right(updated(c, Sql.deleteStoreTenant(t), tenantKey(tenant))))
 
   // ---- reads ----

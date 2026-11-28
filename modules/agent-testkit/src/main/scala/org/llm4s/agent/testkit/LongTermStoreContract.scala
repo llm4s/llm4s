@@ -123,6 +123,23 @@ trait LongTermStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     text(s, "a", notes) shouldBe Some("again")
   }
 
+  // Codex on #3269: a bulk delete opens a transaction of its own, so one made from inside a change - which may still
+  // fail - is refused, as a modify or forget from inside one is, and deletes nothing
+  it should "refuse a namespace or tenant delete from inside a change, deleting nothing" in {
+    val s      = store()
+    val tenant = Some(org.llm4s.agent.graph.TenantId(s"t-${java.util.UUID.randomUUID()}"))
+    val kept   = Namespace(tenant, Vector("kept"))
+    put(s, "k", ujson.Str("v"), kept).value
+    val refusals = new java.util.concurrent.atomic.AtomicReference[Vector[Result[Int]]](Vector.empty)
+    val failed = change[Unit](s, "other", kept) { _ =>
+      refusals.set(Vector(s.deleteNamespace(kept), s.deleteTenant(tenant)))
+      Left(org.llm4s.error.ValidationError("change", "fails after the deletes"))
+    }
+    failed.isLeft shouldBe true
+    refusals.get.foreach(_.isLeft shouldBe true)
+    text(s, "k", kept) shouldBe Some("v")
+  }
+
   "A long-term store" should "put, get, list by prefix and delete through the guard, leaving no applied key" in {
     val s = store()
     s.replaySupport shouldBe ReplaySupport.Transactional
