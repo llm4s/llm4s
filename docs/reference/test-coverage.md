@@ -51,9 +51,9 @@ Run it to see the current floors. The numbers are deliberately not copied here, 
 
 Coverage runs in four parallel legs, the `Code Coverage (<leg>)` jobs (`coverage-leg` in
 `.github/workflows/ci.yml`). Each leg owns the modules `.github/coverage-legs.json` lists for it and runs
-every module's `<module>/test` in one sbt `all`, up to four test JVMs at once (`LLM4S_TEST_FORKS=4`, one per runner
-vCPU; `core`'s, `agent`'s and `agentCheckpointSqlite`'s suites are split across that many JVMs), then, in a second
-`all`, the reports (#3208). `<module>/coverageReport` is the step that enforces that
+three sbt `all`s: every module's `<module>/Test/compile`, then every `<module>/test`, up to three test JVMs at once
+(`LLM4S_TEST_FORKS=3`; `core`'s, `agent`'s and `agentCheckpointSqlite`'s suites are split across that many JVMs),
+then the reports (#3208). `<module>/coverageReport` is the step that enforces that
 module's floor. A pull request or merge group runs only the modules its change reaches (the `Changes` job, see the
 [Testing Guide](testing-guide)), and a leg with none is left out; a push to main, the nightly run and a build-file
 change run every module. A report counts every measurement taken in the leg, so a module's floor is judged on its own
@@ -93,7 +93,7 @@ The integration job's uploads are the one allowed second upload of a flag: the s
 floors off, and that the job uploads nothing else.
 
 To run one leg locally as CI does, list its modules after `coverage`, for example
-`LLM4S_TEST_FORKS=4 sbt coverage "all core/test memory/test" "all core/coverageReport memory/coverageReport"`.
+`LLM4S_TEST_FORKS=3 sbt coverage "all core/test memory/test" "all core/coverageReport memory/coverageReport"`.
 Without `LLM4S_TEST_FORKS` (or `-Dllm4s.testForks=N`) sbt runs one test JVM at a time, as it always has.
 
 ### Codecov

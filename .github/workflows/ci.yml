@@ -668,7 +668,8 @@ jobs:
   #
   # `<module>/coverageReport` is what enforces each module's floor (build.sbt: coverageFloor(n)); the aggregate
   # report is informational only, since a build-wide average is not a meaningful gate. A leg runs all its modules'
-  # tests in one `all`, four test JVMs at a time (LLM4S_TEST_FORKS, #3208), then the reports of `matrix.reports`. A
+  # tests in one `all` once they are compiled, three test JVMs at a time (LLM4S_TEST_FORKS, #3208), then the reports
+  # of `matrix.reports`. A
   # report counts every measurement taken in the leg, so modules whose tests exercise another's code mostly stay in
   # its leg (rag with knowledgegraph, media and observability; image with observabilityPrometheus; the providers
   # with providerTestkit; docs/reference/test-coverage.md names the two pairs that are split). The legs used to be one job running some 40 commands in series (19 minutes after #1935); split
@@ -753,21 +754,23 @@ jobs:
         env:
           MODULES: ${{ join(matrix.modules, ' ') }}
           REPORTS: ${{ join(matrix.reports, ' ') }}
-          # Four test JVMs at once, one per vCPU (#3208; project/TestConcurrency.scala).
-          LLM4S_TEST_FORKS: 4
+          # Three test JVMs at once (#3208; project/TestConcurrency.scala): on the 4-vCPU runner, 3 beat 2 and 4.
+          LLM4S_TEST_FORKS: 3
           PGVECTOR_TEST_URL: jdbc:postgresql://localhost:5432/postgres
           PGVECTOR_USER: postgres
           PGVECTOR_PASSWORD: postgres
           PGVECTOR_TEST_USER: postgres
           PGVECTOR_TEST_PASSWORD: postgres
         run: |
-          tests=(); reports=()
-          for m in $MODULES; do tests+=("$m/test"); done
+          compiles=(); tests=(); reports=()
+          for m in $MODULES; do compiles+=("$m/Test/compile"); tests+=("$m/test"); done
           for m in $REPORTS; do reports+=("$m/coverageReport"); done
           # every leg row has a reached module (the changes job adds the others only for one), so a report to write
           [ ${#reports[@]} -gt 0 ] || { echo "no module to report on: matrix.reports is empty"; exit 1; }
-          echo "sbt coverage \"all ${tests[*]}\" \"all ${reports[*]}\""
-          sbt coverage "all ${tests[*]}" "all ${reports[*]}"
+          # Compiling first leaves the instrumented compile, the leg's longest chain, the whole CPU: started alongside
+          # the tests, it ran slower than the tests saved.
+          echo "sbt coverage \"all ${compiles[*]}\" \"all ${tests[*]}\" \"all ${reports[*]}\""
+          sbt coverage "all ${compiles[*]}" "all ${tests[*]}" "all ${reports[*]}"
 
       # Saved by the nightly run (and a manual run), never by a pull request or a push.
       - name: Save the compiled output

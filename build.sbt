@@ -301,7 +301,7 @@ lazy val appLogging = libraryDependencies ++= Seq(Deps.logback, Deps.log4jToSlf4
 Global / excludeLintKeys += coveragePolicy
 
 // How many forked test JVMs run at once (#3208): `-Dllm4s.testForks=N` or `LLM4S_TEST_FORKS`, else one, sbt's default.
-// The coverage legs set four; `core`, `agent` and `agentCheckpointSqlite`, most of their legs' test time, split their
+// The coverage legs set three; `core`, `agent` and `agentCheckpointSqlite`, most of their legs' test time, split their
 // suites into that many JVMs (`TestConcurrency.split`).
 Global / concurrentRestrictions := TestConcurrency.restrictions
 
