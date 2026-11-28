@@ -26,7 +26,8 @@
 #                runs); test_modules names them
 #   modules      the projects whose tests the change reaches (#3185), space-separated, by the rule below
 #   legs         the coverage legs' matrix (#3186): .github/coverage-legs.json's rows, each cut to its modules in
-#                `modules`, and a row left with none dropped, as compact JSON (`[]` when no leg has work)
+#                `modules`, with `reports` the ones of them `reached` holds (the reports the leg writes and uploads,
+#                #3208), and a row left with none dropped, as compact JSON (`[]` when no leg has work)
 #   full         true when every module is selected (a build file, the `ci:full` label, an unmapped path, --all)
 #   windows_modules, performance_modules, test_modules
 #                what the job runs when its decision is true: a space-separated list, or empty for everything the job
@@ -319,8 +320,9 @@ if !full_why.empty?
   reached = selected.dup
 else
   selected = reached.dup
-  # A leg's report for a module counts every measurement taken so far in the leg, so a selected module's report is the
-  # full run's only if the modules ahead of it in its leg whose tests run its code run too: add them, to a fixpoint.
+  # A leg runs all its modules' tests before any report (#3208), so a module's report counts the measurements of every
+  # module in its leg whose tests run its code. Those are added, so a reached module's report is the full run's; an
+  # added module writes no report (`reports` below), so what it brings needs nothing more.
   reach = Hash.new do |h, n|
     seen = { n => true }
     queue = [n]
@@ -329,19 +331,14 @@ else
     end
     h[n] = seen
   end
-  loop do
-    added = false
-    legs.each do |r|
-      r["modules"].each_with_index do |b, i|
-        next unless selected.key?(b)
-        r["modules"][0...i].each do |a|
-          next if selected.key?(a) || !reach["#{a}:test"].key?("#{b}:compile")
-          selected[a] = "runs ahead of #{b} in leg #{r['leg']} and its tests run #{b}'s code, which #{b}'s report counts"
-          added = true
-        end
+  legs.each do |r|
+    r["modules"].each do |b|
+      next unless reached.key?(b)
+      r["modules"].each do |a|
+        next if selected.key?(a) || !reach["#{a}:test"].key?("#{b}:compile")
+        selected[a] = "in leg #{r['leg']}, its tests run #{b}'s code, which #{b}'s report counts"
       end
     end
-    break unless added
   end
 end
 
@@ -440,7 +437,11 @@ warn "modules: #{full_why.empty? ? "#{selected.size} of #{projects.size} project
 if full_why.empty?
   selected.sort.each { |id, why| warn "  #{id}: #{why}" }
 end
-rows = legs.map { |r| { "leg" => r["leg"], "modules" => r["modules"].select { |m| selected.key?(m) } } }
+# `modules`: what a leg tests; `reports`: the modules whose report it writes and uploads, the reached ones.
+rows = legs.map do |r|
+  { "leg" => r["leg"], "modules" => r["modules"].select { |m| selected.key?(m) },
+    "reports" => r["modules"].select { |m| reached.key?(m) } }
+end
 rows.each { |r| warn "leg #{r['leg']}: #{r['modules'].empty? ? 'skipped, no module selected' : "#{r['modules'].size} of #{legs.find { |l| l['leg'] == r['leg'] }['modules'].size}: #{r['modules'].join(' ')}"}" }
 puts "modules=#{selected.keys.sort.join(' ')}"
 puts "legs=#{JSON.generate(rows.reject { |r| r['modules'].empty? })}"

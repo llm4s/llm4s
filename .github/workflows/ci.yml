@@ -667,11 +667,11 @@ jobs:
   # Code coverage, measured on one configuration (ubuntu) to avoid duplication, in four legs that run in parallel.
   #
   # `<module>/coverageReport` is what enforces each module's floor (build.sbt: coverageFloor(n)); the aggregate
-  # report is informational only, since a build-wide average is not a meaningful gate. A leg runs, for each module
-  # it owns, `<module>/test <module>/coverageReport`. A report counts every measurement taken so far in the leg, so
-  # each leg keeps the order the single job used, and modules whose tests exercise another's code mostly stay in its
-  # leg (rag before knowledgegraph, media and observability; image before observabilityPrometheus; the providers
-  # before providerTestkit; docs/reference/test-coverage.md names the two pairs that are split). The legs used to be one job running some 40 commands in series (19 minutes after #1935); split
+  # report is informational only, since a build-wide average is not a meaningful gate. A leg runs all its modules'
+  # tests in one `all`, four test JVMs at a time (LLM4S_TEST_FORKS, #3208), then the reports of `matrix.reports`. A
+  # report counts every measurement taken in the leg, so modules whose tests exercise another's code mostly stay in
+  # its leg (rag with knowledgegraph, media and observability; image with observabilityPrometheus; the providers
+  # with providerTestkit; docs/reference/test-coverage.md names the two pairs that are split). The legs used to be one job running some 40 commands in series (19 minutes after #1935); split
   # by dependency cluster, each leg is a few minutes of tests plus one instrumented compile of core. `sbt test`'s
   # exclusion of `PerformanceTest` (commonSettings) applies here too, because the legs run `<module>/test`.
   #
@@ -685,8 +685,9 @@ jobs:
   #
   # The legs and their modules are .github/coverage-legs.json (balanced by the per-module times of the single job,
   # #1935's run: about 5 minutes of sbt each). The `changes` job cuts each leg to the modules the change reaches
-  # (#3186) and drops a leg left with none, so `matrix.modules` lists only the modules this run tests, and each
-  # upload step below runs only for a module its leg tested. On a push, the nightly run, a manual run, a release, a
+  # (#3186) and drops a leg left with none, so `matrix.modules` lists only the modules this run tests and
+  # `matrix.reports` those of them it reports on (the reached ones; the rest run only because their tests measure a
+  # reported module's code), and each upload step below runs only for a module its leg reported on. On a push, the nightly run, a manual run, a release, a
   # build-file change and the `ci:full` label, the matrix is the file's four legs in full.
   coverage-leg:
     name: Code Coverage (${{ matrix.leg }})
@@ -757,10 +758,11 @@ jobs:
           PGVECTOR_TEST_USER: postgres
           PGVECTOR_TEST_PASSWORD: postgres
         run: |
-          args=()
-          for m in $MODULES; do args+=("$m/test" "$m/coverageReport"); done
-          echo "sbt coverage ${args[*]}"
-          sbt coverage "${args[@]}"
+          tests=(); reports=()
+          for m in $MODULES; do tests+=("$m/test"); done
+          for m in $REPORTS; do reports+=("$m/coverageReport"); done
+          echo "sbt coverage \"all ${tests[*]}\" \"all ${reports[*]}\""
+          sbt coverage "all ${tests[*]}" "all ${reports[*]}"
 
       # Saved by the nightly run (and a manual run), never by a pull request or a push.
       - name: Save the compiled output
@@ -775,7 +777,7 @@ jobs:
   # leg run (the integration-tests job adds a second upload for the modules its suites measure).
       # Leg `core`
       - name: Upload core coverage to Codecov
-        if: contains(matrix.modules, 'core')
+        if: contains(matrix.reports, 'core')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -786,7 +788,7 @@ jobs:
           verbose: true
 
       - name: Upload memory coverage to Codecov
-        if: contains(matrix.modules, 'memory')
+        if: contains(matrix.reports, 'memory')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -797,7 +799,7 @@ jobs:
           verbose: true
 
       - name: Upload memory-postgres coverage to Codecov
-        if: contains(matrix.modules, 'memoryPostgres')
+        if: contains(matrix.reports, 'memoryPostgres')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -808,7 +810,7 @@ jobs:
           verbose: true
 
       - name: Upload schema-derivation coverage to Codecov
-        if: contains(matrix.modules, 'schemaDerivation')
+        if: contains(matrix.reports, 'schemaDerivation')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -819,7 +821,7 @@ jobs:
           verbose: true
 
       - name: Upload schema-iron coverage to Codecov
-        if: contains(matrix.modules, 'schemaIron')
+        if: contains(matrix.reports, 'schemaIron')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -830,7 +832,7 @@ jobs:
           verbose: true
 
       - name: Upload prompt coverage to Codecov
-        if: contains(matrix.modules, 'prompt')
+        if: contains(matrix.reports, 'prompt')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -841,7 +843,7 @@ jobs:
           verbose: true
 
       - name: Upload capabilities coverage to Codecov
-        if: contains(matrix.modules, 'capabilities')
+        if: contains(matrix.reports, 'capabilities')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -852,7 +854,7 @@ jobs:
           verbose: true
 
       - name: Upload testkit coverage to Codecov
-        if: contains(matrix.modules, 'testkit')
+        if: contains(matrix.reports, 'testkit')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -863,7 +865,7 @@ jobs:
           verbose: true
 
       - name: Upload doctor coverage to Codecov
-        if: contains(matrix.modules, 'doctor')
+        if: contains(matrix.reports, 'doctor')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -874,7 +876,7 @@ jobs:
           verbose: true
 
       - name: Upload repl coverage to Codecov
-        if: contains(matrix.modules, 'repl')
+        if: contains(matrix.reports, 'repl')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -885,7 +887,7 @@ jobs:
           verbose: true
 
       - name: Upload observability-micrometer coverage to Codecov
-        if: contains(matrix.modules, 'observabilityMicrometer')
+        if: contains(matrix.reports, 'observabilityMicrometer')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -896,7 +898,7 @@ jobs:
           verbose: true
 
       - name: Upload agent-tools coverage to Codecov
-        if: contains(matrix.modules, 'agentTools')
+        if: contains(matrix.reports, 'agentTools')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -907,7 +909,7 @@ jobs:
           verbose: true
 
       - name: Upload tapir coverage to Codecov
-        if: contains(matrix.modules, 'llm4sTapir')
+        if: contains(matrix.reports, 'llm4sTapir')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -918,7 +920,7 @@ jobs:
           verbose: true
 
       - name: Upload sttp coverage to Codecov
-        if: contains(matrix.modules, 'llm4sSttp')
+        if: contains(matrix.reports, 'llm4sSttp')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -929,7 +931,7 @@ jobs:
           verbose: true
 
       - name: Upload trace-opentelemetry coverage to Codecov
-        if: contains(matrix.modules, 'traceOpentelemetry')
+        if: contains(matrix.reports, 'traceOpentelemetry')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -940,7 +942,7 @@ jobs:
           verbose: true
 
       - name: Upload gradle-demo coverage to Codecov
-        if: contains(matrix.modules, 'gradleDemo')
+        if: contains(matrix.reports, 'gradleDemo')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -952,7 +954,7 @@ jobs:
 
       # Leg `rag`
       - name: Upload rag coverage to Codecov
-        if: contains(matrix.modules, 'rag')
+        if: contains(matrix.reports, 'rag')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -963,7 +965,7 @@ jobs:
           verbose: true
 
       - name: Upload rag-testkit coverage to Codecov
-        if: contains(matrix.modules, 'ragTestkit')
+        if: contains(matrix.reports, 'ragTestkit')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -974,7 +976,7 @@ jobs:
           verbose: true
 
       - name: Upload vectorstore-elasticsearch coverage to Codecov
-        if: contains(matrix.modules, 'vectorstoreElasticsearch')
+        if: contains(matrix.reports, 'vectorstoreElasticsearch')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -985,7 +987,7 @@ jobs:
           verbose: true
 
       - name: Upload vectorstore-redis coverage to Codecov
-        if: contains(matrix.modules, 'vectorstoreRedis')
+        if: contains(matrix.reports, 'vectorstoreRedis')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -996,7 +998,7 @@ jobs:
           verbose: true
 
       - name: Upload knowledgegraph coverage to Codecov
-        if: contains(matrix.modules, 'knowledgegraph')
+        if: contains(matrix.reports, 'knowledgegraph')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1007,7 +1009,7 @@ jobs:
           verbose: true
 
       - name: Upload mcp coverage to Codecov
-        if: contains(matrix.modules, 'mcp')
+        if: contains(matrix.reports, 'mcp')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1018,7 +1020,7 @@ jobs:
           verbose: true
 
       - name: Upload media coverage to Codecov
-        if: contains(matrix.modules, 'media')
+        if: contains(matrix.reports, 'media')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1029,7 +1031,7 @@ jobs:
           verbose: true
 
       - name: Upload image coverage to Codecov
-        if: contains(matrix.modules, 'image')
+        if: contains(matrix.reports, 'image')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1040,7 +1042,7 @@ jobs:
           verbose: true
 
       - name: Upload speech coverage to Codecov
-        if: contains(matrix.modules, 'speech')
+        if: contains(matrix.reports, 'speech')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1051,7 +1053,7 @@ jobs:
           verbose: true
 
       - name: Upload observability coverage to Codecov
-        if: contains(matrix.modules, 'observability')
+        if: contains(matrix.reports, 'observability')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1062,7 +1064,7 @@ jobs:
           verbose: true
 
       - name: Upload observability-prometheus coverage to Codecov
-        if: contains(matrix.modules, 'observabilityPrometheus')
+        if: contains(matrix.reports, 'observabilityPrometheus')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1074,7 +1076,7 @@ jobs:
 
       # Leg `providers`
       - name: Upload ollama coverage to Codecov
-        if: contains(matrix.modules, 'ollama')
+        if: contains(matrix.reports, 'ollama')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1085,7 +1087,7 @@ jobs:
           verbose: true
 
       - name: Upload gemini coverage to Codecov
-        if: contains(matrix.modules, 'gemini')
+        if: contains(matrix.reports, 'gemini')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1096,7 +1098,7 @@ jobs:
           verbose: true
 
       - name: Upload anthropic coverage to Codecov
-        if: contains(matrix.modules, 'anthropic')
+        if: contains(matrix.reports, 'anthropic')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1107,7 +1109,7 @@ jobs:
           verbose: true
 
       - name: Upload openai coverage to Codecov
-        if: contains(matrix.modules, 'openai')
+        if: contains(matrix.reports, 'openai')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1118,7 +1120,7 @@ jobs:
           verbose: true
 
       - name: Upload openai-compatible coverage to Codecov
-        if: contains(matrix.modules, 'openaiCompatible')
+        if: contains(matrix.reports, 'openaiCompatible')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1129,7 +1131,7 @@ jobs:
           verbose: true
 
       - name: Upload voyage coverage to Codecov
-        if: contains(matrix.modules, 'voyage')
+        if: contains(matrix.reports, 'voyage')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1140,7 +1142,7 @@ jobs:
           verbose: true
 
       - name: Upload bedrock coverage to Codecov
-        if: contains(matrix.modules, 'bedrock')
+        if: contains(matrix.reports, 'bedrock')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1151,7 +1153,7 @@ jobs:
           verbose: true
 
       - name: Upload azure-identity coverage to Codecov
-        if: contains(matrix.modules, 'azureIdentity')
+        if: contains(matrix.reports, 'azureIdentity')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1162,7 +1164,7 @@ jobs:
           verbose: true
 
       - name: Upload jina coverage to Codecov
-        if: contains(matrix.modules, 'jina')
+        if: contains(matrix.reports, 'jina')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1173,7 +1175,7 @@ jobs:
           verbose: true
 
       - name: Upload jev coverage to Codecov
-        if: contains(matrix.modules, 'jev')
+        if: contains(matrix.reports, 'jev')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1184,7 +1186,7 @@ jobs:
           verbose: true
 
       - name: Upload secrets-vault coverage to Codecov
-        if: contains(matrix.modules, 'secretsVault')
+        if: contains(matrix.reports, 'secretsVault')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1195,7 +1197,7 @@ jobs:
           verbose: true
 
       - name: Upload secrets-aws coverage to Codecov
-        if: contains(matrix.modules, 'secretsAws')
+        if: contains(matrix.reports, 'secretsAws')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1206,7 +1208,7 @@ jobs:
           verbose: true
 
       - name: Upload cohere coverage to Codecov
-        if: contains(matrix.modules, 'cohere')
+        if: contains(matrix.reports, 'cohere')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1217,7 +1219,7 @@ jobs:
           verbose: true
 
       - name: Upload watsonx coverage to Codecov
-        if: contains(matrix.modules, 'watsonx')
+        if: contains(matrix.reports, 'watsonx')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1228,7 +1230,7 @@ jobs:
           verbose: true
 
       - name: Upload perplexity coverage to Codecov
-        if: contains(matrix.modules, 'perplexity')
+        if: contains(matrix.reports, 'perplexity')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1239,7 +1241,7 @@ jobs:
           verbose: true
 
       - name: Upload jlama coverage to Codecov
-        if: contains(matrix.modules, 'jlama')
+        if: contains(matrix.reports, 'jlama')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1250,7 +1252,7 @@ jobs:
           verbose: true
 
       - name: Upload provider-testkit coverage to Codecov
-        if: contains(matrix.modules, 'providerTestkit')
+        if: contains(matrix.reports, 'providerTestkit')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1261,7 +1263,7 @@ jobs:
           verbose: true
 
       - name: Upload java-api coverage to Codecov
-        if: contains(matrix.modules, 'javaApi')
+        if: contains(matrix.reports, 'javaApi')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1272,7 +1274,7 @@ jobs:
           verbose: true
 
       - name: Upload java-rag coverage to Codecov
-        if: contains(matrix.modules, 'javaRag')
+        if: contains(matrix.reports, 'javaRag')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1283,7 +1285,7 @@ jobs:
           verbose: true
 
       - name: Upload reactor coverage to Codecov
-        if: contains(matrix.modules, 'reactor')
+        if: contains(matrix.reports, 'reactor')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1294,7 +1296,7 @@ jobs:
           verbose: true
 
       - name: Upload spring-boot-starter coverage to Codecov
-        if: contains(matrix.modules, 'springBootStarter')
+        if: contains(matrix.reports, 'springBootStarter')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1305,7 +1307,7 @@ jobs:
           verbose: true
 
       - name: Upload spring-ai coverage to Codecov
-        if: contains(matrix.modules, 'springAi')
+        if: contains(matrix.reports, 'springAi')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1316,7 +1318,7 @@ jobs:
           verbose: true
 
       - name: Upload deploy-service coverage to Codecov
-        if: contains(matrix.modules, 'deployService')
+        if: contains(matrix.reports, 'deployService')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1327,7 +1329,7 @@ jobs:
           verbose: true
 
       - name: Upload examples-http coverage to Codecov
-        if: contains(matrix.modules, 'examplesHttp')
+        if: contains(matrix.reports, 'examplesHttp')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1339,7 +1341,7 @@ jobs:
 
       # Leg `agent`
       - name: Upload agent coverage to Codecov
-        if: contains(matrix.modules, 'agent')
+        if: contains(matrix.reports, 'agent')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1350,7 +1352,7 @@ jobs:
           verbose: true
 
       - name: Upload agent-testkit coverage to Codecov
-        if: contains(matrix.modules, 'agentTestkit')
+        if: contains(matrix.reports, 'agentTestkit')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1361,7 +1363,7 @@ jobs:
           verbose: true
 
       - name: Upload agent-checkpoint-sqlite coverage to Codecov
-        if: contains(matrix.modules, 'agentCheckpointSqlite')
+        if: contains(matrix.reports, 'agentCheckpointSqlite')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1372,7 +1374,7 @@ jobs:
           verbose: true
 
       - name: Upload agent-checkpoint-postgres coverage to Codecov
-        if: contains(matrix.modules, 'agentCheckpointPostgres')
+        if: contains(matrix.reports, 'agentCheckpointPostgres')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1383,7 +1385,7 @@ jobs:
           verbose: true
 
       - name: Upload agent-memory coverage to Codecov
-        if: contains(matrix.modules, 'agentMemory')
+        if: contains(matrix.reports, 'agentMemory')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1394,7 +1396,7 @@ jobs:
           verbose: true
 
       - name: Upload llm4s-effect coverage to Codecov
-        if: contains(matrix.modules, 'llm4sEffect')
+        if: contains(matrix.reports, 'llm4sEffect')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1405,7 +1407,7 @@ jobs:
           verbose: true
 
       - name: Upload llm4s-zio coverage to Codecov
-        if: contains(matrix.modules, 'llm4sZio')
+        if: contains(matrix.reports, 'llm4sZio')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1416,7 +1418,7 @@ jobs:
           verbose: true
 
       - name: Upload llm4s-pekko coverage to Codecov
-        if: contains(matrix.modules, 'llm4sPekko')
+        if: contains(matrix.reports, 'llm4sPekko')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1427,7 +1429,7 @@ jobs:
           verbose: true
 
       - name: Upload llm4s-ox coverage to Codecov
-        if: contains(matrix.modules, 'llm4sOx')
+        if: contains(matrix.reports, 'llm4sOx')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1445,7 +1447,7 @@ jobs:
       - name: Collect this leg's coverage data
         if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
         env:
-          MODULES: ${{ join(matrix.modules, ' ') }}
+          MODULES: ${{ join(matrix.reports, ' ') }}
         run: |
           mkdir -p coverage-out
           n=0
