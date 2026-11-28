@@ -430,8 +430,10 @@ val agent = Agent.builder("assistant", client)
 ```
 
 Builder guardrails sit innermost, in Scala and in the Java facade. Input guardrails run at admission
-(`AgentMiddleware.admit`): before the query is stored for `run`, `start` and `stream`, and for a run
-queue only when its submitter calls `Agent.admit` first. A block ends the run
+(`AgentMiddleware.admit`): before the query is stored for `run`, `start` and `stream`. For a run queue the
+worker runs them before the turn's first checkpoint; a submitter that queues
+`agent.admit(threadId, query).map(QueuedInput.admitted)` keeps a refused or rewritten query out of the queue too, and
+only that kind is trusted as admitted. A block ends the run
 `AgentStatus.Blocked(guardrail, reason)`; an output block replaces the stored answer with a refusal.
 `withMiddleware(new GuardrailMiddleware(...))` is the `@Experimental` route for custom placement. `new ContextWindowMiddleware(config)` prunes what is sent to the model, never
 what the thread stores.
@@ -485,7 +487,8 @@ client.complete(conversation, options)
 `AgentBuilder.withStreaming()` streams the model's answer; `agent.stream(threadId, query)(listener)`
 delivers every event of the turn as a `StreamEvent`, matched with `AgentEvents` (`TextDelta`,
 `ToolCallStarted`, `ToolExecuted`, `ModelCallCompleted`, ...). Durable events carry no message
-content; content is live-only. `AgentRun.subscribe` is run-scoped; `AgentIO.stream`/`AgentZ.stream`
+content (content is live-only), except that `TaskFailed` and `RunFailed` store an error message as given, so an
+error that quotes content reaches the log (`docs/guide/agents/streaming.md`, Limits). `AgentRun.subscribe` is run-scoped; `AgentIO.stream`/`AgentZ.stream`
 wrap it as fs2/ZIO streams. Tracing ends each run with `TraceEvent.AgentRunEnded` (#1329).
 
 ## Testing
