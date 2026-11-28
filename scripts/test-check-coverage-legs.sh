@@ -180,6 +180,12 @@ expect_fail "an upload step gated on a module in no leg fails" "gated on noSuchM
 
 fresh
 mutate <<'RB'
+job['steps'].find { |s| s['run'].to_s.include?('coverageReport') }['env'].delete('REPORTS')
+RB
+expect_fail "a test step without REPORTS fails" "must set REPORTS"
+
+fresh
+mutate <<'RB'
 uploads.first['with']['files'] = uploads.last['with']['files']
 RB
 expect_fail "an upload of another module's report fails" "uploads .*, expected "

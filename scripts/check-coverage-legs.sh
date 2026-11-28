@@ -89,6 +89,12 @@ unless matrix.is_a?(Hash) && matrix.keys == ['include'] && matrix['include'] == 
   errors << "#{JOB}'s strategy.matrix must be exactly `include: #{MATRIX}` (the legs are #{File.basename(legs_file)}, " \
             "cut by the changes job), has #{matrix.inspect}"
 end
+# The test step reports on `matrix.reports` (#3208): without the env, `$REPORTS` is empty and no floor is checked.
+leg_step = Array(job['steps']).find { |s| s['run'].to_s.include?('coverageReport') }
+unless leg_step && leg_step.dig('env', 'REPORTS') == "${{ join(matrix.reports, ' ') }}" &&
+       leg_step['run'].to_s.match?(/\$REPORTS\b/)
+  errors << "#{JOB}'s test step must set REPORTS: ${{ join(matrix.reports, ' ') }} and write the reports of $REPORTS"
+end
 include_rows = begin
   JSON.parse(File.read(legs_file))
 rescue JSON::ParserError => e

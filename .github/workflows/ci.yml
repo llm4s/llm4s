@@ -752,6 +752,9 @@ jobs:
       - name: Run tests with coverage
         env:
           MODULES: ${{ join(matrix.modules, ' ') }}
+          REPORTS: ${{ join(matrix.reports, ' ') }}
+          # Four test JVMs at once, one per vCPU (#3208; project/TestConcurrency.scala).
+          LLM4S_TEST_FORKS: 4
           PGVECTOR_TEST_URL: jdbc:postgresql://localhost:5432/postgres
           PGVECTOR_USER: postgres
           PGVECTOR_PASSWORD: postgres
@@ -761,6 +764,8 @@ jobs:
           tests=(); reports=()
           for m in $MODULES; do tests+=("$m/test"); done
           for m in $REPORTS; do reports+=("$m/coverageReport"); done
+          # every leg row has a reached module (the changes job adds the others only for one), so a report to write
+          [ ${#reports[@]} -gt 0 ] || { echo "no module to report on: matrix.reports is empty"; exit 1; }
           echo "sbt coverage \"all ${tests[*]}\" \"all ${reports[*]}\""
           sbt coverage "all ${tests[*]}" "all ${reports[*]}"
 
