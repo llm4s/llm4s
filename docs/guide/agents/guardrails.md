@@ -876,6 +876,7 @@ class GuardrailSpec extends AnyFlatSpec with Matchers {
 | [LLMJudgeGuardrailExample](/examples/#guardrails-examples) | LLM-as-Judge patterns |
 | [CompositeGuardrailExample](/examples/#composite) | Combining guardrails |
 | [CustomGuardrailExample](/examples/#custom) | Building custom validators |
+| [PromptInjectionExample](/examples/#prompt-injection) | Prompt-injection detection, sensitivity and custom patterns, no API key |
 | [FactualityGuardrailExample](/examples/#guardrails-examples) | RAG factuality checking |
 
 [Browse all examples →](/examples/)
