@@ -70,6 +70,7 @@ The sidebar groups the guides as [Core](core), [Agents](agents/), [RAG and Data]
 - **[Build Your Own Tool](custom-tools)** - Write a tool with `ToolBuilder`: the `Schema` DSL, reading arguments, returning errors, registering it with an agent and testing it
 - **[Tapir Endpoints as Tools](tapir-tools)** - `llm4s-tapir` turns the tapir endpoints a service already has into tools, with each schema derived from its endpoint
 - **[Serving an Agent over HTTP](http-reference-apps)** - Reference apps with http4s, ZIO HTTP, Tapir and Play: chat and streamed endpoints, cancellation and tests
+- **[MCP Client and Server](mcp)** - `llm4s-mcp`: give an agent the tools of a Model Context Protocol server, and serve your own tools to MCP clients
 
 ### RAG & Semantic Search
 
