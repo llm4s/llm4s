@@ -300,6 +300,11 @@ lazy val appLogging = libraryDependencies ++= Seq(Deps.logback, Deps.log4jToSlf4
 // so sbt's unused-setting lint cannot see the use.
 Global / excludeLintKeys += coveragePolicy
 
+// How many forked test JVMs run at once (#3208): `-Dllm4s.testForks=N` or `LLM4S_TEST_FORKS`, else one, sbt's default.
+// The coverage legs set three; `core`, `agent` and `agentCheckpointSqlite`, most of their legs' test time, split their
+// suites into that many JVMs (`TestConcurrency.split`).
+Global / concurrentRestrictions := TestConcurrency.restrictions
+
 // ---- published artifact check ----
 // A module can ship without a stability tier or an install line, because nothing connects what the
 // build publishes to the docs that name it. See project/PublishedArtifacts.scala.
@@ -1002,7 +1007,8 @@ lazy val core = (project in file("modules/core"))
     // direction the departing code sat. With `agent` gone, the last carve has landed, and 73.67%
     // rounds down to 70 anyway: from here the rule above applies as written.
     coverageFloor(70),
-    Test / fork := true,
+    Test / fork         := true,
+    Test / testGrouping := TestConcurrency.split(TestConcurrency.forks).value,
     Test / javaOptions ++= Seq(
       "-Xmx2g",
       "-Xms512m",
@@ -1134,6 +1140,7 @@ lazy val ragTestkit = (project in file("modules/rag-testkit"))
     // nearest 5. Never lower it.
     coverageFloor(90),
     Test / fork                     := true,
+    Test / testGrouping             := TestConcurrency.split(TestConcurrency.forks).value,
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
@@ -2522,6 +2529,7 @@ lazy val agentCheckpointSqlite = (project in file("modules/agent-checkpoint-sqli
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Test / fork                     := true,
+    Test / testGrouping             := TestConcurrency.split(TestConcurrency.forks).value,
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
@@ -3069,8 +3077,10 @@ lazy val reactor = (project in file("modules/reactor"))
     // value rounded down to the nearest 5.
     coverageFloor(100),
     // ReactorGuideSpec checks what the guide's snippets print by redirecting System.out, which is process-wide. Run
-    // the suites one at a time, so another suite's output cannot print into it, as java-api does.
+    // the suites one at a time, so another suite's output cannot print into it, as java-api does, and in a JVM of its
+    // own, so another module's tests, run alongside in a coverage leg (#3208), cannot either.
     Test / parallelExecution        := false,
+    Test / fork                     := true,
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
@@ -3112,6 +3122,9 @@ lazy val springBootStarter = (project in file("modules/spring-boot-starter"))
     // springBootStarter/coverageReport`); floor is the measured value rounded down to the
     // nearest 5.
     coverageFloor(100),
+    // SpringBootGuideSpec captures System.err, which is process-wide: a JVM of its own, so another module's tests, run
+    // alongside in a coverage leg (#3208), cannot print into it.
+    Test / fork := true,
     libraryDependencies ++= Seq(
       Deps.springBootAutoConfigure,
       Deps.springBootActuator          % Provided,

@@ -154,14 +154,14 @@ expect_fail "a leg name listed twice fails" "is listed twice"
 fresh
 mutate <<'RB'
 m = legs[0]['modules'].first
-job['steps'].reject! { |s| s['if'] == "contains(matrix.modules, '#{m}')" }
+job['steps'].reject! { |s| s['if'] == "contains(matrix.reports, '#{m}')" }
 RB
 expect_fail "a module with no upload step fails" "has no Codecov upload step gated on it"
 
 fresh
 mutate <<'RB'
 m = legs[0]['modules'].first
-dup = job['steps'].find { |s| s['if'] == "contains(matrix.modules, '#{m}')" }
+dup = job['steps'].find { |s| s['if'] == "contains(matrix.reports, '#{m}')" }
 job['steps'] << Marshal.load(Marshal.dump(dup))
 RB
 expect_fail "a module with two upload steps fails" "has 2 Codecov upload steps"
@@ -174,9 +174,15 @@ expect_fail "an upload step run in every leg fails" "is not gated on one module'
 
 fresh
 mutate <<'RB'
-uploads.first['if'] = "contains(matrix.modules, 'noSuchModule')"
+uploads.first['if'] = "contains(matrix.reports, 'noSuchModule')"
 RB
 expect_fail "an upload step gated on a module in no leg fails" "gated on noSuchModule, which is in no leg"
+
+fresh
+mutate <<'RB'
+job['steps'].find { |s| s['run'].to_s.include?('coverageReport') }['env'].delete('REPORTS')
+RB
+expect_fail "a test step without REPORTS fails" "must set REPORTS"
 
 fresh
 mutate <<'RB'
@@ -253,7 +259,7 @@ p = model['projects'].find { |x| x['id'] == m }
 step = Marshal.load(Marshal.dump(it_uploads.first))
 step['name'] = "Upload #{m} integration coverage to Codecov"
 step['with']['files'] = "#{p['base']}/target/scala-#{p['scalaVersion']}/scoverage-report/scoverage.xml"
-step['with']['flags'] = job['steps'].find { |s| s['if'] == "contains(matrix.modules, '#{m}')" }['with']['flags']
+step['with']['flags'] = job['steps'].find { |s| s['if'] == "contains(matrix.reports, '#{m}')" }['with']['flags']
 it_job['steps'] << step
 it_run['env']['COVERAGE_MODULES'] += " #{m}"
 RB

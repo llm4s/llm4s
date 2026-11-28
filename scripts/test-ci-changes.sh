@@ -129,7 +129,11 @@ summary() {
     mods = kv.fetch("modules", "?").split
     legs = JSON.parse(kv.fetch("legs", "null")) rescue "?"
     m = mods.sort == all ? "ALL" : (mods.empty? ? "none" : mods.sort.join(","))
-    l = legs == full_legs ? "ALL" : (legs == [] ? "none" : (legs.is_a?(Array) ? legs.map { |r| "#{r["leg"]}:#{r["modules"].join(",")}" }.join(" ") : legs.inspect))
+    # a row whose reports are not all its modules shows them: `leg:m1,m2[reports m2]`
+    short = ->(r) { "#{r["leg"]}:#{r["modules"].join(",")}" + (r["reports"] == r["modules"] ? "" : "[reports #{r["reports"].join(",")}]") }
+    whole = legs.is_a?(Array) && legs.all? { |r| r["reports"] == r["modules"] } &&
+      legs.map { |r| r.reject { |k, _| k == "reports" } } == full_legs
+    l = whole ? "ALL" : (legs == [] ? "none" : (legs.is_a?(Array) ? legs.map(&short).join(" ") : legs.inspect))
     puts "modules=#{m} legs=#{l} full=#{kv.fetch("full", "?")}"
   ' "${CI_GRAPH:-$repo/.github/ci-graph.json}" "${CI_LEGS:-$repo/.github/coverage-legs.json}" "$1"
 }
@@ -268,16 +272,17 @@ pick 'a file at a module root is main code' 'agent,agentCheckpointSqlite,javaApi
   false "touchp modules/mcp/README.md"
 # test code: only the module, and what reaches its tests by test->test
 pick 'mcp test: mcp alone' 'mcp' 'rag:mcp' false "touchp modules/mcp/src/test/scala/MSpec.scala"
-pick 'core test: test->test chains (agent > agentCheckpointSqlite), compile-only dependents stay out' \
-  'agent,agentCheckpointSqlite,core,memory,rag' 'core:core,memory rag:rag agent:agent,agentCheckpointSqlite' false \
+pick 'core test: test->test chains (agent > agentCheckpointSqlite); core leg modules running core code test, not report' \
+  'agent,agentCheckpointSqlite,agentTools,core,memory,rag,testkit' \
+  'core:core,testkit,memory,agentTools[reports core,memory] rag:rag agent:agent,agentCheckpointSqlite' false \
   "touchp modules/core/src/test/scala/CSpec.scala"
 pick 'agent test: its test->test dependent' 'agent,agentCheckpointSqlite' 'agent:agent,agentCheckpointSqlite' false \
   "touchp modules/agent/src/test/scala/ASpec.scala"
 # % Test is one hop into the dependency's main code
 pick 'memory main: % Test reaches rag' 'memory,rag' 'core:memory rag:rag' false "touchp modules/memory/src/main/scala/M.scala"
 pick 'memory test: % Test does not reach the tests' 'memory' 'core:memory' false "touchp modules/memory/src/test/scala/MSpec.scala"
-pick 'testkit main: providerTestkit (% Test), not voyage (% Test on providerTestkit)' 'providerTestkit,testkit' \
-  'core:testkit providers:providerTestkit' false "touchp modules/testkit/src/main/scala/T.scala"
+pick 'testkit main: providerTestkit (% Test); voyage (% Test on it) tests for its report' 'providerTestkit,testkit,voyage' \
+  'core:testkit providers:providerTestkit,voyage[reports providerTestkit]' false "touchp modules/testkit/src/main/scala/T.scala"
 pick 'providerTestkit main: voyage, by % Test' 'providerTestkit,voyage' 'providers:providerTestkit,voyage' false \
   "touchp modules/provider-testkit/src/main/scala/P.scala"
 # the longest base directory wins
@@ -288,7 +293,8 @@ pick 'the starter: and boot4, which depends on it' 'springBootStarter,springBoot
 pick 'a lookalike prefix is another module' 'agentTools' 'core:agentTools' false "touchp modules/agent-tools/src/main/scala/T.scala"
 # borrowed sources and files read
 pick 'DocsSpec: core and its test->test dependents, and agentTools, which borrows it' \
-  'agent,agentCheckpointSqlite,agentTools,core,memory,rag' 'core:core,memory,agentTools rag:rag agent:agent,agentCheckpointSqlite' \
+  'agent,agentCheckpointSqlite,agentTools,core,memory,rag,testkit' \
+  'core:core,testkit,memory,agentTools[reports core,memory,agentTools] rag:rag agent:agent,agentCheckpointSqlite' \
   false "touchp modules/core/src/test/java/org/llm4s/tags/DocsSpec.java"
 pick 'the Kafka sample: samples and it, which borrows it' 'it,samples' none false \
   "touchp modules/samples/src/main/scala/org/llm4s/samples/kafka/TicketPipeline.scala"
@@ -299,9 +305,10 @@ pick 'deploy/: the suites that read it (READS), not everything' 'it,samples' non
 pick 'deploy/ elsewhere: in no project, everything' ALL ALL true "touchp deploy/helm/values.yaml"
 pick 'a file read from outside the build (READS, OUTSIDE_SBT)' 'samples' none false \
   "touchp modules/kotlin-api/src/test/kotlin/org/llm4s/kotlin/WrapClientTest.kt"
-# a leg's report counts the measurements of the modules ahead of it: those whose tests run its code are added
-pick 'knowledgegraph test: rag, ahead of it in its leg, runs its code' 'knowledgegraph,rag' 'rag:rag,knowledgegraph' false \
-  "touchp modules/knowledgegraph/src/test/scala/KSpec.scala"
+# a leg's report counts the measurements of every module in the leg: those whose tests run its code are added, and
+# write no report of their own
+pick 'knowledgegraph test: rag, in its leg, runs its code; only knowledgegraph reports' 'knowledgegraph,rag' \
+  'rag:rag,knowledgegraph[reports knowledgegraph]' false "touchp modules/knowledgegraph/src/test/scala/KSpec.scala"
 # outside the build, unmapped, not code
 pick 'kotlin-api (its own Gradle build): no sbt module' none none false "touchp modules/kotlin-api/build.gradle.kts"
 pick 'the REPL examples: no sbt module' none none false "touchp examples/repl/hello.sc"
@@ -361,7 +368,8 @@ real() { # real <label> <ruby condition on `sel` (selected ids), `legs` (rows) a
 real 'this repo: a core main change runs all four legs, every module but media (which core depends on)' \
   'legs.map { |r| r["leg"] } == full.map { |r| r["leg"] } && full.flat_map { |r| r["modules"] } - legs.flat_map { |r| r["modules"] } == ["media"] && kv["full"] == "false"' \
   "touchp modules/core/src/main/scala/org/llm4s/types/Result.scala"
-real 'this repo: a media change runs all four legs in full' 'legs == full && kv["full"] == "false"' \
+real 'this repo: a media change runs all four legs in full' \
+  'legs.map { |r| r.reject { |k, _| k == "reports" } } == full && legs.all? { |r| r["reports"] == r["modules"] } && kv["full"] == "false"' \
   "touchp modules/media/src/main/scala/org/llm4s/media/X.scala"
 real 'this repo: a rag-only change runs one or two legs, no core' \
   'legs.size <= 2 && !sel.include?("core") && sel.include?("rag") && legs.sum { |r| r["modules"].size } <= 10' \
@@ -436,7 +444,7 @@ NOTHING='kv["full"] == "false" && kv["modules"] == "" && kv["legs"] == "[]" && %
 owncase 'this repo: a comment in build.sbt selects nothing' "$NOTHING" "echo '// x' >> build.sbt"
 owncase 'this repo: Dependencies.scala with no setting changed selects nothing' "$NOTHING" "echo '// x' >> project/Dependencies.scala"
 owncase 'this repo: a floor bump (memory fp.test) selects memory and its Windows suites, not core' \
-  'kv["modules"].split == %w[memory] && w == %w[memory] && kv["full"] == "false"' \
+  'm = kv["modules"].split; m.include?("memory") && !m.include?("core") && w == %w[memory] && kv["full"] == "false" && kv["legs"].scan(/"reports":\[([^\]]*)\]/).flatten == [%q("memory")]' \
   "echo '// x' >> build.sbt; fp 'g[\"projects\"][\"memory\"][\"fp\"][\"test\"] = \"0\"'"
 owncase 'this repo: a library bump in rag (fp.compile) selects rag and its dependents' \
   'm = kv["modules"].split; m.include?("rag") && m.include?("javaRag") && !m.include?("core") && kv["consumers"] == "true"' \

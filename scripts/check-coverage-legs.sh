@@ -3,7 +3,7 @@
 #
 # CI's coverage runs in parallel legs (.github/coverage-legs.json, which the `changes` job cuts to the modules a change
 # reaches and the `coverage-leg` job in .github/workflows/ci.yml takes as its matrix): each leg runs
-# `<module>/test <module>/coverageReport` for the modules it lists, and `<module>/coverageReport` is what enforces the
+# `"all <module>/test ..." "all <module>/coverageReport ..."` for the modules it lists, and `<module>/coverageReport` is what enforces the
 # module's floor (`coverageFloor(n)` in build.sbt). A module in no leg is never measured, and nothing else says so;
 # that is how a carved-out module used to drop out of coverage when someone forgot to add it to the job. This checks,
 # against the build sbt actually loaded (the build model, project/BuildModel.scala) rather than build.sbt's text:
@@ -13,7 +13,7 @@
 #   - every module with a coverage floor is in exactly one leg, or in EXEMPT below with the reason;
 #   - every module in a leg has a coverage floor, and no leg name or module is listed twice;
 #   - every module in a leg has exactly one Codecov upload step in that job, gated on its leg
-#     (`if: contains(matrix.modules, '<module>')`), uploading `<base>/target/scala-<version>/scoverage-report/scoverage.xml`
+#     (`if: contains(matrix.reports, '<module>')`), uploading `<base>/target/scala-<version>/scoverage-report/scoverage.xml`
 #     under the codecov.yml flag whose path is `<base>/src/main/scala`, and no upload step names a module in no leg;
 #     so each flag is uploaded once, from the leg that owns the module;
 #   - every codecov.yml flag sets `carryforward: true`, so a run that does not upload a module keeps its last coverage
@@ -88,6 +88,12 @@ matrix = job.dig('strategy', 'matrix')
 unless matrix.is_a?(Hash) && matrix.keys == ['include'] && matrix['include'] == MATRIX
   errors << "#{JOB}'s strategy.matrix must be exactly `include: #{MATRIX}` (the legs are #{File.basename(legs_file)}, " \
             "cut by the changes job), has #{matrix.inspect}"
+end
+# The test step reports on `matrix.reports` (#3208): without the env, `$REPORTS` is empty and no floor is checked.
+leg_step = Array(job['steps']).find { |s| s['run'].to_s.include?('coverageReport') }
+unless leg_step && leg_step.dig('env', 'REPORTS') == "${{ join(matrix.reports, ' ') }}" &&
+       leg_step['run'].to_s.match?(/\$REPORTS\b/)
+  errors << "#{JOB}'s test step must set REPORTS: ${{ join(matrix.reports, ' ') }} and write the reports of $REPORTS"
 end
 include_rows = begin
   JSON.parse(File.read(legs_file))
@@ -168,9 +174,9 @@ uploads = Array(job['steps']).select { |s| s['uses'].to_s.start_with?('codecov/c
 by_module = {} # module => its upload steps
 uploads.each do |s|
   label = s['name'] || s['uses']
-  m = s['if'].to_s[/\A\s*(?:\$\{\{\s*)?contains\(matrix\.modules,\s*'([^']+)'\)\s*(?:\}\})?\s*\z/, 1]
+  m = s['if'].to_s[/\A\s*(?:\$\{\{\s*)?contains\(matrix\.reports,\s*'([^']+)'\)\s*(?:\}\})?\s*\z/, 1]
   if m.nil?
-    errors << "upload step '#{label}' is not gated on one module's leg (if: contains(matrix.modules, '<module>')), " \
+    errors << "upload step '#{label}' is not gated on one module's leg (if: contains(matrix.reports, '<module>')), " \
               "so it would run in every leg"
     next
   end
