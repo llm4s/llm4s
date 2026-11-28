@@ -795,6 +795,27 @@ val allGuardrails = CompositeGuardrail.all(Seq(
 
 ---
 
+### PromptInjectionExample {#prompt-injection}
+
+**File:** [`PromptInjectionExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/guardrails/PromptInjectionExample.scala)
+
+Blocks prompt-injection attempts with the built-in `PromptInjectionDetector`, which matches regular expressions and needs no model call. The sample uses a scripted model, so it runs with no API key and no network.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.guardrails.PromptInjectionExample"
+```
+
+**What it demonstrates:**
+- A normal question passing and instruction-override, role-manipulation and system-prompt attacks being blocked
+- Normalisation: an attack in fullwidth letters or split by a zero-width space still matches
+- Sensitivity: the `strict` preset blocks a medium-severity attack that `InjectionSensitivity.Low` lets through
+- A custom `InjectionPattern` added to `InjectionPattern.default`
+- The detector as an agent's input guardrail: a blocked query ends the run `AgentStatus.Blocked` before the model is called
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/guardrails/PromptInjectionExample.scala)
+
+---
+
 ### JSONOutputValidationExample
 
 **File:** [`JSONOutputValidationExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/guardrails/JSONOutputValidationExample.scala)
