@@ -376,6 +376,21 @@ gets a `Left`: have an administrator create `llm4s_id_unique` and `llm4s_label_i
 `Neo4jGraphStore`'s Scaladoc); the factories then find them and succeed. Code that relied on traversal order within a
 level should sort by its own key.
 
+## Graph stores refuse an empty or whitespace-only relationship type (#3334)
+
+`llm4s-knowledgegraph` and `llm4s-knowledgegraph-neo4j` are Experimental, and no signature changed.
+
+| Before (1.0.0) | After |
+|---|---|
+| `InMemoryGraphStore` and `JsonGraphStore` stored an edge with `relationship = ""` (or `" "`); `Neo4jGraphStore` refused `""` and stored `" "` | Every store's `upsertEdge` refuses an empty or whitespace-only type with a `Left`, and writes nothing |
+| `GraphFilter(relationshipType = Some(""))` matched the stored blank edges, or none on Neo4j | `query` returns a `Left` for an empty or whitespace-only `relationshipType` |
+| `JsonGraphStore.save` wrote a graph with such an edge | It is a `Left`, and the file is unchanged |
+| The extractors passed a model's blank `relationship` through, so `KnowledgeGraphGenerator.extract` could store it | The edge is dropped with a WARN line, and the rest of the graph is kept |
+
+A JSON file that already holds a blank-typed edge still loads; give the edge a type (or delete it with `deleteEdge`,
+which takes any type) before saving the graph back. Code that wrote a blank type to mean "related, kind unknown"
+should name that kind, such as `"RELATED_TO"`.
+
 ## `EntityLinker` merges transitively and keeps provenance; schema extraction enforces the schema (#2967, #2962, #2971)
 
 `llm4s-knowledgegraph` is Experimental.

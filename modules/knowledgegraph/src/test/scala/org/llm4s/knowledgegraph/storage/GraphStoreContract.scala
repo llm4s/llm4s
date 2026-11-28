@@ -375,6 +375,25 @@ abstract class GraphStoreContract extends AnyFunSuite with Matchers {
     ok(store.loadAll()).edges shouldBe empty
   }
 
+  // ─── #3334: an empty or whitespace-only relationship type is refused ─────────────────────
+
+  private val blankTypes = Seq("", " ", "\t", " \n ")
+
+  contract("Edge: an empty or whitespace-only relationship type is refused, and nothing is written") { store =>
+    ok(store.upsertNode(Node("1", "A")))
+    ok(store.upsertNode(Node("2", "B")))
+    blankTypes.foreach(t => store.upsertEdge(Edge("1", "2", t)) shouldBe a[Left[_, _]])
+    ok(store.loadAll()).edges shouldBe empty
+    ok(store.stats()).edgeCount shouldBe 0L
+  }
+
+  contract("Query: an empty or whitespace-only relationshipType filter is a Left") { store =>
+    ok(store.upsertNode(Node("1", "A")))
+    ok(store.upsertNode(Node("2", "B")))
+    ok(store.upsertEdge(Edge("1", "2", "KNOWS")))
+    blankTypes.foreach(t => store.query(GraphFilter(relationshipType = Some(t))) shouldBe a[Left[_, _]])
+  }
+
   contract("Edge: deleting an edge that does not exist is a Right, whatever its type") { store =>
     ok(store.upsertNode(Node("1", "A")))
     store.deleteEdge("1", "2", "WORKS FOR") shouldBe Right(())

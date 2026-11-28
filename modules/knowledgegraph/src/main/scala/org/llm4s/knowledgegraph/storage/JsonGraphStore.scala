@@ -58,6 +58,7 @@ class JsonGraphStore(path: Path) extends GraphStore {
 
   override def upsertEdge(edge: Edge): Result[Unit] =
     for {
+      _     <- GraphTraversal.checkRelationshipType(edge.relationship)
       graph <- ensureLoaded()
       // Validate both endpoints exist
       _ <-
@@ -108,7 +109,7 @@ class JsonGraphStore(path: Path) extends GraphStore {
 
   override def query(filter: GraphFilter): Result[Graph] =
     for {
-      _     <- GraphTraversal.checkPropertyFilter(filter)
+      _     <- GraphTraversal.checkFilter(filter)
       graph <- ensureLoaded()
     } yield {
       val nodesByLabel =
@@ -251,6 +252,9 @@ class JsonGraphStore(path: Path) extends GraphStore {
   private def replaceWith(graph: Graph): Result[Unit] =
     for {
       _ <- graph.validate()
+      _ <- graph.edges.foldLeft[Result[Unit]](Right(()))((acc, e) =>
+        acc.flatMap(_ => GraphTraversal.checkRelationshipType(e.relationship))
+      )
       _ <- persistGraph(graph)
     } yield cachedGraph = Some(graph)
 
@@ -307,7 +311,8 @@ class JsonGraphStore(path: Path) extends GraphStore {
 
   /**
    * Replaces the stored graph with `graph`, which later reads and writes then build on. A graph that [[load]] would
-   * refuse, such as one with an edge to a missing node, is a `Left`, and nothing is written.
+   * refuse, such as one with an edge to a missing node, is a `Left`, and nothing is written; so is one with an edge
+   * whose relationship type is empty or whitespace-only, which [[upsertEdge]] refuses (#3334).
    */
   def save(graph: Graph): Result[Unit] = replaceWith(graph)
 }

@@ -30,7 +30,7 @@ case class TraversalConfig(
  * Filter criteria for graph queries.
  *
  * @param nodeLabel Optional filter by node label
- * @param relationshipType Optional filter by relationship type
+ * @param relationshipType Optional filter by relationship type; an empty or whitespace-only one is a `Left`
  * @param propertyKey Optional property name to filter by; given with `propertyValue` or not at all
  * @param propertyValue Optional property value to filter by (compared as string); given with `propertyKey` or not at all
  */
@@ -69,8 +69,10 @@ case class EdgeNodePair(edge: Edge, node: Node)
  *
  * Every implementation behaves the same way on the points below; `GraphStoreContract` (the knowledgegraph tests,
  * run against the in-memory, JSON and Neo4j stores) checks them (#2970):
- * - A relationship type is any non-empty string, spaces, hyphens, digits first and non-ASCII letters included
- *   (`"WORKS FOR"`, `"works-for"`, `"3D_PRINTS"`), and so is a property key.
+ * - A relationship type is any string that is not empty or whitespace-only, spaces, hyphens, digits first and
+ *   non-ASCII letters included (`"WORKS FOR"`, `"works-for"`, `"3D_PRINTS"`), and a property key any non-empty
+ *   string. An [[upsertEdge]] with an empty or whitespace-only type, or a [[GraphFilter]] whose `relationshipType` is
+ *   one, is a `Left` (#3334).
  * - Between two nodes there is at most one edge of each relationship type; edges of different types between the same
  *   nodes are kept apart. A self-loop (an edge from a node to itself) is an ordinary edge: [[getNeighbors]] returns
  *   it, once, in every direction.
@@ -114,7 +116,8 @@ trait GraphStore {
    * If an edge with the same source, target, and relationship already exists, it is replaced.
    *
    * @param edge The edge to upsert
-   * @return Right(()) on success, Left(error) if source or target nodes don't exist
+   * @return Right(()) on success, Left(error) if source or target nodes don't exist, or the relationship type is
+   *         empty or whitespace-only
    */
   def upsertEdge(edge: Edge): Result[Unit]
 
