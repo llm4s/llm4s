@@ -2807,6 +2807,106 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
     s.store.effect(bare, keyOf(record)).value shouldBe None
   }
 
+  // ---- rewriting in place, for a key rotation's rewrap (#3242) ----
+
+  /**
+   * A thread of `s` with a history of two checkpoints, a pending write on the latest, two events and an effect. A
+   * store that keeps `Checkpointer`'s refusing defaults for a rewrap's members - one outside llm4s cannot override
+   * them - cancels the case: it cannot be rewrapped, which a key scan reports, and is otherwise unaffected.
+   */
+  private def rewritable(s: Store): (FencingToken, EffectRecord) =
+    s.store.effectRecords(newThread()) match
+      case Left(refusal) if Checkpointer.isUnsupported(refusal) =>
+        cancel(s"the store does not rewrite: ${refusal.message}")
+      case _ => ()
+    val token = s.claim("run").value.token
+    val valued = (id: String, parent: Option[String], v: String) =>
+      val c = liveCheckpoint(s, id, parent, 0, Seq("0.0" -> "a"))
+      c.withSnapshot(c.snapshot.withState(Map("k" -> VersionedJson(1, ujson.Str(v)))))
+    s.commit(token, Some(valued("c1", None, "one")), events = Vector(s.event("e1", Some("c1")))).value
+    s.commit(
+      token,
+      Some(valued("c2", Some("c1"), "two")),
+      Vector(
+        s.write("c2", "0.0").withOperations(Vector(EncodedOperation.Update("k", VersionedJson(1, ujson.Str("w")))))
+      ),
+      Vector(s.event("e2", Some("c2")))
+    ).value
+    val record = effectRecord("rk", "0.0", "a", Some(ujson.Str("out")))
+    s.store.commit(s.thread, Commit(token, effects = Vector(record))).value
+    (token, record)
+
+  it should "list a thread's effect records, and rewrite its rows in place, keeping every id, number and place" in {
+    val s               = Store()
+    val (token, record) = rewritable(s)
+    same(s.store.effectRecords(s.thread).value, Vector(record))
+    s.store.effectRecords(newThread()).value shouldBe empty
+
+    val history = s.store.history(s.thread, None, 10).value
+    val latest  = s.store.latest(s.thread).value.value
+    val events  = s.store.eventsAfter(s.thread, 0L, 10).value
+    val owner   = s.store.owner(s.thread).value
+    def restated(c: Checkpoint) =
+      c.withSnapshot(c.snapshot.withState(Map("k" -> VersionedJson(1, ujson.Str(s"new ${c.id}")))))
+    val write =
+      latest.pendingWrites.head.withOperations(Vector(EncodedOperation.Update("k", VersionedJson(1, ujson.Str("w2")))))
+    val outcome = effectRecord("rk", "0.0", "a", Some(ujson.Str("out2")))
+    val renamed = events.map(e => e.withEvent(RunEvent.Custom("renamed", 1, ujson.Obj("n" -> e.seq.toInt))))
+    s.store
+      .rewrite(s.thread, token, StoredRewrite(history.map(restated), Some(Vector(write)), Vector(outcome), renamed))
+      .value
+
+    def check(store: Checkpointer) =
+      same(store.history(s.thread, None, 10).value, history.map(restated))
+      same(store.latest(s.thread).value.value, StoredCheckpoint(restated(latest.checkpoint), Vector(write)))
+      same(store.checkpoint(s.thread, "c1").value.value, restated(history.last))
+      same(store.eventsAfter(s.thread, 0L, 10).value.take(renamed.size), renamed)
+      same(store.effect(s.thread, keyOf(record)).value, Some(outcome))
+      same(store.owner(s.thread).value, owner)
+      same(store.latestOfRuns(s.thread, Set(RunId("run"))).value, Some(restated(latest.checkpoint)))
+    check(s.store)
+    // the claim is the rewriter's still
+    s.commit(token, events = Vector(s.event("after"))).value.map(_.seq) shouldBe Vector(events.last.seq + 1)
+    if durable then check(s.reopened())
+  }
+
+  it should "refuse a rewrite without the thread's current claim, or with pending writes that are not those stored, changing nothing" in {
+    val s               = Store()
+    val (token, record) = rewritable(s)
+    val latest          = s.store.latest(s.thread).value.value
+    val changed         = StoredRewrite(effects = Vector(effectRecord("rk", "0.0", "a", Some(ujson.Str("x")))))
+    s.store.release(s.thread, token).value
+    s.store.rewrite(s.thread, token, changed).left.value shouldBe a[GraphError.StaleClaim]
+    val next = s.claim("next").value.token
+    s.store.rewrite(s.thread, token, changed).left.value shouldBe a[GraphError.StaleClaim]
+    val foreign = latest.pendingWrites.map(_.withTaskId("9.9"))
+    s.store
+      .rewrite(s.thread, next, changed.copy(pendingWrites = Some(foreign)))
+      .left
+      .value shouldBe a[GraphError.InvalidCommit]
+    s.store
+      .rewrite(s.thread, next, StoredRewrite(pendingWrites = Some(Vector.empty)))
+      .left
+      .value shouldBe a[GraphError.InvalidCommit]
+    same(s.store.effect(s.thread, keyOf(record)).value, Some(record))
+    same(s.store.latest(s.thread).value.value, latest)
+  }
+
+  it should "skip, in a rewrite, a checkpoint pruned and an event compacted since they were read" in {
+    val s          = Store()
+    val (token, _) = rewritable(s)
+    val history    = s.store.history(s.thread, None, 10).value
+    val events     = s.store.eventsAfter(s.thread, 0L, 10).value
+    s.store.prune(s.thread, RetentionPolicy(maxCheckpoints = Some(1))).value
+    s.store.compactEvents(s.thread, events.last.seq).value
+    val restated = history.map(c => c.withSnapshot(c.snapshot.withState(Map.empty)))
+    val renamed  = events.map(_.withEvent(RunEvent.Custom("renamed", 1, ujson.Null)))
+    s.store.rewrite(s.thread, token, StoredRewrite(restated, events = renamed)).value
+    same(s.store.history(s.thread, None, 10).value, restated.take(1))
+    s.store.checkpoint(s.thread, "c1").value shouldBe None
+    same(s.store.eventsAfter(s.thread, events.last.seq - 1, 10).value, renamed.takeRight(1))
+  }
+
   // ---- two runtimes over one store ----
 
   /**

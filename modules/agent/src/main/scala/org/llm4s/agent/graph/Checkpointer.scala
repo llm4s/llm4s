@@ -247,6 +247,39 @@ trait Checkpointer:
     prune(threadId, policy)
 
   /**
+   * Every effect record the thread holds, in key order (#3242): what a key rotation's rewrap re-seals, which
+   * [[effect]] cannot list. Needs no claim; an unknown thread has none. The default refuses - a store that cannot list
+   * them cannot be rewrapped, and a scan of it fails rather than miss what they were sealed with - and every llm4s
+   * store lists them.
+   */
+  private[agent] def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
+    Left(Checkpointer.unsupported(threadId, "list its effect records"))
+
+  /**
+   * Replaces, in place, values the thread already stores (#3242), fenced by `token` as a [[commit]] is
+   * (`GraphError.StaleClaim` otherwise, changing nothing), all of it or none of it:
+   *
+   *  - each of `rewrite.checkpoints` replaces the checkpoint of its id in the history - the latest one included -
+   *    keeping its place, its commit time and every index the store keeps of it; one no longer in the history (pruned
+   *    since it was read) is skipped;
+   *  - `rewrite.pendingWrites`, when given, replaces the latest checkpoint's pending writes one for one, in their
+   *    order: they must name the same checkpoints and tasks as those stored (`GraphError.InvalidCommit` otherwise);
+   *  - each of `rewrite.effects` replaces the stored record of its key; one no longer stored is skipped;
+   *  - each of `rewrite.events` replaces the stored event of its sequence number, keeping when it was committed; one
+   *    compacted or pruned since is skipped.
+   *
+   * Nothing else changes: no id, sequence number, position, commit time, claim or registry entry. It is how a rewrap
+   * re-seals a thread under the current key without changing what a replay sees. The default refuses, as
+   * [[effectRecords]]'s does; every llm4s store rewrites.
+   */
+  private[agent] def rewrite(
+    threadId: ThreadId,
+    @scala.annotation.unused token: FencingToken,
+    @scala.annotation.unused rewrite: StoredRewrite
+  ): Result[Unit] =
+    Left(Checkpointer.unsupported(threadId, "rewrite what it stores in place"))
+
+  /**
    * Up to `limit` events with `seq > afterSeq`, ascending. `afterSeq` `0` reads from the thread's first
    * event, as does the number just before it; one behind the replay floor is
    * [[org.llm4s.agent.graph.GraphError.ReplayUnavailable GraphError.ReplayUnavailable]], and one inside the log of a deleted thread of the id
@@ -445,6 +478,41 @@ object Checkpointer:
   private[graph] def waitCancelled(threadId: ThreadId, interrupted: InterruptedException): Result[Nothing] =
     Thread.currentThread().interrupt()
     Left(CancelledError(s"waiting for events on thread ${threadId.value}", Some(interrupted)))
+
+  /** What a store without a key rotation's capabilities answers (#3242). */
+  private[agent] def unsupported(threadId: ThreadId, what: String): ValidationError =
+    ValidationError("checkpointer", s"this store cannot $what, so thread ${threadId.value} cannot be rewrapped")
+
+  /** Whether `error` is a store's refusal of a key rotation's capabilities: [[unsupported]]'s. */
+  private[agent] def isUnsupported(error: org.llm4s.error.LLMError): Boolean = error match
+    case v: ValidationError => v.field == "checkpointer" && v.message.contains("cannot be rewrapped")
+    case _                  => false
+
+/**
+ * What [[Checkpointer.rewrite]] replaces in place (#3242): checkpoints by id, the latest checkpoint's pending writes one
+ * for one, effect records by key, and events by sequence number. For a key rotation's rewrap, not callers.
+ */
+final private[agent] case class StoredRewrite(
+  checkpoints: Vector[Checkpoint] = Vector.empty,
+  pendingWrites: Option[Vector[PendingWrite]] = None,
+  effects: Vector[EffectRecord] = Vector.empty,
+  events: Vector[EventRecord] = Vector.empty
+):
+  def isEmpty: Boolean = checkpoints.isEmpty && pendingWrites.isEmpty && effects.isEmpty && events.isEmpty
+
+  /** Problems with the pending writes against those stored: they must name the same checkpoints and tasks, in order. */
+  def misfits(threadId: ThreadId, stored: Vector[PendingWrite]): Option[GraphError] =
+    pendingWrites.flatMap { writes =>
+      val same = writes.size == stored.size && writes.zip(stored).forall { (w, s) =>
+        w.checkpointId == s.checkpointId && w.taskId == s.taskId && w.nodeId == s.nodeId
+      }
+      Option.unless(same)(
+        GraphError.InvalidCommit(
+          threadId.value,
+          "a rewrite's pending writes must name the checkpoints and tasks of those stored, in their order"
+        )
+      )
+    }
 
 /**
  * A [[org.llm4s.agent.graph.Checkpointer Checkpointer]] in memory. Checkpoints and pending writes are stored as JSON and decoded on
@@ -910,6 +978,42 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
   override private[agent] def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] = withLock(lock) {
     if runQueue.hasOpen(threadId) then Right(false) else deleteThread(threadId, token, None).map(_ => true)
   }
+
+  override private[agent] def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] = withLock(lock) {
+    sequence(record(threadId).effects.toVector.sortBy(_._1).map((_, e) => EffectRecord.fromJson(e.json)))
+  }
+
+  override private[agent] def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
+    withLock(lock) {
+      val current = record(threadId)
+      val misfit =
+        if !current.claim.exists(_.token == token.value) then Some(stale(threadId, current, token))
+        else
+          Try(current.pendingWrites.map(upickle.default.read[PendingWrite](_))).toResult match
+            case Left(error)   => Some(error)
+            case Right(stored) => rewrite.misfits(threadId, stored)
+      misfit.toLeft(()).map { _ =>
+        val replaced = rewrite.checkpoints.map(c => c.id -> Checkpoint.toJson(c)).toMap
+        val history  = current.history.map(s => replaced.get(s.id).fold(s)(json => s.copy(json = json)))
+        val byId     = history.map(s => s.id -> s).toMap
+        val events   = rewrite.events.map(e => e.seq -> upickle.default.writeJs(e)).toMap
+        store(
+          threadId,
+          current.copy(
+            history = history,
+            // the run-id index holds the same rows as the history
+            runs = current.runs.map((run, s) => run -> byId.getOrElse(s.id, s)),
+            pendingWrites = rewrite.pendingWrites.fold(current.pendingWrites)(_.map(upickle.default.writeJs(_))),
+            effects = rewrite.effects.foldLeft(current.effects) { (effects, r) =>
+              effects
+                .get(r.key.value)
+                .fold(effects)(e => effects.updated(r.key.value, e.copy(json = EffectRecord.toJson(r))))
+            },
+            events = current.events.map((seq, json, at) => (seq, events.getOrElse(seq, json), at))
+          )
+        )
+      }
+    }
 
   def deleteThread(
     threadId: ThreadId,

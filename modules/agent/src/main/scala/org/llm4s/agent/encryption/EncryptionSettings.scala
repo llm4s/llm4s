@@ -11,8 +11,9 @@ import org.llm4s.annotation.Experimental
  *   ciphertext for a plaintext of their own. Turn it on to switch encryption on over a store that already holds
  *   threads - their rows are read in plain, and everything written from then on is encrypted. Retention does not
  *   prune a thread's latest checkpoint, its pending writes or its effect records (#3242), so a thread from before the
- *   switch keeps plaintext rows until it is written again or deleted: turn this off only once every such thread has
- *   been deleted, and every long-term item written again.
+ *   switch keeps plaintext rows until they are re-sealed: run [[EncryptingCheckpointer.rewrap]] with this on, and turn
+ *   it off once [[EncryptingCheckpointer.scanKeys]] counts no plaintext - and every long-term item has been written
+ *   again.
  *   Writes are always encrypted, whatever this is.
  */
 @Experimental
