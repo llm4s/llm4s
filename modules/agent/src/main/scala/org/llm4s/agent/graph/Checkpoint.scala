@@ -373,6 +373,12 @@ object ThreadOwner:
  *  - `metadata`, if present, replaces the thread's [[ThreadMetadata]] (design 4.52), fenced like the rest of the
  *    commit; `None` leaves it as it is. A thread keeps its metadata across commits until another replaces it, and
  *    loses it only with the thread ([[Checkpointer.deleteThread]]).
+ *  - `id`, if present, names the commit ([[CommitId]], #3262), so that sending it again is a replay, not a second
+ *    commit: when the thread's last applied commit had this id and this token, and the token is still the thread's
+ *    current claim, the store applies nothing and returns the event records that commit stored - the answer the
+ *    first attempt would have had. Send a commit whose outcome is unknown ([[GraphError.CommitOutcomeUnknown]]) again
+ *    with its id, before any other commit on the thread: only the last applied commit is recognised. `None`, the
+ *    default, makes every send a new commit. The `with*` setters keep the id: give a changed commit a new one.
  */
 @Experimental
 final case class Commit private (
@@ -383,7 +389,8 @@ final case class Commit private (
   retractTurn: Boolean,
   effects: Vector[EffectRecord],
   fence: Option[(ThreadId, FencingToken)],
-  metadata: Option[ThreadMetadata]
+  metadata: Option[ThreadMetadata],
+  id: Option[CommitId]
 ):
   def withToken(t: FencingToken): Commit                     = copy(token = t)
   def withCheckpoint(c: Checkpoint): Commit                  = copy(checkpoint = Some(c))
@@ -396,6 +403,8 @@ final case class Commit private (
   def withFence(f: Option[(ThreadId, FencingToken)]): Commit = copy(fence = f)
   def withMetadata(m: ThreadMetadata): Commit                = copy(metadata = Some(m))
   def withMetadata(m: Option[ThreadMetadata]): Commit        = copy(metadata = m)
+  def withId(i: CommitId): Commit                            = copy(id = Some(i))
+  def withId(i: Option[CommitId]): Commit                    = copy(id = i)
 
   /**
    * The tasks the new checkpoint can still run. A settled checkpoint (`Completed`, or `Failed`, which a Block
@@ -441,8 +450,21 @@ object Commit:
     retractTurn: Boolean = false,
     effects: Vector[EffectRecord] = Vector.empty,
     fence: Option[(ThreadId, FencingToken)] = None,
-    metadata: Option[ThreadMetadata] = None
-  ): Commit = new Commit(token, checkpoint, pendingWrites, events, retractTurn, effects, fence, metadata)
+    metadata: Option[ThreadMetadata] = None,
+    id: Option[CommitId] = None
+  ): Commit = new Commit(token, checkpoint, pendingWrites, events, retractTurn, effects, fence, metadata, id)
+
+  /** 1.0's `apply`, before `id` (#3262): a commit with no id. */
+  def apply(
+    token: FencingToken,
+    checkpoint: Option[Checkpoint],
+    pendingWrites: Vector[PendingWrite],
+    events: Vector[EventDraft],
+    retractTurn: Boolean,
+    effects: Vector[EffectRecord],
+    fence: Option[(ThreadId, FencingToken)],
+    metadata: Option[ThreadMetadata]
+  ): Commit = new Commit(token, checkpoint, pendingWrites, events, retractTurn, effects, fence, metadata, None)
 
   /** The superstep that scheduled a task: its id is `"<superstep>.<ordinal>"`; another id reads as long past. */
   private def scheduledAt(taskId: TaskId): Int =

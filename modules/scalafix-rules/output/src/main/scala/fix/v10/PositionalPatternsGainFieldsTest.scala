@@ -1,5 +1,6 @@
 package fix.v10
 
+import org.llm4s.agent.graph.{ Commit, FencingToken }
 import org.llm4s.agent.memory.{ ConsolidationConfig, MemoryBounds, PostgresMemoryStore }
 import org.llm4s.llmconnect.config.OpenAIConfig
 import org.llm4s.model.ModelMetadata
@@ -50,6 +51,11 @@ object PositionalPatternsGainFieldsTest {
   // ReadFileResult gained `nextOffset` (#3273)
   def contentOf(result: ReadFileResult): String = result match {
     case ReadFileResult(_, content, _, _, _, _) => content
+  }
+
+  // Commit gained `id` (#3262)
+  def tokenOf(commit: Commit): FencingToken = commit match {
+    case Commit(token, _, _, _, _, _, _, _, _) => token
   }
 
   // Not positional patterns: left as they are.

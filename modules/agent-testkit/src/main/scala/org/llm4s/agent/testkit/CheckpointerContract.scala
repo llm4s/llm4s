@@ -424,6 +424,97 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
     )
   }
 
+  // ---- commits sent again (#3262) ----
+
+  it should "answer a commit sent again with its id with the records it stored, applying nothing again (#3262)" in {
+    val s     = Store()
+    val token = s.claim("run").value.token
+    s.commit(token, events = Vector(s.event("before"))).value
+    // a checkpoint, a pending write, an effect record, metadata and two events: the first attempt lands
+    val first = Commit(
+      token,
+      Some(s.checkpoint("c1", None)),
+      Vector(s.write("c1", "1.0")),
+      Vector(s.event("a", Some("c1")), s.event("b", Some("c1"))),
+      effects = Vector(effectRecord("k", "1.0", "l")),
+      metadata = Some(ThreadMetadata("title" -> "t")),
+      id = Some(CommitId("commit-1"))
+    )
+    val landed = s.store.commit(s.thread, first).value
+    landed.map(_.seq) shouldBe Vector(2L, 3L)
+    // sent again, as a caller that never learned the outcome would: not a conflict with itself, nothing doubled
+    same(s.store.commit(s.thread, first).value, landed)
+    s.latestId() shouldBe Some("c1")
+    s.historyIds() shouldBe Vector("c1")
+    s.store.latest(s.thread).value.value.pendingWrites.map(_.taskId) shouldBe Vector("1.0")
+    s.store.effect(s.thread, keyOf(effectRecord("k", "1.0", "l"))).value.map(_.taskId) shouldBe Some(TaskId("1.0"))
+    s.seqs() shouldBe Vector(1L, 2L, 3L)
+    // an events-only commit, sent three times, appends its events once
+    val events = Commit(token, events = Vector(s.event("c")), id = Some(CommitId("commit-2")))
+    val once   = s.store.commit(s.thread, events).value
+    once.map(_.seq) shouldBe Vector(4L)
+    same(s.store.commit(s.thread, events).value, once)
+    same(s.store.commit(s.thread, events).value, once)
+    // a commit of pending writes alone records them once
+    val writes = Commit(token, pendingWrites = Vector(s.write("c1", "1.1")), id = Some(CommitId("commit-3")))
+    s.store.commit(s.thread, writes).value shouldBe Vector.empty
+    s.store.commit(s.thread, writes).value shouldBe Vector.empty
+    s.store.latest(s.thread).value.value.pendingWrites.map(_.taskId) shouldBe Vector("1.0", "1.1")
+    s.seqs() shouldBe Vector(1L, 2L, 3L, 4L)
+    // the next commit numbers on
+    s.commit(token, events = Vector(s.event("d"))).value.map(_.seq) shouldBe Vector(5L)
+  }
+
+  it should "apply as new a commit sent again with no id, or after another commit landed (#3262)" in {
+    val s         = Store()
+    val token     = s.claim("run").value.token
+    val anonymous = Commit(token, events = Vector(s.event("a")))
+    s.store.commit(s.thread, anonymous).value.map(_.seq) shouldBe Vector(1L)
+    s.store.commit(s.thread, anonymous).value.map(_.seq) shouldBe Vector(2L)
+    // only the thread's last applied commit is recognised
+    val first = Commit(token, events = Vector(s.event("b")), id = Some(CommitId("first")))
+    s.store.commit(s.thread, first).value.map(_.seq) shouldBe Vector(3L)
+    s.store.commit(s.thread, Commit(token, events = Vector(s.event("c")), id = Some(CommitId("second")))).value
+    s.store.commit(s.thread, first).value.map(_.seq) shouldBe Vector(5L)
+    // a commit the store refused was not applied, so the last applied one is still recognised after it
+    val third = Commit(token, Some(s.checkpoint("c1", None)), id = Some(CommitId("third")))
+    s.store.commit(s.thread, third).value
+    s.store
+      .commit(s.thread, Commit(token, Some(s.checkpoint("c2", Some("other"))), id = Some(CommitId("refused"))))
+      .refused shouldBe a[GraphError.CheckpointConflict]
+    s.store.commit(s.thread, third).value shouldBe Vector.empty
+    s.historyIds() shouldBe Vector("c1")
+    s.seqs() shouldBe Vector(1L, 2L, 3L, 4L, 5L)
+  }
+
+  it should "refuse a commit sent again once its token is not the thread's claim, as StaleClaim (#3262)" in {
+    val s     = Store()
+    val first = s.claim("first").value
+    val sent =
+      Commit(first.token, Some(s.checkpoint("c1", None)), events = Vector(s.event("a")), id = Some(CommitId("x")))
+    s.store.commit(s.thread, sent).value
+    s.advance(ttl)
+    val second = s.claim("second").value
+    s.store.commit(s.thread, sent).refused shouldBe
+      GraphError.StaleClaim(s.thread.value, first.token, Some(second.token))
+    // the same id under the new claim is a new commit
+    s.store
+      .commit(s.thread, sent.withToken(second.token).withCheckpoint(s.checkpoint("c2", Some("c1"))))
+      .value
+      .map(_.seq) shouldBe Vector(2L)
+  }
+
+  it should "recognise a commit sent again across a close and reopen (#3262)" in {
+    val s      = Store()
+    val token  = s.claim("run").value.token
+    val sent   = Commit(token, Some(s.checkpoint("c1", None)), events = Vector(s.event("a")), id = Some(CommitId("x")))
+    val landed = s.store.commit(s.thread, sent).value
+    s.reopened()
+    same(s.store.commit(s.thread, sent).value, landed)
+    s.seqs() shouldBe Vector(1L)
+    s.historyIds() shouldBe Vector("c1")
+  }
+
   it should "read back checkpoints, pending writes and events exactly as they were written" in {
     val s     = Store()
     val token = s.claim("run").value.token

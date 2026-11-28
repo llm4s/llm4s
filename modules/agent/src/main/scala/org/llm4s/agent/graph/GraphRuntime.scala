@@ -53,6 +53,12 @@ object GraphRuntime:
   private val ChildPage: Int = 256
 
   /**
+   * How many times a commit whose outcome is unknown ([[GraphError.CommitOutcomeUnknown]]) is sent again, with its id,
+   * before the run fails with it (#3262): each attempt is bounded by the store's own bound.
+   */
+  private[agent] val UnknownCommitRetries: Int = 2
+
+  /**
    * `config` for a run of a child thread (design 4.42): a child keeps at least its newest event, so the terminal
    * event of an attempt that committed nothing survives until the next `recoverChild` folds its usage - its
    * retention's `maxEvents` is at least 1. Otherwise its retention is the one it was given. That floor does not hold
@@ -1293,7 +1299,7 @@ final class GraphRuntime(
           .withDeleting(true)
         val commit = Commit(held.claim.token, Some(marker))
         held
-          .committing(commit)(checkpointer.commit(threadId, commit))
+          .committing(commit)(identifiedCommit(threadId, commit))
           .left
           .map(changeRefused(threadId, config))
           .map(_ => ())
@@ -2571,11 +2577,33 @@ final class GraphRuntime(
    */
   private def commitAndDeliver(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] =
     commitLocks.withThreadLock(threadId) {
-      Try(checkpointer.commit(threadId, commit)).toResult.flatten.map { records =>
+      identifiedCommit(threadId, commit).map { records =>
         hub.durable(threadId, records)
         records
       }
     }
+
+  /**
+   * Commits `commit` under an id of its own ([[CommitId]]; a fresh one if it has none), sending it again, as it is,
+   * when its outcome is unknown (#3262): the store answers a commit that landed with the records it stored, and applies
+   * one that did not. Called under the thread's commit lock, so no other commit of this runtime lands on the thread in
+   * between. At most [[GraphRuntime.UnknownCommitRetries]] more attempts; an attempt the store could not answer
+   * ([[GraphError.StoreUnavailable]]) after an unknown one leaves the outcome unknown.
+   */
+  private def identifiedCommit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] =
+    val identified                          = if commit.id.isDefined then commit else commit.withId(CommitId.random())
+    def send(): Result[Vector[EventRecord]] = Try(checkpointer.commit(threadId, identified)).toResult.flatten
+    @tailrec
+    def again(unknown: GraphError.CommitOutcomeUnknown, left: Int): Result[Vector[EventRecord]] =
+      if left <= 0 then Left(unknown)
+      else
+        send() match
+          case Left(next: GraphError.CommitOutcomeUnknown) => again(next, left - 1)
+          case Left(_: GraphError.StoreUnavailable)        => again(unknown, left - 1)
+          case other                                       => other
+    send() match
+      case Left(unknown: GraphError.CommitOutcomeUnknown) => again(unknown, GraphRuntime.UnknownCommitRetries)
+      case other                                          => other
 
   abstract private class Committer(threadId: ThreadId):
     def submit(commit: Commit): Unit

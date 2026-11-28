@@ -63,6 +63,7 @@ object PositionalPatternsGainFields {
   private val current: Map[String, Int] = Map(
     "org/llm4s/llmconnect/config/OpenAIConfig"            -> 14,
     "org/llm4s/model/ModelMetadata"                       -> 9,
+    "org/llm4s/agent/graph/Commit"                        -> 9,
     "org/llm4s/agent/memory/MemoryBounds"                 -> 3,
     "org/llm4s/agent/memory/PostgresMemoryStore.Config"   -> 9,
     "org/llm4s/agent/memory/ConsolidationConfig"          -> 3,
@@ -92,7 +93,6 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/events/ModelCallCompleted"                     -> (6  -> 11),
     "org/llm4s/agent/events/ToolExecuted"                           -> (5  -> 6),
     "org/llm4s/agent/graph/Checkpoint"                              -> (10 -> 11),
-    "org/llm4s/agent/graph/Commit"                                  -> (6  -> 8),
     "org/llm4s/agent/graph/Observer"                                -> (2  -> 3),
     "org/llm4s/agent/graph/RunBudgets"                              -> (3  -> 4),
     "org/llm4s/agent/graph/RunConfig"                               -> (8  -> 10),
@@ -127,7 +127,13 @@ object PositionalPatternsGainFields {
     "org/llm4s/trace/TraceEvent.EmbeddingUsageRecorded"             -> (5  -> 7),
     "org/llm4s/trace/TraceEvent.TokenUsageRecorded"                 -> (4  -> 5),
     "org/llm4s/vectorstore/VectorStoreFactory.Config"               -> (4  -> 5)
-  ) ++ toCurrent(Map("org/llm4s/llmconnect/config/OpenAIConfig" -> 9, "org/llm4s/rag/RAGConfig" -> 25))
+  ) ++ toCurrent(
+    Map(
+      "org/llm4s/llmconnect/config/OpenAIConfig" -> 9,
+      "org/llm4s/rag/RAGConfig"                  -> 25,
+      "org/llm4s/agent/graph/Commit"             -> 6
+    )
+  )
 
   /**
    * Each type's extractor arity in 0.6.0 and on main, where 0.6.0's differs from 0.5.1's: a pattern written against
@@ -136,20 +142,21 @@ object PositionalPatternsGainFields {
   val arity06: Map[String, (Int, Int)] = Map(
     "org/llm4s/agent/events/ModelCallCompleted"     -> (8  -> 11),
     "org/llm4s/trace/TraceEvent.CompletionReceived" -> (14 -> 15)
-  ) ++ toCurrent(Map("org/llm4s/llmconnect/config/OpenAIConfig" -> 11))
+  ) ++ toCurrent(Map("org/llm4s/llmconnect/config/OpenAIConfig" -> 11, "org/llm4s/agent/graph/Commit" -> 8))
 
   /**
    * Each type's extractor arity in 1.0.0 and on main, for the types that gained fields in 1.x, by their 1.0.0 symbol:
    * `OpenAIConfig` gained `api`, `reasoningSummary` and `keepReasoning`, `ModelMetadata` `supportedEndpoints` (#2900),
    * `MemoryBounds` `owner`, `PostgresMemoryStore.Config` `tenant` and `embeddingDimensions` (#3032, #3034, #3037),
    * `ConsolidationConfig` `maxMemoriesScanned`, `MemoryRecall` `excludeCurrentThread` and `scope`, `MemoryConsolidation`
-   * `interval` (#3040) and `RAGConfig` `legFailurePolicy` (#2995). 0.7.0 had the same arities, so
+   * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995) and `Commit` `id` (#3262). 0.7.0 had the same arities, so
    * [[Llm4sMigrateFrom_0_7]] and [[Llm4sMigrateFrom_1_0]] both run this map.
    */
   val arity10: Map[String, (Int, Int)] = toCurrent(
     Map(
       "org/llm4s/llmconnect/config/OpenAIConfig"            -> 11,
       "org/llm4s/model/ModelMetadata"                       -> 8,
+      "org/llm4s/agent/graph/Commit"                        -> 8,
       "org/llm4s/agent/memory/MemoryBounds"                 -> 2,
       "org/llm4s/agent/memory/PostgresMemoryStore.Config"   -> 7,
       "org/llm4s/agent/memory/ConsolidationConfig"          -> 2,

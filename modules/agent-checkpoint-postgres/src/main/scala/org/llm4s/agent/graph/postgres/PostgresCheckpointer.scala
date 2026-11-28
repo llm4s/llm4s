@@ -165,7 +165,40 @@ final class PostgresCheckpointer private (
     StorableText.ofCommit(threadId, commit).toLeft(()).flatMap(_ => commitStorable(threadId, commit))
 
   private def commitStorable(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] = writing("commit") { c =>
-    val rows     = lockRows(c, threadId +: commit.fence.map(_._1).toVector)
+    val rows    = lockRows(c, threadId +: commit.fence.map(_._1).toVector)
+    val current = rows.get(threadId)
+    resent(c, threadId, current.flatMap(_.claim).map(_.token), commit).getOrElse(applied(c, threadId, rows, commit))
+  }
+
+  /**
+   * What a commit sent again stored (#3262): the records of the thread's last applied commit, if it had `commit`'s id
+   * and token and that token is still the thread's claim (`claimToken`, read under the row's lock); `None` for a
+   * commit to apply.
+   */
+  private def resent(
+    c: Connection,
+    threadId: ThreadId,
+    claimToken: Option[Long],
+    commit: Commit
+  ): Option[Result[Vector[EventRecord]]] =
+    commit.id
+      .filter(_ => claimToken.contains(commit.token.value))
+      .flatMap { id =>
+        query(c, Sql.lastCommit(t), threadId.value, id.value, commit.token.value)(rows =>
+          (rows.getLong(1), rows.getLong(2))
+        ).headOption
+      }
+      .map { (first, count) =>
+        val stored = query(c, Sql.eventsBetween(t), threadId.value, first, first + count)(_.getString(1))
+        decoding("commit", "event")(stored.map(upickle.default.read[EventRecord](_)))
+      }
+
+  private def applied(
+    c: Connection,
+    threadId: ThreadId,
+    rows: Map[ThreadId, Row],
+    commit: Commit
+  ): Result[Vector[EventRecord]] = {
     val current  = rows.get(threadId)
     val latestId = current.flatMap(_.checkpointId)
     // the thread's own claim first, then the fence's, both under the locks the commit is made under
@@ -261,6 +294,16 @@ final class PostgresCheckpointer private (
           }
           update(c, Sql.setNextSeq(t), row.nextSeq + stored.size, threadId.value)
           notifyCommit(c, threadId)
+        // the last applied commit, for a commit sent again (schema 9, #3262); a commit with no id clears it
+        update(
+          c,
+          Sql.setLastCommit(t),
+          commit.id.map(_.value),
+          commit.id.map(_ => commit.token.value),
+          commit.id.map(_ => row.nextSeq),
+          commit.id.map(_ => stored.size.toLong),
+          threadId.value
+        )
         // handed back decoded from what was stored, as a later read would see them
         stored.map((_, _, json) => upickle.default.read[EventRecord](json))
     }
