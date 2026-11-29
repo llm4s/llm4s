@@ -31,7 +31,7 @@ import scala.util.Try
  *    one whose token is the highest it has seen, records nothing after another run took over - and
  *    fence [[deleteThread]] by its token in the same way, atomically with the delete; a commit's
  *    [[Commit.fence]] and a delete's `fence` are another thread's claim, checked in that same atomic step;
- *  - recognise a commit sent again (#3262): one whose [[Commit.id]] is that of the thread's last applied commit, under
+ *  - recognise a commit sent again (#3262): one whose [[org.llm4s.agent.graph.Commit.id Commit.id]] is that of the thread's last applied commit, under
  *    that commit's token, while the token is still the thread's current claim, applies nothing and returns the event
  *    records the commit stored (those still in the log), checked right after the token and before every other
  *    refusal; a commit with no id, or any other id, is a new commit. The store keeps the id, token and event range of
@@ -106,7 +106,7 @@ import scala.util.Try
  * storage is doing - waiting for a lock, for another connection's or process's write, for the store's own earlier
  * calls, or for a network - and a call that reaches the bound fails, changing nothing, except a write whose bound
  * passes while its commit is in flight on a networked store, such as PostgreSQL: that call fails
- * [[GraphError.CommitOutcomeUnknown]], since the commit may have landed (#3262). A [[commit]] with an id can be sent
+ * [[GraphError.CommitOutcomeUnknown]], since the commit may have landed (#3262). A `commit` with an id can be sent
  * again as it is, with the same id, before any other commit on the thread: if the first attempt landed, the answer is
  * the records it stored; if not, it is applied now. [[awaitEventsAfter]] returns
  * within its `timeout` plus that bound. A store that cannot bound some call - a disk that stalls inside a write, say,
@@ -178,7 +178,7 @@ trait Checkpointer:
    * each recording that token. A `Commit.fence` of `(other, otherToken)` fences it by `other`'s claim too, checked
    * in the same transaction or under the same lock as the write, after the thread's own claim: otherwise
    * `Left(GraphError.StaleClaim(other, otherToken, otherCurrent))` with nothing written. A commit sent again with the
-   * [[Commit.id]] of the thread's last applied commit, under its token while that is still the thread's claim, applies
+   * [[org.llm4s.agent.graph.Commit.id Commit.id]] of the thread's last applied commit, under its token while that is still the thread's claim, applies
    * nothing and returns the records that commit stored (#3262).
    */
   def commit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]]

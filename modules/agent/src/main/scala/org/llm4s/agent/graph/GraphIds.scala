@@ -196,12 +196,12 @@ object FencingToken:
     upickle.default.ReadWriter.join(upickle.default.LongReader, upickle.default.LongWriter)
 
 /**
- * Names one [[Commit]] (#3262), so that a store can tell a commit sent again from a new one. A caller that does not
+ * Names one [[org.llm4s.agent.graph.Commit Commit]] (#3262), so that a store can tell a commit sent again from a new one. A caller that does not
  * know whether a commit landed - it failed with [[GraphError.CommitOutcomeUnknown]], or its connection broke - sends the
  * same commit, with the same id, again: if the first attempt was the thread's last applied commit under the same
  * token, the store applies nothing and answers with the event records that attempt stored. An id names one commit
  * only: a different commit under a reused id would be taken for the first and dropped. `CommitId.random()` makes a fresh one;
- * a [[GraphRuntime]] gives every commit it sends one.
+ * a [[org.llm4s.agent.graph.GraphRuntime GraphRuntime]] gives every commit it sends one.
  */
 opaque type CommitId = String
 

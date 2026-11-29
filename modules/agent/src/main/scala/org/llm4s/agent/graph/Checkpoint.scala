@@ -373,7 +373,7 @@ object ThreadOwner:
  *  - `metadata`, if present, replaces the thread's [[ThreadMetadata]] (design 4.52), fenced like the rest of the
  *    commit; `None` leaves it as it is. A thread keeps its metadata across commits until another replaces it, and
  *    loses it only with the thread ([[Checkpointer.deleteThread]]).
- *  - `id`, if present, names the commit ([[CommitId]], #3262), so that sending it again is a replay, not a second
+ *  - `id`, if present, names the commit ([[org.llm4s.agent.graph.CommitId CommitId]], #3262), so that sending it again is a replay, not a second
  *    commit: when the thread's last applied commit had this id and this token, and the token is still the thread's
  *    current claim, the store applies nothing and returns the event records that commit stored - the answer the
  *    first attempt would have had. Send a commit whose outcome is unknown ([[GraphError.CommitOutcomeUnknown]]) again

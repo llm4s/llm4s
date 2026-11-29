@@ -2584,10 +2584,10 @@ final class GraphRuntime(
     }
 
   /**
-   * Commits `commit` under an id of its own ([[CommitId]]; a fresh one if it has none), sending it again, as it is,
+   * Commits `commit` under an id of its own (`CommitId`; a fresh one if it has none), sending it again, as it is,
    * when its outcome is unknown (#3262): the store answers a commit that landed with the records it stored, and applies
    * one that did not. Called under the thread's commit lock, so no other commit of this runtime lands on the thread in
-   * between. At most [[GraphRuntime.UnknownCommitRetries]] more attempts; an attempt the store could not answer
+   * between. At most `GraphRuntime.UnknownCommitRetries` more attempts; an attempt the store could not answer
    * ([[GraphError.StoreUnavailable]]) after an unknown one leaves the outcome unknown.
    */
   private def identifiedCommit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] =
