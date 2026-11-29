@@ -241,8 +241,10 @@ object HtmlContentExtractor {
   private def format(element: Element, sb: StringBuilder): Unit =
     element.childNodes().asScala.foreach {
       case textNode: TextNode =>
+        // whitespace between inline elements is a word break (`<b>Hello</b> <i>world</i>`): kept as one space, which
+        // the line normalisation trims away where it ends up beside a block boundary
         val text = textNode.text()
-        if (text.trim.nonEmpty) sb.append(text)
+        if (text.trim.nonEmpty) sb.append(text) else if (text.nonEmpty) sb.append(' ')
 
       case child: Element =>
         child.tagName().toLowerCase match {

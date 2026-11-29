@@ -141,7 +141,7 @@ object TikaDocumentExtractor extends DocumentExtractor {
   }
 
   private def extractText(content: Array[Byte], mimeType: String, filename: String): Result[String] =
-    mimeType match {
+    (mimeType match {
       case PdfMime =>
         extractPDF(content, filename)
 
@@ -159,6 +159,7 @@ object TikaDocumentExtractor extends DocumentExtractor {
         )
 
       case mt if mt.startsWith("text/") =>
+        // a text file is its content as written, a final newline included
         extractPlainText(content, filename, mt)
 
       case "application/json" | "application/xml" =>
@@ -167,7 +168,16 @@ object TikaDocumentExtractor extends DocumentExtractor {
       case _ =>
         // Try Tika as fallback
         extractWithTika(content, filename)
-    }
+    }).map(text => if (isDerived(mimeType)) text.stripTrailing else text)
+
+  /**
+   * A format whose text an extractor derives (PDF, Word, HTML, anything through Tika), as opposed to a text file read
+   * as it is: its trailing whitespace is the extractor's (PDFBox and POI end with a line break), not the document's,
+   * so every derived format ends at its last character.
+   */
+  private def isDerived(mimeType: String): Boolean =
+    mimeType.startsWith("text/html") || mimeType == "application/xhtml+xml" ||
+      !(mimeType.startsWith("text/") || mimeType == "application/json" || mimeType == "application/xml")
 
   private def extractPDF(content: Array[Byte], filename: String): Result[String] =
     Try {

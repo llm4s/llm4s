@@ -68,6 +68,25 @@ class ChunkerBoundsSpec extends AnyFlatSpec with Matchers with ScalaCheckPropert
     }
   }
 
+  it should "keep a split code block within a maxSize smaller than its fences, whatever the language tag" in {
+    val cases = for {
+      maxSize <- Gen.choose(2, 40)
+      lang    <- Gen.choose(0, 30).flatMap(n => Gen.listOfN(n, Gen.alphaLowerChar).map(_.mkString))
+      code    <- Gen.choose(1, 200).flatMap(n => Gen.listOfN(n, Gen.oneOf('x', ' ', '\n')).map(_.mkString))
+    } yield (maxSize, lang, code)
+    forAll(cases) { case (maxSize, lang, code) =>
+      whenever(code.trim.nonEmpty) {
+        val cfg = ChunkingConfig(targetSize = 1, maxSize = maxSize, overlap = 0, minChunkSize = 0)
+        MarkdownChunker()
+          .chunk(s"```$lang\n$code\n```", cfg)
+          .foreach(c => withClue(c.content)(c.content.length should be <= maxSize))
+      }
+    }
+    MarkdownChunker()
+      .chunk("```scala\nx\n```", ChunkingConfig(targetSize = 5, maxSize = 10, overlap = 0, minChunkSize = 0))
+      .map(_.content) shouldBe Seq("```\nx\n```")
+  }
+
   "SemanticChunker's splitter" should "split CJK text and sentences starting with a non-ASCII capital or a digit" in {
     val split = SentenceChunker().splitIntoSentences("这是第一句。这是第二句！Était-ce vrai? Ölgemälde sind teuer. 3 cats ran.")
     split.map(_.text) shouldBe Seq("这是第一句。", "这是第二句！", "Était-ce vrai?", "Ölgemälde sind teuer.", "3 cats ran.")

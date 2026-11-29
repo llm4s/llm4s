@@ -293,9 +293,14 @@ class MarkdownChunker extends DocumentChunker {
   private def splitSection(section: MarkdownSection, sectionText: String, maxSize: Int): Seq[String] =
     if (!section.isCodeBlock) forceChunkText(sectionText, maxSize)
     else {
-      val open  = s"```${section.language.getOrElse("")}\n"
-      val close = "\n```"
-      forceChunkText(section.content, math.max(1, maxSize - open.length - close.length)).map(open + _ + close)
+      // the fence with its language, else a bare fence, else none: a fence that leaves no room for content would
+      // push every part past maxSize (#3009)
+      val close  = "\n```"
+      val fences = section.language.map(l => s"```$l\n").toSeq :+ "```\n"
+      fences.find(open => maxSize - open.length - close.length >= 1) match {
+        case Some(open) => forceChunkText(section.content, maxSize - open.length - close.length).map(open + _ + close)
+        case None       => forceChunkText(section.content, maxSize)
+      }
     }
 
 }

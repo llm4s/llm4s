@@ -53,6 +53,42 @@ class LoaderFidelitySpec extends AnyFlatSpec with Matchers with EitherValues {
     }
   }
 
+  it should "fail, not skip, a redirect whose target's robots.txt is unreachable, so sync deletes nothing" in {
+    given org.llm4s.model.ModelRegistryService = org.llm4s.model.ModelRegistryTestSupport.defaultService()
+    withServer("/robots.txt" -> Reply(503, "down", Map.empty), "/page" -> html("<p>target page</p>")) { target =>
+      withServer("/" -> redirect(s"${target.url("b.test")}/page")) { seed =>
+        val config = CrawlerConfig()
+          .withDelay(Duration.Zero)
+          .withRobotsTxt(true)
+          .withSameDomainOnly(false)
+          .withUrlPolicy(loopbackPolicy.withResolver(fakeDns("a.test", "b.test")))
+        val crawler = WebCrawlerLoader(Seq(s"${seed.url("a.test")}/"), config)
+        val results = crawler.load().toList
+        results.collect { case f: LoadResult.Failure => f }.map(_.documentId) shouldBe Seq(None)
+        results.collect { case s: LoadResult.Skipped => s } shouldBe empty
+
+        // a page indexed by an earlier crawl is kept: the crawl is incomplete, so sync deletes nothing
+        val provider = new org.llm4s.llmconnect.provider.EmbeddingProvider {
+          def embed(r: org.llm4s.llmconnect.model.EmbeddingRequest) =
+            Right(org.llm4s.llmconnect.model.EmbeddingResponse(r.input.map(_ => Seq(1.0, 0.5, 0.25))))
+        }
+        val rag = org.llm4s.rag.RAG
+          .buildWithClient(org.llm4s.rag.RAGConfig.default, org.llm4s.llmconnect.EmbeddingClient(provider))
+          .value
+        val earlier = new DocumentLoader {
+          def load(): Iterator[LoadResult] =
+            Iterator(LoadResult.Success(Document(s"${target.url("b.test")}/page", "old")))
+          def description: String = "earlier crawl"
+        }
+        rag.sync(earlier).value.added shouldBe 1
+        val stats = rag.sync(crawler).value
+        stats.deleted shouldBe 0
+        rag.documentCount shouldBe 1
+        rag.close()
+      }
+    }
+  }
+
   /** A server answering `/` with `writer`, for responses LoopbackHttpServer cannot make. */
   private def withRawServer[A](writer: HttpExchange => Unit)(test: String => A): A = {
     val server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
@@ -110,6 +146,16 @@ class LoaderFidelitySpec extends AnyFlatSpec with Matchers with EitherValues {
     lines should contain("    indented")
   }
 
+  it should "keep the space between inline elements, and add none around blocks" in {
+    HtmlContentExtractor.extract("<p><b>Hello</b> <i>world</i></p>", "https://example.com/").content shouldBe
+      "Hello world"
+    HtmlContentExtractor
+      .extract("<div>\n  <p>One</p>\n  <p>Two</p>\n</div>", "https://example.com/")
+      .content
+      .linesIterator
+      .toList shouldBe List("One", "", "Two")
+  }
+
   "TextDecoding" should "honour a byte-order mark, a Content-Type charset and a meta charset" in {
     TextDecoding.decode(
       Array(0xef, 0xbb, 0xbf).map(_.toByte) ++ "hé".getBytes(StandardCharsets.UTF_8),
@@ -134,6 +180,7 @@ class LoaderFidelitySpec extends AnyFlatSpec with Matchers with EitherValues {
     docx should include("Body text")
     docx should include("cell one")
     docx should include("cell two")
+    docx shouldBe docx.stripTrailing // derived text ends at its last character, as every format's does
 
     val htmlText = TikaDocumentExtractor
       .extract("<html><body><script>var x=1</script><p>Visible</p></body></html>".getBytes, "p.html", Some("text/html"))
