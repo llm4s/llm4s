@@ -221,9 +221,11 @@ private[rag] object RagBuilds {
   /** Cohere's model is the one the reranker names, else the one its config names (`llm4s.rerank.cohere.model`). */
   private def rerankingOf(reranker: JRagReranker, cohere: Option[RerankProviderConfig]): RerankingStrategy =
     reranker.kind match {
-      case JRagReranker.Kind.NONE => RerankingStrategy.None
-      case JRagReranker.Kind.LLM  => RerankingStrategy.LLM
+      case JRagReranker.Kind.NONE   => RerankingStrategy.None
+      case JRagReranker.Kind.LLM    => RerankingStrategy.LLM
       case JRagReranker.Kind.COHERE =>
-        Option(reranker.model).orElse(cohere.map(_.model)).fold(RerankingStrategy.Cohere())(RerankingStrategy.Cohere(_))
+        // a Cohere reranker always has its config here (cohereConfig loaded it, or the build failed), and the config
+        // always names a model, its own or Cohere's default
+        RerankingStrategy.Cohere(Option(reranker.model).orElse(cohere.map(_.model)).mkString)
     }
 }

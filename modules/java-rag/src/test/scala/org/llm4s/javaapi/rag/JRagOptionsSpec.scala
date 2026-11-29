@@ -126,4 +126,96 @@ class JRagOptionsSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     // a provider that reports none
     embeddings().embed(java.util.List.of("cat")).get().usage().isPresent shouldBe false
   }
+
+  "JRag's options forms" should "pass the options through ask with history and both askStream forms" in {
+    val model = new EchoingLlm()
+    val rag   = JRag.builder().embeddings(embeddings()).llm(llm(model)).build().get()
+    try {
+      rag.ingestText("The cat sat on the mat.", "cats", java.util.Map.of("kind", "pet")).get()
+      rag.ingestText("The dog chewed a bone.", "dogs", java.util.Map.of("kind", "toy")).get()
+      val pets = JRagQueryOptions.defaults().filter(JRagFilter.equalTo("kind", "pet"))
+      rag.ask("cat dog", pets, java.util.List.of()).get().sources.asScala.map(_.documentId) shouldBe Seq("cats")
+
+      val heard = new java.util.concurrent.CopyOnWriteArrayList[String]()
+      def listener: JRagStreamListener = new JRagStreamListener {
+        override def onSources(sources: java.util.List[JRagSource]): Unit =
+          sources.forEach(s => heard.add(s.documentId): Unit)
+        override def onChunk(text: String): Unit = ()
+      }
+      rag.askStream("cat dog", pets, listener).get().await().isSuccess shouldBe true
+      rag.askStream("cat dog", pets, java.util.List.of(), listener).get().await().isSuccess shouldBe true
+      heard.asScala.toList shouldBe List("cats", "cats")
+    } finally rag.close()
+  }
+
+  "JRagFilter" should "convert contains and or, and refuse a null value" in {
+    val rag = JRag.builder().embeddings(embeddings()).fusion(JRagFusion.vectorOnly()).build().get()
+    try {
+      rag.ingestText("The cat sat on the mat.", "cats", java.util.Map.of("kind", "pet")).get()
+      rag.ingestText("The dog chewed a bone.", "dogs", java.util.Map.of("kind", "toy")).get()
+      def ids(f: JRagFilter) =
+        rag.search("cat dog", JRagQueryOptions.defaults().filter(f)).get().asScala.map(_.documentId).toSet
+      ids(JRagFilter.contains("kind", "pe")) shouldBe Set("cats")
+      ids(JRagFilter.equalTo("kind", "pet").or(JRagFilter.equalTo("kind", "toy"))) shouldBe Set("cats", "dogs")
+      rag
+        .search("cat", JRagQueryOptions.defaults().filter(JRagFilter.equalTo("kind", null)))
+        .getError()
+        .getMessage should include("null value")
+    } finally rag.close()
+  }
+
+  "JRag.sync" should "sync one file under a source id, refuse a null path, and report a document it could not ingest" in
+    withTempDir { dir =>
+      val file = Files.writeString(dir.resolve("cats.txt"), "The cat sat on the mat.")
+      val rag  = JRag.builder().embeddings(embeddings()).build().get()
+      try {
+        val stats = rag.sync(file, "files").get()
+        (stats.added, stats.hasFailures) shouldBe ((1, false))
+        rag.sync(null).getError().getKind shouldBe org.llm4s.javaapi.LlmErrorKind.VALIDATION
+      } finally rag.close()
+
+      val failing =
+        JRag.builder().embeddings(failingEmbeddings(org.llm4s.error.ProcessingError("embed", "down"))).build().get()
+      try {
+        val stats = failing.sync(dir).get()
+        stats.hasFailures shouldBe true
+        stats.failures.get(0).documentId.get shouldBe file.toAbsolutePath.toString
+        stats.failures.get(0).error.getMessage should include("down")
+      } finally failing.close()
+    }
+
+  "JRagBuilder" should "build semantic chunking, refuse two zero weights, and close the registry of a build that fails" in
+    withTempDir { dir =>
+      val semantic = JRag.builder().embeddings(embeddings()).chunking(JRagChunking.SEMANTIC, 200, 20).build().get()
+      try semantic.ingestText("The cat sat on the mat.", "cats").get().intValue should be >= 1
+      finally semantic.close()
+
+      JRag.builder().embeddings(embeddings()).fusion(JRagFusion.weighted(0, 0)).build().getError().getMessage should
+        include("must not both be 0")
+
+      // the registry is opened, then the LLM reranker with no chat client fails the build
+      val failed = JRag
+        .builder()
+        .embeddings(embeddings())
+        .store(JRag.sqlite(dir.resolve("s.db")))
+        .reranker(JRagReranker.llm())
+        .build()
+      failed.getError().getKind shouldBe org.llm4s.javaapi.LlmErrorKind.CONFIGURATION
+      Files.exists(dir.resolve("s-registry.db")) shouldBe true
+    }
+
+  it should "build a Cohere reranker with the configured key, and the configured model unless one is named" in {
+    val key = "llm4s.rerank.cohere.apiKey"
+    System.setProperty(key, "test-key")
+    com.typesafe.config.ConfigFactory.invalidateCaches()
+    try
+      for (reranker <- Seq(JRagReranker.cohere(), JRagReranker.cohere("rerank-v3.5"))) {
+        val rag = JRag.builder().embeddings(embeddings()).reranker(reranker).build().get()
+        rag.close()
+      }
+    finally {
+      System.clearProperty(key)
+      com.typesafe.config.ConfigFactory.invalidateCaches()
+    }
+  }
 }
