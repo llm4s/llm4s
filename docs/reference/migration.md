@@ -357,7 +357,7 @@ Anthropic requests (#3133):
 |---|---|
 | With no `timeouts.stream`, a stream was cut after the SDK's 10-minute call timeout | A stream has no overall limit unless `timeouts.stream` sets one; the SDK's 10-minute idle limit between two events still applies |
 | `pause_turn` (a long web-search turn the service paused) finished `Other("pause_turn")`, so an agent run ended `Completed` with partial text | It finishes `Length`, so the run ends `Truncated`. The paused turn is not continued |
-| `ResponseFormat.JsonSchema` was only an instruction in the system prompt | To Opus 4.1+, Sonnet and Haiku 4.5+ and the Claude 5 models it goes as `output_config.format`, which Anthropic enforces, with `additionalProperties: false` on each object and the numeric and length bounds removed (reported `Adjusted`). Other models, and `ResponseFormat.Json`, keep the instruction, now reported `Adjusted` |
+| `ResponseFormat.JsonSchema` was only an instruction in the system prompt | To Opus 4.1+, Sonnet and Haiku 4.5+ and the Claude 5 models it goes as `output_config.format`, which Anthropic enforces, with `additionalProperties: false` on each object and the numeric, length and array bounds removed (reported `Adjusted`). Other models, and `ResponseFormat.Json`, keep the instruction, now reported `Adjusted` |
 | The section's `headers` were ignored | They are sent on every request; one named `x-api-key` or `Authorization` fails the config |
 | A stream's `Completion.model` was the configured model | It is the model `message_start` names, as `complete` reports the reply's |
 

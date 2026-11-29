@@ -108,7 +108,28 @@ class AnthropicRequestFieldsSpec extends AnyFlatSpec with Matchers with EitherVa
     )
   }
 
-  "AnthropicStructuredOutput.fitted" should "leave a schema it accepts unchanged apart from additionalProperties" in {
+  "AnthropicStructuredOutput.fitted" should "remove uniqueItems and the other array constraints, reporting them" in {
+    val unique = ujson.Obj(
+      "type" -> "object",
+      "properties" -> ujson.Obj(
+        "ids" -> ujson.Obj(
+          "type"        -> "array",
+          "uniqueItems" -> true,
+          "contains"    -> ujson.Obj("type" -> "string"),
+          "minItems"    -> 1,
+          "items"       -> ujson.Obj("type" -> "string", "pattern" -> "^[a-z]+$")
+        )
+      )
+    )
+    val (fitted, removed) = AnthropicStructuredOutput.fitted(unique)
+    removed shouldBe Set("uniqueItems", "contains")
+    val ids = fitted("properties")("ids")
+    ids.obj.keySet should contain noneOf ("uniqueItems", "contains")
+    ids("minItems").num shouldBe 1
+    ids("items")("pattern").str shouldBe "^[a-z]+$"
+  }
+
+  it should "leave a schema it accepts unchanged apart from additionalProperties" in {
     val derived           = Schema.`object`[AnyRef]("Invoice").withRequiredField("vendor", Schema.string("Vendor"))
     val (fitted, removed) = AnthropicStructuredOutput.fitted(derived.toJsonSchema(strict = true))
     removed shouldBe empty

@@ -24,7 +24,11 @@ private[provider] object AnthropicStructuredOutput {
     def native: Boolean = format.isDefined
   }
 
-  /** The keywords Anthropic's structured outputs refuse in a schema. */
+  /**
+   * The keywords Anthropic's structured outputs refuse in a schema (a 400): numeric bounds, string lengths, and
+   * every array constraint but `minItems` 0 or 1 ("JSON Schema limitations" in Anthropic's structured outputs
+   * guide). `pattern`, `enum`, `const` and `format` are kept.
+   */
   private[provider] val Unsupported: Set[String] = Set(
     "minimum",
     "maximum",
@@ -34,6 +38,11 @@ private[provider] object AnthropicStructuredOutput {
     "minLength",
     "maxLength",
     "maxItems",
+    // array constraints beyond `minItems` 0 or 1 are refused too (#3342 review)
+    "uniqueItems",
+    "contains",
+    "minContains",
+    "maxContains",
     "minProperties",
     "maxProperties"
   )
@@ -66,7 +75,7 @@ private[provider] object AnthropicStructuredOutput {
                   RequestOption.ResponseFormat,
                   "JsonSchema",
                   s"JsonSchema without ${removed.toList.sorted.mkString(", ")}",
-                  "Anthropic's structured outputs take no numeric or length bounds; the reply is not checked for them"
+                  "Anthropic's structured outputs take no numeric, length or array bounds; the reply is not checked for them"
                 )
               )
               .toList
