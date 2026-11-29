@@ -106,7 +106,11 @@ case class MCPServerOptions(
  * a session the server does not know, or one that has expired ([[MCPServerOptions.sessionIdleTimeout]]), is
  * answered 404. A `notifications/cancelled` for a `tools/call` still running on the same session (or SSE stream)
  * interrupts it, and its reply is not sent; a client that uses no session cannot cancel, since nothing would tell
- * its calls from another sessionless client's. The legacy `endpoint` event is a path, so a client reaches the messages endpoint by the name and scheme it
+ * its calls from another sessionless client's. When a session ends - its HTTP+SSE stream closes (noticed at the next
+ * keepalive, within 30 seconds) or the client DELETEs its Streamable HTTP session - the calls still running on it are
+ * cancelled the same way (#3330). A dropped request connection is not a cancellation, as the specification says
+ * ("Disconnection SHOULD NOT be interpreted as the client cancelling its request"): a Streamable HTTP call, with a
+ * session or without, runs on until it completes or is cancelled, and its reply is discarded if no one reads it. The legacy `endpoint` event is a path, so a client reaches the messages endpoint by the name and scheme it
  * used for the stream.
  *
  * @param options     Server configuration.
@@ -264,6 +268,9 @@ class MCPServer(
 
     def removeSession(id: String): Boolean = sessions.remove(id).isDefined
 
+    /** Whether the store holds session `id`, expired or not, without marking it used. */
+    def contains(id: String): Boolean = sessions.contains(id)
+
     def size: Int = sessions.size
   }
 
@@ -330,8 +337,30 @@ class MCPServer(
       val key  = c -> id
       val call = new RunningCall
       runningCalls.put(key, call)
+      // A channel that closed while this call registered has already been swept (it is removed before its calls are
+      // cancelled), so the call is cancelled here: it never runs for a client that is gone (#3330)
+      if (!channelOpen(c)) call.cancel(): Unit
       key -> call
     }
+
+  // An HTTP+SSE stream's channel is `sse:<id>`; a Streamable HTTP session's is its id
+  private val SseChannel = "sse:"
+
+  private def channelOpen(channel: String): Boolean =
+    if (channel.startsWith(SseChannel)) sseConnections.containsKey(channel.stripPrefix(SseChannel))
+    else SessionStore.contains(channel)
+
+  /**
+   * Cancels every call still running on `channel`, as a `notifications/cancelled` for each would: the client's
+   * session ended, so no reply could reach it (#3330). Called once the channel is closed to new calls.
+   */
+  private def cancelChannel(channel: String, why: String): Unit =
+    runningCalls.forEach { (key, call) =>
+      if (key._1 == channel && call.cancel()) logger.info(s"Cancelled tool call ${idText(key._2)}: $why")
+    }
+
+  /** How long an HTTP+SSE stream waits between keepalives, by which a closed stream is noticed; a spec shortens it. */
+  private[mcp] def sseKeepAlive: FiniteDuration = 30.seconds
 
   private def unregister(registration: Registration): Unit =
     registration.foreach { case (key, call) => runningCalls.remove(key, call): Unit }
@@ -654,13 +683,15 @@ class MCPServer(
 
         var running = true
         while (running)
-          queue.poll(30L, TimeUnit.SECONDS) match {
+          queue.poll(sseKeepAlive.toMillis, TimeUnit.MILLISECONDS) match {
             case null        => running = writeEvent(": keepalive\n\n")
             case None        => running = false // close signal from stop()
             case Some(event) => running = writeEvent(event)
           }
       } finally {
         sseConnections.remove(sessionId)
+        // the stream is the session: its replies have nowhere to go, so its running calls are cancelled (#3330)
+        cancelChannel(SseChannel + sessionId, "its SSE stream closed")
         Try(os.close())
         exchange.close()
         logger.info("SSE connection closed")
@@ -703,7 +734,7 @@ class MCPServer(
                       // call does not hold the POST, and a cancellation can arrive while it runs. A tools/call is
                       // registered before the 202, so a cancel the client sends once it is acknowledged is never lost.
                       val registration =
-                        if (request.method == "tools/call") register(Some(s"sse:$sid"), id) else None
+                        if (request.method == "tools/call") register(Some(SseChannel + sid), id) else None
                       Try(sendAccepted(exchange)) match {
                         case Failure(e) =>
                           unregister(registration)
@@ -715,7 +746,7 @@ class MCPServer(
                           }
                       }
                     case Incoming.Notification(notification) =>
-                      handleNotification(Some(s"sse:$sid"), notification)
+                      handleNotification(Some(SseChannel + sid), notification)
                       sendAccepted(exchange)
                     case Incoming.ClientResponse =>
                       // A response to a server request: this server sends none, so there is nothing to match it to.
@@ -869,6 +900,8 @@ class MCPServer(
       sessionId match {
         case Some(id) =>
           if (SessionStore.removeSession(id)) {
+            // the client ended its session: its running calls are cancelled, and their replies not sent (#3330)
+            cancelChannel(id, "its session was terminated")
             sendResponse(exchange, 200, "application/json", """{"status":"session_terminated"}""")
           } else {
             sendErrorResponse(exchange, 404, "Session not found")
