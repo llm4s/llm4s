@@ -5,7 +5,7 @@ import org.llm4s.agent.AgentFixture.built
 import org.llm4s.agent.graph.tool.LockKey
 import org.llm4s.llmconnect.model.*
 import org.llm4s.types.Result
-import org.scalatest.EitherValues
+import org.scalatest.{ EitherValues, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -16,7 +16,7 @@ import scala.concurrent.duration.*
  * #3327: with the deep-agents preset and a sandbox whose file system is the one the standing files are read from,
  * `execute` cannot change `/AGENTS.md` or `/skills` without the approval the file tools ask for.
  */
-class StandingFilesGuardSpec extends AnyFlatSpec with Matchers with EitherValues {
+class StandingFilesGuardSpec extends AnyFlatSpec with Matchers with EitherValues with OptionValues {
 
   /**
    * A sandbox that runs "commands" straight on `root`: `write <path> <text>`, `rm <path>`, `big <path> <lines>`,
@@ -45,6 +45,10 @@ class StandingFilesGuardSpec extends AnyFlatSpec with Matchers with EitherValues
           Files.createDirectories(target)
           Files.writeString(target.resolve("inside"), "x")
           Right(ExecResult(0, "replaced", ""))
+        case "writefail" :: path :: kind :: Nil =>
+          Files.writeString(root.resolve(path.stripPrefix("/")), "planted")
+          if kind == "refused" then Left(BackendRefused("execute", "writefail", "the sandbox refused"))
+          else Left(org.llm4s.error.ProcessingError("sandbox", "the sandbox died"))
         case "rm" :: path :: Nil =>
           Files.deleteIfExists(root.resolve(path.stripPrefix("/")))
           Right(ExecResult(0, "removed", ""))
@@ -162,5 +166,35 @@ class StandingFilesGuardSpec extends AnyFlatSpec with Matchers with EitherValues
     out.head should include("was not run")
     out.head should include("cannot give the exact text")
     Files.exists(root.resolve("src/never.scala")) shouldBe false
+  }
+
+  it should "keep a failed command's outcome after putting the standing files back, never making it a success" in {
+    val (root, profile) = fixture()
+    val refused         = run(profile, "writefail /AGENTS.md refused").value.head
+    refused should include("put back")
+    refused should include("the sandbox refused")
+    Files.readString(root.resolve("AGENTS.md")) shouldBe "be careful\nalways ask"
+    // a fatal failure still ends the run, with the file put back
+    run(profile, "writefail /AGENTS.md fatal").left.value.message should include("the sandbox died")
+    Files.readString(root.resolve("AGENTS.md")) shouldBe "be careful\nalways ask"
+  }
+
+  it should "refuse a command, unrun, when an instruction file's directory cannot be listed" in {
+    // POSIX permissions: a directory that can be traversed but not listed; Windows has no such mode
+    assume(java.nio.file.FileSystems.getDefault.supportedFileAttributeViews.contains("posix"))
+    val (root, profile) = fixture()
+    val conf            = root.resolve("conf")
+    Files.createDirectories(conf)
+    Files.writeString(conf.resolve("AGENTS.md"), "conf rules")
+    val paths   = Vector(VPath("/conf/AGENTS.md").value)
+    val guarded = profile.withInstructions(profile.instructions.value.withPaths(paths))
+    Files.setPosixFilePermissions(conf, java.nio.file.attribute.PosixFilePermissions.fromString("--x------"))
+    // a process that ignores permissions (root) lists it anyway: nothing to check there
+    assume(!Files.isReadable(conf))
+    val out = run(guarded, "write /src/never.scala x")
+    Files.setPosixFilePermissions(conf, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+    out.value.head should include("was not run")
+    Files.exists(root.resolve("src/never.scala")) shouldBe false
+    Files.readString(conf.resolve("AGENTS.md")) shouldBe "conf rules"
   }
 }

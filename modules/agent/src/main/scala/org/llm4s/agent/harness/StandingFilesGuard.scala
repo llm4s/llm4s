@@ -1,7 +1,7 @@
 package org.llm4s.agent.harness
 
 import org.llm4s.agent.graph.StateUpdate
-import org.llm4s.agent.graph.tool.{ AgentTool, ToolContent, ToolOutcome, ToolSuccess }
+import org.llm4s.agent.graph.tool.{ AgentTool, ToolContent, ToolOutcome }
 import org.llm4s.error.ValidationError
 
 /**
@@ -19,7 +19,10 @@ import org.llm4s.error.ValidationError
  * read before with what is there now. Any difference - a file changed, deleted, grown past the bounds or no longer
  * readable - is rolled back from the first read: every file that was there is written back exactly as it was, and
  * every file the command created is deleted, unread, however many there are. The model is told so beside the
- * command's output: changing a standing file needs a file tool, which asks first. The rollback is then checked by
+ * command's output: changing a standing file needs a file tool, which asks first. The command's own outcome is kept -
+ * a command that failed still failed, and a fatal one still ends the run, its restore logged - so a restore never
+ * makes a failure a success. A listing refused for any reason but absence fails closed: files it could not see could
+ * not be put back. The rollback is then checked by
  * reading the files once more; a rollback that failed, or left them different, fails the run
  * ([[org.llm4s.agent.graph.tool.ToolOutcome.Fatal ToolOutcome.Fatal]]), since the next run would read them as its
  * instructions.
@@ -30,6 +33,8 @@ import org.llm4s.error.ValidationError
  * reads agree and nothing is written.
  */
 private[harness] object StandingFilesGuard:
+
+  private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
 
   /** The most standing files it guards around one command. */
   val MaxFiles: Int = 500
@@ -81,17 +86,26 @@ private[harness] object StandingFilesGuard:
             val file = listing.items.find(i => i.path == path && !i.isDirectory).map(_.path)
             // a listing cut short before the file could still hold it
             Right(Listed(file.toSet, complete = file.isDefined || !listing.truncated))
-          case Left(_: BackendRefused) => Right(Listed(Set.empty, complete = true)) // no directory, so no file
-          case Left(other)             => Left(Unguardable(other.message))
+          case Left(gone) if absent(gone) => Right(Listed(Set.empty, complete = true)) // no directory, so no file
+          case Left(other)                => Left(Unguardable(other.message))
       )
     def under(source: VPath): Either[Unguardable, Listed] =
       backend.find(source, _ => true, Int.MaxValue, ctx) match
-        case Right(listing)          => Right(Listed(listing.items.toSet, complete = !listing.truncated))
-        case Left(_: BackendRefused) => Right(Listed(Set.empty, complete = true)) // a missing source holds nothing
-        case Left(other)             => Left(Unguardable(other.message))
+        case Right(listing)             => Right(Listed(listing.items.toSet, complete = !listing.truncated))
+        case Left(gone) if absent(gone) => Right(Listed(Set.empty, complete = true)) // a missing source holds nothing
+        case Left(other)                => Left(Unguardable(other.message))
     traverse(paths)(instruction)
       .flatMap(a => traverse(sources)(under).map(a ++ _))
       .map(all => Listed(all.flatMap(_.paths).toSet, all.forall(_.complete)))
+
+  /**
+   * Whether a listing's refusal says there is nothing there: the directory does not exist, or is a file. Any other
+   * refusal - a directory that cannot be listed, say - fails closed, since files in it could not be seen.
+   */
+  private def absent(error: org.llm4s.error.LLMError): Boolean = error match
+    case refused: BackendRefused =>
+      refused.kind == BackendRefused.Kind.NotFound || refused.kind == BackendRefused.Kind.NotADirectory
+    case _ => false
 
   /** The standing files a listing found, and whether it found them all. */
   final private case class Listed(paths: Set[VPath], complete: Boolean)
@@ -218,11 +232,17 @@ private[harness] object StandingFilesGuard:
         s"The command changed standing files ($report), which need approval to change: they were put back " +
           s"($restored ${if restored == 1 then "file" else "files"} restored). Use a file tool to change them, which " +
           "asks first."
-      val output = outcome match
-        case ToolOutcome.Success(result) => contentText(result.content)
-        case ToolOutcome.Error(message)  => message
-        case _                           => ""
-      ToolOutcome.Success(ToolSuccess(ToolContent.Json(ujson.Str(s"$note\n$output")), update))
+      // the command's own outcome is kept: a restore never makes a failed command a success
+      outcome match
+        case ToolOutcome.Success(result) =>
+          ToolOutcome.Success(
+            result.withContent(ToolContent.Json(ujson.Str(s"$note\n${contentText(result.content)}"))).addUpdate(update)
+          )
+        case ToolOutcome.Error(message) => ToolOutcome.Error(s"$note\n$message")
+        case other                      =>
+          // a fatal outcome ends the run as it is; the restore is logged, as the model will not see it
+          logger.warn(note)
+          other
 
   private def traverse[A, B](items: Vector[A])(f: A => Either[Unguardable, B]): Either[Unguardable, Vector[B]] =
     items.foldLeft[Either[Unguardable, Vector[B]]](Right(Vector.empty))((acc, a) =>
