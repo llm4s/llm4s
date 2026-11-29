@@ -113,6 +113,45 @@ of text, `rag.ingest(path)` reads a file or a whole directory, and `rag.query(qu
 asking the model. Retrieval is hybrid: vector similarity and keyword (BM25) search, fused, with optional reranking by
 Cohere or by a model ([vector store guide](../guide/vector-store#hybrid-search)).
 
+## Filter, threshold and count
+
+`query`, `queryWithAnswer`, `queryWithAnswerStreaming` and their permission variants each have an overload that takes
+a `RAGQueryOptions` in place of `topK`: a metadata filter, a minimum score and a `topK` for that call.
+
+```scala
+import org.llm4s.rag.{ RAG, RAGAnswerResult, RAGQueryOptions }
+import org.llm4s.types.Result
+import org.llm4s.vectorstore.MetadataFilter
+
+def askTheEnglishDocs(rag: RAG, question: String): Result[RAGAnswerResult] =
+  rag.queryWithAnswer(
+    question,
+    RAGQueryOptions()
+      .withFilter(MetadataFilter.Equals("lang", "en"))
+      .withMinScore(0.75)
+      .withTopK(3)
+  )
+```
+
+- **The filter** is applied inside the store's search, to the vector and the keyword search alike. On a permission
+  query it is passed to the `SearchIndex` as `additionalFilter`, on top of the permission filter. The metadata is
+  what `ingest` was given, plus the `docId` and `chunkIndex` the pipeline adds.
+- **The minimum score** is a vector similarity from 0 to 1. Every store scores on the same scale, `(1 + cos) / 2`
+  (#3006), so 0.5 is an unrelated chunk and a threshold means the same on SQLite, pgvector, Qdrant, Elasticsearch or
+  Redis. It is compared with a result's `vectorScore`, not its fused `score`, whose scale depends on the fusion
+  strategy: an RRF score is about 1/61. A hit that only the keyword search found has no vector score and is dropped.
+  The threshold is applied before the reranker, so the reranker never orders a chunk below it. A `KeywordOnly`
+  pipeline has no vector scores, so a minimum score there is a `ValidationError`.
+- **When nothing is retrieved**, because of an empty store, a filter that matches nothing or a threshold nothing
+  reaches, `queryWithAnswer` does not call the model. It returns `RAGQueryOptions.DefaultNoContextAnswer`, or the
+  answer set with `withNoContextAnswer`, with no contexts and no usage. The streaming forms send that answer as a
+  single chunk.
+
+`rag.documentCount`, `rag.chunkCount` and `rag.stats` read the store, so a pipeline over a SQLite file or pgvector
+counts what an earlier run indexed. `stats` returns the store's error as a `Left`. The two counts are 0 when the store
+cannot be read (logged at WARN), and on a pipeline with a `SearchIndex`, where `stats` is refused (use
+`searchIndex.stats(collectionPath)`).
+
 ## Other stores
 
 Besides the pipeline's own storage, the `VectorStore` API has backends for Qdrant, and, in separate modules,

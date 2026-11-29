@@ -10,12 +10,13 @@ import org.llm4s.llmconnect.{ LLMClient, LLMConnect }
 import org.llm4s.llmconnect.model.{ Conversation, MessageRole }
 import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.model.ModelRegistryService
-import org.llm4s.rag.{ QuestionCondenser, RAG, RAGAnswerResult, RAGConfig }
+import org.llm4s.rag.{ QuestionCondenser, RAG, RAGAnswerResult, RAGConfig, RAGQueryOptions }
 import org.llm4s.rag.RAG.RAGConfigOps
 import org.llm4s.samples.cookbook.BagOfWordsEmbeddings
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
 import org.llm4s.toolapi.{ Schema, ToolBuilder, ToolRegistry }
 import org.llm4s.types.Result
+import org.llm4s.vectorstore.MetadataFilter
 import org.scalatest.EitherValues
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -164,6 +165,17 @@ class ScalaAiPagesSpec extends AnyFlatSpec with Matchers with EitherValues {
       .withQuestionCondenser(QuestionCondenser.llm(smallClient, maxHistoryMessages = 6))
   // end snippet
 
+  // snippet: rag/options
+  def askTheEnglishDocs(rag: RAG, question: String): Result[RAGAnswerResult] =
+    rag.queryWithAnswer(
+      question,
+      RAGQueryOptions()
+        .withFilter(MetadataFilter.Equals("lang", "en"))
+        .withMinScore(0.75)
+        .withTopK(3)
+    )
+  // end snippet
+
   "The RAG page's pipeline" should "ingest, retrieve the matching passage and answer from it" in {
     val client = ScriptedLLMClient.respondingTo {
       case c if c.messages.exists(_.content.contains("Opaque types hide")) => Reply.text("Their representation.")
@@ -190,6 +202,35 @@ class ScalaAiPagesSpec extends AnyFlatSpec with Matchers with EitherValues {
     answer.value.contexts.map(_.content) shouldBe Seq(
       "Opaque types hide their representation outside the defining scope."
     )
+  }
+
+  "The RAG page's query options" should "answer from the English passage only, and skip the model when none matches" in {
+    val client             = ScriptedLLMClient.always(Reply.text("Their representation."))
+    given ProviderRegistry = ProviderRegistry.default.withEmbeddingProvider(BagOfWordsEmbeddings)
+    val answers = for {
+      models <- Llm4sConfig.modelRegistryService()
+      given ModelRegistryService = models
+      config = RAGConfig()
+        .withEmbeddings(
+          BagOfWordsEmbeddings.id.asString,
+          BagOfWordsEmbeddings.Model.asString,
+          BagOfWordsEmbeddings.Dimensions
+        )
+        .withLLM(client)
+      rag <- RAG.build(config, _ => Right(BagOfWordsEmbeddings.config))
+      none = askTheEnglishDocs(rag, "What do opaque types hide?")
+      _ <- rag.ingestText("Opaque types hide their representation.", "opaque-en", Map("lang" -> "en"))
+      _ <- rag.ingestText("Opaque types hide their representation, sagt man.", "opaque-de", Map("lang" -> "de"))
+      some = askTheEnglishDocs(rag, "Opaque types hide their representation.")
+      _    = rag.close()
+      first  <- none
+      second <- some
+    } yield (first, second)
+
+    val (none, some) = answers.value
+    (none.answer, none.contexts) shouldBe ((RAGQueryOptions.DefaultNoContextAnswer, Seq.empty))
+    some.contexts.map(_.metadata("docId")) shouldBe Seq("opaque-en")
+    client.callCount shouldBe 1
   }
 
   "The RAG page's question condenser" should "ask the small model for the standalone question" in {

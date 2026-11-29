@@ -105,8 +105,23 @@ chunks += rag.ingestText("Refunds are paid within 14 days.", "refund-policy", Ma
 
 A file's id is its absolute path, and a directory is read with its subdirectories. Ingesting an id again replaces what
 was indexed under it, so re-ingest a document after it changes; `delete(documentId)` removes one and `clear()`
-removes them all. `documentCount()` and `chunkCount()` say what this pipeline has indexed since it was built, and
-`storedChunkCount()` what the store holds, including what an earlier run of a SQLite store indexed.
+removes them all. `documentCount()`, `chunkCount()` and `storedChunkCount()` read the store, so a pipeline over a
+SQLite store counts what an earlier run indexed too. `storedChunkCount()` returns a failed result when the store cannot
+be read, where the other two count 0.
+
+To keep the store in step with a directory, `sync(path)` ingests the files that are new, re-ingests the ones that
+changed, leaves the unchanged ones alone, without embedding them again, and deletes the documents of files that are
+gone:
+
+```java
+JRagSyncStats stats = rag.sync(docs).get();
+System.out.println(stats.added() + " added, " + stats.updated() + " updated, " + stats.deleted() + " deleted");
+```
+
+A SQLite store records what each sync indexed in a third file beside its two (`docs-registry.db`), so a sync after a
+restart changes only what changed. An in-memory store starts empty, so its first sync ingests everything. A file that
+cannot be read is listed in `failures()` and keeps what was indexed for it before. To sync two directories into one
+store, give each its own source with `sync(path, sourceId)`; otherwise each sync deletes the other's documents.
 
 ## Ask a question
 
@@ -124,7 +139,8 @@ for (JRagSource source : answer.sources()) {
 A `JRagSource` has the chunk's `content()`, the `documentId()` it came from, its `score()` and its `metadata()`: what
 you attached, plus `docId` and `chunkIndex`, and for a file its name as `source` and its absolute `path`. A score
 compares the sources of one search, not of two. `usage()` is the tokens the model call used, when the provider reports
-them. With nothing indexed, an answer has no sources and the model is asked anyway, so it says it cannot tell.
+them. When no chunk is found, for instance because nothing is indexed, the model is not asked: the answer says that
+nothing relevant was found, and has no sources and no usage.
 
 A question is answered from at most five chunks; set another number with the builder's `topK`, or for one question
 with `ask(question, topK)`. The model is told to answer from the chunks alone and to say when they are not enough;
@@ -202,6 +218,26 @@ List<JRagSource> sources = rag.search("refunds", 3).get();
 The search is hybrid: a chunk's score fuses its vector similarity to the question with a keyword match, so a rare word
 in the question (a product name, an error code) finds its chunk even when the embedding model does not know it.
 
+## Filter and threshold a search
+
+`search`, `ask` and `askStream` also take a `JRagQueryOptions`: a metadata filter, a minimum score and a `topK` for
+that call.
+
+```java
+JRagQueryOptions options = JRagQueryOptions.defaults()
+    .filter(JRagFilter.equalTo("team", "billing").and(JRagFilter.hasKey("source")))
+    .minScore(0.6)
+    .topK(3);
+JRagAnswer billing = rag.ask("How long do refunds take?", options).get();
+```
+
+`JRagFilter` matches a chunk's metadata with `equalTo`, `contains`, `hasKey` and `in`, combined with `and`, `or` and
+`negate`. The filter is applied inside the store's search. The minimum score is a vector similarity from 0 to 1: every
+store scores on the same scale, `(1 + cos) / 2`, so 0.5 is an unrelated chunk. It is not a source's `score()`, which is
+the fused score. A chunk that only the keyword search found has no vector similarity, so a minimum score leaves it out.
+When the options leave no chunk, `ask` does not call the model and answers that nothing relevant was found; set
+another answer with `noContextAnswer`. A value out of range is a failed result of kind `VALIDATION`.
+
 ## Choose a store
 
 Chunks are kept in memory unless you say otherwise, and are lost when the pipeline is closed. `JRag.sqlite` keeps them
@@ -221,8 +257,31 @@ JRag rag = JRag.builder()
 The vectors go in `docs.db` and the keyword index in `docs-fts.db`. `chunking(size, overlap)` splits documents into
 chunks of about `size` characters, each repeating the last `overlap` characters of the one before; chunks end at a
 sentence where they can, and a chunk shorter than 100 characters is merged into its neighbour. The defaults are 800
-and 150. Postgres and pgvector, reranking and GraphRAG are available from Scala (see [Vector store](vector-store))
-but not yet from Java.
+and 150.
+
+The builder also chooses how documents are split, how the two searches are fused and whether the results are
+reranked:
+
+```java
+JRag tuned = JRag.builder()
+    .embeddings(embedder)
+    .llm(client)
+    .chunking(JRagChunking.MARKDOWN, 1000, 100)
+    .fusion(JRagFusion.weighted(0.7, 0.3))
+    .reranker(JRagReranker.llm().candidates(20))
+    .build()
+    .get();
+```
+
+- `JRagChunking` is `SENTENCE` (what `chunking(size, overlap)` uses), `SIMPLE`, `MARKDOWN` or `SEMANTIC`. `SEMANTIC`
+  embeds each sentence at ingest to find where the topic changes.
+- `JRagFusion` is `rrf()` (the default), `rrf(k)`, `weighted(vectorWeight, keywordWeight)`, `vectorOnly()` or
+  `keywordOnly()`.
+- `JRagReranker.llm()` asks the builder's chat client to score each candidate. `JRagReranker.cohere()` calls Cohere's
+  reranking API, with the key from `llm4s.rerank.cohere.apiKey` or `COHERE_API_KEY`. A reranker orders
+  `candidates(n)` chunks, 20 by default, and keeps the best `topK`.
+
+Postgres and pgvector and GraphRAG are available from Scala (see [Vector store](vector-store)) but not yet from Java.
 
 ## Close it
 

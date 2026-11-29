@@ -215,6 +215,8 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
       s"coll-$collId-$docId-chunk-${chunk.chunkIndex}"
 
     var keywordQueries: Int = 0
+    // the additionalFilter of every query and keywordQuery, in order
+    val filtersSeen = scala.collection.mutable.ListBuffer.empty[Option[MetadataFilter]]
 
     def query(
       auth: UserAuthorization,
@@ -223,6 +225,7 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
       topK: Int,
       additionalFilter: Option[MetadataFilter]
     ): Result[Seq[ScoredRecord]] =
+      filtersSeen += additionalFilter
       Right(
         accessibleChunks(auth, collectionPattern)
           .take(topK)
@@ -249,6 +252,7 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
       additionalFilter: Option[MetadataFilter]
     ): Result[Seq[KeywordSearchResult]] = {
       keywordQueries += 1
+      filtersSeen += additionalFilter
       if (!keywordSupported) super.keywordQuery(auth, collectionPattern, queryText, topK, additionalFilter)
       else {
         val words = queryText.toLowerCase.split("\\W+").filter(_.nonEmpty).toSet
@@ -767,6 +771,67 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
     index.collections.create(CollectionConfig.publicLeaf(path))
     index.ingest(path, "apple", Seq(ChunkWithEmbedding("An apple a day.", Array(0.1f, 0.2f, 0.3f), 0)))
     index.ingest(path, "banana", Seq(ChunkWithEmbedding("A ripe banana.", Array(0.3f, 0.2f, 0.1f), 0)))
+  }
+
+  "RAG.queryWithPermissions with RAGQueryOptions" should
+    "pass the metadata filter to both of the index's searches as additionalFilter (#3022)" in {
+      val index = new MockSearchIndex()
+      twoDocuments(index)
+      val rag    = permissionRag(index)
+      val filter = MetadataFilter.Equals("lang", "en")
+      try {
+        rag.queryWithPermissions(
+          UserAuthorization.Admin,
+          CollectionPattern.All,
+          "banana",
+          RAGQueryOptions().withFilter(filter)
+        ) shouldBe a[Right[?, ?]]
+        index.filtersSeen.toList shouldBe List(Some(filter), Some(filter))
+      } finally rag.close()
+    }
+
+  it should "drop the candidates below the minimum vector score, and answer without the model when none is left" in {
+    var modelCalls = 0
+    val llm = new LLMClient {
+      def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] = {
+        modelCalls += 1
+        Left(org.llm4s.error.ProcessingError("test", "the model must not be called"))
+      }
+      def streamComplete(conversation: Conversation, options: CompletionOptions)(
+        onChunk: StreamedChunk => Unit
+      ): Result[Completion] = complete(conversation, options)
+      def contextWindow: Int     = 4096
+      def reserveCompletion: Int = 512
+    }
+    // The mock scores its vector results 1.0, 0.9, ... in order
+    val index = new MockSearchIndex()
+    twoDocuments(index)
+    val rag   = permissionRag(index, _.vectorOnly.withLLM(llm))
+    val empty = permissionRag(new MockSearchIndex(), _.vectorOnly.withLLM(llm))
+    try {
+      rag
+        .queryWithPermissions(
+          UserAuthorization.Admin,
+          CollectionPattern.All,
+          "fruit",
+          RAGQueryOptions().withMinScore(0.95)
+        )
+        .map(_.map(_.vectorScore)) shouldBe Right(Seq(Some(1.0)))
+
+      val answer = empty
+        .queryWithPermissionsAndAnswer(
+          UserAuthorization.Admin,
+          CollectionPattern.All,
+          "fruit",
+          RAGQueryOptions().withNoContextAnswer("nothing relevant")
+        )
+        .fold(e => fail(e.message), identity)
+      (answer.answer, answer.contexts, answer.usage) shouldBe (("nothing relevant", Seq.empty, None))
+      modelCalls shouldBe 0
+    } finally {
+      rag.close()
+      empty.close()
+    }
   }
 
   "RAG.queryWithPermissions" should "fuse vector and keyword results under the default RRF strategy" in {

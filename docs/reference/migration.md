@@ -831,6 +831,20 @@ needs `url = None`, or the `with` setters.
 | `RAG.stats` on a permissioned RAG counted every collection | It is refused; use `searchIndex.stats(path)` |
 | `JRag` could not delete or clear, its stream callbacks pinned virtual threads | `delete(documentId)`, `clear()` and `storedChunkCount()`; callbacks run under a `ReentrantLock` |
 
+## RAG counts read the store, and an answer with nothing retrieved skips the model (#3022, #3021)
+
+`llm4s-rag` and `llm4s-java-rag` are Beta. No signature changes: `RAGQueryOptions` and the `JRag` options are new
+overloads beside the old methods, which keep their signatures. Some behaviour changes:
+
+| Before (1.0.0) | After |
+|---|---|
+| `RAG.documentCount`, `chunkCount` and `stats`' two counts counted what this instance ingested: 0 after a restart on a persistent store, and always 0 with a `SearchIndex` | They read the store: chunk 0 of each document, and every chunk record the pipeline wrote. A store that cannot be read counts 0 (WARN); `stats` returns the error. On a RAG with a `SearchIndex` the counts are 0 and `stats` is refused, as before (#3014) |
+| `queryWithAnswer` and its variants asked the model with an empty context when nothing was found | They return `RAGQueryOptions.DefaultNoContextAnswer` (or `withNoContextAnswer`'s) with no contexts and no usage, and make no model call; the streaming forms send it as one chunk. A test that expected the model's reply to an empty context expects that answer |
+| GraphRAG Hybrid searched with the question as asked | It applies the configured query transformers to the vector search, as `query` does |
+| `JRag.documentCount()` and `chunkCount()` counted this pipeline's ingests | They read the store |
+| `JRag.sqlite(file)` used two files | It also keeps `<name>-registry.db` beside them, for `sync` |
+| `JRagBuilder.toString` ended at `questionCondenser=...` | It adds `fusion=` and `reranker=`, and `chunking=` names the strategy (`SENTENCE 400/50`) |
+
 ## Chunks stay within `maxSize`, crawl patterns match, and extraction keeps structure (#3009, #3010, #3011, #3012, #3013)
 
 `llm4s-rag` is Beta. What is indexed changes:

@@ -685,13 +685,14 @@ class RAGPipelineIntegrationSpec extends AnyFlatSpec with Matchers with OptionVa
     RAG.buildWithClient(RAGConfig.default.withLLMReranking, client).left.value shouldBe a[ConfigurationError]
   }
 
-  it should "still answer, with no contexts, when nothing is indexed" in {
+  it should "answer with no contexts, without calling the model, when nothing is indexed (#3022)" in {
     val llm    = new MockLLMClients.SimpleMock("I do not know.")
     val rag    = buildRAG(llm = Some(llm))
     val answer = rag.queryWithAnswer("Who created Scala?").fold(err => fail(err.message), identity)
     answer.contexts shouldBe empty
-    answer.answer shouldBe "I do not know."
-    llm.lastConversation.value.messages.map(_.content).mkString should include("Who created Scala?")
+    answer.answer shouldBe RAGQueryOptions.DefaultNoContextAnswer
+    answer.usage shouldBe None
+    llm.lastConversation shouldBe None
   }
 
   it should "not fail on a query whose terms the embedder cannot represent" in {
