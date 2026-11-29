@@ -109,20 +109,13 @@ class BenchmarkRunner(
       }((config, e) =>
         org.llm4s.error.ProcessingError("benchmark", s"experiment ${config.name} threw: ${e.getMessage}")
       )
-      val results = suite.experiments.zip(outcomes).map { (config, outcome) =>
-        outcome.fold(e => ExperimentResult.failed(config, e.message), identity)
+      // an interrupt of the caller cancels the suite: no further experiment starts, and the suite is a Left
+      outcomes.map { outcomes =>
+        val results = suite.experiments.zip(outcomes).map { (config, outcome) =>
+          outcome.fold(e => ExperimentResult.failed(config, e.message), identity)
+        }
+        BenchmarkResults(suite = suite, results = results, startTime = startTime, endTime = java.time.Instant.now())
       }
-
-      val endTime = java.time.Instant.now()
-
-      Right(
-        BenchmarkResults(
-          suite = suite,
-          results = results,
-          startTime = startTime,
-          endTime = endTime
-        )
-      )
     }
   }
 

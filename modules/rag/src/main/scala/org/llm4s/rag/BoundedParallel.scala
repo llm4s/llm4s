@@ -6,7 +6,7 @@ import org.llm4s.types.Result
 import java.util.concurrent.{ Executors, Future as JFuture }
 import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.duration.FiniteDuration
-import scala.util.{ Try, Using }
+import scala.util.Try
 
 /**
  * Bounded concurrency and per-task timeouts for the RAG evaluation and benchmark runners (#3018, #3019).
@@ -20,18 +20,43 @@ private[rag] object BoundedParallel {
    * `f` over `items`, at most `maxConcurrency` at once, the results in the order of `items`. With one item, or a
    * `maxConcurrency` of 1 or less, the items run one after another on the calling thread. A throw from `f` is returned
    * as `failure(item, throwable)`.
+   *
+   * An interrupt of the calling thread cancels the whole call: no further item starts, the items in flight are
+   * interrupted, and the result is `Left(CancelledError(name))` with the caller's interrupt flag left set, never a
+   * partial result. An item's own failure (a timeout included) is only that item's `Left`.
    */
   def map[A, B](items: Seq[A], maxConcurrency: Int, name: String)(f: A => Result[B])(
     failure: (A, Throwable) => LLMError
-  ): Seq[Result[B]] = {
-    def run(a: A): Result[B] = Try(f(a)).toEither.left.map(e => failure(a, e)).flatten
-    if (items.size <= 1 || maxConcurrency <= 1) items.map(run)
-    else {
+  ): Result[Seq[Result[B]]] = {
+    def run(a: A): Result[B]               = Try(f(a)).toEither.left.map(e => failure(a, e)).flatten
+    def interrupted: Boolean               = Thread.currentThread().isInterrupted
+    val cancelled: Left[LLMError, Nothing] = Left(CancelledError(name))
+    if (items.size <= 1 || maxConcurrency <= 1) {
+      // checked before each item: an interrupt during one item stops the rest
+      @scala.annotation.tailrec
+      def loop(rest: Seq[A], done: Vector[Result[B]]): Result[Seq[Result[B]]] =
+        if (interrupted) cancelled
+        else
+          rest match {
+            case Seq()       => Right(done)
+            case a +: others => loop(others, done :+ run(a))
+          }
+      loop(items, Vector.empty)
+    } else {
       val factory = Thread.ofVirtual().name(s"$name-", 0).factory()
-      Using.resource(Executors.newFixedThreadPool(math.min(maxConcurrency, items.size), factory)) { pool =>
-        val futures: Seq[(A, JFuture[Result[B]])] = items.map(a => a -> pool.submit(() => run(a)))
-        // `run` never throws, so `get` throws only if this thread is interrupted, which propagates
-        futures.map((a, future) => Try(future.get()).toEither.left.map(e => failure(a, e)).flatten)
+      val pool    = Executors.newFixedThreadPool(math.min(maxConcurrency, items.size), factory)
+      val futures: Seq[(A, JFuture[Result[B]])] = items.map(a => a -> pool.submit(() => run(a)))
+      pool.shutdown()
+      // `run` never throws, so `get` fails only when this thread is interrupted
+      val outcome = CancelledError.catchInterrupt(futures.map((a, future) => a -> future.get()))
+      outcome match {
+        case Right(results) if !interrupted => Right(results.map(_._2))
+        case other                          =>
+          // queued items never start, and those in flight are interrupted; not awaited, so a call that ignores the
+          // interrupt cannot hold the caller
+          pool.shutdownNow(): Unit
+          if (other.isLeft) Thread.currentThread().interrupt()
+          cancelled
       }
     }
   }

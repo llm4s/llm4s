@@ -108,11 +108,13 @@ class RAGASEvaluator(
     // a metric that throws (a score its result refuses, a judge reply its parser chokes on) fails that metric, not
     // the batch (#3017); one that outlasts the timeout fails the same way (#3018)
     val concurrency = if (metricsInParallel) options.maxConcurrency else 1
-    val scores =
-      BoundedParallel.map(applicableMetrics, concurrency, "ragas-metric")(runMetric(_, sample))((metric, e) =>
-        RAGASEvaluator.metricFailed(metric.name, e)
-      )
-    val evalResult = RAGASEvaluator.summarizeNamed(sample, applicableMetrics.map(_.name).zip(scores))
+    // an interrupt of the caller cancels the whole evaluation: a Left, never a partial score (#3018)
+    val evalResult =
+      BoundedParallel
+        .map(applicableMetrics, concurrency, "ragas-metric")(runMetric(_, sample))((metric, e) =>
+          RAGASEvaluator.metricFailed(metric.name, e)
+        )
+        .flatMap(scores => RAGASEvaluator.summarizeNamed(sample, applicableMetrics.map(_.name).zip(scores)))
 
     // Emit trace event for evaluation completion
     evalResult.foreach { _ =>
@@ -161,11 +163,15 @@ class RAGASEvaluator(
     }
 
     val concurrency = if (options.parallelEvaluation) options.maxConcurrency else 1
-    val evaluated =
-      BoundedParallel.map(samples, concurrency, "ragas-sample")(evaluateWith(_, metricsInParallel = false))((_, e) =>
+    BoundedParallel
+      .map(samples, concurrency, "ragas-sample")(evaluateWith(_, metricsInParallel = false))((_, e) =>
         EvaluationError(Some("EVALUATION_FAILED"), s"evaluation failed: ${e.getMessage}")
       )
-    val results = samples.zip(evaluated)
+      .flatMap(evaluated => summarize(samples.zip(evaluated)))
+  }
+
+  /** The summary of a batch's outcomes, in the order of its samples. */
+  private def summarize(results: Seq[(EvalSample, Result[EvalResult])]): Result[EvalSummary] = {
 
     // Collect all successes, and keep the failures with their samples (#3017)
     val successes = results.collect { case (_, Right(r)) => r }

@@ -167,6 +167,70 @@ class EvaluatorOptionsSpec extends AnyFlatSpec with Matchers with EitherValues {
     )
   }
 
+  /** On its first call interrupts `caller`, then waits until it is interrupted itself; counts every call. */
+  final private class InterruptingMetric(val name: String, caller: () => Thread) extends RAGASMetric {
+    val calls                                       = new AtomicInteger(0)
+    val interrupted                                 = new CountDownLatch(1)
+    override val description: String                = name
+    override val requiredInputs: Set[RequiredInput] = Set(RequiredInput.Question)
+    override def evaluate(sample: EvalSample): Result[MetricResult] = {
+      if (calls.incrementAndGet() == 1) caller().interrupt()
+      org.llm4s.error.CancelledError
+        .catchInterrupt(new CountDownLatch(1).await(10, TimeUnit.SECONDS))
+        .left
+        .foreach(_ => interrupted.countDown())
+      MetricResult.of(name, 1.0)
+    }
+  }
+
+  "An interrupt of the caller" should "cancel a sample's evaluation: no further metric, and a Left, not a partial score" in {
+    val caller  = Thread.currentThread()
+    val first   = new InterruptingMetric("first", () => caller)
+    val counter = new Concurrency(None)
+    val second  = new CountingMetric("second", counter, _ => 1.0)
+    val result  = evaluator(Seq(first, second), EvaluatorOptions()).evaluate(samples.head)
+    Thread.interrupted() shouldBe true
+    result.left.value shouldBe a[org.llm4s.error.CancelledError]
+    counter.peak.get shouldBe 0
+    first.interrupted.await(10, TimeUnit.SECONDS) shouldBe true
+  }
+
+  it should "stop a sequential batch after the sample it interrupted" in {
+    val caller = Thread.currentThread()
+    val metric = new InterruptingMetric("m", () => caller)
+    val result = evaluator(Seq(metric), EvaluatorOptions()).evaluateBatch(samples)
+    Thread.interrupted() shouldBe true
+    result.left.value shouldBe a[org.llm4s.error.CancelledError]
+    metric.calls.get shouldBe 1
+  }
+
+  it should "stop a parallel batch: queued samples never start and those in flight are interrupted" in {
+    val callerRef = new java.util.concurrent.atomic.AtomicReference[Thread]()
+    val metric    = new InterruptingMetric("m", () => callerRef.get)
+    val options   = EvaluatorOptions(parallelEvaluation = true, maxConcurrency = 2, timeout = 30.seconds)
+    val outcome   = new java.util.concurrent.atomic.AtomicReference[Result[EvalSummary]]()
+    val caller =
+      Thread.ofPlatform().unstarted(() => outcome.set(evaluator(Seq(metric), options).evaluateBatch(samples)))
+    callerRef.set(caller)
+    caller.start()
+    caller.join(10000)
+    caller.isAlive shouldBe false
+    outcome.get.left.value shouldBe a[org.llm4s.error.CancelledError]
+    // at most the two the pool had started; each is interrupted, not left waiting
+    metric.calls.get should be <= 2
+    metric.interrupted.await(10, TimeUnit.SECONDS) shouldBe true
+  }
+
+  it should "leave a timed-out metric a recorded failure, not a cancellation" in {
+    val result = evaluator(
+      Seq(new HangingMetric, new CountingMetric("quick", new Concurrency(None), _ => 0.5)),
+      EvaluatorOptions(timeout = 20.millis)
+    )
+      .evaluate(samples.head)
+    result.value.failedMetrics("hanging").code shouldBe Some(EvaluationError.TimedOut)
+    Thread.currentThread().isInterrupted shouldBe false
+  }
+
   "The judges" should "ask for a strict JSON schema, and read the object it returns (#3018)" in {
     val judge = new RecordingJudge(
       refuseSchema = false,

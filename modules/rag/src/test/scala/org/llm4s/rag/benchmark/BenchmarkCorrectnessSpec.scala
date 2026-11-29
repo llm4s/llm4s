@@ -334,6 +334,32 @@ class BenchmarkCorrectnessSpec extends AnyFlatSpec with Matchers {
     results.results.foreach(_.success shouldBe true)
   }
 
+  it should "stop a suite when the caller is interrupted: no further experiment, and a Left (#3019)" in {
+    val caller  = Thread.currentThread()
+    val answers = new AtomicInteger(0)
+    val llm = new JudgeLLM(() => {
+      if (answers.incrementAndGet() == 1) caller.interrupt()
+      Right("An answer.")
+    })
+    val stub = new DatasetManager {
+      override def load(path: String, subsetSize: Option[Int], seed: Long): Result[TestDataset] = Right(dataset)
+    }
+    val r = new BenchmarkRunner(
+      llm,
+      EmbeddingClient(new RecordingEmbeddings),
+      _ => Left(org.llm4s.error.ValidationError("provider", "not used")),
+      stub,
+      BenchmarkRunnerOptions(),
+      Some(voyage)
+    )
+    val suite  = BenchmarkSuite("s", "d", Seq("e1", "e2", "e3").map(RAGExperimentConfig(_)), "unused")
+    val result = r.runSuite(suite)
+    Thread.interrupted() shouldBe true
+    result.left.toOption.get shouldBe a[org.llm4s.error.CancelledError]
+    // only the first experiment's answers: the next experiments never started
+    answers.get should be <= dataset.samples.size
+  }
+
   it should "refuse a maxConcurrentExperiments below 1" in {
     val r = runner(
       new RecordingEmbeddings,
