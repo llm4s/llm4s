@@ -150,6 +150,40 @@ class RAGPipelineCorrectnessSpec extends AnyFlatSpec with Matchers with EitherVa
     pipeline.close()
   }
 
+  "A fail-fast ingest" should "stop pulling from the loader at the first error, in ingest and ingestAsync" in {
+
+    /** Fails every document and counts how many were pulled. */
+    def counting(pulled: AtomicInteger): DocumentLoader = new DocumentLoader {
+      def load(): Iterator[LoadResult] = Iterator.from(1).take(10).map { i =>
+        pulled.incrementAndGet()
+        LoadResult.Failure(s"d$i", ValidationError("read", "unreadable"))
+      }
+      def description: String = "counting"
+    }
+    val failFast = RAGConfig.default.copy(loadingConfig = LoadingConfig.default.withFailFast.withParallelism(1))
+    val pipeline = rag(new RecordingProvider, failFast)
+    val pulled   = new AtomicInteger(0)
+    pipeline.ingest(counting(pulled)).isLeft shouldBe true
+    pulled.get shouldBe 1
+
+    val pulledAsync        = new AtomicInteger(0)
+    given ExecutionContext = ExecutionContext.global
+    Await.result(pipeline.ingestAsync(counting(pulledAsync)), 30.seconds).isLeft shouldBe true
+    pulledAsync.get shouldBe 1
+    pipeline.close()
+  }
+
+  it should "stop reading a directory at the first file that fails to ingest" in {
+    val dir = Files.createTempDirectory("llm4s-rag-failfast")
+    (1 to 5).foreach(i => Files.writeString(dir.resolve(s"f$i.txt"), s"file number $i"))
+    val provider = new RecordingProvider
+    provider.failing.set(true)
+    val pipeline = rag(provider, RAGConfig.default.copy(loadingConfig = LoadingConfig.default.withFailFast))
+    pipeline.ingest(dir).isLeft shouldBe true
+    provider.sizes.size shouldBe 1 // one file embedded (and failed); the other four were never read
+    pipeline.close()
+  }
+
   "ingestAsync" should "run at most parallelism documents at once (#3003)" in {
     val running = new AtomicInteger(0)
     val peak    = new AtomicInteger(0)

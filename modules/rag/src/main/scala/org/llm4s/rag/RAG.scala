@@ -148,27 +148,32 @@ final class RAG private (
         else FileLoader(path.toFile.getPath, metadata)
       if (!path.toFile.exists())
         Left(org.llm4s.error.ValidationError("path", s"$path does not exist"))
-      else
-        loader.load().foldLeft[Result[Int]](Right(0)) { (acc, result) =>
-          acc.flatMap { count =>
-            result match {
-              case LoadResult.Success(doc) =>
-                ingestDocument(doc) match {
-                  case Right(added)            => Right(count + added)
-                  case Left(error) if failFast => Left(error)
-                  case Left(error) =>
-                    RAG.logger.warn(s"ingest: skipping ${doc.id}: ${error.message}")
-                    Right(count)
-                }
-              case LoadResult.ListingFailure(_, error)            => Left(error)
-              case LoadResult.Failure(_, error, _, _) if failFast => Left(error)
-              case LoadResult.Failure(source, error, _, _) =>
-                RAG.logger.warn(s"ingest: skipping $source: ${error.message}")
-                Right(count)
-              case LoadResult.Skipped(_, _) => Right(count)
-            }
+      else {
+        // pulls from the loader only while the result is a Right: a fold drained it, reading and extracting every
+        // remaining file after a failFast error
+        val results = loader.load()
+        @scala.annotation.tailrec
+        def loop(acc: Result[Int]): Result[Int] =
+          if (acc.isLeft || !results.hasNext) acc else loop(acc.flatMap(count => step(count, results.next())))
+        def step(count: Int, result: LoadResult): Result[Int] =
+          result match {
+            case LoadResult.Success(doc) =>
+              ingestDocument(doc) match {
+                case Right(added)            => Right(count + added)
+                case Left(error) if failFast => Left(error)
+                case Left(error) =>
+                  RAG.logger.warn(s"ingest: skipping ${doc.id}: ${error.message}")
+                  Right(count)
+              }
+            case LoadResult.ListingFailure(_, error)            => Left(error)
+            case LoadResult.Failure(_, error, _, _) if failFast => Left(error)
+            case LoadResult.Failure(source, error, _, _) =>
+              RAG.logger.warn(s"ingest: skipping $source: ${error.message}")
+              Right(count)
+            case LoadResult.Skipped(_, _) => Right(count)
           }
-        }
+        loop(Right(0))
+      }
     }
 
   /**
@@ -333,55 +338,58 @@ final class RAG private (
       abortError: Option[org.llm4s.error.LLMError] = None
     )
 
-    val finalState = results.foldLeft(State()) { (state, result) =>
-      if (state.abortError.isDefined) {
-        state // Already failed, skip remaining
-      } else {
-        val newTotal = state.totalAttempted + 1
-        result match {
-          case LoadResult.Success(doc) =>
-            if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
-              state.copy(totalAttempted = newTotal, skipped = state.skipped + 1)
-            } else {
-              ingestDocument(doc) match {
-                case Right(_) =>
-                  state.copy(totalAttempted = newTotal, successful = state.successful + 1)
-                case Left(error) =>
-                  val newState = state.copy(
-                    totalAttempted = newTotal,
-                    failed = state.failed + 1,
-                    errors = state.errors :+ (doc.id, error)
-                  )
-                  if (config.loadingConfig.failFast) {
-                    newState.copy(abortError = Some(error))
-                  } else {
-                    newState
-                  }
-              }
-            }
-
-          case LoadResult.Failure(source, error, _, _) =>
-            val newState = state.copy(
-              totalAttempted = newTotal,
-              failed = state.failed + 1,
-              errors = state.errors :+ (source, error)
-            )
-            if (config.loadingConfig.failFast) {
-              newState.copy(abortError = Some(error))
-            } else {
-              newState
-            }
-
-          case LoadResult.Skipped(_, _) =>
+    // pulls from the loader only until an abort: a fold read every remaining document after it
+    def step(state: State, result: LoadResult): State = {
+      val newTotal = state.totalAttempted + 1
+      result match {
+        case LoadResult.Success(doc) =>
+          if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
             state.copy(totalAttempted = newTotal, skipped = state.skipped + 1)
+          } else {
+            ingestDocument(doc) match {
+              case Right(_) =>
+                state.copy(totalAttempted = newTotal, successful = state.successful + 1)
+              case Left(error) =>
+                val newState = state.copy(
+                  totalAttempted = newTotal,
+                  failed = state.failed + 1,
+                  errors = state.errors :+ (doc.id, error)
+                )
+                if (config.loadingConfig.failFast) {
+                  newState.copy(abortError = Some(error))
+                } else {
+                  newState
+                }
+            }
+          }
 
-          case LoadResult.ListingFailure(_, error) =>
-            // Not one failed document: what the loader holds is unknown, so ingest fails
-            // whatever `failFast` says, rather than report success over a partial listing.
-            state.copy(abortError = Some(error))
-        }
+        case LoadResult.Failure(source, error, _, _) =>
+          val newState = state.copy(
+            totalAttempted = newTotal,
+            failed = state.failed + 1,
+            errors = state.errors :+ (source, error)
+          )
+          if (config.loadingConfig.failFast) {
+            newState.copy(abortError = Some(error))
+          } else {
+            newState
+          }
+
+        case LoadResult.Skipped(_, _) =>
+          state.copy(totalAttempted = newTotal, skipped = state.skipped + 1)
+
+        case LoadResult.ListingFailure(_, error) =>
+          // Not one failed document: what the loader holds is unknown, so ingest fails
+          // whatever `failFast` says, rather than report success over a partial listing.
+          state.copy(abortError = Some(error))
       }
     }
+
+    @scala.annotation.tailrec
+    def loop(state: State): State =
+      if (state.abortError.isDefined || !results.hasNext) state else loop(step(state, results.next()))
+
+    val finalState = loop(State())
 
     finalState.abortError match {
       case Some(error) => Left(error)
@@ -701,7 +709,9 @@ final class RAG private (
    * Uses the parallelism and batchSize settings from LoadingConfig.
    *
    * As with [[ingest]], a [[org.llm4s.rag.loader.LoadResult.ListingFailure LoadResult.ListingFailure]] is returned as the `Left`; as the
-   * results are collected first, nothing is ingested in that case.
+   * results are collected first, nothing is ingested in that case. Under `failFast` the loader is instead read one
+   * group of `parallelism` documents at a time, so nothing is read after the group that failed, and a listing failure
+   * stops the call at its group.
    *
    * @param loader The document loader to ingest from
    * @param ec Execution context for async operations
@@ -710,12 +720,17 @@ final class RAG private (
   def ingestAsync(loader: DocumentLoader)(implicit ec: ExecutionContext): Future[Result[LoadStats]] =
     plainIngestAllowed("ingestAsync") match {
       case Left(error) => Future.successful(Left(error))
-      case Right(_)    =>
-        // Collect all results to enable parallel processing
-        val results = loader.load().toSeq
-        firstListingError(results) match {
-          case Some(error) => Future.successful(Left(error))
-          case None        => ingestResultsAsync(results)
+      case Right(_) =>
+        if (config.loadingConfig.failFast)
+          // read a group at a time, so nothing is read after the group that failed
+          ingestResultsAsync(loader.load())
+        else {
+          // Collect all results first, so a listing failure anywhere ingests nothing
+          val results = loader.load().toSeq
+          firstListingError(results) match {
+            case Some(error) => Future.successful(Left(error))
+            case None        => ingestResultsAsync(results.iterator)
+          }
         }
     }
 
@@ -723,7 +738,7 @@ final class RAG private (
     results.collectFirst { case LoadResult.ListingFailure(_, error) => error }
 
   private def ingestResultsAsync(
-    results: Seq[LoadResult]
+    results: Iterator[LoadResult]
   )(implicit ec: ExecutionContext): Future[Result[LoadStats]] = {
     type Outcome = (String, Option[(String, org.llm4s.error.LLMError)])
 
@@ -754,27 +769,31 @@ final class RAG private (
     // At most `parallelism` documents at once: each group's futures are created only after the previous group has
     // finished, and under failFast no group starts after one that failed (#3003). Before, every future was created
     // up front, so all documents ran at once and failFast stopped nothing.
+    // Groups are pulled from the loader one at a time, so under failFast nothing is read after the failed group.
     val parallelism = math.max(1, config.loadingConfig.parallelism)
-    val groups      = results.grouped(parallelism).toSeq
+    val groups      = results.grouped(parallelism)
 
-    groups
-      .foldLeft(Future.successful(Vector.empty[Outcome])) { (accFuture, group) =>
-        accFuture.flatMap { done =>
-          val stop = config.loadingConfig.failFast && done.exists(_._1 == "failed")
-          if (stop) Future.successful(done)
-          else Future.sequence(group.map(outcome)).map(done ++ _)
+    def loop(done: Vector[Outcome], attempted: Int): Future[Result[(Vector[Outcome], Int)]] =
+      if ((config.loadingConfig.failFast && done.exists(_._1 == "failed")) || !groups.hasNext)
+        Future.successful(Right((done, attempted)))
+      else {
+        val group = groups.next()
+        group.collectFirst { case LoadResult.ListingFailure(_, error) => error } match {
+          case Some(error) => Future.successful(Left(error))
+          case None        => Future.sequence(group.map(outcome)).flatMap(o => loop(done ++ o, attempted + group.size))
         }
       }
-      .map { outcomes =>
-        val errors     = outcomes.collect { case ("failed", Some(err)) => err }
-        val successful = outcomes.count(_._1 == "success")
-        val skipped    = outcomes.count(_._1 == "skipped")
-        if (config.loadingConfig.failFast && errors.nonEmpty) {
-          Left(errors.head._2)
-        } else {
-          Right(LoadStats(results.size, successful, errors.size, skipped, errors))
-        }
+
+    loop(Vector.empty, 0).map(_.flatMap { case (outcomes, attempted) =>
+      val errors     = outcomes.collect { case ("failed", Some(err)) => err }
+      val successful = outcomes.count(_._1 == "success")
+      val skipped    = outcomes.count(_._1 == "skipped")
+      if (config.loadingConfig.failFast && errors.nonEmpty) {
+        Left(errors.head._2)
+      } else {
+        Right(LoadStats(attempted, successful, errors.size, skipped, errors))
       }
+    })
   }
 
   /**
