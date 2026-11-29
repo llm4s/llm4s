@@ -218,6 +218,22 @@ class ChunkOffsetsAndOverlapSpec extends AnyFlatSpec with Matchers {
     )
   }
 
+  it should "carry the hierarchy of the section its overlap comes from" in {
+    val text   = "# A\n\nAlpha words run on here.\n\n# B\n\nBeta words run on here."
+    val config = ChunkingConfig(targetSize = 30, maxSize = 60, overlap = 10, minChunkSize = 0)
+    val chunks = MarkdownChunker().chunk(text, config)
+    chunks.map(_.content) shouldBe Seq("# A\n\nAlpha words run on here.", "on here.\n\n# B\n\nBeta words run on here.")
+    val b = chunks(1).metadata
+    span(text, chunks(1)) shouldBe chunks(1).content
+    b.headings shouldBe Seq.empty
+    b.sectionHeadings shouldBe Seq(Seq("A"), Seq("B"))
+    b.allHeadings shouldBe Seq(Seq("A"), Seq("B"))
+    ChunkMetadata.toRecordMetadata(b).filter { case (k, _) => k.startsWith("chunk.") && !k.contains("Offset") } shouldBe
+      Map("chunk.section.0.heading.0" -> "A", "chunk.section.1.heading.0" -> "B")
+    // no overlap: only its own section's
+    MarkdownChunker().chunk(text, config.copy(overlap = 0))(1).metadata.allHeadings shouldBe Seq(Seq("B"))
+  }
+
   it should "add no hierarchy for text under no heading" in {
     val chunks =
       MarkdownChunker().chunk("Preamble.\n\n# Only\n\nBody.", ChunkingConfig(targetSize = 200, maxSize = 300))

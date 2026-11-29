@@ -261,7 +261,15 @@ class MarkdownChunker extends DocumentChunker {
             chunk.start - p <= budget && !Character.isWhitespace(text.charAt(p)) &&
             Character.isWhitespace(text.charAt(p - 1))
           }
-          from.fold(chunk)(p => chunk.copy(content = text.substring(p, chunk.start) + chunk.content, start = p))
+          // the overlap's text comes from the sections of the chunk before whose text ends after it starts: their
+          // hierarchies go first, so the chunk's headings cover all of its span
+          from.fold(chunk) { p =>
+            chunk.copy(
+              content = text.substring(p, chunk.start) + chunk.content,
+              start = p,
+              headingPaths = prev.headingPaths.filter(_._2 > p) ++ chunk.headingPaths
+            )
+          }
         case Seq(_, chunk) => chunk
         case _             => chunks.last
       }
@@ -283,7 +291,7 @@ class MarkdownChunker extends DocumentChunker {
         wrap(part.text),
         from + part.start,
         from + part.end,
-        Vector(section.headings),
+        Vector(section.headings -> (from + part.end)),
         section.isCodeBlock,
         section.language
       )
@@ -329,12 +337,15 @@ private object MarkdownSection {
   ): MarkdownSection = MarkdownSection(content, headings, isCodeBlock, language, start, end, start)
 }
 
-/** A chunk being built: its text, its span of the input, and the heading hierarchy of each section it holds. */
+/**
+ * A chunk being built: its text, its span of the input, and the heading hierarchy of each section it holds, with
+ * where that section's text in the chunk ends.
+ */
 private case class MarkdownChunk(
   content: String,
   start: Int,
   end: Int,
-  headingPaths: Vector[Seq[String]],
+  headingPaths: Vector[(Seq[String], Int)],
   isCodeBlock: Boolean,
   language: Option[String]
 ) {
@@ -356,14 +367,21 @@ private case class MarkdownChunk(
       content,
       index,
       ChunkMetadata(isCodeBlock = isCodeBlock, language = language)
-        .withSectionHeadings(headingPaths.filter(_.nonEmpty))
+        .withSectionHeadings(headingPaths.map(_._1).filter(_.nonEmpty))
         .withOffsets(start, end)
     )
 }
 
 private object MarkdownChunk {
   def of(section: MarkdownSection, text: String): MarkdownChunk =
-    MarkdownChunk(text, section.start, section.end, Vector(section.headings), section.isCodeBlock, section.language)
+    MarkdownChunk(
+      text,
+      section.start,
+      section.end,
+      Vector(section.headings -> section.end),
+      section.isCodeBlock,
+      section.language
+    )
 }
 
 object MarkdownChunker {
