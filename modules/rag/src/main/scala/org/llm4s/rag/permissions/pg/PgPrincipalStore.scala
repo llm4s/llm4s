@@ -35,6 +35,7 @@ final class PgPrincipalStore(getConnection: () => Connection) extends PrincipalS
           (
             """INSERT INTO llm4s_principals (external_id, principal_type)
                VALUES (?, 'user')
+               ON CONFLICT (external_id) DO NOTHING
                RETURNING id""",
             "user"
           )
@@ -42,6 +43,7 @@ final class PgPrincipalStore(getConnection: () => Connection) extends PrincipalS
           (
             """INSERT INTO llm4s_principals (id, external_id, principal_type)
                VALUES (nextval('llm4s_group_id_seq'), ?, 'group')
+               ON CONFLICT (external_id) DO NOTHING
                RETURNING id""",
             "group"
           )
@@ -50,15 +52,22 @@ final class PgPrincipalStore(getConnection: () => Connection) extends PrincipalS
       Using.resource(conn.prepareStatement(sql)) { stmt =>
         stmt.setString(1, external.externalId)
         Using.resource(stmt.executeQuery()) { rs =>
-          if (rs.next()) {
-            Right(PrincipalId(rs.getInt("id")))
-          } else {
-            Left(ProcessingError("pg-principal-create", "Failed to create principal: no ID returned"))
-          }
+          // no row: a concurrent caller created it first (#3015), so it is looked up instead of failing
+          if (rs.next()) Right(Some(PrincipalId(rs.getInt("id"))))
+          else Right(None)
         }
       }
     }
-  }.toEither.left.map(e => ProcessingError("pg-principal-create", Redaction.scrubKnown(e.getMessage))).flatMap(identity)
+  }.toEither.left
+    .map(e => ProcessingError("pg-principal-create", Redaction.scrubKnown(e.getMessage)))
+    .flatMap(identity)
+    .flatMap {
+      case Some(id) => Right(id)
+      case None =>
+        lookup(external).flatMap(
+          _.toRight(ProcessingError("pg-principal-create", "Failed to create principal: no ID returned"))
+        )
+    }
 
   override def getOrCreateBatch(externals: Seq[ExternalPrincipal]): Result[Map[ExternalPrincipal, PrincipalId]] =
     // First lookup all existing

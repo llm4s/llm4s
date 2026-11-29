@@ -159,12 +159,14 @@ final class PgSearchIndex private (
       val vectorStr           = embeddingToString(queryVector)
       val (whereClause, bind) = permissionFilter(auth, collectionIds, additionalFilter)
 
+      // only rows of the query's dimension compare; the distance becomes (1 + cos) / 2, as in PgVectorStore (#3006)
+      val dim = queryVector.length
       val sql = s"""
         SELECT id, embedding, embedding_dim, content, metadata,
-               1 - (embedding <=> ?::vector) AS similarity
+               (embedding::vector($dim)) <=> ?::vector($dim) AS distance
         FROM $vectorTableName
-        WHERE $whereClause
-        ORDER BY embedding <=> ?::vector
+        WHERE embedding_dim = $dim AND ($whereClause)
+        ORDER BY (embedding::vector($dim)) <=> ?::vector($dim)
         LIMIT ?
       """
 
@@ -180,8 +182,10 @@ final class PgSearchIndex private (
           val buffer = ArrayBuffer[ScoredRecord]()
           while (rs.next())
             rowToRecord(rs).foreach { record =>
-              val score = math.max(0.0, math.min(1.0, rs.getDouble("similarity")))
-              buffer += ScoredRecord(record, score)
+              buffer += ScoredRecord(
+                record,
+                org.llm4s.vectorstore.VectorScores.fromCosineDistance(rs.getDouble("distance"))
+              )
             }
           buffer.toSeq
         }
@@ -460,16 +464,23 @@ final class PgSearchIndex private (
     }
   }.toEither.left.map(e => ProcessingError("pg-search-index-clear", Redaction.scrubKnown(e.getMessage)))
 
+  // a connection that cannot be had is a Left, not an exception out of a Result API (#3015)
   override def initializeSchema(): Result[Unit] =
-    withConnection { conn =>
-      for {
-        _ <- PgSchemaManager.initializeSchema(conn)
-        _ <- PgSchemaManager.extendVectorsTable(conn, vectorTableName)
-      } yield ()
-    }
+    Try {
+      withConnection { conn =>
+        for {
+          _ <- PgSchemaManager.initializeSchema(conn)
+          _ <- PgSchemaManager.extendVectorsTable(conn, vectorTableName)
+        } yield ()
+      }
+    }.toEither.left
+      .map(e => ProcessingError("pg-schema-init", Redaction.scrubKnown(e.getMessage)))
+      .flatMap(identity)
 
   override def dropSchema(): Result[Unit] =
-    withConnection(conn => PgSchemaManager.dropSchema(conn, vectorTableName))
+    Try(withConnection(conn => PgSchemaManager.dropSchema(conn, vectorTableName))).toEither.left
+      .map(e => ProcessingError("pg-schema-drop", Redaction.scrubKnown(e.getMessage)))
+      .flatMap(identity)
 
   private val closed = new AtomicBoolean(false)
 
@@ -613,19 +624,32 @@ object PgSearchIndex {
     val pattern = """jdbc:postgresql://([^:/]+):?(\d+)?/(.+)""".r
     jdbcUrl match {
       case pattern(host, portStr, database) =>
-        val port = Option(portStr).map(_.toInt).getOrElse(5432)
-        apply(
-          SearchIndex.PgConfig(
-            host = host,
-            port = port,
-            database = database,
-            user = user,
-            password = password,
-            vectorTableName = vectorTableName
-          )
-        )
+        // a port that is no port is a Left, not a NumberFormatException (#3015)
+        Option(portStr).fold[Option[Int]](Some(5432))(_.toIntOption.filter(p => p > 0 && p <= 65535)) match {
+          case None =>
+            Left(
+              ProcessingError(
+                "pg-search-index",
+                s"Invalid port in JDBC URL: jdbc:${Redaction.url(jdbcUrl.stripPrefix("jdbc:"))}"
+              )
+            )
+          case Some(port) =>
+            apply(
+              SearchIndex.PgConfig(
+                host = host,
+                port = port,
+                database = database,
+                user = user,
+                password = password,
+                vectorTableName = vectorTableName
+              )
+            )
+        }
       case _ =>
-        Left(ProcessingError("pg-search-index", s"Invalid JDBC URL: $jdbcUrl"))
+        // the URL may carry `?password=`: it is not echoed whole (#3015)
+        Left(
+          ProcessingError("pg-search-index", s"Invalid JDBC URL: jdbc:${Redaction.url(jdbcUrl.stripPrefix("jdbc:"))}")
+        )
     }
   }
 }

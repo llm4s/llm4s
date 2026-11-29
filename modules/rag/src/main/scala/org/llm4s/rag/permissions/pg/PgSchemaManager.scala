@@ -31,7 +31,26 @@ object PgSchemaManager {
    * @param conn Database connection
    * @return Success or error
    */
-  def initializeSchema(conn: Connection): Result[Unit] = Try {
+  def initializeSchema(conn: Connection): Result[Unit] =
+    serialized(conn, "pg-schema-init")(initializeSchemaStatements(conn))
+
+  /**
+   * Runs `body` in one transaction holding an advisory lock, so two replicas initialising together run one after the
+   * other instead of both passing a check-then-create and one failing (#3015).
+   */
+  private def serialized[A](conn: Connection, operation: String)(body: => Result[A]): Result[A] =
+    inTransaction(conn, operation) {
+      Try(
+        Using.resource(conn.createStatement())(_.execute(s"SELECT pg_advisory_xact_lock($InitLockKey)"))
+      ).toEither.left
+        .map(e => ProcessingError(operation, Redaction.scrubKnown(e.getMessage)))
+        .flatMap(_ => body)
+    }
+
+  /** The advisory lock initialisation holds: one fixed key for every llm4s permission schema. */
+  private val InitLockKey: Long = 0x6c6c6d3473L // "llm4s"
+
+  private def initializeSchemaStatements(conn: Connection): Result[Unit] = Try {
     Using.resource(conn.createStatement()) { stmt =>
       // Enable pgvector extension if available (required for vector type)
       stmt.execute("CREATE EXTENSION IF NOT EXISTS vector")
@@ -46,15 +65,8 @@ object PgSchemaManager {
         )
       """)
 
-      // Create sequence for negative group IDs
-      stmt.execute("""
-        DO $$
-        BEGIN
-          IF NOT EXISTS (SELECT 1 FROM pg_sequences WHERE schemaname = 'public' AND sequencename = 'llm4s_group_id_seq') THEN
-            CREATE SEQUENCE llm4s_group_id_seq START -1 INCREMENT -1;
-          END IF;
-        END $$
-      """)
+      // Create sequence for negative group IDs: in the current schema, whichever it is (#3015)
+      stmt.execute("CREATE SEQUENCE IF NOT EXISTS llm4s_group_id_seq START -1 INCREMENT -1")
 
       // Create collections table
       stmt.execute("""
@@ -112,34 +124,30 @@ object PgSchemaManager {
    * @return Success or error
    */
   def extendVectorsTable(conn: Connection, tableName: String): Result[Unit] =
-    SqlIdentifier.validate(tableName, "pg-schema-extend").flatMap(_ => extendValidatedVectorsTable(conn, tableName))
+    SqlIdentifier
+      .validate(tableName, "pg-schema-extend")
+      .flatMap(_ => serialized(conn, "pg-schema-extend")(extendValidatedVectorsTable(conn, tableName)))
 
   private def extendValidatedVectorsTable(conn: Connection, tableName: String): Result[Unit] = Try {
     Using.resource(conn.createStatement()) { stmt =>
       PgVectorTableSchema.statements(tableName).foreach(sql => stmt.execute(sql))
 
-      // Add collection_id column if not exists
-      stmt.execute(s"""
-        DO $$$$
-        BEGIN
-          IF NOT EXISTS (
-            SELECT 1 FROM information_schema.columns
-            WHERE table_name = '$tableName' AND column_name = 'collection_id'
-          ) THEN
-            ALTER TABLE $tableName ADD COLUMN collection_id INTEGER;
-          END IF;
-        END $$$$
-      """)
+      // The permission columns, whatever schema the table is in and however its name is cased (#3015)
+      stmt.execute(s"ALTER TABLE $tableName ADD COLUMN IF NOT EXISTS collection_id INTEGER")
+      stmt.execute(s"ALTER TABLE $tableName ADD COLUMN IF NOT EXISTS readable_by INTEGER[] DEFAULT '{}'")
 
-      // Add readable_by column if not exists
+      // collection_id is a real foreign key: a collection holding chunks cannot be deleted, so no chunk is left
+      // pointing at none (#3015). NOT VALID leaves the rows already there unchecked, so a table with old orphans
+      // still upgrades; every new row is checked.
       stmt.execute(s"""
         DO $$$$
         BEGIN
           IF NOT EXISTS (
-            SELECT 1 FROM information_schema.columns
-            WHERE table_name = '$tableName' AND column_name = 'readable_by'
+            SELECT 1 FROM pg_constraint WHERE conname = 'fk_${tableName}_collection'
+              AND conrelid = '$tableName'::regclass
           ) THEN
-            ALTER TABLE $tableName ADD COLUMN readable_by INTEGER[] DEFAULT '{}';
+            ALTER TABLE $tableName ADD CONSTRAINT fk_${tableName}_collection
+              FOREIGN KEY (collection_id) REFERENCES llm4s_collections(id) ON DELETE RESTRICT NOT VALID;
           END IF;
         END $$$$
       """)

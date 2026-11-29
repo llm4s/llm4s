@@ -51,6 +51,16 @@ object PrincipalId {
     PrincipalId(-id)
   }
 
+  /** A user principal ID, or a `ValidationError` for an id that is not positive, where [[user]] throws (#3015). */
+  def userOf(id: Int): Result[PrincipalId] =
+    if (id > 0) Right(PrincipalId(id))
+    else Left(ValidationError("principalId", s"User ID must be positive, got: $id"))
+
+  /** A group principal ID (negated), or a `ValidationError` for an id that is not positive, where [[group]] throws. */
+  def groupOf(id: Int): Result[PrincipalId] =
+    if (id > 0) Right(PrincipalId(-id))
+    else Left(ValidationError("principalId", s"Group ID must be positive (will be negated), got: $id"))
+
   /** Create from raw value (positive=user, negative=group) */
   def fromRaw(value: Int): Result[PrincipalId] =
     if (value == 0) Left(ValidationError("principalId", "Principal ID cannot be zero"))
@@ -291,6 +301,12 @@ object UserAuthorization {
     require(groups.forall(_.isGroup), "All group IDs must be negative")
     UserAuthorization(groups + userId)
   }
+
+  /** As [[forUser]], with a `ValidationError` where it throws (#3015). */
+  def forUserOf(userId: PrincipalId, groups: Set[PrincipalId] = Set.empty): Result[UserAuthorization] =
+    if (!userId.isUser) Left(ValidationError("userId", s"Expected user ID, got: $userId"))
+    else if (!groups.forall(_.isGroup)) Left(ValidationError("groups", "All group IDs must be negative"))
+    else Right(UserAuthorization(groups + userId))
 
   /** Create authorization from raw integer IDs */
   def fromRawIds(ids: Seq[Int]): Result[UserAuthorization] = {
