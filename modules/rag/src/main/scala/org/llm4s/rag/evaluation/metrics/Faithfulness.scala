@@ -75,10 +75,13 @@ class Faithfulness(
       // an answer that makes no claim ("I don't know") is not faithful by default: the metric does not apply (#3018)
       _ <- Either.cond(claims.nonEmpty, (), EvaluationError.notApplicable(name, "the answer makes no factual claim"))
       checked <- verifyClaims(claims, sample.contexts)
-      (verified, unverified) = checked
-      // the share of the claims a judge verified that it found supported: a claim of a failed verification batch is
-      // not counted as unsupported, and a judge that splits a claim cannot push the score past 1 (#3017)
-      score = if (verified.isEmpty) 0.0 else math.min(1.0, verified.count(_.supported).toDouble / verified.size)
+      (verified, failedBatchClaims, missingRows) = checked
+      // the share of the claims a judge answered for that it found supported: a claim of a failed verification batch
+      // is left out, a claim a reply had no row for counts as not supported (a short reply cannot shrink the
+      // denominator), and a judge that splits a claim cannot push the score past 1 (#3017)
+      answered   = verified.size + missingRows
+      score      = if (answered == 0) 0.0 else math.min(1.0, verified.count(_.supported).toDouble / answered)
+      unverified = failedBatchClaims + missingRows
     } yield MetricResult(
       metricName = name,
       score = score,
@@ -87,6 +90,7 @@ class Faithfulness(
         "supportedClaims"    -> verified.count(_.supported),
         "unsupportedClaims"  -> verified.filterNot(_.supported).map(_.claim),
         "unverifiedClaims"   -> unverified,
+        "partial"            -> (unverified > 0),
         "claimVerifications" -> verified
       )
     )
@@ -135,9 +139,12 @@ Respond with ONLY a JSON array of strings:"""
   /**
    * Verify claims against the provided contexts.
    */
-  private def verifyClaims(claims: Seq[String], contexts: Seq[String]): Result[(Seq[ClaimVerification], Int)] =
+  /**
+   * The verifications, the claims of failed batches, and the claims a successful batch's reply had no row for.
+   */
+  private def verifyClaims(claims: Seq[String], contexts: Seq[String]): Result[(Seq[ClaimVerification], Int, Int)] =
     if (claims.isEmpty) {
-      Right((Seq.empty, 0))
+      Right((Seq.empty, 0, 0))
     } else {
       // Verify in batches to manage token limits
       val batches = claims.grouped(batchSize).toSeq
@@ -150,11 +157,13 @@ Respond with ONLY a JSON array of strings:"""
       val allVerifications = results.collect { case Right(v) => v }.flatten
       val errors           = results.collect { case Left(e) => e }
       val unverified       = batches.zip(results).collect { case (batch, Left(_)) => batch.size }.sum
+      val missing =
+        batches.zip(results).collect { case (batch, Right(rows)) => math.max(0, batch.size - rows.size) }.sum
 
       if (errors.nonEmpty && allVerifications.isEmpty) {
         Left(errors.head)
       } else {
-        Right((allVerifications, unverified))
+        Right((allVerifications, unverified, missing))
       }
     }
 

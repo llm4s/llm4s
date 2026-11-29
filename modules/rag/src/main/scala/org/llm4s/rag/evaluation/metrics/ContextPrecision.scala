@@ -180,10 +180,15 @@ Respond with ONLY a JSON array:"""
           obj.get("index").flatMap(JudgeValues.int).getOrElse(pos) -> obj.get("relevant").exists(JudgeValues.bool)
         }
         val indices = read.map(_._1)
-        // a one-based reply (1..n, no 0) is shifted, not read as every relevance one place late; anything else out of
-        // range is a parse failure, not a silently wrong ranking
+        // shifted only on unambiguous one-based evidence: no 0, every index in 1..n, and n itself, which a zero-based
+        // reply cannot hold. A zero-based reply that leaves out context 0 is read as it is, the missing one falling back
+        // to not relevant. Anything else out of range is a parse failure, not a silently wrong ranking
         val shift =
-          if (indices.nonEmpty && !indices.contains(0) && indices.forall(i => i >= 1 && i <= expectedCount)) 1 else 0
+          if (
+            indices.nonEmpty && !indices.contains(0) && indices.contains(expectedCount) &&
+            indices.forall(i => i >= 1 && i <= expectedCount)
+          ) 1
+          else 0
         val shifted = read.map((i, r) => (i - shift, r))
         shifted.find((i, _) => i < 0 || i >= expectedCount) match {
           case Some((i, _)) =>

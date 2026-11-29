@@ -70,6 +70,17 @@ class EvaluationCorrectnessSpec extends AnyFlatSpec with Matchers {
     result.map(_.score) shouldBe Right(1.0)
   }
 
+  it should "count a claim the judge's reply left out as unverified and not supported, never shrinking the denominator" in {
+    val judge = new ScriptedLLM((system, _) =>
+      if (system.contains("breaking down text")) Right("""["Paris is in France", "Paris has a tower"]""")
+      else Right("""[{"claim":"Paris is in France","supported":true}]""")
+    )
+    val result = Faithfulness(judge).evaluate(EvalSample("q", "Paris is in France and has a tower.", Seq("Paris.")))
+    result.map(_.score) shouldBe Right(0.5)
+    result.map(_.details("unverifiedClaims")) shouldBe Right(1)
+    result.map(_.details("partial")) shouldBe Right(true)
+  }
+
   "AnswerRelevancy" should "count an opposite question as 0 and a zero embedding's NaN as 0, not fail (#3017, #3018)" in {
     // the question embeds to (1, 0); the generated ones to (-1, 0) and (0, 0)
     val emb = org.llm4s.llmconnect.EmbeddingClient(new org.llm4s.llmconnect.provider.EmbeddingProvider {
@@ -93,6 +104,19 @@ class EvaluationCorrectnessSpec extends AnyFlatSpec with Matchers {
     // one-based: 1 relevant, 2 not, is the same ranking
     precision("""[{"index":1,"relevant":true},{"index":2,"relevant":false}]""").map(_.score) shouldBe Right(1.0)
     precision("""[{"index":0,"relevant":true},{"index":7,"relevant":true}]""").isLeft shouldBe true
+  }
+
+  it should "shift only an unambiguous one-based reply" in {
+    def precision(reply: String) =
+      ContextPrecision(constant(reply))
+        .evaluate(EvalSample("q", "a", Seq("c0", "c1"), groundTruth = Some("gt")))
+        .map(_.details("relevancePerPosition"))
+    // zero-based, leaving out context 0: context 1 relevant, not shifted onto 0
+    precision("""[{"index":1,"relevant":true}]""") shouldBe Right(Seq(0.0, 1.0))
+    // complete one-based: 1 and 2 are contexts 0 and 1
+    precision("""[{"index":1,"relevant":false},{"index":2,"relevant":true}]""") shouldBe Right(Seq(0.0, 1.0))
+    // complete zero-based
+    precision("""[{"index":0,"relevant":false},{"index":1,"relevant":true}]""") shouldBe Right(Seq(0.0, 1.0))
   }
 
   "A judge prompt" should "fence retrieved text, so a closing tag inside it cannot end the fence (#3018)" in {
