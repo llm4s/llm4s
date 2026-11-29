@@ -60,6 +60,8 @@ class ContainerisedWorkspaceLifecycleSpec extends AnyFlatSpec with Matchers {
     val protocol = new AtomicInteger(WorkspaceProtocol.Version)
     val garble   = new AtomicBoolean(false)
     val cancels  = new ConcurrentLinkedQueue[String]()
+    // counted down when an execute command arrives: the runner has it, and holds it until it is cancelled
+    val executing = new CountDownLatch(1)
     setReuseAddr(true)
 
     override def onWebsocketHandshakeReceivedAsServer(
@@ -109,6 +111,8 @@ class ContainerisedWorkspaceLifecycleSpec extends AnyFlatSpec with Matchers {
             runnerVersion = Some("9.9.9")
           )
           conn.send(write[WebSocketMessage](ResponseMessage(info)))
+        case CommandMessage(_: ExecuteCommandCommand) =>
+          executing.countDown()
         case CancelCommandMessage(id) =>
           // what the runner does: the command is killed, and its response is exit 143
           cancels.add(id)
@@ -407,7 +411,9 @@ class ContainerisedWorkspaceLifecycleSpec extends AnyFlatSpec with Matchers {
       )
       t.setDaemon(true)
       t.start()
-      eventually("the command sent")(ws.cancelCommand("c-1"))
+      // once the runner holds the command (not a poll: cancelCommand is no condition to retry, it sends a cancel)
+      withClue("the runner received the command")(runner.executing.await(10, TimeUnit.SECONDS) shouldBe true)
+      ws.cancelCommand("c-1") shouldBe true
       t.join(10000)
       result.get().map(_.exitCode) shouldBe Some(143)
       runner.cancels.asScala.toSeq should contain("c-1")
