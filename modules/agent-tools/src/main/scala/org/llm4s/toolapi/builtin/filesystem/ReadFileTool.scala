@@ -317,10 +317,15 @@ object ReadFileTool {
       def pageFull: Boolean          = cut || maxLines.exists(m => content.size >= m)
       // A stored line costs its characters and one for its terminator, so a file of empty lines is bounded by the
       // same budget as any other: a line that would pass it is not stored, and the page is cut there.
-      def endLine(): Unit = {
+      // A line the file ends without a terminator costs nothing more: its characters were already charged.
+      def endLine(terminated: Boolean = true): Unit = {
         if (wanted(linesDone + 1)) {
-          if (stored >= maxBytes) { cut = true; stop = true }
-          else { content += current.toString; current.setLength(0); stored += 1 }
+          if (terminated && stored >= maxBytes) { cut = true; stop = true }
+          else {
+            content += current.toString
+            current.setLength(0)
+            if (terminated) stored += 1
+          }
         }
         if (!cut) {
           linesDone += 1
@@ -354,8 +359,12 @@ object ReadFileTool {
           }
         }
       }
-      if (cut) content += current.toString
-      else if (eof && inLine) endLine()
+      if (cut) {
+        // a cut never ends inside a surrogate pair: a trailing high surrogate goes with the rest of its character
+        val end = current.length
+        if (end > 0 && Character.isHighSurrogate(current.charAt(end - 1))) current.setLength(end - 1)
+        content += current.toString
+      } else if (eof && inLine) endLine(terminated = false)
       val lines   = if (inLine && !eof) linesDone + 1 else linesDone
       val pageEnd = startLine - 1 + content.size
       Result(

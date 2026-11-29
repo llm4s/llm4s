@@ -160,4 +160,27 @@ class ReadFileBoundsSpec extends AnyFlatSpec with Matchers with EitherValues wit
     page.lines should be < 2000
     page.truncated shouldBe true
   }
+
+  it should "keep a last line without a terminator at exactly the limit (#3056)" in {
+    val bare       = Files.writeString(dir.resolve("bare.txt"), "abc")
+    val bareResult = read(config(maxFileSize = 3), "path" -> bare.toString).value
+    bareResult.content shouldBe "abc"
+    bareResult.lines shouldBe 1
+    val paged = read(config(maxFileSize = 3), "path" -> bare.toString, "start_line" -> 1).value
+    paged.content shouldBe "abc"
+    paged.truncated shouldBe false
+    val terminated = Files.writeString(dir.resolve("terminated.txt"), "ab\n")
+    val termResult = read(config(maxFileSize = 3), "path" -> terminated.toString).value
+    termResult.content shouldBe "ab"
+    termResult.lines shouldBe 1
+  }
+
+  it should "never cut a page inside a surrogate pair (#3056)" in {
+    val file = Files.writeString(dir.resolve("emoji.txt"), "😀😀")
+    val page = read(config(maxFileSize = 3), "path" -> file.toString, "max_lines" -> 1).value
+    page.content shouldBe "😀"
+    page.truncated shouldBe true
+    page.content.exists(Character.isSurrogate) shouldBe true
+    Character.isHighSurrogate(page.content.last) shouldBe false
+  }
 }
