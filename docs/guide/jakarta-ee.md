@@ -295,7 +295,7 @@ provider failure, the event stream and its `error` event, the 400 of an empty qu
   llm4s's logs are dropped with a warning; `slf4j-jdk14` in `WEB-INF/lib` sends them to the server's
   `messages.log`.
 - **JDK 21.** llm4s is JDK 21 bytecode, so the server must run on JDK 21 or newer. Open Liberty itself runs
-  Jakarta EE 10 on Java 17, so a server on 17 starts, then fails to deploy the application with an
+  Jakarta EE 10 on older JDKs too, so a server on one of those starts, then fails to deploy the application with an
   `UnsupportedClassVersionError`. Point the server at a JDK 21 with `JAVA_HOME` in its `server.env`.
 - **Native image.** Not supported: llm4s ships no GraalVM metadata yet
   ([#1463](https://github.com/llm4s/llm4s/issues/1463)).
