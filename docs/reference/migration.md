@@ -143,7 +143,8 @@ in the Beta `llm4s-bedrock`, [web-identity, assume-role and SSO credentials load
 in the secret-store, speech, image and Jev modules,
 [rotating keys, stale-on-error and a Vault token function](#secret-stores-rotating-keys-stale-on-error-a-vault-token-function-speech-image-and-jev-keys-rotate-3103-3104-3105-3107-3108);
 and, in the Beta `llm4s-image`, [image generation reports what the provider made, prices it, and sends working defaults](#image-generation-reports-what-the-provider-made-prices-it-and-sends-working-defaults-3150-3151-3152);
-and, in the same module, [the vision clients: an adapter over `LLMClient`, failed replies, sniffed media types and kept alpha](#vision-clients-an-adapter-over-llmclient-failed-replies-sniffed-media-types-and-kept-alpha-3147-3148-3149-3155).
+and, in the same module, [the vision clients: an adapter over `LLMClient`, failed replies, sniffed media types and kept alpha](#vision-clients-an-adapter-over-llmclient-failed-replies-sniffed-media-types-and-kept-alpha-3147-3148-3149-3155);
+and, in `llm4s-agent`, [a tool's image on a text-only provider and the oldest media evicted first](#agent-media-a-tools-image-on-a-text-only-provider-the-oldest-media-evicted-first-3141-3142).
 
 ## An `openai` section on api.openai.com uses the Responses API (#2900)
 
@@ -303,6 +304,15 @@ by position past the old last parameter; code that uses named arguments and the 
 
 Build expiring credentials (an STS session token, a Vault login token) with `Secret.token`, not `Secret(...)`, which
 keeps every value registered for the life of the process.
+
+## Agent media: a tool's image on a text-only provider, the oldest media evicted first (#3141, #3142)
+
+`llm4s-agent` is frozen; no signature is removed or changed (#3153 only adds overloads). Behaviour changes:
+
+| Before | After |
+|---|---|
+| A tool that returned an image on OpenAI, Azure, OpenAI-compatible, Gemini, Vertex AI, Ollama or watsonx failed every later model call of its thread, and `recover` | The model call is made again with the tool's media in a user turn after the tool results; the stored thread is unchanged |
+| Past the thread's 20 MiB of inline media, the incoming message's media was replaced | The oldest media in the thread is replaced first, with a WARN; an output block that retracts the turn does not restore it |
 
 ## Anthropic sends every system message, and no default one (#3125)
 

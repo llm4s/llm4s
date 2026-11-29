@@ -22,7 +22,7 @@ class InlineMediaBoundSpec extends AnyFlatSpec with Matchers with EitherValues {
       }
       .sum
 
-  "The messages key" should "admit media while the thread is within its bound, and evict it from a message past the bound, never from earlier ones" in {
+  "The messages key" should "admit media while the thread is within its bound, and past it evict the oldest media, keeping the newest (#3142)" in {
     Messages.MaxInlineBytes shouldBe 4L * ContentPart.MaxInlineBytes
     val history = (1 to 6).foldLeft(Vector.empty[StoredMessage]) { (h, i) =>
       Messages.key
@@ -33,8 +33,9 @@ class InlineMediaBoundSpec extends AnyFlatSpec with Matchers with EitherValues {
         .value
     }
     total(history) should be <= Messages.MaxInlineBytes
-    history.take(4).map(_.message.asInstanceOf[UserMessage].parts.last) shouldBe Vector.fill(4)(part)
-    history.drop(4).map(_.message.asInstanceOf[UserMessage].parts.last).foreach { evicted =>
+    // the newest four images are kept: a screenshot loop keeps the image it is looking at
+    history.drop(2).map(_.message.asInstanceOf[UserMessage].parts.last) shouldBe Vector.fill(4)(part)
+    history.take(2).map(_.message.asInstanceOf[UserMessage].parts.last).foreach { evicted =>
       evicted shouldBe a[ContentPart.Text]
       evicted.asInstanceOf[ContentPart.Text].text should include("image (inline, image/png) removed")
     }
@@ -47,7 +48,7 @@ class InlineMediaBoundSpec extends AnyFlatSpec with Matchers with EitherValues {
       .value
     total(big) should be <= Messages.MaxInlineBytes
     val small = StoredMessage("m", UserMessage(Vector(part)))
-    (Messages.admitted(Vector.empty, small) should be).theSameInstanceAs(small)
+    (Messages.admitted(Vector.empty, small)._2 should be).theSameInstanceAs(small)
   }
 
   "tool-results" should "evict inline media from the results of a batch that would together be over the bound" in {
@@ -59,7 +60,7 @@ class InlineMediaBoundSpec extends AnyFlatSpec with Matchers with EitherValues {
     recorded.drop(4).foreach(_.parts.head shouldBe a[ContentPart.Text])
   }
 
-  "A blocked turn's retraction" should "leave the history before it as it was, media included" in {
+  "A blocked turn's retraction" should "remove the turn; media evicted for it from older messages stays evicted" in {
     val before = (1 to 4).foldLeft(Vector.empty[StoredMessage]) { (h, i) =>
       Messages.key.applyUpdate(h, MessageUpdate.Append(StoredMessage(s"m$i", UserMessage(Vector(part))))).value
     }
@@ -69,8 +70,12 @@ class InlineMediaBoundSpec extends AnyFlatSpec with Matchers with EitherValues {
         MessageUpdate.Append(StoredMessage("t/user", UserMessage(Vector(ContentPart.Text("x"), part))))
       )
       .value
-    turn.take(4) shouldBe before
-    Messages.key.applyUpdate(turn, MessageUpdate.RemoveTurn("t/user")).value shouldBe before
+    // the oldest image made room for the turn's
+    turn.head.message.asInstanceOf[UserMessage].parts.head shouldBe a[ContentPart.Text]
+    turn.last.message.asInstanceOf[UserMessage].parts.last shouldBe part
+    val retracted = Messages.key.applyUpdate(turn, MessageUpdate.RemoveTurn("t/user")).value
+    retracted.map(_.id) shouldBe before.map(_.id)
+    retracted.drop(1) shouldBe before.drop(1)
   }
 
   it should "bound a replaced message too, against the rest of the history" in {
@@ -81,6 +86,9 @@ class InlineMediaBoundSpec extends AnyFlatSpec with Matchers with EitherValues {
       .applyUpdate(full, MessageUpdate.Replace("m1", StoredMessage("m1", UserMessage(Vector(part, part)))))
       .value
     total(replaced) should be <= Messages.MaxInlineBytes
-    replaced.drop(1) shouldBe full.drop(1)
+    // the replaced message keeps both its images; the oldest of the others made room
+    replaced.head.message.asInstanceOf[UserMessage].parts shouldBe Vector(part, part)
+    replaced.map(_.id) shouldBe full.map(_.id)
+    replaced.drop(2) shouldBe full.drop(2)
   }
 }

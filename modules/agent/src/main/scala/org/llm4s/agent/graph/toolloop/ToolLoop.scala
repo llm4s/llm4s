@@ -392,15 +392,23 @@ object ModelStep:
 
     def next(messages: Vector[Message], tools: ToolSet, call: ModelCall): Result[Completion] =
       val withTools = options.withTools(tools.toolFunctions).withResponseFormat(responseFormat(tools))
-      if !streaming then client.complete(Conversation(messages), withTools)
-      else
-        client.streamComplete(
-          Conversation(messages),
-          withTools
-        )(chunk =>
-          chunk.thinkingDelta.filter(_.nonEmpty).foreach(call.thinkingDelta)
-          chunk.contentDelta.filter(_.nonEmpty).foreach(call.textDelta)
-        )
+      def send(conversation: Vector[Message]): Result[Completion] =
+        if !streaming then client.complete(Conversation(conversation), withTools)
+        else
+          client.streamComplete(
+            Conversation(conversation),
+            withTools
+          )(chunk =>
+            chunk.thinkingDelta.filter(_.nonEmpty).foreach(call.thinkingDelta)
+            chunk.contentDelta.filter(_.nonEmpty).foreach(call.textDelta)
+          )
+      // A provider whose tool results take text only refuses tool media before sending anything (#3141): send it
+      // again with that media in a user turn, so the thread - and `recover` - is never wedged by it.
+      send(messages) match
+        case Left(error) if ToolMedia.refusesToolMedia(error) =>
+          val lifted = ToolMedia.asUserTurns(messages)
+          if lifted == messages then Left(error) else send(lifted)
+        case other => other
 
 /**
  * The model/tool loop of an agent family as one graph - the Stage 0 proof of runtime-owned tool
@@ -1411,10 +1419,17 @@ object ToolLoop:
                 Command(seeded.update.combine(hooks).combine(usageOf(context)), seeded.routes)
                   // a new turn: no child of it has been counted yet
                   .update(DelegationKeys.counted, CountedUpdate.Reset)
-                  .update(messages, MessageUpdate.Append(StoredMessage(s"$taskId/user", UserMessage(transformed))))
+                  .update(
+                    messages,
+                    MessageUpdate.Append(StoredMessage(s"$taskId/user", UserMessage(userParts(transformed, in.media))))
+                  )
                   .update(LoopKeys.turn, TurnState(0, None, Some(agentId), transfer, prior))
                   .goto(nodes.model)
               )
+
+    // the query's text, then the media sent with it (#3153); an all-media turn has no text part
+    def userParts(text: String, media: Vector[ContentPart]): Vector[ContentPart] =
+      (if text.trim.isEmpty then Vector.empty else Vector(ContentPart.Text(text))) ++ media
 
     val input = b.node[AgentInput]("input", writes = inputWrites ++ family.writes) { (in, state, context) =>
       inputStep(in, state, context, Vector.empty)
