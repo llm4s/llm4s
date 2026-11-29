@@ -2094,7 +2094,7 @@ final class RAG private (
 
   /**
    * The answer from `contexts`; with none, `queryOptions.noContextAnswer` without calling the model (#3022), rather
-   * than ask it to answer from an empty context.
+   * than ask it to answer from an empty context. The contexts are deduplicated and budgeted first (#3024).
    */
   private def generateAnswer(
     client: LLMClient,
@@ -2107,13 +2107,15 @@ final class RAG private (
   ): Result[RAGAnswerResult] =
     if (contexts.isEmpty) Right(noContextResult(question, queryOptions, meter))
     else
-      meter
-        .answering(client.complete(answerConversation(question, history, contexts), options))
-        .map(answerResult(question, contexts, meter))
+      for {
+        selection  <- answerSelection(client, question, history, contexts, options)
+        completion <- meter.answering(client.complete(selection.conversation, options))
+      } yield answerResult(question, selection, meter)(completion)
 
   /**
    * The contexts to `onContexts`, then the answer streamed to `onChunk`, then the whole answer. With no contexts,
-   * `queryOptions.noContextAnswer` is the one chunk, and the model is not called (#3022).
+   * `queryOptions.noContextAnswer` is the one chunk, and the model is not called (#3022). `onContexts` gets the
+   * contexts the prompt holds, after deduplication and budgeting (#3024), numbered as the answer cites them.
    */
   private def streamAnswer(
     client: LLMClient,
@@ -2135,11 +2137,10 @@ final class RAG private (
       } yield noContextResult(question, queryOptions, meter)
     else
       for {
-        _ <- Safety.safely(onContexts(contexts))
-        completion <- meter.answering(
-          client.streamComplete(answerConversation(question, history, contexts), options)(onChunk)
-        )
-      } yield answerResult(question, contexts, meter)(completion)
+        selection  <- answerSelection(client, question, history, contexts, options)
+        _          <- Safety.safely(onContexts(selection.sent))
+        completion <- meter.answering(client.streamComplete(selection.conversation, options)(onChunk))
+      } yield answerResult(question, selection, meter)(completion)
 
   /** The answer given when nothing was retrieved: no contexts, no usage, no model call. */
   private def noContextResult(question: String, queryOptions: RAGQueryOptions, meter: QueryMeter): RAGAnswerResult = {
@@ -2155,19 +2156,43 @@ final class RAG private (
   }
 
   /** The answer with its metrics, which a traced RAG also emits as one `RAGOperationCompleted` (`answer`). */
-  private def answerResult(question: String, contexts: Seq[RAGSearchResult], meter: QueryMeter)(
+  private def answerResult(question: String, selection: AnswerContexts.Selection, meter: QueryMeter)(
     completion: Completion
   ): RAGAnswerResult = {
-    val metrics = meter.metrics(contexts.size)
+    val metrics = meter.metrics(selection.sent.size)
     RAGTracing.emit(tracer, metrics.toTraceEvent("answer"))
     RAGAnswerResult(
       answer = completion.content,
       question = question,
-      contexts = contexts,
+      contexts = selection.sent,
       usage = completion.usage,
-      metrics = Some(metrics)
+      metrics = Some(metrics),
+      citations = AnswerContexts.citations(completion.content, selection.sent.size),
+      droppedForBudget = selection.overBudget,
+      droppedAsDuplicates = selection.duplicates
     )
   }
+
+  /**
+   * The system prompt, the conversation so far, and the question with the numbered, fenced contexts that an answer is
+   * generated from: repeats dropped, and the lowest-ranked dropped until the prompt fits its budget (#3024).
+   */
+  private def answerSelection(
+    client: LLMClient,
+    question: String,
+    history: Seq[Message],
+    contexts: Seq[RAGSearchResult],
+    options: CompletionOptions
+  ): Result[AnswerContexts.Selection] =
+    AnswerContexts.select(
+      config.answerContext,
+      config.systemPrompt.getOrElse(AnswerContexts.DefaultSystemPrompt),
+      history,
+      question,
+      contexts,
+      client,
+      options
+    )
 
   /**
    * The question to search with: `question` itself, or, with a non-empty history and a question condenser configured,
@@ -2186,37 +2211,6 @@ final class RAG private (
         case Some(condenser) if history.nonEmpty => condenser.condense(question, history)
         case _                                   => Right(question)
       }
-
-  /**
-   * The system prompt, the conversation so far, and the question with the numbered contexts, that an answer is
-   * generated from.
-   */
-  private def answerConversation(
-    question: String,
-    history: Seq[Message],
-    contexts: Seq[RAGSearchResult]
-  ): Conversation = {
-    val contextText = contexts.zipWithIndex
-      .map { case (ctx, i) => s"[${i + 1}] ${ctx.content}" }
-      .mkString("\n\n")
-
-    val systemPrompt = config.systemPrompt.getOrElse(DefaultSystemPrompt)
-
-    val userPrompt = s"""Context:
-$contextText
-
-Question: $question
-
-Answer:"""
-
-    Conversation((SystemMessage(systemPrompt) +: history) :+ UserMessage(userPrompt))
-  }
-
-  private val DefaultSystemPrompt =
-    """You are a helpful assistant that answers questions based on the provided context.
-      |Use only the information from the context to answer the question.
-      |If the context doesn't contain enough information, say so.
-      |Be concise and accurate.""".stripMargin
 }
 
 object RAG {

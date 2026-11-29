@@ -44,7 +44,8 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
 
     // the model was given the matching chunk as context, and the question
     val prompt = model.conversations.head.messages.collect { case m: UserMessage => m.content }.mkString
-    prompt should include("[1] The cat sat on the mat.")
+    prompt should include("[1]\n<context>\n")
+    RagFakes.firstContext(prompt) shouldBe Some("The cat sat on the mat.")
     prompt should include("Question: Where did the cat sit?")
     // chunks are embedded as documents, the question as a query, with the client's own model
     embedder.requests.filter(_.purpose == InputPurpose.Query).flatMap(_.input).toSet shouldBe
@@ -280,7 +281,8 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
       rag.ingestText(text, "pets").get().intValue should be > 1
       val answer = rag.ask("Where did the cat sit?").get()
       answer.sources.size shouldBe 1
-      model.conversations.head.messages.head.content shouldBe "Answer in one word."
+      // the pipeline appends its fenced-data rule to the configured prompt (#3024)
+      model.conversations.head.messages.head.content should startWith("Answer in one word.\n\n")
     } finally rag.close()
   }
 

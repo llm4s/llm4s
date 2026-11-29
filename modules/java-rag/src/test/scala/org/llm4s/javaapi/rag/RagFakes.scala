@@ -54,8 +54,19 @@ object RagFakes {
   /** What the model answers when its prompt holds no context. */
   val NoContext = "The context does not say."
 
+  /** The content of the first fenced context in `prompt`, after any `source:`/`heading:` lines the formatter wrote. */
+  def firstContext(prompt: String): Option[String] = {
+    val open = prompt.indexOf("<context>\n")
+    if (open < 0) None
+    else {
+      val from  = open + "<context>\n".length
+      val close = prompt.indexOf("\n</context>", from)
+      Option.when(close >= 0)(prompt.substring(from, close).split("\n\n").last)
+    }
+  }
+
   /**
-   * A model that answers with the first chunk of context it was given - the line `[1] ...` of the pipeline's prompt -
+   * A model that answers with the first chunk of context it was given - the content of the prompt's first `<context>` -
    * and reports 12 prompt and 3 completion tokens, recording every conversation.
    */
   final class EchoingLlm(failure: Option[LLMError] = None) extends LLMClient {
@@ -67,9 +78,7 @@ object RagFakes {
       this.options += options
       failure.toLeft {
         val prompt = conversation.messages.collect { case m: UserMessage => m.content }.mkString("\n")
-        val answer = prompt.linesIterator
-          .collectFirst { case l if l.startsWith("[1] ") => l.stripPrefix("[1] ") }
-          .getOrElse(NoContext)
+        val answer = RagFakes.firstContext(prompt).getOrElse(NoContext)
         Completion("id", Instant.EPOCH, ModelName("echo"), AssistantMessage(answer)).withUsage(TokenUsage(12, 3, 15))
       }
     }

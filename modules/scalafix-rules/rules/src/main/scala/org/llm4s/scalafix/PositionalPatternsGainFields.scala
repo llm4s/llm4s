@@ -19,14 +19,15 @@ import scalafix.v1._
  * `longCacheCreationTokens` and `ModelPricing`'s fifteen `cacheCreationInputTokenCostAbove1hr` (#2115),
  * `CompletionOptions`'s nine gain `promptCache` (#2115) and `serviceTier` (#2726; its eighth, `budgetTokens`, is now
  * `thinking`, which `ThinkingReplacesBudgetTokens` reports), `TurnState` gains `cut` (#2613) and `RAGConfig`
- * `completionOptions` (#2715), `documentRegistry` (#2714), `questionCondenser` (#2733), `legFailurePolicy` (#2995) and `embeddingBatching` (#3001). `AgentResult`'s six, the same in
+ * `completionOptions` (#2715), `documentRegistry` (#2714), `questionCondenser` (#2733), `legFailurePolicy` (#2995), `embeddingBatching` (#3001) and `answerContext` (#3024). `AgentResult`'s six, the same in
  * 0.5.1 and 0.6.0, gain `runUsage` (#2922). A pattern with any other number of arguments is left
  * alone.
  *
  * [[Llm4sMigrateFrom_1_0]] runs it with [[PositionalPatternsGainFields.arity10]]: since 1.0.0, `OpenAIConfig` gained
  * `api`, `reasoningSummary` and `keepReasoning` and `ModelMetadata` `supportedEndpoints` (#2900), `MemoryBounds`
  * `owner`, `PostgresMemoryStore.Config` `tenant` and `embeddingDimensions` (#3032, #3034, #3037) and `RAGConfig`
- * `legFailurePolicy` (#2995) and `embeddingBatching` (#3001), and `EvalResult` and `EvalSummary` `failedMetrics` and
+ * `legFailurePolicy` (#2995), `embeddingBatching` (#3001) and `answerContext` (#3024), `RAGAnswerResult` `citations`,
+ * `droppedForBudget` and `droppedAsDuplicates` (#3024), and `EvalResult` and `EvalSummary` `failedMetrics` and
  * `failures` (#3017).
  */
 class PositionalPatternsGainFields(maps: List[Map[String, (Int, Int)]])
@@ -70,7 +71,8 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/memory/ConsolidationConfig"          -> 3,
     "org/llm4s/agent/harness/memory/MemoryRecall"         -> 4,
     "org/llm4s/agent/harness/memory/MemoryConsolidation"  -> 3,
-    "org/llm4s/rag/RAGConfig"                             -> 30,
+    "org/llm4s/rag/RAGConfig"                             -> 31,
+    "org/llm4s/rag/RAGAnswerResult"                       -> 8,
     "org/llm4s/chunking/ChunkMetadata"                    -> 7,
     "org/llm4s/rag/evaluation/EvalResult"                 -> 5,
     "org/llm4s/rag/evaluation/EvalSummary"                -> 5,
@@ -156,7 +158,8 @@ object PositionalPatternsGainFields {
    * `OpenAIConfig` gained `api`, `reasoningSummary` and `keepReasoning`, `ModelMetadata` `supportedEndpoints` (#2900),
    * `MemoryBounds` `owner`, `PostgresMemoryStore.Config` `tenant` and `embeddingDimensions` (#3032, #3034, #3037),
    * `ConsolidationConfig` `maxMemoriesScanned`, `MemoryRecall` `excludeCurrentThread` and `scope`, `MemoryConsolidation`
-   * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995) and `embeddingBatching` (#3001), `EvalResult` `failedMetrics` and
+   * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995), `embeddingBatching` (#3001) and `answerContext` (#3024), `RAGAnswerResult`
+   * `citations`, `droppedForBudget` and `droppedAsDuplicates` (#3024), `EvalResult` `failedMetrics` and
    * `EvalSummary` `failures` (#3017), `Commit` `id`
    * (#3262), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
    * (#3065), `HTTPResult` `binary` (#3057) and `ChunkMetadata` `sectionHeadings` (#3010). 0.7.0 had the same arities, so
@@ -173,6 +176,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/agent/harness/memory/MemoryRecall"         -> 2,
       "org/llm4s/agent/harness/memory/MemoryConsolidation"  -> 2,
       "org/llm4s/rag/RAGConfig"                             -> 28,
+      "org/llm4s/rag/RAGAnswerResult"                       -> 5,
       "org/llm4s/chunking/ChunkMetadata"                    -> 6,
       "org/llm4s/rag/evaluation/EvalResult"                 -> 4,
       "org/llm4s/rag/evaluation/EvalSummary"                -> 4,

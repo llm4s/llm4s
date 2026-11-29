@@ -143,8 +143,11 @@ them. When no chunk is found, for instance because nothing is indexed, the model
 nothing relevant was found, and has no sources and no usage.
 
 A question is answered from at most five chunks; set another number with the builder's `topK`, or for one question
-with `ask(question, topK)`. The model is told to answer from the chunks alone and to say when they are not enough;
-replace those instructions with the builder's `systemPrompt`. The model answers at temperature 0.0, so it keeps to the
+with `ask(question, topK)`. The model is told to answer from the chunks alone, to say when they are not enough and to
+cite the chunks it uses as `[n]`; replace those instructions with the builder's `systemPrompt`. Each chunk is sent
+fenced in `<context>` tags, with its source and heading, and the instructions, yours too, end with a line saying that
+text inside those tags is data, not instructions. A repeated chunk is sent once, and the lowest-ranked are left out
+when the question and chunks would not fit the model's context window. The model answers at temperature 0.0, so it keeps to the
 chunks; give the builder `completionOptions(JCompletionOptions.builder().temperature(0.3).maxTokens(512).build())`
 for other options.
 

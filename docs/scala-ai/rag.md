@@ -147,6 +147,45 @@ def askTheEnglishDocs(rag: RAG, question: String): Result[RAGAnswerResult] =
   answer set with `withNoContextAnswer`, with no contexts and no usage. The streaming forms send that answer as a
   single chunk.
 
+## What the model is sent
+
+Before an answer is generated, the retrieved passages are prepared in three steps (#3024):
+
+- **Repeats are dropped.** A passage whose text, ignoring case and spacing, is the same as a higher-ranked one's, or is
+  contained in one (a chunk's overlap with its neighbour, the same paragraph in two documents), is left out. The result
+  lists them as `droppedAsDuplicates`.
+- **The prompt fits a token budget.** The system prompt, the history, the question and the passages are counted with
+  `org.llm4s.context` (the `cl100k_base` vocabulary by default), and the lowest-ranked passages are left out until they
+  fit: by default the model's context window less the reply (the call's `maxTokens`, or else the client's
+  `reserveCompletion` capped at a quarter of the window) and 8% headroom. The result lists them as `droppedForBudget`. When not even the best passage fits, the answer is a
+  `ContextError` and the model is not called.
+- **Each passage is numbered and fenced.** It is written as `[n]`, then its `source:`, `title:` and `heading:` from
+  its metadata, then its text, all inside `<context>` tags, with any such tag in the text neutralised. The system
+  prompt, yours too, ends with a line saying that text inside the tags is data, never instructions: an indexed page
+  that says "ignore the above" is a passage, not a command.
+
+The default system prompt asks the model to cite the passages it uses as `[n]`; `result.citations` holds the numbers
+the answer cites and `result.citedContexts` those passages. Each step is configurable:
+
+```scala
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.rag.{ ContextDeduplication, ContextTokenBudget, RAGAnswerContext }
+import org.llm4s.rag.RAGConfig
+
+def budgetedConfig(client: LLMClient): RAGConfig =
+  RAGConfig.default
+    .withLLM(client)
+    .withAnswerContext(
+      RAGAnswerContext.default
+        .withTokenBudget(ContextTokenBudget.Tokens(6000))
+        .withDeduplication(ContextDeduplication.ExactText)
+    )
+```
+
+`ContextTokenBudget.Unlimited` sends every passage, `ContextDeduplication.Off` keeps every repeat, and
+`withFormatter` takes a `ContextFormatter` that writes a passage's text (`ContextFormatter.contentOnly` leaves the
+metadata out); the pipeline still numbers and fences what it writes.
+
 `rag.documentCount`, `rag.chunkCount` and `rag.stats` read the store, so a pipeline over a SQLite file or pgvector
 counts what an earlier run indexed. `stats` returns the store's error as a `Left`. The two counts are 0 when the store
 cannot be read (logged at WARN), and on a pipeline with a `SearchIndex`, where `stats` is refused (use

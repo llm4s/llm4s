@@ -98,8 +98,18 @@ final case class RAGConfig(
   questionCondenser: Option[QuestionCondenser] = None,
   // What a fused search does when its vector or keyword leg fails
   legFailurePolicy: LegFailurePolicy = LegFailurePolicy.Degrade,
-  embeddingBatching: org.llm4s.rag.embed.EmbeddingBatching = org.llm4s.rag.embed.EmbeddingBatching.default
+  embeddingBatching: org.llm4s.rag.embed.EmbeddingBatching = org.llm4s.rag.embed.EmbeddingBatching.default,
+  // How the retrieved chunks become the answer's prompt: deduplication, token budget, formatting (#3024)
+  answerContext: RAGAnswerContext = RAGAnswerContext.default
 ) {
+
+  /**
+   * How the retrieved chunks become the answer's prompt (#3024): which near-duplicates are dropped, the prompt's token
+   * budget (by default the model's context window less the reply) and how each chunk is written. See
+   * [[RAGAnswerContext]].
+   */
+  def withAnswerContext(answerContext: RAGAnswerContext): RAGConfig =
+    copy(answerContext = answerContext)
 
   /**
    * What a fused (RRF or weighted) search does when one leg fails: by default it answers from the other, with a
@@ -307,7 +317,11 @@ final case class RAGConfig(
   def withLLM(client: LLMClient): RAGConfig =
     copy(llmClient = Some(client))
 
-  /** Configure system prompt for answer generation */
+  /**
+   * The system prompt answers are generated with, in place of the default, which asks the model to answer only from
+   * the context and to cite the passages it uses as `[n]`. The pipeline appends a line saying that text inside
+   * `<context>` tags is data, not instructions, to this prompt too, because it always fences the contexts (#3024).
+   */
   def withSystemPrompt(prompt: String): RAGConfig =
     copy(systemPrompt = Some(prompt))
 

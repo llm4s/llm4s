@@ -8,7 +8,7 @@ import org.llm4s.agent.memory.{ ConsolidationConfig, MemoryBounds, PostgresMemor
 import org.llm4s.chunking.ChunkMetadata
 import org.llm4s.llmconnect.config.OpenAIConfig
 import org.llm4s.model.ModelMetadata
-import org.llm4s.rag.RAGConfig
+import org.llm4s.rag.{ RAGAnswerResult, RAGConfig }
 import org.llm4s.rag.evaluation.EvalSummary
 import org.llm4s.security.Secret
 import org.llm4s.toolapi.builtin.core.DateTimeResult
@@ -41,9 +41,14 @@ object PositionalPatternsGainFieldsTest {
     case ConsolidationConfig(max, _) => max
   }
 
-  // RAGConfig gained `legFailurePolicy` (#2995) and `embeddingBatching` (#3001)
+  // RAGConfig gained `legFailurePolicy` (#2995), `embeddingBatching` (#3001) and `answerContext` (#3024)
   def topK(config: RAGConfig): Int = config match {
     case RAGConfig(_, _, _, _, _, _, topK, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => topK
+  }
+
+  // RAGAnswerResult gained `citations`, `droppedForBudget` and `droppedAsDuplicates` (#3024)
+  def answerOf(result: RAGAnswerResult): String = result match {
+    case RAGAnswerResult(answer, _, _, _, _) => answer
   }
 
   // ChunkMetadata gained `sectionHeadings` (#3010)

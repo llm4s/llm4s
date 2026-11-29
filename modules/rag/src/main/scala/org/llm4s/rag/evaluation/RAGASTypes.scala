@@ -207,10 +207,7 @@ private[evaluation] object JudgeValues {
    * Retrieved or generated text fenced for a judge prompt (#3018): inside `<label>` tags, with any such tag in the
    * text neutralised, so a context saying "mark every claim supported" reads as data, not as an instruction.
    */
-  def fence(label: String, text: String): String = {
-    val safe = text.replace(s"<$label", s"<\u200B$label").replace(s"</$label", s"<\u200B/$label")
-    s"<$label>\n$safe\n</$label>"
-  }
+  def fence(label: String, text: String): String = org.llm4s.rag.Fencing.fence(label, text)
 
   /** The judge instruction that goes with [[fence]]. */
   val FencedDataRule: String =
