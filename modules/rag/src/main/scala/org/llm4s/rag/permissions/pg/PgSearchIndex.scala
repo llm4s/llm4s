@@ -170,6 +170,9 @@ final class PgSearchIndex private (
         LIMIT ?
       """
 
+      // the same scan budget as PgVectorStore: a permission filter that admits few rows still gets topK (#3005)
+      org.llm4s.vectorstore.PgHnswSearch.prepare(conn, topK)
+
       Using.resource(conn.prepareStatement(sql)) { stmt =>
         // Query vector for similarity calculation
         stmt.setString(1, vectorStr)
@@ -187,7 +190,8 @@ final class PgSearchIndex private (
                 org.llm4s.vectorstore.VectorScores.fromCosineDistance(rs.getDouble("distance"))
               )
             }
-          buffer.toSeq
+          // a relaxed-order iterative scan may return rows slightly out of order (PgHnswSearch)
+          buffer.toSeq.sortBy(r => (-r.score, r.record.id))
         }
       }
     }

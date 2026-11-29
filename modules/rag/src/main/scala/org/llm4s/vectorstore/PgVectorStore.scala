@@ -233,11 +233,8 @@ final class PgVectorStore private (
           LIMIT ?
         """
 
-        // an HNSW scan returns at most ef_search rows: at least topK (pgvector's default is 40, its maximum 1000)
-        Using.resource(conn.prepareStatement("SELECT set_config('hnsw.ef_search', ?, false)")) { set =>
-          set.setString(1, math.max(40, math.min(1000, topK)).toString)
-          Using.resource(set.executeQuery())(_ => ())
-        }
+        // an HNSW scan's budget: at least topK rows, and an iterative scan past a filter where pgvector has one
+        PgHnswSearch.prepare(conn, topK)
 
         Using.resource(conn.prepareStatement(sql)) { stmt =>
           val vectorStr = PostgresVectorHelpers.embeddingToString(queryVector)
@@ -263,9 +260,10 @@ final class PgVectorStore private (
                   error = Some(e)
               }
 
+            // a relaxed-order iterative scan may return rows slightly out of order (PgHnswSearch)
             error match {
               case Some(e) => Left(e)
-              case None    => Right(results.toSeq)
+              case None    => Right(results.toSeq.sortBy(r => (-r.score, r.record.id)))
             }
           }
         }
