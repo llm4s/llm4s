@@ -100,6 +100,13 @@ object RAGASFactory {
       "context_recall"    -> ContextRecall(llmClient)
     )
 
+    // a name no metric has, or none at all, is refused: an empty selection read as "all four" (#3018)
+    val unknown = metricNames -- allMetrics.keySet
+    require(metricNames.nonEmpty, "withMetrics needs at least one metric name")
+    require(
+      unknown.isEmpty,
+      s"Unknown metric(s): ${unknown.toSeq.sorted.mkString(", ")}. Known: ${allMetrics.keys.toSeq.sorted.mkString(", ")}"
+    )
     val selectedMetrics = metricNames.flatMap(name => allMetrics.get(name)).toSeq
     RAGASEvaluator(llmClient, embeddingClient, embeddingModelConfig, selectedMetrics)
   }

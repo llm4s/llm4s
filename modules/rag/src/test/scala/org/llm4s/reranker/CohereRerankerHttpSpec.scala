@@ -124,11 +124,30 @@ class CohereRerankerHttpSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "report a non-200 with its status and body" in {
+  it should "map a non-200 to the typed error its status stands for (#3008)" in {
     withServer("/v1/rerank")(ex => sendJsonResponse(ex, 429, """{"message":"slow down"}""")) { baseUrl =>
-      val error = rerankError(CohereReranker(apiKey = "k", baseUrl = baseUrl).rerank(request))
-      error.code shouldBe Some("429")
-      error.message should include("slow down")
+      CohereReranker(apiKey = "k", baseUrl = baseUrl).rerank(request).left.toOption.get shouldBe
+        a[org.llm4s.error.RateLimitError]
+    }
+    withServer("/v1/rerank")(ex => sendJsonResponse(ex, 401, """{"message":"bad key"}""")) { baseUrl =>
+      CohereReranker(apiKey = "k", baseUrl = baseUrl).rerank(request).left.toOption.get shouldBe
+        a[org.llm4s.error.AuthenticationError]
+    }
+  }
+
+  it should "send no request for no documents or a topK below 1, and strip a trailing slash (#3008)" in {
+    val calls = new java.util.concurrent.atomic.AtomicInteger(0)
+    val reply = """{"results":[{"index":0,"relevance_score":0.5,"document":{"text":"about java"}}]}"""
+    withServer("/v1/rerank") { (ex: HttpExchange) =>
+      calls.incrementAndGet(); sendJsonResponse(ex, 200, reply)
+    } { baseUrl =>
+      val reranker = CohereReranker(apiKey = "k", baseUrl = baseUrl + "/")
+      reranker.rerank(RerankRequest("q", Seq.empty)).map(_.results) shouldBe Right(Seq.empty)
+      reranker.rerank(request.copy(topK = Some(0))).map(_.results) shouldBe Right(Seq.empty)
+      calls.get shouldBe 0
+      reranker.rerank(request).isRight shouldBe true
+      calls.get shouldBe 1
+      reranker.close()
     }
   }
 
@@ -157,8 +176,8 @@ class CohereRerankerHttpSpec extends AnyFlatSpec with Matchers {
     Seq(EchoedCredentials.Text, EchoedCredentials.JsonError).foreach { reply =>
       withServer("/v1/rerank")(ex => sendJsonResponse(ex, 500, reply)) { baseUrl =>
         val (result, lines) = EchoedCredentials.logged(CohereReranker(apiKey = "k", baseUrl = baseUrl).rerank(request))
-        val error           = rerankError(result)
-        error.message should include("[REDACTED]")
+        val error           = result.left.toOption.get
+        error shouldBe a[org.llm4s.error.ServiceError]
         EchoedCredentials.leaked(error.message) shouldBe empty
         val errorLines = lines.filter(_.contains("[CohereReranker] HTTP error"))
         errorLines should not be empty

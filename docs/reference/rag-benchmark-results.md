@@ -5,11 +5,26 @@ description: "How the LLM4S RAG benchmarking harness works, and the retrieval an
 parent: Reference
 nav_order: 97.5
 cites_closed_issues: [1718, 1725]
+cites_issues: [3017, 3018, 3019]
 ---
 
 # RAG Benchmark Results Documentation
 
 This document describes the RAG benchmarking harness and provides actual benchmark results from running the system.
+
+> **The harness changed after these numbers were measured
+> ([#3017](https://github.com/llm4s/llm4s/issues/3017), [#3018](https://github.com/llm4s/llm4s/issues/3018),
+> [#3019](https://github.com/llm4s/llm4s/issues/3019)).**
+> - Answer relevancy is now RAGAS's mean cosine. Previously it was `(1 + cos) / 2`, which kept every score here at
+>   0.5 or above.
+> - Every experiment is now judged with the runner's embedding model. Previously each embedding row was judged with
+>   its own model, so those rows are not comparable with each other.
+> - A `useReranker` experiment now actually reranks.
+> - Search and generation are timed separately.
+> - Failed answers are counted rather than dropped.
+>
+> The rankings below are therefore stale on two counts, this one and the chunker caveat that follows. The suites
+> need an LLM judge and an embedding API key, so they have not been re-run: the commands are under "To regenerate".
 
 > **Results predate the `SentenceChunker` fix ([#1718](https://github.com/llm4s/llm4s/issues/1718),
 > fixed by [#1724](https://github.com/llm4s/llm4s/pull/1724)); see [#1725](https://github.com/llm4s/llm4s/issues/1725).**

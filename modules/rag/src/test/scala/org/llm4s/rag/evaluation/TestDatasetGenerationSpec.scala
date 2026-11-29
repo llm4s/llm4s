@@ -74,7 +74,12 @@ class TestDatasetGenerationSpec extends AnyFlatSpec with Matchers with EitherVal
       )
     )
     dataset.name shouldBe "capitals"
-    dataset.metadata shouldBe Map("generated" -> "true", "documentCount" -> "2", "samplesPerDoc" -> "5")
+    dataset.metadata shouldBe Map(
+      "generated"       -> "true",
+      "documentCount"   -> "2",
+      "failedDocuments" -> "0",
+      "samplesPerDoc"   -> "5"
+    )
     client.conversations should have size 2
   }
 

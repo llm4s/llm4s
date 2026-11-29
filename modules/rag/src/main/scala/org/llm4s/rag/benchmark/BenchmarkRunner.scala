@@ -1,12 +1,13 @@
 package org.llm4s.rag.benchmark
 
-import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, EmbeddingProviderConfig }
 import org.llm4s.llmconnect.{ EmbeddingClient, LLMClient }
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.evaluation.*
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
+
+import scala.concurrent.duration.Duration
 
 /**
  * Main execution engine for RAG benchmarks.
@@ -25,6 +26,12 @@ import org.slf4j.LoggerFactory
  * @param embeddingClient Default embedding client
  * @param datasetManager Dataset loading manager
  * @param options Runner configuration options
+ * @param embeddingModelConfig the model `embeddingClient` serves (#3019): what an experiment with the default
+ *                             embedding config sends, and what every experiment is judged with. `None` keeps the
+ *                             default config's model name, which suits only an OpenAI client.
+ * @param reranker the reranker a `useReranker` experiment uses, borrowed: the runner never closes it, so its owner
+ *                 closes it after the suite. `None` builds an [[org.llm4s.reranker.LLMReranker]] on
+ *                 `llmClient` (#3019), since without one a "reranked" experiment ran the plain search
  *
  * @example
  * {{{
@@ -39,8 +46,14 @@ class BenchmarkRunner(
   embeddingClient: EmbeddingClient,
   resolveEmbeddingProvider: String => Result[EmbeddingProviderConfig],
   datasetManager: DatasetManager = DatasetManager(),
-  val options: BenchmarkRunnerOptions = BenchmarkRunnerOptions()
+  val options: BenchmarkRunnerOptions = BenchmarkRunnerOptions(),
+  embeddingModelConfig: Option[EmbeddingModelConfig] = None,
+  reranker: Option[org.llm4s.reranker.Reranker] = None
 )(using ModelRegistryService) {
+
+  /** The model the runner's own embedding client serves, which judges every experiment (#3019). */
+  private val judgeModelConfig: EmbeddingModelConfig =
+    embeddingModelConfig.getOrElse(RAGPipeline.modelConfigOf(RAGExperimentConfig.default))
 
   private val logger = LoggerFactory.getLogger(getClass)
 
@@ -70,7 +83,7 @@ class BenchmarkRunner(
       val results = suite.experiments.map { config =>
         logger.info(s"Running experiment: ${config.name}")
         logVerbose(s"  Config: ${config.fullDescription}")
-        runExperiment(config, dataset) match {
+        val result = runExperiment(config, dataset) match {
           case Right(result) =>
             logger.info(f"  RAGAS Score: ${result.ragasScore}%.3f")
             result
@@ -78,6 +91,8 @@ class BenchmarkRunner(
             logger.warn(s"  Experiment failed: ${error.message}")
             ExperimentResult.failed(config, error.message)
         }
+        if (options.saveIntermediateResults) saveIntermediate(suite, result)
+        result
       }
 
       val endTime = java.time.Instant.now()
@@ -106,19 +121,29 @@ class BenchmarkRunner(
   ): Result[ExperimentResult] = {
     val timings = scala.collection.mutable.ArrayBuffer[TimingInfo]()
 
-    // Create embedding client for this config (may differ from default)
+    // Create embedding client for this config (may differ from default). The default config uses the runner's
+    // client with the runner's model, not the OpenAI name the default config carries (#3019)
     val experimentEmbeddings = if (config.embeddingConfig == EmbeddingConfig.default) {
-      Right(embeddingClient)
+      Right((embeddingClient, judgeModelConfig))
     } else {
-      RAGPipeline.createEmbeddingClient(config.embeddingConfig, resolveEmbeddingProvider)
+      RAGPipeline
+        .createEmbeddingClient(config.embeddingConfig, resolveEmbeddingProvider)
+        .map(_ -> RAGPipeline.modelConfigOf(config))
     }
+    // the caller's reranker is the caller's to close, and serves every experiment; one the runner builds is closed
+    // when its experiment ends
+    val builtReranker = Option.when(config.useReranker && reranker.isEmpty)(org.llm4s.reranker.LLMReranker(llmClient))
+    val experimentReranker = if (config.useReranker) reranker.orElse(builtReranker) else None
 
-    experimentEmbeddings.flatMap { embedClient =>
-      // Create pipeline
-      RAGPipeline.fromConfig(config, llmClient, embedClient).flatMap { pipeline =>
-        val result = runExperimentWithPipeline(config, dataset, pipeline, embedClient, timings)
+    experimentEmbeddings.flatMap { case (embedClient, modelConfig) =>
+      RAGPipeline.fromConfigWith(config, llmClient, embedClient, modelConfig, experimentReranker).flatMap { pipeline =>
+        // closed whatever happens, a throw included (#3017): it holds the in-memory stores
+        val result = scala.util.Try(runExperimentWithPipeline(config, dataset, pipeline, timings))
         pipeline.close()
-        result
+        builtReranker.foreach(r => scala.util.Try(r.close()))
+        result.toEither.left
+          .map(e => org.llm4s.error.ProcessingError("benchmark", s"experiment ${config.name} threw: ${e.getMessage}"))
+          .flatten
       }
     }
   }
@@ -127,7 +152,6 @@ class BenchmarkRunner(
     config: RAGExperimentConfig,
     dataset: TestDataset,
     pipeline: RAGPipeline,
-    embedClient: EmbeddingClient,
     timings: scala.collection.mutable.ArrayBuffer[TimingInfo]
   ): Result[ExperimentResult] = {
     // Extract documents from dataset samples for indexing
@@ -146,49 +170,70 @@ class BenchmarkRunner(
         )
         timings += indexTiming
 
-        // Generate answers for each sample
-        val (evalSamples, searchTiming) = TimingInfo.measure("search", dataset.samples.size) {
-          dataset.samples.flatMap { sample =>
-            pipeline.answer(sample.question, Some(config.topK)) match {
-              case Right(ragAnswer) =>
-                Some(
-                  EvalSample(
-                    question = sample.question,
-                    answer = ragAnswer.answer,
-                    contexts = ragAnswer.contexts,
-                    groundTruth = sample.groundTruth,
-                    metadata = sample.metadata
-                  )
-                )
-              case Left(_) => None
-            }
+        // Generate answers for each sample, timing retrieval and generation apart, over the answers that completed
+        // (#3019); a failed answer, or a blank one, is counted, not dropped (#3017)
+        val attempts = dataset.samples.map { sample =>
+          pipeline.answerTimed(sample.question, Some(config.topK)).flatMap { timed =>
+            EvalSample
+              .of(
+                question = sample.question,
+                answer = timed.answer.answer,
+                contexts = timed.answer.contexts,
+                groundTruth = sample.groundTruth,
+                metadata = sample.metadata
+              )
+              .map(_ -> timed)
           }
         }
-        timings += searchTiming
+        val answered    = attempts.collect { case Right(a) => a }
+        val failures    = attempts.collect { case Left(e) => e }
+        val evalSamples = answered.map(_._1)
+        timings += TimingInfo("search", answered.map(_._2.retrieval).foldLeft(Duration.Zero)(_ + _), answered.size)
+        timings += TimingInfo("generation", answered.map(_._2.generation).foldLeft(Duration.Zero)(_ + _), answered.size)
 
-        // Run RAGAS evaluation
-        val embeddingModelConfig = EmbeddingModelConfig(
-          ModelName(config.embeddingConfig.model),
-          config.embeddingConfig.dimensions
+        // every answer failed: the experiment failed, not a success scoring 0.0 with the error lost (#3017)
+        if (evalSamples.isEmpty && failures.nonEmpty) Left(failures.head)
+        else evaluateAnswers(config, documents.size, chunkCount, evalSamples, failures, dataset.samples.size, timings)
+    }
+  }
+
+  private def evaluateAnswers(
+    config: RAGExperimentConfig,
+    documentCount: Int,
+    chunkCount: Int,
+    evalSamples: Seq[EvalSample],
+    failures: Seq[org.llm4s.error.LLMError],
+    sampleCount: Int,
+    timings: scala.collection.mutable.ArrayBuffer[TimingInfo]
+  ): Result[ExperimentResult] = {
+    if (failures.nonEmpty)
+      logger.warn(s"  ${failures.size} of $sampleCount answers failed: ${failures.head.message}")
+
+    // Judged with the runner's embedding client and model, the same for every experiment (#3019): judging each
+    // with its own embedding model made embedding experiments incomparable
+    val evaluator = RAGASEvaluator(llmClient, embeddingClient, judgeModelConfig)
+
+    val (evalResult, evalTiming) = TimingInfo.measure("evaluation", evalSamples.size) {
+      evaluator.evaluateBatch(evalSamples)
+    }
+    timings += evalTiming
+
+    evalResult.map { summary =>
+      ExperimentResult
+        .success(
+          config = config,
+          evalSummary = summary,
+          timings = timings.toSeq,
+          documentCount = documentCount,
+          chunkCount = chunkCount,
+          queryCount = evalSamples.size
         )
-
-        val evaluator = RAGASEvaluator(llmClient, embedClient, embeddingModelConfig)
-
-        val (evalResult, evalTiming) = TimingInfo.measure("evaluation", evalSamples.size) {
-          evaluator.evaluateBatch(evalSamples)
-        }
-        timings += evalTiming
-
-        evalResult.map { summary =>
-          ExperimentResult.success(
-            config = config,
-            evalSummary = summary,
-            timings = timings.toSeq,
-            documentCount = documents.size,
-            chunkCount = chunkCount,
-            queryCount = evalSamples.size
-          )
-        }
+        .copy(metadata =
+          Map(
+            "answer_failures" -> failures.size.toString,
+            "sample_count"    -> sampleCount.toString
+          ) ++ failures.headOption.map(e => "first_answer_error" -> e.message)
+        )
     }
   }
 
@@ -229,6 +274,20 @@ class BenchmarkRunner(
       } yield ExperimentComparison(result1, result2)
     }
 
+  /** Writes an experiment's result to `outputDir` as soon as it ends, so a crash later in a suite loses none (#3019). */
+  private def saveIntermediate(suite: BenchmarkSuite, result: ExperimentResult): Unit = {
+    val dir  = java.nio.file.Paths.get(options.outputDir)
+    val name = s"${suite.name}-${result.config.name}".replaceAll("[^A-Za-z0-9._-]", "_") + ".json"
+    scala.util
+      .Try {
+        java.nio.file.Files.createDirectories(dir)
+        val partial = BenchmarkResults(suite, Seq(result))
+        java.nio.file.Files.writeString(dir.resolve(name), BenchmarkReport.json(partial))
+      }
+      .failed
+      .foreach(e => logger.warn(s"Could not save ${result.config.name}'s result to $dir: ${e.getMessage}"))
+  }
+
   /**
    * Extract unique documents from dataset samples.
    */
@@ -257,7 +316,7 @@ class BenchmarkRunner(
  * Configuration options for the benchmark runner.
  *
  * @param verbose Enable verbose logging
- * @param parallelExperiments Run experiments in parallel (not yet implemented)
+ * @param parallelExperiments not read: experiments run one after another
  * @param saveIntermediateResults Save results after each experiment
  * @param outputDir Directory for saving results
  */

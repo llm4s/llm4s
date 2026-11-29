@@ -8,6 +8,7 @@ import org.llm4s.agent.memory.{ ConsolidationConfig, MemoryBounds, PostgresMemor
 import org.llm4s.llmconnect.config.OpenAIConfig
 import org.llm4s.model.ModelMetadata
 import org.llm4s.rag.RAGConfig
+import org.llm4s.rag.evaluation.EvalSummary
 import org.llm4s.security.Secret
 import org.llm4s.toolapi.builtin.core.DateTimeResult
 import org.llm4s.toolapi.builtin.filesystem.{ FileConfig, ReadFileResult, WriteConfig }
@@ -42,6 +43,11 @@ object PositionalPatternsGainFieldsTest {
   // RAGConfig gained `legFailurePolicy` (#2995) and `embeddingBatching` (#3001)
   def topK(config: RAGConfig): Int = config match {
     case RAGConfig(_, _, _, _, _, _, topK, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => topK
+  }
+
+  // EvalSummary gained `failures` (#3017)
+  def scoreOf(summary: EvalSummary): Double = summary match {
+    case EvalSummary(_, _, score, _) => score
   }
 
   // FileConfig gained `blockedNames` and `allowHardLinks`, WriteConfig `allowHardLinks` (#3272)

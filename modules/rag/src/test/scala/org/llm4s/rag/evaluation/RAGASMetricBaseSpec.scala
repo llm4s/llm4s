@@ -26,7 +26,7 @@ class RAGASMetricBaseSpec extends AnyFlatSpec with Matchers {
     metric.canEvaluate(sample) shouldBe true
   }
 
-  it should "return false when contexts are empty for a metric requiring them" in {
+  it should "apply when contexts are empty, so empty retrieval is scored (#3017)" in {
     val metric = faithfulnessMetric
     val sample = EvalSample(
       question = "What is the capital?",
@@ -34,7 +34,8 @@ class RAGASMetricBaseSpec extends AnyFlatSpec with Matchers {
       contexts = Seq.empty
     )
 
-    metric.canEvaluate(sample) shouldBe false
+    // empty retrieval is scored (0 for the context metrics), not skipped (#3017)
+    metric.canEvaluate(sample) shouldBe true
   }
 
   it should "return false when ground truth is missing for a metric requiring it" in {

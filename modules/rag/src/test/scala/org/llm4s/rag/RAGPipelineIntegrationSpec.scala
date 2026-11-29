@@ -482,21 +482,19 @@ class RAGPipelineIntegrationSpec extends AnyFlatSpec with Matchers with OptionVa
   )
 
   "RAGPipelineIntegration reranking degradation" should
-    "keep the retrieval order with neutral scores when the judge answers with garbage" in {
+    "fail the query when the judge answers every batch with garbage, rather than rank by neutral scores (#3008)" in {
       val rag = buildRAG(RAGConfig.default.withLLMReranking, llm = Some(new MockLLMClients.SimpleMock("I cannot help")))
       ingestAll(rag, rerankDocs)
 
-      val results = rag.query("functional programming", topK = Some(3)).fold(err => fail(err.message), identity)
-      results.map(r => docIdOf(r.id)) shouldBe Seq("doc-scala", "doc-haskell", "doc-java")
-      results.map(_.score) shouldBe Seq(0.5, 0.5, 0.5)
+      rag.query("functional programming", topK = Some(3)).isLeft shouldBe true
     }
 
-  it should "pad missing scores with the neutral score when the judge returns too few" in {
+  it should "rank the documents the judge gave no score below the scored one (#3008)" in {
     val rag = buildRAG(RAGConfig.default.withLLMReranking, llm = Some(new MockLLMClients.SimpleMock("[0.9]")))
     ingestAll(rag, rerankDocs)
 
     val results = rag.query("functional programming", topK = Some(3)).fold(err => fail(err.message), identity)
-    results.map(_.score) shouldBe Seq(0.9, 0.5, 0.5)
+    results.map(_.score) shouldBe Seq(0.9, 0.0, 0.0)
     docIdOf(results.head.id) shouldBe "doc-scala"
   }
 

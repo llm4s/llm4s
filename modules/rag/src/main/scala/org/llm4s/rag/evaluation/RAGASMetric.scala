@@ -86,7 +86,8 @@ trait RAGASMetric {
     requiredInputs.subsetOf(available) &&
     implies(requiredInputs.contains(RequiredInput.Question), sample.question.nonEmpty) &&
     implies(requiredInputs.contains(RequiredInput.Answer), sample.answer.nonEmpty) &&
-    implies(requiredInputs.contains(RequiredInput.Contexts), sample.contexts.nonEmpty) &&
+    // an empty context list is no missing input: a pipeline that retrieved nothing is scored 0 by the context metrics,
+    // not scored on answer relevancy alone, where it could outrank one that retrieved mediocre context (#3017)
     implies(requiredInputs.contains(RequiredInput.GroundTruth), sample.groundTruth.isDefined)
   }
 }

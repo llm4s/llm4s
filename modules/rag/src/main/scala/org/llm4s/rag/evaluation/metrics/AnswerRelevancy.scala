@@ -83,8 +83,9 @@ class AnswerRelevancy(
       originalEmbedding   <- embedText(sample.question)
       generatedEmbeddings <- embedTexts(generatedQuestions)
       similarities = generatedEmbeddings.map(ge => SimilarityUtils.cosineSimilarity(originalEmbedding, ge))
-      // Normalize similarities to 0-1 range (cosine can be -1 to 1)
-      normalizedSimilarities = similarities.map(s => (s + 1.0) / 2.0)
+      // RAGAS's definition: the mean cosine, a negative one counted as 0 (#3018). `(1 + cos) / 2` gave an
+      // unrelated answer about 0.5; a zero embedding's NaN counts as 0 rather than failing the batch (#3017)
+      normalizedSimilarities = similarities.map(s => if (s.isNaN || s.isInfinite) 0.0 else math.max(0.0, s))
       score = if (normalizedSimilarities.isEmpty) 0.0 else normalizedSimilarities.sum / normalizedSimilarities.size
     } yield MetricResult(
       metricName = name,

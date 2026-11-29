@@ -114,7 +114,7 @@ class ContextPrecision(llmClient: LLMClient) extends RAGASMetric {
         |Example: [{"index": 0, "relevant": true}, {"index": 1, "relevant": false}]""".stripMargin
 
     val contextsFormatted = contexts.zipWithIndex
-      .map { case (ctx, i) => s"[Context $i]: $ctx" }
+      .map { case (ctx, i) => s"[Context $i]:\n${JudgeValues.fence("context", ctx)}" }
       .mkString("\n\n")
 
     val userPrompt = s"""Question: $question
@@ -129,7 +129,7 @@ Respond with ONLY a JSON array:"""
 
     val conversation = Conversation(
       Seq(
-        SystemMessage(systemPrompt),
+        SystemMessage(systemPrompt + "\n" + JudgeValues.FencedDataRule),
         UserMessage(userPrompt)
       )
     )
@@ -173,18 +173,31 @@ Respond with ONLY a JSON array:"""
   private def parseRelevances(response: String, expectedCount: Int): Result[Seq[Double]] =
     readArray(response)
       .flatMap { arr =>
-        Try {
-          // Build a map of index -> relevance
-          val relevanceMap = arr.map { v =>
-            val obj      = v.obj
-            val index    = obj("index").num.toInt
-            val relevant = obj("relevant").bool
-            index -> (if (relevant) 1.0 else 0.0)
-          }.toMap
-
-          // Return relevances in order, defaulting to 0.0 for missing indices
-          (0 until expectedCount).map(i => relevanceMap.getOrElse(i, 0.0))
-        }.toResult
+        // each field read leniently (#3018): `"index": "0"` and `"relevant": "true"` are what they say; an element
+        // with no index takes its position
+        val read = arr.zipWithIndex.map { case (v, pos) =>
+          val obj = v.objOpt.getOrElse(collection.mutable.LinkedHashMap.empty[String, ujson.Value])
+          obj.get("index").flatMap(JudgeValues.int).getOrElse(pos) -> obj.get("relevant").exists(JudgeValues.bool)
+        }
+        val indices = read.map(_._1)
+        // shifted only on unambiguous one-based evidence: no 0, every index in 1..n, and n itself, which a zero-based
+        // reply cannot hold. A zero-based reply that leaves out context 0 is read as it is, the missing one falling back
+        // to not relevant. Anything else out of range is a parse failure, not a silently wrong ranking
+        val shift =
+          if (
+            indices.nonEmpty && !indices.contains(0) && indices.contains(expectedCount) &&
+            indices.forall(i => i >= 1 && i <= expectedCount)
+          ) 1
+          else 0
+        val shifted = read.map((i, r) => (i - shift, r))
+        shifted.find((i, _) => i < 0 || i >= expectedCount) match {
+          case Some((i, _)) =>
+            Left(EvaluationError.parseError(s"relevance index ${i + shift} is outside 0..${expectedCount - 1}"))
+          case None =>
+            val relevanceMap = shifted.map((i, r) => i -> (if (r) 1.0 else 0.0)).toMap
+            // Return relevances in order, defaulting to 0.0 for missing indices
+            Right((0 until expectedCount).map(i => relevanceMap.getOrElse(i, 0.0)))
+        }
       }
       .left
       .map(e => EvaluationError.parseError(s"Failed to parse relevance assessments: ${e.message}"))

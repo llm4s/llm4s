@@ -28,6 +28,8 @@ import scala.util.Try
  */
 class DatasetManager {
 
+  private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
+
   /**
    * Load a dataset from a JSON/JSONL file, auto-detecting format.
    *
@@ -81,10 +83,14 @@ class DatasetManager {
    */
   def loadRAGBench(path: String): Result[TestDataset] =
     Try {
-      val lines = scala.io.Source.fromFile(path).getLines().toSeq
-      val samples = lines.zipWithIndex.flatMap { case (line, idx) =>
-        parseRAGBenchLine(line, idx)
+      // closed when read (#3020): an open file cannot be deleted on Windows
+      val lines = scala.util.Using.resource(scala.io.Source.fromFile(path, "UTF-8"))(_.getLines().toVector)
+      val parsed = lines.zipWithIndex.collect {
+        case (line, idx) if line.trim.nonEmpty => idx -> parseRAGBenchLine(line, idx)
       }
+      val samples = parsed.collect { case (_, Some(sample)) => sample }
+      val skipped = parsed.collect { case (idx, None) => idx }
+      reportSkipped("RAGBench", path, skipped)
 
       TestDataset(
         name = s"ragbench-${Paths.get(path).getFileName}",
@@ -92,10 +98,31 @@ class DatasetManager {
         metadata = Map(
           "source"     -> "RAGBench",
           "sourcePath" -> path,
-          "format"     -> "ragbench"
+          "format"     -> "ragbench",
+          "skipped"    -> skipped.size.toString
         )
       )
-    }.toResult.left.map(e => EvaluationError(s"Failed to load RAGBench: ${e.message}"))
+    }.toResult.left.map(e => EvaluationError(s"Failed to load RAGBench: ${e.message}")).flatMap(nonEmptyDataset)
+
+  /** A dataset with no sample is a wrong-format file, not an empty benchmark (#3020). */
+  private def nonEmptyDataset(dataset: TestDataset): Result[TestDataset] =
+    if (dataset.samples.nonEmpty) Right(dataset)
+    else Left(EvaluationError(s"${dataset.name}: no record could be read; is the file in the format it was loaded as?"))
+
+  /** Logs the records a loader skipped, so a dataset never shrinks without a word (#3020). */
+  private def reportSkipped(format: String, path: String, skipped: Seq[Int]): Unit =
+    if (skipped.nonEmpty)
+      logger.warn(
+        s"$format $path: skipped ${skipped.size} record(s) with no question or contexts, or unparsable " +
+          s"(first at index ${skipped.head})"
+      )
+
+  /**
+   * The answer a sample carries. The benchmark writes its own answers, so a record without one keeps its ground
+   * truth, or a placeholder, rather than being dropped (#3020).
+   */
+  private def answerOrPlaceholder(answer: String, groundTruth: Option[String]): String =
+    if (answer.trim.nonEmpty) answer else groundTruth.filter(_.trim.nonEmpty).getOrElse("(no reference answer)")
 
   private def parseRAGBenchLine(line: String, index: Int): Option[EvalSample] =
     Try {
@@ -114,7 +141,7 @@ class DatasetManager {
         Some(
           EvalSample(
             question = question,
-            answer = answer,
+            answer = answerOrPlaceholder(answer, groundTruth),
             contexts = contexts,
             groundTruth = groundTruth,
             metadata = Map("sourceIndex" -> index.toString, "format" -> "ragbench")
@@ -144,14 +171,16 @@ class DatasetManager {
    */
   def loadMultiHopRAG(path: String): Result[TestDataset] =
     Try {
-      val content = new String(Files.readAllBytes(Paths.get(path)))
+      val content = new String(Files.readAllBytes(Paths.get(path)), java.nio.charset.StandardCharsets.UTF_8)
       val json    = ujson.read(content)
 
-      val dataArray = json.obj.get("data").map(_.arr).getOrElse(json.arr)
+      // the upstream file is a top-level array; a `{"data": [...]}` wrapper is read too
+      val dataArray = json.arrOpt.getOrElse(json.obj.get("data").map(_.arr).getOrElse(json.arr))
 
-      val samples = dataArray.zipWithIndex.flatMap { case (item, idx) =>
-        parseMultiHopRAGItem(item, idx)
-      }.toSeq
+      val parsed  = dataArray.zipWithIndex.map { case (item, idx) => idx -> parseMultiHopRAGItem(item, idx) }.toSeq
+      val samples = parsed.collect { case (_, Some(sample)) => sample }
+      val skipped = parsed.collect { case (idx, None) => idx }
+      reportSkipped("MultiHop-RAG", path, skipped)
 
       TestDataset(
         name = s"multihop-rag-${Paths.get(path).getFileName}",
@@ -159,32 +188,39 @@ class DatasetManager {
         metadata = Map(
           "source"     -> "MultiHop-RAG",
           "sourcePath" -> path,
-          "format"     -> "multihop-rag"
+          "format"     -> "multihop-rag",
+          "skipped"    -> skipped.size.toString
         )
       )
-    }.toResult.left.map(e => EvaluationError(s"Failed to load MultiHop-RAG: ${e.message}"))
+    }.toResult.left
+      .map(e => EvaluationError(s"Failed to load MultiHop-RAG: ${e.message}"))
+      .flatMap(nonEmptyDataset)
 
   private def parseMultiHopRAGItem(json: ujson.Value, index: Int): Option[EvalSample] =
     Try {
       val obj = json.obj
 
-      val question = obj.get("question").map(_.str).getOrElse("")
-      val answer   = obj.get("answer").map(_.str).getOrElse("")
+      // the upstream MultiHop-RAG file names them `query` and `evidence_list` (objects with a `fact`, #3020)
+      val question = obj.get("question").orElse(obj.get("query")).flatMap(_.strOpt).getOrElse("")
+      val answer   = obj.get("answer").flatMap(_.strOpt).getOrElse("")
 
       // Supporting facts become contexts
       val contexts = obj
         .get("supporting_facts")
-        .map(_.arr.map(_.str).toSeq)
-        .orElse(obj.get("context").map(c => Seq(c.str)))
+        .map(_.arr.flatMap(_.strOpt).toSeq)
+        .orElse(
+          obj.get("evidence_list").map(_.arr.flatMap(e => e.objOpt.flatMap(_.get("fact")).flatMap(_.strOpt)).toSeq)
+        )
+        .orElse(obj.get("context").flatMap(_.strOpt).map(Seq(_)))
         .getOrElse(Seq.empty)
 
       if (question.nonEmpty) {
         Some(
           EvalSample(
             question = question,
-            answer = answer,
+            answer = answerOrPlaceholder(answer, None),
             contexts = contexts,
-            groundTruth = Some(answer), // Answer is the ground truth
+            groundTruth = Option.when(answer.trim.nonEmpty)(answer), // Answer is the ground truth
             metadata = Map("sourceIndex" -> index.toString, "format" -> "multihop-rag")
           )
         )
@@ -210,19 +246,21 @@ class DatasetManager {
         Left(EvaluationError(s"Not a directory: $path"))
       } else {
         import scala.jdk.CollectionConverters._
+        // the walk's stream holds directory handles until closed (#3020)
         Right(
-          Files
-            .walk(dir)
-            .iterator()
-            .asScala
-            .filter(p => Files.isRegularFile(p))
-            .filter(p => extensions.exists(ext => p.toString.toLowerCase.endsWith(ext)))
-            .map { p =>
-              val filename = dir.relativize(p).toString
-              val content  = new String(Files.readAllBytes(p))
-              (filename, content)
-            }
-            .toSeq
+          scala.util.Using.resource(Files.walk(dir)) { walk =>
+            walk
+              .iterator()
+              .asScala
+              .filter(p => Files.isRegularFile(p))
+              .filter(p => extensions.exists(ext => p.toString.toLowerCase.endsWith(ext)))
+              .map { p =>
+                val filename = dir.relativize(p).toString
+                val content  = new String(Files.readAllBytes(p), java.nio.charset.StandardCharsets.UTF_8)
+                (filename, content)
+              }
+              .toVector
+          }
         )
       }
     }.toResult.left
@@ -240,10 +278,12 @@ class DatasetManager {
     } else if (filename.contains("multihop") || filename.contains("multi_hop")) {
       DatasetFormat.MultiHopRAG
     } else {
-      // Try to detect from content
+      // Try to detect from content: a top-level array is MultiHop-RAG's shape, so test for one first (#3020)
       Try {
-        val firstLine = scala.io.Source.fromFile(path.toFile).getLines().take(1).mkString
-        val json      = ujson.read(firstLine)
+        val firstLine =
+          scala.util.Using.resource(scala.io.Source.fromFile(path.toFile, "UTF-8"))(_.getLines().take(1).mkString)
+        if (firstLine.trim.startsWith("[")) throw new IllegalStateException("an array: read the whole file")
+        val json = ujson.read(firstLine)
 
         if (json.obj.contains("question") && json.obj.contains("documents")) {
           DatasetFormat.RAGBench
@@ -258,9 +298,11 @@ class DatasetManager {
           val content = new String(Files.readAllBytes(path))
           val json    = ujson.read(content)
 
-          if (json.obj.contains("samples")) {
+          if (json.arrOpt.exists(_.nonEmpty)) {
+            DatasetFormat.MultiHopRAG
+          } else if (json.obj.contains("samples")) {
             DatasetFormat.TestDataset
-          } else if (json.obj.contains("data") || json.arr.nonEmpty) {
+          } else if (json.obj.contains("data")) {
             DatasetFormat.MultiHopRAG
           } else {
             DatasetFormat.Unknown

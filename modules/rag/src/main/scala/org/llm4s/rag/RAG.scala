@@ -1670,8 +1670,11 @@ final class RAG private (
   /**
    * Close resources.
    */
-  override def close(): Unit =
+  override def close(): Unit = {
     hybridSearcher.close()
+    // the reranker holds an HTTP client too (#3008)
+    reranker.foreach(r => scala.util.Try(r.close()))
+  }
 
   // ========== Private Implementation ==========
 

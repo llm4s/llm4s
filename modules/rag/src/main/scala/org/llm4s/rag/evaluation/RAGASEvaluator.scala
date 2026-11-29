@@ -6,6 +6,7 @@ import org.llm4s.llmconnect.config.EmbeddingModelConfig
 import org.llm4s.rag.evaluation.metrics._
 import org.llm4s.trace.Tracing
 import org.llm4s.types.Result
+import org.llm4s.error.LLMError
 
 /**
  * Main RAGAS evaluator that orchestrates all metrics.
@@ -96,8 +97,17 @@ class RAGASEvaluator(
       return Left(EvaluationError("No applicable metrics for this sample"))
     }
 
-    val results    = applicableMetrics.map(_.evaluate(sample))
-    val evalResult = RAGASEvaluator.summarizeResults(sample, results)
+    // a metric that throws (a score its result refuses, a judge reply its parser chokes on) fails that metric, not
+    // the batch (#3017)
+    val results = applicableMetrics.map { metric =>
+      metric.name -> scala.util
+        .Try(metric.evaluate(sample))
+        .toEither
+        .left
+        .map(e => EvaluationError(Some("METRIC_FAILED"), s"${metric.name} failed: ${e.getMessage}"): LLMError)
+        .flatten
+    }
+    val evalResult = RAGASEvaluator.summarizeNamed(sample, results)
 
     // Emit trace event for evaluation completion
     evalResult.foreach { _ =>
@@ -131,11 +141,12 @@ class RAGASEvaluator(
       )
     }
 
-    val results = samples.map(evaluate)
+    val results = samples.map(sample => sample -> evaluate(sample))
 
-    // Collect all successes
-    val successes = results.collect { case Right(r) => r }
-    val failures  = results.collect { case Left(e) => e }
+    // Collect all successes, and keep the failures with their samples (#3017)
+    val successes = results.collect { case (_, Right(r)) => r }
+    val failed    = results.collect { case (sample, Left(e)) => sample -> e }
+    val failures  = failed.map(_._2)
 
     if (successes.isEmpty && failures.nonEmpty) {
       Left(failures.head)
@@ -158,7 +169,8 @@ class RAGASEvaluator(
           results = successes,
           averages = averages,
           overallRagasScore = overallScore,
-          sampleCount = successes.size
+          sampleCount = successes.size,
+          failures = failed
         )
       )
     }
@@ -198,9 +210,27 @@ class RAGASEvaluator(
    * @param metricNames The names of metrics to enable
    * @return A new evaluator with only the specified metrics
    */
-  def withMetrics(metricNames: Set[String]): RAGASEvaluator = {
-    val selectedMetrics = activeMetrics.filter(m => metricNames.contains(m.name))
-    new RAGASEvaluator(llmClient, embeddingClient, embeddingModelConfig, selectedMetrics, options, tracer)
+  def withMetrics(metricNames: Set[String]): RAGASEvaluator =
+    withMetricsOf(metricNames).fold(e => throw new IllegalArgumentException(e.message), identity)
+
+  /**
+   * As [[withMetrics]], with a `Left` for an empty set or a name no active metric has (#3018): a misspelt
+   * `"faithfullness"` selected nothing, which read as "the defaults" and ran all four metrics.
+   */
+  def withMetricsOf(metricNames: Set[String]): Result[RAGASEvaluator] = {
+    val known   = activeMetrics.map(_.name).toSet
+    val unknown = metricNames -- known
+    if (metricNames.isEmpty) Left(EvaluationError("withMetrics needs at least one metric name"))
+    else if (unknown.nonEmpty)
+      Left(
+        EvaluationError(
+          s"Unknown metric(s): ${unknown.toSeq.sorted.mkString(", ")}. Known: ${known.toSeq.sorted.mkString(", ")}"
+        )
+      )
+    else {
+      val selectedMetrics = activeMetrics.filter(m => metricNames.contains(m.name))
+      Right(new RAGASEvaluator(llmClient, embeddingClient, embeddingModelConfig, selectedMetrics, options, tracer))
+    }
   }
 
   /**
@@ -231,15 +261,29 @@ object RAGASEvaluator {
   private[evaluation] def summarizeResults(
     sample: EvalSample,
     results: Seq[Result[MetricResult]]
+  ): Result[EvalResult] =
+    summarizeNamed(sample, results.zipWithIndex.map((r, i) => s"metric-$i" -> r))
+
+  /**
+   * As [[summarizeResults]], keeping each failed metric's error by name on the result (#3017). A metric that does not
+   * apply (`NOT_APPLICABLE`) is neither a score nor a failure.
+   */
+  private[evaluation] def summarizeNamed(
+    sample: EvalSample,
+    results: Seq[(String, Result[MetricResult])]
   ): Result[EvalResult] = {
-    val successes = results.collect { case Right(r) => r }
-    val failures  = results.collect { case Left(e) => e }
+    val successes = results.collect { case (_, Right(r)) => r }
+    val failures = results.collect {
+      case (name, Left(e)) if !e.code.contains(EvaluationError.NotApplicable) => name -> e
+    }
 
     if (successes.isEmpty && failures.nonEmpty) {
-      Left(failures.head)
+      Left(failures.head._2)
+    } else if (successes.isEmpty) {
+      Left(EvaluationError(Some(EvaluationError.NotApplicable), "No metric applies to this sample"))
     } else {
-      val ragasScore = if (successes.isEmpty) 0.0 else successes.map(_.score).sum / successes.size
-      Right(EvalResult(sample = sample, metrics = successes, ragasScore = ragasScore))
+      val ragasScore = successes.map(_.score).sum / successes.size
+      Right(EvalResult(sample = sample, metrics = successes, ragasScore = ragasScore, failedMetrics = failures.toMap))
     }
   }
 

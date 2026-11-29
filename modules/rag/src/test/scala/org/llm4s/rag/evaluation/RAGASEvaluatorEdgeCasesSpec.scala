@@ -113,12 +113,14 @@ class RAGASEvaluatorEdgeCasesSpec extends AnyFlatSpec with Matchers {
     filtered.getActiveMetrics.map(_.name).toSet shouldBe Set("faithfulness", "answer_relevancy")
   }
 
-  it should "fall back to defaults when filtering results in empty metrics" in {
+  it should "refuse an unknown name or an empty set, rather than run all four (#3018)" in {
     val evaluator = RAGASEvaluator(new MockLLMClient(), createEmbeddingClient(), embeddingConfig)
-    // When filtering to unknown names, the constructor falls back to defaults since empty list
-    val filtered = evaluator.withMetrics(Set("unknown"))
-    // The RAGASEvaluator uses defaults when metrics seq is empty
-    filtered.getActiveMetrics should have size 4
+    evaluator.withMetricsOf(Set("faithfullness")).left.toOption.map(_.message).getOrElse("") should include(
+      "faithfullness"
+    )
+    evaluator.withMetricsOf(Set.empty).isLeft shouldBe true
+    an[IllegalArgumentException] should be thrownBy evaluator.withMetrics(Set("unknown"))
+    evaluator.withMetricsOf(Set("faithfulness")).toOption.get.getActiveMetrics.map(_.name) shouldBe Seq("faithfulness")
   }
 
   // ==========================================================================
