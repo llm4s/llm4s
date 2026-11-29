@@ -338,13 +338,23 @@ sandbox.
 | `timeout` | 30 seconds |
 | `maxOutputSize` | 20,000 characters of stdout and of stderr each |
 | `environment` | none: extra variables, set on top of the environment the command receives |
-| `inheritedEnvironment` | `PATH`, `LANG`, `LC_ALL`, `TERM` and `SystemRoot` (those that exist); `development()` passes the whole environment |
-| `pathPolicy` | none: the file-like arguments of a command are not checked |
+| `inheritedEnvironment` | `PATH`, `LANG`, `LC_ALL`, `TERM`, `TZ` and `SystemRoot` (those that exist); `development()` passes the whole environment |
+| `pathPolicy` | none: the file-like arguments of a command are not checked (`readOnly()` refuses `/proc`, `/sys` and `/dev`) |
 
 `ShellConfig.readOnly()` allows `ls`, `cat`, `head`, `tail`, `pwd`, `echo`, `wc`, `date`, `whoami`, `which` and
-`file`. `ShellConfig.readOnlyWithin(policy)` is the same list with the working directory and every file-like argument
+`file`, with `/proc`, `/sys` and `/dev` refused as arguments (`ShellConfig.ReadOnlyBlockedPaths`), so
+`cat /proc/<pid>/environ` cannot read the JVM's environment. `ShellConfig.readOnlyWithin(policy)` is the same list with the working directory and every file-like argument
 held to a `FileConfig` by its `isPathAllowed` (the rule above, with a `..` after a link read both the POSIX and the
-Windows way). `ShellConfig.development()` adds `git`, `sbt`, `make`, `npm`, `grep`, `find`, `cp`, `mv`, `rm` and more:
+Windows way).
+
+The program is started by the absolute path found for it, never by its bare name: on POSIX the first absolute `PATH`
+entry outside the working directory that holds an executable of that name, on Windows the system directory, the
+Windows directory and then `PATH`, for `<name>.exe` or `<name>.com`. The JVM's own working directory, a relative or
+empty `PATH` entry and the command's working directory are never searched, and the `PATH` the command inherits keeps
+only the entries searched, so a `git` written into the working directory is not run in place of the real one. On
+Windows this means `npm`, `mvn`, `gradle` and `sbt`, which are `.cmd` launchers, are not found: list their full path.
+Output is decoded as UTF-8, and `truncated` is set whenever output past `maxOutputSize` was dropped. On Windows an
+unquoted `\` is kept as a path separator rather than read as an escape. `ShellConfig.development()` adds `git`, `sbt`, `make`, `npm`, `grep`, `find`, `cp`, `mv`, `rm` and more:
 read the next section before you use it.
 
 ## 6. Safety: what each tool can do
@@ -361,7 +371,9 @@ bundle by what you would be willing to let it do unsupervised.
 
 What the controls do, and where they stop:
 
-- **HTTP** refuses methods outside `allowedMethods`, a body unless the method is `POST`, `PUT`, `PATCH` or `DELETE`,
+- **HTTP** refuses methods outside `allowedMethods`, `PATCH` always (`HttpURLConnection` cannot send it), a body
+  unless the method is `POST`, `PUT` or `DELETE`, an argument of the wrong type (a `body` that is an object, a
+  `headers` value that is not a string),
   a scheme other than `http` and `https`, any domain outside
   `allowedDomains`, `localhost`, loopback, the cloud metadata addresses, and private ranges such as `10.x`, `172.16.x`
   and `192.168.x` (and their IPv6 counterparts, such as unique-local `fc00::/7` and IPv6 forms that carry a private
@@ -371,8 +383,9 @@ What the controls do, and where they stop:
   scheme, host and port (so a downgrade from `https` to `http` counts), and on every hop after it, only the headers on
   `redirectSafeHeaders` go with the request: every other header the model set, such as `X-Api-Key` or
   `X-Auth-Token`, is dropped, and a credential header (`Authorization`, `Cookie`, a name that redaction treats as
-  sensitive, plurals such as `X-Api-Keys` included, or one ending in `token` or `key`) is dropped even if you list it. A hop that drops the body (a `301` or `302` after a `POST`, `PUT`, `PATCH` or
-  `DELETE`), on either origin, sends no `Content-Type`, neither a caller-set header nor the tool's own `content_type`. An IPv6 address
+  sensitive, plurals such as `X-Api-Keys` included, or one ending in `token` or `key`) is dropped even if you list it. A `303` is followed with a `GET`, and a method a redirect rewrites is
+  checked against `allowedMethods` again. A hop that drops the body (a `301` or `302` after a `POST`, `PUT` or
+  `DELETE`, or a `303`), on either origin, sends no `Content-Type`, neither a caller-set header nor the tool's own `content_type`. An IPv6 address
   inside a global prefix is not judged by the IPv4 address its interface identifier may embed (ISATAP-style
   `...:5efe:a.b.c.d`), so such an address is allowed whatever IPv4 address it names. `timeout` bounds the whole call, so a
   server that answers a byte at a time cannot hold the tool past it. A `TIMEOUT` releases the caller, not the
@@ -454,10 +467,20 @@ needs. Add the shell only for a developer's own machine.
 
 - **Failures are values.** A refused call returns a `Left`. The message names the reason: for example `Access denied:
   path '...' is not allowed`, `HTTP method 'POST' is not allowed. Allowed: GET, HEAD`, `SSRF_BLOCKED: domain '...' is
-  not allowed` or `Command 'rm' is not allowed`. The registry hands the message back to the model, so it can try
+  not allowed`, `DNS_FAILURE: the name '...' could not be resolved` (not a refusal: a typo, or a resolver that may
+  answer next time) or `Command 'rm' is not allowed`. An HTTP response is decoded in the charset its `Content-Type`
+  names, a `gzip` body is decompressed, a `HEAD` or error with no body has an empty `body`, a repeated header keeps
+  every value (joined with `, `), and a body that is not text (an image, a PDF, bytes invalid in the charset) is
+  not decoded: `binary` is `true` and `body` is empty. The registry hands the message back to the model, so it can try
   something else.
 - **`WeatherTool` is a demo.** It lives in `org.llm4s.toolapi.tools`, returns the same fixed reading (sunny, 22.5)
   for every location and calls no weather service. Use it to see tool calling work, not for weather.
+- **The search tools check their configuration when built**: an `https` URL, a non-empty key (Brave, Exa), a
+  positive timeout, Brave's `safeSearch` as `off`, `moderate` or `strict` and its `count` from 1 to the endpoint's
+  maximum (20 for web search). A response is read at most 4 MiB, and the whole call within its timeout. Brave sends no
+  `Accept-Encoding`. DuckDuckGo flattens grouped related topics and drops those without text before taking
+  `maxResults`. A `BraveSearchConfig` passed as `config` replaces the loaded `count` and `safeSearch`; it is not
+  merged with them.
 - **The shell lists are POSIX programs.** `readOnly()` and `development()` name programs such as `ls` and `cat`, so
   on Windows give `ShellConfig` a list of your own.
 - **A call with a missing parameter is a `Left`.** For example `calculator` without `a` comes back as an error that

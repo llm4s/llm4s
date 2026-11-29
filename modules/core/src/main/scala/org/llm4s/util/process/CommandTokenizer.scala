@@ -1,9 +1,10 @@
-package org.llm4s.toolapi.builtin.shell
+package org.llm4s.util.process
 
 import scala.collection.mutable
 
 /**
- * Quote-aware tokenizer for shell-style command strings.
+ * Quote-aware tokenizer for shell-style command strings, shared by the shell tool of `llm4s-agent-tools` and the
+ * workspace runner (#3059, #3062), so both read a command the same way.
  *
  * Splits an input string into argument tokens using the conventions LLMs
  * naturally produce when they write a "shell command":
@@ -22,9 +23,17 @@ import scala.collection.mutable
  * metacharacters that survive tokenization are passed to the target program
  * as plain argument bytes rather than interpreted by a shell.
  */
-private[shell] object CommandTokenizer {
+private[llm4s] object CommandTokenizer {
 
-  def tokenize(input: String): Either[String, Seq[String]] = {
+  /**
+   * The tokens of `input`, or why it cannot be split (an unclosed quote).
+   *
+   * @param backslashEscapes whether a `\` outside quotes escapes the next character (POSIX). With `false`, as on
+   *                         Windows, where `\` separates path components, it is kept as written (`C:\dir\f.txt`
+   *                         stays one token with its backslashes); inside double quotes `\"` and `\\` are still
+   *                         escapes (#3065)
+   */
+  def tokenize(input: String, backslashEscapes: Boolean = true): Either[String, Seq[String]] = {
     val tokens  = mutable.ArrayBuffer.empty[String]
     val current = new StringBuilder
 
@@ -72,7 +81,7 @@ private[shell] object CommandTokenizer {
           case '"' =>
             inDouble = true
             inToken = true
-          case '\\' if i + 1 < n =>
+          case '\\' if backslashEscapes && i + 1 < n =>
             current.append(input.charAt(i + 1))
             inToken = true
             i += 1

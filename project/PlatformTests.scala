@@ -51,6 +51,8 @@ object PlatformTests {
 
   val suites: Seq[(String, Seq[String])] = Seq(
     "core" -> Seq(
+      "org.llm4s.util.process.ProgramResolverSpec",
+      "org.llm4s.util.process.CommandTokenizerSpec",
       "org.llm4s.llmconnect.ProviderExchangeSinkSpec",
       "org.llm4s.llmconnect.provider.ProviderExchangeRecorderSpec",
       "org.llm4s.config.ProviderExchangeLoggingGuideCoreSpec",
