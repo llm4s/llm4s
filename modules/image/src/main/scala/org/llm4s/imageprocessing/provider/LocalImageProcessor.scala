@@ -223,13 +223,32 @@ class LocalImageProcessor(
     val height     = image.getHeight
 
     allocate("blur", width, height, typeFor(image)).map { result =>
-      val source     = image.getRGB(0, 0, width, height, null, 0, width)
+      // Averaged premultiplied by alpha, so a transparent pixel's colour does not bleed into a visible one (a dark
+      // halo where opaque white meets transparent black), then divided back.
+      val source     = image.getRGB(0, 0, width, height, null, 0, width).map(premultiply)
       val horizontal = new Array[Int](source.length)
       boxPass(source, horizontal, lines = height, length = width, stride = 1, lineStride = width, half)
       val vertical = new Array[Int](source.length)
       boxPass(horizontal, vertical, lines = width, length = height, stride = width, lineStride = 1, half)
-      result.setRGB(0, 0, width, height, vertical, 0, width)
+      result.setRGB(0, 0, width, height, vertical.map(unpremultiply), 0, width)
       result
+    }
+  }
+
+  /** `argb` with each colour channel multiplied by alpha / 255. */
+  private[provider] def premultiply(argb: Int): Int = {
+    val a             = (argb >>> 24) & 0xff
+    def c(shift: Int) = ((((argb >> shift) & 0xff) * a + 127) / 255) << shift
+    (a << 24) | c(16) | c(8) | c(0)
+  }
+
+  /** `argb`, premultiplied, with each colour channel divided by alpha / 255 again; a transparent pixel is all zero. */
+  private[provider] def unpremultiply(argb: Int): Int = {
+    val a = (argb >>> 24) & 0xff
+    if (a == 0) 0
+    else {
+      def c(shift: Int) = math.min(255, (((argb >> shift) & 0xff) * 255 + a / 2) / a) << shift
+      (a << 24) | c(16) | c(8) | c(0)
     }
   }
 

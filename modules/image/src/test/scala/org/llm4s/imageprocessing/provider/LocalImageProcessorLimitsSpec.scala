@@ -119,6 +119,26 @@ class LocalImageProcessorLimitsSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "blur premultiplied by alpha, so opaque white next to transparent black stays white" in {
+    val image = new BufferedImage(4, 1, BufferedImage.TYPE_INT_ARGB)
+    image.setRGB(0, 0, 0xffffffff)
+    image.setRGB(1, 0, 0xffffffff)
+    image.setRGB(2, 0, 0x00000000)
+    image.setRGB(3, 0, 0x00000000)
+    val out = new ByteArrayOutputStream()
+    ImageIO.write(image, "png", out)
+    withFile(out.toByteArray) { path =>
+      val blurred = processor.preprocessImage(path, List(ImageOperation.Blur(1))).toOption.get
+      val decoded = ImageIO.read(new java.io.ByteArrayInputStream(blurred.data))
+      // where white meets transparent, alpha falls but the colour stays white: no dark halo
+      (0 to 2).foreach { x =>
+        val p = decoded.getRGB(x, 0)
+        withClue(s"x=$x alpha=${(p >>> 24) & 0xff}")((p & 0xffffff) shouldBe 0xffffff)
+      }
+      ((decoded.getRGB(2, 0) >>> 24) & 0xff) should ((be > 0).and(be < 255))
+    }
+  }
+
   "The vision clients" should "refuse to upload a file over the upload limit" in {
     val big = Files.createTempFile("llm4s-limits-big-", ".png")
     try {
