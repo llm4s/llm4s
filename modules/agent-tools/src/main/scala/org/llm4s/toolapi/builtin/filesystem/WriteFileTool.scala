@@ -59,12 +59,10 @@ object WriteFileResult {
  * {{{
  * import org.llm4s.toolapi.builtin.filesystem._
  *
- * val writeTool = WriteFileTool.create(WriteConfig(
- *   allowedPaths = Seq("/tmp", "/home/user/output")
- * ))
- *
- * val tools = ToolRegistry.of(Seq(writeTool))
- * agent.run("Write 'Hello World' to /tmp/output.txt", tools)
+ * for {
+ *   writeTool <- WriteFileTool.createSafe(WriteConfig(allowedPaths = Seq("/home/user/output")))
+ *   registry  <- org.llm4s.toolapi.ToolRegistry.of(Seq(writeTool))
+ * } yield registry
  * }}}
  */
 object WriteFileTool {
@@ -93,8 +91,7 @@ object WriteFileTool {
       Schema.property(
         "encoding",
         Schema
-          .string("Character encoding (default: UTF-8)")
-          .withEnum(Seq("UTF-8", "ISO-8859-1", "US-ASCII"))
+          .string("Character encoding, any Java charset name such as UTF-8, ISO-8859-1 or UTF-16 (default: UTF-8)")
       )
     )
 
@@ -108,6 +105,7 @@ object WriteFileTool {
       name = "write_file",
       description = s"Write content to a file. " +
         s"Allowed paths: ${config.describedAllowedPaths}. " +
+        s"Blocked paths: ${config.describedBlockedPaths}. " +
         s"Maximum file size: ${config.maxFileSize / 1024}KB. " +
         s"Overwrite allowed: ${config.allowOverwrite}.",
       schema = createSchema
@@ -160,34 +158,79 @@ object WriteFileTool {
               } else {
                 if (fileExists && !append && !config.allowOverwrite) {
                   Left(s"File already exists and overwrite is not allowed: $pathStr")
+                } else if (fileExists && !Files.isRegularFile(real, LinkOption.NOFOLLOW_LINKS)) {
+                  // a directory, a FIFO (whose open would block), a device: never written (#3056)
+                  Left(s"Not a regular file: $pathStr")
                 } else if (append && fileExists && !config.allowHardLinks && PathPolicy.hasOtherHardLinks(real)) {
                   // an append writes in place, so through a planted hard link it changes a file elsewhere (#3272)
                   Left(s"Access denied: '$pathStr' has other hard links, which are refused")
                 } else {
-                  Try {
-                    // Create parent directories if needed
-                    if (config.createDirectories) {
-                      val parent = real.getParent
-                      if (parent != null && !Files.exists(parent)) {
-                        Files.createDirectories(parent)
+                  parentDirectories(real, pathStr, config).flatMap { missing =>
+                    Try {
+                      val made = createInOrder(missing)
+                      Try(writeResolved(real, contentBytes, append, config.allowOverwrite)) match {
+                        case Success(created) => created
+                        case Failure(e)       =>
+                          // the directories this write made are removed again, deepest first (#3056)
+                          made.reverse.foreach(d => Try(Files.delete(d)))
+                          Failure(e).get
                       }
+                    }.toEither.left.map(e => s"Failed to write file: ${reason(e)}").map { created =>
+                      WriteFileResult(
+                        path = path.toString,
+                        bytesWritten = contentBytes.length,
+                        created = created,
+                        appended = append && !created
+                      )
                     }
-
-                    val created = writeResolved(real, contentBytes, append, config.allowOverwrite)
-
-                    WriteFileResult(
-                      path = path.toString,
-                      bytesWritten = contentBytes.length,
-                      created = created,
-                      appended = append && !created
-                    )
-                  }.toEither.left.map(e => s"Failed to write file: ${e.getMessage}")
+                  }
                 }
               }
             }
       }
     }
   }
+
+  /**
+   * The parent directories of `real` that do not exist, outermost first, when they may be created (#3056): the
+   * nearest existing ancestor must be a directory inside an allowed path, so a missing allowed directory is never
+   * created, nor its ancestors outside the allowed area; and a missing allowed path is not created as a file.
+   */
+  private def parentDirectories(real: Path, pathStr: String, config: WriteConfig): Either[String, Seq[Path]] = {
+    val roots = config.allowedRoots
+    if (roots.contains(real) && !Files.exists(real, LinkOption.NOFOLLOW_LINKS))
+      Left(s"Cannot write '$pathStr': it is an allowed path that does not exist, so it is not created as a file")
+    else {
+      val ancestors           = Iterator.iterate(real.getParent)(_.getParent).takeWhile(_ != null).toSeq
+      val (missing, existing) = ancestors.span(p => !Files.exists(p, LinkOption.NOFOLLOW_LINKS))
+      existing.headOption match {
+        case None => Left(s"Cannot write '$pathStr': none of its parent directories exists")
+        case Some(base) if !Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS) =>
+          Left(s"Cannot write '$pathStr': '$base' is not a directory")
+        case Some(base) if missing.nonEmpty && !roots.exists(root => base.startsWith(root)) =>
+          Left(
+            s"Cannot write '$pathStr': the allowed directory it is in does not exist, and it is not created " +
+              "(create it first)"
+          )
+        case Some(_) if missing.nonEmpty && !config.createDirectories =>
+          Left(s"Cannot write '$pathStr': its parent directory does not exist (createDirectories is off)")
+        case Some(_) => Right(missing.reverse)
+      }
+    }
+  }
+
+  /** Creates `dirs` in order, outermost first, and returns the ones this call created. */
+  private def createInOrder(dirs: Seq[Path]): Seq[Path] =
+    dirs.foldLeft(Vector.empty[Path]) { (made, dir) =>
+      Try(Files.createDirectory(dir)) match {
+        case Success(_) => made :+ dir
+        // made by someone else meanwhile: used, never removed
+        case Failure(_: FileAlreadyExistsException) if Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) => made
+        case Failure(e) =>
+          made.reverse.foreach(d => Try(Files.delete(d)))
+          throw e
+      }
+    }
 
   /** The content in `charset`, refused when a character has no encoding in it rather than written as `?`. */
   private def encode(content: String, charset: Charset): Either[String, Array[Byte]] =

@@ -77,6 +77,21 @@ private[builtin] object PathPolicy {
       }
 
   /**
+   * Where the final component of `path` physically is, without following it when it is a link: its parent resolved
+   * ([[realPath]]) and its name appended, or the root resolved when it has no name. What `file_info` describes when
+   * links are not followed (#3056).
+   */
+  def unfollowedRealPath(path: Path): Either[String, Path] =
+    Try(path.toAbsolutePath.normalize()).toEither.left
+      .map(e => s"cannot make '$path' absolute: ${e.getClass.getSimpleName}")
+      .flatMap { absolute =>
+        (Option(absolute.getParent), Option(absolute.getFileName)) match {
+          case (Some(parent), Some(name)) => realPath(parent).map(_.resolve(name.toString))
+          case _                          => realPath(absolute)
+        }
+      }
+
+  /**
    * The path with `.` and `..` removed as text first, as Windows does, and then every symbolic link resolved (the
    * lexical reading), or `Left` when it cannot be resolved.
    */

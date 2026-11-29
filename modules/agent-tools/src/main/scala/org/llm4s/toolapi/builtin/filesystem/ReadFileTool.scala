@@ -4,8 +4,11 @@ import org.llm4s.toolapi._
 import org.llm4s.types.Result
 import upickle.default._
 
-import java.nio.file.{ Files, LinkOption, Paths }
-import scala.util.Try
+import java.io.{ FilterInputStream, InputStream, InputStreamReader }
+import java.nio.channels.Channels
+import java.nio.charset.{ CharacterCodingException, Charset, CodingErrorAction }
+import java.nio.file.{ Files, LinkOption, Path, Paths, StandardOpenOption }
+import scala.util.{ Try, Using }
 
 /**
  * Result from reading a file.
@@ -33,20 +36,19 @@ object ReadFileResult {
  * Features:
  * - Configurable size limits
  * - Path restrictions for security
- * - Optional line limit
- * - Encoding detection
+ * - Optional line range (`start_line`, `max_lines`), which can page a file larger than the size limit
+ * - A chosen character encoding (`encoding`, default UTF-8; any name `Charset.forName` knows), never detected
  *
  * @example
  * {{{
  * import org.llm4s.toolapi.builtin.filesystem._
  *
- * val readTool = ReadFileTool.create(FileConfig(
- *   maxFileSize = 512 * 1024,
- *   allowedPaths = Some(Seq("/tmp", "/home/user/workspace"))
- * ))
- *
- * val tools = ToolRegistry.of(Seq(readTool))
- * agent.run("Read the contents of /tmp/data.txt", tools)
+ * for {
+ *   readTool <- ReadFileTool.createSafe(
+ *     FileConfig(maxFileSize = 512 * 1024, allowedPaths = Some(Seq("/home/user/workspace")))
+ *   )
+ *   registry <- org.llm4s.toolapi.ToolRegistry.of(Seq(readTool))
+ * } yield registry
  * }}}
  */
 object ReadFileTool {
@@ -62,7 +64,18 @@ object ReadFileTool {
     .withProperty(
       Schema.property(
         "max_lines",
-        Schema.integer("Maximum number of lines to read (optional, reads entire file if not specified)")
+        Schema.integer(
+          "Maximum number of lines to read, at least 1 (optional, reads to the end of the file if not specified)"
+        )
+      )
+    )
+    .withProperty(
+      Schema.property(
+        "start_line",
+        Schema.integer(
+          "The 1-based line to start reading at (optional, default 1). With start_line or max_lines a page of a " +
+            "file larger than the size limit can be read"
+        )
       )
     )
     .withProperty(
@@ -78,8 +91,7 @@ object ReadFileTool {
       Schema.property(
         "encoding",
         Schema
-          .string("Character encoding (default: UTF-8)")
-          .withEnum(Seq("UTF-8", "ISO-8859-1", "US-ASCII"))
+          .string("Character encoding, any Java charset name such as UTF-8, ISO-8859-1 or UTF-16 (default: UTF-8)")
       )
     )
 
@@ -109,16 +121,24 @@ object ReadFileTool {
       for {
         pathStr <- extractor.getString("path")
         // absent or null is the default; a wrong type refuses the call
-        maxLines <- extractor.getOptionalInt("max_lines")
-        encoding <- extractor.getOptionalString("encoding").map(_.getOrElse("UTF-8"))
-        offset   <- extractor.getOptionalInt("offset").map(_.getOrElse(0))
-        result   <- readFile(pathStr, maxLines, encoding, config).left.map(ToolHandlerError.failed)
-        page     <- paged(result, offset, maxResultChars).left.map(ToolHandlerError.failed)
+        maxLines  <- extractor.getOptionalInt("max_lines").flatMap(atLeastOne("max_lines"))
+        startLine <- extractor.getOptionalInt("start_line").flatMap(atLeastOne("start_line"))
+        encoding  <- extractor.getOptionalString("encoding").map(_.getOrElse("UTF-8"))
+        offset    <- extractor.getOptionalInt("offset").map(_.getOrElse(0))
+        result    <- readFile(pathStr, maxLines, startLine, encoding, config).left.map(ToolHandlerError.failed)
+        page      <- paged(result, offset, maxResultChars).left.map(ToolHandlerError.failed)
       } yield page
     }.build()
       .map(
         org.llm4s.toolapi.builtin.BuiltinToolHints.register(_, org.llm4s.toolapi.builtin.BuiltinToolHints.ReadOnlyLocal)
       )
+
+  /** `value` when it is absent or at least 1; a smaller one is refused, never read as "nothing" (#3056). */
+  private def atLeastOne(name: String)(value: Option[Int]): Either[ToolHandlerError, Option[Int]] =
+    value match {
+      case Some(n) if n < 1 => Left(ToolHandlerError.failed(s"$name must be at least 1, was $n"))
+      case other            => Right(other)
+    }
 
   /**
    * The page of `result` from `offset`: at most `maxChars` characters, ending before a high surrogate whose pair
@@ -150,6 +170,7 @@ object ReadFileTool {
   private def readFile(
     pathStr: String,
     maxLines: Option[Int],
+    startLine: Option[Int],
     encodingStr: String,
     config: FileConfig
   ): Either[String, ReadFileResult] = {
@@ -166,45 +187,177 @@ object ReadFileTool {
 
           if (!Files.exists(path, linkOptions: _*)) {
             Left(s"File not found: $pathStr")
+          } else if (!config.followSymlinks && Files.isSymbolicLink(path)) {
+            Left(s"Not a regular file: '$pathStr' is a symbolic link, which is not followed (followSymlinks is off)")
           } else if (!Files.isRegularFile(path, linkOptions: _*)) {
             Left(s"Not a regular file: $pathStr")
           } else if (!config.allowHardLinks && PathPolicy.hasOtherHardLinks(real)) {
             // a hard link planted in an allowed directory is a file elsewhere under an allowed name (#3272)
             Left(s"Access denied: '$pathStr' has other hard links, which are refused")
           } else {
-            val fileSize = Files.size(real)
-            if (fileSize > config.maxFileSize) {
-              Left(s"File too large: ${fileSize} bytes (max: ${config.maxFileSize} bytes)")
-            } else {
-              Try(java.nio.charset.Charset.forName(encodingStr)).toEither.left
-                .map(_ => s"Unsupported encoding: $encodingStr")
-                .flatMap { charset =>
-                  Try {
-                    val allLines   = Files.readAllLines(real, charset)
-                    val totalLines = allLines.size()
-
-                    val (content, truncated) = maxLines match {
-                      case Some(limit) if limit < totalLines =>
-                        val limitedLines = new java.util.ArrayList[String]()
-                        for (i <- 0 until limit)
-                          limitedLines.add(allLines.get(i))
-                        (String.join("\n", limitedLines), true)
-                      case _ =>
-                        (String.join("\n", allLines), false)
-                    }
-
-                    ReadFileResult(
-                      path = path.toString,
-                      content = content,
-                      size = fileSize,
-                      lines = totalLines,
-                      truncated = truncated
-                    )
-                  }.toEither.left.map(e => s"Failed to read file: ${e.getMessage}")
-                }
-            }
+            Try(Charset.forName(encodingStr)).toEither.left
+              .map(_ => s"Unsupported encoding: $encodingStr")
+              .flatMap(charset => readResolved(path, real, charset, startLine, maxLines, config.maxFileSize))
           }
       }
+    }
+  }
+
+  /**
+   * Reads the regular file at `real` (#3056): from one channel opened without following a link, so a link swapped
+   * in for the checked file is not read through, and never more of it than needed.
+   *
+   *  - Without `start_line` or `max_lines`, the whole file is read, and refused once more than `maxFileSize` bytes
+   *    have been read, whatever size the file reported when it was opened (a file that grows, or reports 0 and yields
+   *    data, is not read in full).
+   *  - With either, the lines from `start_line` are read one at a time, at most `max_lines` of them and at most
+   *    `maxFileSize` characters, so a page of a file larger than `maxFileSize` can be read (#3065). Lines before
+   *    `start_line` are read and dropped, never held. Lines after the page are counted only while no more than
+   *    `maxFileSize` bytes have been read; past that, `lines` is the number of the last line read.
+   */
+  private def readResolved(
+    path: Path,
+    real: Path,
+    charset: Charset,
+    startLine: Option[Int],
+    maxLines: Option[Int],
+    maxFileSize: Long
+  ): Either[String, ReadFileResult] =
+    Try(Files.newByteChannel(real, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).toEither.left
+      .map(e => s"Failed to read file: ${reason(e)}")
+      .flatMap { channel =>
+        Try(Using.resource(channel) { ch =>
+          val size  = ch.size()
+          val paged = startLine.isDefined || maxLines.isDefined
+          if (!paged && size > maxFileSize) Left(s"File too large: $size bytes (max: $maxFileSize bytes)")
+          else {
+            val scan = LineScan.scan(
+              Channels.newInputStream(ch),
+              charset,
+              startLine.getOrElse(1),
+              maxLines,
+              maxFileSize,
+              failOverBytes = !paged
+            )
+            if (scan.tooLarge)
+              Left(s"File too large: more than $maxFileSize bytes were read (max: $maxFileSize bytes)")
+            else if (startLine.exists(_ > 1) && scan.complete && startLine.exists(_ > scan.lines))
+              Left(s"start_line ${startLine.getOrElse(1)} is past the end of the file, which has ${scan.lines} lines")
+            else
+              Right(
+                ReadFileResult(
+                  path = path.toString,
+                  content = scan.content.mkString("\n"),
+                  size = size,
+                  lines = scan.lines,
+                  truncated = scan.truncated
+                )
+              )
+          }
+        }).toEither.left.map {
+          case e: CharacterCodingException =>
+            s"Failed to read file: it is not valid ${charset.name} (${e.getClass.getSimpleName})"
+          case e => s"Failed to read file: ${reason(e)}"
+        }.flatten
+      }
+
+  /**
+   * A line-by-line read of a stream, split as `Files.readAllLines` splits (`\n`, `\r` and `\r\n` end a line; a
+   * final terminator does not start another), holding only the lines asked for.
+   */
+  private[builtin] object LineScan {
+
+    /**
+     * @param content the lines from the start line, at most `maxLines` of them
+     * @param lines the lines in the file when `complete`, otherwise the number of the last line read
+     * @param complete whether the end of the file was reached
+     * @param truncated whether lines (or part of one) follow `content`, or may: true when the read stopped early
+     * @param tooLarge whether more than the byte limit was read when that is refused
+     */
+    final case class Result(
+      content: Seq[String],
+      lines: Int,
+      complete: Boolean,
+      truncated: Boolean,
+      tooLarge: Boolean
+    )
+
+    def scan(
+      in: InputStream,
+      charset: Charset,
+      startLine: Int,
+      maxLines: Option[Int],
+      maxBytes: Long,
+      failOverBytes: Boolean
+    ): Result = {
+      var bytesRead = 0L
+      val counted = new FilterInputStream(in) {
+        override def read(): Int = { val b = super.read(); if (b >= 0) bytesRead += 1; b }
+        override def read(b: Array[Byte], off: Int, len: Int): Int = {
+          val n = super.read(b, off, len); if (n > 0) bytesRead += n; n
+        }
+      }
+      val decoder = charset
+        .newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+      val reader                     = new InputStreamReader(counted, decoder)
+      val buffer                     = new Array[Char](8192)
+      val content                    = scala.collection.mutable.ArrayBuffer.empty[String]
+      val current                    = new java.lang.StringBuilder
+      var linesDone                  = 0     // lines ended so far
+      var inLine                     = false
+      var afterCR                    = false
+      var stored                     = 0L
+      var cut                        = false // the character budget stopped the page inside a line
+      var tooLarge                   = false
+      var eof                        = false
+      def wanted(line: Int): Boolean = line >= startLine && maxLines.forall(m => line < startLine + m)
+      def pageFull: Boolean          = cut || maxLines.exists(m => content.size >= m)
+      def endLine(): Unit = {
+        if (wanted(linesDone + 1)) { content += current.toString; current.setLength(0); stored += 1 }
+        linesDone += 1
+        inLine = false
+      }
+      var stop = false
+      while (!stop) {
+        val n = reader.read(buffer)
+        if (n < 0) { eof = true; stop = true }
+        else {
+          var i = 0
+          while (i < n && !stop) {
+            val c = buffer(i)
+            if (afterCR && c == '\n') afterCR = false
+            else {
+              afterCR = false
+              if (c == '\n' || c == '\r') { endLine(); afterCR = c == '\r' }
+              else {
+                inLine = true
+                if (wanted(linesDone + 1)) {
+                  if (stored >= maxBytes) { cut = true; stop = true }
+                  else { current.append(c); stored += 1 }
+                }
+              }
+            }
+            i += 1
+          }
+          if (bytesRead > maxBytes) {
+            if (failOverBytes) { tooLarge = true; stop = true }
+            else if (pageFull) stop = true
+          }
+        }
+      }
+      if (cut) content += current.toString
+      else if (eof && inLine) endLine()
+      val lines   = if (inLine && !eof) linesDone + 1 else linesDone
+      val pageEnd = startLine - 1 + content.size
+      Result(
+        content = content.toSeq,
+        lines = lines,
+        complete = eof,
+        truncated = cut || !eof || lines > pageEnd,
+        tooLarge = tooLarge
+      )
     }
   }
 }
