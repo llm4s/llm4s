@@ -272,7 +272,7 @@ final case class HarnessProfile private (
 
   /**
    * `execute`, kept from changing the standing files unasked when this profile's rules ask approval for their writes
-   * ([[StandingFilesGuard]], #3327): with the preset's rules - or [[HarnessProfile.standingFileRules]] kept in front of
+   * (`StandingFilesGuard`, #3327): with the preset's rules - or [[HarnessProfile.standingFileRules]] kept in front of
    * your own - a command that changes them has them put back. Rules that do not guard them leave `execute` as it is.
    */
   private def guardedExecute[A](execute: org.llm4s.agent.graph.tool.AgentTool[A], files: FileBackend) =
@@ -454,7 +454,7 @@ object HarnessProfile:
    * The rules see the file tools; `execute` is guarded apart (#3327). With a sandbox (`withSandbox`), a command whose
    * file system is the one the standing files are read from (a backend over the sandbox's directory) could change
    * them without asking (`echo ... > AGENTS.md`), so the harness reads them before and after each command and puts
-   * back any it changed, telling the model to use a file tool ([[StandingFilesGuard]]). The guard holds while these
+   * back any it changed, telling the model to use a file tool (`StandingFilesGuard`). The guard holds while these
    * rules (or [[standingFileRules]] kept in front of your own) are the profile's.
    */
   def deepAgents: HarnessProfile =

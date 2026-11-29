@@ -71,14 +71,29 @@ messages, and output guardrails only on the turn's final answer (the last assist
 calls). Nothing else passes through them:
 
 - the system prompt and the middleware's prompt sections;
-- a tool call's arguments, and a tool's result: text a web-search or file tool returns, injected instructions or PII
-  included, is stored and sent to the model unchecked. `PromptInjectionDetector` is an input guardrail and cannot be
-  attached to tool results;
+- a tool call's arguments, and a tool's result - unless you add `ToolGuardrailMiddleware` (below);
 - the text of an assistant message that also makes tool calls, which is stored and streams live;
 - a turn that ends `StepLimitReached` or `TokenLimitReached`: it has no final answer, so no output guardrail runs.
 
-Check a tool's arguments in the tool itself, and its result in a middleware's `wrapToolCall`, which can rewrite the
-outcome `next` returns or replace it with `ToolOutcome.Error`.
+**Guardrails over tool results and arguments.** `ToolGuardrailMiddleware(results, arguments)` (experimental) runs
+guardrails over every successful tool result, and optionally over every call's arguments (as JSON text), with the
+same allow, rewrite and refuse semantics as input guardrails:
+
+```scala
+import org.llm4s.agent.graph.middleware.ToolGuardrailMiddleware
+
+val agent = Agent.builder("researcher", client)
+  .withTools(tools)
+  .withMiddleware(new ToolGuardrailMiddleware(results = Seq(PromptInjectionDetector(), PIIMasker())))
+  .build()
+```
+
+A rewrite replaces the result, and the thread stores and the model sees the rewritten text, never the original. A
+refusal replaces the result with a `ToolOutcome.Error` naming the guardrail, and the run goes on, rather than
+ending `Blocked`: a tool's content is not the user's turn. An argument guardrail can refuse a call before the tool
+runs, but not rewrite it, since a middleware cannot change the arguments a tool runs with. A guardrail that fails
+without refusing (a judge whose provider is down) refuses, closed. For anything finer, a middleware's own
+`wrapToolCall` can rewrite the outcome `next` returns or replace it with `ToolOutcome.Error`.
 
 ### `GuardrailMiddleware`: choosing the position
 
