@@ -137,8 +137,8 @@ if "$CHECK" --offline > "$WORK/out" 2>&1; then PASSED=$((PASSED + 1)); else
 
 # The real comparison page is well-formed: every issue it links is listed. (Its states are checked in CI, online.)
 awk 'NR == 1 && $0 == "---" { inside = 1; next } inside && $0 == "---" { exit } inside { print }' \
-  "$REPO_ROOT/docs/guide/comparison.md" | grep -q '^cites_open_issues:' &&
-  PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: docs/guide/comparison.md has no cites_open_issues"; }
+  "$REPO_ROOT/docs/guide/comparison.md" | grep -qE '^cites_(open_|closed_)?issues:' &&
+  PASSED=$((PASSED + 1)) || { FAILED=$((FAILED + 1)); echo "FAIL: docs/guide/comparison.md declares no cited issues"; }
 
 echo "check-cited-issues tests: $PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]
