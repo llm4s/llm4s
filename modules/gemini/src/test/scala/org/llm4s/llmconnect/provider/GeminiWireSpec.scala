@@ -46,28 +46,42 @@ class GeminiWireSpec extends AnyWordSpec with Matchers {
       responses.map(_("response")("result").str).toList shouldBe List("one", "two")
     }
 
-    "leave out a call with no result, keeping the paired call, and move the turn's signature to it (#3220)" in {
-      val signed = AssistantMessage(None, Seq(call("a", "lookup"), call("b", "fetch")))
-      val first  = ujson.Obj("functionCall" -> ujson.Obj("name" -> "lookup"), "thoughtSignature" -> "sig-1")
-      val second = ujson.Obj("functionCall" -> ujson.Obj("name" -> "fetch"))
-      val kept   = GeminiWire.pairedParts(Seq(first, second), signed, _ == ToolCallId("b"))
-      kept.map(_("functionCall")("name").str) shouldBe Seq("fetch")
-      kept.head("thoughtSignature").str shouldBe "sig-1"
-      // the input parts are not changed
-      second.obj.contains("thoughtSignature") shouldBe false
-
-      val encoded = encode(
-        UserMessage("Check."),
-        AssistantMessage(None, Seq(call("a", "lookup"), call("b", "fetch"))),
-        ToolMessage("two", ToolCallId("b"))
-      )
-      encoded.contents(1)("parts").arr.flatMap(_.obj.get("functionCall")).map(_("name").str).toList shouldBe
-        List("fetch")
+    "answer a call with no result with an error response, sending every call back unchanged (#3220)" in {
+      def signedTurn(signedId: String) = {
+        val calls = Seq(call("a", "lookup"), call("b", "fetch"))
+        val name  = if (signedId == "a") "lookup" else "fetch"
+        val signature = ThinkingBlock.Opaque(
+          provider,
+          ujson
+            .Obj(
+              "call" -> signedId,
+              "fc"   -> ujson.Obj("name" -> name, "args" -> ujson.Obj("q" -> 1)),
+              "sig"  -> s"sig-$signedId"
+            )
+            .render()
+        )
+        AssistantMessage(None, calls).withThinking(Seq(signature))
+      }
+      // the first call signed and only the second answered, then the second signed and only the first answered
+      for ((signed, answered, missing) <- Seq(("a", "b", "lookup"), ("b", "a", "fetch")))
+        withClue(s"signed $signed, answered $answered: ") {
+          val turn    = signedTurn(signed)
+          val sent    = GeminiThoughtSignatures.parts(provider, turn)
+          val encoded = encode(UserMessage("Check."), turn, ToolMessage("done", ToolCallId(answered)), UserMessage("?"))
+          val modelTurn = encoded.contents(1)("parts").arr.toSeq
+          // every call goes back, each part exactly as GeminiThoughtSignatures built it
+          modelTurn shouldBe sent
+          modelTurn.flatMap(_.obj.get("thoughtSignature")).map(_.str) shouldBe Seq(s"sig-$signed")
+          val responses = encoded.contents(2)("parts").arr.map(_("functionResponse"))
+          responses.map(_("name").str).toSet shouldBe Set("lookup", "fetch")
+          responses.find(_("name").str == missing).map(_("response")("error").str) shouldBe
+            Some(GeminiWire.UnansweredCall)
+        }
     }
 
-    "leave out a model turn whose every call has no result and that has no text (#3220)" in {
-      val encoded = encode(UserMessage("Check."), AssistantMessage(None, Seq(call("a", "lookup"))), UserMessage("?"))
-      encoded.contents.map(_("role").str) shouldBe Vector("user", "user")
+    "send no error response for a call that ends the conversation" in {
+      val encoded = encode(UserMessage("Check."), AssistantMessage(None, Seq(call("a", "lookup"))))
+      encoded.contents.map(_("role").str) shouldBe Vector("user", "model")
     }
 
     "name a result for the call of its own turn when a call id is reused across turns" in {
@@ -89,7 +103,9 @@ class GeminiWireSpec extends AnyWordSpec with Matchers {
         UserMessage("never mind"),
         ToolMessage("late", ToolCallId("a"))
       )
-      (ujson.Arr.from(encoded.contents).render() should not).include("functionResponse")
+      // the late result is text; the call it no longer answers gets the error response (#3220), never the result
+      val responses = encoded.contents.flatMap(_("parts").arr).flatMap(_.obj.get("functionResponse"))
+      responses.map(_("response").obj.keySet) shouldBe Vector(Set("error"))
       encoded.contents.last("parts")(0)("text").str shouldBe "[Tool result for a]: late"
     }
   }

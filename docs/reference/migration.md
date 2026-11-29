@@ -138,7 +138,7 @@ in the Beta `llm4s-bedrock`, [web-identity, assume-role and SSO credentials load
 [Anthropic sends every system message, and no default one](#anthropic-sends-every-system-message-and-no-default-one-3125);
 [Vertex AI prefers the configured credential file, and retries a refused token](#vertex-ai-prefers-the-configured-credential-file-and-retries-a-refused-token-3126);
 [openai-compatible reads replies and builds requests more strictly](#openai-compatible-reads-replies-and-builds-requests-more-strictly-3130-3131);
-and [Gemini sends its key in a header, asks for thought summaries and drops a call with no result](#gemini-sends-its-key-in-a-header-asks-for-thought-summaries-and-drops-a-call-with-no-result-3134-3220).
+and [Gemini sends its key in a header, asks for thought summaries and answers a call with no result](#gemini-sends-its-key-in-a-header-asks-for-thought-summaries-and-answers-a-call-with-no-result-3134-3220).
 
 ## An `openai` section on api.openai.com uses the Responses API (#2900)
 
@@ -303,7 +303,7 @@ dependency (such as `llm4s-rag`) brought `sts` in.
 | A config with an `apiKey` and an `Authorization` header (any case) sent both | It fails with a `ConfigurationError` naming `headers`; remove one |
 | A static key over plain `http` to a host that is not loopback was sent silently | It is still sent, with a warning logged when the client is built |
 
-## Gemini sends its key in a header, asks for thought summaries and drops a call with no result (#3134, #3220)
+## Gemini sends its key in a header, asks for thought summaries and answers a call with no result (#3134, #3220)
 
 `llm4s-gemini` is frozen, and no signature changed; `VertexAIConfig` gains `baseUrl`, `withBaseUrl` and
 `effectiveBaseUrl`, and keeps its 1.0 `apply` as an overload.
@@ -315,7 +315,7 @@ dependency (such as `llm4s-rag`) brought `sts` in.
 | `toolUsePromptTokenCount` (Google Search grounding) was not counted | It is added to `promptTokens`, and to the cost estimate |
 | A model named `models/gemini-...` called `.../models/models/...` | The prefix is dropped from the URL |
 | Vertex AI's endpoint was always the regional one | A section's `baseUrl` (`https`, or `http` to loopback) replaces it |
-| A function call with no result in the turn after it was still sent | It is left out (logged), the turn's thought signature moving to the first call kept; a model turn left with nothing is not sent |
+| A function call with no result in the turn after it was sent with no response | It still goes back unchanged, signature and all, and the next user turn carries a `functionResponse` for it with `{"error": "no result was recorded for this call"}` (logged). A call that ends the conversation gets none |
 
 ## GraphRAG is refused in every mode on a `RAG` with a `SearchIndex` (#2964)
 
