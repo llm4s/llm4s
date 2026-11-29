@@ -332,8 +332,31 @@ class PostgresCheckpointerSpec
          |DROP INDEX IF EXISTS $q.checkpoint_store_items_tenant;
          |ALTER TABLE $q.checkpoint_threads DROP COLUMN last_commit_id, DROP COLUMN last_commit_token,
          |  DROP COLUMN last_commit_first_seq, DROP COLUMN last_commit_events;
+         |ALTER TABLE $q.checkpoint_threads DROP COLUMN claim_request_id, DROP COLUMN claim_taken_over_from;
          |UPDATE $q.checkpoint_schema SET version = 4""".stripMargin
     )
+  }
+
+  "A version-9 schema" should "open at the current version, a claim it held not answered as one sent again (#3338)" in {
+    val config = fresh()
+    val store  = PgCheckpointerDb.store(config)
+    val t      = ThreadId("v9-thread")
+    val sent   = ClaimRequest(RunId("run"), None, 30.seconds, Some(ClaimRequestId("sent")))
+    val held   = store.claim(t, sent).value
+    store.close()
+    val q = s""""${config.schema}""""
+    PgCheckpointerDb.execute(
+      s"""ALTER TABLE $q.checkpoint_threads DROP COLUMN claim_request_id, DROP COLUMN claim_taken_over_from;
+         |UPDATE $q.checkpoint_schema SET version = 9""".stripMargin
+    )
+    val reopened = PgCheckpointerDb.store(config)
+    PgCheckpointerDb.scalar(s"SELECT version FROM $q.checkpoint_schema")(_.getInt(1)) shouldBe PostgresSchema.Current
+    // the version-9 schema kept no request id: the claim it holds is live, and the request sent again is refused
+    reopened.claim(t, sent).left.value shouldBe a[GraphError.ThreadBusy]
+    reopened.release(t, held.token).value shouldBe (())
+    val granted = reopened.claim(t, sent).value
+    reopened.claim(t, sent).value.token shouldBe granted.token
+    reopened.close()
   }
 
   "A version-8 schema" should "open at the current version, a commit sent again after the upgrade a new one (#3262)" in {
@@ -348,6 +371,7 @@ class PostgresCheckpointerSpec
     PgCheckpointerDb.execute(
       s"""ALTER TABLE $q.checkpoint_threads DROP COLUMN last_commit_id, DROP COLUMN last_commit_token,
          |  DROP COLUMN last_commit_first_seq, DROP COLUMN last_commit_events;
+         |ALTER TABLE $q.checkpoint_threads DROP COLUMN claim_request_id, DROP COLUMN claim_taken_over_from;
          |UPDATE $q.checkpoint_schema SET version = 8""".stripMargin
     )
     val reopened = PgCheckpointerDb.store(config)
@@ -373,6 +397,7 @@ class PostgresCheckpointerSpec
          |DROP INDEX IF EXISTS $q.checkpoint_store_items_tenant;
          |ALTER TABLE $q.checkpoint_threads DROP COLUMN last_commit_id, DROP COLUMN last_commit_token,
          |  DROP COLUMN last_commit_first_seq, DROP COLUMN last_commit_events;
+         |ALTER TABLE $q.checkpoint_threads DROP COLUMN claim_request_id, DROP COLUMN claim_taken_over_from;
          |UPDATE $q.checkpoint_schema SET version = 6""".stripMargin
     )
     val reopened = PgCheckpointerDb.store(config)
@@ -427,6 +452,7 @@ class PostgresCheckpointerSpec
          |ALTER TABLE $q.checkpoint_history DROP COLUMN run_id;
          |ALTER TABLE $q.checkpoint_threads DROP COLUMN last_commit_id, DROP COLUMN last_commit_token,
          |  DROP COLUMN last_commit_first_seq, DROP COLUMN last_commit_events;
+         |ALTER TABLE $q.checkpoint_threads DROP COLUMN claim_request_id, DROP COLUMN claim_taken_over_from;
          |UPDATE $q.checkpoint_schema SET version = 3""".stripMargin
     )
   }

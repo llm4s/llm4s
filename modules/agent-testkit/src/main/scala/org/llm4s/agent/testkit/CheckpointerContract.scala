@@ -64,7 +64,8 @@ import scala.jdk.CollectionConverters.*
  *    increasing, takeover once a claim has expired by the store's clock (naming the expired claim's
  *    holder as `takenOverFrom`), the tenant recorded on each claim - a holder named, in a refusal or as
  *    `takenOverFrom`, only to a claim of its own tenant, also across a reopen - renewal and release by the
- *    current token only, a refused claim leaving the live one as it was, and every commit refused
+ *    current token only, a refused claim leaving the live one as it was, a claim sent again with its request's id
+ *    renewed and answered with the claim it was granted, also across a reopen (#3338), and every commit refused
  *    with [[org.llm4s.agent.graph.GraphError.StaleClaim GraphError.StaleClaim]] unless it carries the current token - checked before any other
  *    refusal, and including from many threads at once; one claim granted of many raced at once from
  *    as many stores over the storage ([[contenders]]); stored values kept apart from those callers
@@ -286,8 +287,13 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
       if exactExpiry then actual shouldBe start.plusNanos(offset.toNanos)
       else previous.fold(succeed)(before => actual.isAfter(before) shouldBe true)
 
-    def claim(holder: String, on: ThreadId = thread, tenant: Option[String] = None): Result[RunClaim] =
-      store.claim(on, ClaimRequest(RunId(holder), tenant.map(TenantId(_)), ttl))
+    def claim(
+      holder: String,
+      on: ThreadId = thread,
+      tenant: Option[String] = None,
+      id: Option[String] = None
+    ): Result[RunClaim] =
+      store.claim(on, ClaimRequest(RunId(holder), tenant.map(TenantId(_)), ttl, id.map(ClaimRequestId(_))))
 
     def commit(
       token: FencingToken,
@@ -1127,6 +1133,58 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
     taken.takenOverFrom shouldBe Some(RunId("first"))
     taken.token.value should be > first.token.value
     s.seqs() shouldBe Vector(1L, 2L)
+  }
+
+  it should "answer a claim sent again with its request's id with the claim it granted, renewed from now (#3338)" in {
+    val s     = Store()
+    val first = s.claim("first", id = Some("req-1")).value
+    s.commit(first.token, Some(s.checkpoint("c1", None))).value
+    s.advance(ttl - 1.second)
+    // the same request again - its first outcome unknown to the caller - is its own claim, not ThreadBusy
+    val again = s.claim("first", id = Some("req-1")).value
+    (again.holder, again.token, again.tenantId, again.takenOverFrom) shouldBe
+      ((first.holder, first.token, None, None))
+    // renewed to ttl from the request sent again, never left at the first grant's expiry
+    s.expiresAt(again.expiresAt, ttl * 2 - 1.second, Some(first.expiresAt))
+    s.advance(ttl - 1.second)
+    // the renewal holds: the claim is still live where the first grant's expiry has passed
+    s.claim("other").refused shouldBe a[GraphError.ThreadBusy]
+    s.commit(first.token, Some(s.checkpoint("c2", Some("c1")))).value
+    s.latestId() shouldBe Some("c2")
+  }
+
+  it should "keep the takeover a claim sent again was first granted, across a reopen (#3338)" in {
+    val s = Store()
+    s.claim("first").value
+    s.advance(ttl)
+    val taken = s.claim("second", id = Some("req-2")).value
+    taken.takenOverFrom shouldBe Some(RunId("first"))
+    s.reopened()
+    val again = s.claim("second", id = Some("req-2")).value
+    (again.token, again.takenOverFrom) shouldBe ((taken.token, Some(RunId("first"))))
+  }
+
+  it should "refuse a claim sent again with another id, holder or tenant, or once its claim is gone, as a new one (#3338)" in {
+    val s     = Store()
+    val first = s.claim("first", tenant = Some("t"), id = Some("req-1")).value
+    // the id is the request's, not the holder's: another id, or none, is a new request, and refused
+    s.claim("first", tenant = Some("t"), id = Some("req-other")).refused shouldBe a[GraphError.ThreadBusy]
+    s.claim("first", tenant = Some("t")).refused shouldBe a[GraphError.ThreadBusy]
+    // nor does the id stand for another holder or tenant
+    s.claim("thief", tenant = Some("t"), id = Some("req-1")).refused shouldBe a[GraphError.ThreadBusy]
+    s.claim("first", tenant = Some("u"), id = Some("req-1")).refused shouldBe
+      GraphError.ThreadBusy(s.thread.value, None, GraphError.BusyHolder.Unnamed)
+    s.claim("first", id = Some("req-1")).refused shouldBe a[GraphError.ThreadBusy]
+    // released, the claim is gone: the same request is granted a new claim, with a new token
+    s.store.release(s.thread, first.token).value shouldBe (())
+    val fresh = s.claim("first", tenant = Some("t"), id = Some("req-1")).value
+    fresh.token.value should be > first.token.value
+    s.store.renew(s.thread, first.token, ttl).refused shouldBe a[GraphError.StaleClaim]
+    // and once another run has taken the thread over, the old request is answered as any other
+    s.advance(ttl)
+    s.claim("second", tenant = Some("t")).value
+    s.claim("first", tenant = Some("t"), id = Some("req-1")).refused shouldBe
+      GraphError.ThreadBusy(s.thread.value, None, GraphError.BusyHolder.Run(RunId("second")))
   }
 
   it should "record a claim's tenant, and name a live claim's holder only to a claim of the same tenant" in {

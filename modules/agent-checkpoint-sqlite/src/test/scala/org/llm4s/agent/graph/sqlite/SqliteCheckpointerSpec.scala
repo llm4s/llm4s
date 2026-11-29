@@ -46,8 +46,18 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       "UPDATE llm4s_checkpoint_schema SET version = 1"
     )
 
+  /** The file as a version-15 build left it: no request id or named takeover on claims (#3338). */
+  private def asVersionFifteen(path: Path): Unit =
+    exec(
+      path,
+      "ALTER TABLE llm4s_checkpoint_threads DROP COLUMN claim_request_id",
+      "ALTER TABLE llm4s_checkpoint_threads DROP COLUMN claim_taken_over_from",
+      "UPDATE llm4s_checkpoint_schema SET version = 15"
+    )
+
   /** The file as a version-14 build left it: no checkpoint id on event rows (#3088). */
   private def asVersionFourteen(path: Path): Unit =
+    asVersionFifteen(path)
     exec(
       path,
       "DROP INDEX llm4s_checkpoint_events_checkpoint",
@@ -1411,6 +1421,26 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       steps.exists(_.contains("USING INDEX llm4s_checkpoint_history_run")) shouldBe true
       steps.exists(_.contains("TEMP B-TREE")) shouldBe false
     }
+  }
+
+  "A version-15 file" should "open at the current version, a claim it held not answered as one sent again (#3338)" in {
+    val db     = SqliteFiles.fresh()
+    val thread = ThreadId("v15-thread")
+    val first  = SqliteCheckpointer.open(db).value
+    val sent   = ClaimRequest(RunId("r"), None, 30.seconds, Some(ClaimRequestId("sent")))
+    val held   = first.claim(thread, sent).value
+    first.close()
+    asVersionFifteen(db)
+
+    val reopened = SqliteCheckpointer.open(db).value
+    scalar(db, "SELECT version FROM llm4s_checkpoint_schema")(_.getInt(1)) shouldBe SqliteSchema.Current
+    // the version-15 file kept no request id: the claim it holds is live, and the request sent again is refused
+    reopened.claim(thread, sent).left.value shouldBe a[GraphError.ThreadBusy]
+    reopened.release(thread, held.token).value shouldBe (())
+    // a claim granted after the upgrade is recognised
+    val granted = reopened.claim(thread, sent).value
+    reopened.claim(thread, sent).value.token shouldBe granted.token
+    reopened.close()
   }
 
   "A version-13 file" should "open at the current version, a commit sent again after the upgrade a new one (#3262)" in {

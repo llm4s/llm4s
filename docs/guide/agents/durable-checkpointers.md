@@ -295,9 +295,17 @@ event records that commit stored: the answer the first attempt would have had, n
 store keeps only the last applied commit per thread (its id, token and event range, durably), so send it again
 before any other commit on the thread; a commit with no id is always a new one. A `GraphRuntime` gives every commit
 an id and sends a commit whose outcome is unknown again, up to twice, under the thread's commit lock, before the run
-fails with `CommitOutcomeUnknown`. A `claim` has no such id yet: one that landed although it failed leaves the
-thread `ThreadBusy` until its `ttl` passes, so read the thread before claiming it again
-([#3338](https://github.com/llm4s/llm4s/issues/3338)).
+fails with `CommitOutcomeUnknown`.
+
+A claim can be sent again the same way ([#3338](https://github.com/llm4s/llm4s/issues/3338)). A `ClaimRequest` with an
+id (`ClaimRequest(holder, tenant, ttl, Some(ClaimRequestId.random()))`, or `withId`) whose outcome is unknown is sent
+again as it is: if the thread's live claim was granted to a request with that id, holder and tenant, the store renews it
+to the request's `ttl` from now and returns it, with its token and its `takenOverFrom` as first granted, rather than
+refusing the caller's own claim as `ThreadBusy` until its `ttl` passes. The renewal matters: a run judges its lease from
+just before the request that granted it, so the store must never answer with the first grant's expiry. A claim
+released, expired or replaced since is not answered so: the request is a new one. A `GraphRuntime` gives every claim
+it sends an id and sends one whose outcome is unknown again, up to twice, judging the run's lease from the last
+attempt. A claim with no id is always a new request.
 
 Every store fails in kind ([#3264](https://github.com/llm4s/llm4s/issues/3264)): `GraphError.StoreUnavailable` for a
 call it could not answer now and that changed nothing (busy for its bound, a timeout, the database unreachable;
@@ -1212,6 +1220,9 @@ the contract. In short:
 - recognise a commit sent again: one with the `Commit.id` and token of the thread's last applied commit, while that
   token is still the claim, applies nothing and returns the records that commit stored, checked right after the
   token. Keep the last applied commit's id, token and event range per thread, durably, and nothing older.
+- recognise a claim sent again: one with the `ClaimRequest.id`, holder and tenant of the thread's live claim renews it
+  to its `ttl` from now and returns it with its token and the `takenOverFrom` its grant named. Keep the request id and
+  that named takeover with the claim, durably, and clear them when the claim goes.
 
 ### Testing it with the contract suite
 

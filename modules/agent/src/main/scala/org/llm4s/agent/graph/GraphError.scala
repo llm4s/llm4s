@@ -168,9 +168,11 @@ object GraphError:
    * A write's outcome is unknown (#3262): it failed - its connection broke, or it reached its time bound - while its
    * transaction's commit was in flight, so the commit may have landed. A commit with an id ([[org.llm4s.agent.graph.Commit.id Commit.id]]) is sent
    * again as it is, before any other commit on the thread: the store answers with what the first attempt stored if it
-   * landed, and applies it if not (#3262) - a [[org.llm4s.agent.graph.GraphRuntime GraphRuntime]] does that itself. Any other write - a commit with no
-   * id, a claim, a delete - reads the thread before writing it again: retried blindly, a commit could add its events
-   * twice or be refused as conflicting with itself, and a landed claim leaves the thread busy. Not retryable as it is.
+   * landed, and applies it if not (#3262) - a [[org.llm4s.agent.graph.GraphRuntime GraphRuntime]] does that itself. So is a claim with an id
+   * ([[org.llm4s.agent.graph.ClaimRequest.id ClaimRequest.id]], #3338): the store renews and returns a claim it granted, and grants one it did not. Any
+   * other write - a commit or claim with no id, a delete - reads the thread before writing it again: retried blindly, a
+   * commit could add its events twice or be refused as conflicting with itself, and a landed claim leaves the thread
+   * busy. Not retryable as it is.
    */
   final case class CommitOutcomeUnknown(store: String, operation: String, detail: String) extends GraphError:
     override val message: String =

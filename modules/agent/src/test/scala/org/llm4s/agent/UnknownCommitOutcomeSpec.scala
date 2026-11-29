@@ -85,3 +85,50 @@ class UnknownCommitOutcomeSpec extends AnyFlatSpec with TestTimeLimit with Match
     attempts.get shouldBe 1 + GraphRuntime.UnknownCommitRetries
   }
 }
+
+/**
+ * A claim whose outcome is unknown (#3338) is sent again by the runtime with its request's id, and the store answers a
+ * claim it granted with that claim, renewed: the run goes ahead rather than being kept `ThreadBusy` by its own claim.
+ */
+class UnknownClaimOutcomeSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
+
+  private def unknown =
+    GraphError.CommitOutcomeUnknown("test store", "claim", "the connection broke while the claim was in flight")
+
+  "A run whose claim lands but reports an unknown outcome" should "send it again with its id and go ahead (#3338)" in {
+    val raw      = new InMemoryCheckpointer
+    val requests = new java.util.concurrent.CopyOnWriteArrayList[ClaimRequest]()
+    val store = new ForwardingCheckpointer(raw) {
+      override def claim(threadId: ThreadId, request: ClaimRequest) = {
+        requests.add(request)
+        val granted = super.claim(threadId, request)
+        if (requests.size == 1) granted.flatMap(_ => Left(unknown)) else granted
+      }
+    }
+    val agent = built(
+      Agent
+        .builder("assistant", ScriptedLLMClient.of(CompletionFixture.simple("answer")))
+        .withRuntime(new GraphRuntime(store))
+    )
+    agent.run(ThreadId("unknown-claim"), "hello").map(_.answer) shouldBe Right(Some("answer"))
+    import scala.jdk.CollectionConverters._
+    val sent = requests.asScala.toVector
+    sent.size shouldBe 2
+    sent.head.id.isDefined shouldBe true
+    sent(1) shouldBe sent.head
+  }
+
+  "A claim that never lands" should "fail the run once the retries are spent, never granted twice (#3338)" in {
+    val attempts = new AtomicInteger(0)
+    val store = new ForwardingCheckpointer(new InMemoryCheckpointer) {
+      override def claim(threadId: ThreadId, request: ClaimRequest) = { attempts.incrementAndGet(); Left(unknown) }
+    }
+    val agent = built(
+      Agent
+        .builder("assistant", ScriptedLLMClient.of(CompletionFixture.simple("never")))
+        .withRuntime(new GraphRuntime(store))
+    )
+    agent.run(ThreadId("claim-never-lands"), "hello").isLeft shouldBe true
+    attempts.get shouldBe 1 + GraphRuntime.UnknownCommitRetries
+  }
+}

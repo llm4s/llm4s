@@ -464,6 +464,128 @@ class AgentGuardrailSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     result.messages.collect { case u: UserMessage => u.content } shouldBe Seq("my ssn is [REDACTED_SSN]")
   }
 
+  /** Counts the turns its agent took over in its own key, and records the count each started from. */
+  final private class Counting extends AgentMiddleware {
+    val id: MiddlewareId                                           = MiddlewareId("counting")
+    override def writes: Set[org.llm4s.agent.graph.StateKey[?, ?]] = Set(Counting.turns)
+    val seen = new java.util.concurrent.CopyOnWriteArrayList[Int]()
+    override def beforeAgent(input: String, context: ModelContext): Result[BoundaryResult] =
+      context.state.get(Counting.turns).map { n =>
+        seen.add(n)
+        BoundaryResult(input, org.llm4s.agent.graph.StateUpdate.update(Counting.turns, n + 1))
+      }
+  }
+  private object Counting {
+    val turns: org.llm4s.agent.graph.StateKey[Int, Int] =
+      org.llm4s.agent.graph.StateKey.replace[Int]("counting-turns", 0)
+  }
+
+  "A handoff target's beforeAgent" should "commit the state it writes at the handoff with the handoff (#3312)" in {
+    val counting = new Counting
+    val agent = built(
+      Agent
+        .builder("triage", ScriptedLLMClient.of(handoffTo("specialist")))
+        .withHandoffs(
+          Handoff.to("specialist", Agent.builder("specialist", answers("one", "two")).withMiddleware(counting))
+        )
+    )
+    val first = agent.run("q1").value
+    first.answer shouldBe Some("one")
+    // the second turn starts with the specialist: its hook sees what it wrote at the handoff
+    agent.continueConversation(first, "q2").value.answer shouldBe Some("two")
+    import scala.jdk.CollectionConverters._
+    counting.seen.asScala.toVector shouldBe Vector(0, 1)
+  }
+
+  it should "have the state it wrote restored when an output Block retracts the turn (#3312)" in {
+    val counting = new Counting
+    val agent = built(
+      Agent
+        .builder("triage", ScriptedLLMClient.of(handoffTo("specialist"), handoffTo("specialist")))
+        .withOutputGuardrails(secretFree)
+        .withHandoffs(
+          Handoff.to(
+            "specialist",
+            Agent.builder("specialist", answers("a secret", "fine")).withMiddleware(counting)
+          )
+        )
+    )
+    val blocked = agent.run("q1").value
+    blocked.status shouldBe a[AgentStatus.Blocked]
+    blocked.activeAgent.value shouldBe "triage"
+    agent.continueConversation(blocked, "q2").value.answer shouldBe Some("fine")
+    import scala.jdk.CollectionConverters._
+    counting.seen.asScala.toVector shouldBe Vector(0, 0)
+  }
+
+  it should "count each token once when its own model call is checked against the budget (#3312)" in {
+    val hookClient = answers("checked")
+    val calling = new AgentMiddleware {
+      val id: MiddlewareId = MiddlewareId("calling")
+      override def beforeAgent(text: String, context: ModelContext): Result[BoundaryResult] =
+        context
+          .accounted(hookClient)
+          .complete(Conversation(Seq(UserMessage(text))), CompletionOptions())
+          .map(_ => BoundaryResult(text))
+    }
+    val agent = built(
+      Agent
+        .builder("triage", ScriptedLLMClient.of(handoffTo("specialist")))
+        .withHandoffs(
+          Handoff.to("specialist", Agent.builder("specialist", answers("never sent")).withMiddleware(calling))
+        )
+    )
+    // the handoff call used 30 of 50 tokens: the hook's call is made, not refused as if 60 were used
+    agent
+      .run(
+        org.llm4s.agent.graph.ThreadId("hook-budget-at-handoff"),
+        "hello",
+        org.llm4s.agent.graph.RunConfig().withBudgets(org.llm4s.agent.graph.RunBudgets.default.withMaxTokens(50L))
+      )
+      .value
+    hookClient.callCount shouldBe 1
+  }
+
+  it should "retract the turn, the handoff included, when it blocks at the handoff (#3312)" in {
+    val specialist = answers("never sent")
+    val refusing = new AgentMiddleware {
+      val id: MiddlewareId = MiddlewareId("refusing")
+      override def beforeAgent(text: String, context: ModelContext): Result[BoundaryResult] =
+        Left(GuardrailBlocked("Refusing", None))
+    }
+    val agent = built(
+      Agent
+        .builder("triage", ScriptedLLMClient.of(handoffTo("specialist")))
+        .withHandoffs(Handoff.to("specialist", Agent.builder("specialist", specialist).withMiddleware(refusing)))
+    )
+
+    val result = agent.run("hello").value
+
+    result.status.asInstanceOf[AgentStatus.Blocked].guardrail shouldBe "Refusing"
+    result.messages shouldBe empty
+    result.activeAgent.value shouldBe "triage"
+    specialist.callCount shouldBe 0
+  }
+
+  it should "run after the target's input guardrails, and not at all on a query they refuse (#3312)" in {
+    val log = new java.util.concurrent.CopyOnWriteArrayList[String]()
+    val agent = built(
+      Agent
+        .builder("triage", ScriptedLLMClient.of(handoffTo("specialist")))
+        .withHandoffs(
+          Handoff.to(
+            "specialist",
+            Agent
+              .builder("specialist", answers("never sent"))
+              .withInputGuardrails(rejectNo)
+              .withMiddleware(new Recording("spec", log))
+          )
+        )
+    )
+    agent.run("no thanks").value.status shouldBe a[AgentStatus.Blocked]
+    log.isEmpty shouldBe true
+  }
+
   "Boundary middleware across a handoff" should "run the root's then the target's beforeAgent, and the target's then the root's afterAgent" in {
     val log        = new java.util.concurrent.CopyOnWriteArrayList[String]()
     val root       = ScriptedLLMClient.of(handoffTo("specialist"))
@@ -478,15 +600,18 @@ class AgentGuardrailSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     )
 
     val first = agent.run("q1").value
-    // the first turn started with the root active: only the root's beforeAgent ran on the query
-    first.messages.head shouldBe UserMessage("q1+root")
+    // the first turn started with the root active: the root's beforeAgent ran on the query, and the specialist's at
+    // the handoff, before its model's first step (#3312)
+    first.messages.head shouldBe UserMessage("q1+root+spec")
+    specialist.sent.head.collect { case u: UserMessage => u.content } shouldBe Vector("q1+root+spec")
     first.answer shouldBe Some("one+spec+root")
+    import scala.jdk.CollectionConverters._
+    log.asScala.toVector.take(2) shouldBe Vector("root:before:q1", "spec:before:q1+root")
 
     log.clear()
     val second = agent.continueConversation(first, "q2").value
     second.messages.collect { case u: UserMessage => u.content }.last shouldBe "q2+root+spec"
     second.answer shouldBe Some("two+spec+root")
-    import scala.jdk.CollectionConverters._
     log.asScala.toVector shouldBe Vector(
       "root:before:q2",
       "spec:before:q2+root",

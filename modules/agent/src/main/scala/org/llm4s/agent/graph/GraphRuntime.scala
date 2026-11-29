@@ -53,8 +53,8 @@ object GraphRuntime:
   private val ChildPage: Int = 256
 
   /**
-   * How many times a commit whose outcome is unknown ([[GraphError.CommitOutcomeUnknown]]) is sent again, with its id,
-   * before the run fails with it (#3262): each attempt is bounded by the store's own bound.
+   * How many times a commit - or a run's claim (#3338) - whose outcome is unknown ([[GraphError.CommitOutcomeUnknown]])
+   * is sent again, with its id, before the run fails with it (#3262): each attempt is bounded by the store's own bound.
    */
   private[agent] val UnknownCommitRetries: Int = 2
 
@@ -1964,10 +1964,7 @@ final class GraphRuntime(
         // released on every exit, including an InterruptedException, which `Try` would not catch
         Using.resource(new AutoCloseable { def close(): Unit = release(threadId) }) { _ =>
           check
-            .flatMap { _ =>
-              val sentAt = ticker()
-              claimThread(threadId, config).map(_ -> sentAt)
-            }
+            .flatMap(_ => claimThread(threadId, config))
             .flatMap { (claim, sentAt) =>
               var heartbeat = Option.empty[Heartbeat]
               // when the claim was found lost, as a [[waitClock]] value; set before `lossSignal` completes
@@ -2092,17 +2089,38 @@ final class GraphRuntime(
    * `TenantMismatch` instead and learns nothing. A re-read that fails or throws is `ThreadBusy` naming
    * neither checkpoint nor holder: nothing unchecked is ever named. Any other failure of the store,
    * returned or thrown (non-fatally), is [[GraphError.CheckpointWriteFailed]].
+   *
+   * The request carries an id of its own ([[ClaimRequestId]]), and one whose outcome is unknown
+   * ([[GraphError.CommitOutcomeUnknown]]) is sent again with it (#3338), as an unknown commit is: the store answers a
+   * claim it granted by renewing it to `claims.ttl` from then, so the caller is not kept `ThreadBusy` by its own claim
+   * for a `ttl`. Returned with the claim is the [[ticker]] reading just before the request that granted or renewed it
+   * was sent, which the run's lease is judged from: the last attempt's, never the first's.
    */
-  private def claimThread(threadId: ThreadId, config: RunConfig): Result[RunClaim] =
-    Try(checkpointer.claim(threadId, ClaimRequest(config.runId, config.tenantId, claims.ttl))).toResult.flatten match
-      case Right(claim) =>
+  private def claimThread(threadId: ThreadId, config: RunConfig): Result[(RunClaim, Long)] =
+    val request = ClaimRequest(config.runId, config.tenantId, claims.ttl, Some(ClaimRequestId.random()))
+    def send(): Result[(RunClaim, Long)] =
+      val sentAt = ticker()
+      Try(checkpointer.claim(threadId, request)).toResult.flatten.map(_ -> sentAt)
+    @tailrec
+    def again(unknown: GraphError.CommitOutcomeUnknown, left: Int): Result[(RunClaim, Long)] =
+      if left <= 0 then Left(unknown)
+      else
+        send() match
+          case Left(next: GraphError.CommitOutcomeUnknown) => again(next, left - 1)
+          case Left(_: GraphError.StoreUnavailable)        => again(unknown, left - 1)
+          case other                                       => other
+    val sent = send() match
+      case Left(unknown: GraphError.CommitOutcomeUnknown) => again(unknown, GraphRuntime.UnknownCommitRetries)
+      case other                                          => other
+    sent match
+      case Right((claim, sentAt)) =>
         val granted = s"Run ${named(config.runId)} claimed thread '${threadId.value}' with token ${claim.token.value}"
         // an operator who labels a runtime wants to find its claims; without a label it is noise
         if claims.label.isDefined then GraphRuntime.logger.info(granted) else GraphRuntime.logger.debug(granted)
         // any claim this runtime failed to give back has lapsed and been replaced: every one older than
         // this grant, which is all of them, as the store issues each token above every earlier one
         unreleased.updateWith(threadId.value)(_.filter(_.value > claim.token.value)): Unit
-        Right(claim)
+        Right(claim -> sentAt)
       // the refusal's own checkpoint is unchecked - it may be another tenant's, and embeds its run's id -
       // so a re-read that fails or throws falls back to a ThreadBusy naming nothing
       case Left(GraphError.ThreadBusy(_, _, holder)) =>
@@ -3187,8 +3205,7 @@ final class GraphRuntime(
       fence: Option[(ThreadId, FencingToken)] = None,
       metadata: Option[ThreadMetadata] = None
     ): Result[Run[I, O]] =
-      val sentAt = ticker()
-      claimThread(threadId, config).flatMap { granted =>
+      claimThread(threadId, config).flatMap { (granted, sentAt) =>
         claim = Some(granted)
         admitting.claimed(granted.token)
         parentOrdinal = GraphRuntime.ordinal(parent)

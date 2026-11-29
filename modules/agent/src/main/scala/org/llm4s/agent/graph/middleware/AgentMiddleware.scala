@@ -376,7 +376,9 @@ trait AgentMiddleware:
    * Sees the run's input, as admitted, before anything else of the turn runs: returns it, possibly changed, with an
    * update to this middleware's `writes` that the turn's first model call sees. A `Left` blocks the turn; [[block]]
    * blocks it as an outcome, `AgentStatus.Blocked`. The query it is given is already in the turn's first checkpoint:
-   * to keep text out of the store, rewrite or refuse it in [[admit]].
+   * to keep text out of the store, rewrite or refuse it in [[admit]]. On a handoff target it also runs at the handoff
+   * (#3312), after the target's [[admit]] stages, on the turn's stored query and before the target's first model call;
+   * its update commits with the handoff, and a question it asks suspends the run with the handoff stored.
    */
   def beforeAgent(input: String, @unused context: ModelContext): Result[BoundaryResult] = Right(BoundaryResult(input))
 

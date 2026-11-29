@@ -147,7 +147,8 @@ trait Checkpointer:
   /**
    * Claims `threadId` for `request.holder`, recording `request.tenantId` with the claim, until
    * `request.ttl` from now, by the store's clock, if no other claim on it is live, and returns the claim
-   * with a new [[org.llm4s.agent.graph.FencingToken FencingToken]]. A live claim - whoever holds it, the same holder included - is
+   * with a new [[org.llm4s.agent.graph.FencingToken FencingToken]]. A live claim - whoever holds it, the same holder included, unless
+   * this is the request it was granted to, sent again (below) - is
    * `Left(GraphError.ThreadBusy(threadId, latest, holder))` with the thread's latest checkpoint id and
    * nothing changed. `holder` is `GraphError.BusyHolder.Run(holder)` only when the live claim's tenant
    * is `request.tenantId` (`None` and `Some` differ), and [[org.llm4s.agent.graph.GraphError.BusyHolder.Unnamed GraphError.BusyHolder.Unnamed]] otherwise -
@@ -156,6 +157,13 @@ trait Checkpointer:
    * [[org.llm4s.agent.graph.GraphError.BusyHolder.Lapsed GraphError.BusyHolder.Lapsed]]. A thread need not have a checkpoint to be claimed. A claim that
    * replaces an expired one nobody released names that claim's holder as [[org.llm4s.agent.graph.RunClaim.takenOverFrom RunClaim.takenOverFrom]],
    * under the same rule: only if it was of `request.tenantId`, and `None` otherwise.
+   *
+   * A request with an id ([[org.llm4s.agent.graph.ClaimRequest.id ClaimRequest.id]], #3338) is sent again when its
+   * outcome is unknown: when the thread's live claim was granted to a request with that id, of the same holder and
+   * tenant, the store extends it to `request.ttl` from now - never keeping the first grant's expiry, since the caller
+   * judges its lease from just before this request - and returns it with its token and its `takenOverFrom` as first
+   * granted. A store records the id and the named takeover with the claim to do so. A claim released, expired or
+   * replaced since is not answered so: the request is then a new one.
    */
   def claim(threadId: ThreadId, request: ClaimRequest): Result[RunClaim]
 
@@ -569,7 +577,18 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
   /** For callers that cannot use default arguments (Java, Kotlin): claims expire by the system clock. */
   def this() = this(Clock.systemUTC())
 
-  final private case class Claim(holder: String, tenantId: Option[String], token: Long, expiresAt: Instant)
+  /**
+   * A claim as stored: `requestId` is the id of the request that was granted it, and `takenOverFrom` the holder its
+   * grant named as replaced (#3338), so a request sent again is answered with the claim it was first granted.
+   */
+  final private case class Claim(
+    holder: String,
+    tenantId: Option[String],
+    token: Long,
+    expiresAt: Instant,
+    requestId: Option[String] = None,
+    takenOverFrom: Option[String] = None
+  )
 
   /** One stored checkpoint: its JSON, with the fields the store itself reads; `committedAt` by the store's clock. */
   final private case class Stored(
@@ -731,6 +750,11 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
     val current = record(threadId)
     val now     = clock.instant()
     current.claim.filter(c => now.isBefore(c.expiresAt)) match
+      // the request sent again (#3338): its claim, renewed to `ttl` from now, as first granted
+      case Some(held) if request.resends(held.requestId, held.holder, held.tenantId) =>
+        val renewed = held.copy(expiresAt = now.plusNanos(request.ttl.toNanos))
+        store(threadId, current.copy(claim = Some(renewed)))
+        Right(granted(threadId, renewed).withTakenOverFrom(renewed.takenOverFrom.map(RunId(_))))
       case Some(live) =>
         val tenant = request.tenantId.map(_.value)
         // another tenant's holder is never named
@@ -742,9 +766,11 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
         lastToken += 1
         val claim =
           Claim(request.holder.value, request.tenantId.map(_.value), lastToken, now.plusNanos(request.ttl.toNanos))
-        store(threadId, current.copy(claim = Some(claim)))
         // a claim still held here has expired: this one takes it over
-        Right(granted(threadId, claim, current.claim))
+        val grant = granted(threadId, claim, current.claim)
+        val kept  = claim.copy(requestId = request.id.map(_.value), takenOverFrom = grant.takenOverFrom.map(_.value))
+        store(threadId, current.copy(claim = Some(kept)))
+        Right(grant)
   }
 
   def renew(threadId: ThreadId, token: FencingToken, ttl: FiniteDuration): Result[RunClaim] = withLock(lock) {

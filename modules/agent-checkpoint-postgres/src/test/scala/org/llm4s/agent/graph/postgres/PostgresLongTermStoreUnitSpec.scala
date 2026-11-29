@@ -336,7 +336,7 @@ class PostgresLongTermStoreUnitSpec extends AnyFlatSpec with Matchers with Eithe
       {
         // the thread's row, claimed with token 7
         case (sql, _) if sql.startsWith(Sql.row(t)) =>
-          Vector(Vector("c1", 3L, 1L, 1L, "run", 7L, now.plusHours(1), null, null))
+          Vector(Vector("c1", 3L, 1L, 1L, "run", 7L, now.plusHours(1), null, null, null, null))
       }
     )
     val store = script.store()

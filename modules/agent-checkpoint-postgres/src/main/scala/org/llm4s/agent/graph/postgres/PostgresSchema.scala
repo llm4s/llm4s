@@ -43,6 +43,8 @@ import scala.util.Using
  *    `checkpoint_store_applied` and `checkpoint_store_fences`.
  *  - from version 9, each thread's last applied commit on its row (`last_commit_id`, `last_commit_token`,
  *    `last_commit_first_seq`, `last_commit_events`, [[addLastCommit]]), for a commit sent again (#3262).
+ *  - from version 10, the request id and named takeover of each thread's claim (`claim_request_id`,
+ *    `claim_taken_over_from`, [[addClaimRequests]]), for a claim sent again (#3338).
  *
  * Opening a store brings the schema to [[Current]] in one transaction under a transaction-scoped advisory lock on the
  * schema's name, so instances that start together migrate it once; it refuses a schema whose version is newer than
@@ -53,7 +55,7 @@ import scala.util.Using
 private[postgres] object PostgresSchema:
 
   /** The schema version this build writes. */
-  val Current: Int = 9
+  val Current: Int = 10
 
   /** A migration from the version it is keyed by to the next, given the tables' names. */
   type Step = Tables => Vector[String]
@@ -69,7 +71,21 @@ private[postgres] object PostgresSchema:
       5 -> addLongTermStore,
       6 -> addRetryAccounting,
       7 -> addStoreTenantIndex,
-      8 -> addLastCommit
+      8 -> addLastCommit,
+      9 -> addClaimRequests
+    )
+
+  /**
+   * Version 10: claims sent again (#3338). Each thread's row gains its claim's request id and the holder its grant
+   * named as taken over from (`claim_request_id`, `claim_taken_over_from`), so a claim sent again with its request's
+   * id - after a write whose outcome was unknown - is renewed and answered with the claim it was granted rather than
+   * refused as busy. A claim a version-9 schema holds has neither: a claim sent again after the upgrade is a new one.
+   */
+  private def addClaimRequests(t: Tables): Vector[String] =
+    Vector(
+      s"""ALTER TABLE ${t.threads}
+         |  ADD COLUMN claim_request_id text,
+         |  ADD COLUMN claim_taken_over_from text""".stripMargin
     )
 
   /**
