@@ -429,8 +429,9 @@ object ExaSearchTool {
 
     // The client reports a transport failure as a Left; turn it into a user-facing message.
     val responseEither: Either[String, HttpResponse] =
-      httpClient
+      SearchHttp
         .post(
+          httpClient,
           url = url,
           headers = Map(
             "Content-Type" -> "application/json",
