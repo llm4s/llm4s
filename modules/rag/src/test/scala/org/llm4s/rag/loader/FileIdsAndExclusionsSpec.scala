@@ -59,7 +59,10 @@ class FileIdsAndExclusionsSpec extends AnyFlatSpec with Matchers {
   "DirectoryLoader.withRelativeIds" should "index each file by its /-separated path below the root, after a prefix" in
     withTree("a.md", "chapter/b.md") { root =>
       ids(DirectoryLoader(root).withRelativeIds()) shouldBe List("a.md", "chapter/b.md")
-      ids(DirectoryLoader(root.resolve(".")).withRelativeIds("notes/")) shouldBe List("notes/a.md", "notes/chapter/b.md")
+      ids(DirectoryLoader(root.resolve(".")).withRelativeIds("notes/")) shouldBe List(
+        "notes/a.md",
+        "notes/chapter/b.md"
+      )
     }
 
   "DirectoryLoader's extensions" should "match ignoring case on both sides, with or without a dot" in
