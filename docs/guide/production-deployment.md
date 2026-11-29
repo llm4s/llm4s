@@ -316,7 +316,7 @@ for
               .withNamespace("admin")              // Vault Enterprise / HCP only
               .withRefreshInterval(1.minute)
           )
-  config <- Llm4sConfig.provider(ProviderName("openai-main")).flatMap(_.withApiKeyProvider(keys))
+  config <- Llm4sConfig.provider(ProviderName("openai-main"), keys)
   client <- LLMConnect.getClient(config)
 yield client
 ```
@@ -343,7 +343,7 @@ for
               .withField("apiKey")                 // a key/value secret; omit for a plain SecretString
               .withRefreshInterval(1.minute)
           )
-  config <- Llm4sConfig.provider(ProviderName("openai-main")).flatMap(_.withApiKeyProvider(keys))
+  config <- Llm4sConfig.provider(ProviderName("openai-main"), keys)
   client <- LLMConnect.getClient(config)
 yield client
 ```

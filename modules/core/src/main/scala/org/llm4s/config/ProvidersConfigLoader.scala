@@ -69,11 +69,20 @@ final private[config] case class ProviderSections(
    *  @return the validated section, or the error that names it
    */
   def validated(name: ProviderName)(using ProviderRegistry): Result[NamedProviderConfig] =
+    validated(name, None)
+
+  /**
+   * As [[validated]], the key coming from `keys` when one is given: see the `NamedProviderConfigValidator.validate`
+   * that takes it (#3106).
+   */
+  def validated(name: ProviderName, keys: Option[org.llm4s.llmconnect.auth.ApiKeyProvider])(using
+    ProviderRegistry
+  ): Result[NamedProviderConfig] =
     sections
       .get(name)
       .toRight(ConfigurationError(ProviderSections.notFoundMessage(name)))
       .flatMap(identity)
-      .flatMap(NamedProviderConfigValidator.validate(name, _, credentials))
+      .flatMap(NamedProviderConfigValidator.validate(name, _, credentials, keys))
 
   /**
    * Where each section's API key comes from, for sections whose provider requires one.

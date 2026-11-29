@@ -175,6 +175,15 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     lastBody("VersionStage").str shouldBe "AWSPENDING"
   }
 
+  it should "drop a leading byte-order mark from each credential part and sign with the clean value (#3115)" in {
+    replies.put("llm4s/bom-creds", 200 -> secretString("sk-bom-creds-key-0001"))
+    val bom = AwsCredentials("\uFEFF" + AccessKeyId, Secret("\uFEFF" + SecretAccessKey))
+      .withSessionToken(Secret(" \uFEFF" + SessionToken))
+    key(provider(settings("llm4s/bom-creds").withCredentials(bom))) shouldBe "sk-bom-creds-key-0001"
+    signatureValid shouldBe true
+    lastHeaders.get("x-amz-security-token") shouldBe Some(SessionToken)
+  }
+
   it should "ask for the credentials on every read, so expiring ones are renewed" in {
     replies.put("llm4s/renewed", 200 -> secretString("sk-renewed-key"))
     val clock = new MutableClock(Start)
@@ -470,6 +479,42 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     }
   }
 
+  it should "drop a leading byte-order mark from the key (#3109)" in {
+    replies.put("llm4s/bom", 200 -> secretString("\uFEFFsk-aws-bom-key"))
+    key(provider(settings("llm4s/bom"))) shouldBe "sk-aws-bom-key"
+  }
+
+  it should "read a BOM-prefixed JSON SecretString as JSON: refused without a field, its field used with one" in {
+    val json = "\uFEFF" + """{"apiKey":"sk-bom-json-key-value","dbPassword":"db-pass-value"}"""
+    replies.put("llm4s/bomjson", 200 -> secretString(json))
+    val e = error(provider(settings("llm4s/bomjson")))
+    e shouldBe a[ConfigurationError]
+    e.message should include("withField")
+    assertNoSecrets(e, "sk-bom-json-key-value", "db-pass-value")
+    key(provider(settings("llm4s/bomjson").withField("apiKey"))) shouldBe "sk-bom-json-key-value"
+  }
+
+  it should "refuse a key holding a control character or one above U+00FF, naming the kind, without the key (#3109)" in {
+    val cases = Seq(
+      "esc"      -> secretString("sk-esc\u001bsecret-value") -> "a control character at position 7",
+      "nul"      -> secretString("sk-nul\u0000secret-value") -> "a control character at position 7",
+      "nonascii" -> secretString("sk-caf\u017esecret-value") -> "a character above U+00FF at position 7",
+      "field" -> secretString("{\"apiKey\":\"sk-esc\\u001bsecret-value\"}") -> "a control character at position 7"
+    )
+    cases.foreach { case ((name, body), reason) =>
+      replies.put(s"llm4s/chars-$name", 200 -> body)
+      val s =
+        if name == "field" then settings(s"llm4s/chars-$name").withField("apiKey") else settings(s"llm4s/chars-$name")
+      val e = error(provider(s))
+      withClue(name) {
+        e shouldBe a[ConfigurationError]
+        e.message should include(s.location)
+        e.message should include(reason)
+        assertNoSecrets(e, "secret-value")
+      }
+    }
+  }
+
   it should "refuse unusable credentials before contacting AWS, naming the part, not its value" in {
     replies.put("llm4s/creds", 200 -> secretString("sk-never-read"))
     val cases = Seq[(() => org.llm4s.types.Result[AwsCredentials], String)](
@@ -481,6 +526,16 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
       (() => Right(AwsCredentials(AccessKeyId, null)))                           -> "secretAccessKey is blank",
       (() => Right(AwsCredentials(AccessKeyId, Secret(s"$SecretAccessKey\nx")))) -> "more than one line",
       (() => Right(credentials.withSessionToken(Secret(" "))))                   -> "sessionToken is blank",
+      (() => Right(AwsCredentials("AKIA\u0000X", Secret(SecretAccessKey)))) -> "accessKeyId holds a control character",
+      (
+        () => Right(AwsCredentials(AccessKeyId, Secret(s"ab\u0001$SecretAccessKey")))
+      ) -> "secretAccessKey holds a control character",
+      (
+        () => Right(AwsCredentials(AccessKeyId, Secret(s"$SecretAccessKey\u2028")))
+      ) -> "secretAccessKey holds a character above U+00FF",
+      (
+        () => Right(credentials.withSessionToken(Secret("tok\u0000en-value")))
+      ) -> "sessionToken holds a control character",
       (() => Right(credentials.withSessionToken(Secret(s"$SessionToken\r\nx")))) -> "sessionToken holds",
       (() => Left(ConfigurationError("no instance profile")))                    -> "no instance profile",
       (() => throw new IllegalStateException(s"leaked $SecretAccessKey"))        -> "could not be obtained"

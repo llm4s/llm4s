@@ -3,6 +3,7 @@ package org.llm4s.config
 
 import org.llm4s.annotation.Stable
 import org.llm4s.llmconnect.ProviderExchangeLogging
+import org.llm4s.llmconnect.auth.ApiKeyProvider
 import org.llm4s.llmconnect.config.*
 import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.types.Result
@@ -132,6 +133,10 @@ object Llm4sConfig {
    * instances, including multiple accounts for the same provider type.
    */
   def provider(name: ProviderName)(using ProviderRegistry): Result[ProviderConfig] = default.provider(name)
+
+  /** As `Llm4sSettings.provider(name, keys)`, for the process-wide configuration: the key comes from `keys` (#3106). */
+  def provider(name: ProviderName, keys: ApiKeyProvider)(using ProviderRegistry): Result[ProviderConfig] =
+    default.provider(name, keys)
 
   /**
    * Every section of `llm4s.providers`, each loaded or failed on its own: a section with no key available, or

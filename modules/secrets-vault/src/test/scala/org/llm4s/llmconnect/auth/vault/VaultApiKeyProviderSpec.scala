@@ -320,6 +320,30 @@ class VaultApiKeyProviderSpec extends AnyFlatSpec with Matchers with BeforeAndAf
     }
   }
 
+  it should "drop a leading byte-order mark from the key (#3109)" in {
+    replies.put("/v1/secret/data/bom", 200 -> kv2("apiKey" -> "\uFEFFsk-vault-bom-key"))
+    key(provider(settings("bom"))) shouldBe "sk-vault-bom-key"
+  }
+
+  it should "refuse a key holding a control character or one above U+00FF, naming the kind, without the key (#3109)" in {
+    val cases = Seq(
+      "esc"      -> "sk-esc\u001bsecret-value" -> "a control character at position 7",
+      "nul"      -> "sk-nul\u0000secret-value" -> "a control character at position 7",
+      "nonascii" -> "sk-caf\u017esecret-value" -> "a character above U+00FF at position 7"
+    )
+    cases.foreach { case ((name, value), reason) =>
+      replies.put(s"/v1/secret/data/chars-$name", 200 -> kv2("apiKey" -> value))
+      val error = provider(settings(s"chars-$name")).current().left.toOption.get
+      withClue(name) {
+        error shouldBe a[ConfigurationError]
+        error.message should include(s"secret/chars-$name")
+        error.message should include("field 'apiKey'")
+        error.message should include(reason)
+        assertNoSecrets(error, "secret-value")
+      }
+    }
+  }
+
   it should "report an unreachable Vault as the HTTP client's error, without the token" in {
     val closed = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
     val port   = closed.getAddress.getPort
@@ -336,16 +360,18 @@ class VaultApiKeyProviderSpec extends AnyFlatSpec with Matchers with BeforeAndAf
   it should "refuse invalid settings with a ConfigurationError naming the setting, not the token" in {
     val good = settings("llm4s/openai")
     val cases = Seq(
-      VaultSettings("vault:8200", Secret(VaultToken), "p", "f")      -> "address",
-      VaultSettings("ftp://vault", Secret(VaultToken), "p", "f")     -> "address",
-      VaultSettings(address, Secret("  "), "p", "f")                 -> "token is blank",
-      VaultSettings(address, Secret("hvs.a\nb-c-d-e-f-g"), "p", "f") -> "more than one line",
-      VaultSettings(address, Secret(VaultToken), " / ", "f")         -> "path is blank",
-      VaultSettings(address, Secret(VaultToken), "p", " ")           -> "field is blank",
-      good.withMount("/")                                            -> "mount is blank",
-      good.withNamespace(" ")                                        -> "namespace is blank",
-      good.withRefreshInterval(Duration.Zero)                        -> "refreshInterval",
-      good.withRequestTimeout(-1.second)                             -> "requestTimeout"
+      VaultSettings("vault:8200", Secret(VaultToken), "p", "f")          -> "address",
+      VaultSettings("ftp://vault", Secret(VaultToken), "p", "f")         -> "address",
+      VaultSettings(address, Secret("  "), "p", "f")                     -> "token is blank",
+      VaultSettings(address, Secret("hvs.a\nb-c-d-e-f-g"), "p", "f")     -> "more than one line",
+      VaultSettings(address, Secret("hvs.a\u0000b-c-d-e-f-g"), "p", "f") -> "token holds a control character",
+      VaultSettings(address, Secret("hvs.a\u2028b-c-d-e-f-g"), "p", "f") -> "token holds a character above U+00FF",
+      VaultSettings(address, Secret(VaultToken), " / ", "f")             -> "path is blank",
+      VaultSettings(address, Secret(VaultToken), "p", " ")               -> "field is blank",
+      good.withMount("/")                                                -> "mount is blank",
+      good.withNamespace(" ")                                            -> "namespace is blank",
+      good.withRefreshInterval(Duration.Zero)                            -> "refreshInterval",
+      good.withRequestTimeout(-1.second)                                 -> "requestTimeout"
     )
     cases.foreach { case (s, expected) =>
       val error = VaultApiKeyProvider(s).left.toOption.get
@@ -355,6 +381,16 @@ class VaultApiKeyProviderSpec extends AnyFlatSpec with Matchers with BeforeAndAf
         assertNoSecrets(error)
       }
     }
+  }
+
+  it should "drop a leading byte-order mark from the token before it is sent (#3115)" in {
+    VaultApiKeyProvider(VaultSettings(address, Secret("\uFEFF" + VaultToken), "p", "f"))
+      .map(_.close())
+      .isRight shouldBe true
+    VaultSettings
+      .validated(VaultSettings(address, Secret(" \uFEFF" + VaultToken + "\n"), "p", "f"))
+      .map(_.token.reveal) shouldBe
+      Right(VaultToken)
   }
 
   private def vaultAt(a: String): VaultSettings = VaultSettings(a, Secret(VaultToken), "p", "f")

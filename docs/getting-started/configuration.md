@@ -210,9 +210,9 @@ llm4s.providers.openai-main {
 }
 ```
 
-The file holds the key alone (surrounding whitespace is trimmed). It is read when the section is
-loaded - a missing, unreadable or empty file fails the load with a `ConfigurationError` naming the
-path - and the client checks it again before every request (one `stat`), re-reading it whenever its
+The file holds the key alone (surrounding whitespace and a leading byte-order mark are dropped). It
+is read when the section is loaded - a missing, unreadable, empty or UTF-16 file, or a key with a
+control character other than a tab or a character above U+00FF, fails the load with a `ConfigurationError` naming the path - and the client checks it again before every request (one `stat`), re-reading it whenever its
 modification time, size or identity changes. A key rewritten in place, or swapped in through a
 symbolic link as Kubernetes does, is sent from the next request on, without rebuilding the client or
 restarting the application. The INFO line names the file, never the key.
@@ -293,6 +293,10 @@ val rotating: Result[LLMClient] = for {
   client <- LLMConnect.getClient(config)
 } yield client
 ```
+
+Applied this way, the section must still resolve a key of its own when it loads. To take the key
+from the provider alone, with no `apiKey` or vendor variable set, load the section with
+`Llm4sConfig.provider(ProviderName("openai-main"), keys)` instead ([Secrets](../guide/secrets#how-a-provider-is-attached)).
 
 `ApiKeyProvider.file(path)` is the provider `apiKeyFile` sets, and `ApiKeyProvider.static(key)` one
 that never changes. A key created as an `ApiKey` is registered for redaction, so an error that echoes

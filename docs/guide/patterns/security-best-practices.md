@@ -63,7 +63,7 @@ import org.llm4s.types.ProviderModelTypes.ProviderName
 def clientWithKeysFrom(keys: ApiKeyProvider): Result[LLMClient] = for {
   registry <- Llm4sConfig.modelRegistryService()
   given ModelRegistryService = registry
-  config <- Llm4sConfig.provider(ProviderName("openai-main")).flatMap(_.withApiKeyProvider(keys))
+  config <- Llm4sConfig.provider(ProviderName("openai-main"), keys)
   client <- LLMConnect.getClient(config)
 } yield client
 ```

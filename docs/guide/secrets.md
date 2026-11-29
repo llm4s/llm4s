@@ -65,9 +65,17 @@ A config whose client cannot take one - a provider that authenticates without an
 which always succeeds, so it returns the config itself. The built-in providers that take an API key support it; the list is in
 [Rotating keys](../getting-started/configuration#rotating-keys-apikeyfile-and-apikeyprovider).
 
-The section you load must still resolve a key when it is loaded, so that it validates: a section with no key from the
-sources above fails with an error naming both places. To avoid that, build the config in code
-([Configuration in code](../getting-started/configuration-in-code)).
+To keep the section in `application.conf` and take its key from a provider, load it with
+`Llm4sConfig.provider(name, keys)` (or `Llm4sSettings.provider(name, keys)`). Its key is not resolved from the section
+or from `llm4s.credentials`, so neither needs a placeholder; `keys` is asked once at load, so a store that cannot supply
+a key fails the load with its own error, and the config's client then asks it on every request. A section that also
+sets `apiKey`, `apiKeyFile` or `auth` is refused, as is a provider that cannot take an `ApiKeyProvider`. The Vault and
+AWS examples below load their section this way.
+
+
+Loaded with `Llm4sConfig.provider(name)`, a section must still resolve a key, so that it validates: one with no key
+from the sources above fails with an error naming both places. `apiKeySources()` reports what the configuration says,
+so it does not know about a provider given in code.
 
 ## Vault
 
@@ -94,7 +102,7 @@ def vaultClient(vaultToken: String): Result[LLMClient] =
       VaultSettings("https://vault.internal:8200", Secret(vaultToken), "llm4s/openai", "apiKey")
         .withRefreshInterval(1.minute)
     )
-    config   <- Llm4sConfig.provider(ProviderName("openai-main")).flatMap(_.withApiKeyProvider(keys))
+    config   <- Llm4sConfig.provider(ProviderName("openai-main"), keys)
     registry <- Llm4sConfig.modelRegistryService()
     client <- {
       given ModelRegistryService = registry
@@ -165,7 +173,7 @@ def awsClient(): Result[LLMClient] =
     .withRefreshInterval(1.minute)
   for
     keys     <- AwsSecretsManagerApiKeyProvider(settings)
-    config   <- Llm4sConfig.provider(ProviderName("openai-main")).flatMap(_.withApiKeyProvider(keys))
+    config   <- Llm4sConfig.provider(ProviderName("openai-main"), keys)
     registry <- Llm4sConfig.modelRegistryService()
     client <- {
       given ModelRegistryService = registry
@@ -233,11 +241,11 @@ client call fails with it.
 |:----------|:------|:--------------------|
 | Store refuses the caller | `AuthenticationError` on 401 or 403, with Vault's `errors` text | `AuthenticationError` on 401, 403 or an auth error type such as `AccessDeniedException`, `ExpiredTokenException`, `InvalidSignatureException` |
 | No such secret | `NotFoundError` on 404 | `NotFoundError` on `ResourceNotFoundException` (also a missing version stage) |
-| Secret has no usable key | `ConfigurationError`: field missing, not a string, blank, not JSON, or more than one line | `ConfigurationError`: binary-only secret, no `SecretString`, field missing or blank, `SecretString` not JSON, a JSON-object `SecretString` with no `withField`, or more than one line |
+| Secret has no usable key | `ConfigurationError`: field missing, not a string, blank, not JSON, more than one line, or a control character (not a tab) or a character above U+00FF | `ConfigurationError`: binary-only secret, no `SecretString`, field missing or blank, `SecretString` not JSON, a JSON-object `SecretString` with no `withField`, more than one line, or a control character (not a tab) or a character above U+00FF |
 | Any other answer | `ServiceError` with the status | `ServiceError` with the status |
 | Store unreachable or timed out | the HTTP client's own error | the HTTP client's own error |
 
-A key is trimmed before use. Both error paths remove the token or the secret access key and session token from anything
+A key is trimmed, and a leading byte-order mark dropped, before use. Both error paths remove the token or the secret access key and session token from anything
 the store echoes back. A provider that throws instead of returning a `Left` is turned into an `AuthenticationError`
 naming the exception class.
 

@@ -2,6 +2,7 @@ package org.llm4s.llmconnect.auth.vault
 
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.ConfigurationError
+import org.llm4s.llmconnect.auth.ApiKeyProvider
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import org.llm4s.util.Redaction
@@ -138,7 +139,8 @@ object VaultSettings:
     val path                           = trimSlashes(settings.path)
     val address                        = Option(settings.address).getOrElse("").trim.stripSuffix("/")
     val uri                            = Try(new URI(address)).toOption
-    val token                          = Option(settings.token).map(_.reveal.trim).getOrElse("")
+    val token                          = Option(settings.token).map(t => ApiKeyProvider.keyText(t.reveal)).getOrElse("")
+    lazy val tokenFault                = ApiKeyProvider.keyFault(token)
     def invalid(what: String)          = Left(ConfigurationError(s"Vault settings: $what"))
     val shown                          = Redaction.url(address)
     if !uri.exists(u => Set("http", "https").contains(Option(u.getScheme).getOrElse("")) && u.getHost != null) then
@@ -152,7 +154,7 @@ object VaultSettings:
           "unencrypted: use https, or withCleartext(true) on a network you trust"
       )
     else if token.isEmpty then invalid("token is blank")
-    else if token.exists(c => c == '\n' || c == '\r') then invalid("token holds more than one line")
+    else if tokenFault.nonEmpty then invalid(s"token ${tokenFault.mkString}")
     else if mount.isEmpty then invalid("mount is blank")
     else if path.isEmpty then invalid("path is blank")
     else if Option(settings.field).forall(_.trim.isEmpty) then invalid("field is blank")

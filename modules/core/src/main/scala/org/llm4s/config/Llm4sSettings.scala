@@ -4,6 +4,7 @@ import org.llm4s.annotation.Stable
 import org.llm4s.error.ConfigurationError
 import org.llm4s.http.{ HttpClientOptions, HttpNetworkSettings, Llm4sHttpClient }
 import org.llm4s.llmconnect.ProviderExchangeLogging
+import org.llm4s.llmconnect.auth.ApiKeyProvider
 import org.llm4s.llmconnect.config.{
   ContextWindowResolver,
   EmbeddingModelConfig,
@@ -109,6 +110,25 @@ final class Llm4sSettings private[llm4s] (source: ConfigSource) {
       service  <- modelRegistryService()
       given ContextWindowResolver = ContextWindowResolver(service)
       config <- NamedProviderLoader.select(sections, name)
+    yield config
+
+  /**
+   * Loads the named provider `llm4s.providers.<name>`, its client asking `keys` for the API key on every request:
+   * a key kept in a secret store (`VaultApiKeyProvider`, `AwsSecretsManagerApiKeyProvider`) with the section in
+   * `application.conf` (#3106).
+   *
+   * The section's key is not resolved from `apiKey` or `llm4s.credentials`, so neither needs a placeholder. `keys`
+   * is asked for the key once now, so a store that cannot supply one fails the load with its own error. A section
+   * that sets `apiKey`, `apiKeyFile`, `auth` or a keyless authentication is refused, since it authenticates one
+   * way; so is a provider that cannot take an `ApiKeyProvider`, with the error `withApiKeyProvider` returns. Only
+   * that section is validated.
+   */
+  def provider(name: ProviderName, keys: ApiKeyProvider)(using ProviderRegistry): Result[ProviderConfig] =
+    for
+      sections <- ProvidersConfigLoader.loadSections(source)
+      service  <- modelRegistryService()
+      given ContextWindowResolver = ContextWindowResolver(service)
+      config <- NamedProviderLoader.select(sections, name, Some(keys))
     yield config
 
   /**
@@ -271,6 +291,9 @@ final class Llm4sSettings private[llm4s] (source: ConfigSource) {
    * account, and a billing mistake for a section meant for a second account that forgot its
    * key. The config-policy `prod` preset uses this to require explicit keys. Only sections whose
    * provider requires a key are listed; no section is validated.
+   *
+   * It reports what the configuration says: a section loaded with `provider(name, keys)` takes its key from the
+   * `ApiKeyProvider` given in code, which no configuration records, and is listed by what the file sets for it.
    */
   def apiKeySources()(using ProviderRegistry): Result[Map[ProviderName, ApiKeySource]] =
     ProvidersConfigLoader.loadSections(source).map(_.apiKeySources)

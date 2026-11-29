@@ -34,14 +34,16 @@ import scala.util.Try
  * {{{
  * for
  *   keys   <- VaultApiKeyProvider(VaultSettings(vaultAddress, Secret(vaultToken), "llm4s/openai", "apiKey"))
- *   config <- Llm4sConfig.provider(ProviderName("openai-main")).flatMap(_.withApiKeyProvider(keys))
+ *   config <- Llm4sConfig.provider(ProviderName("openai-main"), keys)
  *   client <- LLMConnect.getClient(config)
  * yield client
  * }}}
  *
  * Errors never hold the key or the Vault token: an `AuthenticationError` when Vault refuses the token (401, 403), a
  * `NotFoundError` when there is no secret at the path, a `ConfigurationError` when the secret has no usable string
- * field, a `ServiceError` for any other status, and the HTTP client's own error when Vault cannot be reached.
+ * field (a missing or blank field, more than one line, a control character other than a tab or a character above
+ * U+00FF), a `ServiceError` for any other status, and the HTTP client's own error when Vault cannot be reached. The
+ * key is trimmed and a leading byte-order mark dropped before use.
  *
  * It depends on no Vault SDK: one `GET` with llm4s's own HTTP client. Close it to close the HTTP client it created;
  * one passed to `VaultApiKeyProvider(settings, httpClient)` stays the caller's to close.
@@ -83,14 +85,13 @@ final class VaultApiKeyProvider private (
         Try(ujson.read(response.body)).toOption
           .flatMap(json => Try(dataOf(json)(settings.field)).toOption)
           .flatMap(_.strOpt)
-          .map(_.trim)
+          .map(ApiKeyProvider.keyText)
           .filter(_.nonEmpty)
           .toRight(failure(s"has no non-blank string field '${settings.field}'"))
           .flatMap { key =>
-            // A line break in a header value would be refused by the HTTP client, or split the header.
-            if key.exists(c => c == '\n' || c == '\r') then
-              Left(failure(s"field '${settings.field}' holds more than one line"))
-            else Right(ApiKey(key))
+            ApiKeyProvider.keyFault(key) match
+              case Some(reason) => Left(failure(s"field '${settings.field}' $reason"))
+              case None         => Right(ApiKey(key))
           }
       case 404 =>
         Left(NotFoundError(s"Vault has no secret at ${settings.mount}/${settings.path}", settings.location))
