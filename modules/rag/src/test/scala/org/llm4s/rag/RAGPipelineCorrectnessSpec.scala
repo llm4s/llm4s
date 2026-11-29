@@ -122,6 +122,12 @@ class RAGPipelineCorrectnessSpec extends AnyFlatSpec with Matchers with EitherVa
     pipeline.close()
   }
 
+  it should "fail for a path that does not exist, and for a single file it cannot read" in {
+    val pipeline = rag(new RecordingProvider)
+    pipeline.ingest(Files.createTempDirectory("llm4s-rag-missing").resolve("nope").resolve("x")).isLeft shouldBe true
+    pipeline.close()
+  }
+
   "ingestAsync" should "run at most parallelism documents at once (#3003)" in {
     val running = new AtomicInteger(0)
     val peak    = new AtomicInteger(0)

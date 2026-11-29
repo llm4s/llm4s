@@ -131,37 +131,44 @@ final class RAG private (
    *
    * A file is read with [[org.llm4s.rag.loader.FileLoader FileLoader]] and a directory, recursively, with
    * [[org.llm4s.rag.loader.DirectoryLoader DirectoryLoader]], so ids, recursion and failures are the loader API's
-   * (#3003): a document's id is its absolute path, so `a/readme.md` and `b/readme.md` are two documents. A file that
-   * cannot be read fails the call under `failFast`; otherwise it is skipped and logged at WARN, and the rest are
-   * ingested. A directory that cannot be listed fails the call.
+   * (#3003): a document's id is its absolute path, so `a/readme.md` and `b/readme.md` are two documents. In a directory,
+   * a file that cannot be read fails the call under `failFast`; otherwise it is skipped and logged at WARN, and the rest
+   * are ingested. A path that does not exist, a single file that cannot be read, and a directory that cannot be listed
+   * fail the call.
    *
    * @return the number of chunks indexed
    */
   def ingestPath(path: Path, metadata: Map[String, String]): Result[Int] =
     plainIngestAllowed("ingest").flatMap { _ =>
+      val isDirectory = path.toFile.isDirectory
+      // a single file is what the caller asked for: its failure is the call's, failFast or not
+      val failFast = config.loadingConfig.failFast || !isDirectory
       val loader: DocumentLoader =
-        if (path.toFile.isDirectory) DirectoryLoader(path.toFile).withMetadata(metadata)
+        if (isDirectory) DirectoryLoader(path.toFile).withMetadata(metadata)
         else FileLoader(path.toFile.getPath, metadata)
-      loader.load().foldLeft[Result[Int]](Right(0)) { (acc, result) =>
-        acc.flatMap { count =>
-          result match {
-            case LoadResult.Success(doc) =>
-              ingestDocument(doc) match {
-                case Right(added)                                 => Right(count + added)
-                case Left(error) if config.loadingConfig.failFast => Left(error)
-                case Left(error) =>
-                  RAG.logger.warn(s"ingest: skipping ${doc.id}: ${error.message}")
-                  Right(count)
-              }
-            case LoadResult.ListingFailure(_, error)                                 => Left(error)
-            case LoadResult.Failure(_, error, _, _) if config.loadingConfig.failFast => Left(error)
-            case LoadResult.Failure(source, error, _, _) =>
-              RAG.logger.warn(s"ingest: skipping $source: ${error.message}")
-              Right(count)
-            case LoadResult.Skipped(_, _) => Right(count)
+      if (!path.toFile.exists())
+        Left(org.llm4s.error.ValidationError("path", s"$path does not exist"))
+      else
+        loader.load().foldLeft[Result[Int]](Right(0)) { (acc, result) =>
+          acc.flatMap { count =>
+            result match {
+              case LoadResult.Success(doc) =>
+                ingestDocument(doc) match {
+                  case Right(added)            => Right(count + added)
+                  case Left(error) if failFast => Left(error)
+                  case Left(error) =>
+                    RAG.logger.warn(s"ingest: skipping ${doc.id}: ${error.message}")
+                    Right(count)
+                }
+              case LoadResult.ListingFailure(_, error)            => Left(error)
+              case LoadResult.Failure(_, error, _, _) if failFast => Left(error)
+              case LoadResult.Failure(source, error, _, _) =>
+                RAG.logger.warn(s"ingest: skipping $source: ${error.message}")
+                Right(count)
+              case LoadResult.Skipped(_, _) => Right(count)
+            }
           }
         }
-      }
     }
 
   /**
