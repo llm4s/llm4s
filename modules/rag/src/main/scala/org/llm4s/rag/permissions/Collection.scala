@@ -35,7 +35,7 @@ final case class Collection(
 
   /** This collection as a non-admin `auth` may see it: `queryableBy` cut to the principals of `auth` it names. */
   private[permissions] def seenBy(auth: UserAuthorization): Collection =
-    if (auth.isAdmin) this else copy(queryableBy = queryableBy.intersect(auth.principalIds))
+    if (auth.isAdmin) this else copy(queryableBy = queryableBy.intersect(auth.grantingIds))
 
   /** True if this is a root collection (no parent) */
   def isRoot: Boolean = parentPath.isEmpty
@@ -61,7 +61,7 @@ final case class Collection(
     since = "1.1.0"
   )
   def canQuery(auth: UserAuthorization): Boolean =
-    isPublic || auth.isAdmin || auth.principalIds.exists(queryableBy.contains)
+    isPublic || auth.isAdmin || auth.grantingIds.exists(queryableBy.contains)
 }
 
 /**

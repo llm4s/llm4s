@@ -304,19 +304,19 @@ object CollectionPattern {
 sealed trait Visibility {
 
   /** The `queryableBy` / `readableBy` set this is stored as: empty for `Public`, the reserved id 0 for `Nobody`. */
-  private[permissions] def principals: Set[PrincipalId]
+  private[rag] def principals: Set[PrincipalId]
 }
 
 object Visibility {
 
   /** No restriction at this level. */
   case object Public extends Visibility {
-    private[permissions] def principals: Set[PrincipalId] = Set.empty
+    private[rag] def principals: Set[PrincipalId] = Set.empty
   }
 
   /** Readable by no one but an admin. */
   case object Nobody extends Visibility {
-    private[permissions] def principals: Set[PrincipalId] = Set(PrincipalId.NobodyMarker)
+    private[rag] def principals: Set[PrincipalId] = Set(PrincipalId.NobodyMarker)
   }
 
   /**
@@ -325,7 +325,7 @@ object Visibility {
    * @param anyOf The principals; never empty (built with [[restricted]])
    */
   final case class Restricted private[Visibility] (anyOf: Set[PrincipalId]) extends Visibility {
-    private[permissions] def principals: Set[PrincipalId] = anyOf
+    private[rag] def principals: Set[PrincipalId] = anyOf
   }
 
   /**
@@ -368,25 +368,45 @@ final case class UserAuthorization(
   isAdmin: Boolean = false
 ) {
 
-  /** Get the principal IDs as a raw integer array (for SQL queries) */
-  def asArray: Array[Int] = principalIds.map(_.value).toArray
+  /**
+   * The principals that grant access: [[principalIds]] without the reserved id 0, which stores
+   * [[Visibility.Nobody]] and is no principal. `apply` refuses it, but `new PrincipalId(0)` can still be built, so every
+   * permission check and SQL binding reads this, and a 0 held anyway can never open a `Nobody` collection (#3350).
+   */
+  private[rag] def grantingIds: Set[PrincipalId] = principalIds - PrincipalId.NobodyMarker
 
-  /** Get the principal IDs as a sequence (for SQL binding) */
-  def asSeq: Seq[Int] = principalIds.map(_.value).toSeq
+  /** Get the principal IDs as a raw integer array (for SQL queries); never the reserved id 0 */
+  def asArray: Array[Int] = grantingIds.map(_.value).toArray
 
-  /** Check if this authorization includes a specific principal */
-  def includes(principalId: PrincipalId): Boolean = principalIds.contains(principalId)
+  /** Get the principal IDs as a sequence (for SQL binding); never the reserved id 0 */
+  def asSeq: Seq[Int] = grantingIds.map(_.value).toSeq
 
-  /** Add a principal to this authorization */
+  /** Check if this authorization includes a specific principal; never the reserved id 0 */
+  def includes(principalId: PrincipalId): Boolean = grantingIds.contains(principalId)
+
+  /** Add a principal to this authorization; the reserved id 0 throws, as in [[UserAuthorization.apply]] */
   def withPrincipal(principalId: PrincipalId): UserAuthorization =
-    copy(principalIds = principalIds + principalId)
+    UserAuthorization(principalIds + principalId, isAdmin)
 
-  /** Add multiple principals to this authorization */
+  /** Add multiple principals to this authorization; the reserved id 0 throws, as in [[UserAuthorization.apply]] */
   def withPrincipals(ids: Set[PrincipalId]): UserAuthorization =
-    copy(principalIds = principalIds ++ ids)
+    UserAuthorization(principalIds ++ ids, isAdmin)
 }
 
 object UserAuthorization {
+
+  /**
+   * An authorization for `principalIds`.
+   *
+   * @throws IllegalArgumentException when `principalIds` holds the reserved id 0, which is no principal (#3350)
+   */
+  def apply(principalIds: Set[PrincipalId], isAdmin: Boolean = false): UserAuthorization = {
+    require(
+      !principalIds.contains(PrincipalId.NobodyMarker),
+      "an authorization cannot hold the reserved principal id 0"
+    )
+    new UserAuthorization(principalIds, isAdmin)
+  }
 
   /** Anonymous user with no permissions */
   val Anonymous: UserAuthorization = UserAuthorization(Set.empty)

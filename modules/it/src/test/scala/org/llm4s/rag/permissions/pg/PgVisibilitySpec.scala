@@ -82,6 +82,10 @@ class PgVisibilitySpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll 
     hits(member, vault) shouldBe empty
     hits(UserAuthorization.Anonymous, vault) shouldBe empty
     hits(UserAuthorization.Admin, vault) shouldBe Seq("secret")
+    // an authorization built around apply with the reserved id 0 still opens nothing: the SQL never binds it
+    val forged = new UserAuthorization(Set(PrincipalId.NobodyMarker))
+    hits(forged, vault) shouldBe empty
+    index().collections.findAccessible(forged, CollectionPattern.Exact(vault)) shouldBe Right(Seq.empty)
     index().collections.canQuery(vault, member) shouldBe Right(false)
     index().collections.effectiveAccess(vault) shouldBe Right(EffectiveAccess.Nobody)
     index().collections.get(vault).map(_.map(_.visibility)) shouldBe Right(Some(Visibility.Nobody))

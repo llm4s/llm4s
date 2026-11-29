@@ -54,7 +54,7 @@ object EffectiveAccess {
    */
   final case class Restricted private[permissions] (levels: Seq[Level]) extends EffectiveAccess {
     def permits(auth: UserAuthorization): Boolean =
-      auth.isAdmin || levels.forall(level => auth.principalIds.exists(level.anyOf.contains))
+      auth.isAdmin || levels.forall(level => auth.grantingIds.exists(level.anyOf.contains))
   }
 
   /**

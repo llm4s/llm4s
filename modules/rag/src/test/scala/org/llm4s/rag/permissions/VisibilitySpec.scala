@@ -59,6 +59,16 @@ class VisibilitySpec extends AnyFlatSpec with Matchers {
     access.permits(UserAuthorization.Admin) shouldBe true
   }
 
+  "An authorization holding the reserved id 0" should "be refused by apply, and open nothing when built with new" in {
+    an[IllegalArgumentException] should be thrownBy UserAuthorization(Set(PrincipalId.NobodyMarker))
+    an[IllegalArgumentException] should be thrownBy hrUser.withPrincipal(PrincipalId.NobodyMarker)
+    val forged = new UserAuthorization(Set(PrincipalId.NobodyMarker, hr))
+    forged.asSeq shouldBe Seq(hr.value)
+    forged.includes(PrincipalId.NobodyMarker) shouldBe false
+    EffectiveAccess.of(Seq(coll(9, "x", Visibility.Nobody))).permits(forged) shouldBe false
+    store.get(path("vault"), forged) shouldBe Right(None)
+  }
+
   "CollectionStore.get(path, auth)" should "answer a hidden collection as a missing one, and show only the caller's principals" in {
     store.get(path("vault"), hrUser) shouldBe Right(None)
     store.get(path("missing"), hrUser) shouldBe Right(None)
