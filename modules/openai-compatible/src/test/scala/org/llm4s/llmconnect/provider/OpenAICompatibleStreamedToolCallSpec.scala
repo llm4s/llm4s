@@ -143,7 +143,8 @@ class OpenAICompatibleStreamedToolCallSpec extends AnyFlatSpec with Matchers wit
     val state = new OpenAICompatibleClient.StreamToolCalls
     client.parseStreamingChunks(ujson.read(first(0, "c", "f", "")), state)
     client.parseStreamingChunks(ujson.read(more(0, "{}")), state).flatMap(_.toolCallDelta).map(_.id) shouldBe Seq("c")
-    // A fresh stream knows nothing of `c`.
-    client.parseStreamingChunks(ujson.read(more(0, "{}"))).flatMap(_.toolCallDelta).map(_.id) shouldBe Seq("")
+    // A fresh stream knows nothing of `c`: the call gets the id its index stands for (#3130)
+    client.parseStreamingChunks(ujson.read(more(0, "{}"))).flatMap(_.toolCallDelta).map(_.id) shouldBe
+      Seq(ToolCallId("call_0"))
   }
 }

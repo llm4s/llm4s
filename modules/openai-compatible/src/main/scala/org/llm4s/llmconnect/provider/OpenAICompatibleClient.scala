@@ -11,7 +11,6 @@ import org.llm4s.error.{
   ContentFilteredError,
   LLMError,
   NetworkError,
-  ServiceError,
   TroubleshootingLinks,
   ValidationError,
   ValidationUnsupportedError
@@ -108,6 +107,12 @@ class OpenAICompatibleClient private[provider] (
   OpenAICompatibleClient
     .blankStaticKey(settings)
     .foreach(message => throw new IllegalArgumentException(message))
+
+  // A key sent over plain http to a host that is not loopback travels in clear: warned once, not refused, since a
+  // model server on a private network often runs without TLS (#3131).
+  OpenAICompatibleClient
+    .clearTextKey(settings)
+    .foreach(message => org.slf4j.LoggerFactory.getLogger(classOf[OpenAICompatibleClient]).warn(message))
 
   // A configured credential header and the exchange's client id are scrubbed from any error built from a reply.
   OpenAICompatibleClient.registerCredentials(settings, dialect.headers)
@@ -284,8 +289,7 @@ class OpenAICompatibleClient private[provider] (
                   chunks.foreach { chunk =>
                     chunk.finishReason.foreach { reason =>
                       ended = true
-                      if (reason == FinishReason.Other("error"))
-                        failure = Some(ServiceError(502, provider, "the stream ended with finish_reason 'error'"))
+                      ChatCompletionsFinishReason.failed(provider, Some(reason)).foreach(e => failure = Some(e))
                     }
                     textLength += chunk.contentDelta.map(_.length).getOrElse(0)
                     accumulator.addChunk(chunk)
@@ -300,7 +304,11 @@ class OpenAICompatibleClient private[provider] (
     // non-streaming `complete` also reports them as `Completion.toolCalls`, so this does too.
     val opaqueThinking = dialect.decodeThinkingDetails(details.result())
     val unfinished = Option.when(!ended)(
-      NetworkError("stream ended without a finish_reason or [DONE]; the reply is incomplete", None, endpoint)
+      NetworkError(
+        "stream ended without a finish_reason or [DONE]; the reply is incomplete",
+        None,
+        HttpFailures.safeEndpoint(endpoint)
+      )
     )
     failure
       .orElse(filtered.map(_.withUsage(usage)))
@@ -448,10 +456,14 @@ class OpenAICompatibleClient private[provider] (
    * sent once, its values comma-joined in order, which HTTP defines as equivalent (RFC 9110
    * section 5.3). Scoped to the provider package so specs can inspect them.
    */
-  private[provider] def requestHeaders(token: Option[String]): Map[String, String] =
-    Map("Content-Type" -> "application/json") ++
-      token.map(t => "Authorization" -> s"Bearer $t") ++
-      OpenAICompatibleClient.combineRepeated(dialect.headers)
+  private[provider] def requestHeaders(token: Option[String]): Map[String, String] = {
+    // header names are case-insensitive: with a bearer to send, a configured `authorization` in any case is left out
+    // rather than sent beside it as a second value (#3131)
+    val configured = OpenAICompatibleClient
+      .combineRepeated(dialect.headers)
+      .filterNot((name, _) => token.isDefined && name.equalsIgnoreCase("Authorization"))
+    Map("Content-Type" -> "application/json") ++ token.map(t => "Authorization" -> s"Bearer $t") ++ configured
+  }
 
   /**
    * Sends with the current token; when the credential is dynamic and the reply is a 401, reports the
@@ -595,6 +607,8 @@ class OpenAICompatibleClient private[provider] (
   private def filteredReply(c: Completion): Result[Completion] =
     ChatCompletionsFinishReason
       .filtered(provider, Some(c.finishReason), c.content.length, c.usage)
+      // a reply the server failed partway is an error, as the same finish fails a stream (#3130)
+      .orElse(ChatCompletionsFinishReason.failed(provider, Some(c.finishReason)))
       .toLeft(c)
 
   /**
@@ -629,8 +643,9 @@ class OpenAICompatibleClient private[provider] (
     toolCalls: Seq[ToolCall],
     finishReason: FinishReason
   ): Completion = {
-    val content      = message.obj.get("content").flatMap(dialect.decodeContent)
-    val usage        = json.obj.get("usage").flatMap(parseUsage)
+    val content = message.obj.get("content").flatMap(dialect.decodeContent)
+    // a malformed usage report (`"usage": {}`) is dropped, as on a stream, not a failure of a delivered answer (#3130)
+    val usage        = json.obj.get("usage").flatMap(u => Try(parseUsage(u)).toOption.flatten)
     val thinkingText = dialect.thinking(message).orElse(dialect.thinking(choice)).filter(_.nonEmpty)
     val thinking =
       thinkingText.map(ThinkingBlock.Text(_)).toSeq ++
@@ -704,7 +719,7 @@ class OpenAICompatibleClient private[provider] (
         completionTokens = answer,
         totalTokens = u.get("total_tokens").flatMap(_.numOpt).map(_.toInt).getOrElse(prompt + completion),
         thinkingTokens = reasoning
-      )
+      ).withCachedTokens(OpenAICompatibleClient.cachedTokens(u))
     }
 
   /**
@@ -918,6 +933,20 @@ object OpenAICompatibleClient {
   }
 
   /**
+   * The warning for a [[Credential.Static]] or [[Credential.Rotating]] key sent to a plain-`http` `baseUrl` whose
+   * host is not loopback, where it travels in clear (#3131); `None` otherwise.
+   */
+  private[provider] def clearTextKey(settings: Settings): Option[String] =
+    settings.credential match
+      case Credential.Static(_) | Credential.Rotating(_)
+          if TokenExchange.requireSecureUrl(settings.baseUrl.asUrl, "baseUrl", "the API key").isLeft =>
+        Some(
+          s"${settings.displayName}: the API key is sent in clear to ${HttpFailures.safeEndpoint(settings.baseUrl.asUrl)}" +
+            " over plain http; use an https baseUrl unless this host is on a network you trust"
+        )
+      case _ => None
+
+  /**
    * Why `settings` may not carry its credential, if it is a [[Credential.Static]] whose key is blank:
    * it would be sent as `Authorization: Bearer `. A server that needs no key takes [[Credential.Anonymous]].
    */
@@ -955,6 +984,21 @@ object OpenAICompatibleClient {
   val StreamTimeout: FiniteDuration = 5.minutes
 
   /**
+   * The prompt tokens a usage object says were read from the provider's cache: OpenAI's
+   * `prompt_tokens_details.cached_tokens` (OpenRouter, xAI, Groq, vLLM), else DeepSeek's `prompt_cache_hit_tokens`
+   * (#3130). `None` when it names neither, so `CostEstimator` bills every prompt token at the input rate.
+   */
+  private[provider] def cachedTokens(usage: collection.Map[String, ujson.Value]): Option[Int] =
+    usage
+      .get("prompt_tokens_details")
+      .flatMap(_.objOpt)
+      .flatMap(_.get("cached_tokens"))
+      .flatMap(_.numOpt)
+      .orElse(usage.get("prompt_cache_hit_tokens").flatMap(_.numOpt))
+      .filter(n => n >= 0 && n <= Int.MaxValue)
+      .map(_.toInt)
+
+  /**
    * The tool calls seen so far in one stream, by their `index`.
    *
    * A streamed tool call is split across deltas: the first carries its `id`, `name` and the
@@ -971,8 +1015,11 @@ object OpenAICompatibleClient {
     /** The id and name for a call at `index`, recording what this delta supplies. */
     private[provider] def resolve(index: Int, id: Option[String], name: Option[String]): (String, String) = {
       val (knownId, knownName) = byIndex.getOrElse(index, ("", ""))
-      val resolved             = (id.getOrElse(knownId), name.getOrElse(knownName))
-      if (resolved._1.nonEmpty) byIndex(index) = resolved
+      // a server that sends no id at all (older llama.cpp builds) gets a stable one per index, so the call is not
+      // dropped by StreamingAccumulator, which skips a chunk with no id (#3130)
+      val resolved =
+        (id.orElse(Option.when(knownId.nonEmpty)(knownId)).getOrElse(s"call_$index"), name.getOrElse(knownName))
+      byIndex(index) = resolved
       resolved
     }
   }
@@ -1051,7 +1098,8 @@ object OpenAICompatibleClient {
     def withNetwork(network: HttpNetworkSettings): Settings     = copy(network = network)
 
     override def toString: String =
-      s"Settings(providerName=$providerName, displayName=$displayName, model=$model, baseUrl=$baseUrl, " +
+      s"Settings(providerName=$providerName, displayName=$displayName, model=$model, " +
+        s"baseUrl=${HttpFailures.safeEndpoint(baseUrl.asUrl)}, " +
         s"credential=$credential, contextWindow=$contextWindow, reserveCompletion=$reserveCompletion)"
   }
 

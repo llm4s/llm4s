@@ -112,9 +112,11 @@ private[llm4s] object ZaiDialect extends OpenAICompatibleDialect:
     ujson.Arr(ujson.Obj("type" -> "text", "text" -> ujson.Str(text)))
 
   override def decodeContent(content: ujson.Value): Option[String] =
-    content.strOpt.orElse(
-      content.arrOpt.flatMap(_.headOption).flatMap(_.objOpt).flatMap(_.get("text")).flatMap(_.strOpt)
-    )
+    // every text part, joined, as Mistral's are (#3130): the first alone dropped the rest of the answer
+    content.strOpt.orElse(content.arrOpt.flatMap { parts =>
+      val text = parts.iterator.flatMap(_.objOpt).flatMap(_.get("text")).flatMap(_.strOpt).mkString
+      Option.when(text.nonEmpty)(text)
+    })
 
   override def thinking(obj: ujson.Value): Option[String] =
     OpenAICompatibleDialect.firstString(obj, "reasoning_content").filter(_.nonEmpty)
@@ -197,8 +199,15 @@ private[llm4s] object ZaiDialect extends OpenAICompatibleDialect:
         if (off) {
           mergeThinking(body, "type", ujson.Str("disabled"))
           EffortMapping.overriddenByOff(options, "thinking disabled")
-        } else Nil // a level this family is not sent is not reported yet: a follow-up under RFC 0008
-      case ZaiDialect.Family.Unknown => Nil
+        } else
+          // a level this family is not sent is reported (#3131)
+          options.reasoning.toList.map(_ =>
+            RequestAdjustment.Dropped(RequestOption.Reasoning, s"Z.ai documents no reasoning effort for $model")
+          )
+      case ZaiDialect.Family.Unknown =>
+        options.reasoning.toList.map(_ =>
+          RequestAdjustment.Dropped(RequestOption.Reasoning, s"Z.ai documents no reasoning setting for $model")
+        )
     }
     val thinkingReport = (options.thinking, family) match {
       case (Some(Thinking.Off), f) if f != ZaiDialect.Family.Unknown => Nil
