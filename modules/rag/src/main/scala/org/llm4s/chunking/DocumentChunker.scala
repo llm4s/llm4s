@@ -152,9 +152,11 @@ object DocumentChunk {
  * user input should call `ChunkingUtils.chunkTextValidated`, which reports them as a `Left` (#1318, item 4).
  *
  * @param targetSize Target chunk size in characters (soft limit)
- * @param maxSize Maximum chunk size: a longer sentence or section is force-split at whitespace or line breaks. A single
- *                word longer than `maxSize` is kept whole, so its chunk can exceed it; [[SimpleChunker]] uses
- *                `targetSize` only. Sizes are UTF-16 units, and no chunker cuts inside a surrogate pair (#1711).
+ * @param maxSize Maximum chunk size: a longer sentence or section is force-split at whitespace or line breaks, and a
+ *                single word longer than it is cut at it (#3009, #3010), so the sentence, Markdown and semantic
+ *                chunkers never emit a chunk over `maxSize` (the sentence chunker's overlap is budgeted inside it);
+ *                [[SimpleChunker]] uses `targetSize` only. Sizes are UTF-16 units, and no chunker cuts inside a
+ *                surrogate pair (#1711): a limit smaller than one pair keeps the pair whole.
  * @param overlap Characters to overlap between chunks
  * @param minChunkSize Minimum size for a chunk (smaller chunks are merged)
  * @param preserveCodeBlocks Keep code blocks intact if possible
