@@ -119,8 +119,8 @@ object EffectKey:
   /** The scope of every effect key of thread `threadId`. */
   private[graph] def scopeOf(threadId: ThreadId): String = KeyDigest.of(Seq("llm4s-effect-scope-v1", threadId.value))
 
-  /** A key read back from a stored record. */
-  private[graph] def stored(value: String, operation: String, scope: String): EffectKey =
+  /** A key read back from a stored record; also a key rotation's own, of a scope of its own (#3325). */
+  private[agent] def stored(value: String, operation: String, scope: String): EffectKey =
     new EffectKey(value, operation, scope)
 
 /** How a target lets the harness replay an effect on it; every external target declares one (design §4.24). */

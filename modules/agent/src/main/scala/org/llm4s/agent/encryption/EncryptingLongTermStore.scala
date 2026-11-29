@@ -44,6 +44,10 @@ import upickle.default.ReadWriter
  * to `inner`. The item being changed is opened before the change is asked, so an item that cannot be opened cannot
  * be overwritten or deleted through this store, only through `inner`.
  *
+ * '''Key rotation''' (#3325): [[scanKeys]] counts what each namespace holds under each key, and [[rewrap]] re-seals
+ * its items under the current key, so a retired key can be dropped once every namespace scans clean and
+ * [[EncryptionSettings.plaintextReads]] turned off once none holds a plaintext item.
+ *
  * '''Limits.''' [[limits]] are in the caller's terms - bytes of what was written, as `inner` counts them
  * unencrypted - and are checked here, in the transaction, with the store's own messages: they are the largest that
  * always fit `inner`'s once sealed, so `inner` never refuses first. To offer exactly some limits, open `inner` with
@@ -142,6 +146,65 @@ final class EncryptingLongTermStore private (
       val total  = others.iterator.map(entry => written(entry.key, entry.item.value)).sum + item
       LongTermStore.within(key, limits, Some(item), others.size + 1L, total)
     }
+
+  /**
+   * What `ns` holds, by key (#3325): how many of its items are sealed under each key id, and how many are stored in
+   * plain, read without opening any. A store lists no namespaces, so scan each one your application uses. An item
+   * whose envelope this build cannot read fails the scan, which cannot vouch for its key.
+   *
+   * Not counted: the outcomes the store records with each change, sealed under the key current when the change ran,
+   * which it keeps until C4's guard forgets the thread's applied keys. A key dropped while an outcome still uses it
+   * makes a replay of that change fail ([[EncryptionError.UnknownKey]]); drop a key once no thread that wrote with it
+   * can still be replayed, as for the checkpointer's outcomes.
+   */
+  def scanKeys(ns: Namespace): Result[KeyInventory] =
+    inner.list(ns, "", Int.MaxValue).flatMap { listing =>
+      listing.items.foldLeft[Result[KeyInventory]](Right(KeyInventory.empty)) { (done, entry) =>
+        done.flatMap { inventory =>
+          PayloadCipher.sealedUnder(entry.item.value) match
+            case None               => Right(inventory ++ KeyInventory(Map.empty, 1L))
+            case Some(Right(keyId)) => Right(inventory ++ KeyInventory(Map(keyId -> 1L), 0L))
+            // an envelope this build cannot read: opening it names the item and why
+            case Some(Left(())) =>
+              cipher(ns).open(PayloadCipher.item(entry.key), entry.item.value).flatMap(_ => Right(inventory))
+        }
+      }
+    }
+
+  /**
+   * Re-seals, under the tenant's current key, at most `maxItems` items of `ns` that are sealed under another key or
+   * stored in plain (#3325), and answers how many such items are left: call it again until it answers 0. Each item is
+   * rewritten through [[modify]], in `inner`'s transaction, so a change landing meanwhile is not lost, and with a key
+   * of its own whose record is forgotten at once; so a rewrap is safe to run while runs write, and to run again. A
+   * rewritten item's `updated` time becomes the rewrap's. An item that cannot be opened fails the call, leaving the
+   * items rewritten before it rewritten. Then [[scanKeys]] counts nothing under a retired key.
+   */
+  def rewrap(ns: Namespace, maxItems: Int = 100): Result[Int] =
+    for
+      _ <- Either.cond(
+        maxItems >= 1,
+        (),
+        org.llm4s.error.ValidationError("maxItems", s"must be at least 1, was $maxItems")
+      )
+      current <- keys.current(ns.tenant)
+      listing <- inner.list(ns, "", Int.MaxValue)
+      stale = listing.items.filterNot(e => PayloadCipher.sealedUnder(e.item.value).contains(Right(current.id)))
+      _ <- traverse(stale.take(maxItems))(entry => resealed(ns, entry.key))
+    yield math.max(0, stale.size - maxItems)
+
+  /** The item at `key` written again as it is, so [[modify]] seals it under the current key. */
+  private def resealed(ns: Namespace, key: String): Result[Unit] =
+    val scope  = s"llm4s-rewrap-${java.util.UUID.randomUUID()}"
+    val effect = org.llm4s.agent.graph.EffectKey.stored(scope, "llm4s.encryption.rewrap", scope)
+    val token  = FencingToken(1L)
+    for
+      _ <- modify[Boolean](ns, key, effect, token) { view =>
+        Right(
+          view.current.fold[StoreChange[Boolean]](StoreChange.Keep(false))(item => StoreChange.Put(item.value, true))
+        )
+      }
+      _ <- inner.forget(effect, token)
+    yield ()
 
   /** Passed to the store unchanged: an applied key and a token are stored in plain. */
   def forget(key: EffectKey, token: FencingToken): Result[Unit] = inner.forget(key, token)
