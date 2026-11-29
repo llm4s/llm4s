@@ -2127,10 +2127,11 @@ jobs:
   # Everything built outside sbt against the library as published to local Maven, in one job with one `publishM2`
   # (it used to be three jobs, Kotlin API, Quarkus extension and Micronaut and Helidon samples, each publishing the whole
   # library first): the Kotlin coroutine API and its Maven Central publication, the Java, Maven, BOM, doctor and REPL
-  # consumers, the Quarkus extension and its sample (#2280), and the Micronaut and Helidon samples (#2281). Each
-  # consumer is its own named step that runs once the publish has succeeded, whatever the steps before it did
+  # consumers, the Quarkus extension and its sample (#2280), and the Micronaut, Helidon and Jakarta EE samples (#2281).
+  # Each consumer is its own named step that runs once the publish has succeeded, whatever the steps before it did
   # (`!cancelled() && steps.publish.outcome == 'success'`), so one consumer's failure does not hide another's. The
-  # Quarkus extension and the samples' tests run against stub servers or FakeLlmClient: no model, no key, no Docker.
+  # Quarkus extension and the samples' tests run against stub servers or FakeLlmClient: no model, no key, no Docker; the
+  # Jakarta EE sample's integration tests also download Open Liberty from Maven Central and run on it.
   consumers:
     name: Kotlin, Java and framework consumers
     needs: [changes]
@@ -2170,7 +2171,7 @@ jobs:
           kind: consumers
           mode: restore
 
-      - name: Check the Micronaut and Helidon guides' snippets are the samples'
+      - name: Check the Micronaut, Helidon and Jakarta EE guides' snippets are the samples'
         run: scripts/check-framework-guide-snippets.sh
 
       - name: Publish the library modules to local Maven
@@ -2300,6 +2301,25 @@ jobs:
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
         working-directory: modules/samples/helidon-java
         run: gradle build
+
+      # The Jakarta EE sample (docs/guide/jakarta-ee.md): its unit tests use FakeLlmClient, and its integration tests
+      # (the `it` profile) deploy it on Open Liberty, which Maven downloads and starts, with the client calling a stub
+      # Ollama server the tests start (#2281).
+      - name: Build and test the Jakarta EE sample on Open Liberty
+        id: jakartaee
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        working-directory: modules/samples/jakarta-ee-java
+        run: mvn -B --no-transfer-progress verify -Pit
+
+      # Open Liberty writes why it could not start the application to its own logs, not to the build's output.
+      - name: Upload the Open Liberty logs
+        if: ${{ !cancelled() && steps.jakartaee.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jakarta-ee-liberty-logs
+          path: modules/samples/jakarta-ee-java/target/liberty/wlp/usr/servers/defaultServer/logs/
+          retention-days: 7
+          if-no-files-found: ignore
 
       # Last of the builds: scala-cli-setup installs a JVM of its own and points JAVA_HOME at it, so the Maven and Gradle
       # builds above would compile against that JVM ("release version 21 not supported") if they came after it.
