@@ -38,4 +38,31 @@ class ProgramSearchLoaderSpec extends AnyFlatSpec with Matchers {
     val host = ProgramSearchLoader.host()
     host.path.isDefined shouldBe ConfigFactory.load().hasPath("llm4s.process.path")
   }
+
+  it should "bind the Windows spellings Path and SystemRoot, which Typesafe Config's copy of the environment keeps" in {
+    // core's own process block, resolved against an environment as Windows names it: `Path`, not `PATH`
+    val process = ConfigFactory
+      .parseResources(getClass.getClassLoader, "reference.conf")
+      .withOnlyPath("llm4s.process")
+    def resolved(env: Map[String, String]) =
+      ProgramSearchLoader.fromConfig(
+        process
+          .withFallback(ConfigFactory.parseMap(scala.jdk.CollectionConverters.MapHasAsJava(env).asJava))
+          .withFallback(ConfigFactory.parseString("os.name = \"Windows Server 2022\""))
+          .resolve(com.typesafe.config.ConfigResolveOptions.noSystem())
+      )
+    val windows =
+      resolved(Map("Path" -> "C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\cmd", "SystemRoot" -> "D:\\Win"))
+    windows.path shouldBe Some("C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\cmd")
+    // read as bound (on a POSIX host `D:\\Win` is not absolute, so the search itself falls back to C:\\Windows)
+    process
+      .withFallback(
+        ConfigFactory.parseMap(scala.jdk.CollectionConverters.MapHasAsJava(Map("SystemRoot" -> "D:\\Win")).asJava)
+      )
+      .resolve(com.typesafe.config.ConfigResolveOptions.noSystem())
+      .getString("llm4s.process.systemRoot") shouldBe "D:\\Win"
+    // a POSIX host's PATH, and PATH over any other spelling when both are there
+    resolved(Map("PATH" -> "/usr/bin")).path shouldBe Some("/usr/bin")
+    resolved(Map("Path" -> "a", "PATH" -> "/usr/bin")).path shouldBe Some("/usr/bin")
+  }
 }

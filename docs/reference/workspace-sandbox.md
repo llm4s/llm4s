@@ -142,6 +142,7 @@ use `WorkspaceSandboxConfig.fromProfileName`.
 | `allowedPaths` | List[String] | If non-empty, only these paths accessible; bind commands too on Linux ([Command confinement](#command-confinement)) |
 | `networkAllowed` | Boolean | Whether commands may open network sockets (default false). Enforced on Linux by the runner's seccomp filter, and for the whole container by its firewall ([Container egress](#container-egress)) |
 | `allowedCommands` | Set[String] | Executable names `executeCommand` may run; field default `ReadOnlyCommands`; the permissive profile (the default profile) uses `ReadWriteCommands`, which adds write-capable ones (`cp`, `mv`, `rm`, `mkdir`, …). Arguments are checked too: see [Command policy](#command-policy) |
+| `trustedLaunchers` | Set[String] | Interpreters and launchers (on `NeverAllowedCommands`, such as `java`) that `allowedCommands` may name anyway; empty by default. An explicit opt-in: each runs any code it is given, so naming one means the allowlist no longer bounds what a command runs, though paths and network stay confined. Each is still a bare program name and no batch file; `WORKSPACE_EXTRA_COMMANDS` never adds one |
 
 ## Search and regex replacement bounds
 

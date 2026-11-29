@@ -109,6 +109,33 @@ class WorkspaceSearchBoundsSpec extends AnyFlatSpec with TestTimeLimit with Matc
     Files.readAllBytes(root.resolve("budget-replace.txt")) shouldBe before
   }
 
+  "modifyFile" should "refuse inserts of one large shared line past maxFileSize before it renders them (#3060)" in {
+    write("many-inserts.txt", Seq("start"))
+    val before  = Files.readAllBytes(root.resolve("many-inserts.txt"))
+    val shared  = "x" * 600000 // one string, shared by every insert: 2,000 of them would render 1.2 GB
+    val ops     = List.fill(2000)(InsertOperation(afterLine = 1, newContent = shared))
+    val started = System.nanoTime()
+    refusal(workspace().modifyFile("many-inserts.txt", ops)).code shouldBe "SIZE_LIMIT_EXCEEDED"
+    (System.nanoTime() - started).nanos should be < 10.seconds
+    Files.readAllBytes(root.resolve("many-inserts.txt")) shouldBe before
+  }
+
+  "LineLayout.renderedSizeUpTo" should "be the rendered UTF-8 size, or None once past the limit" in {
+    val lines = List("a", "é", "日本", "\uD83D\uDE00", "\uD800lone", "")
+    for (
+      layout <- Seq(
+        WorkspaceAgentInterfaceImpl.LineLayout("\n", true),
+        WorkspaceAgentInterfaceImpl.LineLayout("\r\n", false),
+        WorkspaceAgentInterfaceImpl.LineLayout("\r", true)
+      )
+    ) {
+      val size = layout.render(lines).getBytes(StandardCharsets.UTF_8).length.toLong
+      layout.renderedSizeUpTo(lines, size) shouldBe Some(size)
+      layout.renderedSizeUpTo(lines, size - 1) shouldBe None
+    }
+    WorkspaceAgentInterfaceImpl.LineLayout("\n", true).renderedSizeUpTo(Nil, 0) shouldBe Some(0L)
+  }
+
   it should "refuse a replacement that would grow the file past maxFileSize, leaving it unchanged" in {
     write("grow.txt", Seq("a" * 2000))
     val before = Files.readAllBytes(root.resolve("grow.txt"))

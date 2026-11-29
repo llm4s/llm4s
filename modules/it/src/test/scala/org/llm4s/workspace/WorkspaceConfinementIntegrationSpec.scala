@@ -96,9 +96,11 @@ class WorkspaceConfinementIntegrationSpec extends AnyFlatSpec with Matchers with
         "String cmd = new String(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(\"/proc/\" + runner.pid() + \"/cmdline\"))); " +
         "System.out.print(\"parent=\" + cmd.replace('\\0', ' ').trim() + \" signalled=\" + runner.destroy()); } }"
     )
-    // java is never an extra command (it runs any code): the whole config names it, only to have a JVM to run
+    // java runs any code, so it is on the denylist: the config names it in allowedCommands and opts in to it as a
+    // trusted launcher (#3064), only to have a JVM to run
     val config = WorkspaceSandboxConfig.Permissive.copy(
       allowedCommands = WorkspaceSandboxConfig.Permissive.allowedCommands + "java",
+      trustedLaunchers = Set("java"),
       readOnlyPaths = List("ro"),
       networkAllowed = false
     )
@@ -186,8 +188,10 @@ class WorkspaceConfinementIntegrationSpec extends AnyFlatSpec with Matchers with
   "A confined command" should "run, so the cases below fail by the kernel's refusal and not the runner's" in {
     val ws = live(workspaceA)
     val r  = runCommand(ws, "cat b")
-    r.exitCode shouldBe 0
-    r.stdout shouldBe "replacement"
+    withClue(s"cat: $r") {
+      r.exitCode shouldBe 0
+      r.stdout shouldBe "replacement"
+    }
   }
 
   it should "not delete or overwrite a file under readOnlyPaths" in {

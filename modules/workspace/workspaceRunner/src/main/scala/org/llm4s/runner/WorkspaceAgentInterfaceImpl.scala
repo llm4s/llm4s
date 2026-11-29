@@ -1025,15 +1025,21 @@ class WorkspaceAgentInterfaceImpl(
         ),
       () =>
         new WorkspaceAgentException(
-          s"File '$path' would exceed the maximum size limit ($maxFileSize bytes) after the regex replacement; " +
+          s"File '$path' would exceed the maximum size limit ($maxFileSize bytes) after its edits; " +
             "nothing was changed",
           "SIZE_LIMIT_EXCEEDED",
           None
         )
     )
-    val modifiedLines = applyOperations(lines, operations, limits)
-    val edited        = layout.render(modifiedLines).getBytes(StandardCharsets.UTF_8)
-    if (edited.length > maxFileSize) throw tooLarge(edited.length.toLong, "would exceed")
+    val modifiedLines = applyOperations(lines, operations, limits, layout)
+    // measured before it is built: an edit over the limit is refused without rendering it (#3060)
+    if (layout.renderedSizeUpTo(modifiedLines, maxFileSize.toLong).isEmpty)
+      throw new WorkspaceAgentException(
+        s"File '$path' would exceed the maximum size limit ($maxFileSize bytes); nothing was changed",
+        "SIZE_LIMIT_EXCEEDED",
+        Some(s"Size: more than $maxFileSize bytes")
+      )
+    val edited = layout.render(modifiedLines).getBytes(StandardCharsets.UTF_8)
 
     // committed atomically and in time, as a write is, and only if the file is still what was read; no change, no
     // write (#3060)
@@ -1197,10 +1203,16 @@ class WorkspaceAgentInterfaceImpl(
   private def applyOperations(
     lines: List[String],
     operations: List[FileOperation],
-    limits: WorkspaceAgentInterfaceImpl.EditLimits
+    limits: WorkspaceAgentInterfaceImpl.EditLimits,
+    layout: WorkspaceAgentInterfaceImpl.LineLayout
   ): List[String] =
     operations.foldLeft(lines) { (currentLines, operation) =>
-      operation match {
+      // content over the limit on its own is refused before it is split, and the file is measured after each
+      // operation, never built, so a run of edits stops at the limit, not after it (#3060)
+      def fits(content: String): String =
+        if (WorkspaceAgentInterfaceImpl.utf8Length(content, limits.maxChars) > limits.maxChars) throw limits.tooLarge()
+        else content
+      val next = operation match {
         case ReplaceOperation(_, startLine, endLine, newContent) =>
           val start = startLine - 1
           val end   = endLine
@@ -1214,7 +1226,7 @@ class WorkspaceAgentInterfaceImpl(
             )
           }
 
-          currentLines.take(start) ++ WorkspaceAgentInterfaceImpl.linesOf(newContent) ++ currentLines.drop(end)
+          currentLines.take(start) ++ WorkspaceAgentInterfaceImpl.linesOf(fits(newContent)) ++ currentLines.drop(end)
 
         case InsertOperation(_, afterLine, newContent) =>
           val pos = afterLine
@@ -1227,7 +1239,7 @@ class WorkspaceAgentInterfaceImpl(
             )
           }
 
-          currentLines.take(pos) ++ WorkspaceAgentInterfaceImpl.linesOf(newContent) ++ currentLines.drop(pos)
+          currentLines.take(pos) ++ WorkspaceAgentInterfaceImpl.linesOf(fits(newContent)) ++ currentLines.drop(pos)
 
         case DeleteOperation(_, startLine, endLine) =>
           val start = startLine - 1
@@ -1300,6 +1312,8 @@ class WorkspaceAgentInterfaceImpl(
             case Left(err) => throw refused(err)
           }
       }
+      if (layout.renderedSizeUpTo(next, limits.maxChars).isEmpty) throw limits.tooLarge()
+      next
     }
 
   /**
@@ -2192,6 +2206,46 @@ private[runner] object WorkspaceAgentInterfaceImpl {
   final case class LineLayout(separator: String, finalNewline: Boolean) {
     def render(lines: List[String]): String =
       if (lines.isEmpty) "" else lines.mkString(separator) + (if (finalNewline) separator else "")
+
+    /**
+     * The UTF-8 size of `render(lines)`, worked out without building it, or `None` as soon as it passes `max`: an edit
+     * is refused before it renders a file over the limit, however its lines share a large string (#3060).
+     */
+    def renderedSizeUpTo(lines: List[String], max: Long): Option[Long] = {
+      val sep   = separator.length.toLong // "\n", "\r\n" or "\r": one byte a character
+      var total = 0L
+      var rest  = lines
+      var first = true
+      while (rest.nonEmpty && total <= max) {
+        if (!first) total += sep
+        total += utf8Length(rest.head, max - total + 1)
+        first = false
+        rest = rest.tail
+      }
+      if (lines.nonEmpty && finalNewline) total += sep
+      if (total > max) None else Some(total)
+    }
+  }
+
+  /**
+   * How many bytes `s` takes in UTF-8, as `getBytes` encodes it (a lone surrogate as one `?`), counted up to `upTo`:
+   * past it, the count stops, so a long string is not measured further than the limit needs.
+   */
+  def utf8Length(s: String, upTo: Long = Long.MaxValue): Long = {
+    var total = 0L
+    var i     = 0
+    while (i < s.length && total <= upTo) {
+      val c = s.charAt(i)
+      if (c < 0x80) total += 1
+      else if (c < 0x800) total += 2
+      else if (Character.isHighSurrogate(c) && i + 1 < s.length && Character.isLowSurrogate(s.charAt(i + 1))) {
+        total += 4
+        i += 1
+      } else if (Character.isSurrogate(c)) total += 1
+      else total += 3
+      i += 1
+    }
+    total
   }
 
   object LineLayout {

@@ -25,7 +25,14 @@ import scala.concurrent.duration.*
  * @param allowedCommands      Set of bare executable names permitted by executeCommand.
  *                             Defaults to [[WorkspaceSandboxConfig.ReadOnlyCommands]].
  *                             Use [[WorkspaceSandboxConfig.ReadWriteCommands]] to also permit
- *                             write-capable commands (cp, mv, rm, mkdir, …).
+ *                             write-capable commands (cp, mv, rm, mkdir, …). Held to the checks
+ *                             `WORKSPACE_EXTRA_COMMANDS` gets (#3064): bare names, no batch file, nothing on
+ *                             [[WorkspaceSandboxConfig.NeverAllowedCommands]] unless also in `trustedLaunchers`.
+ * @param trustedLaunchers     Programs on [[WorkspaceSandboxConfig.NeverAllowedCommands]] - interpreters and launchers,
+ *                             each of which runs any code it is given - that `allowedCommands` may name anyway: an
+ *                             operator's explicit opt-in, as for a workspace that must run `java`. Naming one makes the
+ *                             allowlist no bound on what commands run; confinement (paths, network) still applies.
+ *                             Empty by default; never read from `WORKSPACE_EXTRA_COMMANDS`.
  */
 final case class WorkspaceSandboxConfig(
   limits: WorkspaceLimits = WorkspaceSandboxConfig.DefaultLimits,
@@ -36,7 +43,8 @@ final case class WorkspaceSandboxConfig(
   readOnlyPaths: List[String] = Nil,
   allowedPaths: List[String] = Nil,
   networkAllowed: Boolean = false,
-  allowedCommands: Set[String] = WorkspaceSandboxConfig.ReadOnlyCommands
+  allowedCommands: Set[String] = WorkspaceSandboxConfig.ReadOnlyCommands,
+  trustedLaunchers: Set[String] = Set.empty
 ) {
 
   /**
@@ -359,6 +367,17 @@ object WorkspaceSandboxConfig {
     NeverAllowedPrefixes.exists(key.startsWith) || DynamicLoader.matches(key)
   }
 
+  /** `names` held to every check but the denylist: bare program names, no Windows batch file. */
+  private def bareNames(names: Set[String]): Either[String, Unit] =
+    names.toSeq.sorted
+      .collectFirst {
+        case name if !CommandName.matches(name) || name.startsWith(".") || name.startsWith("-") =>
+          s"'$name' is not a bare program name"
+        case name if BatchExtensions.exists(programKey(name, windows = true).endsWith) =>
+          s"'$name' is a Windows batch file, which Windows runs through cmd.exe, so it cannot be added to the allowlist"
+      }
+      .toLeft(())
+
   private def parseCommandNames(names: String): Either[String, Set[String]] = {
     val parsed = Option(names).getOrElse("").split("[,\\s]+").toSeq.map(_.trim).filter(_.nonEmpty)
     parsed
@@ -536,7 +555,13 @@ object WorkspaceSandboxConfig {
       // `git` are allowed there under their per-program rules)
       _ <- {
         val builtIn = ReadWriteCommands
-        parseCommandNames(config.allowedCommands.filterNot(builtIn.contains).mkString(",")).map(_ => ())
+        // a trusted launcher is still a bare name, never a batch file; it is only spared the denylist
+        val trusted = config.trustedLaunchers.map(programKey(_, windows = true))
+        val checked = config.allowedCommands.filterNot(builtIn.contains)
+        parseCommandNames(checked.filterNot(n => trusted.contains(programKey(n, windows = true))).mkString(","))
+          .flatMap(_ => bareNames(checked.filter(n => trusted.contains(programKey(n, windows = true)))))
+          .flatMap(_ => bareNames(config.trustedLaunchers))
+          .map(_ => ())
       }
     } yield ()
   }
