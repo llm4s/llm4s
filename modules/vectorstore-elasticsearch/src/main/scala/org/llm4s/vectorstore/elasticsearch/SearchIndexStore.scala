@@ -302,26 +302,43 @@ final private[vectorstore] class SearchIndexStore(
   // ============================================================
 
   /**
-   * Sends `bodies` as one `_bulk` request each, in order, stopping at the first failure; only the last waits for a
-   * refresh, which makes every earlier one visible too. Chunks keep a request well under the servers' default limit
-   * (`http.max_content_length`, 100 MB) for embeddings of a few thousand dimensions (#3025).
+   * Sends `bodies` as one `_bulk` request each, in order, stopping at the first failure. Chunks keep a request well
+   * under the servers' default limit (`http.max_content_length`, 100 MB) for embeddings of a few thousand dimensions
+   * (#3025).
+   *
+   * With `refreshOnWrite`, a single request waits for a refresh (`refresh=wait_for`), as before. Several requests send
+   * no refresh parameter and are followed by one `POST /<index>/_refresh`: a `_bulk` refresh covers only the shards
+   * that request touched, so waiting on the last chunk alone could leave a shard written only by an earlier chunk
+   * unrefreshed, and an immediate read would miss its records.
    */
   private def bulkAll(operation: String, bodies: Iterator[String], tolerateNotFound: Boolean): Result[Unit] = {
-    @annotation.tailrec
-    def loop(): Result[Unit] =
-      if (!bodies.hasNext) Right(())
-      else {
-        val body = bodies.next()
-        bulk(operation, body, tolerateNotFound, last = !bodies.hasNext) match {
-          case Right(_)       => loop()
-          case left @ Left(_) => left
-        }
-      }
-    loop()
+    val first = if (bodies.hasNext) Some(bodies.next()) else None
+    first match {
+      case None                          => Right(())
+      case Some(only) if !bodies.hasNext => bulk(operation, only, tolerateNotFound, refresh = refreshParam("wait_for"))
+      case Some(head) =>
+        @annotation.tailrec
+        def loop(body: String): Result[Unit] =
+          bulk(operation, body, tolerateNotFound, refresh = "") match {
+            case Right(_) if bodies.hasNext => loop(bodies.next())
+            case Right(_)                   => refreshIndex(operation)
+            case left @ Left(_)             => left
+          }
+        loop(head)
+    }
   }
 
-  private def bulk(operation: String, body: String, tolerateNotFound: Boolean, last: Boolean): Result[Unit] = {
-    val url = s"$indexUrl/_bulk${if (last) refreshParam("wait_for") else ""}"
+  /** `POST /<index>/_refresh`, when `refreshOnWrite` is set: every shard's writes become visible. */
+  private def refreshIndex(operation: String): Result[Unit] =
+    if (!backend.refreshOnWrite) Right(())
+    else
+      httpClient
+        .post(s"$indexUrl/_refresh", headers = jsonHeaders, body = "", timeout = backend.timeout)
+        .flatMap(json(s"$operation refresh", _))
+        .map(_ => ())
+
+  private def bulk(operation: String, body: String, tolerateNotFound: Boolean, refresh: String): Result[Unit] = {
+    val url = s"$indexUrl/_bulk$refresh"
     httpClient
       .post(
         url,

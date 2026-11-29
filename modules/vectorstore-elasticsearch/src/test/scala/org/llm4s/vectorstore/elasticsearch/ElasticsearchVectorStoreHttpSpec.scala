@@ -150,20 +150,46 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     fake.requests.map(_.url).distinct shouldBe Seq(IndexUrl)
   }
 
-  it should "send a large batch in chunks of 500, only the last waiting for a refresh (#3025)" in {
+  it should "send a large batch in chunks of 500, then refresh the whole index once (#3025)" in {
     val (es, fake) = store {
-      case ("GET", IndexUrl)                                       => ok("{}")
-      case ("POST", u) if u == s"$IndexUrl/_bulk"                  => BulkOk
-      case ("POST", u) if u == s"$IndexUrl/_bulk?refresh=wait_for" => BulkOk
+      case ("GET", IndexUrl)                         => ok("{}")
+      case ("POST", u) if u == s"$IndexUrl/_bulk"    => BulkOk
+      case ("POST", u) if u == s"$IndexUrl/_refresh" => ok("""{"_shards":{"total":3,"successful":3,"failed":0}}""")
     }
     val records = (1 to 1201).map(i => VectorRecord(s"r$i", Array(i.toFloat, 0f)))
 
     es.upsertBatch(records) shouldBe Right(())
 
-    val bulks = fake.requests.filter(_.url.startsWith(s"$IndexUrl/_bulk")).toSeq
-    bulks.map(_.url) shouldBe Seq(s"$IndexUrl/_bulk", s"$IndexUrl/_bulk", s"$IndexUrl/_bulk?refresh=wait_for")
-    bulks.map(_.ndjson.size / 2) shouldBe Seq(500, 500, 201)
-    bulks.flatMap(_.ndjson.grouped(2).map(_.head("index")("_id").str)) shouldBe records.map(_.id)
+    // a _bulk refresh covers only the shards that request touched, so no chunk waits for one: one _refresh follows
+    val writes = fake.requests.filter(_.method == "POST").toSeq
+    writes.map(_.url) shouldBe
+      Seq(s"$IndexUrl/_bulk", s"$IndexUrl/_bulk", s"$IndexUrl/_bulk", s"$IndexUrl/_refresh")
+    writes.init.map(_.ndjson.size / 2) shouldBe Seq(500, 500, 201)
+    writes.init.flatMap(_.ndjson.grouped(2).map(_.head("index")("_id").str)) shouldBe records.map(_.id)
+  }
+
+  it should "send no refresh for a chunked batch when refreshOnWrite is off" in {
+    val (es, fake) = store(
+      {
+        case ("GET", IndexUrl)                      => ok("{}")
+        case ("POST", u) if u == s"$IndexUrl/_bulk" => BulkOk
+      },
+      config.withRefreshOnWrite(false)
+    )
+    es.upsertBatch((1 to 501).map(i => VectorRecord(s"r$i", Array(1f, 0f)))) shouldBe Right(())
+    es.deleteBatch((1 to 1001).map(i => s"r$i")) shouldBe Right(())
+    fake.requests.filter(_.method == "POST").map(_.url).distinct shouldBe Seq(s"$IndexUrl/_bulk")
+  }
+
+  it should "refresh the whole index once after a chunked delete" in {
+    val (es, fake) = store {
+      case ("GET", IndexUrl)                         => ok("{}")
+      case ("POST", u) if u == s"$IndexUrl/_bulk"    => BulkOk
+      case ("POST", u) if u == s"$IndexUrl/_refresh" => ok("{}")
+    }
+    es.deleteBatch((1 to 1001).map(i => s"r$i")) shouldBe Right(())
+    fake.requests.filter(_.method == "POST").map(_.url) shouldBe
+      Seq(s"$IndexUrl/_bulk", s"$IndexUrl/_bulk", s"$IndexUrl/_refresh")
   }
 
   it should "stop at the first chunk that fails" in {
