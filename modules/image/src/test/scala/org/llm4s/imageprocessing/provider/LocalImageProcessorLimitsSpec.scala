@@ -19,6 +19,7 @@ import javax.imageio.ImageIO
  * The local processor's limits (#3139): a small PNG declaring huge dimensions is refused from its header,
  * an operation that would allocate too much or nothing is a `Left`, and blur and contrast ranges are checked.
  */
+@scala.annotation.nowarn("cat=deprecation") // the bespoke vision clients are deprecated (#3155)
 class LocalImageProcessorLimitsSpec extends AnyFlatSpec with Matchers {
 
   private val processor = new LocalImageProcessor()
@@ -122,8 +123,10 @@ class LocalImageProcessorLimitsSpec extends AnyFlatSpec with Matchers {
     val big = Files.createTempFile("llm4s-limits-big-", ".png")
     try {
       Files.write(big, new Array[Byte]((BoundedImageIO.MaxUploadBytes + 1).toInt))
-      new OpenAIVisionClient(OpenAIVisionConfig(Secret("k"))).encodeImageToBase64(big.toString).isFailure shouldBe true
-      new anthropicclient.AnthropicVisionClient(AnthropicVisionConfig(Secret("k")))
+      new OpenAIVisionClient(OpenAIVisionConfig(Secret("k"), "gpt-4o"))
+        .encodeImageToBase64(big.toString)
+        .isFailure shouldBe true
+      new anthropicclient.AnthropicVisionClient(AnthropicVisionConfig(Secret("k"), "claude-sonnet-4-5"))
         .encodeImageToBase64(big.toString)
         .isFailure shouldBe true
     } finally Files.deleteIfExists(big): Unit

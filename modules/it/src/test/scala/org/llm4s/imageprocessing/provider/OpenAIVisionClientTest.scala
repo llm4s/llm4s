@@ -4,6 +4,7 @@ import org.llm4s.security.Secret
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.BeforeAndAfterEach
+import org.llm4s.it.tags.Local
 import org.llm4s.imageprocessing._
 import org.llm4s.media.MediaType
 import org.llm4s.imageprocessing.config.OpenAIVisionConfig
@@ -11,9 +12,9 @@ import java.nio.file.Files
 import java.awt.image.BufferedImage
 import java.awt.Color
 import javax.imageio.ImageIO
-import org.llm4s.it.tags.Local
 
 @Local
+@scala.annotation.nowarn("cat=deprecation") // the bespoke vision clients are deprecated (#3155)
 class OpenAIVisionClientTest extends AnyFlatSpec with Matchers with BeforeAndAfterEach {
 
   /**
@@ -33,7 +34,7 @@ class OpenAIVisionClientTest extends AnyFlatSpec with Matchers with BeforeAndAft
     config = OpenAIVisionConfig(
       apiKey = Secret("test-api-key"),
       baseUrl = UnreachableBaseUrl,
-      model = "gpt-4-vision-preview"
+      model = "gpt-4o"
     )
 
     // Create a test image

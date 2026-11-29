@@ -91,12 +91,12 @@ class ImageModelsTest extends AnyFlatSpec with Matchers {
 
   "ImageAnalysisResult" should "create with all fields" in {
     val metadata = ImageMetadata()
-    val objects  = List(DetectedObject("person", 0.9, BoundingBox(10, 10, 50, 100)))
+    val objects  = List(DetectedObject("person", Some(0.9), Some(BoundingBox(10, 10, 50, 100))))
     val emotions = List(DetectedEmotion("happy", 0.8))
 
     val result = ImageAnalysisResult(
       description = "A person in the image",
-      confidence = 0.85,
+      confidence = Some(0.85),
       tags = List("person", "portrait"),
       objects = objects,
       emotions = emotions,
@@ -105,7 +105,8 @@ class ImageModelsTest extends AnyFlatSpec with Matchers {
     )
 
     result.description shouldBe "A person in the image"
-    result.confidence shouldBe 0.85
+    result.confidence shouldBe Some(0.85)
+    result.usage shouldBe None
     result.tags shouldBe List("person", "portrait")
     result.objects shouldBe objects
     result.emotions shouldBe emotions
@@ -114,14 +115,17 @@ class ImageModelsTest extends AnyFlatSpec with Matchers {
   }
 
   "DetectedObject" should "create with bounding box" in {
-    val obj = DetectedObject("car", 0.95, BoundingBox(100, 200, 300, 150))
+    val obj = DetectedObject("car", Some(0.95), Some(BoundingBox(100, 200, 300, 150)))
 
     obj.label shouldBe "car"
-    obj.confidence shouldBe 0.95
-    obj.boundingBox.x shouldBe 100
-    obj.boundingBox.y shouldBe 200
-    obj.boundingBox.width shouldBe 300
-    obj.boundingBox.height shouldBe 150
+    obj.confidence shouldBe Some(0.95)
+    obj.boundingBox shouldBe Some(BoundingBox(100, 200, 300, 150))
+  }
+
+  it should "claim no confidence or box when the model gave none (#3148)" in {
+    val obj = DetectedObject("car")
+    obj.confidence shouldBe None
+    obj.boundingBox shouldBe None
   }
 
   "DetectedEmotion" should "create with emotion and confidence" in {
@@ -138,34 +142,6 @@ class ImageModelsTest extends AnyFlatSpec with Matchers {
     box.y shouldBe 20
     box.width shouldBe 100
     box.height shouldBe 200
-  }
-
-  "ImageEmbedding" should "calculate cosine similarity" in {
-    val vector1 = Array[Float](1.0f, 0.0f, 0.0f)
-    val vector2 = Array[Float](1.0f, 0.0f, 0.0f)
-    val vector3 = Array[Float](0.0f, 1.0f, 0.0f)
-
-    val embedding1 = ImageEmbedding(vector1, 3, "test-model", "/path1", ImageMetadata())
-    val embedding2 = ImageEmbedding(vector2, 3, "test-model", "/path2", ImageMetadata())
-    val embedding3 = ImageEmbedding(vector3, 3, "test-model", "/path3", ImageMetadata())
-
-    // Same vectors should have similarity of 1.0
-    embedding1.cosineSimilarity(embedding2) shouldBe 1.0 +- 0.001
-
-    // Orthogonal vectors should have similarity of 0.0
-    embedding1.cosineSimilarity(embedding3) shouldBe 0.0 +- 0.001
-  }
-
-  it should "throw exception for different dimensions" in {
-    val vector1 = Array[Float](1.0f, 0.0f)
-    val vector2 = Array[Float](1.0f, 0.0f, 0.0f)
-
-    val embedding1 = ImageEmbedding(vector1, 2, "test-model", "/path1", ImageMetadata())
-    val embedding2 = ImageEmbedding(vector2, 3, "test-model", "/path2", ImageMetadata())
-
-    an[IllegalArgumentException] should be thrownBy {
-      embedding1.cosineSimilarity(embedding2)
-    }
   }
 
   "ImageOperation" should "create resize operation" in {

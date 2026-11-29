@@ -24,6 +24,7 @@ import java.nio.file.{ Path, Paths }
  * Assertions are structural; Gemini's description is never compared against expected text.
  */
 @Cloud
+@scala.annotation.nowarn("cat=deprecation") // the bespoke vision clients are deprecated (#3155)
 class GeminiVisionClientTest extends AnyFlatSpec with Matchers with EitherValues {
 
   private val apiKey: Option[String] = GeminiSmoke.apiKey

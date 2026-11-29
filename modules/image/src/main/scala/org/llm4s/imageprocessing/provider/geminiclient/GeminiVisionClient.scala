@@ -2,16 +2,14 @@ package org.llm4s.imageprocessing.provider.geminiclient
 
 import org.llm4s.imageprocessing._
 import org.llm4s.imageprocessing.config.GeminiVisionConfig
-import org.llm4s.imageprocessing.provider.{ BoundedImageIO, LocalImageProcessor }
-import org.llm4s.error.{ ConfigurationError, LLMError, ProcessingError, ServiceError }
+import org.llm4s.imageprocessing.provider.{ BoundedImageIO, LocalImageProcessor, VisionSupport }
+import org.llm4s.error.{ CancelledError, ConfigurationError, LLMError, ServiceError }
 import org.llm4s.http.{ HttpClientOptions, Llm4sHttpClient }
-import org.llm4s.media.{ ImageMediaType, MediaType }
+import org.llm4s.media.ImageMediaType
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import ujson.read
 
-import java.time.Instant
 import java.util.Base64
-import scala.concurrent.duration._
 import scala.util.Try
 import org.llm4s.util.Redaction
 
@@ -27,18 +25,23 @@ import org.llm4s.util.Redaction
  * Failures are returned, not thrown: an HTTP error status is an [[org.llm4s.error.ServiceError]]
  * carrying the status code; a timeout, connection failure or interruption is the typed
  * [[org.llm4s.error.TimeoutError]], [[org.llm4s.error.NetworkError]] or
- * [[org.llm4s.error.CancelledError]]; a reply that carries no text (a blocked prompt, a
- * candidate stopped for safety or recitation, a body that is not Gemini JSON) is an
- * [[org.llm4s.error.ServiceError]] with status 200, never a made-up description.
+ * [[org.llm4s.error.CancelledError]]; a blocked prompt or a candidate stopped by a filter (`SAFETY`,
+ * `RECITATION` and the others) is a [[org.llm4s.error.ContentFilteredError]]; a reply cut at
+ * `config.maxOutputTokens` (`MAX_TOKENS`) is a `ProcessingError`; a reply with no text or a body that is not
+ * Gemini JSON is a [[org.llm4s.error.ServiceError]] with status 200, never a made-up description.
  *
  * @param config [[org.llm4s.imageprocessing.config.GeminiVisionConfig GeminiVisionConfig]] containing the API key, model, and base URL.
- * @param httpClient the HTTP transport; defaults to the JDK client honouring `config.connectTimeoutSeconds`.
+ * @param httpClient the HTTP transport; defaults to the JDK client honouring `config.connectTimeout`.
  */
+@deprecated(
+  "use ImageProcessing.visionClient(llmClient), which reports usage and honours the provider's config",
+  since = "1.1.0"
+)
 class GeminiVisionClient(config: GeminiVisionConfig, httpClient: Llm4sHttpClient)
     extends org.llm4s.imageprocessing.ImageProcessingClient {
 
   def this(config: GeminiVisionConfig) =
-    this(config, Llm4sHttpClient.create(HttpClientOptions(connectTimeout = Some(config.connectTimeoutSeconds.seconds))))
+    this(config, Llm4sHttpClient.create(HttpClientOptions(connectTimeout = Some(config.connectTimeout))))
 
   private val localProcessor = new LocalImageProcessor()
 
@@ -55,19 +58,41 @@ class GeminiVisionClient(config: GeminiVisionConfig, httpClient: Llm4sHttpClient
     imagePath: String,
     prompt: Option[String] = None
   ): Either[LLMError, ImageAnalysisResult] =
-    for {
-      _     <- validateConfig()
-      basic <- localProcessor.analyzeImage(imagePath, None)
-      metadata = basic.metadata
-      base64Image <- encodeImageToBase64(imagePath).toEither.left
-        .map(e => ProcessingError("encode", s"Failed to encode image: ${e.getMessage}", Some(e)))
-      analysisPrompt = prompt.getOrElse(
-        "Analyze this image in detail. Describe what you see, identify any objects, text, or people present. " +
-          "Provide tags that categorize the image content."
-      )
-      mediaType = detectMediaType(imagePath)
-      visionResponse <- callGeminiVisionAPI(base64Image, analysisPrompt, mediaType)
-    } yield parseVisionResponse(visionResponse, metadata)
+    ask(imagePath, prompt.getOrElse(VisionSupport.DefaultPrompt)).map { case (reply, image) =>
+      VisionSupport.analysis(reply, image.metadata)
+    }
+
+  /**
+   * Transcribes the text visible in the image: the model's reply itself.
+   *
+   * @param imagePath Path to the image file containing text
+   * @return Either an LLMError, or the reply
+   */
+  def extractText(imagePath: String): Either[LLMError, String] =
+    ask(imagePath, VisionSupport.OcrPrompt).map(_._1.text)
+
+  /**
+   * The names of a fixed list of objects (person, car, dog, cat, building, tree, table, chair) the model's reply
+   * mentions as whole words. Confidence and bounding box are `None`: the reply is not parsed for them.
+   */
+  def detectObjects(imagePath: String): Either[LLMError, List[DetectedObject]] =
+    analyzeImage(imagePath, Some(VisionSupport.ObjectsPrompt)).map(_.objects)
+
+  /** The words of a fixed tag list the model's reply to a tagging prompt contains as whole words. */
+  def generateTags(imagePath: String): Either[LLMError, List[String]] =
+    analyzeImage(imagePath, Some(VisionSupport.TagsPrompt)).map(_.tags)
+
+  private def ask(
+    imagePath: String,
+    prompt: String
+  ): Either[LLMError, (VisionSupport.VisionReply, VisionSupport.VisionImage)] =
+    CancelledError.attempt("gemini-vision.analyzeImage") {
+      for {
+        _              <- validateConfig()
+        image          <- VisionSupport.prepare(imagePath, BoundedImageIO.MaxUploadBytes, localProcessor)
+        visionResponse <- callGeminiVisionAPI(image.base64, prompt, image.mediaType)
+      } yield (visionResponse, image)
+    }
 
   override def preprocessImage(
     imagePath: String,
@@ -103,13 +128,14 @@ class GeminiVisionClient(config: GeminiVisionConfig, httpClient: Llm4sHttpClient
       .map(imageBytes => Base64.getEncoder.encodeToString(imageBytes))
 
   /**
-   * Detects the MIME media type of the image from its file extension.
+   * The media type of the image, read from its leading bytes; for a file that cannot be read or is no known
+   * format, the one its extension names, else JPEG.
    *
    * @param imagePath Path to the image file.
-   * @return [[org.llm4s.media.MediaType MediaType]] inferred from the file extension (defaults to JPEG).
+   * @return the [[org.llm4s.media.MediaType MediaType]] the bytes are.
    */
   def detectMediaType(imagePath: String): ImageMediaType =
-    MediaType.imageFromPath(imagePath).getOrElse(MediaType.Jpeg)
+    VisionSupport.sniffFile(imagePath)
 
   // ---- private helpers ----
 
@@ -119,14 +145,24 @@ class GeminiVisionClient(config: GeminiVisionConfig, httpClient: Llm4sHttpClient
       Left(ConfigurationError("Gemini vision API key is blank", List("apiKey")))
     else if (config.model.trim.isEmpty)
       Left(ConfigurationError("Gemini vision model name is blank", List("model")))
+    // The model is a path segment of the URL: anything but a model id's characters could change the path.
+    else if (!ModelId.matches(config.model))
+      Left(
+        ConfigurationError(
+          s"Gemini vision model name '${config.model}' is not a model id (letters, digits, '.', '-', '_')",
+          List("model")
+        )
+      )
     else Right(())
+
+  private val ModelId = "[A-Za-z0-9][A-Za-z0-9._-]*".r
 
   private def callGeminiVisionAPI(
     base64Image: String,
     prompt: String,
     mediaType: ImageMediaType
-  ): Either[LLMError, String] = config.currentApiKey().flatMap { apiKey =>
-    val requestBody = GeminiRequestBody.serialize(prompt, base64Image, mediaType)
+  ): Either[LLMError, VisionSupport.VisionReply] = config.currentApiKey().flatMap { apiKey =>
+    val requestBody = GeminiRequestBody.serialize(prompt, base64Image, mediaType, config.maxOutputTokens)
     // The key goes in a header: a query-string key is echoed by URI parse errors and could be
     // captured by proxies and access logs.
     val url     = s"${config.baseUrl}/models/${config.model}:generateContent"
@@ -134,8 +170,8 @@ class GeminiVisionClient(config: GeminiVisionConfig, httpClient: Llm4sHttpClient
 
     logger.debug(s"[GeminiVisionClient] Sending request to $url")
 
-    httpClient.post(url, headers, requestBody, config.requestTimeoutSeconds.seconds).flatMap { response =>
-      if (response.statusCode == 200) extractContentFromResponse(response.body)
+    httpClient.post(url, headers, requestBody, config.requestTimeout).flatMap { response =>
+      if (response.statusCode == 200) VisionSupport.parseGemini(response.body, config.maxOutputTokens)
       else {
         val errorMessage = describeError(response.statusCode, response.body)
         logger.error(
@@ -167,117 +203,5 @@ class GeminiVisionClient(config: GeminiVisionConfig, httpClient: Llm4sHttpClient
       .map(Redaction.safeBody(_, 512))
       .getOrElse(Redaction.safeBody(responseBody, 512))
     s"Status $statusCode: $detail"
-  }
-
-  /**
-   * The text of the first candidate: every text part, in order. A reply with no text is an
-   * error that names why (prompt blocked, candidate stopped for safety, malformed body).
-   */
-  private def extractContentFromResponse(jsonResponse: String): Either[LLMError, String] = {
-    def fail(why: String): Either[LLMError, String] =
-      Left(ServiceError(200, ProviderId("gemini"), s"Gemini Vision API returned no text: $why"))
-
-    Try(read(jsonResponse)).toOption.flatMap(_.objOpt) match {
-      case None => fail("response body is not a JSON object")
-      case Some(root) =>
-        val candidate = root.get("candidates").flatMap(_.arrOpt).flatMap(_.headOption).flatMap(_.objOpt)
-        val text = candidate
-          .flatMap(_.get("content"))
-          .flatMap(_.objOpt)
-          .flatMap(_.get("parts"))
-          .flatMap(_.arrOpt)
-          .map(_.toSeq.flatMap(_.objOpt).filterNot(_.get("thought").exists(_.boolOpt.contains(true))))
-          .map(_.flatMap(_.get("text").flatMap(_.strOpt)).mkString)
-          .filter(_.nonEmpty)
-        text match {
-          case Some(t) => Right(t)
-          case None =>
-            val blockReason =
-              root.get("promptFeedback").flatMap(_.objOpt).flatMap(_.get("blockReason")).flatMap(_.strOpt)
-            val finishReason = candidate.flatMap(_.get("finishReason")).flatMap(_.strOpt)
-            (blockReason, finishReason) match {
-              case (Some(b), _) => fail(s"prompt blocked (blockReason=$b)")
-              case (_, Some(f)) => fail(s"candidate finished with finishReason=$f and no text")
-              case _            => fail("no candidates with text in the response")
-            }
-        }
-    }
-  }
-
-  private def parseVisionResponse(response: String, metadata: ImageMetadata): ImageAnalysisResult =
-    ImageAnalysisResult(
-      description = response,
-      confidence = 0.85,
-      tags = extractTagsFromText(response),
-      objects = extractObjectsFromText(response),
-      emotions = List.empty,
-      text = extractTextFromResponse(response),
-      metadata = metadata.copy(processedAt = Instant.now())
-    )
-
-  private def extractTagsFromText(text: String): List[String] = {
-    val commonTags = Set(
-      "person",
-      "people",
-      "man",
-      "woman",
-      "child",
-      "baby",
-      "dog",
-      "cat",
-      "animal",
-      "car",
-      "building",
-      "house",
-      "tree",
-      "outdoor",
-      "indoor",
-      "landscape",
-      "portrait",
-      "nature",
-      "city",
-      "street",
-      "water",
-      "sky",
-      "mountain",
-      "beach",
-      "food",
-      "restaurant",
-      "kitchen",
-      "bedroom",
-      "technology",
-      "computer",
-      "phone",
-      "book",
-      "art",
-      "painting"
-    )
-    val words = text.toLowerCase.split("\\W+").toSet
-    commonTags.intersect(words).toList
-  }
-
-  private def extractObjectsFromText(text: String): List[DetectedObject] = {
-    val objectKeywords = List("person", "car", "dog", "cat", "building", "tree", "table", "chair")
-    objectKeywords
-      .filter(keyword => text.toLowerCase.contains(keyword))
-      .map { obj =>
-        DetectedObject(
-          label = obj,
-          confidence = 0.75,
-          boundingBox = BoundingBox(0, 0, 100, 100)
-        )
-      }
-  }
-
-  private def extractTextFromResponse(response: String): Option[String] = {
-    val textPatterns = List(
-      "text says \"([^\"]+)\"".r,
-      "reads \"([^\"]+)\"".r,
-      "contains the text \"([^\"]+)\"".r
-    )
-    textPatterns
-      .flatMap(_.findFirstMatchIn(response.toLowerCase))
-      .headOption
-      .map(_.group(1))
   }
 }

@@ -6,8 +6,6 @@ import org.llm4s.media.{ ImageMediaType, MediaType }
 
 import java.awt.image.BufferedImage
 import java.awt.RenderingHints
-import java.io.ByteArrayOutputStream
-import javax.imageio.ImageIO
 import java.time.Instant
 
 /**
@@ -36,7 +34,7 @@ class LocalImageProcessor(
     BoundedImageIO.header(imagePath, "analyze", maxFileBytes).map { header =>
       ImageAnalysisResult(
         description = generateBasicAnalysis(header, prompt),
-        confidence = 0.5, // Low confidence for basic analysis
+        confidence = None, // facts read from the header, not a model's estimate
         tags = extractBasicTags(header),
         objects = List.empty,
         emotions = List.empty,
@@ -99,8 +97,12 @@ class LocalImageProcessor(
 
   // Private helper methods
 
-  private def allocate(operation: String, width: Int, height: Int, imageType: Int = BufferedImage.TYPE_INT_RGB) =
+  private def allocate(operation: String, width: Int, height: Int, imageType: Int) =
     BoundedImageIO.allocate(operation, width, height, imageType, maxPixels)
+
+  /** The type of an operation's result: ARGB when `image` has an alpha channel, so transparency is kept. */
+  private def typeFor(image: BufferedImage): Int =
+    if (image.getColorModel.hasAlpha) BufferedImage.TYPE_INT_ARGB else BufferedImage.TYPE_INT_RGB
 
   private def applyOperationEither(image: BufferedImage, operation: ImageOperation): Either[LLMError, BufferedImage] =
     operation match {
@@ -142,7 +144,7 @@ class LocalImageProcessor(
         convertToGrayscale(image)
 
       case ImageOperation.Normalize =>
-        Right(normalizeImage(image))
+        normalizeImage(image)
     }
 
   private def resizeBufferedImage(
@@ -163,7 +165,7 @@ class LocalImageProcessor(
       (targetWidth, targetHeight)
     }
 
-    allocate("resize", newWidth, newHeight).map { resizedImage =>
+    allocate("resize", newWidth, newHeight, typeFor(image)).map { resizedImage =>
       val g2d = resizedImage.createGraphics()
       g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
       g2d.drawImage(image, 0, 0, newWidth, newHeight, null)
@@ -182,7 +184,7 @@ class LocalImageProcessor(
     val croppedImage = image.getSubimage(x, y, width, height)
 
     // Create a new BufferedImage to avoid issues with subimage
-    allocate("crop", croppedImage.getWidth, croppedImage.getHeight).map { result =>
+    allocate("crop", croppedImage.getWidth, croppedImage.getHeight, typeFor(image)).map { result =>
       val g2d = result.createGraphics()
       g2d.drawImage(croppedImage, 0, 0, null)
       g2d.dispose()
@@ -198,7 +200,7 @@ class LocalImageProcessor(
     val newWidth  = math.max(1, (image.getWidth * cos + image.getHeight * sin).toInt)
     val newHeight = math.max(1, (image.getWidth * sin + image.getHeight * cos).toInt)
 
-    allocate("rotate", newWidth, newHeight).map { rotatedImage =>
+    allocate("rotate", newWidth, newHeight, typeFor(image)).map { rotatedImage =>
       val g2d = rotatedImage.createGraphics()
       g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
       g2d.translate(newWidth / 2, newHeight / 2)
@@ -220,7 +222,7 @@ class LocalImageProcessor(
     val width      = image.getWidth
     val height     = image.getHeight
 
-    allocate("blur", width, height).map { result =>
+    allocate("blur", width, height, typeFor(image)).map { result =>
       val source     = image.getRGB(0, 0, width, height, null, 0, width)
       val horizontal = new Array[Int](source.length)
       boxPass(source, horizontal, lines = height, length = width, stride = 1, lineStride = width, half)
@@ -231,7 +233,10 @@ class LocalImageProcessor(
     }
   }
 
-  /** Averages each of `lines` lines of `length` pixels over a window of `half` on each side, per channel. */
+  /**
+   * Averages each of `lines` lines of `length` pixels over a window of `half` on each side, per channel, alpha
+   * included.
+   */
   private def boxPass(
     in: Array[Int],
     out: Array[Int],
@@ -244,22 +249,21 @@ class LocalImageProcessor(
     (0 until lines).foreach { line =>
       val base       = line * lineStride
       def at(i: Int) = in(base + i * stride)
-      var r, g, b    = 0L
+      var a, r, g, b = 0L
       var count      = 0
-      // The window of position 0 is [0, half].
-      (0 to math.min(half, length - 1)).foreach { i =>
-        val p = at(i); r += (p >> 16) & 0xff; g += (p >> 8) & 0xff; b += p & 0xff; count += 1
+      def add(p: Int, sign: Int): Unit = {
+        a += sign * ((p >>> 24) & 0xff); r += sign * ((p >> 16) & 0xff); g += sign * ((p >> 8) & 0xff)
+        b += sign * (p & 0xff); count += sign
       }
+      // The window of position 0 is [0, half].
+      (0 to math.min(half, length - 1)).foreach(i => add(at(i), 1))
       (0 until length).foreach { i =>
-        out(base + i * stride) = ((r / count).toInt << 16) | ((g / count).toInt << 8) | (b / count).toInt
+        out(base + i * stride) =
+          ((a / count).toInt << 24) | ((r / count).toInt << 16) | ((g / count).toInt << 8) | (b / count).toInt
         val leaving  = i - half
         val entering = i + half + 1
-        if (leaving >= 0) {
-          val p = at(leaving); r -= (p >> 16) & 0xff; g -= (p >> 8) & 0xff; b -= p & 0xff; count -= 1
-        }
-        if (entering < length) {
-          val p = at(entering); r += (p >> 16) & 0xff; g += (p >> 8) & 0xff; b += p & 0xff; count += 1
-        }
+        if (leaving >= 0) add(at(leaving), -1)
+        if (entering < length) add(at(entering), 1)
       }
     }
 
@@ -274,47 +278,106 @@ class LocalImageProcessor(
     mapChannels("contrast", image)(c => (factor * (c - 128) + 128).toInt)
   }
 
-  /** Applies `f` to each colour channel of every pixel, clamping to 0..255, into a new RGB image. */
+  /**
+   * Applies `f` to each colour channel of every pixel, clamping to 0..255, into a new image of the same kind; the
+   * alpha channel is kept as it is.
+   */
   private def mapChannels(operation: String, image: BufferedImage)(f: Int => Int): Either[LLMError, BufferedImage] = {
     val width  = image.getWidth
     val height = image.getHeight
-    allocate(operation, width, height).map { result =>
+    allocate(operation, width, height, typeFor(image)).map { result =>
       val pixels          = image.getRGB(0, 0, width, height, null, 0, width)
       def channel(v: Int) = math.max(0, math.min(255, f(v)))
       pixels.indices.foreach { i =>
         val p = pixels(i)
-        pixels(i) = (channel((p >> 16) & 0xff) << 16) | (channel((p >> 8) & 0xff) << 8) | channel(p & 0xff)
+        pixels(i) = (p & 0xff000000) | (channel((p >> 16) & 0xff) << 16) | (channel((p >> 8) & 0xff) << 8) |
+          channel(p & 0xff)
       }
       result.setRGB(0, 0, width, height, pixels, 0, width)
       result
     }
   }
 
+  /**
+   * An 8-bit greyscale image; an image with an alpha channel stays ARGB, with each pixel's grey (Rec. 601 luma) in
+   * its three colour channels and its alpha kept.
+   */
   private def convertToGrayscale(image: BufferedImage): Either[LLMError, BufferedImage] =
-    allocate("grayscale", image.getWidth, image.getHeight, BufferedImage.TYPE_BYTE_GRAY).map { result =>
+    if (image.getColorModel.hasAlpha) {
+      mapPixels("grayscale", image) { p =>
+        val luma = (0.299 * ((p >> 16) & 0xff) + 0.587 * ((p >> 8) & 0xff) + 0.114 * (p & 0xff)).round.toInt
+        (p & 0xff000000) | (luma << 16) | (luma << 8) | luma
+      }
+    } else
+      allocate("grayscale", image.getWidth, image.getHeight, BufferedImage.TYPE_BYTE_GRAY).map { result =>
+        val g2d = result.createGraphics()
+        g2d.drawImage(image, 0, 0, null)
+        g2d.dispose()
+        result
+      }
+
+  /**
+   * A linear contrast stretch: the darkest colour channel value in the image becomes 0 and the brightest 255, every
+   * channel scaled alike so colours keep their balance. An image of one value is returned unchanged.
+   */
+  private def normalizeImage(image: BufferedImage): Either[LLMError, BufferedImage] = {
+    val pixels = image.getRGB(0, 0, image.getWidth, image.getHeight, null, 0, image.getWidth)
+    val (low, high) = pixels.foldLeft((255, 0)) { case ((lo, hi), p) =>
+      val r = (p >> 16) & 0xff; val g = (p >> 8) & 0xff; val b = p & 0xff
+      (math.min(lo, math.min(r, math.min(g, b))), math.max(hi, math.max(r, math.max(g, b))))
+    }
+    if (high <= low || (low == 0 && high == 255)) Right(image)
+    else mapChannels("normalize", image)(c => ((c - low) * 255.0 / (high - low)).round.toInt)
+  }
+
+  /** Applies `f` to every ARGB pixel, into a new image of the same kind. */
+  private def mapPixels(operation: String, image: BufferedImage)(f: Int => Int): Either[LLMError, BufferedImage] = {
+    val width  = image.getWidth
+    val height = image.getHeight
+    allocate(operation, width, height, typeFor(image)).map { result =>
+      val pixels = image.getRGB(0, 0, width, height, null, 0, width)
+      pixels.indices.foreach(i => pixels(i) = f(pixels(i)))
+      result.setRGB(0, 0, width, height, pixels, 0, width)
+      result
+    }
+  }
+
+  /**
+   * `image` encoded as `format`. JPEG and BMP have no alpha channel, so a transparent image is first flattened onto
+   * white. WebP is refused: the JDK has no WebP writer, and PNG bytes labelled WebP would be sent as WebP. A writer
+   * that writes nothing is a `Left`, never empty bytes.
+   */
+  private def convertToByteArray(image: BufferedImage, format: ImageMediaType): Either[LLMError, Array[Byte]] =
+    format match {
+      case MediaType.WebP =>
+        Left(
+          InvalidInputError(
+            "targetFormat",
+            MediaType.WebP.mimeType,
+            "the JDK has no WebP encoder; convert to PNG, JPEG or GIF, or add an ImageIO WebP plugin and encode it yourself"
+          )
+        )
+      case MediaType.Jpeg | MediaType.Bmp if image.getColorModel.hasAlpha =>
+        flattenOntoWhite(image).flatMap(BoundedImageIO.encode(_, formatNameOf(format), "encode"))
+      case other =>
+        BoundedImageIO.encode(image, formatNameOf(other), "encode")
+    }
+
+  /** The `ImageIO` writer name: every image media type's extension, except JPEG's `jpg` written as `jpeg`. */
+  private def formatNameOf(format: ImageMediaType): String = format match {
+    case MediaType.Jpeg => "jpeg"
+    case other          => other.extension
+  }
+
+  private def flattenOntoWhite(image: BufferedImage): Either[LLMError, BufferedImage] =
+    allocate("encode", image.getWidth, image.getHeight, BufferedImage.TYPE_INT_RGB).map { result =>
       val g2d = result.createGraphics()
+      g2d.setColor(java.awt.Color.WHITE)
+      g2d.fillRect(0, 0, image.getWidth, image.getHeight)
       g2d.drawImage(image, 0, 0, null)
       g2d.dispose()
       result
     }
-
-  private def normalizeImage(image: BufferedImage): BufferedImage =
-    // Simple normalization - just return the original for now
-    image
-
-  private def convertToByteArray(image: BufferedImage, format: ImageMediaType): Either[LLMError, Array[Byte]] = {
-    // Every image media type's extension is also its ImageIO format name, except WebP, for
-    // which the JDK ships no writer at all - those are written as PNG, as they were before.
-    val formatName = format match {
-      case MediaType.WebP => "png"
-      case other          => other.extension
-    }
-    BoundedImageIO.guarded("encode") {
-      val baos = new ByteArrayOutputStream()
-      ImageIO.write(image, formatName, baos)
-      baos.toByteArray
-    }
-  }
 
   private def extractImageMetadata(imagePath: String, image: BoundedImageIO.Header): ImageMetadata =
     ImageMetadata(

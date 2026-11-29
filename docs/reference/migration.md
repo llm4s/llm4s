@@ -142,7 +142,8 @@ in the Beta `llm4s-bedrock`, [web-identity, assume-role and SSO credentials load
 [provider errors map alike, and Anthropic and Bedrock requests change](#provider-errors-map-alike-and-anthropic-and-bedrock-requests-change-3132-3133-3128-3129);
 in the secret-store, speech, image and Jev modules,
 [rotating keys, stale-on-error and a Vault token function](#secret-stores-rotating-keys-stale-on-error-a-vault-token-function-speech-image-and-jev-keys-rotate-3103-3104-3105-3107-3108);
-and, in the Beta `llm4s-image`, [image generation reports what the provider made, prices it, and sends working defaults](#image-generation-reports-what-the-provider-made-prices-it-and-sends-working-defaults-3150-3151-3152).
+and, in the Beta `llm4s-image`, [image generation reports what the provider made, prices it, and sends working defaults](#image-generation-reports-what-the-provider-made-prices-it-and-sends-working-defaults-3150-3151-3152);
+and, in the same module, [the vision clients: an adapter over `LLMClient`, failed replies, sniffed media types and kept alpha](#vision-clients-an-adapter-over-llmclient-failed-replies-sniffed-media-types-and-kept-alpha-3147-3148-3149-3155).
 
 ## An `openai` section on api.openai.com uses the Responses API (#2900)
 
@@ -1193,6 +1194,36 @@ is removed. What the clients send and report changes:
 `ImagePricingRegistry.estimateCost` and `costPerImageWithDefaults` still price by what you pass;
 `ImagePricingRegistry.imageCost(model, image, quality)` prices a returned image. `samplerName` is backend-specific:
 A1111's names (`Euler a`) or Stability's v1 values (`K_EULER_ANCESTRAL`).
+
+## Vision clients: an adapter over `LLMClient`, failed replies, sniffed media types and kept alpha (#3147, #3148, #3149, #3155)
+
+`llm4s-image` is Beta. `ImageProcessing.visionClient(llmClient, options)` is new: an `LLMVisionClient` that sends the
+image as a `ContentPart.Image` through any `LLMClient`, so the call uses that provider's config, credentials, retries
+and tracing, and reports usage. The three bespoke clients are deprecated in its favour:
+
+```scala
+// Before
+val client = ImageProcessing.openAIVisionClient(apiKey, "gpt-4o")
+// After: llm from LLMConnect.getClient(providerConfig)
+val client = ImageProcessing.visionClient(llm, CompletionOptions().withMaxTokens(4096))
+```
+
+| Before (1.0.0) | After |
+|---|---|
+| `openAIVisionClient`, `anthropicVisionClient`, `geminiVisionClient` and the three client classes | Deprecated: use `visionClient`. They still work, with the changes below |
+| `OpenAIVisionConfig`, `AnthropicVisionConfig` and the two factories defaulted to the retired `gpt-4-vision-preview` and `claude-3-sonnet-20240229` | No default: pass `model` |
+| The reply limit was a fixed 1000 tokens (none for Gemini); OpenAI sent `max_tokens` | `maxOutputTokens` on each config, 4096 by default; OpenAI sends `max_completion_tokens` |
+| A reply cut at the limit was a `Right` | `Left(ProcessingError)` naming the limit; raise it |
+| A refusal threw inside OpenAI's parser, a non-JSON 200 was `Right("Could not parse response ...")`, Anthropic read only its first block | A refusal or filtered reply is a `ContentFilteredError`; no text or a body that is not the vendor's JSON a `ServiceError` with status 200; every text block is read |
+| `GeminiVisionConfig(connectTimeoutSeconds: Int, requestTimeoutSeconds: Int)` | `connectTimeout` and `requestTimeout`, `FiniteDuration`s; the `Int` accessors and a five-argument `apply` taking them are deprecated. Named arguments `connectTimeoutSeconds = ...` no longer compile: use `connectTimeout = 30.seconds` |
+| A blank Anthropic key was sent; only Gemini checked a blank model | Every client refuses a blank key or model with a `ConfigurationError` before the request; Gemini also refuses a model that is not a model id |
+| `ImageAnalysisResult.confidence` and `DetectedObject.confidence` were constant `Double`s (0.85, 0.75, 0.5) and every `boundingBox` was `BoundingBox(0, 0, 100, 100)` | `confidence: Option[Double]` and `boundingBox: Option[BoundingBox]`, `None` from every built-in client. `ImageAnalysisResult` gains `usage: Option[TokenUsage]` |
+| `extractText` returned `""` unless the reply quoted text after "text says"; `analyzeImage` filled `text` the same way | `extractText` returns the reply itself; `analyzeImage`'s `text` is `None` |
+| Tags and objects matched substrings ("street" gave `tree`) | Whole words and their plurals |
+| The media type came from the file name; BMP and TIFF were sent (and refused by the vendor); WebP was refused locally | The media type comes from the bytes; BMP and TIFF are converted to PNG; WebP is sent as it is |
+| `convertFormat(_, MediaType.WebP)` returned PNG bytes labelled WebP; JPEG or BMP of a transparent image returned `Right` with 0 bytes | WebP output is an `InvalidInputError`; transparency is flattened onto white for JPEG and BMP; a writer that writes nothing is a `ProcessingError` |
+| Every operation dropped transparency; EXIF orientation was ignored; `Normalize` did nothing | Transparency is kept; a JPEG is turned upright for its EXIF orientation when read; `Normalize` stretches the contrast |
+| `ImageEmbedding` and `ImageEmbeddingOptions` | Removed: nothing used them. Use `llm4s-rag`'s `MultimodalEmbeddingProvider` |
 
 ## File tools refuse name aliases and firmlinked paths, and `VectorMemoryStore` names its file (#3236, #3237, #3238)
 

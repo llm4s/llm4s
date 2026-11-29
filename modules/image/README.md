@@ -21,10 +21,10 @@ Image generation (`org.llm4s.imagegeneration`):
 
 Image processing (`org.llm4s.imageprocessing`):
 
-- `ImageProcessing`: factory (`openAIVisionClient`, `anthropicVisionClient`, `geminiVisionClient`,
-  `localImageProcessor`); `ImageProcessingClient`: the client trait
-- `OpenAIVisionClient`, `AnthropicVisionClient`, `GeminiVisionClient` (vision models) and `LocalImageProcessor`
-  (no network)
+- `ImageProcessing`: factory (`visionClient`, `localImageProcessor`, and the deprecated `openAIVisionClient`,
+  `anthropicVisionClient`, `geminiVisionClient`); `ImageProcessingClient`: the client trait
+- `LLMVisionClient` (a vision model through any `LLMClient`) and `LocalImageProcessor` (no network); the bespoke
+  `OpenAIVisionClient`, `AnthropicVisionClient` and `GeminiVisionClient` are deprecated since 1.1.0
 
 The generation API is also described in
 [`imagegeneration/README.md`](src/main/scala/org/llm4s/imagegeneration/README.md), which this page does not repeat.
@@ -40,7 +40,8 @@ reuses a chat provider section loaded through `Llm4sConfig`.
 
 What needs what:
 
-- OpenAI, Stability AI, HuggingFace, and the OpenAI, Anthropic and Gemini vision clients need an API key.
+- OpenAI, Stability AI, HuggingFace, and the deprecated OpenAI, Anthropic and Gemini vision clients need an API key;
+  `LLMVisionClient` uses the `LLMClient` you give it.
 - `StableDiffusionClient` needs a running Stable Diffusion WebUI server (default `http://localhost:7860`); the key
   is optional.
 - `LocalImageProcessor` needs neither a key nor a server.
