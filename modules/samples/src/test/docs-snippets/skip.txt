@@ -197,6 +197,7 @@ guide/http-transport.md | 0d09a75d93 | skip | sbt build definition, not Scala so
 getting-started/installation.md | 5668a267bd | skip | sbt build definition, not Scala source
 getting-started/installation.md | c99f578025 | skip | sbt build definition, not Scala source
 getting-started/installation.md | ab9262ecdb | skip | sbt build definition, not Scala source
+getting-started/installation.md | 61f56b2cbe | skip | sbt build definition, not Scala source
 getting-started/local-jlama.md | 8d860f48e1 | skip | sbt build definition, not Scala source
 tutorials/support-assistant/part-1-first-call.md | c0673f0690 | with | import org.llm4s.llmconnect.LLMClient; import org.llm4s.llmconnect.model.CompletionOptions; import org.llm4s.types.Result; import org.llm4s.samples.tutorial.supportassistant.Part1FirstCall.conversationFor
 tutorials/support-assistant/part-1-first-call.md | 243847ae3c | with | import org.llm4s.llmconnect.LLMClient; import org.llm4s.types.Result
@@ -296,6 +297,7 @@ guide/agents/memory.md | cd19967538 | with | import org.llm4s.agent.memory._; im
 guide/agents/memory.md | 019e14c8b7 | with | import org.llm4s.agent.memory._; import org.llm4s.types.Result; val manager: MemoryManager = ???; val store: MemoryStore = ???
 guide/agents/memory.md | 2f07b19da6 | with | import org.llm4s.agent.memory._; import org.llm4s.types.Result
 guide/agents/memory.md | e7b259fab4 | with | import org.llm4s.agent.memory._; import org.llm4s.types.Result; val manager: MemoryManager = ???; val store: MemoryStore = ???; def consolidate(manager: MemoryManager): Result[MemoryManager] = ???; val thirtyDaysAgo: java.time.Instant = ???
+guide/agents/memory.md | 1a2f74f2d2 | skip | needs llm4s-memory-testkit, which llm4s-samples does not depend on; the testkit's own MemoryStoreContractSpecs run the same suite
 guide/context-window-pruning.md | 6a11297f00 | with | import org.llm4s.agent.{ ContextWindowConfig, PruningStrategy }; import org.llm4s.llmconnect.model._
 guide/context-window-pruning.md | d9727a377f | with | import org.llm4s.agent.{ ContextWindowConfig, PruningStrategy }; import org.llm4s.llmconnect.model._
 guide/context-window-pruning.md | 2d85af2441 | with | import org.llm4s.agent.{ ContextWindowConfig, PruningStrategy }; import org.llm4s.llmconnect.model._
