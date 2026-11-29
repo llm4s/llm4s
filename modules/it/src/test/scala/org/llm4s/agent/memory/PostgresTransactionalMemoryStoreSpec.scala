@@ -72,6 +72,32 @@ class PostgresTransactionalMemoryStoreSpec extends TransactionalMemoryStoreContr
     MemoryContractCases.after(second.close())(body(second))
   }
 
+  // Codex on #3384: eviction's SQL sizes metadata as the store decodes it, whoever wrote it
+  "Eviction on PostgreSQL" should "size metadata another writer stored with non-string values as a read decodes it" in {
+    Tier.require(isEnabled, "POSTGRES_TEST_ENABLED=true not set")
+    val store = open(freshTable())
+    MemoryContractCases.after(dropped(store)) {
+      store.store(Memory(MemoryId("m"), "c", MemoryType.Task)).value
+      val conn = java.sql.DriverManager.getConnection(
+        config(store.tableName).jdbcUrl,
+        config(store.tableName).user,
+        config(store.tableName).password.reveal
+      )
+      MemoryContractCases.after(conn.close()) {
+        val st = conn.createStatement()
+        st.execute(s"""UPDATE ${store.tableName} SET metadata = '{"n": 12345, "o": {"a": 1}}'::jsonb""")
+        st.close()
+      }
+      val read = store.get(MemoryId("m")).value.map(_.metadata).getOrElse(fail("gone"))
+      // a read decodes jsonb's text of each value, as eviction sizes it: 1 + (1 + 5) + (1 + 8) = 16
+      read shouldBe Map("n" -> "12345", "o" -> "{\"a\": 1}")
+      MemoryBounds.sizeOf("c", read) shouldBe 16L
+      store.applyAtomically(AppliedWriteKey("s", "k"), 1, Nil, Nil, MemoryBounds(100, 16)).value._2.evicted shouldBe 0
+      store.get(MemoryId("m")).value.map(_.metadata) shouldBe Some(read)
+      store.applyAtomically(AppliedWriteKey("s", "k2"), 1, Nil, Nil, MemoryBounds(100, 15)).value._2.evicted shouldBe 1
+    }
+  }
+
   "Two PostgresMemoryStores on one table" should "keep one bound while both write at once" in {
     Tier.require(isEnabled, "POSTGRES_TEST_ENABLED=true not set")
     val table  = freshTable()

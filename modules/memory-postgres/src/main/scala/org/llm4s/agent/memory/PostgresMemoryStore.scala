@@ -376,7 +376,8 @@ final class PostgresMemoryStore private[memory] (
    * Evicts what `bounds` does not allow, ranked and deleted inside the database (#3328): the tenant's memories `bounds`
    * counts, ranked as [[MemoryBounds.overflow]] ranks them - lowest importance (none counts as 0.5), oldest, smallest
    * id (`COLLATE "C"`: its UTF-8 bytes) - and deleted from the front of that order while the rest are over either
-   * bound. Each is sized in SQL as [[MemoryBounds.sizeOf]] sizes it, so no row is sent (#3040).
+   * bound. Each is sized in SQL as [[MemoryBounds.sizeOf]] sizes it, so no row is sent (#3040): from
+   * `jsonb_each_text`, the same text every read decodes metadata from (`metadata_text`), whoever wrote the row.
    *
    * Plain writes (`store`, `update`, ...) do not take the tenant's lock, so one can change a ranked row while the
    * statement runs. The delete matches a row by its id and its version: PostgreSQL re-reads a row changed meanwhile

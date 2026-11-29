@@ -198,10 +198,35 @@ final class SQLiteMemoryStore private (
    * are over either bound. Nothing is read into the JVM; returns how many memories it deleted.
    */
   private def evictOverflow(bounds: MemoryBounds): Int = {
+    normaliseMetadata()
     val (sql, params) = SQLiteMemoryStore.overflowSelect(bounds)
     Seq(s"DELETE FROM memories_fts WHERE id IN ($sql)", s"DELETE FROM memories WHERE id IN ($sql)")
       .map(delete => bindAndUpdate(delete, params))
       .last
+  }
+
+  /**
+   * Rewrites, in this store's encoding, the metadata of every row that is not a JSON object of strings: a row an older
+   * encoder wrote with a raw control character (not valid JSON), or one another writer stored. Each is written as
+   * [[jsonToMetadata]] reads it, so a read returns the same metadata after as before, and eviction's SQL then sizes
+   * and matches it exactly as [[MemoryBounds.sizeOf]] and [[MemoryBounds.counts]] see the decoded metadata (#3328).
+   * Runs in the caller's transaction.
+   */
+  private def normaliseMetadata(): Unit = {
+    val irregular =
+      "SELECT id, metadata_json FROM memories WHERE metadata_json IS NOT NULL AND CASE WHEN NOT json_valid(metadata_json) " +
+        "THEN 1 WHEN json_type(metadata_json) <> 'object' THEN 1 " +
+        "WHEN EXISTS (SELECT 1 FROM json_each(memories.metadata_json) WHERE type <> 'text') THEN 1 ELSE 0 END = 1"
+    val rows = Using.resource(connection.prepareStatement(irregular)) { stmt =>
+      Using.resource(stmt.executeQuery()) { rs =>
+        val out = Vector.newBuilder[(String, String)]
+        while (rs.next()) out += rs.getString(1) -> metadataToJson(jsonToMetadata(rs.getString(2)))
+        out.result()
+      }
+    }
+    rows.foreach { case (id, json) =>
+      bindAndUpdate("UPDATE memories SET metadata_json = ? WHERE id = ?", Seq(json, id)): Unit
+    }
   }
 
   override def store(memory: Memory): Result[MemoryStore] =
