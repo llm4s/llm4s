@@ -1730,8 +1730,10 @@ object ToolLoop:
                 handed()
                 NodeResult.Continue(admitted(identity, StateUpdate.empty, None))
               else
-                // then its beforeAgent hooks, on the thread as the handoff leaves it (#3312)
-                state.applyUpdate(admitted(identity, StateUpdate.empty, None).update) match
+                // then its beforeAgent hooks, on the thread as the handoff leaves it (#3312) - but for the step's usage,
+                // which the context still holds uncommitted: a hook's accounted call counts each token once
+                val handoff = admitted(identity, StateUpdate.empty, None).update
+                state.applyUpdate(new StateUpdate(handoff.operations.filterNot(_.key == LoopKeys.usage))) match
                   case Left(failed) => NodeResult.Fail(failed)
                   case Right(handoffState) =>
                     arrival(target, handoffState, context, Vector.empty)(

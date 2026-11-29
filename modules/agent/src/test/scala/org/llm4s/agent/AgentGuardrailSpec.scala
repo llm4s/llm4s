@@ -518,6 +518,34 @@ class AgentGuardrailSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     counting.seen.asScala.toVector shouldBe Vector(0, 0)
   }
 
+  it should "count each token once when its own model call is checked against the budget (#3312)" in {
+    val hookClient = answers("checked")
+    val calling = new AgentMiddleware {
+      val id: MiddlewareId = MiddlewareId("calling")
+      override def beforeAgent(text: String, context: ModelContext): Result[BoundaryResult] =
+        context
+          .accounted(hookClient)
+          .complete(Conversation(Seq(UserMessage(text))), CompletionOptions())
+          .map(_ => BoundaryResult(text))
+    }
+    val agent = built(
+      Agent
+        .builder("triage", ScriptedLLMClient.of(handoffTo("specialist")))
+        .withHandoffs(
+          Handoff.to("specialist", Agent.builder("specialist", answers("never sent")).withMiddleware(calling))
+        )
+    )
+    // the handoff call used 30 of 50 tokens: the hook's call is made, not refused as if 60 were used
+    agent
+      .run(
+        org.llm4s.agent.graph.ThreadId("hook-budget-at-handoff"),
+        "hello",
+        org.llm4s.agent.graph.RunConfig().withBudgets(org.llm4s.agent.graph.RunBudgets.default.withMaxTokens(50L))
+      )
+      .value
+    hookClient.callCount shouldBe 1
+  }
+
   it should "retract the turn, the handoff included, when it blocks at the handoff (#3312)" in {
     val specialist = answers("never sent")
     val refusing = new AgentMiddleware {
