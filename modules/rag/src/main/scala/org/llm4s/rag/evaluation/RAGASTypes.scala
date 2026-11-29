@@ -184,6 +184,12 @@ object EvaluationError {
 
   def notApplicable(metric: String, reason: String): EvaluationError =
     EvaluationError(code = Some(NotApplicable), message = s"$metric does not apply: $reason")
+
+  /** The code of a metric that outlasted [[EvaluatorOptions.timeout]] (#3018). */
+  val TimedOut: String = "TIMED_OUT"
+
+  def timedOut(metric: String, timeout: FiniteDuration): EvaluationError =
+    EvaluationError(code = Some(TimedOut), message = s"$metric did not finish within ${timeout.toMillis} ms")
 }
 
 /** Lenient reading of a judge's JSON values (#3018): the type a model writes a field in varies. */
@@ -219,14 +225,18 @@ private[evaluation] object JudgeValues {
 }
 
 /**
- * Configuration options for the RAGAS evaluator.
+ * Configuration options for the RAGAS evaluator (#3018).
  *
- * @param parallelEvaluation Whether to evaluate metrics in parallel
- * @param maxConcurrency Maximum concurrent metric evaluations
- * @param timeout Timeout per metric evaluation
+ * @param parallelEvaluation Whether to evaluate concurrently: a batch's samples, or a single sample's metrics. Off by
+ *                           default, so the judge sees one call at a time
+ * @param maxConcurrency The most samples (in a batch) or metrics (in `evaluate`) evaluated at once; at least 1
+ * @param timeout How long one metric on one sample may take, its judge and embedding calls included. A metric that
+ *                takes longer fails with code `TIMED_OUT`, recorded in `EvalResult.failedMetrics`; its call is
+ *                interrupted, and a call that ignores the interrupt finishes in the background, its result discarded.
+ *                At least 1 ms
  */
 final case class EvaluatorOptions(
-  parallelEvaluation: Boolean = false, // Sequential by default for predictable behavior
+  parallelEvaluation: Boolean = false,
   maxConcurrency: Int = 4,
-  timeout: FiniteDuration = 30.seconds
+  timeout: FiniteDuration = 2.minutes
 )

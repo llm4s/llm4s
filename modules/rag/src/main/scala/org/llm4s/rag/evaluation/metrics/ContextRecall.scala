@@ -5,7 +5,6 @@ import org.llm4s.llmconnect.model._
 import org.llm4s.rag.evaluation._
 import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
-import org.llm4s.util.BoundedJson
 
 import scala.util.Try
 
@@ -124,7 +123,7 @@ Respond with ONLY a JSON array of strings:"""
     val options = CompletionOptions(temperature = Some(0.0), maxTokens = Some(1000))
 
     for {
-      completion <- llmClient.complete(conversation, options)
+      completion <- Judge.complete(llmClient, conversation, options, ContextRecall.FactsShape)
       facts      <- parseFacts(completion.content)
     } yield facts
   }
@@ -178,7 +177,7 @@ For each fact, determine if it is covered by any of the contexts. Respond with O
       val options = CompletionOptions(temperature = Some(0.0), maxTokens = Some(2000))
 
       for {
-        completion   <- llmClient.complete(conversation, options)
+        completion   <- Judge.complete(llmClient, conversation, options, ContextRecall.AttributionsShape)
         attributions <- parseAttributions(completion.content, facts)
       } yield attributions
     }
@@ -187,7 +186,8 @@ For each fact, determine if it is covered by any of the contexts. Respond with O
    * Parse extracted facts from LLM response.
    */
   private def parseFacts(response: String): Result[Seq[String]] =
-    readArray(response)
+    Judge
+      .readArray(response, "facts")
       .flatMap(arr => Try(arr.map(_.str)).toResult)
       .left
       .map(e => EvaluationError.parseError(s"Failed to parse facts: ${e.message}"))
@@ -196,7 +196,8 @@ For each fact, determine if it is covered by any of the contexts. Respond with O
    * Parse fact attributions from LLM response.
    */
   private def parseAttributions(response: String, originalFacts: Seq[String]): Result[Seq[FactAttribution]] =
-    readArray(response)
+    Judge
+      .readArray(response, "attributions")
       .flatMap { arr =>
         Try {
           arr.zipWithIndex.map { case (v, idx) =>
@@ -212,44 +213,6 @@ For each fact, determine if it is covered by any of the contexts. Respond with O
       .left
       .map(e => EvaluationError.parseError(s"Failed to parse attributions: ${e.message}"))
 
-  /**
-   * The JSON array in a reply. The text is the model's: a document nested more than 512 levels deep is
-   * refused before it is parsed, since a value that deep overflows the stack of whatever renders it,
-   * an `InvalidData` message included (#1562).
-   */
-  private def readArray(response: String): Result[Seq[ujson.Value]] =
-    Try(extractJsonArray(response)).toResult
-      .flatMap(jsonStr => BoundedJson.read(jsonStr))
-      .flatMap(json => Try(json.arr.toSeq).toResult)
-
-  /**
-   * Extract JSON array from potentially markdown-wrapped response.
-   */
-  private def extractJsonArray(response: String): String = {
-    val trimmed = response.trim
-
-    val withoutCodeBlock = if (trimmed.startsWith("```")) {
-      val lines = trimmed.split("\n")
-      val start = 1
-      val end   = lines.lastIndexWhere(_.trim == "```")
-      if (end > start) {
-        lines.slice(start, end).mkString("\n")
-      } else {
-        trimmed.stripPrefix("```json").stripPrefix("```").stripSuffix("```")
-      }
-    } else {
-      trimmed
-    }
-
-    val startIdx = withoutCodeBlock.indexOf('[')
-    val endIdx   = withoutCodeBlock.lastIndexOf(']')
-
-    if (startIdx >= 0 && endIdx > startIdx) {
-      withoutCodeBlock.substring(startIdx, endIdx + 1)
-    } else {
-      withoutCodeBlock
-    }
-  }
 }
 
 /**
@@ -266,6 +229,10 @@ final case class FactAttribution(
 )
 
 object ContextRecall {
+
+  private[metrics] val FactsShape = Judge.strings("facts", "an atomic fact of the ground truth")
+  private[metrics] val AttributionsShape =
+    Judge.objects("attributions", "fact" -> "string", "covered" -> "boolean", "source" -> "integer|null")
 
   /**
    * Create a new ContextRecall metric.

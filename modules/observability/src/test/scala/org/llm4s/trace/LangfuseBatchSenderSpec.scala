@@ -67,17 +67,17 @@ class LangfuseBatchSenderSpec extends AnyFlatSpec with Matchers {
     mockClient.lastUrl shouldBe Some("https://langfuse.example.com/api/public/otel/v1/traces")
   }
 
-  it should "handle a partial success, an error response and an unreadable body without throwing" in {
+  it should "return a Left for a partial success or an error response, and Right for an unreadable 2xx body" in {
     Seq(
-      HttpResponse(200, """{"partialSuccess":{"rejectedSpans":"1","errorMessage":"bad"}}"""),
-      HttpResponse(500, """{"error":"Internal Server Error"}"""),
-      HttpResponse(401, """{"error":"Unauthorized"}"""),
-      HttpResponse(200, "not json")
-    ).foreach { response =>
+      HttpResponse(200, """{"partialSuccess":{"rejectedSpans":"1","errorMessage":"bad"}}""") -> true,
+      HttpResponse(500, """{"error":"Internal Server Error"}""")                             -> true,
+      HttpResponse(401, """{"error":"Unauthorized"}""")                                      -> true,
+      HttpResponse(200, "not json")                                                          -> false
+    ).foreach { case (response, failed) =>
       val mockClient = new MockHttpClient(response)
-      noException should be thrownBy withLangfuseBatchSenderLoggerSilenced(
+      withLangfuseBatchSenderLoggerSilenced(
         sender(mockClient).sendTraces(request("x"), testConfig)
-      )
+      ).isLeft shouldBe failed
       mockClient.postCallCount shouldBe 1
     }
   }
@@ -101,18 +101,17 @@ class LangfuseBatchSenderSpec extends AnyFlatSpec with Matchers {
     interruptRestored shouldBe true
   }
 
-  it should "handle a transport failure without throwing" in {
+  it should "return a transport failure as a Left, without throwing" in {
     val failingClient = new FailingHttpClient(new RuntimeException("connection reset"))
-    noException should be thrownBy withLangfuseBatchSenderLoggerSilenced(
-      sender(failingClient).sendTraces(request("x"), testConfig)
-    )
+    withLangfuseBatchSenderLoggerSilenced(sender(failingClient).sendTraces(request("x"), testConfig)).isLeft shouldBe
+      true
   }
 
   "DefaultLangfuseBatchSender.sendScores" should "post the scores as one JSON array to the scores endpoint" in {
     val mockClient = new MockHttpClient(HttpResponse(202, """{"message":"Accepted"}"""))
     val scores     = testScores :+ ujson.Obj("traceId" -> "a" * 32, "name" -> "ragas_score", "value" -> 0.8)
 
-    sender(mockClient).sendScores(scores, testConfig)
+    sender(mockClient).sendScores(scores, testConfig) shouldBe Right(())
 
     mockClient.lastUrl shouldBe Some("https://cloud.langfuse.com/api/public/scores")
     mockClient.lastHeaders.flatMap(_.get("Content-Type")) shouldBe Some("application/json")
@@ -121,16 +120,14 @@ class LangfuseBatchSenderSpec extends AnyFlatSpec with Matchers {
 
   it should "send nothing for no scores" in {
     val mockClient = new MockHttpClient(HttpResponse(202, ""))
-    sender(mockClient).sendScores(Seq.empty, testConfig)
+    sender(mockClient).sendScores(Seq.empty, testConfig) shouldBe Right(())
     mockClient.postCallCount shouldBe 0
   }
 
   it should "handle a 207 that rejects scores without throwing" in {
     val body       = """{"accepted":0,"rejected":1,"errors":[{"message":"value must be a number"}]}"""
     val mockClient = new MockHttpClient(HttpResponse(207, body))
-    noException should be thrownBy withLangfuseBatchSenderLoggerSilenced(
-      sender(mockClient).sendScores(testScores, testConfig)
-    )
+    withLangfuseBatchSenderLoggerSilenced(sender(mockClient).sendScores(testScores, testConfig)).isLeft shouldBe true
     mockClient.postCallCount shouldBe 1
   }
 }
