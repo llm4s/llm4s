@@ -50,6 +50,16 @@ private[postgres] object Sql:
     s"SELECT thread_id FROM ${t.threads} WHERE thread_id > ? ORDER BY thread_id LIMIT ?"
 
   /**
+   * Of the threads `?` (an array), those whose row looks like a tombstone deleted before the cutoff bound second, read
+   * without a lock (#3261): the candidates a sweep then locks and [[reclaim]]s, which checks every condition again.
+   */
+  def tombstoneCandidates(t: Tables): String =
+    s"""SELECT thread_id FROM ${t.threads}
+       |WHERE thread_id = ANY(?) AND checkpoint_id IS NULL AND next_seq = first_seq AND metadata IS NULL
+       |  AND deleted_at IS NOT NULL AND deleted_at < ?
+       |ORDER BY thread_id""".stripMargin
+
+  /**
    * Removes the thread's row if it is only a tombstone, deleted before the cutoff bound second, with nothing stored
    * under the id since - no checkpoint, event, metadata, effect or pending write, and no claim but one that expired
    * before the cutoff (bound third) - returning its first event number.
@@ -203,7 +213,9 @@ private[postgres] object Sql:
        |JOIN ${t.queueEntries} e ON e.entry_id = a.entry_id AND e.state = 'open'
        |WHERE h.thread_id = ? GROUP BY h.run_id""".stripMargin
 
-  def deleteHistoryAt(t: Tables): String = s"DELETE FROM ${t.history} WHERE thread_id = ? AND position = ?"
+  /** The thread's checkpoints at any of the positions bound second (a `bigint[]`). */
+  def deleteHistoryAtAny(t: Tables): String =
+    s"DELETE FROM ${t.history} WHERE thread_id = ? AND position = ANY (?)"
 
   // ---- pending writes ----
 
@@ -225,6 +237,21 @@ private[postgres] object Sql:
 
   def setNextSeq(t: Tables): String = s"UPDATE ${t.threads} SET next_seq = ? WHERE thread_id = ?"
 
+  /** The thread's last applied commit (schema 9, #3262): its id, token, first event number and event count. */
+  def setLastCommit(t: Tables): String =
+    s"""UPDATE ${t.threads}
+       |SET last_commit_id = ?, last_commit_token = ?, last_commit_first_seq = ?, last_commit_events = ?
+       |WHERE thread_id = ?""".stripMargin
+
+  /** The first event number and event count of the thread's last applied commit, if it had the id and token bound. */
+  def lastCommit(t: Tables): String =
+    s"""SELECT last_commit_first_seq, last_commit_events FROM ${t.threads}
+       |WHERE thread_id = ? AND last_commit_id = ? AND last_commit_token = ?""".stripMargin
+
+  /** The events numbered from the second bound up to the third, exclusive, ascending. */
+  def eventsBetween(t: Tables): String =
+    s"SELECT record_json FROM ${t.events} WHERE thread_id = ? AND seq >= ? AND seq < ? ORDER BY seq"
+
   def eventsAfter(t: Tables): String =
     s"SELECT record_json FROM ${t.events} WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT ?"
 
@@ -235,6 +262,10 @@ private[postgres] object Sql:
   /** The first event committed at or after the time bound second; NULL if none. */
   def firstEventSince(t: Tables): String =
     s"SELECT MIN(seq) FROM ${t.events} WHERE thread_id = ? AND committed_at >= ?"
+
+  /** The seq of the event the third parameter places past the thread's first event at or after the second, by the key. */
+  def eventAtOffset(t: Tables): String =
+    s"SELECT seq FROM ${t.events} WHERE thread_id = ? AND seq >= ? ORDER BY seq LIMIT 1 OFFSET ?"
 
   def deleteEventsBefore(t: Tables): String = s"DELETE FROM ${t.events} WHERE thread_id = ? AND seq < ?"
 
@@ -280,13 +311,25 @@ private[postgres] object Sql:
 
   private def queueColumns: String = PostgresRunQueue.Columns
 
-  /** A thread's open entries in the order they run (rule 5): attempted first, then `Interrupt` entries, then by id. */
-  val QueueRunOrder: String = "(attempt_count = 0), is_interrupt DESC, entry_id"
+  /**
+   * A thread's open entries, the rows aliased `a` and [[queueRanked]], in the order they run (rule 5): attempted first;
+   * then each tenant's entries together, the tenants in the order of their oldest open entry, so an `Interrupt` entry
+   * goes ahead of its own tenant's entries only (#3085); within a tenant `Interrupt` entries first, then by id.
+   */
+  def queueRunOrder(a: String): String =
+    s"($a.attempt_count = 0), $a.tenant_first, $a.is_interrupt DESC, $a.entry_id"
 
-  /** The head of `e`'s thread, as a correlated subquery. */
-  def queueHeadOf(t: Tables): String =
-    s"""SELECT h.entry_id FROM ${t.queueEntries} h WHERE h.thread_id = e.thread_id AND h.state = 'open'
-       |ORDER BY $QueueRunOrder LIMIT 1""".stripMargin
+  /**
+   * The open entries `where` selects, each with `tenant_first`, its tenant's oldest open entry among them: computed
+   * once per row set by a window, never by a subquery per row (#3085).
+   */
+  def queueRanked(t: Tables, where: String): String =
+    s"""SELECT *, MIN(entry_id) OVER (PARTITION BY tenant_id) AS tenant_first
+       |FROM ${t.queueEntries} WHERE $where AND state = 'open'""".stripMargin
+
+  /** The head of thread `thread` (a column), as a correlated subquery. */
+  def queueHeadOf(t: Tables, thread: String = "e.thread_id"): String =
+    s"SELECT h.entry_id FROM (${queueRanked(t, s"thread_id = $thread")}) h ORDER BY ${queueRunOrder("h")} LIMIT 1"
 
   /** Another open entry of `e`'s thread holding a live lease at the time bound, as a correlated subquery. */
   def queueLiveSibling(t: Tables): String =
@@ -300,8 +343,87 @@ private[postgres] object Sql:
   def queueEntryByKey(t: Tables): String =
     s"SELECT $queueColumns FROM ${t.queueEntries} WHERE key_scope = ? AND submission_key = ? FOR UPDATE"
 
+  /** The open entries of thread `?` and tenant `?` (null for none), in the order they run. */
   def openQueueEntries(t: Tables): String =
-    s"SELECT $queueColumns FROM ${t.queueEntries} WHERE thread_id = ? AND state = 'open' ORDER BY $QueueRunOrder"
+    s"SELECT $queueColumns FROM (${queueRanked(t, s"thread_id = ? AND $TenantIs")}) q ORDER BY ${queueRunOrder("q")}"
+
+  /** [[openQueueEntries]] without their inputs (#3095): what a submission decides by. */
+  def openQueueEntriesLight(t: Tables): String =
+    s"""SELECT entry_id, is_interrupt, attempt_count, stop_json
+       |FROM (${queueRanked(t, s"thread_id = ? AND $TenantIs")}) q ORDER BY ${queueRunOrder("q")}""".stripMargin
+
+  /** The ids of [[openQueueEntries]], in run order: each one's position (#3095). */
+  def openQueueEntryIds(t: Tables): String =
+    s"SELECT entry_id FROM (${queueRanked(t, s"thread_id = ? AND $TenantIs")}) q ORDER BY ${queueRunOrder("q")}"
+
+  /** The head of thread `?` in the run order of every tenant's entries. */
+  def queueHeadIdOf(t: Tables): String =
+    s"SELECT h.entry_id FROM (${queueRanked(t, "thread_id = ?")}) h ORDER BY ${queueRunOrder("h")} LIMIT 1"
+
+  /**
+   * How many open entries of thread `?` and tenant `?` run before an entry whose `attempt_count = 0`,
+   * `NOT is_interrupt` and id are bound next: counted from the run order's columns, reading no input (#3095).
+   */
+  def queuePosition(t: Tables): String =
+    s"""SELECT COUNT(*) FROM ${t.queueEntries} o
+       |WHERE o.thread_id = ? AND (o.tenant_id = CAST(? AS text) OR (o.tenant_id IS NULL AND CAST(? AS text) IS NULL))
+       |  AND o.state = 'open' AND ((o.attempt_count = 0), (NOT o.is_interrupt), o.entry_id) < (?, ?, ?)""".stripMargin
+
+  /** The entries of the ids `?` (an array of their text forms). */
+  def queueEntriesOf(t: Tables): String =
+    s"SELECT $queueColumns FROM ${t.queueEntries} WHERE entry_id = ANY(?::text[]::bigint[])"
+
+  /** Entry `?`'s state, if it is tenant `?`'s (bound twice): what a wait for its close reads (#3092). */
+  def queueEntryState(t: Tables): String =
+    s"""SELECT state FROM ${t.queueEntries}
+       |WHERE entry_id = ? AND (tenant_id = CAST(? AS text) OR (tenant_id IS NULL AND CAST(? AS text) IS NULL))""".stripMargin
+
+  /** Entry `?`'s thread, if it is an `Interrupt` entry that never started: one whose close withdraws its stops. */
+  def unstartedInterruptThread(t: Tables): String =
+    s"SELECT thread_id FROM ${t.queueEntries} WHERE entry_id = ? AND is_interrupt AND attempt_count = 0"
+
+  /** The stop requests of thread `?`'s open entries other than entry `?`. */
+  def siblingStops(t: Tables): String =
+    s"""SELECT entry_id, stop_json FROM ${t.queueEntries}
+       |WHERE thread_id = ? AND state = 'open' AND entry_id <> ? AND stop_json IS NOT NULL FOR UPDATE""".stripMargin
+
+  def clearQueueStop(t: Tables): String = s"UPDATE ${t.queueEntries} SET stop_json = NULL WHERE entry_id = ?"
+
+  /**
+   * Each thread's head that no worker has taken (#3093): no attempt, no live lease on the thread at the time bound
+   * second, submitted at or before the time bound first; oldest first, at most the limit bound third.
+   */
+  def queueUntaken(t: Tables): String =
+    s"""SELECT e.entry_id, e.thread_id, e.tenant_id, e.agent_id FROM ${t.queueEntries} e
+       |WHERE e.entry_id IN (
+       |    SELECT (${queueHeadOf(t, "th.thread_id")})
+       |    FROM (SELECT DISTINCT thread_id FROM ${t.queueEntries} WHERE state = 'open') th)
+       |  AND e.state = 'open' AND e.attempt_count = 0 AND e.submitted_at <= ?
+       |  AND NOT EXISTS (
+       |    SELECT 1 FROM ${t.queueEntries} o WHERE o.thread_id = e.thread_id AND o.state = 'open'
+       |      AND o.lease_token IS NOT NULL AND o.lease_expires_at > ?)
+       |ORDER BY e.entry_id LIMIT ?""".stripMargin
+
+  /**
+   * Whether entry `?` is still untaken, read under its thread's lock (#3093): open, with no attempt, its thread's head,
+   * and no entry of the thread holding a live lease at the time bound second - a take that leased it since the sweep
+   * chose it has committed, since a take leases only under the thread's lock.
+   */
+  def queueStillUntaken(t: Tables): String =
+    s"""SELECT 1 FROM ${t.queueEntries} e
+       |WHERE e.entry_id = ? AND e.state = 'open' AND e.attempt_count = 0
+       |  AND e.entry_id = (${queueHeadOf(t)})
+       |  AND NOT EXISTS (
+       |    SELECT 1 FROM ${t.queueEntries} o WHERE o.thread_id = e.thread_id AND o.state = 'open'
+       |      AND o.lease_token IS NOT NULL AND o.lease_expires_at > ?)
+       |FOR UPDATE OF e""".stripMargin
+
+  /** [[closeQueueEntry]], only while the entry is open with no attempt and no live lease at the time bound last. */
+  def closeUntakenQueueEntry(t: Tables): String =
+    s"${closeUnstartedQueueEntry(t)} AND (lease_token IS NULL OR lease_expires_at <= ?)"
+
+  /** A tenant column matching the tenant bound twice, null for none. */
+  private val TenantIs = "(tenant_id = CAST(? AS text) OR (tenant_id IS NULL AND CAST(? AS text) IS NULL))"
 
   def nextQueueEntryId(t: Tables): String = s"SELECT nextval('${t.queueEntryIds}')"
   def nextLeaseToken(t: Tables): String   = s"SELECT nextval('${t.queueLeaseTokens}')"
@@ -316,29 +438,37 @@ private[postgres] object Sql:
        |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, false, false, 'open', ?)""".stripMargin
 
   /**
-   * Candidate heads for `take` past entry id `?` (the agents, the time, that id, then the time again), skipping rows
-   * another worker holds.
+   * Candidate heads for `take` past entry id `?` (the agents twice, the time twice, that id, then the time again): each thread
+   * with an open entry of the agents, its head found once (#3085). Read, not locked: a take locks only the one row it
+   * leases ([[queueTakeable]], #3096), so a batch of candidates never hides heads from other workers' takes.
    */
   def queueCandidates(t: Tables): String =
     s"""SELECT e.entry_id, e.thread_id FROM ${t.queueEntries} e
-       |WHERE e.state = 'open' AND e.agent_id = ANY(?) AND (e.lease_token IS NULL OR e.lease_expires_at <= ?)
+       |WHERE e.entry_id IN (
+       |    SELECT (${queueHeadOf(t, "th.thread_id")})
+       |    FROM (SELECT DISTINCT thread_id FROM ${t.queueEntries} WHERE state = 'open' AND agent_id = ANY(?)) th)
+       |  AND e.state = 'open' AND e.agent_id = ANY(?) AND (e.lease_token IS NULL OR e.lease_expires_at <= ?)
+       |  AND (e.not_before IS NULL OR e.not_before <= ? OR e.stop_json IS NOT NULL)
        |  AND e.entry_id > ?
-       |  AND e.entry_id = (${queueHeadOf(t)})
        |  AND NOT EXISTS (${queueLiveSibling(t)})
-       |ORDER BY e.entry_id
-       |FOR UPDATE OF e SKIP LOCKED LIMIT ${PostgresRunQueue.Candidates}""".stripMargin
+       |ORDER BY e.entry_id LIMIT ${PostgresRunQueue.Candidates}""".stripMargin
 
   /**
    * Per agent of `?` (an array), its open entries waiting and leased at the time bound three times, and the oldest
    * waiting one's submission time.
    */
-  def queueDepth(t: Tables): String =
+  def queueDepth(t: Tables): String = queueDepthWhere(t, "AND agent_id = ANY(?)")
+
+  /** [[queueDepth]] for every agent with open entries (#3093). */
+  def queueAllDepths(t: Tables): String = queueDepthWhere(t, "")
+
+  private def queueDepthWhere(t: Tables, agents: String): String =
     s"""SELECT agent_id,
        |  COUNT(*) FILTER (WHERE NOT (lease_token IS NOT NULL AND lease_expires_at > ?)),
        |  COUNT(*) FILTER (WHERE lease_token IS NOT NULL AND lease_expires_at > ?),
        |  MIN(submitted_at) FILTER (WHERE NOT (lease_token IS NOT NULL AND lease_expires_at > ?))
        |FROM ${t.queueEntries}
-       |WHERE state = 'open' AND agent_id = ANY(?)
+       |WHERE state = 'open' $agents
        |GROUP BY agent_id""".stripMargin
 
   /** The attempts' run ids of the open entries of the threads `?` (an array), one row per entry or attempt. */
@@ -347,12 +477,17 @@ private[postgres] object Sql:
        |LEFT JOIN ${t.queueAttempts} a ON a.entry_id = e.entry_id
        |WHERE e.state = 'open' AND e.thread_id = ANY(?)""".stripMargin
 
-  /** Whether entry `?` is still a takeable head at the time bound twice, checked under the thread's lock. */
+  /**
+   * Whether entry `?` is still a takeable head at the time bound three times, checked under the thread's lock; its row is
+   * locked, skipping it if another call holds it: the one row a take locks (#3096).
+   */
   def queueTakeable(t: Tables): String =
     s"""SELECT 1 FROM ${t.queueEntries} e
        |WHERE e.entry_id = ? AND e.state = 'open' AND (e.lease_token IS NULL OR e.lease_expires_at <= ?)
+       |  AND (e.not_before IS NULL OR e.not_before <= ? OR e.stop_json IS NOT NULL)
        |  AND e.entry_id = (${queueHeadOf(t)})
-       |  AND NOT EXISTS (${queueLiveSibling(t)})""".stripMargin
+       |  AND NOT EXISTS (${queueLiveSibling(t)})
+       |FOR UPDATE OF e SKIP LOCKED""".stripMargin
 
   def siblingLeases(t: Tables): String =
     s"""SELECT lease_expires_at FROM ${t.queueEntries}
@@ -363,7 +498,12 @@ private[postgres] object Sql:
        |WHERE thread_id = ? AND state = 'open' AND entry_id <> ? AND lease_token IS NOT NULL""".stripMargin
 
   def setLease(t: Tables): String =
-    s"UPDATE ${t.queueEntries} SET lease_holder = ?, lease_token = ?, lease_expires_at = ? WHERE entry_id = ?"
+    // an attempt whose lease lapsed with it still open ended in a crash (#3287): counted, and given back
+    s"""UPDATE ${t.queueEntries} SET lease_holder = ?, lease_token = ?, lease_expires_at = ?, not_before = NULL,
+       |  crashes = crashes + CASE WHEN lease_token IS NOT NULL AND attempt_open THEN 1 ELSE 0 END,
+       |  max_attempts = max_attempts + CASE WHEN lease_token IS NOT NULL AND attempt_open THEN 1 ELSE 0 END,
+       |  attempt_open = false
+       |WHERE entry_id = ?""".stripMargin
 
   def renewLease(t: Tables): String = s"UPDATE ${t.queueEntries} SET lease_expires_at = ? WHERE entry_id = ?"
 
@@ -379,14 +519,34 @@ private[postgres] object Sql:
        |  AND (claim_tenant = CAST(? AS text) OR (claim_tenant IS NULL AND CAST(? AS text) IS NULL)) AND $LiveClaim""".stripMargin
 
   def releaseLease(t: Tables): String =
-    s"UPDATE ${t.queueEntries} SET lease_holder = NULL, lease_token = NULL, lease_expires_at = NULL WHERE entry_id = ?"
+    s"""UPDATE ${t.queueEntries} SET lease_holder = NULL, lease_token = NULL, lease_expires_at = NULL,
+       |  attempt_open = false
+       |WHERE entry_id = ?""".stripMargin
+
+  /** [[releaseLease]] for an attempt a drain cut short (#3241): the entry gets one more attempt if it made one. */
+  def releaseDrainedLease(t: Tables): String =
+    s"""UPDATE ${t.queueEntries} SET lease_holder = NULL, lease_token = NULL, lease_expires_at = NULL,
+       |  max_attempts = CASE WHEN attempt_count > 0 THEN max_attempts + 1 ELSE max_attempts END, attempt_open = false
+       |WHERE entry_id = ?""".stripMargin
+
+  /** [[releaseLease]] for a failed attempt (#3257): no take hands the entry out before the time bound first. */
+  def releaseRetryLease(t: Tables): String =
+    s"""UPDATE ${t.queueEntries} SET lease_holder = NULL, lease_token = NULL, lease_expires_at = NULL, not_before = ?,
+       |  attempt_open = false
+       |WHERE entry_id = ?""".stripMargin
+
+  /** The closed entries in state `?` of tenant `?` (twice, for `NULL`) past entry `?`, oldest first, at most `?` (#3257). */
+  def queueClosedEntries(t: Tables): String =
+    s"""SELECT $queueColumns FROM ${t.queueEntries}
+       |WHERE state = ? AND (tenant_id = CAST(? AS text) OR (tenant_id IS NULL AND CAST(? AS text) IS NULL))
+       |  AND entry_id > ? ORDER BY entry_id LIMIT ?""".stripMargin
 
   def insertQueueAttempt(t: Tables): String =
     s"""INSERT INTO ${t.queueAttempts} (entry_id, attempt, thread_id, run_id, started_at, holder)
        |VALUES (?, ?, ?, ?, ?, ?)""".stripMargin
 
   def countQueueAttempt(t: Tables): String =
-    s"UPDATE ${t.queueEntries} SET attempt_count = attempt_count + 1 WHERE entry_id = ?"
+    s"UPDATE ${t.queueEntries} SET attempt_count = attempt_count + 1, attempt_open = true WHERE entry_id = ?"
 
   def queueAttemptsOf(t: Tables): String =
     s"SELECT run_id, started_at, holder FROM ${t.queueAttempts} WHERE entry_id = ? ORDER BY attempt"
@@ -444,6 +604,12 @@ private[postgres] object Sql:
   def deleteStoreFence(t: Tables): String   = s"DELETE FROM ${t.storeFences} WHERE scope = ?"
 
   private val storeColumns = "item_key, value_json, updated_at"
+
+  /** Deletes every item of namespace `?` (its digest, #3269). */
+  def deleteStoreNamespace(t: Tables): String = s"DELETE FROM ${t.storeItems} WHERE namespace_id = ?"
+
+  /** Deletes every item of tenant `?` (its key, `=` and the tenant or empty for none), by its index (#3269). */
+  def deleteStoreTenant(t: Tables): String = s"DELETE FROM ${t.storeItems} WHERE tenant_key = ?"
 
   def storeItem(t: Tables): String =
     s"SELECT $storeColumns FROM ${t.storeItems} WHERE namespace_id = ? AND item_key = ?"

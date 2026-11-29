@@ -30,9 +30,9 @@ case class TraversalConfig(
  * Filter criteria for graph queries.
  *
  * @param nodeLabel Optional filter by node label
- * @param relationshipType Optional filter by relationship type
- * @param propertyKey Optional property name to filter by
- * @param propertyValue Optional property value to filter by (compared as string)
+ * @param relationshipType Optional filter by relationship type; an empty or whitespace-only one is a `Left`
+ * @param propertyKey Optional property name to filter by; given with `propertyValue` or not at all
+ * @param propertyValue Optional property value to filter by (compared as string); given with `propertyKey` or not at all
  */
 case class GraphFilter(
   nodeLabel: Option[String] = None,
@@ -65,14 +65,54 @@ case class GraphStats(
 case class EdgeNodePair(edge: Edge, node: Node)
 
 /**
+ * A relationship type as it appears between two node labels: `(sourceLabel)-[:relationship]->(targetLabel)`.
+ */
+final case class EdgePattern(sourceLabel: String, relationship: String, targetLabel: String)
+
+/**
+ * The vocabulary of a graph, as [[GraphStore.schema]] returns it (#3336).
+ *
+ * @param nodeLabels Distinct node labels, sorted, at most the `maxEntries` asked for
+ * @param relationshipTypes Distinct relationship types, sorted, at most the `maxEntries` asked for
+ * @param propertyKeys For each listed label, the property keys of one node with it, sorted, at most `maxEntries`
+ * @param edgePatterns One example per listed relationship type, in the order of `relationshipTypes`
+ * @param labelsTruncated Whether the graph has more labels than `nodeLabels` lists
+ * @param relationshipTypesTruncated Whether the graph has more relationship types than `relationshipTypes` lists
+ */
+final case class GraphSchema(
+  nodeLabels: Seq[String],
+  relationshipTypes: Seq[String],
+  propertyKeys: Map[String, Seq[String]],
+  edgePatterns: Seq[EdgePattern],
+  labelsTruncated: Boolean,
+  relationshipTypesTruncated: Boolean
+)
+
+object GraphSchema {
+
+  /** The schema of an empty graph. */
+  val empty: GraphSchema = GraphSchema(Seq.empty, Seq.empty, Map.empty, Seq.empty, false, false)
+}
+
+/**
  * Abstract interface for persisting and querying Knowledge Graphs.
  *
- * All implementations must:
- * - Return consistent results for the same operations
- * - Use BFS-based traversal by default for consistent result ordering
- * - Return Left(Error) consistently for missing nodes/edges
- * - Support property filtering uniformly or document limitations
- * - Be thread-safe or explicitly document thread-safety guarantees
+ * Every implementation behaves the same way on the points below; `GraphStoreContract` (the knowledgegraph tests,
+ * run against the in-memory, JSON and Neo4j stores) checks them (#2970):
+ * - A relationship type is any string that is not empty or whitespace-only, spaces, hyphens, digits first and
+ *   non-ASCII letters included (`"WORKS FOR"`, `"works-for"`, `"3D_PRINTS"`), and a property key any non-empty
+ *   string. An [[upsertEdge]] with an empty or whitespace-only type, or a [[GraphFilter]] whose `relationshipType` is
+ *   one, is a `Left` (#3334).
+ * - Between two nodes there is at most one edge of each relationship type; edges of different types between the same
+ *   nodes are kept apart. A self-loop (an edge from a node to itself) is an ordinary edge: [[getNeighbors]] returns
+ *   it, once, in every direction.
+ * - [[traverse]] is breadth-first: nodes come in order of depth, and by node id within one depth.
+ * - [[stats]] counts each edge once; `averageDegree` is `2 * edgeCount / nodeCount`, and `densestNodeId` is the node
+ *   with the most incident edges (a self-loop counts once), the smallest id on a tie.
+ * - A [[GraphFilter]] with a `propertyKey` but no `propertyValue`, or the reverse, is a `Left`.
+ * - A missing node is `Right(None)` from [[getNode]], `Right(Seq.empty)` from [[getNeighbors]] and [[traverse]], and
+ *   a `Left` from [[upsertEdge]]; deleting a missing node or edge is `Right(())`.
+ * - Implementations are thread-safe or document that they are not.
  *
  * This trait is designed to be engine-agnostic, allowing implementations
  * for various graph databases (Neo4j, TinkerPop, SPARQL, etc.) while
@@ -106,7 +146,8 @@ trait GraphStore {
    * If an edge with the same source, target, and relationship already exists, it is replaced.
    *
    * @param edge The edge to upsert
-   * @return Right(()) on success, Left(error) if source or target nodes don't exist
+   * @return Right(()) on success, Left(error) if source or target nodes don't exist, or the relationship type is
+   *         empty or whitespace-only
    */
   def upsertEdge(edge: Edge): Result[Unit]
 
@@ -131,8 +172,7 @@ trait GraphStore {
    * Queries the graph based on filter criteria.
    * Returns a subgraph matching the filter conditions.
    *
-   * If propertyKey or propertyValue filters are specified but not supported,
-   * the implementation must either apply them or return a clear error.
+   * A property filter needs both `propertyKey` and `propertyValue`: one without the other is a `Left`.
    *
    * @param filter The filter criteria
    * @return Right(subgraph) on success, Left(error) on failure
@@ -141,7 +181,7 @@ trait GraphStore {
 
   /**
    * Traverses the graph starting from a node using BFS.
-   * All implementations must use Breadth-First Search for consistent result ordering.
+   * Nodes come in order of depth, and by node id within one depth, so every implementation returns the same sequence.
    *
    * Missing start node: should return Right(Seq.empty) not an error,
    * since traversal of a non-existent node yields no nodes.
@@ -186,4 +226,19 @@ trait GraphStore {
    * @return Right(stats) on success, Left(error) on failure
    */
   def stats(): Result[GraphStats]
+
+  /**
+   * The graph's vocabulary, for a prompt that describes the graph (#3336): its distinct node labels and relationship
+   * types, sorted, at most `maxEntries` of each, with the property keys of one node of each listed label and one
+   * [[EdgePattern]] per listed relationship type. A relationship whose ends are not both in the store is not counted.
+   *
+   * This default loads the whole graph with [[loadAll]], which costs nothing more for a store that already holds the
+   * graph in memory ([[InMemoryGraphStore]], [[JsonGraphStore]]). A store backed by a database should override it
+   * with bounded reads, as `Neo4jGraphStore` does.
+   *
+   * @param maxEntries The most labels, relationship types, and property keys per label to return; at least 1
+   * @return Right(schema) on success, Left(error) when `maxEntries` is below 1 or the store fails
+   */
+  def schema(maxEntries: Int): Result[GraphSchema] =
+    GraphTraversal.checkSchemaLimit(maxEntries).flatMap(_ => loadAll().map(GraphTraversal.schema(_, maxEntries)))
 }

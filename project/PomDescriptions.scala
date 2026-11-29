@@ -74,6 +74,8 @@ object PomDescriptions {
       "Agent memory for LLM4S: memory managers with in-memory and SQLite stores.",
     "llm4s-memory-postgres" ->
       "Postgres and pgvector store for LLM4S agent memory.",
+    "llm4s-memory-testkit" ->
+      "Test suites for authors of LLM4S memory stores: the MemoryStore and TransactionalMemoryStore contracts.",
     "llm4s-observability" ->
       "Tracing backends for LLM4S: Langfuse, a trace collector and store, and a cost tracker.",
     "llm4s-observability-micrometer" ->
@@ -100,6 +102,8 @@ object PomDescriptions {
       "Test checks for authors of LLM4S provider modules: discovery, registration and the config-to-client round trip.",
     "llm4s-rag" ->
       "Retrieval-augmented generation for LLM4S: vector stores, chunking, reranking, evaluation and extraction.",
+    "llm4s-rag-testkit" ->
+      "Test suites for authors of LLM4S vector stores and keyword indexes: the VectorStore and KeywordIndex contracts.",
     "llm4s-repl" ->
       "One-import helpers for trying LLM4S in the Scala CLI REPL, Metals worksheets and scripts: ask, extract, chat and pretty-printed history and usage.",
     "llm4s-scalafix" ->

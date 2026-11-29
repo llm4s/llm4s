@@ -47,6 +47,18 @@ object ThreadId:
   extension (id: ThreadId) def value: String = id
 
   /**
+   * The thread ids the agent worker keeps for itself (#3239): the retention sweep's lock and the health probe's
+   * address. A run on one of them - or a queued submission for one - is refused, so no caller can hold the sweep's
+   * claim and stall every worker's retention.
+   */
+  private[agent] val Reserved: Set[String] = Set("llm4s-worker-retention-sweep", "llm4s-worker-health")
+
+  private[agent] def isReserved(id: ThreadId): Boolean = Reserved.contains(id)
+
+  private[agent] def reservedError(id: ThreadId): org.llm4s.error.ValidationError =
+    org.llm4s.error.ValidationError("threadId", s"'$id' is reserved for the agent worker; use another thread id")
+
+  /**
    * The id of the child thread that the tool call `call` of a run on `parent` starts for agent `agent` (design 4.41):
    * `<parent>/~task/<agent>/<digest>`, where the digest is the first 24 hex characters of the SHA-256 of
    * `("llm4s-child-v1", parent, call, agent)`. The same call starting the same agent on the same thread always names
@@ -182,3 +194,19 @@ object FencingToken:
   given Ordering[FencingToken]                    = Ordering.Long
   given upickle.default.ReadWriter[FencingToken] =
     upickle.default.ReadWriter.join(upickle.default.LongReader, upickle.default.LongWriter)
+
+/**
+ * Names one [[org.llm4s.agent.graph.Commit Commit]] (#3262), so that a store can tell a commit sent again from a new one. A caller that does not
+ * know whether a commit landed - it failed with [[GraphError.CommitOutcomeUnknown]], or its connection broke - sends the
+ * same commit, with the same id, again: if the first attempt was the thread's last applied commit under the same
+ * token, the store applies nothing and answers with the event records that attempt stored. An id names one commit
+ * only: a different commit under a reused id would be taken for the first and dropped. `CommitId.random()` makes a fresh one;
+ * a [[org.llm4s.agent.graph.GraphRuntime GraphRuntime]] gives every commit it sends one.
+ */
+opaque type CommitId = String
+
+@Experimental
+object CommitId:
+  def apply(value: String): CommitId         = value
+  def random(): CommitId                     = java.util.UUID.randomUUID().toString
+  extension (id: CommitId) def value: String = id

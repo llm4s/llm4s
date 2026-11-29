@@ -88,6 +88,25 @@ class RunQueueSpec extends AnyFlatSpec with TestTimeLimit with Matchers with Eit
       AttemptPlan.Close(EntryOutcome.Cancelled(CancelReason.ThreadDeleted))
   }
 
+  it should "close a Failed thread by its run's outcome: a block, an invalid output, a settled failure (#3255)" in {
+    val own = checkpoint("c1", "r1", CheckpointStatus.Running)
+    def closed(outcome: Option[RunOutcome]) =
+      AttemptPlan.of(
+        entry(QueuedInput.query("q")),
+        Some(own),
+        Some(checkpoint("c2", "r1", CheckpointStatus.Failed).withOutcome(outcome))
+      )
+    closed(Some(RunOutcome.Blocked("NoBoom"))) shouldBe
+      AttemptPlan.Close(EntryOutcome.Failed(FailureReason.Blocked("NoBoom")))
+    closed(Some(RunOutcome.OutputInvalid(Vector("a", "b")))) shouldBe
+      AttemptPlan.Close(EntryOutcome.Failed(FailureReason.OutputInvalid(Vector("a", "b"))))
+    closed(Some(RunOutcome.Failed("Kind", "it broke"))) match {
+      case AttemptPlan.Close(EntryOutcome.Failed(FailureReason.RunFailed(message))) =>
+        message should (include("c2").and(include("it broke")))
+      case other => fail(s"unexpected $other")
+    }
+  }
+
   it should "close an admitted entry whose checkpoints a retraction removed, never starting its input again" in {
     // the lookup finds none of the entry's runs, but the store recorded that one of them committed
     val failed = checkpoint("c3", "direct", CheckpointStatus.Failed)
@@ -288,6 +307,31 @@ class RunQueueSpec extends AnyFlatSpec with TestTimeLimit with Matchers with Eit
     flagged.get shouldBe true
   }
 
+  // ---- submitting to another tenant's thread (#3085) ----
+
+  "RunSubmitter.submit" should "refuse a thread another tenant owns, naming only the submitter's tenant" in {
+    val store     = InMemoryCheckpointer()
+    val submitter = new RunSubmitter(store.runQueue, store)
+    val owner     = Some(TenantId("owner"))
+    val stranger  = Some(TenantId("stranger"))
+    // no checkpoint yet: no owner is known, so either tenant's entry is queued
+    submitter.submit(thread, agent, QueuedInput.query("q"), stranger, BusyThreadPolicy.Enqueue).value
+    val claim = store.claim(thread, ClaimRequest(RunId("owner-run"), owner, 30.seconds)).value
+    store
+      .commit(
+        thread,
+        Commit(claim.token, Some(checkpoint("c1", "owner-run", CheckpointStatus.Completed).withTenantId("owner")))
+      )
+      .value
+    store.release(thread, claim.token).value
+    for (policy <- BusyThreadPolicy.values)
+      submitter.submit(thread, agent, QueuedInput.query("q"), stranger, policy).left.value shouldBe
+        GraphError.TenantMismatch(thread.value, Some("stranger"))
+    submitter.submit(thread, agent, QueuedInput.query("q"), None, BusyThreadPolicy.Enqueue).left.value shouldBe
+      GraphError.TenantMismatch(thread.value, None)
+    submitter.submit(thread, agent, QueuedInput.query("q"), owner).value.position shouldBe Some(0)
+  }
+
   // ---- settings ----
 
   "RunQueueSettings" should "default to five attempts, a day's ticket lifetime and the claim's lease" in {
@@ -315,11 +359,12 @@ class RunQueueSpec extends AnyFlatSpec with TestTimeLimit with Matchers with Eit
     val loaded = RunQueueConfigLoader
       .load(
         ConfigSource.string(
-          "llm4s.agent.queue { maxAttempts = 2, ticketLifetime = 1 hour, lease { ttl = 9 seconds, renewEvery = 3 seconds } }"
+          """llm4s.agent.queue { maxAttempts = 2, ticketLifetime = 1 hour, lease { ttl = 9 seconds, renewEvery = 3 seconds },
+            |  maxOpenPerThread = 7, maxInputBytes = 2 KiB }""".stripMargin
         )
       )
       .value
-    loaded shouldBe RunQueueSettings(2, 1.hour, LeasePolicy(9.seconds, 3.seconds))
+    loaded shouldBe RunQueueSettings(2, 1.hour, LeasePolicy(9.seconds, 3.seconds), 7, 2048L)
     val badLease = RunQueueConfigLoader.load(
       ConfigSource.string(
         "llm4s.agent.queue { maxAttempts = 2, ticketLifetime = 1 hour, lease { ttl = 3 seconds, renewEvery = 3 seconds } }"
@@ -327,6 +372,13 @@ class RunQueueSpec extends AnyFlatSpec with TestTimeLimit with Matchers with Eit
     )
     badLease.left.value shouldBe a[ConfigurationError]
     badLease.left.value.message should include("llm4s.agent.queue.lease")
+    val badBound = RunQueueConfigLoader.load(
+      ConfigSource.string(
+        """llm4s.agent.queue { maxAttempts = 2, ticketLifetime = 1 hour, lease { ttl = 9 seconds, renewEvery = 3 seconds },
+          |  maxOpenPerThread = 0, maxInputBytes = 1 KiB }""".stripMargin
+      )
+    )
+    badBound.left.value.message should include("maxOpenPerThread")
     val missing = RunQueueConfigLoader.load(ConfigSource.string("llm4s.agent.queue { maxAttempts = 2 }"))
     missing.left.value.message should include("ticketLifetime")
   }

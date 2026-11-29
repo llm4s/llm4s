@@ -76,6 +76,36 @@ final class RagGuideSnippets {
     return sources;
   }
 
+  /** "Ingest documents": keeping the store in step with a directory. */
+  static JRagSyncStats sync(JRag rag, Path docs) {
+    JRagSyncStats stats = rag.sync(docs).get();
+    System.out.println(stats.added() + " added, " + stats.updated() + " updated, " + stats.deleted() + " deleted");
+    return stats;
+  }
+
+  /** "Filter and threshold a search". */
+  static JRagAnswer filtered(JRag rag) {
+    JRagQueryOptions options = JRagQueryOptions.defaults()
+        .filter(JRagFilter.equalTo("team", "billing").and(JRagFilter.hasKey("source")))
+        .minScore(0.6)
+        .topK(3);
+    JRagAnswer billing = rag.ask("How long do refunds take?", options).get();
+    return billing;
+  }
+
+  /** "Choose a store": the builder's chunking, fusion and reranker. */
+  static JRag tuned(JEmbeddingClient embedder, JLlmClient client) {
+    JRag tuned = JRag.builder()
+        .embeddings(embedder)
+        .llm(client)
+        .chunking(JRagChunking.MARKDOWN, 1000, 100)
+        .fusion(JRagFusion.weighted(0.7, 0.3))
+        .reranker(JRagReranker.llm().candidates(20))
+        .build()
+        .get();
+    return tuned;
+  }
+
   /** "Choose a store". */
   static JRag sqlite(JEmbeddingClient embedder, JLlmClient client, Path dir) {
     JRag rag = JRag.builder()

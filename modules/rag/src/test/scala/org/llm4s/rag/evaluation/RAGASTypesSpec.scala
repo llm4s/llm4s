@@ -233,7 +233,7 @@ class RAGASTypesSpec extends AnyFlatSpec with Matchers {
     val opts = EvaluatorOptions()
     opts.parallelEvaluation shouldBe false
     opts.maxConcurrency shouldBe 4
-    opts.timeout shouldBe 30.seconds
+    opts.timeout shouldBe 2.minutes
   }
 
   it should "allow customization" in {

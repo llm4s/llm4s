@@ -7,7 +7,7 @@ import org.llm4s.agent.graph.middleware.GuardrailBlocked
 import org.llm4s.agent.graph.toolloop.{ AgentInput, LoopKeys, SettledTurn, ToolLoop, TurnOutput }
 import org.llm4s.error.{ CancelledError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
-import org.llm4s.llmconnect.model.{ Message, SystemMessage }
+import org.llm4s.llmconnect.model.{ Message, SystemMessage, UserMessage }
 import org.llm4s.trace.Tracing
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
@@ -109,6 +109,12 @@ final class Agent private[agent] (
    * `PendingInterrupts` - come back unchanged. Either way no thread is created and an existing one
    * is unchanged.
    *
+   * `history` is admitted with the query (#3235): every imported user message's text goes through the agent's input
+   * guardrails and `admit` stages as the query does, and is stored and sent as they rewrite it. Assistant messages
+   * and tool results are imported as they are. When a stage refuses the query or an imported message, the turn ends
+   * `AgentStatus.Blocked(guardrail, reason)` as any refused query does, but nothing of it is stored: no thread is
+   * created, and the import can be made again on the same `threadId`.
+   *
    * Interrupting the calling thread cancels the turn: `run` returns `Left(CancelledError)` with the
    * interrupt flag still set, once the turn has ended, leaving the thread for [[recover]]. It waits up to
    * 5 seconds ([[AgentRun.Drain]]) for the turn to end; with tracing, delivering the ended turn's last
@@ -129,6 +135,23 @@ final class Agent private[agent] (
 
   /** One turn on `threadId`, new, completed or blocked, with the default config. */
   def run(threadId: ThreadId, query: String): Result[AgentResult] = run(threadId, query, RunConfig(), Nil)
+
+  /**
+   * One turn on `threadId`, new, completed or blocked, whose user message is `message`: an image or a document from
+   * the user on an existing thread (#3153). It must hold some text, which is what admission and the guardrails judge. Its text parts, joined by newlines, are the query
+   * that admission and the input guardrails see; its other parts are stored after that text in the turn's user
+   * message, and are bounded with the thread's other inline media as a tool's are. Otherwise as `run(threadId, query,
+   * config)`.
+   */
+  def run(threadId: ThreadId, message: UserMessage, config: RunConfig): Result[AgentResult] =
+    blocking(start(threadId, message, config))
+
+  /** [[run]] with `message` and the default config. */
+  def run(threadId: ThreadId, message: UserMessage): Result[AgentResult] = run(threadId, message, RunConfig())
+
+  /** The next turn on `previous`'s thread with `message` as its user message; see `run(threadId, message, config)`. */
+  def continueConversation(previous: AgentResult, message: UserMessage, config: RunConfig): Result[AgentResult] =
+    run(previous.threadId, message, config)
 
   /** The next turn on `previous`'s thread: only its `threadId` is read. */
   def continueConversation(previous: AgentResult, query: String, config: RunConfig = RunConfig()): Result[AgentResult] =
@@ -352,6 +375,17 @@ final class Agent private[agent] (
   ): Result[AgentRun] =
     startWith(threadId, query, config, history, None)
 
+  /** [[start]] with `message` as the turn's user message; see `run(threadId, message, config)` (#3153). */
+  def start(threadId: ThreadId, message: UserMessage, config: RunConfig): Result[AgentRun] =
+    startMessage(threadId, message, config, Nil, None)
+
+  /** [[stream]] with `message` as the turn's user message; see `run(threadId, message, config)` (#3153). */
+  @Experimental
+  def stream(threadId: ThreadId, message: UserMessage, config: RunConfig, nested: Boolean)(
+    listener: StreamEvent => Unit
+  ): Result[AgentRun] =
+    startMessage(threadId, message, config, Nil, Some(Listening(listener, NoEnd, drain = true, nested)))
+
   /**
    * [[start]], with `listener` subscribed before the turn begins, so it receives every event of the
    * turn - live text deltas included - until the turn's terminal event, or a `Disconnected` if it
@@ -486,11 +520,28 @@ final class Agent private[agent] (
     if query.trim.isEmpty then Left(ValidationError("query", "the query is blank"))
     else startInput(threadId, AgentInput(query, history.toVector), config, listening)
 
+  // the text is what admission and the input guardrails judge, so a message needs some beside its media
+  private def startMessage(
+    threadId: ThreadId,
+    message: UserMessage,
+    config: RunConfig,
+    history: Seq[Message],
+    listening: Option[Listening]
+  ): Result[AgentRun] =
+    val input = AgentInput.fromMessage(message, history.toVector)
+    if input.query.trim.isEmpty then
+      Left(ValidationError("message", "the message has no text: send a question or instruction with the media"))
+    else startInput(threadId, input, config, listening)
+
   /**
    * Starts a turn with `input`, admitting its query first (#2854): nothing of the turn is stored before every `admit`
    * stage has run, a rewritten query is the only one stored, and a refused one starts a turn that holds no query and
    * blocks at once, its reason on the returned run's result only. An input that records its admission - one a
    * queue's submitter admitted - is started as it is.
+   *
+   * An input that imports `history` has every imported user message admitted with the query (#3235); a refusal of
+   * either ends the turn `Blocked` with no thread created ([[refusedImport]]), so the import can be tried again on the
+   * same thread id. A queued input refused at submission imports nothing.
    */
   private def startInput(
     threadId: ThreadId,
@@ -498,25 +549,71 @@ final class Agent private[agent] (
     config: RunConfig,
     listening: Option[Listening]
   ): Result[AgentRun] =
-    val history = input.history
+    // an input a submitter refused holds no query, and imports nothing it did not admit (#3235)
+    val history = if input.refusedBy.isDefined then Vector.empty else input.history
+    // a refused input stores nothing it carried: neither the history it would import nor its media
+    val withoutRefused = if input.refusedBy.isDefined then input.withMedia(Vector.empty) else input
     for
       _        <- if history.isEmpty then Right(()) else importable(history)
-      admitted <- admitting(threadId, input, config)
+      admitted <- admitting(threadId, withoutRefused.withHistory(history), config)
       watching = listening.map(observed(config, _))
       observer = watching.map(_._1)
-      handle <-
+      run <-
         if history.isEmpty then
-          runtime.start(threadId, loop.graph, admitted.input, configured(config), observer = observer)
+          runtime
+            .start(threadId, loop.graph, admitted.input, configured(config), observer = observer)
+            .map(agentRun(_, watching.map(_._2), listening.exists(_.drain), refused = admitted.refused))
         else
-          runtime.startNew(
-            threadId,
-            loop.graph,
-            admitted.input,
-            configured(config),
-            ValidationError("history", "history is imported only into a new thread"),
-            observer
-          )
-    yield agentRun(handle, watching.map(_._2), listening.exists(_.drain), refused = admitted.refused)
+          admitted.refused match
+            case Some(blocked) => refusedImport(threadId, admitted.input, config, watching, listening, blocked)
+            case None =>
+              runtime
+                .startNew(
+                  threadId,
+                  loop.graph,
+                  admitted.input,
+                  configured(config),
+                  Agent.notNew,
+                  observer
+                )
+                .map(agentRun(_, watching.map(_._2), listening.exists(_.drain)))
+    yield run
+
+  /**
+   * A history import refused at admission (#3235): the turn ends `AgentStatus.Blocked`, as any refused query does, but
+   * nothing of it reaches the agent's store, so no thread is created and the caller can import again on `threadId`.
+   * The blocked turn - which holds no query and no history - runs on a runtime of its own, in memory, discarded with
+   * the returned run. A thread that already exists is refused as an import onto it always is.
+   */
+  private def refusedImport(
+    threadId: ThreadId,
+    input: AgentInput,
+    config: RunConfig,
+    watching: Option[(Observer, RunScope)],
+    listening: Option[Listening],
+    blocked: GuardrailBlocked
+  ): Result[AgentRun] =
+    runtime.storedGraphId(threadId, config).flatMap {
+      case Some(_) => Left(Agent.notNew)
+      case None =>
+        val detached = GraphRuntime.inMemory()
+        detached
+          .start(threadId, loop.graph, input, configured(config), observer = watching.map(_._1))
+          .map { handle =>
+            AgentRun(
+              handle,
+              loop,
+              id,
+              detached,
+              tracing,
+              watching.map(_._2),
+              listening.exists(_.drain),
+              None,
+              handle.traceContext,
+              Some(blocked)
+            )
+          }
+    }
 
   /** [[start]] with an input a queue held (W2): admitted now unless its submitter admitted it. */
   private[agent] def startQueued(threadId: ThreadId, input: AgentInput, config: RunConfig): Result[AgentRun] =
@@ -607,6 +704,9 @@ final class Agent private[agent] (
    */
   private[agent] def canContinue(checkpoint: Checkpoint): Result[Unit] = loop.graph.canContinue(checkpoint)
 
+  /** The id of this agent's graph: a thread whose snapshot names another was created by another agent (#3256). */
+  private[agent] def graphId: String = loop.graph.id
+
   /**
    * Settles `threadId` - its latest checkpoint incomplete and committed by one of `runs` - as `outcome`, with the
    * history closed: each tool call left without a result gets `result` as its synthetic one ([[SettledTurn]]), and a
@@ -679,6 +779,9 @@ enum AdmittedQuery:
 
 object Agent:
   private val logger = LoggerFactory.getLogger(classOf[Agent])
+
+  /** A history import onto a thread that exists. */
+  private def notNew: ValidationError = ValidationError("history", "history is imported only into a new thread")
 
   /**
    * Awaits `run`, which has begun, as [[Agent.blocking]] does: an interrupted wait - also one interrupted before it

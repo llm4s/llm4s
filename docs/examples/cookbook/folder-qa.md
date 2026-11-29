@@ -94,8 +94,9 @@ object FolderQaRecipe extends RecipeApp {
 
   /** Answers with the first passage of the context the pipeline put in the prompt. */
   def script: ScriptedClient = new ScriptedClient((conversation, _) => {
-    val prompt = conversation.messages.filter(_.role == MessageRole.User).map(_.content).mkString
-    Right(AssistantMessage(prompt.linesIterator.find(_.startsWith("[1] ")).fold("I do not know.")(_.drop(4))))
+    val prompt       = conversation.messages.filter(_.role == MessageRole.User).map(_.content).mkString
+    val firstPassage = prompt.linesIterator.dropWhile(_ != "[1]").takeWhile(_ != "</context>").toList.lastOption
+    Right(AssistantMessage(firstPassage.getOrElse("I do not know.")))
   })
 
   def demo(client: LLMClient): Result[String] =

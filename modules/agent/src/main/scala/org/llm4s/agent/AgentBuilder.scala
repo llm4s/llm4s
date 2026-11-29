@@ -28,7 +28,7 @@ import org.llm4s.agent.harness.HarnessProfile
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.CompletionOptions
-import org.llm4s.toolapi.{ SchemaDefinition, ToolRegistry }
+import org.llm4s.toolapi.{ SchemaDefinition, ToolHintSource, ToolRegistry }
 import org.llm4s.trace.Tracing
 import org.llm4s.types.Result
 import upickle.default.{ ReadWriter, Reader }
@@ -144,10 +144,11 @@ final class AgentBuilder private (
    * Adds the registry's tools to the agent's, after any added before, each adapted with
    * [[org.llm4s.agent.graph.tool.AgentTool.fromToolFunction]]; [[build]] checks them all as one
    * [[org.llm4s.agent.graph.tool.ToolSet]], and returns a `Left` naming a tool two calls defined
-   * (`tool 'name': duplicate tool name`).
+   * (`tool 'name': duplicate tool name`). A registry that is also an [[org.llm4s.toolapi.ToolHintSource]]
+   * (`MCPToolRegistry`) gives each tool the hints it reports for it; any other tool has `ToolHints.default`.
    */
   def withTools(registry: ToolRegistry): AgentBuilder = {
-    val added = registry.tools.map(AgentTool.fromToolFunction).toVector
+    val added = AgentBuilder.adapted(registry)
     copy(
       tools = tools ++ added,
       toolValidators = toolValidators ++ added.map(_.spec.name -> ToolArgumentValidator.default)
@@ -218,7 +219,20 @@ final class AgentBuilder private (
    * answer ends the turn with `Left(GraphError.OutputInvalid)`, the turn removed and both calls counted.
    * A rule the schema cannot express is an application check, which shares that retry: [[withOutputCheck]].
    * Read the answer with [[AgentResult.decodeOutput]]. The format belongs to this agent only: a handoff
-   * target answers in its own. [[build]] refuses a schema whose root is not an object, one with a keyword
+   * target answers in its own.
+   *
+   * The schema's root is an object, or a union of objects (#2953): an `anyOf` whose alternatives are all object
+   * schemas, as `SchemaOf` derives for a sealed trait or an enum whose cases all have fields, so
+   * `withOutput(SchemaOf[Turn].definition)` and `decodeOutput[Turn]` answer with one of several shapes. A union is
+   * asked for inside an envelope object, `{"answer": <one alternative>}`, because a strict response format needs an
+   * object at its root; the envelope is removed before the answer is checked, so the answer stored, given to
+   * [[withOutputCheck]] and the output guardrails, and decoded is the alternative's JSON alone. Only the model's own
+   * text shows it: the `TextDelta`s of [[withStreaming]], and the partial answer of a turn cut off at the output
+   * limit. See [[org.llm4s.agent.graph.toolloop.OutputFormat]].
+   *
+   * [[build]] refuses any other root - a string, an array, an `anyOf` with an alternative that is not an object,
+   * such as a sealed trait with a `case object` - and says so: make that value a property of an object schema (a case
+   * class with the one field) and read the property from the decoded answer. It also refuses a schema with a keyword
    * the tool argument validator cannot check, and a format whose prompt section alone is over
    * [[withMaxPromptSectionTokens]], which the section counts against with the middleware's.
    */
@@ -682,6 +696,19 @@ final class AgentBuilder private (
     settings
 
 object AgentBuilder:
+
+  /**
+   * The registry's tools as agent tools, each with the hints a [[org.llm4s.toolapi.ToolHintSource]] registry reports
+   * for it (#3080); the tools are listed first, since a registry that discovers them learns their hints doing so.
+   */
+  private[agent] def adapted(registry: ToolRegistry): Vector[AgentTool[?]] =
+    val functions = registry.tools.toVector
+    registry match
+      case source: ToolHintSource =>
+        functions.map(f =>
+          source.toolHints(f.name).fold(AgentTool.fromToolFunction(f))(AgentTool.fromToolFunction(f, _))
+        )
+      case _ => functions.map(AgentTool.fromToolFunction)
 
   /** The id of the `GuardrailMiddleware` that `withInputGuardrails` and `withOutputGuardrails` install. */
   private[agent] val GuardrailsId: MiddlewareId = MiddlewareId.AgentGuardrails

@@ -85,6 +85,17 @@ class AgentStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
     client.completed.get shouldBe 0
   }
 
+  // #2953: deltas are the model's own text, so a union's envelope is in them; the answer has it removed
+  it should "send a union answer's text as the model wrote it, envelope included, and store the answer without it" in {
+    import AgentUnionOutputSpec.{ reply, turnSchema, Reply, Turn }
+    val chunks      = Seq("""{"answer":""", reply.take(10), reply.drop(10), "}")
+    val (result, c) = streamed(Agent.builder("dm", Streaming(chunks)).withStreaming().withOutput(turnSchema), "wave")
+
+    c.all.collect { case AgentEvents.TextDelta(d) => d.text } shouldBe chunks.toVector
+    result.map(_.answer) shouldBe Right(Some(reply))
+    result.flatMap(_.decodeOutput[Turn]) shouldBe Right(Reply("Nothing happens."))
+  }
+
   it should "send thinking as ThinkingDelta" in {
     val (_, c) = streamed(Agent.builder("assistant", Streaming(Seq("ok"), thinking = Seq("hmm"))).withStreaming(), "hi")
     c.all.collect { case AgentEvents.ThinkingDelta(d) => d.text } shouldBe Vector("hmm")
@@ -186,4 +197,42 @@ class AgentStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
       case StreamEvent.Durable(_) => true
       case _                      => false
     } shouldBe true
+  }
+
+  // #3231: an output guardrail runs on the answer before a listener sees it
+  private def outputGuardrail(name0: String)(check: String => Result[String]) =
+    new org.llm4s.agent.guardrails.OutputGuardrail:
+      def validate(value: String): Result[String] = check(value)
+      val name: String                            = name0
+
+  it should "send no delta of an answer an output guardrail blocks (#3231)" in {
+    val deny = outputGuardrail("deny")(_ => Left(org.llm4s.error.ValidationError("output", "no")))
+    val (result, c) = streamed(
+      Agent.builder("assistant", Streaming(Seq("my ", "secret"))).withStreaming().withOutputGuardrails(deny),
+      "hi"
+    )
+    result.map(_.status) should matchPattern { case Right(AgentStatus.Blocked("deny", _)) => }
+    c.all.collect { case AgentEvents.TextDelta(d) => d.text } shouldBe empty
+  }
+
+  it should "send an answer an output guardrail rewrites only as rewritten, once it has passed (#3231)" in {
+    val mask = outputGuardrail("mask")(v => Right(v.replace("secret", "[MASKED]")))
+    val (result, c) = streamed(
+      Agent.builder("assistant", Streaming(Seq("my ", "secret"))).withStreaming().withOutputGuardrails(mask),
+      "hi"
+    )
+    result.map(_.answer) shouldBe Right(Some("my [MASKED]"))
+    c.all.collect { case AgentEvents.TextDelta(d) => d.text } shouldBe Vector("my [MASKED]")
+  }
+
+  it should "keep the answer's deltas live with input guardrails only (#3231)" in {
+    val (result, c) = streamed(
+      Agent
+        .builder("assistant", Streaming(Seq("Hel", "lo")))
+        .withStreaming()
+        .withInputGuardrails(org.llm4s.agent.guardrails.builtin.LengthCheck(1, 100)),
+      "hi"
+    )
+    result.map(_.answer) shouldBe Right(Some("Hello"))
+    c.all.collect { case AgentEvents.TextDelta(d) => d.text } shouldBe Vector("Hel", "lo")
   }

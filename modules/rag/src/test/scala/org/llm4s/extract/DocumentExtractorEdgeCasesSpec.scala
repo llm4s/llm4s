@@ -79,18 +79,18 @@ class DocumentExtractorEdgeCasesSpec extends AnyFlatSpec with Matchers {
 
   // ========== DOC format (legacy Word) ==========
 
-  it should "attempt Tika extraction for legacy .doc format" in {
+  it should "refuse legacy .doc as an unsupported format when no Tika parser module reads it (#3013)" in {
     val content = "Some text content".getBytes(StandardCharsets.UTF_8)
     val result = withDocumentExtractorLoggerSilenced {
       extractor.extract(content, "legacy.doc", Some("application/msword"))
     }
 
-    // Legacy .doc with text bytes may produce output via Tika or fail gracefully
-    result.isLeft || result.isRight shouldBe true
+    result.left.toOption.collect { case e: org.llm4s.error.ProcessingError => e.operation } shouldBe
+      Some("unsupported-format")
   }
 
-  it should "report canExtract true for DOC MIME type" in {
-    extractor.canExtract("application/msword") shouldBe true
+  it should "report canExtract false for DOC MIME type without a Tika parser module for it (#3013)" in {
+    extractor.canExtract("application/msword") shouldBe false
   }
 
   // ========== Stream extraction with MIME override ==========

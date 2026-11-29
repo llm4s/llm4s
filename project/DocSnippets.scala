@@ -69,6 +69,7 @@ object DocSnippets {
     "guide/jev.md",
     "guide/kafka.md",
     "guide/knowledge-graph.md",
+    "guide/mcp.md",
     "guide/media-types.md",
     "guide/modular-rag-example.md",
     "guide/multimodal.md",

@@ -382,8 +382,9 @@ final class BoundAgent[I, O] private[delegation] (val definition: TypedAgent[I, 
             case BoundAgent.Step.Done(result) => result
             case BoundAgent.Step.Again        => attempt(cutoff, waits)
             case BoundAgent.Step.Busy(busy) =>
-              val until = cutoff.getOrElse(System.nanoTime() + (agent.runtime.claimTtl * 2).toNanos)
-              ChildRunner.pause(until, waits, busy) match
+              val clock = agent.runtime.waitClock
+              val until = cutoff.getOrElse(clock.now() + (agent.runtime.claimTtl * 2).toNanos)
+              ChildRunner.pause(until, waits, busy, clock) match
                 case Left(stop) => Left(stop)
                 case Right(_)   => attempt(Some(until), waits + 1)
       attempt(None, 0)
@@ -797,7 +798,20 @@ final private[agent] case class ParentScope(
             s"${missing.map(m => s"'${m.value}'").toVector.sorted.mkString(", ")} to grant"
         )
       )
-    else Right(middleware.filter(m => ids(m.id)))
+    else
+      // a granted middleware that must run outside one of the parent's (#3276): without the other in the child too,
+      // it would act on the child's turns with no such guard around it (semantic memory recording an answer the
+      // parent's output guardrails never saw)
+      val granted = middleware.filter(m => ids(m.id))
+      val unguarded =
+        for
+          inner <- granted
+          outer <- middleware.filterNot(m => ids(m.id))
+          place <- inner.placement(outer).toVector
+        yield s"subagent '$id': middleware '${inner.id.value}' is granted without '${outer.id.value}', which it must " +
+          s"run outside (${place.reason}): grant '${outer.id.value}' too, or give the subagent its own"
+      if unguarded.nonEmpty then Left(ValidationError("inheritance", unguarded.toList))
+      else Right(granted)
 
 private[agent] object ParentScope:
 

@@ -25,7 +25,7 @@ class BedrockRegressionSpec extends AnyWordSpec with Matchers {
 
   private def text(s: String) = ujson.Obj("text" -> s)
 
-  private def requestBody(conv: Conversation, options: CompletionOptions = CompletionOptions()): ujson.Value = {
+  private def requestBody(conv: Conversation, options: CompletionOptions = WithTool): ujson.Value = {
     val seen = new AtomicReference[ujson.Value](ujson.Null)
     withServer("/") { ex =>
       seen.set(ujson.read(new String(ex.getRequestBody.readAllBytes(), StandardCharsets.UTF_8)))
@@ -120,7 +120,7 @@ class BedrockRegressionSpec extends AnyWordSpec with Matchers {
       tuned("inferenceConfig")("temperature").num shouldBe 0.25
       tuned("inferenceConfig")("topP").num shouldBe 0.5
 
-      val defaults = requestBody(conv, CompletionOptions())
+      val defaults = requestBody(conv, WithTool)
       defaults("inferenceConfig").obj.contains("topP") shouldBe false
       defaults("inferenceConfig").obj.contains("maxTokens") shouldBe false
     }
@@ -138,7 +138,7 @@ class BedrockRegressionSpec extends AnyWordSpec with Matchers {
       withServer("/")(sendEventStream(_, frames)) { url =>
         val client = new BedrockClient(config(url))
         val chunks = ListBuffer.empty[StreamedChunk]
-        val result = client.streamComplete(Conversation(Seq(UserMessage("Hello"))), CompletionOptions())(chunks += _)
+        val result = client.streamComplete(Conversation(Seq(UserMessage("Hello"))), WithTool)(chunks += _)
         client.close()
         chunks.flatMap(_.contentDelta).toList shouldBe List("trunc")
         result.left.toOption.value.message should include("messageStop")
@@ -155,8 +155,8 @@ class BedrockRegressionSpec extends AnyWordSpec with Matchers {
       } { url =>
         val client = new BedrockClient(config(url).copy(credentials = None, profile = Some("llm4s-no-such-profile")))
         val conv   = Conversation(Seq(UserMessage("Hello")))
-        val sync   = client.complete(conv, CompletionOptions()).left.toOption.value
-        val stream = client.streamComplete(conv, CompletionOptions())(_ => ()).left.toOption.value
+        val sync   = client.complete(conv, WithTool).left.toOption.value
+        val stream = client.streamComplete(conv, WithTool)(_ => ()).left.toOption.value
         client.close()
         sync shouldBe a[org.llm4s.error.AuthenticationError]
         stream shouldBe a[org.llm4s.error.AuthenticationError]
@@ -173,7 +173,7 @@ class BedrockRegressionSpec extends AnyWordSpec with Matchers {
         val cfg =
           config(url).copy(credentials = Some(BedrockCredentials(Secret("AKID"), Secret("secret"), Some(Secret("")))))
         val client = BedrockClient(cfg).toOption.value
-        client.complete(Conversation(Seq(UserMessage("Hello"))), CompletionOptions()).isRight shouldBe true
+        client.complete(Conversation(Seq(UserMessage("Hello"))), WithTool).isRight shouldBe true
         client.close()
       }
       token.get shouldBe None

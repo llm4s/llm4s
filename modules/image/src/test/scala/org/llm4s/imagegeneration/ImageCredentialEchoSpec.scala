@@ -19,6 +19,7 @@ import scala.concurrent.duration.*
 import scala.util.{ Success, Try }
 
 /** A key the provider echoes back in its 401 body never reaches the `LLMError` (#1932). */
+@scala.annotation.nowarn("cat=deprecation") // the bespoke vision clients are deprecated (#3155)
 class ImageCredentialEchoSpec extends AnyFlatSpec with Matchers {
 
   private val echoKey = "echo-key-0123456789abcdef"
@@ -93,21 +94,27 @@ class ImageCredentialEchoSpec extends AnyFlatSpec with Matchers {
 
   "OpenAIVisionClient" should "keep an echoed key out of the error" in KnownSecrets.isolated {
     CredentialEchoChecks.assertNotEchoed(echoKey) { baseUrl =>
-      val config = OpenAIVisionConfig(apiKey = Secret(echoKey), baseUrl = baseUrl, requestTimeout = 10.seconds)
+      val config =
+        OpenAIVisionConfig(model = "gpt-4o", apiKey = Secret(echoKey), baseUrl = baseUrl, requestTimeout = 10.seconds)
       withImage(path => new OpenAIVisionClient(config).analyzeImage(path, Some("p")))
     }
   }
 
   "AnthropicVisionClient" should "keep an echoed key out of the error" in KnownSecrets.isolated {
     CredentialEchoChecks.assertNotEchoed(echoKey) { baseUrl =>
-      val config = AnthropicVisionConfig(apiKey = Secret(echoKey), baseUrl = baseUrl, requestTimeout = 10.seconds)
+      val config = AnthropicVisionConfig(
+        model = "claude-sonnet-4-5",
+        apiKey = Secret(echoKey),
+        baseUrl = baseUrl,
+        requestTimeout = 10.seconds
+      )
       withImage(path => new AnthropicVisionClient(config).analyzeImage(path, Some("p")))
     }
   }
 
   "GeminiVisionClient" should "keep an echoed key out of the error" in KnownSecrets.isolated {
     CredentialEchoChecks.assertNotEchoed(echoKey) { baseUrl =>
-      val config = GeminiVisionConfig(apiKey = Secret(echoKey), baseUrl = baseUrl, requestTimeoutSeconds = 10)
+      val config = GeminiVisionConfig(apiKey = Secret(echoKey), baseUrl = baseUrl, requestTimeout = 10.seconds)
       withImage(path => new GeminiVisionClient(config).analyzeImage(path, Some("p")))
     }
   }

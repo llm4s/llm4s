@@ -45,14 +45,64 @@ final private[runner] case class RunningCommand(
  *
  * @param gateWait how long a command or a file operation waits at the gate before it is refused
  * @param start    starts a process; the platform's, bar in tests
+ * @param killWait how long a kill waits for the process to exit before it reports that it did not;
+ *                 [[ProcessRegistry.KillWait]] bar in tests
+ * @param maxConcurrent the most commands that run at once (the sandbox config's `maxConcurrentCommands`, #3064);
+ *                 one more waits for a slot within `gateWait`, the same wait the gate's, then is refused
+ *                 `WORKSPACE_BUSY`. A slot is held exactly as long as the command's gate permit. `None` is no cap
  */
 final private[runner] class ProcessRegistry(
   gateWait: FiniteDuration,
-  start: java.lang.ProcessBuilder => Process = _.start()
+  start: java.lang.ProcessBuilder => Process = _.start(),
+  killWait: FiniteDuration = ProcessRegistry.KillWait,
+  maxConcurrent: Option[Int] = None
 ) {
   private val logger = LoggerFactory.getLogger(getClass)
 
-  private val gate    = new Semaphore(ProcessRegistry.GatePermits, true)
+  private val gate  = new Semaphore(ProcessRegistry.GatePermits, true)
+  private val slots = maxConcurrent.map(n => new Semaphore(n, true))
+
+  /** A command's gate permit and its slot, given back together. */
+  private def releaseCommand(): Unit = {
+    gate.release()
+    slots.foreach(_.release())
+  }
+
+  /**
+   * A slot, then a gate permit, within one `gateWait` in all: the client's wait for a command allows the gate's wait
+   * once. `Left` when either is not had in time, with nothing held.
+   */
+  private def admit(): Either[WorkspaceAgentException, Unit] = {
+    val deadline = System.nanoTime() + gateWait.toNanos
+    if (!slots.forall(_.tryAcquire(gateWait.toNanos, TimeUnit.NANOSECONDS)))
+      Left(
+        new WorkspaceAgentException(
+          s"${maxConcurrent.getOrElse(0)} commands are already running, the most the sandbox runs at once " +
+            s"(maxConcurrentCommands); nothing was started (waited $gateWait)",
+          "WORKSPACE_BUSY",
+          None
+        )
+      )
+    else if (!gateOrReleaseSlot(math.max(0L, deadline - System.nanoTime()))) {
+      slots.foreach(_.release())
+      Left(busy("A file change"))
+    } else Right(())
+  }
+
+  /**
+   * A gate permit within `nanos`. The slot already taken is given back however the wait ends without the permit: a
+   * timeout (the caller's `false`), or an interrupt or any other throw (here, before it propagates). A slot lost that
+   * way would never come back, since no process holds it.
+   */
+  private def gateOrReleaseSlot(nanos: Long): Boolean =
+    // scalafix:off DisableSyntax.NoKeywordCatch
+    try gate.tryAcquire(nanos, TimeUnit.NANOSECONDS)
+    catch {
+      case t: Throwable =>
+        slots.foreach(_.release())
+        throw t
+    }
+    // scalafix:on DisableSyntax.NoKeywordCatch
   private val running = new ConcurrentHashMap[(AnyRef, String), RunningCommand]()
 
   // set by killAll, under the registry's lock: from then on nothing is started, so no process outlives the runner
@@ -90,14 +140,14 @@ final private[runner] class ProcessRegistry(
     proceed: () => Boolean = () => true,
     cgroup: Option[CommandCgroup] = None
   ): Either[WorkspaceAgentException, RunningCommand] =
-    if (!gate.tryAcquire(gateWait.toMillis, TimeUnit.MILLISECONDS)) Left(busy("A file change"))
-    else {
+    admit().flatMap { _ =>
       // asked, started and registered in one step under the registry's lock: killAll and killOwner never miss a
       // process between the two, and a command cancelled (or whose client left) while it waited never starts
       val started = synchronized(ProcessRegistry.ledger.synchronized {
         // one process per id and owner: a second would hide the first from cancellation
         (if (closed) scala.util.Failure(new IllegalStateException("The runner is shutting down"))
-         else if (closedOwners.contains(owner) || !proceed()) scala.util.Failure(NotStarted)
+         // a `proceed` that throws starts nothing, and gives its permit and slot back below
+         else if (closedOwners.contains(owner) || !Try(proceed()).getOrElse(false)) scala.util.Failure(NotStarted)
          else if (running.containsKey((owner, commandId)))
            scala.util.Failure(new IllegalStateException(s"Command $commandId is already running"))
          else Try(ProcessRegistry.started(start(ProcessRegistry.inOwnGroup(builder)), ProcessRegistry.commands)))
@@ -117,14 +167,14 @@ final private[runner] class ProcessRegistry(
       })
       started.toEither match {
         case Left(NotStarted) =>
-          gate.release()
+          releaseCommand()
           Left(new WorkspaceAgentException("Cancelled before it started", ProcessRegistry.NotStarted, None))
         case Left(refused: WorkspaceAgentException) =>
           // a check the start step made (where it would run) refused it: nothing started, its own code kept
-          gate.release()
+          releaseCommand()
           Left(refused)
         case Left(e) =>
-          gate.release()
+          releaseCommand()
           Left(
             new WorkspaceAgentException(
               Option(e.getMessage).getOrElse("Failed to start process"),
@@ -147,7 +197,7 @@ final private[runner] class ProcessRegistry(
                 .filterNot(_.remove())
                 .foreach(cg => logger.warn(s"Command $commandId: could not remove ${cg.dir}"))
               running.remove((owner, commandId), entry)
-              gate.release()
+              releaseCommand()
               entry.released.complete(()): Unit
             }
             // settled only when a look at its process group, made after everything found so far has exited, finds
@@ -239,7 +289,7 @@ final private[runner] class ProcessRegistry(
     // gone only once the registry has released it: the parent, every descendant found and every orphan the exit swept
     // have exited (`released`), within the one wait. Every caller - a cancellation's acknowledgement, a timeout, a
     // disconnect - judges the outcome by this, never by the part of the tree it could see
-    val gone = Try(entry.released.get(ProcessRegistry.KillWait.toMillis, TimeUnit.MILLISECONDS)).isSuccess
+    val gone = Try(entry.released.get(killWait.toMillis, TimeUnit.MILLISECONDS)).isSuccess
     if (!gone) logger.warn(s"Command ${entry.commandId} did not terminate when killed; it stays tracked until it exits")
     gone
   }

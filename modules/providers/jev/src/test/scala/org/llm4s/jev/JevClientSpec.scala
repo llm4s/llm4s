@@ -88,6 +88,24 @@ class JevClientSpec extends AnyFlatSpec with Matchers with EitherValues with Bef
     }
   }
 
+  it should "build from an ApiKeyProvider alone, sending and checking the key it supplies per request (#3107)" in {
+    serve(ok()) { (url, seen) =>
+      val key = new AtomicReference[String]("tsk-provider-key-000001")
+      val keys = new org.llm4s.llmconnect.auth.ApiKeyProvider {
+        def current(): org.llm4s.types.Result[org.llm4s.types.ProviderModelTypes.ApiKey] =
+          Right(org.llm4s.types.ProviderModelTypes.ApiKey(key.get()))
+      }
+      val client = new Rig(url, tweak = _.withApiKey(Secret("")).withApiKeyProvider(keys)).client
+      client.evaluate(request).isRight shouldBe true
+      seen().head.headers("authorization") shouldBe "Bearer tsk-provider-key-000001"
+
+      key.set("tsk bad key with spaces")
+      client.evaluate(request).left.value.message should include("whitespace")
+      seen().size shouldBe 1
+    }
+    JevConfig(Secret("")).validate.isLeft shouldBe true
+  }
+
   it should "send the configured model, and a request's own model in preference" in {
     serve(ok()) { (url, seen) =>
       val rig = new Rig(url, tweak = _.withModel("jev-1.13.0"))

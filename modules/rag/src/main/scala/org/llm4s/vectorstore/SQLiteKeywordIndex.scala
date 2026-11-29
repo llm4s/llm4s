@@ -1,10 +1,11 @@
 package org.llm4s.vectorstore
 
 import org.llm4s.types.Result
+import org.llm4s.util.PrivateSqliteFile
 import org.llm4s.error.ProcessingError
 
 import java.sql.{ Connection, DriverManager, ResultSet }
-import scala.util.Try
+import scala.util.{ Try, Using }
 import upickle.default._
 
 /**
@@ -16,20 +17,27 @@ import upickle.default._
  * Features:
  * - BM25 relevance scoring
  * - Snippet highlighting
- * - Boolean query operators (AND, OR, NOT)
- * - Phrase matching with quotes
- * - Prefix matching with *
+ * - Phrase matching with balanced double quotes
+ * - Prefix matching with a trailing *
  *
- * Query syntax examples:
- * - "hello world" - documents containing both terms
- * - "hello OR world" - documents containing either term
- * - "hello NOT world" - documents with hello but not world
+ * A query is free text, never FTS5 syntax: every word is an optional term, so a document need not hold all of them
+ * and BM25 ranks those holding more first. Operator words and symbols (`NOT`, `NEAR`, `:`, `^`, `-`, parentheses) are
+ * searched as text, and a blank query answers with nothing.
+ * - "hello world" - documents containing either term, those with both first
  * - "\"hello world\"" - exact phrase match
  * - "hello*" - prefix match
+ *
+ * Re-indexing an id replaces its document in the full-text index too, and an index written before that was so is
+ * rebuilt when it is opened.
+ *
+ * The [[SQLiteKeywordIndex.Tokenizer]] is fixed when the index is created, and opening it with another is a `Left`.
+ * The default, `Unicode61`, splits words at spaces and punctuation, so a run of Chinese or Japanese text is one token
+ * and a word inside it is never found; `Trigram` finds any substring of three or more characters, in any script.
  */
 final class SQLiteKeywordIndex private (
   private val connection: Connection,
-  val tableName: String
+  val tableName: String,
+  val tokenizer: SQLiteKeywordIndex.Tokenizer
 ) extends KeywordIndex {
 
   private val ftsTableName = s"${tableName}_fts"
@@ -54,7 +62,7 @@ final class SQLiteKeywordIndex private (
     stmt.executeUpdate(s"""
       CREATE VIRTUAL TABLE IF NOT EXISTS $ftsTableName USING fts5(
         id,
-        content
+        content${tokenizer.option}
       )
     """)
 
@@ -78,17 +86,39 @@ final class SQLiteKeywordIndex private (
       END
     """)
 
+    // An index written before #2994 may hold an FTS row per earlier version of a re-indexed document: rebuild the FTS
+    // table from the documents when the two disagree. Idempotent, and a no-op on a consistent index. The check and the
+    // rebuild run in one write transaction, its lock taken before the check (BEGIN IMMEDIATE): a write from another
+    // connection between them would otherwise be indexed twice, once by its trigger and once by the rebuild.
+    stmt.execute("BEGIN IMMEDIATE")
+    val outcome = Try {
+      val counts = stmt.executeQuery(s"SELECT (SELECT COUNT(*) FROM $ftsTableName), (SELECT COUNT(*) FROM $tableName)")
+      val stale  = counts.next() && counts.getLong(1) != counts.getLong(2)
+      counts.close()
+      if (stale) {
+        stmt.executeUpdate(s"DELETE FROM $ftsTableName")
+        stmt.executeUpdate(s"INSERT INTO $ftsTableName(id, content) SELECT id, content FROM $tableName")
+      }
+    }.flatMap(_ => Try(stmt.execute("COMMIT")).map(_ => ()))
+    outcome.failed.foreach(_ => Try(stmt.execute("ROLLBACK")))
     stmt.close()
+    outcome.get
   }
 
-  override def index(doc: KeywordDocument): Result[Unit] =
+  override def index(doc: KeywordDocument): Result[Unit] = locked {
     indexBatch(Seq(doc))
+  }
 
-  override def indexBatch(docs: Seq[KeywordDocument]): Result[Unit] =
+  override def indexBatch(docs: Seq[KeywordDocument]): Result[Unit] = locked {
     if (docs.isEmpty) Right(())
     else
       withTransaction {
-        val sql  = s"INSERT OR REPLACE INTO $tableName (id, content, metadata) VALUES (?, ?, ?)"
+        // An upsert, not INSERT OR REPLACE: REPLACE deletes the old row without firing the delete trigger (unless
+        // recursive_triggers is on), which left the old text in the FTS table, still searchable (#2994). DO UPDATE
+        // fires the update trigger, which replaces the FTS row.
+        val sql =
+          s"""INSERT INTO $tableName (id, content, metadata) VALUES (?, ?, ?)
+             |ON CONFLICT(id) DO UPDATE SET content = excluded.content, metadata = excluded.metadata""".stripMargin
         val stmt = connection.prepareStatement(sql)
 
         docs.foreach { doc =>
@@ -101,75 +131,72 @@ final class SQLiteKeywordIndex private (
         stmt.executeBatch()
         stmt.close()
       }
+  }
 
   override def search(
     query: String,
     topK: Int,
     filter: Option[MetadataFilter]
-  ): Result[Seq[KeywordSearchResult]] =
-    buildOptionalFilterClause(filter).flatMap { filterClause =>
-      Try {
-        val escapedQuery = escapeQuery(query)
+  ): Result[Seq[KeywordSearchResult]] = locked {
+    // bm25() returns negative values (more negative = more relevant), so it is negated
+    runSearch(query, topK, filter, s"-bm25($ftsTableName) as score", includeHighlights = false, "Search failed")
+  }
 
-        // FTS5 match with BM25 scoring
-        // bm25() returns negative values (more negative = more relevant), so we negate it
-        val sql =
-          s"""
-        SELECT d.id, d.content, d.metadata, -bm25($ftsTableName) as score
-        FROM $ftsTableName f
-        JOIN $tableName d ON f.id = d.id
-        WHERE f.content MATCH ?
-        $filterClause
-        ORDER BY score DESC
-        LIMIT ?
-      """
-
-        val stmt = connection.prepareStatement(sql)
-        stmt.setString(1, escapedQuery)
-        stmt.setInt(2, topK)
-
-        val rs      = stmt.executeQuery()
-        val results = collectResults(rs, includeHighlights = false)
-        stmt.close()
-        results
-      }.toEither.left.map(e => ProcessingError("keyword-index", s"Search failed: ${e.getMessage}"))
+  /**
+   * Runs one FTS5 match: `query` made a safe match expression ([[SQLiteKeywordIndex.matchExpression]]), the filter
+   * bound as parameters. A query with no searchable term answers with nothing, as `PgKeywordIndex` does.
+   */
+  private def runSearch(
+    query: String,
+    topK: Int,
+    filter: Option[MetadataFilter],
+    columns: String,
+    includeHighlights: Boolean,
+    failure: String
+  ): Result[Seq[KeywordSearchResult]] = locked {
+    SQLiteKeywordIndex.matchExpression(query) match {
+      case None => Right(Seq.empty)
+      case Some(expression) =>
+        Try {
+          val (filterSql, filterParams) = filter.fold(("1=1", Seq.empty[String]))(filterToSql)
+          val sql =
+            s"""
+            SELECT d.id, d.content, d.metadata, $columns
+            FROM $ftsTableName f
+            JOIN $tableName d ON f.id = d.id
+            WHERE f.content MATCH ? AND $filterSql
+            ORDER BY score DESC
+            LIMIT ?
+          """
+          val stmt = connection.prepareStatement(sql)
+          stmt.setString(1, expression)
+          filterParams.zipWithIndex.foreach { case (p, i) => stmt.setString(i + 2, p) }
+          stmt.setInt(filterParams.size + 2, topK)
+          val rs      = stmt.executeQuery()
+          val results = collectResults(rs, includeHighlights)
+          stmt.close()
+          results
+        }.toEither.left.map(e => ProcessingError("keyword-index", s"$failure: ${e.getMessage}"))
     }
+  }
 
   override def searchWithHighlights(
     query: String,
     topK: Int,
     snippetLength: Int,
     filter: Option[MetadataFilter]
-  ): Result[Seq[KeywordSearchResult]] =
-    buildOptionalFilterClause(filter).flatMap { filterClause =>
-      Try {
-        val escapedQuery = escapeQuery(query)
+  ): Result[Seq[KeywordSearchResult]] = locked {
+    runSearch(
+      query,
+      topK,
+      filter,
+      s"-bm25($ftsTableName) as score, snippet($ftsTableName, 1, '<b>', '</b>', '...', $snippetLength) as highlight",
+      includeHighlights = true,
+      "Search with highlights failed"
+    )
+  }
 
-        // FTS5 snippet function for highlighting
-        val sql =
-          s"""
-        SELECT d.id, d.content, d.metadata, -bm25($ftsTableName) as score,
-               snippet($ftsTableName, 1, '<b>', '</b>', '...', $snippetLength) as highlight
-        FROM $ftsTableName f
-        JOIN $tableName d ON f.id = d.id
-        WHERE f.content MATCH ?
-        $filterClause
-        ORDER BY score DESC
-        LIMIT ?
-      """
-
-        val stmt = connection.prepareStatement(sql)
-        stmt.setString(1, escapedQuery)
-        stmt.setInt(2, topK)
-
-        val rs      = stmt.executeQuery()
-        val results = collectResults(rs, includeHighlights = true)
-        stmt.close()
-        results
-      }.toEither.left.map(e => ProcessingError("keyword-index", s"Search with highlights failed: ${e.getMessage}"))
-    }
-
-  override def get(id: String): Result[Option[KeywordDocument]] =
+  override def get(id: String): Result[Option[KeywordDocument]] = locked {
     Try {
       val sql  = s"SELECT id, content, metadata FROM $tableName WHERE id = ?"
       val stmt = connection.prepareStatement(sql)
@@ -190,27 +217,28 @@ final class SQLiteKeywordIndex private (
       stmt.close()
       result
     }.toEither.left.map(e => ProcessingError("keyword-index", s"Get failed: ${e.getMessage}"))
+  }
 
-  override def delete(id: String): Result[Unit] =
+  override def delete(id: String): Result[Unit] = locked {
     deleteBatch(Seq(id))
+  }
 
-  override def deleteBatch(ids: Seq[String]): Result[Unit] =
+  override def deleteBatch(ids: Seq[String]): Result[Unit] = locked {
     if (ids.isEmpty) Right(())
     else
       withTransaction {
-        val placeholders = ids.map(_ => "?").mkString(",")
-        val sql          = s"DELETE FROM $tableName WHERE id IN ($placeholders)"
-        val stmt         = connection.prepareStatement(sql)
-
-        ids.zipWithIndex.foreach { case (id, i) =>
-          stmt.setString(i + 1, id)
+        // in chunks below SQLite's bound-variable limit (#3007)
+        ids.grouped(SQLiteVectorStore.MaxIdsPerStatement).foreach { chunk =>
+          val placeholders = chunk.map(_ => "?").mkString(",")
+          Using.resource(connection.prepareStatement(s"DELETE FROM $tableName WHERE id IN ($placeholders)")) { stmt =>
+            chunk.zipWithIndex.foreach { case (id, i) => stmt.setString(i + 1, id) }
+            stmt.executeUpdate()
+          }
         }
-
-        stmt.executeUpdate()
-        stmt.close()
       }
+  }
 
-  override def deleteByPrefix(prefix: String): Result[Long] =
+  override def deleteByPrefix(prefix: String): Result[Long] = locked {
     Try {
       val stmt = connection.prepareStatement(s"DELETE FROM $tableName WHERE id GLOB ?")
       stmt.setString(1, SqlLikePattern.globPrefix(prefix))
@@ -218,8 +246,9 @@ final class SQLiteKeywordIndex private (
       stmt.close()
       deleted
     }.toEither.left.map(e => ProcessingError("keyword-index", s"Delete by prefix failed: ${e.getMessage}"))
+  }
 
-  override def count(): Result[Long] =
+  override def count(): Result[Long] = locked {
     Try {
       val stmt = connection.createStatement()
       val rs   = stmt.executeQuery(s"SELECT COUNT(*) FROM $tableName")
@@ -228,20 +257,23 @@ final class SQLiteKeywordIndex private (
       stmt.close()
       count
     }.toEither.left.map(e => ProcessingError("keyword-index", s"Count failed: ${e.getMessage}"))
+  }
 
-  override def clear(): Result[Unit] =
+  override def clear(): Result[Unit] = locked {
     withTransaction {
       val stmt = connection.createStatement()
       stmt.executeUpdate(s"DELETE FROM $tableName")
       stmt.close()
     }
+  }
 
-  override def close(): Unit =
+  override def close(): Unit = locked {
     if (!connection.isClosed) {
       connection.close()
     }
+  }
 
-  override def stats(): Result[KeywordIndexStats] =
+  override def stats(): Result[KeywordIndexStats] = locked {
     Try {
       val stmt = connection.createStatement()
 
@@ -268,22 +300,29 @@ final class SQLiteKeywordIndex private (
         avgDocumentLength = avgLength
       )
     }.toEither.left.map(e => ProcessingError("keyword-index", s"Stats failed: ${e.getMessage}"))
+  }
 
   // Helper methods
 
-  private val ValidMetadataKeyPattern: String = "^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$"
+  /**
+   * Runs `f` in one transaction on the index's one connection, with the lock held so no other operation joins it
+   * (#3007): commit and rollback inside the `Try`, and autocommit restored whatever happens, so a later write is never
+   * left uncommitted.
+   */
+  private def withTransaction[T](f: => T): Result[Unit] = connection.synchronized {
+    val outcome = Try(connection.setAutoCommit(false))
+      .flatMap(_ => Try(f))
+      .flatMap(_ => Try(connection.commit()))
+      .recoverWith { case failure =>
+        Try(connection.rollback())
+        scala.util.Failure(failure)
+      }
+    Try(connection.setAutoCommit(true))
+    outcome.toEither.left.map(e => ProcessingError("keyword-index", s"Transaction failed: ${e.getMessage}"))
+  }
 
-  private def withTransaction[T](f: => T): Result[Unit] =
-    Try {
-      val autoCommit = connection.getAutoCommit
-      connection.setAutoCommit(false)
-      f
-      connection.commit()
-      connection.setAutoCommit(autoCommit)
-    }.toEither.left.map { e =>
-      connection.rollback()
-      ProcessingError("keyword-index", s"Transaction failed: ${e.getMessage}")
-    }
+  /** Runs `block` alone on the index's one connection: operations from several threads never interleave (#3007). */
+  private def locked[A](block: => A): A = connection.synchronized(block)
 
   private def collectResults(rs: ResultSet, includeHighlights: Boolean): Seq[KeywordSearchResult] = {
     val builder = Seq.newBuilder[KeywordSearchResult]
@@ -303,86 +342,36 @@ final class SQLiteKeywordIndex private (
     builder.result()
   }
 
-  private def escapeQuery(query: String): String = {
-    // FTS5 query escaping
-    // Preserve quoted phrases for phrase matching while escaping individual terms
-    val normalized = query
-      .replaceAll("\\s+", " ") // Normalize whitespace
-      .trim
+  /**
+   * Whether the metadata has an entry with the bound key that meets `condition`: `SQLiteVectorStore`'s form, so a
+   * filter selects the same documents in both legs of a hybrid search. The key is a bound value, not a JSON path, so
+   * a key holding `.`, a space, `:` or `/` names itself (#2995).
+   */
+  private def metadataEntry(condition: String): String =
+    "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(d.metadata) THEN d.metadata ELSE '{}' END) " +
+      s"WHERE key = ? AND type = 'text' AND $condition)"
 
-    // Check if query already contains FTS5 phrase quotes
-    if (normalized.contains("\"")) {
-      // Query has explicit phrase markers - pass through with minimal escaping
-      // Just ensure single quotes become double quotes for FTS5
-      normalized.replace("'", "\"")
-    } else {
-      // No phrase markers - wrap each word in quotes to treat as literals
-      // This prevents FTS5 from interpreting special characters as operators
-      normalized
-        .split("\\s+")
-        .filter(_.nonEmpty)
-        .map(word => s""""$word"""")
-        .mkString(" ")
-    }
-  }
-
-  private def buildOptionalFilterClause(filter: Option[MetadataFilter]): Result[String] =
-    filter match {
-      case Some(f) => buildFilterClause(f).map(c => s"AND $c")
-      case None    => Right("")
-    }
-
-  private def buildFilterClause(filter: MetadataFilter): Result[String] = filter match {
-    case MetadataFilter.All =>
-      Right("1=1")
-    case MetadataFilter.Equals(key, value) =>
-      jsonPathForKey(key).map(path => s"json_extract(d.metadata, '$path') = '${escapeString(value)}'")
-    case MetadataFilter.Contains(key, substring) =>
-      jsonPathForKey(key).map(path => s"json_extract(d.metadata, '$path') LIKE '%${escapeString(substring)}%'")
+  private def filterToSql(filter: MetadataFilter): (String, Seq[String]) = filter match {
+    case MetadataFilter.All                => ("1=1", Seq.empty)
+    case MetadataFilter.Equals(key, value) => (metadataEntry("value = ?"), Seq(key, value))
+    // instr is a literal, case-sensitive substring test: LIKE would read % and _ as wildcards and fold ASCII case
+    case MetadataFilter.Contains(key, substring)        => (metadataEntry("instr(value, ?) > 0"), Seq(key, substring))
+    case MetadataFilter.HasKey(key)                     => (metadataEntry("1=1"), Seq(key))
+    case MetadataFilter.In(_, values) if values.isEmpty => ("1=0", Seq.empty)
     case MetadataFilter.In(key, values) =>
-      jsonPathForKey(key).map { path =>
-        val escaped = values.map(v => s"'${escapeString(v)}'").mkString(",")
-        s"json_extract(d.metadata, '$path') IN ($escaped)"
-      }
-    case MetadataFilter.HasKey(key) =>
-      jsonPathForKey(key).map(path => s"json_extract(d.metadata, '$path') IS NOT NULL")
+      (metadataEntry(s"value IN (${Seq.fill(values.size)("?").mkString(",")})"), Seq(key) ++ values.toSeq)
     case MetadataFilter.And(left, right) =>
-      for {
-        l <- buildFilterClause(left)
-        r <- buildFilterClause(right)
-      } yield s"($l AND $r)"
+      val (l, lp) = filterToSql(left)
+      val (r, rp) = filterToSql(right)
+      (s"($l AND $r)", lp ++ rp)
     case MetadataFilter.Or(left, right) =>
-      for {
-        l <- buildFilterClause(left)
-        r <- buildFilterClause(right)
-      } yield s"($l OR $r)"
+      val (l, lp) = filterToSql(left)
+      val (r, rp) = filterToSql(right)
+      (s"($l OR $r)", lp ++ rp)
     case MetadataFilter.Not(inner) =>
-      buildFilterClause(inner).map(s => s"NOT ($s)")
+      val (i, ip) = filterToSql(inner)
+      (s"NOT ($i)", ip)
   }
-
-  private def validateMetadataKey(key: String): Result[String] = {
-    val trimmed = Option(key).map(_.trim).getOrElse("")
-    if (trimmed.isEmpty)
-      Left(ProcessingError("keyword-index", "Invalid metadata key: key must not be empty"))
-    else if (!trimmed.matches(ValidMetadataKeyPattern) || trimmed.endsWith(".") || trimmed.contains(".."))
-      Left(ProcessingError("keyword-index", s"Invalid metadata key: '$key'"))
-    else
-      Right(trimmed)
-  }
-
-  // Validation guarantees segments contain only [a-zA-Z0-9_-]; the segment
-  // escaping is defence-in-depth for the SQLite JSON path quoting.
-  private def jsonPathForKey(key: String): Result[String] =
-    validateMetadataKey(key).map { trimmed =>
-      val segments = trimmed.split("\\.").toSeq
-      "$" + segments.map(seg => s"""."${escapeJsonPathSegment(seg)}"""").mkString
-    }
-
-  private def escapeJsonPathSegment(seg: String): String =
-    seg.replace("\\", "\\\\").replace("\"", "\\\"")
-
-  private def escapeString(s: String): String =
-    s.replace("'", "''")
 
   private def serializeMetadata(metadata: Map[String, String]): String =
     if (metadata.isEmpty) "{}"
@@ -395,6 +384,108 @@ final class SQLiteKeywordIndex private (
 }
 
 object SQLiteKeywordIndex {
+
+  /**
+   * The FTS5 tokenizer an index splits text with (#3026), fixed when the index is created.
+   *
+   *  - `Unicode61`, the default: words split at spaces and punctuation, case and diacritics folded. A run of
+   *    unsegmented text (Chinese, Japanese, Thai) is one token, so a word inside it is not found.
+   *  - `Trigram`: every three-character substring is a token, so a query of three or more characters finds any text
+   *    that contains it, in any script. A query word shorter than three characters matches nothing, and there is no
+   *    stemming. The index is about three times the size of the text.
+   */
+  enum Tokenizer(private[vectorstore] val fts5Name: String) {
+    case Unicode61 extends Tokenizer("unicode61")
+    case Trigram   extends Tokenizer("trigram")
+
+    /** The `tokenize` option of the FTS5 table; none for `Unicode61`, FTS5's default, as indexes were always made. */
+    private[vectorstore] def option: String = this match {
+      case Unicode61 => ""
+      case Trigram   => ", tokenize = 'trigram'"
+    }
+  }
+
+  private val TokenizeOption = """(?i)tokenize\s*=\s*['"]?\s*([A-Za-z0-9_]+)""".r.unanchored
+
+  /** The tokenizer named in an FTS5 table's `CREATE VIRTUAL TABLE`: FTS5's default, `unicode61`, when none is. */
+  private[vectorstore] def tokenizerName(createSql: String): String =
+    createSql match {
+      case TokenizeOption(name) => name.toLowerCase(java.util.Locale.ROOT)
+      case _                    => Tokenizer.Unicode61.fts5Name
+    }
+
+  /** A `Left` when the FTS5 table of `tableName` exists with a tokenizer other than `tokenizer`. */
+  private def checkTokenizer(connection: Connection, tableName: String, tokenizer: Tokenizer): Result[Unit] =
+    Try {
+      // SQLite resolves table names ignoring ASCII case, so `DOCUMENTS` opens the table `documents` made
+      Using.resource(
+        connection.prepareStatement("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE")
+      ) { stmt =>
+        stmt.setString(1, s"${tableName}_fts")
+        Using.resource(stmt.executeQuery())(rs => if (rs.next()) Option(rs.getString(1)) else None)
+      }
+    }.toEither.left
+      .map(e => ProcessingError("keyword-index", s"Failed to read the index's tokenizer: ${e.getMessage}"))
+      .flatMap {
+        case Some(sql) if tokenizerName(sql) != tokenizer.fts5Name =>
+          Left(
+            ProcessingError(
+              "keyword-index",
+              s"The keyword index $tableName was created with the ${tokenizerName(sql)} tokenizer, not " +
+                s"${tokenizer.fts5Name}: open it with that tokenizer, or index the documents again into a new table"
+            )
+          )
+        case _ => Right(())
+      }
+
+  /** An index over `connection`, which is closed when the index cannot be opened: a leaked one keeps the file locked. */
+  private def open(connection: Connection, tableName: String, tokenizer: Tokenizer): Result[SQLiteKeywordIndex] = {
+    val opened = checkTokenizer(connection, tableName, tokenizer).flatMap { _ =>
+      Try(new SQLiteKeywordIndex(connection, tableName, tokenizer)).toEither.left
+        .map(e => ProcessingError("keyword-index", s"Failed to create index: ${e.getMessage}"))
+    }
+    opened.left.foreach(_ => Try(connection.close()))
+    opened
+  }
+
+  /**
+   * The FTS5 match expression for a free-text query, or `None` when it holds no searchable term (#2995).
+   *
+   *  - A balanced `"..."` is a phrase; an unpaired `"` is text.
+   *  - Every other word is a term; a word ending in `*` is a prefix term.
+   *  - Each term is quoted, with `"` doubled, so nothing in it is read as FTS5 syntax: `AND`, `NOT`, `NEAR`, `:`,
+   *    `^`, `+`, `-` and parentheses are searched as text. A bare upper-case `AND` or `OR` is a connector and dropped.
+   *  - Terms are joined with `OR`: a document need not hold every word, and BM25 ranks those holding more first.
+   */
+  private[vectorstore] def matchExpression(query: String): Option[String] = {
+    def searchable(s: String): Boolean = s.exists(Character.isLetterOrDigit)
+    def quote(s: String): String       = "\"" + s.replace("\"", "\"\"") + "\""
+
+    val text     = Option(query).getOrElse("")
+    val segments = text.split("\"", -1).toVector
+    // n quotes make n + 1 segments; with an odd n the last quote is unpaired, so its two sides are one text segment
+    val paired =
+      if (segments.size % 2 == 0) segments.dropRight(2) :+ (segments(segments.size - 2) + " " + segments.last)
+      else segments
+
+    val terms = paired.zipWithIndex.flatMap {
+      case (phrase, i) if i % 2 == 1 =>
+        val trimmed = phrase.trim.replaceAll("\\s+", " ")
+        if (searchable(trimmed)) Seq(quote(trimmed)) else Seq.empty
+      case (words, _) =>
+        words
+          .split("\\s+")
+          .toSeq
+          .filterNot(w => w == "AND" || w == "OR")
+          .flatMap { word =>
+            val base = word.stripSuffix("*")
+            if (!searchable(base)) Seq.empty
+            else if (word.endsWith("*") && base.nonEmpty && !base.endsWith("*")) Seq(quote(base) + "*")
+            else Seq(quote(word))
+          }
+    }
+    if (terms.isEmpty) None else Some(terms.distinct.mkString(" OR "))
+  }
 
   private val ValidSqliteTableNamePattern: String = "^[a-zA-Z_][a-zA-Z0-9_]*$"
 
@@ -418,30 +509,43 @@ object SQLiteKeywordIndex {
    *
    * @param path Path to SQLite database file
    * @param tableName Table name for documents (default: "documents")
+   * @param tokenizer How text is split into terms (default: `Unicode61`); fixed when the index is created
    * @return New keyword index
    */
-  def apply(path: String, tableName: String = "documents"): Result[SQLiteKeywordIndex] =
+  def apply(
+    path: String,
+    tableName: String = "documents",
+    tokenizer: Tokenizer = Tokenizer.Unicode61
+  ): Result[SQLiteKeywordIndex] =
     validateTableName(tableName).flatMap { validatedTableName =>
       Try {
         Class.forName("org.sqlite.JDBC")
-        val connection = DriverManager.getConnection(s"jdbc:sqlite:$path")
-        new SQLiteKeywordIndex(connection, validatedTableName)
-      }.toEither.left.map(e => ProcessingError("keyword-index", s"Failed to create index: ${e.getMessage}"))
+        PrivateSqliteFile.prepare(path, SQLiteVectorStore.JdbcPragmas)
+        DriverManager.getConnection(s"jdbc:sqlite:$path")
+      }.toEither.left
+        .map(e => ProcessingError("keyword-index", s"Failed to create index: ${e.getMessage}"))
+        // a failed initialisation closes the connection: a leaked one keeps the file locked (#3007)
+        .flatMap(connection => open(connection, validatedTableName, tokenizer))
     }
 
   /**
    * Create an in-memory keyword index.
    *
    * @param tableName Table name for documents (default: "documents")
+   * @param tokenizer How text is split into terms (default: `Unicode61`)
    * @return New keyword index
    */
-  def inMemory(tableName: String = "documents"): Result[SQLiteKeywordIndex] =
+  def inMemory(
+    tableName: String = "documents",
+    tokenizer: Tokenizer = Tokenizer.Unicode61
+  ): Result[SQLiteKeywordIndex] =
     validateTableName(tableName).flatMap { validatedTableName =>
       Try {
         Class.forName("org.sqlite.JDBC")
-        val connection = DriverManager.getConnection("jdbc:sqlite::memory:")
-        new SQLiteKeywordIndex(connection, validatedTableName)
-      }.toEither.left.map(e => ProcessingError("keyword-index", s"Failed to create in-memory index: ${e.getMessage}"))
+        DriverManager.getConnection("jdbc:sqlite::memory:")
+      }.toEither.left
+        .map(e => ProcessingError("keyword-index", s"Failed to create in-memory index: ${e.getMessage}"))
+        .flatMap(connection => open(connection, validatedTableName, tokenizer))
     }
 
   /**
@@ -449,14 +553,17 @@ object SQLiteKeywordIndex {
    *
    * @param path Path to database file (None for in-memory)
    * @param tableName Table name for documents
+   * @param tokenizer How text is split into terms, fixed when the index is created
    */
   final case class Config(
     path: Option[String] = None,
-    tableName: String = "documents"
+    tableName: String = "documents",
+    tokenizer: Tokenizer = Tokenizer.Unicode61
   ) {
     def withPath(p: String): Config         = copy(path = Some(p))
     def inMemory: Config                    = copy(path = None)
     def withTableName(name: String): Config = copy(tableName = name)
+    def withTokenizer(t: Tokenizer): Config = copy(tokenizer = t)
   }
 
   object Config {
@@ -473,7 +580,7 @@ object SQLiteKeywordIndex {
    */
   def apply(config: Config): Result[SQLiteKeywordIndex] =
     config.path match {
-      case Some(path) => apply(path, config.tableName)
-      case None       => inMemory(config.tableName)
+      case Some(path) => apply(path, config.tableName, config.tokenizer)
+      case None       => inMemory(config.tableName, config.tokenizer)
     }
 }

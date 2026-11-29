@@ -43,6 +43,14 @@ import scala.util.{ Try, Using }
  *    and `llm4s_checkpoint_queue_attempts`, one per attempt; and `run_id` on every history row, indexed by
  *    `(thread_id, run_id, position)` for the run-id lookup (`latestOfRuns`); from version 11 an entry's stop request
  *    (`stop_json`, design 4.57).
+ *  - from version 13, a queue entry's retry time and crash count (`not_before_nanos`, `crashes`, `attempt_open`,
+ *    [[addRetryAccounting]]).
+ *  - from version 15, the checkpoint each event names (`checkpoint_id` on `llm4s_checkpoint_events`,
+ *    [[addEventCheckpoints]]), for `prune` (#3088).
+ *  - from version 14, each thread's last applied commit (`last_commit_id`, `last_commit_token`,
+ *    `last_commit_first_seq`, `last_commit_events`, [[addLastCommit]]), for a commit sent again (#3262).
+ *  - from version 12, the meta table's `last_child`: the highest place a child thread has taken, so a new child's
+ *    place is drawn from it rather than from a scan of every thread (#3101).
  *
  * Opening a store brings the file to [[Current]] in one transaction, applying each step `n -> n + 1` in turn, and
  * refuses a file whose version is newer than this build knows. Version 0 is a file with none of these tables.
@@ -52,7 +60,7 @@ private[sqlite] object SqliteSchema:
   private val logger = LoggerFactory.getLogger(getClass)
 
   /** The schema version this build writes. */
-  val Current: Int = 11
+  val Current: Int = 15
 
   /** A migration from the version it is keyed by to the next. */
   type Step = Connection => Unit
@@ -69,8 +77,65 @@ private[sqlite] object SqliteSchema:
     7  -> addThreadRegistry,
     8  -> addReclamation,
     9  -> addRunQueue,
-    10 -> addStopRequests
+    10 -> addStopRequests,
+    // reads only what version 6 added (#3101)
+    11 -> addChildCounter,
+    // reads only what version 10 added (#3257)
+    12 -> addRetryAccounting,
+    // reads only the threads table (#3262)
+    13 -> addLastCommit,
+    // the newest step, keyed off Current so it renumbers with it; it reads only the events table (#3088)
+    (Current - 1) -> addEventCheckpoints
   )
+
+  /**
+   * Version 15: each event row names the checkpoint its record does (`checkpoint_id`, #3088), indexed by
+   * `(thread_id, checkpoint_id, seq)`, so `prune` finds where a kept checkpoint's events start in SQL, as the
+   * PostgreSQL store does, rather than reading and decoding the thread's whole log inside its write transaction.
+   * Backfilled from `record_json` where it holds a text `checkpointId`; a row whose JSON cannot be read keeps none
+   * (its reads already fail as undecodable, and the file still opens).
+   */
+  private def addEventCheckpoints(connection: Connection): Unit =
+    statements(
+      connection,
+      "ALTER TABLE llm4s_checkpoint_events ADD COLUMN checkpoint_id TEXT",
+      """UPDATE llm4s_checkpoint_events SET checkpoint_id = CASE
+        |  WHEN json_valid(record_json) AND json_type(record_json, '$.checkpointId') = 'text'
+        |  THEN json_extract(record_json, '$.checkpointId') END""".stripMargin,
+      """CREATE INDEX llm4s_checkpoint_events_checkpoint
+        |ON llm4s_checkpoint_events (thread_id, checkpoint_id, seq)""".stripMargin
+    )
+
+  /**
+   * Version 14: commits sent again (#3262). Each thread's row gains the last applied commit's id, token and events
+   * (`last_commit_id`, `last_commit_token`, `last_commit_first_seq`, `last_commit_events`), so a commit sent again
+   * under the same claim - its outcome unknown to its caller - is answered with the records it stored rather than
+   * applied twice. Every row of a version-13 file has none: a commit sent again after the upgrade is a new commit.
+   */
+  private def addLastCommit(connection: Connection): Unit =
+    statements(
+      connection,
+      "ALTER TABLE llm4s_checkpoint_threads ADD COLUMN last_commit_id TEXT",
+      "ALTER TABLE llm4s_checkpoint_threads ADD COLUMN last_commit_token INTEGER",
+      "ALTER TABLE llm4s_checkpoint_threads ADD COLUMN last_commit_first_seq INTEGER",
+      "ALTER TABLE llm4s_checkpoint_threads ADD COLUMN last_commit_events INTEGER"
+    )
+
+  /**
+   * Version 13: retry and crash accounting (#3257, #3287). Each queue entry gains `not_before_nanos`, the time by the
+   * store's clock before which no take hands it out - set when a failed attempt is given back for a retry, cleared by
+   * the take that hands it out; `NULL` for none - and `crashes`, how many of its attempts ended with their lease
+   * lapsing, with `attempt_open`, whether the current lease recorded an attempt it has not given back (so a take of an
+   * expired lease with one open counts a crash). Every entry of a version-12 file may be taken as before, has no crash
+   * counted and no attempt open. Needs only version 10's queue table.
+   */
+  private def addRetryAccounting(connection: Connection): Unit =
+    statements(
+      connection,
+      "ALTER TABLE llm4s_checkpoint_queue_entries ADD COLUMN not_before_nanos INTEGER",
+      "ALTER TABLE llm4s_checkpoint_queue_entries ADD COLUMN crashes INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE llm4s_checkpoint_queue_entries ADD COLUMN attempt_open INTEGER NOT NULL DEFAULT 0"
+    )
 
   /**
    * Version 9: tombstone reclamation (Stage 5 slice S4, design 4.53). Each thread's row gains `deleted_nanos`, when
@@ -129,6 +194,18 @@ private[sqlite] object SqliteSchema:
    * interrupt asked of its running attempt, as `StopRequest.toJson` writes it; `NULL` for none, so every entry of a
    * version-10 file has none.
    */
+  /**
+   * Version 12: the child-place counter (#3101). The meta table's `last_child` starts at the file's highest
+   * `child_order` - a tombstone's included - so places keep growing from where an older build left them. Needs only
+   * version 6's `child_order`, and is idempotent (`INSERT OR IGNORE`), so it may move to a later version unchanged.
+   */
+  private def addChildCounter(connection: Connection): Unit =
+    statements(
+      connection,
+      """INSERT OR IGNORE INTO llm4s_checkpoint_meta (key, value)
+        |SELECT 'last_child', COALESCE(MAX(child_order), 0) FROM llm4s_checkpoint_threads""".stripMargin
+    )
+
   private def addStopRequests(connection: Connection): Unit =
     statements(connection, "ALTER TABLE llm4s_checkpoint_queue_entries ADD COLUMN stop_json TEXT")
 

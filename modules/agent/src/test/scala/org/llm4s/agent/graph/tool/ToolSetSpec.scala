@@ -42,6 +42,19 @@ class ToolSetSpec extends AnyFlatSpec with Matchers with EitherValues {
     ToolSet.of(permissive, tool("a")).value.validator shouldBe permissive
   }
 
+  it should "build a set over a raw schema that carries $schema and other annotations (#3300)" in {
+    val schema = Schema.raw(
+      ujson.Obj(
+        "$schema"    -> "http://json-schema.org/draft-07/schema#",
+        "type"       -> "object",
+        "title"      -> "EchoArgs",
+        "properties" -> ujson.Obj("message" -> ujson.Obj("type" -> "string", "description" -> "Message to echo"))
+      )
+    )
+    val echo = AgentTool.fromToolFunction(ToolFunction[String]("echo", "d", schema, _ => Right("x")))
+    ToolSet.of(echo).value.get("echo") shouldBe Some(echo)
+  }
+
   it should "refuse an invalid name" in {
     val error = ToolSet.of(badlyNamed("bad name")).left.value
     error shouldBe a[ValidationError]
@@ -64,6 +77,25 @@ class ToolSetSpec extends AnyFlatSpec with Matchers with EitherValues {
     )
     val error = ToolSet.of(bad).left.value
     error.message should include("multipleOf")
+  }
+
+  private def patterned(pattern: String): AgentTool[ujson.Value] =
+    AgentTool.fromToolFunction(
+      ToolFunction[String](
+        "go",
+        "d",
+        Schema.`object`[String]("o").withRequiredField("id", Schema.string("id").withPattern(pattern)),
+        _ => Right("x")
+      )
+    )
+
+  it should "accept a tool whose argument has a pattern, and refuse one whose pattern does not compile (#2954)" in {
+    ToolSet.of(patterned("^[a-z0-9_-]+$")).isRight shouldBe true
+    val error = ToolSet.of(patterned("[a-z")).left.value
+    error shouldBe a[ValidationError]
+    error.message should include(
+      "tool 'go': unsupported schema keyword at $.properties.id.pattern (Invalid regex syntax"
+    )
   }
 
   it should "refuse a schema keyword the validator does not support" in {

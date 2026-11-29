@@ -8,10 +8,11 @@ import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
 import org.llm4s.vectorstore.HybridSearchResult
 import org.scalatest.funsuite.AnyFunSuite
+import org.scalatest.LoneElement
 import org.scalatest.matchers.should.Matchers
 import java.time.Instant
 
-class GraphRAGSpec extends AnyFunSuite with Matchers {
+class GraphRAGSpec extends AnyFunSuite with Matchers with LoneElement {
 
   private class DeterministicLLM extends LLMClient {
     override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] = {
@@ -50,6 +51,26 @@ class GraphRAGSpec extends AnyFunSuite with Matchers {
       completeCalls += 1
       super.complete(conversation, options)
     }
+  }
+
+  /** Records every prompt it receives, as (system, user) pairs. */
+  private class RecordingLLM extends DeterministicLLM {
+    val prompts = scala.collection.mutable.ArrayBuffer.empty[(String, String)]
+    override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] = {
+      val system = conversation.messages.collectFirst { case s: SystemMessage => s.content }.getOrElse("")
+      val user   = conversation.messages.collect { case u: UserMessage => u.content }.mkString("\n")
+      synchronized(prompts += (system -> user))
+      super.complete(conversation, options)
+    }
+    def promptsFor(systemFragment: String): Seq[String] =
+      synchronized(prompts.toSeq).collect { case (s, u) if s.contains(systemFragment) => u }
+  }
+
+  private def storeOf(nodes: Seq[Node], edges: Seq[Edge]): InMemoryGraphStore = {
+    val store = new InMemoryGraphStore()
+    nodes.foreach(node => store.upsertNode(node).isRight shouldBe true)
+    edges.foreach(edge => store.upsertEdge(edge).isRight shouldBe true)
+    store
   }
 
   private def seededStore(): InMemoryGraphStore = {
@@ -92,16 +113,66 @@ class GraphRAGSpec extends AnyFunSuite with Matchers {
     )
   }
 
-  test("summarizeCommunities generates summaries and persists community nodes") {
-    val store = seededStore()
-    val rag   = new GraphRAG(store, new DeterministicLLM())
+  test("summarizeCommunities generates summaries and writes nothing to the graph store") {
+    val store  = seededStore()
+    val before = store.loadAll().toOption.get
+    val rag    = new GraphRAG(store, new DeterministicLLM())
 
     val hierarchy = rag.summarizeCommunities().toOption.get
     hierarchy.allCommunities.forall(_.summary.exists(_.nonEmpty)) shouldBe true
 
-    val graph = store.loadAll().toOption.get
-    graph.nodes.values.exists(_.label == "Community") shouldBe true
-    graph.edges.exists(_.relationship == "CONTAINS") shouldBe true
+    store.loadAll().toOption.get shouldBe before
+  }
+
+  test("no query mode changes the graph store, so other readers of it see the same graph") {
+    val store         = seededStore()
+    val before        = store.loadAll().toOption.get
+    val rag           = new GraphRAG(store, new DeterministicLLM())
+    val vectorResults = Seq(HybridSearchResult("alice", "Alice works at FinTech Labs", 0.9, Some(0.9), None))
+
+    rag.globalSearch("What are the themes?").isRight shouldBe true
+    rag.localSearch("What does Alice do?").isRight shouldBe true
+    rag.hybridSearch("Who is connected to Alice?", vectorResults).isRight shouldBe true
+    rag.summarizeCommunities(forceRefresh = true).isRight shouldBe true
+
+    store.loadAll().toOption.get shouldBe before
+  }
+
+  test("a user node labelled Community, or with a community: id, survives a query and is part of the graph") {
+    val store = seededStore()
+    store.upsertNode(Node("community:scala", "Community", Map("name" -> ujson.Str("Scala Community")))).isRight shouldBe
+      true
+    store.upsertEdge(Edge("alice", "community:scala", "MEMBER_OF")).isRight shouldBe true
+    val before = store.loadAll().toOption.get
+    val rag    = new GraphRAG(store, new DeterministicLLM())
+
+    rag.globalSearch("What are the themes?").isRight shouldBe true
+    store.loadAll().toOption.get shouldBe before
+
+    val local = rag.localSearch("Tell me about the Scala Community").toOption.get
+    local.seedNodeIds should contain("community:scala")
+    local.visitedNodeIds should contain("alice")
+    rag.detectCommunities().toOption.get.allCommunities.flatMap(_.nodeIds) should contain("community:scala")
+  }
+
+  test("concurrent first queries summarise the communities once") {
+    val llm = new CountingLLM {
+      override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] =
+        synchronized(super.complete(conversation, options))
+    }
+    val single = new CountingLLM()
+    new GraphRAG(seededStore(), single).summarizeCommunities().isRight shouldBe true
+
+    val rag   = new GraphRAG(seededStore(), llm)
+    val start = new java.util.concurrent.CountDownLatch(1)
+    val threads = (1 to 8).map { _ =>
+      val t = new Thread(() => { start.await(); rag.summarizeCommunities(): Unit })
+      t.start()
+      t
+    }
+    start.countDown()
+    threads.foreach(_.join())
+    llm.completeCalls shouldBe single.completeCalls
   }
 
   test("globalSearch uses community summaries map-reduce") {
@@ -165,18 +236,6 @@ class GraphRAGSpec extends AnyFunSuite with Matchers {
     llm.completeCalls shouldBe firstCount
   }
 
-  test("summarizeCommunities removes stale persisted community artifacts before writing new ones") {
-    val store = seededStore()
-    val rag   = new GraphRAG(store, new DeterministicLLM())
-    rag.summarizeCommunities().isRight shouldBe true
-
-    store.upsertNode(Node("community:stale", "Community", Map("summary" -> ujson.Str("stale")))).isRight shouldBe true
-    store.upsertEdge(Edge("community:stale", "alice", "CONTAINS")).isRight shouldBe true
-
-    rag.summarizeCommunities(forceRefresh = true).isRight shouldBe true
-    store.getNode("community:stale").toOption.flatten shouldBe None
-  }
-
   test("detectCommunities uses cache unless forceRefresh is true") {
     val store = seededStore()
     val rag   = new GraphRAG(store, new DeterministicLLM())
@@ -210,6 +269,33 @@ class GraphRAGSpec extends AnyFunSuite with Matchers {
     rag.route("qwerty asdfgh zxcvbn").toOption.get shouldBe GraphRAGMode.Global
   }
 
+  test("route never picks Hybrid by default, even when a vector search is available (#3336)") {
+    val rag = new GraphRAG(seededStore(), new DeterministicLLM())
+
+    rag.route("What does Alice do?", vectorSearchAvailable = true).toOption.get shouldBe GraphRAGMode.Local
+    rag.route("qwerty asdfgh zxcvbn", vectorSearchAvailable = true).toOption.get shouldBe GraphRAGMode.Global
+  }
+
+  test("routeToHybrid: route picks Hybrid for a specific question when a vector search is available (#3336)") {
+    val rag = new GraphRAG(seededStore(), new DeterministicLLM(), GraphRAGConfig(routeToHybrid = true))
+
+    rag.route("What does Alice do?", vectorSearchAvailable = true).toOption.get shouldBe GraphRAGMode.Hybrid
+    rag.route("qwerty asdfgh zxcvbn", vectorSearchAvailable = true).toOption.get shouldBe GraphRAGMode.Hybrid
+    rag
+      .route("Give an overall summary of themes across the corpus", vectorSearchAvailable = true)
+      .toOption
+      .get shouldBe GraphRAGMode.Global
+    // Without a vector search, the opt-in changes nothing
+    rag.route("What does Alice do?").toOption.get shouldBe GraphRAGMode.Local
+    rag.route("What does Alice do?", vectorSearchAvailable = false).toOption.get shouldBe GraphRAGMode.Local
+  }
+
+  test("routeToHybrid: answer with no vector results still runs Local or Global (#3336)") {
+    val rag = new GraphRAG(seededStore(), new DeterministicLLM(), GraphRAGConfig(routeToHybrid = true))
+
+    rag.answer("What does Alice do?").toOption.get.mode shouldBe GraphRAGMode.Local
+  }
+
   test("answer routes to local/global when no vector hits and hybrid when vector hits exist") {
     val rag = new GraphRAG(seededStore(), new DeterministicLLM())
     val vectorResults = Seq(
@@ -224,25 +310,6 @@ class GraphRAGSpec extends AnyFunSuite with Matchers {
     rag.answer("What does Alice do?").toOption.get.mode shouldBe GraphRAGMode.Local
     rag.answer("Give an overall summary of themes").toOption.get.mode shouldBe GraphRAGMode.Global
     rag.answer("Who is connected to Alice?", vectorResults).toOption.get.mode shouldBe GraphRAGMode.Hybrid
-  }
-
-  test("filterCommunityArtifacts removes synthetic community nodes and dangling edges") {
-    val graph = Graph(
-      nodes = Map(
-        "alice"         -> Node("alice", "Person"),
-        "community:L0"  -> Node("community:L0", "Community"),
-        "regular-node2" -> Node("regular-node2", "Org")
-      ),
-      edges = List(
-        Edge("alice", "regular-node2", "KNOWS"),
-        Edge("community:L0", "alice", "CONTAINS"),
-        Edge("alice", "community:L0", "CONTAINS")
-      )
-    )
-
-    val filtered = GraphRAG.filterCommunityArtifacts(graph)
-    filtered.nodes.keySet shouldBe Set("alice", "regular-node2")
-    filtered.edges.map(e => (e.source, e.target)) shouldBe List(("alice", "regular-node2"))
   }
 
   test("resolveSeedsFromVector uses provenance and lexical fallbacks when direct entity ids are missing") {
@@ -274,5 +341,157 @@ class GraphRAGSpec extends AnyFunSuite with Matchers {
       graph = graph
     )
     lexicalSeeds should contain("alice")
+  }
+
+  // ==========================================================================
+  // #2972: retrieval quality
+  // ==========================================================================
+
+  test("the Hybrid prompt holds the retrieved chunk text, the rendered nodes and their edges") {
+    val store = seededStore()
+    store
+      .upsertNode(
+        Node(
+          "alice",
+          "Person",
+          Map(
+            "name"   -> ujson.Str("Alice"),
+            "source" -> ujson.Str("doc-a"),
+            "role"   -> ujson.Str("Chief risk officer " + ("x" * 2000))
+          )
+        )
+      )
+      .isRight shouldBe true
+    val llm = new RecordingLLM()
+    val rag = new GraphRAG(store, llm)
+    val vectorResults = Seq(
+      HybridSearchResult(
+        "doc-a-chunk-0",
+        "Alice signed the Q3 audit report.",
+        0.9,
+        metadata = Map("entityId" -> "alice")
+      )
+    )
+
+    rag.hybridSearch("Who signed the audit?", vectorResults).isRight shouldBe true
+
+    val prompt = llm.promptsFor("hybrid vector and graph evidence").loneElement
+    prompt should include("Alice signed the Q3 audit report.")
+    prompt should include("alice [Person] Alice")
+    prompt should include("role=Chief risk officer")
+    (prompt should not).include("x" * 1000)
+    prompt should include("alice -[WORKS_AT]-> fintech")
+    prompt should include("finance themes and relationships")
+  }
+
+  test("each Hybrid hit is scored from the vector results that seed or mention it, so the weights change the order") {
+    val vectorResults = Seq(
+      HybridSearchResult("c0", "A short note.", 0.2, metadata = Map("entityId" -> "alice")),
+      HybridSearchResult("c1", "Bob leads the platform team.", 0.9)
+    )
+    def order(vectorWeight: Double, graphWeight: Double): Seq[GraphHybridHit] = {
+      val config = GraphRAGConfig(hybridVectorWeight = vectorWeight, hybridGraphWeight = graphWeight)
+      new GraphRAG(seededStore(), new DeterministicLLM(), config)
+        .hybridSearch("Who leads?", vectorResults)
+        .toOption
+        .get
+        .hits
+    }
+
+    val vectorHeavy = order(0.9, 0.1)
+    val graphHeavy  = order(0.1, 0.9)
+    vectorHeavy.find(_.node.id == "alice").get.vectorScore shouldBe 0.2
+    vectorHeavy.find(_.node.id == "bob").get.vectorScore shouldBe 0.9
+    vectorHeavy.find(_.node.id == "fintech").get.vectorScore shouldBe 0.0
+    vectorHeavy.head.node.id shouldBe "bob"
+    graphHeavy.head.node.id shouldBe "alice"
+  }
+
+  test("seeds match whole words, ignore stopwords, and weight the name above other properties") {
+    val prose = (1 to 6).map { i =>
+      Node(
+        s"the-memo-$i",
+        "Memo",
+        Map(
+          "name"        -> ujson.Str(s"Thesis $i"),
+          "description" -> ujson.Str("This is the plan of the team; it is what the board asked for"),
+          "notes"       -> ujson.Str("Alice reviewed it. Alice approved it."),
+          "summary"     -> ujson.Str("alice"),
+          "body"        -> ujson.Str("alice"),
+          "extra"       -> ujson.Str("alice"),
+          "more"        -> ujson.Str("alice")
+        )
+      )
+    }
+    val store = storeOf(
+      prose :+ Node("alice", "Person", Map("name" -> ujson.Str("Alice"))) :+
+        Node("alicent", "Person", Map("name" -> ujson.Str("Alicent"))),
+      Seq.empty
+    )
+    val graph = store.loadAll().toOption.get
+
+    val seeds = GraphRAG.findSeedNodes("What is the role of Alice?", graph)
+    seeds.head.id shouldBe "alice"
+    seeds.map(_.id) should not contain "alicent"
+    GraphRAG.findSeedNodes("What is it?", graph) shouldBe empty
+  }
+
+  test("route no longer finds entities in a question made of stopwords and unmatched words") {
+    val store = seededStore()
+    store
+      .upsertNode(Node("memo", "Doc", Map("description" -> ujson.Str("This is the place where the data is kept"))))
+      .isRight shouldBe true
+    val rag = new GraphRAG(store, new DeterministicLLM())
+
+    rag.route("What is the answer to this?").toOption.get shouldBe GraphRAGMode.Global
+    rag.route("What does Alice do?").toOption.get shouldBe GraphRAGMode.Local
+  }
+
+  test("localSearch sends nodes in traversal order, seed first, and truncates after ordering") {
+    val near = (0 until 5).map(i => Node(f"near$i%02d", "Thing", Map("name" -> ujson.Str(f"Near $i%02d"))))
+    val far  = (0 until 40).map(i => Node(f"far$i%02d", "Thing", Map("name" -> ujson.Str(f"Far $i%02d"))))
+    val store = storeOf(
+      Node("hub", "Person", Map("name" -> ujson.Str("Zebulon"))) +: (near ++ far),
+      near.map(n => Edge("hub", n.id, "KNOWS")) ++ far.map(n => Edge("near00", n.id, "KNOWS"))
+    )
+    val llm = new RecordingLLM()
+    val rag = new GraphRAG(store, llm, GraphRAGConfig(minCommunitySize = 1))
+
+    val result = rag.localSearch("Who is Zebulon?", maxDepth = 2).toOption.get
+    result.visitedNodeIds.head shouldBe "hub"
+    result.visitedNodeIds.slice(1, 6) should contain theSameElementsAs near.map(_.id)
+
+    val prompt    = llm.promptsFor("local graph neighborhood").loneElement
+    val nodeLines = prompt.linesIterator.dropWhile(_ != "Nodes:").drop(1).takeWhile(_.nonEmpty).toSeq
+    nodeLines.size shouldBe 30
+    nodeLines.head should startWith("hub ")
+    nodeLines.slice(1, 6).map(_.takeWhile(_ != ' ')) should contain theSameElementsAs near.map(_.id)
+  }
+
+  test("GraphRAG.answer in Hybrid mode lists the communities it used") {
+    val rag = new GraphRAG(seededStore(), new DeterministicLLM())
+    val vectorResults =
+      Seq(HybridSearchResult("c0", "Alice works at FinTech Labs", 0.9, metadata = Map("entityId" -> "alice")))
+
+    val hybrid = rag.hybridSearch("Who is connected to Alice?", vectorResults).toOption.get
+    hybrid.communities should not be empty
+    val answer = rag.answer("Who is connected to Alice?", vectorResults).toOption.get
+    answer.communityIds should not be empty
+    answer.communityIds shouldBe hybrid.communities.map(_.id)
+  }
+
+  test("nodes in no community of minCommunitySize are listed, not summarised as if coherent") {
+    val store = seededStore()
+    store.upsertNode(Node("zed", "Person", Map("name" -> ujson.Str("Zed")))).isRight shouldBe true
+    store.upsertNode(Node("yan", "Person", Map("name" -> ujson.Str("Yan")))).isRight shouldBe true
+    val llm = new RecordingLLM()
+    val rag = new GraphRAG(store, llm, GraphRAGConfig(minCommunitySize = 2))
+
+    val hierarchy = rag.summarizeCommunities().toOption.get
+    val lump      = hierarchy.levels.head.find(_.nodeIds.contains("zed")).get
+    lump.nodeIds shouldBe Set("zed", "yan")
+    lump.summary.get should include("not summarised")
+    lump.summary.get should include("Zed")
+    llm.promptsFor("Summarize the graph community").exists(_.contains("zed")) shouldBe false
   }
 }

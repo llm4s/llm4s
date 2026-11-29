@@ -47,7 +47,7 @@ object MCPAgentExample {
           val allTools = mcpRegistry.getAllTools
           logger.info(s"📦 Available tools (${allTools.size} total):")
           allTools.zipWithIndex.foreach { case (tool, index) =>
-            val source = if (tool.description == "Retrieves current weather for the given location.") "local" else "MCP"
+            val source = if (tool.description == org.llm4s.toolapi.tools.WeatherTool.Description) "local" else "MCP"
             logger.info(s"   ${index + 1}. ${tool.name} ($source): ${tool.description}")
           }
           Agent

@@ -2,15 +2,22 @@ name: CI
 
 # What runs where (the conditions are on the jobs; All Tests Pass knows which may be skipped, and when):
 #   - a pull request: everything but the main-only tiers, less what its change cannot affect (the `changes` job), and
-#     nothing at all on a draft. The `ready_for_review` type runs it when a draft is marked ready.
-#   - a push to main: the checks whose results main itself needs - Quick Checks, the coverage legs (Codecov compares
-#     a PR with main's coverage), the other modules' tests, Integration Tests - and the main-only tiers (Workspace,
-#     Ollama, MCP reference). The Windows, performance, ScalaDoc, consumer and Spring jobs, which every PR has already
-#     run on its own tree, wait for the nightly run.
-#   - the nightly run (`schedule`): every PR job, on main as it stands, so what a push to main leaves out still runs
-#     on main once a day. GitHub mails a scheduled run's failure to whoever last changed its cron line, as it does for
-#     the other nightly workflows.
-#   - a merge group, a manual run, and a release (release.yml calls this workflow on the tag): every PR job.
+#     nothing at all on a draft. The `ready_for_review` type runs it when a draft is marked ready. Each coverage leg
+#     tests only the modules the change reaches over the project graph (#3185, #3186), and a leg with none is left
+#     out; a build-file change or the `ci:full` label selects every module.
+#   - a merge group: as a pull request, selected by the group's diff against main (base_sha..head_sha): what that
+#     cannot reach already passed on main, which lands on exactly the commit the group tested (#3183).
+#   - a push to main the merge queue tested (a `merge_group` run with this commit as its head and a successful All
+#     Tests Pass, scripts/merge-queue-tested.sh, #3190): only the main-only tiers (Workspace, Ollama, MCP reference).
+#     The queue's run already gave main's commit its results and its Codecov uploads (carried forward for the flags it
+#     did not upload); what its selection left out runs in the nightly run.
+#   - a push to main the queue did not test (a bypass, or a failed lookup): the checks whose results main itself
+#     needs - Quick Checks, the coverage legs, the other modules' tests, Integration Tests - and the main-only tiers,
+#     every module. The Windows, performance, ScalaDoc, consumer and Spring jobs wait for the nightly run.
+#   - the nightly run (`schedule`): every PR job, every module, on main as it stands, so what a push to main or a
+#     selective run leaves out still runs on main once a day. GitHub mails a scheduled run's failure to whoever last
+#     changed its cron line, as it does for the other nightly workflows.
+#   - a manual run and a release (release.yml calls this workflow on the tag): every PR job, every module.
 on:
   push:
     branches: [ main, master ]
@@ -60,48 +67,116 @@ permissions:
   contents: read
 
 jobs:
-  # What a pull request's change needs (scripts/ci-changes.sh lists the paths behind each decision: `code`, `docs`,
-  # `windows`, `integration`, `consumers`, `workspace`, `performance`), and whether it is a draft. A change to a build
-  # file (build.sbt, project/, this workflow, ...) runs every job; a docs-only change runs Quick Checks, ScalaDoc and the
-  # suites that read docs/ (`Docs tests`). The checkout is the PR's merge commit, so its first parent is the base and HEAD^1..HEAD is exactly the PR's
-  # change. Every other job needs this one and reads its outputs; it runs only on a pull request, so on every other
-  # event they are empty, and each job's condition (`!= 'false'`, `!= 'true'`) then runs it. A draft pull request runs
-  # nothing else: every decision is false, and All Tests Pass is skipped rather than reporting a pass for tests that did
-  # not run. Marking it ready for review (`ready_for_review`) starts a full run.
+  # What a change needs (scripts/ci-changes.sh lists the paths behind each decision: `code`, `docs`, `integration`,
+  # `workspace`; the projects behind `windows`, `consumers`, `spring`, `performance` and `other`, and the lists
+  # `windows_modules`, `performance_modules` and `test_modules`, where empty means all; and the rule behind `modules`,
+  # `legs` and `full`), and whether it is a draft. A change to build.sbt or project/Dependencies.scala selects the
+  # projects whose settings fingerprint or dependencies changed in .github/ci-graph.json (base's against head's, #3189),
+  # a listed project/*.scala file its job; another build file (project/, this workflow, ...) or the `ci:full` label runs
+  # every job and module; a docs-only change runs Quick Checks, ScalaDoc and the suites that read docs/ (`Docs tests`).
+  # On a pull request the checkout is its merge commit, so its first parent is the base and HEAD^1..HEAD is exactly
+  # the PR's change; a merge group compares its base_sha with its head_sha. Every other job needs this one and reads
+  # its outputs. On a push, the nightly run, a manual run and a release it emits only `modules`, `legs` (every leg in
+  # full) and `full=true`: the decisions stay empty, and each job's condition (`!= 'false'`, `!= 'true'`) then runs
+  # it. A draft pull request runs nothing else: every decision is false, and All Tests Pass is skipped rather than
+  # reporting a pass for tests that did not run. Marking it ready for review (`ready_for_review`) starts a run. The
+  # `ci:full` label is read when the run starts: add it, then push (a re-run reuses the event the run started with).
+  # The log says why each module was selected.
   changes:
     name: Changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event_name == 'pull_request'
     permissions:
       contents: read
+      pull-requests: read  # a merge group's queued pull request's labels (`ci:full`)
+      actions: read        # on a push to main, whether the merge queue's run tested the commit (#3190)
     outputs:
       draft: ${{ steps.diff.outputs.draft }}
+      queued: ${{ steps.diff.outputs.queued }}
       code: ${{ steps.diff.outputs.code }}
       docs: ${{ steps.diff.outputs.docs }}
       windows: ${{ steps.diff.outputs.windows }}
       integration: ${{ steps.diff.outputs.integration }}
       consumers: ${{ steps.diff.outputs.consumers }}
       workspace: ${{ steps.diff.outputs.workspace }}
+      mcp: ${{ steps.diff.outputs.mcp }}
       performance: ${{ steps.diff.outputs.performance }}
+      spring: ${{ steps.diff.outputs.spring }}
+      other: ${{ steps.diff.outputs.other }}
+      windows_modules: ${{ steps.diff.outputs.windows_modules }}
+      performance_modules: ${{ steps.diff.outputs.performance_modules }}
+      test_modules: ${{ steps.diff.outputs.test_modules }}
+      modules: ${{ steps.diff.outputs.modules }}
+      legs: ${{ steps.diff.outputs.legs }}
+      full: ${{ steps.diff.outputs.full }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
 
+      - name: Read the pull request's draft state and labels
+        id: pr
+        if: github.event_name == 'pull_request'
+        env:
+          DRAFT: ${{ github.event.pull_request.draft }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+        run: printf 'draft=%s\nfull_label=%s\n' "$DRAFT" "$FULL_LABEL" >> "$GITHUB_OUTPUT"
+
+      # Every pull request in the group (one squash commit each, `(#N)`; the queue branch names only the last), so a
+      # group stacked on an entry with `ci:full` runs everything. A failed lookup selects everything (`unknown`).
+      - name: Read the queued pull requests' labels
+        id: group
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: scripts/merge-group-labels.sh "$GROUP_BASE" "$GROUP_HEAD" "$HEAD_REF" >> "$GITHUB_OUTPUT"
+
+      # `main` lands on exactly the commit a merge group tested (#3183): when that run's All Tests Pass succeeded, the
+      # push run keeps only the main-only tiers. A push that bypassed the queue, or a failed lookup, tests everything.
+      - name: Did the merge queue test this commit?
+        id: queue
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: scripts/merge-queue-tested.sh "$SHA" >> "$GITHUB_OUTPUT"
+
       - name: Decide what the change needs
         id: diff
         env:
-          DRAFT: ${{ github.event.pull_request.draft }}
+          EVENT: ${{ github.event_name }}
+          QUEUE_TESTED: ${{ steps.queue.outputs.tested }}
+          DRAFT: ${{ steps.pr.outputs.draft }}
+          FULL_LABEL: ${{ steps.pr.outputs.full_label || steps.group.outputs.full_label }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
         run: |
-          if [ "$DRAFT" = true ]; then
+          set -o pipefail  # a failing script fails the step instead of hiding behind tee
+          case "$FULL_LABEL" in
+            true) export CI_FULL="the pull request has the ci:full label" ;;
+            unknown) export CI_FULL="the queued pull request's labels could not be read" ;;
+          esac
+          if [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ]; then
             echo "A draft pull request: no job runs until it is marked ready for review"
             printf '%s\n' draft=true code=false docs=false windows=false integration=false consumers=false \
-              workspace=false performance=false >> "$GITHUB_OUTPUT"
-          else
+              workspace=false mcp=false performance=false spring=false other=false modules= 'legs=[]' full=false >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT" = pull_request ]; then
             echo draft=false >> "$GITHUB_OUTPUT"
             scripts/ci-changes.sh HEAD^1 HEAD | tee -a "$GITHUB_OUTPUT"
+          elif [ "$EVENT" = merge_group ]; then
+            echo draft=false >> "$GITHUB_OUTPUT"
+            git cat-file -e "$GROUP_BASE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$GROUP_BASE"
+            CI_EVENT=merge_group scripts/ci-changes.sh "$GROUP_BASE" "$GROUP_HEAD" | tee -a "$GITHUB_OUTPUT"
+          elif [ "$EVENT" = push ] && [ "$QUEUE_TESTED" = true ]; then
+            echo "The merge queue tested this commit: only the main-only tiers run (the nightly run tests every module)"
+            printf '%s\n' draft=false queued=true code=false docs=false windows=false integration=false consumers=false \
+              workspace=false mcp=false performance=false spring=false other=false modules= 'legs=[]' full=false >> "$GITHUB_OUTPUT"
+          else
+            scripts/ci-changes.sh --all "a $EVENT run tests every module" | tee -a "$GITHUB_OUTPUT"
           fi
 
   # Checks that need no tests run: formatting, scalafix, compile, the build's policy checks and the scripts' own
@@ -113,8 +188,8 @@ jobs:
   quick-checks:
     name: Quick Checks
     needs: [changes]
-    # Not on a draft pull request (the `changes` job).
-    if: ${{ !cancelled() && needs.changes.outputs.draft != 'true' }}
+    # Not on a draft pull request (the `changes` job), nor on a push to main the merge queue already tested (`queued`).
+    if: ${{ !cancelled() && needs.changes.outputs.draft != 'true' && needs.changes.outputs.queued != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -133,6 +208,15 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
       
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+
+      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      - name: Restore the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: quick-checks
+          mode: restore
 
       # Fails when a docs page pins a literal llm4s version in an install snippet: the docs site fills in
       # `latest_release` from the latest GitHub Release, so a literal one lags the release by design.
@@ -176,6 +260,14 @@ jobs:
         run: |
           scripts/test-check-cited-issues.sh
           scripts/check-cited-issues.sh --offline
+
+      # Each pull request writes its CHANGELOG entry as a fragment, changelog.d/<area>/<issue>.md, so two in one area do
+      # not conflict (#3121). This fails a fragment in an unknown area, not named for an issue, without a leading verb,
+      # longer than 2 lines or not linking its issue; the tests fold sample fragments into a CHANGELOG.
+      - name: Check the changelog fragments
+        run: |
+          scripts/test-changelog-fragments.sh
+          scripts/changelog-fragments.sh check
 
       # scripts/check-docs.sh runs the doc checks of this job in one command, for a local run before a push (#2833). Its
       # test fails when this job runs a script the local command does not list.
@@ -347,7 +439,7 @@ jobs:
         run: scripts/retry-on-transient-network.sh sbt --client "scalafmtCheckAll; scalafmtSbtCheck"
 
       - name: Run Scalafix
-        run: sbt --client scalafixAll
+        run: sbt --client "scalafixAll --check"
 
       # Fails when any module declares neither a coverage floor nor an explicit opt-out.
       # Coverage floors are per-module and never inherited, so a new (e.g. carved-out)
@@ -424,6 +516,17 @@ jobs:
             exit 1
           fi
 
+      # The project graph CI selects tests from (#3184): every project's dependencies with their configurations and
+      # the sources it borrows from other modules, as sbt loads them. scripts/ci-changes.sh reads the committed copy
+      # without sbt, so it must match the build: a new module or dependency regenerates it in the same PR.
+      - name: Check the CI project graph is up to date
+        run: |
+          sbt --client generateCiGraph
+          if ! git diff --exit-code -- .github/ci-graph.json; then
+            echo "::error::.github/ci-graph.json is stale: run 'sbt generateCiGraph' and commit it."
+            exit 1
+          fi
+
       # Builds the CycloneDX SBOMs that the release workflow attaches to a GitHub release (docs/reference/sbom.md), so a
       # change that breaks their generation fails here and not on release day. It also fails when a published module has
       # no BOM, or a BOM names a build-machine path or a test framework. The dependencies are resolved by now, so this is
@@ -460,10 +563,9 @@ jobs:
           sbt --client licenseCheck
           sbt --client "reload plugins; test; reload return"
 
-      # Fails when an integration suite in modules/it declares no tier, i.e. when no command
-      # and no CI job below would run it. Eleven of eighteen suites were in that state.
-      - name: Check every integration suite declares a test tier
-        run: sbt --client it/itTierCheck
+      # No `it/itTierCheck` step here (#3174): it reads the tags off `modules/it`'s compiled test classes, so it
+      # compiled every test it depends on (2-2.7 minutes), and `it / Test / test` already depends on it (build.sbt),
+      # so `Test (other modules)` (`it` is in TEST_MODULES) and every tier alias run it first.
 
       # Fails when a top-level public type of a frozen module is not marked @Stable or @Experimental,
       # so the tier lives in the code and cannot drift from docs/reference/v1-scope.md; and when a @Stable
@@ -500,6 +602,13 @@ jobs:
           sbt --client deployService/Docker/stage
           grep -qx 'USER 1001:0' modules/deploy-service/target/docker/stage/Dockerfile
 
+      # Saved by the nightly run (and a manual run), never by a pull request or a push.
+      - name: Save the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: quick-checks
+          mode: save
+
   scaladoc:
     name: ScalaDoc
     needs: [changes]
@@ -526,6 +635,8 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
 
       - name: Generate ScalaDoc
         # `docs/doc` builds the single aggregate API tree that the docs site publishes (see the `docs` project in
@@ -556,11 +667,12 @@ jobs:
   # Code coverage, measured on one configuration (ubuntu) to avoid duplication, in four legs that run in parallel.
   #
   # `<module>/coverageReport` is what enforces each module's floor (build.sbt: coverageFloor(n)); the aggregate
-  # report is informational only, since a build-wide average is not a meaningful gate. A leg runs, for each module
-  # it owns, `<module>/test <module>/coverageReport`. A report counts every measurement taken so far in the leg, so
-  # each leg keeps the order the single job used, and modules whose tests exercise another's code mostly stay in its
-  # leg (rag before knowledgegraph, media and observability; image before observabilityPrometheus; the providers
-  # before providerTestkit; docs/reference/test-coverage.md names the two pairs that are split). The legs used to be one job running some 40 commands in series (19 minutes after #1935); split
+  # report is informational only, since a build-wide average is not a meaningful gate. A leg runs all its modules'
+  # tests in one `all` once they are compiled, three test JVMs at a time (LLM4S_TEST_FORKS, #3208), then the reports
+  # of `matrix.reports`. A
+  # report counts every measurement taken in the leg, so modules whose tests exercise another's code mostly stay in
+  # its leg (rag with knowledgegraph, media and observability; image with observabilityPrometheus; the providers
+  # with providerTestkit; docs/reference/test-coverage.md names the two pairs that are split). The legs used to be one job running some 40 commands in series (19 minutes after #1935); split
   # by dependency cluster, each leg is a few minutes of tests plus one instrumented compile of core. `sbt test`'s
   # exclusion of `PerformanceTest` (commonSettings) applies here too, because the legs run `<module>/test`.
   #
@@ -571,11 +683,19 @@ jobs:
   # (the order inside a leg matters: a new module goes after the modules it depends on).
   #
   # The legs are summarised by the `Code Coverage` job below, which `All Tests Pass` needs.
+  #
+  # The legs and their modules are .github/coverage-legs.json (balanced by the per-module times of the single job,
+  # #1935's run: about 5 minutes of sbt each). The `changes` job cuts each leg to the modules the change reaches
+  # (#3186) and drops a leg left with none, so `matrix.modules` lists only the modules this run tests and
+  # `matrix.reports` those of them it reports on (the reached ones; the rest run only because their tests measure a
+  # reported module's code), and each upload step below runs only for a module its leg reported on. On a push, the nightly run, a manual run, a release, a
+  # build-file change and the `ci:full` label, the matrix is the file's four legs in full.
   coverage-leg:
     name: Code Coverage (${{ matrix.leg }})
     needs: [changes]
-    # On a pull request only when it changes code (`changes`; never on a draft).
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # On a pull request only when it changes code (`changes`; never on a draft), and when some leg has a module the
+    # change reaches: an empty matrix is an error, not a skip.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.legs != '[]' }}
     runs-on: ubuntu-latest
     # Healthy legs take about 10 minutes; the default limit is 360, so a hung run would hold the PR for six hours.
     timeout-minutes: 30
@@ -585,22 +705,7 @@ jobs:
       # Every leg runs to the end, so one failing floor does not hide another leg's result.
       fail-fast: false
       matrix:
-        # Balanced by the per-module times of the single job (#1935's run): about 5 minutes of sbt each.
-        include:
-          - leg: core
-            modules: [core, memory, memoryPostgres, schemaDerivation, schemaIron, prompt, testkit, capabilities,
-                      doctor, repl, observabilityMicrometer, agentTools, llm4sTapir, llm4sSttp, traceOpentelemetry,
-                      gradleDemo, secretsVault, secretsAws]
-          - leg: rag
-            modules: [rag, vectorstoreElasticsearch, vectorstoreRedis, knowledgegraph, mcp, media, image, speech,
-                      observability, observabilityPrometheus]
-          - leg: providers
-            modules: [ollama, gemini, anthropic, openai, openaiCompatible, voyage, bedrock, jina, jev, cohere, watsonx,
-                      perplexity, jlama, azureIdentity, providerTestkit, javaApi, javaRag, reactor, springBootStarter,
-                      springAi, deployService, examplesHttp]
-          - leg: agent
-            modules: [agent, agentTestkit, agentCheckpointSqlite, agentCheckpointPostgres, agentMemory, llm4sEffect, llm4sZio,
-                      llm4sPekko, llm4sOx]
+        include: ${{ fromJSON(needs.changes.outputs.legs) }}
 
     # rag's and memory-postgres's pgvector suites need it. A service cannot be given to some legs only; on the
     # others it costs a few seconds of start-up.
@@ -631,25 +736,15 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-
-      # Compiled-output cache pilot: the target directories the nightly run on main saved for this job kind, so a
-      # pull request compiles only what changed since (zinc keys sources by content, not timestamp). Keyed by job kind:
-      # instrumented classes (a coverage leg) must never meet uninstrumented ones. Test reports and coverage
-      # measurements are left out of the entry. compiled-cache.yml keeps one entry per kind.
-      - name: Restore the compiled output
-        id: compiled
-        if: matrix.leg == 'agent'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            **/target
-            !**/target/**/test-reports
-            !**/target/**/scoverage-report
-            !**/target/**/scoverage-data/scoverage.measurements.*
-            !**/target/sboms
-            !**/target/docker
-          key: compiled-v1-coverage-agent-${{ github.run_id }}
-          restore-keys: compiled-v1-coverage-agent-
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+
+      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      - name: Restore the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: coverage-${{ matrix.leg }}
+          mode: restore
 
       # `coverage` first: it adds scoverage's runtime to every project's dependencies.
       - name: Resolve the dependencies
@@ -658,30 +753,31 @@ jobs:
       - name: Run tests with coverage
         env:
           MODULES: ${{ join(matrix.modules, ' ') }}
+          REPORTS: ${{ join(matrix.reports, ' ') }}
+          # Three test JVMs at once (#3208; project/TestConcurrency.scala): on the 4-vCPU runner, 3 beat 2 and 4.
+          LLM4S_TEST_FORKS: 3
           PGVECTOR_TEST_URL: jdbc:postgresql://localhost:5432/postgres
           PGVECTOR_USER: postgres
           PGVECTOR_PASSWORD: postgres
           PGVECTOR_TEST_USER: postgres
           PGVECTOR_TEST_PASSWORD: postgres
         run: |
-          args=()
-          for m in $MODULES; do args+=("$m/test" "$m/coverageReport"); done
-          echo "sbt coverage ${args[*]}"
-          sbt coverage "${args[@]}"
+          compiles=(); tests=(); reports=()
+          for m in $MODULES; do compiles+=("$m/Test/compile"); tests+=("$m/test"); done
+          for m in $REPORTS; do reports+=("$m/coverageReport"); done
+          # every leg row has a reached module (the changes job adds the others only for one), so a report to write
+          [ ${#reports[@]} -gt 0 ] || { echo "no module to report on: matrix.reports is empty"; exit 1; }
+          # Compiling first leaves the instrumented compile, the leg's longest chain, the whole CPU: started alongside
+          # the tests, it ran slower than the tests saved.
+          echo "sbt coverage \"all ${compiles[*]}\" \"all ${tests[*]}\" \"all ${reports[*]}\""
+          sbt coverage "all ${compiles[*]}" "all ${tests[*]}" "all ${reports[*]}"
 
-      # Saved by the nightly run (and a manual run, to measure the pilot), never by a pull request or a push.
+      # Saved by the nightly run (and a manual run), never by a pull request or a push.
       - name: Save the compiled output
-        if: matrix.leg == 'agent' && success() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/compiled-output
         with:
-          path: |
-            **/target
-            !**/target/**/test-reports
-            !**/target/**/scoverage-report
-            !**/target/**/scoverage-data/scoverage.measurements.*
-            !**/target/sboms
-            !**/target/docker
-          key: compiled-v1-coverage-agent-${{ github.run_id }}-${{ github.run_attempt }}
+          kind: coverage-${{ matrix.leg }}
+          mode: save
 
       # One upload per measured module, each carrying that module's flag - Codecov attributes a file to a flag whose
       # `paths` contain it, so a module uploaded under someone else's flag is worse than not uploaded. Flags are
@@ -689,7 +785,7 @@ jobs:
   # leg run (the integration-tests job adds a second upload for the modules its suites measure).
       # Leg `core`
       - name: Upload core coverage to Codecov
-        if: contains(matrix.modules, 'core')
+        if: contains(matrix.reports, 'core')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -700,7 +796,7 @@ jobs:
           verbose: true
 
       - name: Upload memory coverage to Codecov
-        if: contains(matrix.modules, 'memory')
+        if: contains(matrix.reports, 'memory')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -711,7 +807,7 @@ jobs:
           verbose: true
 
       - name: Upload memory-postgres coverage to Codecov
-        if: contains(matrix.modules, 'memoryPostgres')
+        if: contains(matrix.reports, 'memoryPostgres')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -721,8 +817,19 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload memory-testkit coverage to Codecov
+        if: contains(matrix.reports, 'memoryTestkit')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: modules/memory-testkit/target/scala-3.7.1/scoverage-report/scoverage.xml
+          flags: memory-testkit
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload schema-derivation coverage to Codecov
-        if: contains(matrix.modules, 'schemaDerivation')
+        if: contains(matrix.reports, 'schemaDerivation')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -733,7 +840,7 @@ jobs:
           verbose: true
 
       - name: Upload schema-iron coverage to Codecov
-        if: contains(matrix.modules, 'schemaIron')
+        if: contains(matrix.reports, 'schemaIron')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -744,7 +851,7 @@ jobs:
           verbose: true
 
       - name: Upload prompt coverage to Codecov
-        if: contains(matrix.modules, 'prompt')
+        if: contains(matrix.reports, 'prompt')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -755,7 +862,7 @@ jobs:
           verbose: true
 
       - name: Upload capabilities coverage to Codecov
-        if: contains(matrix.modules, 'capabilities')
+        if: contains(matrix.reports, 'capabilities')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -766,7 +873,7 @@ jobs:
           verbose: true
 
       - name: Upload testkit coverage to Codecov
-        if: contains(matrix.modules, 'testkit')
+        if: contains(matrix.reports, 'testkit')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -777,7 +884,7 @@ jobs:
           verbose: true
 
       - name: Upload doctor coverage to Codecov
-        if: contains(matrix.modules, 'doctor')
+        if: contains(matrix.reports, 'doctor')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -788,7 +895,7 @@ jobs:
           verbose: true
 
       - name: Upload repl coverage to Codecov
-        if: contains(matrix.modules, 'repl')
+        if: contains(matrix.reports, 'repl')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -799,7 +906,7 @@ jobs:
           verbose: true
 
       - name: Upload observability-micrometer coverage to Codecov
-        if: contains(matrix.modules, 'observabilityMicrometer')
+        if: contains(matrix.reports, 'observabilityMicrometer')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -810,7 +917,7 @@ jobs:
           verbose: true
 
       - name: Upload agent-tools coverage to Codecov
-        if: contains(matrix.modules, 'agentTools')
+        if: contains(matrix.reports, 'agentTools')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -821,7 +928,7 @@ jobs:
           verbose: true
 
       - name: Upload tapir coverage to Codecov
-        if: contains(matrix.modules, 'llm4sTapir')
+        if: contains(matrix.reports, 'llm4sTapir')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -832,7 +939,7 @@ jobs:
           verbose: true
 
       - name: Upload sttp coverage to Codecov
-        if: contains(matrix.modules, 'llm4sSttp')
+        if: contains(matrix.reports, 'llm4sSttp')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -843,7 +950,7 @@ jobs:
           verbose: true
 
       - name: Upload trace-opentelemetry coverage to Codecov
-        if: contains(matrix.modules, 'traceOpentelemetry')
+        if: contains(matrix.reports, 'traceOpentelemetry')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -854,7 +961,7 @@ jobs:
           verbose: true
 
       - name: Upload gradle-demo coverage to Codecov
-        if: contains(matrix.modules, 'gradleDemo')
+        if: contains(matrix.reports, 'gradleDemo')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -866,7 +973,7 @@ jobs:
 
       # Leg `rag`
       - name: Upload rag coverage to Codecov
-        if: contains(matrix.modules, 'rag')
+        if: contains(matrix.reports, 'rag')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -876,8 +983,19 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload rag-testkit coverage to Codecov
+        if: contains(matrix.reports, 'ragTestkit')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: modules/rag-testkit/target/scala-3.7.1/scoverage-report/scoverage.xml
+          flags: rag-testkit
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload vectorstore-elasticsearch coverage to Codecov
-        if: contains(matrix.modules, 'vectorstoreElasticsearch')
+        if: contains(matrix.reports, 'vectorstoreElasticsearch')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -888,7 +1006,7 @@ jobs:
           verbose: true
 
       - name: Upload vectorstore-redis coverage to Codecov
-        if: contains(matrix.modules, 'vectorstoreRedis')
+        if: contains(matrix.reports, 'vectorstoreRedis')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -899,7 +1017,7 @@ jobs:
           verbose: true
 
       - name: Upload knowledgegraph coverage to Codecov
-        if: contains(matrix.modules, 'knowledgegraph')
+        if: contains(matrix.reports, 'knowledgegraph')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -910,7 +1028,7 @@ jobs:
           verbose: true
 
       - name: Upload mcp coverage to Codecov
-        if: contains(matrix.modules, 'mcp')
+        if: contains(matrix.reports, 'mcp')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -921,7 +1039,7 @@ jobs:
           verbose: true
 
       - name: Upload media coverage to Codecov
-        if: contains(matrix.modules, 'media')
+        if: contains(matrix.reports, 'media')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -932,7 +1050,7 @@ jobs:
           verbose: true
 
       - name: Upload image coverage to Codecov
-        if: contains(matrix.modules, 'image')
+        if: contains(matrix.reports, 'image')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -943,7 +1061,7 @@ jobs:
           verbose: true
 
       - name: Upload speech coverage to Codecov
-        if: contains(matrix.modules, 'speech')
+        if: contains(matrix.reports, 'speech')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -954,7 +1072,7 @@ jobs:
           verbose: true
 
       - name: Upload observability coverage to Codecov
-        if: contains(matrix.modules, 'observability')
+        if: contains(matrix.reports, 'observability')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -965,7 +1083,7 @@ jobs:
           verbose: true
 
       - name: Upload observability-prometheus coverage to Codecov
-        if: contains(matrix.modules, 'observabilityPrometheus')
+        if: contains(matrix.reports, 'observabilityPrometheus')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -977,7 +1095,7 @@ jobs:
 
       # Leg `providers`
       - name: Upload ollama coverage to Codecov
-        if: contains(matrix.modules, 'ollama')
+        if: contains(matrix.reports, 'ollama')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -988,7 +1106,7 @@ jobs:
           verbose: true
 
       - name: Upload gemini coverage to Codecov
-        if: contains(matrix.modules, 'gemini')
+        if: contains(matrix.reports, 'gemini')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -999,7 +1117,7 @@ jobs:
           verbose: true
 
       - name: Upload anthropic coverage to Codecov
-        if: contains(matrix.modules, 'anthropic')
+        if: contains(matrix.reports, 'anthropic')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1010,7 +1128,7 @@ jobs:
           verbose: true
 
       - name: Upload openai coverage to Codecov
-        if: contains(matrix.modules, 'openai')
+        if: contains(matrix.reports, 'openai')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1021,7 +1139,7 @@ jobs:
           verbose: true
 
       - name: Upload openai-compatible coverage to Codecov
-        if: contains(matrix.modules, 'openaiCompatible')
+        if: contains(matrix.reports, 'openaiCompatible')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1032,7 +1150,7 @@ jobs:
           verbose: true
 
       - name: Upload voyage coverage to Codecov
-        if: contains(matrix.modules, 'voyage')
+        if: contains(matrix.reports, 'voyage')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1043,7 +1161,7 @@ jobs:
           verbose: true
 
       - name: Upload bedrock coverage to Codecov
-        if: contains(matrix.modules, 'bedrock')
+        if: contains(matrix.reports, 'bedrock')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1054,7 +1172,7 @@ jobs:
           verbose: true
 
       - name: Upload azure-identity coverage to Codecov
-        if: contains(matrix.modules, 'azureIdentity')
+        if: contains(matrix.reports, 'azureIdentity')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1065,7 +1183,7 @@ jobs:
           verbose: true
 
       - name: Upload jina coverage to Codecov
-        if: contains(matrix.modules, 'jina')
+        if: contains(matrix.reports, 'jina')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1076,7 +1194,7 @@ jobs:
           verbose: true
 
       - name: Upload jev coverage to Codecov
-        if: contains(matrix.modules, 'jev')
+        if: contains(matrix.reports, 'jev')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1087,7 +1205,7 @@ jobs:
           verbose: true
 
       - name: Upload secrets-vault coverage to Codecov
-        if: contains(matrix.modules, 'secretsVault')
+        if: contains(matrix.reports, 'secretsVault')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1098,7 +1216,7 @@ jobs:
           verbose: true
 
       - name: Upload secrets-aws coverage to Codecov
-        if: contains(matrix.modules, 'secretsAws')
+        if: contains(matrix.reports, 'secretsAws')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1109,7 +1227,7 @@ jobs:
           verbose: true
 
       - name: Upload cohere coverage to Codecov
-        if: contains(matrix.modules, 'cohere')
+        if: contains(matrix.reports, 'cohere')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1120,7 +1238,7 @@ jobs:
           verbose: true
 
       - name: Upload watsonx coverage to Codecov
-        if: contains(matrix.modules, 'watsonx')
+        if: contains(matrix.reports, 'watsonx')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1131,7 +1249,7 @@ jobs:
           verbose: true
 
       - name: Upload perplexity coverage to Codecov
-        if: contains(matrix.modules, 'perplexity')
+        if: contains(matrix.reports, 'perplexity')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1142,7 +1260,7 @@ jobs:
           verbose: true
 
       - name: Upload jlama coverage to Codecov
-        if: contains(matrix.modules, 'jlama')
+        if: contains(matrix.reports, 'jlama')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1153,7 +1271,7 @@ jobs:
           verbose: true
 
       - name: Upload provider-testkit coverage to Codecov
-        if: contains(matrix.modules, 'providerTestkit')
+        if: contains(matrix.reports, 'providerTestkit')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1164,7 +1282,7 @@ jobs:
           verbose: true
 
       - name: Upload java-api coverage to Codecov
-        if: contains(matrix.modules, 'javaApi')
+        if: contains(matrix.reports, 'javaApi')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1175,7 +1293,7 @@ jobs:
           verbose: true
 
       - name: Upload java-rag coverage to Codecov
-        if: contains(matrix.modules, 'javaRag')
+        if: contains(matrix.reports, 'javaRag')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1186,7 +1304,7 @@ jobs:
           verbose: true
 
       - name: Upload reactor coverage to Codecov
-        if: contains(matrix.modules, 'reactor')
+        if: contains(matrix.reports, 'reactor')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1197,7 +1315,7 @@ jobs:
           verbose: true
 
       - name: Upload spring-boot-starter coverage to Codecov
-        if: contains(matrix.modules, 'springBootStarter')
+        if: contains(matrix.reports, 'springBootStarter')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1208,7 +1326,7 @@ jobs:
           verbose: true
 
       - name: Upload spring-ai coverage to Codecov
-        if: contains(matrix.modules, 'springAi')
+        if: contains(matrix.reports, 'springAi')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1219,7 +1337,7 @@ jobs:
           verbose: true
 
       - name: Upload deploy-service coverage to Codecov
-        if: contains(matrix.modules, 'deployService')
+        if: contains(matrix.reports, 'deployService')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1230,7 +1348,7 @@ jobs:
           verbose: true
 
       - name: Upload examples-http coverage to Codecov
-        if: contains(matrix.modules, 'examplesHttp')
+        if: contains(matrix.reports, 'examplesHttp')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1242,7 +1360,7 @@ jobs:
 
       # Leg `agent`
       - name: Upload agent coverage to Codecov
-        if: contains(matrix.modules, 'agent')
+        if: contains(matrix.reports, 'agent')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1253,7 +1371,7 @@ jobs:
           verbose: true
 
       - name: Upload agent-testkit coverage to Codecov
-        if: contains(matrix.modules, 'agentTestkit')
+        if: contains(matrix.reports, 'agentTestkit')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1264,7 +1382,7 @@ jobs:
           verbose: true
 
       - name: Upload agent-checkpoint-sqlite coverage to Codecov
-        if: contains(matrix.modules, 'agentCheckpointSqlite')
+        if: contains(matrix.reports, 'agentCheckpointSqlite')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1275,7 +1393,7 @@ jobs:
           verbose: true
 
       - name: Upload agent-checkpoint-postgres coverage to Codecov
-        if: contains(matrix.modules, 'agentCheckpointPostgres')
+        if: contains(matrix.reports, 'agentCheckpointPostgres')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1286,7 +1404,7 @@ jobs:
           verbose: true
 
       - name: Upload agent-memory coverage to Codecov
-        if: contains(matrix.modules, 'agentMemory')
+        if: contains(matrix.reports, 'agentMemory')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1297,7 +1415,7 @@ jobs:
           verbose: true
 
       - name: Upload llm4s-effect coverage to Codecov
-        if: contains(matrix.modules, 'llm4sEffect')
+        if: contains(matrix.reports, 'llm4sEffect')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1308,7 +1426,7 @@ jobs:
           verbose: true
 
       - name: Upload llm4s-zio coverage to Codecov
-        if: contains(matrix.modules, 'llm4sZio')
+        if: contains(matrix.reports, 'llm4sZio')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1319,7 +1437,7 @@ jobs:
           verbose: true
 
       - name: Upload llm4s-pekko coverage to Codecov
-        if: contains(matrix.modules, 'llm4sPekko')
+        if: contains(matrix.reports, 'llm4sPekko')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1330,7 +1448,7 @@ jobs:
           verbose: true
 
       - name: Upload llm4s-ox coverage to Codecov
-        if: contains(matrix.modules, 'llm4sOx')
+        if: contains(matrix.reports, 'llm4sOx')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -1343,11 +1461,12 @@ jobs:
       # The data and report of each module this leg reported on, for the `Code Coverage` job's aggregate report. On a
       # fresh runner only those modules have a scoverage-report. A dependency's data (compiled and measured here too)
       # is left out: its statement ids differ from one compile to the next, so it must not overwrite the owning leg's.
-      # Not on a pull request, where the aggregate report is not built (see the `coverage` job).
+      # Not on a pull request, nor on a run that tests only some modules (a merge group's), where the aggregate report
+      # is not built (see the `coverage` job).
       - name: Collect this leg's coverage data
-        if: github.event_name != 'pull_request'
+        if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
         env:
-          MODULES: ${{ join(matrix.modules, ' ') }}
+          MODULES: ${{ join(matrix.reports, ' ') }}
         run: |
           mkdir -p coverage-out
           n=0
@@ -1363,7 +1482,7 @@ jobs:
           [ "$n" -eq "$expected" ]
 
       - name: Upload this leg's coverage data
-        if: github.event_name != 'pull_request'
+        if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-data-${{ matrix.leg }}
@@ -1372,9 +1491,10 @@ jobs:
           if-no-files-found: error
 
   # The coverage gate: green only when every leg is. `All Tests Pass` needs this job, so the required-check story is
-  # what it was with one coverage job, and the check is still called `Code Coverage`. Off pull requests it also writes
-  # the informational aggregate report, from the legs' coverage data (statement files and measurements; no compile).
-  # On a pull request nobody reads that report (Codecov has the legs' own uploads), so the job is the gate alone: one
+  # what it was with one coverage job, and the check is still called `Code Coverage`. Off pull requests, when every
+  # module was tested (`full`), it also writes the informational aggregate report, from the legs' coverage data
+  # (statement files and measurements; no compile). On a pull request nobody reads that report (Codecov has the legs'
+  # own uploads), and a merge group's selective run has only some modules' data, so the job is the gate alone: one
   # step, no checkout and no sbt, a few seconds instead of about two minutes.
   coverage:
     name: Code Coverage
@@ -1387,43 +1507,55 @@ jobs:
       contents: read
 
     steps:
+      # Skipped legs pass only when `changes` left no leg a module (`legs` is `[]`): a change that reaches no measured
+      # module, such as one to samples or modules/it alone. Anything else (a failure, a cancelled leg, or legs skipped
+      # while `legs` names some, which a broken condition would cause) fails the gate.
       - name: Check every coverage leg passed
+        env:
+          RESULT: ${{ needs.coverage-leg.result }}
+          LEGS: ${{ needs.changes.outputs.legs }}
         run: |
-          if [[ "${{ needs.coverage-leg.result }}" != "success" ]]; then
-            echo "A coverage leg failed (result: ${{ needs.coverage-leg.result }}); see the Code Coverage (<leg>) jobs"
+          if [[ "$RESULT" == "skipped" && "$LEGS" == "[]" ]]; then
+            echo "No coverage leg ran: the change reaches no module a leg measures"
+          elif [[ "$RESULT" != "success" ]]; then
+            echo "A coverage leg failed (result: $RESULT); see the Code Coverage (<leg>) jobs"
             exit 1
+          else
+            echo "Every coverage leg passed: $LEGS"
           fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name != 'pull_request'
+        if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        if: github.event_name != 'pull_request'
+        if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
         with:
           distribution: 'temurin'
           java-version: 21
           problem-matcher: true
 
       - name: Restore the sbt dependency cache
-        if: github.event_name != 'pull_request'
+        if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        if: github.event_name != 'pull_request'
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+        if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
 
       - name: Download the legs' coverage data
-        if: github.event_name != 'pull_request'
+        if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-data-*
           merge-multiple: true
 
       - name: Aggregate the coverage report
-        if: github.event_name != 'pull_request'
+        if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
         run: scripts/retry-on-transient-network.sh sbt coverageAggregate
 
       - name: Upload coverage report artifact
-        if: github.event_name != 'pull_request'
+        if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-report
@@ -1444,8 +1576,9 @@ jobs:
   test:
     name: Test (other modules, JDK ${{ matrix.java }})
     needs: [changes]
-    # On a pull request only when it changes code (`changes`; never on a draft).
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # On a pull request or merge group only when the change reaches a TEST_MODULES project's tests (`other`; never on a
+    # draft), and then only those projects (`test_modules`; empty, on a full selection and every other event, is all).
+    if: ${{ !cancelled() && needs.changes.outputs.other != 'false' }}
     permissions:
       contents: read
     strategy:
@@ -1477,6 +1610,8 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
 
       # The MCP Python SDK, pinned, for samples' PythonToolBridgeExampleSpec (#2333): it starts sentiment_tool.py with
       # the `python3` first on the PATH, so the venv goes there. Without it the spec is cancelled, not run.
@@ -1486,23 +1621,12 @@ jobs:
           "$RUNNER_TEMP/mcp-venv/bin/pip" install --quiet -r modules/samples/src/main/python/requirements.txt
           echo "$RUNNER_TEMP/mcp-venv/bin" >> "$GITHUB_PATH"
 
-      # Compiled-output cache pilot: the target directories the nightly run on main saved for this job kind, so a
-      # pull request compiles only what changed since (zinc keys sources by content, not timestamp). Keyed by job kind:
-      # instrumented classes (a coverage leg) must never meet uninstrumented ones. Test reports and coverage
-      # measurements are left out of the entry. compiled-cache.yml keeps one entry per kind.
+      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
       - name: Restore the compiled output
-        id: compiled
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/compiled-output
         with:
-          path: |
-            **/target
-            !**/target/**/test-reports
-            !**/target/**/scoverage-report
-            !**/target/**/scoverage-data/scoverage.measurements.*
-            !**/target/sboms
-            !**/target/docker
-          key: compiled-v1-test-${{ github.run_id }}
-          restore-keys: compiled-v1-test-
+          kind: test
+          mode: restore
 
       - name: Resolve the dependencies
         run: scripts/retry-on-transient-network.sh sbt resolveAll
@@ -1510,25 +1634,20 @@ jobs:
       # The unforked suites (samples, ...) run inside the sbt JVM, and outgrew .sbtopts' 2 GB heap (OutOfMemoryError in
       # the launcher from 00a4d3e8 on). The flag comes after .sbtopts' -J-Xmx2g, so it wins; local runs keep 2 GB.
       - name: Run tests
+        env:
+          SELECTED: ${{ needs.changes.outputs.test_modules }}
         run: |
           args=()
-          for m in $TEST_MODULES; do args+=("$m/test"); done
+          for m in ${SELECTED:-$TEST_MODULES}; do args+=("$m/test"); done
           echo "sbt -J-Xmx4g ${args[*]}"
           sbt -J-Xmx4g "${args[@]}"
 
-      # Saved by the nightly run (and a manual run, to measure the pilot), never by a pull request or a push.
+      # Saved by the nightly run (and a manual run), never by a pull request or a push.
       - name: Save the compiled output
-        if: success() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/compiled-output
         with:
-          path: |
-            **/target
-            !**/target/**/test-reports
-            !**/target/**/scoverage-report
-            !**/target/**/scoverage-data/scoverage.measurements.*
-            !**/target/sboms
-            !**/target/docker
-          key: compiled-v1-test-${{ github.run_id }}-${{ github.run_attempt }}
+          kind: test
+          mode: save
 
       - name: Upload test reports
         if: failure()
@@ -1555,7 +1674,9 @@ jobs:
     needs: [changes]
     # On a pull request only when it changes something Windows tests (`changes`: a whole module of PlatformTests, a
     # source platform-sensitive-sources.txt lists, a suite it names, or a build file), and not on a push to main: the
-    # nightly run runs it there.
+    # nightly run runs it there. It runs only the listed projects those files reach (`windows_modules`, #3187): a rag
+    # change runs rag's and its dependents' entries, not workspace's, speech's and image's. Empty (a full selection,
+    # the nightly and manual runs) runs every entry.
     if: >-
       ${{ !cancelled() && needs.changes.outputs.windows != 'false' &&
       !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
@@ -1578,11 +1699,24 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+
+      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      - name: Restore the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: windows
+          mode: restore
 
       # The step runs in PowerShell, which cannot run the bash retry wrapper; this job is not part of the parallel burst
       # that rate-limited the ubuntu jobs on 2026-11-20.
       - name: Run tests
-        run: sbt testPlatform
+        env:
+          WINDOWS_MODULES: ${{ needs.changes.outputs.windows_modules }}
+        run: |
+          if ($env:WINDOWS_MODULES) { sbt "testPlatform $env:WINDOWS_MODULES" } else { sbt testPlatform }
+          exit $LASTEXITCODE
 
       - name: Upload test reports
         if: failure()
@@ -1593,6 +1727,13 @@ jobs:
             **/target/test-reports/
             **/target/scala-3.7.1/test-reports/
           retention-days: 5
+
+      # Saved by the nightly run (and a manual run), never by a pull request or a push.
+      - name: Save the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: windows
+          mode: save
 
   # The performance tier: tests tagged `PerformanceTest` (org.llm4s.testutil.TestTags), which check how an
   # operation's cost grows with its input - linear, not quadratic - with `LinearTime.assertLinear`. `sbt test`
@@ -1605,8 +1746,9 @@ jobs:
   performance-tests:
     name: Performance tests
     needs: [changes]
-    # Not on a draft, not on a push to main (the nightly run runs it there), and on a pull request only when it changes
-    # core, agent or media, or a build file (`changes`): the only modules with tagged tests, and what they test.
+    # Not on a draft, not on a push to main (the nightly run runs it there), and on a pull request only when the change
+    # reaches core's or agent's tests, the only modules with tagged tests (`performance`), and then only the ones it
+    # reaches (`performance_modules`, #3187; empty runs both).
     if: >-
       ${{ !cancelled() && needs.changes.outputs.draft != 'true' &&
       !(github.event_name == 'push' && github.ref == 'refs/heads/main') &&
@@ -1630,12 +1772,24 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+
+      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      - name: Restore the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: performance
+          mode: restore
 
       - name: Resolve the dependencies
         run: scripts/retry-on-transient-network.sh sbt resolveAll
 
       - name: Run performance tests
-        run: sbt testPerformance
+        env:
+          SELECTED: ${{ needs.changes.outputs.performance_modules }}
+        run: |
+          if [ -n "$SELECTED" ]; then sbt "testPerformanceOnly $SELECTED"; else sbt testPerformance; fi
 
       - name: Upload test reports
         if: failure()
@@ -1646,6 +1800,13 @@ jobs:
             **/target/test-reports/
             **/target/scala-3.7.1/test-reports/
           retention-days: 5
+
+      # Saved by the nightly run (and a manual run), never by a pull request or a push.
+      - name: Save the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: performance
+          mode: save
 
   # Tier 2: containerised integration tests — pgvector, Qdrant and Neo4j as service
   # containers. Reproducible and secret-free, so unlike the Ollama and cloud tiers this
@@ -1659,7 +1820,8 @@ jobs:
     # (`changes`; never on a draft).
     if: ${{ !cancelled() && needs.changes.outputs.integration != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 35: healthy runs took 15-18 minutes; the store contract suites (#3000) took them past the old 20
+    timeout-minutes: 35
     permissions:
       contents: read
 
@@ -1771,6 +1933,15 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+
+      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      - name: Restore the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: integration
+          mode: restore
 
       # LiteLLMGatewaySpec (#2315): the enterprise overlay's gateway, a LiteLLM proxy, routing to a fake upstream that
       # the suite runs on this runner at port 18089 (host.docker.internal from inside the container). Started here
@@ -1850,15 +2021,17 @@ jobs:
           VAULT_TEST_TOKEN: llm4s-it-root-token
           AWS_SECRETS_MANAGER_TEST_ENDPOINT: http://localhost:5000
         run: |
+          # One `set Seq(...)`: each `set` reapplies every setting of the build (~9 s), once per setting (#3205).
           settings=()
           reports=()
           for m in $COVERAGE_MODULES; do
-            settings+=("set $m / coverageEnabled := true" "set $m / coverageFailOnMinimum := false"
-                       "set $m / coverageMinimumStmtTotal := 0")
+            settings+=("$m / coverageEnabled := true" "$m / coverageFailOnMinimum := false"
+                       "$m / coverageMinimumStmtTotal := 0")
             reports+=("$m/coverageReport")
           done
-          echo "sbt ${settings[*]} testIntegration ${reports[*]}"
-          sbt "${settings[@]}" testIntegration "${reports[@]}"
+          set_all="set Seq($(IFS=,; echo "${settings[*]}"))"
+          echo "sbt \"$set_all\" testIntegration ${reports[*]}"
+          sbt "$set_all" testIntegration "${reports[@]}"
 
       # One upload per module in COVERAGE_MODULES, under the same flag as that module's coverage-leg upload.
       - name: Upload rag integration coverage to Codecov
@@ -1955,18 +2128,28 @@ jobs:
         if: failure()
         run: docker logs litellm || true
 
+      # Saved by the nightly run (and a manual run), never by a pull request or a push.
+      - name: Save the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: integration
+          mode: save
+
   # Everything built outside sbt against the library as published to local Maven, in one job with one `publishM2`
   # (it used to be three jobs, Kotlin API, Quarkus extension and Micronaut and Helidon samples, each publishing the whole
   # library first): the Kotlin coroutine API and its Maven Central publication, the Java, Maven, BOM, doctor and REPL
-  # consumers, the Quarkus extension and its sample (#2280), and the Micronaut and Helidon samples (#2281). Each
-  # consumer is its own named step that runs once the publish has succeeded, whatever the steps before it did
+  # consumers, the Quarkus extension and its sample (#2280), and the Micronaut, Helidon and Jakarta EE samples (#2281).
+  # Each consumer is its own named step that runs once the publish has succeeded, whatever the steps before it did
   # (`!cancelled() && steps.publish.outcome == 'success'`), so one consumer's failure does not hide another's. The
-  # Quarkus extension and the samples' tests run against stub servers or FakeLlmClient: no model, no key, no Docker.
+  # Quarkus extension and the samples' tests run against stub servers or FakeLlmClient: no model, no key, no Docker; the
+  # Jakarta EE sample's integration tests also download Open Liberty from Maven Central and run on it.
   consumers:
     name: Kotlin, Java and framework consumers
     needs: [changes]
-    # On a pull request only when it changes the Java, Kotlin, Spring or Quarkus modules, what they build on, or what
-    # this job checks (`changes`), and not on a push to main: the nightly run runs it there.
+    # On a pull request only when the change reaches a module it builds against (scripts/ci-changes.sh's CONSUMER_ROOTS:
+    # the Java, Spring, BOM, doctor and REPL modules, and so what they depend on), or touches a file it checks outside
+    # the sbt build (Kotlin, Quarkus, the Gradle and Maven samples, its guides and scripts), and not on a push to main:
+    # the nightly run runs it there.
     if: >-
       ${{ !cancelled() && needs.changes.outputs.consumers != 'false' &&
       !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
@@ -1989,8 +2172,17 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
 
-      - name: Check the Micronaut and Helidon guides' snippets are the samples'
+      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      - name: Restore the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: consumers
+          mode: restore
+
+      - name: Check the Micronaut, Helidon and Jakarta EE guides' snippets are the samples'
         run: scripts/check-framework-guide-snippets.sh
 
       - name: Publish the library modules to local Maven
@@ -2121,6 +2313,25 @@ jobs:
         working-directory: modules/samples/helidon-java
         run: gradle build
 
+      # The Jakarta EE sample (docs/guide/jakarta-ee.md): its unit tests use FakeLlmClient, and its integration tests
+      # (the `it` profile) deploy it on Open Liberty, which Maven downloads and starts, with the client calling a stub
+      # Ollama server the tests start (#2281).
+      - name: Build and test the Jakarta EE sample on Open Liberty
+        id: jakartaee
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        working-directory: modules/samples/jakarta-ee-java
+        run: mvn -B --no-transfer-progress verify -Pit
+
+      # Open Liberty writes why it could not start the application to its own logs, not to the build's output.
+      - name: Upload the Open Liberty logs
+        if: ${{ !cancelled() && steps.jakartaee.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jakarta-ee-liberty-logs
+          path: modules/samples/jakarta-ee-java/target/liberty/wlp/usr/servers/defaultServer/logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
       # Last of the builds: scala-cli-setup installs a JVM of its own and points JAVA_HOME at it, so the Maven and Gradle
       # builds above would compile against that JVM ("release version 21 not supported") if they came after it.
       - uses: VirtusLab/scala-cli-setup@9d61091a7d9d19f69faa59b31cdbc6ef2537eccc # v1.19.0
@@ -2140,6 +2351,13 @@ jobs:
           path: modules/kotlin-api/build/reports/jacoco/
           retention-days: 14
 
+      # Saved by the nightly run (and a manual run), never by a pull request or a push.
+      - name: Save the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: consumers
+          mode: save
+
   # The Spring compatibility ranges, tested at the newest end: the starter is built against the oldest supported Spring
   # Boot 3.x and llm4s-spring-ai against the oldest Spring AI 2.0.x (project/Dependencies.scala), and `sbt test` runs
   # their specs there, as it runs springBootStarterBoot4's on the Boot 4.0 line (Versions.springBoot4Baseline). This runs
@@ -2151,10 +2369,10 @@ jobs:
   spring-compat:
     name: Spring Boot and Spring AI (latest)
     needs: [changes]
-    # On a pull request only when it changes the Java, Kotlin, Spring or Quarkus modules, what they build on, or what
-    # this job checks (`changes`), and not on a push to main: the nightly run runs it there.
+    # On a pull request only when the change reaches the tests of the starter, its Boot 4 build or llm4s-spring-ai
+    # (`spring`, #3187), and not on a push to main: the nightly run runs it there.
     if: >-
-      ${{ !cancelled() && needs.changes.outputs.consumers != 'false' &&
+      ${{ !cancelled() && needs.changes.outputs.spring != 'false' &&
       !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     # Healthy runs take about 6 minutes.
@@ -2175,6 +2393,15 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+
+      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      - name: Restore the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: spring
+          mode: restore
 
       - name: Test the starter against the latest Spring Boot 3.x
         run: scripts/retry-on-transient-network.sh sbt -Dllm4s.springBootVersion=3.5.16 springBootStarter/test
@@ -2187,16 +2414,27 @@ jobs:
         if: ${{ !cancelled() }}
         run: scripts/retry-on-transient-network.sh sbt -Dllm4s.springAiVersion=2.0.2 springAi/test
 
+      # Saved by the nightly run (and a manual run), never by a pull request or a push.
+      - name: Save the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: spring
+          mode: save
+
   # A pull request that changes docs and no code (`changes`: docs/, the top-level markdown, other workflows, scripts/...)
   # skips the coverage legs and the other test jobs. A few dozen suites read docs/ - a guide's code blocks, links and
   # tables tested against the code - so a docs-only change can still break them: this runs those, tagged DocsSpec
   # (`sbt testDocs`, the modules in `docsTestProjects` in build.sbt). scripts/check-docs-tests.sh (Quick Checks) fails
-  # when a suite reads docs/ without the tag. On a change with code the coverage legs and `Test (other modules)` run
-  # these suites with all the others, so this job is skipped.
+  # when a suite reads docs/ without the tag. A change with docs and code runs it too unless every module was selected
+  # (`full`): the coverage legs test only the modules the code reaches (#3186), and docs/ is in no module, so the
+  # tagged suites of the others would not run. With `full` the legs and `Test (other modules)` run them with all the
+  # others, so this job is skipped.
   docs-tests:
     name: Docs tests
     needs: [changes]
-    if: needs.changes.outputs.docs == 'true' && needs.changes.outputs.code == 'false'
+    if: >-
+      needs.changes.outputs.docs == 'true' &&
+      (needs.changes.outputs.code == 'false' || needs.changes.outputs.full == 'false')
     runs-on: ubuntu-latest
     # Healthy runs take about 10 minutes: samples compiles most of the build.
     timeout-minutes: 30
@@ -2216,6 +2454,15 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+
+      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      - name: Restore the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: docs-tests
+          mode: restore
 
       - name: Resolve the dependencies
         run: scripts/retry-on-transient-network.sh sbt resolveAll
@@ -2234,6 +2481,13 @@ jobs:
             **/target/scala-3.7.1/test-reports/
           retention-days: 5
 
+      # Saved by the nightly run (and a manual run), never by a pull request or a push.
+      - name: Save the compiled output
+        uses: ./.github/actions/compiled-output
+        with:
+          kind: docs-tests
+          mode: save
+
   # All tests must pass. The one check a merge needs (docs/reference/merge-queue.md), so it knows, job by job, when
   # `skipped` is a pass: never for the jobs every event runs; on a push to main for those the nightly run takes there;
   # on a pull request for a job its change does not need (`changes`). Skipped itself on a draft pull request, where
@@ -2241,9 +2495,9 @@ jobs:
   all-tests-pass:
     name: All Tests Pass
     if: ${{ always() && needs.changes.outputs.draft != 'true' }}
-    # changes, workspace-integration and performance-tests run only where they apply (#1982): skipped is a pass for
-    # them, failed is not, so a PR that changes the workspace cannot merge with the live suites red.
-    needs: [changes, quick-checks, test, test-windows, performance-tests, coverage, scaladoc, docs-tests, integration-tests, consumers, spring-compat, workspace-integration]
+    # workspace-integration and performance-tests run only where they apply (#1982): skipped is a pass for them, failed
+    # is not, so a PR that changes the workspace cannot merge with the live suites red. `changes` runs on every event.
+    needs: [changes, quick-checks, test, test-windows, performance-tests, coverage, scaladoc, docs-tests, integration-tests, consumers, spring-compat, workspace-integration, mcp-reference-integration]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -2258,7 +2512,11 @@ jobs:
           WINDOWS: ${{ needs.changes.outputs.windows }}
           INTEGRATION: ${{ needs.changes.outputs.integration }}
           CONSUMERS: ${{ needs.changes.outputs.consumers }}
+          SPRING: ${{ needs.changes.outputs.spring }}
           PERFORMANCE: ${{ needs.changes.outputs.performance }}
+          OTHER: ${{ needs.changes.outputs.other }}
+          FULL: ${{ needs.changes.outputs.full }}
+          QUEUED: ${{ needs.changes.outputs.queued }}
         run: |
           failed=0
           # require LABEL RESULT [SKIP_OK]: RESULT must be success, or skipped when SKIP_OK is true
@@ -2279,8 +2537,11 @@ jobs:
             echo false
           }
           not_pr_skip() { local d; for d in "$@"; do [[ "$d" == "false" ]] && { echo true; return; }; done; echo false; }
-          require "Quick Checks" "${{ needs.quick-checks.result }}"
-          require "Test (other modules)" "${{ needs.test.result }}" "$(not_pr_skip "$CODE")"
+          # Quick Checks may be skipped only on a push to main the merge queue's run already checked (#3190)
+          queued_skip=false
+          if [[ "$MAIN_PUSH" == "true" && "$QUEUED" == "true" ]]; then queued_skip=true; fi
+          require "Quick Checks" "${{ needs.quick-checks.result }}" "$queued_skip"
+          require "Test (other modules)" "${{ needs.test.result }}" "$(not_pr_skip "$OTHER")"
           require "Code Coverage" "${{ needs.coverage.result }}" "$(not_pr_skip "$CODE")"
           require "Integration Tests" "${{ needs.integration-tests.result }}" "$(not_pr_skip "$INTEGRATION")"
           require "Test (Windows)" "${{ needs.test-windows.result }}" "$(skip_ok "$WINDOWS")"
@@ -2288,31 +2549,40 @@ jobs:
           if [[ "$MAIN_PUSH" == "true" || ( "$CODE" == "false" && "$DOCS" == "false" ) ]]; then scaladoc_skip=true; fi
           require "ScalaDoc" "${{ needs.scaladoc.result }}" "$scaladoc_skip"
           require "Kotlin, Java and framework consumers" "${{ needs.consumers.result }}" "$(skip_ok "$CONSUMERS")"
-          require "Spring Boot and Spring AI (latest)" "${{ needs.spring-compat.result }}" "$(skip_ok "$CONSUMERS")"
+          require "Spring Boot and Spring AI (latest)" "${{ needs.spring-compat.result }}" "$(skip_ok "$SPRING")"
           require "Performance tests" "${{ needs.performance-tests.result }}" "$(skip_ok "$PERFORMANCE")"
-          # Docs tests runs only on a pull request that changes docs and no code; anywhere else skipped is the pass.
+          # Docs tests runs only on a change with docs and either no code or not every module selected (`full`);
+          # anywhere else skipped is the pass.
           if [[ "${{ needs.docs-tests.result }}" != "success" && "${{ needs.docs-tests.result }}" != "skipped" ]]; then
             echo "::error::Docs tests: ${{ needs.docs-tests.result }}"
             failed=1
           fi
-          if [[ "$DOCS" == "true" && "$CODE" == "false" && "${{ needs.docs-tests.result }}" != "success" ]]; then
-            echo "::error::The change touches docs/ only, but Docs tests did not run and pass"
+          if [[ "$DOCS" == "true" && ( "$CODE" == "false" || "$FULL" == "false" ) && "${{ needs.docs-tests.result }}" != "success" ]]; then
+            echo "::error::The change touches docs/ and the legs do not test every module, but Docs tests did not run and pass"
             failed=1
           fi
-          if [[ "${{ needs.changes.result }}" != "success" && "${{ needs.changes.result }}" != "skipped" ]]; then
-            echo "::error::Deciding what the change needs failed"
+          # The detector runs on every event (the coverage legs' matrix is its `legs` output), so skipped is never a
+          # pass for it: a PR that disables its condition fails here.
+          if [[ "${{ needs.changes.result }}" != "success" ]]; then
+            echo "::error::Deciding what the change needs did not run and pass: ${{ needs.changes.result }}"
+            failed=1
+          fi
+          # MCP reference (#3308): runs on a pull request only when it changes what the suite exercises; on a push to
+          # main its result is its own (an npm or Docker Hub outage must not fail main's gate)
+          if [[ "$MAIN_PUSH" != "true" && "${{ needs.mcp-reference-integration.result }}" != "success" && "${{ needs.mcp-reference-integration.result }}" != "skipped" ]]; then
+            echo "::error::MCP reference-server tests: ${{ needs.mcp-reference-integration.result }}"
+            failed=1
+          fi
+          if [[ "${{ needs.changes.outputs.mcp }}" == "true" && "${{ needs.mcp-reference-integration.result }}" != "success" ]]; then
+            echo "::error::The change touches what MCPReferenceServerSpec exercises but the tier did not run and pass"
             failed=1
           fi
           if [[ "${{ needs.workspace-integration.result }}" != "success" && "${{ needs.workspace-integration.result }}" != "skipped" ]]; then
             echo "::error::Workspace integration tests failed"
             failed=1
           fi
-          # skipped passes only where the tier does not apply: on a pull request the detector must run, and a change that
-          # touches the workspace must run the tier (a PR that disables either job's condition fails here)
-          if [[ "${{ github.event_name }}" == "pull_request" && "${{ needs.changes.result }}" != "success" ]]; then
-            echo "::error::Deciding what the pull request needs did not run"
-            failed=1
-          fi
+          # skipped passes only where the tier does not apply: a change that touches the workspace must run the tier (a
+          # PR that disables the job's condition fails here)
           if [[ "${{ needs.changes.outputs.workspace }}" == "true" && "${{ needs.workspace-integration.result }}" != "success" ]]; then
             echo "::error::The change touches the workspace but Workspace Integration did not run and pass"
             failed=1
@@ -2377,6 +2647,8 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
 
       - name: Wait for the Ollama server
         run: |
@@ -2419,7 +2691,7 @@ jobs:
     timeout-minutes: 40
     # On a push to main, on a pull request that changes the workspace (`changes`; All Tests Pass then requires
     # it to pass), and on demand: `gh workflow run ci.yml --ref <branch> -f tier=workspace`. Not on a merge group: the
-    # queued PR already ran it. `!cancelled()` because `changes` is skipped on every event but a pull request.
+    # queued PR already ran it. `changes` sets workspace=false in a merge group, and emits no decisions on the other events.
     needs: [changes]
     if: >-
       !cancelled() && (
@@ -2447,6 +2719,8 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
 
       - name: Build the workspace-runner image
         run: scripts/retry-on-transient-network.sh sbt workspaceRunner/Docker/publishLocal
@@ -2471,14 +2745,19 @@ jobs:
   # downloads the node image from Docker Hub and the server's pinned dependency tree from npm on
   # every run; an outage of either would fail unrelated PRs. So, like the Workspace and Ollama
   # tiers, it runs on pushes to main - and also on manual dispatch (`-f tier=mcp-reference`), to check a branch on
-  # demand. Not in `all-tests-pass` for the same reason.
+  # demand - and on a pull request that changes what the suite exercises (`changes`' `mcp`, #3308: the MCP client, the
+  # agent's tool-schema checks, the suite, the pinned server), so only those PRs depend on npm and Docker Hub. On such a
+  # PR All Tests Pass requires it; on a push to main it is not in All Tests Pass, for the same reason.
   mcp-reference-integration:
     name: MCP Reference Server Integration
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: [changes]
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_dispatch' && (inputs.tier == 'all' || inputs.tier == 'mcp-reference'))
+      !cancelled() && (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'workflow_dispatch' && (inputs.tier == 'all' || inputs.tier == 'mcp-reference')) ||
+        (github.event_name == 'pull_request' && needs.changes.outputs.mcp == 'true'))
     permissions:
       contents: read
 
@@ -2495,6 +2774,8 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
 
       # The official MCP reference server (#1006). Started in a step rather than as a service
       # container because a service cannot be given a command, and the server picks its
@@ -2557,6 +2838,8 @@ jobs:
         uses: ./.github/actions/restore-sbt-deps
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
 
       # VertexAISmokeSpec authenticates with Application Default Credentials: a service-account
       # JSON key, held as the VERTEX_CREDENTIALS_JSON secret, written to a file for

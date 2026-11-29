@@ -21,24 +21,20 @@ package org.llm4s.toolapi.builtin
  *
  * @example
  * {{{
+ * import scala.concurrent.duration._
  * import org.llm4s.toolapi.builtin.shell._
  * import org.llm4s.toolapi.ToolRegistry
  *
  * // Read-only shell (ls, cat, etc.)
- * val readOnlyShell = ShellTool.create(ShellConfig.readOnly())
+ * val readOnlyShell = ShellTool.createSafe(ShellConfig.readOnly())
  *
  * // Development shell with common dev tools
- * val devShell = ShellTool.create(ShellConfig.development(
- *   workingDirectory = Some("/path/to/project")
- * ))
+ * val devShell = ShellTool.createSafe(ShellConfig.development(workingDirectory = Some("/path/to/project")))
  *
  * // Custom restricted shell
- * val customShell = ShellTool.create(ShellConfig(
- *   allowedCommands = Seq("git", "npm"),
- *   timeout = 60.seconds
- * ))
+ * val customShell = ShellTool.createSafe(ShellConfig(allowedCommands = Seq("git", "npm"), timeout = 60.seconds))
  *
- * val tools = ToolRegistry.of(Seq(devShell))
+ * val tools = devShell.flatMap(shell => ToolRegistry.of(Seq(shell)))
  * }}}
  */
 package object shell

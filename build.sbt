@@ -81,9 +81,10 @@ inThisBuild(
     ThisBuild / (coverageReport / aggregate) := false,
     // --- scalafix ---
     ThisBuild / scalafixDependencies += "ch.epfl.scala" %% "scalafix-rules" % "0.12.1",
-    // Run Scalafix on compile only in CI (not locally to avoid developer friction);
-    // local developers rely on pre-commit hooks and `sbt scalafixAll` for manual checks.
-    ThisBuild / scalafixOnCompile := sys.env.getOrElse("CI", "false").toBoolean
+    // Never on compile, locally or in CI (#3207): Quick Checks runs `scalafixAll --check` once, and scalafix inside
+    // every CI job's compile only put a scalafix pass on each job's critical path. Locally the pre-commit hook and
+    // `sbt scalafixAll` check it. `semanticdbEnabled` (commonSettings) does not depend on this setting.
+    ThisBuild / scalafixOnCompile := false
   )
 )
 
@@ -118,13 +119,24 @@ addCommandAlias(
 // (`LinearTime.assertLinear`). `sbt test` excludes the tag (see `commonSettings`); this runs only the tagged tests, in
 // the modules that have them: a `testOnly` across the whole build compiled every module's tests to run tests in two.
 // scripts/check-performance-tests.sh (Quick Checks) fails when a test elsewhere uses the tag, so a module whose tests
-// start using it is added here. CI runs it in the ubuntu-only `Performance tests` job (pull requests that change core or agent, and nightly).
+// start using it is added here. CI runs it in the ubuntu-only `Performance tests` job (pull requests whose change
+// reaches core's or agent's tests, and nightly). `sbt "testPerformanceOnly agent"` runs only the named projects of
+// this list, as CI does for the ones a pull request reaches (#3187); a name not listed fails.
 lazy val PerformanceTestTag      = "org.llm4s.tags.PerformanceTest"
 lazy val performanceTestProjects = Seq("core", "agent")
 addCommandAlias(
   "testPerformance",
   performanceTestProjects.map(p => s"$p/testOnly -- -n $PerformanceTestTag").mkString(";", ";", "")
 )
+Global / commands += Command.args("testPerformanceOnly", "<project>+") { (state, args) =>
+  val unknown = args.filterNot(performanceTestProjects.contains)
+  if (args.isEmpty || unknown.nonEmpty) {
+    state.log.error(
+      s"testPerformanceOnly: name projects of performanceTestProjects (build.sbt): ${unknown.mkString(", ")}"
+    )
+    state.fail
+  } else args.distinct.toList.map(p => s"$p/testOnly -- -n $PerformanceTestTag") ::: state
+}
 
 // ---- Docs tier ----
 // Suites annotated `@org.llm4s.tags.DocsSpec` (core's src/test/java) read docs/: a guide's code blocks, links or tables
@@ -166,8 +178,8 @@ addCommandAlias("testDocs", docsTestProjects.map(p => s"$p/testOnly -- -n $DocsS
 //   sbt testOllama       Tier 3 - `@Ollama`: needs a local Ollama with `qwen2.5:0.5b` pulled
 //   sbt testSmoke        Tier 4 - `@Cloud`: real provider APIs, real money
 //
-// The aliases *replace* `it / Test / testOptions` because the default value restricts the run
-// to the Local tier; adding a second `-n` would intersect to nothing.
+// The aliases swap the it project's `-n Local` for their own tag in `it / Test / test / testOptions` (a second `-n`
+// would intersect to nothing) and keep every other option: `-oD` and the `PerformanceTest` exclusion (#3206).
 addCommandAlias("testIntegration", ItTiers.alias(ItTiers.Docker))
 addCommandAlias("testWorkspace", ItTiers.alias(ItTiers.Workspace))
 addCommandAlias("testMcpReference", ItTiers.alias(ItTiers.McpReference))
@@ -287,6 +299,11 @@ lazy val appLogging = libraryDependencies ++= Seq(Deps.logback, Deps.log4jToSlf4
 // `coveragePolicy` is read reflectively by `coveragePolicyCheck` (via Project.extract),
 // so sbt's unused-setting lint cannot see the use.
 Global / excludeLintKeys += coveragePolicy
+
+// How many forked test JVMs run at once (#3208): `-Dllm4s.testForks=N` or `LLM4S_TEST_FORKS`, else one, sbt's default.
+// The coverage legs set three; `core`, `agent` and `agentCheckpointSqlite`, most of their legs' test time, split their
+// suites into that many JVMs (`TestConcurrency.split`).
+Global / concurrentRestrictions := TestConcurrency.restrictions
 
 // ---- published artifact check ----
 // A module can ship without a stability tier or an install line, because nothing connects what the
@@ -417,11 +434,13 @@ lazy val llm4s = (project in file("."))
     media,
     core,
     rag,
+    ragTestkit,
     vectorstoreElasticsearch,
     vectorstoreRedis,
     knowledgegraph,
     memory,
     memoryPostgres,
+    memoryTestkit,
     mcp,
     image,
     speech,
@@ -514,6 +533,8 @@ lazy val llm4s = (project in file("."))
     // `sbt "dumpBuildModel <file>"`: the build's projects, keys, commands and aliases as JSON, read by
     // scripts/check-doc-support.sh. See project/BuildModel.scala.
     commands += BuildModel.dumpCommand,
+    // `generateCiGraph` writes .github/ci-graph.json, the project graph CI selects tests from (#3184).
+    commands += CiGraph.command,
     // `sbt testPlatform`: only the tests that exercise platform-specific behaviour, for CI's Windows job.
     // See project/PlatformTests.scala.
     PlatformTests.settings(PerformanceTestTag),
@@ -987,7 +1008,8 @@ lazy val core = (project in file("modules/core"))
     // direction the departing code sat. With `agent` gone, the last carve has landed, and 73.67%
     // rounds down to 70 anyway: from here the rule above applies as written.
     coverageFloor(70),
-    Test / fork := true,
+    Test / fork         := true,
+    Test / testGrouping := TestConcurrency.split(TestConcurrency.forks).value,
     Test / javaOptions ++= Seq(
       "-Xmx2g",
       "-Xms512m",
@@ -1098,7 +1120,33 @@ lazy val rag = (project in file("modules/rag"))
       Deps.sqlite,
       Deps.hikariCP,
       Deps.scalatest % Test,
-      Deps.scalamock % Test
+      Deps.scalamock % Test,
+      Deps.tikaMiscOfficeTest
+    )
+  )
+
+// `llm4s-rag-testkit` (#3000) is what a `VectorStore`'s or `KeywordIndex`'s spec is written with: `VectorStoreContract`
+// and `KeywordIndexContract`, the behaviour both traits promise as ScalaTest suites, and `MetadataFilterMatrix`, the
+// filters every backend answers alike. Published so that a store outside this repository proves itself the way the
+// in-repo ones do, as `llm4s-agent-testkit` is for checkpointers. A test library, so ScalaTest is a compile
+// dependency. `llm4s-rag`'s own tests cannot use it - that would be a project cycle - so the SQLite stores pass it
+// here, in the testkit's own tests; the Postgres, Qdrant, Elasticsearch, OpenSearch, Redis and Valkey stores pass it
+// in `modules/it` (@Docker).
+lazy val ragTestkit = (project in file("modules/rag-testkit"))
+  .dependsOn(rag)
+  .settings(
+    name := "llm4s-rag-testkit",
+    commonSettings,
+    // Measured 94.47% statement coverage (`sbt coverage ragTestkit/test ragTestkit/coverageReport`) on its first
+    // version: the suites run themselves against the SQLite stores. Floor is the measured value rounded down to the
+    // nearest 5. Never lower it.
+    coverageFloor(90),
+    Test / fork                     := true,
+    Test / testGrouping             := TestConcurrency.split(TestConcurrency.forks).value,
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.scalatest
     )
   )
 
@@ -1188,8 +1236,9 @@ lazy val memoryPostgres = (project in file("modules/memory-postgres"))
     // `TransactionalMemoryStore` unit suite (#1911), when the floor was raised. Floor is the measured
     // value rounded down to the nearest 5. Never lower it. The in-module suite is mock-backed;
     // the real signal is `modules/it`'s `PostgresMemoryStoreSpec`, which runs on every PR
-    // against a pgvector service container (#1149) and is not counted here.
-    coverageFloor(70),
+    // against a pgvector service container (#1149) and is not counted here. 94.70% with the
+    // recording-data-source `PostgresMemoryStoreQueryPlanSpec` (#3030, #3031), when the floor was raised.
+    coverageFloor(90),
     Test / fork                     := true,
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
@@ -1200,6 +1249,29 @@ lazy val memoryPostgres = (project in file("modules/memory-postgres"))
       Deps.ujson,
       Deps.scalatest % Test,
       Deps.scalamock % Test
+    )
+  )
+
+// `llm4s-memory-testkit` (#3329) is what a `MemoryStore`'s spec is written with: `MemoryStoreContract` and
+// `TransactionalMemoryStoreContract`, the behaviour both traits promise as ScalaTest suites, and `MemoryFilterMatrix`,
+// the filters every store answers alike. Published so that a store outside this repository proves itself the way the
+// in-repo ones do, as `llm4s-rag-testkit` is for vector stores. A test library, so ScalaTest is a compile dependency.
+// `llm4s-memory`'s own tests cannot use it - that would be a project cycle - so the in-memory, SQLite and vector
+// stores pass it here, in the testkit's own tests; `PostgresMemoryStore` passes it in `modules/it` (@Docker).
+lazy val memoryTestkit = (project in file("modules/memory-testkit"))
+  .dependsOn(memory)
+  .settings(
+    name := "llm4s-memory-testkit",
+    commonSettings,
+    // Measured 98.97% statement coverage (`sbt coverage memoryTestkit/test memoryTestkit/coverageReport`) on its
+    // first version: the suites run themselves against the in-memory, SQLite and vector stores. Floor is the measured
+    // value rounded down to the nearest 5. Never lower it.
+    coverageFloor(95),
+    Test / fork                     := true,
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.scalatest
     )
   )
 
@@ -1217,13 +1289,17 @@ lazy val mcp = (project in file("modules/mcp"))
     // code as carved out of core. Floor is the measured value rounded down to the nearest 5.
     // Never lower it.
     coverageFloor(75),
-    Test / fork                     := true,
-    Compile / mainClass             := None,
-    Compile / discoveredMainClasses := Seq.empty,
+    Test / fork := true,
+    // StdioEnvironmentSpec: a variable a stdio MCP server must not inherit from the JVM (#3070).
+    Test / envVars += "LLM4S_MCP_TEST_SECRET" -> "inherited-secret",
+    Compile / mainClass                       := None,
+    Compile / discoveredMainClasses           := Seq.empty,
     libraryDependencies ++= Seq(
       Deps.ujson,
       Deps.scalatest % Test,
-      Deps.scalamock % Test
+      Deps.scalamock % Test,
+      // MCPServerReferenceClientSpec: the official MCP Java SDK's client against MCPServer (#3200)
+      Deps.mcpJavaSdk % Test
     )
   )
 
@@ -1447,7 +1523,9 @@ lazy val voyage = (project in file("modules/providers/voyage"))
 
 // AWS Bedrock chat (#1008): rebuilt from #1029 as a `ProviderDescriptor` over the Bedrock Converse
 // and ConverseStream APIs. It takes the AWS SDK v2 `bedrockruntime` artifact (Apache-2.0, the same
-// SDK release train as `llm4s-rag`'s S3 client) and nothing else; core gains no dependency.
+// SDK release train as `llm4s-rag`'s S3 client); core gains no dependency. `sts`, `sso` and `ssooidc`
+// are there because the SDK loads web-identity (IRSA), `role_arn` and SSO credentials through them
+// reflectively and silently skips those sources without them (#3127).
 
 lazy val bedrock = (project in file("modules/providers/bedrock"))
   .dependsOn(core % "compile->compile;test->test", providerTestkit % Test)
@@ -1463,6 +1541,9 @@ lazy val bedrock = (project in file("modules/providers/bedrock"))
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
       Deps.awsBedrockRuntime,
+      Deps.awsSts,
+      Deps.awsSso,
+      Deps.awsSsoOidc,
       Deps.ujson,
       Deps.scalatest % Test,
       Deps.scalamock % Test
@@ -1658,7 +1739,7 @@ lazy val schemaDerivation = (project in file("modules/schema-derivation"))
     commonSettings,
     // Measured 98.94% statement and 95.24% branch coverage (`sbt coverage schemaDerivation/test
     // schemaDerivation/coverageReport`), up from 88.63% when the recursion check and the external-package and
-    // tool specs were added, and from 98.62% / 93.33% when the case keys and the given-aware check were; 99.38% / 96.00% with the run-time recursion guard; 96.24% / 93.13% with sum types (#2327), whose new code is mostly compile-time checks scoverage cannot see. Floor is the measured value rounded down to the nearest 5. Never lower it. Macro
+    // tool specs were added, and from 98.62% / 93.33% when the case keys and the given-aware check were; 99.38% / 96.00% with the run-time recursion guard; 96.24% / 93.13% with sum types (#2327), whose new code is mostly compile-time checks scoverage cannot see; 96.91% / 91.79% with constant annotation arguments (#2951), read inside the compiler too. Floor is the measured value rounded down to the nearest 5. Never lower it. Macro
     // code runs inside the compiler, where scoverage cannot see all of it; `CompileErrorsSpec` and the golden
     // specs exercise it when they compile.
     coverageFloor(95),
@@ -1887,7 +1968,8 @@ lazy val workspaceClient = (project in file("modules/workspace/workspaceClient")
   )
 
 lazy val workspaceRunner = (project in file("modules/workspace/workspaceRunner"))
-  .dependsOn(workspaceShared)
+  // core: the program resolver and command tokenizer it shares with llm4s-agent-tools' shell tool (#3062)
+  .dependsOn(workspaceShared, core)
   .enablePlugins(JavaAppPackaging, DockerPlugin)
   .settings(
     name := "llm4s-workspace-runner",
@@ -2473,6 +2555,7 @@ lazy val agentCheckpointSqlite = (project in file("modules/agent-checkpoint-sqli
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Test / fork                     := true,
+    Test / testGrouping             := TestConcurrency.split(TestConcurrency.forks).value,
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
@@ -2516,9 +2599,15 @@ lazy val agentCheckpointPostgres = (project in file("modules/agent-checkpoint-po
 // `TransactionalMemoryStore`. Its own module because `llm4s-memory` depends on core only and `llm4s-agent` must not
 // depend on `llm4s-memory`. Test scope: the agent's test fixtures (`ScriptedLLMClient`), the SQLite checkpointer
 // (a thread restored after the middleware is added, C5) and the testkit's `ReplayContract`. SQLite needs no
-// service, so every suite runs here under `sbt test`.
+// service, so every suite runs here under `sbt test`. `llm4s-prompt` fences what it recalls as untrusted data (#3033).
 lazy val agentMemory = (project in file("modules/agent-memory"))
-  .dependsOn(agent % "compile->compile;test->test", memory, agentTestkit % Test, agentCheckpointSqlite % "test->test")
+  .dependsOn(
+    agent % "compile->compile;test->test",
+    memory,
+    prompt,
+    agentTestkit          % Test,
+    agentCheckpointSqlite % "test->test"
+  )
   .settings(
     name := "llm4s-agent-memory",
     commonSettings,
@@ -2645,9 +2734,13 @@ lazy val it = (project in file("modules/it"))
     vectorstoreElasticsearch,
     // RedisVectorStoreSpec (#1470), a @Docker suite against Redis Stack
     vectorstoreRedis,
+    // the VectorStoreContract and KeywordIndexContract suites of the Postgres, Qdrant, search-engine and Redis stores (#3000)
+    ragTestkit % Test,
     knowledgegraph,
-    memory % "compile->compile;test->test",
+    memory,
     memoryPostgres,
+    // the MemoryStoreContract and TransactionalMemoryStoreContract suites of PostgresMemoryStore (#3329)
+    memoryTestkit % Test,
     mcp,
     image,
     speech,
@@ -2700,7 +2793,7 @@ lazy val it = (project in file("modules/it"))
     Test / fork := true,
     // The default run - including the aggregated `sbt test` - is the Local tier only.
     // Everything else needs a database, an image build, a model server or a paid API key.
-    // The tier aliases replace this setting rather than adding to it (see ItTiers.alias).
+    // The tier aliases swap this `-n` for their own tag, keeping the other options (see ItTiers.alias).
     //
     // Scoped to `test` rather than to the whole Test configuration on purpose: `testOnly`
     // names a suite explicitly, so `it/testOnly org.llm4s.vectorstore.PgVectorStoreSpec`
@@ -2717,6 +2810,10 @@ lazy val it = (project in file("modules/it"))
       val dir = (samples / baseDirectory).value / "src" / "main" / "scala" / "org" / "llm4s" / "samples" / "kafka"
       Seq(dir / "Tickets.scala", dir / "TicketPipeline.scala")
     },
+    // The GraphStore contract Neo4jGraphStoreContractSpec passes (#2970), compiled here the same way
+    Test / unmanagedSources +=
+      (knowledgegraph / baseDirectory).value / "src" / "test" / "scala" / "org" / "llm4s" / "knowledgegraph" /
+        "storage" / "GraphStoreContract.scala",
     itTierCheck := ItTiers.check(
       (Test / definedTests).value.map(_.name),
       (Test / fullClasspath).value.map(_.data),
@@ -2752,11 +2849,13 @@ lazy val docs = (project in file("modules/docs"))
     media,
     core,
     rag,
+    ragTestkit,
     vectorstoreElasticsearch,
     vectorstoreRedis,
     knowledgegraph,
     memory,
     memoryPostgres,
+    memoryTestkit,
     mcp,
     image,
     speech,
@@ -2828,11 +2927,13 @@ lazy val docs = (project in file("modules/docs"))
       (media / Compile / sources).value,
       (core / Compile / sources).value,
       (rag / Compile / sources).value,
+      (ragTestkit / Compile / sources).value,
       (vectorstoreElasticsearch / Compile / sources).value,
       (vectorstoreRedis / Compile / sources).value,
       (knowledgegraph / Compile / sources).value,
       (memory / Compile / sources).value,
       (memoryPostgres / Compile / sources).value,
+      (memoryTestkit / Compile / sources).value,
       (mcp / Compile / sources).value,
       (image / Compile / sources).value,
       (speech / Compile / sources).value,
@@ -2994,8 +3095,10 @@ lazy val reactor = (project in file("modules/reactor"))
     // value rounded down to the nearest 5.
     coverageFloor(100),
     // ReactorGuideSpec checks what the guide's snippets print by redirecting System.out, which is process-wide. Run
-    // the suites one at a time, so another suite's output cannot print into it, as java-api does.
+    // the suites one at a time, so another suite's output cannot print into it, as java-api does, and in a JVM of its
+    // own, so another module's tests, run alongside in a coverage leg (#3208), cannot either.
     Test / parallelExecution        := false,
+    Test / fork                     := true,
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
@@ -3037,6 +3140,9 @@ lazy val springBootStarter = (project in file("modules/spring-boot-starter"))
     // springBootStarter/coverageReport`); floor is the measured value rounded down to the
     // nearest 5.
     coverageFloor(100),
+    // SpringBootGuideSpec captures System.err, which is process-wide: a JVM of its own, so another module's tests, run
+    // alongside in a coverage leg (#3208), cannot print into it.
+    Test / fork := true,
     libraryDependencies ++= Seq(
       Deps.springBootAutoConfigure,
       Deps.springBootActuator          % Provided,
@@ -3364,7 +3470,20 @@ lazy val scalafixInput = (project in file("modules/scalafix-rules/input"))
   )
 
 lazy val scalafixOutput = (project in file("modules/scalafix-rules/output"))
-  .dependsOn(core, rag, agentTools, observabilityPrometheus, openaiCompatible, openai, anthropic, ollama, gemini, agent)
+  .dependsOn(
+    core,
+    rag,
+    agentTools,
+    observabilityPrometheus,
+    openaiCompatible,
+    openai,
+    anthropic,
+    ollama,
+    gemini,
+    agent,
+    memory,
+    memoryPostgres
+  )
   .settings(scalafixTestLayout)
 
 lazy val scalafixInput05 = (project in file("modules/scalafix-rules/input-0.5"))
@@ -3398,9 +3517,18 @@ lazy val scalafixInput10 = (project in file("modules/scalafix-rules/input-1.0"))
   .settings(
     scalafixTestLayout,
     semanticdbEnabled := true,
-    libraryDependencies ++= Seq("core", "openai-compatible", "openai", "anthropic", "gemini", "rag", "agent").map(m =>
-      "org.llm4s" %% s"llm4s-$m" % scalafix10Llm4s
-    )
+    libraryDependencies ++= Seq(
+      "core",
+      "openai-compatible",
+      "openai",
+      "anthropic",
+      "gemini",
+      "rag",
+      "agent",
+      "memory",
+      "memory-postgres",
+      "agent-tools"
+    ).map(m => "org.llm4s" %% s"llm4s-$m" % scalafix10Llm4s)
   )
 
 lazy val scalafixTests = (project in file("modules/scalafix-rules/tests"))

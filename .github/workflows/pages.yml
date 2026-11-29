@@ -102,7 +102,7 @@ jobs:
           fetch-depth: 0  # needed for `git describe` to see release tags
 
       - name: Setup Ruby
-        uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
         with:
           ruby-version: '3.2'
           bundler-cache: true
@@ -135,6 +135,8 @@ jobs:
 
       - name: Setup sbt
         uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
 
       - name: Setup Pages
         id: pages

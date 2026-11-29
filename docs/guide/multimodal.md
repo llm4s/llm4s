@@ -100,9 +100,11 @@ llm4s refuses before sending only what would otherwise go silently wrong: a part
 reference it cannot resolve, and llm4s's own bounds. A provider's own limits - how many images, how large a request,
 which formats a model reads - are the provider's to enforce: its refusal comes back as a typed error with its message.
 
-An agent thread holds at most 20 MiB of inline media across its messages (`Messages.MaxInlineBytes`). A message added past
-that keeps its text, and each of its inline parts that does not fit is replaced by a text part saying what was
-removed, so the model knows, and the run goes on. Earlier messages are never changed.
+An agent thread holds at most 20 MiB of inline media across its messages (`Messages.MaxInlineBytes`). When a message
+would take it past that, the **oldest** inline media in the thread is replaced first, message by message, by a text
+part saying what was removed, and the new message's own media only if that is not enough, so a screenshot or vision
+loop keeps the image it is looking at and the run goes on. Each eviction is logged at WARN with the message ids and
+the bytes freed. Evicted media is gone for good: an output guardrail's block that retracts the turn does not restore it.
 
 ## Tools that return media
 
@@ -123,6 +125,34 @@ val plot = AgentTool(plotSpec) { (args, _) =>
 `ToolMessage` unchanged. A result with no content, or with more than 5 MiB of inline bytes in total, is the call's
 error result instead, so the model is told and the run continues. The live `ToolCallResult` event carries the text
 view only.
+
+On a provider whose tool results take text only (OpenAI, Azure, the OpenAI-compatible providers, Gemini, Vertex AI,
+Ollama and watsonx; see the table above), the provider refuses the media before anything is sent, and the model call
+is made again with the tool results reduced to their text - each media part named in place - followed by one user
+turn holding their media, labelled by tool call. The stored thread is unchanged, so the thread is never wedged by it
+and `recover` works. That user turn takes what the provider's user messages take: a `Url` image on Ollama, which
+takes inline images only, still fails the call.
+
+## Media from the user
+
+A turn's user message can carry images and documents on any thread, new or existing:
+
+```scala
+import org.llm4s.agent.Agent
+import org.llm4s.agent.graph.{ RunConfig, ThreadId }
+import org.llm4s.llmconnect.model.{ ContentPart, UserMessage }
+import org.llm4s.types.Result
+
+def askAboutScreenshot(agent: Agent, screenshot: ContentPart.Image): Result[Option[String]] =
+  agent
+    .run(ThreadId("support-42"), UserMessage(Vector(ContentPart.Text("What is wrong here?"), screenshot)), RunConfig())
+    .map(_.answer)
+```
+
+`run`, `start`, `stream` and `continueConversation` each have an overload taking a `UserMessage`. Its text parts,
+joined by newlines, are the query that admission and the input guardrails see. Its other parts are stored after
+that text, in order, and are bounded with the thread's other inline media. A message with no text (media alone, or
+blank text) is a `ValidationError`, since the text is what the guardrails judge.
 
 ## Stored conversations
 

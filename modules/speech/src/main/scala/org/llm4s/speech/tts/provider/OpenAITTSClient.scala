@@ -2,7 +2,7 @@ package org.llm4s.speech.tts.provider
 
 import org.llm4s.error.ValidationError
 import org.llm4s.http.Llm4sHttpClient
-import org.llm4s.speech.{ AudioFormat, AudioMeta, CloudSpeechSupport, GeneratedAudio }
+import org.llm4s.speech.{ AudioFormat, AudioMeta, CloudSpeechSupport, GeneratedAudio, OptionChecks }
 import org.llm4s.speech.config.TTSConfig
 import org.llm4s.speech.tts.{ TTSError, TTSOptions, TextToSpeech }
 import org.llm4s.types.Result
@@ -33,7 +33,10 @@ final class OpenAITTSClient(config: TTSConfig, httpClient: Llm4sHttpClient = Llm
 
   override def synthesize(text: String, options: TTSOptions): Result[GeneratedAudio] =
     for {
-      _     <- CloudSpeechSupport.requireApiKey("OpenAI TTS", config.apiKey)
+      apiKey <- config.currentApiKey()
+      _      <- CloudSpeechSupport.requireApiKey("OpenAI TTS", apiKey)
+      // The speech endpoint has `speed` only: no language, pitch or volume (#3146).
+      _     <- OptionChecks.tts(options, name, language = false, speakingRate = true, pitch = false, volume = false)
       input <- CloudSpeechSupport.requireText(text).flatMap(OpenAITTSClient.requireWithinLimit)
       _     <- OpenAITTSClient.requireSpeed(options.speakingRate)
       payload = ujson.Obj(
@@ -45,11 +48,11 @@ final class OpenAITTSClient(config: TTSConfig, httpClient: Llm4sHttpClient = Llm
       _ = options.speakingRate.foreach(rate => payload("speed") = rate)
       response <- httpClient.postRaw(
         s"${config.baseUrl}/v1/audio/speech",
-        Map("Authorization" -> s"Bearer ${config.apiKey.reveal}", "Content-Type" -> "application/json"),
+        Map("Authorization" -> s"Bearer ${apiKey.reveal}", "Content-Type" -> "application/json"),
         ujson.write(payload),
         60.seconds
       )
-      audio <- CloudSpeechSupport.rawBody(name, response, config.apiKey)
+      audio <- CloudSpeechSupport.rawBody(name, response, apiKey)
       _     <- Either.cond(audio.nonEmpty, (), TTSError.SynthesisFailed("OpenAI TTS returned an empty audio body"))
     } yield GeneratedAudio(audio, OpenAITTSClient.metaFor(options.outputFormat), options.outputFormat)
 }

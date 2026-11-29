@@ -6,7 +6,7 @@ import org.llm4s.agent.{ Agent, AgentId, CompletionFixture, SpecTools }
 import org.llm4s.agent.delegation.{ TaskRequest, TypedAgent }
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.tool.{ ToolContent, ToolOutcome }
-import org.llm4s.error.{ CancelledError, ValidationError }
+import org.llm4s.error.{ CancelledError, ProcessingError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.*
 import org.llm4s.types.Result
@@ -40,7 +40,13 @@ class AgentWorkerSpec
   /** A short lease, so an abandoned one expires within a test. */
   private val shortLease = RunQueueSettings(lease = LeasePolicy(ttl = 600.millis, renewEvery = 150.millis))
 
-  private val fast = WorkerSettings(pollInterval = 20.millis, sweepEvery = None, drainGrace = 2.seconds)
+  private val fast = WorkerSettings(
+    pollInterval = 20.millis,
+    sweepEvery = None,
+    drainGrace = 2.seconds,
+    retryDelay = 50.millis,
+    maxRetryDelay = 200.millis
+  )
 
   private val started = new ConcurrentLinkedQueue[AgentWorker]()
 
@@ -195,6 +201,103 @@ class AgentWorkerSpec
     resumed.attempts should have size 1
   }
 
+  // ---- a store failure during admission (#3084) ----
+
+  /** `store`, whose next `latest` or `commit` fails once armed, as a store blip would. */
+  final private class BlippingCheckpointer(store: Checkpointer) extends ForwardingCheckpointer(store) {
+    val latestBlip = new AtomicBoolean(false)
+    val commitBlip = new AtomicBoolean(false)
+    override def latest(threadId: ThreadId): Result[Option[StoredCheckpoint]] =
+      if (latestBlip.compareAndSet(true, false))
+        Left(ProcessingError("test-checkpointer.latest", "the call did not finish within its call timeout"))
+      else super.latest(threadId)
+    override def commit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] =
+      if (commitBlip.compareAndSet(true, false)) Left(ProcessingError("test-checkpointer.commit", "the store is busy"))
+      else super.commit(threadId, commit)
+  }
+
+  it should "give a start another attempt when the store fails as its run is admitted" in {
+    val store  = InMemoryCheckpointer()
+    val blips  = new BlippingCheckpointer(store)
+    val client = answering("done")
+    val worker = workerOf(store, Seq(QueuedAgent(agentOver(blips, client))))
+    val id     = submit(store, thread())
+    blips.latestBlip.set(true)
+    worker.start()
+    val entry = closed(store, id)
+    entry.outcome.value.asInstanceOf[EntryOutcome.Done].status shouldBe Some(CheckpointStatus.Completed)
+    entry.attempts should have size 2
+    client.calls shouldBe 1
+  }
+
+  it should "give a start another attempt when its admission's commit fails" in {
+    val store  = InMemoryCheckpointer()
+    val blips  = new BlippingCheckpointer(store)
+    val client = answering("done")
+    val worker = workerOf(store, Seq(QueuedAgent(agentOver(blips, client))))
+    val id     = submit(store, thread())
+    blips.commitBlip.set(true)
+    worker.start()
+    val entry = closed(store, id)
+    entry.outcome.value.asInstanceOf[EntryOutcome.Done].status shouldBe Some(CheckpointStatus.Completed)
+    entry.attempts should have size 2
+    client.calls shouldBe 1
+  }
+
+  it should "give a queued recover another attempt when the store fails as it is admitted" in {
+    val store   = InMemoryCheckpointer()
+    val blips   = new BlippingCheckpointer(store)
+    val entered = new Semaphore(0)
+    val client  = new FnClient((n, _) => if (n == 1) blocked(entered) else Right(CompletionFixture.simple("recovered")))
+    val agent   = agentOver(blips, client)
+    val on      = thread()
+    val running = agent.start(on, "hello").value
+    entered.acquire()
+    running.cancel()
+    running.await().isLeft shouldBe true
+    val worker = workerOf(store, Seq(QueuedAgent(agent)))
+    val id     = submit(store, on, QueuedInput.Recover)
+    blips.latestBlip.set(true)
+    worker.start()
+    val entry = closed(store, id)
+    entry.outcome.value shouldBe a[EntryOutcome.Done]
+    entry.attempts should have size 2
+    store.latest(on).value.value.checkpoint.status shouldBe CheckpointStatus.Completed
+  }
+
+  it should "give an admitted entry's recovery another attempt when the store fails as it is admitted" in {
+    val store   = InMemoryCheckpointer()
+    val blips   = new BlippingCheckpointer(store)
+    val entered = new Semaphore(0)
+    val client  = new FnClient((n, _) => if (n == 1) blocked(entered) else Right(CompletionFixture.simple("finished")))
+    val agent   = agentOver(blips, client)
+    val on      = thread()
+    val id      = submit(store, on, maxAttempts = 5)
+    val first   = diedMidRun(store, agent, on, entered)
+    blips.latestBlip.set(true)
+    val worker = workerOf(store, Seq(QueuedAgent(agent)))
+    worker.start()
+    val entry = closed(store, id)
+    entry.outcome.value.asInstanceOf[EntryOutcome.Done].status shouldBe Some(CheckpointStatus.Completed)
+    entry.attempts.map(_.runId).head shouldBe first
+    entry.attempts should have size 3
+  }
+
+  it should "close an entry Failed(AttemptsExhausted) when every admission meets a store failure" in {
+    val store = InMemoryCheckpointer()
+    val down = new ForwardingCheckpointer(store) {
+      override def latest(threadId: ThreadId): Result[Option[StoredCheckpoint]] =
+        Left(ProcessingError("test-checkpointer.latest", "down"))
+    }
+    val client = answering("never")
+    val worker = workerOf(store, Seq(QueuedAgent(agentOver(down, client))))
+    val id     = submit(store, thread(), maxAttempts = 2)
+    worker.start()
+    val entry = closed(store, id)
+    entry.outcome.value.asInstanceOf[EntryOutcome.Failed].reason shouldBe FailureReason.AttemptsExhausted(2)
+    client.calls shouldBe 0
+  }
+
   it should "run a typed agent's queued start, rendering its input" in {
     val store  = InMemoryCheckpointer()
     val client = answering("report")
@@ -290,7 +393,8 @@ class AgentWorkerSpec
     val first = submit(store, on, maxAttempts = 1)
     diedMidRun(store, agent, on, entered)
     val second = submit(store, on, QueuedInput.query("again"))
-    val worker = workerOf(store, Seq(QueuedAgent(agent)))
+    // the dead worker's crash is the one it may have (#3287): its next take dead-letters it
+    val worker = workerOf(store, Seq(QueuedAgent(agent)), fast.withMaxCrashes(1))
     worker.start()
     closed(store, first).outcome.value shouldBe EntryOutcome.Failed(FailureReason.AttemptsExhausted(1))
     closed(store, second).outcome.value.asInstanceOf[EntryOutcome.Done].status shouldBe Some(CheckpointStatus.Completed)
@@ -309,7 +413,7 @@ class AgentWorkerSpec
     val id     = submit(store, on, maxAttempts = 1)
     val leased = store.runQueue.take(TakeRequest("dead-worker", Set(agentId), 200.millis)).value.value
     store.runQueue.recordAttempt(leased.lease, RunId.random()).value shouldBe a[AttemptStart.Recorded]
-    val worker = workerOf(store, Seq(QueuedAgent(agentOver(store, answering("x")))))
+    val worker = workerOf(store, Seq(QueuedAgent(agentOver(store, answering("x")))), fast.withMaxCrashes(1))
     worker.start()
     closed(store, id).outcome.value shouldBe EntryOutcome.Failed(FailureReason.AttemptsExhausted(1))
     store.latest(on).value shouldBe None
@@ -317,11 +421,30 @@ class AgentWorkerSpec
 
   // ---- graph versions ----
 
+  /**
+   * A thread left `Running` by a direct run of `assistant` at another version of its graph (another system prompt),
+   * cancelled in its model call: a worker's `assistant` cannot take that run on, but a worker at the old version could.
+   */
+  private def inFlightAtOtherVersion(store: InMemoryCheckpointer, on: ThreadId): Unit = {
+    val entered = new Semaphore(0)
+    val older = Agent
+      .builder("assistant", new FnClient((_, _) => blocked(entered)))
+      .withSystemPrompt("an older version")
+      .withRuntime(new GraphRuntime(store))
+      .build()
+      .value
+    val running = older.start(on, "hi").value
+    entered.acquire()
+    running.cancel()
+    running.await().isLeft shouldBe true
+    store.latest(on).value.value.checkpoint.status shouldBe CheckpointStatus.Running
+  }
+
   it should "leave an entry its graph cannot take on for another worker, taking the other threads' entries past it" in {
     val store = InMemoryCheckpointer()
     val other = thread()
-    // a thread of another graph: this worker's agent cannot take it on
-    agentOver(store, answering("x"), "writer").run(other, "hi").value
+    // a run in flight at another version of the graph: this worker's agent cannot take it on
+    inFlightAtOtherVersion(store, other)
     val stuck  = submit(store, other)
     val worker = workerOf(store, Seq(QueuedAgent(agentOver(store, answering("y")))))
     worker.start()
@@ -335,7 +458,7 @@ class AgentWorkerSpec
   it should "close an entry no worker could take on Failed(Unrunnable) once it has waited unrunnableAfter" in {
     val store = InMemoryCheckpointer()
     val other = thread()
-    agentOver(store, answering("x"), "writer").run(other, "hi").value
+    inFlightAtOtherVersion(store, other)
     val stuck  = submit(store, other)
     val worker = workerOf(store, Seq(QueuedAgent(agentOver(store, answering("y")))), fast.withUnrunnableAfter(1.milli))
     Thread.sleep(5)
@@ -343,6 +466,108 @@ class AgentWorkerSpec
     val entry = closed(store, stuck)
     entry.outcome.value.asInstanceOf[EntryOutcome.Failed].reason shouldBe a[FailureReason.Unrunnable]
     entry.attempts shouldBe empty
+  }
+
+  it should "close an entry for a thread of another agent's graph Failed(Unrunnable) at once (#3256)" in {
+    val store = InMemoryCheckpointer()
+    val other = thread()
+    // a thread the agent `writer` created: no version of `assistant` can ever take it on
+    agentOver(store, answering("x"), "writer").run(other, "hi").value
+    val stuck  = submit(store, other)
+    val worker = workerOf(store, Seq(QueuedAgent(agentOver(store, answering("y")))))
+    worker.start()
+    val entry = closed(store, stuck)
+    entry.outcome.value.asInstanceOf[EntryOutcome.Failed].reason match {
+      case FailureReason.Unrunnable(message) => message should include("writer")
+      case other                             => fail(s"unexpected $other")
+    }
+    entry.attempts shouldBe empty
+  }
+
+  it should "act on a cancel of an entry it cannot take on whose input was never admitted, without waiting (#3256)" in {
+    val store = InMemoryCheckpointer()
+    val other = thread()
+    inFlightAtOtherVersion(store, other)
+    val stuck = submit(store, other)
+    // taken once by a worker whose graph cannot run it, so the entry has started and a cancel is a stop request
+    val leased = store.runQueue.take(TakeRequest("earlier", Set(agentId), 100.millis)).value.value
+    store.runQueue.recordAttempt(leased.lease, RunId.random()).value shouldBe a[AttemptStart.Recorded]
+    store.runQueue.cancel(None, CancelTarget.Entry(stuck), CancelReason.Requested(Some("stop"))).value
+    Thread.sleep(150)
+    val worker = workerOf(store, Seq(QueuedAgent(agentOver(store, answering("y")))))
+    worker.start()
+    closed(store, stuck).outcome.value shouldBe EntryOutcome.Cancelled(CancelReason.Requested(Some("stop")))
+  }
+
+  it should "take a runnable entry behind more passed-over heads than one take can skip (#3096)" in {
+    val store = InMemoryCheckpointer()
+    // runs in flight at another version, each with a head this worker passes over for a whole lease ttl
+    val stuck = (0 until TakeRequest.MaxSkip + 40).map { _ =>
+      val on = thread()
+      inFlightAtOtherVersion(store, on)
+      submit(store, on)
+    }
+    val runnable = submit(store, thread())
+    // a default lease: each head is passed over for 30 seconds, so none comes back while the test runs
+    val worker = workerOf(store, Seq(QueuedAgent(agentOver(store, answering("y")))), queueSettings = RunQueueSettings())
+    worker.start()
+    store.runQueue.awaitClosed(None, runnable, 15.seconds).value.outcome.value shouldBe a[EntryOutcome.Done]
+    stuck.map(store.runQueue.entry(None, _).value.isOpen).distinct shouldBe Vector(true)
+  }
+
+  it should "keep taking after a take throws (#3091)" in {
+    val store  = InMemoryCheckpointer()
+    val thrown = new AtomicInteger(0)
+    val queue = new ForwardingRunQueue(store.runQueue) {
+      override def take(r: TakeRequest) =
+        if (thrown.getAndIncrement() < 2) throw new IllegalStateException("a store bug") else super.take(r)
+    }
+    val worker = workerOf(store, Seq(QueuedAgent(agentOver(store, answering("x")))), queue = Some(queue))
+    val id     = submit(store, thread())
+    worker.start()
+    closed(store, id).outcome.value shouldBe a[EntryOutcome.Done]
+    thrown.get should be > 2
+  }
+
+  it should "close an entry whose thread does not decode at once, spending no attempt (#3264)" in {
+    val store = InMemoryCheckpointer()
+    val on    = thread()
+    val corrupt = new ForwardingCheckpointer(store) {
+      override def latest(threadId: ThreadId) =
+        if (threadId == on) Left(GraphError.StoreCorrupt("test store", "latest", "checkpoint", "not JSON"))
+        else super.latest(threadId)
+    }
+    val id = submit(store, on, maxAttempts = 5)
+    val worker =
+      AgentWorker(store.runQueue, corrupt, Seq(QueuedAgent(agentOver(store, answering("x")))), fast, shortLease).value
+    started.add(worker)
+    worker.start()
+    val entry = closed(store, id)
+    entry.outcome.value.asInstanceOf[EntryOutcome.Failed].reason shouldBe a[FailureReason.Unrunnable]
+    entry.attempts shouldBe empty
+  }
+
+  it should "dead-letter an entry whose thread cannot be read, each failed read spending an attempt (#3093)" in {
+    val store = InMemoryCheckpointer()
+    val on    = thread()
+    val broken = new ForwardingCheckpointer(store) {
+      override def latest(threadId: ThreadId) =
+        if (threadId == on) Left(ProcessingError("store", "a stored checkpoint does not decode"))
+        else super.latest(threadId)
+    }
+    val id = submit(store, on, maxAttempts = 2)
+    val worker = AgentWorker(
+      store.runQueue,
+      broken,
+      Seq(QueuedAgent(agentOver(store, answering("x")))),
+      fast,
+      RunQueueSettings(lease = LeasePolicy(ttl = 300.millis, renewEvery = 100.millis))
+    ).value
+    started.add(worker)
+    worker.start()
+    val entry = closed(store, id)
+    entry.outcome.value shouldBe EntryOutcome.Failed(FailureReason.AttemptsExhausted(2))
+    entry.attempts should have size 2
   }
 
   it should "close an entry for another tenant's thread at once, busy or not, judging nothing of that thread" in {
@@ -370,9 +595,11 @@ class AgentWorkerSpec
   it should "record no attempt while the probe claim cannot be given back" in {
     val store   = InMemoryCheckpointer()
     val failing = new AtomicBoolean(true)
+    val refused = new Semaphore(0)
     val sticky = new ForwardingCheckpointer(store) {
       override def release(threadId: ThreadId, token: FencingToken): Result[Unit] =
-        if (failing.get) Left(ValidationError("store", "release failed")) else super.release(threadId, token)
+        if (failing.get) { refused.release(); Left(ValidationError("store", "release failed")) }
+        else super.release(threadId, token)
     }
     val worker = AgentWorker(
       store.runQueue,
@@ -380,11 +607,13 @@ class AgentWorkerSpec
       Seq(QueuedAgent(agentOver(store, answering("x")))),
       fast,
       RunQueueSettings(lease = LeasePolicy(ttl = 300.millis, renewEvery = 100.millis))
-    ).value
+    ).value.withProbeTtl(200.millis) // a probe claim that is not given back holds the thread this long, not 5 s
     started.add(worker)
     val id = submit(store, thread())
     worker.start()
-    Thread.sleep(500)
+    // the worker has probed, and failed to give the claim back, twice - the second once the first claim had lapsed:
+    // it has had its chances to record an attempt
+    refused.tryAcquire(2, 10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
     store.runQueue.entry(None, id).value.attempts shouldBe empty
     failing.set(false)
     closed(store, id).outcome.value shouldBe a[EntryOutcome.Done]
@@ -410,6 +639,8 @@ class AgentWorkerSpec
       def reclaim(d: FiniteDuration, n: Int)             = inner.reclaim(d, n)
       def openRuns(ts: Vector[ThreadId])                 = inner.openRuns(ts)
       def depth(as: Set[org.llm4s.agent.AgentId])        = inner.depth(as)
+      def allDepths()                                    = inner.allDepths()
+      def closeUntaken(age: FiniteDuration, limit: Int)  = inner.closeUntaken(age, limit)
       def cancel(t: Option[TenantId], c: CancelTarget, r: CancelReason) = inner.cancel(t, c, r)
       def renew(l: Lease, ttl: FiniteDuration): Result[Lease] =
         if (refuse.get) Left(QueueError.LeaseLost(l.entryId, l.token, None)) else inner.renew(l, ttl)
@@ -425,6 +656,63 @@ class AgentWorkerSpec
   }
 
   // ---- drain ----
+
+  // #3241: a run longer than the grace period, cut by every drain, is never dead-lettered for it
+  it should "drain: give a cut attempt back, so an entry with one attempt left survives the drain (#3241)" in {
+    val store   = InMemoryCheckpointer()
+    val entered = new Semaphore(0)
+    val client  = new FnClient((n, _) => if (n <= 2) blocked(entered) else Right(CompletionFixture.simple("done")))
+    val agent   = agentOver(store, client)
+    val id      = submit(store, thread(), maxAttempts = 1)
+    (1 to 2).foreach { _ =>
+      val worker = workerOf(store, Seq(QueuedAgent(agent)), fast.withDrainGrace(100.millis))
+      worker.start()
+      entered.acquire()
+      worker.shutdown().cancelled shouldBe Vector(id)
+      store.runQueue.entry(None, id).value.isOpen shouldBe true
+    }
+    workerOf(store, Seq(QueuedAgent(agent))).start()
+    val entry = closed(store, id)
+    entry.outcome.value shouldBe a[EntryOutcome.Done]
+    entry.attempts should have size 3
+  }
+
+  // #3241, Codex on #3286: a refund is for the slot's own attempt only. A slot that re-takes an entry whose earlier
+  // attempt's lease lapsed, and is drained before it records one, releases it plainly: nothing is refunded.
+  it should "drain: refund nothing for an earlier holder's attempt, when the slot recorded none of its own (#3241)" in {
+    val store   = InMemoryCheckpointer()
+    val entered = new Semaphore(0)
+    val client  = new FnClient((n, _) => if (n == 1) blocked(entered) else Right(CompletionFixture.simple("done")))
+    val agent   = agentOver(store, client)
+    val on      = thread()
+    val id      = submit(store, on, maxAttempts = 2)
+    diedMidRun(store, agent, on, entered)
+    val refunds = new AtomicInteger(0)
+    val queue = new ForwardingRunQueue(store.runQueue) {
+      override private[llm4s] def releaseDrained(l: Lease) = { refunds.incrementAndGet(); super.releaseDrained(l) }
+    }
+    // the slot pauses before it decides; the drain marks it drained; only then does it decide
+    val deciding = new java.util.concurrent.CountDownLatch(1)
+    val drained  = new java.util.concurrent.CountDownLatch(1)
+    val worker   = workerOf(store, Seq(QueuedAgent(agent)), fast.withDrainGrace(20.millis), queue = Some(queue))
+    worker.beforeDecide = _ => {
+      deciding.countDown()
+      drained.await(10, java.util.concurrent.TimeUnit.SECONDS): Unit
+    }
+    worker.onDrained = _ => drained.countDown()
+    worker.start()
+    deciding.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+    val drain = Thread.ofVirtual().start(() => worker.shutdown(): Unit)
+    drain.join()
+    drained.getCount shouldBe 0
+    refunds.get shouldBe 0
+    val entry = store.runQueue.entry(None, id).value
+    entry.isOpen shouldBe true
+    // the earlier holder's attempt was a crash, given back by the take (#3287); the drain gave back nothing more
+    entry.crashes shouldBe 1
+    entry.maxAttempts shouldBe 3
+    entry.attempts should have size 1
+  }
 
   it should "drain: cancel runs past the grace period and give their entries back once they exited" in {
     val store   = InMemoryCheckpointer()
@@ -554,13 +842,55 @@ class AgentWorkerSpec
     val old    = submit(store, thread())
     val leased = store.runQueue.take(TakeRequest("w", Set(agentId), 30.seconds)).value.value
     store.runQueue.close(leased.lease, EntryOutcome.Done(None, None)).value
+    // leased, so the sweep does not close it as untaken (#3093)
     val open = submit(store, thread())
+    store.runQueue.take(TakeRequest("w", Set(agentId), 30.hours)).value.value.entry.id shouldBe open
     clock.advance(25.hours)
     val report = worker.sweepOnce().value
     report.entries shouldBe 1
     report.skipped shouldBe false
     store.runQueue.entry(None, old).left.value shouldBe QueueError.TicketExpired(old)
     store.runQueue.entry(None, open).value.isOpen shouldBe true
+  }
+
+  it should "close a head no worker took within unrunnableAfter, of an agent no worker serves (#3093)" in {
+    val clock  = new MovableClock(Instant.parse("2026-10-22T12:00:00Z"))
+    val store  = InMemoryCheckpointer(clock)
+    val worker = workerOf(store, Seq(QueuedAgent(agentOver(store, answering("x")))), fast.withUnrunnableAfter(1.hour))
+    val typo   = AgentId.of("asistant").value
+    val on     = thread()
+    val stray  = submit(store, on, agent = typo)
+    val behind = submit(store, on, agent = typo)
+    store.runQueue.allDepths().value(typo).waiting shouldBe 2L
+    clock.advance(30.minutes)
+    worker.sweepOnce().value
+    store.runQueue.entry(None, stray).value.isOpen shouldBe true
+    clock.advance(31.minutes)
+    worker.sweepOnce().value
+    val failed = store.runQueue.entry(None, stray).value
+    failed.outcome.value.asInstanceOf[EntryOutcome.Failed].reason shouldBe a[FailureReason.Unrunnable]
+    // the next head is closed only once it has been the head, unless it too was submitted long enough ago
+    store.runQueue.entry(None, behind).value.isOpen shouldBe true
+  }
+
+  it should "reclaim closed entries although a page of the checkpoint sweep failed, and report the sweep's error" in {
+    // #3086: a failing page must not keep the queue's closed entries, inputs included, past their lifetime
+    val clock = new MovableClock(Instant.parse("2026-10-22T12:00:00Z"))
+    val store = InMemoryCheckpointer(clock)
+    val down  = ValidationError("store", "the sweep's page could not be read")
+    val failing = new ForwardingCheckpointer(store) {
+      override def sweep(policy: SweepPolicy, after: Option[ThreadId], guard: SweepGuard): Result[SweepPage] =
+        Left(down)
+    }
+    val worker =
+      AgentWorker(store.runQueue, failing, Seq(QueuedAgent(agentOver(store, answering("x")))), fast).value
+    started.add(worker)
+    val old    = submit(store, thread())
+    val leased = store.runQueue.take(TakeRequest("w", Set(agentId), 30.seconds)).value.value
+    store.runQueue.close(leased.lease, EntryOutcome.Done(None, None)).value
+    clock.advance(25.hours)
+    worker.sweepOnce().left.value shouldBe down
+    store.runQueue.entry(None, old).left.value shouldBe QueueError.TicketExpired(old)
   }
 
   it should "keep the newest checkpoint of an open entry's runs through a pruning sweep" in {
@@ -587,5 +917,189 @@ class AgentWorkerSpec
     worker.sweepOnce().value.skipped shouldBe true
     store.release(AgentWorker.SweepLock, other.token).value
     worker.sweepOnce().value.skipped shouldBe false
+  }
+
+  // ---- reserved thread ids (#3239) ----
+
+  "The worker's reserved thread ids" should "be refused as a run's thread and as a queued submission's (#3239)" in {
+    val store = InMemoryCheckpointer()
+    val agent = agentOver(store, answering("x"))
+    Seq(AgentWorker.SweepLock, AgentWorker.HealthProbe).foreach { reserved =>
+      agent.run(reserved, "hi").left.value.message should include("reserved")
+      new RunSubmitter(store.runQueue, store)
+        .submit(reserved, agentId, QueuedInput.query("hi"))
+        .left
+        .value
+        .message should
+        include("reserved")
+      store.latest(reserved).value shouldBe None
+    }
+    // so the sweep is never skipped for a caller's run
+    val worker = workerOf(store, Seq(QueuedAgent(agent)))
+    worker.sweepOnce().value.skipped shouldBe false
+  }
+
+  // ---- a slot's run thread and the loops (#3240) ----
+
+  it should "give a slot back when its run thread dies of a fatal throwable, so the next entry runs (#3240)" in {
+    val store = InMemoryCheckpointer()
+    val overflowing = new org.llm4s.agent.guardrails.InputGuardrail {
+      val name: String = "Overflowing"
+      def validate(value: String): Result[String] =
+        if (value == "boom") throw new StackOverflowError("a guardrail's regex on a long input") else Right(value)
+    }
+    val agent =
+      Agent
+        .builder("assistant", answering("fine"))
+        .withRuntime(new GraphRuntime(store))
+        .withInputGuardrails(overflowing)
+    val worker = workerOf(store, Seq(QueuedAgent(agent.build().value)), fast.withConcurrency(1))
+    val boom   = submit(store, thread(), QueuedInput.query("boom"), maxAttempts = 2)
+    worker.start()
+    // the one slot comes back: an entry behind the fatal one runs, while the fatal one's lease runs out
+    val next = submit(store, thread())
+    closed(store, next).outcome.value shouldBe a[EntryOutcome.Done]
+    store.runQueue.entry(None, boom).value.isOpen shouldBe true
+  }
+
+  // ---- retries (#3257) ----
+
+  "A failed attempt" should "be given back for a retry that waits out its backoff, growing per attempt (#3257)" in {
+    val store   = InMemoryCheckpointer()
+    val started = new ConcurrentLinkedQueue[Long]()
+    val client = new FnClient((n, _) => {
+      started.add(System.nanoTime())
+      if (n <= 2) Left(ProcessingError("provider", "overloaded")) else Right(CompletionFixture.simple("at last"))
+    })
+    val worker = workerOf(
+      store,
+      Seq(QueuedAgent(agentOver(store, client))),
+      fast.withMaxRetryDelay(2.seconds).withRetryDelay(400.millis)
+    )
+    val id = submit(store, thread(), maxAttempts = 3)
+    worker.start()
+    closed(store, id).outcome.value shouldBe a[EntryOutcome.Done]
+    val at = started.asScala.toVector
+    at should have size 3
+    // the first retry waits at least half of 400ms, the second at least half of 800ms
+    (at(1) - at(0)).nanos should be >= 200.millis
+    (at(2) - at(1)).nanos should be >= 400.millis
+  }
+
+  it should "not be retried when its error is one no retry can mend, closing the entry and settling the thread" in {
+    val store = InMemoryCheckpointer()
+    val client = new FnClient((_, _) =>
+      Left(org.llm4s.error.AuthenticationError(org.llm4s.types.ProviderModelTypes.ProviderId("fixture"), "bad key"))
+    )
+    val worker = workerOf(store, Seq(QueuedAgent(agentOver(store, client))))
+    val on     = thread()
+    val id     = submit(store, on, maxAttempts = 5)
+    worker.start()
+    val entry = closed(store, id)
+    entry.outcome.value.asInstanceOf[EntryOutcome.Failed].reason shouldBe a[FailureReason.RunFailed]
+    entry.attempts should have size 1
+    client.calls shouldBe 1
+    store.latest(on).value.value.checkpoint.status shouldBe CheckpointStatus.Failed
+  }
+
+  "An entry whose attempts keep crashing" should "be dead-lettered at maxCrashes, its crashes never spending maxAttempts (#3287)" in {
+    val store = InMemoryCheckpointer()
+    val on    = thread()
+    val id    = submit(store, on, maxAttempts = 2)
+    // three workers die mid-attempt: each lease lapses with its attempt open
+    (1 to 3).foreach { n =>
+      val leased = store.runQueue.take(TakeRequest(s"dead-$n", Set(agentId), 50.millis)).value.value
+      store.runQueue.recordAttempt(leased.lease, RunId.random()).value shouldBe a[AttemptStart.Recorded]
+      Thread.sleep(80)
+    }
+    val worker = workerOf(store, Seq(QueuedAgent(agentOver(store, answering("never")))), fast.withMaxCrashes(3))
+    worker.start()
+    val entry = closed(store, id)
+    entry.outcome.value shouldBe EntryOutcome.Failed(FailureReason.AttemptsExhausted(3))
+    entry.crashes shouldBe 3
+    // every crash was given back, so none of them spent maxAttempts
+    entry.maxAttempts shouldBe 5
+  }
+
+  it should "leave an entry at maxCrashes whose run this worker's graph cannot take on for another worker (#3287)" in {
+    val store = InMemoryCheckpointer()
+    val on    = thread()
+    inFlightAtOtherVersion(store, on)
+    val id     = submit(store, on, maxAttempts = 5)
+    val leased = store.runQueue.take(TakeRequest("dead", Set(agentId), 50.millis)).value.value
+    store.runQueue.recordAttempt(leased.lease, RunId.random()).value shouldBe a[AttemptStart.Recorded]
+    Thread.sleep(80)
+    // at its crash bound, but passed over as unrunnable rather than settled by a graph that cannot restore it
+    val worker = workerOf(
+      store,
+      Seq(QueuedAgent(agentOver(store, answering("y")))),
+      fast.withMaxCrashes(1).withUnrunnableAfter(1.milli)
+    )
+    worker.start()
+    closed(store, id).outcome.value.asInstanceOf[EntryOutcome.Failed].reason shouldBe a[FailureReason.Unrunnable]
+  }
+
+  it should "run once a crash is given back, however few attempts it had (#3287)" in {
+    val store  = InMemoryCheckpointer()
+    val id     = submit(store, thread(), maxAttempts = 1)
+    val leased = store.runQueue.take(TakeRequest("dead", Set(agentId), 50.millis)).value.value
+    store.runQueue.recordAttempt(leased.lease, RunId.random()).value shouldBe a[AttemptStart.Recorded]
+    Thread.sleep(80)
+    val worker = workerOf(store, Seq(QueuedAgent(agentOver(store, answering("done")))))
+    worker.start()
+    val entry = closed(store, id)
+    entry.outcome.value shouldBe a[EntryOutcome.Done]
+    entry.crashes shouldBe 1
+  }
+
+  "WorkerSettings.retryAfter" should "double per attempt up to the cap, less at most half (#3257)" in {
+    val s = fast.withMaxRetryDelay(5.seconds).withRetryDelay(1.second)
+    s.retryAfter(1, 0.0) shouldBe 1.second
+    s.retryAfter(2, 0.0) shouldBe 2.seconds
+    s.retryAfter(3, 0.0) shouldBe 4.seconds
+    s.retryAfter(4, 0.0) shouldBe 5.seconds
+    s.retryAfter(50, 0.0) shouldBe 5.seconds
+    s.retryAfter(1, 0.999999) should be >= 500.millis
+    an[IllegalArgumentException] should be thrownBy fast.withMaxRetryDelay(10.millis)
+  }
+
+  // ---- how a run's outcome closes its entry (#3255) ----
+
+  "A queued turn a guardrail blocks" should "close its entry Failed(Blocked) naming the guardrail, never RunFailed (#3255)" in {
+    val store = InMemoryCheckpointer()
+    val refusing = new org.llm4s.agent.guardrails.InputGuardrail {
+      val name: String = "NoBoom"
+      def validate(value: String): Result[String] =
+        if (value == "boom") Left(ValidationError("query", "no booms")) else Right(value)
+    }
+    val agent =
+      Agent.builder("assistant", answering("fine")).withRuntime(new GraphRuntime(store)).withInputGuardrails(refusing)
+    val worker = workerOf(store, Seq(QueuedAgent(agent.build().value)))
+    val boom   = submit(store, thread(), QueuedInput.query("boom"))
+    worker.start()
+    val entry = closed(store, boom)
+    entry.outcome.value shouldBe EntryOutcome.Failed(FailureReason.Blocked("NoBoom"))
+    entry.attempts should have size 1
+  }
+
+  it should "keep sweeping after a pass throws, and report a sweep that is running (#3240)" in {
+    val store  = InMemoryCheckpointer()
+    val passes = new AtomicInteger(0)
+    val throwing = new ForwardingCheckpointer(store) {
+      override def sweep(policy: SweepPolicy, after: Option[ThreadId], guard: SweepGuard) =
+        if (passes.getAndIncrement() < 2) throw new IllegalStateException("a store bug")
+        else super.sweep(policy, after, guard)
+    }
+    val worker = AgentWorker(
+      store.runQueue,
+      throwing,
+      Seq(QueuedAgent(agentOver(store, answering("x")))),
+      fast.withSweepEvery(30.millis),
+      shortLease
+    ).value
+    started.add(worker)
+    worker.start()
+    eventually(passes.get should be > 3)
+    worker.health().problems.filter(_.contains("sweep")) shouldBe empty
   }
 }

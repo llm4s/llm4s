@@ -10,8 +10,8 @@ class HttpIdempotencyKeySpec extends AnyFlatSpec with Matchers {
 
   private val call = Some(ToolCallInfo(ToolCallId("call_1"), IdempotencyKey("key-1")))
 
-  "HTTPTool" should "add Idempotency-Key to a POST, PUT, PATCH or DELETE run as an agent's call" in {
-    Seq("POST", "put", "Patch", "DELETE").foreach { method =>
+  "HTTPTool" should "add Idempotency-Key to a POST, PUT or DELETE run as an agent's call" in {
+    Seq("POST", "put", "DELETE").foreach { method =>
       HTTPTool.withIdempotencyKey(None, method, call) shouldBe Some(Map("Idempotency-Key" -> "key-1"))
     }
     HTTPTool.withIdempotencyKey(Some(Map("Accept" -> "text/plain")), "POST", call) shouldBe

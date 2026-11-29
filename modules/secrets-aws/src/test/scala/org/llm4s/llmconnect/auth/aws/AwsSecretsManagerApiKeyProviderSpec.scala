@@ -1,11 +1,20 @@
 package org.llm4s.llmconnect.auth.aws
 
 import com.sun.net.httpserver.{ HttpExchange, HttpServer }
-import org.llm4s.error.{ AuthenticationError, ConfigurationError, LLMError, NotFoundError, ServiceError }
+import org.llm4s.error.{
+  AuthenticationError,
+  CancelledError,
+  ConfigurationError,
+  LLMError,
+  NotFoundError,
+  RateLimitError,
+  ServiceError
+}
 import org.llm4s.http.Llm4sHttpClient
 import org.llm4s.llmconnect.auth.MutableClock
 import org.llm4s.security.Secret
-import org.llm4s.types.ProviderModelTypes.asKey
+import org.llm4s.types.ProviderModelTypes.{ asKey, ApiKey }
+import org.llm4s.types.Result
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -13,7 +22,7 @@ import org.scalatest.matchers.should.Matchers
 import java.net.{ InetSocketAddress, URI }
 import java.nio.charset.StandardCharsets
 import java.time.Instant
-import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
+import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger, AtomicReference }
 import java.util.concurrent.{ ConcurrentHashMap, CountDownLatch, Executors, TimeUnit }
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -41,6 +50,10 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
   @volatile private var signatureValid: Boolean          = false
   @volatile private var delayMillis: Long                = 0L
 
+  /** A request counts `arrived` down, then waits for `gate` before it is answered. */
+  @volatile private var arrived: CountDownLatch      = new CountDownLatch(0)
+  @volatile private var gate: Option[CountDownLatch] = None
+
   private val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
   server.setExecutor(Executors.newFixedThreadPool(8))
   server.createContext(
@@ -55,6 +68,8 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
       lastBody = body
       lastPath = exchange.getRequestURI.getRawPath
       signatureValid = validSignature(exchange, headers, payload)
+      arrived.countDown()
+      gate.foreach(_.await(20, TimeUnit.SECONDS))
       if (delayMillis > 0) Thread.sleep(delayMillis)
       val (status, reply) = Option(replies.get(id)).getOrElse(
         400 -> """{"__type":"ResourceNotFoundException","message":"Secrets Manager can't find the specified secret."}"""
@@ -161,6 +176,15 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     lastBody("VersionStage").str shouldBe "AWSPENDING"
   }
 
+  it should "drop a leading byte-order mark from each credential part and sign with the clean value (#3115)" in {
+    replies.put("llm4s/bom-creds", 200 -> secretString("sk-bom-creds-key-0001"))
+    val bom = AwsCredentials("\uFEFF" + AccessKeyId, Secret("\uFEFF" + SecretAccessKey))
+      .withSessionToken(Secret(" \uFEFF" + SessionToken))
+    key(provider(settings("llm4s/bom-creds").withCredentials(bom))) shouldBe "sk-bom-creds-key-0001"
+    signatureValid shouldBe true
+    lastHeaders.get("x-amz-security-token") shouldBe Some(SessionToken)
+  }
+
   it should "ask for the credentials on every read, so expiring ones are renewed" in {
     replies.put("llm4s/renewed", 200 -> secretString("sk-renewed-key"))
     val clock = new MutableClock(Start)
@@ -225,7 +249,7 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     hits(id) shouldBe 1
   }
 
-  it should "fail, not serve the expired key, when a read after the interval fails, and recover on the next call" in {
+  it should "fail, not serve the expired key, when a read after the interval fails, and recover once the store does" in {
     val id    = "llm4s/outage"
     val clock = new MutableClock(Start)
     replies.put(id, 200 -> secretString("sk-before-outage"))
@@ -242,7 +266,109 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     assertNoSecrets(e, "sk-before-outage")
 
     replies.put(id, 200 -> secretString("sk-after-outage"))
+    clock.advance(1.second) // the failure is shared for a moment: see the tests below
     key(p) shouldBe "sk-after-outage"
+  }
+
+  it should "make one read, not one per caller, when concurrent callers meet a failing store" in {
+    val id = "llm4s/outage-convoy"
+    replies.put(id, 500 -> """{"__type":"InternalServiceError","message":"An error occurred on the server side."}""")
+    val p       = provider(settings(id))
+    val pool    = Executors.newFixedThreadPool(8)
+    val start   = new CountDownLatch(1)
+    val results = new ConcurrentHashMap[Int, Result[ApiKey]]()
+    delayMillis = 100
+    (1 to 8).foreach(i =>
+      pool.execute { () =>
+        start.await()
+        results.put(i, p.current())
+      }
+    )
+    start.countDown()
+    pool.shutdown()
+    pool.awaitTermination(10, TimeUnit.SECONDS) shouldBe true
+    delayMillis = 0
+
+    results.size shouldBe 8
+    val errors = results.values.toArray(Array.empty[Result[ApiKey]]).toSeq.flatMap(_.left.toOption)
+    errors.size shouldBe 8
+    errors.distinct.size shouldBe 1
+    errors.head shouldBe a[ServiceError]
+    errors.head.asInstanceOf[ServiceError].status shouldBe 500
+    hits(id) shouldBe 1
+  }
+
+  it should "share a refused read for five seconds, then read again and return a recovered store's key" in {
+    val id    = "llm4s/failure-window"
+    val clock = new MutableClock(Start)
+    replies.put(id, 400 -> """{"__type":"AccessDeniedException","message":"not authorized"}""")
+    val p = provider(settings(id), clock)
+
+    val first = p.current().left.toOption.get
+    first shouldBe a[AuthenticationError]
+    replies.put(id, 200 -> secretString("sk-after-refusal"))
+    p.current() shouldBe Left(first)
+    clock.advance(5.seconds - 1.milli)
+    p.current() shouldBe Left(first)
+    hits(id) shouldBe 1
+
+    clock.advance(1.milli)
+    key(p) shouldBe "sk-after-refusal"
+    hits(id) shouldBe 2
+  }
+
+  it should "share a transient failure for one second only" in {
+    val id    = "llm4s/transient-window"
+    val clock = new MutableClock(Start)
+    replies.put(id, 500 -> """{"__type":"InternalServiceError","message":"An error occurred on the server side."}""")
+    val p = provider(settings(id), clock)
+
+    val first = p.current().left.toOption.get
+    first.isRetryable shouldBe true
+    replies.put(id, 200 -> secretString("sk-after-blip"))
+    clock.advance(1.second - 1.milli)
+    p.current() shouldBe Left(first)
+    hits(id) shouldBe 1
+
+    clock.advance(1.milli)
+    key(p) shouldBe "sk-after-blip"
+    hits(id) shouldBe 2
+  }
+
+  it should "return a cancellation, the interrupt flag set, to a caller interrupted while it waits for a read" in {
+    val id = "llm4s/interrupted"
+    replies.put(id, 200 -> secretString("sk-slow-read-key"))
+    val p       = provider(settings(id))
+    val release = new CountDownLatch(1)
+    arrived = new CountDownLatch(1)
+    gate = Some(release)
+
+    val reader = new AtomicReference[Option[Result[ApiKey]]](None)
+    val waiter = new AtomicReference[Option[(Result[ApiKey], Boolean)]](None)
+    val first  = new Thread(() => reader.set(Some(p.current())))
+    val second = new Thread(() => waiter.set(Some((p.current(), Thread.currentThread().isInterrupted))))
+    first.start()
+    arrived.await(10, TimeUnit.SECONDS) shouldBe true // the read is in flight, held by the store
+    second.start()
+    val parked   = Set(Thread.State.WAITING, Thread.State.TIMED_WAITING, Thread.State.BLOCKED)
+    val deadline = System.nanoTime() + 10.seconds.toNanos
+    while (!parked(second.getState) && System.nanoTime() < deadline) Thread.onSpinWait()
+    parked(second.getState) shouldBe true
+
+    second.interrupt()
+    second.join(5000)
+    val outcome = waiter.get
+    release.countDown()
+    gate = None
+    first.join(10000)
+    second.join(10000)
+
+    outcome.map(_._1.left.toOption.map(_.getClass)) shouldBe Some(Some(classOf[CancelledError]))
+    outcome.map(_._2) shouldBe Some(true)
+    reader.get.map(_.map(_.asKey)) shouldBe Some(Right("sk-slow-read-key")) // the read itself is untouched
+    hits(id) shouldBe 1
+    key(p) shouldBe "sk-slow-read-key" // and nothing of the cancellation was cached
+    hits(id) shouldBe 1
   }
 
   it should "report refused credentials and denied access as an AuthenticationError without the credentials" in {
@@ -330,6 +456,66 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     }
   }
 
+  it should "refuse a JSON-object SecretString with no field, never sending its values on" in {
+    val json = """{"apiKey":"sk-json-key-value","dbPassword":"db-pass-value"}"""
+    replies.put("llm4s/jsonobj", 200 -> secretString(json))
+    val e = error(provider(settings("llm4s/jsonobj")))
+    e shouldBe a[ConfigurationError]
+    e.message should include("withField")
+    e.message should include("llm4s/jsonobj")
+    assertNoSecrets(e, "sk-json-key-value", "db-pass-value")
+
+    key(provider(settings("llm4s/jsonobj").withField("apiKey"))) shouldBe "sk-json-key-value"
+  }
+
+  it should "still use a whole SecretString that is not a JSON object" in {
+    val cases = Seq(
+      "brace"  -> "{not-json-sk-value",
+      "scalar" -> "12345678",
+      "array"  -> """["sk-in-array"]"""
+    )
+    cases.foreach { case (name, secret) =>
+      replies.put(s"llm4s/$name", 200 -> secretString(secret))
+      withClue(name)(key(provider(settings(s"llm4s/$name"))) shouldBe secret)
+    }
+  }
+
+  it should "drop a leading byte-order mark from the key (#3109)" in {
+    replies.put("llm4s/bom", 200 -> secretString("\uFEFFsk-aws-bom-key"))
+    key(provider(settings("llm4s/bom"))) shouldBe "sk-aws-bom-key"
+  }
+
+  it should "read a BOM-prefixed JSON SecretString as JSON: refused without a field, its field used with one" in {
+    val json = "\uFEFF" + """{"apiKey":"sk-bom-json-key-value","dbPassword":"db-pass-value"}"""
+    replies.put("llm4s/bomjson", 200 -> secretString(json))
+    val e = error(provider(settings("llm4s/bomjson")))
+    e shouldBe a[ConfigurationError]
+    e.message should include("withField")
+    assertNoSecrets(e, "sk-bom-json-key-value", "db-pass-value")
+    key(provider(settings("llm4s/bomjson").withField("apiKey"))) shouldBe "sk-bom-json-key-value"
+  }
+
+  it should "refuse a key holding a control character or one above U+00FF, naming the kind, without the key (#3109)" in {
+    val cases = Seq(
+      "esc"      -> secretString("sk-esc\u001bsecret-value") -> "a control character at position 7",
+      "nul"      -> secretString("sk-nul\u0000secret-value") -> "a control character at position 7",
+      "nonascii" -> secretString("sk-caf\u017esecret-value") -> "a character above U+00FF at position 7",
+      "field" -> secretString("{\"apiKey\":\"sk-esc\\u001bsecret-value\"}") -> "a control character at position 7"
+    )
+    cases.foreach { case ((name, body), reason) =>
+      replies.put(s"llm4s/chars-$name", 200 -> body)
+      val s =
+        if name == "field" then settings(s"llm4s/chars-$name").withField("apiKey") else settings(s"llm4s/chars-$name")
+      val e = error(provider(s))
+      withClue(name) {
+        e shouldBe a[ConfigurationError]
+        e.message should include(s.location)
+        e.message should include(reason)
+        assertNoSecrets(e, "secret-value")
+      }
+    }
+  }
+
   it should "refuse unusable credentials before contacting AWS, naming the part, not its value" in {
     replies.put("llm4s/creds", 200 -> secretString("sk-never-read"))
     val cases = Seq[(() => org.llm4s.types.Result[AwsCredentials], String)](
@@ -341,9 +527,19 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
       (() => Right(AwsCredentials(AccessKeyId, null)))                           -> "secretAccessKey is blank",
       (() => Right(AwsCredentials(AccessKeyId, Secret(s"$SecretAccessKey\nx")))) -> "more than one line",
       (() => Right(credentials.withSessionToken(Secret(" "))))                   -> "sessionToken is blank",
+      (() => Right(AwsCredentials("AKIA\u0000X", Secret(SecretAccessKey)))) -> "accessKeyId holds a control character",
+      (
+        () => Right(AwsCredentials(AccessKeyId, Secret(s"ab\u0001$SecretAccessKey")))
+      ) -> "secretAccessKey holds a control character",
+      (
+        () => Right(AwsCredentials(AccessKeyId, Secret(s"$SecretAccessKey\u2028")))
+      ) -> "secretAccessKey holds a character above U+00FF",
+      (
+        () => Right(credentials.withSessionToken(Secret("tok\u0000en-value")))
+      ) -> "sessionToken holds a control character",
       (() => Right(credentials.withSessionToken(Secret(s"$SessionToken\r\nx")))) -> "sessionToken holds",
       (() => Left(ConfigurationError("no instance profile")))                    -> "no instance profile",
-      (() => throw new IllegalStateException(s"leaked $SecretAccessKey"))        -> "could not be obtained"
+      (() => throw new IllegalStateException(s"leaked $SecretAccessKey"))        -> "(IllegalStateException)"
     )
     cases.foreach { case (source, expected) =>
       val e = error(provider(settings("llm4s/creds").withCredentials(source)))
@@ -397,12 +593,60 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     }
   }
 
+  it should "refuse cleartext http to a host that is not loopback unless allowCleartext is set" in {
+    val good = settings("llm4s/openai")
+    val e    = AwsSecretsManagerApiKeyProvider(good.withEndpoint("http://secrets.internal:4566")).left.toOption.get
+    e shouldBe a[ConfigurationError]
+    e.message should include("withCleartext")
+    e.message should include("endpoint")
+    assertNoSecrets(e)
+    val optedIn = good.withEndpoint("http://secrets.internal").withCleartext(true)
+    AwsSecretsManagerApiKeyProvider(optedIn).isRight shouldBe true
+    (good.withEndpoint("http://secrets.internal").toString should not).include("cleartext")
+    optedIn.toString should include("cleartext")
+    AwsSecretsManagerApiKeyProvider(good.withEndpoint("https://secrets.internal:4566")).isRight shouldBe true
+    Seq("http://localhost:4566", "http://LOCALHOST", "http://127.0.0.1:4566", "http://127.8.9.10", "http://[::1]:4566")
+      .foreach(addr => withClue(addr)(AwsSecretsManagerApiKeyProvider(good.withEndpoint(addr)).isRight shouldBe true))
+    Seq("http://127.0.0.1.example.com", "http://128.0.0.1", "http://[::2]", "http://localhost.example.com")
+      .foreach(addr => withClue(addr)(AwsSecretsManagerApiKeyProvider(good.withEndpoint(addr)).isLeft shouldBe true))
+  }
+
+  it should "refuse userinfo and a fragment in the endpoint without printing them" in {
+    val good = settings("llm4s/openai")
+    (good.withEndpoint("https://alice:hunter2pw@secrets.internal").toString should not).include("hunter2pw")
+    Seq(
+      "https://alice:hunter2pw@secrets.internal",
+      "https://alice@secrets.internal?x=hunter2pw",
+      "https://secrets.internal#hunter2pw"
+    ).foreach { addr =>
+      val e = AwsSecretsManagerApiKeyProvider(good.withEndpoint(addr)).left.toOption.get
+      e shouldBe a[ConfigurationError]
+      e.message should include("endpoint")
+      (e.message should not).include("hunter2pw")
+    }
+  }
+
   it should "default to the region's public endpoint, the China partition's for a cn- region" in {
     AwsSecretsManagerSettings("us-east-1", credentials, "id").endpointUrl shouldBe
       "https://secretsmanager.us-east-1.amazonaws.com"
     AwsSecretsManagerSettings("cn-north-1", credentials, "id").endpointUrl shouldBe
       "https://secretsmanager.cn-north-1.amazonaws.com.cn"
     settings("id").withEndpoint(None).endpointUrl shouldBe "https://secretsmanager.eu-west-1.amazonaws.com"
+    // The partitions outside aws, aws-cn and aws-us-gov (#3108)
+    Seq(
+      "eusc-de-east-1"  -> "amazonaws.eu",
+      "us-iso-east-1"   -> "c2s.ic.gov",
+      "us-isob-east-1"  -> "sc2s.sgov.gov",
+      "us-isof-south-1" -> "csp.hci.ic.gov",
+      "eu-isoe-west-1"  -> "cloud.adc-e.uk",
+      "us-gov-west-1"   -> "amazonaws.com"
+    ).foreach { case (region, domain) =>
+      AwsSecretsManagerSettings(
+        region,
+        credentials,
+        "id"
+      ).endpointUrl shouldBe s"https://secretsmanager.$region.$domain"
+    }
     settings("id").withField(None).location shouldBe "id"
   }
 
@@ -435,5 +679,38 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     val owned = AwsSecretsManagerApiKeyProvider(settings("llm4s/closing")).fold(e => fail(e.formatted), identity)
     key(owned) shouldBe "sk-closing-key"
     owned.close()
+  }
+
+  it should "report throttling as a retryable RateLimitError, although AWS answers 400 (#3108)" in {
+    replies.put("llm4s/throttled", 400 -> """{"__type":"ThrottlingException","message":"Rate exceeded"}""")
+    val e = error(provider(settings("llm4s/throttled")))
+    e shouldBe a[RateLimitError]
+    e.isRetryable shouldBe true
+    e.message should include("Rate exceeded")
+    assertNoSecrets(e)
+  }
+
+  it should "serve the last key for staleOnError after a failed read, and read again after invalidate (#3105)" in {
+    val id    = "llm4s/stale"
+    val clock = new MutableClock(Start)
+    replies.put(id, 200 -> secretString("sk-aws-stale-key-0001"))
+    val p = provider(settings(id).withRefreshInterval(1.minute).withStaleOnError(5.minutes), clock)
+    key(p) shouldBe "sk-aws-stale-key-0001"
+    replies.put(id, 500 -> """{"__type":"InternalServiceError","message":"An error occurred on the server side."}""")
+    clock.advance(2.minutes)
+    key(p) shouldBe "sk-aws-stale-key-0001"
+    clock.advance(4.minutes + 1.second)
+    error(p) shouldBe a[ServiceError]
+
+    replies.put(id, 200 -> secretString("sk-aws-invalidate-01"))
+    val q = provider(settings(id), clock)
+    key(q) shouldBe "sk-aws-invalidate-01"
+    replies.put(id, 200 -> secretString("sk-aws-invalidate-02"))
+    key(q) shouldBe "sk-aws-invalidate-01"
+    q.invalidate()
+    key(q) shouldBe "sk-aws-invalidate-02"
+    AwsSecretsManagerApiKeyProvider(settings(id).withStaleOnError(-1.second), http).left.toOption.get.message should
+      include("staleOnError")
+    settings(id).withStaleOnError(2.minutes).toString should include("staleOnError=2 minutes")
   }
 }

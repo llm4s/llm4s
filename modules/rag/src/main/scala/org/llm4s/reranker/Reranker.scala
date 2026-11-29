@@ -152,4 +152,7 @@ trait Reranker {
    * @return Reranked results or error
    */
   def rerank(request: RerankRequest): Result[RerankResponse]
+
+  /** Releases what the reranker holds (an HTTP client); `RAG.close()` calls it (#3008). Does nothing by default. */
+  def close(): Unit = ()
 }

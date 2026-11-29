@@ -9,6 +9,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.nio.file.{ Files, Path }
+import java.nio.file.attribute.PosixFilePermissions
 import java.sql.{ Connection, DriverManager }
 import java.time.{ Clock, Instant }
 import java.util.concurrent.{ CountDownLatch, CyclicBarrier, LinkedBlockingQueue, TimeUnit }
@@ -45,16 +46,51 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       "UPDATE llm4s_checkpoint_schema SET version = 1"
     )
 
+  /** The file as a version-14 build left it: no checkpoint id on event rows (#3088). */
+  private def asVersionFourteen(path: Path): Unit =
+    exec(
+      path,
+      "DROP INDEX llm4s_checkpoint_events_checkpoint",
+      "ALTER TABLE llm4s_checkpoint_events DROP COLUMN checkpoint_id",
+      "UPDATE llm4s_checkpoint_schema SET version = 14"
+    )
+
+  /** The file as a version-13 build left it: no last applied commit on thread rows (#3262). */
+  private def asVersionThirteen(path: Path): Unit =
+    asVersionFourteen(path)
+    exec(
+      path,
+      (Vector("last_commit_id", "last_commit_token", "last_commit_first_seq", "last_commit_events").map(column =>
+        s"ALTER TABLE llm4s_checkpoint_threads DROP COLUMN $column"
+      ) :+ "UPDATE llm4s_checkpoint_schema SET version = 13")*
+    )
+
   /** The file as a version-10 build left it: no stop requests on queue entries (design 4.57). */
   private def asVersionTen(path: Path): Unit =
+    asVersionThirteen(path)
     exec(
       path,
       "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN stop_json",
+      "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN not_before_nanos",
+      "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN crashes",
+      "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN attempt_open",
       "UPDATE llm4s_checkpoint_schema SET version = 10"
+    )
+
+  /** The file as a version-12 build left it: no retry accounting on queue entries (#3257). */
+  private def asVersionTwelve(path: Path): Unit =
+    asVersionThirteen(path)
+    exec(
+      path,
+      "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN not_before_nanos",
+      "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN crashes",
+      "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN attempt_open",
+      "UPDATE llm4s_checkpoint_schema SET version = 12"
     )
 
   /** The file as a version-9 build left it: no run queue and no run ids on history rows (design 4.55). */
   private def asVersionNine(path: Path): Unit =
+    asVersionThirteen(path)
     exec(
       path,
       "DROP TABLE llm4s_checkpoint_queue_attempts",
@@ -179,9 +215,9 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
           _ == 1,
           s"round $round: not exactly one schema version row"
         ),
-        // one row each: the last token, the reclamation mark, and the last entry and lease issued
+        // one row each: the last token, the reclamation mark, the last entry and lease issued, and the last child place
         read("SELECT COUNT(*) FROM llm4s_checkpoint_meta")(_.getInt(1)).filterOrElse(
-          _ == 4,
+          _ == 5,
           s"round $round: not exactly one row per meta key"
         ),
         read("PRAGMA journal_mode")(_.getString(1)).filterOrElse(_ == "wal", s"round $round: not in WAL mode")
@@ -198,10 +234,66 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
     val db = SqliteFiles.fresh()
     SqliteCheckpointer.open(db).value.close()
     exec(db, "UPDATE llm4s_checkpoint_schema SET version = 99")
+    // as the PostgreSQL store refuses its schema (#3101)
     val refused = SqliteCheckpointer.open(db).left.value
-    refused shouldBe a[ProcessingError]
-    refused.message should (include("version 99").and(include(db.toString)))
+    refused shouldBe GraphError.UnsupportedStoreSchema(s"SQLite file $db", 99, SqliteSchema.Current)
     scalar(db, "SELECT version FROM llm4s_checkpoint_schema")(_.getInt(1)) shouldBe 99
+  }
+
+  it should "store JSON with non-ASCII escaped, and still read a row written unescaped by 1.0.0 (#3097)" in {
+    val db     = SqliteFiles.fresh()
+    val store  = SqliteCheckpointer.open(db).value
+    val thread = ThreadId("escaped")
+    val token  = store.claim(thread, ClaimRequest(RunId("run"), None, 30.seconds)).value.token
+    val c1     = checkpoint(thread, "c1", None, token).withRunId("rün")
+    store.commit(thread, Commit(token, Some(c1), Vector.empty, Vector(event("ünï")))).value
+    // this build's form: every non-ASCII character an escape
+    val stored =
+      scalar(db, "SELECT checkpoint_json FROM llm4s_checkpoint_threads WHERE thread_id = 'escaped'")(_.getString(1))
+    stored should include("\\u00fc")
+    (stored should not).include("ü")
+    // 1.0.0's form: UTF-8 as it is - still read as before
+    exec(
+      db,
+      "UPDATE llm4s_checkpoint_threads SET checkpoint_json = replace(checkpoint_json, '\\u00fc', 'ü')",
+      "UPDATE llm4s_checkpoint_history SET checkpoint_json = replace(checkpoint_json, '\\u00fc', 'ü')",
+      "UPDATE llm4s_checkpoint_events SET record_json = replace(replace(record_json, '\\u00fc', 'ü'), '\\u00ef', 'ï')"
+    )
+    store.close()
+    val reopened = SqliteCheckpointer.open(db).value
+    reopened.latest(thread).value.value.checkpoint shouldBe c1
+    reopened.eventsAfter(thread, 0L, 10).value.map(_.event) shouldBe Vector(event("ünï").event)
+    reopened.close()
+  }
+
+  it should "refuse an open store's writes once a newer build has migrated the file, reads still answered (#3090)" in {
+    val db    = SqliteFiles.fresh()
+    val store = SqliteCheckpointer.open(db).value
+    store.claim(ThreadId("t1"), ClaimRequest(RunId("r1"), None, 30.seconds)).isRight shouldBe true
+    exec(db, "UPDATE llm4s_checkpoint_schema SET version = 99")
+    store.claim(ThreadId("t2"), ClaimRequest(RunId("r2"), None, 30.seconds)).left.value shouldBe
+      GraphError.UnsupportedStoreSchema(s"SQLite file $db", 99, SqliteSchema.Current)
+    store.latest(ThreadId("t1")).isRight shouldBe true
+    store.close()
+  }
+
+  it should "place new children from the file's counter, carrying the previous version's places on (#3101)" in {
+    val db = SqliteFiles.fresh()
+    SqliteCheckpointer.open(db).value.close()
+    asVersionThirteen(db)
+    // a file at the version before the counter's, whose children took places up to 41
+    exec(
+      db,
+      "DELETE FROM llm4s_checkpoint_meta WHERE key = 'last_child'",
+      "INSERT INTO llm4s_checkpoint_threads (thread_id, next_seq, earliest_seq, child_order) VALUES ('old', 1, 1, 41)",
+      "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN not_before_nanos",
+      "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN crashes",
+      "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN attempt_open",
+      "UPDATE llm4s_checkpoint_schema SET version = 11"
+    )
+    SqliteCheckpointer.open(db).value.close()
+    scalar(db, "SELECT value FROM llm4s_checkpoint_meta WHERE key = 'last_child'")(_.getLong(1)) shouldBe 41L
+    scalar(db, "SELECT version FROM llm4s_checkpoint_schema")(_.getInt(1)) shouldBe SqliteSchema.Current
   }
 
   it should "refuse a file that is not a database, and close the connection it opened" in {
@@ -228,6 +320,33 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
   it should "refuse a path whose directory does not exist" in {
     SqliteCheckpointer.open(SqliteFiles.directory.resolve("missing").resolve("x.db")).left.value shouldBe
       a[ProcessingError]
+  }
+
+  it should "create a new file, and the WAL and shared-memory files beside it, readable only by its owner" in {
+    // SQLite alone would create them with the process umask: 0644 with the usual 022 (#3087)
+    assume(
+      org.llm4s.util.PrivateSqliteFile.supportsPosix(SqliteFiles.directory),
+      "the file system has no POSIX permissions (Windows)"
+    )
+    val db    = SqliteFiles.fresh()
+    val store = SqliteCheckpointer.open(db).value
+    val files = Vector(db, Path.of(s"$db-wal"), Path.of(s"$db-shm"))
+    val modes = files.map(f => f -> PosixFilePermissions.toString(Files.getPosixFilePermissions(f)))
+    store.close()
+    modes.foreach { case (file, mode) => withClue(file)(mode shouldBe "rw-------") }
+  }
+
+  it should "open an existing file with a wider mode and leave that mode alone" in {
+    assume(
+      org.llm4s.util.PrivateSqliteFile.supportsPosix(SqliteFiles.directory),
+      "the file system has no POSIX permissions (Windows)"
+    )
+    val db = SqliteFiles.fresh()
+    SqliteCheckpointer.open(db).value.close()
+    Files.setPosixFilePermissions(db, PosixFilePermissions.fromString("rw-r--r--"))
+    val reopened = SqliteCheckpointer.open(db)
+    reopened.value.close()
+    PosixFilePermissions.toString(Files.getPosixFilePermissions(db)) shouldBe "rw-r--r--"
   }
 
   it should "open the file at exactly its path when the path holds a '?', spaces or other URI characters" in {
@@ -666,7 +785,9 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       )
       .value
     val error = store.effect(thread, probe.key).left.value
-    error shouldBe a[org.llm4s.error.ProcessingError]
+    // a row that does not decode is typed, and not retryable (#3264)
+    error shouldBe a[GraphError.StoreCorrupt]
+    error.isRetryable shouldBe false
     error.message should include("effect record")
     store.close()
   }
@@ -750,10 +871,11 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
 
     def undecodable(result: Either[org.llm4s.error.LLMError, ?], operation: String, what: String): Unit =
       result.left.value match {
-        case e: ProcessingError =>
+        case e: GraphError.StoreCorrupt =>
           e.operation shouldBe s"sqlite-checkpointer.$operation"
-          e.message should (include(s"stored $what does not decode").and(include(db.toString)))
-        case other => fail(s"not a ProcessingError: $other")
+          e.what shouldBe what
+          e.message should include(db.toString)
+        case other => fail(s"not a StoreCorrupt: $other")
       }
     exec(db, "UPDATE llm4s_checkpoint_events SET record_json = '{not json'")
     undecodable(store.eventsAfter(thread, 0L, 10), "eventsAfter", "event")
@@ -778,7 +900,7 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
 
   // ---- connections ----
 
-  "A closed store" should "refuse every call with a ProcessingError, and close only once" in {
+  "A closed store" should "refuse every call with StoreClosed, and close only once" in {
     val store  = SqliteFiles.opened(SqliteFiles.fresh(), ManualClock(start))
     val thread = ThreadId("closed")
     store.isClosed shouldBe false
@@ -797,7 +919,7 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       store.deleteThread(thread, token, None)
     )
     calls.foreach { result =>
-      result.left.value shouldBe a[ProcessingError]
+      result.left.value shouldBe a[GraphError.StoreClosed]
       result.left.value.message should include("closed")
     }
   }
@@ -814,7 +936,9 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       val began  = System.nanoTime()
       val failed = store.commit(thread, Commit(token, events = Vector(event("blocked"))))
       (System.nanoTime() - began).nanos should be >= 150.millis // SQLite waits the whole timeout; a margin for timer granularity
-      failed.left.value shouldBe a[ProcessingError]
+      // busy for the whole timeout: unavailable, retryable, nothing changed (#3264)
+      failed.left.value shouldBe a[GraphError.StoreUnavailable]
+      failed.left.value.isRetryable shouldBe true
       // WAL: reads go on while another connection writes
       store.latest(thread).value.value.checkpoint.id shouldBe "c1"
       Using.resource(other.createStatement())(_.execute("ROLLBACK"): Unit)
@@ -1100,7 +1224,7 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
     WriteGate.of(db) shouldBe None
     // a refused open gives its gate back too
     exec(db, "UPDATE llm4s_checkpoint_schema SET version = 99")
-    SqliteCheckpointer.open(db).left.value shouldBe a[ProcessingError]
+    SqliteCheckpointer.open(db).left.value shouldBe a[GraphError.UnsupportedStoreSchema]
     WriteGate.of(db) shouldBe None
   }
 
@@ -1131,29 +1255,74 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       Option(result.poll(30, TimeUnit.SECONDS)).value
     }
     val error = failed.value.left.value
-    error shouldBe a[ProcessingError]
+    error shouldBe a[GraphError.StoreUnavailable]
     error.message should (include("busy").and(include(db.toString)))
     store.eventsAfter(thread, 0L, 10).value shouldBe empty
     store.commit(thread, Commit(token, events = Vector(event("after")))).value.map(_.seq) shouldBe Vector(1L)
     store.close()
   }
 
-  it should "return CancelledError, with the flag set and nothing written, when interrupted waiting for its turn" in {
+  // #3264: one interrupt rule for every store - a flag set before the call decides nothing; one that arrives while
+  // the call waits for its turn cancels it, writing nothing
+  it should "write with the caller's interrupt flag set, and return CancelledError when interrupted waiting for its turn" in {
     val db     = SqliteFiles.fresh()
     val store  = SqliteFiles.opened(db, ManualClock(start))
     val thread = ThreadId("interrupted")
     val token  = store.claim(thread, ClaimRequest(RunId("run"), None, ttl)).value.token
     val result = new LinkedBlockingQueue[(Either[LLMError, Vector[EventRecord]], Boolean)]()
-    // interrupted before it asks for the gate, so the wait for its turn ends at once
     Thread.ofPlatform().start { () =>
       Thread.currentThread().interrupt()
       val committed = store.commit(thread, Commit(token, events = Vector(event("x"))))
       result.add(committed -> Thread.currentThread().isInterrupted): Unit
     }
     val (committed, flagged) = Option(result.poll(30, TimeUnit.SECONDS)).value
-    committed.left.value shouldBe a[CancelledError]
-    committed.left.value.context("operation") shouldBe "sqlite-checkpointer.commit"
+    committed.value.map(_.seq) shouldBe Vector(1L)
     flagged shouldBe true
+    // the gate held, as another store's write holds it: the waiting commit is interrupted
+    val waiting = new java.util.concurrent.atomic.AtomicReference[Thread]()
+    val cancelled = WriteGate
+      .of(db)
+      .value
+      .holding(1.minute) {
+        val outcome = new LinkedBlockingQueue[(Either[LLMError, Vector[EventRecord]], Boolean)]()
+        val t = Thread.ofPlatform().start { () =>
+          val r = store.commit(thread, Commit(token, events = Vector(event("y"))))
+          outcome.add(r -> Thread.currentThread().isInterrupted): Unit
+        }
+        waiting.set(t)
+        Thread.sleep(100)
+        t.interrupt()
+        Option(outcome.poll(30, TimeUnit.SECONDS)).value
+      }
+      .value
+    cancelled._1.left.value shouldBe a[CancelledError]
+    cancelled._1.left.value.context("operation") shouldBe "sqlite-checkpointer.commit"
+    cancelled._2 shouldBe true
+    store.eventsAfter(thread, 0L, 10).value.map(_.seq) shouldBe Vector(1L)
+    store.close()
+  }
+
+  // Codex on #3264: a write an interrupt ends while it waits out another process's lock is the caller's cancel, never
+  // a store failure, nor a busy store to retry
+  it should "return CancelledError, with the flag set, when interrupted waiting out another connection's write" in {
+    val db     = SqliteFiles.fresh()
+    val store  = SqliteFiles.opened(db, ManualClock(start))
+    val thread = ThreadId("interrupted-busy")
+    val token  = store.claim(thread, ClaimRequest(RunId("run"), None, ttl)).value.token
+    Using.resource(jdbc(db)) { other =>
+      Using.resource(other.createStatement())(_.execute("BEGIN IMMEDIATE"): Unit)
+      val outcome = new LinkedBlockingQueue[(Either[LLMError, Vector[EventRecord]], Boolean)]()
+      val t = Thread.ofPlatform().start { () =>
+        val r = store.commit(thread, Commit(token, events = Vector(event("blocked"))))
+        outcome.add(r -> Thread.currentThread().isInterrupted): Unit
+      }
+      Thread.sleep(50)
+      t.interrupt()
+      val (committed, flagged) = Option(outcome.poll(30, TimeUnit.SECONDS)).value
+      committed.left.value shouldBe a[CancelledError]
+      flagged shouldBe true
+      Using.resource(other.createStatement())(_.execute("ROLLBACK"): Unit)
+    }
     store.eventsAfter(thread, 0L, 10).value shouldBe empty
     store.close()
   }
@@ -1244,6 +1413,47 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
     }
   }
 
+  "A version-13 file" should "open at the current version, a commit sent again after the upgrade a new one (#3262)" in {
+    val db     = SqliteFiles.fresh()
+    val thread = ThreadId("v13-thread")
+    val first  = SqliteCheckpointer.open(db).value
+    val token  = first.claim(thread, ClaimRequest(RunId("r"), None, 30.seconds)).value.token
+    val sent   = Commit(token, events = Vector(event("a")), id = Some(CommitId("sent")))
+    first.commit(thread, sent).value.map(_.seq) shouldBe Vector(1L)
+    first.close()
+    asVersionThirteen(db)
+
+    val reopened = SqliteCheckpointer.open(db).value
+    scalar(db, "SELECT version FROM llm4s_checkpoint_schema")(_.getInt(1)) shouldBe SqliteSchema.Current
+    // the version-13 file kept no last commit: the commit is applied again, and recognised from then on
+    reopened.commit(thread, sent).value.map(_.seq) shouldBe Vector(2L)
+    reopened.commit(thread, sent).value.map(_.seq) shouldBe Vector(2L)
+    reopened.close()
+  }
+
+  "A version-12 file" should "open at the current version, its open entry takeable with no retry time (#3257)" in {
+    val db     = SqliteFiles.fresh()
+    val thread = ThreadId("v12-thread")
+    val agent  = org.llm4s.agent.AgentId.unsafe("upgraded")
+    val first  = SqliteCheckpointer.open(db).value
+    val queued = first.runQueue
+      .submit(org.llm4s.agent.service.Submission(thread, agent, org.llm4s.agent.service.QueuedInput.query("q")))
+      .value
+    first.close()
+    asVersionTwelve(db)
+
+    val reopened = SqliteCheckpointer.open(db).value
+    scalar(db, "SELECT version FROM llm4s_checkpoint_schema")(_.getInt(1)) shouldBe SqliteSchema.Current
+    reopened.runQueue.entry(None, queued.entryId).value.retryAt shouldBe None
+    reopened.runQueue
+      .take(org.llm4s.agent.service.TakeRequest("w", Set(agent), 30.seconds))
+      .value
+      .value
+      .entry
+      .id shouldBe queued.entryId
+    reopened.close()
+  }
+
   "A version-10 file" should "open at the current version, its open entries with no stop request, and take one" in {
     val db     = SqliteFiles.fresh()
     val thread = ThreadId("v10-thread")
@@ -1272,5 +1482,54 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       .entries
       .map(_.stopRequest) shouldBe Vector(Some(org.llm4s.agent.service.StopRequest.Cancel(reason)))
     reopened.close()
+  }
+
+  "SqliteCheckpointer.prune (#3088)" should "prune a thread whose log holds an event that does not decode" in {
+    val db     = SqliteFiles.fresh()
+    val thread = ThreadId("garbled-event")
+    val store  = SqliteCheckpointer.open(db).value
+    val token  = store.claim(thread, ClaimRequest(RunId("run"), None, ttl)).value.token
+    (1 to 4).foreach { i =>
+      val parent = Option.when(i > 1)(s"c${i - 1}")
+      store
+        .commit(
+          thread,
+          Commit(
+            token,
+            Some(checkpoint(thread, s"c$i", parent, token)),
+            events = Vector(event(s"e$i").withCheckpointId(s"c$i"))
+          )
+        )
+        .value: Unit
+    }
+    exec(
+      db,
+      "UPDATE llm4s_checkpoint_events SET record_json = '{not json' WHERE thread_id = 'garbled-event' AND seq = 1"
+    )
+    store.prune(thread, RetentionPolicy().withMaxCheckpoints(1)).value
+    store.history(thread, None, 10).value.map(_.id) shouldBe Vector("c4")
+    scalar(db, "SELECT COUNT(*) FROM llm4s_checkpoint_events WHERE thread_id = 'garbled-event'")(_.getInt(1)) shouldBe 1
+    store.close()
+  }
+
+  it should "backfill the events' checkpoint ids when it upgrades a version-14 file" in {
+    val db     = SqliteFiles.fresh()
+    val thread = ThreadId("backfill")
+    val store  = SqliteCheckpointer.open(db).value
+    val token  = store.claim(thread, ClaimRequest(RunId("run"), None, ttl)).value.token
+    store
+      .commit(
+        thread,
+        Commit(token, Some(checkpoint(thread, "c1", None, token)), events = Vector(event("e1").withCheckpointId("c1")))
+      )
+      .value: Unit
+    store.close()
+    asVersionFourteen(db)
+    SqliteCheckpointer.open(db).value.close()
+    scalar(db, "SELECT version FROM llm4s_checkpoint_schema")(_.getInt(1)) shouldBe SqliteSchema.Current
+    scalar(db, "SELECT checkpoint_id FROM llm4s_checkpoint_events WHERE thread_id = 'backfill'")(
+      _.getString(1)
+    ) shouldBe
+      "c1"
   }
 }

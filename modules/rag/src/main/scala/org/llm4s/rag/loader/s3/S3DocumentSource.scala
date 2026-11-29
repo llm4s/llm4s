@@ -127,7 +127,20 @@ final case class S3DocumentSource(
 
   private def readDocumentWith(s3: S3Client, ref: DocumentRef): Result[RawDocument] = {
     logger.debug(s"Reading document: ${ref.path}")
+    // an object over the limit is refused from its listed size, before it is read into memory (#3012)
+    ref.contentLength.filter(_ > S3DocumentSource.MaxObjectBytes) match {
+      case Some(size) =>
+        Left(
+          ProcessingError(
+            "s3",
+            s"S3 object ${ref.path} is $size bytes, over the ${S3DocumentSource.MaxObjectBytes}-byte limit: not read"
+          )
+        )
+      case None => readWithinLimit(s3, ref)
+    }
+  }
 
+  private def readWithinLimit(s3: S3Client, ref: DocumentRef): Result[RawDocument] =
     Try {
       val request = GetObjectRequest
         .builder()
@@ -148,7 +161,6 @@ final case class S3DocumentSource(
         logger.error(s"Failed to read ${ref.path}: ${ex.getMessage}", ex)
         Left(NetworkError(s"Failed to read S3 object ${ref.path}: ${ex.getMessage}", Some(ex), "s3"))
     }
-  }
 
   private def readDocumentStreamWith(s3: S3Client, ref: DocumentRef): Result[InputStream] =
     Try {
@@ -240,8 +252,13 @@ final case class S3DocumentSource(
 
 object S3DocumentSource {
 
+  /** The largest object read: the same 256 MiB as a local file (`TikaDocumentExtractor.MaxFileBytes`, #3012). */
+  val MaxObjectBytes: Long = org.llm4s.extract.TikaDocumentExtractor.MaxFileBytes
+
   /**
-   * Default file extensions to include.
+   * Default file extensions to include: the formats `llm4s-rag` reads with no Tika parser module (#3013). For `.doc`,
+   * `.pptx`, `.odt` and the like, add the parser module to your build and the extension to `extensions`
+   * (`TikaDocumentExtractor`).
    */
   val defaultExtensions: Set[String] = Set(
     "txt",
@@ -249,7 +266,6 @@ object S3DocumentSource {
     "markdown",
     "pdf",
     "docx",
-    "doc",
     "json",
     "xml",
     "html",

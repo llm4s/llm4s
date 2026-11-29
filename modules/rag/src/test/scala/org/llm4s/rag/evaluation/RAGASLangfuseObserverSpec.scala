@@ -1,24 +1,39 @@
 package org.llm4s.rag.evaluation
 
+import com.sun.net.httpserver.HttpServer
+import org.llm4s.error.{ ConfigurationError, LLMError, UnknownError }
+import org.llm4s.llmconnect.config.LangfuseConfig
 import org.llm4s.security.Secret
-import org.llm4s.trace.{ LangfuseBatchSender, LangfuseHttpApiCaller }
-import org.scalatest.LoneElement
+import org.llm4s.trace.{ DefaultLangfuseBatchSender, LangfuseBatchSender, LangfuseHttpApiCaller }
+import org.llm4s.types.Result
+import org.scalatest.{ EitherValues, LoneElement }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import java.net.InetSocketAddress
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentLinkedQueue
 import scala.collection.immutable.ListMap
+import scala.jdk.CollectionConverters.*
 
 /** What the observer sends: its trace and details span as an OTLP export, its scores as one array (#2883). */
-class RAGASLangfuseObserverSpec extends AnyFlatSpec with Matchers with LoneElement {
+class RAGASLangfuseObserverSpec extends AnyFlatSpec with Matchers with LoneElement with EitherValues {
 
-  private class RecordingBatchSender extends LangfuseBatchSender {
+  private class RecordingBatchSender(
+    tracesOutcome: Result[Unit] = Right(()),
+    scoresOutcome: Result[Unit] = Right(())
+  ) extends LangfuseBatchSender {
     var traces: Vector[(ujson.Obj, LangfuseHttpApiCaller)]      = Vector.empty
     var scores: Vector[(Seq[ujson.Obj], LangfuseHttpApiCaller)] = Vector.empty
 
-    override def sendTraces(request: ujson.Obj, config: LangfuseHttpApiCaller): Unit =
+    override def sendTraces(request: ujson.Obj, config: LangfuseHttpApiCaller): Result[Unit] = {
       traces :+= ((request, config))
-    override def sendScores(scores: Seq[ujson.Obj], config: LangfuseHttpApiCaller): Unit =
+      tracesOutcome
+    }
+    override def sendScores(scores: Seq[ujson.Obj], config: LangfuseHttpApiCaller): Result[Unit] = {
       this.scores :+= ((scores.toVector, config))
+      scoresOutcome
+    }
 
     /** The spans of the one export sent. */
     def spans: Seq[Span]           = Span.all(traces.loneElement._1)
@@ -67,16 +82,16 @@ class RAGASLangfuseObserverSpec extends AnyFlatSpec with Matchers with LoneEleme
     Secret("test-secret-key")
   )
 
-  private def observer(sender: RecordingBatchSender): RAGASLangfuseObserver =
-    new RAGASLangfuseObserver(
-      langfuseUrl = httpConfig.langfuseUrl,
+  private def observer(sender: LangfuseBatchSender, url: String = httpConfig.langfuseUrl): RAGASLangfuseObserver =
+    RAGASLangfuseObserver(
       publicKey = httpConfig.publicKey,
       secretKey = httpConfig.secretKey,
+      url = url,
       environment = "test-environment",
       release = "test-release",
       version = "test-version",
       batchSender = sender
-    )
+    ).value
 
   private val result = EvalResult(
     sample = EvalSample(
@@ -252,10 +267,101 @@ class RAGASLangfuseObserverSpec extends AnyFlatSpec with Matchers with LoneEleme
   "RAGASLangfuseObserver" should "pass the configured URL and keys to the sender for every request" in {
     val sender = new RecordingBatchSender
     val obs    = observer(sender)
-    obs.logEvaluation(result)
-    obs.logEvaluationSummary(summary)
+    obs.logEvaluation(result) shouldBe Right(())
+    obs.logEvaluationSummary(summary) shouldBe Right(())
 
     sender.traces.map(_._2) shouldBe Vector(httpConfig, httpConfig)
     sender.scores.map(_._2) shouldBe Vector(httpConfig, httpConfig)
+  }
+
+  "logEvaluation" should "return Right when both requests succeed" in {
+    observer(new RecordingBatchSender).logEvaluation(result) shouldBe Right(())
+  }
+
+  it should "return the failed export's error, still sending the scores (#3018)" in {
+    val failure = UnknownError("spans rejected", new RuntimeException("spans rejected"))
+    val sender  = new RecordingBatchSender(tracesOutcome = Left(failure))
+    observer(sender).logEvaluation(result).left.value shouldBe failure
+    sender.sentScores should have size 3
+  }
+
+  it should "return the scores' error when only they fail" in {
+    val failure = UnknownError("scores rejected", new RuntimeException("scores rejected"))
+    observer(new RecordingBatchSender(scoresOutcome = Left(failure))).logEvaluation(result).left.value shouldBe failure
+  }
+
+  "logEvaluationSummary" should "return the sender's error (#3018)" in {
+    val failure = UnknownError("down", new RuntimeException("down"))
+    observer(new RecordingBatchSender(tracesOutcome = Left(failure))).logEvaluationSummary(summary).isLeft shouldBe true
+  }
+
+  "logEvaluations" should "send every result's trace in one export and every score in one array (#3018)" in {
+    val sender = new RecordingBatchSender
+    observer(sender).logEvaluations(summary.results) shouldBe Right(())
+
+    sender.traces should have size 1
+    sender.scores should have size 1
+    val spans = sender.spans
+    spans.map(_.name) shouldBe Seq("RAGAS Evaluation", "Evaluation Details", "RAGAS Evaluation", "Evaluation Details")
+    val traceIds = spans.map(_.traceId).distinct
+    traceIds should have size 2
+    sender.sentScores.map(_("traceId").str) shouldBe Seq.fill(3)(traceIds.head) ++ Seq.fill(3)(traceIds(1))
+    sender.sentScores.map(_("name").str).count(_ == "ragas_score") shouldBe 2
+  }
+
+  it should "send nothing for no results" in {
+    val sender = new RecordingBatchSender
+    observer(sender).logEvaluations(Seq.empty) shouldBe Right(())
+    sender.traces shouldBe empty
+    sender.scores shouldBe empty
+  }
+
+  "RAGASLangfuseObserver.apply and from" should "refuse a blank or missing key, naming it (#3018)" in {
+    def refused(r: Result[RAGASLangfuseObserver]): LLMError = r.left.value
+    refused(RAGASLangfuseObserver(Secret(""), Secret("sk"))) shouldBe a[ConfigurationError]
+    refused(RAGASLangfuseObserver(Secret("pk"), Secret("  "))).message should include("secret")
+    refused(RAGASLangfuseObserver.from(LangfuseConfig())).message should include("LANGFUSE_PUBLIC_KEY")
+    refused(RAGASLangfuseObserver.from(LangfuseConfig(publicKey = Some(Secret("pk"))))).message should include(
+      "LANGFUSE_SECRET_KEY"
+    )
+    RAGASLangfuseObserver
+      .from(LangfuseConfig(publicKey = Some(Secret("pk")), secretKey = Some(Secret("sk"))))
+      .isRight shouldBe
+      true
+  }
+
+  /** A local Langfuse stand-in answering every request with `status`, recording each request's path. */
+  private def withLangfuse[A](status: Int)(test: (String, ConcurrentLinkedQueue[String]) => A): A = {
+    val paths  = new ConcurrentLinkedQueue[String]()
+    val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext(
+      "/",
+      exchange => {
+        exchange.getRequestBody.readAllBytes(): Unit
+        paths.add(exchange.getRequestURI.getPath): Unit
+        val body = "{}".getBytes(StandardCharsets.UTF_8)
+        exchange.sendResponseHeaders(status, body.length.toLong)
+        exchange.getResponseBody.write(body)
+        exchange.close()
+      }
+    )
+    server.start()
+    val outcome = scala.util.Try(test(s"http://127.0.0.1:${server.getAddress.getPort}", paths))
+    server.stop(0)
+    outcome.get
+  }
+
+  "RAGASLangfuseObserver over HTTP" should "make two requests for a batch of results, and return Right on 2xx" in {
+    withLangfuse(200) { (url, paths) =>
+      observer(new DefaultLangfuseBatchSender(), url).logEvaluations(summary.results) shouldBe Right(())
+      paths.asScala.toSeq shouldBe Seq("/api/public/otel/v1/traces", "/api/public/scores")
+    }
+  }
+
+  it should "return a Left when Langfuse answers 500, not only log it (#3018)" in {
+    withLangfuse(500) { (url, paths) =>
+      observer(new DefaultLangfuseBatchSender(), url).logEvaluation(result).isLeft shouldBe true
+      paths.asScala.toSeq should have size 2
+    }
   }
 }

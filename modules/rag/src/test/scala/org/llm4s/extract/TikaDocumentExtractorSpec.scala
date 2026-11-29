@@ -137,11 +137,11 @@ class TikaDocumentExtractorSpec extends AnyFunSuite with Matchers {
     TikaDocumentExtractor.canExtract("application/pdf") shouldBe true
   }
 
-  test("canExtract should return true for DOCX and legacy DOC") {
+  test("canExtract should return true for DOCX, and for legacy DOC only with a Tika parser module for it (#3013)") {
     TikaDocumentExtractor.canExtract(
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     ) shouldBe true
-    TikaDocumentExtractor.canExtract("application/msword") shouldBe true
+    TikaDocumentExtractor.canExtract("application/msword") shouldBe false
   }
 
   test("canExtract should return false for binary MIME types") {

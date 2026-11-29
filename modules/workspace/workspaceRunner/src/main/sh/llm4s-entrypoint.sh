@@ -13,8 +13,20 @@
 # runner included, can then open a connection out. When the firewall cannot be set, the container does not start:
 # the sandbox asked for no network, and a runner that started anyway would not give it.
 #
-# CAP_SYS_ADMIN and CAP_NET_ADMIN are then dropped, from the bounding and inheritable sets, before the runner starts:
-# neither the runner nor any command it starts ever holds them, so neither can undo the firewall.
+# The runner never runs as root (#3064). The entry point starts as root, with only the capabilities it needs
+# (ContainerisedWorkspace starts it `--cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add SETPCAP`,
+# plus NET_ADMIN and SYS_ADMIN for the above), and then runs the runner as:
+#   - LLM4S_RUNNER_UID / LLM4S_RUNNER_GID, when set;
+#   - else the owner of /workspace, so on a Linux host the files commands make are the host user's;
+#   - else, when /workspace is root's (a Docker Desktop mount shows every file as root's, and lets any user write),
+#     uid and gid 1001.
+# uid 0 is used only when LLM4S_RUNNER_UID says 0 (rootless Docker, whose container root is the host user). The runner's
+# home and its private temporary directory are handed to that user (CHOWN), and with a cgroup per command the
+# container's cgroup too, so the runner can make and kill a cgroup per command (cgroup v2 delegation). Then every
+# capability is dropped, from the effective, permitted, inheritable and bounding sets, as the user is switched (setpriv:
+# SETUID, SETGID, SETPCAP): neither the runner nor any command it starts holds any capability, so neither can undo the
+# firewall, and `no-new-privileges` keeps them from gaining one.
+set -u
 if [ "$(cat /proc/self/cgroup 2>/dev/null)" = "0::/" ] && grep -q ' /sys/fs/cgroup cgroup2 ro[ ,]' /proc/mounts; then
   mount -o remount,bind,rw /sys/fs/cgroup 2>/dev/null || true
 fi
@@ -40,4 +52,43 @@ if [ "${LLM4S_NO_EGRESS:-}" = "1" ]; then
   export LLM4S_EGRESS=blocked
 fi
 
-exec setpriv --bounding-set=-sys_admin,-net_admin --inh-caps=-sys_admin,-net_admin -- "$@"
+refuse() {
+  echo "llm4s-entrypoint: $*" >&2
+  exit 78
+}
+
+numeric() { case "$1" in '' | *[!0-9]*) return 1 ;; *) return 0 ;; esac }
+
+uid="${LLM4S_RUNNER_UID:-}"
+gid="${LLM4S_RUNNER_GID:-}"
+if [ -z "$uid" ]; then
+  uid=$(stat -c %u /workspace 2>/dev/null) || uid=0
+  [ -n "$gid" ] || gid=$(stat -c %g /workspace 2>/dev/null) || gid=0
+  if [ "$uid" = 0 ]; then
+    uid=1001
+    [ -n "${LLM4S_RUNNER_GID:-}" ] || gid=1001
+  fi
+fi
+[ -n "$gid" ] || gid="$uid"
+numeric "$uid" || refuse "LLM4S_RUNNER_UID '$uid' is not a numeric uid (#3064)"
+numeric "$gid" || refuse "LLM4S_RUNNER_GID '$gid' is not a numeric gid (#3064)"
+
+home=/home/llm4s-runner
+# chmod while root still owns it: once handed over, changing its mode would need CAP_FOWNER
+mkdir -p "$home" /var/tmp/llm4s-runner &&
+  chmod 0700 "$home" /var/tmp/llm4s-runner &&
+  chown "$uid:$gid" "$home" /var/tmp/llm4s-runner ||
+  refuse "the runner's home and temporary directory could not be handed to uid $uid (start the container with" \
+    "--cap-add CHOWN) (#3064)"
+
+# a cgroup per command: the container's own cgroup, when it is writable (remounted above), is delegated to the runner
+if [ "$(cat /proc/self/cgroup 2>/dev/null)" = "0::/" ] && grep -q ' /sys/fs/cgroup cgroup2 rw[ ,]' /proc/mounts; then
+  chown "$uid:$gid" /sys/fs/cgroup /sys/fs/cgroup/cgroup.procs /sys/fs/cgroup/cgroup.threads \
+    /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true
+fi
+
+# the runner's JVM takes the same home (its user may have no passwd entry), which commands are granted read-write
+export HOME="$home" USER=llm4s-runner LOGNAME=llm4s-runner JAVA_OPTS="${JAVA_OPTS:-} -Duser.home=$home"
+exec setpriv --reuid="$uid" --regid="$gid" --clear-groups --inh-caps=-all --bounding-set=-all -- "$@" ||
+  refuse "could not switch to uid $uid, gid $gid without capabilities (start the container with --cap-add SETUID" \
+    "--cap-add SETGID --cap-add SETPCAP) (#3064)"

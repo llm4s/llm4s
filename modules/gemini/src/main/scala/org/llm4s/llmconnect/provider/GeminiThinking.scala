@@ -87,9 +87,23 @@ private[provider] object GeminiThinking {
 
   def plan(model: String, options: CompletionOptions, caps: Option[ModelCapabilities]): Plan =
     family(model, caps) match {
-      case Family.Unmapped                     => Plan(None, UnmappedOptions.reasoningAndThinking(model, options))
-      case Family.Budget(min, max, canTurnOff) => budgetPlan(model, options, min, max, canTurnOff)
-      case Family.Level(levels)                => levelPlan(model, options, levels)
+      case Family.Unmapped => Plan(None, UnmappedOptions.reasoningAndThinking(model, options))
+      case Family.Budget(min, max, canTurnOff) =>
+        withThoughts(options, budgetPlan(model, options, min, max, canTurnOff))
+      case Family.Level(levels) => withThoughts(options, levelPlan(model, options, levels))
+    }
+
+  /**
+   * `plan` with `includeThoughts: true`, so the model's thought summaries come back as thinking (`thought: true`
+   * parts), when the request asks for thinking or a reasoning level and does not turn thinking off (#3134). Without
+   * it Gemini returns no thoughts at all.
+   */
+  private def withThoughts(options: CompletionOptions, plan: Plan): Plan =
+    if (options.thinking.contains(Thinking.Off) || (options.thinking.isEmpty && options.reasoning.isEmpty)) plan
+    else {
+      val config = plan.thinkingConfig.fold(ujson.Obj())(c => ujson.Obj.from(c.value))
+      config("includeThoughts") = true
+      plan.copy(thinkingConfig = Some(config))
     }
 
   private def budget(tokens: Int): Option[ujson.Obj] = Some(ujson.Obj("thinkingBudget" -> tokens))

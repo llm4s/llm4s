@@ -136,7 +136,11 @@ private[llm4s] object XaiDialect extends OpenAICompatibleDialect:
       case XaiDialect.Family.Other   => None
     }
     val reasoningReport = levels match {
-      case None => Nil // a reasoning effort a Family.Other model is not sent is not reported yet: a follow-up
+      case None =>
+        // a model that takes no effort is sent none, reported (#3131)
+        options.reasoning.toList.map(_ =>
+          RequestAdjustment.Dropped(RequestOption.Reasoning, s"xAI takes no reasoning effort for $model")
+        )
       case Some(accepted) =>
         options.thinking match {
           case Some(Thinking.Off) =>

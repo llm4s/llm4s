@@ -7,22 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-<!-- The net change since 1.0.0, by area. Add an entry to its area's list; a follow-up to unreleased work edits
-     its feature's entry instead. Rules: CLAUDE.md, "Reading files and output efficiently". -->
+<!-- The net change since 1.0.0, by area. Do not add entries here: write a fragment, changelog.d/<area>/<issue>.md
+     (changelog.d/README.md), which the release folds in. A follow-up to an entry already here edits it. -->
+
+### Breaking changes
+
+- Behaviour, no signature: an `openai` section on api.openai.com sends a model the registry lists for `/v1/responses`, or does not know, to the Responses API (`api = "chat-completions"` restores 1.0.x), and a positional pattern on `OpenAIConfig` or `ModelMetadata` needs a `_` per new field, which `Llm4sMigrateFrom_1_0` adds ([migration](docs/reference/migration.md#an-openai-section-on-apiopenaicom-uses-the-responses-api-2900)) [#2900](https://github.com/llm4s/llm4s/issues/2900).
+- `llm4s-schema-derivation` (Experimental): a `@description`, `@toolName` or `@upickle.implicits.key` whose argument is not a constant string is now a compile error where the schema, partial type or tool is derived; it was silently ignored ([#2951](https://github.com/llm4s/llm4s/issues/2951); [migration](docs/reference/migration.md#an-annotation-that-is-not-a-constant-string-is-a-compile-error-2951)).
+- `llm4s-secrets-vault` and `llm4s-secrets-aws` (experimental), behaviour: an `http://` Vault address or AWS endpoint whose host is not loopback is refused unless the settings call `withCleartext(true)`, as is user info in either; a JSON-object `SecretString` read without `withField` is a `ConfigurationError`; and a failed read is shared for 1 or 5 seconds, not retried by the next call
+  ([migration](docs/reference/migration.md#secret-providers-refuse-cleartext-http-and-a-json-object-secret-without-a-field-and-share-a-failed-read-3102)) [#3102](https://github.com/llm4s/llm4s/issues/3102).
+- `llm4s-workspace-client` and the workspace-runner image (experimental): the runner refuses to start without `LLM4S_RUNNER_TOKEN` and refuses a WebSocket handshake without it, so a client and an image from different releases do not mix; `ContainerisedWorkspace` gains a last parameter, `idleTimeout` ([migration](docs/reference/migration.md#the-workspace-runner-needs-a-token-and-its-container-is-published-on-loopback-only-3046-3053)) [#3046](https://github.com/llm4s/llm4s/issues/3046).
+
+### Core
+
+- **Added** `StringSchema.withPattern(regex)`, written as JSON Schema `pattern`; an agent's argument validator checks it (found anywhere in the string unless anchored, with `java.util.regex`) for tool arguments and `withOutput` answers, so a raw schema using `pattern` now builds, and `llm4s-schema-iron` derives it from `Match` ([#2954](https://github.com/llm4s/llm4s/issues/2954); [Custom Tools](docs/guide/custom-tools.md#string-patterns)).
+- **Added** `ModelMode.Responses` and `ModelMetadata.supportedEndpoints`, read from the bundled model data's `mode` and `supported_endpoints`; llm4s's overrides correct the endpoints of the `gpt-4o` and `gpt-audio` models ([#2900](https://github.com/llm4s/llm4s/issues/2900); [Model Metadata](docs/reference/model-metadata.md#endpoints-and-the-openai-api)).
 
 ### Providers
 
-- **Added** an `openai` section with `api = "responses"` uses OpenAI's Responses API, where reasoning and tools work together; streaming there is one call delivered in chunks until native streaming lands ([#2900](https://github.com/llm4s/llm4s/issues/2900)).
+- **Changed** an `openai` section on api.openai.com uses OpenAI's Responses API for a model the model registry lists for `/v1/responses` or does not know (`gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, most gpt-5 and later models such as `gpt-5` and `gpt-6.1-terra`, `o3`; `gpt-4-turbo`, `o1`, `o4-mini`, `gpt-5.5-cyber` and the `gpt-audio` models stay on Chat Completions; the INFO log says which): reasoning works with tools, a turn's reasoning is kept across the thread (`keepReasoning`), and `streamComplete` streams natively; `api = "chat-completions"` keeps 1.0.x behaviour.
+  The section keys `api`, `reasoningSummary` and `keepReasoning` have Java, Kotlin and Spring settings ([#2900](https://github.com/llm4s/llm4s/issues/2900); [migration](docs/reference/migration.md#an-openai-section-on-apiopenaicom-uses-the-responses-api-2900)).
 - **Fixed** `llm4s-openai` calls tools on `gpt-6.1-terra`, `gpt-5.6-terra` and `gpt-5.6-luna`: a request with tools to a GPT 5.6, 6 or 6.1 model is sent `reasoning_effort: none` (reported as a `RequestAdjustment`), as `gpt-6-luna`'s already was. 1.0.0 refused `gpt-6.1-terra` with a `ValidationError` and sent the gpt-5.6 models an effort OpenAI rejects with tools [#2940](https://github.com/llm4s/llm4s/issues/2940).
 
 ### Observability
 
 - **Added** `TRACING_MODE=file` in `llm4s-observability-otel`: each trace appended to `<dir>/<trace-id>.jsonl` as OTLP JSON Lines, unplaced events to one shared file per run, with no tracing service ([#2948](https://github.com/llm4s/llm4s/issues/2948); [Trace files](docs/getting-started/configuration.md#trace-files-no-tracing-service)).
 
+### Agent runtime
+
+- **Added** `AgentBuilder.withOutput` takes a schema whose root is an `anyOf` of objects, so an agent answers with a sealed trait or an enum with fields (`withOutput(SchemaOf[Turn].definition)`, `decodeOutput[Turn]`): the union is sent inside an envelope object and stored, checked and decoded without it; a root still refused says what to do instead ([#2953](https://github.com/llm4s/llm4s/issues/2953); [guide](docs/guide/agents/index.md#a-union-as-the-answer)).
+
+### Agent harness
+
+- **Fixed** the workspace runner could be driven by anything that reached its port, published on every host interface: `ContainerisedWorkspace` publishes it on `127.0.0.1` only, and every handshake must carry a per-container token, with a browser's (`Origin`) refused [#3046](https://github.com/llm4s/llm4s/issues/3046).
+  Its container no longer leaks (`--rm`, `docker rm -f` on a failed start and stop, a shutdown hook, `AutoCloseable`, the runner's idle exit), and a dropped connection is reconnected rather than ending the workspace ([#3053](https://github.com/llm4s/llm4s/issues/3053); [sandbox](docs/reference/workspace-sandbox.md#who-can-reach-the-runner)).
+- **Fixed** the workspace runner refuses `--help`, `-h` and `--help-all` on every `git` subcommand: `git ls-files --help` ran the manual viewer a repository's `man.*` configuration names. A repository that sets any `man.*` key now refuses `git` [#3047](https://github.com/llm4s/llm4s/issues/3047).
+
+### Tools
+
+- **Fixed** `SchemaOf`, `PartialOf` and derived tools read a `@description`, `@toolName` or key given as any constant string: a literal, a `final val` or `inline val`, a `+` of constants, or an `s"..."` of constants. Only a single literal was read, and anything else was dropped without a warning ([#2951](https://github.com/llm4s/llm4s/issues/2951); [Derived schemas](docs/guide/derived-schemas.md#descriptions)).
+- **Fixed** `ShellTool` leaves no process behind: a timeout or an interrupt of the call kills the command and every process it started, stdin is the null device (`cat` with no file returns at once), and output readers are daemon threads ([#3050](https://github.com/llm4s/llm4s/issues/3050)).
+- **Fixed** `write_file` replaces a file atomically, bounds an append by the resulting size and refuses text its encoding cannot represent; the file tools refuse a mistyped optional argument (`"append": "true"` overwrote) ([#3049](https://github.com/llm4s/llm4s/issues/3049)).
+
+### Embeddings & RAG
+
+- **Fixed** `UrlLoader` and the other loaders using its client no longer send the caller's `Authorization`, `Cookie`,
+  `Proxy-Authorization` or other credential headers to a different origin a redirect leads to, and refuse an `https`
+  to `http` redirect when credentials were supplied, as the HTTP tool does [#2997](https://github.com/llm4s/llm4s/issues/2997).
+
+### Configuration
+
+- **Fixed** `VaultApiKeyProvider` and `AwsSecretsManagerApiKeyProvider` during a store outage: the callers queued behind a failed read share its failure instead of each waiting out their own timeout in turn, a cancelled caller leaves at once with a `CancelledError`, and no monitor is held across the read (they share `CachingAccessTokenProvider`'s cache) [#3102](https://github.com/llm4s/llm4s/issues/3102).
+- **Fixed** `AwsSecretsManagerApiKeyProvider` no longer sends a whole JSON key/value secret to the vendor as the API key when `withField` is not set: it is a `ConfigurationError` naming the object's keys [#3102](https://github.com/llm4s/llm4s/issues/3102).
+- **Changed** `VaultSettings` and `AwsSecretsManagerSettings` refuse cleartext `http` to a non-loopback host (`withCleartext(true)` allows it) and user info, and no `toString` or error prints a password given in the URL [#3102](https://github.com/llm4s/llm4s/issues/3102).
+
 ### Build & tooling
 
 - **Changed** the MiMa baseline is 1.0.0: `sbt mimaReportBinaryIssues` compares the seven frozen modules with their 1.0.0 artifacts, with no filter ([#1281](https://github.com/llm4s/llm4s/issues/1281); [API Stability](docs/reference/api-stability.md#the-baseline)).
-- **Added** the umbrella Scalafix rule `Llm4sMigrateFrom_1_0`, for code on 1.0.x; it runs no rule yet, since nothing has broken since 1.0.0 ([#2330](https://github.com/llm4s/llm4s/issues/2330); [Scalafix](docs/reference/scalafix.md#one-umbrella-rule-per-starting-version)).
+- **Added** the umbrella Scalafix rule `Llm4sMigrateFrom_1_0`, for code on 1.0.x: it runs `PositionalPatternsGainFields` for `OpenAIConfig` (11 to 14 fields) and `ModelMetadata` (8 to 9), and the older umbrellas widen an `OpenAIConfig` pattern to the current 14 (0.7's also `ModelMetadata`) ([#2900](https://github.com/llm4s/llm4s/issues/2900); [#2330](https://github.com/llm4s/llm4s/issues/2330); [Scalafix](docs/reference/scalafix.md#one-umbrella-rule-per-starting-version)).
 
 ## [1.0.0] - 2026-11-25
 

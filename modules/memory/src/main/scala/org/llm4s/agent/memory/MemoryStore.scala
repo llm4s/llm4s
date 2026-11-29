@@ -180,6 +180,49 @@ trait MemoryStore {
    */
   def important(threshold: Double = 0.5, limit: Int = 100): Result[Seq[Memory]] =
     recall(MemoryFilter.MinImportance(threshold), limit)
+
+  /**
+   * What this store reads and writes, when it can say: two stores with the same `Some` identity hold the same
+   * memories, whatever instances they are. `SQLiteMemoryStore` and `VectorMemoryStore` name their file's real path, `PostgresMemoryStore` its
+   * database, table and tenant. `None` - the default, and every store held only in this process - makes no claim, so
+   * only the instance identifies it.
+   */
+  def storageIdentity: Result[Option[String]] = Right(None)
+
+  /**
+   * True if what the store holds outlives the store: closing it and opening the same storage again gives it all back
+   * (a SQLite file, a Postgres table). False - the default - for a store held only in this process, an `InMemoryStore`
+   * or an in-memory SQLite database, even one shared by name, which closing its last connection destroys.
+   * `SemanticMemoryMiddleware` releases only a durable store to stay within `maxTenants` (#3040).
+   */
+  def durable: Boolean = false
+
+  /**
+   * Counts of what the store holds. This default reads every memory; the SQL stores override it with aggregate
+   * queries, so `MemoryManager.stats` never loads the store (#3040).
+   */
+  def stats: Result[MemoryStats] = recall(MemoryFilter.All, Int.MaxValue).map(MemoryStore.statsOf)
+}
+
+object MemoryStore {
+
+  /** The statistics of `memories`, as every store reports them: `byType` counts the built-in types only. */
+  private[memory] def statsOf(memories: Seq[Memory]): MemoryStats = {
+    val timestamps = memories.map(_.timestamp)
+    MemoryStats(
+      totalMemories = memories.size.toLong,
+      byType = builtInCounts(memories.groupBy(_.memoryType).map { case (t, ms) => t -> ms.size.toLong }),
+      entityCount = memories.flatMap(_.getMetadata("entity_id")).distinct.size.toLong,
+      conversationCount = memories.flatMap(_.getMetadata("conversation_id")).distinct.size.toLong,
+      embeddedCount = memories.count(_.isEmbedded).toLong,
+      oldestMemory = if (timestamps.isEmpty) None else Some(timestamps.min),
+      newestMemory = if (timestamps.isEmpty) None else Some(timestamps.max)
+    )
+  }
+
+  /** `counts` of the built-in types that are not zero. */
+  private[memory] def builtInCounts(counts: Map[MemoryType, Long]): Map[MemoryType, Long] =
+    counts.filter { case (t, n) => MemoryType.builtIn.contains(t) && n > 0 }
 }
 
 /**
@@ -215,15 +258,23 @@ object ScoredMemory {
 /**
  * Configuration for memory store behavior.
  *
- * @param maxMemories Maximum number of memories to retain (None for unlimited)
- * @param defaultEmbeddingDimensions Dimensions for embedding vectors
- * @param enableAutoCleanup Whether to automatically clean old memories
- * @param cleanupThreshold Memory count threshold for triggering cleanup
+ * Only [[InMemoryStore]] (and [[EmbeddingMemoryStore]], over one) reads `maxMemories`: storing past it evicts the
+ * oldest other memories, never the one just stored. The durable stores keep everything they are given; bound them with
+ * `TransactionalMemoryStore.applyAtomically`'s `MemoryBounds`, as `SemanticMemoryMiddleware` does. No store reads the
+ * other three fields, which are deprecated (#3038).
+ *
+ * @param maxMemories Maximum number of memories an `InMemoryStore` retains (None for unlimited)
+ * @param defaultEmbeddingDimensions Not read by any store
+ * @param enableAutoCleanup Not read by any store
+ * @param cleanupThreshold Not read by any store
  */
 final case class MemoryStoreConfig(
   maxMemories: Option[Int] = None,
+  @deprecated("no store reads it; a store's embedding dimension is its embedding model's", since = "1.1.0")
   defaultEmbeddingDimensions: Int = 1536,
+  @deprecated("no store reads it; bound a durable store with MemoryBounds", since = "1.1.0")
   enableAutoCleanup: Boolean = false,
+  @deprecated("no store reads it; bound a durable store with MemoryBounds", since = "1.1.0")
   cleanupThreshold: Int = 10000
 )
 
@@ -237,17 +288,14 @@ object MemoryStoreConfig {
   /**
    * Configuration optimized for testing (small limits).
    */
-  val testing: MemoryStoreConfig = MemoryStoreConfig(
-    maxMemories = Some(1000),
-    enableAutoCleanup = false
-  )
+  val testing: MemoryStoreConfig = MemoryStoreConfig(maxMemories = Some(1000))
 
   /**
-   * Configuration for production use with cleanup.
+   * An `InMemoryStore` bounded at `maxMemories`. It bounds no durable store: those read none of this configuration.
    */
-  def production(maxMemories: Int = 100000): MemoryStoreConfig = MemoryStoreConfig(
-    maxMemories = Some(maxMemories),
-    enableAutoCleanup = true,
-    cleanupThreshold = (maxMemories * 0.9).toInt
+  @deprecated(
+    "only InMemoryStore reads it, as MemoryStoreConfig(maxMemories = Some(n)); bound a durable store with MemoryBounds",
+    since = "1.1.0"
   )
+  def production(maxMemories: Int = 100000): MemoryStoreConfig = MemoryStoreConfig(maxMemories = Some(maxMemories))
 }

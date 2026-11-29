@@ -64,7 +64,10 @@ Every event is an `EventType` in `org.llm4s.agent.events.AgentEvents`, named `ag
 version 1.
 
 **Durable** events are committed with the task that emits them, so they are stored, replayed, and
-never duplicated by a retry or a `recover`. They carry no message content.
+never duplicated by a retry or a `recover`. They carry no message content, with one exception (#3278): `TaskFailed`
+and `RunFailed` record the failing error's `message` as it is. llm4s's own errors keep content out of their message
+(a guardrail block names only the guardrail), but a provider's or a tool's error message is stored as that provider or
+tool wrote it, and may quote text; seal events with `EncryptingCheckpointer` where that matters.
 
 | Event | Fields | Sent |
 |---|---|---|
@@ -96,7 +99,7 @@ agent
 
 `finishReason` is the call's `Completion.finishReason` ([RFC 0009](../../rfcs/0009-model-call-contract)): why the
 model's turn ended, `Stop`, `ToolCalls`, `Length` or `Other(raw)`. `Length` means the reply was cut at an output limit;
-the run still ends `Completed` with that answer, so check the event when a cut answer matters. It is `None` for usage
+a final answer cut that way ends the run `AgentStatus.Truncated(partialAnswer)`, not `Completed`. It is `None` for usage
 a hook records without a call (`ModelContext.recordUsage`) and in an event stored before the field existed. Tracing
 reports it on the call's span as `gen_ai.response.finish_reasons`.
 
@@ -120,7 +123,7 @@ agent
 | Event | Fields | Sent |
 |---|---|---|
 | `ModelCallStarted` | `agent`, `attempt` | before each attempt of a model call |
-| `TextDelta` | `attempt`, `text` | per chunk of the answer (needs `withStreaming()`) |
+| `TextDelta` | `attempt`, `text` | per chunk of the answer as the model writes it (needs `withStreaming()`); with `withOutput` that is the raw JSON, including the `{"answer": ...}` envelope of a [union answer](index#a-union-as-the-answer). With output guardrails, the answer once, after they pass it ([Guarded answers](#guarded-answers)) |
 | `ThinkingDelta` | `attempt`, `text` | per chunk of the model's reasoning (needs `withStreaming()`) |
 | `ToolCallStarted` | `toolCallId`, `tool`, `arguments` | after the arguments validate, before middleware runs |
 | `ToolCallResult` | `toolCallId`, `content`, `isError` | when the call's result is recorded |
@@ -155,6 +158,20 @@ nothing else - the failure message is `Guardrail '<name>' blocked` - and so does
 The reason is on the `AgentStatus.Blocked` of the run that was blocked, for the caller, and in no store: the
 run's closing checkpoint names the guardrail too, and nothing else. For everything else the rule is about events,
 not checkpoints: see [Limits](#limits) for what the checkpoint store holds.
+
+## Guarded answers
+
+A middleware whose `afterAgent` can block or rewrite the final answer - an agent's output guardrails
+(`withOutputGuardrails`, `GuardrailMiddleware` or `GuardrailReviewMiddleware` with output guardrails), or one of your
+own that overrides `AgentMiddleware.guardsAnswer` to `true` - holds the answer back from listeners (#3231). The
+text of a model call is held while the model writes it. If the call makes a tool call, the held text is sent when the
+call returns. If it is the turn's answer, it is dropped, and once every `afterAgent` has passed the answer it is sent
+as one `TextDelta`, as the thread stores it, on the finish task. A blocked answer sends no `TextDelta` at all, and a
+masked one is sent only masked. Thinking (`ThinkingDelta`) is not held. An agent without such a middleware streams
+its answer live, as before.
+
+A custom `ModelStep` that sends text through `ModelCall.textDelta` overrides `streams` to `true`, so the held answer
+is sent at the end; `ModelStep.fromClient` does it for `withStreaming()`.
 
 ## Attempts
 

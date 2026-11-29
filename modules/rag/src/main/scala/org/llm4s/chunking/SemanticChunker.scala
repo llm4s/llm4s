@@ -1,11 +1,10 @@
 package org.llm4s.chunking
 
+import org.llm4s.chunking.ForceSplit.Part
 import org.llm4s.llmconnect.EmbeddingClient
 import org.llm4s.llmconnect.config.EmbeddingModelConfig
 import org.llm4s.llmconnect.model.EmbeddingRequest
 import org.llm4s.llmconnect.utils.SimilarityUtils
-
-import scala.util.matching.Regex
 
 /**
  * Semantic document chunker using embeddings.
@@ -55,40 +54,7 @@ class SemanticChunker(
   require(similarityThreshold >= 0.0 && similarityThreshold <= 1.0, "similarityThreshold must be between 0.0 and 1.0")
   require(batchSize > 0, "batchSize must be positive")
 
-  // Pattern for sentence boundaries (same as SentenceChunker)
-  private val sentenceEndPattern: Regex = """(?<=[.!?])\s+(?=[A-Z])""".r
-
-  // Common abbreviations to protect
-  private val abbreviations: Set[String] = Set(
-    "Mr.",
-    "Mrs.",
-    "Ms.",
-    "Dr.",
-    "Prof.",
-    "Sr.",
-    "Jr.",
-    "vs.",
-    "etc.",
-    "i.e.",
-    "e.g.",
-    "a.m.",
-    "p.m.",
-    "Inc.",
-    "Ltd.",
-    "Corp.",
-    "Co.",
-    "St.",
-    "Ave.",
-    "Fig.",
-    "No.",
-    "Vol.",
-    "Rev.",
-    "Ed.",
-    "Ph.D.",
-    "U.S.",
-    "U.K.",
-    "U.N."
-  ).map(_.toLowerCase)
+  private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
 
   override def chunk(text: String, config: ChunkingConfig): Seq[DocumentChunk] = {
     if (text.isEmpty) {
@@ -101,70 +67,52 @@ class SemanticChunker(
     if (sentences.length <= 1) {
       // Single sentence or unsplittable - return as is or force split
       return if (text.length <= config.maxSize) {
-        Seq(DocumentChunk(content = text.trim, index = 0))
+        val lead = math.max(0, text.indexWhere(_ > ' '))
+        Seq(chunkOf(Part(text.trim, lead, lead + text.trim.length), 0))
       } else {
-        forceChunkText(text, config.maxSize).zipWithIndex.map { case (content, idx) =>
-          DocumentChunk(content = content, index = idx)
-        }
+        forceChunkText(text, config.maxSize).zipWithIndex.map { case (part, idx) => chunkOf(part, idx) }
       }
     }
 
-    // Get embeddings for all sentences
-    val embeddings = getEmbeddings(sentences)
-
-    // Find split points based on similarity
-    val splitPoints = findSplitPoints(embeddings, config)
-
-    // Group sentences into chunks based on split points
-    val chunks = groupSentencesIntoChunks(sentences, splitPoints, config)
+    // Get embeddings for all sentences. When the embedding call fails there is no similarity to split on: the
+    // failure is logged and the chunks are cut by size alone, as SentenceChunker cuts them, rather than silently
+    // (#3010)
+    val chunks = getEmbeddings(sentences.map(_.text)) match {
+      case Left(error) =>
+        logger.warn(s"SemanticChunker: embedding the sentences failed, chunking by size alone: ${error.message}")
+        groupSentencesIntoChunks(sentences, Set.empty, config)
+      case Right(embeddings) =>
+        groupSentencesIntoChunks(sentences, findSplitPoints(embeddings, config), config)
+    }
 
     // Assign indices
-    chunks.zipWithIndex.map { case (content, idx) =>
-      DocumentChunk(content = content.trim, index = idx)
-    }
+    chunks.zipWithIndex.map { case (part, idx) => chunkOf(part, idx) }
   }
+
+  /** A chunk of `part`, with the span of the input it was cut from (#3010). */
+  private def chunkOf(part: Part, index: Int): DocumentChunk =
+    DocumentChunk(
+      content = part.text.trim,
+      index = index,
+      metadata = ChunkMetadata.empty.withOffsets(part.start, part.end)
+    )
 
   /**
-   * Split text into sentences.
+   * Split text into sentences with [[SentenceChunker]]'s splitter, so the two agree: this copy had no word boundary
+   * on its abbreviations, and words ending in -ed, -st, -no or -co hid the full stop (#3010).
    */
-  private def splitIntoSentences(text: String): Seq[String] = {
-    // Protect abbreviations
-    var processedText = text
-    abbreviations.foreach { abbr =>
-      val pattern = new Regex(s"(?i)(${Regex.quote(abbr.dropRight(1))})(\\.)")
-      processedText = pattern.replaceAllIn(processedText, m => m.group(1) + "\u0000")
-    }
-
-    // Protect decimal numbers
-    processedText = processedText.replaceAll("""(\d)\.(\d)""", "$1\u0000$2")
-
-    // Split on sentence boundaries
-    val sentences = sentenceEndPattern
-      .split(processedText)
-      .map(_.replace('\u0000', '.').trim)
-      .filter(_.nonEmpty)
-
-    if (sentences.isEmpty) {
-      Seq(text.trim)
-    } else {
-      sentences.toSeq
-    }
-  }
+  private def splitIntoSentences(text: String): Seq[SentenceChunker.Sentence] =
+    SentenceChunker().splitIntoSentences(text)
 
   /**
    * Get embeddings for sentences, batching requests.
    */
-  private def getEmbeddings(sentences: Seq[String]): Seq[Seq[Double]] =
+  private def getEmbeddings(sentences: Seq[String]): org.llm4s.types.Result[Seq[Seq[Double]]] =
     sentences
       .grouped(batchSize)
-      .flatMap { batch =>
-        val request = EmbeddingRequest(batch, modelConfig)
-        embeddingClient.embed(request) match {
-          case Right(response) => response.embeddings
-          case Left(_)         => Seq.fill(batch.size)(Seq.empty[Double])
-        }
+      .foldLeft[org.llm4s.types.Result[Vector[Seq[Double]]]](Right(Vector.empty)) { (acc, batch) =>
+        acc.flatMap(done => embeddingClient.embed(EmbeddingRequest(batch, modelConfig)).map(done ++ _.embeddings))
       }
-      .toSeq
 
   /**
    * Find split points based on similarity drops.
@@ -196,12 +144,18 @@ class SemanticChunker(
    * Group sentences into chunks based on split points.
    */
   private def groupSentencesIntoChunks(
-    sentences: Seq[String],
+    sentences: Seq[SentenceChunker.Sentence],
     splitPoints: Set[Int],
     config: ChunkingConfig
-  ): Seq[String] = {
-    val chunks       = new scala.collection.mutable.ArrayBuffer[String]()
+  ): Seq[Part] = {
+    val chunks       = new scala.collection.mutable.ArrayBuffer[Part]()
     var currentChunk = new StringBuilder()
+    var start        = 0
+    var end          = 0
+    def emit(): Unit = {
+      chunks += Part(currentChunk.toString, start, end)
+      currentChunk = new StringBuilder()
+    }
 
     for ((sentence, idx) <- sentences.zipWithIndex) {
       val separator = if (currentChunk.isEmpty) "" else " "
@@ -209,35 +163,35 @@ class SemanticChunker(
       // Check if this is a split point
       if (splitPoints.contains(idx) && currentChunk.nonEmpty) {
         // Check if current chunk meets minimum size
-        if (currentChunk.length >= config.minChunkSize) {
-          chunks += currentChunk.toString
-          currentChunk = new StringBuilder()
-        }
+        if (currentChunk.length >= config.minChunkSize) emit()
       }
 
       // Check if adding this sentence would exceed max size
-      if (currentChunk.length + separator.length + sentence.length > config.maxSize && currentChunk.nonEmpty) {
-        chunks += currentChunk.toString
-        currentChunk = new StringBuilder()
+      if (currentChunk.length + separator.length + sentence.text.length > config.maxSize && currentChunk.nonEmpty) {
+        emit()
       }
 
-      // Add sentence to current chunk
-      if (currentChunk.nonEmpty) {
-        currentChunk.append(separator)
+      if (sentence.text.length > config.maxSize) {
+        // a sentence over maxSize is force-split wherever it comes (#3009)
+        val parts = forceChunkText(sentence.text, config.maxSize).map(_.shift(sentence.start))
+        chunks ++= parts.init
+        currentChunk = new StringBuilder(parts.last.text)
+        start = parts.last.start
+        end = parts.last.end
+      } else {
+        // Add sentence to current chunk
+        if (currentChunk.nonEmpty) currentChunk.append(" ")
+        else start = sentence.start
+        currentChunk.append(sentence.text)
+        end = sentence.end
       }
-      currentChunk.append(sentence)
 
       // Check if we've reached target size and this is a natural split point
-      if (currentChunk.length >= config.targetSize && splitPoints.contains(idx + 1)) {
-        chunks += currentChunk.toString
-        currentChunk = new StringBuilder()
-      }
+      if (currentChunk.length >= config.targetSize && splitPoints.contains(idx + 1)) emit()
     }
 
     // Add remaining content
-    if (currentChunk.nonEmpty) {
-      chunks += currentChunk.toString
-    }
+    if (currentChunk.nonEmpty) emit()
 
     chunks.toSeq
   }
@@ -245,30 +199,9 @@ class SemanticChunker(
   /**
    * Force split text into chunks.
    */
-  private def forceChunkText(text: String, maxSize: Int): Seq[String] = {
-    val words   = text.split("\\s+")
-    val chunks  = new scala.collection.mutable.ArrayBuffer[String]()
-    var current = new StringBuilder()
+  private def forceChunkText(text: String, maxSize: Int): Seq[Part] =
+    ForceSplit.parts(text, maxSize)
 
-    for (word <- words) {
-      val wordWithSpace = if (current.isEmpty) word else " " + word
-
-      if (current.length + wordWithSpace.length <= maxSize) {
-        current.append(wordWithSpace)
-      } else if (current.isEmpty) {
-        chunks += word
-      } else {
-        chunks += current.toString
-        current = new StringBuilder(word)
-      }
-    }
-
-    if (current.nonEmpty) {
-      chunks += current.toString
-    }
-
-    chunks.toSeq
-  }
 }
 
 object SemanticChunker {

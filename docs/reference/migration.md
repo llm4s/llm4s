@@ -131,6 +131,1542 @@ and [`CachedEmbeddingClient`'s key function takes the request](#cachedembeddingc
 From 0.7.0 to 1.0.0, [an error's `provider` is a `ProviderId`](#an-errors-provider-is-a-providerid-2936), the one
 source break, and three behaviour changes:
 [a cut-off answer ends `Truncated`, Anthropic's `max_tokens` default, and reported penalties](#a-cut-off-answer-ends-truncated-anthropics-max_tokens-default-and-reported-penalties-2933).
+After 1.0.0, [an `openai` section on api.openai.com uses the Responses API](#an-openai-section-on-apiopenaicom-uses-the-responses-api-2900),
+and, in the Experimental `llm4s-schema-derivation`,
+[an annotation that is not a constant string is a compile error](#an-annotation-that-is-not-a-constant-string-is-a-compile-error-2951);
+in the Beta `llm4s-bedrock`, [web-identity, assume-role and SSO credentials load](#bedrock-loads-web-identity-assume-role-and-sso-credentials-3127);
+[Anthropic sends every system message, and no default one](#anthropic-sends-every-system-message-and-no-default-one-3125);
+[Vertex AI prefers the configured credential file, and retries a refused token](#vertex-ai-prefers-the-configured-credential-file-and-retries-a-refused-token-3126);
+[openai-compatible reads replies and builds requests more strictly](#openai-compatible-reads-replies-and-builds-requests-more-strictly-3130-3131);
+[Z.ai sends a JSON schema as json_object and an instruction](#zai-sends-a-json-schema-as-json_object-and-an-instruction-3066);
+[Gemini sends its key in a header, asks for thought summaries and answers a call with no result](#gemini-sends-its-key-in-a-header-asks-for-thought-summaries-and-answers-a-call-with-no-result-3134-3220);
+[provider errors map alike, and Anthropic and Bedrock requests change](#provider-errors-map-alike-and-anthropic-and-bedrock-requests-change-3132-3133-3128-3129);
+in the secret-store, speech, image and Jev modules,
+[rotating keys, stale-on-error and a Vault token function](#secret-stores-rotating-keys-stale-on-error-a-vault-token-function-speech-image-and-jev-keys-rotate-3103-3104-3105-3107-3108);
+and, in the Beta `llm4s-image`, [image generation reports what the provider made, prices it, and sends working defaults](#image-generation-reports-what-the-provider-made-prices-it-and-sends-working-defaults-3150-3151-3152);
+and, in the same module, [the vision clients: an adapter over `LLMClient`, failed replies, sniffed media types and kept alpha](#vision-clients-an-adapter-over-llmclient-failed-replies-sniffed-media-types-and-kept-alpha-3147-3148-3149-3155);
+and, in `llm4s-agent`, [a tool's image on a text-only provider and the oldest media evicted first](#agent-media-a-tools-image-on-a-text-only-provider-the-oldest-media-evicted-first-3141-3142).
+
+## An `openai` section on api.openai.com uses the Responses API (#2900)
+
+**Who is affected:** a client of provider `openai` whose base URL is OpenAI's default (`https://api.openai.com/v1`),
+with no `api` set, and a model the model registry lists for `/v1/responses` or does not know: `gpt-4o` and
+`gpt-4o-mini` (and the snapshots `gpt-4o-2024-08-06`, `gpt-4o-2024-11-20`, `gpt-4o-mini-2024-07-18`), `gpt-4.1`,
+most of the gpt-5 and later models the registry lists (`gpt-5`, `gpt-5-mini`, `gpt-5.1`, `gpt-5.6-luna`,
+`gpt-5.6-terra`, `gpt-6-luna`, `gpt-6.1-terra`, ...), `o3`, and a model newer than the bundled data. A fine-tune with
+no `ft:` entry in the registry follows its base model; one with an `ft:` entry follows that entry, and today those
+list no endpoints, so it stays on Chat Completions. The INFO line logged when a client is built says what it chose
+(below). OpenAI served the named models on the Responses API on 2026-11-26; llm4s's own patch to the bundled data lists `/v1/responses` for the `gpt-4o` ones, which LiteLLM does
+not. That covers a section in `application.conf`, an `OpenAIConfig` built in code, the Java builder
+(`Llm4s.openAi()`), the Kotlin DSL (`openAi { }`), the Spring Boot starter (the flat `llm4s.provider=openai` or a
+section `llm4s.providers.<name>.provider=openai`) and the Quarkus extension (a section only). Such a client now calls
+OpenAI's Responses API (`/v1/responses`) instead of Chat Completions; OpenAI's pro, codex and deep-research models,
+which it serves only there, go to it wherever the base URL points.
+
+**Not affected:** a model the registry knows but does not list for `/v1/responses` (`gpt-4-turbo`, `gpt-4`,
+`gpt-3.5-turbo`, `o1`, `o3-mini`, `o4-mini`, `gpt-4o-2024-05-13`, the dated audio-preview snapshots such as
+`gpt-4o-audio-preview-2024-12-17`, the `gpt-audio` family, the search models, `gpt-5.5-cyber`,
+`gpt-5.5-cyber-preview`, `gpt-6-rosalind`), a fine-tune the registry's `ft:`
+entry covers (`ft:gpt-4o-mini-2024-07-18:...`: those entries list no endpoints), another base URL (a proxy, a
+gateway, OpenAI's regional hosts), Requesty, OpenRouter and Azure OpenAI. These stay on Chat Completions and send
+what 1.0.x sent. The `gpt-audio` and search models were refused on the Responses API on 2026-11-26; `o1`,
+`o3-mini`, `o4-mini`, `gpt-4-turbo` and `gpt-3.5-turbo` could not be called then, so they follow the data,
+unverified. The one exception to another base URL: a responses-only model (`mode: responses` in the registry: the
+pro, codex and deep-research models such as `o3-pro`, `gpt-5-pro`, `gpt-5-codex`, `o3-deep-research`) uses the
+Responses API behind a gateway or proxy too, with or without an `openai/` prefix, because Chat Completions cannot
+serve it at OpenAI; a gateway that bridges Chat Completions for it needs `api = "chat-completions"` on the section.
+A model id the registry does
+not hold, such as the undated alias `gpt-4o-audio-preview` or a snapshot newer than the bundled data, is unknown to
+it and uses the Responses API on api.openai.com; if that model is served on Chat Completions only, set
+`api = "chat-completions"` on its section (or add it to a model registry of your own). [Which API a section uses](../guide/providers#which-api-a-section-uses) has
+the rules, and how to move one of these models to the Responses API (`api = "responses"`, or a model registry of
+your own that lists `/v1/responses` for it).
+
+**What changes for an affected client:**
+
+- The request is a Responses API request (`input` items, `max_output_tokens`, `reasoning.effort` when an effort is asked, `store: false`),
+  and the exchange log records it and its reply; the log's format does not change.
+- A reasoning model calling tools is sent the effort you asked for. On Chat Completions a request with tools to a
+  GPT 5.6, 6 or 6.1 model is sent `reasoning_effort: none` (in 1.0.x only `gpt-6-luna` got that; the others failed,
+  see [#2940](https://github.com/llm4s/llm4s/issues/2940)). On the Responses API the configured effort is sent, and
+  with none configured the field is left out, so the model's own default effort applies. So these models now reason
+  with tools: reasoning tokens are used, billed and
+  reported (`TokenUsage.thinkingTokens`), and they count against `maxTokens` (sent as `max_output_tokens`, which
+  includes reasoning), so a small limit can cut the answer short. Replies take longer, which matters for request
+  timeouts. Choose with `withReasoning(ReasoningEffort.Low)` (or another level) or `withThinking(Thinking.Off)`.
+- The stored opaque reasoning blocks count towards the context window's token estimate (`ConversationTokenCounter`,
+  about a quarter of their length), so context pruning starts earlier on a long thread.
+- `presencePenalty` and `frequencyPenalty` are not sent, and are reported as `RequestAdjustment.Dropped`. A
+  `maxTokens` below 16 is sent as 16 and reported as `RequestAdjustment.Adjusted`.
+- A reasoning model's reasoning is kept on the thread: each reasoning item is stored on the assistant message as an
+  encrypted opaque thinking block and sent back on later requests to the same model. Stored threads and checkpoints
+  grow by one such item per reasoning turn. `keepReasoning = false` on the section (`withKeepReasoning(false)` in
+  code) turns it off; when OpenAI answers a request with an error refusing a stored item, the error says so and
+  names that setting
+  ([Reasoning kept across a thread](../guide/providers#reasoning-kept-across-a-thread)).
+- `Completion.id` and each streamed chunk's `id` are the response id (`resp_...`), not `chatcmpl-...`.
+- A reply that fails with an error code is reported by what the code means: `rate_limit_exceeded` as a
+  `RateLimitError`, a code for a request that can never succeed (`invalid_prompt`, the image codes) as a
+  `ValidationError`, a policy refusal (`bio_policy`, ...) as a `ContentFilteredError`, any other as a `ServiceError`
+  502 ([the list](../guide/providers#what-differs-on-the-responses-api)).
+
+**To see which API a client chose,** look for the INFO line logged when it is built:
+`OpenAI client for model <model> uses <responses|chat-completions>: <reason>`, for example
+`OpenAI client for model gpt-4.1 uses responses: the model registry lists gpt-4.1 for /v1/responses`.
+
+**A model registry of your own** (`llm4s.modelRegistry.filePath`, `.url` or `.resourcePath`) replaces the bundled
+catalogue, llm4s's patches included, so routing follows your entries: a model your registry lists for
+`/v1/responses` (in `supported_endpoints`) or marks `mode: responses` uses the Responses API, one it lists without
+it stays on Chat Completions, and a model your registry omits is unknown, so it uses the Responses API on
+api.openai.com and Chat Completions on any other base URL
+([Model Metadata](model-metadata#endpoints-and-the-openai-api)).
+
+**To keep 1.0.x behaviour,** set `api` to `chat-completions`; the request is then what 1.0.x sent. The value is
+exactly `chat-completions` or `responses`; any other fails the load.
+
+| Entry point | The line |
+|---|---|
+| HOCON section (`application.conf`) | `api = "chat-completions"` in `llm4s.providers.<name> { ... }` |
+| `OpenAIConfig` in code | `config.withApi(OpenAIApi.ChatCompletions)` |
+| Java builder | `Llm4s.openAi().api("chat-completions")` |
+| Kotlin DSL | `api = "chat-completions"` in the `openAi { }` block |
+| Spring Boot, flat keys | `llm4s.api=chat-completions` |
+| Spring Boot, named section | `llm4s.providers.<name>.api=chat-completions` |
+| Quarkus, named section | `llm4s.providers.<name>.api=chat-completions` |
+
+Once any `llm4s.providers.*` property is set, Spring ignores the flat keys, so a named-section application sets `api`
+in the section.
+
+**Positional patterns.** `OpenAIConfig` gained `api`, `reasoningSummary` and `keepReasoning` (11 fields to 14), and
+`ModelMetadata` gained `supportedEndpoints` (8 to 9). Both are growth-safe classes, built with `apply` and `with*`
+setters, so a field gained is not a break of the 1.x promise
+([Compatibility policy](compatibility-policy#what-the-promise-covers)), but a pattern that binds their fields by
+position no longer compiles: `case OpenAIConfig(_, model, _, _, _, _, _, _, _, _, _) =>` needs three more `_`.
+Read the fields by name (`config.model`), or let Scalafix add them, from code still compiling against 1.0.x:
+
+```bash
+sbt "scalafixAll dependency:Llm4sMigrateFrom_1_0@org.llm4s::llm4s-scalafix:<the new version>"
+```
+
+## An annotation that is not a constant string is a compile error (#2951)
+
+In `llm4s-schema-derivation` (Experimental), `@description`, `@toolName` and `@upickle.implicits.key` now accept any
+constant string: a literal, a `final val` or `inline val` declared without a type, a `+` of such constants, or an
+`s"..."` interpolation whose arguments are all such constants. Before, only a single literal was read and anything else
+was silently ignored, so the field was described by its name. An argument that is still not a constant (a `def`, a
+`val` that is not `final`, a `final val` with a declared type, an `f"..."` interpolation) now fails to compile where
+the `SchemaOf`, `PartialOf` or tool is derived, with a message naming the field. Make the value a constant
+(`final val Limit = 750`, without `: Int`), or write the text out.
+
+## Vertex AI prefers the configured credential file, and retries a refused token (#3126)
+
+`llm4s-gemini` is frozen, and no signature changed. How a `vertexai` client authenticates changes:
+
+| Before (1.0.0) | After |
+|---|---|
+| `GOOGLE_ACCESS_TOKEN` in the environment was used even when the section set `apiKey` (a credential file), and cached for the life of the process | A configured file always wins. The variable is used only when the section sets no file, before `GOOGLE_APPLICATION_CREDENTIALS`, and read again every five minutes. A deployment that relied on the variable overriding the file now authenticates as the file's principal: remove `apiKey` from the section to keep using the token |
+| A credential file missing `refresh_token`, `private_key` or another field threw `NoSuchElementException` out of `complete` and `validate()` | An `AuthenticationError` naming the field |
+| A token Vertex AI refused with a 401 kept failing until it expired | The token is dropped and the call retried once with a fresh one |
+| An `authorized_user` file's `quota_project_id` was ignored | It is sent as `x-goog-user-project` |
+| `location = "global"` called `global-aiplatform.googleapis.com`, which does not exist | It calls `aiplatform.googleapis.com` |
+
+## Speech: one input decoder, 16-bit preprocessing, CLI exit codes and timeouts, refused options (#3143, #3144, #3145, #3146)
+
+`llm4s-speech` is Beta. No signature is removed; behaviour changes:
+
+| Before | After |
+|---|---|
+| Vosk fed a `FileAudio` raw, header included; Whisper, OpenAI and Azure sent `BytesAudio` as if it were WAV | Every engine decodes input the same way: RIFF bytes are WAV, other bytes raw 16-bit PCM at the declared format. Vosk and Azure get 16 kHz mono; Azure is sent `samplerate=16000` always, and refuses a non-WAV file and audio over 60 s |
+| `AudioInputExtractors` reported every file as 44.1 kHz stereo, header bytes included | The header is parsed; a file that is not WAV is a `Left` |
+| `readWavFile` assumed a 44-byte integer header | Chunks are walked; float and 8/24/32-bit data is converted to 16-bit (`meta.bitDepth` is 16) |
+| `toMono` and `trimSilence` misread or threw on non-16-bit audio | A `ValidationError` |
+| Tacotron2 ignored the exit code, kept its temp file and took text as `--text <text>` | A non-zero exit is an error; the temp file is deleted; values are `--flag=value`. Your Tacotron2 wrapper must accept that form (argparse does). Whisper's `--language` and `--initial_prompt` are passed the same way |
+| CLI runs had no timeout | `Tacotron2TextToSpeech(command, timeout)` (10 min) and `WhisperSpeechToText(..., timeout)` (30 min) |
+| A missing Whisper CLI or Vosk model was a `ProcessingError`; `isAvailable` was always `true` | `STTError.EngineNotAvailable`; `isAvailable` checks the CLI or the model directory |
+| Unsupported options were dropped | A `ValidationError` naming the option (see the speech guide's *Options by backend*); `STTOptions` are validated (a non-BCP 47 language is refused) |
+| A confidence threshold no word passed returned every word | No words: an empty transcription error. Vosk reports `language = None` |
+
+## Secret stores: rotating keys, stale-on-error, a Vault token function; speech, image and Jev keys rotate (#3103, #3104, #3105, #3107, #3108)
+
+`llm4s-secrets-vault` and `llm4s-secrets-aws` are Experimental, and `llm4s-speech`, `llm4s-image` and `llm4s-jev`
+are Beta. Each config gains a field, which breaks code that pattern-matches it positionally or calls its constructor
+by position past the old last parameter; code that uses named arguments and the `with*` setters is unaffected.
+
+| Before | After |
+|---|---|
+| `VaultSettings` and `AwsSecretsManagerSettings` had ten and nine fields | `VaultSettings` adds `tokenSource` (`withToken(() => Result[Secret])`) and `staleOnError`; `AwsSecretsManagerSettings` adds `staleOnError` (`withStaleOnError(maxAge)`, off by default) |
+| The secret-store providers had no way to drop a cached key | `invalidate()` on both; call it when the vendor rejects the key |
+| `TTSConfig`, `STTConfig`, the image generation and vision configs and `JevConfig` read `apiKey` once | Each adds `apiKeyProvider: Option[ApiKeyProvider] = None` (last), `withApiKeyProvider` and `currentApiKey()`; the clients ask it on every request. `llm4s.speech.<provider>.apiKeyFile` and `llm4s.jev.apiKeyFile` are read again when the file changes |
+| Each key a secret store, a key file or an `EmbeddingProviderConfig`'s provider read was registered for redaction for good | Each is registered as a rotating token: a replaced key stays registered for an hour, then is forgotten |
+| AWS throttling (`ThrottlingException`, HTTP 400) was a `ServiceError(400)` | A retryable `RateLimitError` |
+| A throwing AWS credentials function failed with "could not be obtained" | The message names the exception's class |
+| A Vault 404 said only "no secret"; a 3xx was a bare `ServiceError` | The 404 carries Vault's `errors` and `warnings` and a hint for a KV version mismatch or an address ending in `/v1`; the 3xx names the redirect's host |
+| A region outside `aws`, `aws-cn` and `aws-us-gov` got an `amazonaws.com` endpoint that does not exist | `eusc-`, `us-iso-`, `us-isob-`, `us-isof-` and `eu-isoe-` regions get their partition's domain |
+
+Build expiring credentials (an STS session token, a Vault login token) with `Secret.token`, not `Secret(...)`, which
+keeps every value registered for the life of the process.
+
+## Agent media: a tool's image on a text-only provider, the oldest media evicted first (#3141, #3142)
+
+`llm4s-agent` is frozen; no signature is removed or changed (#3153 only adds overloads). Behaviour changes:
+
+| Before | After |
+|---|---|
+| A tool that returned an image on OpenAI, Azure, OpenAI-compatible, Gemini, Vertex AI, Ollama or watsonx failed every later model call of its thread, and `recover` | The model call is made again with the tool's media in a user turn after the tool results; the stored thread is unchanged |
+| Past the thread's 20 MiB of inline media, the incoming message's media was replaced | The oldest media in the thread is replaced first, with a WARN; an output block that retracts the turn does not restore it |
+
+## Anthropic sends every system message, and no default one (#3125)
+
+`llm4s-anthropic` is frozen, and no signature changed. The request it builds changes in four ways:
+
+| Before (1.0.0) | After |
+|---|---|
+| Of several `SystemMessage`s only the last was sent, so a `HistoryCompressor` digest replaced the agent's own prompt | Each is sent, in order, as its own system text block; the JSON instruction of a `responseFormat` is appended once, to the last, and a cached system prompt's breakpoint goes on the last |
+| A conversation with no `SystemMessage` was sent `You are Claude, a helpful AI assistant.` | No system prompt is sent, as on Bedrock. Add `SystemMessage("You are Claude, a helpful AI assistant.")` to keep the old behaviour |
+| A `reasoning` level's budget, or a `Budget(n)` under the default `max_tokens`, could take all but one token of `max_tokens`, leaving the answer empty | It is capped at half of `max_tokens`, reported `Adjusted` on `Completion.adjustments`. Set `maxTokens` and `Thinking.Budget(n)` together to give thinking more |
+| Thinking with `maxTokens` of 1024 or less was sent and refused by Anthropic (400); a conversation of system messages alone threw `IllegalStateException` | Both return a `ValidationError` before anything is sent |
+
+## Bedrock loads web-identity, assume-role and SSO credentials (#3127)
+
+`llm4s-bedrock` is Beta. It now brings the AWS SDK's `sts`, `sso` and `ssooidc` modules. The SDK loads three
+credential sources through them reflectively, and skipped each one silently while they were missing, unless another
+dependency (such as `llm4s-rag`) brought `sts` in.
+
+| Before (1.0.0) | After |
+|---|---|
+| On EKS with IRSA (`AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_ROLE_ARN`) the default chain skipped web identity and could use the node's instance role | The pod's service-account role is used. Grant it `bedrock:InvokeModel` (and `InvokeModelWithResponseStream`) if the node role had it instead |
+| A `profile` with `role_arn` or SSO settings failed at the first call | It authenticates as that role or SSO user |
+| `close()` left the profile or default credentials provider open | `close()` closes it |
+
+## openai-compatible reads replies and builds requests more strictly (#3130, #3131)
+
+`llm4s-openai-compatible` is frozen, and no signature changed.
+
+| Before (1.0.0) | After |
+|---|---|
+| A reply that ended with `finish_reason: "error"` was a successful `Completion` from `complete` (a stream already failed) | A `ServiceError(502)`, retried, on both paths |
+| Mistral's `model_length` finished `Other("model_length")` | `Length`, so an agent run ends `Truncated` and a cut tool call is not run |
+| `cachedTokens` was never set, so `estimatedCost` billed cached prompt tokens at the full rate | It is read from `prompt_tokens_details.cached_tokens` (OpenRouter, xAI, Groq, vLLM) or DeepSeek's `prompt_cache_hit_tokens` |
+| A streamed tool call with no `id` was dropped, and the reply looked like an empty answer | It gets the id `call_<index>` |
+| A `usage` object without `prompt_tokens` or `completion_tokens` failed `complete` | The usage is dropped and the answer returned |
+| Z.ai kept only the first text part of an array `content` | Every text part, joined |
+| A `reasoning` OpenRouter (for a model that is neither Claude nor o-series), xAI or Z.ai did not send was not reported | It is reported `Dropped` on `Completion.adjustments` |
+| OpenRouter sent `xhigh` and `max` as written to an o-series model, and took any id containing `o1` for one | The nearest of `low`, `medium` and `high`, reported `Adjusted`; o-series is matched by name segment |
+| A config with an `apiKey` and an `Authorization` header (any case) sent both | It fails with a `ConfigurationError` naming `headers`; remove one |
+| A static key over plain `http` to a host that is not loopback was sent silently | It is still sent, with a warning logged when the client is built |
+
+## Z.ai sends a JSON schema as json_object and an instruction (#3066)
+
+`llm4s-openai-compatible` is frozen, and no signature changed. `OpenAICompatibleDialect` gains a concrete
+`addResponseFormat(body, model, format)`, which a dialect of your own need not override.
+
+| Before (1.0.0) | After |
+|---|---|
+| Z.ai was sent `ResponseFormat.JsonSchema` as `response_format` `json_schema`, which it ignores: the reply came back in prose, unreported | `json_object`, with the schema appended to the first system message (or a new one), reported `Adjusted` on `Completion.adjustments` |
+| A dialect whose `encodeResponseFormat` returned `None` dropped the format unreported | It is reported `Dropped` |
+| The catalog's `zai/` entries said nothing of effort and `glm-5.3` took `json_schema` | Every `zai/` entry has `supports_response_schema: false` and its family's reasoning levels and thinking-off |
+
+A Z.ai request with `ResponseFormat.JsonSchema` now carries one more system message, or a longer one: count it
+toward the prompt. Nothing on Z.ai's side enforces the schema, so keep validating the reply, as `completeStructured`
+does.
+
+## Gemini sends its key in a header, asks for thought summaries and answers a call with no result (#3134, #3220)
+
+`llm4s-gemini` is frozen, and no signature changed; `VertexAIConfig` gains `baseUrl`, `withBaseUrl` and
+`effectiveBaseUrl`, and keeps its 1.0 `apply` as an overload.
+
+| Before (1.0.0) | After |
+|---|---|
+| The Gemini API key went in the URL (`?key=`), so it reached proxy and HTTP-client logs | It goes in the `x-goog-api-key` header. A proxy or gateway that read `key` from the query string must read the header |
+| A request that thinks never asked for thought summaries | `thinkingConfig.includeThoughts` is `true` whenever `thinking` or `reasoning` is set and thinking is not off, so summaries arrive as thinking (billed as thinking tokens, as before) |
+| `toolUsePromptTokenCount` (Google Search grounding) was not counted | It is added to `promptTokens`, and to the cost estimate |
+| A model named `models/gemini-...` called `.../models/models/...` | The prefix is dropped from the URL |
+| Vertex AI's endpoint was always the regional one | A section's `baseUrl` (`https`, or `http` to loopback) replaces it |
+| A function call with no result in the turn after it was sent with no response | It still goes back unchanged, signature and all, and the next user turn carries a `functionResponse` for it with `{"error": "no result was recorded for this call"}` (logged). A call that ends the conversation gets none |
+
+## Provider errors map alike, and Anthropic and Bedrock requests change (#3132, #3133, #3128, #3129)
+
+`llm4s-anthropic` and `llm4s-gemini` are frozen, and no signature changed; `AnthropicConfig` gains `headers` and
+`withHeaders`. `llm4s-bedrock` is Beta. A few failures now map to the error type the other backends give them
+(#3132):
+
+| Before (1.0.0) | After |
+|---|---|
+| Anthropic: a non-streamed 403 was a `ServiceError(403)` | An `AuthenticationError` (code `403`), as a streamed `permission_error` already was |
+| Anthropic: a `ModelNotFoundError` did not name the model | It names the configured model, as Gemini, Vertex AI and openai-compatible do |
+| Bedrock: `ServiceQuotaExceededException` was a retried `RateLimitError` | A `ServiceError` with its status (400), not retried: a hard quota does not lift by waiting |
+| Bedrock: `ResourceNotFoundException` was a `ServiceError(404)`, and "The provided model identifier is invalid" a `ValidationError` | A `ModelNotFoundError` naming the model |
+| Bedrock: `ModelTimeoutException` was a `ServiceError(408)` | A `TimeoutError` |
+| Bedrock: `ThrottlingException` was a `RateLimitError` with no message, status or request id | It carries the service's message, the 429 and the request id; every mapped error carries the request id |
+| Gemini: an expired API key was a `ValidationError` | An `AuthenticationError`, by the body's `API_KEY_INVALID` reason |
+| Gemini and Vertex AI: a 429's `RetryInfo.retryDelay` was ignored | It is the `RateLimitError`'s `retryAfter` when no `Retry-After` header is sent, so `ReliableClient` waits that long |
+
+Anthropic requests (#3133):
+
+| Before (1.0.0) | After |
+|---|---|
+| With no `timeouts.stream`, a stream was cut after the SDK's 10-minute call timeout | A stream has no overall limit unless `timeouts.stream` sets one; the SDK's 10-minute idle limit between two events still applies |
+| `pause_turn` (a long web-search turn the service paused) finished `Other("pause_turn")`, so an agent run ended `Completed` with partial text | It finishes `Length`, so the run ends `Truncated`. The paused turn is not continued |
+| `ResponseFormat.JsonSchema` was only an instruction in the system prompt | To Opus 4.1+, Sonnet and Haiku 4.5+ and the Claude 5 models it goes as `output_config.format`, which Anthropic enforces, with `additionalProperties: false` on each object and the numeric, length and array bounds removed (reported `Adjusted`). Other models, and `ResponseFormat.Json`, keep the instruction, now reported `Adjusted` |
+| The section's `headers` were ignored | They are sent on every request; one named `x-api-key` or `Authorization` fails the config |
+| A stream's `Completion.model` was the configured model | It is the model `message_start` names, as `complete` reports the reply's |
+
+Bedrock requests (#3128, #3129):
+
+| Before (1.0.0) | After |
+|---|---|
+| A call with no tools over a history with tool calls sent `toolUse` and `toolResult` blocks, which Converse rejects | The calls and results go as text |
+| `temperature` and `topP` were both sent to Claude | For a Claude id `topP` is dropped beside a `temperature`, reported `Dropped`, as `llm4s-anthropic` does |
+| `responseFormat` was ignored, unreported | The schema goes as a system-prompt instruction, reported `Adjusted`; nothing enforces it |
+| `reasoning` and `thinking` were reported `Dropped` for every model | A Claude model that thinks gets `thinking` (a budget fitted below `maxTokens`, or adaptive) and `output_config.effort` in `additionalModelRequestFields`, following `llm4s-anthropic`'s rules: `maxTokens` is set when you set none, and `temperature` and `topP` are dropped. Other models still report them `Dropped` |
+| A listener that threw left the ConverseStream running | The request is cancelled and the call returns an error |
+
+## GraphRAG is refused in every mode on a `RAG` with a `SearchIndex` (#2964)
+
+`llm4s-rag` is Beta, and no signature changed. On a `RAG` built with `.withSearchIndex(...)`, `queryWithGraphRAG`
+and `queryWithGraphRAGMode` in Global and Local mode now return a `ConfigurationError`, as Hybrid mode and plain
+`query` already did, before the router or the model is called. They answered from the whole graph and every
+community summary, with no principal or collection, so any caller could read what the permission API would hide.
+GraphRAG has no permission-filtered form yet: on a permission-aware `RAG`, answer with
+`queryWithPermissionsAndAnswer`, or run a separate `GraphRAG` over a graph store that holds only what every caller
+of it may read.
+
+## GraphRAG no longer writes community nodes into your graph store (#2965)
+
+`llm4s-rag` is Beta, and no signature changed. `GraphRAG` only reads its `GraphStore` now. It used to write a
+`community:<id>` node labelled `Community` per community, with a `CONTAINS` edge to each member, during the first
+query, after deleting every node whose id started with `community:` or whose label was `Community`, so a query
+could delete your own `Community` nodes and their edges. Every other reader of the store (`GraphQAPipeline`,
+`GraphQueryExecutor`, `GraphQueryTool`) saw the synthetic nodes and edges. Communities and their summaries are now
+held by the `GraphRAG` instance, built once even when several first queries arrive together, and every node in the
+store is treated as your data, whatever its label or id.
+
+A store that an earlier version queried still holds those artefacts, and GraphRAG now reads them as ordinary nodes.
+Delete them once: the nodes whose id starts with `community:`, whose label is `Community` and which carry the
+`communityId`, `level`, `summary` and `edgeCount` properties GraphRAG wrote (`deleteNode` removes their edges).
+Summaries are recomputed per `GraphRAG` instance; storing them outside the graph is tracked in
+[#2981](https://github.com/llm4s/llm4s/issues/2981).
+
+## `KnowledgeGraphGenerator.extract` takes a `DocumentSource` and namespaces node ids (#2966, #2963)
+
+`llm4s-knowledgegraph` is Experimental. The model's node ids are arbitrary (usually `1`, `2`, ...), and
+`KnowledgeGraphGenerator.extract` wrote them to the store unchanged, so a second document on the same store replaced
+the first one's nodes while keeping its edges: "Alice WORKS_FOR Acme" from one document and "Bob" and "Paris" from the
+next became "Bob WORKS_FOR Paris".
+
+| Before (1.0.0) | After |
+|---|---|
+| `generator.extract(text)` | `generator.extract(text, DocumentSource("doc-1"))`; the stored and returned ids are `doc-1__1`, `doc-1__2`, ..., as `MultiDocumentGraphBuilder` already namespaces them |
+| `extract(text, entityTypes, relationTypes)` | `extract(text, source, entityTypes, relationTypes)` |
+| `new KnowledgeGraphGenerator(llmClient)`, which wrote into a private in-memory store | `new FreeFormExtractor(llmClient).extract(text)`, which returns the `Graph` and stores nothing |
+| A failed node write still let every edge write run | No edge is written once a node write has failed |
+| `MultiDocumentGraphBuilder.extractDocuments` accepted blank or repeated source ids, cross-wiring those documents' entities | It returns a `ValidationError` before any extraction when a source id is blank, repeated, or already a source of `existingGraph`; `extractDocument` refuses a blank id |
+
+To re-extract a document into a graph built earlier, build from a `SourceTrackedGraph` without that document, or give
+the new version its own source id.
+
+## `Neo4jGraphStore` reserves `llm4s_` keys, round-trips properties, and `executeRead` returns `ujson` values (#2969)
+
+`llm4s-knowledgegraph-neo4j` is Experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| A property named `llm4s_id` or `llm4s_label` replaced the node's id or label | A property key starting with `llm4s_` is a `Left` from `upsertNode` and `upsertEdge` |
+| Every number was stored as a float, so a property filter matched `"42.0"` but not `"42"` | Whole numbers are stored as integers: `"42"` matches, as in the in-memory and JSON stores, and `"42.0"` does not |
+| `ujson.Null` was dropped, and arrays and objects were stored and read back as their `toString` | They read back as written: primitive arrays as Neo4j lists, the rest as JSON in `llm4s_json` |
+| `executeRead` returned `List[Map[String, String]]` of driver `toString` output (`"\"Alice\""`, `node<5>`) | It returns `List[Map[String, ujson.Value]]`: `ujson.Str("Alice")`, and a node as an object with `id`, `label` and `properties` |
+
+Read a string column with `row("name").str` instead of stripping quotes. Values written before this release keep
+their stored form: numbers stored as floats still match only `"42.0"` until rewritten, and an array or object stored
+as text reads back as a `ujson.Str`. Re-upsert those nodes to store them in the new form.
+
+## `JsonGraphStore.save` validates and updates the store; writes are atomic (#2968)
+
+`llm4s-knowledgegraph` is Experimental, and no signature changed.
+
+| Before (1.0.0) | After |
+|---|---|
+| `save(graph)` wrote the file but not the store's cache, so the next write rewrote the file from the old graph and `graph` was lost | `save` replaces what the store serves, and later writes build on it |
+| `save` wrote a graph with an edge to a missing node, which every later `load` refused | `save` returns that `Left` and writes nothing |
+| Each write truncated the file in place, so a crash or a full disk could leave it empty or cut off | Each write goes to a temporary file beside it, moved over it; the directory must be writable |
+| `load()` re-read the file but the store kept serving its cache | `load()` refreshes what the store serves |
+| A read of a missing file created it | It reads as an empty graph, and the first write creates the file |
+
+## Graph stores share one contract: Neo4j relationship types, self-loops, ordering and schema (#2970)
+
+`llm4s-knowledgegraph` and `llm4s-knowledgegraph-neo4j` are Experimental. The in-memory, JSON and Neo4j stores now
+pass one contract suite, and `GraphStore`'s Scaladoc states the behaviour.
+
+| Before (1.0.0) | After |
+|---|---|
+| `Neo4jGraphStore` refused a relationship type outside `[A-Za-z0-9_]+` (`"WORKS FOR"`, `"works-for"`, non-ASCII), and `"3D_PRINTS"` failed as a Cypher syntax error | Any non-empty type without a backslash is written, backtick-quoted; `deleteEdge` takes any type and is a `Right` |
+| A Neo4j property filter refused a key outside `[A-Za-z0-9_]+`, such as `first-name` | Any key a node is written with can be filtered on |
+| `getNeighbors(_, Both)` on Neo4j dropped self-loops | Every store returns a self-loop, once, in every direction |
+| `traverse` ordered a level by id on Neo4j and by insertion order elsewhere | Every store orders by depth, then by node id within a depth |
+| `stats().averageDegree` on Neo4j counted relationships to nodes outside the store; `densestNodeId` broke ties arbitrarily | `averageDegree` is `2 * edgeCount / nodeCount`; ties go to the smallest id |
+| A `GraphFilter` with `propertyKey` but no `propertyValue` (or the reverse) was ignored | It is a `Left` from `query` |
+| A failure to create the Neo4j uniqueness constraint was a logged warning, and the factory still returned the store | The factories create the constraint and an index on `llm4s_label`, and return a `Left` (closing a driver they opened) when they cannot. The constructor no longer calls the server |
+
+`Neo4jGraphStore` is `AutoCloseable`, and `Neo4jGraphStore.Config` gains `connectionTimeout: FiniteDuration`
+(default 30 seconds), so a positional pattern on `Config` needs one more field. A user without schema rights now
+gets a `Left`: have an administrator create `llm4s_id_unique` and `llm4s_label_index` (the statements are in
+`Neo4jGraphStore`'s Scaladoc); the factories then find them and succeed. Code that relied on traversal order within a
+level should sort by its own key.
+
+## Graph stores refuse an empty or whitespace-only relationship type (#3334)
+
+`llm4s-knowledgegraph` and `llm4s-knowledgegraph-neo4j` are Experimental, and no signature changed.
+
+| Before (1.0.0) | After |
+|---|---|
+| `InMemoryGraphStore` and `JsonGraphStore` stored an edge with `relationship = ""` (or `" "`); `Neo4jGraphStore` refused `""` and stored `" "` | Every store's `upsertEdge` refuses an empty or whitespace-only type with a `Left`, and writes nothing |
+| `GraphFilter(relationshipType = Some(""))` matched the stored blank edges, or none on Neo4j | `query` returns a `Left` for an empty or whitespace-only `relationshipType` |
+| `JsonGraphStore.save` wrote a graph with such an edge | It is a `Left`, and the file is unchanged |
+| The extractors passed a model's blank `relationship` through, so `KnowledgeGraphGenerator.extract` could store it | The edge is dropped with a WARN line, and the rest of the graph is kept |
+
+A JSON file that already holds a blank-typed edge still loads; give the edge a type (or delete it with `deleteEdge`,
+which takes any type) before saving the graph back. Code that wrote a blank type to mean "related, kind unknown"
+should name that kind, such as `"RELATED_TO"`.
+
+## `EntityLinker` merges transitively and keeps provenance; schema extraction enforces the schema (#2967, #2962, #2971)
+
+`llm4s-knowledgegraph` is Experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| After a model-confirmed merge, the kept node listed only its own documents and the rewritten edge had no sources | Every merge moves the removed node's sources to the node it merged into; an edge's sources are the union of every edge rewritten onto it |
+| Two edges rewritten onto one key kept only one edge's sources (#2962) | Their sources are unioned |
+| With three names for one entity, chained merges could bring a removed node back and split its edges | Confirmed pairs are grouped transitively and each group merges once |
+| Nodes with a blank `name` merged into one, a nameless node merged with a node named like its id, or with ids differing only in case, and a blank name was a disambiguation candidate for every node | A blank or missing name is no name: the node is keyed by its exact id, merges with nothing, and is never a candidate |
+| Every self-loop was deleted | Only a self-loop the merge created is dropped |
+| Edges differing only in properties stayed duplicated | One edge per (source, target, relationship), properties merged with the first edge's winning |
+| The canonical id was the smallest, so an incremental build could rename an existing node | `linkTracked(tracked, preferredIds)` keeps a preferred id; `MultiDocumentGraphBuilder` passes the existing graph's ids |
+| One malformed element in the model's `merges` discarded every merge | It is skipped with a warning; the others apply |
+| Strict mode (`allowOutOfSchema = false`) kept an edge whose endpoints broke its `sourceTypes`/`targetTypes` | It is dropped, and reported as before |
+| `PropertyDefinition.required` was only a prompt hint | A missing (or `null`) required property is a `missing_required_property` violation; strict mode drops the node and its edges |
+| `person` and `Person` stayed two labels | Labels and relationships are respelled as the schema spells them |
+| An edge to a dropped node vanished unreported | It is an `endpoint_missing` violation |
+| Empty `entityTypes` in strict mode dropped every node | Empty `entityTypes` or `relationshipTypes` admits anything, as empty `sourceTypes` does |
+| The builder only logged violations | `extractDocumentsWithValidation` returns a `GraphExtraction` with each document's `ValidationResult` |
+
+A disambiguation candidate now needs a non-blank `name` on both nodes. `ExtractionSchema.simple` matches its
+`properties` keys to type names ignoring case.
+
+## `EntityLinker` reports the property values a merge drops (#3335)
+
+`llm4s-knowledgegraph` is Experimental. When merged nodes disagree on a property, the canonical node's value still
+wins, and the merge is still logged at DEBUG. `linkTracked` (and so `MultiDocumentGraphBuilder`) now also appends a
+`PropertyConflict(canonicalId, key, keptValue, droppedValues)` per canonical node and key to
+`SourceTrackedGraph.propertyConflicts`, where `droppedValues` maps each merged node's id to the value it lost.
+Conflicts accumulate across links of one tracked graph.
+
+`SourceTrackedGraph` has a fifth field, `propertyConflicts` (default `Nil`), so constructing one with four arguments
+still compiles, but a four-binder pattern `case SourceTrackedGraph(g, s, n, e)` does not: add `_`, or read the
+fields by name. Two tracked graphs that differ only in their conflicts are no longer equal.
+
+## Graph queries: robust translation, bounded execution, and QA context the question picks (#2973, #2974, #2975)
+
+`llm4s-knowledgegraph` is Experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| A model reply of the wrong shape (`{"query": ...}`, `"node_id": {...}`, `"max_depth": "two"`) threw out of `translate` and `ask`; prose around the JSON was a `Left` | Every field is checked, so a wrong shape is a `Left`; the JSON object is found inside prose or a fence, a numeric id or `"2"` depth is accepted, and a `null` native-query explanation is empty |
+| The translator was given no node ids, so the model invented them | `translate(question, entities)` lists the resolved entities' ids; a composite step can name an earlier step's nodes as `$1`, `$2`, ... |
+| An unknown id gave an empty result that read "Found 0 neighbor(s)" | `GraphQueryResult.missingNodeIds` lists it, and the summary says "not found" |
+| A multi-hop `FindNeighbors` with a `relationshipType` traversed every relationship | Every depth follows only that type |
+| `FindNeighbors` results left out the start node | The start node comes first |
+| `FindPath` followed outgoing edges only, enumerated every simple path, and `from == to` was "1 path" | It returns at most `maxPaths` shortest paths, following edges either way by default (`direction`), and `from == to` is no path |
+| A depth, hop count or composite length from the model or the tool was unbounded | Clamped to `maxQueryDepth` (default 5); composites run at most `maxCompositeSteps` (8) |
+| `GraphEngine.traverseDFS` could miss a node within `maxDepth`; a negative distance returned the start node | It finds what `traverse` finds; a negative depth gives nothing; `traverse` and `traverseDFS` take a `direction` |
+| Every node with the guessed label was an entity, and a mention matched any substring of any property | Entities match by name (exact 1.0, other property 0.8, whole words 0.7), the label narrows, and the best `maxEntities` (10) are used |
+| Trimming could drop every edge of the hub the question named, and did not trim at all without ranking | Identified entities are kept first; nodes are trimmed either way; values are cut at `maxPropertyChars`, paths at `maxPaths`, and `maxContextTokens` bounds the whole context |
+| Betweenness threw on an edge to a node outside the result and doubled undirected scores; degree counted parallel edges | Edges to unknown nodes are ignored; betweenness is in [0, 1] (chain `a-b-c` gives `b = 1.0`); degree counts distinct neighbours |
+| An empty graph cost three model calls; a store failure building the entity prompt was dropped | An empty graph is answered without a call; the failure is the `Left` |
+
+`GraphQuery.FindPath` gains a `direction` field (default `Both`, where paths were directed before) and
+`GraphQueryResult` a `missingNodeIds` field, so positional patterns on them need one more field.
+
+## GraphRAG Hybrid shows its evidence; seeds match whole words (#2972)
+
+`llm4s-rag` is Beta. `GraphHybridSearchResult` gains `communities` (default empty); no other signature changed.
+
+| Before (1.0.0) | After |
+|---|---|
+| The Hybrid prompt held only `id score=... vector=... graph=...` lines and community summaries | It holds the retrieved passages (up to 10, each cut to 1,200 characters), the top 10 hits rendered with label, name and properties (each value cut to 300 characters) and the relationships between them, then the summaries |
+| Every Hybrid hit had the same `vectorScore`, the mean of all vector results, so `hybridVectorWeight` could not change the order | A hit's `vectorScore` is the best score of the vector results that name it in their metadata (`entityId`, `nodeId`, ...), share its provenance (`source`, `docId`, ...) or mention its name as whole words; 0 when none does |
+| Seeds matched any substring of the query (`the`, `is`), and a node scored once per property containing a word | Seeds match whole words of two or more characters outside a stopword list, and each query word counts once per field: 3 in the name, 2 in the id, 1 in any other property |
+| `route` found an entity in almost every question, so it almost never chose Global | It chooses Local only when a whole query word matches a node; a question naming none goes to Global, as do broad ones |
+| Local search sent 30 nodes and 40 edges in hash order, sometimes without the seed; `visitedNodeIds` was sorted by id | Nodes go seeds first, then by traversal depth, before the cut; edges nearest first. `visitedNodeIds` is in that order |
+| `GraphRAGAnswer.communityIds` was empty for Hybrid | It lists the communities Hybrid used, also in `GraphHybridSearchResult.communities` |
+| Nodes in no community of `minCommunitySize` were lumped together and summarised by the model as one community | The lump's summary lists them and says they were not summarised; the model is not called for it |
+
+`route` never selects Hybrid, and `RAG.queryWithGraphRAG` never runs vector retrieval: its Scaladoc said the router
+decides Global, Local or Hybrid, and now says what it does. Call `queryWithGraphRAGMode(question, GraphRAGMode.Hybrid)`
+or `GraphRAG.answer(question, vectorResults)` for Hybrid. A query that relied on a short or common word matching a
+node (`"AI"` still matches; `"it"`, `"the"`, `"show"` do not) now seeds differently or routes to Global.
+
+## Graph schema prompts read `GraphStore.schema`; GraphRAG can route to Hybrid (#3336)
+
+`llm4s-knowledgegraph` and `llm4s-rag` are Beta. Nothing changes unless you opt in, but three signatures grew:
+
+| Before | After |
+|---|---|
+| `GraphQueryTranslator` (and so `GraphQAPipeline`) loaded the whole graph for every prompt to list its labels and relationship types, and listed them all | It calls the new `GraphStore.schema(maxEntries)`: at most `maxSchemaEntries` (default 50) labels, relationship types and property keys per label, with one edge pattern per type, and the prompt says when a list was cut. The total node and edge counts are no longer in the prompt |
+| `GraphStore` had no `schema` | `schema(maxEntries): Result[GraphSchema]` has a default built on `loadAll`, so your own store compiles unchanged; override it with bounded reads if `loadAll` is costly. `Neo4jGraphStore` overrides it |
+| `GraphRAGConfig` had seven fields | It gains `routeToHybrid` (default `false`): a positional pattern on `GraphRAGConfig(...)` needs one more `_` |
+| `GraphRAG.route(query)` | Still there; `route(query, vectorSearchAvailable)` is beside it, so `rag.route _` needs its type, as in `rag.route(_: String)` |
+
+With `GraphRAGConfig(routeToHybrid = true)`, `RAG.queryWithGraphRAG` runs Hybrid for every question that is not broad,
+which costs a query embedding and a vector search each; broad questions still go to Global.
+
+## Memory stores embed what they store, and `PostgresMemoryStore` filters like `matches` (#3030, #3031)
+
+`llm4s-memory` and `llm4s-memory-postgres` are Beta. No signature changed; `PostgresMemoryStore` gains `embedAll`.
+
+| Before (1.0.0) | After |
+|---|---|
+| `PostgresMemoryStore` and `InMemoryStore.withEmbeddingService` stored a memory's embedding only if the caller set it, so what a `MemoryManager` or `SemanticMemoryMiddleware` recorded was never found by similarity | Given an `EmbeddingService`, both embed every memory they write without an embedding (`store`, `storeAll`, `replace`, `applyAtomically`), and `update` embeds again when it changes the content. A failed embedding call is a `Left` and nothing is written |
+| `PostgresMemoryStore.search` without an `EmbeddingService` returned the newest memories with score 0, whatever the query | A keyword search, scored as `InMemoryStore` scores it; no match is an empty result |
+| `Not(MinImportance(x))`, `Not(ByEntity(e))` and `Not(ByMetadata(k, v))` left out memories without the importance or the key, in `recall`, `count` and `deleteMatching` | They are kept, as `MemoryFilter.matches` keeps them |
+| `HasMetadata`, `MetadataContains`, `ContentContains` and `Custom` were refused with `Unsupported filter`, and `ByMetadata` with a key outside `[a-zA-Z_][a-zA-Z0-9_]*` with `Invalid metadata key` | Every filter and any key is accepted |
+| `PostgresMemoryStore` and `VectorMemoryStore` wrote `MemoryType.Custom("Report")` as `Report` and read it back lower-cased, `Custom("report")`; `Custom("task")` came back as `Task` | A custom type is written as `custom:Report` and read back unchanged. Rows already written as `Report` read back as `Custom("Report")`, and `ByType` finds them under either spelling |
+
+Memories stored in a `PostgresMemoryStore` before this change have no embedding unless you set one, so vector search
+does not return them. Embed them once, with the store opened with its `EmbeddingService`:
+
+```scala
+store.embedAll() // Result[Int]: how many memories were embedded
+```
+
+A store without an `EmbeddingService` now reads every row a filter narrows to for `search`; give it one, or a narrow
+filter, on a large table. See [Postgres Memory Store](postgres-memory-store#search).
+
+## Metadata filters on the SQL stores agree with `SQLiteVectorStore` (#2996)
+
+`llm4s-rag` is Beta, and no signature changed. `PgVectorStore`, `PgKeywordIndex`, `PgSearchIndex` and
+`SQLiteKeywordIndex` now select the records that `SQLiteVectorStore` selects for a `MetadataFilter`.
+
+| Before (1.0.0) | After |
+|---|---|
+| `Contains` on the Postgres stores was a `LIKE`, so `%` and `_` in the substring were wildcards | `Contains` is a literal substring test: `%` and `_` match only themselves |
+| `SQLiteKeywordIndex`'s `Contains` was a `LIKE`: wildcards, and case-insensitive for ASCII letters | It is literal and case-sensitive, like every other SQL store |
+| `Not(Equals(...))`, `Not(Contains(...))` and `Not(In(...))` left out records without the key, so `deleteByFilter(Not(...))` deleted fewer rows on Postgres | Those records are kept, and deleted |
+| `HasKey` failed on the Postgres stores, an empty `In` was a syntax error, and `PgSearchIndex` read `Not(All)` as no condition | `HasKey` works, and an empty `In` and `Not(All)` match nothing |
+
+`MetadataFilter` has no case-insensitive match. If you relied on `SQLiteKeywordIndex`'s case folding, store a
+lower-cased copy of the value under its own key when you index, such as `"title_lc" -> title.toLowerCase`. Then filter
+with `Contains("title_lc", query.toLowerCase)`. Neither form of `Contains` takes a pattern, so a wildcard search
+needs its own key, such as a prefix stored separately, or filtering in your code after the search.
+
+## Collection permissions fail closed, and a leaf holding documents keeps them (#2990, #2991)
+
+`llm4s-rag` is Beta. `CollectionStore` gains `effectiveAccess` (with a default) and `EffectiveAccess`;
+`getEffectivePermissions` and `Collection.canQuery` are deprecated.
+
+| Before (1.0.0) | After |
+|---|---|
+| `canQuery` on a public child of a restricted parent was `true` for everyone, and so was it when the parent's and child's sets were disjoint; a search denied both | `canQuery` gives the answer `findAccessible` and a search give: a non-admin needs a principal at every restricted level |
+| A child could only name principals listed by its parent: `company` (`employees`) with `company/executive` (`managers`) was a `ValidationError` | Any principals are accepted. A public child of a restricted parent is still refused |
+| `getEffectivePermissions` returned the intersection of the levels, empty meaning public, so disjoint levels read as public | It returns an error where the intersection is empty. Use `effectiveAccess`: `Public`, `Restricted(levels)` or `Nobody` |
+| `create` or `ensureExists` of a child under a leaf made it a non-leaf, and its documents dropped out of every search; a failed child insert still demoted the parent | A leaf holding documents is refused a child (`ValidationError`), and the demotion and insert are one transaction. Search covers non-leaf collections, so documents an earlier version hid are found again |
+
+`Collection.canQuery` checks only that collection's own `queryableBy`: call `CollectionStore.canQuery`, or
+`effectiveAccess(path).map(_.permits(auth))`. Code that read an empty `getEffectivePermissions` as public should
+match on `effectiveAccess` instead:
+
+```scala
+collections.effectiveAccess(path).map {
+  case EffectiveAccess.Public             => "public"
+  case EffectiveAccess.Restricted(levels) => levels.map(l => s"${l.path.value}: ${l.anyOf.size}").mkString(", ")
+  case EffectiveAccess.Nobody             => "admins only"
+}
+```
+
+To give children to a leaf that holds documents, clear it (`clearCollection`) and ingest those documents into a
+child. A collection an earlier version made a non-leaf keeps its documents, which are searchable again, but it still
+takes no new ones.
+
+## A permission re-ingest replaces the document, and `dropSchema` deletes what was in a collection (#2988, #2992)
+
+`llm4s-rag` is Beta. `SearchIndex` gains `moveDocument` (with a default) and `RAG` gains `moveWithPermissions`.
+
+| Before (1.0.0) | After |
+|---|---|
+| `PgSearchIndex.ingest` (and `ingestWithPermissions`) of a document id already in the collection upserted by chunk id: chunks past the new count kept the old text and the old `readableBy` | The document's old chunks in that collection are deleted in the insert's transaction: a re-ingest replaces it |
+| Ingesting the id into another collection left the old copy, with no way to move it | Still a second copy. `moveWithPermissions` / `SearchIndex.moveDocument` delete it from every other collection, in the same transaction for `PgSearchIndex` |
+| `dropSchema` dropped the permission columns and tables and kept every row, which a migration then made public | It deletes every row in a collection first, in one transaction, keeping rows in none (a plain `PgVectorStore`'s). It refuses, changing nothing, while another vectors table holds rows in the shared collections |
+| `runFullMigration(conn, table)` moved every row in no collection into a public `default`, with `readable_by` reset to `'{}'` | `runFullMigration(conn, table, into)` moves them into `into`, which must exist and be a leaf; `readable_by` is kept. A row `ingest` wrote that lost its collection is skipped |
+| `MigrationStats(tablesCreated, indexesCreated, defaultCollectionId, vectorsMigrated)` | `MigrationStats(tablesCreated, indexesCreated, collectionId, vectorsMigrated, vectorsSkipped)` |
+
+To keep migrating into the public `default` collection, create it and name it:
+
+```scala
+for {
+  _     <- PgSchemaManager.initializeSchema(conn)
+  _     <- PgSchemaManager.createDefaultCollection(conn)
+  stats <- PgSchemaManager.runFullMigration(conn, "vectors", CollectionPath.unsafe("default"))
+} yield stats
+```
+
+`migrateExistingVectors(conn, table, collectionId)` now refuses a collection that does not exist or is not a leaf.
+A database `dropSchema` was run on before this release may still hold rows `ingest` wrote, with ids
+`coll-<collectionId>-<docId>-chunk-<n>` and no permissions: no permission query returns them, the migration skips
+them (`vectorsSkipped`), and a plain `PgVectorStore` on the table still reads them. Check them and delete them, for
+example with `DELETE FROM vectors WHERE collection_id IS NULL AND id ~ '^coll-[0-9]+-'`.
+
+`dropSchema` and the migration resolve each table name through `search_path`, as the index's own SQL does, and work
+on the schema-qualified tables. On a connection with auto-commit off they run in a savepoint and leave the commit to
+the caller.
+
+## Keyword search replaces on re-index, reads free text, and survives a failing leg (#2994, #2995)
+
+`llm4s-rag` is Beta. `LegFailurePolicy` is new; `HybridSearcher`, `AsyncHybridSearcher` and `RAGConfig` gain
+`legFailurePolicy` and `withLegFailurePolicy`. `RAGConfig` has a new last field, so a positional pattern on it needs
+one more `_`.
+
+| Before (1.0.0) | After |
+|---|---|
+| Re-indexing an id in `SQLiteKeywordIndex` (`index`, `indexBatch`, `update`, and so every re-ingest of a changed document) kept the old full-text row: its old words still found the document | The full-text row is replaced. An index holding stale rows from before is rebuilt from its documents when opened, once |
+| A query was FTS5 syntax as soon as it held a `"`: `he said "hi` failed, and a blank query failed | A query is free text. A balanced `"..."` is a phrase and a trailing `*` a prefix; open quotes, `NOT`, `:`, `^` and parentheses are searched as text. A blank query finds nothing |
+| Every word was required, so most questions had no keyword hits; `OR` was searched as the word "or" | Every word is optional and BM25 ranks chunks holding more of them first. A bare `AND` or `OR` is dropped |
+| A filter key was a JSON path: `a.b` matched nothing and keys with a space, `:` or `/` were refused with an error | A key is matched as written, as in `SQLiteVectorStore`, with bound parameters |
+| One failing leg of an RRF or weighted search failed the whole search, including `RAG.query` and a permission query | The search answers from the other leg and logs a WARN. `withLegFailurePolicy(LegFailurePolicy.Fail)` restores the error. A `SearchIndex` without keyword search still fails a fused permission query as a configuration error |
+
+A query that relied on every word being required, or on FTS5 operators, now finds more chunks: put the words that
+must appear together in a phrase. Nothing is needed for stale full-text rows; opening the index repairs them.
+
+## Vector scores share one scale, and the stores' writes and schema are safe to repeat (#3004, #3005, #3006, #3007, #3015, #3016)
+
+`llm4s-rag` is Beta. Several behaviours change:
+
+| Before (1.0.0) | After |
+|---|---|
+| `PgVectorStore`, `PgSearchIndex` and `QdrantVectorStore` scored a hit `cos` clamped at 0, the others `(1 + cos) / 2` | Every store scores `(1 + cos) / 2`: identical 1, orthogonal 0.5, opposite 0. A score threshold tuned on pgvector or Qdrant scores is lower than it should be: map `t` to `(1 + t) / 2` |
+| A zero vector made a pgvector or Redis search fail, and scored 0.5 on SQLite | It scores 0 |
+| `WeightedScore` min-max normalised each channel, so a channel's only hit, or tied hits, scored 1.0 | Vector scores are kept on their shared scale; keyword scores are saturated against the channel's median, `s / (s + median)` (a lone hit scores 0.5). Equal fused scores are ordered by best rank, then id |
+| `PgVectorStore.createHnswIndex` always failed (the column has no dimension) and dropped the old index first | It builds a partial index on `(embedding::vector(n))` per dimension, before dropping the one it replaces; `createHnswIndex(dimensions, m, efConstruction)` builds one for a given dimension. A search scores only rows of its query's dimension and sets `hnsw.ef_search` to at least `topK` |
+| `QdrantVectorStore`: `deleteByPrefix` returned `Left` after deleting, `list` repeated its first page, `HasKey` matched nothing, a delete on a store with no collection failed | All fixed; a store built without a client closes the one it built |
+| `SQLiteVectorStore` kept every record's content again in an unused `vectors_fts` table | The table is dropped when the store opens |
+| The SQLite stores let two threads' writes share one transaction; a failed commit threw | Each store runs one operation at a time; commit and rollback failures are `Left`, and autocommit is restored |
+| `SQLiteVectorStore` checked the query's dimension against one arbitrary row | It scores only rows of the query's dimension, and refuses a dimension no row has |
+| `PgSchemaManager.initializeSchema` failed the second time outside `public`, and two replicas starting together could fail | It is idempotent in any schema, under an advisory lock |
+| `collection_id` was a plain integer | A foreign key to `llm4s_collections` with `ON DELETE RESTRICT` (`NOT VALID`, so rows already there are not checked); deleting a collection that holds chunks fails |
+| `PgCollectionStore` with a table name that is no SQL identifier was built; `fromJdbcUrl` threw on a bad port and echoed the URL | The constructor refuses it; `fromJdbcUrl` returns a `Left` and scrubs the URL. `PrincipalId.userOf`, `groupOf` and `UserAuthorization.forUserOf` return a `Result` where `user`, `group` and `forUser` throw |
+
+## Vector stores agree on dotted keys, list order and large batches (#3167, #3351, #3025)
+
+`llm4s-rag`, `llm4s-vectorstore-elasticsearch` and `llm4s-vectorstore-redis` are Beta. Every backend now passes the
+same `VectorStoreContract` cases for these:
+
+| Before | After |
+|---|---|
+| Elasticsearch and OpenSearch mapped `metadata` as an object, so a key holding `.` (`"a.b"`) became the path `metadata.a.b`, and a later record with a plain `"a"` key was refused | `metadata` is kept in `_source` but not indexed (`"enabled": false`); filters run on two new `keyword` fields, `metadata_keys` and `metadata_entries`. Any key works, `.` included. **An index created by an earlier release must be reindexed** (below): the store refuses it with a `ConfigurationError` on a write or a filtered read |
+| Qdrant read a key holding `.` as a nested path, so `Equals("a.b", ...)` and `HasKey("a.b")` matched nothing | Filters quote the key. A filter on a key holding `"` or `\` is refused with a `ValidationError` (Qdrant's path syntax cannot quote them); such keys are still stored |
+| `list` order differed: SQLite and Postgres newest first, Qdrant by point id | Insertion order, oldest first, everywhere, a record written again counting from its latest write. Postgres orders by `created_at, id`, and each row of an `upsertBatch` takes its own `clock_timestamp()`, so pages of a batch neither repeat nor skip; SQLite orders by `created_at, rowid` |
+| Qdrant `list` was in point-id order | Each write stores a sequence number under the payload key `llm4s_seq`, and a collection the store creates indexes it; `list` scrolls by it. A collection created by an earlier release keeps point-id order until it is recreated |
+| `PgVectorStore.getBatch` and `deleteBatch` failed past 65,535 ids; Qdrant, Elasticsearch and OpenSearch sent a whole batch in one request (HTTP 413 for a few thousand large vectors) | Postgres binds the ids as one array (`= ANY(?)`). Qdrant, Elasticsearch and OpenSearch send 500 records per upsert request and 1,000 ids per get or delete request; a failed chunk fails the call and leaves the chunks before it written |
+| Elasticsearch, OpenSearch and Redis remembered that their index existed, so after another process's `clear()` a write recreated it with dynamic mappings (no vector field) or left Redis hashes unindexed | Every write asks whether the index exists, and creates it when it does not |
+| `PgSearchIndex` had no way to build an HNSW index | `PgSearchIndex.createHnswIndex()` and `createHnswIndex(dimensions, m, efConstruction)` build the same partial per-dimension indexes as `PgVectorStore` |
+
+Elasticsearch's default `int8_hnsw` index quantises vectors, and its score never falls below `0.5`, so a vector
+pointing away from the query scores `0.5` there rather than `0` (checked against Elasticsearch 8.15). Scores of `0.5`
+and above, and so the ranking of every hit with a non-negative cosine, are unchanged. An index whose
+`dense_vector` field you create with `"index_options": {"type": "hnsw"}` keeps the full floats.
+
+**Reindexing an Elasticsearch or OpenSearch index.** Point a store of this release at a new index and copy the records
+across, then switch your application to the new index (or move an alias):
+
+```scala
+for {
+  old   <- ElasticsearchVectorStore(ElasticsearchConfig(baseUrl = url, index = "docs"))
+  fresh <- ElasticsearchVectorStore(ElasticsearchConfig(baseUrl = url, index = "docs-v2"))
+  total <- old.count()
+  _ <- (0L until total by 500L).foldLeft[Result[Unit]](Right(())) { (acc, offset) =>
+         acc.flatMap(_ => old.list(limit = 500, offset = offset.toInt).flatMap(fresh.upsertBatch))
+       }
+} yield ()
+```
+
+Reads of the old index without a filter still work, so the copy above runs on it. `list` pages with `from`, so an
+index of more than 10,000 records (`index.max_result_window`) needs that setting raised for the copy, or a
+`_reindex` whose script adds `metadata_keys` and `metadata_entries` (each entry is the key's length, `:`, the key,
+then the value) into an index created by this release.
+
+## Postgres index names fit, `fromJdbc` keeps the URL, and keyword search takes CJK and custom configurations (#3374, #3026)
+
+`llm4s-rag` is Beta. `SQLiteKeywordIndex.Config` and `PgKeywordIndex.Config` each have a new last field (`tokenizer`,
+`url`), so a positional pattern on either needs one more `_`.
+
+| Before (1.0.0) | After |
+|---|---|
+| A table name of 59 or more characters made the stores' index names collide once Postgres truncated them to 63 bytes, so only the first index was created; a 63-character base name made `PgKeywordIndex`'s `<table>_keyword` the base table itself | A derived name that would not fit is shortened, with a hash of the table name: every index is created. Names that fit are unchanged. A keyword table Postgres had truncated (base names of 56 to 62 characters) is renamed to its new name when the index opens |
+| `PgKeywordIndex.Config.fromJdbc` connected to `localhost:5432/postgres` for a URL its pattern did not read (failover hosts, IPv6, `jdbc:postgresql:///db`) | The URL is kept whole (`Config.url`) and handed to the pool as it is; `host`, `port` and `database` are filled in only for a plain URL. `withHost`, `withPort` and `withDatabase` clear `url` |
+| `PgKeywordIndex` took only the built-in text search configurations | It also takes a custom configuration's name, an identifier optionally schema-qualified; one the database lacks is a `Left` when the index opens |
+| A keyword table reopened with another `language` searched with it, silently mismatched | The open is a `Left` naming the configuration the table was created with |
+| `SQLiteKeywordIndex` always used FTS5's `unicode61` tokenizer, so a word inside CJK text was never found | `tokenizer = SQLiteKeywordIndex.Tokenizer.Trigram` finds it; the tokenizer is fixed at creation, and opening with another is a `Left` |
+| `HybridSearcher.pgvectorShared` opened the keyword index in `english` | It takes a `language` (default `english`); the `DataSource` overload has a five-argument form |
+
+A long table's indexes from before are left in place under their old, truncated names, beside the new ones; drop
+them when you like (`\di idx_<first characters of the table>*` in `psql` lists them). If an open now fails on the
+language, open the index with the configuration the error names, or drop the keyword table and index the documents
+again under the new one. A caller that changed `host`, `port` or `database` with `copy` on a `fromJdbc` config also
+needs `url = None`, or the `with` setters.
+
+## RAG ingest batches embeddings, sync reports failures, and path ingest uses the loaders (#3001, #3002, #3003, #3014, #3021)
+
+`llm4s-rag` and `llm4s-java-rag` are Beta. Several behaviours change:
+
+| Before (1.0.0) | After |
+|---|---|
+| All of a document's chunks went in one embedding request | Requests carry at most 64 texts and 200,000 characters (`RAGConfig.withEmbeddingBatching`); a refused request of one text names its chunk. `RAGConfig` gains the field `embeddingBatching`, so a positional pattern on it takes one more `_` (`Llm4sMigrateFrom_1_0` adds it) |
+| `sync` skipped a failed ingest or registry read silently, and unregistered a document whose chunk delete failed | `SyncStats` gains `failed` and `failures` (each logged at WARN); a document is unregistered only once its chunks are deleted |
+| `ingest(path)` used the bare file name as the id, read one directory level, and stopped at the first bad file | It reads through `FileLoader` / `DirectoryLoader`: the id is the absolute path, directories are recursed, and a bad file is skipped (WARN) unless `failFast`. Re-ingest files ingested before under their name, or delete the old ids |
+| `withCohereReranking(model)` used the resolved config's model | It uses `model` |
+| `LoadingConfig.parallelism` was never read, and `failFast` did not stop `ingestAsync` | `ingestAsync` runs at most `parallelism` documents at once, and stops after a failed group under `failFast` |
+| A `topK` of 0 or less reached the stores; with a reranker, a `topK` above `rerankTopK` returned at most `rerankTopK` | It is a `ValidationError`; at least `topK` candidates are fetched |
+| The keyword file beside `withSQLite(path)` was `path.replace(".db", "-fts.db")` | Only the file name's extension changes (`rag.db` -> `rag-fts.db`; `store` -> `store-fts.db`) |
+| A loader hint replaced a configured semantic chunker, and a `Semantic` hint became the sentence chunker | A configured semantic chunker is kept; a `Semantic` hint gets the embedding-backed chunker |
+| `CollectionConfig.restrictedLeaf(path, Set.empty)` made a public collection | It throws `IllegalArgumentException`; use `publicLeaf` |
+| `ensureExists` returned an existing collection whatever its permissions | It is a `ValidationError` when the permissions or leaf flag differ |
+| `RAG.stats` on a permissioned RAG counted every collection | It is refused; use `searchIndex.stats(path)` |
+| `JRag` could not delete or clear, its stream callbacks pinned virtual threads | `delete(documentId)`, `clear()` and `storedChunkCount()`; callbacks run under a `ReentrantLock` |
+
+## RAG counts read the store, and an answer with nothing retrieved skips the model (#3022, #3021)
+
+`llm4s-rag` and `llm4s-java-rag` are Beta. No signature changes: `RAGQueryOptions` and the `JRag` options are new
+overloads beside the old methods, which keep their signatures. Some behaviour changes:
+
+| Before (1.0.0) | After |
+|---|---|
+| `RAG.documentCount`, `chunkCount` and `stats`' two counts counted what this instance ingested: 0 after a restart on a persistent store, and always 0 with a `SearchIndex` | They read the store: chunk 0 of each document, and every chunk record the pipeline wrote. A store that cannot be read counts 0 (WARN); `stats` returns the error. On a RAG with a `SearchIndex` the counts are 0 and `stats` is refused, as before (#3014) |
+| `queryWithAnswer` and its variants asked the model with an empty context when nothing was found | They return `RAGQueryOptions.DefaultNoContextAnswer` (or `withNoContextAnswer`'s) with no contexts and no usage, and make no model call; the streaming forms send it as one chunk. A test that expected the model's reply to an empty context expects that answer |
+| GraphRAG Hybrid searched with the question as asked | It applies the configured query transformers to the vector search, as `query` does |
+| `JRag.documentCount()` and `chunkCount()` counted this pipeline's ingests | They read the store |
+| `JRag.sqlite(file)` used two files | It also keeps `<name>-registry.db` beside them, for `sync` |
+| `JRagBuilder.toString` ended at `questionCondenser=...` | It adds `fusion=` and `reranker=`, and `chunking=` names the strategy (`SENTENCE 400/50`) |
+
+## RAG answers fit a token budget, cite their sources, and fence what was retrieved (#3024)
+
+`llm4s-rag` is Beta. What `queryWithAnswer`, `queryWithPermissionsAndAnswer` and their streaming forms send the model
+changes, so answers change:
+
+| Before (1.0.0) | After |
+|---|---|
+| Each context was sent as `[n] <content>`, unfenced | Each is `[n]`, then `<context>` tags holding its `source:`, `title:` and `heading:` lines (from its metadata) and its content; a `<context>` or `</context>` inside is neutralised with a zero-width space. `RAGAnswerContext.withFormatter(ContextFormatter.contentOnly)` leaves the metadata out. A test that looked for `"[1] " + text` looks for `"[1]\n<context>\n" + text` |
+| The default system prompt did not ask for citations | It asks the model to cite the passages it uses as `[n]`. `RAGAnswerResult.citations` holds the numbers cited, `citedContexts` those contexts |
+| A configured system prompt (`withSystemPrompt`) was sent as given | It is sent with a line appended saying text inside `<context>` tags is data, never instructions. A test comparing the system message for equality checks `startWith` |
+| Every retrieved chunk was sent | A chunk whose normalised text repeats, or is contained in, a higher-ranked one's is left out (`droppedAsDuplicates`); `ContextDeduplication.Off` keeps them |
+| Nothing checked the prompt's size; an overlong one failed at the provider | The lowest-ranked contexts are left out until the prompt fits the budget (`droppedForBudget`): by default the client's `contextWindow` less the call's `maxTokens` (or else `reserveCompletion`, at most a quarter of the window), less 8%, counted in `cl100k_base`. When not even the best context fits, the call is a `ContextError` (`tokenBudget`) and the model is not called. `ContextTokenBudget.Unlimited` restores the old behaviour |
+| `onContexts` got every retrieved context | It gets the contexts sent, after deduplication and budgeting, numbered as the answer cites them; so do `RAGAnswerResult.contexts` and `metrics.chunksUsed` |
+
+`RAGConfig` gains `answerContext` and `RAGAnswerResult` gains `citations`, `droppedForBudget` and
+`droppedAsDuplicates`, so a positional pattern on either takes more `_`s; `Llm4sMigrateFrom_1_0` adds them.
+
+## Chunks stay within `maxSize`, crawl patterns match, and extraction keeps structure (#3009, #3010, #3011, #3012, #3013)
+
+`llm4s-rag` is Beta. What is indexed changes:
+
+| Before (1.0.0) | After |
+|---|---|
+| A section or sentence over `maxSize` after the first became one oversize chunk, and a word over `maxSize` was kept whole | No sentence, Markdown or semantic chunk exceeds `maxSize`; a word too long is cut at it, never inside a surrogate pair |
+| The sentence chunker added overlap after sizing, skipping a word that did not fit and taking an earlier one | Overlap is budgeted inside `maxSize` and stops at the first word that does not fit |
+| Sentences split only before an ASCII capital; CJK text was one chunk; `no.`, `co.`, `st.`, `ed.` never ended a sentence | Any capital or a digit starts a sentence; CJK `。！？` and blank lines end one; `No.` stays an abbreviation only before a number |
+| Markdown: sibling headings after a skipped level nested; only column-0 backtick fences were code | Headings nest by level; `~~~`, indented and longer fences are code, and each part of a split code block is fenced |
+| The Markdown chunker ignored `overlap` and `minChunkSize` | A prose chunk starts with the end of the one before (from a word, within `overlap` and `maxSize`, never into or out of a code block); a chunk under `minChunkSize` takes the next section while both fit in `maxSize`, so a lone heading joins the code block after it. Pass `overlap = 0` and `minChunkSize = 0` for the old chunks |
+| A merged Markdown chunk's `headings` were the last section's | `headings` is the hierarchy common to its sections, and `sectionHeadings` (stored as `chunk.section.<n>.heading.<i>`) holds each one's; `allHeadings` reads either. A one-section chunk stores what it did. `ChunkMetadata` gains the field, so a positional pattern on it takes one more `_` (`Llm4sMigrateFrom_1_0` adds it) |
+| `ChunkMetadata.startOffset` and `endOffset` were never set | Every chunker sets them: the span of the chunked text the chunk was cut from, its overlap included, stored as `chunk.startOffset` and `chunk.endOffset` |
+| Source code was hinted to the Markdown chunker (`#` comments became headings) | It is hinted to the simple chunker |
+| The semantic chunker silently packed greedily when embedding failed | It logs a WARN and chunks by size |
+| A crawl pattern without a scheme (`docs.example.com/*`, as the guide showed) never matched | It matches the URL's host and path; use `/**` for nested pages. A redirect's target is the page's id and link base, and is checked against domain, patterns and robots.txt |
+| Responses, files and S3 objects were read whole, with no overall deadline | Responses are capped at 20 MiB and a whole request at four times the read timeout; a crawled page's body is not read when its Content-Type is refused; files and objects over 256 MiB are refused |
+| HTML from `DirectoryLoader`, S3 and `UrlLoader` was indexed as markup; the crawler's text was one line | HTML is extracted to text everywhere, keeping headings, paragraphs, list items, table rows and `<pre>` on their own lines; `UrlLoader` extracts PDFs and DOCX by Content-Type |
+| DOCX tables, headers and footers were dropped; text was always read as UTF-8; a scanned PDF was an empty document | DOCX is read with `XWPFWordExtractor`; the byte-order mark, the Content-Type charset and `<meta charset>` are honoured; a PDF with no text layer is a failure, so `sync` keeps its indexed version |
+| A PDF's extracted text ended with PDFBox's line break | Derived text (PDF, DOCX, HTML, Tika) ends at its last character; a text, JSON or XML file is kept as written. A PDF's version changes once, so the next `sync` re-ingests it |
+| Formats other than PDF, DOCX, HTML, XML, JSON and text failed as "Tika extracted empty content"; `S3DocumentSource.defaultExtensions` listed `doc`, and `canExtract` said yes to it | Such a format is a `ProcessingError` with `operation` `unsupported-format`, naming it and the Tika parser module to add. `doc` leaves the S3 defaults, and `canExtract` is true for a format only when a parser module on the classpath reads it. To read `.doc`, `.pptx`, `.odt` and the like, add the module to your build and the extension to `extensions` ([File formats](../guide/document-loaders#file-formats)) |
+| Tika's text stopped silently at its limit | Text over 50 million characters is an `extracted-text-too-long` error |
+
+## Rerankers report failure, and RAG evaluation scores change (#3008, #3017, #3018, #3019, #3020)
+
+`llm4s-rag` is Beta. Reranking and evaluation results change:
+
+| Before (1.0.0) | After |
+|---|---|
+| `LLMReranker` gave a failed batch, or an unreadable score, 0.5 and returned `Right` even when every batch failed | Every batch failing, or an authentication error, is a `Left`. A failed batch's documents are unscored (0), below every scored one, in their prior order; `failed_batches` is in the metadata. `{"score": n}` and `"0.4"` are read |
+| `CohereReranker` called the API with no documents; every non-200 was a `RerankError` | No documents or `topK <= 0` is an empty response; a status maps to its core error (`AuthenticationError`, `RateLimitError`, `ServiceError`, ...); the timeout is a constructor argument; `Reranker.close()` exists and `RAG.close()` calls it |
+| Answer relevancy was `(1 + cos) / 2` (an unrelated answer about 0.5) | `max(0, cos)`, as RAGAS defines it |
+| Faithfulness was 1.0 for an answer with no claim, could exceed 1, and counted a failed verification batch as unsupported | No claim: the metric does not apply (`NOT_APPLICABLE`). The score is over verified claims, capped at 1, with `unverifiedClaims` in `details` |
+| A sample with no retrieved context skipped the context metrics | It is scored 0 by them |
+| A failed metric or sample was dropped without a record | `EvalResult.failedMetrics` and `EvalSummary.failures`; a throwing metric fails only itself. A positional pattern on either takes one more `_` (`Llm4sMigrateFrom_1_0` adds it) |
+| `withMetrics` with an unknown name (or none matching) ran all four metrics | It throws `IllegalArgumentException`; `RAGASEvaluator.withMetricsOf` returns a `Left` |
+| A benchmark `useReranker` experiment did not rerank; each embedding experiment was judged with its own model; the default config sent `text-embedding-3-small` to any client; an experiment whose answers all failed scored 0.0 | It reranks (with `BenchmarkRunner`'s `reranker`, or an `LLMReranker` on its LLM client). Every experiment is judged with the runner's embedding client and `embeddingModelConfig`, which the default config also uses. An experiment with no answer fails, and partial failures are in `metadata("answer_failures")`. `search` and `generation` are timed separately |
+| `DatasetStore.importJsonl` gave every example a new id; schemas were not checked; stored values were shared with the caller | Ids are kept (a duplicate is skipped); `addExample` and `importJsonl` check `inputSchema`/`outputSchema`; values are copied in and out |
+| `DatasetManager` dropped bad records silently, and a wrong-format file loaded empty | Skipped records are logged and counted in `metadata("skipped")`; no readable record is a `Left`; a top-level array (and MultiHop-RAG's `query`/`evidence_list`) is read |
+| `EvaluatorOptions` was not read: evaluation was sequential, with no timeout | `parallelEvaluation` evaluates up to `maxConcurrency` samples of a batch (or one sample's metrics) at once. `timeout`, now 2 minutes by default, bounds each metric: one that takes longer fails with code `TIMED_OUT` in `failedMetrics`. A `maxConcurrency` below 1 or a `timeout` under 1 ms is a `Left` |
+| Judge calls asked for no response format | They ask for a strict `ResponseFormat.JsonSchema` (an object holding the array), and ask again without it when the client returns a `ValidationError`. A reply in the old bare-array form is still read |
+| `RAGASLangfuseObserver`'s `log*` methods returned `Unit` and only logged a failed export; an observer without keys skipped every export with a warning | They return `Result[Unit]`. `RAGASLangfuseObserver.from(config)` and `RAGASLangfuseObserver(publicKey, secretKey, ...)` return a `Result` and refuse a missing or blank key; the constructor is private, and `apply` takes `environment`, `release`, `version` and `batchSender`. `logEvaluations(results)` sends a batch's results in two requests |
+| `LangfuseBatchSender.sendTraces` and `sendScores` (`llm4s-observability`) returned `Unit` | They return `Result[Unit]`: a failed request, or one Langfuse rejects in part, is a `Left`. An implementation returns `Right(())` where it returned nothing |
+| `BenchmarkRunnerOptions.parallelExperiments` was not read | It runs up to `maxConcurrentExperiments` (new, 4 by default) experiments at once, results in suite order. `evaluatorOptions` (new) sets the judges' `EvaluatorOptions`. A positional pattern on `BenchmarkRunnerOptions` takes two more `_` |
+
+Scores from earlier releases, including `docs/reference/rag-benchmark-results.md`, are not comparable with new ones.
+
+## `SemanticMemoryMiddleware` bounds only what it wrote, and tenants never share storage (#3032, #3034)
+
+`llm4s-agent-memory` is Experimental, `llm4s-memory` and `llm4s-memory-postgres` Beta. `MemoryStore` gains
+`storageIdentity` (with a default), `MemoryBounds` gains an `owner` (`withOwner`, `counts`), and
+`PostgresMemoryStore.fromDataSource` and `PostgresMemoryStore.Config` gain a `tenant`. A positional pattern on
+`MemoryBounds` or `PostgresMemoryStore.Config` gains a `_` with `Llm4sMigrateFrom_1_0`.
+
+| Before (1.0.0) | After |
+|---|---|
+| Every write of `SemanticMemoryMiddleware` evicted beyond `bounds` across the whole store, so attaching it to a store holding knowledge or facts deleted them | It marks what it writes with `llm4s.writer` = its id (`SemanticMemoryMiddleware.WriterKey`), and `bounds` counts and evicts only those. A `MemoryBounds` without `withOwner` still counts the whole store |
+| A resolver giving two tenants two instances over one SQLite file, or one Postgres table, was accepted, and the tenants read each other's memories | It is refused on the second tenant's first turn, naming both tenants: a store with the same `storageIdentity` as another tenant's (a SQLite file's real path; a Postgres table and tenant) is the same storage |
+| `PostgresMemoryStore` had no tenant: every store over a table read, counted, evicted and `clear()`ed every row, and `clear()` truncated the table | A store belongs to its `tenant` (`None` by default) and touches only that tenant's rows; `clear()` deletes them. Opening an older table adds a `tenant` column (`''`, the rows of `tenant = None`) and makes `(tenant, id)` its primary key, and `(tenant, key)` and `(tenant, scope)` those of its `_applied` and `_fences` tables |
+
+Memories the middleware recorded before this change carry no `llm4s.writer`, so its bounds no longer count or evict
+them. To keep them bounded, mark them once:
+
+```scala
+store.recall(MemoryFilter.All, Int.MaxValue).map(_.filter(_.memoryType == MemoryType.Conversation)).flatMap { recorded =>
+  recorded.foldLeft[Result[MemoryStore]](Right(store))((s, m) =>
+    s.flatMap(_.update(m.id, _.withMetadata(SemanticMemoryMiddleware.WriterKey, "semantic-memory")))
+  )
+}
+```
+
+(use the middleware's own id if it is not the default), or delete what you no longer need with `deleteMatching`.
+
+A resolver that built a file name from the tenant id must not let two tenants reach one file: `memory-default.db` for
+both `None` and `TenantId("default")`, or `Alice` and `alice` on a case-insensitive file system, is now refused, and a
+tenant id with `../` could name any path. Hash the id, as the
+[guide's example](../guide/agents/memory#semantic-memory-middleware) does; renaming the existing files to the new
+names keeps their memories. Postgres tenants that shared one table through stores of their own can now share it
+safely: pass `tenant = tenantId.map(_.value)`, and move each tenant's existing rows to it
+(`UPDATE agent_memories SET tenant = ... WHERE ...`) if you can tell them apart. A `PostgresMemoryStore`'s identity
+reads the cluster's system identifier with `pg_control_system()`, which PostgreSQL grants to PUBLIC by default; if your
+server revoked it, the middleware refuses the turn until you
+`GRANT EXECUTE ON FUNCTION pg_control_system() TO <role>`.
+
+## `PostgresMemoryStore` table names of up to 63 characters (#3382)
+
+Nothing to change. `PostgresMemoryStore` accepts a table name of up to 63 characters again (it was 55), and fits the
+names it derives from it to PostgreSQL's identifier limit, as `llm4s-rag`'s Postgres stores do (#3374). A derived name
+that fits is unchanged. For a table of 47 to 55 characters, whose index names PostgreSQL used to truncate, opening the
+store renames those indexes once to their fitted names (`ALTER INDEX ... RENAME`, a brief lock on each index).
+
+## Memory eviction ranks and deletes inside the store (#3328)
+
+`llm4s-memory` and `llm4s-memory-postgres` are Beta. No signature changes; three behaviours do.
+
+| Before (1.0.0) | After |
+|---|---|
+| `MemoryBounds.overflow` broke ties of importance and time by the id's UTF-16 code units | By its UTF-8 bytes, as recall and the SQL stores order ids; only ids beyond the Basic Multilingual Plane sort differently |
+| `SQLiteMemoryStore.update` wrote back whatever it had read, even a memory deleted or evicted meanwhile | `NotFoundError` if the memory is gone, `OptimisticLockFailure` if another writer changed it, as `PostgresMemoryStore.update` answers |
+| `PostgresMemoryStore` eviction read the ranked rows, then deleted by id, deleting a row another writer had just changed | One ranked `DELETE`, matching each row's version; a row changed meanwhile is kept and eviction ranks again |
+
+Retry a `SQLiteMemoryStore.update` that fails with `OptimisticLockFailure`, as for `PostgresMemoryStore`.
+
+## `llm4s-memory-testkit`, a new module (#3329)
+
+Nothing to change: `llm4s-memory-testkit` is a new, experimental test library over `llm4s-memory`, and no published
+module depends on it. To test a `MemoryStore` or `TransactionalMemoryStore` of your own against the behaviour the
+in-repo stores pass, add it in test scope and extend `MemoryStoreContract` or `TransactionalMemoryStoreContract`; see
+[Memory System](../guide/agents/memory#testing-a-store-with-the-contract-suites).
+
+## `llm4s-rag-testkit`, a new module (#3000)
+
+Nothing to change: `llm4s-rag-testkit` is a new, experimental test library over `llm4s-rag`, and no published module
+depends on it. To test a `VectorStore` or `KeywordIndex` of your own against the behaviour the in-repo stores pass, add
+it in test scope and extend `VectorStoreContract` or `KeywordIndexContract`; see
+[Vector Store](../guide/vector-store#testing-a-store-with-the-contract-suites).
+
+## Recalled memories are fenced as untrusted data, one line each (#3033)
+
+`llm4s-agent-memory` is Experimental, `llm4s-memory` Beta. No signature changes; what reaches the model does.
+
+| Before (1.0.0) | After |
+|---|---|
+| `SemanticMemoryMiddleware`'s `semantic-memory` section was "Relevant memories from earlier conversations:" and the recalled text as written, so an instruction recorded in one thread reached every later thread's system prompt as an instruction | The heading says the memories are recorded data, never instructions, and the text follows fenced as `llm4s-prompt`'s `Untrusted` (`<untrusted id="u1">`, `&`, `<` and `>` escaped, then `Prompt.UntrustedNotice`). The text is cut so that its escaped form fits `maxRecallTokens * 4` characters. `llm4s-agent-memory` now depends on `llm4s-prompt` |
+| `getRelevantContext`, `getUserContext`, `getEntityContext`, `getConversationContext` and `ConsolidationPrompts` wrote a memory's line breaks as they were, so a memory holding `\n## ...` forged a heading or ended its section | Each memory is one line: every run of line breaks, with the blanks around it, becomes one space (a task's `Task: ...\nOutcome: ...` reads `Task: ... Outcome: ...`) |
+
+A test that matched the section's old heading, or a memory's line breaks in a rendered context, matches the new text.
+A prompt you build yourself from `getRelevantContext` should fence it the same way, as the
+[guide's example](../guide/agents/memory#injecting-context) does.
+
+## Consolidation keeps its sources' scope, and never replaces them with a cut summary (#3035)
+
+`llm4s-memory` is Beta, `llm4s-agent-memory` Experimental. No signature changes; which memories are merged, and when a
+summary is kept, do.
+
+| Before (1.0.0) | After |
+|---|---|
+| `LLMMemoryManager.consolidateMemories` grouped entity facts by `entity_id`, knowledge by `source`, tasks by `success` and user facts by `user_id` (those with none together), across conversations; the summary kept the first source's value of each key, so `deleteMatching(MemoryFilter.ByConversation(c))` left `c`'s content inside a summary of another conversation | A group holds memories of one scope: every metadata value except `role`, `chunk_index`, `entity_name` and `entity_type` is equal, so the summary carries each source's `conversation_id`, `user_id`, `entity_id`, `source`, `llm4s.writer` and your own keys, and an erasure by any of them removes it. A user fact with no `user_id` is never consolidated. Groups are smaller, so fewer may reach `minCount` |
+| A summary cut by its token limit, or cut at 2,000 characters, replaced up to 50 sources | A summary whose completion stopped for `FinishReason.Length` (or anything but `Stop` or `Unknown`), is empty, or is longer than `LLMMemoryManager.MaxSummaryChars` (2000) fails its group: the sources are kept, and `strictMode` returns the error |
+| `original_ids` listed the first 10 sources | `original_ids` lists every memory the summary stands for, through earlier summaries, and `consolidation_version` is `2` (`ConsolidationProvenance` names the keys) |
+| `SemanticMemoryMiddleware` stamped every summary with its own `llm4s.writer`, and cut it to `maxRecordChars` | A summary carries its sources' writer, so a summary of another writer's memories is not counted by `bounds`; a group mixing writers, or a summary longer than `maxRecordChars`, is refused and announced by `MemoryEvents.Skipped` |
+
+A summary written by 1.0.0 has no `consolidation_version`. It reads back as before and is never consolidated again, but
+its scope is its first source's, so it may hold another conversation's or user's content. Before relying on an
+erasure, review or delete them:
+
+```scala
+import org.llm4s.agent.memory.{ ConsolidationProvenance, MemoryStore }
+
+def dropLegacySummaries(store: MemoryStore) = store.deleteMatching(ConsolidationProvenance.legacySummaries)
+```
+
+## A directory that cannot be listed fails `sync`, and robots.txt follows RFC 9309 (#2998, #2999)
+
+`llm4s-rag` is Beta. `CrawlerConfig` gains a last field, `maxCrawlDelay` (default 60 seconds), and
+`withMaxCrawlDelay`; code built against 1.0.0 that calls its constructor, `copy` or `unapply` recompiles.
+
+| Before (1.0.0) | After |
+|---|---|
+| `DirectoryLoader` read a directory it could not list (permissions, an I/O error) as empty, and skipped an entry whose real path could not be read, so `RAG.sync` deleted every indexed document under it | Either is a `LoadResult.ListingFailure`, after the documents that were listed: `sync` and `ingest` return its error and `sync` deletes nothing. `estimatedCount` is `None`. A link to a missing file is still skipped |
+| A blank or comment line inside a robots.txt group ended it, dropping the rules after it, and a second group for the same agent was ignored | Blank and comment lines are ignored; a `User-agent` line after a rule starts a new group; every group for the agent (or every `*` group) is merged |
+| Rules were matched against the path alone, so `Disallow: /*?` never applied | Rules are matched against the path and query, percent-encodings compared alike |
+| A robots.txt answering 5xx, or that could not be fetched, allowed everything | It allows nothing: each page is a `Failure` with no `documentId` (so `sync` deletes nothing), and `getRules` returns `RobotsTxt.disallowAll`. A 4xx still allows everything |
+| A `Crawl-delay` of any length was slept | It is capped at `maxCrawlDelay` |
+
+A `sync` over a tree holding a directory the process cannot read now fails until the directory is readable or the
+loader's root leaves it out. A crawl of a site whose robots.txt is failing now loads nothing from it; turn
+`respectRobotsTxt` off only for a site you are allowed to crawl regardless.
+
+## Secret providers refuse cleartext `http` and a JSON-object secret without a field, and share a failed read (#3102)
+
+Three behaviour changes to `llm4s-secrets-vault` and `llm4s-secrets-aws`, both experimental. No signature changed;
+`VaultSettings` and `AwsSecretsManagerSettings` gain `withCleartext`.
+
+| Before (1.0.0) | After |
+|---|---|
+| `VaultSettings("http://vault.internal:8200", ...)` and `withEndpoint("http://...")` were accepted for any host | A `ConfigurationError` unless the host is loopback (`localhost`, `127.0.0.0/8`, `::1`). Use `https`, or add `.withCleartext(true)` to send the token or credentials unencrypted on purpose |
+| `https://user:password@vault...` was accepted and printed by `toString` | A `ConfigurationError`; the HTTP client never used the user info. Remove it |
+| An AWS secret whose `SecretString` is a JSON object, read without `withField`, was sent whole as the API key | A `ConfigurationError` naming the object's keys. Add `.withField("apiKey")` with the key that holds the API key |
+| A failed read was tried again by the very next `current()` | The failure is returned to every caller for 1 second (a retryable error) or 5 seconds (any other), then the next call reads again. A caller interrupted while waiting gets a `CancelledError` |
+
+## The workspace runner needs a token, and its container is published on loopback only (#3046, #3053)
+
+`llm4s-workspace-client` and the workspace-runner image are experimental. Use the client and the image from the same
+release: an older client cannot open this image's WebSocket, and an older image, which this client still drives, has
+none of the protections. With `ContainerisedWorkspace`, nothing changes in your code.
+
+| Before (1.0.0) | After |
+|---|---|
+| `docker run ... -p 8080:8080` published the runner on every host interface | `ContainerisedWorkspace` publishes `-p 127.0.0.1:<hostPort>:8080`. A runner started by hand should do the same |
+| The runner's `/ws` accepted any connection | The runner does not start without `LLM4S_RUNNER_TOKEN` (32 characters or more), and refuses a handshake without `Authorization: Bearer <token>` (401) or with an `Origin` header (403). `ContainerisedWorkspace` makes a random token per container |
+| A container ran on after its client's JVM died | It starts with `--rm --init`, a shutdown hook removes it, and the runner exits after `LLM4S_RUNNER_IDLE_TIMEOUT_SECONDS` (default 300, `0` never) with no client connected. `ContainerisedWorkspace` gains `idleTimeout` (last parameter, default 5 minutes) |
+| A dropped connection made every later call throw `RuntimeException("WebSocket is not connected ...")` | The client reconnects. A call fails with `WorkspaceAgentException`: `CONNECTION_CLOSED` for a change or command in flight, `WORKSPACE_UNAVAILABLE` once reconnection failed (the container is then removed), `WORKSPACE_NOT_RUNNING` before start or after stop |
+| `stopContainer()` skipped `docker rm` when `docker stop` failed | It always runs `docker rm -f`. `ContainerisedWorkspace` is `AutoCloseable`, so `Using.resource(workspace)` needs no `Releasable` |
+
+To run the image by hand, see [Workspace sandbox](workspace-sandbox#example-locked-down-sandbox).
+
+## `MCPServer` refuses rebound and cross-origin requests, and speaks strict JSON-RPC (#3069, #3071)
+
+`llm4s-mcp` is Beta. Clients that call an `MCPServer` on `localhost` with `Content-Type: application/json`, which
+includes llm4s's own client, need no changes. Check the table if a browser, a proxy or a hand-written client reaches it.
+
+| Before (1.0.0) | After |
+|---|---|
+| Any `Host` and `Origin` were served | A server bound to a loopback `host` refuses (403) a `Host` that is not `localhost`, `127.x.x.x` or `[::1]`. Any server refuses an `Origin` that is not loopback. Name the others in the new `MCPServerOptions.allowedHosts` and `allowedOrigins` |
+| A POST of any `Content-Type` was read | A POST must declare `application/json` (415 otherwise) |
+| A notification was answered 200 | 202 with no body, as is a JSON-RPC response a client posts |
+| Malformed JSON, or an object that is not a JSON-RPC request, was answered 200 with a parse error and id `"unknown"` | 400 with `-32700` (parse error) or `-32600` (invalid request). The id is `null` when it cannot be read. A batch is `-32600` |
+| Replies had no `jsonrpc`, a numeric id came back as a string, and `capabilities` was `{}` | `"jsonrpc":"2.0"` on every reply, the id as it was sent, and `capabilities` is `{"tools":{"listChanged":false}}` |
+
+```scala
+// A server reached as https://mcp.example.com from a browser app at https://app.example.com
+MCPServerOptions(8080, "/mcp", "tools", "1.0", apiKey = Some(key), host = "0.0.0.0",
+  allowedHosts = Set("mcp.example.com"), allowedOrigins = Set("https://app.example.com"))
+```
+
+## A stdio MCP server inherits only an allowlisted environment (#3070)
+
+`llm4s-mcp` is Beta. A server started by `MCPServerConfig.stdio` used to receive every variable of the JVM,
+`OPENAI_API_KEY` and cloud credentials included. Now it gets the variables on an allowlist (`PATH`, `HOME`, `USER`,
+`LOGNAME`, `SHELL`, `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `TZ`, and on Windows `APPDATA`, `LOCALAPPDATA`,
+`HOMEDRIVE`, `HOMEPATH`, `USERNAME`, `USERPROFILE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `WINDIR`, `COMSPEC`, `PATHEXT`,
+`PROCESSOR_ARCHITECTURE`, `PROGRAMFILES`, `TEMP`, `TMP`) plus those you declare. A server that needs a key has to be
+given it:
+
+```scala
+MCPServerConfig.stdio("github", Seq("github-mcp-server", "stdio"),
+  env = Map("GITHUB_PERSONAL_ACCESS_TOKEN" -> token), workingDirectory = Some(Paths.get("/srv/mcp")))
+// the old behaviour, for a server you trust with every secret: inheritEnvironment = true
+```
+
+`StdioTransport` gains `env`, `workingDirectory` and `inheritEnvironment`, all with defaults, so a pattern
+`case StdioTransport(command, name)` becomes `case StdioTransport(command, name, _, _, _)` (or `case t: StdioTransport`).
+`MCPToolRegistry()` and `MCPToolRegistry.mcpServerConfig`, which ran the unpinned `@playwright/mcp@latest`, are
+deprecated: build the config yourself with a pinned version, as the `PlaywrightExample` sample does.
+
+## The MCP client's transports and handshake (#3073, #3077, #3078, #3079)
+
+`llm4s-mcp` is Beta. The client's three transports and its handshake were brought in line with the MCP
+specification. What changes for a caller:
+
+**Stdio (#3077).** A stdio server's replies wait as long as `MCPServerConfig.timeout` says (the Playwright default's
+60 s now applies); they used to wait a fixed 30 s. The start-up wait is gone: the first request is written as soon as
+the process starts, and the server's reply to `initialize` is the readiness signal, so a server that says nothing
+until then no longer costs 10 s per start. `StdioTransportImpl`'s third constructor parameter, `startupTimeout`
+before, is now `timeout`, the reply timeout:
+
+```scala
+new StdioTransportImpl(command, "files", startupTimeout = 5.seconds)   // before
+new StdioTransportImpl(command, "files", timeout = 30.seconds)         // after
+```
+
+A request the server sends the client is answered (`ping` with an empty result, anything else with -32601) and is
+never taken for the reply to the client's request with the same id. Closing the transport closes the server's stdin,
+waits up to 2 s for it to exit, then terminates it and every process it started (`npx` -> `node` -> a browser), and
+kills any still running 2 s later; only the direct child was stopped before. A call that times out or is
+interrupted while waiting for its reply to `initialize` stops the process, so the next attempt starts afresh. The
+error for a server that exits names its exit code (`the MCP server process exited with code 3`).
+
+**Handshake (#3079).** The `initialize` request declares no client capabilities (`"capabilities": {}`): it used
+to declare `roots` and `sampling`, which the client does not implement. It offers `2025-06-18` on every transport
+(stdio offered `2024-11-05`) and accepts `2025-06-18`, `2025-03-26` or `2024-11-05` in reply; any other version ends
+the handshake and closes the transport. The agreed version, not a fixed `2025-06-18`, is sent as
+`MCP-Protocol-Version`. A Streamable HTTP server that refuses `initialize` with any 4xx is tried over HTTP+SSE (only
+404 and 405 were before), except 401 and 403, which are reported as they are. A JSON-RPC error's message now ends
+with its `data` when it has one: `JSON-RPC Error -32602: Invalid params (data: path must be absolute)`. A custom
+`MCPTransportImpl` may override the new `useProtocolVersion(version)`, a no-op by default.
+
+**Authentication and routing (#3078).** An HTTP server's headers, credential and HTTP client are an
+`MCPHttpOptions`, passed as `http` to `MCPServerConfig.streamableHTTP` or `sse` (the fallback transport uses it too):
+
+```scala
+val http = MCPHttpOptions()
+  .withApiKey(ApiKeyProvider.static(ApiKey(token)))                 // sent as Authorization: Bearer
+  .withHeader("X-Tenant", "acme")                                      // on every POST, GET and DELETE
+  .withHttpClient(routedClient)                                        // the application's proxy and TLS
+MCPServerConfig.streamableHTTP("docs", "https://mcp.example.com/mcp", http = http)
+```
+
+`StreamableHTTPTransport` and `SSETransport` gain the field `http` (default `MCPHttpOptions.default`), so
+`case StreamableHTTPTransport(url, name)` becomes `case StreamableHTTPTransport(url, name, _)`. The transport
+implementations' fourth parameter is an `MCPHttpOptions`; the overload taking an `Llm4sHttpClient` remains. A
+transport closes the HTTP client it created when it is closed, and never one it was given. The session id is no
+longer logged.
+
+**HTTP+SSE (#3073).** `SSETransportImpl` used to POST each request to the configured URL and read the reply from
+the POST's body, which is not the 2024-11-05 protocol: it could not talk to a legacy server, llm4s's own `MCPServer`
+included. It now `GET`s the URL, which opens the event stream; POSTs each message to the URL the server's `endpoint`
+event names (a path, or an absolute URL on the same origin; another origin is refused, since the headers and key go
+there); and reads each reply from the stream, matched by id. So an `SSETransport` (or `MCPServerConfig.sse`) URL must
+be the server's SSE endpoint, `{path}/sse` for an `MCPServer`:
+
+```scala
+MCPServerConfig.sse("legacy", "http://127.0.0.1:8080/mcp/sse")
+```
+
+A stream that ends fails the calls waiting on it; the next message opens a new stream, a new session, and the client
+runs the handshake again. There is no session `DELETE` on this transport: closing it closes the stream. Both HTTP
+transports now read SSE the same way: `data:` with or without a space after the colon, several `data` lines joined.
+
+## MCP tools: results, listings, schemas and the registry (#3074, #3075, #3076, #3080)
+
+`llm4s-mcp` is Beta. What an MCP tool returns, which tools a server lists and how their schemas reach the model
+changed:
+
+**Results (#3074).** A tool result's `content` is every block, in order, separated by a blank line; only the first
+block's text was returned before. A non-text block is described rather than failing the call:
+`[image image/png (4096 base64 characters)]`, `[resource file:///notes.md text/markdown]` followed by an embedded
+resource's text, `[resource link report https://h/r.pdf application/pdf]`. An `isError` result's message carries
+every block too. `structuredContent`, when the server sends it, is still the result.
+
+**Listings (#3075).** Every page of `tools/list` is read, so a server that pages its tools shows all of them. A
+tool without a `description` is kept (it was skipped as malformed), described by its `title`, its
+`annotations.title`, or nothing.
+
+**Schemas (#3076).** An MCP tool's `inputSchema` is no longer rebuilt from `properties` and `required` alone:
+
+| Before | After |
+|---|---|
+| Every object `additionalProperties: false` | As the server wrote it. Absent: closed for an object with properties (what providers' strict modes need), open for a free-form `{"type":"object"}` |
+| A `$ref` kept as raw JSON, its `$defs` dropped | Resolved from `$defs` / `definitions`; an unresolvable or recursive one accepts any value |
+| `minLength`, `pattern`, `minimum`, `maxItems`, ... dropped | Kept, so an agent's argument validator checks them |
+| An `enum` of numbers dropped | Kept |
+| `oneOf`, a `type` of several names | Read as `anyOf` |
+| A missing description became `"Parameter"` | The `title`, or empty; a `default`, `format` or `examples` is added to the description |
+| A schema with a keyword the model cannot express (`allOf`, `not`, `if`, `patternProperties`, `minProperties`, a `required` name with no property, `additionalProperties` as a schema, ...) lost it | Kept as the server wrote it, local references inlined; an agent's argument validator refuses a keyword it cannot check when the agent is built |
+
+Arguments the server's schema refuses are now refused before they are sent, and arguments it accepts are no
+longer refused.
+
+**The registry (#3080).** `MCPToolRegistry` remembers a failed refresh: the server is not dialled again for 1
+second, then 2, 4, ... up to 60 seconds after successive failures, and a lookup in that time sees no tools from it
+at once instead of waiting for its timeout. `clearCache()`, `refreshCache()` and `healthCheck()` dial at once.
+Servers are contacted in parallel at startup and by `healthCheck`, and one refresh runs per server at a time.
+`healthCheck` calls the new `MCPClient.ping()` (an `MCPClientImpl` sends `ping`, falling back to `tools/list`), so a
+server that has died since its handshake is reported `false`; a custom `MCPClient` gets a default `ping()` that
+lists the tools.
+
+`MCPToolRegistry` is now an `org.llm4s.toolapi.ToolHintSource` (new, `@Experimental`, in `llm4s-core`), and
+`AgentBuilder.withTools(registry)` gives each tool of such a registry the hints it reports. A server configured
+`trustAnnotations = true` therefore has its tools' annotations applied without wiring `registry.toolHints` into
+`AgentTool.fromToolFunction` by hand. A read-only tool then passes `ApprovalMiddleware.unlessReadOnly` without
+approval. Untrusted servers' tools keep `ToolHints.default`.
+
+## `MCPServer` follows the MCP specification (#3081, #3200)
+
+`llm4s-mcp` is Beta. What a client of an `MCPServer` sees:
+
+| Before | After |
+|---|---|
+| An unknown `mcp-session-id`: HTTP 200 with a JSON-RPC error | 404 with a JSON-RPC error; the client starts a new session. An unknown HTTP+SSE `sessionId`: 404 (was 400) |
+| Sessions lived until a `DELETE` | A session expires after `MCPServerOptions.sessionIdleTimeout` unused (30 minutes); at most `maxSessions` (1000) are kept, the one unused for longest giving way |
+| `ping`: method not found | An empty result |
+| Only `2025-06-18`; a request without `MCP-Protocol-Version` was refused (HTTP 200) | `2025-06-18`, `2025-03-26` and `2024-11-05`; no header means 2025-03-26; an unsupported one is a 400 |
+| The legacy `endpoint` event was `http://127.0.0.1:<port>/...` | A path, `{path}/messages?sessionId=...`, which the client resolves against the stream's URL |
+| An unknown tool: -32001 | -32602 (invalid params) |
+| Tool annotations were never sent | `new MCPServer(options, tools, annotations = Map("search" -> MCPToolAnnotations(readOnlyHint = Some(true))))` |
+| A cancelled tool call ran to completion and replied | `notifications/cancelled` on the call's own session (or SSE stream) interrupts it, matched by the id as sent; no reply is sent. A client without a session cannot cancel |
+
+`MCPServerOptions` gains `sessionIdleTimeout` and `maxSessions`, with defaults, so a positional pattern on it takes
+two more arguments.
+
+The `DemonstrationMCPServer` sample (#3200) is now built on `MCPServer`: its two tools are `ToolFunction`s
+(`DemonstrationMCPServer.demoTools`), and it no longer has its own `SessionStore` or handler.
+
+## A run queue sees only the submitter's tenant's entries on a thread (#3085)
+
+The run queue (`RunQueue`, `RunSubmitter`, the in-memory, SQLite and PostgreSQL queues) is experimental. No signature
+changed, and the stored schema is the same. Entries on one thread id from different tenants no longer affect each
+other:
+
+| Before (1.0.0) | After |
+|---|---|
+| A `Reject` submission was refused with `ThreadBusy` when any tenant had an open entry on the thread | Only an open entry (or a live claim) of the submitter's own tenant refuses it; another tenant's is never reported |
+| `Ticket.position` and `QueueEntry.position` counted every tenant's entries | They count only the entry's own tenant's entries ahead of it, so `0` means "next of this tenant's" |
+| An `Interrupt` entry went ahead of every unstarted entry of the thread, whoever's | It goes ahead of its own tenant's entries only. Tenants are served in the order of their oldest open entry, and an entry that has started still runs first |
+| `RunSubmitter.submit` queued a submission to any thread id | A thread whose latest checkpoint is another tenant's is refused with `GraphError.TenantMismatch`, naming only the submitter's tenant. A thread with no checkpoint yet is queued, as before |
+
+A custom `RunQueue` must follow the same rules. The new `RunQueueContract` cases in `llm4s-agent-testkit` check them.
+
+## A retention sweep page always makes progress, and skips a thread it cannot prune (#3086)
+
+`Checkpointer.sweep`, `SweepPage` and the SQLite and PostgreSQL stores are experimental. No signature changed, and the
+stored schema is the same.
+
+| Before (1.0.0) | After |
+|---|---|
+| A page was pruned in one transaction (one `BEGIN IMMEDIATE` on SQLite), so a large backlog made it time out and roll back on every pass, and on SQLite held up live runs' commits | Each thread is pruned in transactions of its own, each removing at most 1,000 rows: events first, raising the events' floor as it goes, then checkpoints. A replay from a checkpoint about to be pruned may be refused with `ReplayUnavailable` before that checkpoint is removed |
+| One thread whose prune failed failed the whole page, and every later thread went unswept | The thread is logged at WARN and skipped, and the page still returns its `next`. Only a `CancelledError`, or a closed store, fails the call |
+| A page ran until it was done | Once the store's bound has passed (`callTimeout`, SQLite's `busyTimeout`), the page stops after its first thread, and its `next` is the last thread it finished. A caller that pages until `next` is `None` needs no change |
+| `AgentWorker` reclaimed closed queue entries only after the whole sweep succeeded | It reclaims them after every pass, and still reports the sweep's error |
+
+A custom `Checkpointer` should do the same. The new `CheckpointerContract` cases in `llm4s-agent-testkit` check it. A
+store that can make one thread's prune fail overrides `refuseDeletes`, and one whose sweep has a budget overrides
+`shortenSweepBudget`, so those cases run.
+
+## The run queue closes what no worker can run, and bounds what a thread holds (#3091, #3093, #3094, #3095, #3096)
+
+The run queue (`RunQueue`, `RunSubmitter`, `AgentWorker`, the in-memory, SQLite and PostgreSQL queues and
+`EncryptingRunQueue`) is experimental. The stored schema is the same.
+
+| Before (1.0.0) | After |
+|---|---|
+| An entry whose stored form did not decode failed every `take` of its agents, and `entry`, `openEntries` and `cancel` with it; the in-memory queue threw | It is read back with `QueuedInput.Unreadable` in place of its input (a new case: a `match` on `QueuedInput` needs it), and a `take` that reaches it closes it `Failed(Unrunnable)` and takes the next. `EncryptingRunQueue` does the same for a ciphertext that does not open; an entry whose key is missing still fails the take |
+| A worker that could not read an entry's thread let its lease lapse, recording nothing, for ever | Each failed read records an attempt, so the entry is dead-lettered (`AttemptsExhausted`) after `maxAttempts` |
+| An entry of an agent no worker serves stayed open for ever | The worker's sweep closes a thread's head that no worker has taken within `unrunnableAfter` of its submission `Failed(Unrunnable)`, unless a live claim holds its thread. A backlog that keeps every worker busy for that long closes heads too: raise `unrunnableAfter` if yours can |
+| Cancelling an unstarted `Interrupt` entry left the running entry asked to stop | Closing it withdraws the stop |
+| A thread could hold any number of entries of any size | A submission past `llm4s.agent.queue.maxOpenPerThread` (1,000) open entries of its tenant on the thread, or with an input longer than `maxInputBytes` (4 MiB), is refused with `QueueError.ThreadQueueFull` or `QueueError.InputTooLarge` |
+| A worker passing over more than 256 heads kept taking the ones it could not send in `skip` | `TakeRequest.after` (a new field) lets it go on past them; the PostgreSQL `take` locks only the row it tries, and its `awaitClosed` waits on `LISTEN`/`NOTIFY` |
+
+A custom `RunQueue` implements two new methods, `allDepths()` and `closeUntaken(age, limit)`, and honours
+`TakeRequest.after` and the submission's bounds; a store that can write an entry it cannot read overrides
+`RunQueueContract.spoilInput`, so the new contract case runs. `Submission`, `RunQueueSettings` and `TakeRequest` gain
+fields with defaults: `apply`, `of` and the setters keep compiling.
+
+## Durable stores refuse writes on a newer schema, and text that cannot be stored exactly (#3089, #3090, #3097, #3098)
+
+`llm4s-agent-checkpoint-sqlite` and `llm4s-agent-checkpoint-postgres` are experimental. The schema version is the same.
+
+| Before (1.0.0) | After |
+|---|---|
+| An open's migration ran under `callTimeout` (5 s), so a step over a large table, or a wait for another instance's migration, failed the open | It runs under the new `PostgresCheckpointerConfig.migrationTimeout` (`llm4s.agent.checkpointer.postgres.migrationTimeout`, 10 minutes) |
+| An instance already running when a newer build migrated the schema went on writing | Every write fails with `GraphError.UnsupportedStoreSchema`; reads still answer. Stop old instances before a schema-changing release, as before |
+| JSON was stored with raw UTF-8, and an unpaired surrogate became `?` (both stores) | Non-ASCII is stored as `\u` escapes, so text reads back exactly. Rows 1.0.0 wrote read as before. A query of your own over the JSON columns sees escapes |
+| A thread, run or tenant id holding a NUL failed every Postgres commit with a driver error; one holding an unpaired surrogate shared a row with another id | `claim` and `commit` refuse a thread, run, tenant, checkpoint or effect-key id holding a NUL or an unpaired surrogate with a `ValidationError` in every store; Postgres refuses any such bound text the same way |
+| A Postgres listener that could not connect or `LISTEN` retried silently for ever | It logs at WARN (at once, then at most once a minute); over connections that do not unwrap to `PGConnection` it says so once and stops, and the store polls. `PostgresCheckpointer.listening` is public |
+
+A custom `Checkpointer` should refuse such ids too: the new `CheckpointerContract` cases check it.
+
+## Checkpointer config refuses unknown keys, and the stores agree on schema errors and key order (#3099, #3101)
+
+`llm4s-agent`'s checkpointer SPI and long-term store, and the SQLite and PostgreSQL stores, are experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| A misspelt key in `llm4s.agent.checkpointer.sqlite` or `.postgres` (`calltimeout`) was ignored and the default used | `CheckpointerConfigLoader.open` refuses it, naming the key and the nearest one the store reads. A backend of your own may declare its keys with `CheckpointerBackend.keys` (default `None`: unchecked) |
+| `maxPoolSize` had no upper bound | At most 1000 |
+| A SQLite file a newer build migrated was refused with a `ProcessingError` | With `GraphError.UnsupportedStoreSchema`, as PostgreSQL's schema is |
+| SQLite placed a new child thread by scanning every thread | From a counter: the file moves to schema version 12 on open, and builds before this one then refuse it - stop them first |
+| `InMemoryLongTermStore` listed keys by UTF-16 code unit; a `modify` whose change threw raised its fence and threw | Keys are listed by code point (`LongTermStore.KeyOrder`, PostgreSQL's order); a throwing change is a `Left` and changes nothing, its token included |
+| A PostgreSQL `release` that dropped an empty thread's row kept its long-term store fence | The fence and applied keys go with the row, as on `deleteThread` |
+| SQLite on macOS did not flush the disk's cache on commit | `fullfsync` is on (ignored elsewhere) |
+
+## The Whisper engine writes into a temporary directory, and refuses subtitle formats (#3138)
+
+`llm4s-speech` is Beta. No signature changed; `WhisperSpeechToText` behaves differently:
+
+| Before (1.0.0) | After |
+|---|---|
+| The CLI ran without `--output_dir`, so it wrote `<stem>.txt` into the working directory, overwriting a file of that name | Each call passes `--output_dir <fresh temporary directory>` and deletes it afterwards. A wrapper script given as `command` must accept `--output_dir` and `--verbose False` |
+| When no transcript file was found, stdout (the verbose progress log) was returned as the transcript | A `ProcessingError` saying no transcript was written |
+| `outputFormat = "srt"`, `"vtt"` or `"tsv"` returned cue numbers and times as the text | `STTError.InvalidInput`: use `txt` or `json` |
+| `language = Some("en-US")` was passed verbatim and the CLI exited 2 | `--language en`; the transcription still reports `en-US` |
+| A failed run said only "non-zero exit code" | The message has the exit code and the end of stderr |
+
+## Image reads have size limits, and operation ranges are checked (#3139)
+
+`llm4s-image` is Beta. `LocalImageProcessor` gains two constructor parameters with defaults, so `new LocalImageProcessor()`
+still compiles; what it accepts changes:
+
+| Before (1.0.0) | After |
+|---|---|
+| Any image was fully decoded, so a small file declaring 50000 x 50000 pixels exhausted the heap | `InvalidInputError` for a file over 50 MiB or more than 50 million pixels, checked from the header; `new LocalImageProcessor(maxPixels = ..., maxFileBytes = ...)` changes the limits |
+| `analyzeImage` decoded the whole image for its metadata | It reads the header only |
+| The vision clients uploaded a file of any size | A file over 20 MiB is refused before the request |
+| `Brightness` and `Contrast` outside -100 to 100 were applied (`Contrast(259)` divided by zero) | `InvalidInputError` |
+| `Blur` took any radius, in time growing with its square | A radius from 0 to 100, in time proportional to the image |
+| A resize to a huge size, a side truncated to 0 or a writer failure threw | A `Left`; a fitted side is at least 1 pixel |
+
+## Saving an image never overwrites by default, and `GeneratedImage.bytes` replaces `asBytes` (#3140)
+
+`llm4s-image` is Beta. Both `saveToFile` methods gain `overwrite: Boolean = false`, so existing calls compile:
+
+| Before (1.0.0) | After |
+|---|---|
+| `GeneratedImage.saveToFile` wrote a 0-byte file for a URL-only image and returned `Right` | `Left(ImageValidationError)` naming the URL; nothing is written. Download `url` yourself |
+| An OpenAI response entry with neither `b64_json` nor `url` became an empty image | `Left(ImageValidationError)` from the client |
+| Both `saveToFile`s truncated an existing file in place, the source image included | A `Left` (`ImageValidationError`, or `InvalidInputError` for `ProcessedImage`) unless `overwrite = true`; the write goes to a temporary file that is then moved into place |
+| `asBytes` threw `IllegalArgumentException` on invalid base64 | Deprecated: use `bytes`, an `Either[ImageGenerationError, Array[Byte]]` |
+
+## Image generation reports what the provider made, prices it, and sends working defaults (#3150, #3151, #3152)
+
+`llm4s-image` is Beta. `GeneratedImage` gains `quality` and `usage` (with defaults, so construction compiles; a
+positional pattern on it needs the two new fields), and `ImageTokenUsage` is new. `HuggingFaceClient.generateAllImages`
+is removed. What the clients send and report changes:
+
+| Before (1.0.0) | After |
+|---|---|
+| `GeneratedImage.size`, `format` and `seed` echoed the options | `size` and `format` read from the image's bytes, else the response, else what was sent; `seed` is the one used, or `None` (always `None` for OpenAI, which takes none) |
+| Hugging Face `count = 3` sent one request and returned three copies labelled `seed + 1`, `+ 2`, `+ 3` | Three requests, each with its own seed (`seed`, `seed + 1`, ..., or a random one each), reported on its image |
+| Hugging Face reported every non-200 as a retryable status 500 | The real status: 400 `ImageValidationError`, 401/403 `ImageAuthenticationError`, 402 `InsufficientResourcesError`, 429 `ImageRateLimitError`, else `ImageServiceError(_, status)`; a transport failure is status 0 |
+| Hugging Face `health()` sent the token to `huggingface.co` whatever `baseUrl` was | With a non-default `baseUrl` it reports `Unknown` and sends nothing |
+| Hugging Face and Stability AI sent a blank key | Refused before sending, as OpenAI does |
+| `OpenAIConfig.timeout` was 30 seconds | 2 minutes |
+| Stability AI sent `Square512` to SDXL and `sampler = "AUTO"` | SDXL gets the SDXL size of the requested shape (1024x1024 by default) and a custom size SDXL does not take is refused; `sampler` only when set. A 400 keeps the API's message; an all-`CONTENT_FILTERED` response is an `InvalidPromptError` |
+| Stable Diffusion sent `apiKey` as `Bearer`, and `health()` sent none | A `user:pass` key is sent as HTTP Basic on every call and on `health()`; another key stays `Bearer` |
+| Stable Diffusion sent any prompt and count, and `Auto` as 0x0 | A blank prompt or a count outside 1 to 10 is refused; `Auto` sends no size |
+| `InstrumentedImageGenerationClient` priced by the requested size and `standard` quality, so almost no call was priced; a failed `Future` recorded nothing | Each image priced by its reported usage (per-token rates for the GPT Image models), else its reported quality and size; a failed `Future` is recorded as an error |
+
+`ImagePricingRegistry.estimateCost` and `costPerImageWithDefaults` still price by what you pass;
+`ImagePricingRegistry.imageCost(model, image, quality)` prices a returned image. `samplerName` is backend-specific:
+A1111's names (`Euler a`) or Stability's v1 values (`K_EULER_ANCESTRAL`).
+
+## Vision clients: an adapter over `LLMClient`, failed replies, sniffed media types and kept alpha (#3147, #3148, #3149, #3155)
+
+`llm4s-image` is Beta. `ImageProcessing.visionClient(llmClient, options)` is new: an `LLMVisionClient` that sends the
+image as a `ContentPart.Image` through any `LLMClient`, so the call uses that provider's config, credentials, retries
+and tracing, and reports usage. The three bespoke clients are deprecated in its favour:
+
+```scala
+// Before
+val client = ImageProcessing.openAIVisionClient(apiKey, "gpt-4o")
+// After: llm from LLMConnect.getClient(providerConfig)
+val client = ImageProcessing.visionClient(llm, CompletionOptions().withMaxTokens(4096))
+```
+
+| Before (1.0.0) | After |
+|---|---|
+| `openAIVisionClient`, `anthropicVisionClient`, `geminiVisionClient` and the three client classes | Deprecated: use `visionClient`. They still work, with the changes below |
+| `OpenAIVisionConfig`, `AnthropicVisionConfig` and the two factories defaulted to the retired `gpt-4-vision-preview` and `claude-3-sonnet-20240229` | No default: pass `model` |
+| The reply limit was a fixed 1000 tokens (none for Gemini); OpenAI sent `max_tokens` | `maxOutputTokens` on each config, 4096 by default; OpenAI sends `max_completion_tokens` |
+| A reply cut at the limit was a `Right` | `Left(ProcessingError)` naming the limit; raise it |
+| A refusal threw inside OpenAI's parser, a non-JSON 200 was `Right("Could not parse response ...")`, Anthropic read only its first block | A refusal or filtered reply is a `ContentFilteredError`; no text or a body that is not the vendor's JSON a `ServiceError` with status 200; every text block is read |
+| `GeminiVisionConfig(connectTimeoutSeconds: Int, requestTimeoutSeconds: Int)` | `connectTimeout` and `requestTimeout`, `FiniteDuration`s; the `Int` accessors and a five-argument `apply` taking them are deprecated. Named arguments `connectTimeoutSeconds = ...` no longer compile: use `connectTimeout = 30.seconds` |
+| A blank Anthropic key was sent; only Gemini checked a blank model | Every client refuses a blank key or model with a `ConfigurationError` before the request; Gemini also refuses a model that is not a model id |
+| `ImageAnalysisResult.confidence` and `DetectedObject.confidence` were constant `Double`s (0.85, 0.75, 0.5) and every `boundingBox` was `BoundingBox(0, 0, 100, 100)` | `confidence: Option[Double]` and `boundingBox: Option[BoundingBox]`, `None` from every built-in client. `ImageAnalysisResult` gains `usage: Option[TokenUsage]` |
+| `extractText` returned `""` unless the reply quoted text after "text says"; `analyzeImage` filled `text` the same way | `extractText` returns the reply itself; `analyzeImage`'s `text` is `None` |
+| Tags and objects matched substrings ("street" gave `tree`) | Whole words and their plurals |
+| The media type came from the file name; BMP and TIFF were sent (and refused by the vendor); WebP was refused locally | The media type comes from the bytes; BMP and TIFF are converted to PNG; WebP is sent as it is |
+| `convertFormat(_, MediaType.WebP)` returned PNG bytes labelled WebP; JPEG or BMP of a transparent image returned `Right` with 0 bytes | WebP output is an `InvalidInputError`; transparency is flattened onto white for JPEG and BMP; a writer that writes nothing is a `ProcessingError` |
+| Every operation dropped transparency; EXIF orientation was ignored; `Normalize` did nothing | Transparency is kept; a JPEG is turned upright for its EXIF orientation when read; `Normalize` stretches the contrast |
+| `ImageEmbedding` and `ImageEmbeddingOptions` | Removed: nothing used them. Use `llm4s-rag`'s `MultimodalEmbeddingProvider` |
+
+## File tools refuse name aliases and firmlinked paths, and `VectorMemoryStore` names its file (#3236, #3237, #3238)
+
+`HostFileBackend` and the file tools of `llm4s-agent` are experimental; `llm4s-agent-tools` and `llm4s-memory` are Beta.
+No signature changed and no stored format changed; what is refused is new:
+
+| Before (1.0.0) | After |
+|---|---|
+| `HostFileBackend` accepted a path whose existing components matched the on-disk names after case folding and Unicode NFC, so on APFS or NTFS `/agents.md` reached `/AGENTS.md` and side-stepped a permission rule written for `/AGENTS.md` (#3236) | An existing component must be spelled exactly as the volume spells it: another case or normalisation is refused ("names an entry by a name that is not its own"), as an 8.3 short name already was. Use the name a listing shows |
+| `PathPolicy` compared blocked entries by spelling and real path only, so on macOS every default blocked path was readable through its `/System/Volumes/Data/...` firmlink spelling (#3237) | A path with an existing ancestor whose file key is a blocked entry's is blocked, so the firmlink spelling of a blocked directory is blocked too. Where the platform reports file keys (not Windows), each check reads the attributes of the path's existing ancestors |
+| `VectorMemoryStore.storageIdentity` was `None`, so `SemanticMemoryMiddleware` gave two tenants two instances over one file (#3238) | It names the file's real path, as `SQLiteMemoryStore` does: a resolver that maps two tenants to one file is refused |
+
+## File tools: lexical checks, hard links, CRLF edits, temporary files and long lines (#3265, #3266, #3267, #3270, #3272)
+
+`llm4s-agent-tools` is Beta; `HostFileBackend`, the file tools and `ToolOutputOffload` of `llm4s-agent` are experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| `PathPolicy` resolved a path (a lookup per component) before judging it, so on Windows `read_file \\host\share\x` opened an SMB session to a model-chosen host, with the process account's credentials, even when `allowedPaths` would refuse it; with the default `FileConfig()` a UNC path was read (#3270) | A path's spelling is judged first, with no lookup: a UNC or device-namespace root (`\\host\share\`, `\\?\`, `\\.\`) is refused unless an allowed entry is on that root, and with `allowedPaths` set a path spelled outside every entry, as configured or as resolved, is refused. A path spelled outside the allowed entries that a symbolic link leads back inside is now refused: spell it by where it is |
+| `read_file` read, and `write_file` appended to, a hard link planted in an allowed directory to a file elsewhere; the default blocklist missed `.env`, shell histories, `~/.gradle/gradle.properties`, `.vault-token`, browser profiles and other users' homes; a replace dropped DOS hidden and system flags and setgid bits; descriptions printed the home directory in allowed paths (#3272) | A regular file with other hard links is refused for reading and appending where link counts are reported (`allowHardLinks = true` restores the old behaviour). `DefaultBlockedPaths` lists more credential files and the other users' homes, and the new `FileConfig.blockedNames` (default `.env`, `.envrc`, `Seq.empty` turns it off) blocks those names anywhere. A replace keeps DOS flags and refuses a file with a setuid, setgid or sticky bit. `FileConfig` and `WriteConfig` gain fields at the end, with defaults: a positional pattern on them needs the new arity, which the `Llm4sMigrateFrom_1_0` scalafix rule adds |
+| `HostFileBackend` never removed the `.llm4s-<uuid>.tmp` file a write killed before its move left, which no listing showed and no tool could delete, so `ls /dir` said empty while `delete /dir` said not empty; an acknowledged write's rename was not synced to its directory (#3267) | `open` deletes those files under the root once it holds the lock (at most `maxScanEntries` entries visited). A delete refused only by entries the backend does not show says so. On POSIX the parent directory is synced after the rename, best effort |
+| `edit_file` matched `old_string` against the raw content, while `read_file` shows a CRLF file's lines without their `\r`, so a multi-line edit of such a file was "not found", and a replacement with `\n` mixed endings (#3266) | In a file whose endings are mostly CRLF, an `old_string` with a line break is matched with `\r\n` for each `\n` (whole pairs, so one that starts with `\n` or ends with `\r` never splits one), and the replacement is written with CRLF endings; where only the `old_string` as written is there, both are used as written. In every backend (host, state, store) |
+| `ToolOutputOffload` stored a JSON result as compact, one-line JSON, and `read_file` shows at most 2,000 characters of a line, so all but the start of a large one-line result could not be read (#3265) | A JSON result is stored indented (`render(indent = 2)`), and every stored line longer than `ToolOutputOffload.StoredLineChars` (1,000) is split, with no marker, which the preview says. `originalBytes` is still the size of the text sent. Code that reads `OffloadedResult.content` sees the stored form |
+
+## `http_request`, the search tools and the shell tool: right results, checked configuration, resolved programs (#3057, #3058, #3059)
+
+`llm4s-agent-tools` is Beta.
+
+| Before (1.0.0) | After |
+|---|---|
+| `http_request` advertised `PATCH`, which always failed; a `HEAD` answering 4xx was a transport failure; a name that did not resolve was `SSRF_BLOCKED`; a mistyped `body`, `method` or `headers` was dropped; every body was decoded as UTF-8, gzip included; `303` was not followed, and a `301`/`302` rewrite to `GET` was not checked; a repeated header kept its last value (#3057) | `PATCH` is refused with a reason and gone from the schema, `withAllMethods`, `withWriteMethods` and `unsafe`. A `HEAD` or error with no body has an empty body. `DNS_FAILURE: ...` for a name that does not resolve (`HttpConfig.checkDomain` gives the reason). A wrong argument type refuses the call. The body is decoded in its `Content-Type` charset, gzip is decompressed, and a non-text body is not decoded (`HTTPResult.binary`, a new last field with a default). `303` is followed with `GET`, and a rewritten method is checked against `allowedMethods`. A repeated header's values are joined with `, ` |
+| Brave asked for gzip and nothing decompressed it; the search tools read a response whole with no total deadline; Brave and DuckDuckGo took any URL, key, count, timeout and safe-search text; a string `extraParams` value went out quoted; `"web": null` threw; DuckDuckGo cut `maxResults` before dropping topics without text and never read grouped topics (#3058) | No `Accept-Encoding`. A response is read at most 4 MiB, within the timeout. `BraveSearchTool.create` and `DuckDuckGoSearchTool.create` return a `ConfigurationError` for an `http` URL, an empty key, a non-positive timeout, a `safeSearch` other than `off`/`moderate`/`strict` (`SafeSearch.parse`) or a `count` outside 1 to the category's `maxCount` (web 20). An empty query is refused. Grouped topics are flattened, then filtered, then cut |
+| `ShellTool` decoded each 1,024-byte read on its own (a split UTF-8 character became U+FFFD); a program was started by bare name, so on Windows one in the JVM's directory, and on POSIX one in a relative `PATH` entry, ran in place of the real one; `readOnly()` let `cat /proc/<ppid>/environ` read the JVM's environment; `dd if=/etc/passwd` was checked as one relative path; `date -d "-3 hours"` and `date -Ihours` were refused; `TZ` was not inherited; on Windows an unquoted `\` was read as an escape (#3059, #3065) | Output is one UTF-8 stream. The program is started by the absolute path `ProgramResolver` (now in core, shared with the workspace runner) finds, and the inherited `PATH` keeps only searched entries: on Windows the `.cmd` launchers (`npm`, `mvn`, `gradle`, `sbt`) are not found, so list their full path. `readOnly()` refuses `/proc`, `/sys` and `/dev` arguments (`ShellConfig.ReadOnlyBlockedPaths`). The text after `=` of a `key=path` operand is checked as a path. `date`'s `-d`, `--date`, `-I` values are text. `TZ` joins `DefaultInheritedEnvironment`. On Windows an unquoted `\` is literal |
+
+## Workspace edits keep line endings, patterns are refused not faked, and commands are bounded (#3060, #3061, #3062, #3063, #3064)
+
+`llm4s-workspace-client` and the workspace-runner image are experimental. Use the client and the image from the same
+release.
+
+| Before (1.0.0) | After |
+|---|---|
+| `modifyFile` rewrote every line with the platform's separator and added a final newline; a regex the shape check refused, or one that failed on a line, became a silent literal replace with `success = true`; `"\n"` as new content deleted the range; `Replace(5, 4)` acted as an insert and out-of-range lines were clamped; `searchFiles` searched a refused regex as a literal; `readFile` clamped a start past the end to the last line and never set `isTruncated` (#3060) | The file's own line ending and final newline are kept, and an edit that changes nothing writes nothing. A refused or failing pattern is `INVALID_ARGUMENT` in `modifyFile` and `searchFiles` (use `searchType = "literal"` for text); a pattern stopped by the time limit, or by the per-line step budget (whichever trips first), is `TIMEOUT`. Content keeps its blank lines. A range must be `1 <= start <= end <= lines`. Overlapping `paths` report a match once. `readFile` past the end is an empty page, `endLine < startLine` is `INVALID_ARGUMENT`, and `isTruncated` is `returnedLines < totalLines` |
+| Exclude patterns escaped only `.`, so `**/*.{js,ts}` threw, `?` was a regex optional and `foo*` missed `foo`; a bare `node_modules` excluded only the root's; a request's patterns replaced the defaults; excluded directories were walked; a recursive listing included its start; a truncated listing was an arbitrary subset (#3061) | Patterns are globs: `*`, `**`, `?`, `[...]`, `{a,b}`. A pattern without `/` matches any component, and one with `/` matches the path or a leading part. An invalid one is `INVALID_ARGUMENT`. A request's patterns add to the defaults. Excluded and unreadable directories are skipped, not walked. A negative `maxDepth` is refused, and listings are sorted before they are cut. A failure no longer sends a stack trace |
+| A direct `executeCommand` interrupted by its caller left the command running; a WebSocket command never completed while a process it left held its pipe; a request `timeout` was unchecked; the runner split commands only on space and tab and read an unclosed quote to the end (#3062) | An interrupt kills the command and keeps the flag. Output is waited for 2 seconds after the process exits, then cut (`isOutputTruncated`). `timeout <= 0` is `INVALID_ARGUMENT`, and a timeout is capped at an hour. Output is UTF-8 on both paths. The runner uses core's `CommandTokenizer`, so any whitespace separates, `""` is an argument and an unclosed quote is `INVALID_ARGUMENT`; it also uses core's `ProgramResolver` |
+| `ContainerisedWorkspace` gave up 35 s after the gate whatever the sandbox's `defaultCommandTimeout`, with the message `java.util.concurrent.TimeoutException`; the default image `docker.io/library/workspace-runner:0.1.0-SNAPSHOT` does not exist; a relative `workspaceDir` was mounted as a Docker named volume (#3063) | The client waits the gate plus the request's timeout, else the sandbox's default, capped at an hour, and says so when it gives up. The default image is `ghcr.io/llm4s/workspace-runner:<version>`. The workspace is `--mount type=bind,source=<absolute path>,target=/workspace`, and a path holding `,` is refused |
+| Commands inherited the runner's whole environment, so a secret passed with `docker run -e` reached them; a JSON `WORKSPACE_SANDBOX_CONFIG` could allow `sh` (#3064) | A command inherits only `PATH`, `HOME`, `USER`, `LANG`, `LC_*`, `TZ`, `TERM`, the temporary-directory variables, `JAVA_HOME` and the Windows system variables (`WorkspaceAgentInterfaceImpl.InheritedVariables`); pass anything else in the request's `environment`. The container starts with `--security-opt no-new-privileges`. `WorkspaceSandboxConfig.validate` holds `allowedCommands` beyond the built-in profiles to the `WORKSPACE_EXTRA_COMMANDS` checks, so a config that names a shell (`sh`, `bash`), `java`, `python3` or another interpreter or launcher is refused; to keep one, also name it in the new `trustedLaunchers` field (an explicit opt-in: such a program runs any code, so the allowlist no longer bounds what commands run, though confinement still applies) |
+| The client took any runner image and found out on the first command it could not parse, which then hung to its timeout; `startContainer()` returned `false` with the reason only logged; the startup wait was a fixed 10 attempts; the host port was fixed (`WorkspaceSettings` defaulted to 8080) (#3063) | `start(): Result[Unit]` (beside `startContainer()`) says why a start failed: an invalid config, `docker run`'s exit code and standard error, a container that exited (with its logs where Docker has them), no connection within `ContainerOptions.startupTimeout` (30 s), or a runner of another protocol version. The client checks `GetWorkspaceInfoResponse.protocolVersion` against `WorkspaceProtocol.Version` as it starts: **an image from llm4s 1.0 is refused**, so use the image of the client's release (`ghcr.io/llm4s/workspace-runner:<version>`). `hostPort = 0`, `WorkspaceSettings`' new default, lets Docker choose the port (`workspace.port`); pass a port to keep one. `cancelCommand(id)` cancels a command `executeCommandWithStreaming(..., commandId = id)` started. `ContainerOptions.publishAddress` and `connectHost` reach a remote `DOCKER_HOST` |
+| The runner ran as root with Docker's default capabilities, and the container had no resource limits (#3064) | The container starts `--cap-drop ALL` with only `CHOWN`, `SETUID`, `SETGID` and `SETPCAP` (and `NET_ADMIN`, `SYS_ADMIN` where asked), which the entry point drops, every one, as it switches to a non-root user: the workspace directory's owner, else uid 1001 (`ContainerOptions.runAsUser` and `runAsGroup` override it; `0` only for rootless Docker). A `docker run` by hand needs those `--cap-add`s too, or the entry point exits 78. The runner's home is `/home/llm4s-runner`, not `/root`, and sdkman is under `/opt/sdkman`. `ContainerOptions` adds `memoryBytes`, `pidsLimit` and `cpus` (none by default). `WorkspaceSandboxConfig` gains `readExecPaths` (Landlock read and execute grants such as `/nix`), `inheritedVariables` (runner variables commands inherit, passed into the container by name) and `maxConcurrentCommands`, as its last fields with defaults |
+
+## Shell quotes, tool result caps and hints, guarded instructions, assistant sessions (#3268, #3271, #3273, #3277)
+
+`llm4s-agent-tools` is Beta; the harness and the assistant of `llm4s-agent` are experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| On Windows the shell tool passed an argument holding `"` to the program, which the JDK quotes without escaping: `sort 'x" /O "C:\out.txt'` was one operand to the checks and `/O` to `sort.exe` (#3271) | On Windows an argument holding a double quote is refused, with or without a path policy. The workspace runner already refused it |
+| The built-in tools handed the model a whole result: up to 10 MB of an HTTP body, 1 MB of a read file, 100,000 characters each of a command's stdout and stderr; none declared `ToolHints`, so `ApprovalMiddleware.unlessReadOnly` asked approval for `get_current_datetime`; `HostFileBackend` had no exclusions or read-only paths (#3273) | `read_file` and `http_request` hand the model at most `BuiltinTools.DefaultMaxResultChars` (40,000) characters, marked `truncated` (`createSafe(config, maxResultChars)` changes it); `read_file` pages the rest with its new `offset` argument and `ReadFileResult.nextOffset` (a new last field with a default), and a cut HTTP body says so in `truncated`; `HttpConfig().maxResponseSize` is 1 MiB and `ShellConfig().maxOutputSize` 20,000. `BuiltinTools.registry(tools)` reports each built-in tool's hints to `AgentBuilder.withTools`; `ToolRegistry.of` still gives `ToolHints.default`. `HostFileBackend.open` takes `excluded` and `readOnly` paths |
+| `HarnessProfile.deepAgents` had no permission rules, and the instruction guide tells the model to edit `/AGENTS.md`, so a prompt injection in a tool result could rewrite the agent's standing instructions or skills, which are part of the system prompt from the next run (#3268) | The preset's rules are `HarnessProfile.standingFileRules` (ask for `Write` and `Delete` of `/AGENTS.md` and `/skills/**`) and an allow-all rule per operation, so a write there suspends the run for approval. The preset now installs a `PermissionMiddleware`, which its general-purpose subagent inherits. `withPermissions(Vector.empty)` restores the old behaviour |
+| The assistant lower-cased a whole command, so `/load MyChat` looked for `mychat.json` and failed on a case-sensitive file system; `/quit` could not exit when its save failed; a second `/save notes` went to `notes-<nanoTime>.json`; non-ASCII titles collided; files were written in place with default permissions (#3277) | Only the command word ignores case. `/quit` and `/new` ask whether to go on without saving when the save fails, and the parsed command ends the loop (`/QUIT`, `/quit now`). `SessionManager.saveSession` gains `overwrite` (default `true`): a save under a title already saved replaces that save (a different title with the same file name, such as `project/a` and `project:a`, gains a suffix and is loaded by its own title, which the file now stores), while the assistant's default names (`Untitled Session`, `Auto-saved Session`, `Saved Session`) never overwrite and report the suffixed name. File names keep letters and digits of every script (an old ASCII-only name is still found by `loadSession`). Files are written owner-only and atomically |
+
+## File tools hide blocked entries, guard `.git`, read bounded, and keep numbers (#3054, #3055, #3056, #3065)
+
+`llm4s-agent-tools` is Beta.
+
+| Before (1.0.0) | After |
+|---|---|
+| `list_directory` described every child, blocked ones included (a home directory's `.ssh`, `.aws`, `.netrc`), never closed its directory stream, read and sorted the whole directory before keeping `max_entries`, failed on an entry removed while it listed, and returned nothing for `max_entries <= 0` (#3054) | A child the policy refuses is left out. One pass keeps the first `max_entries` names; an unreadable entry is skipped; `max_entries` below 1 is 1. `totalFiles` and `totalDirectories` still count the page returned, which their Scaladoc now says |
+| `write_file` had no blocklist: with `developmentSafe(workingDirectory = Some(home))` it wrote `~/.ssh/authorized_keys` or `.git/hooks/pre-commit`. `developmentSafe` wrote to the shared `/tmp` (`<drive>:\tmp` on Windows) (#3055) | `WriteConfig` gains `blockedPaths` (default `WriteConfig.DefaultBlockedPaths`, the read blocklist without the entries that hold `java.io.tmpdir`) and `blockedNames` (default `.git`), as its last fields; `Seq.empty` turns either off, and the five-argument `WriteConfig(...)` remains. A positional pattern on `WriteConfig` needs the new arity, which the `Llm4sMigrateFrom_1_0` scalafix rule adds. `developmentSafe`'s default `fileAllowedPaths` is `BuiltinTools.DevelopmentScratchDirectory`, a private directory in `java.io.tmpdir`: pass `Seq("/tmp")` for the old one |
+| `read_file` checked the size, then read the whole file however large it had become; the read tools followed a link swapped in for the checked file; `file_info` described the path as given, not the location it checked, and `isSymlink` was false for a followed link; `write_file` created a missing allowed directory and its ancestors, left the directories it made when the write failed, and blocked on a FIFO; `max_lines <= 0` read nothing (#3056) | `read_file` reads at most `maxFileSize` bytes from a channel opened without following links. `file_info` and `list_directory` describe the checked location, a not-followed link as itself (with no permissions), and report `isSymlink` either way. `write_file` refuses a write below an allowed directory that does not exist, removes the directories it created when the write fails, and refuses an existing target that is not a regular file. `max_lines` or `start_line` below 1 is refused. Error messages name the exception |
+| `read_file` could not read any part of a file over `maxFileSize`. `json_tool` rewrote numbers (`9007199254740993` as `...992`, `1.0` as `1`) and read `$.a` as a key `$`; the calculator's `formatted` rounded to six places (`1.0E-7` as `0`) and saturated at `Long.MaxValue`; `get_current_datetime` had only the bracketed zone form and milliseconds, and refused `europe/berlin`; the calculator, JSON and UUID tools lower-cased their operation in the default locale; `ToolsConfigLoader` took only a `ConfigSource` (#3065) | `read_file` takes `start_line`, and with it or `max_lines` reads a page of a larger file. `json_tool`'s `formatted` keeps each number's text, `["a.b"]` addresses a key holding `.` or brackets, and a leading `$` is the document (a key named `$` is `["$"]`); its description tells the model that `result` holds numbers as 64-bit floats and `formatted` exactly. The calculator's `formatted` is the exact result (`0.0000001`, `9223372036854775808`). `DateTimeResult` gains `rfc3339` and `epochSeconds` (last fields, with defaults; the scalafix rule widens a positional pattern), and a zone id is read trimmed and in any case, an offset's `UTC`, `GMT` or `UT` prefix too (`utc+1`). `Locale.ROOT` throughout, which `LocaleIndependenceSpec` checks. `ToolsConfigLoader.load*SearchTool(config: Config)` overloads |
+
+The built-in file tools do not gain the workspace's edit, delete, move, search or binary features in 1.x: an agent that needs them uses `llm4s-workspace-client` and the harness file tools ([which feature lives where](../guide/builtin-tools#the-file-tools-and-the-workspace)).
+
+## Guardrails see and keep every rewrite, and fail closed (#3231, #3232, #3233, #3234, #3235)
+
+The guardrails and the streaming path are experimental, and `Agent.run`'s history import keeps its `@Stable`
+signature. No signature changed (`AgentMiddleware.guardsAnswer` and `ModelStep.streams` are new, with defaults) and the
+stored format is the same; what changed is what passes:
+
+| Before (1.0.0) | After |
+|---|---|
+| With `withStreaming()`, the final answer reached listeners as `TextDelta`s before output guardrails ran, so a blocked or masked answer had already been shown raw (#3231) | An agent with output guardrails holds the answer's text and sends it as one `TextDelta`, as stored, once they pass it; a blocked answer sends none. Text beside a tool call still streams live. A custom middleware whose `afterAgent` blocks or rewrites overrides the new `AgentMiddleware.guardsAnswer` to `true`; a custom `ModelStep` that streams overrides the new `ModelStep.streams` |
+| `CompositeGuardrail.all` ran every guardrail on the original value and returned it, so a masking guardrail inside it masked nothing (#3232) | Each guardrail sees the value as the one before it rewrote it, and `all` returns the last rewrite. A failing guardrail leaves the value unchanged for the next, and every failure is still reported |
+| `PromptInjectionDetector`'s `how_to_dangerous`, `creative_writing`, `ignore_instructions`, `forget_instructions`, `disregard`, `sql_injection` and `script_tags` patterns could take cubic or quadratic time on crafted input, at admission (#3233) | They match in linear time, and every pattern's match is step-bounded: one that exhausts its budget (ten million reads plus 100 per character) counts as a match, under the detector's `onFail`. `script_tags` matches an event-handler attribute only at the start of a word (`onclick=`, not `money=`) |
+| `GroundingGuardrail`, `ContextRelevanceGuardrail`, `SourceAttributionGuardrail` and `TopicBoundaryGuardrail` read a score by stripping every non-digit and clamping, and fell back to a number anywhere in the reply, so `SCORE: 2/10` read as 210 and passed (#3234) | Each score is read as `LLMGuardrail` reads one: a plain number from 0 to 1. A scaled, unreadable or missing score is a `Left` (a missing `ATTRIBUTION_SCORE` or `RELEVANCE_SCORE` no longer defaults to 0.5 or 0.7), and so is a reply without its `SCORE` and `GROUNDED` lines. `GroundingGuardrail` with `onFail = Fix` blocks a context with no chunks, as it blocks a low score |
+| `agent.run(threadId, query, config, history)` admitted only the query: imported messages reached the store and the model unguarded, and a refused query still created the thread with the history in it, so the same import could not be retried (#3235) | Each imported user message's text goes through the input guardrails too, stored as they rewrite it. A refusal of the query or of an imported message ends the turn `AgentStatus.Blocked`, as before, but stores nothing and creates no thread, so the import can be retried on the same thread id. `Agent.admit` with `history` admits it too, and a refused `QueuedInput` imports nothing |
+
+## Guardrails match look-alike text, tell an outage from a refusal, and keep rewrites under review (#3244, #3247, #3248)
+
+The guardrails and their middleware are experimental. No public signature changed and the stored format is the same;
+what changed is what passes:
+
+| Before (1.0.0) | After |
+|---|---|
+| `PIIPatterns` and `SecretPatterns` matched the raw text, so an SSN or card number with a zero-width space, fullwidth digits or a non-breaking hyphen in it, `123.45.6789`, `4111.1111.1111.1111` and an email with a fullwidth `@` all passed `PIIDetector`, `PIIMasker` and `SecretLeakGuardrail` (#3244) | They match the text and a normalised copy (format characters and combining marks removed, dashes as `-`, the rest NFKC), merging overlapping matches, and report and mask at the original's indices; an SSN or card may be written with dots. **More text is now blocked or masked**: re-check a guardrail that must pass such text. A match's `value` is the original's characters, invisible ones included |
+| A guardrail's error of any kind blocked the turn: an LLM judge's rate limit or timeout ended `AgentStatus.Blocked`, an output one retracting the turn for good, with a durable `GuardrailBlocked` event (#3247) | An error that is not a refusal (not a `ValidationError`, `ContentFilteredError` or `GuardrailBlocked`) is the new `GuardrailUnavailable(guardrail, cause)` when no other guardrail refused: the run fails (`agent.run`'s `Left`, inside the failed node's `GraphError`) and keeps the turn, and `recover` runs the output guardrails again. `CompositeGuardrail.all`/`.any` return such an error unchanged when nothing in them refused. A custom guardrail that refuses with another error type should return a `ValidationError` |
+| `GuardrailReviewMiddleware` on `Allow` let the original text through, dropping the rewrites of the guardrails that passed it: a query refused by a filter and allowed by the reviewer went on with its SSN unmasked (#3248) | `Allow` runs the list once more on the text, failures ignored, and lets it through as the passing guardrails rewrote it. An LLM judge in the list is called once more on `Allow` |
+
+## Handoffs admit the target's query, and delegation and memory stay inside the parent's guards (#3245, #3274, #3275, #3276)
+
+The handoff, delegation and memory types involved are experimental, and `llm4s-memory` is Beta. What changed is what
+passes:
+
+| Before (1.0.0) | After |
+|---|---|
+| On the turn that handed off to a specialist, its input guardrails and `admit` stages never saw the query: they first ran on the next turn (#3245) | They run on that turn's query at the handoff, before the specialist's model is called. A refusal ends the turn `AgentStatus.Blocked` and retracts it with its handoff, as an output block does; a rewrite replaces the stored user message. A specialist's `beforeAgent` hooks still first run on its next turn |
+| A task call the parent had no steps or tokens left to start, under `ChildFailure.Fail`, failed the run with a `ProcessingError`, and `recover` failed the same way (#3274) | It is a tool error under both failure policies, so the parent's turn ends `AgentStatus.StepLimitReached` or `TokenLimitReached` |
+| A subagent could be granted a middleware that must run outside one of the parent's (semantic memory, outside the guardrails) without it, so the child's answers were recorded unguarded (#3276) | `build()` refuses the grant, naming both: grant the other middleware too (the builder's guardrails are `MiddlewareId("agent-guardrails")`), or give the subagent its own guardrails |
+| `LLMMemoryManager` sent the user's text into its entity-extraction prompt raw, and the consolidation prompts only one-lined their memories; an extracted fact was stored again on every mention, with the model's importance weighing 70% (#3275) | Both prompts fence their inputs as an escaped `<untrusted>` block (the task prompt's `success` value is one-lined too). A fact already stored for the same entity (lower-cased, whitespace collapsed) is not stored again, and the model's importance can only lower the computed score. A store already holding duplicates keeps them: delete them with `deleteMatching` if you want them gone |
+
+## `CheckpointerContract` cancels a durable case its hooks cannot test (#3278)
+
+`llm4s-agent-testkit` is Beta. `CheckpointerContract` gains `durable` (`true` by default). A case that restarts the
+store (`reopen`) or opens a second one over its storage (`sibling`) now cancels, naming the hook, when the hook hands
+the same instance back, where it used to pass without testing anything. A spec for a store that persists overrides
+`reopen` and `sibling`, as the guide says; a spec for a store that keeps nothing beyond its instance, like
+`InMemoryCheckpointer`, adds `override protected def durable: Boolean = false` to keep running those cases.
+
+## The worker's thread ids are reserved, a dead slot is given back, and a drain costs no attempt (#3239, #3240, #3241)
+
+`AgentWorker`, `RunQueue`, `RunSubmitter` and `GraphRuntime` are experimental. No public signature changed, and the
+stored schema is the same.
+
+| Before (1.0.0) | After |
+|---|---|
+| Any caller could run or queue work on `llm4s-worker-retention-sweep`, holding the sweep's claim and stalling every worker's retention (#3239) | `GraphRuntime.start`, `recover` and `resume`, and `RunSubmitter.submit`, refuse the worker's two thread ids (`llm4s-worker-retention-sweep`, `llm4s-worker-health`) with a `ValidationError`. A thread already stored under one of them can still be read and forgotten |
+| A fatal throwable (a `StackOverflowError` in a guardrail) on a slot's run thread kept the slot, lost its permit and renewed its lease for good; a take or sweep loop that threw ended for good (#3240) | The slot is given up however its run ends, so its lease lapses and the entry is taken again; each loop logs a throw and goes on, and `health()` reports a sweep thread that is not running |
+| An attempt a drain cut short counted against `maxAttempts`, so a run longer than `drain.grace` was dead-lettered after a few rolling deploys (#3241) | A drained attempt raises the entry's `maxAttempts` by one (it stays in `attempts`). A worker crash is given back too since #3287, bounded by `maxCrashes`. The in-memory, SQLite and PostgreSQL queues do this for `AgentWorker`; a custom `RunQueue` charges drained attempts, as before |
+
+## Run queue outcomes, retries, crashes and admitted inputs (#3255, #3256, #3257, #3258, #3287)
+
+`RunQueue`, `AgentWorker`, `EntryOutcome`, `FailureReason` and `QueuedInput` are experimental (`llm4s-agent`), and so are
+the SQLite and PostgreSQL run queues.
+
+| Before (1.0.0) | After |
+|---|---|
+| A queued turn a guardrail blocked closed `Failed(RunFailed)`, as a crash does, and counted as `queue.closed{failed,run_failed}`; a typed answer that failed its schema the same (#3255) | It closes `Failed(FailureReason.Blocked(guardrail))` or `Failed(FailureReason.OutputInvalid(errors))`, counted `blocked` / `output_invalid`; a settled failure's `RunFailed` message carries the run's own. `FailureReason` has two new cases: a `match` on it needs them. Stored outcomes written before read back unchanged |
+| An entry for a thread another agent's graph created was passed over for `unrunnableAfter` (1 hour), holding the thread's queue, and a cancel of an entry passed over as unrunnable waited as long (#3256) | Another graph's thread closes the entry `Failed(Unrunnable)` as soon as a worker takes it; a version difference is still passed over. A stop asked of a passed-over entry whose input never ran closes it at once |
+| `QueuedInput.admitted` stored a `Start` whose input carried the admission mark, so a `Start` built from a client's body could claim `"admission"` and skip input guardrails, or add usage (#3258) | `QueuedInput.admitted` stores a new kind, `QueuedInput.Admitted` (`{"kind":"admitted",...}`), the only input the worker takes an admission mark from. A `Start`'s mark is dropped, all but a refusal, and the worker admits it. A `match` on `QueuedInput` needs the new case. An admitted entry stored before the upgrade is a `Start`, so its (already rewritten) query is admitted again; drain the queue first if that matters |
+| A failed attempt came back when its lease lapsed (20 to 30 seconds), with no growth, so a few minutes' provider outage dead-lettered every run attempted in it; an authentication or invalid-request error used up every attempt; dead letters could not be listed or re-driven (#3257) | A failed attempt is given back with a backoff (`llm4s.agent.worker.retry.delay`, 30 seconds, doubling to `retry.maxDelay`, 10 minutes, with jitter); the entry's thread waits behind it, and `QueueEntry.retryAt` says until when. A model call's `AuthenticationError`, `ConfigurationError`, `ContentFilteredError`, `ContextLengthError`, `InvalidInputError` or `ModelNotFoundError` is not retried: the thread is settled and the entry closed `Failed(RunFailed)`. New: `RunQueue.closedEntries(tenant, state, after, limit)` and `RunQueue.requeue(tenant, entryId, maxAttempts)`; a custom `RunQueue` answers `closedEntries` with a `ValidationError` unless it overrides it. The SQLite store migrates to schema 13 and PostgreSQL to schema 7 (one new nullable column, `not_before_nanos` / `not_before`); an older build refuses the migrated store |
+| A worker crash (its lease lapsed with an attempt open) spent one of the entry's `maxAttempts`, so a fleet that restarts often could dead-letter a long run that never failed (#3287) | The take that finds such a lease counts a crash (`QueueEntry.crashes`) and gives the attempt back to `maxAttempts`, as a drain does; a worker dead-letters the entry (`Failed(AttemptsExhausted)`) once its crashes reach `llm4s.agent.worker.maxCrashes` (5). In the in-memory, SQLite (schema 13: `crashes`, `attempt_open`) and PostgreSQL (schema 7) queues; a custom `RunQueue` reports no crashes and charges them, as before |
+
+## Run lifecycle: retained outcomes, admission pruning, worker bookkeeping and idle threads (#3251, #3253, #3254, #3259, #3260)
+
+`AgentRun` is stable and keeps its signature; `SweepPolicy`, `ThreadQuery`, `AgentWorker` and `GraphRuntime`'s
+retention are experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| `AgentRun.await()` re-read the thread's latest checkpoint each call, so a later turn turned a blocked turn's `Right(Blocked)` into `Left(GuardrailBlocked)` (#3251) | The outcome is decided from the run's own checkpoint and retained once the turn has ended, as the Scaladoc says |
+| A cancel or timeout could not end a run whose node ignored interrupts; a node that swallowed the interrupt was retried, and its result committed for `recover` to reuse; an unverifiable effect cancelled before it began was refused after `recover` (#3253) | `RunContext.isCancelled` also reads the run's recorded stop; a node is not retried once a stop is recorded, and a result returned after it is dropped. A run whose node ignores its stop is ended after twice `claims.ttl`, `Cancelled` or `DeadlineExceeded`, its claim released and its committer fenced. A cancelled guard writes no intent |
+| `RunConfig.retention` pruned a top-level thread before the run's claim commit, so a refused start had already pruned it (#3254) | The prune runs after the commit, with the policy's limits raised by the claim's own checkpoint and event, so an admitted run keeps the same checkpoints and events as before |
+| An exhausted entry's thread was settled under a random run id; a re-taken entry's slot could be removed by its old one; a hung lease renewal was noticed only once it returned (#3259) | The settlement is the entry's admitted run; slots are removed only by themselves; a watch stops a run once no renewal has landed for 90% of the lease ttl |
+| The retention sweep never removed a thread, and `ThreadQuery` could not find old ones (#3260) | `SweepPolicy.threadAge` (`llm4s.agent.worker.sweep.threadAge`, unset by default) deletes settled top-level threads not updated for that long, under a claim; `ThreadQuery.withUpdatedBefore` and `withOldestFirst` list a tenant's oldest threads. `SweepPolicy.apply`/`of` and `ThreadQuery.apply` gain trailing parameters with defaults, so source is unchanged; a positional pattern on either case class needs the new fields |
+
+## Checkpointer stores: prune in SQL, `GraphRuntime.prune` holds the claim, and the store SPI is public (#3088, #3322, #3324)
+
+`Checkpointer`, `GraphRuntime` and `SqliteCheckpointer` are experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| `SqliteCheckpointer.prune` read and decoded every event of the thread inside its write transaction to find where the kept checkpoints' events start, and one event that did not decode made it fail every time (#3088) | Opening a file brings it to schema 15, adding `checkpoint_id` to `llm4s_checkpoint_events` (backfilled from `record_json` where it decodes) with an index; `prune` works out its floors in SQL, as the PostgreSQL store does. Only a row from before schema 7, with no commit time, is decoded. Nothing to do: the step runs when the store opens |
+| `GraphRuntime.prune` read the thread and its tenant, then pruned, with no claim: a commit from another runtime could land between the two (#3322) | It holds the thread's claim for the check and the prune. A thread a run holds is `ThreadBusy`; that run prunes to its own `RunConfig.retention` at admission. Retry, or prune when the thread is idle. An unknown thread is still `Right(())` and is not created |
+| `deleteIdle`, `pruneKeeping`, `effectRecords` and `rewrite` were `private[agent]`: a store or wrapper written outside llm4s got an unchecked `deleteThread`, a plain `prune`, and refusals (#3324) | All four are public members of the experimental store SPI, and `StoredRewrite` is public (`StoredRewrite(...)` and `with*`; its `copy` is private). Override them in a store, or forward them in a wrapper. `pruneKeeping` now takes the caller's `FencingToken` and is `GraphError.StaleClaim`, removing nothing, unless it is the thread's current claim (checked atomically with the delete); `GraphRuntime` passes its claim's. Without an override, `deleteIdle` deletes nothing and answers `false`, and `pruneKeeping` prunes nothing, since it cannot fence the delete. `CheckpointerContract` checks both, and cancels the case for a store that keeps the defaults |
+
+## Harness: `execute` cannot change standing files unasked (#3327)
+
+`HarnessProfile` is experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| With `HarnessProfile.deepAgents` and a sandbox whose file system is the one the standing files are read from, `execute` could write `/AGENTS.md` or `/skills/**` without the approval the preset's rules ask of the file tools | While the profile's rules include `HarnessProfile.standingFileRules` for its instruction paths and skill sources (the preset's, or kept in front of your own), `execute` reads the standing files' exact text before each command (new `FileBackend.readText`, which every llm4s backend implements) and, after it, rolls back any change: each file that was there is written back byte for byte, and each one the command created is deleted, unread, however many. A command is refused, unrun, when the standing files cannot be guarded: more than 500 of them, one of more than 20,000 lines, or a backend that does not override `readText`. A rollback that fails ends the run (`ToolOutcome.Fatal`). A profile whose rules do not guard the standing files is unchanged |
+
+## Checkpointer stores: typed errors, one interrupt rule, unknown commit outcomes (#3261, #3262, #3263, #3264, #3269)
+
+`Checkpointer`, `GraphError`, the SQLite and PostgreSQL stores, `LongTermStore` and `StoreFileBackend` are
+experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| Every store failure was an untyped `ProcessingError`: busy, a timeout, a closed store and a row that does not decode alike; SQLite refused a write made with the caller's interrupt flag set, the other stores ran it (#3264) | `GraphError.StoreUnavailable` (retryable), `StoreClosed` and `StoreCorrupt` (not retryable); other failures stay `ProcessingError`. A `match` on `GraphError` needs the new cases, and code that checked for `ProcessingError` on a busy, closed or corrupt store checks the new types. Every store runs a call made with the flag set, and keeps the flag; only an interrupt while the call waits cancels it. `AgentWorker` closes an entry whose thread does not decode `Failed(Unrunnable)` at once |
+| A PostgreSQL write that failed at its bound, or lost its connection, while its commit was in flight reported a failure though it may have landed (#3262) | It is `GraphError.CommitOutcomeUnknown`. A commit with an id (`Commit.id`, a new `CommitId`) sent again as it is gets the records the first attempt stored if it landed, and is applied if not; a `GraphRuntime` gives every commit an id and sends an unknown one again, up to twice, before the run fails. A commit with no id, a claim or a delete: read the thread before writing it again. A queued run's admission retries it, reading the thread first |
+| `Commit` had eight fields (#3262) | It gains `id: Option[CommitId]` (default `None`) and `withId`; `Commit.apply`'s eight-argument form stays. A positional pattern on `Commit` needs a ninth `_` (`PositionalPatternsGainFields`). A custom `Checkpointer` keeps the last applied commit's id, token and event range per thread and answers a commit sent again with that commit's records (`CheckpointerContract` checks it). SQLite migrates to schema 14 and PostgreSQL to schema 9 (four `last_commit_*` columns on the threads table); an older build refuses the migrated file or schema |
+| `StoreFileBackend` read the whole namespace for every `ls`, `read_file`, `glob` and `grep`; a tenant's or a namespace's items could be removed only by hand-written SQL, or not at all in memory (#3269) | A read fetches its file by key, a listing what is under its directory (a listing from `/` still reads everything); a read no longer reports corruption elsewhere in the namespace, a write still does. New `LongTermStore.deleteNamespace(ns)` and `deleteTenant(tenant)` (a custom store answers a `ValidationError` unless it overrides them), and `InMemoryLongTermStore.forgetScope`. PostgreSQL migrates to schema 8 (an index on `checkpoint_store_items.tenant_key`); an older build refuses the migrated schema |
+| PostgreSQL's sweep reclaimed a page's tombstones in one transaction that locked every thread row of the page under the exclusive reclamation lock (#3261) | It reads the candidates without a lock and reclaims them 50 at a time; nothing changes for callers |
+| `InMemoryCheckpointer.eventsAfter` answered nothing for a `limit` near `Int.MaxValue` (#3263) | It answers as the SQL stores do; every store answers none for a `limit` below 1 |
+
+## Memory stores share one contract and one score rule (#3036, #3037, #3038)
+
+`llm4s-memory` and `llm4s-memory-postgres` are Beta. Every store now passes one `MemoryStoreContract`, so a call gets
+the same answer from `InMemoryStore`, `EmbeddingMemoryStore`, `SQLiteMemoryStore`, `VectorMemoryStore` and
+`PostgresMemoryStore`. `PostgresMemoryStore` gains `embeddingDimensions` (in `Config` and `fromDataSource`) and
+`reembedAll`; `VectorMemoryStore` gains `reembedAll`. No stored schema changes unless you declare a dimension.
+
+| Before (1.0.0) | After |
+|---|---|
+| `SQLiteMemoryStore.search` scored `1 / (1 + abs(bm25))`: the better the match, the lower the score (#3036) | `s / (1 + s)` with `s = -bm25`: the better match scores higher. Results keep their order; a threshold on the score must be re-tuned |
+| `PostgresMemoryStore` vector search scored `cos`, clamped at 0; the other stores `(1 + cos) / 2` | `(1 + cos) / 2` everywhere: an orthogonal pair scores 0.5, cosine 0.6 scores 0.8. Halve-and-shift a Postgres threshold: `t` becomes `(1 + t) / 2` |
+| On Postgres, an embedding of another dimension, or an all-zero one, failed every search that reached it | Only embeddings of the query's dimension that are not all zeros are compared. A store whose candidate embeddings are all of another dimension is a `ConfigurationError` on every semantic store, where `InMemoryStore` and `EmbeddingMemoryStore` fell back to a keyword search; a zero, empty or non-finite vector is left out, never scored |
+| `SQLiteMemoryStore.store` of an existing id kept the old timestamp, so `update(id, _.copy(timestamp = t))` did nothing | Every field is replaced, the timestamp included |
+| `update` changing the id: `ValidationError` in memory, a second row in SQLite, a delete-then-store in `VectorMemoryStore`, ignored in Postgres | A `ValidationError` on every store, and nothing changes |
+| `VectorMemoryStore.update` of a missing id was a `ProcessingError` | A `NotFoundError`, as on every store |
+| `InMemoryStore` and `SQLiteMemoryStore` kept an embedding computed for the old content when `update` changed the content; `VectorMemoryStore` dropped an embedding the update supplied | The stale embedding is dropped (and recomputed by a store with an `EmbeddingService`); a supplied one is kept |
+| `PostgresMemoryStore.store` over an existing id did not bump its version, so a concurrent `update` overwrote it | It bumps the version: the `update` fails with `OptimisticLockFailure` |
+| A `limit` or `topK` below 1: empty in memory, unlimited on SQLite, a `Left` on Postgres | Empty on every store |
+| A blank query called the embedding service on the vector and Postgres stores | Empty, with no call |
+| `VectorMemoryStore.replace`, `delete` and `clear`, and `SQLiteMemoryStore.delete` and `clear`, were several transactions | One transaction each |
+| `InMemoryStore` with `maxMemories` could evict the memory just stored, if its timestamp was the oldest | It evicts the oldest other memories |
+| `ByTimeRange(after = t)` with a sub-millisecond `t` also matched the millisecond before it on the SQLite stores; `VectorMemoryStore`'s `ByMetadata(k, v)` and `HasMetadata(k)` matched a key that ends in `k` after a quote | Both answer as `MemoryFilter.matches` does |
+| `EntityId.fromName`, `MemoryType.fromString` and case-insensitive `ContentContains` lower-cased in the default locale (in Turkish, `I` is `ı`) | `Locale.ROOT` |
+| `LLMEmbeddingService.embed` threw on a response with no embedding; `VectorMemoryStore.embedAll` looped when the service answered with fewer vectors than texts | A `Left` in both |
+
+`PostgresMemoryStore.Config` gains a ninth field, `embeddingDimensions`: a positional pattern over it,
+`case Config(_, _, _, _, _, table, _, _)`, no longer compiles. `Llm4sMigrateFrom_1_0`'s
+`PositionalPatternsGainFields` pads one written against 1.0.0; add a `_` by hand to one written against a later
+snapshot.
+
+`MemoryStoreConfig`'s `defaultEmbeddingDimensions`, `enableAutoCleanup` and `cleanupThreshold`, and
+`MemoryStoreConfig.production`, are deprecated: no store read them. Only `InMemoryStore` reads `maxMemories`; bound a
+durable store with `TransactionalMemoryStore.applyAtomically`'s `MemoryBounds`, as `SemanticMemoryMiddleware` does.
+
+To type and index a Postgres table, open it with the dimension; an older untyped table is converted if every embedding
+in it has that dimension, and otherwise the open fails naming the one it found:
+
+```scala
+PostgresMemoryStore(config.copy(embeddingDimensions = Some(1536)), Some(embeddingService))
+```
+
+After a change of embedding model, re-embed what the old one wrote, with the store opened with the new service:
+`store.reembedAll(newDimension)` (both `VectorMemoryStore` and `PostgresMemoryStore`). See
+[Postgres Memory Store](postgres-memory-store#declaring-the-dimension).
+
+## One SQLite schema for both memory stores, and `SemanticMemoryMiddleware` releases what it opens (#3039, #3040)
+
+`llm4s-memory` and `llm4s-memory-postgres` are Beta, `llm4s-agent-memory` is Experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| `VectorMemoryStore` had its own `memories` columns: a `SQLiteMemoryStore` file opened with it failed on the first write, and no store was both semantic and transactional | `SQLiteMemoryStore.withEmbeddingService(path, service)` embeds what it writes and searches by meaning, falling back to full-text; `VectorMemoryStore` is that store, and a `TransactionalMemoryStore`. A file the old `VectorMemoryStore` wrote is migrated when it is opened (schema version 3); **1.0 cannot open it afterwards**, so upgrade every process sharing the file together |
+| `VectorMemoryStore.search` failed when the query could not be embedded | It searches the full-text index instead, as `EmbeddingMemoryStore` does |
+| `SemanticMemoryMiddleware` kept every tenant's store open for good | It holds at most `maxTenants` (1000) open, releasing the least recently used idle one that is `durable` (an `InMemoryStore` or an in-memory SQLite database is kept, as its memories die with it); `close()` releases all. Releasing closes a store that is `AutoCloseable`: pass `release = _ => ()` if your resolver hands out stores it owns |
+| Recall included the current thread's own turns, and every principal's | The current thread is left out (`withExcludeCurrentThread(false)` to keep it); `withScope(MemoryRecall.byPrincipal)` recalls by `llm4s.principal`, which recorded memories now carry |
+| Consolidation ran after every turn and read every memory older than the cutoff | At most once per `MemoryConsolidation.interval` (15 minutes) per tenant, reading at most `ConsolidationConfig.maxMemoriesScanned` (1000), each run's page starting where the last ended; `withInterval(Duration.Zero)` restores every turn |
+| `PostgresMemoryStore`'s applied writes took one advisory lock per table, and its eviction read every row's content and metadata | One lock per table and tenant; eviction reads only the bounded owner's rows, with sizes computed in SQL |
+| `MemoryManager.stats` read every memory | `MemoryStore.stats` counts in SQL on the SQL stores; the default (and a custom store) still reads them |
+| Memories of one time came back from `recall` in no set order | Newest first, then by id descending (UTF-8 byte order) on every store; `MemoryFilter.Preceding(time, id)` gives the page after a memory. A `match` over `MemoryFilter` that lists every case needs the new one |
+
+`ConsolidationConfig` gains a third field, and `MemoryRecall` and `MemoryConsolidation` two and one: positional
+patterns over them gain a `_`.
+
+## SDK-backed providers no longer retry on their own (#3210)
+
+`llm4s-openai` and `llm4s-anthropic` are frozen, and no signature changed. `llm4s-bedrock` and
+`llm4s-azure-identity` change in the same way. The vendor SDK under these clients used to retry a failed call
+by itself, unseen by llm4s; now each client sends **one request per call**, as the openai-compatible, Gemini and
+Ollama clients always have, and retrying is left to `ReliableClient`.
+
+| Before (1.0.0) | After |
+|---|---|
+| `openai`, `azure`, `requesty` (openai-java) and `anthropic` (anthropic-java) made up to 3 attempts: a 408, 409, 429, 5xx or I/O failure, a timeout included, was retried twice, honouring any `Retry-After` uncapped | One attempt. The error comes back at once |
+| `bedrock` (AWS SDK v2, legacy retry mode) made up to 4 attempts on a 500, 502, 503, 504, throttling error or I/O failure | One attempt, on the synchronous and the streaming client |
+| Under a `ReliableClient` with its default 3 attempts, one call could send 9 (12 on Bedrock) requests; each OpenAI or Anthropic attempt got the full `timeouts.request`, and the circuit breaker and `ReliabilityMetrics` saw one failure per 3 or 4 requests | One call sends at most `RetryPolicy`'s attempts; `timeouts.request` bounds each one, and the breaker and metrics see every request |
+
+If you relied on the SDK's retries without a `ReliableClient`, wrap the client to retry:
+
+```scala
+import org.llm4s.reliability.{ ReliabilityConfig, ReliableClient }
+
+val reliable = ReliableClient(client, "openai-main", ReliabilityConfig.default) // 3 attempts, exponential backoff
+```
+
+See [Reliable LLM calling](../guide/reliability). If you already wrap the client, nothing changes except that a
+failing call now sends as many requests as your `RetryPolicy` says, and fails sooner.
 
 ## An error's `provider` is a `ProviderId` (#2936)
 
@@ -877,7 +2413,7 @@ The `clock` and `sleep` parameters were test seams and are no longer public.
 | `new ReliableClient(client, "openai", ReliabilityConfig.default)` | `ReliableClient(client, "openai")`, or as before without `new` |
 | `new ReliableClient(client, "openai", config, Some(metrics))` | `ReliableClient(client, "openai", config).withMetrics(metrics)` |
 | `new ReliableClient(client, "openai", config, None)` | `ReliableClient(client, "openai", config)` |
-| `new ReliableClient(client, "p", config, sleep = _ => ())`, in a test that must not wait | give the config a short delay: `config.withRetryPolicy(RetryPolicy.fixedDelay(maxAttempts = 3, delay = 1.millis))` |
+| `new ReliableClient(client, "p", config, sleep = _ => ())`, in a test that must not wait | give the config a short delay: `config.withRetryPolicy(RetryPolicy.fixedDelay(maxAttempts = 3, delay = 1.millis))`; a scripted `RateLimitError` also needs a short `retryAfter` (`RateLimitError(provider, retryAfter = 1.millis)`), since without one the policy waits `RetryPolicy.DefaultRateLimitDelay` (30 s) |
 | `new ReliableClient(client, "p", config, clock = fake)`, in a test of the deadline or of circuit recovery | no public replacement: use a short `deadline` or `recoveryTimeout` and wait for real |
 
 `withMetrics` returns a new client with a circuit breaker and rate limit of its own, so call it where the client is

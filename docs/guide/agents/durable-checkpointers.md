@@ -7,6 +7,7 @@ nav_order: 6
 parent: Agents
 grand_parent: User Guide
 cites_closed_issues: [1739, 1919]
+cites_issues: [3087, 3242, 3262, 3264, 3269, 3338]
 ---
 
 # Durable Checkpointers
@@ -40,14 +41,25 @@ Every agent turn and every graph run executes on a `GraphRuntime`, which stores 
 - the durable event log, numbered `1, 2, 3, ...` per thread;
 - the **claim** of the run that holds the thread, if one does.
 
-Two stores ship with LLM4S:
+Three stores ship with LLM4S:
 
 - `InMemoryCheckpointer`, the one `GraphRuntime.inMemory()` and `Agent.builder` use. Its threads live as long as
   its instance.
 - `SqliteCheckpointer`, in `llm4s-agent-checkpoint-sqlite`: one SQLite file that survives a restart and that
   processes on one host can share. See [The SQLite store](#the-sqlite-store).
+- `PostgresCheckpointer`, in `llm4s-agent-checkpoint-postgres`: a PostgreSQL schema that machines share. See
+  [The PostgreSQL store](#the-postgresql-store).
 
-Both meet the same contract, described below.
+All three meet the same contract, described below. What else each has:
+
+| | In-memory | SQLite | PostgreSQL |
+|---|---|---|---|
+| Checkpointer | `InMemoryCheckpointer` | `SqliteCheckpointer` | `PostgresCheckpointer` |
+| Run queue | `.runQueue` | `.runQueue` | `.runQueue` |
+| Long-term store | `InMemoryLongTermStore` (separate) | none | `.longTermStore(limits)` |
+| Told of other stores' commits | n/a: one instance | no: polls every `pollInterval` | yes: `LISTEN`/`NOTIFY` |
+| Clock claims expire by | the store's `Clock` | the store's `Clock` (each host's) | the database server's |
+| Shared by | one process | processes on one host | any number of machines |
 
 ## Runs claim their thread
 
@@ -272,7 +284,28 @@ Every store must return from each call within a bound it documents, and fail a c
 nothing ([#1919](https://github.com/llm4s/llm4s/issues/1919)). `SqliteCheckpointer`'s is twice its `busyTimeout`,
 plus the time its own SQL takes (see [The SQLite store](#the-sqlite-store)); `InMemoryCheckpointer` never waits on
 anything but its own brief lock. A store's bound should be well inside `ttl - renewEvery`, the time a renewal has
-to land, so that a slow call never costs a run its claim.
+to land, so that a slow call never costs a run its claim. One exception: a PostgreSQL write whose bound passes, or
+whose connection breaks, while its commit is in flight may have landed, so it fails `GraphError.CommitOutcomeUnknown`
+rather than claim it changed nothing ([#3262](https://github.com/llm4s/llm4s/issues/3262)).
+
+A commit with an id (`Commit.withId(CommitId.random())`) can be sent again as it is. If the thread's last applied
+commit had that id and token, and the token is still the thread's claim, the store applies nothing and returns the
+event records that commit stored: the answer the first attempt would have had, not duplicate events or a
+`CheckpointConflict` against its own checkpoint. If the first attempt did not land, the second is applied. Every
+store keeps only the last applied commit per thread (its id, token and event range, durably), so send it again
+before any other commit on the thread; a commit with no id is always a new one. A `GraphRuntime` gives every commit
+an id and sends a commit whose outcome is unknown again, up to twice, under the thread's commit lock, before the run
+fails with `CommitOutcomeUnknown`. A `claim` has no such id yet: one that landed although it failed leaves the
+thread `ThreadBusy` until its `ttl` passes, so read the thread before claiming it again
+([#3338](https://github.com/llm4s/llm4s/issues/3338)).
+
+Every store fails in kind ([#3264](https://github.com/llm4s/llm4s/issues/3264)): `GraphError.StoreUnavailable` for a
+call it could not answer now and that changed nothing (busy for its bound, a timeout, the database unreachable;
+`isRetryable` is `true`), `GraphError.StoreClosed` once it is closed, `GraphError.StoreCorrupt` for a stored row that
+does not decode (not retryable: the row reads the same next time), and `CommitOutcomeUnknown` as above. Anything else
+is a `ProcessingError`. And every store treats a caller's interrupt flag the same way: a call made with the flag
+already set behaves as one made without it, and returns with the flag still set; only an interrupt that arrives
+while the call waits (for SQLite's write gate, say) ends it, with `CancelledError` and nothing changed.
 
 The runtime bounds two waits itself, both by `2 × ttl`, so that a store that breaks the contract cannot hold a
 run's result or its thread:
@@ -456,7 +489,8 @@ applied, so two stores cannot both pass the checks.
   interrupts, so a disk that stalls inside a write holds that call, and the store's later calls fail once they have
   waited `busyTimeout` for it. With the default 5 seconds and the default `ttl` of 30 seconds, the bound is well
   inside `ttl - renewEvery`; keep it so if you raise either (see [When the store hangs](#when-the-store-hangs)).
-- **Durable commits.** `synchronous = FULL`: a commit that returned survives a crash or a power loss.
+- **Durable commits.** `synchronous = FULL`, with `fullfsync` on macOS (where a plain `fsync` leaves the commit in
+  the disk's cache): a commit that returned survives a crash or a power loss.
 - **Calls within one store are serialised.** A store is one connection; it is safe to share between threads, and
   a busy runtime gains from a store of its own rather than from sharing another runtime's.
 - **Virtual threads.** sqlite-jdbc makes its native calls inside `synchronized` methods, so on JDK 21 a call from
@@ -496,13 +530,15 @@ checkpoint and event records when the store committed it, which retention judges
 by their producer's timestamps), and 8 for the thread registry (see [Finding threads](#finding-threads)), filled from
 each thread's latest checkpoint when a version-7 file is opened, and 9 for tombstone reclamation (see
 [Sweeping the whole store](#sweeping-the-whole-store)), which dates the tombstones a version-8 file holds from the
-upgrade. A claim a version-4 file holds when it is
+upgrade, 10 for the run queue, 11 for its stop requests, and 12 for the counter new child threads take their place from
+(seeded from the file's highest place). A claim a version-4 file holds when it is
 upgraded has no tenant recorded, so it matches no tenant: its holder is named to nobody, not even its own tenant,
 and a recovery that takes it over records no `takenOverFrom`. Such a claim is no older than its `ttl`, so this lasts
-at most that long. Stop every process running an older build before opening its file with this one: an
-older process that already has the file open is not refused, and until it stops its deletes are not fenced and drop
-the record a deleted thread's id numbers on from. Opening a file at an older version upgrades it in one transaction, and
-opening a file written by a newer build is refused with a `ProcessingError`, so an older process never misreads
+at most that long. Stop every process running an older build before opening its file with this one. An older
+process that already has the file open is refused from its next write (`GraphError.UnsupportedStoreSchema`: each write
+checks the file's version first), so it stops writing, but it is not stopped by it. Opening a file at an older version
+upgrades it in one transaction, and opening a file written by a newer build is refused with
+`GraphError.UnsupportedStoreSchema`, as the PostgreSQL store refuses a newer schema, so an older process never misreads
 it. Checkpoints inside keep their own format version, as with every store, and are migrated when read.
 
 ### What it stores
@@ -515,10 +551,24 @@ in one transaction each, safely beside other stores writing the file. `prune` re
 event log inside its transaction, so on a very long log it holds the file for a while and other stores' writes wait,
 up to `busyTimeout`; prune regularly, or off-peak, rather than once after months.
 
+### File permissions
+
+The file holds what users said and what tools returned in plain text, so only its owner should read it. On Linux
+and macOS `open` creates a new file with mode `0600` before SQLite opens it, and SQLite gives the `-wal`, `-shm`
+and `-journal` files beside it the same mode. An existing file keeps its mode: when it, or one of those files, is
+readable or writable by its group or others, `open` logs a WARN naming it and opens it anyway; `chmod 600` the
+files while no store has them open. The store creates no directory: give the one it is in mode `0700` too, as
+`Files.createTempDirectory` does. Windows has no POSIX permissions and the store sets none: a new file inherits its
+directory's ACL, so keep it in a directory only the service account can read (one under its user profile is, by
+default). The memory (`SQLiteMemoryStore`, `VectorMemoryStore`) and RAG SQLite stores create their files the same
+way ([#3087](https://github.com/llm4s/llm4s/issues/3087)).
+
 ## The PostgreSQL store
 
 `PostgresCheckpointer`, in `llm4s-agent-checkpoint-postgres` (`org.llm4s.agent.graph.postgres`), keeps threads in a
 PostgreSQL schema that runtimes on any number of machines share: the store for one agent service on several machines.
+It needs PostgreSQL 12 or later (it uses a stored generated column and `hashtextextended`); its integration suite
+runs on 16.
 [Running agents on several machines](multiple-machines) puts it together with the run queue, workers, cancel,
 tracing, metrics and retention into one service.
 
@@ -544,12 +594,18 @@ yield store.close()
 - **One schema, created and migrated on open.** The tables live in the configured schema (`llm4s` by default), so
   the store can share a database. Opening creates the schema if it is missing and brings it to the current version in
   one transaction under an advisory lock, so instances starting together migrate it once; a schema already current
-  is only read, so the application's role needs no `CREATE` once it exists.
+  is only read, so the application's role needs no `CREATE` once it exists. That transaction, and the wait for
+  another instance's migration, are bounded by `migrationTimeout` (10 minutes by default), not `callTimeout`, so a
+  step that rewrites a large table is not cut off; raise it for a very large database.
 - **The database decides time.** Claim expiry and retention age are judged by the server's clock, never a host's, so
   skew between machines changes nothing.
 - **Every write locks the thread's row** (`SELECT ... FOR UPDATE`) and checks the claim, the fence and the parent
   checkpoint before it writes; two rows are always locked in the order of their ids, so fenced commits never
   deadlock. Fencing tokens come from one sequence for the schema.
+- **Text is stored exactly.** Stored JSON escapes non-ASCII text, so content holding an unpaired surrogate (a tool
+  result cut mid-emoji) or a NUL reads back as written. An id that cannot be stored exactly - a thread, run, tenant,
+  checkpoint or effect-key id holding a NUL or an unpaired surrogate - is refused with a `ValidationError`, as every
+  store refuses it, and so is any other such text the store would send.
 - **Every call returns within `connectionTimeout + callTimeout`** (5 + 5 seconds by default): the call timeout is set
   on the server for each transaction and enforced on the client, which discards a connection whose call overran it.
   A caller-supplied pool's own connection timeout stands in for `connectionTimeout`; set a driver socket timeout on it.
@@ -558,11 +614,17 @@ yield store.close()
   the payload is a hash of the thread id, nothing of its content. Each store opens one more connection, outside its
   pool, on its first watch (`ApplicationName` `llm4s-agent-checkpoint-postgres-listener`), and keeps it until
   `close`: count it when sizing `max_connections`. Over a `DataSource` that is not a HikariCP pool with a JDBC URL,
-  that connection is taken from the `DataSource` instead, and held. A commit through any store over the schema wakes
+  that connection is taken from the `DataSource` instead, and held: its connections must unwrap to pgjdbc's
+  `PGConnection` and reach the server directly. One that does not unwrap is logged once at WARN and never tried
+  again, and the store polls. Behind a transaction-pooling proxy such as PgBouncer, `LISTEN` succeeds but no
+  notification arrives, so the store polls too: point the store, or at least its listener, at the server or a
+  session-pooled endpoint. A commit through any store over the schema wakes
   a waiting subscription within a second on a healthy database, whatever its `pollInterval`.
 - **A lost listening connection degrades to polling.** While it is down - before it first opens, after the server or
   network drops it, or once its heartbeat (a `SELECT 1` whenever `callTimeout` passes quietly) fails - each watch
-  reads once per `WatchPolicy.pollInterval`, as with SQLite, and the store reconnects in the background. A
+  reads once per `WatchPolicy.pollInterval`, as with SQLite, and the store reconnects in the background. A failure to
+  connect or `LISTEN` is logged at WARN, its cause scrubbed of known secrets, at once and then at most once a minute
+  while it lasts; `store.listening` says whether the listener is up, for a health check or a gauge. A
   notification is only a wake-up: the watch always reads the log, so a missed or repeated one loses nothing. Each
   watch still reads once per `pollInterval` while it waits, so where many subscriptions watch one database, a longer
   `pollInterval` cuts reads without slowing delivery.
@@ -571,14 +633,18 @@ yield store.close()
 
 A release that changes neither the store's schema nor the checkpoint format can replace instances one at a time. A
 release that changes either needs every instance stopped before the first new one starts: an old instance that meets
-the newer schema refuses to open with `GraphError.UnsupportedStoreSchema`, and writes nothing.
+the newer schema refuses to open with `GraphError.UnsupportedStoreSchema`, and writes nothing, and one that was
+already running when the new one migrated fails each write with the same error (every write checks the schema's
+version as it begins), so it stops writing, though it keeps running until it is stopped. A migration may take up to
+`migrationTimeout`.
 [Running agents on several machines](multiple-machines#upgrades) covers the rest of a rolling upgrade: draining,
 and runs in flight at an older graph version.
 
 ### Long-term memory on the same database
 
-`store.longTermStore(limits)` is a `LongTermStore` (`org.llm4s.agent.harness`) in the same schema, over the same
-pool: the `/memories/` files an agent writes on one machine are there on every other, and so is anything else an
+`store.longTermStore(limits)` - on a `PostgresCheckpointer` itself, so a store opened through
+`CheckpointerConfigLoader.open()` is reached as `store.checkpointer` matched against `PostgresCheckpointer` - is a
+`LongTermStore` (`org.llm4s.agent.harness`) in the same schema, over the same pool: the `/memories/` files an agent writes on one machine are there on every other, and so is anything else an
 application keeps by `(Namespace, key)`
 ([spec](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-11-22-postgres-long-term-store-design.md)).
 
@@ -592,15 +658,21 @@ for
 yield files // thread state everywhere else, the shared store under /memories
 ```
 
-- **It behaves as `InMemoryLongTermStore` does.** Both pass `LongTermStoreContract` (`llm4s-agent-testkit`), and
+- **It behaves as `InMemoryLongTermStore` does.** Both list keys in code-point order (UTF-8 bytes), and a
+  `modify` whose change throws changes nothing, its token included. Both pass `LongTermStoreContract` (`llm4s-agent-testkit`), and
   check `StoreLimits` with the same code: 64 KiB an item, 1000 items and 4 MiB a namespace by default, counted in
   UTF-8 bytes. Each instance enforces the limits it was given, so give every machine the same.
 - **A write is one transaction**, serialisable within its namespace on every machine (an advisory lock on the
   namespace), fenced by the run's claim token and recorded under the effect's key, so a run that is recovered on
   another machine applies each write once. Every call is bounded as the store's other calls are.
 - **A tenant has its own namespaces.** `StoreFileBackend` keeps each run's tenant's files apart; nothing reads
-  across namespaces. To offboard a tenant, delete its rows:
-  `DELETE FROM llm4s.checkpoint_store_items WHERE tenant_key = '=acme'` (an empty `tenant_key` is no tenant).
+  across namespaces. To offboard a tenant, `longTermStore.deleteTenant(Some(TenantId("acme")))` deletes every item of
+  its namespaces by an index (schema 8), and `deleteNamespace(ns)` forgets one namespace
+  ([#3269](https://github.com/llm4s/llm4s/issues/3269)). Neither is fenced: they are an operator's calls, so stop
+  the tenant's runs first. `InMemoryLongTermStore` has both, and `forgetScope` for a deleted thread's fence.
+- **A file read takes only what it reads.** `StoreFileBackend` reads a file by its key and lists a directory by its
+  prefix; only a listing from `/` reads the whole namespace. A write still checks the tree's shape in its
+  transaction.
 - **Items outlive threads.** Deleting a thread, `prune` and the retention sweep never remove an item, and none
   expires by age; `updated_at` is the database's clock at the last write. What the store keeps per thread - the
   applied keys of effects in flight, and the newest claim token it has seen - goes with the thread: the keys when
@@ -633,6 +705,7 @@ llm4s.agent {
       callTimeout = 5 seconds
       connectionTimeout = 5 seconds
       maxPoolSize = 10
+      migrationTimeout = 10 minutes             # bounds the open's migration instead of callTimeout
     }
     sqlite {
       path = "/var/lib/app/threads.db"           # or LLM4S_CHECKPOINTER_SQLITE_PATH
@@ -669,7 +742,8 @@ yield (store, agent, submitter)
   settings, as above. All three built-in kinds have one; a store whose backend gave it none answers a
   `ConfigurationError`.
 - **A busy thread is the submission's choice** (`policy` on `submitter.submit`): `BusyThreadPolicy.Reject`, the
-  default, refuses it with `ThreadBusy` while the thread has an open entry or a run holds it; `Enqueue` waits behind
+  default, refuses it with `ThreadBusy` while the thread has an open entry or a run of the submitter's tenant holds
+  it (another tenant's are never reported); `Enqueue` waits behind
   them; `Interrupt` stops the thread's running queued run at its next superstep boundary - its model call cut, tool
   calls already started finished and kept, the rest answered "interrupted" - and runs next, ahead of the queue.
 - **Cancel from any machine** with `submitter.cancel(tenant, CancelTarget.Entry(ticket.entryId))` (or
@@ -678,8 +752,12 @@ yield (store, agent, submitter)
   `Cancelled` - or with the run's own outcome if it finished first. `submitter.deleteThread(runtime, tenant, threadId,
   timeout)` cancels the thread's entries, waits for them to close, then deletes it.
 - **Only the selected kind's block is read**, so a half-written `postgres` block does not matter while `kind = sqlite`.
-- **Credentials stay out of logs.** No setting's value reaches a log line or an error; set the password through its
-  variable rather than in a checked-in file.
+- **Credentials stay out of logs.** No secret - the password, a URL that may carry credentials - reaches a log line
+  or an error. Other settings may: an error that refuses a timeout, a pool size or a schema name names its value, and
+  the SQLite store's errors name its file. Set the password through its variable rather than in a checked-in file.
+- **A key the store does not read is refused**, naming the nearest it does, so a misspelt `calltimeout` fails the
+  load rather than leaving the default in place. A backend of your own declares its keys with
+  `CheckpointerBackend.keys`. The PostgreSQL pool is at most 1000 connections (`maxPoolSize`).
 - **A store of your own** registers a `CheckpointerBackend` (`org.llm4s.agent.graph.spi`): a `class` with a public
   no-arg constructor, listed in `META-INF/services/org.llm4s.agent.graph.spi.CheckpointerBackend`, that opens its store
   from its block `llm4s.agent.checkpointer.<kind>`, handed to it as a `CheckpointerSettings`.
@@ -818,11 +896,20 @@ def sweepAll(after: Option[ThreadId]): Result[Unit] =
 ```
 
 - Each call visits at most `batchSize` threads (1 to 1000), tombstones included, and returns the cursor of the next
-  page, so every call stays within the store's bound however many threads it holds. The PostgreSQL store makes a call
-  in up to three short transactions, so one returns within three times its bound.
-- Each thread is pruned exactly as `prune(threadId, policy.retention)` would prune it, by the store's commit times.
+  page. The SQLite and PostgreSQL stores prune each thread in transactions of their own, each removing at most 1,000
+  checkpoints or events, so live runs' commits go between them and a large backlog never times out. A page that
+  reaches the store's bound (`callTimeout`, SQLite's `busyTimeout`) stops early, after its first thread, and returns
+  the last thread it finished as its cursor. The next page starts with the thread it stopped in.
+- Each thread ends up pruned exactly as `prune(threadId, policy.retention)` would prune it, by the store's commit times.
+  A thread whose prune fails is logged at WARN and skipped, and the page still returns its cursor. The next pass tries
+  it again.
 - A tombstone is reclaimed once the store deleted the thread more than `tombstoneAge` ago, by its clock, and nothing was
   stored under the id since (a claim counts until it has lapsed for `tombstoneAge` too).
+- A thread itself is never removed by `retention`: it keeps its latest checkpoint, effect records, metadata and
+  registry row. With `threadAge` set, the sweep deletes a settled top-level thread (latest checkpoint `Completed` or
+  `Failed`, no child threads, no live claim, not named by the guard) that the store has not updated for that long: it
+  claims the thread, reads it again, and deletes it under the claim. Its tombstone is reclaimed later by
+  `tombstoneAge`. `ThreadQuery.withUpdatedBefore` and `withOldestFirst` find a tenant's oldest threads.
 - A reader of a reclaimed log is still refused with `ThreadDeleted`: reclaiming raises the store's reclamation mark,
   and a new thread of any id without a tombstone numbers its events from it, past every reclaimed thread's. So once a
   store has reclaimed a tombstone, new threads no longer number from `1`. Paging `children` after a reclaimed child
@@ -879,7 +966,8 @@ A store keeps what users said and what tools returned in plain. `EncryptingCheck
 `EncryptingLongTermStore` (`org.llm4s.agent.encryption`, experimental) wrap any store, its run queue and its
 [long-term store](#long-term-memory-on-the-same-database) so those values are stored encrypted, with keys your
 application holds: AES-256-GCM from the JDK, no schema change, and the same code over the in-memory, SQLite and
-PostgreSQL stores.
+PostgreSQL checkpointers and run queues, and over `InMemoryLongTermStore` and the PostgreSQL long-term store (the
+SQLite store has none).
 
 ```scala
 import org.llm4s.agent.encryption.*
@@ -939,12 +1027,77 @@ val keys = StaticKeySource(december)            // every thread without a key of
 - **Per tenant.** A thread is sealed with its tenant's key. `StaticKeySource.tenantsOnly` has no default, so a tenant
   you gave no key cannot write at all.
 - **Rotation.** Give the new key a new `KeyId` and keep the old one as retired. Every stored value names its key, so
-  old rows stay readable and new writes use the new key. Nothing is re-encrypted in place; drop the old key once
-  [retention](#retention) has pruned what it wrote (a read of a row whose key is gone is `UnknownKey`).
+  old rows stay readable and new writes use the new key. **Retention never makes a retired key droppable**: it always
+  keeps each thread's latest checkpoint and its pending writes, and never removes effect records, so a thread idle
+  since the rotation holds values sealed under the old key for as long as it exists, and a read of a row whose key is
+  gone is `UnknownKey` - `latest`, `history`, `recover` and `resume` of that thread fail
+  ([#3242](https://github.com/llm4s/llm4s/issues/3242)). To retire a key, **rewrap** the store, then **scan** it:
+```scala
+// 1. rotate: the new key is current, the old one retired
+val rotated = EncryptingCheckpointer(store, StaticKeySource(december).withRetiredKey(november))
+
+// 2. rewrap the whole store, a bounded page at a time; run it again for the threads it lists as busy or failed
+@tailrec def rewrapFrom(after: Option[ThreadId], left: Vector[ThreadId]): Result[Vector[ThreadId]] =
+  rotated.rewrap(after, RewrapPolicy(batchSize = 100, budget = 5.seconds)) match
+    case Left(error) => Left(error)
+    case Right(page) =>
+      val notDone = left ++ page.busy ++ page.failed.keys
+      page.next match
+        case None       => Right(notDone)
+        case Some(next) => rewrapFrom(Some(next), notDone)
+
+// 3. scan the whole store: what it still holds, by key id
+@tailrec def scanFrom(after: Option[ThreadId], found: KeyInventory, failed: Int): Result[(KeyInventory, Int)] =
+  rotated.scanKeys(after) match
+    case Left(error) => Left(error)
+    case Right(page) =>
+      val (all, unread) = (found ++ page.inventory, failed + page.failed.size)
+      page.next match
+        case None       => Right(all -> unread)
+        case Some(next) => scanFrom(Some(next), all, unread)
+
+// 4. drain the run queue: every entry submitted before the rotation closed (see below)
+// 5. drop `november` - and plaintextReads - only once the scan counts nothing else and read every thread
+val droppable = scanFrom(None, KeyInventory.empty, 0).map((found, unread) => unread == 0 && found.onlyUnder(Set(december.id)))
+```
+
+  - `rewrap` re-seals, in place, each checkpoint of every thread's history, the latest one's pending writes, its
+    effect records and its custom events - also of a thread with no checkpoint, whose commits held only effect
+    records or events: ids, sequence numbers and commit times stay as they were, and every value
+    opens to what it held, so a replay, `recover` or `resume` sees the thread exactly as before.
+  - It claims each thread it changes, as a run would, so a live run is never raced: a thread a run holds is listed in
+    `busy` and left for a later pass, and a run that asks for a thread while the rewrap holds it is refused
+    `ThreadBusy` for that moment. A thread already under its current key is only read. So a rewrap is idempotent, and
+    safe to stop and start again from any cursor.
+  - Each call visits at most `batchSize` threads for about `budget`, finishing the thread it is in, and returns the
+    cursor to call again with until it is `None`.
+  - `scanKeys` reads without opening anything, so it also counts values under a key the source no longer holds. Drop a
+    retired key only once a full scan, made after the last rewrap pass, counts nothing under it and lists no failed
+    thread.
+  - **The run queue is not scanned or rewrapped.** `EncryptingRunQueue` seals each open entry's input with the key
+    current when it was submitted, and opens it at every `take`. An entry submitted before the rotation and still
+    open - waiting, or leased and retaken after its lease expires - fails its `take` with `UnknownKey` once the old
+    key is gone, and stays at the head of its thread's queue. So before dropping a key, drain what was submitted
+    under it: wait until every entry submitted before the rotation has closed. `queue.allDepths()` shows it when no
+    agent's `oldestWaiting` is older than the rotation and no entry leased then is still leased - or stop submitting,
+    let the workers empty the queue (every depth `0`), and drop the key then. Queue entries are short-lived, so this
+    is a wait, not a migration.
+  - Both need a store that can list its effect records and rewrite rows in place: `InMemoryCheckpointer`,
+    `SqliteCheckpointer` and `PostgresCheckpointer` can; another store's threads come back in `failed`.
+  - **The long-term store** has its own: `EncryptingLongTermStore.scanKeys(ns)` counts a namespace's items by the key
+    that sealed them (and those in plain), and `rewrap(ns, maxItems)` re-seals up to `maxItems` of them under the
+    tenant's current key, answering how many are left; call it until it answers `0` (#3325). A store lists no
+    namespaces, so do it for each namespace your application uses. Each item is rewritten through `modify`, in the
+    store's transaction, so it is safe while runs write and safe to run again; a rewritten item's `updated` time is
+    the rewrap's. The outcomes the store records with each change are not counted or re-sealed: they keep the key
+    current when the change ran until the guard forgets the thread's applied keys, so drop a key only once no thread
+    that wrote with it can still be replayed.
 - **Switching it on over an existing store.** Rows written before are plaintext, and by default reading one is
   refused (`NotEncrypted`), so that nobody who can write to the database can swap a ciphertext for a plaintext. Pass
   `EncryptionSettings().withPlaintextReads(true)` to the wrappers while old rows remain - writes are encrypted
-  either way - and remove it once retention has pruned them.
+  either way. Retention does not remove them either, so rewrap the store with the setting on, scan it, and turn the
+  setting off once the scan counts no plaintext; until then the swap protection above does not hold.
+
 - **Losing a key loses the data.** There is no recovery without it.
 
 A thread put back to an earlier state of itself by someone who can write to the database still opens: encryption
@@ -998,9 +1151,11 @@ A `StoreFileBackend` over the wrapper needs nothing more: its files are items of
 
 ## Writing a store
 
-A store implements `Checkpointer`: `claim`, `renew` and `release` for claims; `commit`, `latest`, `history`,
-`checkpoint`, `eventsAfter`, `compactEvents`, `prune` and `deleteThread` for the data. `awaitEventsAfter`, which
-subscriptions use to watch the store, has a default that polls `eventsAfter`. The Scaladoc of `Checkpointer` states
+A store implements `Checkpointer`'s 17 abstract methods: `claim`, `renew` and `release` for claims; `commit`,
+`latest`, `effect`, `history`, `checkpoint`, `latestOfRuns`, `eventsAfter`, `compactEvents`, `prune` and
+`deleteThread` for a thread's data; `children`, `threads` and `incompleteThreads` for listing threads; and `sweep` for
+the retention sweep. `awaitEventsAfter`, which subscriptions use to watch the store, has a default that polls
+`eventsAfter`, and `owner` one that reads `latest`. The Scaladoc of `Checkpointer` states
 the contract. In short:
 
 - grant at most one live claim per thread, by the store's clock, and replace an expired one;
@@ -1048,9 +1203,15 @@ the contract. In short:
   root threads only, by an index, within your bound;
 - return from every call within a bound you document - a configured timeout - whatever the storage is doing:
   waiting for a lock, another connection's write, the store's own earlier calls or the network. A call that reaches
-  it fails, changing nothing; `awaitEventsAfter` returns within its `timeout` plus the bound. Say which calls, if
+  it fails, changing nothing (`GraphError.StoreUnavailable`), unless the commit was already in flight
+  (`GraphError.CommitOutcomeUnknown`); `awaitEventsAfter` returns within its `timeout` plus the bound. A row that
+  does not decode is `GraphError.StoreCorrupt`, a closed store `GraphError.StoreClosed`; a call made with the
+  caller's interrupt flag set behaves as without it. Say which calls, if
   any, you cannot bound, and why. Keep the bound well inside `ttl - renewEvery` (see
-  [When the store hangs](#when-the-store-hangs)).
+  [When the store hangs](#when-the-store-hangs));
+- recognise a commit sent again: one with the `Commit.id` and token of the thread's last applied commit, while that
+  token is still the claim, applies nothing and returns the records that commit stored, checked right after the
+  token. Keep the last applied commit's id, token and event range per thread, durably, and nothing older.
 
 ### Testing it with the contract suite
 
@@ -1083,7 +1244,8 @@ revealing its run to the thread's tenant through `ThreadBusy`, `RunRecoveredDeta
 `awaitEventsAfter` itself, and subscriptions in one runtime that receive another runtime's commits in order, mid-run,
 across a restart, and only until they are cancelled or the thread is deleted. `InMemoryCheckpointer` passes it.
 
-Four hooks fit it to a durable store:
+`newCheckpointer` is the one method a spec must write; the hooks below, each with a default, fit the suite to a
+durable store:
 
 ```scala
 class MyCheckpointerContractSpec extends AnyFlatSpec with CheckpointerContract:
@@ -1113,6 +1275,24 @@ class MyCheckpointerContractSpec extends AnyFlatSpec with CheckpointerContract:
   such as a database server's `now()`, overrides it to make claims expire as if that clock had moved - by moving
   every stored expiry back by `by`, for example - and sets `exactExpiry = false`, so that `expiresAt` is checked by
   its effect rather than against the `ManualClock`.
+- **`durable`** (`true` by default) says the store keeps what it holds beyond its instance. A case that restarts the
+  store or opens a second one over its storage then cancels, naming the hook, when `reopen` or `sibling` hands the
+  same instance back, rather than passing without testing anything (#3278). A store that keeps nothing beyond its
+  instance, as `InMemoryCheckpointer`, sets it to `false`.
+- **`contenders`** gives the cases that race many claims at once one store each over the same storage, `store`
+  first: by default `store` and `n - 1` `sibling`s. **`closeExtra`** closes those extra stores (by default an
+  `AutoCloseable` one).
+- **`isolatedCheckpointer`** gives the retention-sweep cases a store over storage no other case shares: they page
+  through every thread the store holds and move the mark new threads number their events from. It defaults to
+  `newCheckpointer`, right when each case gets new storage; a spec whose cases share one database overrides it with
+  a new database or schema.
+- **`refuseDeletes`** makes removing one thread's rows fail until the returned function is called (a SQL store can
+  install a trigger), for the cases that a sweep skips a thread it cannot prune and that a cut-short prune is
+  finished. **`shortenSweepBudget`** makes each sweep call stop after the first thread of its page, for the case that
+  a cut-short sweep resumes where it stopped. Their defaults (`None`, `false`) skip those cases.
+- **`wakeBound`**, for a store told of commits rather than polling, is how soon a waiting `awaitEventsAfter` must
+  return after a commit through a `sibling`. `None`, the default, skips the case.
+- **`contractWait`** (10 seconds) is how long a case waits for a run or a background step before it fails.
 
 ## See also
 

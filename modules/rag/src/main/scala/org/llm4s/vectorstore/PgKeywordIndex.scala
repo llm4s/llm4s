@@ -6,7 +6,7 @@ import org.llm4s.util.{ SqlIdentifier, Redaction }
 import org.llm4s.security.Secret
 
 import com.zaxxer.hikari.{ HikariConfig, HikariDataSource }
-import java.sql.{ Connection, PreparedStatement, ResultSet }
+import java.sql.{ Connection, PreparedStatement, ResultSet, SQLException }
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
 import scala.collection.mutable.ArrayBuffer
@@ -36,8 +36,13 @@ import scala.util.{ Try, Using }
  * - "\"hello world\"" - exact phrase match
  *
  * @param dataSource JDBC connection pool: one the index created (HikariCP), or a caller-owned `javax.sql.DataSource`
- * @param tableName Base table name (creates {tableName}_keyword table)
- * @param language PostgreSQL text search configuration (default: "english")
+ * The text search configuration (`language`) is fixed when the table is created: opening the table with another one
+ * is a `Left`. PostgreSQL's parser makes a run of Chinese or Japanese text one word; a custom configuration such as
+ * zhparser's segments it.
+ *
+ * @param dataSource JDBC connection pool: one the index created (HikariCP), or a caller-owned `javax.sql.DataSource`
+ * @param tableName Base table name (creates {tableName}_keyword table, its name fitted to 63 bytes)
+ * @param language PostgreSQL text search configuration (default: "english"), built-in or custom
  * @param ownsDataSource Whether to close dataSource on close()
  */
 final class PgKeywordIndex private (
@@ -47,42 +52,131 @@ final class PgKeywordIndex private (
   val ownsDataSource: Boolean
 ) extends KeywordIndex {
 
-  private val keywordTableName = s"${tableName}_keyword"
+  /** `<tableName>_keyword`, fitted to Postgres's 63-byte identifiers (#3374). */
+  private[vectorstore] val keywordTableName: String = PgIdentifiers.derived("", tableName, "_keyword")
 
-  // Initialize schema on creation
-  initializeSchema()
+  /**
+   * Creates the table and its indexes if they are missing, then checks that the table's `content_tsv` column was
+   * generated with this index's `language` (#3026): a table created with `english` and opened with `german` would
+   * keep English-stemmed terms while queries are parsed as German, and lose recall with no error.
+   */
+  private def initializeSchema(): Result[Unit] =
+    Try(withConnection { conn =>
+      for {
+        requested <- configurationOid(conn)
+        _ = renameLegacyTable(conn)
+        _ = createTables(conn)
+        _ <- checkStoredConfiguration(conn, requested)
+      } yield ()
+    }).toEither.left.map(PgKeywordIndex.createFailure).flatMap(identity)
 
-  private def initializeSchema(): Unit =
-    withConnection { conn =>
-      Using.resource(conn.createStatement()) { stmt =>
-        // Main keyword table with generated tsvector column
-        stmt.execute(s"""
-          CREATE TABLE IF NOT EXISTS $keywordTableName (
-            id TEXT PRIMARY KEY,
-            content TEXT NOT NULL,
-            content_tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('$language', content)) STORED,
-            metadata JSONB DEFAULT '{}',
-            created_at TIMESTAMPTZ DEFAULT NOW()
-          )
-        """)
-
-        // GIN index for fast full-text search
-        stmt.execute(
-          s"CREATE INDEX IF NOT EXISTS idx_${keywordTableName}_tsv ON $keywordTableName USING GIN(content_tsv)"
-        )
-
-        // GIN index for JSONB metadata queries
-        stmt.execute(
-          s"CREATE INDEX IF NOT EXISTS idx_${keywordTableName}_metadata ON $keywordTableName USING GIN(metadata)"
-        )
-
-        // Index for created_at ordering
-        stmt.execute(
-          s"CREATE INDEX IF NOT EXISTS idx_${keywordTableName}_created ON $keywordTableName(created_at)"
-        )
+  /** The oid of `language`'s text search configuration, or a `Left` naming it when the database has none. */
+  private def configurationOid(conn: Connection): Result[Long] =
+    Try {
+      Using.resource(conn.prepareStatement("SELECT CAST(? AS regconfig)::oid")) { stmt =>
+        stmt.setString(1, language)
+        Using.resource(stmt.executeQuery())(rs => if (rs.next()) Some(rs.getLong(1)) else None)
       }
+    }.toEither.left
+      .map[LLMError] {
+        case e: SQLException if e.getSQLState == "42704" =>
+          ProcessingError(
+            "pg-keyword-index",
+            s"The database has no text search configuration '$language': create it, or install the extension that does"
+          )
+        case e => PgKeywordIndex.createFailure(e)
+      }
+      .flatMap(
+        _.toRight(ProcessingError("pg-keyword-index", s"Could not resolve the text search configuration '$language'"))
+      )
+
+  /**
+   * A table of a name too long for Postgres's identifiers was created as the first 63 bytes of `<table>_keyword`; it
+   * is renamed to the fitted name, so its documents are still found (#3374).
+   */
+  private def renameLegacyTable(conn: Connection): Unit = {
+    val legacy = PgIdentifiers.truncated(s"${tableName}_keyword")
+    if (legacy != keywordTableName && !legacy.equalsIgnoreCase(tableName)) {
+      val sql =
+        """SELECT to_regclass(?) IS NULL AND EXISTS (
+          |  SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(?) AND attname = 'content_tsv' AND NOT attisdropped
+          |)""".stripMargin
+      val rename = Using.resource(conn.prepareStatement(sql)) { stmt =>
+        stmt.setString(1, keywordTableName)
+        stmt.setString(2, legacy)
+        Using.resource(stmt.executeQuery())(rs => rs.next() && rs.getBoolean(1))
+      }
+      if (rename)
+        Using.resource(conn.createStatement()) { stmt =>
+          stmt.execute(s"ALTER TABLE IF EXISTS $legacy RENAME TO $keywordTableName")
+          ()
+        }
+    }
+  }
+
+  private def createTables(conn: Connection): Unit =
+    Using.resource(conn.createStatement()) { stmt =>
+      // Main keyword table with generated tsvector column; `language` is a validated identifier
+      stmt.execute(s"""
+        CREATE TABLE IF NOT EXISTS $keywordTableName (
+          id TEXT PRIMARY KEY,
+          content TEXT NOT NULL,
+          content_tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('$language', content)) STORED,
+          metadata JSONB DEFAULT '{}',
+          created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+      """)
+
+      // GIN index for fast full-text search
+      stmt.execute(
+        s"CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(keywordTableName, "_tsv")} ON $keywordTableName USING GIN(content_tsv)"
+      )
+
+      // GIN index for JSONB metadata queries
+      stmt.execute(
+        s"CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(keywordTableName, "_metadata")} ON $keywordTableName USING GIN(metadata)"
+      )
+
+      // Index for created_at ordering
+      stmt.execute(
+        s"CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(keywordTableName, "_created")} ON $keywordTableName(created_at)"
+      )
       ()
     }
+
+  /**
+   * The configuration the table's `content_tsv` was generated with, read from the dependency Postgres records on it,
+   * against `requested`: a `Left` naming both when they differ.
+   */
+  private def checkStoredConfiguration(conn: Connection, requested: Long): Result[Unit] = {
+    val sql =
+      """SELECT p.refobjid::oid, p.refobjid::regconfig::text
+        |FROM pg_attrdef d
+        |JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+        |JOIN pg_depend p ON p.classid = 'pg_attrdef'::regclass AND p.objid = d.oid
+        |  AND p.refclassid = 'pg_ts_config'::regclass
+        |WHERE d.adrelid = to_regclass(?) AND a.attname = 'content_tsv'""".stripMargin
+    val stored = Using.resource(conn.prepareStatement(sql)) { stmt =>
+      stmt.setString(1, keywordTableName)
+      Using.resource(stmt.executeQuery()) { rs =>
+        val found = ArrayBuffer.empty[(Long, String)]
+        while (rs.next()) found += (rs.getLong(1) -> rs.getString(2))
+        found.toSeq
+      }
+    }
+    stored.find(_._1 != requested) match {
+      case Some((_, name)) =>
+        Left(
+          ProcessingError(
+            "pg-keyword-index",
+            s"The keyword table $keywordTableName was created with the text search configuration '$name', not " +
+              s"'$language': open it with language \"$name\", or drop the table and index the documents again to " +
+              "change it"
+          )
+        )
+      case None => Right(())
+    }
+  }
 
   override def index(doc: KeywordDocument): Result[Unit] =
     indexBatch(Seq(doc))
@@ -107,7 +201,7 @@ final class PgKeywordIndex private (
               docs.foreach { doc =>
                 stmt.setString(1, doc.id)
                 stmt.setString(2, doc.content)
-                stmt.setString(3, metadataToJson(doc.metadata))
+                stmt.setString(3, PgMetadataJson.write(doc.metadata))
                 stmt.addBatch()
               }
               stmt.executeBatch()
@@ -232,7 +326,7 @@ final class PgKeywordIndex private (
                   KeywordDocument(
                     id = rs.getString("id"),
                     content = rs.getString("content"),
-                    metadata = jsonToMetadata(rs.getString("metadata"))
+                    metadata = PgMetadataJson.read(rs.getString("metadata"))
                   )
                 )
               } else None
@@ -372,43 +466,14 @@ final class PgKeywordIndex private (
         id = rs.getString("id"),
         content = rs.getString("content"),
         score = rs.getDouble("score"),
-        metadata = jsonToMetadata(rs.getString("metadata")),
+        metadata = PgMetadataJson.read(rs.getString("metadata")),
         highlights = highlights
       )
     }
     builder.toSeq
   }
 
-  private def filterToSql(filter: MetadataFilter): (String, Seq[Any]) = filter match {
-    case MetadataFilter.All => ("TRUE", Seq.empty)
-
-    case MetadataFilter.Equals(key, value) =>
-      ("metadata->>? = ?", Seq(key, value))
-
-    case MetadataFilter.Contains(key, substring) =>
-      ("metadata->>? LIKE ?", Seq(key, s"%$substring%"))
-
-    case MetadataFilter.HasKey(key) =>
-      ("metadata ? ?", Seq(key))
-
-    case MetadataFilter.In(key, values) =>
-      val placeholders = values.map(_ => "?").mkString(",")
-      (s"metadata->>? IN ($placeholders)", Seq(key) ++ values.toSeq)
-
-    case MetadataFilter.And(left, right) =>
-      val (leftSql, leftParams)   = filterToSql(left)
-      val (rightSql, rightParams) = filterToSql(right)
-      (s"($leftSql AND $rightSql)", leftParams ++ rightParams)
-
-    case MetadataFilter.Or(left, right) =>
-      val (leftSql, leftParams)   = filterToSql(left)
-      val (rightSql, rightParams) = filterToSql(right)
-      (s"($leftSql OR $rightSql)", leftParams ++ rightParams)
-
-    case MetadataFilter.Not(inner) =>
-      val (innerSql, innerParams) = filterToSql(inner)
-      (s"NOT ($innerSql)", innerParams)
-  }
+  private def filterToSql(filter: MetadataFilter): (String, Seq[Any]) = PgMetadataFilterSql(filter)
 
   private def setParameter(stmt: PreparedStatement, index: Int, value: Any): Unit = value match {
     case s: String  => stmt.setString(index, s)
@@ -420,30 +485,6 @@ final class PgKeywordIndex private (
     case other      => stmt.setString(index, other.toString)
   }
 
-  private def metadataToJson(metadata: Map[String, String]): String =
-    if (metadata.isEmpty) "{}"
-    else {
-      val entries = metadata.map { case (k, v) =>
-        val escapedKey   = k.replace("\\", "\\\\").replace("\"", "\\\"")
-        val escapedValue = v.replace("\\", "\\\\").replace("\"", "\\\"")
-        s""""$escapedKey":"$escapedValue""""
-      }
-      s"{${entries.mkString(",")}}"
-    }
-
-  private def jsonToMetadata(json: String): Map[String, String] =
-    if (json == null || json.isEmpty || json == "{}") Map.empty
-    else {
-      val pattern = """"([^"\\]*(?:\\.[^"\\]*)*)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""".r
-      pattern
-        .findAllMatchIn(json)
-        .map { m =>
-          val key   = m.group(1).replace("\\\"", "\"").replace("\\\\", "\\")
-          val value = m.group(2).replace("\\\"", "\"").replace("\\\\", "\\")
-          key -> value
-        }
-        .toMap
-    }
 }
 
 object PgKeywordIndex {
@@ -480,17 +521,30 @@ object PgKeywordIndex {
     "yiddish"
   )
 
-  private def validateLanguage(language: String, operation: String): Result[String] =
+  /**
+   * A custom configuration's name: an unquoted identifier, optionally schema-qualified (`zhcfg`, `search.cjk`), each
+   * part at most 63 characters. It is interpolated into SQL, so nothing else is accepted.
+   */
+  private val CustomConfiguration = "^[a-z_][a-z0-9_]{0,62}(\\.[a-z_][a-z0-9_]{0,62})?$"
+
+  /**
+   * `language` lower-cased: one of PostgreSQL's built-in text search configurations, or the name of a custom one
+   * (#3026) - zhparser's, or any made with `CREATE TEXT SEARCH CONFIGURATION`. Whether a custom one exists is checked
+   * against the database when the index opens.
+   */
+  private[vectorstore] def validateLanguage(language: String, operation: String): Result[String] =
     if (language == null)
       Left(ProcessingError(operation, "Language must not be null"))
     else {
-      val normalized = language.trim.toLowerCase
-      if (AllowedLanguages.contains(normalized)) Right(normalized)
+      val normalized = language.trim.toLowerCase(java.util.Locale.ROOT)
+      if (AllowedLanguages.contains(normalized) || normalized.matches(CustomConfiguration)) Right(normalized)
       else
         Left(
           ProcessingError(
             operation,
-            s"Invalid language: '$language'. Allowed values: ${AllowedLanguages.toSeq.sorted.mkString(", ")}."
+            s"Invalid language: '$language'. Use a built-in text search configuration " +
+              s"(${AllowedLanguages.toSeq.sorted.mkString(", ")}) or the name of a custom one, an identifier of " +
+              "letters, digits and underscores, optionally schema-qualified."
           )
         )
     }
@@ -505,7 +559,10 @@ object PgKeywordIndex {
    * @param password Database password
    * @param tableName Base table name (creates {tableName}_keyword table)
    * @param maxPoolSize Maximum connection pool size (default: 10)
-   * @param language PostgreSQL text search configuration (default: "english")
+   * @param language PostgreSQL text search configuration (default: "english"): a built-in one, or a custom one's name
+   * @param url The JDBC URL to connect to, when given whole ([[Config.fromJdbc]]): it is used as it is, and `host`,
+   *            `port` and `database` are then only what could be read from it. `withHost`, `withPort` and
+   *            `withDatabase` clear it.
    */
   final case class Config(
     host: String = "localhost",
@@ -515,17 +572,19 @@ object PgKeywordIndex {
     password: Secret = Secret(""),
     tableName: String = "documents",
     maxPoolSize: Int = 10,
-    language: String = "english"
+    language: String = "english",
+    url: Option[String] = None
   ) {
-    def jdbcUrl: String = s"jdbc:postgresql://$host:$port/$database"
+    def jdbcUrl: String = url.getOrElse(s"jdbc:postgresql://$host:$port/$database")
 
     def withTableName(name: String): Config           = copy(tableName = name)
     def withLanguage(lang: String): Config            = copy(language = lang)
     def withMaxPoolSize(size: Int): Config            = copy(maxPoolSize = size)
-    def withHost(h: String): Config                   = copy(host = h)
-    def withPort(p: Int): Config                      = copy(port = p)
-    def withDatabase(db: String): Config              = copy(database = db)
+    def withHost(h: String): Config                   = copy(host = h, url = None)
+    def withPort(p: Int): Config                      = copy(port = p, url = None)
+    def withDatabase(db: String): Config              = copy(database = db, url = None)
     def withCredentials(u: String, p: Secret): Config = copy(user = u, password = p)
+    def withJdbcUrl(jdbcUrl: String): Config          = copy(url = Some(jdbcUrl))
   }
 
   object Config {
@@ -534,24 +593,26 @@ object PgKeywordIndex {
     def local(tableName: String = "documents"): Config =
       Config(tableName = tableName)
 
+    private val SimpleUrl = """jdbc:postgresql://([^:/,\[\]]+)(?::(\d+))?/([^?]*).*""".r
+
+    /**
+     * A configuration that connects to `jdbcUrl` as it is (#3374), so every URL pgjdbc takes works: failover hosts
+     * (`host1,host2`), IPv6 (`[::1]`), `jdbc:postgresql:///db`, and parameters such as `?sslmode=require`. `host`,
+     * `port` and `database` are filled in when the URL is a plain `jdbc:postgresql://host[:port]/database`, and left
+     * at their defaults otherwise; they are not what it connects to.
+     */
     def fromJdbc(jdbcUrl: String, user: String, password: Secret, tableName: String = "documents"): Config = {
       JdbcUrlCredentials.register(jdbcUrl)
-      val pattern = """jdbc:postgresql://([^:/]+):?(\d+)?/(.+)""".r
-      jdbcUrl match {
-        case pattern(host, portStr, database) =>
-          val port = Option(portStr).map(_.toInt).getOrElse(5432)
+      val parsed = jdbcUrl match {
+        case SimpleUrl(host, portStr, database) if database.nonEmpty =>
           Config(
             host = host,
-            port = port,
-            database = database,
-            user = user,
-            password = password,
-            tableName = tableName
+            port = Option(portStr).flatMap(_.toIntOption).getOrElse(5432),
+            database = database
           )
-        case _ =>
-          // Fallback: just use defaults with provided credentials
-          Config(user = user, password = password, tableName = tableName)
+        case _ => Config()
       }
+      parsed.copy(user = user, password = password, tableName = tableName, url = Some(jdbcUrl))
     }
   }
 
@@ -578,18 +639,26 @@ object PgKeywordIndex {
         }.toEither.left
           .map(createFailure)
           .flatMap { dataSource =>
-            Try(
-              new PgKeywordIndex(dataSource, config.tableName, validatedLanguage, ownsDataSource = true)
-            ).toEither.left
-              .map { e =>
-                dataSource.close()
-                createFailure(e)
-              }
+            open(dataSource, config.tableName, validatedLanguage, ownsDataSource = true).left.map { e =>
+              dataSource.close()
+              e
+            }
           }
       }
     }
 
-  private def createFailure(e: Throwable): LLMError =
+  /** A new index over `dataSource`, its schema created and its language checked against the table's. */
+  private def open(
+    dataSource: DataSource,
+    tableName: String,
+    language: String,
+    ownsDataSource: Boolean
+  ): Result[PgKeywordIndex] =
+    Try(new PgKeywordIndex(dataSource, tableName, language, ownsDataSource)).toEither.left
+      .map(createFailure)
+      .flatMap(index => index.initializeSchema().map(_ => index))
+
+  private[vectorstore] def createFailure(e: Throwable): LLMError =
     ProcessingError("pg-keyword-index", s"Failed to create index: ${Redaction.scrubKnown(e.getMessage)}")
 
   /**
@@ -602,15 +671,13 @@ object PgKeywordIndex {
    *
    * @param dataSource Existing `javax.sql.DataSource`, owned by the caller
    * @param tableName Base table name
-   * @param language PostgreSQL text search configuration
+   * @param language PostgreSQL text search configuration: a built-in one, or a custom one's name
    * @return The keyword index or error
    */
   def apply(dataSource: DataSource, tableName: String, language: String): Result[PgKeywordIndex] =
     SqlIdentifier.validate(tableName, "pg-keyword-index").flatMap { _ =>
       validateLanguage(language, "pg-keyword-index").flatMap { validatedLanguage =>
-        Try {
-          new PgKeywordIndex(dataSource, tableName, validatedLanguage, ownsDataSource = false)
-        }.toEither.left.map(createFailure)
+        open(dataSource, tableName, validatedLanguage, ownsDataSource = false)
       }
     }
 
@@ -625,16 +692,12 @@ object PgKeywordIndex {
    * @return The keyword index or error
    */
   def apply(dataSource: DataSource, tableName: String): Result[PgKeywordIndex] =
-    SqlIdentifier.validate(tableName, "pg-keyword-index").flatMap { _ =>
-      Try {
-        new PgKeywordIndex(dataSource, tableName, language = "english", ownsDataSource = false)
-      }.toEither.left.map(createFailure)
-    }
+    apply(dataSource, tableName, "english")
 
   /**
    * Create a PgKeywordIndex from connection string.
    *
-   * @param connectionString PostgreSQL connection string (jdbc:postgresql://...)
+   * @param connectionString PostgreSQL connection string (jdbc:postgresql://...), used as it is
    * @param user Database user
    * @param password Database password
    * @param tableName Base table name

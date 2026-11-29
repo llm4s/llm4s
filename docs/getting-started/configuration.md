@@ -210,9 +210,9 @@ llm4s.providers.openai-main {
 }
 ```
 
-The file holds the key alone (surrounding whitespace is trimmed). It is read when the section is
-loaded - a missing, unreadable or empty file fails the load with a `ConfigurationError` naming the
-path - and the client checks it again before every request (one `stat`), re-reading it whenever its
+The file holds the key alone (surrounding whitespace and a leading byte-order mark are dropped). It
+is read when the section is loaded - a missing, unreadable, empty or UTF-16 file, or a key with a
+control character other than a tab or a character above U+00FF, fails the load with a `ConfigurationError` naming the path - and the client checks it again before every request (one `stat`), re-reading it whenever its
 modification time, size or identity changes. A key rewritten in place, or swapped in through a
 symbolic link as Kubernetes does, is sent from the next request on, without rebuilding the client or
 restarting the application. The INFO line names the file, never the key.
@@ -228,8 +228,11 @@ it does. A provider that takes no API key (`ollama`, `bedrock`, `vertexai`) refu
 logged once as a WARN naming the path; mount it with mode `0400`.
 
 `apiKeyFile` is accepted wherever `apiKey` is: in an embeddings block (`llm4s.embeddings.<id>`), in
-the reranker's block (`llm4s.rerank.cohere`) and in the vendor's shared credentials
-(`llm4s.credentials.<id>`), which every client of the vendor falls back to. The precedence is the
+the reranker's block (`llm4s.rerank.cohere`), in a speech provider's block (`llm4s.speech.openai`,
+`.elevenlabs`, `.azure`), in `llm4s.jev`, and in the vendor's shared credentials
+(`llm4s.credentials.<id>`), which every client of the vendor falls back to. The image generation and
+vision configs are built in code: their `withApiKeyProvider` takes an `ApiKeyProvider.file` or a
+secret store's provider, and the speech and Jev configs have the same setter. The precedence is the
 same as for `apiKey`: the client's own key or key file, then the shared key or key file, then an
 error naming both. So one mounted file can serve a vendor's chat sections, its embeddings and the
 reranker:
@@ -293,6 +296,10 @@ val rotating: Result[LLMClient] = for {
   client <- LLMConnect.getClient(config)
 } yield client
 ```
+
+Applied this way, the section must still resolve a key of its own when it loads. To take the key
+from the provider alone, with no `apiKey` or vendor variable set, load the section with
+`Llm4sConfig.provider(ProviderName("openai-main"), keys)` instead ([Secrets](../guide/secrets#how-a-provider-is-attached)).
 
 `ApiKeyProvider.file(path)` is the provider `apiKeyFile` sets, and `ApiKeyProvider.static(key)` one
 that never changes. A key created as an `ApiKey` is registered for redaction, so an error that echoes
@@ -403,6 +410,9 @@ section with an `apiKey`.
 | `headers` | Extra HTTP headers; sent by generic `openai-compatible` endpoints and by model listing |
 | `timeouts` | How long a request and a stream may take: `timeouts { request = 3m, stream = 15m }`. Every provider that makes HTTP calls reads it; see [Timeouts](#timeouts) |
 | `organization` | OpenAI, Requesty and OpenRouter: the OpenAI organisation id, sent as `OpenAI-Organization` |
+| `api` | OpenAI: `responses` or `chat-completions`, the API the section uses; unset, the client chooses ([which API a section uses](../guide/providers#which-api-a-section-uses)) |
+| `reasoningSummary` | OpenAI, Responses API only: `auto`, `concise` or `detailed`, the reasoning summary to ask for; unset, none ([details](../guide/providers#which-api-a-section-uses)) |
+| `keepReasoning` | OpenAI, Responses API only: `false` keeps the model's reasoning out of the thread and later requests; default `true` ([details](../guide/providers#reasoning-kept-across-a-thread)) |
 | `endpoint`, `apiVersion` | Azure OpenAI: the resource endpoint (required) and API version |
 | `project`, `location` | Vertex AI: the GCP project id (required) and region (default `us-central1`) |
 | `region`, `profile`, `accessKeyId`, `secretAccessKey`, `sessionToken` | AWS Bedrock: the AWS region (required, never defaulted); a shared-config profile; or explicit credentials, with a session token for temporary ones. With none of the credential keys the AWS default credential chain is used. `baseUrl` overrides the endpoint |
@@ -448,8 +458,8 @@ The usual precedence applies: `-D` system properties, then `application.conf`, t
 | `openai-compatible`, `deepseek`, `zai`, `openrouter`, `mistral`, `cohere` (chat) | 2 minutes | 5 minutes | the wait for the response to begin |
 | `gemini`, `vertexai`, `ollama`, `watsonx` (chat) | 2 minutes | 10 minutes | the wait for the response to begin |
 | `perplexity` | 5 minutes | 10 minutes | the wait for the response to begin |
-| `openai`, `azure`, `requesty`, `anthropic` | the SDK's own default | the SDK's own default | the whole call, including a streamed body |
-| `bedrock` | the AWS SDK's own default | no limit | the whole call, including retries and a streamed body |
+| `openai`, `azure`, `requesty`, `anthropic` | the SDK's own default | the SDK's own default | the one request, including a streamed body |
+| `bedrock` | the AWS SDK's own default | no limit | the one request, including a streamed body |
 | Embeddings: `openai`, `ollama` | 2 minutes | n/a | the wait for the response to begin |
 | Embeddings: `voyage`, `jina`, `cohere` | 2 minutes | n/a | the wait for the response to begin |
 
@@ -457,14 +467,15 @@ Five things to know:
 
 - **The HTTP-based clients bound the wait for the response to begin**, not the time a stream may then
   run. A stream whose server has begun answering is not cut by `stream`.
-- **The OpenAI, Azure, Requesty and Anthropic clients use their vendor's SDK**, which bounds the whole
-  call and retries a call that fails or times out **twice** by default (llm4s does not change that). A
-  `request = 30s` there can therefore take up to three attempts and their backoff before the call
-  fails. `request` and `stream` are independent: a short `request` does not cut a stream.
-- **Bedrock uses the AWS SDK.** `request` becomes the SDK's API-call timeout, which covers its retries,
-  so a `request = 30s` call fails within 30 seconds; `stream` is a deadline on the whole `ConverseStream`
-  call, so unlike the HTTP-based clients it does cut a stream that is still running. Either expiry is a
-  `TimeoutError`.
+- **The OpenAI, Azure, Requesty and Anthropic clients use their vendor's SDK**, with the SDK's own
+  retries turned off, so a call is one request and `request` bounds that request, a streamed body
+  included: a `request = 30s` call fails within about 30 seconds. `request` and `stream` are
+  independent: a short `request` does not cut a stream. No client retries on its own; to retry, wrap it
+  in [`ReliableClient`](../guide/reliability), which gives each attempt the full `request`.
+- **Bedrock uses the AWS SDK**, also with its retries turned off. `request` becomes the SDK's API-call
+  timeout, so a `request = 30s` call fails within 30 seconds; `stream` is a deadline on the whole
+  `ConverseStream` call, so unlike the HTTP-based clients it does cut a stream that is still running.
+  Either expiry is a `TimeoutError`.
 - **The workload identity token exchange of an `openai-compatible` section with `auth`** (see
   [Workload identity](#workload-identity-spiffe)) follows that section's `timeouts.request`, so a
   slow token endpoint is given up on when a slow completion would be; with `request` unset it uses
@@ -572,6 +583,21 @@ import org.llm4s.config.Llm4sConfig
 import org.llm4s.http.{ HttpClientOptions, Llm4sHttpClient }
 
 val routedClient = Llm4sConfig.httpNetwork().map(network => Llm4sHttpClient.create(HttpClientOptions(network)))
+```
+
+An HTTP MCP server takes it through `MCPHttpOptions`, which also carries the headers and the bearer key sent with
+every request. The transport never closes a client it was given:
+
+```scala
+import org.llm4s.config.Llm4sConfig
+import org.llm4s.http.{ HttpClientOptions, Llm4sHttpClient }
+import org.llm4s.mcp.{ MCPHttpOptions, MCPServerConfig }
+
+val mcpServer = Llm4sConfig.httpNetwork().map { network =>
+  val client = Llm4sHttpClient.create(HttpClientOptions(network))
+  MCPServerConfig.streamableHTTP("docs", "https://mcp.example.com/mcp",
+    http = MCPHttpOptions().withHttpClient(client).withHeader("X-Tenant", "acme"))
+}
 ```
 
 Java builders take the same settings with `proxy`, `proxyCredentials`, `nonProxyHosts`, `trustStore` and `keyStore`

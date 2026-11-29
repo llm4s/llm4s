@@ -29,9 +29,11 @@ import scala.jdk.CollectionConverters.*
  *
  * The cases are the ones the `RunQueue` Scaladoc states: submission - entries read back as submitted (the submitter's
  * trace context included, kept through a reopen and a retried key), ids in
- * submission order, the per-thread run order of rule 5 (an attempted entry first, then `Interrupt` entries, then the
- * rest, each by id; a later `Interrupt` closing an earlier one that has not started), `Reject` refused while the thread
- * has an open entry or a live claim, and submission keys looked up or inserted per tenant; cancel and interrupt (W3) -
+ * submission order, the per-thread run order of rule 5 (an attempted entry first, then each tenant's entries together,
+ * by its oldest, `Interrupt` entries first within a tenant, then the rest, each by id; a later `Interrupt` closing an
+ * earlier one that has not started), `Reject` refused while the thread has an open entry or a live claim of the
+ * submitter's tenant, another tenant's never refusing or counted in a position (#3085), and submission keys looked up
+ * or inserted per tenant; cancel and interrupt (W3) -
  * an entry not started closed at once, a started one asked to stop durably, the request answered with its renewals
  * and takes, a cancel never replaced by an interrupt, per tenant, and each close reported only to the call that made it,
  * of two cancels or two `Interrupt` submissions raced at once (#2368); tenant scoping and the `TicketExpired` /
@@ -71,6 +73,12 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
   protected def advanceStoreClock(@unused stores: Stores, clock: ManualClock, by: FiniteDuration): Unit =
     clock.advance(by)
 
+  /**
+   * Makes entry `entryId`'s stored input one this build cannot read, as a newer build's or a hand edit might
+   * (#3091), answering whether the store can; the case that needs it is cancelled when it cannot. The default cannot.
+   */
+  protected def spoilInput(@unused stores: Stores, @unused entryId: EntryId): Boolean = false
+
   /** Whether lease expiries and close times are exactly the injected clock's; `false` for a store's own clock. */
   protected def exactExpiry: Boolean = true
 
@@ -89,6 +97,7 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
     val other: AgentId                    = AgentId.of(s"b-${unique()}").toOption.get
     val thread: ThreadId                  = newThread()
     def newThread(): ThreadId             = ThreadId(s"queue-contract-${unique()}")
+    def stores: Stores                    = current
     def queue: RunQueue                   = current.queue
     def checkpointer: Checkpointer        = current.checkpointer
     def reopened(): Unit                  = current = reopen(current, clock)
@@ -197,6 +206,18 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
     val recover = c.submit(input = QueuedInput.Recover).value
     same(c.entry(resume.entryId).input, QueuedInput.Resume(answers))
     c.entry(recover.entryId).input shouldBe QueuedInput.Recover
+  }
+
+  // #3258: the admitted kind is the only one the worker takes an admission mark from, so a store keeps it apart
+  it should "keep an admitted input as its own kind, apart from a start with the same JSON" in {
+    val c        = Case()
+    val value    = ujson.Obj("query" -> "hi", "admission" -> ujson.Obj("agents" -> ujson.Arr("assistant")))
+    val admitted = c.submit(input = QueuedInput.Admitted(value)).value
+    val started  = c.submit(input = QueuedInput.Start(value)).value
+    same(c.entry(admitted.entryId).input, QueuedInput.Admitted(value))
+    same(c.entry(started.entryId).input, QueuedInput.Start(value))
+    c.reopened()
+    c.entry(admitted.entryId).input shouldBe a[QueuedInput.Admitted]
   }
 
   it should "keep the submitter's trace context with the entry, the first submission's under a retried key" in {
@@ -324,6 +345,70 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
     val queued = c.submit(tenant = theirs, policy = BusyThreadPolicy.Reject).value
     queued.position shouldBe Some(0)
     c.entry(queued.entryId, theirs).isOpen shouldBe true
+  }
+
+  it should "refuse a Reject submission for the submitter's own tenant's open entries only (#3085)" in {
+    val c      = Case()
+    val mine   = Some(TenantId(s"m-${unique()}"))
+    val theirs = Some(TenantId(s"o-${unique()}"))
+    val busy   = GraphError.ThreadBusy(c.thread.value, None, GraphError.BusyHolder.Unnamed)
+    // another tenant's open entry on the id neither refuses the thread's tenant nor tells it the entry is there
+    val foreign = c.submit(tenant = theirs, policy = BusyThreadPolicy.Reject).value
+    val first   = c.submit(tenant = mine, policy = BusyThreadPolicy.Reject).value
+    first.position shouldBe Some(0)
+    // each tenant is refused by its own entry
+    c.submit(tenant = mine, policy = BusyThreadPolicy.Reject).refused shouldBe busy
+    c.submit(tenant = theirs, policy = BusyThreadPolicy.Reject).refused shouldBe busy
+    c.submit(policy = BusyThreadPolicy.Reject).value.position shouldBe Some(0)
+    c.ids(tenant = mine) shouldBe Vector(first.entryId)
+    c.ids(tenant = theirs) shouldBe Vector(foreign.entryId)
+  }
+
+  it should "count only the entry's own tenant's entries in its position (#3085)" in {
+    val c      = Case()
+    val mine   = Some(TenantId(s"m-${unique()}"))
+    val theirs = Some(TenantId(s"o-${unique()}"))
+    c.submit(tenant = theirs).value
+    c.submit(tenant = theirs).value
+    val first  = c.submit(tenant = mine).value
+    val second = c.submit(tenant = mine).value
+    (first.position, second.position) shouldBe ((Some(0), Some(1)))
+    c.entry(second.entryId, mine).position shouldBe Some(1)
+    c.queue.openEntries(mine, c.thread).value.map(_.position) shouldBe Vector(Some(0), Some(1))
+    // a retried key answers its position the same way
+    val keyed = c.submit(tenant = mine, key = Some(s"k-${unique()}")).value
+    keyed.position shouldBe Some(2)
+  }
+
+  it should "never run another tenant's later Interrupt entry ahead of a thread's earlier entries (#3085)" in {
+    val c      = Case()
+    val mine   = Some(TenantId(s"m-${unique()}"))
+    val theirs = Some(TenantId(s"o-${unique()}"))
+    val queued = c.submit(tenant = mine).value.entryId
+    // an Interrupt goes ahead of its own tenant's entries only: it cannot take a thread its tenant came to second
+    val foreign = c.submit(tenant = theirs, policy = BusyThreadPolicy.Interrupt).value
+    foreign.position shouldBe Some(0)
+    val own = c.submit(tenant = mine, policy = BusyThreadPolicy.Interrupt).value.entryId
+    c.ids(tenant = mine) shouldBe Vector(own, queued)
+    val leased = c.take().value
+    leased.entry.id shouldBe own
+    c.queue.close(leased.lease, EntryOutcome.Done(None, None)).value
+    val next = c.take().value
+    next.entry.id shouldBe queued
+    c.queue.close(next.lease, EntryOutcome.Done(None, None)).value
+    c.take().value.entry.id shouldBe foreign.entryId
+  }
+
+  it should "take in bounded time from a thread with many tenants' entries and a leased head (#3085)" in {
+    val c       = Case()
+    val tenants = 600
+    (1 to tenants).foreach(i => c.submit(tenant = Some(TenantId(s"t$i-${unique()}"))).value)
+    c.take().value
+    // every other entry waits behind the leased head: finding that out reads the thread's order once, not per entry
+    val started = System.nanoTime()
+    (1 to 3).foreach(_ => c.take("worker-2") shouldBe None)
+    val elapsed = (System.nanoTime() - started).nanos
+    withClue(s"three takes took $elapsed: ")(elapsed should be < contractWait)
   }
 
   it should "close a cancelled entry that has not started at once, so it is never taken, also one that is leased" in {
@@ -718,7 +803,8 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
       val leased = c.take(s"worker-$n").value
       val run    = RunId(s"run-${unique()}")
       c.queue.recordAttempt(leased.lease, run).value shouldBe a[AttemptStart.Recorded]
-      c.advance(31.seconds)
+      // given back charged, as a failed attempt is; a lapsed lease would be a crash, given back free (#3287)
+      c.queue.release(leased.lease).value
       run
     }
     val last = c.take("worker-3").value
@@ -729,6 +815,177 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
     c.entry(id).isOpen shouldBe true
     val failed = c.queue.close(last.lease, EntryOutcome.Failed(FailureReason.AttemptsExhausted(2))).value
     failed.outcome shouldBe Some(EntryOutcome.Failed(FailureReason.AttemptsExhausted(2)))
+  }
+
+  // #3260: the sweep's idle-thread removal checks for open entries atomically with its delete, so an entry enqueued
+  // after the sweep's guard read the queue keeps the thread, and runs
+  it should "keep an idle thread a sweep would remove when an entry is enqueued after its guard ran" in {
+    val c    = Case()
+    val idle = c.newThread()
+    c.commitAs(s"done-${unique()}", s"c-${unique()}", idle, CheckpointStatus.Completed)
+    c.advance(10.days)
+    val enqueued = new java.util.concurrent.atomic.AtomicReference[Option[EntryId]](None)
+    // the guard reads the queue, as the worker's does, and only then does the submission land
+    val guard: SweepGuard = threads =>
+      val read = c.queue.openRuns(threads)
+      if threads.contains(idle) && enqueued.get.isEmpty then enqueued.set(Some(c.submit(on = idle).value.entryId))
+      read
+    @annotation.tailrec
+    def sweepAll(after: Option[ThreadId]): Unit =
+      val page = c.checkpointer.sweep(SweepPolicy(threadAge = Some(1.day), batchSize = 1000), after, guard).value
+      if page.next.isDefined then sweepAll(page.next)
+    sweepAll(None)
+    val id = enqueued.get.getOrElse(fail("the guard was never asked about the idle thread"))
+    c.checkpointer.latest(idle).value shouldBe defined
+    val leased = c.queue.take(TakeRequest("worker", Set(c.agent), 30.seconds)).value.value
+    leased.entry.id shouldBe id
+    c.queue.recordAttempt(leased.lease, RunId(s"runs-${unique()}")).value shouldBe a[AttemptStart.Recorded]
+  }
+
+  // #3257: a failed attempt waits out its backoff, by the store's clock, and holds its thread back meanwhile
+  it should "hold an entry given back for a retry, and its thread, until the delay has passed, the attempt charged" in {
+    val c      = Case()
+    val id     = c.submit(maxAttempts = 2).value.entryId
+    val behind = c.submit().value.entryId
+    val first  = c.take().value
+    first.entry.id shouldBe id
+    c.queue.recordAttempt(first.lease, RunId(s"failed-${unique()}")).value shouldBe a[AttemptStart.Recorded]
+    c.queue.releaseRetry(first.lease, 20.seconds).value
+    c.entry(id).retryAt.isDefined shouldBe true
+    c.take() shouldBe None
+    c.advance(10.seconds)
+    c.take() shouldBe None
+    c.advance(11.seconds)
+    val again = c.take().value
+    again.entry.id shouldBe id
+    again.entry.attempts should have size 1
+    again.entry.retryAt shouldBe None
+    c.queue.recordAttempt(again.lease, RunId(s"second-${unique()}")).value shouldBe a[AttemptStart.Recorded]
+    c.queue.close(again.lease, EntryOutcome.Done(None, None)).value
+    c.take().value.entry.id shouldBe behind
+  }
+
+  it should "hand out an entry waiting out a retry's delay once a stop is asked of it (#3257)" in {
+    val c     = Case()
+    val id    = c.submit().value.entryId
+    val first = c.take().value
+    c.queue.recordAttempt(first.lease, RunId(s"failed-${unique()}")).value shouldBe a[AttemptStart.Recorded]
+    c.queue.releaseRetry(first.lease, 10.minutes).value
+    c.take() shouldBe None
+    c.queue.cancel(None, CancelTarget.Entry(id), CancelReason.Requested(Some("stop"))).value
+    val stopped = c.take().value
+    stopped.entry.id shouldBe id
+    stopped.lease.stop shouldBe Some(StopRequest.Cancel(CancelReason.Requested(Some("stop"))))
+  }
+
+  it should "list closed entries by state, oldest first, a page at a time, of the caller's tenant only (#3257)" in {
+    val c      = Case()
+    val tenant = Some(TenantId(s"t-${unique()}"))
+    def closedAs(outcome: EntryOutcome, on: ThreadId = c.newThread(), by: Option[TenantId] = tenant): EntryId =
+      val id     = c.submit(on = on, tenant = by).value.entryId
+      val leased = c.take().value
+      leased.entry.id shouldBe id
+      c.queue.close(leased.lease, outcome).value
+      id
+    val dead1 = closedAs(EntryOutcome.Failed(FailureReason.AttemptsExhausted(3)))
+    closedAs(EntryOutcome.Done(None, None))
+    val dead2 = closedAs(EntryOutcome.Failed(FailureReason.RunFailed("boom")))
+    closedAs(EntryOutcome.Failed(FailureReason.Abandoned), by = None)
+    val dead3 = closedAs(EntryOutcome.Failed(FailureReason.Unrunnable("no worker")))
+    c.submit(on = c.newThread(), tenant = tenant).value
+    c.queue.closedEntries(tenant, "failed", None, 10).value.map(_.id) shouldBe Vector(dead1, dead2, dead3)
+    c.queue.closedEntries(tenant, "failed", None, 2).value.map(_.id) shouldBe Vector(dead1, dead2)
+    c.queue.closedEntries(tenant, "failed", Some(dead2), 2).value.map(_.id) shouldBe Vector(dead3)
+    c.queue.closedEntries(tenant, "done", None, 10).value should have size 1
+    c.queue.closedEntries(tenant, "open", None, 10).left.value shouldBe a[ValidationError]
+    c.queue.closedEntries(tenant, "failed", None, 0).left.value shouldBe a[ValidationError]
+    c.reopened()
+    c.queue.closedEntries(tenant, "failed", None, 10).value.map(_.outcome) shouldBe Vector(
+      Some(EntryOutcome.Failed(FailureReason.AttemptsExhausted(3))),
+      Some(EntryOutcome.Failed(FailureReason.RunFailed("boom"))),
+      Some(EntryOutcome.Failed(FailureReason.Unrunnable("no worker")))
+    )
+  }
+
+  it should "re-drive a dead letter as a new entry with its input, and refuse an open or a done one (#3257)" in {
+    val c       = Case()
+    val context = TraceContext("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", sampled = false)
+    val input   = QueuedInput.query("try me again")
+    val dead = c.queue
+      .submit(Submission(c.thread, c.agent, input, policy = BusyThreadPolicy.Enqueue).withTraceContext(context))
+      .value
+      .entryId
+    val leased = c.take().value
+    c.queue.recordAttempt(leased.lease, RunId(s"dead-${unique()}")).value shouldBe a[AttemptStart.Recorded]
+    c.queue.close(leased.lease, EntryOutcome.Failed(FailureReason.AttemptsExhausted(1))).value
+    val open  = c.submit(on = c.newThread()).value.entryId
+    val again = c.queue.requeue(None, dead, maxAttempts = 4).value
+    again.entryId should not be dead
+    val redriven = c.entry(again.entryId)
+    redriven.isOpen shouldBe true
+    redriven.threadId shouldBe c.thread
+    redriven.agentId shouldBe c.agent
+    same(redriven.input, input)
+    redriven.trace shouldBe Some(context)
+    redriven.maxAttempts shouldBe 4
+    redriven.attempts shouldBe empty
+    c.entry(dead).outcome shouldBe Some(EntryOutcome.Failed(FailureReason.AttemptsExhausted(1)))
+    c.queue.requeue(None, open).left.value shouldBe a[ValidationError]
+    val doneLease = c.take().value
+    c.queue.close(doneLease.lease, EntryOutcome.Done(None, None)).value
+    c.queue.requeue(None, doneLease.entry.id).left.value shouldBe a[ValidationError]
+  }
+
+  // #3241: a drain gives an attempt back, so a long run cut by every rolling deploy is never dead-lettered for it;
+  // #3287: so does a crash - an attempt whose lease lapsed with it open - which is counted instead
+  it should "not charge an attempt a drain or a crash gave back, and count the crash" in {
+    val c  = Case()
+    val id = c.submit(maxAttempts = 1).value.entryId
+    // drained twice: each recorded attempt is given back with the lease
+    (1 to 2).foreach { n =>
+      val leased = c.take(s"worker-$n").value
+      c.queue.recordAttempt(leased.lease, RunId(s"drained-$n-${unique()}")).value shouldBe a[AttemptStart.Recorded]
+      c.queue.releaseDrained(leased.lease).value
+    }
+    // a lease that lapses with its attempt open (a crashed worker) is counted as a crash, and given back
+    val crashed = c.take("worker-3").value
+    crashed.entry.crashes shouldBe 0
+    c.queue.recordAttempt(crashed.lease, RunId(s"crashed-${unique()}")).value shouldBe a[AttemptStart.Recorded]
+    c.advance(31.seconds)
+    val after = c.take("worker-4").value
+    after.expiredLease shouldBe true
+    after.entry.crashes shouldBe 1
+    c.queue.recordAttempt(after.lease, RunId(s"after-${unique()}")).value shouldBe a[AttemptStart.Recorded]
+    // an attempt given back plainly is charged: the budget is spent
+    c.queue.release(after.lease).value
+    val last = c.take("worker-5").value
+    last.entry.crashes shouldBe 1
+    c.queue.recordAttempt(last.lease, RunId(s"last-${unique()}")).value shouldBe a[AttemptStart.Exhausted]
+    // every attempt stays in the history
+    c.entry(id).attempts should have size 4
+    c.entry(id).isOpen shouldBe true
+    c.reopened()
+    c.entry(id).crashes shouldBe 1
+  }
+
+  it should "count no crash for a lapsed lease that recorded no attempt, nor for one given back (#3287)" in {
+    val c     = Case()
+    val id    = c.submit(maxAttempts = 1).value.entryId
+    val first = c.take("worker-1").value
+    c.queue.releaseDrained(first.lease).value
+    // a lease that lapses without an attempt: nothing to give back, no crash
+    c.take("worker-2").value
+    c.advance(31.seconds)
+    val third = c.take("worker-3").value
+    third.entry.crashes shouldBe 0
+    c.queue.recordAttempt(third.lease, RunId(s"only-${unique()}")).value shouldBe a[AttemptStart.Recorded]
+    // given back for a retry: charged, and no crash when its lease is next taken
+    c.queue.releaseRetry(third.lease, 1.second).value
+    c.advance(2.seconds)
+    val fourth = c.take("worker-4").value
+    fourth.entry.crashes shouldBe 0
+    c.queue.recordAttempt(fourth.lease, RunId(s"over-${unique()}")).value shouldBe a[AttemptStart.Exhausted]
+    c.entry(id).attempts should have size 1
   }
 
   it should "close an entry Cancelled(ThreadDeleted) when its thread was deleted after the submission" in {
@@ -1131,6 +1388,109 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
     c.queue.close(retaken.lease, EntryOutcome.Done(None, None)).value
     val after = c.queue.depth(Set(c.agent)).value(c.agent)
     (after.waiting, after.leased) shouldBe (2L, 0L)
+  }
+
+  it should "close a head whose stored entry does not decode, take the next, and answer it without its input (#3091)" in {
+    val c      = Case()
+    val bad    = c.submit().value.entryId
+    val queued = c.submit().value.entryId
+    val other  = c.newThread()
+    c.submit(on = other).value
+    if !spoilInput(c.stores, bad) then cancel("the store cannot store an entry it cannot read")
+    // read back, with what cannot be read replaced: never a failed call
+    c.entry(bad).input shouldBe a[QueuedInput.Unreadable]
+    c.ids() shouldBe Vector(bad, queued)
+    // the take closes it and goes on: the thread's next entry is now the oldest head
+    c.take().value.entry.id shouldBe queued
+    val failed = c.entry(bad)
+    failed.outcome.value match
+      case EntryOutcome.Failed(FailureReason.Unrunnable(message)) => message should include("cannot be read")
+      case other                                                  => fail(s"closed $other")
+    failed.input shouldBe a[QueuedInput.Unreadable]
+    c.queue.cancel(None, CancelTarget.Entry(bad), CancelReason.Requested(None)).value.entries.map(_.id) shouldBe
+      Vector(bad)
+    c.queue.awaitClosed(None, bad, 1.second).value.isOpen shouldBe false
+  }
+
+  it should "withdraw the stop an Interrupt entry asked when it is cancelled before it starts (#3094)" in {
+    val c       = Case()
+    val running = c.submit().value.entryId
+    val leased  = c.take().value
+    c.queue.recordAttempt(leased.lease, RunId(s"run-${unique()}")).value
+    val interrupting = c.submit(policy = BusyThreadPolicy.Interrupt).value.entryId
+    c.queue.renew(leased.lease, ttl).value.stop shouldBe Some(StopRequest.Interrupt(interrupting))
+    c.queue.cancel(None, CancelTarget.Entry(interrupting), CancelReason.Requested(None)).value.closed shouldBe
+      Set(interrupting)
+    // nothing interrupts the running entry now: it runs on, and is not closed Interrupted
+    c.queue.renew(leased.lease, ttl).value.stop shouldBe None
+    c.entry(running).stopRequest shouldBe None
+    // a cancel asked of the running entry is never withdrawn by another entry's close
+    val second = c.submit(policy = BusyThreadPolicy.Interrupt).value.entryId
+    val reason = CancelReason.Requested(Some("stop"))
+    c.queue.cancel(None, CancelTarget.Entry(running), reason).value
+    c.queue.cancel(None, CancelTarget.Entry(second), reason).value
+    c.queue.renew(leased.lease, ttl).value.stop shouldBe Some(StopRequest.Cancel(reason))
+  }
+
+  it should "refuse a submission past its thread's open-entry bound, per tenant, or past its input bound (#3095)" in {
+    val c      = Case()
+    val tenant = Some(TenantId(s"t-${unique()}"))
+    def bounded(by: Option[TenantId]) =
+      c.queue.submit(
+        Submission(c.thread, c.agent, QueuedInput.query("q"), by, BusyThreadPolicy.Enqueue).withMaxOpenPerThread(2)
+      )
+    bounded(None).value.position shouldBe Some(0)
+    bounded(None).value.position shouldBe Some(1)
+    bounded(None).left.value shouldBe QueueError.ThreadQueueFull(c.thread, 2)
+    // another tenant's entries are its own (rule 9)
+    bounded(tenant).value.position shouldBe Some(0)
+    // a closed entry makes room
+    val leased = c.take().value
+    c.queue.close(leased.lease, EntryOutcome.Done(None, None)).value
+    bounded(None).value.position shouldBe Some(1)
+    val large = Submission(c.newThread(), c.agent, QueuedInput.query("x" * 200)).withMaxInputBytes(100)
+    // a store that stores the input otherwise - sealed - may count more bytes
+    c.queue.submit(large).left.value match
+      case QueueError.InputTooLarge(bytes, limit) =>
+        bytes should be >= large.inputBytes
+        limit shouldBe 100L
+      case other => fail(s"refused with $other")
+  }
+
+  it should "take only heads past a request's after (#3096)" in {
+    val c      = Case()
+    val first  = c.submit().value.entryId
+    val second = c.submit(on = c.newThread()).value.entryId
+    c.queue.take(TakeRequest("w", Set(c.agent), ttl, after = Some(first))).value.value.entry.id shouldBe second
+    c.queue.take(TakeRequest("w", Set(c.agent), ttl, after = Some(second))).value shouldBe None
+    c.take().value.entry.id shouldBe first
+  }
+
+  it should "close heads no worker took within an age, and nothing else, and show every agent's depth (#3093)" in {
+    val c       = Case()
+    val stray   = AgentId.of(s"s-${unique()}").toOption.get
+    val untaken = c.submit(by = stray).value.entryId
+    val behind  = c.submit(by = stray).value.entryId
+    // a head leased for longer than the age, and one a live direct run's claim holds back
+    val leasedOn = c.newThread()
+    val leased   = c.submit(on = leasedOn).value.entryId
+    c.queue.take(TakeRequest("w", Set(c.agent), 3.hours)).value.value.entry.id shouldBe leased
+    val claimedOn = c.newThread()
+    val claimed   = c.submit(on = claimedOn, by = stray).value.entryId
+    c.checkpointer.claim(claimedOn, ClaimRequest(RunId(s"direct-${unique()}"), None, 3.hours)).value
+    c.queue.allDepths().value(stray).waiting shouldBe 3L
+    c.queue.depth(Set(c.agent)).value.keySet shouldBe Set(c.agent)
+    c.advance(2.hours)
+    val fresh = c.submit(on = c.newThread(), by = stray).value.entryId
+    // store-wide: earlier cases' leftovers may close too
+    val closed = c.queue.closeUntaken(1.hour, 10_000).value
+    closed.map(_.id) should contain(untaken)
+    closed.map(_.id) should not contain behind
+    c.entry(untaken).outcome.value match
+      case EntryOutcome.Failed(FailureReason.Unrunnable(message)) => message should include(stray.value)
+      case other                                                  => fail(s"closed $other")
+    Vector(behind, leased, claimed, fresh).map(c.entry(_).isOpen) shouldBe Vector(true, true, true, true)
+    c.queue.closeUntaken(1.hour, 0).value shouldBe empty
   }
 
   it should "keep refusing a deleted entry's attempt once a sweep has reclaimed the thread's tombstone" in {

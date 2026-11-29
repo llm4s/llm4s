@@ -41,6 +41,8 @@ import scala.util.Using
  *    history row for the run-id lookup.
  *  - the long-term store (version 6, #2453, [[addLongTermStore]]): `checkpoint_store_items`,
  *    `checkpoint_store_applied` and `checkpoint_store_fences`.
+ *  - from version 9, each thread's last applied commit on its row (`last_commit_id`, `last_commit_token`,
+ *    `last_commit_first_seq`, `last_commit_events`, [[addLastCommit]]), for a commit sent again (#3262).
  *
  * Opening a store brings the schema to [[Current]] in one transaction under a transaction-scoped advisory lock on the
  * schema's name, so instances that start together migrate it once; it refuses a schema whose version is newer than
@@ -51,7 +53,7 @@ import scala.util.Using
 private[postgres] object PostgresSchema:
 
   /** The schema version this build writes. */
-  val Current: Int = 6
+  val Current: Int = 9
 
   /** A migration from the version it is keyed by to the next, given the tables' names. */
   type Step = Tables => Vector[String]
@@ -64,7 +66,46 @@ private[postgres] object PostgresSchema:
       2 -> addReclamation,
       3 -> addRunQueue,
       4 -> addStopRequests,
-      5 -> addLongTermStore
+      5 -> addLongTermStore,
+      6 -> addRetryAccounting,
+      7 -> addStoreTenantIndex,
+      8 -> addLastCommit
+    )
+
+  /**
+   * Version 9: commits sent again (#3262). Each thread's row gains the last applied commit's id, token and events
+   * (`last_commit_id`, `last_commit_token`, `last_commit_first_seq`, `last_commit_events`), so a commit sent again
+   * under the same claim - after a write whose outcome was unknown - is answered with the records it stored rather
+   * than applied twice. Every row of a version-8 schema has none: a commit sent again after the upgrade is a new one.
+   */
+  private def addLastCommit(t: Tables): Vector[String] =
+    Vector(
+      s"""ALTER TABLE ${t.threads}
+         |  ADD COLUMN last_commit_id text,
+         |  ADD COLUMN last_commit_token bigint,
+         |  ADD COLUMN last_commit_first_seq bigint,
+         |  ADD COLUMN last_commit_events bigint""".stripMargin
+    )
+
+  /**
+   * Version 8: the long-term store's items by tenant (#3269), so a tenant's offboarding (`LongTermStore.deleteTenant`)
+   * deletes by an index rather than scanning every item. Adds an index and changes no row.
+   */
+  private def addStoreTenantIndex(t: Tables): Vector[String] =
+    Vector(s"CREATE INDEX checkpoint_store_items_tenant ON ${t.storeItems} (tenant_key)")
+
+  /**
+   * Version 7: retry and crash accounting (#3257, #3287). Each queue entry gains `not_before`, the time by the
+   * database's clock before which no take hands it out - set when a failed attempt is given back for a retry, cleared
+   * by the take that hands it out; `NULL` for none - and `crashes`, how many of its attempts ended with their lease
+   * lapsing, with `attempt_open`, whether the current lease recorded an attempt it has not given back. Every entry of a
+   * version-6 schema may be taken as before, has no crash counted and no attempt open.
+   */
+  private def addRetryAccounting(t: Tables): Vector[String] =
+    Vector(
+      s"ALTER TABLE ${t.queueEntries} ADD COLUMN not_before timestamptz",
+      s"ALTER TABLE ${t.queueEntries} ADD COLUMN crashes integer NOT NULL DEFAULT 0",
+      s"ALTER TABLE ${t.queueEntries} ADD COLUMN attempt_open boolean NOT NULL DEFAULT false"
     )
 
   /**

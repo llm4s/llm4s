@@ -17,8 +17,13 @@ import scala.concurrent.{ ExecutionContext, Future }
 final class AsyncHybridSearcher private (
   val vectorStore: AsyncVectorStore,
   val keywordIndex: AsyncKeywordIndex,
-  val defaultStrategy: FusionStrategy
+  val defaultStrategy: FusionStrategy,
+  val legFailurePolicy: LegFailurePolicy = LegFailurePolicy.Degrade
 ) {
+
+  /** This searcher with `policy` for a fused search one of whose legs fails, as `HybridSearcher.withLegFailurePolicy`. */
+  def withLegFailurePolicy(policy: LegFailurePolicy): AsyncHybridSearcher =
+    new AsyncHybridSearcher(vectorStore, keywordIndex, defaultStrategy, policy)
 
   def search(
     queryEmbedding: Array[Float],
@@ -134,35 +139,9 @@ final class AsyncHybridSearcher private (
     for {
       vEither <- vectorFuture
       kEither <- keywordFuture
-    } yield for {
-      vectorResults  <- vEither
-      keywordResults <- kEither
-    } yield {
-      val vectorMap  = vectorResults.zipWithIndex.map { case (sr, idx) => sr.record.id -> (idx + 1, sr) }.toMap
-      val keywordMap = keywordResults.zipWithIndex.map { case (ksr, idx) => ksr.id -> (idx + 1, ksr) }.toMap
-
-      val allIds = (vectorMap.keySet ++ keywordMap.keySet).toSeq
-
-      allIds
-        .map { id =>
-          val vectorContrib  = vectorMap.get(id).map { case (rank, _) => 1.0 / (k + rank) }.getOrElse(0.0)
-          val keywordContrib = keywordMap.get(id).map { case (rank, _) => 1.0 / (k + rank) }.getOrElse(0.0)
-
-          val vectorData  = vectorMap.get(id).map(_._2)
-          val keywordData = keywordMap.get(id).map(_._2)
-
-          HybridSearchResult(
-            id = id,
-            content = vectorData.flatMap(_.record.content).orElse(keywordData.map(_.content)).getOrElse(""),
-            score = vectorContrib + keywordContrib,
-            vectorScore = vectorData.map(_.score),
-            keywordScore = keywordData.map(_.score),
-            metadata = vectorData.map(_.record.metadata).orElse(keywordData.map(_.metadata)).getOrElse(Map.empty),
-            highlights = keywordData.map(_.highlights).getOrElse(Seq.empty)
-          )
-        }
-        .sortBy(-_.score)
-        .take(topK)
+    } yield HybridLegs.combine(vEither, kEither, legFailurePolicy).map { case (vectorResults, keywordResults) =>
+      // the same arithmetic as HybridSearcher, ties included (#3006)
+      HybridFusion.rrf(vectorResults, keywordResults, topK, k)
     }
   }
 
@@ -182,39 +161,9 @@ final class AsyncHybridSearcher private (
     for {
       vEither <- vectorFuture
       kEither <- keywordFuture
-    } yield for {
-      vectorResults  <- vEither
-      keywordResults <- kEither
-    } yield {
-      val normalizeVector  = ScoreNormalisation.over(vectorResults.map(_.score))
-      val normalizeKeyword = ScoreNormalisation.over(keywordResults.map(_.score))
-
-      val vectorMap  = vectorResults.map(sr => sr.record.id -> sr).toMap
-      val keywordMap = keywordResults.map(ksr => ksr.id -> ksr).toMap
-
-      val allIds      = (vectorMap.keySet ++ keywordMap.keySet).toSeq
-      val totalWeight = vectorWeight + keywordWeight
-
-      allIds
-        .map { id =>
-          val nv = vectorMap.get(id).map(sr => normalizeVector(sr.score)).getOrElse(0.0)
-          val nk = keywordMap.get(id).map(ksr => normalizeKeyword(ksr.score)).getOrElse(0.0)
-
-          val vectorData  = vectorMap.get(id)
-          val keywordData = keywordMap.get(id)
-
-          HybridSearchResult(
-            id = id,
-            content = vectorData.flatMap(_.record.content).orElse(keywordData.map(_.content)).getOrElse(""),
-            score = (nv * vectorWeight + nk * keywordWeight) / totalWeight,
-            vectorScore = vectorData.map(_.score),
-            keywordScore = keywordData.map(_.score),
-            metadata = vectorData.map(_.record.metadata).orElse(keywordData.map(_.metadata)).getOrElse(Map.empty),
-            highlights = keywordData.map(_.highlights).getOrElse(Seq.empty)
-          )
-        }
-        .sortBy(-_.score)
-        .take(topK)
+    } yield HybridLegs.combine(vEither, kEither, legFailurePolicy).map { case (vectorResults, keywordResults) =>
+      // the same normalisation and tie order as HybridSearcher (#3006)
+      HybridFusion.weighted(vectorResults, keywordResults, topK, vectorWeight, keywordWeight)
     }
   }
 
@@ -235,6 +184,7 @@ object AsyncHybridSearcher {
     new AsyncHybridSearcher(
       AsyncVectorStore(syncSearcher.vectorStore),
       AsyncKeywordIndex(syncSearcher.keywordIndex),
-      syncSearcher.defaultStrategy
+      syncSearcher.defaultStrategy,
+      syncSearcher.legFailurePolicy
     )
 }

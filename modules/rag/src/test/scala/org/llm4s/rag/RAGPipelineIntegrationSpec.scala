@@ -109,7 +109,7 @@ class RAGPipelineIntegrationSpec extends AnyFlatSpec with Matchers with OptionVa
       ingestAll(rag)
 
       val results = rag
-        .query("functional programming language", topK = Some(5))
+        .query("functional programming", topK = Some(5))
         .fold(err => fail(err.message), identity)
 
       // A merged result is one the same chunk reached through both channels.
@@ -139,9 +139,9 @@ class RAGPipelineIntegrationSpec extends AnyFlatSpec with Matchers with OptionVa
     rrfResults.map(_.vectorScore) shouldBe weightedResults.map(_.vectorScore)
 
     // Reciprocal rank fusion scores by rank (1/(k+rank)), so they stay small and are
-    // unrelated to the channel scores; weighted fusion normalises into [0, 1].
+    // unrelated to the channel scores; weighted fusion combines scores in [0, 1] (#3006).
     rrfResults.map(_.score).max should be < 0.1
-    weightedResults.map(_.score).max shouldBe 1.0 +- 1e-9
+    weightedResults.map(_.score).max should ((be > 0.5).and(be <= 1.0))
   }
 
   it should "fuse by reciprocal rank: 1/(60+vectorRank) + 1/(60+keywordRank) per chunk" in {
@@ -190,7 +190,7 @@ class RAGPipelineIntegrationSpec extends AnyFlatSpec with Matchers with OptionVa
     ingestAll(rag)
 
     val results = rag
-      .query("functional programming language", topK = Some(5))
+      .query("functional programming", topK = Some(5))
       .fold(err => fail(err.message), identity)
 
     results should not be empty
@@ -463,11 +463,10 @@ class RAGPipelineIntegrationSpec extends AnyFlatSpec with Matchers with OptionVa
     ingestAll(weighted)
     val got = weighted.query(query, topK = Some(5)).fold(err => fail(err.message), identity)
 
-    // Per-channel normalisation: the best keyword hit scores 1.0 (the weakest genuine hit 0.1), and a chunk
-    // only the vector channel found contributes nothing, so it scores 0.0. (Which of several tied chunks comes
-    // next is not specified, so only the top and the zero floor are pinned.)
+    // Keyword scores are saturated against the channel's median (#3006): the best hit scores above 0.5 and below
+    // 1.0, and a chunk only the vector channel found contributes nothing, so it scores 0.0.
     docIdOf(got.head.id) shouldBe docIdOf(keywordHits.head.id)
-    got.head.score shouldBe 1.0 +- 1e-9
+    got.head.score should ((be >= 0.5).and(be < 1.0))
     val keywordIds = keywordHits.map(_.id).toSet
     got.filterNot(r => keywordIds.contains(r.id)).foreach(_.score shouldBe 0.0)
   }
@@ -483,21 +482,19 @@ class RAGPipelineIntegrationSpec extends AnyFlatSpec with Matchers with OptionVa
   )
 
   "RAGPipelineIntegration reranking degradation" should
-    "keep the retrieval order with neutral scores when the judge answers with garbage" in {
+    "fail the query when the judge answers every batch with garbage, rather than rank by neutral scores (#3008)" in {
       val rag = buildRAG(RAGConfig.default.withLLMReranking, llm = Some(new MockLLMClients.SimpleMock("I cannot help")))
       ingestAll(rag, rerankDocs)
 
-      val results = rag.query("functional programming", topK = Some(3)).fold(err => fail(err.message), identity)
-      results.map(r => docIdOf(r.id)) shouldBe Seq("doc-scala", "doc-haskell", "doc-java")
-      results.map(_.score) shouldBe Seq(0.5, 0.5, 0.5)
+      rag.query("functional programming", topK = Some(3)).isLeft shouldBe true
     }
 
-  it should "pad missing scores with the neutral score when the judge returns too few" in {
+  it should "rank the documents the judge gave no score below the scored one (#3008)" in {
     val rag = buildRAG(RAGConfig.default.withLLMReranking, llm = Some(new MockLLMClients.SimpleMock("[0.9]")))
     ingestAll(rag, rerankDocs)
 
     val results = rag.query("functional programming", topK = Some(3)).fold(err => fail(err.message), identity)
-    results.map(_.score) shouldBe Seq(0.9, 0.5, 0.5)
+    results.map(_.score) shouldBe Seq(0.9, 0.0, 0.0)
     docIdOf(results.head.id) shouldBe "doc-scala"
   }
 
@@ -688,13 +685,14 @@ class RAGPipelineIntegrationSpec extends AnyFlatSpec with Matchers with OptionVa
     RAG.buildWithClient(RAGConfig.default.withLLMReranking, client).left.value shouldBe a[ConfigurationError]
   }
 
-  it should "still answer, with no contexts, when nothing is indexed" in {
+  it should "answer with no contexts, without calling the model, when nothing is indexed (#3022)" in {
     val llm    = new MockLLMClients.SimpleMock("I do not know.")
     val rag    = buildRAG(llm = Some(llm))
     val answer = rag.queryWithAnswer("Who created Scala?").fold(err => fail(err.message), identity)
     answer.contexts shouldBe empty
-    answer.answer shouldBe "I do not know."
-    llm.lastConversation.value.messages.map(_.content).mkString should include("Who created Scala?")
+    answer.answer shouldBe RAGQueryOptions.DefaultNoContextAnswer
+    answer.usage shouldBe None
+    llm.lastConversation shouldBe None
   }
 
   it should "not fail on a query whose terms the embedder cannot represent" in {

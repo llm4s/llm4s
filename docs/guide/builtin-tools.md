@@ -119,13 +119,13 @@ a call without it comes back as a `Left` naming it. The others have defaults.
 
 | Tool | Bundle | Parameters | What it returns |
 |------|--------|------------|-----------------|
-| `get_current_datetime` | core | `timezone` (default UTC), `format` (`iso` or `human`: English text; anything else is an error) | `datetime`, `timezone`, `timestamp`, `iso8601`, `components` |
-| `calculator` | core | **`operation`** (`add`, `subtract`, `multiply`, `divide`, `power`, `sqrt`, `percentage`, `abs`, `min`, `max`, `modulo`), **`a`**, `b` (needed by the two-operand operations) | `expression`, `result`, `formatted` |
+| `get_current_datetime` | core | `timezone` (default UTC; any case, so `europe/berlin` is `Europe/Berlin`), `format` (`iso` or `human`: English text; anything else is an error) | `datetime`, `timezone`, `timestamp` (milliseconds), `epochSeconds`, `iso8601` (with the zone in brackets), `rfc3339` (offset only), `components` |
+| `calculator` | core | **`operation`** (`add`, `subtract`, `multiply`, `divide`, `power`, `sqrt`, `percentage`, `abs`, `min`, `max`, `modulo`: the remainder, with the sign of `a`), **`a`**, `b` (needed by the two-operand operations) | `expression`, `result`, `formatted` (written out in full, never rounded) |
 | `generate_uuid` | core | `count` (1 to 10, default 1), `format` (`standard` or `compact`) | `uuids`: each with `uuid`, `version`, `variant` |
-| `json_tool` | core | **`operation`** (`parse`, `format`, `query`, `validate`), **`json`**, `path` (for `query`) | `success`, `result`, `formatted` |
+| `json_tool` | core | **`operation`** (`parse`, `format`, `query`, `validate`), **`json`**, `path` (for `query`: `a.b[0]`, `["a.b"]` for a key holding `.` or brackets, a leading `$` for the document) | `success`, `result` (numbers as doubles), `formatted` (numbers exactly as written) |
 | `http_request` | http | **`url`**, `method`, `headers`, `body`, `content_type` | `statusCode`, `headers`, `body`, `contentType`, `truncated`, and more |
-| `read_file` | files | **`path`**, `max_lines`, `encoding` | `path`, `content`, `size`, `lines`, `truncated` |
-| `list_directory` | files | **`path`**, `max_entries` (at most 100), `include_hidden` | `entries`, `totalFiles`, `totalDirectories`, `truncated` |
+| `read_file` | files | **`path`**, `start_line`, `max_lines`, `offset`, `encoding` | `path`, `content`, `size`, `lines`, `truncated`, `nextOffset` |
+| `list_directory` | files | **`path`**, `max_entries` (1 to 100), `include_hidden` | `entries`, `totalFiles` and `totalDirectories` (of the entries returned), `truncated` |
 | `file_info` | files | **`path`** | `exists`, `size`, `sizeHuman`, timestamps, permissions, `isSymlink`, `extension` |
 | `write_file` | development | **`path`**, **`content`**, `append`, `encoding` | `path`, `bytesWritten`, `created`, `appended` |
 | `shell_command` | development | **`command`** | `exitCode`, `stdout`, `stderr`, `truncated`, `timedOut` |
@@ -134,6 +134,24 @@ a call without it comes back as a `Left` naming it. The others have defaults.
 | `exa_search` | none | **`query`** | results with `title`, `url`, `text`, `highlights`, and more |
 
 `json_tool` queries use dot notation for objects and brackets for arrays: `data.users[0].name`. A path is read to the end: an empty segment (`a..b`), an index that is not a whole number (`a[x]`, `a[-1]`) or an index too large for an `Int` is an error that names the text it stopped at, not a silently shortened query. Every operation refuses a document nested more than 512 levels deep.
+
+### The file tools and the workspace
+
+The built-in file tools read text files on the host, and write them in the development bundle. They do not edit a
+file in place, delete, move, search or read bytes, and they will not gain those features in 1.x. An agent that needs
+them uses the workspace: `llm4s-workspace-client` keeps the files in a container, and the harness file tools of
+`llm4s-agent` work on them through `WorkspaceFileBackend` ([Workspace Sandbox](agents/#workspace-sandbox)).
+
+| Feature | Built-in file tools (`llm4s-agent-tools`) | Workspace (`llm4s-workspace-client`) |
+|---------|-------------------------------------------|--------------------------------------|
+| Where the files are | The host, inside `allowedPaths` | A container |
+| Read a text file | `read_file`: the whole file, or a page with `start_line` and `max_lines` | `readFile` with a line range; the harness `read_file` |
+| Write or append | `write_file` (development bundle), creating parent directories | `writeFile`, also as a compare-and-set on the file's hash; the harness `write_file` |
+| Edit in place | No | `modifyFile` (replace, insert, delete lines, regex replace); the harness `edit_file` |
+| Delete | No | `deleteFile` (a file or an empty directory); the harness `delete` |
+| List | `list_directory`: one directory, at most 100 entries | `exploreFiles`, recursive with exclusions and a depth; the harness `ls` and `glob` |
+| Search contents | No | `searchFiles` (regex or literal, with context lines); the harness `grep` |
+| Move, or read and write bytes | No | No |
 
 ## 4. Web search
 
@@ -192,12 +210,27 @@ not for general web search. Whatever the model searches for is sent to the searc
 Each tool that can reach outside the process takes a configuration. The defaults below are what you get when you do
 not pass one.
 
+A result goes whole into the next model request, so each tool bounds what it hands the model:
+`BuiltinTools.DefaultMaxResultChars` (40,000 characters, as one result of the harness file tools) of a read file
+or an HTTP body, cut and marked `truncated`, and half as much of a command's stdout and of its stderr each. A cut
+`read_file` result is a page: its `nextOffset` is the `offset` (a character offset into the text, the file's lines
+joined with `\n`) to read the next one with, so successive calls read the whole file with no gap or overlap. A cut
+HTTP body is not paged: `truncated` says it was cut.
+`ReadFileTool.createSafe(config, maxResultChars)` and `HTTPTool.createSafe(config, maxResultChars)` change it.
+
+Build the agent's registry with `BuiltinTools.registry(tools)` rather than `ToolRegistry.of(tools)`, and each
+built-in tool declares its `ToolHints`: the core utilities, the read-only file tools, the search tools and an
+`http_request` limited to `GET`, `HEAD` and `OPTIONS` are read-only, so `ApprovalMiddleware.unlessReadOnly` asks
+only for `write_file`, `shell_command` and an `http_request` that may write. A tool of your own with the same name
+keeps `ToolHints.default`.
+
 ### Files: `FileConfig` and `WriteConfig`
 
 | Setting | `FileConfig` (read tools) | `WriteConfig` (`write_file`) |
 |---------|---------------------------|------------------------------|
 | `allowedPaths` | `None`: any path outside `blockedPaths` | **required**: no default |
-| `blockedPaths` | `FileConfig.DefaultBlockedPaths`: the platform's system and credential locations (wins over `allowedPaths`; see below) | not a setting |
+| `blockedPaths` | `FileConfig.DefaultBlockedPaths`: the platform's system and credential locations (wins over `allowedPaths`; see below) | `WriteConfig.DefaultBlockedPaths`: the same, without the entries that hold `java.io.tmpdir` (`/var` and `/private/var` on macOS) |
+| `blockedNames` | `.env`, `.envrc` | `.git`: no write into a repository's `.git` directory or over a worktree's `.git` file |
 | `maxFileSize` | 1 MB | 10 MB |
 | `followSymlinks` | `false` | not a setting |
 | `allowOverwrite` | not a setting | `false` |
@@ -213,6 +246,21 @@ val tools = BuiltinTools.customSafe(
 )
 ```
 
+`write_file` refuses a path under `blockedPaths` or with a component in `blockedNames`, as the read tools do, so with
+`developmentSafe(workingDirectory = Some(home))` it cannot write `~/.ssh/authorized_keys`, `~/.npmrc` or a repository's
+`.git/hooks/pre-commit`. A path the agent may read but not change goes in `WriteConfig.blockedPaths`. An allowed
+directory must exist: `write_file` creates missing parent directories one at a time below an existing directory
+inside it, removes them again when the write fails, and never creates the allowed directory itself or its ancestors.
+It refuses a target that exists and is not a regular file (a directory, a FIFO, a device).
+
+`write_file` replaces an existing file atomically: it writes a temporary file beside it and renames that over the
+original, so a failed or interrupted write leaves the original whole. The replacement keeps the original's owner,
+group and permissions (on Windows its owner and ACL), and the write is refused when one cannot be kept or the file is
+read-only; setuid, setgid and sticky bits, extended ACLs and extended attributes are not carried over. An append is written in place, and
+`maxFileSize` bounds the file's size after the append, not only the appended content. Text that the chosen
+`encoding` cannot represent is refused, never written as `?`. In every file tool, an optional argument that is absent
+or `null` takes its default, and one of the wrong type (`"append": "true"`) refuses the call.
+
 A path is judged by where it really is: symbolic links are resolved, then that real location is compared with each
 allowed or blocked entry (resolved the same way), one path component at a time. The file tools remove `..` as text
 first and then open the location they judged. `FileConfig.isPathAllowed`, and the shell tool's path policy, judge the
@@ -224,11 +272,17 @@ only when both locations are allowed. So with `data/l -> data/a/b`, `data/l/../x
 is `x.txt` beside `data`; spell such a path without the `..` after the link. `/srv/agent-data`
 covers `/srv/agent-data/notes.txt` but not `/srv/agent-data-secret`, and a link inside an allowed directory that leads
 outside it is refused, for reading, listing and writing alike. A link that cannot be resolved (a dangling link) is
-refused. `followSymlinks = false` (the default) additionally refuses a path that is itself a link when reading or
+refused. Before anything is looked up, the path's spelling is checked: with `allowedPaths` set, a path spelled outside
+every entry (as configured or as resolved) is refused, even where a link would lead back inside, and a Windows UNC or
+device path (`\\host\share\x`, `\\?\`, `\\.\`) is refused unless an allowed entry is on that share, because
+looking it up would open an SMB session to a host the model chose. `followSymlinks = false` (the default) additionally refuses a path that is itself a link when reading or
 listing; it does not decide whether a link may lead out of the allowed area, which is always refused. The tools open
 the resolved path; a directory swapped for a link between the check and the open is a race this narrows and does not
-close. A hard link inside an allowed directory to a file elsewhere is not contained: no path check can tell it from the
-file itself. On macOS `/var` is a link to `/private/var`, so the default blocklist's `/var` also blocks the temporary
+close. A hard link inside an allowed directory to a file elsewhere is that file under an allowed name, which no path
+check can tell apart, so `read_file` refuses a regular file with other hard links and `write_file` refuses to append to
+one, where the file system reports link counts (Linux, macOS; not Windows); `allowHardLinks = true` on `FileConfig` or
+`WriteConfig` turns this off. A replace writes a new file, so it never changes a file the link shared; it refuses a file
+with a setuid, setgid or sticky bit, which the replacement could not keep, and keeps the DOS hidden and system flags. On macOS `/var` is a link to `/private/var`, so the default blocklist's `/var` also blocks the temporary
 directories under `/private/var/folders`.
 
 The default blocklist, `FileConfig.DefaultBlockedPaths`, depends on the platform the JVM runs on:
@@ -241,15 +295,35 @@ The default blocklist, `FileConfig.DefaultBlockedPaths`, depends on the platform
 
 The common entries under the home directory (`user.home`) are `.ssh`, `.gnupg`, `.aws`, `.azure`, `.config/gcloud`,
 `.kube`, `.docker`, `.config/gh`, `.netrc`, `.git-credentials`, `.pgpass`, `.password-store`, `.npmrc`, `.pypirc`,
-`.m2/settings.xml`, `.m2/settings-security.xml`, `.ivy2/.credentials` and `.sbt/.credentials`. A blocked entry is
+`.m2/settings.xml`, `.m2/settings-security.xml`, `.ivy2/.credentials` and `.sbt/.credentials`, plus shell and REPL
+histories (`.bash_history`, `.zsh_history`, ...), `.vault-token`, the Terraform, Cargo, Gradle
+(`.gradle/gradle.properties`), RubyGems, 1Password, Helm, rclone, OCI, pip, Poetry, Composer, NuGet, Yarn and
+container-registry credentials, and the browser profiles (Chrome, Chromium, Brave, Edge, Firefox, Thunderbird, and
+Safari on macOS) in each platform's location; `FileConfig.defaultBlockedPaths` in the source is the full list. The
+other users' home directories beside the user's own (in `/home`, `/Users` or `C:\Users`) are blocked whole, as they
+are when the list is first used. `blockedNames` (default `.env`, `.envrc`) blocks a file name wherever it is: a path
+with a component equal to one, or to one followed by `.` and a suffix (`.env.local`), is refused. Tool descriptions
+write the home directory as `~` in blocked and allowed paths and the working directory, and other users' homes as
+`/home/* (other users)`, so they carry no account name. A blocked entry is
 matched without regard to case (`/ETC/hosts` is inside `/etc`), as a case-insensitive file system such as the macOS
 and Windows defaults requires. A Windows installed on a drive other than `C:` is not covered: add its directory, as
 in `FileConfig(blockedPaths = FileConfig.DefaultBlockedPaths :+ "D:\\Windows")`. A blocklist cannot name every
 sensitive file, so it is defence in depth: set `allowedPaths` to the directories the agent needs.
 
 `developmentSafe(workingDirectory, fileAllowedPaths)` reads only inside `workingDirectory` when you give one, and
-anywhere outside the blocklist when you do not. It writes inside `fileAllowedPaths` (default `/tmp`) and the working
-directory, and it **does** allow overwriting.
+anywhere outside the blocklist when you do not. It writes inside `fileAllowedPaths` and the working directory, and it
+**does** allow overwriting. The default `fileAllowedPaths` is `BuiltinTools.DevelopmentScratchDirectory` (when it could be made), a new
+directory in `java.io.tmpdir` that only the user running the JVM can open, made once per JVM, rather than the shared
+`/tmp`.
+
+`read_file` reads at most `maxFileSize` bytes of a file, however large it reported itself when it was opened, from the
+file it checked (a link swapped in for it is not followed). With `start_line` (1-based) or `max_lines` it reads those
+lines one at a time, so a page of a file larger than `maxFileSize` can be read; the page holds at most `maxFileSize`
+characters. `max_lines` and `start_line` below 1 are refused. `list_directory` leaves out a child the policy refuses
+(a blocked `.ssh` in a listed home directory is not described), reads the directory once, keeping only the first
+`max_entries` names, and skips an entry removed while it is listed. `file_info` describes the location it checked:
+with `followSymlinks = false` a link is described as itself (no permissions of its own), and `isSymlink` is right
+either way.
 
 The default blocklist includes `/var`, which on macOS is where the system temporary directory lives
 (`/var/folders/...`): a file there is refused even if you put its directory in `allowedPaths`.
@@ -265,9 +339,11 @@ The default blocklist includes `/var`, which on macOS is where the system tempor
 | `followRedirects` | `false` |
 | `redirectSafeHeaders` | `Accept`, `Accept-Language`, `Accept-Encoding`, `User-Agent`, `Content-Type` (only with a re-sent body): the only caller-set headers a redirect carries to another origin |
 | `timeout` | 30 seconds, for the whole call: connecting, every redirect hop and reading the body |
-| `maxResponseSize` | 10 MB: at most this many bytes of the body are read; the rest is never read, and `truncated` is `true` |
+| `maxResponseSize` | 1 MiB: at most this many bytes of the body are read; the rest is never read, and `truncated` is `true`. The model is handed at most 40,000 characters of the body (`HTTPTool.createSafe(config, maxResultChars)`), also marked `truncated` |
 
-`HttpConfig.restricted(Seq("api.example.com"))` allows only those domains. `HttpConfig.withWriteMethods()` adds
+`HttpConfig.restricted(Seq("api.example.com"))` allows only those domains and their subdomains. A leading `www.` is
+ignored only when comparing the exact host: an entry `www.example.com` admits `example.com` and `www.example.com`,
+not every subdomain of `example.com`. `HttpConfig.withWriteMethods()` adds
 `POST`, `PUT`, `DELETE` and the rest, and `HttpConfig.unsafe` also turns the address checks off: use that only in a
 sandbox.
 
@@ -278,15 +354,25 @@ sandbox.
 | `allowedCommands` | none: an empty list allows nothing |
 | `workingDirectory` | the process's own |
 | `timeout` | 30 seconds |
-| `maxOutputSize` | 100,000 characters |
+| `maxOutputSize` | 20,000 characters of stdout and of stderr each |
 | `environment` | none: extra variables, set on top of the environment the command receives |
-| `inheritedEnvironment` | `PATH`, `LANG`, `LC_ALL`, `TERM` and `SystemRoot` (those that exist); `development()` passes the whole environment |
-| `pathPolicy` | none: the file-like arguments of a command are not checked |
+| `inheritedEnvironment` | `PATH`, `LANG`, `LC_ALL`, `TERM`, `TZ` and `SystemRoot` (those that exist); `development()` passes the whole environment |
+| `pathPolicy` | none: the file-like arguments of a command are not checked (`readOnly()` refuses `/proc`, `/sys` and `/dev`) |
 
 `ShellConfig.readOnly()` allows `ls`, `cat`, `head`, `tail`, `pwd`, `echo`, `wc`, `date`, `whoami`, `which` and
-`file`. `ShellConfig.readOnlyWithin(policy)` is the same list with the working directory and every file-like argument
+`file`, with `/proc`, `/sys` and `/dev` refused as arguments (`ShellConfig.ReadOnlyBlockedPaths`), so
+`cat /proc/<pid>/environ` cannot read the JVM's environment. `ShellConfig.readOnlyWithin(policy)` is the same list with the working directory and every file-like argument
 held to a `FileConfig` by its `isPathAllowed` (the rule above, with a `..` after a link read both the POSIX and the
-Windows way). `ShellConfig.development()` adds `git`, `sbt`, `make`, `npm`, `grep`, `find`, `cp`, `mv`, `rm` and more:
+Windows way).
+
+The program is started by the absolute path found for it, never by its bare name: on POSIX the first absolute `PATH`
+entry outside the working directory that holds an executable of that name, on Windows the system directory, the
+Windows directory and then `PATH`, for `<name>.exe` or `<name>.com`. The JVM's own working directory, a relative or
+empty `PATH` entry and the command's working directory are never searched, and the `PATH` the command inherits keeps
+only the entries searched, so a `git` written into the working directory is not run in place of the real one. On
+Windows this means `npm`, `mvn`, `gradle` and `sbt`, which are `.cmd` launchers, are not found: list their full path.
+Output is decoded as UTF-8, and `truncated` is set whenever output past `maxOutputSize` was dropped. On Windows an
+unquoted `\` is kept as a path separator rather than read as an escape. `ShellConfig.development()` adds `git`, `sbt`, `make`, `npm`, `grep`, `find`, `cp`, `mv`, `rm` and more:
 read the next section before you use it.
 
 ## 6. Safety: what each tool can do
@@ -303,7 +389,10 @@ bundle by what you would be willing to let it do unsupervised.
 
 What the controls do, and where they stop:
 
-- **HTTP** refuses methods outside `allowedMethods`, a scheme other than `http` and `https`, any domain outside
+- **HTTP** refuses methods outside `allowedMethods`, `PATCH` always (`HttpURLConnection` cannot send it), a body
+  unless the method is `POST`, `PUT` or `DELETE`, an argument of the wrong type (a `body` that is an object, a
+  `headers` value that is not a string),
+  a scheme other than `http` and `https`, any domain outside
   `allowedDomains`, `localhost`, loopback, the cloud metadata addresses, and private ranges such as `10.x`, `172.16.x`
   and `192.168.x` (and their IPv6 counterparts, such as unique-local `fc00::/7` and IPv6 forms that carry a private
   IPv4 address, and every other range the IANA special-purpose registries mark as not globally reachable, such as
@@ -312,8 +401,9 @@ What the controls do, and where they stop:
   scheme, host and port (so a downgrade from `https` to `http` counts), and on every hop after it, only the headers on
   `redirectSafeHeaders` go with the request: every other header the model set, such as `X-Api-Key` or
   `X-Auth-Token`, is dropped, and a credential header (`Authorization`, `Cookie`, a name that redaction treats as
-  sensitive, plurals such as `X-Api-Keys` included, or one ending in `token` or `key`) is dropped even if you list it. A hop that drops the body (a `301` or `302` after a `POST`, `PUT`, `PATCH` or
-  `DELETE`), on either origin, sends no `Content-Type`, neither a caller-set header nor the tool's own `content_type`. An IPv6 address
+  sensitive, plurals such as `X-Api-Keys` included, or one ending in `token` or `key`) is dropped even if you list it. A `303` is followed with a `GET`, and a method a redirect rewrites is
+  checked against `allowedMethods` again. A hop that drops the body (a `301` or `302` after a `POST`, `PUT` or
+  `DELETE`, or a `303`), on either origin, sends no `Content-Type`, neither a caller-set header nor the tool's own `content_type`. An IPv6 address
   inside a global prefix is not judged by the IPv4 address its interface identifier may embed (ISATAP-style
   `...:5efe:a.b.c.d`), so such an address is allowed whatever IPv4 address it names. `timeout` bounds the whole call, so a
   server that answers a byte at a time cannot hold the tool past it. A `TIMEOUT` releases the caller, not the
@@ -395,10 +485,20 @@ needs. Add the shell only for a developer's own machine.
 
 - **Failures are values.** A refused call returns a `Left`. The message names the reason: for example `Access denied:
   path '...' is not allowed`, `HTTP method 'POST' is not allowed. Allowed: GET, HEAD`, `SSRF_BLOCKED: domain '...' is
-  not allowed` or `Command 'rm' is not allowed`. The registry hands the message back to the model, so it can try
+  not allowed`, `DNS_FAILURE: the name '...' could not be resolved` (not a refusal: a typo, or a resolver that may
+  answer next time) or `Command 'rm' is not allowed`. An HTTP response is decoded in the charset its `Content-Type`
+  names, a `gzip` body is decompressed, a `HEAD` or error with no body has an empty `body`, a repeated header keeps
+  every value (joined with `, `), and a body that is not text (an image, a PDF, bytes invalid in the charset) is
+  not decoded: `binary` is `true` and `body` is empty. The registry hands the message back to the model, so it can try
   something else.
 - **`WeatherTool` is a demo.** It lives in `org.llm4s.toolapi.tools`, returns the same fixed reading (sunny, 22.5)
   for every location and calls no weather service. Use it to see tool calling work, not for weather.
+- **The search tools check their configuration when built**: an `https` URL, a non-empty key (Brave, Exa), a
+  positive timeout, Brave's `safeSearch` as `off`, `moderate` or `strict` and its `count` from 1 to the endpoint's
+  maximum (20 for web search). A response is read at most 4 MiB, and the whole call within its timeout. Brave sends no
+  `Accept-Encoding`. DuckDuckGo flattens grouped related topics and drops those without text before taking
+  `maxResults`. A `BraveSearchConfig` passed as `config` replaces the loaded `count` and `safeSearch`; it is not
+  merged with them.
 - **The shell lists are POSIX programs.** `readOnly()` and `development()` name programs such as `ls` and `cat`, so
   on Windows give `ShellConfig` a list of your own.
 - **A call with a missing parameter is a `Left`.** For example `calculator` without `a` comes back as an error that

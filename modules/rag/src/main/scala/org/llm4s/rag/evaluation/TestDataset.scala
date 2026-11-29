@@ -82,6 +82,8 @@ final case class TestDataset(
 
 object TestDataset {
 
+  private[rag] val logger = org.slf4j.LoggerFactory.getLogger(classOf[TestDataset])
+
   /**
    * Load dataset from a JSON file.
    *
@@ -176,12 +178,15 @@ object TestDataset {
     samplesPerDoc: Int = 3,
     datasetName: String = "generated"
   ): Result[TestDataset] = {
-    val allSamples = documents.zipWithIndex.flatMap { case (doc, docIdx) =>
-      generateSamplesFromDocument(doc, llmClient, samplesPerDoc, docIdx) match {
-        case Right(samples) => samples
-        case Left(_)        => Seq.empty // Skip failed documents
+    // a document whose generation failed is logged and counted (#3020), not skipped while the metadata counts it
+    val generated = documents.zipWithIndex.map { case (doc, docIdx) =>
+      generateSamplesFromDocument(doc, llmClient, samplesPerDoc, docIdx).left.map { e =>
+        TestDataset.logger.warn(s"generateFromDocuments: document $docIdx failed: ${e.message}")
+        e
       }
     }
+    val allSamples = generated.collect { case Right(samples) => samples }.flatten
+    val failedDocs = generated.count(_.isLeft)
 
     if (allSamples.isEmpty) {
       Left(EvaluationError("Failed to generate any samples from documents"))
@@ -191,9 +196,10 @@ object TestDataset {
           name = datasetName,
           samples = allSamples,
           metadata = Map(
-            "generated"     -> "true",
-            "documentCount" -> documents.size.toString,
-            "samplesPerDoc" -> samplesPerDoc.toString
+            "generated"       -> "true",
+            "documentCount"   -> documents.size.toString,
+            "failedDocuments" -> failedDocs.toString,
+            "samplesPerDoc"   -> samplesPerDoc.toString
           )
         )
       )
@@ -239,14 +245,19 @@ Respond with ONLY a JSON array:"""
     for {
       completion <- llmClient.complete(conversation, options)
       qaPairs    <- parseQAPairs(completion.content)
-    } yield qaPairs.map { case (question, answer) =>
-      EvalSample(
-        question = question,
-        answer = answer,
-        contexts = Seq(document),
-        groundTruth = Some(answer), // Answer serves as ground truth
-        metadata = Map("sourceDoc" -> docIndex.toString, "generated" -> "true")
-      )
+    } yield qaPairs.flatMap { case (question, answer) =>
+      // a blank question or answer from the model is skipped, not thrown out of the whole generation (#3017)
+      EvalSample
+        .of(
+          question = question,
+          answer = answer,
+          contexts = Seq(document),
+          groundTruth = Some(answer), // Answer serves as ground truth
+          metadata = Map("sourceDoc" -> docIndex.toString, "generated" -> "true")
+        )
+        .left
+        .map(e => TestDataset.logger.warn(s"generateFromDocuments: document $docIndex: skipped a pair: ${e.message}"))
+        .toOption
     }
   }
 

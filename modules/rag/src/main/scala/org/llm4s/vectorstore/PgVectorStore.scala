@@ -60,44 +60,45 @@ final class PgVectorStore private (
     }
 
   /**
-   * Create HNSW index for faster similarity search.
-   * Call this after bulk loading data for best performance.
+   * Creates an HNSW index for faster similarity search: one per embedding dimension the table holds, since pgvector
+   * indexes only a column of a fixed dimension and the store's `embedding` column takes any (#3005). Each is a
+   * partial index on `(embedding::vector(n))` for the rows of dimension `n`, the expression [[search]] orders by.
+   * Call this after bulk loading data for best performance; a dimension added later needs another call.
+   *
+   * An index is built under a new name before the one it replaces is dropped, so a failed build leaves the old index
+   * in place. The whole-column index earlier versions tried to build is dropped once the new ones exist.
    *
    * @param m Maximum number of connections per layer (default 16)
    * @param efConstruction Size of dynamic candidate list (default 64)
    */
   def createHnswIndex(m: Int = 16, efConstruction: Int = 64): Result[Unit] =
-    Try {
-      withConnection { conn =>
-        Using.resource(conn.createStatement()) { stmt =>
-          // Drop existing index if any
-          stmt.execute(s"DROP INDEX IF EXISTS idx_${tableName}_hnsw")
-
-          // Create HNSW index for cosine similarity
-          stmt.execute(s"""
-            CREATE INDEX idx_${tableName}_hnsw ON $tableName
-            USING hnsw (embedding vector_cosine_ops)
-            WITH (m = $m, ef_construction = $efConstruction)
-          """)
-          ()
-        }
-      }
-    }.toEither.left.map(e =>
+    Try(withConnection(conn => PgHnswIndex.buildAll(conn, tableName, m, efConstruction))).toEither.left.map(e =>
       ProcessingError("pgvector-store", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
     )
+
+  /**
+   * Creates the HNSW index for the rows of dimension `dimensions` (see the other overload), whether or not the table
+   * holds any yet.
+   */
+  def createHnswIndex(dimensions: Int, m: Int, efConstruction: Int): Result[Unit] =
+    PgHnswIndex.checkDimensions(dimensions, "pgvector-store").flatMap { _ =>
+      Try(withConnection(conn => PgHnswIndex.build(conn, tableName, dimensions, m, efConstruction))).toEither.left.map(
+        e => ProcessingError("pgvector-store", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
+      )
+    }
 
   override def upsert(record: VectorRecord): Result[Unit] =
     Try {
       withConnection { conn =>
         val sql = s"""
-          INSERT INTO $tableName (id, embedding, embedding_dim, content, metadata)
-          VALUES (?, ?::vector, ?, ?, ?::jsonb)
+          INSERT INTO $tableName (id, embedding, embedding_dim, content, metadata, created_at)
+          VALUES (?, ?::vector, ?, ?, ?::jsonb, clock_timestamp())
           ON CONFLICT (id) DO UPDATE SET
             embedding = EXCLUDED.embedding,
             embedding_dim = EXCLUDED.embedding_dim,
             content = EXCLUDED.content,
             metadata = EXCLUDED.metadata,
-            created_at = NOW()
+            created_at = clock_timestamp()
         """
 
         Using.resource(conn.prepareStatement(sql)) { stmt =>
@@ -108,7 +109,7 @@ final class PgVectorStore private (
             case Some(c) => stmt.setString(4, c)
             case None    => stmt.setNull(4, java.sql.Types.VARCHAR)
           }
-          stmt.setString(5, metadataToJson(record.metadata))
+          stmt.setString(5, PgMetadataJson.write(record.metadata))
           stmt.executeUpdate()
           ()
         }
@@ -125,14 +126,14 @@ final class PgVectorStore private (
           conn.setAutoCommit(false)
           val result = Try {
             val sql = s"""
-            INSERT INTO $tableName (id, embedding, embedding_dim, content, metadata)
-            VALUES (?, ?::vector, ?, ?, ?::jsonb)
+            INSERT INTO $tableName (id, embedding, embedding_dim, content, metadata, created_at)
+            VALUES (?, ?::vector, ?, ?, ?::jsonb, clock_timestamp())
             ON CONFLICT (id) DO UPDATE SET
               embedding = EXCLUDED.embedding,
               embedding_dim = EXCLUDED.embedding_dim,
               content = EXCLUDED.content,
               metadata = EXCLUDED.metadata,
-              created_at = NOW()
+              created_at = clock_timestamp()
           """
 
             Using.resource(conn.prepareStatement(sql)) { stmt =>
@@ -144,7 +145,7 @@ final class PgVectorStore private (
                   case Some(c) => stmt.setString(4, c)
                   case None    => stmt.setNull(4, java.sql.Types.VARCHAR)
                 }
-                stmt.setString(5, metadataToJson(record.metadata))
+                stmt.setString(5, PgMetadataJson.write(record.metadata))
                 stmt.addBatch()
               }
               stmt.executeBatch()
@@ -184,16 +185,21 @@ final class PgVectorStore private (
       withConnection { conn =>
         val (whereClause, params) = filter.map(filterToSql).getOrElse(("TRUE", Seq.empty))
 
-        // Use cosine distance operator (<=>)
-        // Convert to similarity: 1 - distance (cosine distance ranges 0-2, similarity 0-1)
+        // Only rows of the query's dimension can be compared, and ordering by `embedding::vector(n)` within them is
+        // the expression `createHnswIndex` indexes, so an index is used when one exists (#3005). The cosine distance
+        // `<=>` in [0, 2] becomes (1 + cos) / 2, the scale every store returns (#3006).
+        val dim = queryVector.length
         val sql = s"""
           SELECT id, embedding, embedding_dim, content, metadata,
-                 1 - (embedding <=> ?::vector) AS similarity
+                 (embedding::vector($dim)) <=> ?::vector($dim) AS distance
           FROM $tableName
-          WHERE $whereClause
-          ORDER BY embedding <=> ?::vector
+          WHERE embedding_dim = $dim AND ($whereClause)
+          ORDER BY (embedding::vector($dim)) <=> ?::vector($dim)
           LIMIT ?
         """
+
+        // an HNSW scan's budget: at least topK rows, and an iterative scan past a filter where pgvector has one
+        PgHnswSearch.prepare(conn, topK)
 
         Using.resource(conn.prepareStatement(sql)) { stmt =>
           val vectorStr = PostgresVectorHelpers.embeddingToString(queryVector)
@@ -213,16 +219,16 @@ final class PgVectorStore private (
             while (rs.next() && error.isEmpty)
               rowToRecord(rs) match {
                 case Right(record) =>
-                  val score           = rs.getDouble("similarity")
-                  val normalizedScore = math.max(0.0, math.min(1.0, score))
-                  results += ScoredRecord(record, normalizedScore)
+                  // a zero vector has no direction: pgvector's distance to it is NaN, which scores 0 (#3006)
+                  results += ScoredRecord(record, VectorScores.fromCosineDistance(rs.getDouble("distance")))
                 case Left(e) =>
                   error = Some(e)
               }
 
+            // a relaxed-order iterative scan may return rows slightly out of order (PgHnswSearch)
             error match {
               case Some(e) => Left(e)
-              case None    => Right(results.toSeq)
+              case None    => Right(results.toSeq.sortBy(r => (-r.score, r.record.id)))
             }
           }
         }
@@ -230,6 +236,32 @@ final class PgVectorStore private (
     }.toEither.left
       .map[LLMError](e => ProcessingError("pgvector-store", s"Search failed: ${Redaction.scrubKnown(e.getMessage)}"))
       .flatMap(identity)
+      .flatMap(results =>
+        if (results.nonEmpty) Right(results) else dimensionMismatch(queryVector.length).toLeft(results)
+      )
+
+  /**
+   * The error for a query of `dim` dimensions on a table that holds rows, none of that dimension: refused, as before
+   * the search filtered on the dimension (#3005), rather than answered with nothing.
+   */
+  private def dimensionMismatch(dim: Int): Option[LLMError] =
+    Try {
+      withConnection { conn =>
+        Using.resource(
+          conn.prepareStatement(
+            s"SELECT embedding_dim FROM $tableName WHERE NOT EXISTS (SELECT 1 FROM $tableName WHERE embedding_dim = ?) LIMIT 1"
+          )
+        ) { stmt =>
+          stmt.setInt(1, dim)
+          Using.resource(stmt.executeQuery())(rs => Option.when(rs.next())(rs.getInt(1)))
+        }
+      }
+    }.toOption.flatten.map(stored =>
+      ProcessingError(
+        "pgvector-store",
+        s"Dimension mismatch: query vector has $dim dimensions, but stored vectors have $stored dimensions"
+      )
+    )
 
   override def get(id: String): Result[Option[VectorRecord]] =
     Try {
@@ -254,13 +286,11 @@ final class PgVectorStore private (
     else
       Try {
         withConnection { conn =>
-          val placeholders = ids.map(_ => "?").mkString(",")
-          val sql          = s"SELECT * FROM $tableName WHERE id IN ($placeholders)"
+          // one array parameter, however many ids: `IN (?, ...)` failed past 65,535 bind parameters (#3025)
+          val sql = s"SELECT * FROM $tableName WHERE id = ANY(?)"
 
           Using.resource(conn.prepareStatement(sql)) { stmt =>
-            ids.zipWithIndex.foreach { case (id, idx) =>
-              stmt.setString(idx + 1, id)
-            }
+            stmt.setArray(1, conn.createArrayOf("text", ids.toArray[AnyRef]))
             Using.resource(stmt.executeQuery()) { rs =>
               val records                 = ArrayBuffer.empty[VectorRecord]
               var error: Option[LLMError] = None
@@ -302,11 +332,8 @@ final class PgVectorStore private (
     else
       Try {
         withConnection { conn =>
-          val placeholders = ids.map(_ => "?").mkString(",")
-          Using.resource(conn.prepareStatement(s"DELETE FROM $tableName WHERE id IN ($placeholders)")) { stmt =>
-            ids.zipWithIndex.foreach { case (id, idx) =>
-              stmt.setString(idx + 1, id)
-            }
+          Using.resource(conn.prepareStatement(s"DELETE FROM $tableName WHERE id = ANY(?)")) { stmt =>
+            stmt.setArray(1, conn.createArrayOf("text", ids.toArray[AnyRef]))
             stmt.executeUpdate()
             ()
           }
@@ -370,7 +397,7 @@ final class PgVectorStore private (
     Try {
       withConnection { conn =>
         val (whereClause, params) = filter.map(filterToSql).getOrElse(("TRUE", Seq.empty))
-        val sql = s"SELECT * FROM $tableName WHERE $whereClause ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        val sql = s"SELECT * FROM $tableName WHERE $whereClause ORDER BY created_at, id LIMIT ? OFFSET ?"
 
         Using.resource(conn.prepareStatement(sql)) { stmt =>
           params.zipWithIndex.foreach { case (param, idx) =>
@@ -467,7 +494,7 @@ final class PgVectorStore private (
     PostgresVectorHelpers.stringToEmbedding(embeddingStr).map { embedding =>
       val content      = Option(rs.getString("content")).filter(_.nonEmpty)
       val metadataJson = rs.getString("metadata")
-      val metadata     = jsonToMetadata(metadataJson)
+      val metadata     = PgMetadataJson.read(metadataJson)
 
       VectorRecord(
         id = rs.getString("id"),
@@ -478,36 +505,7 @@ final class PgVectorStore private (
     }
   }
 
-  private def filterToSql(filter: MetadataFilter): (String, Seq[Any]) = filter match {
-    case MetadataFilter.All => ("TRUE", Seq.empty)
-
-    case MetadataFilter.Equals(key, value) =>
-      ("metadata->>? = ?", Seq(key, value))
-
-    case MetadataFilter.Contains(key, substring) =>
-      ("metadata->>? LIKE ?", Seq(key, s"%$substring%"))
-
-    case MetadataFilter.HasKey(key) =>
-      ("metadata ? ?", Seq(key))
-
-    case MetadataFilter.In(key, values) =>
-      val placeholders = values.map(_ => "?").mkString(",")
-      (s"metadata->>? IN ($placeholders)", Seq(key) ++ values.toSeq)
-
-    case MetadataFilter.And(left, right) =>
-      val (leftSql, leftParams)   = filterToSql(left)
-      val (rightSql, rightParams) = filterToSql(right)
-      (s"($leftSql AND $rightSql)", leftParams ++ rightParams)
-
-    case MetadataFilter.Or(left, right) =>
-      val (leftSql, leftParams)   = filterToSql(left)
-      val (rightSql, rightParams) = filterToSql(right)
-      (s"($leftSql OR $rightSql)", leftParams ++ rightParams)
-
-    case MetadataFilter.Not(inner) =>
-      val (innerSql, innerParams) = filterToSql(inner)
-      (s"NOT ($innerSql)", innerParams)
-  }
+  private def filterToSql(filter: MetadataFilter): (String, Seq[Any]) = PgMetadataFilterSql(filter)
 
   private def setParameter(stmt: PreparedStatement, index: Int, value: Any): Unit = value match {
     case s: String  => stmt.setString(index, s)
@@ -519,19 +517,12 @@ final class PgVectorStore private (
     case other      => stmt.setString(index, other.toString)
   }
 
-  private def metadataToJson(metadata: Map[String, String]): String =
-    if (metadata.isEmpty) "{}"
-    else metadata.map { case (k, v) => s""""$k":"$v"""" }.mkString("{", ",", "}")
-
-  private def jsonToMetadata(json: String): Map[String, String] =
-    if (json == null || json == "{}" || json.isEmpty) Map.empty
-    else {
-      val pattern = """"([^"]+)":\s*"([^"]*)"""".r
-      pattern.findAllMatchIn(json).map(m => m.group(1) -> m.group(2)).toMap
-    }
 }
 
 object PgVectorStore {
+
+  /** The most dimensions pgvector's HNSW index takes on a `vector` column. */
+  val MaxIndexedDimensions: Int = PgHnswIndex.MaxIndexedDimensions
 
   /**
    * Validate a table name against PostgreSQL identifier rules.

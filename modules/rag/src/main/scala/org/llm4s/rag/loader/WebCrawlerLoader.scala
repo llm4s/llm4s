@@ -71,6 +71,10 @@ final case class WebCrawlerLoader(
   def withDelay(delay: FiniteDuration): WebCrawlerLoader =
     copy(config = config.withDelay(delay))
 
+  /** Set the longest robots.txt `Crawl-delay` honoured (default 60 seconds) */
+  def withMaxCrawlDelay(max: FiniteDuration): WebCrawlerLoader =
+    copy(config = config.withMaxCrawlDelay(max))
+
   /** Set request timeout */
   def withTimeout(timeout: FiniteDuration): WebCrawlerLoader =
     copy(config = config.withTimeout(timeout))
@@ -101,6 +105,12 @@ final case class WebCrawlerLoader(
   private class CrawlingIterator extends Iterator[LoadResult] {
     // Track visited URLs (normalized)
     private val visited = mutable.Set[String]()
+
+    // The pages fetched, by the URL the server answered with: two links redirecting to one page index it once
+    private val visitedTargets = mutable.Set[String]()
+
+    // Domains a seed redirected to, crawled as the seeds' own (#3011)
+    private val extraDomains = mutable.Set[String]()
 
     // BFS queue: (fetch URL, canonical URL, depth)
     private val queue = mutable.Queue[(String, String, Int)]()
@@ -139,17 +149,23 @@ final case class WebCrawlerLoader(
      */
     private def fetchAndProcess(fetchUrl: String, canonicalUrl: String, depth: Int): LoadResult = {
       val robotsRules = if (config.respectRobotsTxt) {
-        Some(RobotsTxtParser.getRules(fetchUrl, config.userAgent, config.timeout, config.urlPolicy))
+        RobotsTxtParser.rulesFor(fetchUrl, config.userAgent, config.timeout, config.urlPolicy) match {
+          case Right(rules) => Some(rules)
+          case Left(reason) =>
+            // RFC 9309 2.3.1.4: an unreachable robots.txt allows nothing. Deliberately no documentId, as for a
+            // failed fetch: the page and those below it are unknown this run, so RAG.sync deletes none of them.
+            return LoadResult.failure(fetchUrl, NetworkError(s"robots.txt unreachable: $reason", None, "robots.txt"))
+        }
       } else {
         None
       }
 
-      if (robotsRules.exists(rules => !rules.isAllowed(extractPath(fetchUrl)))) {
+      if (robotsRules.exists(rules => !rules.isAllowed(WebCrawlerLoader.robotsPath(fetchUrl)))) {
         return LoadResult.skipped(fetchUrl, "Blocked by robots.txt")
       }
 
       WebCrawlerLoader
-        .delayBeforeFetch(config.delay, robotsRules.flatMap(_.crawlDelay), isFirstRequest)
+        .delayBeforeFetch(config.delay, robotsRules.flatMap(_.crawlDelay), isFirstRequest, config.maxCrawlDelay)
         .foreach(delay => Thread.sleep(delay.toMillis))
 
       // Fetch the page
@@ -160,14 +176,48 @@ final case class WebCrawlerLoader(
           // skip its deletion pass, rather than delete those pages as gone.
           LoadResult.failure(fetchUrl, error)
 
-        case Right((html, contentType, headers)) =>
+        case Right((html, contentType, headers, finalUrl)) =>
           // Check content type
           if (!isAcceptableContentType(contentType)) {
             return LoadResult.skipped(fetchUrl, s"Content-Type not accepted: $contentType")
           }
 
-          // Extract content and links
-          val extraction = HtmlContentExtractor.extract(html, fetchUrl)
+          // A redirect's target is the page (#3011): its links resolve against it, it is the document's id, and it
+          // must pass the same domain, pattern and robots.txt checks a link to it would have
+          val finalNormalized = UrlNormalizer.normalize(finalUrl, config.includeQueryParams)
+          if (finalNormalized != canonicalUrl) {
+            // a seed's own redirect (www.example.com -> example.com) moves the crawl's domain with it
+            if (depth == 0) UrlNormalizer.extractDomain(finalNormalized).foreach(extraDomains += _)
+            if (!shouldCrawl(finalNormalized))
+              return LoadResult.skipped(fetchUrl, s"Redirected outside the crawl, to $finalNormalized")
+            if (visitedTargets.contains(finalNormalized) || (visited.contains(finalNormalized) && depth > 0))
+              return LoadResult.skipped(fetchUrl, s"Redirected to $finalNormalized, already crawled")
+            val checkTargetRobots =
+              config.respectRobotsTxt &&
+                UrlNormalizer.extractDomain(finalNormalized) != UrlNormalizer.extractDomain(fetchUrl)
+            if (checkTargetRobots)
+              RobotsTxtParser.rulesFor(finalUrl, config.userAgent, config.timeout, config.urlPolicy) match {
+                case Right(rules) if !rules.isAllowed(WebCrawlerLoader.robotsPath(finalUrl)) =>
+                  return LoadResult.skipped(fetchUrl, s"Redirect target $finalNormalized blocked by robots.txt")
+                case Right(_)     => ()
+                case Left(reason) =>
+                  // unreachable is not a disallow: an unnamed failure, as for the page's own robots.txt, so the
+                  // crawl counts as incomplete and RAG.sync deletes nothing on a transient outage
+                  return LoadResult.failure(
+                    fetchUrl,
+                    NetworkError(
+                      s"robots.txt of redirect target $finalNormalized unreachable: $reason",
+                      None,
+                      "robots.txt"
+                    )
+                  )
+              }
+            visited += finalNormalized
+          }
+          visitedTargets += finalNormalized
+
+          // Extract content and links, relative to the page the server answered with
+          val extraction = HtmlContentExtractor.extract(html, finalUrl)
 
           // Queue new links if not at max depth
           if (depth < config.maxDepth) {
@@ -177,11 +227,11 @@ final case class WebCrawlerLoader(
           // Build document
           val version = DocumentVersion.fromContent(extraction.content)
           val doc = Document(
-            id = canonicalUrl,
+            id = finalNormalized,
             content = extraction.content,
             metadata = metadata ++ Map(
               "source"      -> "web-crawler",
-              "url"         -> fetchUrl,
+              "url"         -> finalUrl,
               "title"       -> extraction.title,
               "crawl_depth" -> depth.toString
             ) ++ extraction.description.map("description" -> _).toMap
@@ -203,13 +253,15 @@ final case class WebCrawlerLoader(
      * Fetch a page via HTTP. The URL and every redirect hop are checked by `config.urlPolicy`, and the request goes
      * only to an address it approved.
      */
-    private def fetchPage(url: String): Either[NetworkError, (String, String, Map[String, String])] =
+    private def fetchPage(url: String): Either[NetworkError, (String, String, Map[String, String], String)] =
       PinnedHttpClient
         .get(
           url,
           Seq("User-Agent" -> config.userAgent, "Accept" -> "text/html,application/xhtml+xml,*/*;q=0.8"),
           config.timeout,
-          config.urlPolicy
+          config.urlPolicy,
+          // a type the crawl does not take is skipped from its headers: a linked archive is never read (#3012)
+          acceptContentType = ct => ct.isEmpty || isAcceptableContentType(ct)
         )
         .flatMap { resp =>
           if (resp.status != 200) Left(NetworkError(s"HTTP ${resp.status}: ${resp.reason}", None, "http"))
@@ -218,7 +270,7 @@ final case class WebCrawlerLoader(
               "ETag"          -> resp.header("ETag"),
               "Last-Modified" -> resp.header("Last-Modified")
             ).collect { case (k, Some(v)) => k -> v }
-            Right((resp.body, resp.header("Content-Type").getOrElse("text/html"), headers))
+            Right((resp.body, resp.header("Content-Type").getOrElse("text/html"), headers, resp.url))
           }
         }
 
@@ -257,17 +309,17 @@ final case class WebCrawlerLoader(
       if (!UrlNormalizer.isValidHttpUrl(url)) return false
 
       // Check same-domain restriction
-      if (config.sameDomainOnly && !UrlNormalizer.isInDomains(url, seedDomains)) {
+      if (config.sameDomainOnly && !UrlNormalizer.isInDomains(url, seedDomains ++ extraDomains)) {
         return false
       }
 
       // Check follow patterns
       val matchesFollow = config.followPatterns.isEmpty ||
         config.followPatterns.contains("*") ||
-        GlobPatternMatcher.matchesAny(url, config.followPatterns)
+        GlobPatternMatcher.matchesAnyUrl(url, config.followPatterns)
 
       // Check exclude patterns
-      val matchesExclude = GlobPatternMatcher.matchesAny(url, config.excludePatterns)
+      val matchesExclude = GlobPatternMatcher.matchesAnyUrl(url, config.excludePatterns)
 
       matchesFollow && !matchesExclude
     }
@@ -278,11 +330,6 @@ final case class WebCrawlerLoader(
     private def isAcceptableContentType(contentType: String): Boolean = {
       val ct = contentType.toLowerCase.split(";").head.trim
       config.acceptContentTypes.exists(accepted => ct.contains(accepted) || accepted.contains(ct))
-    }
-
-    private def extractPath(url: String): String = {
-      val path = Try(new URI(url)).toOption.flatMap(uri => Option(uri.getRawPath)).getOrElse("")
-      if (path.trim.isEmpty) "/" else path
     }
   }
 }
@@ -315,16 +362,21 @@ object WebCrawlerLoader {
   def singlePage(url: String): WebCrawlerLoader =
     WebCrawlerLoader(Seq(url), CrawlerConfig.singlePage)
 
+  /** What robots.txt rules are matched against: the URL's raw path (`/` when empty) and its query (#2999). */
+  private[loader] def robotsPath(url: String): String =
+    Try(new URI(url)).toOption.fold("/")(RobotsTxtParser.pathAndQuery)
+
   /**
    * How long to wait before the next fetch, given the configured delay and any
-   * robots.txt crawl-delay. None means fetch immediately.
+   * robots.txt crawl-delay, which is capped at `maxCrawlDelay`. None means fetch immediately.
    */
   private[loader] def delayBeforeFetch(
     configDelay: FiniteDuration,
     robotsCrawlDelay: Option[FiniteDuration],
-    isFirstRequest: Boolean
+    isFirstRequest: Boolean,
+    maxCrawlDelay: FiniteDuration = CrawlerConfig.DefaultMaxCrawlDelay
   ): Option[FiniteDuration] = {
-    val effectiveDelay = robotsCrawlDelay.fold(configDelay)(_.max(configDelay))
+    val effectiveDelay = robotsCrawlDelay.fold(configDelay)(_.min(maxCrawlDelay).max(configDelay))
     if (!isFirstRequest && effectiveDelay > Duration.Zero) Some(effectiveDelay) else None
   }
 }

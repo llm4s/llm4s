@@ -94,6 +94,18 @@ class CostEstimatorSpec extends AnyFlatSpec with Matchers {
     cost.toDouble shouldBe 0.002 +- 0.0001
   }
 
+  it should "price a zero cache count as no cache use, needing no cache price (#3130)" in {
+    val usage = TokenUsage(promptTokens = 100, completionTokens = 50, totalTokens = 150)
+      .withCachedTokens(0)
+      .withCacheCreationTokens(0)
+    CostEstimator.estimateFromMetadata(Some(pricedMetadata), usage) shouldBe
+      CostEstimator.estimateFromMetadata(
+        Some(pricedMetadata),
+        TokenUsage(promptTokens = 100, completionTokens = 50, totalTokens = 150)
+      )
+    CostEstimator.estimateFromMetadata(Some(pricedMetadata), usage) shouldBe defined
+  }
+
   it should "preserve legacy behavior when cache breakdown is absent" in {
     val pricing = ModelPricing(
       inputCostPerToken = Some(0.01),

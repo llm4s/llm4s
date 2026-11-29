@@ -119,8 +119,8 @@ object EffectKey:
   /** The scope of every effect key of thread `threadId`. */
   private[graph] def scopeOf(threadId: ThreadId): String = KeyDigest.of(Seq("llm4s-effect-scope-v1", threadId.value))
 
-  /** A key read back from a stored record. */
-  private[graph] def stored(value: String, operation: String, scope: String): EffectKey =
+  /** A key read back from a stored record; also a key rotation's own, of a scope of its own (#3325). */
+  private[agent] def stored(value: String, operation: String, scope: String): EffectKey =
     new EffectKey(value, operation, scope)
 
 /** How a target lets the harness replay an effect on it; every external target declares one (design §4.24). */
@@ -446,6 +446,7 @@ object ReplayGuard:
               Left(GraphError.EffectReplayRefused(key.operation, reason))
             )
             _ <- withinCap(key, "its presumed outcome", presumed, maxOutcomeBytes)
+            _ <- notCancelled(context, key)
             _ <-
               if recorded.isDefined then Right(())
               else journal.write(new EffectRecord(key, owner.task, owner.lineage, EffectBody.Begun(intent)))
@@ -486,6 +487,13 @@ object ReplayGuard:
    * Performs an effect nothing can check. A completed effect replays its stored outcome; one that began
    * and recorded no outcome may have run, so its replay is [[GraphError.EffectReplayRefused]] - unless
    * `idempotent` (the tool's `ToolHints.idempotent`), when it runs again.
+   *
+   * A stop of the run (a cancel or a timeout, #3253) is looked for before the intent is written and again before the
+   * effect runs (#3323). One seen first leaves no record, and `recover` runs the effect. One seen second - it landed
+   * between the intent write and the effect - leaves the effect unrun and its intent begun; `recover` cannot tell that
+   * from a stop during the effect, which may have run, so it treats both alike: refused, for the model (and through
+   * it the user) to decide on, or run again when idempotent. A stop during the effect itself is not looked for: an
+   * effect that returns has its outcome recorded, and one an interrupt makes throw leaves its intent begun, as above.
    */
   def unverifiable[A: ReadWriter](
     context: RunContext,
@@ -496,6 +504,8 @@ object ReplayGuard:
     val journal = context.journal
     def fresh(owner: EffectOwner): Result[A] =
       for
+        // a stop asked before the intent is written leaves no record, so recover runs the effect (#3253)
+        _ <- notCancelled(context, key)
         _ <- journal.write(
           new EffectRecord(key, owner.task, owner.lineage, EffectBody.Begun(EffectIntent.Unverifiable))
         )

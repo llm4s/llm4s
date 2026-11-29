@@ -145,6 +145,20 @@ final private[graph] class StopSignal:
    */
   val inFlight: AtomicReference[Vector[NodeId]] = AtomicReference(Vector.empty)
 
+  /**
+   * Makes recording a stop's cause and its settlement one step ([[RunHandle.stopSettling]], `cancel`, `stop`), and
+   * reading them one ([[recorded]]). The run's own compare-and-sets on [[cause]] (`Finishing`, an expiry, a lost
+   * claim) are outside it: they never write a settlement.
+   */
+  private[graph] val stopping = new ReentrantLock()
+
+  /**
+   * The stop's cause and settlement, read together under [[stopping]] (#3243): a writer changes both in one step, so
+   * the run never sees a plain cancel's cause with a settlement a settling stop installed and withdrew, nor reads a
+   * settlement that is withdrawn between two reads of it.
+   */
+  def recorded(): (Option[StopCause], Option[StopSettlement]) = withLock(stopping)((cause.get, settlement.get))
+
   /** Called by the run before it clears its interrupt flag to close; no interrupt follows it. */
   def acknowledge(): Unit = withLock(lock) { acknowledged = true }
 
@@ -222,18 +236,18 @@ final private[graph] class DefaultRunHandle[O](
     if won then interrupt()
 
   /** Makes recording a stop's cause and its settlement one step, for [[cancel]] and [[stopSettling]]. */
-  private val stopping = new ReentrantLock()
+  private val stopping = signal.stopping
 
   override private[agent] def stopSettling(settlement: StopSettlement, atBoundary: Option[NodeId => Boolean]): Unit =
     atBoundary match
       case None =>
         // the settlement and the cause together, or neither: a stop that lost to another cause - a cancel, or the run's
         // own Finishing, expiry or lost claim, which it records by compare-and-set outside this lock - settles nothing
-        // and overwrites nothing. The settlement is in place before the cause, which is what the run reads first.
+        // and overwrites nothing. The run reads both under this lock (StopSignal.recorded), so the settlement is
+        // installed only once the cause is won, and never seen beside a cause it did not win (#3243).
         val won = withLock(stopping) {
-          val before = signal.settlement.getAndSet(Some(settlement))
-          val first  = signal.cause.compareAndSet(None, Some(StopCause.Cancelled))
-          if !first then signal.settlement.set(before)
+          val first = signal.cause.compareAndSet(None, Some(StopCause.Cancelled))
+          if first then signal.settlement.set(Some(settlement))
           first
         }
         if won then interrupt()
@@ -275,8 +289,17 @@ final private[graph] class DefaultRunHandle[O](
     // that has not yet run sets its flag, which the loop checks before every superstep
     if withLock(stopping)(signal.cause.compareAndSet(None, Some(stopCause))) then interrupt()
 
+  /**
+   * Run once a cancel or an expiry is recorded as the run's stop (#3253): the runtime bounds the run's end from here, so
+   * a node that ignores interrupts cannot keep the run - and its thread's claim - for good. A no-op by default.
+   */
+  @volatile private[graph] var onStopped: () => Unit = () => ()
+
   /** Interrupts a live run that has not acknowledged its stop, once its cause is recorded. */
   private def interrupt(): Unit =
+    signal.cause.get match
+      case Some(StopCause.Cancelled | StopCause.Expired) => DefaultRunHandle.guarded(onStopped()): Unit
+      case _                                             => ()
     beforeInterrupt()
     // a stop before the run thread exists records only its cause, which the loop checks before every superstep
     signal.interruptUnlessAcknowledged(() => if !result.isDone && runThread != null then runThread.interrupt())
@@ -370,7 +393,7 @@ final private[graph] class DefaultRunHandle[O](
 
   /**
    * Bounds the run's end once its claim is found lost, whatever the run is doing: a virtual thread,
-   * `llm4s-lost-<threadId>`, waits for the result until `deadline` (a `System.nanoTime` value) and, if
+   * `llm4s-lost-<threadId>`, waits for the result until `deadline` (a `clock` value) and, if
    * the run thread has not taken the run to settle it by then, takes it, and only then computes
    * `outcome`, which must neither throw nor wait on the store, and [[finish]]es the run with it. The run
    * thread may be stuck in a store call that ignores interrupts, as a commit can be, even one of its
@@ -380,21 +403,31 @@ final private[graph] class DefaultRunHandle[O](
    * instead ends the run with its own outcome, and the watchdog neither fences nor cuts it. Only the first call
    * starts the thread.
    */
-  private[graph] def endWithin(deadline: Long, outcome: () => RunResult[O], release: () => Unit): Unit =
+  private[graph] def endWithin(
+    deadline: Long,
+    outcome: () => RunResult[O],
+    release: () => Unit,
+    clock: WaitClock = WaitClock.system
+  ): Unit =
     if bounding.compareAndSet(false, true) then
       Thread
         .ofVirtual()
         .name(s"llm4s-lost-${threadId.value}")
         .start { () =>
-          val wait = math.max(0L, deadline - System.nanoTime())
-          DefaultRunHandle.guarded(result.get(wait, TimeUnit.NANOSECONDS)) match
-            // `outcome` fences and cuts the run: only once the watchdog has taken it
-            case Left(_: TimeoutException) if settling.compareAndSet(false, true) =>
-              val settled = outcome()
-              settlingWithoutRunThread()
-              finish(settled, release)
-            // settled first; nothing else interrupts this thread
-            case _ => ()
+          @tailrec def watching(): Unit =
+            // a bound already passed still sees a result already set
+            val wait = math.max(0L, clock.remaining(deadline, WaitClock.Bound.Loss))
+            DefaultRunHandle.guarded(result.get(wait, TimeUnit.NANOSECONDS)) match
+              // `outcome` fences and cuts the run: only once the watchdog has taken it
+              case Left(_: TimeoutException) if clock.remaining(deadline, WaitClock.Bound.Loss) <= 0 =>
+                if settling.compareAndSet(false, true) then
+                  val settled = outcome()
+                  settlingWithoutRunThread()
+                  finish(settled, release)
+              case Left(_: TimeoutException) => watching()
+              // settled first; nothing else interrupts this thread
+              case _ => ()
+          watching()
         }: Unit
 
   private val watchingClose = new AtomicBoolean(false)
@@ -404,7 +437,7 @@ final private[graph] class DefaultRunHandle[O](
    * or an `OnExit` run's exit commit - as [[endWithin]] bounds a lost run's end, and through the same `settling`:
    * a virtual thread, `llm4s-closing-<threadId>`, waits until `closed` (the closing wait returned) or the result is
    * set, and gives the wait up once `stalledSince` - when the commit in flight began, or the last one returned,
-   * as a `System.nanoTime` value, or `None` with none in flight - has stayed the same for `bound` nanoseconds. It
+   * as a `clock` value, or `None` with none in flight - has stayed the same for `bound` nanoseconds. It
    * then takes the run, unless the run thread or the loss watchdog took it first, and only then computes
    * `outcome`, which must neither throw nor wait on the store, and [[finish]]es the run with it. A drain that keeps
    * making progress, however long, is never given up. Only the first call starts the thread.
@@ -414,7 +447,8 @@ final private[graph] class DefaultRunHandle[O](
     stalledSince: () => Option[Long],
     bound: Long,
     outcome: () => RunResult[O],
-    release: () => Unit
+    release: () => Unit,
+    clock: WaitClock = WaitClock.system
   ): Unit =
     if watchingClose.compareAndSet(false, true) then
       val over = CompletableFuture.anyOf(closed, result)
@@ -424,10 +458,14 @@ final private[graph] class DefaultRunHandle[O](
         .start { () =>
           @tailrec def watching(): Unit =
             val since = stalledSince()
-            val wait  = math.max(0L, since.getOrElse(System.nanoTime()) + bound - System.nanoTime())
+            val kind  = if since.isDefined then WaitClock.Bound.Close else WaitClock.Bound.Idle
+            val due   = since.getOrElse(clock.now()) + bound
+            // a bound already passed still sees a closing wait already over
+            val wait = math.max(0L, clock.remaining(due, kind))
             DefaultRunHandle.guarded(over.get(wait, TimeUnit.NANOSECONDS)) match
               // the same commit, still in flight, for the whole bound: given up, unless the run was settled first
-              case Left(_: TimeoutException) if since.isDefined && stalledSince() == since =>
+              case Left(_: TimeoutException)
+                  if since.isDefined && stalledSince() == since && clock.remaining(due, kind) <= 0 =>
                 if settling.compareAndSet(false, true) then
                   val settled = outcome()
                   settlingWithoutRunThread()

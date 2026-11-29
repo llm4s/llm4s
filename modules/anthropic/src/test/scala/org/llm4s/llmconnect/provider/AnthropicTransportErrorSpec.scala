@@ -56,7 +56,6 @@ final class AnthropicTransportErrorSpec extends AnyFlatSpec with Matchers with E
 
   "A 429" should "become a RateLimitError carrying the Retry-After header" in {
     LocalProviderTestServer.withServer("/") { exchange =>
-      exchange.getResponseHeaders.add("x-should-retry", "false") // the SDK must not retry on its own
       exchange.getResponseHeaders.add("Retry-After", "7")
       LocalProviderTestServer.sendJsonResponse(
         exchange,
@@ -72,7 +71,6 @@ final class AnthropicTransportErrorSpec extends AnyFlatSpec with Matchers with E
 
   it should "keep the default retry delay when the service sends no Retry-After" in {
     LocalProviderTestServer.withServer("/") { exchange =>
-      exchange.getResponseHeaders.add("x-should-retry", "false")
       LocalProviderTestServer.sendJsonResponse(
         exchange,
         429,
@@ -98,7 +96,8 @@ final class AnthropicTransportErrorSpec extends AnyFlatSpec with Matchers with E
         .complete(hello, CompletionOptions())
         .left
         .value
-      error should (be(a[TimeoutError]).or(be(a[NetworkError])))
+      error shouldBe a[TimeoutError]
+      error.asInstanceOf[TimeoutError].timeoutDuration shouldBe 300.millis
       retryable(error) shouldBe true
     }
   }
@@ -119,7 +118,6 @@ final class AnthropicTransportErrorSpec extends AnyFlatSpec with Matchers with E
   private def refused(status: Int, body: String, headers: (String, String)*): LLMError = {
     var error = Option.empty[LLMError]
     LocalProviderTestServer.withServer("/") { exchange =>
-      exchange.getResponseHeaders.add("x-should-retry", "false") // the SDK must not retry on its own
       exchange.getResponseHeaders.add("request-id", "req_011")
       headers.foreach((name, value) => exchange.getResponseHeaders.add(name, value))
       LocalProviderTestServer.sendJsonResponse(exchange, status, body)
@@ -164,6 +162,13 @@ final class AnthropicTransportErrorSpec extends AnyFlatSpec with Matchers with E
     }
   }
 
+  it should "name the model the request asked for (#3132)" in {
+    refused(404, errorBody("not_found_error", "model: claude-nope")) match {
+      case e: ModelNotFoundError => e.model shouldBe Some("claude-3-5-haiku-latest")
+      case other                 => fail(s"expected a ModelNotFoundError, got $other")
+    }
+  }
+
   "A 404 that names no model" should "stay a ServiceError that is not retried" in {
     refused(404, errorBody("not_found_error", "no such endpoint")) match {
       case e: ServiceError =>
@@ -179,6 +184,16 @@ final class AnthropicTransportErrorSpec extends AnyFlatSpec with Matchers with E
       case e: AuthenticationError =>
         e.httpStatus shouldBe Some(401)
         e.requestId shouldBe Some("req_011")
+      case other => fail(s"expected an AuthenticationError, got $other")
+    }
+  }
+
+  "A 403" should "be an AuthenticationError, as a streamed permission_error is (#3132)" in {
+    refused(403, errorBody("permission_error", "not allowed")) match {
+      case e: AuthenticationError =>
+        e.httpStatus shouldBe Some(403)
+        e.requestId shouldBe Some("req_011")
+        retryable(e) shouldBe false
       case other => fail(s"expected an AuthenticationError, got $other")
     }
   }

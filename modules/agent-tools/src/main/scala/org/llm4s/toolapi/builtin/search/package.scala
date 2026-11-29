@@ -13,7 +13,7 @@ package org.llm4s.toolapi.builtin
  * - [[DuckDuckGoSearchTool]]: Search using DuckDuckGo Instant Answer API
  *   - Best for definitions, facts, quick lookups
  *   - No API key required
- *   - Returns abstracts, related topics, and infobox data
+ *   - Returns the abstract (with its source), the answer and related topics
  *   - Configuration: API URL
  *
  * - [[BraveSearchTool]]: Search using Brave Search API
@@ -27,7 +27,7 @@ package org.llm4s.toolapi.builtin
  *   - Requires API key (paid service)
  *   - Supports multiple search types: auto, neural, fast, deep
  *   - Returns rich content with text, highlights, summaries, and metadata
- *   - Configuration: API key, URL, result count, search type, max characters, max age
+ *   - Configuration: API key, URL, result count, search type, max characters
  *
  * == Usage Pattern ==
  *
@@ -42,7 +42,7 @@ package org.llm4s.toolapi.builtin
  * import org.llm4s.types.Result
  *
  * // Load and create all search tools using Result
- * val toolsResult: Result[ToolRegistry] = for {
+ * val searchTools: Result[ToolRegistry] = for {
  *   // Load DuckDuckGo configuration and create tool
  *   duckDuckGoConfig <- ToolsConfigLoader.loadDuckDuckGoSearchTool()
  *   duckDuckGoTool   <- DuckDuckGoSearchTool.create(duckDuckGoConfig)
@@ -59,15 +59,8 @@ package org.llm4s.toolapi.builtin
  *   tools <- ToolRegistry.of(Seq(duckDuckGoTool, braveTool, exaTool))
  * } yield tools
  *
- * // Handle the result
- * toolsResult match {
- *   case Right(tools) =>
- *     // Use tools with agent
- *     println(s"Successfully loaded $${tools.tools.size} search tools")
- *   case Left(error) =>
- *     // Handle configuration or validation errors
- *     println(s"Failed to load search tools: $${error.message}")
- * }
+ * // A Left names the configuration or validation error
+ * val loaded: String = searchTools.fold(error => error.message, registry => registry.tools.map(_.name).mkString(", "))
  * }}}
  *
  * == Individual Tool Usage ==
@@ -76,18 +69,14 @@ package org.llm4s.toolapi.builtin
  *
  * @example
  * {{{
+ * import org.llm4s.config.ToolsConfigLoader
  * import org.llm4s.toolapi.builtin.search.ExaSearchTool
  *
  * // Load just Exa Search
- * val exaToolResult = for {
+ * val exaTool = for {
  *   config <- ToolsConfigLoader.loadExaSearchTool()
  *   tool   <- ExaSearchTool.create(config)
  * } yield tool
- *
- * exaToolResult match {
- *   case Right(tool) => // Use tool
- *   case Left(error) => // Handle error
- * }
  * }}}
  *
  * == Configuration ==

@@ -7,6 +7,8 @@ import org.llm4s.imageprocessing.provider.anthropicclient.AnthropicVisionClient
 import org.llm4s.imageprocessing.provider.geminiclient.GeminiVisionClient
 import org.llm4s.error.LLMError
 import org.llm4s.media.ImageMediaType
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.model.CompletionOptions
 
 import scala.concurrent.{ Future, ExecutionContext, blocking }
 
@@ -16,20 +18,34 @@ import scala.concurrent.{ Future, ExecutionContext, blocking }
  * This provides a unified API for image preprocessing capabilities including:
  * - Image format conversion and resizing
  * - Image analysis and description generation
- * - Integration with vision-enabled LLMs
+ * - Integration with vision-enabled LLMs: [[visionClient]] over any `LLMClient`
  */
 object ImageProcessing {
+
+  /**
+   * A vision client over `llm`, any [[org.llm4s.llmconnect.LLMClient LLMClient]] whose model accepts image input:
+   * the image is sent as a `ContentPart.Image` through the provider's own client, so the call uses its config,
+   * credentials, retries and tracing, and the result carries the token usage it reported. This replaces the
+   * three bespoke vision clients.
+   *
+   * @param llm the client to send the image through, e.g. from `LLMConnect.getClient`
+   * @param options the options of every call; set `maxTokens` to bound the reply (a reply cut at it is a `Left`)
+   * @return an [[LLMVisionClient]]
+   */
+  def visionClient(llm: LLMClient, options: CompletionOptions = CompletionOptions()): LLMVisionClient =
+    new LLMVisionClient(llm, options)
 
   /**
    * Creates an OpenAI Vision client for image analysis.
    *
    * @param apiKey OpenAI API key
-   * @param model Vision model to use (default: gpt-4-vision-preview)
+   * @param model Vision model to use: required, since a fixed default is retired by the vendor in time
    * @return ImageProcessingClient instance
    */
+  @deprecated("use visionClient(llmClient) over an OpenAI LLMClient", since = "1.1.0")
   def openAIVisionClient(
     apiKey: String,
-    model: String = "gpt-4-vision-preview"
+    model: String
   ): ImageProcessingClient = {
     val config = OpenAIVisionConfig(Secret(apiKey), model)
     new OpenAIVisionClient(config)
@@ -39,12 +55,13 @@ object ImageProcessing {
    * Creates an Anthropic Claude Vision client for image analysis.
    *
    * @param apiKey Anthropic API key
-   * @param model Claude model to use (default: claude-3-sonnet-20240229)
+   * @param model Claude model to use: required, since a fixed default is retired by the vendor in time
    * @return ImageProcessingClient instance
    */
+  @deprecated("use visionClient(llmClient) over an Anthropic LLMClient", since = "1.1.0")
   def anthropicVisionClient(
     apiKey: String,
-    model: String = "claude-3-sonnet-20240229"
+    model: String
   ): ImageProcessingClient = {
     val config = AnthropicVisionConfig(Secret(apiKey), model)
     new AnthropicVisionClient(config)
@@ -57,6 +74,7 @@ object ImageProcessing {
    * @param model  Gemini model to use (default: gemini-3.6-flash)
    * @return ImageProcessingClient instance
    */
+  @deprecated("use visionClient(llmClient) over a Gemini LLMClient", since = "1.1.0")
   def geminiVisionClient(
     apiKey: String,
     model: String = "gemini-3.6-flash"

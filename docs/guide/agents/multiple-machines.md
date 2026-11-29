@@ -91,9 +91,10 @@ yield (store, runtime, queue)
 - Instances that start together migrate the schema once, under an advisory lock.
 - Every store call returns within `connectionTimeout + callTimeout`. Keep that well inside the claim's
   `ttl - renewEvery` (below), so a slow database makes a run lose its claim cleanly rather than hang.
-- Each instance holds up to `maxPoolSize` connections plus one listening connection (commits are announced with
-  `LISTEN`/`NOTIFY`, so a run committed on one machine reaches a subscriber on another at once). Size the database's
-  `max_connections` for every instance.
+- Each instance holds up to `maxPoolSize` connections plus one listening connection (commits and queue entry closes
+  are announced with `LISTEN`/`NOTIFY`, so a run committed on one machine reaches a subscriber on another at once,
+  and `submitter.await` wakes when the entry closes rather than polling). Size the database's `max_connections` for
+  every instance.
 
 The store's details - fencing, notification, the registry - are in
 [Durable Checkpointers](durable-checkpointers#the-postgresql-store).
@@ -135,7 +136,8 @@ AgentId.of("assistant").flatMap { agentId =>
   what a guardrail would refuse or rewrite out of the queue as well, admit the query on the submitting instance and
   queue the result: `agent.admit(threadId, text).map(QueuedInput.admitted)`. The entry then holds the query as the
   guardrails left it - or, for a refused one, only the refusing guardrail's name - and the worker does not run them
-  again. See [Admission](middleware#admission).
+  again. Only `QueuedInput.admitted` makes an entry the worker trusts this way: a `QueuedInput.Start` built from a
+  client's JSON is admitted by the worker, whatever `admission` mark its input carries. See [Admission](middleware#admission).
 - **Following a run** is `submitter.follow(tenant, entryId, after, limit, wait)`, a page at a time from a thread
   sequence number: it waits for the next commit on whichever machine makes it, and resuming from the last number seen
   repeats nothing. `submitter.await(tenant, entryId, timeout)` waits for the entry to close.
@@ -143,8 +145,24 @@ AgentId.of("assistant").flatMap { agentId =>
   the entry, records a new attempt and recovers the thread from its last checkpoint; a follower sees the recovered
   run's events continue the same log, with no gap and no repeat. Recovery takes about the longer of the lease
   and claim `ttl`s.
-- **Attempts are bounded** by `llm4s.agent.queue.maxAttempts`; an entry that runs out is closed `failed` (a dead
-  letter), and so is one no worker's graph version can run for `unrunnableAfter`.
+- **Attempts are bounded** by `llm4s.agent.queue.maxAttempts` (an attempt a drain cut short or a crash ended is not
+  counted; crashes have their own bound, `maxCrashes`; see Shutdown drains below); an entry that runs out is closed `failed` (a dead letter), and so is one no worker's graph version can run for `unrunnableAfter`. A worker that cannot read the
+  entry's thread spends an attempt each time, so a thread that never reads dead-letters its entry too. The sweep
+  closes `failed` (`Unrunnable`) a thread's head that no worker has taken within `unrunnableAfter` of its
+  submission, such as one for an agent id no worker serves; `queue.allDepths()` shows every agent's open entries,
+  served or not. An entry whose stored form this build cannot read (written by a newer release, or by hand) is closed
+  `failed` when a take reaches it, and the take goes on to the next.
+- **A failed attempt is retried after a backoff**: `llm4s.agent.worker.retry.delay` (30 seconds) after the first,
+  doubling with each attempt up to `retry.maxDelay` (10 minutes), less a random part of up to half, so a provider
+  outage of a few minutes does not use up every entry's attempts. The thread's later entries wait behind it. A failure
+  no retry can mend - the provider refused the credentials, the request's content or length, or the model - is not
+  retried: the thread is settled and the entry closed `failed` (`RunFailed`).
+- **Dead letters can be listed and re-driven**: `queue.closedEntries(tenant, "failed", after, limit)` pages through a
+  tenant's failed entries, oldest first, until the ticket lifetime reclaims them, and `queue.requeue(tenant, entryId)`
+  submits a failed entry's input again as a new entry on its thread, leaving the dead letter as it was.
+- **Queues are bounded**: a tenant may have `maxOpenPerThread` open entries on one thread, and a queued input (its
+  history included) may be `maxInputBytes` long; a submission past either is refused with
+  `QueueError.ThreadQueueFull` or `QueueError.InputTooLarge`.
 - **Submission keys** make a retried request idempotent: the same `submissionKey` from the same tenant returns the
   first entry's ticket.
 
@@ -155,6 +173,8 @@ llm4s.agent {
     maxAttempts = 5
     ticketLifetime = 24 hours          # how long a closed entry stays readable
     lease { ttl = 30 seconds, renewEvery = 10 seconds }
+    maxOpenPerThread = 1000            # open entries one tenant may have on one thread
+    maxInputBytes = 4 MiB              # the longest queued input, its history included
   }
   worker {
     concurrency = 4                    # runs one worker has at once
@@ -167,7 +187,12 @@ llm4s.agent {
 
 **Shutdown drains.** `worker.shutdown()` stops taking entries, lets running runs reach rest within `drain.grace`,
 then cancels the rest and gives their entries back, so another instance recovers them at once instead of waiting for
-the lease to lapse. Give the process `grace + exitTimeout` plus a margin to stop (Kubernetes'
+the lease to lapse. An attempt a drain cuts short costs its entry nothing: the entry's `maxAttempts` rises by one
+(in the in-memory, SQLite and PostgreSQL queues; a custom `RunQueue` still charges it), so a run longer than `drain.grace` survives any number of rolling deploys. A worker that
+crashes (or is OOM-killed) gives nothing back; the next take sees its lease lapsed with an attempt open, counts a crash
+on the entry (`QueueEntry.crashes`) and gives the attempt back too, so restarts never use up `maxAttempts`. An entry
+whose run crashes its worker every time is dead-lettered once its crashes reach `llm4s.agent.worker.maxCrashes` (5).
+Give the process `grace + exitTimeout` plus a margin to stop (Kubernetes'
 `terminationGracePeriodSeconds`).
 
 **Readiness is `worker.health()`**: the worker is running, its loop is alive and the store answers. Keep liveness on
@@ -190,13 +215,16 @@ should not be - the tool call it died in would only hang again - cancel the entr
 other turns by then, and the entries queued behind it run after it. See
 [Tool Side Effects](index#tool-side-effects) in the agents guide.
 
-**A message for a busy thread** - one with an open entry or a live run - follows the submission's `policy`:
+**A message for a busy thread** - one with an open entry or a live run of the submitter's tenant - follows the
+submission's `policy`. Another tenant's entries and runs on the same thread id are never reported: they do not make
+the thread busy, an `Interrupt` goes ahead of its own tenant's entries only, and a ticket's `position` counts only its
+own tenant's entries. A submission to a thread another tenant already owns is refused with `GraphError.TenantMismatch`.
 
 | `BusyThreadPolicy` | What happens |
 |---|---|
 | `Reject` (default) | Refused with `GraphError.ThreadBusy`; the caller retries later. |
 | `Enqueue` | Queued behind the thread's entries; runs after them, in submission order. |
-| `Interrupt` | Queued ahead of them. The running queued run stops at its next superstep boundary: the model call in flight is cut, tool calls already started finish and keep their results, unstarted ones get a synthetic "interrupted" result, so the history stays valid for the provider. Its entry closes `interrupted` and the new message runs next. |
+| `Interrupt` | Queued ahead of them. The running queued run stops at its next superstep boundary: the model call in flight is cut, tool calls already started finish and keep their results, unstarted ones get a synthetic "interrupted" result, so the history stays valid for the provider. Its entry closes `interrupted` and the new message runs next. Cancelling the interrupting entry before it starts withdraws the stop, so the running one carries on. |
 
 A run started directly (`agent.run`, outside the queue) is never interrupted or adopted by a worker: it is its
 owner's, who calls `recover` after a crash. Pending approvals or questions are not a busy thread: answer them with a
@@ -241,7 +269,7 @@ val runtime      = RuntimeConfigLoader.runtime(checkpointer)
 | Runs | `runs.started`, `runs.ended` (by outcome), `run.duration` |
 | Claims | `claims` (acquired, taken over, busy, failed), `claim.renewals` (renewed, lost, failed) |
 | Commits | `commit.duration` |
-| Queue | `queue.wait`, `queue.depth`, `queue.oldest.seconds`, `queue.attempts`, `queue.plans`, `queue.deferrals`, `queue.lease.expiries`, `queue.lease.lapses`, `queue.lease.losses`, `queue.closed` (by outcome and reason; dead letters are `failed` / `attempts_exhausted`, abandoned runs `failed` / `abandoned`) |
+| Queue | `queue.wait`, `queue.depth`, `queue.oldest.seconds`, `queue.attempts`, `queue.plans`, `queue.deferrals`, `queue.lease.expiries`, `queue.lease.lapses`, `queue.lease.losses`, `queue.closed` (by outcome and reason; dead letters are `failed` / `attempts_exhausted`, abandoned runs `failed` / `abandoned`, guardrail-blocked turns `failed` / `blocked`) |
 | Child tasks | `tasks.started`, `tasks.ended`, `task.duration` |
 | Retention | `sweep.passes`, `sweep.threads.examined`, `sweep.tombstones.reclaimed`, `sweep.entries.reclaimed` |
 | Shutdown | `worker.drained` |
@@ -260,12 +288,31 @@ llm4s.agent.worker.sweep {
   every = 5 minutes
   batchSize = 100
   tombstoneAge = 7 days                                      # unset: tombstones are kept
+  threadAge = 90 days                                        # unset: no thread is ever deleted
   retention { maxAge = 30 days, maxCheckpoints = 20, maxEvents = 10000 }   # unset keys remove nothing
 }
 ```
 
-- Each pass prunes every thread by `retention`, reclaims the tombstones of threads deleted more than `tombstoneAge`
-  ago, and reclaims closed queue entries older than `llm4s.agent.queue.ticketLifetime`.
+**Retention prunes a thread's history; it never removes the thread.** Every thread keeps its latest checkpoint - the
+whole conversation's state - its effect records, metadata and registry row, however old, until it is deleted. Set
+`threadAge` to have the sweep delete them: a settled top-level thread (its latest checkpoint `Completed` or `Failed`)
+that the store has not updated for `threadAge`, that no live run holds, that has no child threads, and that no open
+queue entry names. The sweep claims it, checks it has not changed, and deletes it under the claim, so a run that
+starts meanwhile is never cut. The check that no queue entry was enqueued meanwhile is atomic with the delete in
+the store's `Checkpointer.deleteIdle`, which llm4s's own stores and wrappers (`EncryptingCheckpointer`,
+`MeteredCheckpointer`) implement. A checkpointer written outside llm4s, or a delegating wrapper of your own, overrides
+`deleteIdle`, `pruneKeeping`, `effectRecords` and `rewrite` (public, experimental, #3324) or forwards them to the store
+it wraps. Without them the defaults are safe rather than complete: the sweep deletes no idle thread (`deleteIdle`
+answers `false`), a run's admission prune (`pruneKeeping`, fenced by the run's claim) prunes nothing, and a key
+rotation's rewrap refuses the store. A thread waiting on an approval (`Suspended`) or for
+`recover` is kept. To find old
+threads yourself, `checkpointer.threads(ThreadQuery(tenant).withUpdatedBefore(cutoff).withOldestFirst(true))` lists a
+tenant's oldest first.
+
+- Each pass prunes every thread by `retention`, deletes the idle threads `threadAge` names, reclaims the tombstones of
+  threads deleted more than `tombstoneAge` ago, and reclaims closed queue entries older than `llm4s.agent.queue.ticketLifetime`. Entries are reclaimed even
+  when the checkpoint sweep fails. A thread that cannot be pruned is logged and skipped, and tried again on the next
+  pass.
 - A thread with an open queue entry is still pruned, but keeps the newest checkpoint each of the entry's attempts
   committed and its tombstone, so a run in flight can always be recovered once.
 - **A reader of a reclaimed thread** - a client resuming an old event stream - is answered `GraphError.ThreadDeleted`,
@@ -297,10 +344,12 @@ Whether instances can be replaced one at a time depends on what the release chan
   drains on SIGTERM and gives back what it could not finish; new instances take it. If the agent's graph changed, a
   run in flight at the old graph version is passed over by new workers until an old one takes it, and closed `failed`
   if none does within `llm4s.agent.worker.unrunnableAfter` (1 hour by default): keep at least one old instance until
-  its runs drain.
+  its runs drain. A cancel of such an entry whose input never ran is acted on at once. An entry for a thread another
+  agent created (its graph id differs, not just its version) is closed `failed` (`Unrunnable`) as soon as it is taken.
 - **A new store schema version or checkpoint format: full stop.** Stop every instance, then start the new release.
   The first new instance migrates the schema; an old instance that meets the newer schema refuses to open with
-  `GraphError.UnsupportedStoreSchema` and writes nothing, so a mixed fleet fails safe rather than corrupting threads.
+  `GraphError.UnsupportedStoreSchema` and writes nothing, and one still running fails each write with the same
+  error, so a mixed fleet fails safe rather than corrupting threads.
 
 The release notes and the [migration guide](../../reference/migration) say when a release changes either.
 A store schema change does not roll: there are no expand-then-contract migrations, so every one is a full stop.

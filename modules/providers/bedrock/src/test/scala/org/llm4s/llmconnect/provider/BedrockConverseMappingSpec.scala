@@ -26,7 +26,7 @@ class BedrockConverseMappingSpec extends AnyWordSpec with Matchers {
     ujson.read(new String(exchange.getRequestBody.readAllBytes(), StandardCharsets.UTF_8))
 
   /** The Converse request body the client sends for `conv`. */
-  private def requestBody(conv: Conversation, options: CompletionOptions = CompletionOptions()): ujson.Value = {
+  private def requestBody(conv: Conversation, options: CompletionOptions = WithTool): ujson.Value = {
     val seen = new AtomicReference[ujson.Value](ujson.Null)
     withServer("/") { ex =>
       seen.set(read(ex))
@@ -85,7 +85,7 @@ class BedrockConverseMappingSpec extends AnyWordSpec with Matchers {
 
       val conv    = Conversation(Seq(UserMessage("hi")))
       val withIt  = requestBody(conv, CompletionOptions(tools = Seq(tool)))
-      val without = requestBody(conv)
+      val without = requestBody(conv, CompletionOptions())
 
       val spec = withIt("toolConfig")("tools")(0)("toolSpec")
       spec("name").str shouldBe "get_weather"
@@ -125,7 +125,7 @@ class BedrockConverseMappingSpec extends AnyWordSpec with Matchers {
         sendJsonResponse(ex, 200, converseResponse("ok"))
       } { url =>
         val client = new BedrockClient(config(url, "us.anthropic.claude-3-5-sonnet-20241022-v2:0"))
-        client.complete(Conversation(Seq(UserMessage("hi"))), CompletionOptions()).isRight shouldBe true
+        client.complete(Conversation(Seq(UserMessage("hi"))), WithTool).isRight shouldBe true
         client.close()
       }
       path.get should (startWith("/model/us.anthropic.claude-3-5-sonnet-20241022-v2").and(endWith("/converse")))
@@ -139,7 +139,7 @@ class BedrockConverseMappingSpec extends AnyWordSpec with Matchers {
         """{"output":{"message":{"role":"assistant","content":[{"text":"calling"},{"toolUse":{"toolUseId":"t1","name":"f","input":{"i":3,"f":2.5,"n":null,"o":{"a":[1,{"b":false}]},"s":"x"}}}]}},"stopReason":"tool_use","usage":{"inputTokens":1,"outputTokens":2,"totalTokens":3}}"""
       withServer("/")(sendJsonResponse(_, 200, body)) { url =>
         val client = new BedrockClient(config(url))
-        val c      = client.complete(Conversation(Seq(UserMessage("x"))), CompletionOptions()).toOption.value
+        val c      = client.complete(Conversation(Seq(UserMessage("x"))), WithTool).toOption.value
         client.close()
         c.content shouldBe "calling"
         c.toolCalls.head.arguments shouldBe ujson.Obj(

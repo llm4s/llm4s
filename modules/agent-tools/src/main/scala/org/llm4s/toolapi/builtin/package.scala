@@ -3,47 +3,47 @@ package org.llm4s.toolapi
 /**
  * Built-in tools for common agent operations.
  *
- * This package provides production-ready tools that can be used out of the box:
+ * Every factory returns a `Result`: a tool is `toolSafe` (its default configuration) or `createSafe(config)`, and the
+ * search tools' `create(toolConfig)`. Chain them in a `for` and hand the tools to `ToolRegistry.of` or to
+ * `AgentBuilder.withTools`.
  *
  * == Core Utilities (No API Keys Required) ==
  *
  * {{{
+ * import org.llm4s.toolapi.ToolRegistry
  * import org.llm4s.toolapi.builtin.core._
  *
- * val tools = ToolRegistry.of(Seq(
- *   DateTimeTool.tool,
- *   CalculatorTool.tool,
- *   UUIDTool.tool,
- *   JSONTool.tool
- * ))
+ * for {
+ *   dateTime   <- DateTimeTool.toolSafe
+ *   calculator <- CalculatorTool.toolSafe
+ *   uuid       <- UUIDTool.toolSafe
+ *   json       <- JSONTool.toolSafe
+ *   registry   <- ToolRegistry.of(Seq(dateTime, calculator, uuid, json))
+ * } yield registry
  * }}}
  *
  * == File System Tools ==
  *
  * {{{
+ * import org.llm4s.toolapi.ToolRegistry
  * import org.llm4s.toolapi.builtin.filesystem._
  *
- * val fileTools = ToolRegistry.of(Seq(
- *   ReadFileTool.create(FileConfig(
- *     maxFileSize = 512 * 1024,
- *     allowedPaths = Some(Seq("/tmp"))
- *   )),
- *   ListDirectoryTool.tool,
- *   FileInfoTool.tool
- * ))
+ * val config = FileConfig(maxFileSize = 512 * 1024, allowedPaths = Some(Seq("/srv/agent-data")))
+ * for {
+ *   readFile <- ReadFileTool.createSafe(config)
+ *   listDir  <- ListDirectoryTool.createSafe(config)
+ *   fileInfo <- FileInfoTool.createSafe(config)
+ *   registry <- ToolRegistry.of(Seq(readFile, listDir, fileInfo))
+ * } yield registry
  * }}}
  *
  * == HTTP Tools ==
  *
  * {{{
+ * import scala.concurrent.duration._
  * import org.llm4s.toolapi.builtin.http._
  *
- * val httpTools = ToolRegistry.of(Seq(
- *   HTTPTool.create(HttpConfig(
- *     timeout = 10.seconds,
- *     allowedDomains = Some(Seq("api.example.com"))
- *   ))
- * ))
+ * HTTPTool.createSafe(HttpConfig(timeout = 10.seconds, allowedDomains = Some(Seq("api.example.com"))))
  * }}}
  *
  * == Shell Tools ==
@@ -52,38 +52,35 @@ package org.llm4s.toolapi
  * import org.llm4s.toolapi.builtin.shell._
  *
  * // Read-only shell (safe commands)
- * val shellTools = ToolRegistry.of(Seq(
- *   ShellTool.create(ShellConfig.readOnly())
- * ))
+ * ShellTool.createSafe(ShellConfig.readOnly())
  *
  * // Development shell with common dev tools
- * val devShellTools = ToolRegistry.of(Seq(
- *   ShellTool.create(ShellConfig.development())
- * ))
+ * ShellTool.createSafe(ShellConfig.development())
  * }}}
  *
  * == Search Tools ==
  *
  * {{{
+ * import org.llm4s.config.ToolsConfigLoader
  * import org.llm4s.toolapi.builtin.search._
  *
- * val searchTools = ToolRegistry.of(Seq(
- *   DuckDuckGoSearchTool.tool
- * ))
+ * for {
+ *   toolConfig <- ToolsConfigLoader.loadDuckDuckGoSearchTool()
+ *   search     <- DuckDuckGoSearchTool.create(toolConfig)
+ * } yield search
  * }}}
  *
  * == All Built-in Tools ==
  *
  * {{{
  * import org.llm4s.toolapi.builtin.BuiltinTools
+ * import org.llm4s.toolapi.builtin.filesystem.FileConfig
  *
- * // Get all safe tools (no shell, restricted filesystem)
+ * // Core utilities and read-only HTTP (no files, no shell)
  * val tools = BuiltinTools.withHttpSafe()
  *
- * // Get all tools with custom config
- * val allTools = BuiltinTools.all(
- *   fileConfig = FileConfig(allowedPaths = Some(Seq("/tmp")))
- * )
+ * // Chosen tools with their own configuration
+ * val chosen = BuiltinTools.customSafe(fileConfig = Some(FileConfig(allowedPaths = Some(Seq("/srv/agent-data")))))
  * }}}
  *
  * @see [[org.llm4s.toolapi.builtin.core]] for core utility tools

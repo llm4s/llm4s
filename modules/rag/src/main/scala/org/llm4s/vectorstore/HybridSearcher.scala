@@ -92,6 +92,42 @@ object FusionStrategy {
   val default: FusionStrategy = RRF()
 }
 
+/** What a fused (RRF or weighted) search does when one of its two legs fails and the other succeeds (#2995). */
+enum LegFailurePolicy {
+
+  /** Answer from the leg that succeeded, and log the failed leg's error as a WARN. The default. */
+  case Degrade
+
+  /** Fail the whole search with the failed leg's error. */
+  case Fail
+}
+
+/** Combines the two legs of a fused search under a [[LegFailurePolicy]]. */
+private[llm4s] object HybridLegs {
+  private val logger = org.slf4j.LoggerFactory.getLogger("org.llm4s.vectorstore.HybridSearcher")
+
+  /**
+   * Both legs' results; under `Degrade`, an empty list for a failed leg when the other succeeded. When both fail, or
+   * under `Fail`, the first failure: the vector leg's, then the keyword leg's.
+   */
+  def combine[V, K](
+    vector: Result[Seq[V]],
+    keyword: Result[Seq[K]],
+    policy: LegFailurePolicy
+  ): Result[(Seq[V], Seq[K])] =
+    (vector, keyword, policy) match {
+      case (Right(v), Right(k), _) => Right((v, k))
+      case (Left(e), Right(k), LegFailurePolicy.Degrade) =>
+        logger.warn(s"Hybrid search answered from keyword results only: the vector search failed: ${e.message}")
+        Right((Seq.empty, k))
+      case (Right(v), Left(e), LegFailurePolicy.Degrade) =>
+        logger.warn(s"Hybrid search answered from vector results only: the keyword search failed: ${e.message}")
+        Right((v, Seq.empty))
+      case (Left(e), _, _) => Left(e)
+      case (_, Left(e), _) => Left(e)
+    }
+}
+
 /**
  * Hybrid searcher combining vector similarity and keyword matching.
  *
@@ -116,8 +152,16 @@ object FusionStrategy {
 final class HybridSearcher private (
   val vectorStore: VectorStore,
   val keywordIndex: KeywordIndex,
-  val defaultStrategy: FusionStrategy
+  val defaultStrategy: FusionStrategy,
+  val legFailurePolicy: LegFailurePolicy = LegFailurePolicy.Degrade
 ) {
+
+  /**
+   * This searcher with `policy` for a fused search one of whose legs fails: by default it answers from the other
+   * leg, with a WARN; `LegFailurePolicy.Fail` fails the search instead.
+   */
+  def withLegFailurePolicy(policy: LegFailurePolicy): HybridSearcher =
+    new HybridSearcher(vectorStore, keywordIndex, defaultStrategy, policy)
 
   /**
    * Perform hybrid search combining vector and keyword results.
@@ -234,11 +278,14 @@ final class HybridSearcher private (
     k: Int,
     filter: Option[MetadataFilter]
   ): Result[Seq[HybridSearchResult]] =
-    for {
-      // Fetch more results than needed for better fusion
-      vectorResults  <- vectorStore.search(queryEmbedding, topK * 2, filter)
-      keywordResults <- keywordIndex.searchWithHighlights(queryText, topK * 2, filter = filter)
-    } yield HybridFusion.rrf(vectorResults, keywordResults, topK, k)
+    // Fetch more results than needed for better fusion
+    HybridLegs
+      .combine(
+        vectorStore.search(queryEmbedding, topK * 2, filter),
+        keywordIndex.searchWithHighlights(queryText, topK * 2, filter = filter),
+        legFailurePolicy
+      )
+      .map { case (vectorResults, keywordResults) => HybridFusion.rrf(vectorResults, keywordResults, topK, k) }
 
   /**
    * Search with weighted score combination.
@@ -251,10 +298,15 @@ final class HybridSearcher private (
     keywordWeight: Double,
     filter: Option[MetadataFilter]
   ): Result[Seq[HybridSearchResult]] =
-    for {
-      vectorResults  <- vectorStore.search(queryEmbedding, topK * 2, filter)
-      keywordResults <- keywordIndex.searchWithHighlights(queryText, topK * 2, filter = filter)
-    } yield HybridFusion.weighted(vectorResults, keywordResults, topK, vectorWeight, keywordWeight)
+    HybridLegs
+      .combine(
+        vectorStore.search(queryEmbedding, topK * 2, filter),
+        keywordIndex.searchWithHighlights(queryText, topK * 2, filter = filter),
+        legFailurePolicy
+      )
+      .map { case (vectorResults, keywordResults) =>
+        HybridFusion.weighted(vectorResults, keywordResults, topK, vectorWeight, keywordWeight)
+      }
 
   /**
    * Close both the vector store and keyword index.
@@ -282,16 +334,29 @@ object HybridSearcher {
   ): HybridSearcher =
     new HybridSearcher(vectorStore, keywordIndex, defaultStrategy)
 
+  /** The searcher over `vectorStore` and `keywordIndex`, or `vectorStore` closed when the index failed. */
+  private def withKeywordIndex(
+    vectorStore: VectorStore,
+    keywordIndex: => Result[KeywordIndex],
+    strategy: FusionStrategy
+  ): Result[HybridSearcher] =
+    keywordIndex match {
+      case Right(index) => Right(new HybridSearcher(vectorStore, index, strategy))
+      case Left(error) =>
+        scala.util.Try(vectorStore.close())
+        Left(error)
+    }
+
   /**
    * Create a hybrid searcher with in-memory stores.
    *
    * @return Hybrid searcher or error
    */
   def inMemory(): Result[HybridSearcher] =
-    for {
-      vectorStore  <- VectorStoreFactory.inMemory()
-      keywordIndex <- KeywordIndex.inMemory()
-    } yield new HybridSearcher(vectorStore, keywordIndex, FusionStrategy.default)
+    // a keyword index that fails to open closes the vector store it would have joined (#3003)
+    VectorStoreFactory
+      .inMemory()
+      .flatMap(vectorStore => withKeywordIndex(vectorStore, KeywordIndex.inMemory(), FusionStrategy.default))
 
   /**
    * Create a hybrid searcher with SQLite file-based stores.
@@ -301,10 +366,10 @@ object HybridSearcher {
    * @return Hybrid searcher or error
    */
   def sqlite(vectorDbPath: String, keywordDbPath: String): Result[HybridSearcher] =
-    for {
-      vectorStore  <- VectorStoreFactory.sqlite(vectorDbPath)
-      keywordIndex <- SQLiteKeywordIndex(keywordDbPath)
-    } yield new HybridSearcher(vectorStore, keywordIndex, FusionStrategy.default)
+    // a keyword index that fails to open closes the vector store it would have joined (#3003)
+    VectorStoreFactory
+      .sqlite(vectorDbPath)
+      .flatMap(vectorStore => withKeywordIndex(vectorStore, SQLiteKeywordIndex(keywordDbPath), FusionStrategy.default))
 
   /**
    * Create a hybrid searcher with PostgreSQL backends for both vector and keyword search.
@@ -325,6 +390,8 @@ object HybridSearcher {
    * @param vectorTableName Table name for vectors (default: "vectors")
    * @param keywordTableName Base table name for keywords (creates {tableName}_keyword table, default: "documents")
    * @param defaultStrategy Default fusion strategy (default: RRF with k=60)
+   * @param language The keyword index's text search configuration (default: "english"), built-in or custom; it must
+   *                 be the one the keyword table was created with (#3026)
    * @return Hybrid searcher or error
    */
   def pgvectorShared(
@@ -333,7 +400,8 @@ object HybridSearcher {
     password: Secret = Secret(""),
     vectorTableName: String = "vectors",
     keywordTableName: String = "documents",
-    defaultStrategy: FusionStrategy = FusionStrategy.default
+    defaultStrategy: FusionStrategy = FusionStrategy.default,
+    language: String = "english"
   ): Result[HybridSearcher] =
     JdbcUrlCredentials.register(connectionString)
     Try {
@@ -360,7 +428,7 @@ object HybridSearcher {
             dataSource.close()
             Left(error)
           case Right(vectorStore) =>
-            PgKeywordIndex(dataSource, keywordTableName) match {
+            PgKeywordIndex(dataSource, keywordTableName, language) match {
               case Left(error) =>
                 vectorStore.close()
                 Left(error)
@@ -380,18 +448,33 @@ object HybridSearcher {
    * @param vectorTableName Table name for vectors
    * @param keywordTableName Base table name for keywords (creates {tableName}_keyword table)
    * @param defaultStrategy Default fusion strategy
+   * @param language The keyword index's text search configuration, built-in or custom; it must be the one the
+   *                 keyword table was created with (#3026)
    * @return Hybrid searcher or error
    */
   def pgvectorShared(
     dataSource: DataSource,
     vectorTableName: String,
     keywordTableName: String,
-    defaultStrategy: FusionStrategy
+    defaultStrategy: FusionStrategy,
+    language: String
   ): Result[HybridSearcher] =
     for {
-      vectorStore  <- PgVectorStore(dataSource, vectorTableName)
-      keywordIndex <- PgKeywordIndex(dataSource, keywordTableName)
+      vectorStore <- PgVectorStore(dataSource, vectorTableName)
+      keywordIndex <- PgKeywordIndex(dataSource, keywordTableName, language).left.map { e =>
+        vectorStore.close()
+        e
+      }
     } yield new HybridSearcher(vectorStore, keywordIndex, defaultStrategy)
+
+  /** The five-argument `pgvectorShared` over a caller-owned `DataSource`, with the `english` configuration. */
+  def pgvectorShared(
+    dataSource: DataSource,
+    vectorTableName: String,
+    keywordTableName: String,
+    defaultStrategy: FusionStrategy
+  ): Result[HybridSearcher] =
+    pgvectorShared(dataSource, vectorTableName, keywordTableName, defaultStrategy, "english")
 
   /**
    * The four-argument `pgvectorShared` over a caller-owned `DataSource`,
@@ -420,10 +503,10 @@ object HybridSearcher {
     keywordConfig: PgKeywordIndex.Config,
     defaultStrategy: FusionStrategy = FusionStrategy.default
   ): Result[HybridSearcher] =
-    for {
-      vectorStore  <- PgVectorStore(vectorConfig)
-      keywordIndex <- PgKeywordIndex(keywordConfig)
-    } yield new HybridSearcher(vectorStore, keywordIndex, defaultStrategy)
+    // a keyword index that fails to open closes the vector store it would have joined (#3003)
+    PgVectorStore(vectorConfig).flatMap(vectorStore =>
+      withKeywordIndex(vectorStore, PgKeywordIndex(keywordConfig), defaultStrategy)
+    )
 
   /**
    * Configuration for hybrid searcher.
@@ -465,10 +548,12 @@ object HybridSearcher {
    * @return Hybrid searcher or error
    */
   def apply(config: Config): Result[HybridSearcher] =
-    for {
-      vectorStore  <- VectorStoreFactory.create(config.vectorStoreConfig)
-      keywordIndex <- SQLiteKeywordIndex(config.keywordIndexConfig)
-    } yield new HybridSearcher(vectorStore, keywordIndex, config.defaultStrategy)
+    // a keyword index that fails to open closes the vector store it would have joined (#3003)
+    VectorStoreFactory
+      .create(config.vectorStoreConfig)
+      .flatMap(vectorStore =>
+        withKeywordIndex(vectorStore, SQLiteKeywordIndex(config.keywordIndexConfig), config.defaultStrategy)
+      )
 }
 
 /**
@@ -550,8 +635,8 @@ private[llm4s] object HybridFusion {
       )
     }
 
-    // Sort by RRF score descending and take top K
-    fused.sortBy(-_.score).take(topK)
+    // Sort by RRF score descending and take top K; ties by best rank, then id, never by Set order (#3006)
+    HybridFusion.ranked(fused, vectorMap.view.mapValues(_._1).toMap, keywordMap.view.mapValues(_._1).toMap, topK)
   }
 
   /** Weighted fusion: each channel's scores normalised to (0, 1], then combined with the weights. */
@@ -562,9 +647,9 @@ private[llm4s] object HybridFusion {
     vectorWeight: Double,
     keywordWeight: Double
   ): Seq[HybridSearchResult] = {
-    // Normalize each channel's scores to (0, 1]; a chunk a channel did not find scores 0 there.
-    val normalizeVector  = ScoreNormalisation.over(vectorResults.map(_.score))
-    val normalizeKeyword = ScoreNormalisation.over(keywordResults.map(_.score))
+    // Each channel's scores to [0, 1] (ScoreNormalisation); a chunk a channel did not find scores 0 there.
+    val normalizeVector  = ScoreNormalisation.vector
+    val normalizeKeyword = ScoreNormalisation.keyword(keywordResults.map(_.score))
 
     // Build maps
     val vectorMap: Map[String, ScoredRecord] =
@@ -598,8 +683,27 @@ private[llm4s] object HybridFusion {
       )
     }
 
-    fused.sortBy(-_.score).take(topK)
+    val vectorRanks  = vectorResults.zipWithIndex.map((r, i) => r.record.id -> (i + 1)).reverse.toMap
+    val keywordRanks = keywordResults.zipWithIndex.map((r, i) => r.id -> (i + 1)).reverse.toMap
+    HybridFusion.ranked(fused, vectorRanks, keywordRanks, topK)
   }
+
+  /**
+   * `fused` best first, cut to `topK`: by score, then by the best rank an id had in either channel, then by id, so
+   * which of two equal scores survives the cut does not depend on a `Set`'s iteration order (#3006).
+   */
+  private def ranked(
+    fused: Seq[HybridSearchResult],
+    vectorRanks: Map[String, Int],
+    keywordRanks: Map[String, Int],
+    topK: Int
+  ): Seq[HybridSearchResult] =
+    fused
+      .sortBy { r =>
+        val best = math.min(vectorRanks.getOrElse(r.id, Int.MaxValue), keywordRanks.getOrElse(r.id, Int.MaxValue))
+        (-r.score, best, r.id)
+      }
+      .take(topK)
 }
 
 private[llm4s] object RerankMapping {

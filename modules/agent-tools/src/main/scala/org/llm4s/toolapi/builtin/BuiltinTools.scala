@@ -12,19 +12,22 @@ import org.llm4s.types.Result
  *
  * Provides pre-configured tool sets for common use cases:
  *
- * - `safe()`: Core utilities, web search, and read-only HTTP (no file or shell access)
- * - `withFiles()`: Safe tools plus read-only file system access
- * - `development()`: All tools including shell with common dev commands
+ * - `coreSafe`: the core utilities (date and time, calculator, UUID, JSON)
+ * - `withHttpSafe()`: the core utilities and read-only HTTP (no file or shell access, and no web search, which is
+ *   configured at the application edge)
+ * - `withFilesSafe()`: the above plus read-only file system access
+ * - `developmentSafe()`: all of these plus `write_file` and a shell with common dev commands
+ * - `customSafe(...)`: the tools whose configuration is given
  *
  * @example
  * {{{
  * import org.llm4s.toolapi.ToolRegistry
  * import org.llm4s.toolapi.builtin.BuiltinTools
  *
- * // Safe tools for production use
+ * // Safe tools for production use; `BuiltinTools.registry` also reports each tool's hints (read-only, ...)
  * for {
  *   tools <- BuiltinTools.withHttpSafe()
- *   registry <- ToolRegistry.of(tools)
+ *   registry <- BuiltinTools.registry(tools)
  * } yield registry
  *
  * // Development tools with file and shell access
@@ -37,6 +40,25 @@ import org.llm4s.types.Result
  * }}}
  */
 object BuiltinTools {
+
+  /**
+   * The most characters of one result the built-in tools hand the model by default: an HTTP body and a read file
+   * are cut there and marked `truncated`, and a shell command keeps half as many of stdout and of stderr each. As much
+   * as one result of the harness file tools; a larger one would crowd the context or exceed it (#3273).
+   */
+  val DefaultMaxResultChars: Int = 40000
+
+  /**
+   * A registry of `tools` that reports the [[org.llm4s.toolapi.ToolHints]] of each built-in tool among them, as built
+   * by its factory with its configuration ([[org.llm4s.toolapi.ToolHintSource]]): read-only for the core utilities,
+   * the read-only file tools, the search tools and an `http_request` limited to safe methods. `AgentBuilder.withTools`
+   * gives them to the agent, so `ApprovalMiddleware.unlessReadOnly` asks only for the tools that change something.
+   * A tool not built by a built-in factory keeps the conservative `ToolHints.default`, whatever its name (#3273).
+   *
+   * @return `Left(ValidationError)` naming every tool name that appears more than once, as `ToolRegistry.of`
+   */
+  def registry(tools: Seq[ToolFunction[_]]): Result[org.llm4s.toolapi.ToolRegistry] =
+    org.llm4s.toolapi.ToolRegistry.of(tools).map(new BuiltinToolHints.HintedRegistry(_))
 
   /**
    * Core utility tools (always safe, no external dependencies),
@@ -95,24 +117,26 @@ object BuiltinTools {
   } yield safeTools ++ Seq(readFile, listDir, fileInfo)
 
   /**
-   * Development tools with full read/write and shell access,
-   * returning a Result for safe error handling.
+   * Development tools: file reads and writes and a shell, returning a Result for safe error handling.
    *
    * Includes:
    * - All core utilities
-   * - Full HTTP access
-   * - File system read/write
+   * - Read-only HTTP (`GET` and `HEAD`, with the SSRF guard: `HTTPTool.toolSafe`)
+   * - File reads inside `workingDirectory` (anywhere outside `FileConfig.DefaultBlockedPaths` without one), and
+   *   writes inside `fileAllowedPaths` and `workingDirectory`
    * - Shell with common dev commands
    *
    * WARNING: These tools have significant access to the system.
    * Use only in trusted development environments.
    *
    * @param workingDirectory Optional working directory for file/shell operations
-   * @param fileAllowedPaths Allowed paths for file write operations
+   * @param fileAllowedPaths Allowed paths for file write operations. The default is
+   *                         [[DevelopmentScratchDirectory]], a directory only this user can open, rather than a shared,
+   *                         world-writable `/tmp` (which on Windows is not even the temporary directory) (#3055)
    */
   def developmentSafe(
     workingDirectory: Option[String] = None,
-    fileAllowedPaths: Seq[String] = Seq("/tmp")
+    fileAllowedPaths: Seq[String] = DevelopmentScratchDirectory.toSeq
   ): Result[Seq[ToolFunction[_]]] = {
     val fileConfig = FileConfig(
       allowedPaths = workingDirectory.map(Seq(_))
@@ -133,6 +157,15 @@ object BuiltinTools {
       shell     <- ShellTool.createSafe(shellConfig)
     } yield coreTools ++ Seq(httpTool, readFile, listDir, fileInfo, writeFile, shell)
   }
+
+  /**
+   * The default write directory of [[developmentSafe]] (#3055): a new directory in the JVM's temporary directory
+   * (`java.io.tmpdir`), created when first used and owner-only where the file system has POSIX permissions, one per
+   * JVM. It is not removed when the JVM exits. `None` where it cannot be created: [[developmentSafe]] then writes only
+   * inside its working directory.
+   */
+  lazy val DevelopmentScratchDirectory: Option[String] =
+    scala.util.Try(java.nio.file.Files.createTempDirectory("llm4s-dev-tools-").toString).toOption
 
   /**
    * Custom tool set with full configuration control,

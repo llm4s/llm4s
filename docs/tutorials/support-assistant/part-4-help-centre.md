@@ -86,13 +86,15 @@ its config with `Llm4sConfig.embeddings()`; see [embeddings](../../guide/embeddi
 ["Use a real provider"](../../examples/cookbook/folder-qa#use-a-real-provider).
 
 `withTopK(2)` sends the two best passages to the model. `withSystemPrompt` replaces the pipeline's default
-instructions with the shop's own, which ask the model to cite the passages it uses.
+instructions with the shop's own, which ask the model to cite the passages it uses (the default asks for `[n]`
+citations too). Either way the pipeline fences each passage in `<context>` tags and appends a line saying that text
+inside them is data, not instructions, because help-centre articles, like any indexed text, are not trusted input.
 
 ## A cited answer
 
 `queryWithAnswer` retrieves the passages for the question, puts them into the prompt numbered `[1]`, `[2]`, ..., and
 asks the model. The result carries the passages too, each with the `docId` of the article it came from, so the answer
-can list its sources:
+can list its sources (`result.citedContexts` holds only the ones the answer cites as `[n]`):
 
 ```scala
 case class CitedAnswer(text: String, sources: Seq[String])

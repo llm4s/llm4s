@@ -37,6 +37,7 @@
 - **Anything else**: `modules/providers/<name>`, artifact `llm4s-<name>`, depending only on core. `modules/providers/voyage` is the template, `modules/ollama` the chat plus embeddings example.
 - A streamed tool call's continuation deltas carry only `index`; a client must give each its call's id (`OpenAICompatibleClient.StreamToolCalls`), because `StreamingAccumulator` keys calls by id.
 - Vendor model rules live in the vendor's module, layered on with `RequestTransformer.adjusted` (`OpenAIModelRules`). The provider-author SPI is public: `docs/guide/writing-a-provider.md`.
+- An `openai` client's API (Chat Completions or Responses) is chosen by `OpenAIApiRouting` from the model registry's `mode` and `supported_endpoints`; never a model list in `llm4s-openai`. A model-data refresh that moves a model fails `OpenAIApiRoutingGoldenSpec`; llm4s's own corrections go in `llm4s_model_overrides.json` as patch entries.
 - A field only some providers read is that provider's declared extra, never a field of `NamedProviderConfig`. `BuiltinKeys` is `provider`, `model`, `baseUrl`, `apiKey`, `apiKeyFile`, `headers`, `timeouts`, `auth` and `http`.
 - Core tests never use a real provider: use `org.llm4s.testutil.FixtureChatProvider` (id `fixturechat`) and `FixtureEmbeddingProvider` (id `fixtureembedding`), registered by core's **test** `META-INF/services` and visible to every module depending on `core % "test->test"`.
 - Test-only dependencies stay test-only: `rag` on `openai`, `image` on `observability-prometheus`.
@@ -54,7 +55,7 @@
 - A new top-level public type needs `@Stable` (or `@Experimental` for Beta) from `org.llm4s.annotation`; `sbt stabilityTierCheck` enforces it. A companion object is covered by its class.
 - Public signatures expose no third-party type (fansi, cats type classes) and no implicit that a wildcard import would pull in.
 - **Growth-prone data types** (`CompletionOptions`, `Completion`, `StreamedChunk`, `TokenUsage`, `ModelCapabilities`, `ModelMetadata`, `ProviderConfigSpec`, `EmbeddingConfigSpec`, `ProviderFeatures`, `NamedProviderConfig`, `ReliabilityConfig`, `CircuitBreakerConfig`, `RateLimitConfig`, `ContextConfig`, and any new one that may grow) are `final case class X private (...)` with a companion `apply` carrying the defaults and `with*` setters (an `Option` field's setter takes the value or an `Option`). `.copy` is private and stays private.
-  - To add a field: add it to the constructor and, with a default, to `apply`; add `withX`; and keep the previous `apply` as an overload without defaults that forwards, because 1.x keeps its signature (MiMa fails without it).
+  - To add a field: add it to the constructor and, with a default, to `apply`; add `withX`; and keep the previous `apply` as an overload without defaults that forwards, because 1.x keeps its signature (MiMa fails without it). Also add the type to `PositionalPatternsGainFields`'s current-arity table (`modules/scalafix-rules`) and a line in the migration guide.
   - A type with an upickle `macroRW` keeps its constructor defaults, because the reader fills missing keys from them.
   - The provider SPI's context and option types (`ProviderConfigContext`, `ProviderBuildContext`, `EmbeddingConfigContext`, `EmbeddingBuildContext`, `EmbeddingClientOptions`, `EmbeddingProviderSection`) and `ContextLimits` follow the same pattern.
 - **Stored JSON never changes by accident.** A change to a type inside stored messages, checkpoints, durable events or the exchange log pins the wire format with a test written against the old code first.
@@ -82,11 +83,13 @@ llm4s/
 ├── modules/
 │   ├── core/                  # Core library (published)
 │   ├── rag/                   # RAG, vector stores, chunking, reranking, extraction (published)
+│   ├── rag-testkit/           # VectorStoreContract, KeywordIndexContract: the suites every store must pass (published)
 │   ├── vectorstore-elasticsearch/ # ElasticsearchVectorStore and OpenSearchVectorStore over their REST APIs (published)
 │   ├── vectorstore-redis/     # RedisVectorStore over Redis Query Engine or valkey-search, via Jedis (published)
 │   ├── knowledgegraph/        # Knowledge graph model, storage, query (published)
 │   ├── memory/                # Agent memory: managers, in-memory + SQLite stores (published)
 │   ├── memory-postgres/       # Agent memory: Postgres/pgvector store (published)
+│   ├── memory-testkit/        # MemoryStoreContract, TransactionalMemoryStoreContract: the suites every store must pass (published)
 │   ├── mcp/                   # Model Context Protocol client, server, transports (published)
 │   ├── media/                 # Shared media vocabulary: MediaType, MediaCategory (published)
 │   ├── image/                 # Image generation and vision/processing clients (published)
@@ -183,6 +186,7 @@ sbt testPerformance    # tests tagged PerformanceTest (LinearTime scaling checks
 sbt testPlatform       # only the platform-sensitive tests (project/PlatformTests.scala): what CI's Windows job runs
 sbt it/itTierCheck     # every suite in modules/it must declare exactly one tier
 sbt stabilityTierCheck # every top-level public type of a frozen module is @Stable or @Experimental
+sbt generateCiGraph    # rewrite .github/ci-graph.json, the project graph CI selects tests from; Quick Checks fails when stale
 sbt "samples/runMain org.llm4s.samples.basic.BasicLLMCallingExample"
 ```
 
@@ -191,10 +195,11 @@ sbt "samples/runMain org.llm4s.samples.basic.BasicLLMCallingExample"
 Every token read stays in context for the rest of the session, so read narrowly.
 - **Locate, then read a range.** `grep -n` first, then `sed -n 'a,bp'` or Read with `offset`/`limit`. Never print all of `CHANGELOG.md`, `build.sbt` (1.6k), `docs/reference/migration.md` or a design document.
 - **Don't re-read** a file already read in this session unless it has changed since. Keep the line numbers from the first read.
-- **CHANGELOG.md: never read it whole.** `[Unreleased]` is the net change since the last release, organised by area; `grep -n '^## \|^### ' CHANGELOG.md | head -20` lists the areas. Grep the area heading and the issue number, then Edit.
-  - Add an entry to its area's list, starting **Added**, **Changed**, **Removed** or **Fixed**. Never create a duplicate heading. A breaking change also gets one line under `### Breaking changes`.
-  - An entry is 1-2 lines: the user-visible change plus the issue and design-record links. Detail goes in the design records and `docs/reference/migration.md`.
-  - A fix or follow-up to something not yet released edits that feature's existing entry (grep its issue number) or adds nothing. It never adds a new entry.
+- **Changelog: write a fragment, never edit CHANGELOG.md.** An entry is its own file, `changelog.d/<area>/<issue>.md`, so PRs in one area never conflict; the release folds them into `[Unreleased]` (`scripts/changelog-fragments.sh assemble`). The format is in `changelog.d/README.md`. Never read CHANGELOG.md whole.
+  - Areas (18, the release sections' headings; the table in `changelog.d/README.md`): `core`, `capabilities`, `providers`, `observability`, `agent-runtime`, `agent-harness`, `memory`, `tools`, `mcp`, `embeddings-rag`, `speech-image`, `configuration`, `java-kotlin`, `streaming-integrations`, `security`, `testkits`, `docs`, `build-tooling`. The file holds the entry as it will read: `- **Added**` / `**Changed**` / `**Removed**` / `**Fixed**`, a continuation line indented two spaces, linking `[#N](https://github.com/llm4s/llm4s/issues/N)`. A breaking change adds front matter `breaking: <line>` that links its `docs/reference/migration.md#...` note.
+  - An entry is 1-2 lines (at most 900 characters): the user-visible change plus the issue and design-record links; relative links are from the repository root. Detail goes in the design records and `docs/reference/migration.md`.
+  - A fix or follow-up to something not yet released edits that issue's fragment, or its entry already under `[Unreleased]` (`grep -rn '#N\b' changelog.d CHANGELOG.md`), or adds nothing. It never adds a new entry.
+  - `scripts/changelog-fragments.sh check` (Quick Checks, `scripts/check-docs.sh`) fails a malformed fragment.
 - **Typed agent runtime design:** `docs/design/typed-agent-runtime-design.md` holds the model and roadmap, with one file per slice (§4.2 onwards) under `docs/design/typed-agent-runtime/`. Open only the § you need.
 - **Filter command output at the source:**
   - sbt: `... 2>&1 | tail -40`, or `grep -E '\[error\]|\*\*\* FAILED|Tests: |Failed tests'`.
@@ -220,6 +225,11 @@ Fixing an unsigned commit rewrites history, so it costs a force-push: `git commi
 for the most recent one, `git rebase --signoff main` for a branch of them, then
 `git push --force-with-lease`. Signing as you go is cheaper than either. See
 [CONTRIBUTING.md](CONTRIBUTING.md#developer-certificate-of-origin-dco).
+
+**Iterate on a draft PR.** CI runs nothing on a draft and everything when it is marked ready; a push to a
+ready PR cancels its run and starts another, inside a 20-job concurrency limit shared with every other PR
+(19 of 40 runs were cancelled that way, #3178). Open with `gh pr create --draft`, push fixes in one batch, then
+`gh pr ready`.
 
 ## Configuration and Environment Variables
 
@@ -421,8 +431,10 @@ val agent = Agent.builder("assistant", client)
 ```
 
 Builder guardrails sit innermost, in Scala and in the Java facade. Input guardrails run at admission
-(`AgentMiddleware.admit`): before the query is stored for `run`, `start` and `stream`, and for a run
-queue only when its submitter calls `Agent.admit` first. A block ends the run
+(`AgentMiddleware.admit`): before the query is stored for `run`, `start` and `stream`. For a run queue the
+worker runs them before the turn's first checkpoint; a submitter that queues
+`agent.admit(threadId, query).map(QueuedInput.admitted)` keeps a refused or rewritten query out of the queue too, and
+only that kind is trusted as admitted. A block ends the run
 `AgentStatus.Blocked(guardrail, reason)`; an output block replaces the stored answer with a refusal.
 `withMiddleware(new GuardrailMiddleware(...))` is the `@Experimental` route for custom placement. `new ContextWindowMiddleware(config)` prunes what is sent to the model, never
 what the thread stores.
@@ -476,7 +488,8 @@ client.complete(conversation, options)
 `AgentBuilder.withStreaming()` streams the model's answer; `agent.stream(threadId, query)(listener)`
 delivers every event of the turn as a `StreamEvent`, matched with `AgentEvents` (`TextDelta`,
 `ToolCallStarted`, `ToolExecuted`, `ModelCallCompleted`, ...). Durable events carry no message
-content; content is live-only. `AgentRun.subscribe` is run-scoped; `AgentIO.stream`/`AgentZ.stream`
+content (content is live-only), except that `TaskFailed` and `RunFailed` store an error message as given, so an
+error that quotes content reaches the log (`docs/guide/agents/streaming.md`, Limits). `AgentRun.subscribe` is run-scoped; `AgentIO.stream`/`AgentZ.stream`
 wrap it as fs2/ZIO streams. Tracing ends each run with `TraceEvent.AgentRunEnded` (#1329).
 
 ## Testing
@@ -506,7 +519,7 @@ on a catastrophic (quadratic) regression.
 On Linux CI runs each module's tests once, in its coverage leg or in the `test` job (`TEST_MODULES`).
 A suite that reads `docs/` (a guide's code blocks, links or tables) is annotated `@org.llm4s.tags.DocsSpec`, and its
 module listed in `docsTestProjects`: a docs-only PR runs only those (`sbt testDocs`), and
-`scripts/check-docs-tests.sh` fails an untagged one. On a PR, `scripts/ci-changes.sh` decides which test jobs run.
+`scripts/check-docs-tests.sh` fails an untagged one. On a PR or merge group, `scripts/ci-changes.sh` decides which test jobs run, and which modules each coverage leg tests: those whose tests reach a changed file over `.github/ci-graph.json` (legs in `.github/coverage-legs.json`; `ci:full` label = everything). A suite that reads another module's file needs a `READS` entry there.
 CI's Windows job (pull requests and the nightly run, not pushes to main) runs only `sbt testPlatform`: the tests of platform-sensitive behaviour (paths and
 separators, permissions, deleting or moving open files, processes and their arguments, SQLite files
 and locks, line endings written to files, temp files, the user's home), listed in

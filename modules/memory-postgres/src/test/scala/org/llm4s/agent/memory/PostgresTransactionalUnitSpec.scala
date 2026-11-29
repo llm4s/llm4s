@@ -69,16 +69,32 @@ class PostgresTransactionalUnitSpec extends AnyFlatSpec with Matchers with Eithe
       statements += sql
       val s = state
       if (sql.startsWith("SELECT pg_advisory_xact_lock")) { locks += params(1).toString; rows(Seq(Seq(true))) }
-      else if (sql == s"SELECT token FROM ${table}_fences WHERE scope = ?")
+      else if (sql == s"SELECT token FROM ${table}_fences WHERE scope = ? AND tenant = ?")
         rows(s.fences.get(params(1).toString).map(Seq(_)).toSeq)
-      else if (sql == s"SELECT outcome FROM ${table}_applied WHERE key = ?")
+      else if (sql == s"SELECT outcome FROM ${table}_applied WHERE key = ? AND tenant = ?")
         rows(s.applied.get(params(1).toString).map(Seq(_)).toSeq)
-      else if (sql == s"SELECT COUNT(*) FROM ${table}_applied") rows(Seq(Seq(s.applied.size)))
-      else if (sql == s"SELECT 1 FROM $table WHERE id = ?")
+      else if (sql == s"SELECT 1 FROM ${table}_applied WHERE key = ? AND tenant = ?")
+        rows(s.applied.get(params(1).toString).map(_ => Seq(1)).toSeq)
+      else if (sql == s"SELECT COUNT(*) FROM ${table}_applied WHERE tenant = ?") rows(Seq(Seq(s.applied.size)))
+      else if (sql == s"SELECT 1 FROM $table WHERE id = ? AND tenant = ?")
         rows(s.memories.get(params(1).toString).map(_ => Seq(1)).toSeq)
-      else if (sql.startsWith("SELECT id, importance, created_at, content, metadata::text"))
-        rows(s.memories.values.toSeq.map(r => Seq(r.id, r.importance.orNull, r.at, r.content, r.metadata)))
-      else throw new UnsupportedOperationException(sql)
+      else if (sql.startsWith("WITH ranked AS (SELECT id, version")) {
+        // the ranked delete (#3328): the size the SQL computes, and the owner it filters by, if any (#3040)
+        val withOwner = params.size == 6
+        val owner     = Option.when(withOwner)(params(2).toString -> params(3).toString)
+        val first     = if (withOwner) 4 else 2
+        val bounds = MemoryBounds(params(first).asInstanceOf[Long].toInt, params(first + 1).asInstanceOf[Long])
+          .withOwner(owner.map { case (k, v) => MemoryBounds.Owner(k, v) })
+        val counted = s.memories.values.toSeq.flatMap { r =>
+          val metadata = PostgresMemoryStore.jsonToMetadata(r.metadata)
+          Option.when(bounds.counts(metadata))(
+            MemoryBounds.Entry(MemoryId(r.id), r.importance, r.at, MemoryBounds.sizeOf(r.content, metadata))
+          )
+        }
+        val evicted = bounds.overflow(counted).map(_.value)
+        state = s.copy(memories = s.memories -- evicted)
+        rows(Seq(Seq(evicted.size.toLong, evicted.size.toLong)))
+      } else throw new UnsupportedOperationException(sql)
     }
 
     private def update(sql: String, params: mutable.Map[Int, Any]): Int = {
@@ -88,9 +104,9 @@ class PostgresTransactionalUnitSpec extends AnyFlatSpec with Matchers with Eithe
         state = s.copy(fences = s.fences + (params(1).toString -> params(2).asInstanceOf[Long])); 1
       } else if (sql.startsWith(s"INSERT INTO ${table}_applied")) {
         state = s.copy(applied = s.applied + (params(1).toString -> params(3).toString)); 1
-      } else if (sql == s"DELETE FROM ${table}_applied WHERE key = ?") {
+      } else if (sql == s"DELETE FROM ${table}_applied WHERE key = ? AND tenant = ?") {
         state = s.copy(applied = s.applied - params(1).toString); 1
-      } else if (sql == s"DELETE FROM $table WHERE id = ?") {
+      } else if (sql == s"DELETE FROM $table WHERE id = ? AND tenant = ?") {
         val id = params(1).toString
         state = s.copy(memories = s.memories - id)
         if (s.memories.contains(id)) 1 else 0
@@ -176,7 +192,11 @@ class PostgresTransactionalUnitSpec extends AnyFlatSpec with Matchers with Eithe
     val (_, again) = store.applyAtomically(k, 1, Seq(m("b")), Nil, big).value
     again shouldBe first
     db.state.memories.keySet shouldBe Set("a")
-    db.statements.head shouldBe "SELECT pg_advisory_xact_lock(hashtext(?))"
+    // A peek at the applied record (to skip embedding a replay), then the locked transaction
+    db.statements.take(2) shouldBe Seq(
+      "SELECT 1 FROM mem_applied WHERE key = ? AND tenant = ?",
+      "SELECT pg_advisory_xact_lock(hashtext(?))"
+    )
   }
 
   it should "delete what is there, evict beyond the bounds, and not resurrect a deleted memory on replay" in {
@@ -223,14 +243,19 @@ class PostgresTransactionalUnitSpec extends AnyFlatSpec with Matchers with Eithe
     val db    = new FakePostgres("Mem")
     val store = new PostgresMemoryStore(new FakeDataSource(db), "Mem", None)
     store.appliedWrite(k, 1).value
-    db.locks.toVector shouldBe Vector("mem")
+    db.locks.toVector shouldBe Vector("mem/") // and one per tenant: the table, then the tenant ('' for none)
   }
 
-  "PostgresMemoryStore.Config" should "accept a table name only while every name derived from it fits 63 bytes" in {
-    (PostgresMemoryStore.Config(tableName = "t" * 55).tableName should have).length(55)
-    an[IllegalArgumentException] should be thrownBy PostgresMemoryStore.Config(tableName = "t" * 56)
-    // `<table>_applied`, the longest derived name, fits PostgreSQL's limit untruncated
-    (("t" * 55) + "_applied").length should be <= 63
+  "PostgresMemoryStore.Config" should "accept a table name of up to 63 characters, PostgreSQL's limit (#3382)" in {
+    (PostgresMemoryStore.Config(tableName = "t" * 63).tableName should have).length(63)
+    an[IllegalArgumentException] should be thrownBy PostgresMemoryStore.Config(tableName = "t" * 64)
+    // every name derived from it is fitted: `<table>_applied` keeps its suffix and fits
+    val store = new PostgresMemoryStore(new FakeDataSource(new FakePostgres("t" * 63)), "t" * 63, None)
+    store.close()
+    org.llm4s.vectorstore.PgIdentifiers
+      .derived("", "t" * 63, "_applied") should (endWith("_applied").and(have).length(63))
+    // a name that fitted before is unchanged
+    org.llm4s.vectorstore.PgIdentifiers.derived("", "t" * 55, "_applied") shouldBe ("t" * 55) + "_applied"
   }
 
   it should "hold the password as a Secret that its toString masks" in KnownSecrets.isolated {

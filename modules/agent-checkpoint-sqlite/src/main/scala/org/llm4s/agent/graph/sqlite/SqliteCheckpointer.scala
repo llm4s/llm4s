@@ -3,7 +3,7 @@ package org.llm4s.agent.graph.sqlite
 import org.llm4s.agent.graph.*
 import org.llm4s.error.{ CancelledError, LLMError, ProcessingError, ValidationError }
 import org.llm4s.types.Result
-import org.llm4s.util.DurationRounding
+import org.llm4s.util.{ DurationRounding, PrivateSqliteFile }
 
 import java.nio.file.Path
 import java.sql.{ Connection, DriverManager, PreparedStatement, ResultSet }
@@ -44,8 +44,9 @@ import scala.util.{ Try, Using }
  *    store keeps `Checkpointer.awaitEventsAfter`'s default: a subscription watching it reads the event log once per
  *    `WatchPolicy.pollInterval`, and sees commits made through other stores on the file that long after they land.
  *
- * The database runs in WAL mode with `synchronous = FULL`: readers never block the writer, and a commit that
- * returned survives a crash or a power loss. SQLite admits one writer at a time per file; a write that finds
+ * The database runs in WAL mode with `synchronous = FULL` and `fullfsync` (which macOS needs to flush its disk's
+ * cache, and other systems ignore): readers never block the writer, and a commit that returned survives a crash or a
+ * power loss. SQLite admits one writer at a time per file; a write that finds
  * another connection writing waits up to [[SqliteCheckpointerConfig.busyTimeout]], then fails with a
  * `ProcessingError`, changing nothing. WAL needs shared memory between the processes that open the file, so keep
  * the file on a local disk - not on a network file system.
@@ -84,13 +85,20 @@ final class SqliteCheckpointer private (
 
   import SqliteCheckpointer.*
 
-  private val lock                                 = new ReentrantLock()
-  @volatile private var shut                       = false
-  private[sqlite] given errorContext: ErrorContext = ErrorContext(path)
+  private val lock = new ReentrantLock()
+
+  /** How long one sweep call prunes before it hands back its cursor; a spec shortens it to cut a sweep short. */
+  @volatile private[sqlite] var sweepBudget: FiniteDuration = busyTimeout
+  @volatile private var shut                                = false
+  private[sqlite] given errorContext: ErrorContext          = ErrorContext(path)
 
   // ---- claims ----
 
-  def claim(threadId: ThreadId, request: ClaimRequest): Result[RunClaim] = writing("claim") { c =>
+  // an id this store cannot store exactly is refused before anything is read (#3097)
+  def claim(threadId: ThreadId, request: ClaimRequest): Result[RunClaim] =
+    StorableText.ofClaim(threadId, request).toLeft(()).flatMap(_ => claimStorable(threadId, request))
+
+  private def claimStorable(threadId: ThreadId, request: ClaimRequest): Result[RunClaim] = writing("claim") { c =>
     val current = readRow(c, threadId)
     val now     = clock.instant()
     current.flatMap(_.claim).filter(live => now.isBefore(live.expiresAt)) match
@@ -132,8 +140,53 @@ final class SqliteCheckpointer private (
 
   // ---- data ----
 
-  def commit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] = writing("commit") { c =>
-    val current  = readRow(c, threadId)
+  def commit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] =
+    StorableText.ofCommit(threadId, commit).toLeft(()).flatMap(_ => commitStorable(threadId, commit))
+
+  private def commitStorable(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] = writing("commit") { c =>
+    val current = readRow(c, threadId)
+    resent(c, threadId, current.flatMap(_.claim).map(_.token), commit).getOrElse(applied(c, threadId, current, commit))
+  }
+
+  /**
+   * What a commit sent again stored (#3262): the records of the thread's last applied commit, if it had `commit`'s id
+   * and token and that token is still the thread's claim (`claimToken`); `None` for a commit to apply.
+   */
+  private def resent(
+    c: Connection,
+    threadId: ThreadId,
+    claimToken: Option[Long],
+    commit: Commit
+  ): Option[Result[Vector[EventRecord]]] =
+    commit.id
+      .filter(_ => claimToken.contains(commit.token.value))
+      .flatMap { id =>
+        query(
+          c,
+          """SELECT last_commit_first_seq, last_commit_events FROM llm4s_checkpoint_threads
+          |WHERE thread_id = ? AND last_commit_id = ? AND last_commit_token = ?""".stripMargin,
+          threadId.value,
+          id.value,
+          commit.token.value
+        )(rows => (rows.getLong(1), rows.getLong(2))).headOption
+      }
+      .map { (first, count) =>
+        val rows = query(
+          c,
+          "SELECT record_json FROM llm4s_checkpoint_events WHERE thread_id = ? AND seq >= ? AND seq < ? ORDER BY seq",
+          threadId.value,
+          first,
+          first + count
+        )(_.getString(1))
+        decoding("commit", "event")(rows.map(upickle.default.read[EventRecord](_)))
+      }
+
+  private def applied(
+    c: Connection,
+    threadId: ThreadId,
+    current: Option[Row],
+    commit: Commit
+  ): Result[Vector[EventRecord]] = {
     val latestId = current.flatMap(_.checkpointId)
     // the thread's own claim first, then the fence's, both in the transaction the commit is made in
     val fenced = Option
@@ -172,7 +225,7 @@ final class SqliteCheckpointer private (
         // what `prune` judges age by: the store's clock, never the producer's timestamps (schema 7)
         val committedAt = clock.instant()
         commit.checkpoint.foreach { checkpoint =>
-          val json = ujson.write(Checkpoint.toJson(checkpoint))
+          val json = ujson.write(Checkpoint.toJson(checkpoint), escapeUnicode = true)
           // read before this commit writes: no checkpoint yet means a new thread under the id (a tombstone's, or none);
           // a retraction below empties the history but leaves the thread the same one
           val fresh =
@@ -263,21 +316,27 @@ final class SqliteCheckpointer private (
             record.taskId.value,
             record.lineage,
             commit.token.value,
-            ujson.write(EffectRecord.toJson(record))
+            ujson.write(EffectRecord.toJson(record), escapeUnicode = true)
           )
         }
         val stored = commit.events.zipWithIndex.map { (draft, i) =>
           val seq = nextSeq + i
-          seq -> upickle.default.write(EventRecord.committed(threadId.value, seq, commit.token, draft))
+          (
+            seq,
+            upickle.default
+              .write(EventRecord.committed(threadId.value, seq, commit.token, draft), escapeUnicode = true),
+            draft.checkpointId
+          )
         }
         Using.resource(
           c.prepareStatement(
-            """INSERT INTO llm4s_checkpoint_events (thread_id, seq, record_json, committed_second, committed_nano)
-            |VALUES (?, ?, ?, ?, ?)""".stripMargin
+            """INSERT INTO llm4s_checkpoint_events
+            |  (thread_id, seq, record_json, committed_second, committed_nano, checkpoint_id)
+            |VALUES (?, ?, ?, ?, ?, ?)""".stripMargin
           )
         ) { insert =>
-          stored.foreach { (seq, json) =>
-            bind(insert, threadId.value, seq, json, committedAt.getEpochSecond, committedAt.getNano.toLong)
+          stored.foreach { (seq, json, checkpoint) =>
+            bind(insert, threadId.value, seq, json, committedAt.getEpochSecond, committedAt.getNano.toLong, checkpoint)
             insert.executeUpdate(): Unit
           }
         }
@@ -288,8 +347,20 @@ final class SqliteCheckpointer private (
             nextSeq + stored.size,
             threadId.value
           )
+        // the last applied commit, for a commit sent again (schema 14, #3262); a commit with no id clears it
+        update(
+          c,
+          """UPDATE llm4s_checkpoint_threads
+          |SET last_commit_id = ?, last_commit_token = ?, last_commit_first_seq = ?, last_commit_events = ?
+          |WHERE thread_id = ?""".stripMargin,
+          commit.id.map(_.value),
+          commit.id.map(_ => commit.token.value),
+          commit.id.map(_ => nextSeq),
+          commit.id.map(_ => stored.size.toLong),
+          threadId.value
+        )
         // handed back decoded from what was stored, as a later read would see them
-        stored.map((_, json) => upickle.default.read[EventRecord](json))
+        stored.map((_, json, _) => upickle.default.read[EventRecord](json))
     }
   }
 
@@ -391,95 +462,190 @@ final class SqliteCheckpointer private (
    * whatever other stores on the file are doing; it takes no claim, as the contract says.
    */
   def prune(threadId: ThreadId, policy: RetentionPolicy): Result[Unit] = writing("prune") { c =>
-    pruneRow(c, threadId, policy, Set.empty)
+    pruneStep(c, threadId, policy, Set.empty, None, Int.MaxValue).map(_ => ())
   }
 
-  /** [[prune]] inside the caller's write transaction, also keeping the newest checkpoint each of `protectedRuns` committed. */
-  private def pruneRow(
+  override def pruneKeeping(
+    threadId: ThreadId,
+    policy: RetentionPolicy,
+    keep: Set[RunId],
+    token: FencingToken
+  ): Result[Unit] =
+    writing("prune") { c =>
+      // fenced by the claim in the write transaction, as a commit is (#3324)
+      readRow(c, threadId) match
+        case current @ Some(row) if !row.claim.exists(_.token == token.value) => Left(stale(threadId, current, token))
+        case _ => pruneStep(c, threadId, policy, keep, None, Int.MaxValue).map(_ => ())
+    }
+
+  /**
+   * One step of [[prune]] inside the caller's write transaction, also keeping the newest checkpoint each of
+   * `protectedRuns` committed. Events go first, then checkpoints, so the floor a prune works towards can always be
+   * worked out again from the file - the checkpoints it drops are still there until the events are gone (#3086): a
+   * step raises the events' floor towards it by at most `limit` events, and once it is reached removes at most
+   * `limit` of the checkpoints the policy drops, oldest first. `carried`, the plan an earlier step of the same call
+   * worked out, saves reading the history and decoding the event log again: the thread is planned once per call, and
+   * a later call plans it again from the file. With `limit` `Int.MaxValue` one step is the whole prune, as [[prune]]
+   * runs it.
+   */
+  private def pruneStep(
     c: Connection,
     threadId: ThreadId,
     policy: RetentionPolicy,
-    protectedRuns: Set[RunId]
-  ): Result[Unit] =
+    protectedRuns: Set[RunId],
+    carried: Option[RetentionSweep.PrunePlan],
+    limit: Int
+  ): Result[RetentionSweep.Step[RetentionSweep.PrunePlan]] =
     readRow(c, threadId) match
-      case None => Right(())
+      case None => Right(RetentionSweep.Step.Done)
       case Some(current) =>
-        val now    = clock.instant()
-        val cutoff = policy.maxAge.map(age => now.minusNanos(age.toNanos))
-        // oldest first: (position, id, committed at, run) - a row from before schema 7 has its producer's time instead,
-        // and one whose JSON could not be read when `run_id` was backfilled has no run
-        val history = query(
-          c,
-          """SELECT position, checkpoint_id, COALESCE(committed_second, created_second),
+        val planning: Result[RetentionSweep.PrunePlan] = carried.filter(_.firstSeq == current.firstSeq) match
+          case Some(p) => Right(p)
+          case None =>
+            plan(c, threadId, current, policy, protectedRuns).map((d, f) =>
+              RetentionSweep.PrunePlan(current.firstSeq, f, d)
+            )
+        planning.map { planned =>
+          val target = planned.floor
+          val eventsDone =
+            current.earliestSeq >= target || {
+              val nth =
+                if limit == Int.MaxValue then None
+                else
+                  query(
+                    c,
+                    """SELECT seq FROM llm4s_checkpoint_events WHERE thread_id = ? AND seq >= ?
+                      |ORDER BY seq LIMIT 1 OFFSET ?""".stripMargin,
+                    threadId.value,
+                    current.earliestSeq,
+                    limit
+                  )(_.getLong(1)).headOption
+              val to = RetentionSweep.chunkFloor(current.earliestSeq, target, nth)
+              update(c, "DELETE FROM llm4s_checkpoint_events WHERE thread_id = ? AND seq < ?", threadId.value, to)
+              update(c, "UPDATE llm4s_checkpoint_threads SET earliest_seq = ? WHERE thread_id = ?", to, threadId.value)
+              to >= target
+            }
+          if !eventsDone then RetentionSweep.Step.More(Some(planned))
+          else
+            // an open queue entry's evidence is read again in this transaction: one opened since the plan keeps its own
+            val queued = if carried.isEmpty then Set.empty[Long] else queueEvidence(c, threadId)
+            planned.dropped.take(limit).filterNot(queued).foreach { position =>
+              update(
+                c,
+                "DELETE FROM llm4s_checkpoint_history WHERE thread_id = ? AND position = ?",
+                threadId.value,
+                position
+              )
+            }
+            val rest = planned.dropped.drop(limit)
+            if rest.nonEmpty then RetentionSweep.Step.More(Some(planned.copy(dropped = rest)))
+            else RetentionSweep.Step.Done
+        }
+
+  /** The newest checkpoint each run an open queue entry of the thread recorded committed (rule 4, design 4.55). */
+  private def queueEvidence(c: Connection, threadId: ThreadId): Set[Long] =
+    query(
+      c,
+      """SELECT MAX(h.position) FROM llm4s_checkpoint_history h
+        |JOIN llm4s_checkpoint_queue_attempts a ON a.thread_id = h.thread_id AND a.run_id = h.run_id
+        |JOIN llm4s_checkpoint_queue_entries e ON e.entry_id = a.entry_id AND e.state = 'open'
+        |WHERE h.thread_id = ? GROUP BY h.run_id""".stripMargin,
+      threadId.value
+    )(_.getLong(1)).toSet
+
+  /**
+   * What `policy` prunes of the thread: the positions of the checkpoints it drops, oldest first, and the events' floor
+   * it prunes to - worked out while those checkpoints are still stored.
+   */
+  private def plan(
+    c: Connection,
+    threadId: ThreadId,
+    current: Row,
+    policy: RetentionPolicy,
+    protectedRuns: Set[RunId]
+  ): Result[(Vector[Long], Long)] =
+    val now    = clock.instant()
+    val cutoff = policy.maxAge.map(age => now.minusNanos(age.toNanos))
+    // oldest first: (position, id, committed at, run) - a row from before schema 7 has its producer's time instead,
+    // and one whose JSON could not be read when `run_id` was backfilled has no run
+    val history = query(
+      c,
+      """SELECT position, checkpoint_id, COALESCE(committed_second, created_second),
             |  CASE WHEN committed_second IS NULL THEN created_nano ELSE committed_nano END, run_id
             |FROM llm4s_checkpoint_history WHERE thread_id = ? ORDER BY position""".stripMargin,
-          threadId.value
-        )(rows =>
-          (
-            rows.getLong(1),
-            rows.getString(2),
-            Instant.ofEpochSecond(rows.getLong(3), rows.getLong(4)),
-            Option(rows.getString(5)).getOrElse("")
-          )
-        )
-        val (kept, evidence) = RetentionSweep.kept(history, policy, cutoff, _._3, _._4, protectedRuns)
-        // and an open queue entry's admission evidence (rule 4, design 4.55): the newest checkpoint each of its runs
-        // committed, read in this transaction
-        val queued = query(
-          c,
-          """SELECT MAX(h.position) FROM llm4s_checkpoint_history h
-            |JOIN llm4s_checkpoint_queue_attempts a ON a.thread_id = h.thread_id AND a.run_id = h.run_id
-            |JOIN llm4s_checkpoint_queue_entries e ON e.entry_id = a.entry_id AND e.state = 'open'
-            |WHERE h.thread_id = ? GROUP BY h.run_id""".stripMargin,
-          threadId.value
-        )(_.getLong(1)).toSet
-        val keptPositions = (kept ++ evidence).map(_._1).toSet ++ queued
-        history.filterNot(h => keptPositions(h._1)).foreach { h =>
-          val position = h._1
-          update(
-            c,
-            "DELETE FROM llm4s_checkpoint_history WHERE thread_id = ? AND position = ?",
-            threadId.value,
-            position
-          )
-        }
-        val keptIds = kept.map(_._2).toSet
-        decoding("prune", "event") {
-          query(
-            c,
-            """SELECT seq, record_json, committed_second, committed_nano FROM llm4s_checkpoint_events
-              |WHERE thread_id = ? ORDER BY seq""".stripMargin,
-            threadId.value
-          ) { rows =>
-            val seq    = rows.getLong(1)
-            val json   = rows.getString(2)
-            val second = rows.getLong(3)
-            (seq, json, Option.when(!rows.wasNull())(Instant.ofEpochSecond(second, rows.getLong(4))))
-          }.map { (seq, json, committed) =>
-            val event = upickle.default.read[EventRecord](json)
-            // a row from before schema 7 has its producer's timestamp in place of its commit time
-            (seq, event, committed.getOrElse(event.timestamp))
+      threadId.value
+    )(rows =>
+      (
+        rows.getLong(1),
+        rows.getString(2),
+        Instant.ofEpochSecond(rows.getLong(3), rows.getLong(4)),
+        Option(rows.getString(5)).getOrElse("")
+      )
+    )
+    val (kept, evidence) = RetentionSweep.kept(history, policy, cutoff, _._3, _._4, protectedRuns)
+    // and an open queue entry's admission evidence (rule 4, design 4.55): the newest checkpoint each of its runs
+    // committed, read in this transaction
+    val queued        = queueEvidence(c, threadId)
+    val keptPositions = (kept ++ evidence).map(_._1).toSet ++ queued
+    val dropped       = history.filterNot(h => keptPositions(h._1)).map(_._1)
+    val keptIds       = kept.map(_._2).toSet
+    // Worked out in SQL from the events' `checkpoint_id` and commit-time columns, as the PostgreSQL store does (#3088):
+    // no event is read whole or decoded, so the cost is index probes, not the thread's log, and an event that does not
+    // decode cannot stop the thread pruning. Only a row from before schema 7, with no commit time, is decoded, for its
+    // producer's timestamp; one of those that does not decode sets no floor.
+    // events are kept while their checkpoints are: from the oldest kept checkpoint's first event on
+    val byCheckpoint =
+      if kept.size == history.size then None
+      else
+        keptIds.toVector
+          .grouped(500)
+          .flatMap { ids =>
+            query(
+              c,
+              s"""SELECT MIN(seq) FROM llm4s_checkpoint_events
+                 |WHERE thread_id = ? AND checkpoint_id IN (${ids.map(_ => "?").mkString(", ")})""".stripMargin,
+              (threadId.value +: ids)*
+            )(rows => Option(rows.getObject(1)).map(_ => rows.getLong(1))).flatten
           }
-        }.map { events =>
-          // events are kept while their checkpoints are: from the oldest kept checkpoint's first event on
-          val byCheckpoint =
-            if kept.size == history.size then None
-            else events.collectFirst { case (seq, e, _) if e.checkpointId.exists(keptIds) => seq }
-          val byAge = cutoff.map { cut =>
-            events.collectFirst { case (seq, _, at) if !at.isBefore(cut) => seq }.getOrElse(current.nextSeq)
-          }
-          val bySize = policy.maxEvents.map(n => current.nextSeq - n)
-          val floor  = (Vector(current.earliestSeq) ++ byCheckpoint ++ byAge ++ bySize).max.min(current.nextSeq)
-          update(c, "DELETE FROM llm4s_checkpoint_events WHERE thread_id = ? AND seq < ?", threadId.value, floor)
-          update(c, "UPDATE llm4s_checkpoint_threads SET earliest_seq = ? WHERE thread_id = ?", floor, threadId.value)
-        }
+          .minOption
+    val byAge = cutoff.map { cut =>
+      val committed = query(
+        c,
+        """SELECT MIN(seq) FROM llm4s_checkpoint_events
+          |WHERE thread_id = ? AND committed_second IS NOT NULL
+          |  AND (committed_second > ? OR (committed_second = ? AND committed_nano >= ?))""".stripMargin,
+        threadId.value,
+        cut.getEpochSecond,
+        cut.getEpochSecond,
+        cut.getNano.toLong
+      )(rows => Option(rows.getObject(1)).map(_ => rows.getLong(1))).flatten.headOption
+      val legacy = query(
+        c,
+        """SELECT seq, record_json FROM llm4s_checkpoint_events
+          |WHERE thread_id = ? AND committed_second IS NULL ORDER BY seq""".stripMargin,
+        threadId.value
+      )(rows => rows.getLong(1) -> rows.getString(2)).collectFirst {
+        case (seq, json)
+            if Try(upickle.default.read[EventRecord](json)).toOption.exists(e => !e.timestamp.isBefore(cut)) =>
+          seq
+      }
+      (committed.toSeq ++ legacy).minOption.getOrElse(current.nextSeq)
+    }
+    val bySize = policy.maxEvents.map(n => current.nextSeq - n)
+    Right((dropped, (Vector(current.earliestSeq) ++ byCheckpoint ++ byAge ++ bySize).max.min(current.nextSeq)))
 
   /**
    * One page of the sweep (design 4.53): the page's thread ids read in one read transaction by the primary key, the
-   * guard asked outside any transaction, then the page pruned and its old tombstones reclaimed in one write
-   * transaction, so the call is bounded as every write is. A tombstone is reclaimed only if, inside that transaction,
-   * its row still holds nothing but where its numbering ended - no checkpoint, event, effect, metadata or claim
-   * newer than the cutoff - so a thread created again over it meanwhile is kept.
+   * guard asked outside any transaction, then each thread of the page in write transactions of its own (#3086), so
+   * the store's lock and the file's write gate are never held for more than one bounded step and the live runs'
+   * commits and renewals go between them: a thread's old tombstone reclaimed, or its history pruned at most
+   * `RetentionSweep.ChunkRows` events and then checkpoints at a time. A thread whose step fails is logged and
+   * skipped, and the page still hands back its cursor; once the busy timeout has passed - after the page's first
+   * thread, which is always finished - the page stops after the step in flight and hands back the last thread it
+   * finished, so the next call starts with the one it stopped in; the events' floor is worked out again from the rows
+   * that remain. A tombstone is reclaimed
+   * only if, inside its transaction, its row still holds nothing but where its numbering ended - no checkpoint,
+   * event, effect, metadata or claim newer than the cutoff - so a thread created again over it meanwhile is kept.
    */
   def sweep(policy: SweepPolicy, after: Option[ThreadId], guard: SweepGuard): Result[SweepPage] =
     reading("sweep") { c =>
@@ -495,22 +661,38 @@ final class SqliteCheckpointer private (
     }.flatMap { page =>
       val visited = page.take(policy.batchSize)
       guard.retained(visited).flatMap { protectedRuns =>
-        if visited.isEmpty then Right(SweepPage(0, 0, None))
-        else
-          writing("sweep") { c =>
-            val now    = clock.instant()
-            val cutoff = policy.tombstoneAge.map(age => epochNanos(now.minusNanos(age.toNanos)))
-            val pruned = visited.foldLeft[Result[Int]](Right(0)) { (count, threadId) =>
-              count.flatMap { reclaimed =>
-                val reclaim = cutoff.filter(_ => !protectedRuns.contains(threadId)).flatMap { cut =>
+        // idle threads first, each claimed and deleted as any caller would (#3260); their tombstones are swept later
+        policy.threadAge.foreach { age =>
+          val idleBefore = clock.instant().minusNanos(age.toNanos)
+          visited.foreach { t =>
+            // read again under the sweep's claim, so an update that landed before it keeps the thread
+            val updated = () =>
+              reading("sweep") { c =>
+                Right(
+                  query(
+                    c,
+                    "SELECT updated_nanos FROM llm4s_checkpoint_threads WHERE thread_id = ? AND updated_nanos IS NOT NULL",
+                    t.value
+                  )(rows => fromEpochNanos(rows.getLong(1))).headOption
+                )
+              }
+            RetentionSweep.removeIdle(this, t, idleBefore, updated, protectedRuns): Unit
+          }
+        }
+        val cutoff = policy.tombstoneAge.map(age => epochNanos(clock.instant().minusNanos(age.toNanos)))
+        RetentionSweep
+          .visit[RetentionSweep.PrunePlan](visited, sweepBudget, s"SqliteCheckpointer($path)", shut) {
+            (threadId, floor) =>
+              writing("sweep") { c =>
+                val reclaim = cutoff.filter(_ => floor.isEmpty && !protectedRuns.contains(threadId)).flatMap { cut =>
                   query(
                     c,
                     """SELECT first_seq FROM llm4s_checkpoint_threads th
-                      |WHERE th.thread_id = ? AND th.checkpoint_id IS NULL AND th.next_seq = th.first_seq
-                      |  AND th.metadata_json IS NULL AND th.deleted_nanos IS NOT NULL AND th.deleted_nanos < ?
-                      |  AND (th.claim_token IS NULL OR th.claim_expires_second * 1000000000 + th.claim_expires_nano < ?)
-                      |  AND NOT EXISTS (SELECT 1 FROM llm4s_checkpoint_effects e WHERE e.thread_id = th.thread_id)
-                      |  AND NOT EXISTS (SELECT 1 FROM llm4s_checkpoint_pending_writes w WHERE w.thread_id = th.thread_id)""".stripMargin,
+                    |WHERE th.thread_id = ? AND th.checkpoint_id IS NULL AND th.next_seq = th.first_seq
+                    |  AND th.metadata_json IS NULL AND th.deleted_nanos IS NOT NULL AND th.deleted_nanos < ?
+                    |  AND (th.claim_token IS NULL OR th.claim_expires_second * 1000000000 + th.claim_expires_nano < ?)
+                    |  AND NOT EXISTS (SELECT 1 FROM llm4s_checkpoint_effects e WHERE e.thread_id = th.thread_id)
+                    |  AND NOT EXISTS (SELECT 1 FROM llm4s_checkpoint_pending_writes w WHERE w.thread_id = th.thread_id)""".stripMargin,
                     threadId.value,
                     cut,
                     cut
@@ -525,15 +707,14 @@ final class SqliteCheckpointer private (
                       first
                     )
                     update(c, "DELETE FROM llm4s_checkpoint_threads WHERE thread_id = ?", threadId.value)
-                    Right(reclaimed + 1)
+                    Right(RetentionSweep.Step.Reclaimed)
                   case None if policy.retention != RetentionPolicy.keepAll =>
-                    pruneRow(c, threadId, policy.retention, protectedRuns.getOrElse(threadId, Set.empty))
-                      .map(_ => reclaimed)
-                  case None => Right(reclaimed)
+                    val runs = protectedRuns.getOrElse(threadId, Set.empty)
+                    pruneStep(c, threadId, policy.retention, runs, floor, RetentionSweep.ChunkRows)
+                  case None => Right(RetentionSweep.Step.Done)
               }
-            }
-            pruned.map(SweepPage(visited.size, _, RetentionSweep.next(page, policy.batchSize)))
           }
+          .map(v => SweepPage(v.examined, v.reclaimed, v.cursor(page, policy.batchSize)))
       }
     }
 
@@ -657,7 +838,115 @@ final class SqliteCheckpointer private (
     threadId: ThreadId,
     token: FencingToken,
     fence: Option[(ThreadId, FencingToken)]
-  ): Result[Unit] = writing("deleteThread") { c =>
+  ): Result[Unit] = writing("deleteThread")(c => deleting(c, threadId, token, fence))
+
+  // in the write transaction a submission also takes: an entry is enqueued before this, or after the delete (#3260)
+  override def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
+    writing("deleteThread") { c =>
+      val queued = query(
+        c,
+        "SELECT 1 FROM llm4s_checkpoint_queue_entries WHERE thread_id = ? AND state = 'open' LIMIT 1",
+        threadId.value
+      )(_ => ()).nonEmpty
+      if queued then Right(false) else deleting(c, threadId, token, None).map(_ => true)
+    }
+
+  override def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
+    reading("effectRecords") { c =>
+      Right(
+        query(
+          c,
+          "SELECT record_json FROM llm4s_checkpoint_effects WHERE thread_id = ? ORDER BY effect_key",
+          threadId.value
+        )(_.getString(1))
+      )
+    }.flatMap { rows =>
+      sequence(rows.map { json =>
+        decoding("effectRecords", "effect record")(ujson.read(json)).flatMap { parsed =>
+          EffectRecord.fromJson(parsed).left.map(e => undecodable("effectRecords", "effect record", e.message, None))
+        }
+      })
+    }
+
+  /** In one write transaction, fenced by the claim as a commit is: only the JSON of rows still stored changes (#3242). */
+  override def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
+    writing("rewrite") { c =>
+      val current = readRow(c, threadId)
+      val stored = query(
+        c,
+        "SELECT write_json FROM llm4s_checkpoint_pending_writes WHERE thread_id = ? ORDER BY position",
+        threadId.value
+      )(_.getString(1))
+      val misfit =
+        if !current.flatMap(_.claim).exists(_.token == token.value) then Some(stale(threadId, current, token))
+        else if rewrite.pendingWrites.isEmpty then None
+        else
+          decoding("rewrite", "pending write")(stored.map(upickle.default.read[PendingWrite](_))) match
+            case Left(error)   => Some(error)
+            case Right(writes) => rewrite.misfits(threadId, writes)
+      misfit.toLeft(()).map { _ =>
+        val latestId = current.flatMap(_.checkpointId)
+        rewrite.checkpoints.foreach { checkpoint =>
+          val json = ujson.write(Checkpoint.toJson(checkpoint), escapeUnicode = true)
+          update(
+            c,
+            "UPDATE llm4s_checkpoint_history SET checkpoint_json = ? WHERE thread_id = ? AND checkpoint_id = ?",
+            json,
+            threadId.value,
+            checkpoint.id
+          )
+          if latestId.contains(checkpoint.id) then
+            update(
+              c,
+              "UPDATE llm4s_checkpoint_threads SET checkpoint_json = ? WHERE thread_id = ? AND checkpoint_id = ?",
+              json,
+              threadId.value,
+              checkpoint.id
+            )
+        }
+        rewrite.pendingWrites.foreach { writes =>
+          val positions = query(
+            c,
+            "SELECT position FROM llm4s_checkpoint_pending_writes WHERE thread_id = ? ORDER BY position",
+            threadId.value
+          )(_.getLong(1))
+          positions.zip(writes).foreach { (position, write) =>
+            update(
+              c,
+              "UPDATE llm4s_checkpoint_pending_writes SET write_json = ? WHERE thread_id = ? AND position = ?",
+              upickle.default.write(write, escapeUnicode = true),
+              threadId.value,
+              position
+            )
+          }
+        }
+        rewrite.effects.foreach { record =>
+          update(
+            c,
+            "UPDATE llm4s_checkpoint_effects SET record_json = ? WHERE thread_id = ? AND effect_key = ?",
+            ujson.write(EffectRecord.toJson(record), escapeUnicode = true),
+            threadId.value,
+            record.key.value
+          )
+        }
+        rewrite.events.foreach { record =>
+          update(
+            c,
+            "UPDATE llm4s_checkpoint_events SET record_json = ? WHERE thread_id = ? AND seq = ?",
+            upickle.default.write(record, escapeUnicode = true),
+            threadId.value,
+            record.seq
+          )
+        }
+      }
+    }
+
+  private def deleting(
+    c: Connection,
+    threadId: ThreadId,
+    token: FencingToken,
+    fence: Option[(ThreadId, FencingToken)]
+  ): Result[Unit] =
     val current = readRow(c, threadId)
     val refused = Option
       .when(!current.flatMap(_.claim).exists(_.token == token.value))(stale(threadId, current, token))
@@ -700,7 +989,6 @@ final class SqliteCheckpointer private (
         )
         dropIfEmpty(c, threadId)
         Right(())
-  }
 
   /**
    * Closes the connection. Later calls return a `ProcessingError`; closing again does nothing. A claim this store
@@ -729,15 +1017,38 @@ final class SqliteCheckpointer private (
    * busy file, or a disk that stalls - must not hold every later call of the store with it.
    */
   private def guarded[A](operation: String, deadline: Long)(body: Connection => Result[A]): Result[A] =
-    if !lockBy(deadline) then Left(failure(operation, storeBusy(busyTimeout), None))
+    // a flag set before the call decides nothing (#3264): cleared for the call, set again on return
+    val flagged = Thread.interrupted()
+    val result  = guardedUnflagged(operation, deadline)(body)
+    if flagged then Thread.currentThread().interrupt()
+    result
+
+  private def guardedUnflagged[A](operation: String, deadline: Long)(body: Connection => Result[A]): Result[A] =
+    if !lockBy(deadline) then Left(unavailable(operation, storeBusy(busyTimeout)))
     else
       Using.resource(Unlock(lock)) { _ =>
-        if shut then Left(failure(operation, "the store is closed", None))
+        if shut then Left(GraphError.StoreClosed(s"SQLite file $path", s"sqlite-checkpointer.$operation"))
         else
-          Try(body(connection)).toEither.left
-            .map(e => failure(operation, Option(e.getMessage).getOrElse(e.getClass.getName), Some(e)))
-            .flatten
+          Try(body(connection)).toEither.left.map { e =>
+            val message = Option(e.getMessage).getOrElse(e.getClass.getName)
+            // an interrupt that ended the call - a wait between busy retries, say - is the caller's cancel, with the
+            // flag set again, never a store failure to retry (Codex, #3264); a transaction ended so is rolled back
+            if interruptedBy(e) || Thread.currentThread().isInterrupted then
+              Thread.currentThread().interrupt()
+              CancelledError(s"sqlite-checkpointer.$operation", Some(e))
+            // a file another process held for the whole busy timeout: retry later (#3264)
+            else if isBusy(e) then unavailable(operation, message)
+            else failure(operation, message, Some(e))
+          }.flatten
       }
+
+  /** Whether `e`, or a cause of it, is an interrupt's. */
+  private def interruptedBy(e: Throwable): Boolean =
+    Iterator.iterate(e)(_.getCause).takeWhile(_ != null).take(8).exists(_.isInstanceOf[InterruptedException])
+
+  /** A call that could not be answered now, changing nothing (#3264). */
+  private def unavailable(operation: String, detail: String): LLMError =
+    GraphError.StoreUnavailable(s"SQLite file $path", s"sqlite-checkpointer.$operation", detail)
 
   /**
    * Takes the store's lock, waiting at most until `deadline` (a `System.nanoTime` value); whether it was taken. As
@@ -773,11 +1084,25 @@ final class SqliteCheckpointer private (
    */
   private[sqlite] def writing[A](operation: String)(body: Connection => Result[A]): Result[A] =
     val deadline = System.nanoTime() + busyTimeout.toNanos
+    // the one interrupt rule of every store (#3264): a flag set before the call decides nothing, and is set again on
+    // return; an interrupt while the call waits for the gate cancels it
+    val flagged = Thread.interrupted()
+    val result  = writingUnflagged(operation, deadline)(body)
+    if flagged then Thread.currentThread().interrupt()
+    result
+
+  private def writingUnflagged[A](operation: String, deadline: Long)(body: Connection => Result[A]): Result[A] =
     guarded(operation, deadline) { c =>
       val written = CancelledError.catchInterrupt {
         gate.holding(math.max(0L, deadline - System.nanoTime()).nanos) {
           transaction(c, "BEGIN IMMEDIATE") { guard =>
-            val result = body(c)
+            // a file a newer build migrated since this store opened is written no more (#3090)
+            val found =
+              query(c, "SELECT MAX(version) FROM llm4s_checkpoint_schema")(_.getInt(1)).headOption.getOrElse(0)
+            val result =
+              if found > SqliteSchema.Current then
+                Left(GraphError.UnsupportedStoreSchema(s"SQLite file $path", found, SqliteSchema.Current))
+              else body(c)
             if result.isRight then
               execute(c, "COMMIT")
               guard.committed = true
@@ -787,7 +1112,7 @@ final class SqliteCheckpointer private (
       }
       written match
         case Right(Some(result)) => result
-        case Right(None)         => Left(failure(operation, gateTimedOut(busyTimeout), None))
+        case Right(None)         => Left(unavailable(operation, gateTimedOut(busyTimeout)))
         case Left(interrupted) =>
           Thread.currentThread().interrupt()
           Left(CancelledError(s"sqlite-checkpointer.$operation", Some(interrupted)))
@@ -849,6 +1174,7 @@ object SqliteCheckpointer:
     given ErrorContext = ErrorContext(path)
     Try {
       Class.forName("org.sqlite.JDBC")
+      PrivateSqliteFile.prepare(path)
       connect(jdbcUrl(path))
     }.toEither.left.map(e => failure("open", Option(e.getMessage).getOrElse(e.getClass.getName), Some(e))).flatMap {
       connection =>
@@ -865,7 +1191,12 @@ object SqliteCheckpointer:
                 .holding(math.max(deadline - System.nanoTime(), 0L).nanos) {
                   retryingBusy(deadline, onBusy) {
                     transaction(connection, "BEGIN IMMEDIATE") { guard =>
-                      val migrated = SqliteSchema.migrate(connection)
+                      // a file a newer build migrated is refused as the PostgreSQL store refuses its schema (#3101)
+                      val found = SqliteSchema.version(connection)
+                      val migrated: Either[LLMError, Int] =
+                        if found > SqliteSchema.Current then
+                          Left(GraphError.UnsupportedStoreSchema(s"SQLite file $path", found, SqliteSchema.Current))
+                        else SqliteSchema.migrate(connection).left.map(problem => failure("open", problem, None))
                       if migrated.isRight then
                         execute(connection, "COMMIT")
                         guard.committed = true
@@ -873,10 +1204,10 @@ object SqliteCheckpointer:
                     }
                   }
                 }
-                .getOrElse(Left(gateTimedOut(config.busyTimeout)))
+                .getOrElse(Left(failure("open", gateTimedOut(config.busyTimeout), None)))
             }.toEither.left
               .map(e => failure("open", Option(e.getMessage).getOrElse(e.getClass.getName), Some(e)))
-              .flatMap(_.left.map(problem => failure("open", problem, None)))
+              .flatMap(identity)
           }
           .map(_ => new SqliteCheckpointer(path, clock, connection, config.busyTimeout, gate))
         // a connection that is not handed out must not leak: an open handle keeps the file locked
@@ -917,6 +1248,10 @@ object SqliteCheckpointer:
     }
     require(mode.equalsIgnoreCase("wal"), s"the database's journal could not be switched to WAL (it is '$mode')")
     execute(connection, "PRAGMA synchronous = FULL")
+    // on macOS fsync leaves the commit in the disk's cache, so a power loss can still lose it; F_FULLFSYNC flushes it.
+    // SQLite ignores both elsewhere (#3101)
+    execute(connection, "PRAGMA fullfsync = ON")
+    execute(connection, "PRAGMA checkpoint_fullfsync = ON")
 
   private def storeBusy(busyTimeout: FiniteDuration): String =
     s"the store was busy: its earlier calls held its connection for the whole busy timeout ($busyTimeout)"
@@ -972,10 +1307,16 @@ object SqliteCheckpointer:
   ): LLMError =
     ProcessingError(s"sqlite-checkpointer.$operation", s"$message (${context.path})", cause)
 
-  private def undecodable(operation: String, what: String, problem: String, cause: Option[Throwable])(using
-    ErrorContext
+  private def undecodable(
+    operation: String,
+    what: String,
+    problem: String,
+    @scala.annotation.unused cause: Option[Throwable]
+  )(using
+    context: ErrorContext
   ): LLMError =
-    failure(operation, s"a stored $what does not decode: $problem", cause)
+    // a row that does not decode is not a failure to retry (#3264)
+    GraphError.StoreCorrupt(s"SQLite file ${context.path}", s"sqlite-checkpointer.$operation", what, problem)
 
   /** `body`, decoding stored rows; a row that does not decode is a `ProcessingError` naming the operation and file. */
   private[sqlite] def decoding[A](operation: String, what: String)(body: => A)(using ErrorContext): Result[A] =
@@ -1068,6 +1409,10 @@ object SqliteCheckpointer:
   private[sqlite] def epochNanos(at: Instant): Long =
     Math.addExact(Math.multiplyExact(at.getEpochSecond, 1000000000L), at.getNano.toLong)
 
+  /** [[epochNanos]], clamped to what a `Long` of nanoseconds holds: for a bound, never a stored time. */
+  private[sqlite] def clampedNanos(at: Instant): Long =
+    scala.util.Try(epochNanos(at)).getOrElse(if at.isBefore(Instant.EPOCH) then Long.MinValue else Long.MaxValue)
+
   private[sqlite] def fromEpochNanos(nanos: Long): Instant =
     Instant.ofEpochSecond(Math.floorDiv(nanos, 1000000000L), Math.floorMod(nanos, 1000000000L))
 
@@ -1087,17 +1432,19 @@ object SqliteCheckpointer:
     update(
       c,
       "UPDATE llm4s_checkpoint_threads SET metadata_json = ?, updated_nanos = ? WHERE thread_id = ?",
-      Option.unless(metadata.isEmpty)(ujson.write(metadata.toJson)),
+      Option.unless(metadata.isEmpty)(ujson.write(metadata.toJson, escapeUnicode = true)),
       epochNanos(at),
       threadId.value
     )
 
   /** The statement and parameters of a page of `query`, its claims judged at `now`. */
   private[sqlite] def threadsStatement(query: ThreadQuery, now: Instant): (String, Vector[Any]) =
-    registryStatement(query.tenantId, newestFirst = true, query.after, query.limit, now) { where =>
+    registryStatement(query.tenantId, newestFirst = !query.oldestFirst, query.after, query.limit, now) { where =>
       query.status.foreach(statusFilter(where, _, now))
       query.agent.foreach(agent => where.add("graph_id = ?", agent))
-      query.updatedSince.foreach(since => where.add("updated_nanos >= ?", epochNanos(since)))
+      // an instant past what epoch nanoseconds hold (Instant.MIN or MAX) is clamped, never thrown (#3264)
+      query.updatedSince.foreach(since => where.add("updated_nanos >= ?", clampedNanos(since)))
+      query.updatedBefore.foreach(before => where.add("updated_nanos < ?", clampedNanos(before)))
       query.metadata.entries.toVector.sortBy(_._1).foreach { (key, value) =>
         where.add(
           "thread_id IN (SELECT thread_id FROM llm4s_checkpoint_thread_metadata WHERE key = ? AND value = ?)",
@@ -1289,7 +1636,9 @@ object SqliteCheckpointer:
     if current != parent || fresh then
       // one past the file's highest place: a tombstone keeps its place, so places only grow while children are kept
       val order = parent.map { _ =>
-        query(c, "SELECT COALESCE(MAX(child_order), 0) + 1 FROM llm4s_checkpoint_threads")(_.getLong(1)).head
+        // from the file's counter (schema 12), never a scan of every thread (#3101)
+        update(c, "UPDATE llm4s_checkpoint_meta SET value = value + 1 WHERE key = 'last_child'")
+        query(c, "SELECT value FROM llm4s_checkpoint_meta WHERE key = 'last_child'")(_.getLong(1)).head
       }
       update(
         c,
@@ -1317,7 +1666,13 @@ object SqliteCheckpointer:
         )
       ) { insert =>
         writes.zipWithIndex.foreach { (write, i) =>
-          bind(insert, threadId.value, first + i, write.checkpointId, upickle.default.write(write))
+          bind(
+            insert,
+            threadId.value,
+            first + i,
+            write.checkpointId,
+            upickle.default.write(write, escapeUnicode = true)
+          )
           insert.executeUpdate(): Unit
         }
       }

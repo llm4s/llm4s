@@ -7,7 +7,9 @@ import scala.collection.mutable.ListBuffer
  *
  * Only the following schema keywords are recognised; all others are silently ignored:
  *  - `type`       — checks the JSON type of the value (`object`, `array`, `string`,
- *                   `number`, `boolean`, `null`); unknown type strings are skipped
+ *                   `number`, `integer`, `boolean`, `null`), or any of an array of them; unknown
+ *                   type strings are skipped
+ *  - `items`      — when the value is a JSON array, validates each element against it
  *  - `required`   — when the value is a JSON object, verifies that each named key is present
  *  - `properties` — when the value is a JSON object, recursively validates each listed
  *                   property against its sub-schema
@@ -18,7 +20,7 @@ import scala.collection.mutable.ListBuffer
  */
 object JsonSchemaValidator {
 
-  private val SupportedTypes = Set("object", "array", "string", "number", "boolean", "null")
+  private val SupportedTypes = Set("object", "array", "string", "number", "integer", "boolean", "null")
 
   /**
    * Validates `value` against `schema`, collecting all errors before returning.
@@ -44,7 +46,19 @@ object JsonSchemaValidator {
       checkType(value, schemaObj, errors, path)
       checkRequired(value, schemaObj, errors, path)
       checkProperties(value, schemaObj, errors, path)
+      checkItems(value, schemaObj, errors, path)
     }
+
+  private def checkItems(
+    value: ujson.Value,
+    schemaObj: ujson.Obj,
+    errors: ListBuffer[String],
+    path: String
+  ): Unit =
+    for {
+      arr        <- value.arrOpt
+      itemSchema <- schemaObj.value.get("items")
+    } arr.zipWithIndex.foreach { case (element, i) => validateInternal(element, itemSchema, errors, s"$path[$i]") }
 
   private def checkType(
     value: ujson.Value,
@@ -53,11 +67,13 @@ object JsonSchemaValidator {
     path: String
   ): Unit =
     schemaObj.value.get("type").foreach { typeValue =>
-      typeValue.strOpt.foreach { typeName =>
-        if (SupportedTypes.contains(typeName) && !typeMatches(value, typeName)) {
-          val pathStr = if (path.isEmpty) "" else s"$path: "
-          errors += s"${pathStr}Expected type '$typeName' but got '${jsonTypeName(value)}'"
-        }
+      // a type name, or an array of them that the value must match one of (#3020)
+      val names =
+        typeValue.strOpt.map(Seq(_)).getOrElse(typeValue.arrOpt.map(_.value.flatMap(_.strOpt).toSeq).getOrElse(Nil))
+      val known = names.filter(SupportedTypes.contains)
+      if (known.nonEmpty && !known.exists(typeMatches(value, _))) {
+        val pathStr = if (path.isEmpty) "" else s"$path: "
+        errors += s"${pathStr}Expected type '${known.mkString("' or '")}' but got '${jsonTypeName(value)}'"
       }
     }
 
@@ -107,6 +123,7 @@ object JsonSchemaValidator {
       case "array"   => value match { case _: ujson.Arr => true; case _ => false }
       case "string"  => value match { case _: ujson.Str => true; case _ => false }
       case "number"  => value match { case _: ujson.Num => true; case _ => false }
+      case "integer" => value match { case ujson.Num(n) => n.isWhole; case _ => false }
       case "boolean" => value match { case _: ujson.Bool => true; case _ => false }
       case "null"    => value.isNull
       case _         => true

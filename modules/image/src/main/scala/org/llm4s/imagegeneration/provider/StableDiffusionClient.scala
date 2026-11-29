@@ -101,7 +101,9 @@ class StableDiffusionClient(config: StableDiffusionConfig, httpClient: HttpClien
     options: ImageGenerationOptions = ImageGenerationOptions()
   ): Either[LLMError, Seq[GeneratedImage]] =
     for {
-      _        <- Right(logger.info(s"Generating $count image(s) with prompt: $prompt"))
+      _        <- StableDiffusionClient.validatePrompt(prompt)
+      _        <- StableDiffusionClient.validateCount(count)
+      _        <- Right(logger.debug(s"Generating $count image(s) with prompt: ${prompt.take(100)}"))
       payload  <- Right(buildPayload(prompt, count, options))
       response <- makeHttpRequest(payload)
       result   <- parseResponse(response, prompt, options)
@@ -163,6 +165,8 @@ class StableDiffusionClient(config: StableDiffusionConfig, httpClient: HttpClien
     }
 
     for {
+      _                 <- StableDiffusionClient.validatePrompt(prompt)
+      _                 <- StableDiffusionClient.validateCount(options.n)
       opts              <- providerOptions
       denoisingStrength <- validateDenoisingStrength(opts.denoisingStrength)
       sourceImage       <- ImageEditValidationUtils.readImageFile(imagePath, "source image")
@@ -196,18 +200,18 @@ class StableDiffusionClient(config: StableDiffusionConfig, httpClient: HttpClien
         seed = genOptions.seed.getOrElse(-1L),
         sampler_name = genOptions.samplerName.getOrElse("Euler a")
       )
-      response <- makeImg2ImgRequest(payload)
+      response <- makeImg2ImgRequest(StableDiffusionClient.withSize(writeJs(payload), genOptions.size))
       result   <- parseResponse(response, prompt, genOptions)
     } yield result
   }
 
   private def makeImg2ImgRequest(
-    payload: StableDiffusionImg2ImgPayload
-  ): Either[LLMError, HttpResponse] = {
+    payload: ujson.Value
+  ): Either[LLMError, HttpResponse] = config.currentApiKey().flatMap { apiKey =>
     val url = s"${config.baseUrl}/sdapi/v1/img2img"
     val headers = Map(
       "Content-Type" -> "application/json"
-    ) ++ config.apiKey.map(key => "Authorization" -> s"Bearer ${key.reveal}").toMap
+    ) ++ StableDiffusionClient.authHeader(apiKey)
 
     logger.debug(s"Making img2img request to: $url")
     // logger.debug(s"Payload: ${write(payload, indent = 2)}") // Too large to log with base64 images
@@ -224,10 +228,10 @@ class StableDiffusionClient(config: StableDiffusionConfig, httpClient: HttpClien
       .map(e => ImageErrors.fromThrowable(e, "stable-diffusion.request")(ImageUnknownError.apply))
   }
 
-  override def health(): Either[LLMError, ServiceStatus] = {
+  override def health(): Either[LLMError, ServiceStatus] = config.currentApiKey().flatMap { apiKey =>
     val url = s"${config.baseUrl}/sdapi/v1/options"
     httpClient
-      .get(url, Map.empty, 5.seconds)
+      .get(url, StableDiffusionClient.authHeader(apiKey), 5.seconds)
       .toEither
       .left
       .map(e =>
@@ -259,29 +263,29 @@ class StableDiffusionClient(config: StableDiffusionConfig, httpClient: HttpClien
       seed = options.seed.getOrElse(-1L),
       sampler_name = options.samplerName.getOrElse("Euler a")
     )
-    writeJs(payload)
+    StableDiffusionClient.withSize(writeJs(payload), options.size)
   }
 
-  private def makeHttpRequest(payload: ujson.Value): Either[LLMError, HttpResponse] = {
-    val url = s"${config.baseUrl}/sdapi/v1/txt2img"
-    val headers = Map(
-      "Content-Type" -> "application/json"
-    ) ++ config.apiKey.map(key => "Authorization" -> s"Bearer ${key.reveal}").toMap
+  private def makeHttpRequest(payload: ujson.Value): Either[LLMError, HttpResponse] =
+    config.currentApiKey().flatMap { apiKey =>
+      val url = s"${config.baseUrl}/sdapi/v1/txt2img"
+      val headers = Map(
+        "Content-Type" -> "application/json"
+      ) ++ StableDiffusionClient.authHeader(apiKey)
 
-    logger.debug(s"Making request to: $url")
-    logger.debug(s"Payload: ${write(payload, indent = 2)}")
+      logger.debug(s"Making request to: $url")
 
-    httpClient
-      .post(
-        url = url,
-        headers = headers,
-        data = write(payload),
-        timeout = config.timeout
-      )
-      .toEither
-      .left
-      .map(e => ImageErrors.fromThrowable(e, "stable-diffusion.request")(ImageUnknownError.apply))
-  }
+      httpClient
+        .post(
+          url = url,
+          headers = headers,
+          data = write(payload),
+          timeout = config.timeout
+        )
+        .toEither
+        .left
+        .map(e => ImageErrors.fromThrowable(e, "stable-diffusion.request")(ImageUnknownError.apply))
+    }
 
   private def parseResponse(
     response: HttpResponse,
@@ -302,25 +306,85 @@ class StableDiffusionClient(config: StableDiffusionConfig, httpClient: HttpClien
 
     Try {
       val responseJson = read[ujson.Value](response.body)
-      val images       = responseJson("images").arr
-      images
+      val images       = responseJson("images").arr.toSeq
+      (images, StableDiffusionClient.seedsFromInfo(responseJson.obj.get("info")))
     }.toEither.left
       .map(e => ImageErrors.fromThrowable(e, "stable-diffusion.request")(ImageUnknownError.apply))
-      .flatMap { images =>
+      .flatMap { case (images, seeds) =>
         if (images.isEmpty) Left(ImageValidationError("No images returned from the API"))
         else {
-          val generatedImages = images.map { imageData =>
+          val generatedImages = images.zipWithIndex.map { case (imageData, i) =>
+            val sniffed = ImageBytes.sniffBase64(imageData.str)
             GeneratedImage(
               data = imageData.str,
-              format = options.format,
-              size = options.size,
+              format = sniffed.format.getOrElse(options.format),
+              size = sniffed.size.getOrElse(options.size),
               prompt = prompt,
-              seed = options.seed
+              // The seed A1111 used, from its `info`; a requested seed only when it does not say and there is one image.
+              seed = seeds.lift(i).orElse(if (images.size == 1) options.seed.filter(_ >= 0) else None)
             )
-          }.toSeq
+          }
           logger.info(s"Successfully generated ${generatedImages.length} image(s)")
           Right(generatedImages)
         }
       }
   }
+}
+
+private[imagegeneration] object StableDiffusionClient {
+
+  /** A1111 sets no limit; this matches the other clients' upper bound. */
+  val MaxCount = 10
+
+  def validatePrompt(prompt: String): Either[LLMError, String] =
+    Either.cond(prompt.trim.nonEmpty, prompt, ImageValidationError("Prompt cannot be empty"))
+
+  def validateCount(count: Int): Either[LLMError, Int] =
+    Either.cond(
+      count >= 1 && count <= MaxCount,
+      count,
+      ImageValidationError(s"Count must be between 1 and $MaxCount for Stable Diffusion")
+    )
+
+  /**
+   * The `Authorization` header for `apiKey`: A1111's `--api-auth user:pass` takes HTTP Basic, so a key with a `:` is
+   * sent as Basic credentials; any other key as a Bearer token, for a proxy in front of the server that checks one.
+   */
+  def authHeader(apiKey: Option[org.llm4s.security.Secret]): Map[String, String] =
+    apiKey.map(_.reveal).filter(_.nonEmpty).fold(Map.empty[String, String]) { key =>
+      if (key.contains(':'))
+        Map(
+          "Authorization" -> s"Basic ${Base64.getEncoder.encodeToString(key.getBytes(java.nio.charset.StandardCharsets.UTF_8))}"
+        )
+      else Map("Authorization" -> s"Bearer $key")
+    }
+
+  /** `payload` without `width` and `height` for `ImageSize.Auto`, so the server uses its model's default size. */
+  def withSize(payload: ujson.Value, size: ImageSize): ujson.Value = {
+    if (size == ImageSize.Auto) {
+      payload.obj.remove("width")
+      payload.obj.remove("height")
+    }
+    payload
+  }
+
+  /**
+   * The seed of each image, from A1111's `info` (a JSON string): `all_seeds`, else `seed` for one image. Empty when
+   * `info` is missing or unreadable.
+   */
+  def seedsFromInfo(info: Option[ujson.Value]): Seq[Long] =
+    info
+      .flatMap(_.strOpt)
+      .flatMap(text => Try(ujson.read(text)).toOption)
+      .flatMap(_.objOpt)
+      .map { obj =>
+        obj
+          .get("all_seeds")
+          .flatMap(_.arrOpt)
+          .map(_.toSeq.flatMap(_.numOpt).map(_.toLong))
+          .filter(_.nonEmpty)
+          .orElse(obj.get("seed").flatMap(_.numOpt).map(s => Seq(s.toLong)))
+          .getOrElse(Seq.empty)
+      }
+      .getOrElse(Seq.empty)
 }

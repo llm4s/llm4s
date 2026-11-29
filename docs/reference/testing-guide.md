@@ -228,8 +228,9 @@ platform, so running these tests on Windows and under coverage instrumentation m
 cost - most of each CI test job's time - without adding a signal. `sbt testPerformance` runs only
 the tagged tests, in the modules that have them (`performanceTestProjects` in `build.sbt`: core and agent;
 `scripts/check-performance-tests.sh` fails Quick Checks when a test elsewhere uses the tag); CI runs it in the ubuntu-only `Performance tests` job, in parallel with
-the other test jobs, on a pull request that changes core, agent or the build (`scripts/ci-changes.sh`) and in CI's nightly
-run on main.
+the other test jobs, on a pull request whose change reaches core's or agent's tests, or that changes the build
+(`scripts/ci-changes.sh`), and in CI's nightly run on main. `sbt "testPerformanceOnly agent"` runs only the named
+projects' tagged tests, as that job does for the ones a pull request reaches.
 `sbt "core/testOnly *RedactionShapesSpec"` runs a whole suite, tagged tests included: the
 exclusion applies to `test`, not to a suite named explicitly.
 
@@ -257,6 +258,12 @@ line endings written to a file; temporary files; the user's home and the environ
   (`"agent" -> Seq("org.llm4s.assistant.*")`). `sbt testPlatform` fails when a name matches no suite,
   so a renamed suite cannot drop out silently.
 
+`sbt "testPlatform rag core"` runs only the named projects' entries. On a pull request the Windows job
+passes the listed projects that its platform-sensitive files (a whole module's files, a listed
+source, a named suite) reach in the project graph, so a rag change runs rag's suites and those of
+the listed projects that depend on rag, not the workspace's, speech's or image's. The nightly run
+and a build-file change run every entry.
+
 **The rule:** a test of platform-sensitive behaviour must run on Windows - put it in a whole module,
 or add its suite to `suites`. `scripts/check-platform-tests.sh`, in Quick Checks, enforces it for
 code: a main source that calls a platform-sensitive API (`ProcessBuilder`, `File.separator`,
@@ -283,7 +290,7 @@ to say which tier does run it.
 | `@Local` | nothing external | `sbt test` | every PR |
 | `@Docker` | Postgres/pgvector, Qdrant or Neo4j | `sbt testIntegration` | every PR (service containers) |
 | `@Workspace` | Docker + a built `workspace-runner` image | `sbt testWorkspace` | pushes to `main`, PRs that change the workspace, and manual `workflow_dispatch` with `tier=workspace` |
-| `@McpReference` | the MCP reference server at `MCP_SERVER_URL` | `sbt testMcpReference` | pushes to `main` and manual `workflow_dispatch` with `tier=mcp-reference` (a container started in a CI step) |
+| `@McpReference` | the MCP reference server at `MCP_SERVER_URL` | `sbt testMcpReference` | pushes to `main`, pull requests that change what it exercises, and manual `workflow_dispatch` with `tier=mcp-reference` (a container started in a CI step) |
 | `@Ollama` | a local Ollama with `qwen2.5:0.5b` pulled | `sbt testOllama` | pushes to `main` and manual `workflow_dispatch` with `tier=ollama` (the `ollama/ollama` image as a service container) |
 | `@Cloud` | live provider API keys (real money) | `sbt testSmoke` | manual `workflow_dispatch` with `tier=cloud-smoke` |
 
@@ -296,7 +303,7 @@ class PgVectorStoreSpec extends AnyWordSpec with Matchers {
 
 Tiers are tags rather than name patterns in a `testOnly` argument because a name pattern
 fails silently: a suite matching no pattern is run by nothing and reports nothing. `sbt
-it/itTierCheck` - part of Quick Checks in CI - fails the build when a suite declares no tier
+it/itTierCheck` - run in CI before `modules/it`'s tests, in `Test (other modules)` and every tier - fails the build when a suite declares no tier
 or more than one.
 
 ### Skipping is a local convenience, not a CI outcome
@@ -346,8 +353,11 @@ sbt testIntegration
 The `@McpReference` tier runs the MCP client against the official MCP reference server
 (`@modelcontextprotocol/server-everything`, pinned with its whole dependency tree in
 `modules/it/mcp-reference-server/`). Starting it pulls the `node` image from Docker Hub and the
-server from npm, so CI runs this tier on pushes to `main` and on manual `workflow_dispatch`
-(`gh workflow run ci.yml --ref <branch> -f tier=mcp-reference`) rather than on every PR, where an outage of either service would fail unrelated changes:
+server from npm, so CI runs this tier on pushes to `main`, on manual `workflow_dispatch`
+(`gh workflow run ci.yml --ref <branch> -f tier=mcp-reference`) and on the pull requests that change what it exercises
+(`modules/mcp` main sources, the agent's tool-schema checks in `org.llm4s.agent.graph.tool`, the suite and the pinned
+server; `MCP_REFERENCE` in `scripts/ci-changes.sh`), rather than on every PR, where an outage of either service would
+fail unrelated changes:
 
 ```bash
 docker run -d -p 3001:3001 -v "$PWD/modules/it/mcp-reference-server:/src:ro" \
@@ -386,8 +396,14 @@ request the `Changes` job (`scripts/ci-changes.sh`, which lists the paths behind
 cannot affect: the coverage legs and `Test (other modules)` need a change to code (anything but docs/, the top-level
 markdown, other workflows and scripts/), `Test (Windows)` a change to what `PlatformTests` runs, `Integration Tests`
 a change to modules/it or a module its `@Docker` suites reach, the consumer and Spring jobs a change to the Java,
-Kotlin, Spring or Quarkus modules or what they build on, and `Performance tests` a change to core, agent or media. A
-change to a build file (build.sbt, project/, ci.yml, ...) runs everything. A docs-only change runs Quick Checks,
+Kotlin, Spring or Quarkus modules or what they build on, and `Performance tests` a change to core, agent or media.
+Each coverage leg then tests only the modules the change reaches over the project graph (`.github/ci-graph.json`,
+`sbt generateCiGraph`): a module whose main code changed and everything that depends on it, a module whose tests
+changed and those whose tests depend on its tests (`test->test`), and a leg with none is left out; the `Changes` log
+says why each module was selected. A merge group selects the same way, by its diff against main. A change to a build
+file (build.sbt, project/, ci.yml, ...), a path in no module, or the `ci:full` label on the pull request (add it, then
+push) runs everything, as do a push to main, the nightly run, a manual run and a release. A change with docs and only
+some modules selected also runs `Docs tests`. A docs-only change runs Quick Checks,
 `ScalaDoc` and `Docs tests`: the suites that read docs/, which carry the class annotation `@org.llm4s.tags.DocsSpec`
 and run with `sbt testDocs`. A suite that reads docs/ must carry it: `scripts/check-docs-tests.sh` (Quick Checks) fails
 otherwise, and a module with tagged suites joins `docsTestProjects` in build.sbt.

@@ -137,7 +137,7 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
         Right(collectionMap.values.filter(c => pattern.matches(c.path)).toSeq)
 
       def findAccessible(auth: UserAuthorization, pattern: CollectionPattern): Result[Seq[Collection]] =
-        Right(collectionMap.values.filter(c => pattern.matches(c.path) && c.canQuery(auth)).toSeq)
+        Right(collectionMap.values.filter(c => pattern.matches(c.path) && permits(c, auth)).toSeq)
 
       def updatePermissions(path: CollectionPath, queryableBy: Set[PrincipalId]): Result[Collection] =
         collectionMap.get(path) match {
@@ -165,7 +165,7 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
         Right(collectionMap.get(path).map(_.queryableBy).getOrElse(Set.empty))
 
       def canQuery(path: CollectionPath, auth: UserAuthorization): Result[Boolean] =
-        Right(collectionMap.get(path).exists(_.canQuery(auth)))
+        Right(collectionMap.get(path).exists(permits(_, auth)))
 
       def listChildren(parentPath: CollectionPath): Result[Seq[Collection]] =
         Right(collectionMap.values.filter(_.parentPath.contains(parentPath)).toSeq)
@@ -186,9 +186,21 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
         }
     }
 
+    /** The collection's effective access over the ancestors this fake holds. */
+    private def permits(c: Collection, auth: UserAuthorization): Boolean = {
+      val chain = Iterator
+        .iterate(Option(c.path))(_.flatMap(_.parent))
+        .takeWhile(_.isDefined)
+        .flatten
+        .flatMap(collectionMap.get)
+        .toList
+        .reverse
+      EffectiveAccess.of(chain).permits(auth)
+    }
+
     private def accessibleChunks(auth: UserAuthorization, collectionPattern: CollectionPattern) = {
       val accessibleCollIds = collectionMap.values
-        .filter(c => collectionPattern.matches(c.path) && c.canQuery(auth))
+        .filter(c => collectionPattern.matches(c.path) && permits(c, auth))
         .map(_.id)
         .toSet
 
@@ -203,6 +215,8 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
       s"coll-$collId-$docId-chunk-${chunk.chunkIndex}"
 
     var keywordQueries: Int = 0
+    // the additionalFilter of every query and keywordQuery, in order
+    val filtersSeen = scala.collection.mutable.ListBuffer.empty[Option[MetadataFilter]]
 
     def query(
       auth: UserAuthorization,
@@ -211,6 +225,7 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
       topK: Int,
       additionalFilter: Option[MetadataFilter]
     ): Result[Seq[ScoredRecord]] =
+      filtersSeen += additionalFilter
       Right(
         accessibleChunks(auth, collectionPattern)
           .take(topK)
@@ -237,6 +252,7 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
       additionalFilter: Option[MetadataFilter]
     ): Result[Seq[KeywordSearchResult]] = {
       keywordQueries += 1
+      filtersSeen += additionalFilter
       if (!keywordSupported) super.keywordQuery(auth, collectionPattern, queryText, topK, additionalFilter)
       else {
         val words = queryText.toLowerCase.split("\\W+").filter(_.nonEmpty).toSet
@@ -627,7 +643,8 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
       isPlainIngestRefusal(rag.ingest("does-not-matter.txt")) shouldBe true
 
       rag.chunkCount shouldBe 0
-      rag.stats.map(_.vectorCount) shouldBe Right(0L)
+      // the shared table's totals are not for a permissioned RAG (#3014)
+      rag.stats.isLeft shouldBe true
     } finally rag.close()
   }
 
@@ -701,6 +718,40 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
     index.query(UserAuthorization.Admin, CollectionPattern.All, Array(0.1f)).map(_.size) shouldBe Right(1)
   }
 
+  "SearchIndex.moveDocument" should "by default ingest into the collection and delete the document everywhere else (#2988)" in {
+    val index = new MockSearchIndex()
+    val a     = CollectionPath.unsafe("a")
+    val b     = CollectionPath.unsafe("b")
+    index.collections.create(CollectionConfig.publicLeaf(a))
+    index.collections.create(CollectionConfig.restrictedLeaf(b, Set(PrincipalId.user(1))))
+    val chunk = ChunkWithEmbedding("x", Array(0.1f), 0)
+    index.ingest(a, "doc-1", Seq(chunk))
+    index.ingest(a, "doc-2", Seq(chunk))
+
+    index.moveDocument(b, "doc-1", Seq(chunk)).map(_.size) shouldBe Right(1)
+
+    index.query(UserAuthorization.Admin, CollectionPattern.Exact(a), Array(0.1f)).map(_.size) shouldBe Right(1)
+    index.query(UserAuthorization.Admin, CollectionPattern.Exact(b), Array(0.1f)).map(_.size) shouldBe Right(1)
+  }
+
+  "RAG.moveWithPermissions" should "move the document, where ingestWithPermissions keeps the old copy" in {
+    val index = new MockSearchIndex()
+    val a     = CollectionPath.unsafe("a")
+    val b     = CollectionPath.unsafe("b")
+    index.collections.create(CollectionConfig.publicLeaf(a))
+    index.collections.create(CollectionConfig.publicLeaf(b))
+    val rag = permissionRag(index)
+
+    rag.ingestWithPermissions(a, "doc-1", "Some text.") shouldBe Right(1)
+    rag.ingestWithPermissions(b, "doc-1", "Some text.") shouldBe Right(1)
+    index.query(UserAuthorization.Admin, CollectionPattern.Exact(a), Array(0.1f, 0.2f, 0.3f)).map(_.size) shouldBe
+      Right(1)
+
+    rag.moveWithPermissions(b, "doc-1", "Some text.") shouldBe Right(1)
+    index.query(UserAuthorization.Admin, CollectionPattern.Exact(a), Array(0.1f, 0.2f, 0.3f)).map(_.size) shouldBe
+      Right(0)
+  }
+
   // ==========================================================================
   // Fusion, keyword search and reranking in permission queries (#2716)
   // ==========================================================================
@@ -720,6 +771,67 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
     index.collections.create(CollectionConfig.publicLeaf(path))
     index.ingest(path, "apple", Seq(ChunkWithEmbedding("An apple a day.", Array(0.1f, 0.2f, 0.3f), 0)))
     index.ingest(path, "banana", Seq(ChunkWithEmbedding("A ripe banana.", Array(0.3f, 0.2f, 0.1f), 0)))
+  }
+
+  "RAG.queryWithPermissions with RAGQueryOptions" should
+    "pass the metadata filter to both of the index's searches as additionalFilter (#3022)" in {
+      val index = new MockSearchIndex()
+      twoDocuments(index)
+      val rag    = permissionRag(index)
+      val filter = MetadataFilter.Equals("lang", "en")
+      try {
+        rag.queryWithPermissions(
+          UserAuthorization.Admin,
+          CollectionPattern.All,
+          "banana",
+          RAGQueryOptions().withFilter(filter)
+        ) shouldBe a[Right[?, ?]]
+        index.filtersSeen.toList shouldBe List(Some(filter), Some(filter))
+      } finally rag.close()
+    }
+
+  it should "drop the candidates below the minimum vector score, and answer without the model when none is left" in {
+    var modelCalls = 0
+    val llm = new LLMClient {
+      def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] = {
+        modelCalls += 1
+        Left(org.llm4s.error.ProcessingError("test", "the model must not be called"))
+      }
+      def streamComplete(conversation: Conversation, options: CompletionOptions)(
+        onChunk: StreamedChunk => Unit
+      ): Result[Completion] = complete(conversation, options)
+      def contextWindow: Int     = 4096
+      def reserveCompletion: Int = 512
+    }
+    // The mock scores its vector results 1.0, 0.9, ... in order
+    val index = new MockSearchIndex()
+    twoDocuments(index)
+    val rag   = permissionRag(index, _.vectorOnly.withLLM(llm))
+    val empty = permissionRag(new MockSearchIndex(), _.vectorOnly.withLLM(llm))
+    try {
+      rag
+        .queryWithPermissions(
+          UserAuthorization.Admin,
+          CollectionPattern.All,
+          "fruit",
+          RAGQueryOptions().withMinScore(0.95)
+        )
+        .map(_.map(_.vectorScore)) shouldBe Right(Seq(Some(1.0)))
+
+      val answer = empty
+        .queryWithPermissionsAndAnswer(
+          UserAuthorization.Admin,
+          CollectionPattern.All,
+          "fruit",
+          RAGQueryOptions().withNoContextAnswer("nothing relevant")
+        )
+        .fold(e => fail(e.message), identity)
+      (answer.answer, answer.contexts, answer.usage) shouldBe (("nothing relevant", Seq.empty, None))
+      modelCalls shouldBe 0
+    } finally {
+      rag.close()
+      empty.close()
+    }
   }
 
   "RAG.queryWithPermissions" should "fuse vector and keyword results under the default RRF strategy" in {
@@ -900,24 +1012,48 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
     } finally rag.close()
   }
 
-  it should "be refused by GraphRAG's Hybrid mode, whose vector half is a plain search" in {
-    val index = new MockSearchIndex()
+  /** A restricted RAG with a graph store holding one node, and a model that counts its calls. */
+  private def restrictedGraphRag(): (RAG, java.util.concurrent.atomic.AtomicInteger) = {
+    val calls = new java.util.concurrent.atomic.AtomicInteger()
+    val llm = new MockLLMClient {
+      override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] = {
+        calls.incrementAndGet()
+        super.complete(conversation, options)
+      }
+    }
+    val graph = new org.llm4s.knowledgegraph.storage.InMemoryGraphStore()
+    graph.upsertNode(org.llm4s.knowledgegraph.Node("secret", "Project", Map("name" -> ujson.Str("Merger"))))
     val rag = RAG
       .buildWithClient(
-        RAGConfig.default
-          .withSearchIndex(index)
-          .withLLM(new MockLLMClient())
-          .withGraphStore(new org.llm4s.knowledgegraph.storage.InMemoryGraphStore()),
+        RAGConfig.default.withSearchIndex(new MockSearchIndex()).withLLM(llm).withGraphStore(graph),
         EmbeddingClient(new MockEmbeddingProvider())
       )
       .toOption
       .get
-    try
-      isPlainQueryRefusal(
-        rag.queryWithGraphRAGMode("merger", org.llm4s.knowledgegraph.graphrag.GraphRAGMode.Hybrid),
-        "queryWithPermissionsAndAnswer"
-      ) shouldBe true
-    finally rag.close()
+    (rag, calls)
+  }
+
+  for (
+    mode <- Seq(
+      org.llm4s.knowledgegraph.graphrag.GraphRAGMode.Global,
+      org.llm4s.knowledgegraph.graphrag.GraphRAGMode.Local,
+      org.llm4s.knowledgegraph.graphrag.GraphRAGMode.Hybrid
+    )
+  )
+    it should s"be refused by GraphRAG's $mode mode before the model is called: the graph has no permission filter" in {
+      val (rag, calls) = restrictedGraphRag()
+      try {
+        isPlainQueryRefusal(rag.queryWithGraphRAGMode("merger", mode), "queryWithPermissionsAndAnswer") shouldBe true
+        calls.get shouldBe 0
+      } finally rag.close()
+    }
+
+  it should "be refused by the routed queryWithGraphRAG before the router calls the model" in {
+    val (rag, calls) = restrictedGraphRag()
+    try {
+      isPlainQueryRefusal(rag.queryWithGraphRAG("merger"), "queryWithPermissionsAndAnswer") shouldBe true
+      calls.get shouldBe 0
+    } finally rag.close()
   }
 
   it should "leave the permission API working: the answer comes from the permitted document only" in {

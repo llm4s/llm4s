@@ -6,6 +6,7 @@ search_title: "LLM4S workspace sandbox configuration"
 parent: Reference
 nav_order: 17
 cites_closed_issues: [870, 1721, 1728, 1730, 1738, 1756, 1761, 1763, 1766, 1774, 1776, 1790, 1792, 1805, 1807, 1845, 1906, 1983, 2008, 2009, 2014]
+cites_issues: [3046, 3047, 3051, 3052, 3053, 3063, 3064, 3379]
 ---
 
 # Workspace Sandbox Configuration
@@ -33,6 +34,9 @@ When running the workspace runner (e.g. in Docker):
 | `WORKSPACE_PATH` | Workspace root directory | `/workspace` |
 | `WORKSPACE_SANDBOX_PROFILE` | Sandbox profile: `permissive` or `locked`; any other value stops the runner | `permissive` |
 | `WORKSPACE_SANDBOX_CONFIG` | The whole `WorkspaceSandboxConfig` as JSON, used in place of the profile; setting it with `WORKSPACE_SANDBOX_PROFILE`, or an invalid one, stops the runner. `ContainerisedWorkspace(..., sandboxConfig = Some(...))` sets it | none |
+| `LLM4S_RUNNER_TOKEN` | The token every WebSocket handshake must carry as `Authorization: Bearer <token>`, at least 32 characters; unset or shorter, the runner does not start. `ContainerisedWorkspace` makes a random one per container. Never passed to a command | none (required) |
+| `LLM4S_RUNNER_IDLE_TIMEOUT_SECONDS` | How long the runner waits with no client connected before it exits, in whole seconds; `0` never exits. `ContainerisedWorkspace(..., idleTimeout = ...)` sets it | `300` |
+| `LLM4S_RUNNER_UID`, `LLM4S_RUNNER_GID` | The uid and gid the image's entry point runs the runner as, never root unless the uid says `0` ([The runner's user](#the-runners-user-capabilities-and-limits)). `ContainerOptions.runAsUser` / `runAsGroup` set them | the owner of `/workspace`, else 1001 |
 | `WORKSPACE_EXTRA_COMMANDS` | Programs added to the profile's `allowedCommands`, separated by commas or whitespace (for example `sbt`); a name that is not a bare program name, is a `.bat` / `.cmd` batch file, or is a shell, interpreter, launcher, loader or other program that runs another (in any case, with or without `.exe` / `.com` or a version), stops the runner, as does any name with the `locked` profile, which runs no command | none |
 
 These variables are the only things that decide what the runner enforces.
@@ -139,6 +143,30 @@ use `WorkspaceSandboxConfig.fromProfileName`.
 | `allowedPaths` | List[String] | If non-empty, only these paths accessible; bind commands too on Linux ([Command confinement](#command-confinement)) |
 | `networkAllowed` | Boolean | Whether commands may open network sockets (default false). Enforced on Linux by the runner's seccomp filter, and for the whole container by its firewall ([Container egress](#container-egress)) |
 | `allowedCommands` | Set[String] | Executable names `executeCommand` may run; field default `ReadOnlyCommands`; the permissive profile (the default profile) uses `ReadWriteCommands`, which adds write-capable ones (`cp`, `mv`, `rm`, `mkdir`, …). Arguments are checked too: see [Command policy](#command-policy) |
+| `trustedLaunchers` | Set[String] | Interpreters and launchers (on `NeverAllowedCommands`, such as `java`) that `allowedCommands` may name anyway; empty by default. An explicit opt-in: each runs any code it is given, so naming one means the allowlist no longer bounds what a command runs, though paths and network stay confined. Each is still a bare program name and no batch file; `WORKSPACE_EXTRA_COMMANDS` never adds one |
+| `readExecPaths` | List[String] | Absolute directories outside the workspace a confined command may also read and execute from, such as `/nix` or `/snap` ([Command confinement](#command-confinement)); empty by default. Never `/` or a path holding `..`; a grant over the workspace or the runner's own temporary directories is dropped ([#3064](https://github.com/llm4s/llm4s/issues/3064)) |
+| `inheritedVariables` | Set[String] | Names of the runner's environment variables a command also inherits, besides the fixed list (`PATH`, `HOME`, the locale, …): `SBT_OPTS`, `COURSIER_CACHE`. `ContainerisedWorkspace` passes each into the container by name (`-e NAME`), its value from the client's own environment. Never an `LD_`, `DYLD_` or `LLM4S_` variable ([#3064](https://github.com/llm4s/llm4s/issues/3064)) |
+| `maxConcurrentCommands` | Option[Int] | The most commands that run at once; one more waits at the command gate, then is refused `WORKSPACE_BUSY`. `None` (the default) is no cap ([#3064](https://github.com/llm4s/llm4s/issues/3064)) |
+
+## Search and regex replacement bounds
+
+`searchFiles` and a `modifyFile` regex replacement hold the file lock and the command gate while they run, so every
+other request waits for them. Each is bounded ([#3051](https://github.com/llm4s/llm4s/issues/3051)):
+
+- **Time.** A request that is still matching 10 seconds after it started fails with `TIMEOUT`; a `modifyFile` that does
+  changes nothing.
+- **Pattern shape.** A regex is refused, and searched or replaced as literal text instead, when it can take more
+  than 1000 steps at one position without reading the line: many required iterations of something that can match
+  the empty string (`(){1000}`), or many ways in a row to match it (`(?:|)`, `(\s*)?` or `(?:a?)*` repeated). The
+  per-line step budget counts reads, so it could not bound those. A lookbehind that is longer than 64 characters,
+  has no maximum length or holds another lookaround is refused too, since the engine retries it from each earlier
+  position without reading, as are a counted repetition above 1000 and comments mode (`(?x)`). One `(\s*)?` or
+  `(a?)*`, or a few in a row, is fine.
+- **Response size.** `contextLines` is clamped to 0..20. A matched line longer than 1000 characters is cut to 1000 around
+  its first match, a context line to its first 1000. Matches stop being added, with `isTruncated` set, before their
+  text would exceed `maxOutputSize`.
+- **Replacement size.** A replacement whose result would exceed `maxFileSize` fails with `SIZE_LIMIT_EXCEEDED` and
+  changes nothing.
 
 ## Command policy
 
@@ -182,7 +210,7 @@ and run a second command as a second request.
 | `mv` or `cp` of several sources: a path goes through a name another source's operation creates, replaces or removes, or `mv` moves the working directory (see [Several sources in one command](#several-sources-in-one-command)) | `ARGUMENT_NOT_ALLOWED` |
 | The program is found only where the runner never starts one from: the workspace, the runner's own working or Java directory, or an empty or relative `PATH` entry (see [Program resolution](#program-resolution)) | `EXECUTABLE_NOT_ALLOWED` |
 | The program is found nowhere the runner looks | `EXECUTABLE_NOT_FOUND` |
-| `git` only: the repository's configuration has an `include.path` / `includeIf`, a `hook.*` key, or a driver name that is not printable ASCII (see [git's own files](#gits-own-files)) | `GIT_CONFIG_NOT_ALLOWED` |
+| `git` only: the repository's configuration has an `include.path` / `includeIf`, a `hook.*` or `man.*` key, or a driver name that is not printable ASCII (see [git's own files](#gits-own-files)) | `GIT_CONFIG_NOT_ALLOWED` |
 
 `writeFile` and `modifyFile` refuse a path naming `.git` or a path inside one with `PATH_NOT_ALLOWED`.
 
@@ -340,7 +368,19 @@ Windows) is refused. Only a `..` after a symbolic link makes the two differ. Tha
   inside. `echo` may still print `,`, `=` and parentheses. Programs that are not built-ins (`findstr`) get their
   arguments from the C runtime, which splits on space and tab only, so `findstr x a,b.txt` runs. A wildcard in the last
   component (`dir .*`) can match the `..` entry, but `dir` only lists it and `type` and `findstr` cannot read a
-  directory, so it is not refused.
+  directory, so it is not refused;
+- on Windows, a built-in's argument is also judged by each name cmd.exe may read inside it
+  ([#3052](https://github.com/llm4s/llm4s/issues/3052)): `copy` splits a source at `+` and concatenates the parts,
+  so `copy a.txt+\Windows\win.ini out.txt` read `\Windows\win.ini` although the argument checked was a relative
+  name inside; and a built-in reads an unquoted `/` inside an argument as the start of a switch, so `dir ../w` lists
+  `..`. Every part between `+` signs, and the part before an argument's or a part's first `/` (when the `/` is not
+  its first character), is held to the path rule, the device and trailing-dot rules and the `.git` rule like a
+  whole argument, with every form above (drive, drive-relative, root-relative, device-namespace). `copy a.txt+b.txt
+  c.txt` still concatenates;
+- on Windows, a string starting with two separators (`\\server\share\f`, `//server/share/f`, `\\?\C:\x`) is
+  refused (`PATH_ESCAPE_ATTEMPT`) without being looked up, so checking a command never makes the runner connect to a
+  host an argument names ([#3052](https://github.com/llm4s/llm4s/issues/3052)). A workspace on a UNC share is still
+  reached through relative paths.
 
 A working directory, or a file operation's path, that is not a valid path (a NUL character, or on Windows a `:` or
 wildcard in it) is refused with `PATH_ESCAPE_ATTEMPT` rather than failing with an exception.
@@ -457,7 +497,7 @@ through one fails rather than leading elsewhere; `mkdir` and `touch` make direct
 path rule already takes a missing component as a directory to be made; `chmod` changes no name; the read-only programs
 and the read subcommands of `git` change nothing; Windows `copy` and `move` take one source argument (a wildcard's
 matches go into the destination, which no other argument goes through, and `copy a+b dest` concatenates into one
-file; the `,` of `move a,b dest` is refused). A program added with `WORKSPACE_EXTRA_COMMANDS` is not modelled (see
+file, each part held to the path rule; the `,` of `move a,b dest` is refused). A program added with `WORKSPACE_EXTRA_COMMANDS` is not modelled (see
 [Adding programs to the allowlist](#adding-programs-to-the-allowlist)).
 
 ### Option values
@@ -624,6 +664,7 @@ files, or a repository cloned into the workspace already hostile, made an allowe
 | `$HOME/.gitconfig`, `$XDG_CONFIG_HOME/git/config`, system config | any | `GIT_CONFIG_GLOBAL` the null device, `GIT_CONFIG_NOSYSTEM`, `GIT_ATTR_NOSYSTEM`, `HOME` / `XDG_CONFIG_HOME` an empty directory | `GitSandboxUnitSpec` |
 | `core.pager`, `pager.<cmd>` | a terminal only | `--no-pager`, `GIT_PAGER=cat` | every route at once |
 | `include.path` / `includeIf`, `hook.*` | any | refused (`GIT_CONFIG_NOT_ALLOWED`) | refuse a repository whose configuration includes another file |
+| `man.viewer` with `man.<tool>.cmd`, `help.format=web` / `info` ([#3047](https://github.com/llm4s/llm4s/issues/3047)) | `git help`, which `--help` first after any subcommand (`git ls-files --help`) starts | `--help`, `-h` and `--help-all` refused for every subcommand (`ARGUMENT_NOT_ALLOWED`); `-c help.format=man -c man.viewer=`; any `man.*` key refused (`GIT_CONFIG_NOT_ALLOWED`), since `man.viewer` is a list a `-c` only adds to | not run the manual viewer |
 
 `core.editor`, `sequence.editor`, `alias.*` (which cannot shadow a built-in subcommand), `credential.helper` and
 `core.askPass` are not reached by the allowed subcommands with no transport; the test with every route planted at
@@ -645,8 +686,8 @@ So every `git` the runner starts has:
   `-c diff.external=`, `-c log.showSignature=false`, `gpg.program`, `gpg.openpgp.program`, `gpg.x509.program` and
   `gpg.ssh.program` set to the empty directory (which cannot be run), `-c diff.ignoreSubmodules=all`,
   `-c safe.bareRepository=explicit`, `-c protocol.allow=never`, `-c log.diffMerges=separate` (git's default, so `-m`
-  and `--diff-merges=on` diff a merge against its parents rather than re-merging it) and `-c merge.default=` (a path
-  with no `merge` attribute uses the built-in merge), and `-c safe.directory=<root>` and `-c safe.directory=<root>/*`
+  and `--diff-merges=on` diff a merge against its parents rather than re-merging it), `-c merge.default=` (a path
+  with no `merge` attribute uses the built-in merge), `-c help.format=man` and `-c man.viewer=`, and `-c safe.directory=<root>` and `-c safe.directory=<root>/*`
   with the workspace root's real path (see below). The empty name is used because no driver name is safe by
   itself: a repository's `[merge "text"]` replaces git's built-in `text` driver (and `union`, `binary`) just as it
   defines any other, while a `[merge ""]` it could select is refused (below). Command-line configuration wins over
@@ -664,7 +705,8 @@ So every `git` the runner starts has:
   `-c filter.<name>.clean= -c filter.<name>.smudge= -c filter.<name>.process= -c filter.<name>.required=false`
   (git then passes content through), `-c diff.<name>.textconv= -c diff.<name>.command=`, or
   `-c merge.<name>.driver=` (git cannot start an empty command, and keeps its own side of the merge). An `include.path` or
-  `includeIf` (an included file may sit in the work tree and change after the listing), a `hook.*` key, or a
+  `includeIf` (an included file may sit in the work tree and change after the listing), a `hook.*` key, a `man.*` key
+  (a manual viewer `git help` would run), or a
   `filter`, `diff` or `merge` driver name with any byte other than printable ASCII (0x21-0x7E) or with `=` or `"`
   refuses the command (`GIT_CONFIG_NOT_ALLOWED`), as do more than 200 filter, diff and merge drivers together, which
   bounds the command line the runner builds. The listing is read as bytes, so a name that is not UTF-8
@@ -673,8 +715,8 @@ So every `git` the runner starts has:
   blanked. A listing that fails, takes more than ten seconds or is over 1 MB refuses it too (`EXECUTION_FAILED`).
 
 **Ownership** ([#2014](https://github.com/llm4s/llm4s/issues/2014)). git refuses a repository owned by another user
-than its own (`detected dubious ownership`), and a workspace bind-mounted from a Linux host keeps the host user's uid
-while the runner's container runs as root. git's `safe.directory` check exists to stop a repository's configuration
+than its own (`detected dubious ownership`), and a workspace bind-mounted from a Linux host keeps the host user's uid,
+which need not be the runner's (a `runAsUser` set, or a Docker Desktop mount). git's `safe.directory` check exists to stop a repository's configuration
 running a program as a user who does not own it, which the layers above already prevent, so the runner names the
 workspace root - exactly, and with the `/*` suffix that git 2.46 and later reads as a prefix, for a repository in a
 subdirectory - and never `*`: a repository outside the workspace is still refused (git's repository discovery stops
@@ -707,7 +749,11 @@ What a command is granted:
 
 - read and execute on `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/etc`, `/opt` and the JDK;
 - read only on `/proc`, `/sys`, `/dev/urandom`, `/dev/random` and `/dev/zero`; read and write on `/dev/null`;
-- read, write and execute on the runner user's home (`/root` in the image), where build tools keep their caches;
+- read, write and execute on the runner user's home (`/home/llm4s-runner` in the image), where build tools keep their
+  caches;
+- read and execute on each of the sandbox's `readExecPaths` that exists (a toolchain under `/nix` or `/snap`, which a
+  `PATH` entry resolves but no other grant covers, so its programs would fail with exit status 126), unless it
+  contains the workspace, lies inside it, or contains or lies inside the runner's own temporary directories;
 - read and write on its own temporary directory (`TMPDIR`), removed when it ends;
 - read and write on `/tmp`, shared by every command, only when the runner's JVM runs with both
   `-XX:+DisableAttachMechanism` and `-XX:+PerfDisableSharedMem` (the image's does). The JVM attach socket lives in
@@ -754,11 +800,129 @@ docker run --cgroupns=private --cap-add SYS_ADMIN --security-opt apparmor=unconf
 ```
 
 which `ContainerisedWorkspace(..., commandCgroups = true)` does. The image's entry point uses `SYS_ADMIN` only to remount
-the container's own cgroup (its private namespace) read-write, and drops it from the bounding set before the runner
-starts, so neither the runner nor a command holds it; AppArmor's `docker-default` profile is off because it refuses
+the container's own cgroup (its private namespace) read-write and hand it to the runner's user (cgroup v2 delegation),
+and drops it, with every other capability, before the runner starts, so neither the runner nor a command holds it; AppArmor's `docker-default` profile is off because it refuses
 every mount. The runner logs at startup whether commands get cgroups and, if not, why; without them it behaves as
 before. Off by default. A program that calls `clone3` with `CLONE_INTO_CGROUP` itself can still start a process in
 another cgroup of the container; no allowlisted program does.
+
+## The runner's user, capabilities and limits
+
+The runner never runs as root ([#3064](https://github.com/llm4s/llm4s/issues/3064)). `ContainerisedWorkspace` starts
+the container with
+
+```
+docker run --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add SETPCAP \
+  --security-opt no-new-privileges ...
+```
+
+(plus `NET_ADMIN` for [no egress](#container-egress) and `SYS_ADMIN` for [a cgroup per command](#command-confinement)),
+and the image's entry point, which starts as root, uses those only to set the container up: `CHOWN` to hand the runner
+its home (`/home/llm4s-runner`) and its private temporary directory, `SETUID` and `SETGID` to switch to the runner's
+user, and `SETPCAP` to empty the bounding set as it does. The runner then holds no capability in any set, nor does any
+command it starts, and `no-new-privileges` keeps either from gaining one through a setuid or file-capability program.
+Without the capabilities, the entry point exits with status 78 and says which it lacked. Only the container's init
+(`docker-init`, PID 1) keeps them; it runs nothing but the entry point.
+
+The user is, in order:
+
+- `ContainerOptions.runAsUser` / `runAsGroup` (`LLM4S_RUNNER_UID` / `LLM4S_RUNNER_GID` for a `docker run` by hand);
+- else the owner of the mounted `/workspace`: on a Linux host, the files a command makes are the host user's, not
+  root's;
+- else, when `/workspace` is root's (Docker Desktop shows every bind-mounted file as root's, and lets any user write
+  it), uid and gid 1001.
+
+uid 0 is used only when `runAsUser = Some(0)` says so, which only rootless Docker needs, where the container's root is
+the host user; it still holds no capability. The image's files are readable by any uid, and sdkman's Scala is under
+`/opt/sdkman`.
+
+**Limits.** `ContainerOptions` sets the container's resources, for the runner and every command together:
+`memoryBytes` (`--memory`, with `--memory-swap` the same, so no swap beyond it), `pidsLimit` (`--pids-limit`, which
+counts threads, the runner's JVM's among them: allow a few hundred) and `cpus` (`--cpus`). None is set by default. A
+command added through `extraAllowedCommands`, such as a build tool, can otherwise exhaust the host's memory or pids.
+`WorkspaceSandboxConfig.maxConcurrentCommands` caps how many commands run at once. There is no per-command memory, pids
+or CPU limit yet: a command's own cgroup is used only to kill it whole
+([#3379](https://github.com/llm4s/llm4s/issues/3379)).
+
+```scala
+val workspace = new ContainerisedWorkspace(
+  dir, image, 0,
+  options = ContainerOptions().withMemoryBytes(4L << 30).withPidsLimit(2048).withCpus(2.0)
+)
+```
+
+## Who can reach the runner
+
+The runner's WebSocket gives whoever opens it the whole command set: reading and writing the mounted host directory,
+and every allowlisted command. Rewriting `build.sbt` there runs code on the host at its next build. So only the
+client that started the container may open it ([#3046](https://github.com/llm4s/llm4s/issues/3046)):
+
+- **Loopback only.** `ContainerisedWorkspace` publishes the port as `-p 127.0.0.1:<hostPort>:8080`, so no other
+  machine can reach it. Inside the container the runner listens on `0.0.0.0`, for Docker to forward to. With
+  `hostPort = 0` (`WorkspaceSettings`' default) Docker chooses a free port, which the client reads back with
+  `docker port` (`workspace.port`), so two workspaces never contend for one
+  ([#3063](https://github.com/llm4s/llm4s/issues/3063)). For a remote `DOCKER_HOST`, or a client in another container,
+  `ContainerOptions.publishAddress` publishes on another of the Docker host's addresses and `connectHost` names the host
+  the client connects to. The token still guards every handshake, but the connection is plain `ws://`: use a network
+  you trust.
+- **A token per container.** The client makes 32 random bytes, passes them as `LLM4S_RUNNER_TOKEN` in the `docker`
+  CLI's environment (`-e LLM4S_RUNNER_TOKEN`, no value on the command line), and sends
+  `Authorization: Bearer <token>` on every handshake. The runner compares it in constant time and refuses a
+  handshake without it (401) before any socket opens, so another user or process on the host cannot drive it. A
+  runner started without a token does not start. The token is removed from every command's environment.
+- **No browsers.** A handshake with an `Origin` header is refused (403) whatever it carries. Browsers do not apply
+  the same-origin policy to WebSockets, so without this a web page the developer visits could try
+  `ws://localhost:<hostPort>/ws`.
+
+The runner's `GET /` answers without a token: it returns a fixed banner and nothing about the workspace.
+
+What the token does not cover: anyone who can run `docker` on the host can read it with `docker inspect`, or
+`docker exec` into the container. Docker access is root on the host anyway.
+
+### Starting, and the protocol version
+
+`start()` returns `Result[Unit]` ([#3063](https://github.com/llm4s/llm4s/issues/3063)); `startContainer()` is the same,
+as a `Boolean`, with the reason logged. A start fails, and removes whatever container it left, when:
+
+- the sandbox config, `extraAllowedCommands` or `ContainerOptions` is one the runner or Docker would refuse
+  (`ConfigurationError`, and `docker` is never run);
+- `docker run` fails (a missing image, a busy port), with its exit code and standard error (`ExecutionError`);
+- the container exits while starting, or accepts no connection within `ContainerOptions.startupTimeout` (30 seconds by
+  default), with its last log lines where Docker still has them (`ExecutionError`);
+- the runner speaks another protocol version (`ConfigurationError`). As soon as it has connected, the client asks the
+  runner for its `GetWorkspaceInfoResponse.protocolVersion` and refuses one other than its own
+  `WorkspaceProtocol.Version`, naming both versions and the image to use, so an image older or newer than the client
+  fails at once rather than on the first command one side cannot read. A runner from before the version (llm4s 1.0)
+  reads as version 0.
+
+A message the runner cannot parse is answered `PARSE_ERROR` with the command id its JSON names, and a response the
+client cannot parse fails its command the same way, so neither waits out its timeout. `cancelCommand(commandId)`
+cancels a running command, by the id `executeCommandWithStreaming(..., commandId = ...)` sent it with: the runner kills
+it, and the waiting call returns its answer (exit 143).
+
+### Container lifetime
+
+A container never outlives its client for long ([#3053](https://github.com/llm4s/llm4s/issues/3053)):
+
+- It starts with `--rm --init`, so a stopped container is removed and a signal reaches the runner.
+- A failed start (a busy port leaves the container created but not started) runs `docker rm -f`.
+  `stopContainer()` (or `close()`, since `ContainerisedWorkspace` is `AutoCloseable`) runs `docker stop`, then
+  `docker rm -f` whatever `stop` did.
+- A JVM shutdown hook removes the container when the JVM exits without stopping it.
+- The runner exits after `idleTimeout` (`LLM4S_RUNNER_IDLE_TIMEOUT_SECONDS`, 5 minutes by default) with no client
+  connected, which covers a client killed with `SIGKILL`, where no hook runs.
+
+The runner ends a connection after 30 seconds with no message, and kills its commands. That happens after a long GC
+pause, a debugger stop or a laptop asleep. The client then reconnects with backoff, for about 16 seconds. It also
+drops and reconnects a connection whose heartbeats the runner has not answered for 20 seconds (a hung runner), and
+gives up after three such connections in a row.
+
+- A read (explore, read, search, snapshot, workspace info) whose connection closed before its response is sent again.
+- A file change or an execute command in flight fails with `WorkspaceAgentException` code `CONNECTION_CLOSED`. It
+  is not sent again, because it may have run.
+- When no reconnection succeeds, the client removes the container, and every later call fails with code
+  `WORKSPACE_UNAVAILABLE`. A call before `startContainer()` or after `stopContainer()` fails with
+  `WORKSPACE_NOT_RUNNING`.
 
 ## Container egress
 
@@ -772,7 +936,7 @@ docker run --cap-add NET_ADMIN -e LLM4S_NO_EGRESS=1 ...
 
 and the image's entry point sets the container's firewall (IPv4 and, where the container has it, IPv6): only
 loopback and the replies to connections the container accepted (the runner's published port) may leave. It then
-drops `NET_ADMIN`, as it drops `SYS_ADMIN`, before the runner starts, so neither the runner nor a command can undo
+drops `NET_ADMIN`, with every other capability, before the runner starts, so neither the runner nor a command can undo
 the firewall. When the firewall cannot be set, the entry point exits (status 78) and the container does not start:
 the sandbox asked for no network. A runner started without `LLM4S_NO_EGRESS=1` (a `docker run` by hand) logs at
 startup that only its commands are kept off the network. With `networkAllowed = true` none of this applies.
@@ -794,7 +958,8 @@ val workspace = new ContainerisedWorkspace(
 | Explicit config | ✓ WorkspaceSandboxConfig | |
 | Validation at startup | ✓ | |
 | Shell allow/block | ✓ shellAllowed | |
-| Resource limits | ✓ limits configurable | |
+| Resource limits | ✓ limits configurable | Container memory, pids and CPU limits, and a cap on concurrent commands ([The runner's user, capabilities and limits](#the-runners-user-capabilities-and-limits)) |
+| Privileges | | The runner and its commands run as a non-root user with no capability ([The runner's user, capabilities and limits](#the-runners-user-capabilities-and-limits)) |
 | Read-only areas | Config present | Enforced (file operations; commands on Linux, Landlock) |
 | Allowed/blocked paths | Config present | Enforced (file operations; commands on Linux, Landlock) |
 | Network restrictions | Documentation only | Enforced on Linux (seccomp), and the container's egress blocked ([Container egress](#container-egress)) |
@@ -817,8 +982,11 @@ Run the containerized runner with locked sandbox:
 
 2. Run the container (replace `TAG` and the host path to your workspace):
    ```bash
-   docker run --rm -e WORKSPACE_SANDBOX_PROFILE=locked --cap-add NET_ADMIN -e LLM4S_NO_EGRESS=1 -v /path/to/workspace:/workspace -p 8080:8080 llm4s/workspace-runner:TAG
+   export LLM4S_RUNNER_TOKEN="$(openssl rand -base64 32)"
+   docker run --rm --init -e LLM4S_RUNNER_TOKEN -e WORKSPACE_SANDBOX_PROFILE=locked --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add SETPCAP --cap-add NET_ADMIN -e LLM4S_NO_EGRESS=1 --mount type=bind,source=/path/to/workspace,target=/workspace -p 127.0.0.1:8080:8080 llm4s/workspace-runner:TAG
    ```
+   The port is published on the loopback only, and a client must send `Authorization: Bearer $LLM4S_RUNNER_TOKEN`
+   on its handshake ([Who can reach the runner](#who-can-reach-the-runner)).
    On Windows with Docker Desktop, use a path Docker can mount (e.g. `C:\Users\you\workspace` or `//c/Users/you/workspace` depending on your setup).
 
 ## Phased Implementation Plan

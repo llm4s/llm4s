@@ -17,6 +17,7 @@ import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.middleware.{
   AdmissionContext,
   GuardrailBlocked,
+  GuardrailUnavailable,
   MiddlewareAsked,
   MiddlewareId,
   MiddlewareStack,
@@ -313,12 +314,30 @@ final private[agent] case class ToolResult(
   isError: Boolean
 ) derives ReadWriter
 
-/** One invocation of an agent's model: the task's [[org.llm4s.agent.graph.RunContext RunContext]], the agent, and this attempt's number (from 1). */
+/**
+ * One invocation of an agent's model: the task's [[org.llm4s.agent.graph.RunContext RunContext]], the agent, and this
+ * attempt's number (from 1).
+ *
+ * When a middleware's `afterAgent` guards the answer ([[org.llm4s.agent.graph.middleware.AgentMiddleware.guardsAnswer]]),
+ * `textDelta` holds the text instead of sending it (#3231): the loop sends it once the call returns with tool calls,
+ * and otherwise - the text is the turn's answer - drops it, sending the answer as stored only once every `afterAgent`
+ * has passed it. A blocked or rewritten answer is so never seen by a listener as the model wrote it.
+ */
 @Experimental
-final class ModelCall private[toolloop] (val context: RunContext, val agent: AgentId, val attempt: Int):
-  def textDelta(text: String): Unit = AgentEvents.TextDelta.progress(context, events.TextDelta(attempt, text))
+final class ModelCall private[toolloop] (val context: RunContext, val agent: AgentId, val attempt: Int, hold: Boolean):
+  private val held = java.util.concurrent.ConcurrentLinkedQueue[String]()
+
+  def textDelta(text: String): Unit =
+    if hold then held.add(text)
+    else AgentEvents.TextDelta.progress(context, events.TextDelta(attempt, text))
   def thinkingDelta(text: String): Unit =
     AgentEvents.ThinkingDelta.progress(context, events.ThinkingDelta(attempt, text))
+
+  /** Sends the text `textDelta` held, in order: the call returned tool calls, so it is not the turn's answer. */
+  private[toolloop] def release(): Unit =
+    Iterator.continually(held.poll()).takeWhile(_ != null).foreach { text =>
+      AgentEvents.TextDelta.progress(context, events.TextDelta(attempt, text))
+    }
 
 /** The model call: the conversation so far, and the tools on offer, to the model's completion. */
 @Experimental
@@ -336,6 +355,13 @@ trait ModelStep:
    * tracing's `gen_ai.provider.name` (#2275). `None` by default; [[ModelStep.fromClient]] gives its client's.
    */
   def providerId: Option[ProviderId] = None
+
+  /**
+   * Whether this step streams its answer through [[ModelCall.textDelta]]. When a middleware guards the answer (#3231),
+   * the loop then sends the final answer, as stored, as one `TextDelta` once every `afterAgent` has passed it, in
+   * place of the deltas it held. `false` by default; [[ModelStep.fromClient]] gives its `streaming`.
+   */
+  def streams: Boolean = false
 
 @Experimental
 object ModelStep:
@@ -359,21 +385,30 @@ object ModelStep:
     output: Option[ResponseFormat] = None
   ): ModelStep = new ModelStep:
     override def providerId: Option[ProviderId] = client.providerId
+    override def streams: Boolean               = streaming
 
     override def responseFormat(tools: ToolSet): Option[ResponseFormat] =
       if output.isEmpty then options.responseFormat else output.filter(_ => tools.toolFunctions.isEmpty)
 
     def next(messages: Vector[Message], tools: ToolSet, call: ModelCall): Result[Completion] =
       val withTools = options.withTools(tools.toolFunctions).withResponseFormat(responseFormat(tools))
-      if !streaming then client.complete(Conversation(messages), withTools)
-      else
-        client.streamComplete(
-          Conversation(messages),
-          withTools
-        )(chunk =>
-          chunk.thinkingDelta.filter(_.nonEmpty).foreach(call.thinkingDelta)
-          chunk.contentDelta.filter(_.nonEmpty).foreach(call.textDelta)
-        )
+      def send(conversation: Vector[Message]): Result[Completion] =
+        if !streaming then client.complete(Conversation(conversation), withTools)
+        else
+          client.streamComplete(
+            Conversation(conversation),
+            withTools
+          )(chunk =>
+            chunk.thinkingDelta.filter(_.nonEmpty).foreach(call.thinkingDelta)
+            chunk.contentDelta.filter(_.nonEmpty).foreach(call.textDelta)
+          )
+      // A provider whose tool results take text only refuses tool media before sending anything (#3141): send it
+      // again with that media in a user turn, so the thread - and `recover` - is never wedged by it.
+      send(messages) match
+        case Left(error) if ToolMedia.refusesToolMedia(error) =>
+          val lifted = ToolMedia.asUserTurns(messages)
+          if lifted == messages then Left(error) else send(lifted)
+        case other => other
 
 /**
  * The model/tool loop of an agent family as one graph - the Stage 0 proof of runtime-owned tool
@@ -402,7 +437,7 @@ object ModelStep:
  *    the thread's usage since the run was admitted, plus the task's own - and at the run's
  *    `RunBudgets.maxTokens` ends the turn with [[TurnOutcome.TokenLimitReached]], also without
  *    calling the model; the call in flight when the budget is crossed is never interrupted, so a run
- *    can overshoot it by one call. Otherwise it sends the agent's system prompt, then the history;
+ *    can overshoot it by one call per task running at once. Otherwise it sends the agent's system prompt, then the history;
  *    the prompt is never stored.
  *  - The middleware stack (#1279) runs at the run's boundaries and around each call: `input` runs
  *    every `beforeAgent` on the user's text, `model` runs `ModelStep.next` inside every
@@ -412,7 +447,8 @@ object ModelStep:
  *    `<id>/finish` of a handoff target runs its own `afterAgent` stack, then the root's. A `Left`
  *    from either hook, a blank query from `beforeAgent` and a blank answer from `afterAgent`
  *    *block* the run (design 4.13): it ends as a finished failure, `RunResult.Failed`, carrying
- *    that error, and the thread stays usable; a cancellation is not a Block. An input Block
+ *    that error, and the thread stays usable; a cancellation is not a Block, nor a guardrail that
+ *    could not decide (`GuardrailUnavailable`): either fails the run, recoverable. An input Block
  *    commits only a new thread's seed - its imported history and the root as active agent - and an
  *    output Block retracts the blocked turn: every key the turn wrote, a middleware's or a tool's,
  *    returns to its value before the turn (recorded in [[TurnState.priorValues]]), the turn is
@@ -516,24 +552,37 @@ final class ToolLoop private (
     config: RunConfig
   ): Result[ToolLoop.Admitted] =
     val owners = (root +: active.filter(_ != root).toVector).filter(id => stacks.contains(id) && !input.admittedBy(id))
-    if input.refusedBy.isDefined || owners.isEmpty then Right(ToolLoop.Admitted(input, None))
+    // text hidden in `media` would reach the model without passing admission or the guardrails, which see the query
+    if AgentInput.textInMedia(input) then Left(AgentInput.textInMediaError)
+    else if input.refusedBy.isDefined || owners.isEmpty then Right(ToolLoop.Admitted(input, None))
     else
       val ledger = new AdmissionContext.Collected
-      val passed = owners.foldLeft[Result[String]](Right(input.query)) { (query, owner) =>
-        query.flatMap { text =>
-          stacks(owner).admit(text, AdmissionContext.before(threadId, owner, config.tenantId, config.principal, ledger))
-        }
+      // the query, then every imported user message's text, through each stack in turn (#3235): history a new thread
+      // imports is admitted as the query is, rewritten as the stages rewrite it, and refused as they refuse it
+      val passed = owners.foldLeft[Result[(String, Vector[Message])]](Right(input.query -> input.history)) {
+        (acc, owner) =>
+          acc.flatMap { (text, history) =>
+            val context = AdmissionContext.before(threadId, owner, config.tenantId, config.principal, ledger)
+            val stack   = stacks(owner)
+            stack.admit(text, context).flatMap(query => ToolLoop.admitHistory(stack, history, context).map(query -> _))
+          }
       }
       val prior = input.admission.getOrElse(Admission(Vector.empty))
       def record(refusedBy: Option[String]) =
         Admission(prior.agents ++ owners, prior.usage.merge(ledger.usage), prior.calls ++ ledger.calls, refusedBy)
       passed match
-        case Right(query) if query.trim.isEmpty =>
+        case Right((query, _)) if query.trim.isEmpty =>
           Left(ValidationError("query", "admit returned a blank query"))
-        case Right(query) => Right(ToolLoop.Admitted(input.withQuery(query).withAdmission(record(None)), None))
+        case Right((query, history)) =>
+          Right(ToolLoop.Admitted(input.withQuery(query).withHistory(history).withAdmission(record(None)), None))
         case Left(blocked: GuardrailBlocked) =>
-          // nothing of the query goes on: the turn it starts holds who refused it, and what the stages counted
-          val refused = input.withQuery("").withAdmission(record(Some(blocked.guardrail)))
+          // nothing of the query or the history goes on: the turn it starts holds who refused it, and what the
+          // stages counted
+          val refused = input
+            .withQuery("")
+            .withHistory(Vector.empty)
+            .withMedia(Vector.empty)
+            .withAdmission(record(Some(blocked.guardrail)))
           Right(ToolLoop.Admitted(refused, Some(blocked)))
         case Left(error) => Left(error)
 
@@ -654,6 +703,38 @@ object ToolLoop:
    * reason, which the input does not hold.
    */
   final private[agent] case class Admitted(input: AgentInput, refused: Option[GuardrailBlocked])
+
+  /**
+   * `history` through `stack`'s `admit` stages (#3235): each imported user message's text parts, each on its own, as
+   * a query is; a part the stages rewrite is stored as rewritten. Assistant messages and tool results are kept as
+   * they are - they are the earlier turns' model and tool output, not caller input. A stage's `Left` refuses the
+   * whole import, and a text part the stages return blank is a `ValidationError`.
+   */
+  private[agent] def admitHistory(
+    stack: MiddlewareStack,
+    history: Vector[Message],
+    context: AdmissionContext
+  ): Result[Vector[Message]] =
+    history.foldLeft[Result[Vector[Message]]](Right(Vector.empty)) { (acc, message) =>
+      acc.flatMap { admitted =>
+        message match
+          case user: UserMessage =>
+            user.parts.toVector
+              .foldLeft[Result[Vector[ContentPart]]](Right(Vector.empty)) { (parts, part) =>
+                parts.flatMap { done =>
+                  part match
+                    case ContentPart.Text(text) if text.trim.nonEmpty =>
+                      stack.admit(text, context).flatMap { next =>
+                        if next.trim.isEmpty then Left(ValidationError("history", "admit returned a blank message"))
+                        else Right(done :+ ContentPart.Text(next))
+                      }
+                    case other => Right(done :+ other)
+                }
+              }
+              .map(parts => admitted :+ user.withParts(parts))
+          case other => Right(admitted :+ other)
+      }
+    }
 
   /** How a turn that completed with `output` settled, as its terminal checkpoint records it (design 4.41). */
   private[agent] def settled(output: TurnOutput): RunOutcome = output.outcome match
@@ -1292,7 +1373,11 @@ object ToolLoop:
                 owner.stack.admit(text, AdmissionContext.within(hook, owner.agent.id))
               }
           }
-        in.refusedBy.map(GuardrailBlocked(_, None)).toLeft(()).flatMap(_ => admitted) match
+        // a stored or queued input is checked here too: every text that reaches the model is one the stages saw
+        Either
+          .cond(!AgentInput.textInMedia(in), (), AgentInput.textInMediaError)
+          .flatMap(_ => in.refusedBy.map(GuardrailBlocked(_, None)).toLeft(()))
+          .flatMap(_ => admitted) match
           case Left(error) => blocked(error)
           case Right(query) if query.trim.isEmpty =>
             blocked(ValidationError("query", "admit returned a blank query"))
@@ -1344,10 +1429,17 @@ object ToolLoop:
                 Command(seeded.update.combine(hooks).combine(usageOf(context)), seeded.routes)
                   // a new turn: no child of it has been counted yet
                   .update(DelegationKeys.counted, CountedUpdate.Reset)
-                  .update(messages, MessageUpdate.Append(StoredMessage(s"$taskId/user", UserMessage(transformed))))
+                  .update(
+                    messages,
+                    MessageUpdate.Append(StoredMessage(s"$taskId/user", UserMessage(userParts(transformed, in.media))))
+                  )
                   .update(LoopKeys.turn, TurnState(0, None, Some(agentId), transfer, prior))
                   .goto(nodes.model)
               )
+
+    // the query's text, then the media sent with it (#3153); an all-media turn has no text part
+    def userParts(text: String, media: Vector[ContentPart]): Vector[ContentPart] =
+      (if text.trim.isEmpty then Vector.empty else Vector(ContentPart.Text(text))) ++ media
 
     val input = b.node[AgentInput]("input", writes = inputWrites ++ family.writes) { (in, state, context) =>
       inputStep(in, state, context, Vector.empty)
@@ -1359,7 +1451,8 @@ object ToolLoop:
         case MiddlewareHook.BeforeAgent   => inputWrites ++ family.writes
         case MiddlewareHook.WrapModelCall =>
           // the model step again: with a response format, it may retract the turn, as the finish does
-          owner.modelWrites ++ (if owner.agent.output.isDefined then family.writes else Set.empty)
+          owner.modelWrites ++
+            (if owner.agent.output.isDefined || owner.agent.handoffs.nonEmpty then family.writes else Set.empty)
         case MiddlewareHook.WrapToolCall => owner.callWrites
         case MiddlewareHook.AfterAgent   => finishWrites ++ family.writes
       b.implement(asked.ref.node, writes = writes) { (resumed, state, context) =>
@@ -1467,6 +1560,10 @@ object ToolLoop:
     val agent    = nodes.agent
     val tools    = nodes.tools
     val stack    = nodes.stack
+    // this agent's afterAgent stack, then - for a handoff target - the root's, which guards the whole family
+    val boundaryOwners = if agent.id == root then Vector(nodes) else Vector(nodes, family(root))
+    // a streamed answer is held until finish has run every afterAgent on it when one of them guards it (#3231)
+    val holdAnswer = boundaryOwners.exists(_.stack.ordered.exists(_.guardsAnswer))
     // the batch's lock schedule, as the model step recorded it: none for an agent without locks
     def scheduledWith(state: ThreadState): LockSchedule =
       nodes.queueKey.flatMap(key => state.get(key).toOption).getOrElse(LockSchedule.empty)
@@ -1541,7 +1638,7 @@ object ToolLoop:
       state: ThreadState,
       after: ThreadState,
       context: RunContext
-    ): Command =
+    ): NodeResult =
       val assistant = completion.message
       val taskId    = context.position.taskId.value
       val stored    = StoredMessage(s"$taskId/assistant", assistant)
@@ -1561,28 +1658,65 @@ object ToolLoop:
         MessageUpdate.Append(StoredMessage(s"$taskId/tool/${call.id}", ToolMessage(content, call.id)))
       calls.filter(c => handoffs.contains(c.name)) match
         case none if none.isEmpty =>
-          if calls.isEmpty then appended(Set.empty).goto(nodes.finish)
+          if calls.isEmpty then NodeResult.Continue(appended(Set.empty).goto(nodes.finish))
           else
-            // the batch is scheduled once, with the locks its calls have now: they are recorded, so a later
-            // round, a resume or a recover - even under a rebuilt agent whose lock functions changed - keeps
-            // this order; a call whose locks conflict with an earlier call's waits for collect to run it
-            val tasks        = calls.map(issued(stored.id, _, context))
-            val schedule     = pipeline.schedule(tasks)
-            val (now, later) = pipeline.scheduled(tasks, schedule)
-            val batch        = appended(batchWrites(calls))
-            // a batch with no lock records nothing: collect then finds no schedule, and nothing waits
-            nodes.queueKey
-              .filter(_ => schedule.needsRecording)
-              .fold(batch)(key => batch.update(key, schedule.withWaiting(later)))
-              .fanOut(nodes.batch, nodes.callTool, now)
+            NodeResult.Continue {
+              // the batch is scheduled once, with the locks its calls have now: they are recorded, so a later
+              // round, a resume or a recover - even under a rebuilt agent whose lock functions changed - keeps
+              // this order; a call whose locks conflict with an earlier call's waits for collect to run it
+              val tasks        = calls.map(issued(stored.id, _, context))
+              val schedule     = pipeline.schedule(tasks)
+              val (now, later) = pipeline.scheduled(tasks, schedule)
+              val batch        = appended(batchWrites(calls))
+              // a batch with no lock records nothing: collect then finds no schedule, and nothing waits
+              nodes.queueKey
+                .filter(_ => schedule.needsRecording)
+                .fold(batch)(key => batch.update(key, schedule.withWaiting(later)))
+                .fanOut(nodes.batch, nodes.callTool, now)
+            }
         case Vector(transfer) if calls.size == 1 =>
           val target = handoffs(transfer.name)
-          AgentEvents.HandedOff.emit(context, events.HandedOff(agent.id.value, target.agent.id.value))
-          appended(Set.empty)
+          // built once the target's admission has run, so the usage it commits counts the admission's model calls
+          // (a judge's), and the target's model step is checked against the budget with them
+          def handedOff = appended(Set.empty)
             .update(messages, toolMessage(transfer, HandoffTools.transferred(target.agent.id)))
             .update(LoopKeys.activeAgent, target.agent.id)
             .update(LoopKeys.transfer, Some(Transfer(agent.id, target.agent.id, stored.id)))
             .goto(target.model)
+          // the target's admission stages run on the turn's query before its model sees it (#3245)
+          targetAdmission(target, turn, state, context) match
+            // a judge's call refused at the token budget: the guardrail never ran, so the turn ends at its limit,
+            // as a model call refused there does, not Blocked (#3245)
+            case Left(_) if context.usage.refused =>
+              NodeResult.Continue(
+                Command(usageOf(context), Nil).update(
+                  LoopKeys.turn,
+                  turn.withOutcome(Some(TurnOutcome.TokenLimitReached)).withPriorValues(Map.empty)
+                )
+              )
+            case Left(error) =>
+              state
+                .get(messages)
+                .flatMap(retraction(_, turn, state, context))
+                .fold(NodeResult.Fail(_), boundary(error, _, context, GuardrailPhase.Input))
+            case Right(rewritten) =>
+              AgentEvents.HandedOff.emit(context, events.HandedOff(agent.id.value, target.agent.id.value))
+              val command = handedOff
+              NodeResult.Continue(
+                rewritten.fold(command) { case (id, text) =>
+                  // the target's rewrite replaces the text only: the turn's images and documents stay, in order
+                  val media = state
+                    .get(messages)
+                    .toOption
+                    .flatMap(_.find(_.id == id))
+                    .collect { case StoredMessage(_, um: UserMessage) => um.parts.filter(ContentPart.isMedia).toVector }
+                    .getOrElse(Vector.empty)
+                  command.update(
+                    messages,
+                    MessageUpdate.Replace(id, StoredMessage(id, UserMessage(ContentPart.Text(text) +: media)))
+                  )
+                }
+              )
         case _ =>
           // a handoff with other calls, or several: nothing runs, every call gets the rule as its error
           // cut, for a tool that bounds its errors (the task tools, design 4.44), as every recorded error is
@@ -1591,9 +1725,39 @@ object ToolLoop:
               .Obj("error" -> ToolErrors.recorded(nodes.tools.get(call.name), HandoffTools.MixedBatch, isError = true))
               .render()
           calls.filterNot(c => handoffs.contains(c.name)).foreach(c => pipeline.refusedInBatch(c, error(c), context))
-          calls
-            .foldLeft(appended(Set.empty))((command, c) => command.update(messages, toolMessage(c, error(c))))
-            .goto(nodes.model)
+          NodeResult.Continue(
+            calls
+              .foldLeft(appended(Set.empty))((command, c) => command.update(messages, toolMessage(c, error(c))))
+              .goto(nodes.model)
+          )
+
+    /**
+     * The target's admission stages on the turn's query, at a handoff (#3245): the input step admitted the query for
+     * the root and the agent the turn started with only, so a target's input guardrails would otherwise first see a
+     * query on the next turn. `Right(None)` when they pass it unchanged, or the target already admitted it (the root,
+     * or the agent the turn started with); `Right(Some((id, text)))` when they rewrite it, the stored user message to
+     * replace; a `Left` refuses it, and the handoff then retracts the turn as an output Block does. Only `admit` runs
+     * here: a target's `beforeAgent` hooks, which may ask a question or write state, first run on its next turn.
+     */
+    def targetAdmission(
+      target: AgentNodes,
+      turn: TurnState,
+      state: ThreadState,
+      context: RunContext
+    ): Result[Option[(String, String)]] =
+      if target.agent.id == root || turn.startAgent.contains(target.agent.id) then Right(None)
+      else
+        state.get(messages).flatMap { history =>
+          history.reverseIterator
+            .collectFirst { case StoredMessage(id, user: UserMessage) => id -> user.content }
+            .fold[Result[Option[(String, String)]]](Right(None)) { (id, query) =>
+              val hook = hookContext(target.agent.id, context, Vector.empty, state)
+              target.stack.admit(query, AdmissionContext.within(hook, target.agent.id)).flatMap { text =>
+                if text.trim.isEmpty then Left(ValidationError("query", "admit returned a blank query"))
+                else Right(Option.when(text != query)(id -> text))
+              }
+            }
+        }
 
     /**
      * What a Block that ends the turn commits: every key the turn wrote back to its value before the turn
@@ -1685,7 +1849,8 @@ object ToolLoop:
           val result = stack.wrapModelCall(req, hooks, check) { r =>
             // every call is checked against the token budget, also a wrapper's second one (#2084)
             hooks.admitted {
-              val (called, took) = ModelContext.timed(callModel(agent.model, agent.id, context, attempts)(r))
+              val (called, took) =
+                ModelContext.timed(callModel(agent.model, agent.id, context, attempts, holdAnswer)(r))
               called.map { (completion, attempt) =>
                 hooks.recordCall(
                   completion,
@@ -1735,7 +1900,7 @@ object ToolLoop:
             val content = ujson.write(json)
             response.completion.withMessage(response.completion.message.withContent(content))
           }
-          NodeResult.fromResult(
+          (
             for
               update <- Right(response.update)
               _      <- completion.message.validate
@@ -1743,7 +1908,7 @@ object ToolLoop:
               // the wrappers' keys as they leave them, for an output Block to tell the turn's writes from another's
               after <- state.applyUpdate(update)
             yield stored(turn, completion, update, state, after, context)
-          )
+          ).fold(NodeResult.Fail(_), identity)
         def answered(result: Result[ModelResponse])(invalid: (ModelResponse, Vector[String]) => NodeResult) =
           result match
             // a call refused at the token budget ends the turn as the step check does, whatever the wrappers
@@ -1780,13 +1945,11 @@ object ToolLoop:
       prepared.left.flatMap(error => if context.usage.refused then Right(limitReached) else Left(error))
 
     // a response format's second invalid answer retracts the turn from here, restoring any key the turn wrote
-    val formatWrites = if agent.output.isDefined then harness.writes else Set.empty
+    // and so does a handoff its target's admission refuses (#3245)
+    val formatWrites = if agent.output.isDefined || agent.handoffs.nonEmpty then harness.writes else Set.empty
     b.implement(nodes.model, writes = nodes.modelWrites ++ formatWrites)((_, state, context) =>
       modelStep(state, context, Vector.empty)
     )
-
-    // this agent's afterAgent stack, then - for a handoff target - the root's, which guards the whole family
-    val boundaryOwners = if agent.id == root then Vector(nodes) else Vector(nodes, family(root))
 
     // the final answer, through every afterAgent; a changed answer replaces the stored message's content, and the
     // hooks' updates commit with it. An output Block (an afterAgent `Left`, or a blank answer) ends the run as a
@@ -1794,6 +1957,10 @@ object ToolLoop:
     // turn (design §4.22), the turn's messages are removed, and the agent and transfer the turn started with are
     // restored - only the usage of its model calls is kept. A middleware question stores nothing but that usage,
     // and the answer is guarded again, with the answers, once it is answered.
+    // the answer the model call held (#3231), as every afterAgent passed it: one TextDelta of the finish task
+    def sendHeld(answer: String, context: RunContext): Unit =
+      if holdAnswer && agent.model.streams then AgentEvents.TextDelta.progress(context, events.TextDelta(1, answer))
+
     def finishStep(state: ThreadState, context: RunContext, answers: Vector[GivenAnswer]): NodeResult =
       val outcome = for
         history <- state.get(messages)
@@ -1819,8 +1986,10 @@ object ToolLoop:
           case Right(Right((changed, _))) if changed.trim.isEmpty =>
             blocked(ValidationError("tool loop", "afterAgent returned a blank answer"))
           case Right(Right((changed, update))) if changed == assistant.content =>
+            sendHeld(changed, context)
             NodeResult.Continue(completed(update))
           case Right(Right((changed, update))) =>
+            sendHeld(changed, context)
             val replaced = StoredMessage(answerId, assistant.withContent(changed))
             NodeResult.Continue(completed(update).update(messages, MessageUpdate.Replace(answerId, replaced)))
       outcome.fold(NodeResult.Fail(_), identity)
@@ -1923,13 +2092,15 @@ object ToolLoop:
 
   /**
    * A run-boundary failure (a `beforeAgent` or `afterAgent` `Left`): a guardrail's Block, which ends the run as a
-   * finished failure and commits `update` first (design 4.13). A cancellation is not a Block: it fails the run
-   * as before, leaving the checkpoint `Running` for `recover`. A guardrail's block is reported as a durable
+   * finished failure and commits `update` first (design 4.13). A cancellation is not a Block, nor is a guardrail that
+   * could not decide (`GuardrailUnavailable`, #3247): each fails the run, leaving the checkpoint `Running` for
+   * `recover`, and an output one retracts nothing. A guardrail's block is reported as a durable
    * `GuardrailBlocked` naming the guardrail and `phase`, never its reason; the Block commits it with the task.
    */
   private def boundary(error: LLMError, update: StateUpdate, context: RunContext, phase: GuardrailPhase): NodeResult =
     error match
-      case cancelled: CancelledError => NodeResult.Fail(cancelled)
+      case cancelled: CancelledError         => NodeResult.Fail(cancelled)
+      case unavailable: GuardrailUnavailable => NodeResult.Fail(unavailable)
       case other =>
         other match
           case blocked: GuardrailBlocked =>
@@ -1948,7 +2119,13 @@ object ToolLoop:
    * bare `InterruptedException` too - restores the interrupt flag and is `Left(CancelledError)`.
    * Either way it is the model's failure, not a wrapper's.
    */
-  private def callModel(model: ModelStep, agent: AgentId, context: RunContext, attempts: AtomicInteger)(
+  private def callModel(
+    model: ModelStep,
+    agent: AgentId,
+    context: RunContext,
+    attempts: AtomicInteger,
+    holdAnswer: Boolean
+  )(
     request: ModelRequest
   ): Result[(Completion, Int)] =
     if Thread.currentThread().isInterrupted then Left(CancelledError("model"))
@@ -1956,7 +2133,8 @@ object ToolLoop:
       ToolResultRule.check(request.messages).flatMap { _ =>
         val n = attempts.incrementAndGet()
         AgentEvents.ModelCallStarted.progress(context, events.ModelCallStarted(agent.value, n))
-        val result = attempt(model.next(request.sentMessages, request.tools, ModelCall(context, agent, n))) match
+        val call = ModelCall(context, agent, n, holdAnswer)
+        val result = attempt(model.next(request.sentMessages, request.tools, call)) match
           case Right(result) => result
           case Left(thrown) =>
             CancelledError.fromThrowable(thrown, "model") match
@@ -1964,6 +2142,8 @@ object ToolLoop:
                 Thread.currentThread().interrupt()
                 Left(cancellation)
               case None => Failure[Completion](thrown).toResult
+        // a held answer is sent by finish once afterAgent passes it (#3231); text beside tool calls is not the answer
+        result.foreach(completion => if completion.message.toolCalls.nonEmpty then call.release())
         result.map(_ -> n)
       }
 

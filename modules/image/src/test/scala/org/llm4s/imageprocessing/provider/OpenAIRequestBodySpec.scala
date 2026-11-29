@@ -18,7 +18,7 @@ class OpenAIRequestBodySpec extends AnyFlatSpec with Matchers {
     val json       = ujson.read(serialized)
 
     json("model").str shouldBe model
-    json("max_tokens").num shouldBe maxTokens
+    json("max_completion_tokens").num shouldBe maxTokens
 
     val messages = json("messages").arr
     messages should have size 1
@@ -49,7 +49,7 @@ class OpenAIRequestBodySpec extends AnyFlatSpec with Matchers {
     val json       = ujson.read(serialized)
 
     json("model").str shouldBe model
-    json("max_tokens").num shouldBe maxTokens
+    json("max_completion_tokens").num shouldBe maxTokens
     json("messages")(0)("content")(1)("image_url")("url").str shouldBe s"data:image/png;base64,$imageData"
   }
 
@@ -96,14 +96,14 @@ class OpenAIRequestBodySpec extends AnyFlatSpec with Matchers {
           )
         )
       ),
-      max_tokens = 100
+      max_completion_tokens = 100
     )
 
     val serialized   = write(body)
     val deserialized = read[OpenAIRequestBody](serialized)
 
     deserialized.model shouldBe body.model
-    deserialized.max_tokens shouldBe body.max_tokens
+    deserialized.max_completion_tokens shouldBe body.max_completion_tokens
     deserialized.messages should have size 1
   }
 
@@ -122,7 +122,7 @@ class OpenAIRequestBodySpec extends AnyFlatSpec with Matchers {
     // Verify the structure matches OpenAI's expected format
     val json = ujson.read(serialized)
     (json.obj should contain).key("model")
-    (json.obj should contain).key("max_tokens")
+    (json.obj should contain).key("max_completion_tokens")
     (json.obj should contain).key("messages")
     json("messages").arr should not be empty
 

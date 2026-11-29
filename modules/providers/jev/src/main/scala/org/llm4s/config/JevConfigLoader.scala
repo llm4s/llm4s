@@ -3,6 +3,7 @@ package org.llm4s.config
 
 import org.llm4s.error.ConfigurationError
 import org.llm4s.jev.{ JevConfig, JevRetryPolicy }
+import org.llm4s.llmconnect.auth.ApiKeyProvider
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
 import pureconfig.{ ConfigReader => PureConfigReader, ConfigSource }
@@ -54,6 +55,7 @@ object JevConfigLoader {
 
   final private case class Settings(
     apiKey: Option[String],
+    apiKeyFile: Option[String],
     baseUrl: Option[String],
     model: Option[String],
     timeout: Option[FiniteDuration],
@@ -65,7 +67,9 @@ object JevConfigLoader {
     PureConfigReader.forProduct5("maxRetries", "backoffInitial", "backoffMax", "jitter", "budget")(RetrySettings.apply)
 
   implicit private val settingsReader: PureConfigReader[Settings] =
-    PureConfigReader.forProduct6("apiKey", "baseUrl", "model", "timeout", "retry", "headers")(Settings.apply)
+    PureConfigReader.forProduct7("apiKey", "apiKeyFile", "baseUrl", "model", "timeout", "retry", "headers")(
+      Settings.apply
+    )
 
   /**
    * Reads `llm4s.jev` from `source` and checks the result.
@@ -76,7 +80,7 @@ object JevConfigLoader {
   def load(source: ConfigSource): Result[JevConfig] = {
     val at = source.at(Section)
     val settings: Result[Settings] =
-      if (at.value().isLeft) Right(Settings(None, None, None, None, None, None))
+      if (at.value().isLeft) Right(Settings(None, None, None, None, None, None, None))
       else
         at.load[Settings]
           .left
@@ -84,7 +88,8 @@ object JevConfigLoader {
 
     for {
       s        <- settings
-      resolved <- SharedCredentials.read(source).resolve(s.apiKey, s"$Section.apiKey", Id)
+      keyFile  <- SharedCredentials.keyFilePath(s.apiKeyFile, s"$Section.apiKeyFile")
+      resolved <- SharedCredentials.read(source).resolve(s.apiKey, s"$Section.apiKey", Id, keyFile)
       key <- resolved.toRight(
         ConfigurationError(
           "Missing Jev apiKey: " + SharedCredentials.missingKeyHint(Seq(TYPESAFE_API_KEY), Id, Section)
@@ -109,7 +114,11 @@ object JevConfigLoader {
           timeout = s.timeout.getOrElse(JevConfig.DefaultTimeout),
           retry = retry,
           headers = s.headers.getOrElse(Map.empty)
-        ).validate
+        )
+          // A key from a file - llm4s.jev.apiKeyFile, or the shared llm4s.credentials.typesafe.apiKeyFile - is read
+          // again whenever the file changes, not once at load (#3107).
+          .withApiKeyProvider(key.file.map(ApiKeyProvider.file))
+          .validate
       }
     } yield config
   }

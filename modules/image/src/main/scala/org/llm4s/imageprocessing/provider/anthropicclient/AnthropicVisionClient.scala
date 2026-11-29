@@ -2,24 +2,30 @@ package org.llm4s.imageprocessing.provider.anthropicclient
 
 import org.llm4s.imageprocessing._
 import org.llm4s.imageprocessing.config.AnthropicVisionConfig
-import org.llm4s.imageprocessing.provider.LocalImageProcessor
-import org.llm4s.media.{ ImageMediaType, MediaType }
+import org.llm4s.imageprocessing.provider.{ BoundedImageIO, LocalImageProcessor, VisionSupport }
+import org.llm4s.media.ImageMediaType
 import org.llm4s.error.{ CancelledError, LLMError, ProcessingError, ServiceError }
 import org.llm4s.http.{ HttpClientOptions, Llm4sHttpClient }
 import org.llm4s.types.ProviderModelTypes.ProviderId
+import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import ujson.read
 
-import java.nio.file.{ Files, Paths }
-import java.time.Instant
 import java.util.Base64
 import scala.util.Try
 import org.llm4s.util.Redaction
 
 /**
- * Anthropic Claude Vision client for AI-powered image analysis.
- * This client provides advanced image understanding capabilities using Claude's vision models.
+ * Anthropic Claude Vision client: sends an image and a prompt to Anthropic's Messages API.
+ *
+ * The image's media type is read from its bytes, BMP and TIFF are converted to PNG, and WebP is sent as it is. The
+ * reply limit is `config.maxOutputTokens`; a reply cut at it, a refusal and a reply with no text are each a `Left`.
+ * A blank API key or model is a `ConfigurationError` before any request.
  */
+@deprecated(
+  "use ImageProcessing.visionClient(llmClient), which reports usage and honours the provider's config",
+  since = "1.1.0"
+)
 class AnthropicVisionClient(config: AnthropicVisionConfig) extends org.llm4s.imageprocessing.ImageProcessingClient {
 
   private val localProcessor = new LocalImageProcessor()
@@ -39,24 +45,19 @@ class AnthropicVisionClient(config: AnthropicVisionConfig) extends org.llm4s.ima
     imagePath: String,
     prompt: Option[String] = None
   ): Either[LLMError, ImageAnalysisResult] =
+    ask(imagePath, prompt.getOrElse(VisionSupport.DefaultPrompt)).map { case (reply, image) =>
+      VisionSupport.analysis(reply, image.metadata)
+    }
+
+  private def ask(imagePath: String, prompt: String): Result[(VisionSupport.VisionReply, VisionSupport.VisionImage)] =
     CancelledError.attempt("anthropic-vision.analyzeImage") {
       for {
-        // First, get basic metadata using local processor
-        basic <- localProcessor.analyzeImage(imagePath, None)
-        metadata = basic.metadata
-        // Convert image to base64 for API call
-        base64Image <- encodeImageToBase64(imagePath).toEither.left
-          .map(e => ProcessingError("encode", s"Failed to encode image: ${e.getMessage}", Some(e)))
-
-        // Call Anthropic Vision API
-        analysisPrompt = prompt.getOrElse(
-          "Analyze this image in detail. Describe what you see, identify any objects, text, or people present. " +
-            "Provide tags that categorize the image content."
-        )
-        // Detect media type for proper API call
-        mediaType = detectMediaType(imagePath)
-        visionResponse <- callAnthropicVisionAPI(base64Image, analysisPrompt, mediaType)
-      } yield parseVisionResponse(visionResponse, metadata) // Parse the response and extract structured information
+        // one key per operation: the one checked is the one sent
+        apiKey         <- config.currentApiKey()
+        _              <- VisionSupport.validate("Anthropic vision", apiKey.reveal, config.model)
+        image          <- VisionSupport.prepare(imagePath, BoundedImageIO.MaxUploadBytes, localProcessor)
+        visionResponse <- callAnthropicVisionAPI(image.base64, prompt, image.mediaType, apiKey)
+      } yield (visionResponse, image)
     }
 
   /**
@@ -114,12 +115,8 @@ class AnthropicVisionClient(config: AnthropicVisionConfig) extends org.llm4s.ima
    * @param imagePath Path to the image file containing text
    * @return Either an LLMError if extraction fails, or the extracted text as a String
    */
-  def extractText(imagePath: String): Either[LLMError, String] = {
-    val ocrPrompt = "Extract and transcribe all text visible in this image. " +
-      "Return only the text content, maintaining the original formatting where possible."
-
-    analyzeImage(imagePath, Some(ocrPrompt)).map(_.text.getOrElse(""))
-  }
+  def extractText(imagePath: String): Either[LLMError, String] =
+    ask(imagePath, VisionSupport.OcrPrompt).map(_._1.text)
 
   /**
    * Identifies and describes objects in the image with confidence scores.
@@ -128,14 +125,8 @@ class AnthropicVisionClient(config: AnthropicVisionConfig) extends org.llm4s.ima
    * @param imagePath Path to the image file to analyze
    * @return Either an LLMError if detection fails, or a List of DetectedObject with labels and confidence scores
    */
-  def detectObjects(imagePath: String): Either[LLMError, List[DetectedObject]] = {
-    val objectDetectionPrompt = "Identify all objects in this image. For each object, provide: " +
-      "1. The object name/label " +
-      "2. A confidence score (0-1) for how certain you are about the identification " +
-      "3. The approximate location description"
-
-    analyzeImage(imagePath, Some(objectDetectionPrompt)).map(_.objects)
-  }
+  def detectObjects(imagePath: String): Either[LLMError, List[DetectedObject]] =
+    analyzeImage(imagePath, Some(VisionSupport.ObjectsPrompt)).map(_.objects)
 
   /**
    * Generates descriptive tags for the image content.
@@ -144,16 +135,8 @@ class AnthropicVisionClient(config: AnthropicVisionConfig) extends org.llm4s.ima
    * @param imagePath Path to the image file to analyze
    * @return Either an LLMError if tagging fails, or a List of descriptive tags
    */
-  def generateTags(imagePath: String): Either[LLMError, List[String]] = {
-    val taggingPrompt = "Generate descriptive tags for this image. Include tags for: " +
-      "- Main subjects/objects " +
-      "- Setting/location " +
-      "- Colors and style " +
-      "- Mood/atmosphere " +
-      "- Any notable features"
-
-    analyzeImage(imagePath, Some(taggingPrompt)).map(_.tags)
-  }
+  def generateTags(imagePath: String): Either[LLMError, List[String]] =
+    analyzeImage(imagePath, Some(VisionSupport.TagsPrompt)).map(_.tags)
 
   // Private helper methods
 
@@ -164,34 +147,32 @@ class AnthropicVisionClient(config: AnthropicVisionConfig) extends org.llm4s.ima
    * @return Try containing the Base64-encoded string, or failure if encoding fails
    */
   def encodeImageToBase64(imagePath: String): Try[String] =
-    Try {
-      val imageBytes = Files.readAllBytes(Paths.get(imagePath))
-      Base64.getEncoder.encodeToString(imageBytes)
-    }
+    BoundedImageIO
+      .readBytes(imagePath, BoundedImageIO.MaxUploadBytes)
+      .map(imageBytes => Base64.getEncoder.encodeToString(imageBytes))
 
   /**
-   * Detects the media type of an image file based on its extension.
-   *
-   * Anything the extension does not name is sent as JPEG, which is what the API assumes for
-   * an unlabelled image; guessing wrong costs a rejected request, refusing to guess costs the
-   * call entirely.
+   * The media type of an image file, read from its leading bytes; for a file that cannot be read or is not a known
+   * image format, the one its extension names, else JPEG. `analyzeImage` reads the bytes itself and refuses a file
+   * that is no known format.
    *
    * @param imagePath Path to the image file
-   * @return the image media type named by the extension, or JPEG
+   * @return the image media type the bytes are
    */
   def detectMediaType(imagePath: String): ImageMediaType =
-    MediaType.imageFromPath(imagePath).getOrElse(MediaType.Jpeg)
+    VisionSupport.sniffFile(imagePath)
 
   private def callAnthropicVisionAPI(
     base64Image: String,
     prompt: String,
-    mediaType: ImageMediaType
-  ): Result[String] =
+    mediaType: ImageMediaType,
+    apiKey: Secret
+  ): Result[VisionSupport.VisionReply] =
     // Serializing is the only step that can throw; the HTTP client returns failures as a Left
     Try(
       AnthropicRequestBody.serialize(
         model = config.model,
-        maxTokens = 1000,
+        maxTokens = config.maxOutputTokens,
         prompt = prompt,
         base64Image = base64Image,
         mediaType = mediaType
@@ -204,7 +185,7 @@ class AnthropicVisionClient(config: AnthropicVisionConfig) extends org.llm4s.ima
         val headers =
           Map(
             "Content-Type"      -> "application/json",
-            "x-api-key"         -> config.apiKey.reveal,
+            "x-api-key"         -> apiKey.reveal,
             "anthropic-version" -> "2023-06-01"
           )
         httpClient.post(s"${config.baseUrl}/v1/messages", headers, requestBody, config.requestTimeout) match {
@@ -215,7 +196,7 @@ class AnthropicVisionClient(config: AnthropicVisionConfig) extends org.llm4s.ima
             // without `choices`, an error body that is not an object) is a failed call, not a throw.
             Try(response.statusCode match {
               case 200 =>
-                Right(extractContentFromResponse(response.body))
+                VisionSupport.parseAnthropic(response.body, config.maxOutputTokens)
               case statusCode =>
                 val responseBody = response.body
                 val errorMessage =
@@ -246,112 +227,4 @@ class AnthropicVisionClient(config: AnthropicVisionConfig) extends org.llm4s.ima
 
   private def visionFailed(statusCode: Int, detail: String): LLMError =
     ServiceError(statusCode, ProviderId("anthropic"), s"Anthropic Vision API call failed: $detail")
-
-  private def extractContentFromResponse(jsonResponse: String): String =
-    Try(read(jsonResponse)).toOption
-      .flatMap { json =>
-        json("content").arr.headOption
-          .flatMap(_.obj.get("text"))
-          .map(_.str)
-      }
-      .getOrElse("Could not parse response from Anthropic Vision API")
-
-  private def parseVisionResponse(response: String, metadata: ImageMetadata): ImageAnalysisResult = {
-    // This is a simplified parser - in practice, you'd want more sophisticated parsing
-    val description = response
-    val confidence  = 0.85 // High confidence for Anthropic Vision
-
-    // Extract tags from the response (simple keyword extraction)
-    val tags = extractTagsFromText(response)
-
-    // Extract potential objects mentioned in the response
-    val objects = extractObjectsFromText(response)
-
-    // Try to extract any text mentioned in the response
-    val extractedText = extractTextFromResponse(response)
-
-    ImageAnalysisResult(
-      description = description,
-      confidence = confidence,
-      tags = tags,
-      objects = objects,
-      emotions = List.empty, // Could be enhanced to detect emotions
-      text = extractedText,
-      metadata = metadata.copy(processedAt = Instant.now())
-    )
-  }
-
-  private def extractTagsFromText(text: String): List[String] = {
-    // Simple tag extraction based on common keywords
-    val commonTags = Set(
-      "person",
-      "people",
-      "man",
-      "woman",
-      "child",
-      "baby",
-      "dog",
-      "cat",
-      "animal",
-      "car",
-      "building",
-      "house",
-      "tree",
-      "outdoor",
-      "indoor",
-      "landscape",
-      "portrait",
-      "nature",
-      "city",
-      "street",
-      "water",
-      "sky",
-      "mountain",
-      "beach",
-      "food",
-      "restaurant",
-      "kitchen",
-      "bedroom",
-      "living room",
-      "technology",
-      "computer",
-      "phone",
-      "book",
-      "art",
-      "painting"
-    )
-
-    val words = text.toLowerCase.split("\\W+").toSet
-    commonTags.intersect(words).toList
-  }
-
-  private def extractObjectsFromText(text: String): List[DetectedObject] = {
-    // Simplified object extraction
-    // In practice, you'd want more sophisticated NLP parsing
-    val objectKeywords = List("person", "car", "dog", "cat", "building", "tree", "table", "chair")
-
-    objectKeywords
-      .filter(keyword => text.toLowerCase.contains(keyword))
-      .map(obj =>
-        DetectedObject(
-          label = obj,
-          confidence = 0.75,
-          boundingBox = BoundingBox(0, 0, 100, 100) // Placeholder coordinates
-        )
-      )
-  }
-
-  private def extractTextFromResponse(response: String): Option[String] = {
-    // Look for patterns that indicate text extraction
-    val textPatterns = List(
-      "text says \"([^\"]+)\"".r,
-      "reads \"([^\"]+)\"".r,
-      "contains the text \"([^\"]+)\"".r
-    )
-
-    textPatterns
-      .flatMap(_.findFirstMatchIn(response.toLowerCase))
-      .headOption
-      .map(_.group(1))
-  }
 }

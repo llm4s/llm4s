@@ -37,7 +37,7 @@ object HttpErrorMapper {
    * | Status        | Error                                                                    |
    * |---------------|--------------------------------------------------------------------------|
    * | 401, 403      | [[org.llm4s.error.AuthenticationError]]                                  |
-   * | 429           | [[org.llm4s.error.RateLimitError]], with `retryAfter` from `Retry-After` |
+   * | 429           | [[org.llm4s.error.RateLimitError]], with `retryAfter` from `Retry-After` or a `RetryInfo` |
    * | 400, 413, 422 | [[org.llm4s.error.ContextLengthError]] when the body says the request does not fit the model's context window |
    * | 400, 404      | [[org.llm4s.error.ModelNotFoundError]] when the body says the model is unknown |
    * | 400           | [[org.llm4s.error.ValidationError]]                                      |
@@ -45,7 +45,8 @@ object HttpErrorMapper {
    *
    * Every error carries the response's facts: `httpStatus` is `statusCode`, `requestId` the id in the response's
    * headers (`x-request-id`, `request-id`, `x-amzn-requestid`, `apim-request-id`) when it has one, and
-   * `retryAfter` the delay its `Retry-After` header asks for.
+   * `retryAfter` the delay its `Retry-After` header asks for, or, on a 429 without one, the `retryDelay` of a
+   * `google.rpc.RetryInfo` in the body's `error.details` (Gemini and Vertex AI send the delay there, as `"36s"`).
    *
    * A 401, 403, 429 or 404 message ends with the next step to take and a link to its entry on the
    * First-Run Troubleshooting page.
@@ -77,7 +78,7 @@ object HttpErrorMapper {
     val mapped: LLMError = statusCode match {
       case 401 | 403 => AuthenticationError(provider, details, statusCode.toString)
       case 429 =>
-        (retryAfter(headers, clock) match {
+        (retryAfter(headers, clock).orElse(googleRetryDelay(body)) match {
           case Some(delay) => RateLimitError(provider, delay)
           case None        => RateLimitError(provider)
         }).withHttpStatus(statusCode)
@@ -166,6 +167,42 @@ object HttpErrorMapper {
       case other                   => other
     }
   }
+
+  /**
+   * The `retryDelay` of a `google.rpc.RetryInfo` entry in a Google-shaped error body's `error.details`
+   * (`{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "36s"}`): a protobuf `Duration` in its JSON
+   * form, whole or fractional seconds with an `s` suffix. `None` for a body without one, or a delay in another form.
+   */
+  private[llm4s] def googleRetryDelay(body: String): Option[FiniteDuration] =
+    googleDetails(body, "google.rpc.RetryInfo")
+      .flatMap(_.get("retryDelay").flatMap(_.strOpt))
+      .collectFirst { case ProtoDuration(seconds, fraction) =>
+        val nanos = Option(fraction).fold(0L)(f => f.padTo(9, '0').toLong)
+        FiniteDuration(seconds.toLong * 1000000000L + nanos, java.util.concurrent.TimeUnit.NANOSECONDS)
+      }
+
+  /**
+   * The `reason`s of the `google.rpc.ErrorInfo` entries in a Google-shaped error body's `error.details`
+   * (`API_KEY_INVALID`, `SERVICE_DISABLED`), as sent. Empty for a body without any.
+   */
+  private[llm4s] def googleErrorReasons(body: String): Set[String] =
+    googleDetails(body, "google.rpc.ErrorInfo").flatMap(_.get("reason").flatMap(_.strOpt)).toSet
+
+  // at most 10 digits of seconds, more than any delay a server asks for, and 9 of fraction: no overflow
+  private val ProtoDuration = """(\d{1,10})(?:\.(\d{1,9}))?s""".r
+
+  /** The objects of `error.details` in a Google-shaped error body whose `@type` names `messageType`. */
+  private def googleDetails(body: String, messageType: String): Seq[collection.Map[String, ujson.Value]] =
+    BoundedJson
+      .read(body)
+      .toOption
+      .flatMap(_.objOpt)
+      .flatMap(_.get("error"))
+      .flatMap(_.objOpt)
+      .flatMap(_.get("details"))
+      .flatMap(_.arrOpt)
+      .fold(Seq.empty)(_.toSeq.flatMap(_.objOpt))
+      .filter(_.get("@type").flatMap(_.strOpt).exists(_.endsWith(messageType)))
 
   /** The delay a `Retry-After` header asks for; see `HttpHeaders.retryAfter`, which parses it. */
   private[provider] def retryAfter(headers: Map[String, Seq[String]], clock: Clock): Option[FiniteDuration] =

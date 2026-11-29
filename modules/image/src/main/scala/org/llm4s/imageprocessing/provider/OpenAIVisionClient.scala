@@ -2,25 +2,30 @@ package org.llm4s.imageprocessing.provider
 
 import org.llm4s.imageprocessing._
 import org.llm4s.imageprocessing.config.OpenAIVisionConfig
-import org.llm4s.media.{ ImageMediaType, MediaType }
+import org.llm4s.media.ImageMediaType
 import org.llm4s.error.{ CancelledError, LLMError, ProcessingError, ServiceError }
 import org.llm4s.http.{ HttpClientOptions, Llm4sHttpClient }
 import org.llm4s.llmconnect.config.ProviderConfig
 import org.llm4s.types.ProviderModelTypes.ProviderId
+import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import ujson.read
 
-import java.nio.file.{ Files, Paths }
-import java.time.Instant
 import java.util.Base64
 import scala.util.Try
 import org.llm4s.util.Redaction
 
 /**
- * OpenAI Vision client for AI-powered image analysis using GPT-4 Vision.
- * This client provides advanced image understanding capabilities including
- * object detection, scene description, and OCR.
+ * OpenAI Vision client: sends an image and a prompt to OpenAI's chat-completions API.
+ *
+ * The image's media type is read from its bytes, BMP and TIFF are converted to PNG, and WebP is sent as it is. The
+ * reply limit is `config.maxOutputTokens`, sent as `max_completion_tokens`; a reply cut at it, a refusal, a filtered
+ * reply and a reply with no text are each a `Left`.
  */
+@deprecated(
+  "use ImageProcessing.visionClient(llmClient), which reports usage and honours the provider's config",
+  since = "1.1.0"
+)
 class OpenAIVisionClient(config: OpenAIVisionConfig) extends org.llm4s.imageprocessing.ImageProcessingClient {
 
   private val localProcessor = new LocalImageProcessor()
@@ -40,22 +45,17 @@ class OpenAIVisionClient(config: OpenAIVisionConfig) extends org.llm4s.imageproc
     imagePath: String,
     prompt: Option[String] = None
   ): Either[LLMError, ImageAnalysisResult] =
+    ask(imagePath, prompt.getOrElse(VisionSupport.DefaultPrompt)).map { case (reply, image) =>
+      VisionSupport.analysis(reply, image.metadata)
+    }
+
+  private def ask(imagePath: String, prompt: String): Result[(VisionSupport.VisionReply, VisionSupport.VisionImage)] =
     CancelledError.attempt("openai-vision.analyzeImage") {
       for {
-        // basic metadata via local processor (already Either)
-        basic <- localProcessor.analyzeImage(imagePath, None)
-        metadata = basic.metadata
-        base64Image <- encodeImageToBase64(imagePath).toEither.left
-          .map(e => ProcessingError("process", s"Failed to encode image: ${e.getMessage}"))
-        analysisPrompt = prompt.getOrElse(
-          "Analyze this image in detail. Describe what you see, identify any objects, text, or people present. " +
-            "Provide tags that categorize the image content."
-        )
-        // An extension that names nothing is sent as JPEG, the API's own assumption for an
-        // unlabelled image; refusing to guess would cost the call entirely.
-        mediaType = MediaType.imageFromPath(imagePath).getOrElse(MediaType.Jpeg)
-        visionResponse <- callOpenAIVisionAPI(base64Image, analysisPrompt, mediaType)
-      } yield parseVisionResponse(visionResponse, metadata)
+        _              <- VisionSupport.validateModel("OpenAI vision", config.model)
+        image          <- VisionSupport.prepare(imagePath, BoundedImageIO.MaxUploadBytes, localProcessor)
+        visionResponse <- callOpenAIVisionAPI(image.base64, prompt, image.mediaType)
+      } yield (visionResponse, image)
     }
 
   /**
@@ -113,12 +113,8 @@ class OpenAIVisionClient(config: OpenAIVisionConfig) extends org.llm4s.imageproc
    * @param imagePath Path to the image file containing text
    * @return Either an LLMError if extraction fails, or the extracted text as a String
    */
-  def extractText(imagePath: String): Either[LLMError, String] = {
-    val ocrPrompt = "Extract and transcribe all text visible in this image. " +
-      "Return only the text content, maintaining the original formatting where possible."
-
-    analyzeImage(imagePath, Some(ocrPrompt)).map(_.text.getOrElse(""))
-  }
+  def extractText(imagePath: String): Either[LLMError, String] =
+    ask(imagePath, VisionSupport.OcrPrompt).map(_._1.text)
 
   /**
    * Identifies and describes objects in the image with confidence scores.
@@ -127,14 +123,8 @@ class OpenAIVisionClient(config: OpenAIVisionConfig) extends org.llm4s.imageproc
    * @param imagePath Path to the image file to analyze
    * @return Either an LLMError if detection fails, or a List of DetectedObject with labels and confidence scores
    */
-  def detectObjects(imagePath: String): Either[LLMError, List[DetectedObject]] = {
-    val objectDetectionPrompt = "Identify all objects in this image. For each object, provide: " +
-      "1. The object name/label " +
-      "2. A confidence score (0-1) for how certain you are about the identification " +
-      "3. The approximate location (if possible, provide bounding box coordinates as percentages)"
-
-    analyzeImage(imagePath, Some(objectDetectionPrompt)).map(_.objects)
-  }
+  def detectObjects(imagePath: String): Either[LLMError, List[DetectedObject]] =
+    analyzeImage(imagePath, Some(VisionSupport.ObjectsPrompt)).map(_.objects)
 
   /**
    * Generates descriptive tags for the image content.
@@ -143,16 +133,8 @@ class OpenAIVisionClient(config: OpenAIVisionConfig) extends org.llm4s.imageproc
    * @param imagePath Path to the image file to analyze
    * @return Either an LLMError if tagging fails, or a List of descriptive tags
    */
-  def generateTags(imagePath: String): Either[LLMError, List[String]] = {
-    val taggingPrompt = "Generate descriptive tags for this image. Include tags for: " +
-      "- Main subjects/objects " +
-      "- Setting/location " +
-      "- Colors and style " +
-      "- Mood/atmosphere " +
-      "- Any notable features"
-
-    analyzeImage(imagePath, Some(taggingPrompt)).map(_.tags)
-  }
+  def generateTags(imagePath: String): Either[LLMError, List[String]] =
+    analyzeImage(imagePath, Some(VisionSupport.TagsPrompt)).map(_.tags)
 
   // Private helper methods
 
@@ -163,27 +145,33 @@ class OpenAIVisionClient(config: OpenAIVisionConfig) extends org.llm4s.imageproc
    * @return Try containing the Base64-encoded string, or failure if encoding fails
    */
   def encodeImageToBase64(imagePath: String): Try[String] =
-    Try {
-      val imageBytes = Files.readAllBytes(Paths.get(imagePath))
-      Base64.getEncoder.encodeToString(imageBytes)
-    }
+    BoundedImageIO
+      .readBytes(imagePath, BoundedImageIO.MaxUploadBytes)
+      .map(imageBytes => Base64.getEncoder.encodeToString(imageBytes))
 
-  private def callOpenAIVisionAPI(base64Image: String, prompt: String, mediaType: ImageMediaType): Result[String] =
+  private def callOpenAIVisionAPI(
+    base64Image: String,
+    prompt: String,
+    mediaType: ImageMediaType
+  ): Result[VisionSupport.VisionReply] =
     // A blank key would be sent as `Authorization: Bearer `: refused before any request.
-    ProviderConfig
-      .nonEmpty("OpenAI vision", "apiKey", config.apiKey.reveal)
-      .flatMap(_ => callOpenAIVisionAPIWithKey(base64Image, prompt, mediaType))
+    config.currentApiKey().flatMap { key =>
+      ProviderConfig
+        .nonEmpty("OpenAI vision", "apiKey", key.reveal)
+        .flatMap(_ => callOpenAIVisionAPIWithKey(base64Image, prompt, mediaType, key))
+    }
 
   private def callOpenAIVisionAPIWithKey(
     base64Image: String,
     prompt: String,
-    mediaType: ImageMediaType
-  ): Result[String] =
+    mediaType: ImageMediaType,
+    apiKey: Secret
+  ): Result[VisionSupport.VisionReply] =
     // Serializing is the only step that can throw; the HTTP client returns failures as a Left
     Try(
       OpenAIRequestBody.serialize(
         model = config.model,
-        maxTokens = 1000,
+        maxTokens = config.maxOutputTokens,
         prompt = prompt,
         base64Image = base64Image,
         mediaType = mediaType
@@ -193,7 +181,7 @@ class OpenAIVisionClient(config: OpenAIVisionConfig) extends org.llm4s.imageproc
         ProcessingError("vision-request", s"OpenAI Vision API request could not be built: ${e.getMessage}", Some(e))
       )
       .flatMap { requestBody =>
-        val headers = Map("Content-Type" -> "application/json", "Authorization" -> s"Bearer ${config.apiKey.reveal}")
+        val headers = Map("Content-Type" -> "application/json", "Authorization" -> s"Bearer ${apiKey.reveal}")
         httpClient.post(s"${config.baseUrl}/chat/completions", headers, requestBody, config.requestTimeout) match {
           // A failure of the call itself (cancelled, timed out, not connected) is the HTTP client's error, as it is.
           case Left(error)     => Left(error)
@@ -202,7 +190,7 @@ class OpenAIVisionClient(config: OpenAIVisionConfig) extends org.llm4s.imageproc
             // without `choices`, an error body that is not an object) is a failed call, not a throw.
             Try(response.statusCode match {
               case 200 =>
-                Right(extractContentFromResponse(response.body))
+                VisionSupport.parseOpenAI(response.body, config.maxOutputTokens)
               case statusCode =>
                 val responseBody = response.body
                 val errorMessage =
@@ -235,113 +223,4 @@ class OpenAIVisionClient(config: OpenAIVisionConfig) extends org.llm4s.imageproc
 
   private def visionFailed(statusCode: Int, detail: String): LLMError =
     ServiceError(statusCode, ProviderId("openai"), s"OpenAI Vision API call failed: $detail")
-
-  private def extractContentFromResponse(jsonResponse: String): String =
-    Try(read(jsonResponse)).toOption
-      .flatMap { json =>
-        json("choices").arr.headOption
-          .flatMap(_.obj.get("message"))
-          .flatMap(_.obj.get("content"))
-          .map(_.str)
-      }
-      .getOrElse("Could not parse response from OpenAI Vision API")
-
-  private def parseVisionResponse(response: String, metadata: ImageMetadata): ImageAnalysisResult = {
-    // This is a simplified parser - in practice, you'd want more sophisticated parsing
-    val description = response
-    val confidence  = 0.85 // High confidence for OpenAI Vision
-
-    // Extract tags from the response (simple keyword extraction)
-    val tags = extractTagsFromText(response)
-
-    // Extract potential objects mentioned in the response
-    val objects = extractObjectsFromText(response)
-
-    // Try to extract any text mentioned in the response
-    val extractedText = extractTextFromResponse(response)
-
-    ImageAnalysisResult(
-      description = description,
-      confidence = confidence,
-      tags = tags,
-      objects = objects,
-      emotions = List.empty, // Could be enhanced to detect emotions
-      text = extractedText,
-      metadata = metadata.copy(processedAt = Instant.now())
-    )
-  }
-
-  private def extractTagsFromText(text: String): List[String] = {
-    // Simple tag extraction based on common keywords
-    val commonTags = Set(
-      "person",
-      "people",
-      "man",
-      "woman",
-      "child",
-      "baby",
-      "dog",
-      "cat",
-      "animal",
-      "car",
-      "building",
-      "house",
-      "tree",
-      "outdoor",
-      "indoor",
-      "landscape",
-      "portrait",
-      "nature",
-      "city",
-      "street",
-      "water",
-      "sky",
-      "mountain",
-      "beach",
-      "food",
-      "restaurant",
-      "kitchen",
-      "bedroom",
-      "living room",
-      "technology",
-      "computer",
-      "phone",
-      "book",
-      "art",
-      "painting"
-    )
-
-    val words = text.toLowerCase.split("\\W+").toSet
-    commonTags.intersect(words).toList
-  }
-
-  private def extractObjectsFromText(text: String): List[DetectedObject] = {
-    // Simplified object extraction
-    // In practice, you'd want more sophisticated NLP parsing
-    val objectKeywords = List("person", "car", "dog", "cat", "building", "tree", "table", "chair")
-
-    objectKeywords
-      .filter(keyword => text.toLowerCase.contains(keyword))
-      .map(obj =>
-        DetectedObject(
-          label = obj,
-          confidence = 0.75,
-          boundingBox = BoundingBox(0, 0, 100, 100) // Placeholder coordinates
-        )
-      )
-  }
-
-  private def extractTextFromResponse(response: String): Option[String] = {
-    // Look for patterns that indicate text extraction
-    val textPatterns = List(
-      "text says \"([^\"]+)\"".r,
-      "reads \"([^\"]+)\"".r,
-      "contains the text \"([^\"]+)\"".r
-    )
-
-    textPatterns
-      .flatMap(_.findFirstMatchIn(response.toLowerCase))
-      .headOption
-      .map(_.group(1))
-  }
 }

@@ -6,7 +6,7 @@ search_title: "LLM providers for Scala: OpenAI, Anthropic, Gemini, Ollama"
 parent: Core
 nav_order: 102
 grand_parent: User Guide
-cites_closed_issues: [1023, 1133, 1215, 2274]
+cites_closed_issues: [1023, 1133, 1215, 2274, 2900]
 ---
 
 # Providers Guide
@@ -156,6 +156,111 @@ Without an `apiKey` line the section uses `OPENAI_API_KEY`. Set `apiKey` for a s
 or a variable name of your own; it wins over the shared key. `OPENAI_ORGANIZATION` is read only
 because the section binds it.
 
+### Which API a section uses
+
+OpenAI serves chat on two HTTP APIs: Chat Completions (`/v1/chat/completions`) and the Responses API
+(`/v1/responses`). Only the Responses API lets a current model reason while it calls tools, and only it can carry the
+model's reasoning from one turn of a thread to the next. So an `openai` section that points at OpenAI itself uses
+the Responses API for the models the model registry lists for it, and for a model the registry does not know;
+everything else stays on Chat Completions, as in 1.0.x
+([#2900](https://github.com/llm4s/llm4s/issues/2900)).
+
+The client decides once, when it is built, and logs the choice and the reason at INFO, for example
+`OpenAI client for model gpt-4-turbo uses chat-completions: the model registry does not list gpt-4-turbo for
+/v1/responses; set api = responses to use it there`. The first rule that matches wins:
+
+| # | When | API |
+|---|---|---|
+| 1 | Azure OpenAI (`provider = "azure"`) | Chat Completions |
+| 2 | The section sets `api` (or the `OpenAIConfig` was built with `withApi`) | As set |
+| 3 | The provider is not `openai` (Requesty), or an `OpenAIConfig` built in code belongs to another provider (one pointed at OpenRouter) | Chat Completions |
+| 4 | The model registry marks the model `mode: responses`, a model OpenAI serves only there (the pro, codex and deep-research models: `o1-pro`, `o3-pro`, `gpt-5-pro`, `gpt-5.5-pro`, `gpt-5-codex`, `gpt-5.3-codex`, `o3-deep-research`, `o4-mini-deep-research`, ...) | Responses, wherever `baseUrl` points, even a gateway or proxy, and with an `openai/` prefix |
+| 5 | `baseUrl` is not OpenAI's own `https://api.openai.com` (a proxy, a gateway, a mock server, or a regional host such as `eu.api.openai.com`) | Chat Completions |
+| 6 | The model registry knows the model and does not list `/v1/responses` for it | Chat Completions |
+| 7 | Otherwise: the registry lists `/v1/responses` for the model, or does not know it | Responses |
+
+On `https://api.openai.com/v1`, with `api` unset, that means:
+
+- **Responses:** `gpt-4o` and `gpt-4o-mini` (and the snapshots `gpt-4o-2024-08-06`, `gpt-4o-2024-11-20`,
+  `gpt-4o-mini-2024-07-18`), `gpt-4.1`, most of the gpt-5 and later models (`gpt-5`, `gpt-5-mini`, `gpt-5.1`,
+  `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-6-astra`, `gpt-6-luna`, `gpt-6.1-sol`, `gpt-6.1-terra`, ...) and `o3`: the
+  models the registry lists for `/v1/responses`; and a model id the registry does not know, such as a model newer
+  than the bundled data.
+- **Chat Completions:** the models the registry knows and does not list there: `gpt-4-turbo`, `gpt-4`,
+  `gpt-3.5-turbo`, `o1`, `o3-mini`, `o4-mini`, `gpt-4o-2024-05-13`, the dated audio-preview snapshots
+  (`gpt-4o-audio-preview-2024-12-17`, `gpt-4o-audio-preview-2025-06-03`, `gpt-4o-mini-audio-preview-2024-12-17`),
+  the `gpt-audio` family, the search models (`gpt-4o-search-preview`, `gpt-5-search-api`, ...), `gpt-5.5-cyber`,
+  `gpt-5.5-cyber-preview` and `gpt-6-rosalind`.
+- **A fine-tune** with an `ft:` entry in the registry for its base follows that entry; one with no `ft:` entry
+  follows its base model. The bundled `ft:` entries (`ft:gpt-4o-mini-2024-07-18`, `ft:gpt-4.1-2025-04-14`,
+  `ft:o4-mini-2025-04-16`, ...) list no endpoints, so `ft:gpt-4o-mini-2024-07-18:my-org::abc123` stays on Chat
+  Completions although `gpt-4o-mini-2024-07-18` itself uses Responses. A fine-tune of a base the registry does not
+  know is unknown, and uses Responses.
+
+The INFO line logged when a client is built says which API that section chose, and why.
+
+The bundled LiteLLM data is wrong about some of these, so llm4s corrects it with patch entries
+([Model Metadata](../reference/model-metadata#embedded-overrides)). On 2026-11-26 every OpenAI chat model in the
+registry was sent one request on `/v1/responses`: `gpt-4o`, `gpt-4o-mini` and their three snapshots answered,
+though LiteLLM lists no endpoints for them, so a patch lists `/v1/responses`; the `gpt-audio` models were refused
+("not supported with the Responses API") though LiteLLM lists it, so a patch removes it, as it does for
+`gpt-audio-mini-2025-10-06`, which could not be called but is the same family. The search models and `gpt-audio-1.5`
+were refused too, and the registry already does not list them. `o1`, `o3-mini`, `o4-mini`, `gpt-4-turbo`,
+`gpt-4`, `gpt-3.5-turbo` and `gpt-4o-2024-05-13` could not be called with that account: they stay on Chat
+Completions because the data does not list them, unverified.
+
+A model id the registry does not hold is treated as unknown and uses the Responses API on api.openai.com: an undated
+alias of a preview model (`gpt-4o-audio-preview`; only its dated snapshots are in the registry), or a snapshot newer
+than the bundled data. If such a model is served on Chat Completions only, set `api = "chat-completions"` on its
+section, or add it to a model registry of your own.
+
+To move a model that stays on Chat Completions to the Responses API, set `api = "responses"` on its section, or use
+a [model registry of your own](../reference/model-metadata#endpoints-and-the-openai-api) whose entry for the model lists
+`/v1/responses` in `supported_endpoints` (it replaces the bundled catalogue, so it must hold every model you use).
+To keep 1.0.x behaviour for every model, set `api = "chat-completions"`: the request is then what 1.0.x sent.
+
+Another base URL (rule 5) keeps a model on Chat Completions, with one exception: a responses-only model (rule 4)
+uses the Responses API behind a gateway or proxy too, with or without an `openai/` prefix, because OpenAI's Chat
+Completions cannot serve it. A gateway that bridges Chat Completions for such a model needs
+`api = "chat-completions"` on the section.
+
+Routing follows the model data, so a later refresh of the bundled data may move more models between the APIs; the
+release notes will say so.
+
+The section keys that choose the API and the reasoning settings, all optional:
+
+```hocon
+llm4s {
+  providers {
+    openai-reasoning {
+      provider         = "openai"
+      model            = "gpt-5.6-terra"
+      api              = "responses"  # optional: responses or chat-completions; unset, the client chooses
+      reasoningSummary = "concise"    # optional: auto, concise or detailed; Responses API only
+      keepReasoning    = false        # optional, default true; Responses API only
+    }
+  }
+}
+```
+
+- `api`: exactly `responses` or `chat-completions`; any other value fails the section's load, naming both. With
+  `api` set the request goes where it was told, and an error OpenAI returns for that model is reported as it is.
+- `reasoningSummary`: asks a reasoning model for a summary of its reasoning, returned as `Completion.thinking`
+  (streamed as thinking deltas). Unset, none is asked for: OpenAI answers a summary request from an organisation it
+  has not verified with a 400, so llm4s does not ask by default.
+- `keepReasoning`: whether a thread keeps the model's reasoning across requests
+  ([below](#reasoning-kept-across-a-thread)): `true` or `false`.
+
+In code, the same settings are `OpenAIConfig.withApi(OpenAIApi.Responses)` (or `OpenAIApi.ChatCompletions`),
+`withReasoningSummary(OpenAIReasoningSummary.Concise)` and `withKeepReasoning(false)`. The Java builder
+(`Llm4s.openAi()`) has `api("chat-completions")`, `reasoningSummary("concise")` and `keepReasoning(false)`, the
+Kotlin DSL's `openAi { }` block the properties `api`, `reasoningSummary` and `keepReasoning`, and the Spring Boot
+starter the properties `llm4s.api`, `llm4s.reasoning-summary` and `llm4s.keep-reasoning`
+([Spring Boot](spring-boot)).
+
+Not covered: Azure OpenAI and Requesty stay on Chat Completions, and OpenAI's hosted tools (web search, file
+search, code interpreter, computer use) are not available through this client on either API.
+
 ### Available Models
 
 General models such as `gpt-4o`, `gpt-4o-mini` and `gpt-4.1`, and reasoning models: the gpt-5 family (`gpt-5`,
@@ -188,31 +293,87 @@ non-OpenAI model behind Requesty is not sent `reasoning_effort`. A fine-tuned mo
 the model it was trained from: `ft:o4-mini-2025-04-16:my-org:my-suffix:abc123` is treated as
 `o4-mini`, and a fine-tune of `gpt-4o-mini` as `gpt-4o-mini`.
 
-Requests to a reasoning model also follow OpenAI's rules for them: `maxTokens` is sent as
-`max_completion_tokens` (which counts reasoning tokens too) rather than `max_tokens`, and
+Requests to a reasoning model also follow OpenAI's rules for them: on Chat Completions `maxTokens` is sent as
+`max_completion_tokens` (which counts reasoning tokens too) rather than `max_tokens` (on the Responses API it is
+always `max_output_tokens`), and
 `temperature`, `topP`, `presencePenalty` and `frequencyPenalty` are not sent, since those models
 reject non-default values. (`gpt-oss` models keep their sampling parameters.)
 
-`llm4s-openai` speaks Chat Completions, where the GPT 5.6, 6 and 6.1 models (`gpt-5.6-luna`, `gpt-5.6-terra`,
-`gpt-6-luna`, `gpt-6.1-terra`) call functions only with `reasoning_effort: none`. OpenAI answers any other request
-with tools, one that leaves the field out included, with a 400 that names the Responses API (requests sent on
-2026-11-25). So a request with tools to one of these models is sent `none` whatever `reasoning` or `thinking` asked,
-and the `Completion` reports what was overridden as a `RequestAdjustment.Adjusted` (`Reasoning`, and `Thinking`
-unless it was `Off`). Without tools the effort is sent as asked. Reasoning together with tools on these models needs
-the Responses API, which `llm4s-openai` does not use yet.
+On the Responses API the same effort is sent as `reasoning.effort`.
 
-The reasoning tokens a response reports (`completion_tokens_details.reasoning_tokens`) are
-returned as `TokenUsage.thinkingTokens`, for streamed and non-streamed calls. OpenAI counts them
-inside `completion_tokens`; llm4s takes them out, because `completionTokens` never includes
-`thinkingTokens` (`totalTokens` is kept as reported, and `totalOutputTokens` is the two added
-together). OpenAI's chat-completions API does not return the
-reasoning text itself, so `Completion.thinking` stays empty.
+The reasoning tokens a response reports (`completion_tokens_details.reasoning_tokens` on Chat Completions,
+`output_tokens_details.reasoning_tokens` on the Responses API) are returned as `TokenUsage.thinkingTokens`, for
+streamed and non-streamed calls. OpenAI counts them inside the output tokens; llm4s takes them out, because
+`completionTokens` never includes `thinkingTokens` (`totalTokens` is kept as reported, and `totalOutputTokens` is the
+two added together). Chat Completions does not return the reasoning text itself, so there `Completion.thinking` stays
+empty; on the Responses API it holds the reasoning summary when the section sets `reasoningSummary`.
+
+### Reasoning with tools
+
+On the Responses API a reasoning model is sent the effort you asked for, tools or not: an agent's tool calls are
+made with the model reasoning.
+
+On Chat Completions the GPT 5.6, 6 and 6.1 models (`gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-6-luna`, `gpt-6.1-terra`)
+call functions only with `reasoning_effort: none`. OpenAI answers any other request with tools, one that leaves the
+field out included, with a 400 that names the Responses API (requests sent on 2026-11-25). So a section on Chat
+Completions (`api = "chat-completions"`, or a `baseUrl` that is not OpenAI's) sends a request with tools to one of
+these models `none` whatever `reasoning` or `thinking` asked, and the `Completion` reports what was overridden as a
+`RequestAdjustment.Adjusted` (`Reasoning`, and `Thinking` unless it was `Off`). Without tools the effort is sent as
+asked.
+
+### Reasoning kept across a thread
+
+On the Responses API llm4s keeps a reasoning model's reasoning on the thread, so the next request of a tool loop
+picks up where the model left off. Every request is sent with `store: false` and the whole conversation; OpenAI
+keeps nothing between requests. Instead:
+
+- A request to a reasoning model asks for the encrypted reasoning (`include: ["reasoning.encrypted_content"]`).
+- Each reasoning item of the reply is stored on the assistant message as an opaque thinking block (`ThinkingBlock.Opaque`,
+  provider `openai`): the item as OpenAI returned it, encrypted, which llm4s cannot read. Its summary text, if one
+  was asked for, is a `ThinkingBlock.Text` beside it.
+- Later requests send each stored item back before the tool call it preceded. They are sent only to the same
+  provider and model, and only while the message is unchanged: a message whose content or tool calls you edit, or a
+  thread continued on another model, is sent without them.
+
+So a stored thread, and an agent's checkpoints, grow by one encrypted item per reasoning turn. Set
+`keepReasoning = false` to turn this off: the request does not ask for the encrypted reasoning, a reply's reasoning
+items are not stored (a summary still is), and reasoning stored earlier is not sent back.
+
+OpenAI can refuse a stored item, for example after the thread moves to another API key or organisation, or when
+the model alias now points at another snapshot. When OpenAI answers the request with an error for it, the error
+carries OpenAI's message followed by what happened and the two ways on: set `keepReasoning = false` on the section (or `withKeepReasoning(false)`
+on the `OpenAIConfig`), or continue the thread from an edited turn. llm4s does not retry without the reasoning on its
+own.
+
+The stored reasoning travels on llm4s's Scala message types. The message views of the Java facade (and so of the
+Kotlin API, which wraps it) and of Spring AI do not carry it, so a conversation rebuilt through them is sent without
+it.
+
+On `gpt-5.6-luna` on the Responses API, a tool loop's final reply after a tool result was sometimes empty, equally
+often with the reasoning sent back and with `keepReasoning = false` (measured on 2026-11-26). That compares sending
+the reasoning back with not sending it, both on the Responses API: it is the model's behaviour there, not a
+consequence of keeping reasoning, and says nothing about how 1.0.x on Chat Completions behaved.
+
+### What differs on the Responses API
+
+- `presencePenalty` and `frequencyPenalty` are not sent (the Responses API has neither) and are reported as
+  `RequestAdjustment.Dropped` on the `Completion`.
+- A `maxTokens` below 16 is sent as 16, the least OpenAI accepts there, and reported as `RequestAdjustment.Adjusted`.
+- `Completion.id`, and the `id` of each streamed chunk, is the response id (`resp_...`), not a `chatcmpl-...` id.
+- A reply that fails with an error code is reported by what the code means: `rate_limit_exceeded` as a
+  `RateLimitError`; a code that says the request can never succeed (`invalid_prompt`, `data_residency_mismatch`, the
+  image codes such as `invalid_image_url` or `failed_to_download_image`) as a `ValidationError`, which is not retried;
+  a policy refusal (`image_content_policy_violation`, `bio_policy`, `misalignment_policy_violation`) as a
+  `ContentFilteredError`; any other code (`server_error`, `vector_store_timeout`) as a `ServiceError` 502.
+- The exchange log records the Responses API's request and reply bodies; its format does not change.
 
 ### Streaming and token usage
 
-Streaming requests set `stream_options.include_usage`, so OpenAI reports token usage on a final
-chunk with no choices, and a streamed `Completion` carries `usage` and `estimatedCost` like a
-non-streamed one. The final chunk produces no `StreamedChunk`.
+`streamComplete` streams on both APIs, and a streamed `Completion` carries `usage` and `estimatedCost` like a
+non-streamed one. On the Responses API text arrives as content deltas, a reasoning summary as thinking deltas, and
+each fragment of a tool call's arguments carries its call's id. On Chat Completions streaming requests set
+`stream_options.include_usage`, so OpenAI reports token usage on a final chunk with no choices, which produces no
+`StreamedChunk`.
 
 ### Costs
 
@@ -256,6 +417,7 @@ llm4s {
       model    = "claude-opus-4-6"
       # apiKey = ${?ANTHROPIC_TEAM_API_KEY}   # optional; default: ANTHROPIC_API_KEY
       # baseUrl = "https://my-proxy.example.com"  # optional; default https://api.anthropic.com
+      # headers { "X-Gateway-Route" = "eu-1" }    # optional; sent on every request (not x-api-key or Authorization)
     }
   }
 }
@@ -437,10 +599,14 @@ above registers both.
 
 1. **Pick a GCP project** with the Vertex AI API enabled, and a region that serves your model.
 2. **Authenticate** with Application Default Credentials (`gcloud auth application-default login`),
-   or point `apiKey` at a service-account JSON file. Without `apiKey`, credentials come from
+   or point `apiKey` at a service-account or `authorized_user` JSON file. A configured `apiKey` file is
+   always used, whatever the environment holds. Without one, credentials come from an access token in
+   `GOOGLE_ACCESS_TOKEN` (read again every five minutes; for CI and tests), then
    `GOOGLE_APPLICATION_CREDENTIALS`, then gcloud's `application_default_credentials.json`, then the
    GCE metadata server. The file is located as Google's client libraries do: in `$CLOUDSDK_CONFIG`
-   when that is set (any OS), else `%APPDATA%\gcloud` on Windows, else `~/.config/gcloud`.
+   when that is set (any OS), else `%APPDATA%\gcloud` on Windows, else `~/.config/gcloud`. An
+   `authorized_user` file's `quota_project_id` is sent as `x-goog-user-project`. A token Vertex AI refuses
+   with a 401 is dropped and the call retried once with a fresh one.
 
 ### Configuration
 
@@ -462,8 +628,9 @@ llm4s {
 | Key | Required | Meaning |
 |-----|----------|---------|
 | `project` | yes | The GCP project ID that owns your Vertex AI resources |
-| `location` | no | The GCP region; requests go to `https://<location>-aiplatform.googleapis.com/v1`. Default `us-central1` |
+| `location` | no | The GCP region; requests go to `https://<location>-aiplatform.googleapis.com/v1`, or `https://aiplatform.googleapis.com/v1` for `global`. Default `us-central1` |
 | `apiKey` | no | A path to a service-account credential file - not an API key |
+| `baseUrl` | no | Replaces the regional endpoint, for a Private Service Connect endpoint, a proxy or a test server: everything before `/projects/...`, such as `https://vertex.example.internal/v1`. It receives the OAuth2 token, so it must be `https` (plain `http` only to a loopback host) |
 
 Because Vertex AI has no API key, it has no shared `llm4s.credentials` key: nothing is bound for
 it, and `GOOGLE_API_KEY` / `GEMINI_API_KEY` apply to the Gemini API provider only.
@@ -483,7 +650,7 @@ Every named section shares the built-in fields - `provider`, `model`, `baseUrl`,
 
 | Provider | Its own keys |
 |---|---|
-| OpenAI, Requesty, OpenRouter | `organization` |
+| OpenAI, Requesty, OpenRouter | `organization`; OpenAI also `api`, `reasoningSummary`, `keepReasoning` ([which API a section uses](#which-api-a-section-uses)) |
 | Azure OpenAI | `endpoint` (required), `apiVersion`, `authentication`, `clientId` |
 | Vertex AI | `project` (required), `location` |
 | Generic `openai-compatible` | `contextWindow`, `reserveCompletion`, `registryProvider`, `streamUsage` |
@@ -687,8 +854,13 @@ llm4s.providers.claude-bedrock {
 
 **Credentials.** Bedrock has no API key: it authenticates with AWS credentials, so there is no
 `llm4s.credentials.bedrock` block and no `apiKey`. The section's explicit `accessKeyId` and `secretAccessKey` are
-used when it sets them; otherwise its `profile`; otherwise the AWS SDK's default credential chain (environment
-variables, `~/.aws/credentials`, an EC2 instance profile, an ECS task role).
+used when it sets them; otherwise its `profile`; otherwise the AWS SDK's default credential chain. These sources
+work, in the chain's order: the `aws.accessKeyId` system properties and the `AWS_ACCESS_KEY_ID` /
+`AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` variables; web identity (EKS IRSA: `AWS_WEB_IDENTITY_TOKEN_FILE` and
+`AWS_ROLE_ARN`); a profile in `~/.aws/config` and `~/.aws/credentials`, including `role_arn` (assume-role),
+`credential_process` and SSO (`sso_session`, `sso_start_url`) profiles; an ECS task role; an EC2 instance profile.
+`llm4s-bedrock` brings the SDK's `sts`, `sso` and `ssooidc` modules for web identity, assume-role and SSO; without
+them the SDK skips those sources silently.
 
 | Key | Required | Meaning |
 |---|---|---|
@@ -720,17 +892,26 @@ Behaviour to know about:
 - **Streaming and tools.** `complete` uses Converse and `streamComplete` ConverseStream, both with tool calling.
   `onChunk` runs on the calling thread, in order; interrupting that thread cancels the request and returns
   `Left(CancelledError)`.
-- **Structured output is not enforced.** The client does not read `CompletionOptions.responseFormat`, so the model
-  sees only your conversation: put the format in the prompt ([Structured Output](structured-output#8-what-each-provider-does-with-the-schema)).
-- **Reasoning.** `CompletionOptions`' reasoning and thinking settings are not sent, and the completion reports
-  them as dropped ([Cost Controls](cost-controls)). Reasoning blocks a model returns are kept, and signed and
+- **Structured output is not enforced.** `CompletionOptions.responseFormat` goes as an instruction at the end of
+  the system prompt, reported `Adjusted` on `Completion.adjustments`
+  ([Structured Output](structured-output#8-what-each-provider-does-with-the-schema)).
+- **Sampling on Claude.** A `topP` set beside a `temperature` is not sent to a Claude model, which refuses the
+  pair, and is reported `Dropped`, as `llm4s-anthropic` does.
+- **Tool history without tools.** A call that sends no tools over a conversation with tool calls (a summary, a
+  judge) sends those calls and their results as text: Converse refuses tool blocks without a `toolConfig`.
+- **Reasoning.** On a Claude model that thinks (Claude 3.7 Sonnet and later), `thinking` and `reasoning` are sent
+  in `additionalModelRequestFields` by `llm4s-anthropic`'s rules: a budget fitted below `maxTokens` (set for you
+  when you set none), or adaptive thinking with `output_config.effort` on the models that take only that, and no
+  `temperature` or `topP` in a request that thinks. On any other model they are not sent and are reported
+  dropped ([Cost Controls](cost-controls)). Reasoning blocks a model returns are kept, and signed and
   redacted ones go back unchanged on the next turn ([Thinking in conversation history](#thinking-in-conversation-history)).
 - **Prompt caching and service tiers** are sent, as `cachePoint` blocks and `serviceTier`
   ([Cost Controls](cost-controls)).
 - **Images and documents** go inline or as an `s3://` URL ([Multimodal content](multimodal)).
-- **Errors.** `ThrottlingException` and `ServiceQuotaExceededException` become `RateLimitError`,
+- **Errors.** `ThrottlingException` becomes a `RateLimitError`, `ServiceQuotaExceededException` a `ServiceError`
+  that is not retried, `ResourceNotFoundException` and an invalid model id a `ModelNotFoundError`,
   `ValidationException` a `ValidationError`, `AccessDeniedException` (and any 401 or 403) an
-  `AuthenticationError`, a timeout a `TimeoutError`.
+  `AuthenticationError`, a timeout (`ModelTimeoutException` included) a `TimeoutError`. Each carries the request id.
 - **Tests.** `sbt bedrock/test` runs the unit tests with no AWS account. The `@Cloud` suite `BedrockSmokeSpec`
   runs the client against the service and needs AWS credentials.
 
@@ -938,9 +1119,15 @@ as an `Adjusted` adjustment naming the model. `Thinking.Off` wins over a `reason
 and `XHigh` have no Z.ai level of their own and are reported as adjusted. GLM-5.3 accepts only `low`, `high` and `max`. GLM-5.2
 accepts `none`, `low`, `medium`, `high` and `max`, but Z.ai currently runs `low` and `medium` as
 `high` on it; llm4s still sends the level requested. The GLM-4.x and earlier GLM-5 models document
-no `reasoning_effort`. With `reasoning` unset, neither field is sent. A GLM thinking
+no `reasoning_effort`, so a level set for one is reported `Dropped`. With `reasoning` unset, neither field is sent. A GLM thinking
 model's `reasoning_content` on Z.ai, and a model's `reasoning` and `reasoning_details` on OpenRouter,
 are returned on the message and sent back (see [Thinking in conversation history](#thinking-in-conversation-history)).
+
+Z.ai documents only `text` and `json_object` for `response_format`, and its models answer a `json_schema`
+request in prose. So `ResponseFormat.JsonSchema` goes to Z.ai as `json_object`, with the schema added to the
+system message (a new first message if the conversation has none), the route Z.ai's structured-output guide
+documents. The completion reports it as an `Adjusted` adjustment: the schema is an instruction to the model,
+and nothing on Z.ai's side enforces it.
 
 ---
 
@@ -965,11 +1152,11 @@ Each named section is one endpoint, so several can sit side by side. The
 |-----|----------|---------|
 | `baseUrl` | yes | Requests go to `<baseUrl>/chat/completions`, and model listing to `<baseUrl>/models`. A trailing `/` is dropped |
 | `model` | yes | Sent as-is in every request |
-| `apiKey` | no | Sent as `Authorization: Bearer <key>`; with none, no `Authorization` header is sent |
+| `apiKey` | no | Sent as `Authorization: Bearer <key>`; with none, no `Authorization` header is sent. A key to a plain-`http` `baseUrl` that is not loopback is sent, with a warning logged |
 | `contextWindow` | no | The model's context window; overrides the model registry. With none, the registry's window for `model` when it has one of at least 8192 (see [where the context window comes from](#where-the-context-window-comes-from)), else 8192, which is deliberately small |
 | `reserveCompletion` | no | Tokens held back for the reply. Default 2048, or a quarter of a smaller window |
 | `registryProvider` | no | The [model registry](../reference/model-metadata) provider whose entry for `model` gives the context window when `contextWindow` is not set: `groq`, `together_ai`, `fireworks_ai`, `xai`, `perplexity`, ... Inferred from the `baseUrl` host for those five hosted APIs; naming one here switches the inference off |
-| `headers` | no | Extra headers sent on every request; values are redacted when the config is printed |
+| `headers` | no | Extra headers sent on every request; values are redacted when the config is printed. An `Authorization` header (any case) together with an `apiKey` fails the config |
 | `streamUsage` | no | Whether a streaming request asks for token usage with `stream_options.include_usage`. Default `true`; set `false` for an endpoint that rejects the field (see [streamed token usage](#what-the-generic-path-does-and-does-not-do)) |
 
 `baseUrl` is everything before `/chat/completions` in the vendor's endpoint URL. For most vendors
@@ -2177,8 +2364,8 @@ or EKS service account (IRSA) the application runs as. See the
 
 ### Vertex AI with Application Default Credentials
 
-A `vertexai` section with no `apiKey` uses Application Default Credentials:
-`GOOGLE_APPLICATION_CREDENTIALS`, then gcloud's `application_default_credentials.json`, then the
+A `vertexai` section with no `apiKey` uses `GOOGLE_ACCESS_TOKEN` when it is set, else Application Default
+Credentials: `GOOGLE_APPLICATION_CREDENTIALS`, then gcloud's `application_default_credentials.json`, then the
 metadata server of the GCE, GKE or Cloud Run workload. See [Google Vertex AI](#google-vertex-ai).
 
 ---

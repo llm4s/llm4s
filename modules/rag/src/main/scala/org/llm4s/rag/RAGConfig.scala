@@ -9,7 +9,7 @@ import org.llm4s.rag.loader.{ DirectoryLoader, DocumentLoader, DocumentRegistry,
 import org.llm4s.rag.permissions.SearchIndex
 import org.llm4s.trace.Tracing
 import org.llm4s.types.ProviderModelTypes.ProviderId
-import org.llm4s.vectorstore.FusionStrategy
+import org.llm4s.vectorstore.{ FusionStrategy, LegFailurePolicy }
 import org.llm4s.rag.transform.QueryTransformer
 import org.llm4s.security.Secret
 
@@ -95,10 +95,37 @@ final case class RAGConfig(
   // Where sync records what it indexed; None = in memory
   documentRegistry: Option[DocumentRegistry] = None,
   // Builds the standalone question a chat follow-up is searched with
-  questionCondenser: Option[QuestionCondenser] = None
+  questionCondenser: Option[QuestionCondenser] = None,
+  // What a fused search does when its vector or keyword leg fails
+  legFailurePolicy: LegFailurePolicy = LegFailurePolicy.Degrade,
+  embeddingBatching: org.llm4s.rag.embed.EmbeddingBatching = org.llm4s.rag.embed.EmbeddingBatching.default,
+  // How the retrieved chunks become the answer's prompt: deduplication, token budget, formatting (#3024)
+  answerContext: RAGAnswerContext = RAGAnswerContext.default
 ) {
 
+  /**
+   * How the retrieved chunks become the answer's prompt (#3024): which near-duplicates are dropped, the prompt's token
+   * budget (by default the model's context window less the reply) and how each chunk is written. See
+   * [[RAGAnswerContext]].
+   */
+  def withAnswerContext(answerContext: RAGAnswerContext): RAGConfig =
+    copy(answerContext = answerContext)
+
+  /**
+   * What a fused (RRF or weighted) search does when one leg fails: by default it answers from the other, with a
+   * WARN; `LegFailurePolicy.Fail` fails the query (#2995).
+   */
+  def withLegFailurePolicy(policy: LegFailurePolicy): RAGConfig =
+    copy(legFailurePolicy = policy)
+
   // ========== Embedding Configuration ==========
+
+  /**
+   * The most texts and characters one embedding request carries; ingest splits a document's chunks into requests
+   * within both (#3001). The default is 64 texts and 200,000 characters.
+   */
+  def withEmbeddingBatching(batching: org.llm4s.rag.embed.EmbeddingBatching): RAGConfig =
+    copy(embeddingBatching = batching)
 
   /**
    * Configure the embedding provider, taking its model from the provider config
@@ -290,7 +317,11 @@ final case class RAGConfig(
   def withLLM(client: LLMClient): RAGConfig =
     copy(llmClient = Some(client))
 
-  /** Configure system prompt for answer generation */
+  /**
+   * The system prompt answers are generated with, in place of the default, which asks the model to answer only from
+   * the context and to cite the passages it uses as `[n]`. The pipeline appends a line saying that text inside
+   * `<context>` tags is data, not instructions, to this prompt too, because it always fences the contexts (#3024).
+   */
   def withSystemPrompt(prompt: String): RAGConfig =
     copy(systemPrompt = Some(prompt))
 

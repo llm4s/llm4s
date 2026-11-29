@@ -30,7 +30,8 @@ case class HTTPResult(
   contentType: Option[String],
   contentLength: Long,
   truncated: Boolean,
-  @upickle.implicits.key("responseTimeMs") responseTime: FiniteDuration
+  @upickle.implicits.key("responseTimeMs") responseTime: FiniteDuration,
+  binary: Boolean = false
 )
 
 object HTTPResult {
@@ -42,27 +43,26 @@ object HTTPResult {
  * Tool for making HTTP requests.
  *
  * Features:
- * - Support for GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS
+ * - Support for GET, POST, PUT, DELETE, HEAD, OPTIONS (not PATCH, which `HttpURLConnection` cannot send)
  * - Request headers and body
  * - Domain allowlist/blocklist for security
  * - Response size limits
  * - Configurable timeout, bounding the whole call (connect, every redirect hop and the body read)
- * - Run as an agent's call, a POST, PUT, PATCH or DELETE carries the call's idempotency key as an `Idempotency-Key`
+ * - Run as an agent's call, a POST, PUT or DELETE carries the call's idempotency key as an `Idempotency-Key`
  *   header, so a server that honours it does the write once however often the agent runs the call; a header of that
  *   name set in the call's `headers` is kept instead
  *
  * @example
- * {{{{
+ * {{{
  * import org.llm4s.toolapi.builtin.http._
  *
- * val httpTool = HTTPTool.create(HttpConfig(
- *   allowedDomains = Some(Seq("api.example.com")),
- *   allowedMethods = Seq("GET", "POST")
- * ))
- *
- * val tools = ToolRegistry.of(Seq(httpTool))
- * agent.run("Fetch data from https://api.example.com/data", tools)
- * }}}}
+ * for {
+ *   httpTool <- HTTPTool.createSafe(
+ *     HttpConfig(allowedDomains = Some(Seq("api.example.com")), allowedMethods = Seq("GET", "POST"))
+ *   )
+ *   registry <- org.llm4s.toolapi.ToolRegistry.of(Seq(httpTool))
+ * } yield registry
+ * }}}
  */
 object HTTPTool {
 
@@ -79,7 +79,7 @@ object HTTPTool {
         "method",
         Schema
           .string("HTTP method (default: GET)")
-          .withEnum(Seq("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"))
+          .withEnum(Seq("GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS"))
       )
     )
     .withProperty(
@@ -91,22 +91,29 @@ object HTTPTool {
     .withProperty(
       Schema.property(
         "body",
-        Schema.string("Request body (for POST, PUT, PATCH)")
+        Schema.string("Request body (for POST, PUT or DELETE)")
       )
     )
     .withProperty(
       Schema.property(
         "content_type",
         Schema
-          .string("Content-Type header (default: application/json for POST/PUT/PATCH)")
+          .string("Content-Type header (default: application/json for POST, PUT or DELETE)")
           .withEnum(Seq("application/json", "application/x-www-form-urlencoded", "text/plain", "application/xml"))
       )
     )
 
   /**
    * Create an HTTP tool with the given configuration, returning a Result for safe error handling.
+   *
+   * @param maxResultChars the most characters of a response body handed to the model; a longer body is cut there and
+   *                       the result's `truncated` is `true` (#3273). The default is
+   *                       [[org.llm4s.toolapi.builtin.BuiltinTools.DefaultMaxResultChars]]
    */
-  def createSafe(config: HttpConfig = HttpConfig()): Result[ToolFunction[HTTPResult]] =
+  def createSafe(
+    config: HttpConfig = HttpConfig(),
+    maxResultChars: Int = org.llm4s.toolapi.builtin.BuiltinTools.DefaultMaxResultChars
+  ): Result[ToolFunction[HTTPResult]] =
     ToolBuilder[HTTPResult](
       name = "http_request",
       description = s"Make HTTP requests to fetch or send data. " +
@@ -115,26 +122,56 @@ object HTTPTool {
         config.allowedDomains
           .map(d => s"Allowed domains: ${d.mkString(", ")}")
           .getOrElse("All domains allowed (except blocked).") +
-        s" Timeout: ${config.timeout.toMillis}ms.",
+        s" Timeout: ${config.timeout.toMillis}ms." +
+        s" A body over $maxResultChars characters is cut there, and the result's truncated is true.",
       schema = createSchema
     ).withHandler { extractor =>
       for {
         urlStr <- extractor.getString("url")
-        method      = extractor.getString("method").fold(_ => "GET", identity)
-        headersOpt  = withIdempotencyKey(extractHeaders(extractor), method, extractor.call)
-        bodyOpt     = extractor.getString("body").toOption
-        contentType = extractor.getString("content_type").toOption
+        // absent or null takes the default; a wrong type refuses the call rather than being dropped (#3057)
+        method      <- extractor.getOptionalString("method").map(_.getOrElse("GET").trim)
+        headers     <- extractHeaders(extractor)
+        bodyOpt     <- extractor.getOptionalString("body")
+        contentType <- extractor.getOptionalString("content_type")
+        headersOpt = withIdempotencyKey(headers, method, extractor.call)
         result <- makeRequest(urlStr, method, headersOpt, bodyOpt, contentType, config).left.map(
           ToolHandlerError.failed
         )
-      } yield result
+      } yield capped(result, maxResultChars)
     }.build()
+      .map(
+        org.llm4s.toolapi.builtin.BuiltinToolHints.register(_, org.llm4s.toolapi.builtin.BuiltinToolHints.http(config))
+      )
 
-  private def extractHeaders(extractor: SafeParameterExtractor): Option[Map[String, String]] =
-    extractor.getObject("headers").fold(_ => None, obj => Some(obj.value.collect { case (k, v) => k -> v.str }.toMap))
+  /** `result` with its body cut to `maxChars` characters (never inside a surrogate pair), marked `truncated`. */
+  private[builtin] def capped(result: HTTPResult, maxChars: Int): HTTPResult =
+    if (result.body.length <= maxChars) result
+    else {
+      val end =
+        if (maxChars > 0 && Character.isHighSurrogate(result.body.charAt(maxChars - 1))) maxChars - 1 else maxChars
+      result.copy(body = result.body.take(math.max(0, end)), truncated = true)
+    }
 
-  /** Methods that write, and so carry an agent call's idempotency key (#1740). */
-  private val KeyedMethods: Set[String] = Set("POST", "PUT", "PATCH", "DELETE")
+  /** The `headers` object, `None` when it is absent or null; not an object, or a value not a string, refuses the call. */
+  private def extractHeaders(extractor: SafeParameterExtractor): Either[ToolHandlerError, Option[Map[String, String]]] =
+    extractor.getObject("headers") match {
+      case Left(_: ToolParameterError.MissingParameter | _: ToolParameterError.NullParameter) => Right(None)
+      case Left(other)                                                                        => Left(other)
+      case Right(obj) =>
+        obj.value
+          .foldLeft[Either[ToolHandlerError, Map[String, String]]](Right(Map.empty)) {
+            case (Right(acc), (k, ujson.Str(v))) => Right(acc + (k -> v))
+            case (Right(_), (k, _))              => Left(ToolHandlerError.failed(s"Header '$k' must be a string"))
+            case (failed, _)                     => failed
+          }
+          .map(Some(_))
+    }
+
+  /**
+   * Methods that write, and so carry an agent call's idempotency key (#1740). They are also the only methods a
+   * request body is sent with (#3048): `HttpURLConnection` sends any request whose body is written as a `POST`.
+   */
+  private val KeyedMethods: Set[String] = Set("POST", "PUT", "DELETE")
 
   /**
    * `headers` with `Idempotency-Key: <the call's key>` added when the tool runs as an agent's call (`call` is set) with
@@ -173,6 +210,16 @@ object HTTPTool {
     maxBytes: Long,
     deadline: Option[Deadline] = None
   ): (String, Boolean) = {
+    val (bytes, longer) = readBoundedBytes(in, maxBytes, deadline)
+    (new String(bytes, StandardCharsets.UTF_8), longer)
+  }
+
+  /** [[readBounded]]'s bytes, not yet decoded. */
+  private[http] def readBoundedBytes(
+    in: InputStream,
+    maxBytes: Long,
+    deadline: Option[Deadline] = None
+  ): (Array[Byte], Boolean) = {
     val limit  = math.min(math.max(maxBytes, 0L), (Int.MaxValue - 9).toLong).toInt
     val wanted = limit + 1
     val out    = new java.io.ByteArrayOutputStream(math.min(wanted, ReadChunk))
@@ -193,8 +240,71 @@ object HTTPTool {
     val bytes    = out.toByteArray
     val isLonger = bytes.length > limit
     val kept     = if (isLonger) java.util.Arrays.copyOf(bytes, limit) else bytes
-    (new String(kept, StandardCharsets.UTF_8), isLonger)
+    (kept, isLonger)
   }
+
+  /**
+   * The body as text in the charset its `Content-Type` names, UTF-8 when it names none or one this JVM lacks (#3057),
+   * and whether it is binary: a media type that is not text (an image, audio, video, a PDF, an archive, an octet
+   * stream), or bytes that are not valid in the charset. A binary body is not decoded: its text is empty.
+   */
+  private[http] def decodeBody(bytes: Array[Byte], contentType: Option[String]): (String, Boolean) = {
+    val mediaType = contentType.map(_.takeWhile(_ != ';').trim.toLowerCase(Locale.ROOT)).getOrElse("")
+    val charset = contentType
+      .flatMap(_.split(';').iterator.map(_.trim).collectFirst {
+        case p if p.toLowerCase(Locale.ROOT).startsWith("charset=") =>
+          p.drop("charset=".length).trim.stripPrefix("\"").stripSuffix("\"")
+      })
+      .flatMap(name => Try(java.nio.charset.Charset.forName(name)).toOption)
+      .getOrElse(StandardCharsets.UTF_8)
+    if (BinaryMediaPrefixes.exists(mediaType.startsWith) || BinaryMediaTypes.contains(mediaType)) ("", true)
+    else
+      strictly(bytes, bytes.length, charset) match {
+        case Some(text) => (text, false)
+        // a body cut by the size cap may end inside a character: kept, with that character replaced
+        case None
+            if (1 to math.min(3, bytes.length)).exists(cut => strictly(bytes, bytes.length - cut, charset).isDefined) =>
+          (new String(bytes, charset), false)
+        case None => ("", true)
+      }
+  }
+
+  private def strictly(bytes: Array[Byte], length: Int, charset: java.nio.charset.Charset): Option[String] =
+    Try(
+      charset
+        .newDecoder()
+        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        .decode(java.nio.ByteBuffer.wrap(bytes, 0, length))
+        .toString
+    ).toOption
+
+  private val BinaryMediaPrefixes = Seq("image/", "audio/", "video/", "font/")
+  private val BinaryMediaTypes = Set(
+    "application/octet-stream",
+    "application/pdf",
+    "application/zip",
+    "application/gzip",
+    "application/x-gzip",
+    "application/x-tar",
+    "application/x-7z-compressed",
+    "application/vnd.rar",
+    "application/wasm"
+  )
+
+  /** Every response header, a repeated name's values in order joined with `, `. */
+  private def responseHeadersOf(connection: HttpURLConnection): Map[String, String] =
+    Iterator
+      .from(0)
+      .map(i => (Option(connection.getHeaderFieldKey(i)), Option(connection.getHeaderField(i))))
+      .takeWhile { case (k, v) => k.isDefined || v.isDefined }
+      .take(1000)
+      .collect { case (Some(k), Some(v)) => k -> v }
+      .toSeq
+      .groupBy(_._1.toLowerCase(Locale.ROOT))
+      .values
+      .map(group => group.head._1 -> group.map(_._2).mkString(", "))
+      .toMap
 
   private val ReadChunk = 8192
 
@@ -323,8 +433,15 @@ object HTTPTool {
     config: HttpConfig
   ): Either[String, HTTPResult] =
     // Validate method
-    if (!config.isMethodAllowed(method)) {
+    if (method.equalsIgnoreCase("PATCH")) {
+      // HttpURLConnection cannot send PATCH (setRequestMethod throws), so it is refused before anything is sent (#3057)
+      Left("HTTP method 'PATCH' is not supported by http_request; use PUT or POST")
+    } else if (!config.isMethodAllowed(method)) {
       Left(s"HTTP method '$method' is not allowed. Allowed: ${config.allowedMethods.mkString(", ")}")
+    } else if (body.isDefined && !KeyedMethods.contains(method.toUpperCase(Locale.ROOT))) {
+      Left(
+        s"HTTP method '${method.toUpperCase(Locale.ROOT)}' must not carry a request body; use POST, PUT or DELETE"
+      )
     } else {
       if (config.timeout <= Duration.Zero)
         Left(s"TIMEOUT: HttpConfig.timeout must be positive (got ${config.timeout}), so no request was sent")
@@ -384,10 +501,12 @@ object HTTPTool {
             )
           else {
             val domain = Option(url.getHost).getOrElse("")
+            // the domain is checked once: the check resolves it
+            lazy val domainRefusal = config.checkDomain(domain).left.toOption
             if (domain.isEmpty)
               Left("URL has no host")
-            else if (!config.validateDomainWithSSRF(domain))
-              Left(s"SSRF_BLOCKED: domain '$domain' is not allowed")
+            else if (domainRefusal.isDefined)
+              Left(domainRefusal.getOrElse(""))
             else if (deadline.isOverdue())
               Left(timeoutMessage(config))
             else {
@@ -416,7 +535,7 @@ object HTTPTool {
               )
                 .flatMap { result =>
                   val isRedirect =
-                    Set(301, 302, 307, 308).contains(result.statusCode)
+                    Set(301, 302, 303, 307, 308).contains(result.statusCode)
                   if (config.followRedirects && isRedirect) {
                     val locationOpt =
                       result.headers
@@ -433,20 +552,23 @@ object HTTPTool {
                         val absoluteLocation =
                           Try(url.toURI.resolve(location).toString).getOrElse(location)
 
-                        // Per HTTP spec: 301/302 convert POST→GET and drop the body.
-                        // 307/308 preserve the original method and body.
+                        // Per HTTP spec: 301/302 convert POST→GET and drop the body, 303 makes any method but HEAD a GET
+                        // without a body (#3057), and 307/308 preserve the original method and body.
+                        val upper = currentMethod.toUpperCase(Locale.ROOT)
                         val (nextMethod, nextBody) =
-                          if (
-                            Set(301, 302).contains(
-                              result.statusCode
-                            ) && currentMethod.toUpperCase(Locale.ROOT) != "GET" &&
-                            currentMethod.toUpperCase(Locale.ROOT) != "HEAD"
-                          )
+                          if (result.statusCode == 303 && upper != "HEAD") ("GET", None)
+                          else if (Set(301, 302).contains(result.statusCode) && upper != "GET" && upper != "HEAD")
                             ("GET", None)
                           else
                             (currentMethod, currentBody)
 
-                        go(absoluteLocation, nextMethod, nextBody, Some(origin), nowOff, hopsLeft - 1)
+                        // a rewritten method is checked as the original was (#3057)
+                        if (!config.isMethodAllowed(nextMethod))
+                          Left(
+                            s"HTTP method '$nextMethod' that the ${result.statusCode} redirect asks for is not allowed. " +
+                              s"Allowed: ${config.allowedMethods.mkString(", ")}"
+                          )
+                        else go(absoluteLocation, nextMethod, nextBody, Some(origin), nowOff, hopsLeft - 1)
                     }
                   } else {
                     Right(result)
@@ -496,9 +618,12 @@ object HTTPTool {
         // Set headers
         headers.foreach(h => h.foreach { case (k, v) => connection.setRequestProperty(k, v) })
 
-        // Set content type for requests with body
+        // Set content type for requests with body: `content_type`, else a caller-set `Content-Type` header, else
+        // JSON for every method that may carry one. Without one, HttpURLConnection labels a written body
+        // application/x-www-form-urlencoded (a DELETE's did, #3048).
+        val headerSetsContentType = headers.exists(_.keys.exists(k => headerKey(k) == "content-type"))
         val effectiveContentType = contentType.orElse(
-          if (Seq("POST", "PUT", "PATCH").contains(method.toUpperCase(Locale.ROOT))) Some("application/json")
+          if (!headerSetsContentType && KeyedMethods.contains(method.toUpperCase(Locale.ROOT))) Some("application/json")
           else None
         )
         effectiveContentType.foreach(ct => connection.setRequestProperty("Content-Type", ct))
@@ -517,33 +642,41 @@ object HTTPTool {
         val statusMessage = Option(connection.getResponseMessage).getOrElse("")
 
         // Get response headers
-        val responseHeaders = (0 until 100).flatMap { i =>
-          val key   = Option(connection.getHeaderFieldKey(i))
-          val value = Option(connection.getHeaderField(i))
-          for {
-            k <- key
-            v <- value
-          } yield k -> v
-        }.toMap
+        // A repeated header (Set-Cookie, Link) keeps every value, in order, joined with ", " (#3057)
+        val responseHeaders = responseHeadersOf(connection)
 
         val responseContentType   = Option(connection.getContentType)
         val responseContentLength = connection.getContentLengthLong
 
         // Read response body
-        val inputStream = if (statusCode >= 400) {
-          Option(connection.getErrorStream).getOrElse(connection.getInputStream)
-        } else {
-          connection.getInputStream
-        }
+        // A HEAD, or an error with no body, has no error stream: its body is empty, not a transport failure (#3057)
+        val raw: InputStream =
+          if (method.equalsIgnoreCase("HEAD")) new java.io.ByteArrayInputStream(Array.emptyByteArray)
+          else if (statusCode >= 400)
+            Option(connection.getErrorStream).getOrElse(new java.io.ByteArrayInputStream(Array.emptyByteArray))
+          else connection.getInputStream
+        // a gzip body is decompressed, and the size cap applies to what it decompresses to
+        val gzipped = Option(connection.getContentEncoding).exists(_.trim.equalsIgnoreCase("gzip"))
+        // decompressed only when there is a body: a HEAD, a 204/304 or a bodyless error with that header has none,
+        // and a GZIPInputStream over nothing throws
+        val inputStream: InputStream =
+          if (!gzipped) raw
+          else {
+            val peeked = new java.io.PushbackInputStream(raw, 1)
+            val first  = peeked.read()
+            if (first < 0) peeked
+            else { peeked.unread(first); new java.util.zip.GZIPInputStream(peeked) }
+          }
 
         // Read at most maxResponseSize bytes (plus one, to detect a longer body) so that an oversized or endless
         // response never has to fit in memory, then decode. A cut that falls inside a multi-byte character decodes it
         // as U+FFFD. A body over the cap also drops the connection, so the server is not left sending the rest.
-        val (responseBody, truncated) = using(inputStream) { is =>
-          val bounded = readBounded(is, config.maxResponseSize, Some(deadline))
+        val (bytes, truncated) = using(inputStream) { is =>
+          val bounded = readBoundedBytes(is, config.maxResponseSize, Some(deadline))
           if (bounded._2) connection.disconnect()
           bounded
         }
+        val (responseBody, binary) = decodeBody(bytes, responseContentType)
 
         connection.disconnect()
         // A response finished past the deadline is reported as a timeout, never as a possibly cut-short body.
@@ -560,7 +693,8 @@ object HTTPTool {
           contentType = responseContentType,
           contentLength = responseContentLength,
           truncated = truncated,
-          responseTime = (endTime - startTime).millis
+          responseTime = (endTime - startTime).millis,
+          binary = binary
         )
       }
     }

@@ -225,6 +225,11 @@ the schema, no retry is spent on it - the same limit would cut the second answer
 `AgentStatus.Truncated(partialAnswer)` as any agent's does, never `OutputInvalid`. `decodeOutput` on such a result is
 a `Left` saying the output limit cut the answer off. The same holds for `withOutputCheck` and `withOutputJsonCheck`.
 
+A string's format belongs in the schema: `Schema.string("the location's id").withPattern("^[a-z0-9_-]+$")` is
+shown to the model as JSON Schema `pattern` and checked like any other keyword, so an answer with `"Crypt Door"`
+is sent back with `$.id: "Crypt Door" does not match the pattern ^[a-z0-9_-]+$`. See
+[String patterns](../custom-tools#string-patterns) for how a pattern is matched.
+
 A rule the schema cannot express - an id that must name another element of the same document, a total that must
 match its lines - is an application check, `withOutputCheck`. It runs on the decoded answer once the schema accepts
 it and returns the answer's problems, worded for the model; an empty result accepts the answer:
@@ -254,6 +259,55 @@ answer as `ujson.Value` instead. An answer that does not read as the check's typ
 a check on an agent with no `withOutput`. A check has only the answer: one that depends on application state closes
 over it, and there is no variant that takes the run's context. Keep it fast and free of side effects, since `recover`
 may run it again; it must not throw.
+
+#### A union as the answer
+
+The schema's root is an object, or a union of objects: an `anyOf` whose alternatives are all object schemas. That is
+what `SchemaOf` derives for a sealed trait or an enum whose cases all have fields, so an agent can answer with one
+of several shapes, each with its own required fields:
+
+```scala
+import org.llm4s.agent.Agent
+import org.llm4s.toolapi.SchemaDefinition
+import upickle.default.ReadWriter
+
+sealed trait Turn derives ReadWriter
+case class Scene(location: String, exits: List[String]) extends Turn
+case class Reply(text: String)                         extends Turn
+val turnSchema: SchemaDefinition[Turn] = ??? // SchemaOf[Turn].definition, or Schema.anyOf of two ObjectSchemas
+
+for {
+  agent  <- Agent.builder("dungeon-master", client).withOutput(turnSchema).build()
+  result <- agent.run("look around")
+  turn   <- result.decodeOutput[Turn]
+} yield turn match {
+  case Scene(location, exits) => s"$location, exits ${exits.mkString(", ")}"
+  case Reply(text)            => text
+}
+```
+
+A strict response format needs an object at its root, so the agent asks the model for the union inside an envelope
+object, `{"answer": <one alternative>}`, with every alternative as strict as you wrote it. The system prompt and
+the `responseFormat` both carry that envelope schema, for every provider. The envelope is removed when the answer is
+checked, so you never handle it:
+
+- `result.answer`, the stored message, a later turn's history, `withOutputCheck`, `withOutputJsonCheck`, the output
+  guardrails and `decodeOutput` all have the alternative's JSON alone.
+- An answer that is one of the alternatives without the envelope is accepted as it is. A model that is not held to
+  the format, on a call that offers tools or with a provider that only states the schema, may leave it out.
+- An answer that matches no alternative goes back to the model once, like any invalid answer, with the problems of
+  the closest alternative at the paths of the text the model wrote (`$.answer.exits: ...`).
+- What is never stored shows the model's own text, envelope included: the live `TextDelta`s of `withStreaming()`,
+  and the partial answer of a turn cut off at the output limit (`AgentStatus.Truncated`). Show a streamed union from
+  the result, not from its deltas.
+
+The envelope's property is `answer`; if an alternative has a property of that name, it is `final_answer` instead, so
+an envelope is never mistaken for an alternative.
+
+`build()` refuses any other root with a `Left` that says what to do: a string, a number, an array, or an `anyOf` with
+an alternative that is not an object, such as a sealed trait with a `case object`. Make that value a property of an
+object schema - a case class with the one field, `case class Decision(action: Action)` - and read the property from
+the decoded answer.
 
 ---
 
@@ -436,7 +490,8 @@ The pieces:
   and `approved`.
 - **`ToolSet.of(tools*)`** is the only way to build a `ToolSet`, and returns a `Result`: it refuses, in one
   `ValidationError` listing every problem, an invalid or duplicate tool name, an argument schema whose root is not
-  an object, and a schema keyword the argument validator does not check. `withToolSet(tools)` takes the set.
+  an object, and a schema keyword the argument validator does not check, which includes a `pattern` it cannot
+  compile ([String patterns](../custom-tools#string-patterns)). `withToolSet(tools)` takes the set.
 
 A tool answers with a `ToolOutcome`:
 
@@ -744,6 +799,11 @@ the root and volumes that make 8.3 short names; on Windows, which reports no har
 never give it a root an untrusted process can write, and run untrusted commands in the workspace
 sandbox.
 
+A root that is a project checkout holds files the agent should not see or change: pass
+`excluded = Seq(VPath("/.env"))` to `open` to hide a path and everything beneath it from every
+operation and listing, and `readOnly = Seq(VPath("/.git"))` to refuse writes, edits and deletes
+beneath a path while still reading it. Both compare without regard to case or Unicode normalisation.
+
 The backend holds the root's lock until `close()`, so give it a managed lifetime: one that closes it
 however the work ends. Until it is closed, every other open of the root is refused.
 
@@ -1007,7 +1067,9 @@ for {
   or resumed run reads again. A missing file is skipped.
 - **Editable when permitted.** The agent edits a file with `edit_file` (`FileTools(backend)`) over the same backend when the
   backend accepts the write and the permission rules allow `Write` on its path; deny it to keep a
-  scope read-only.
+  scope read-only. `HarnessProfile.deepAgents` asks approval for it; a profile you build yourself has
+  no rule unless you add one, so the model can rewrite its own instructions. A host backend refuses a path that names an existing file by another case or Unicode
+  normalisation than its own, so a rule for `/AGENTS.md` is not side-stepped by `/agents.md`.
 - **Bounded.** Each file at most `maxFileTokens` (default 1000), the section at most
   `maxTotalTokens` (2000); a file over either is cut and marked, files past a full section are left
   out, and each is named by path in a durable `HarnessEvents.DocumentsReported`.
@@ -1042,8 +1104,21 @@ for {
 
 - **`HarnessProfile.deepAgents`** turns everything on at its defaults: the file tools over a
   `StateFileBackend`, todos, summarisation (the model-free digest compressor), offload of large tool
-  results, skills under `/skills` and instructions in `/AGENTS.md`. `HarnessProfile()` is the file
-  tools alone. Change either with the `with*` setters: `withBackend`, `withSandbox` (adds `execute`),
+  results, skills under `/skills` and instructions in `/AGENTS.md`. Its permission rules ask approval
+  before a write or delete of `/AGENTS.md` or anything under `/skills`, and allow everything else: what is
+  written there becomes part of the system prompt from the next run, so a prompt injection in a tool
+  result could otherwise make itself a standing instruction. `withPermissions` replaces the rules; keep
+  `HarnessProfile.standingFileRules(paths, sources)` in front of your own, or serve instructions and
+  skills from a read-only `StaticFileBackend`. With a sandbox, `execute` is guarded too: a command whose
+  file system is the one the standing files are read from (`echo ... > AGENTS.md`) would not match those
+  rules, so the harness reads the standing files before and after each command and puts back any it
+  changed, telling the model to use a file tool, which asks. The guard holds while the preset's rules (or
+  `standingFileRules` kept in front of your own) are the profile's, including a harness loaded by
+  `HarnessConfigLoader`. A file is put back byte for byte: its line ending and final newline are kept.
+  It fails closed: a command is refused, unrun, when the standing files are more than 500, one has more
+  than 20,000 lines, or one mixes line endings so that it could not be put back exactly. It holds no lock
+  on them while the command runs, so an approved file-tool write of one in that moment, from another call
+  of the same run, could be put back too. `HarnessProfile()` is the file tools alone. Change either with the `with*` setters: `withBackend`, `withSandbox` (adds `execute`),
   `withTools(ToolSelection.Only(...))`, `withTodos(None)`, `withToolTimeout`, `withRetention`, ...
 - **Subagents.** `deepAgents` also offers the general-purpose subagent through the `task` tool;
   `HarnessProfile()` offers none. See [Subagents in a harness](delegation#subagents-in-a-harness).

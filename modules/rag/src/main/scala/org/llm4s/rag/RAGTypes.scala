@@ -46,14 +46,27 @@ final case class RAGSearchResult(
  * @param contexts The chunks used as context for generation
  * @param usage Optional token usage statistics
  * @param metrics The query's stage durations, candidate and chunk counts, tokens and cost (#2734); `RAG` always sets it
+ * @param citations the numbers of the contexts the answer cites as `[n]` (from 1, `contexts(n - 1)`), each once, in
+ *                  the order the answer first cites them; a number with no context is left out (#3024)
+ * @param droppedForBudget the retrieved contexts left out, lowest-ranked first, so the prompt fits its token budget
+ *                         (`RAGAnswerContext.tokenBudget`), in rank order (#3024)
+ * @param droppedAsDuplicates the retrieved contexts left out as repeats of a higher-ranked one
+ *                            (`RAGAnswerContext.deduplication`), in rank order (#3024)
  */
 final case class RAGAnswerResult(
   answer: String,
   question: String,
   contexts: Seq[RAGSearchResult],
   usage: Option[TokenUsage] = None,
-  metrics: Option[RAGQueryMetrics] = None
-)
+  metrics: Option[RAGQueryMetrics] = None,
+  citations: Seq[Int] = Seq.empty,
+  droppedForBudget: Seq[RAGSearchResult] = Seq.empty,
+  droppedAsDuplicates: Seq[RAGSearchResult] = Seq.empty
+) {
+
+  /** The contexts the answer cites, in the order of [[citations]]. */
+  def citedContexts: Seq[RAGSearchResult] = citations.flatMap(n => contexts.lift(n - 1))
+}
 
 /**
  * RAG pipeline statistics.

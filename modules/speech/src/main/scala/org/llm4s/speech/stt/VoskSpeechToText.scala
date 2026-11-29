@@ -1,14 +1,15 @@
 package org.llm4s.speech.stt
 
-import org.llm4s.speech.{ AudioInput, AudioMeta }
+import org.llm4s.speech.{ AudioInput, OptionChecks }
 import org.llm4s.types.Result
 import org.llm4s.error.ProcessingError
 import org.vosk.Model
 import org.vosk.Recognizer
 import java.io.ByteArrayInputStream
 import scala.util.{ Try, Using }
-import java.nio.file.Files
+import java.nio.file.{ Files, Paths }
 import org.llm4s.error.Safety
+import org.llm4s.speech.io.AudioDecoding
 import org.llm4s.speech.processing.AudioPreprocessing
 import org.slf4j.LoggerFactory
 import ujson.Value
@@ -33,6 +34,13 @@ final class VoskSpeechToText(
 
   override val supportedFormats: List[String] = List("audio/wav", "audio/pcm")
 
+  /** Whether the model directory exists, so a model can be loaded (#3145). */
+  override def isAvailable: Result[Boolean] =
+    Right(
+      modelRef.isDefined || Try(Files.isDirectory(Paths.get(modelPath.getOrElse(VoskSpeechToText.DEFAULT_MODEL_PATH))))
+        .getOrElse(false)
+    )
+
   /**
    * Lazily-loaded Vosk model, cached to avoid reloading on each transcribe() (models are large).
    * Reads outside the lock are safe via the @volatile read; writes occur only under synchronized.
@@ -51,7 +59,7 @@ final class VoskSpeechToText(
             Try(new Model(path)).fold(
               e => {
                 logger.error(s"Failed to load Vosk model from $path", e)
-                Left(ProcessingError.audioValidation(s"Failed to load Vosk model: ${e.getMessage}", Some(e)))
+                Left(STTError.EngineNotAvailable(s"Failed to load the Vosk model from $path: ${e.getMessage}"))
               },
               m => {
                 modelRef = Some(m)
@@ -78,6 +86,8 @@ final class VoskSpeechToText(
   override def transcribe(input: AudioInput, options: STTOptions): Result[Transcription] = {
     val startTime = System.nanoTime()
     for {
+      // The model decides the language, so `language` is accepted and not reported; there is no prompt (#3146).
+      _          <- OptionChecks.stt(options, name, timestamps = true, prompt = false, confidence = true)
       audioBytes <- prepareAudioForVosk(input)
       model      <- getOrLoadModel()
       transcription <- Safety
@@ -138,29 +148,25 @@ final class VoskSpeechToText(
    * @return Result containing raw audio bytes or ProcessingError
    */
   private def prepareAudioForVosk(input: AudioInput): Result[Array[Byte]] =
-    input match {
-      case AudioInput.FileAudio(path) =>
-        Safety
-          .fromTry(Try(Files.readAllBytes(path)))
-          .left
-          .map(_ => ProcessingError.audioValidation("Failed to read audio file"))
-      case AudioInput.BytesAudio(bytes, sampleRate, channels) =>
-        val meta = AudioMeta(sampleRate = sampleRate, numChannels = channels, bitDepth = 16)
-        AudioPreprocessing.standardizeForSTT(bytes, meta, targetRate = targetSampleRate).map { case (b, _) => b }
-      case AudioInput.StreamAudio(stream, sampleRate, channels) =>
-        Safety
-          .fromTry(Try(stream.readAllBytes()))
-          .left
-          .map(_ => ProcessingError.audioValidation("Failed to read audio stream"))
-          .flatMap { bytes =>
-            val meta = AudioMeta(sampleRate = sampleRate, numChannels = channels, bitDepth = 16)
-            AudioPreprocessing.standardizeForSTT(bytes, meta, targetRate = targetSampleRate).map { case (b, _) => b }
-          }
-    }
+    VoskSpeechToText.prepare(input, targetSampleRate)
 
 }
 
 object VoskSpeechToText {
+
+  /**
+   * `input` as the recognizer takes it: 16-bit mono PCM at `targetSampleRate`. Silence is kept, so word times are
+   * relative to the start of the input.
+   */
+  private[speech] def prepare(input: AudioInput, targetSampleRate: Int): Result[Array[Byte]] =
+    // One decoder for every input (#3143): a WAV file's header is parsed, never fed to the recognizer as audio, and
+    // the result is mixed down and resampled to the rate the recognizer is set to, files included. Silence is not
+    // trimmed: the recognizer's word times must stay relative to the start of the input.
+    for {
+      pcm       <- AudioDecoding.decode(input)
+      mono      <- AudioPreprocessing.toMono(pcm.data, pcm.meta)
+      resampled <- AudioPreprocessing.resamplePcm16(mono._1, mono._2, targetSampleRate)
+    } yield resampled._1
   import SttJsonSupport.{ stringField, doubleField, arrayField }
 
   /** Default Vosk model path for small English model */
@@ -172,7 +178,7 @@ object VoskSpeechToText {
   /** Default buffer size for audio processing (bytes) */
   val DEFAULT_BUFFER_SIZE: Int = 4096
 
-  final private[stt] case class ParsedSegment(
+  final private[speech] case class ParsedSegment(
     text: String,
     words: List[WordTimestamp]
   )
@@ -180,7 +186,7 @@ object VoskSpeechToText {
   private[stt] def shouldRequestWordMetadata(options: STTOptions): Boolean =
     options.enableTimestamps || options.confidenceThreshold > 0.0
 
-  private[stt] def parseSegment(json: String): ParsedSegment =
+  private[speech] def parseSegment(json: String): ParsedSegment =
     Try(ujson.read(json)).toOption match {
       case Some(value) =>
         ParsedSegment(
@@ -202,21 +208,24 @@ object VoskSpeechToText {
   private[stt] def averageConfidence(words: Seq[WordTimestamp]): Option[Double] =
     SttJsonSupport.averageConfidence(words)
 
-  private[stt] def buildTranscription(
+  private[speech] def buildTranscription(
     parsedSegments: Seq[ParsedSegment],
     options: STTOptions
   ): Transcription = {
-    val parsedWords       = parsedSegments.flatMap(_.words)
-    val filteredWords     = applyConfidenceThreshold(parsedWords, options.confidenceThreshold)
-    val retainedWords     = if (filteredWords.nonEmpty) filteredWords else parsedWords
+    val parsedWords   = parsedSegments.flatMap(_.words)
+    val filteredWords = applyConfidenceThreshold(parsedWords, options.confidenceThreshold)
+    // A threshold no word passes leaves nothing, not everything (#3146).
+    val filtering         = options.confidenceThreshold > 0.0 && parsedWords.nonEmpty
+    val retainedWords     = filteredWords
     val filteredText      = renderWords(filteredWords)
     val unfilteredText    = parsedSegments.map(_.text).mkString(" ").trim
-    val finalText         = if (filteredText.nonEmpty) filteredText else unfilteredText
+    val finalText         = if (filtering || filteredText.nonEmpty) filteredText else unfilteredText
     val overallConfidence = averageConfidence(retainedWords)
 
     Transcription(
       text = finalText,
-      language = options.language,
+      // The model decides the language; `options.language` is not used, so it is not reported (#3146).
+      language = None,
       confidence = overallConfidence,
       timestamps = if (options.enableTimestamps) retainedWords.toList else Nil,
       meta = None

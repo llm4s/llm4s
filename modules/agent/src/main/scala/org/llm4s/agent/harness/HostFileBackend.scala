@@ -50,7 +50,8 @@ import scala.util.{ Failure, Success, Try, Using }
  * digests.
  *
  * '''One path, one file.''' A path the model sees is the only way to reach its file: symbolic links, files
- * with other hard links, other file systems mounted inside the root, names ending in a dot or a space and the
+ * with other hard links, other file systems mounted inside the root, names ending in a dot or a space, a name that
+ * is not spelled exactly as the volume spells it (another case or Unicode normalisation, an 8.3 short name) and the
  * backend's own temporary names are refused and never listed. `open` refuses a root whose file system makes
  * 8.3 short names, and one it cannot check (no hard-link counts, as on NTFS, or a root it cannot probe)
  * unless `allowUncheckedIdentity`.
@@ -88,7 +89,9 @@ final class HostFileBackend private (
   openDirectory: Path => java.nio.file.DirectoryStream[Path],
   canonical: Path => Path,
   move: (Path, Path) => Unit,
-  contendedReplace: Boolean
+  contendedReplace: Boolean,
+  excluded: Vector[VPath],
+  readOnlyPaths: Vector[VPath]
 ) extends FileBackend
     with AutoCloseable:
 
@@ -187,8 +190,25 @@ final class HostFileBackend private (
   private def resolve(operation: String, path: VPath): Result[Path] =
     rootIntact(operation, path).flatMap(_ => unmounted(operation, path)).flatMap(_ => resolveIn(operation, path))
 
+  /** Whether `path` is one of `prefixes` or beneath it, compared folded, as a case-insensitive volume would. */
+  private def within(path: VPath, prefixes: Vector[VPath]): Boolean =
+    prefixes.nonEmpty && {
+      val folded = path.segments.map(HostFileBackend.fold)
+      prefixes.exists(p => folded.startsWith(p.segments.map(HostFileBackend.fold)))
+    }
+
+  /** Whether the host path `p` (inside the root) is an excluded path or beneath one: listings never show it. */
+  private def isExcluded(p: Path): Boolean =
+    excluded.nonEmpty && {
+      val folded = root.relativize(p).iterator().asScala.map(n => HostFileBackend.fold(n.toString)).toVector
+      excluded.exists(e => folded.startsWith(e.segments.map(HostFileBackend.fold)))
+    }
+
   private def resolveIn(operation: String, path: VPath): Result[Path] =
-    if path.segments.exists(HostFileBackend.trailing) then
+    if within(path, excluded) then refused(operation, path, "is excluded from this backend")
+    else if HostFileBackend.Mutations(operation) && within(path, readOnlyPaths) then
+      refused(operation, path, "is read-only in this backend")
+    else if path.segments.exists(HostFileBackend.trailing) then
       refused(operation, path, "has a segment ending in a dot or a space, which Windows reads as another name")
     else if path.segments.exists(HostFileBackend.isReserved) then
       refused(operation, path, "has a segment named as the backend's temporary files or lock files, which is refused")
@@ -222,10 +242,11 @@ final class HostFileBackend private (
 
   /**
    * `p`, if every component of it that exists is named by the name the file system itself gives it: the
-   * deepest existing prefix's canonical path (one lookup) must spell the same names, compared folded (case
-   * and Unicode normalisation are tolerated, as every mutation takes one lock). A component reached by
-   * another name - an 8.3 short name, whether the volume makes them now or made it before they were turned
-   * off - is refused, so a file has one path whatever names the volume keeps for it.
+   * deepest existing prefix's canonical path (one lookup) must spell exactly the same names. A component reached
+   * by another name - an 8.3 short name, whether the volume makes them now or made it before they were turned
+   * off, or a case or Unicode-normalisation alias on a volume that ignores case or normalisation (APFS, NTFS) -
+   * is refused, so a file has one path whatever names the volume keeps for it, and a permission rule written for
+   * that path is the only one that matches it (#3236).
    */
   private def ownNames(operation: String, path: VPath, p: Path): Result[Path] =
     val depth = Iterator
@@ -239,13 +260,13 @@ final class HostFileBackend private (
       val named   = path.segments.take(depth)
       val onDisk  = root.relativize(canonical(root.resolve(named.mkString("/"))))
       val spelled = (0 until onDisk.getNameCount).map(i => onDisk.getName(i).toString).toVector
-      if spelled.map(HostFileBackend.fold) == named.map(HostFileBackend.fold) then Right(p)
+      if spelled == named then Right(p)
       else
         refused(
           operation,
           path,
-          s"names an entry by a name that is not its own (it is ${spelled.mkString("/", "/", "")}: an 8.3 short " +
-            "name?); use the name a listing shows"
+          s"names an entry by a name that is not its own (it is ${spelled.mkString("/", "/", "")}: another case, " +
+            "Unicode normalisation or an 8.3 short name?); use the name a listing shows"
         )
 
   /** Every existing ancestor of `target` below the root is a directory. */
@@ -398,7 +419,11 @@ final class HostFileBackend private (
           if attempt != Success(None) then
             val _ = Try(Files.deleteIfExists(temp))
           attempt match
-            case Success(None)         => Right(())
+            case Success(None) =>
+              // the rename is durable only once its directory is (POSIX): best effort, since the content is
+              // already flushed and some file systems refuse to sync a directory (#3267)
+              if !contendedReplace then HostFileBackend.syncDirectory(target.getParent)
+              Right(())
             case Success(Some(reason)) => refused(operation, path, reason)
             case Failure(e: HostFileBackend.ChangedWhileReplacing) =>
               Left(
@@ -540,7 +565,17 @@ final class HostFileBackend private (
       else if !exists(target) then Left(BackendRefused.notFound("delete", path))
       else if isDir(target) then
         if Using.resource(Files.list(target))(_.findAny().isPresent) then
-          refused("delete", path, "is a directory that is not empty; delete the files in it")
+          // an entry no listing shows (a link, a hard-linked file, a reserved or aliased name) keeps the
+          // directory from being deleted too: say so, or `ls` showing it empty contradicts the refusal (#3267)
+          children(target, maxScanEntries) match
+            case (Some(shown), _) if shown.isEmpty =>
+              refused(
+                "delete",
+                path,
+                "is a directory that is not empty: every entry in it is one the backend does not show (a symbolic " +
+                  "link, a file with other hard links, a reserved or aliased name); remove them outside the backend"
+              )
+            case _ => refused("delete", path, "is a directory that is not empty; delete the files in it")
         else
           Right(
             casPlan("delete", path)(directoryCheck, StateCheck.absent, FileDeleted(wasDirectory = true))(t =>
@@ -616,7 +651,7 @@ final class HostFileBackend private (
           val name = p.getFileName.toString
           val hidden =
             !roundTrips(dir, name, p) || HostFileBackend.trailing(name) || HostFileBackend.isReserved(name) ||
-              aliased(p) || !(isFile(p) || isDir(p))
+              aliased(p) || !(isFile(p) || isDir(p)) || isExcluded(p)
           if !hidden then kept += ((key(name, p), name, p))
     }
     if read > budget then (None, read)
@@ -665,6 +700,11 @@ final class HostFileBackend private (
         target <- resolve("read", path)
         lines  <- io("read", path)(fileBytes("read", path, target).map(b => Text.lines(text(b))))
       yield FileLines(Text.page(lines, offset, limit), offset, lines.size)
+    )
+
+  override def readText(path: VPath, ctx: FileContext): Result[String] =
+    whileOpen("read", path)(
+      resolve("read", path).flatMap(target => io("read", path)(fileBytes("read", path, target).map(text)))
     )
 
   /**
@@ -788,15 +828,32 @@ object HostFileBackend:
    *    that reports no hard-link counts (NTFS), or on Linux one whose mount table cannot be read - unless
    *    `allowUncheckedIdentity`, the caller vouching that the root has no hard links and no 8.3 names;
    *  - a root with another file system mounted beneath it (a bind mount included): never waived.
+   *
+   * '''Swept at open.''' Once the lock is held, the temporary files a write killed mid-way left under the root
+   * (`.llm4s-<uuid>.tmp`, never listed and refused as paths) are deleted, visiting at most `maxScanEntries`
+   * entries.
    */
   def open(
     root: Path,
     lockDirectory: Path,
     maxFileBytes: Long = DefaultMaxFileBytes,
     maxScanEntries: Int = DefaultMaxScanEntries,
-    allowUncheckedIdentity: Boolean = false
+    allowUncheckedIdentity: Boolean = false,
+    excluded: Seq[VPath] = Seq.empty,
+    readOnly: Seq[VPath] = Seq.empty
   ): Result[HostFileBackend] =
-    openWith(root, lockDirectory, maxFileBytes, maxScanEntries, allowUncheckedIdentity)
+    openWith(
+      root,
+      lockDirectory,
+      maxFileBytes,
+      maxScanEntries,
+      allowUncheckedIdentity,
+      excluded = excluded,
+      readOnly = readOnly
+    )
+
+  /** The operations that change the root, which `readOnly` paths refuse. */
+  private[harness] val Mutations: Set[String] = Set("write", "edit", "delete")
 
   /** [[open]], with the checks that depend on the machine given, for tests. */
   private[harness] def openWith(
@@ -814,7 +871,9 @@ object HostFileBackend:
     move: (Path, Path) => Unit = replaceAtomically,
     contendedReplace: Path => Boolean = refusesReplacingOpenFiles,
     // called at each named step before the lock is held and the root revalidated, for tests that race it
-    pause: String => Unit = _ => ()
+    pause: String => Unit = _ => (),
+    excluded: Seq[VPath] = Seq.empty,
+    readOnly: Seq[VPath] = Seq.empty
   ): Result[HostFileBackend] =
     if maxFileBytes <= 0 then Left(ValidationError("maxFileBytes", s"must be positive, was $maxFileBytes"))
     else if maxFileBytes > MaxFileBytes then
@@ -862,6 +921,8 @@ object HostFileBackend:
               checked(real, stamp, allowUncheckedIdentity, probe, countsLinks, fileSystemId, mountsBeneath)
             )
             .map { (stamp, mounts, links) =>
+              // 6. the root is this backend's alone: a temporary file here is one a crash left (#3267)
+              sweepTemporaries(real, maxScanEntries)
               new HostFileBackend(
                 real,
                 maxFileBytes,
@@ -875,7 +936,9 @@ object HostFileBackend:
                 openDirectory,
                 canonical,
                 move,
-                contendedReplace(real)
+                contendedReplace(real),
+                excluded.toVector,
+                readOnly.toVector
               )
             } match
             case Left(error) =>
@@ -884,6 +947,38 @@ object HostFileBackend:
             case right => right
         }
       yield backend
+
+  /**
+   * Deletes the regular files under `root` named as the backend's temporary files (`.llm4s-<uuid>.tmp`), which
+   * only a write killed between creating one and moving it over its target leaves: `open` holds the root's
+   * exclusive lock, so no other writer's is in flight (#3267). Links are not followed, and at most
+   * `maxEntries` entries are visited, so a huge root costs no more than one walk; a file that cannot be deleted
+   * is left, still hidden and refused as before.
+   */
+  private def sweepTemporaries(root: Path, maxEntries: Int): Unit =
+    var visited = 0
+    val _ = Try(
+      Files.walkFileTree(
+        root,
+        new java.nio.file.SimpleFileVisitor[Path]:
+          private def counted(): java.nio.file.FileVisitResult =
+            visited += 1
+            if visited > maxEntries then java.nio.file.FileVisitResult.TERMINATE
+            else java.nio.file.FileVisitResult.CONTINUE
+          override def preVisitDirectory(d: Path, a: BasicFileAttributes): java.nio.file.FileVisitResult =
+            counted()
+          override def visitFile(f: Path, a: BasicFileAttributes): java.nio.file.FileVisitResult =
+            if a.isRegularFile && Option(f.getFileName).exists(n => Temporary.matches(n.toString)) then
+              val _ = Try(Files.deleteIfExists(f))
+            counted()
+          override def visitFileFailed(f: Path, e: java.io.IOException): java.nio.file.FileVisitResult =
+            counted()
+      )
+    )
+
+  /** Forces `dir`'s entries to storage, where the platform can open a directory; a failure is ignored. */
+  private[harness] def syncDirectory(dir: Path): Unit =
+    val _ = Try(Using.resource(FileChannel.open(dir, StandardOpenOption.READ))(_.force(true)))
 
   /** That `dir` (resolved as `resolved`, with its identity chain) is outside the root, by path and identity. */
   private def outsideRoot(

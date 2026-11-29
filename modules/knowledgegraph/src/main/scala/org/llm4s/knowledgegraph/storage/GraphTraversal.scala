@@ -1,14 +1,19 @@
 package org.llm4s.knowledgegraph.storage
 
-import org.llm4s.error.LLMError
+import org.llm4s.error.ProcessingError
 import org.llm4s.knowledgegraph.Node
 import org.llm4s.types.Result
 
 /** Graph traversal algorithms for the knowledge-graph storage layer. */
-private[storage] object GraphTraversal {
+private[knowledgegraph] object GraphTraversal {
 
   import scala.annotation.tailrec
 
+  /**
+   * Breadth-first traversal, one level at a time, in the order [[GraphStore.traverse]] promises: by depth, and by
+   * node id within a depth (#2970). Nodes in `visitedNodeIds` are skipped rather than traversed through; the start
+   * node, when it exists and is not in that set, comes first at depth 0.
+   */
   def bfs(
     startId: String,
     config: TraversalConfig
@@ -16,44 +21,124 @@ private[storage] object GraphTraversal {
     getNode: String => Result[Option[Node]],
     getNeighborIds: (String, Direction) => Result[Seq[String]]
   ): Result[Seq[Node]] =
-    getNode(startId).flatMap {
-      case None => Right(Seq.empty)
-      case Some(_) =>
-        @tailrec
-        def loop(
-          queue: scala.collection.immutable.Queue[(String, Int)],
-          visited: Set[String],
-          acc: Vector[Node]
-        ): Either[LLMError, Vector[Node]] =
-          if (queue.isEmpty) Right(acc)
-          else {
-            val ((currentNodeId, depth), newQueue) = queue.dequeue
-            if (visited.contains(currentNodeId) || config.visitedNodeIds.contains(currentNodeId)) {
-              loop(newQueue, visited, acc)
-            } else {
-              getNode(currentNodeId) match {
-                case Left(err)   => Left(err)
-                case Right(None) => loop(newQueue, visited, acc)
-                case Right(Some(currentNode)) =>
-                  val newVisited = visited + currentNodeId
-                  val newAcc     = acc :+ currentNode
-                  if (depth < config.maxDepth) {
-                    getNeighborIds(currentNodeId, config.direction) match {
-                      case Left(err) => Left(err)
-                      case Right(nextIds) =>
-                        val nextQueue = nextIds.foldLeft(newQueue) { (q, nextId) =>
-                          if (!newVisited.contains(nextId) && !config.visitedNodeIds.contains(nextId))
-                            q.enqueue((nextId, depth + 1))
-                          else q
-                        }
-                        loop(nextQueue, newVisited, newAcc)
-                    }
-                  } else {
-                    loop(newQueue, newVisited, newAcc)
-                  }
+    if (config.visitedNodeIds.contains(startId)) Right(Seq.empty)
+    else
+      getNode(startId).flatMap {
+        case None => Right(Seq.empty)
+        case Some(start) =>
+          def neighbourIds(level: Vector[Node], seen: Set[String]): Result[Vector[String]] =
+            level
+              .foldLeft[Result[Set[String]]](Right(Set.empty)) { (acc, n) =>
+                acc.flatMap(ids => getNeighborIds(n.id, config.direction).map(ids ++ _))
               }
+              .map(ids => ids.filterNot(id => seen.contains(id) || config.visitedNodeIds.contains(id)).toVector.sorted)
+
+          def nodes(ids: Vector[String]): Result[Vector[Node]] =
+            ids.foldLeft[Result[Vector[Node]]](Right(Vector.empty)) { (acc, id) =>
+              acc.flatMap(found => getNode(id).map(found ++ _))
             }
-          }
-        loop(scala.collection.immutable.Queue((startId, 0)), Set.empty, Vector.empty).map(_.toSeq)
+
+          @tailrec
+          def loop(level: Vector[Node], depth: Int, seen: Set[String], acc: Vector[Node]): Result[Vector[Node]] =
+            if (level.isEmpty || depth >= config.maxDepth) Right(acc)
+            else
+              neighbourIds(level, seen).flatMap(ids => nodes(ids).map(ids -> _)) match {
+                case Left(err)          => Left(err)
+                case Right((ids, next)) => loop(next, depth + 1, seen ++ ids, acc ++ next)
+              }
+
+          loop(Vector(start), 0, Set(startId), Vector(start)).map(_.toSeq)
+      }
+
+  /**
+   * The relationship type check every store applies to an edge it writes and to a filter's `relationshipType`: an
+   * empty or whitespace-only type is a `Left` (#3334). Neo4j cannot store an empty relationship type, and a blank one
+   * names nothing a reader could ask for, so no store accepts either.
+   */
+  def checkRelationshipType(relationship: String): Result[Unit] =
+    if (relationship.trim.isEmpty)
+      Left(
+        ProcessingError(
+          "graph-relationship-type",
+          s"A relationship type must not be empty or whitespace-only, got '$relationship'"
+        )
+      )
+    else Right(())
+
+  /**
+   * The checks every store applies to a [[GraphFilter]]: [[checkPropertyFilter]], and [[checkRelationshipType]] on a
+   * given `relationshipType` (#2970, #3334).
+   */
+  def checkFilter(filter: GraphFilter): Result[Unit] =
+    for {
+      _ <- checkPropertyFilter(filter)
+      _ <- filter.relationshipType.fold[Result[Unit]](Right(()))(checkRelationshipType)
+    } yield ()
+
+  /**
+   * The half-specified property filter check every store applies: a `propertyKey` without a `propertyValue`, or the
+   * reverse, is a `Left` rather than a filter that is silently ignored (#2970).
+   */
+  def checkPropertyFilter(filter: GraphFilter): Result[Unit] =
+    (filter.propertyKey, filter.propertyValue) match {
+      case (Some(_), None) | (None, Some(_)) =>
+        Left(
+          ProcessingError(
+            "graph-filter",
+            "GraphFilter.propertyKey and propertyValue must be given together: one without the other filters nothing"
+          )
+        )
+      case _ => Right(())
     }
+
+  /**
+   * Node count, edge count, average degree `2E/V` and the node with the most incident edges (a self-loop counts
+   * once), ties going to the smallest id: the figures [[GraphStore.stats]] promises (#2970).
+   */
+  def stats(graph: org.llm4s.knowledgegraph.Graph): GraphStats = {
+    val nodeCount = graph.nodes.size.toLong
+    val edgeCount = graph.edges.size.toLong
+    val avgDegree = if (nodeCount > 0) (edgeCount * 2.0) / nodeCount else 0.0
+    val degree = graph.edges.foldLeft(Map.empty[String, Int]) { (m, e) =>
+      val withSource = m.updated(e.source, m.getOrElse(e.source, 0) + 1)
+      if (e.target == e.source) withSource else withSource.updated(e.target, withSource.getOrElse(e.target, 0) + 1)
+    }
+    val densestNodeId = graph.nodes.keys.toVector.sorted.maxByOption(id => degree.getOrElse(id, 0))
+    GraphStats(nodeCount, edgeCount, avgDegree, densestNodeId)
+  }
+
+  /** [[GraphStore.schema]] needs room for at least one entry. */
+  def checkSchemaLimit(maxEntries: Int): Result[Unit] =
+    if (maxEntries >= 1) Right(())
+    else Left(ProcessingError("graph-schema", s"maxEntries must be at least 1, was $maxEntries"))
+
+  /**
+   * [[GraphStore.schema]] of a graph held in memory. The sample node of a label is its smallest id, and the example
+   * edge of a type the smallest (source, target) pair whose ends are both in the graph.
+   */
+  def schema(graph: org.llm4s.knowledgegraph.Graph, maxEntries: Int): GraphSchema = {
+    val byLabel   = graph.nodes.values.groupBy(_.label)
+    val allLabels = byLabel.keys.toVector.sorted
+    val labels    = allLabels.take(maxEntries)
+    val propertyKeys = labels.map { label =>
+      label -> byLabel(label).minBy(_.id).properties.keys.toVector.sorted.take(maxEntries)
+    }.toMap
+    val byType = graph.edges
+      .filter(e => graph.nodes.contains(e.source) && graph.nodes.contains(e.target))
+      .groupBy(_.relationship)
+    val allTypes = byType.keys.toVector.sorted
+    val types    = allTypes.take(maxEntries)
+    val patterns = types.map { relationship =>
+      val e = byType(relationship).minBy(e => (e.source, e.target))
+      EdgePattern(graph.nodes(e.source).label, relationship, graph.nodes(e.target).label)
+    }
+    GraphSchema(
+      labels,
+      types,
+      propertyKeys,
+      patterns,
+      labelsTruncated = allLabels.size > maxEntries,
+      relationshipTypesTruncated = allTypes.size > maxEntries
+    )
+  }
 }

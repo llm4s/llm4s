@@ -4,18 +4,31 @@ import org.llm4s.agent.{ AgentId, AgentRun }
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.metrics.QueueMetrics
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.{ CancelledError, CircuitOpenError, LLMError, OptimisticLockFailure, ValidationError }
+import org.llm4s.error.{
+  AuthenticationError,
+  CancelledError,
+  CircuitOpenError,
+  ConfigurationError,
+  ContentFilteredError,
+  ContextLengthError,
+  InvalidInputError,
+  LLMError,
+  ModelNotFoundError,
+  OptimisticLockFailure,
+  ProcessingError,
+  ValidationError
+}
 import org.llm4s.metrics.MetricsCollector
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 
 import java.time.Instant
 import java.util.concurrent.{ ConcurrentHashMap, CountDownLatch, Semaphore, TimeUnit }
-import java.util.concurrent.atomic.{ AtomicBoolean, AtomicReference }
+import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger, AtomicLong, AtomicReference }
 import scala.annotation.tailrec
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
-import scala.util.Try
+import scala.util.{ Random, Try }
 
 /**
  * Where an [[AgentWorker]] is in its life: built and not started, taking and running entries, draining on shutdown, or
@@ -66,7 +79,9 @@ final case class SweepReport(examined: Int, tombstones: Int, entries: Int, skipp
  *     rolling upgrade - for a worker that can, passing over it for a while, and closes it `Failed(Unrunnable)` once it
  *     has waited `settings.unrunnableAfter` by the store's clock;
  *  1. records the attempt with a new `RunId.random()` before touching the thread (rule 4), then acts on
- *     [[AttemptPlan]]: starts the input, recovers the thread, or closes the entry from the thread's state;
+ *     [[AttemptPlan]]: starts the input, recovers the thread, or closes the entry from the thread's state; a start or
+ *     recover the store failed to admit is left to come back when its lease expires, as a failed run is, and only one
+ *     the runtime refused closes the entry `Failed(RunFailed)`;
  *  1. closes the entry from the thread's state once its run has ended at rest, or - for a run that failed - leaves it
  *     to come back when its lease expires, for an attempt that recovers it, until its attempts run out;
  *  1. on `AttemptStart.Exhausted`, settles the thread first if its input was admitted - each tool call left without a
@@ -101,9 +116,17 @@ final class AgentWorker private (
   agents: Map[AgentId, QueuedAgent],
   val settings: WorkerSettings,
   val queueSettings: RunQueueSettings,
-  meter: QueueMetrics
+  meter: QueueMetrics,
+  probeTtl: FiniteDuration
 ):
   import AgentWorker.*
+
+  /**
+   * This worker, not yet started, with its busy-thread probe's claim lasting `ttl` rather than `ProbeTtl`
+   * (5 seconds) when its release does not land: a seam for tests, which would otherwise wait the probe out.
+   */
+  private[service] def withProbeTtl(ttl: FiniteDuration): AgentWorker =
+    new AgentWorker(queue, checkpointer, agents, settings, queueSettings, meter, ttl)
 
   /** The lease holder this worker takes entries as: its label, if any, and a random suffix. */
   val holder: String =
@@ -123,9 +146,16 @@ final class AgentWorker private (
 
   @volatile private var loopBeat: Long              = System.nanoTime()
   @volatile private var takeProblem: Option[String] = None
+  @volatile private var sweepThread: Option[Thread] = None
 
   /** A test hook run by an entry's slot just before it records its attempt; a no-op by default. */
   @volatile private[service] var beforeAttempt: QueueEntry => Unit = _ => ()
+
+  /** A test hook run by an entry's slot before it decides what to do with its entry; a no-op by default. */
+  @volatile private[service] var beforeDecide: QueueEntry => Unit = _ => ()
+
+  /** A test hook run once a drain has marked an entry's slot drained, before it cancels the run; a no-op by default. */
+  @volatile private[service] var onDrained: EntryId => Unit = _ => ()
 
   // ---- life ----
 
@@ -142,6 +172,7 @@ final class AgentWorker private (
       )
       // the take loop first: health reads it as the head
       threads.set(Vector(loop) ++ sweep ++ depth)
+      sweepThread = sweep
       logger.info(s"Worker $holder started: agents ${agents.keys.map(_.value).toVector.sorted.mkString(", ")}")
 
   /**
@@ -203,9 +234,13 @@ final class AgentWorker private (
       else if !threads.get.headOption.exists(_.isAlive) then Vector("the worker's loop is not running")
       else if System.nanoTime() - loopBeat > loopBound then Vector("the worker's loop has stalled")
       else takeProblem.map(p => s"the worker's last take failed: $p").toVector
+    // the sweep's thread, when the worker sweeps (#3240): a dead one stops retention for this worker
+    val sweep =
+      if now != WorkerState.Running then Vector.empty
+      else sweepThread.filterNot(_.isAlive).map(_ => "the worker's retention sweep is not running").toVector
     val store    = checkpointer.latest(HealthProbe).left.map(e => s"the checkpoint store failed: ${e.message}")
     val held     = queue.openEntries(None, HealthProbe).left.map(e => s"the run queue failed: ${e.message}")
-    val problems = life ++ loop ++ store.left.toOption ++ held.left.toOption
+    val problems = life ++ loop ++ sweep ++ store.left.toOption ++ held.left.toOption
     WorkerHealth(problems.isEmpty, now, slots.size, problems)
 
   // ---- taking ----
@@ -215,32 +250,77 @@ final class AgentWorker private (
   private def takeLoop(): Unit =
     while !stopRequested do
       loopBeat = System.nanoTime()
-      if Try(permits.tryAcquire(settings.pollInterval.toNanos, TimeUnit.NANOSECONDS)).getOrElse(false) then
-        if stopRequested then permits.release()
-        else
-          queue.take(TakeRequest(holder, agents.keySet, lease.ttl, passedOver())) match
-            case Right(Some(leased)) =>
-              takeProblem = None
-              meter.taken(leased)
-              // a take that outlived the drain's join gives its entry back rather than run it untracked; the check
-              // and the launch are atomic with the drain's start, so a launched slot is always in the drain's read
-              val launched = withLock(launching)(!stopRequested && launch(leased))
-              if !launched then
-                queue.release(leased.lease).left.foreach { e =>
-                  logger.debug(
-                    s"Worker $holder: releasing entry ${leased.entry.id.value} taken during drain: ${e.message}"
-                  )
-                }
-                permits.release()
-            case Right(None) =>
-              takeProblem = None
-              permits.release()
-              pause(settings.pollInterval)
-            case Left(error) =>
-              takeProblem = Some(error.message)
-              logger.warn(s"Worker $holder could not take an entry: ${error.message}")
-              permits.release()
-              pause(settings.pollInterval)
+      // a turn that throws - a third-party queue's release, a launch - is logged and the loop goes on (#3240)
+      Try(takeTurn()).failed.foreach { thrown =>
+        takeProblem = Some(s"the take loop threw ${thrown.getClass.getName}: ${thrown.getMessage}")
+        logger.warn(s"Worker $holder: a turn of the take loop failed: $thrown", thrown)
+        pause(settings.pollInterval)
+      }
+
+  /**
+   * One turn of [[takeLoop]]: a permit, then an entry to run, or a pause. The permit is the turn's until it gives it
+   * back or a launched slot's run thread takes it over; a throw before either gives it back, so a turn that fails
+   * never loses one (#3240). A leased entry a failed turn did not launch is renewed by nobody: its lease expires and it
+   * is taken again.
+   */
+  private def takeTurn(): Unit =
+    if Try(permits.tryAcquire(settings.pollInterval.toNanos, TimeUnit.NANOSECONDS)).getOrElse(false) then
+      val owned            = new AtomicBoolean(true)
+      def giveBack(): Unit = if owned.compareAndSet(true, false) then permits.release()
+      Try(withPermit(owned, () => giveBack())).failed.foreach { thrown =>
+        giveBack()
+        throw thrown
+      }
+
+  private def withPermit(owned: AtomicBoolean, giveBack: () => Unit): Unit =
+    if stopRequested then giveBack()
+    else
+      takeNext() match
+        case Right(Some(leased)) =>
+          takeProblem = None
+          meter.taken(leased)
+          // a take that outlived the drain's join gives its entry back rather than run it untracked; the check
+          // and the launch are atomic with the drain's start, so a launched slot is always in the drain's read
+          val launched = withLock(launching)(!stopRequested && launch(leased, owned))
+          if !launched then
+            queue.release(leased.lease).left.foreach { e =>
+              logger.debug(
+                s"Worker $holder: releasing entry ${leased.entry.id.value} taken during drain: ${e.message}"
+              )
+            }
+            giveBack()
+        case Right(None) =>
+          takeProblem = None
+          giveBack()
+          pause(settings.pollInterval)
+        case Left(problem) =>
+          takeProblem = Some(problem)
+          logger.warn(s"Worker $holder could not take an entry: $problem")
+          giveBack()
+          pause(settings.pollInterval)
+
+  /**
+   * The next entry to run: a take that passes over every entry the worker is passing over (#3096). A take carries at
+   * most `TakeRequest.MaxSkip` of them, the oldest; a head it returns that is one of the rest is given back at once and
+   * the next take starts past it (`TakeRequest.after`) - every head before it was passed over too - so however many
+   * heads the worker passes over, none hides a runnable one behind it. A take that throws is a problem, like a failed
+   * one (#3091), so the loop goes on.
+   */
+  private def takeNext(): Either[String, Option[LeasedEntry]] =
+    val passing = passedOver()
+    @tailrec def from(after: Option[EntryId], rounds: Int): Either[String, Option[LeasedEntry]] =
+      val beyond = passing.filter(id => after.forall(id.value > _.value))
+      val skip   = beyond.take(TakeRequest.MaxSkip).toSet
+      Try(queue.take(TakeRequest(holder, agents.keySet, lease.ttl, skip, after))).toEither match
+        case Left(thrown)       => Left(s"the queue threw ${thrown.getClass.getName}: ${thrown.getMessage}")
+        case Right(Left(error)) => Left(error.message)
+        case Right(Right(Some(leased))) if beyond.contains(leased.entry.id) =>
+          queue.release(leased.lease).left.foreach { e =>
+            logger.debug(s"Worker $holder: giving back passed-over entry ${leased.entry.id.value}: ${e.message}")
+          }
+          if rounds < MaxTakeRounds then from(Some(leased.entry.id), rounds + 1) else Right(None)
+        case Right(Right(taken)) => Right(taken)
+    from(None, 0)
 
   /** Samples the queue's depth for the worker's agents every `settings.queueDepthEvery`, until shutdown begins. */
   private def depthLoop(): Unit =
@@ -253,31 +333,57 @@ final class AgentWorker private (
   /** Waits `d`, or until shutdown begins. */
   private def pause(d: FiniteDuration): Unit = Try(stopping.await(d.toNanos, TimeUnit.NANOSECONDS))
 
-  /** The entries a take passes over now: those whose pass-over time has not run out, at most `TakeRequest.MaxSkip`. */
-  private def passedOver(): Set[EntryId] =
+  /** The entries a take passes over now, oldest first: those whose pass-over time has not run out. */
+  private def passedOver(): Vector[EntryId] =
     val now = System.nanoTime()
     skipped.entrySet.asScala.toVector.foreach(e => if e.getValue.longValue <= now then skipped.remove(e.getKey))
-    skipped.keySet.asScala.take(TakeRequest.MaxSkip).toSet
+    skipped.keySet.asScala.toVector.sortBy(_.value)
 
   private def passOver(id: EntryId, d: FiniteDuration): Unit =
     skipped.put(id, java.lang.Long.valueOf(System.nanoTime() + d.toNanos))
 
-  /** Starts `leased`'s slot: its lease's renewal and its run. Always `true`, for the launch's check. */
-  private def launch(leased: LeasedEntry): Boolean =
+  /**
+   * Starts `leased`'s slot: its lease's renewal and its run, whose thread takes the turn's permit over (`owned`, #3240).
+   * Always `true`, for the launch's check. A start that throws removes the slot and stops its renewal first.
+   */
+  private def launch(leased: LeasedEntry, owned: AtomicBoolean): Boolean =
     val slot = new Slot(leased, System.nanoTime())
     slots.put(slot.entryId, slot)
-    Thread.ofVirtual().name(s"llm4s-worker-lease-${leased.entry.id.value}").start(() => renewLoop(slot))
-    Thread.ofVirtual().name(s"llm4s-worker-run-${leased.entry.id.value}").start { () =>
-      val done = Try(act(slot, decide(slot)))
-      done.failed.foreach(thrown =>
-        logger.error(s"Worker $holder: entry ${slot.entryId.value} failed in the worker: $thrown", thrown)
-      )
+    Try(startSlot(leased, slot)).failed.foreach { thrown =>
       slot.renewing.set(false)
-      slots.remove(slot.entryId)
+      // only this slot: the entry may have been taken again by a slot of its own (#3259)
+      slots.remove(slot.entryId, slot)
       slot.ended.countDown()
-      permits.release()
+      throw thrown
     }
+    owned.set(false)
     true
+
+  private def startSlot(leased: LeasedEntry, slot: Slot): Unit =
+    Thread.ofVirtual().name(s"llm4s-worker-lease-${leased.entry.id.value}").start(() => renewLoop(slot))
+    Thread.ofVirtual().name(s"llm4s-worker-lease-watch-${leased.entry.id.value}").start(() => leaseWatch(slot))
+    Thread.ofVirtual().name(s"llm4s-worker-run-${leased.entry.id.value}").start { () =>
+      // The slot is given up however its body ends (#3240): `Try` does not catch a fatal throwable - a guardrail's
+      // regex overflowing the stack on a long input, out of memory, a linkage error - which would otherwise leave the
+      // slot in place, its permit lost and its lease renewed for good. Renewal stops, so the entry's lease expires and
+      // it is taken again; the fatal throwable is logged and still ends this thread.
+      // scalafix:off DisableSyntax.NoKeywordFinally
+      try
+        val done = Try(act(slot, decide(slot)))
+        done.failed.foreach(thrown =>
+          logger.error(s"Worker $holder: entry ${slot.entryId.value} failed in the worker: $thrown", thrown)
+        )
+      catch
+        case fatal: Throwable =>
+          logger.error(s"Worker $holder: entry ${slot.entryId.value} ended its run thread with $fatal", fatal)
+          throw fatal
+      finally
+        slot.renewing.set(false)
+        slots.remove(slot.entryId, slot)
+        slot.ended.countDown()
+        permits.release()
+      // scalafix:on DisableSyntax.NoKeywordFinally
+    }: Unit
 
   // ---- the lease ----
 
@@ -292,10 +398,13 @@ final class AgentWorker private (
         val sent = System.nanoTime()
         queue.renew(slot.lease.get, lease.ttl) match
           case Right(renewed) =>
+            slot.lastRenewed.set(sent)
             slot.lease.set(renewed)
             // a cancel or an interrupt asked of the entry since the last renewal (W3)
             renewed.stop.foreach(slot.requestStop)
             beat(sent)
+          // a refusal that lands once the slot stopped renewing - its entry closed meanwhile - loses nothing (#3259)
+          case Left(_) if !slot.renewing.get => ()
           case Left(error @ (_: QueueError.LeaseLost | _: QueueError.EntryClosed)) =>
             meter.leaseLost(slot.entry.agentId, "refused")
             slot.lost(s"its lease renewal was refused: ${error.message}")
@@ -308,6 +417,25 @@ final class AgentWorker private (
               beat(lastSent)
     beat(slot.takenAt)
 
+  /**
+   * Stops `slot`'s run once no renewal has landed for nearly a whole `lease.ttl` (#3259): by the worker's clock, from
+   * the sending of the last renewal that landed (or the take), less [[AgentWorker.leaseWatchMargin]], so the run stops
+   * before its lease can lapse and the entry be taken by another worker - also while a renewal is still waiting on a
+   * slow store, which [[renewLoop]] alone would notice only once it returned - but never before a renewal is due.
+   */
+  private def leaseWatch(slot: Slot): Unit =
+    val margin = AgentWorker.leaseWatchMargin(lease).toNanos
+    @tailrec def watch(): Unit =
+      val due   = slot.lastRenewed.get + lease.ttl.toNanos - margin
+      val wait  = math.max(due - System.nanoTime(), 0L)
+      val ended = Try(slot.ended.await(math.min(wait, lease.renewEvery.toNanos), TimeUnit.NANOSECONDS)).getOrElse(true)
+      if !ended && slot.renewing.get && !slot.leaseLost.get then
+        if System.nanoTime() - slot.lastRenewed.get >= lease.ttl.toNanos - margin then
+          meter.leaseLost(slot.entry.agentId, "unrenewed")
+          slot.lost(s"no lease renewal landed within ${lease.ttl}, less a margin")
+        else watch()
+    watch()
+
   // ---- one entry ----
 
   /** What a slot does with its entry once it has decided. */
@@ -318,7 +446,11 @@ final class AgentWorker private (
     /** Give the entry back at once, recording nothing more. */
     case Release
 
-    /** Stop renewing: the entry comes back when its lease expires, by the store's clock - a backoff before a retry. */
+    /**
+     * Stop renewing: the entry comes back when its lease expires, by the store's clock. After a recorded attempt the
+     * entry is given back with a retry's backoff instead ([[RunQueue.releaseRetry]], #3257), so a failed attempt
+     * never comes back sooner than its delay.
+     */
     case Expire
 
     /** Nothing: the store closed the entry, or another worker holds it now. */
@@ -334,13 +466,25 @@ final class AgentWorker private (
             case Right(_) => meter.closed(slot.entry.agentId, outcome)
             case Left(e)  => logger.warn(s"Worker $holder: closing entry ${slot.entryId.value} failed: ${e.message}")
         case Next.Release =>
-          queue.release(slot.lease.get).left.foreach { e =>
+          // an attempt a drain cut short is given back to the entry, so drains never dead-letter it (#3241)
+          val released =
+            if slot.drained.get && slot.attemptRecorded.get then queue.releaseDrained(slot.lease.get)
+            else queue.release(slot.lease.get)
+          released.left.foreach { e =>
             logger.debug(s"Worker $holder: releasing entry ${slot.entryId.value}: ${e.message}")
           }
+        case Next.Expire if slot.attemptRecorded.get =>
+          // a failed attempt waits out its backoff, which grows with the entry's attempts (#3257)
+          val delay = settings.retryAfter(slot.attemptNumber.get, Random.nextDouble())
+          queue.releaseRetry(slot.lease.get, delay).left.foreach { e =>
+            logger.debug(s"Worker $holder: giving entry ${slot.entryId.value} back for a retry: ${e.message}")
+          }
+          meter.lapsed(slot.entry.agentId)
         case Next.Expire => meter.lapsed(slot.entry.agentId)
         case Next.Leave  => ()
 
   private def decide(slot: Slot): Next =
+    beforeDecide(slot.entry)
     val entry = slot.entry
     val agent = agents(entry.agentId)
     if slot.leaseLost.get then Next.Leave
@@ -348,9 +492,14 @@ final class AgentWorker private (
     else
       // the tenant first (rule 9): probing another tenant's busy thread would defer to its run, which the entry's
       // tenant could then time
-      read(entry).flatMap(_ => liveClaim(entry)) match
-        case Left(mismatch: GraphError.TenantMismatch) => unread(entry, mismatch)
-        case Left(error) =>
+      // a thread that cannot be read spends an attempt (#3093); a claim probe that fails does not (#3084)
+      read(entry).left.map(Left(_)).flatMap(_ => liveClaim(entry).left.map(Right(_))) match
+        case Left(Left(mismatch: GraphError.TenantMismatch)) => unread(entry, mismatch)
+        case Left(Left(error)) =>
+          unread(entry, error) match
+            case Next.Expire => unreadable(slot)
+            case next        => next
+        case Left(Right(error)) =>
           logger.warn(s"Worker $holder: reading the claim of entry ${entry.id.value}'s thread failed: ${error.message}")
           Next.Expire
         case Right(true) =>
@@ -360,28 +509,46 @@ final class AgentWorker private (
           Next.Release
         case Right(false) =>
           read(entry) match
-            case Left(error) => unread(entry, error)
+            case Left(error) =>
+              unread(entry, error) match
+                case Next.Expire => unreadable(slot)
+                case next        => next
             case Right((admitted, latest)) =>
               val continues = AttemptPlan.of(entry, admitted, latest) match
                 case AttemptPlan.Close(_) => Right(())
                 case _                    => latest.fold[Result[Unit]](Right(()))(agent.agent.canContinue)
               continues match
+                // another agent's thread: no version of this agent ever takes it on, so it fails now (#3256)
+                case Left(_: GraphError.RestoreRejected) if latest.exists(_.snapshot.graphId != agent.agent.graphId) =>
+                  foreign(entry, latest.get)
+                // a stop asked of an entry whose input never ran: nothing to settle, so it is acted on now rather
+                // than after the unrunnable wait (#3256)
+                case Left(_: GraphError.RestoreRejected)
+                    if slot.stop.get.isDefined && admitted.isEmpty && !entry.admitted =>
+                  Next.Close(slot.stop.get.get.outcome)
                 case Left(rejected: GraphError.RestoreRejected) => unrunnable(slot, rejected)
                 case Left(error) =>
                   logger.warn(s"Worker $holder: entry ${entry.id.value}'s thread cannot be read: ${error.message}")
-                  Next.Expire
+                  unreadable(slot)
                 case Right(_) =>
                   slot.stop.get match
                     // a stop asked of an entry no run of ours is running - its worker died: acted on with no attempt
                     case Some(request) => stopped(entry, agent, request, admitted, latest)
-                    case None          => attempt(slot, agent)
+                    // its run crashed its worker `maxCrashes` times: dead-lettered, as exhausted attempts are - only
+                    // by a worker whose graph can take the thread on, so it can settle it (#3287)
+                    case None if entry.crashes >= settings.maxCrashes =>
+                      logger.warn(
+                        s"Worker $holder: entry ${entry.id.value}'s attempts ended in ${entry.crashes} crashes; closing it"
+                      )
+                      exhausted(entry, agent)
+                    case None => attempt(slot, agent)
 
   /**
    * Whether a live claim holds `entry`'s thread, by the store's clock: a claim is asked for, as a probe that is given
    * back at once, so the store judges the claim it already holds, and no attempt is recorded for a thread that is busy.
    */
   private def liveClaim(entry: QueueEntry): Result[Boolean] =
-    checkpointer.claim(entry.threadId, ClaimRequest(RunId.random(), entry.tenantId, ProbeTtl)) match
+    checkpointer.claim(entry.threadId, ClaimRequest(RunId.random(), entry.tenantId, probeTtl)) match
       case Left(_: GraphError.ThreadBusy) => Right(true)
       case Left(error)                    => Left(error)
       // a probe whose release failed may still hold the thread: the run would meet it as ThreadBusy, spending an
@@ -411,9 +578,33 @@ final class AgentWorker private (
   private def unread(entry: QueueEntry, error: LLMError): Next = error match
     case mismatch: GraphError.TenantMismatch =>
       Next.Close(EntryOutcome.Failed(FailureReason.RunFailed(mismatch.message)))
+    // a stored row that does not decode reads the same on every attempt: closed at once, not retried (#3264)
+    case corrupt: GraphError.StoreCorrupt =>
+      logger.warn(s"Worker $holder: entry ${entry.id.value}'s thread cannot be read; closing it: ${corrupt.message}")
+      Next.Close(EntryOutcome.Failed(FailureReason.Unrunnable(s"its thread cannot be read: ${corrupt.message}")))
     case _ =>
       logger.warn(s"Worker $holder: reading entry ${entry.id.value}'s thread failed: ${error.message}")
       Next.Expire
+
+  /**
+   * An entry whose thread could not be read: the failed read spends one of the entry's attempts (#3093), recorded as an
+   * attempt that never touched the thread, before the lease is left to lapse - so a thread that never reads (a
+   * checkpoint that does not decode) dead-letters the entry after `maxAttempts`, rather than keeping it, and its thread,
+   * open for ever. A store that cannot record the attempt either - it is down - records nothing, and the entry comes
+   * back as before.
+   */
+  private def unreadable(slot: Slot): Next =
+    queue.recordAttempt(slot.lease.get, RunId.random()) match
+      case Right(AttemptStart.Recorded(entry)) =>
+        noteAttempt(slot, entry)
+        Next.Expire
+      case Right(AttemptStart.Exhausted(entry)) =>
+        Next.Close(EntryOutcome.Failed(FailureReason.AttemptsExhausted(entry.attempts.size)))
+      case Right(AttemptStart.ThreadDeleted(_)) => Next.Leave
+      case Left(_: QueueError)                  => Next.Leave
+      case Left(error) =>
+        logger.warn(s"Worker $holder: recording a failed read of entry ${slot.entryId.value} failed: ${error.message}")
+        Next.Expire
 
   /**
    * An entry whose thread this worker's graph cannot take on: left for a worker whose graph can, passed over for a
@@ -440,6 +631,21 @@ final class AgentWorker private (
       passOver(entry.id, lease.ttl)
       Next.Release
 
+  /**
+   * An entry for a thread another agent's graph created (`latest` names that graph, #3256): told apart from a version
+   * difference, which another worker may run, it is closed `Failed(Unrunnable)` at once - also with a stop asked of
+   * it - running nothing, rather than holding the thread's queue for `unrunnableAfter`.
+   */
+  private def foreign(entry: QueueEntry, latest: Checkpoint): Next =
+    logger.warn(s"Worker $holder: entry ${entry.id.value}'s thread belongs to another agent's graph; closing it")
+    Next.Close(
+      EntryOutcome.Failed(
+        FailureReason.Unrunnable(
+          s"the thread belongs to graph '${latest.snapshot.graphId}', which agent '${entry.agentId.value}' cannot take on"
+        )
+      )
+    )
+
   private def attempt(slot: Slot, agent: QueuedAgent): Next =
     beforeAttempt(slot.entry)
     val runId    = RunId.random()
@@ -452,7 +658,14 @@ final class AgentWorker private (
         Next.Expire
       case Right(AttemptStart.ThreadDeleted(_)) => Next.Leave
       case Right(AttemptStart.Exhausted(entry)) => exhausted(entry, agent)
-      case Right(AttemptStart.Recorded(entry))  => run(slot, entry, agent, runId)
+      case Right(AttemptStart.Recorded(entry)) =>
+        noteAttempt(slot, entry)
+        run(slot, entry, agent, runId)
+
+  /** `slot` recorded an attempt at `entry`, which `AttemptStart.Recorded` answered. */
+  private def noteAttempt(slot: Slot, entry: QueueEntry): Unit =
+    slot.attemptRecorded.set(true)
+    slot.attemptNumber.set(entry.attempts.size)
 
   /**
    * `entry` has made its `maxAttempts` attempts: closed `Failed(AttemptsExhausted)` - after its thread is settled, if
@@ -461,29 +674,49 @@ final class AgentWorker private (
   private def exhausted(entry: QueueEntry, agent: QueuedAgent): Next =
     val dead = EntryOutcome.Failed(FailureReason.AttemptsExhausted(entry.attempts.size))
     read(entry) match
-      case Left(error) => unread(entry, error)
+      // a thread that cannot be read cannot be settled either: the entry is dead-lettered as it is (#3093)
+      case Left(error) =>
+        unread(entry, error) match
+          case Next.Expire => Next.Close(dead)
+          case next        => next
       case Right((admitted, latest)) =>
         AttemptPlan.of(entry, admitted, latest) match
           case AttemptPlan.Close(outcome) => Next.Close(outcome)
           case AttemptPlan.Recover if admitted.isDefined =>
             val message = s"attempts exhausted: queue entry ${entry.id.value} made ${entry.attempts.size} attempts"
-            val config  = entry.attemptConfig(RunId.random())
-            agent.agent.settleQueued(
-              entry.threadId,
-              entry.runIds,
-              RunOutcome.Failed("AttemptsExhausted", message),
-              message,
-              ExhaustedResult,
-              config
-            ) match
-              case Right(_) => Next.Close(dead)
-              case Left(_: GraphError.ThreadBusy) =>
-                passOver(entry.id, settings.pollInterval)
-                Next.Release
-              case Left(error) =>
-                logger.warn(s"Worker $holder: settling entry ${entry.id.value}'s thread failed: ${error.message}")
-                Next.Expire
+            // as the admitted run, so the entry's followers see the dead letter's RunFailed, and a later take finds the
+            // settlement by the entry's run ids (#3259)
+            settled(entry, agent, dead, RunOutcome.Failed("AttemptsExhausted", message), ExhaustedResult, admitted)
           case _ => Next.Close(dead)
+
+  /**
+   * Settles `entry`'s admitted, incomplete thread - its turn's calls closed with `result`, its run with `outcome`
+   * (`Agent.settleQueued`) - then closes the entry with `closing`; a thread busy with another run is given back to try
+   * later, and a settlement that fails lets the lease lapse.
+   */
+  private def settled(
+    entry: QueueEntry,
+    agent: QueuedAgent,
+    closing: EntryOutcome,
+    outcome: RunOutcome.Failed,
+    result: String,
+    admitted: Option[Checkpoint]
+  ): Next =
+    agent.agent.settleQueued(
+      entry.threadId,
+      entry.runIds,
+      outcome,
+      outcome.message,
+      result,
+      entry.attemptConfig(admitted.fold(RunId.random())(a => RunId(a.runId)))
+    ) match
+      case Right(_) => Next.Close(closing)
+      case Left(_: GraphError.ThreadBusy) =>
+        passOver(entry.id, settings.pollInterval)
+        Next.Release
+      case Left(error) =>
+        logger.warn(s"Worker $holder: settling entry ${entry.id.value}'s thread failed: ${error.message}")
+        Next.Expire
 
   /**
    * `entry`, a stop `request` asked of it (W3), once no run of its is running here - the run exited, or none was
@@ -554,10 +787,18 @@ final class AgentWorker private (
           case (AttemptPlan.Start, _) =>
             Right(entry.input match
               case QueuedInput.Start(input) =>
-                // admitted now, unless its submitter admitted it (#2854): `Agent.admit`, then `QueuedInput.admitted`
-                agent.input(input).flatMap(agent.agent.startQueued(entry.threadId, _, config))
+                // admitted now: a mark inside a start's input is not trusted (#3258)
+                agent
+                  .input(input)
+                  .map(QueuedAgent.unadmitted)
+                  .flatMap(agent.agent.startQueued(entry.threadId, _, config))
+              case QueuedInput.Admitted(input) =>
+                // its submitter admitted it (#2854): `Agent.admit`, then `QueuedInput.admitted`
+                QueuedAgent.admittedInput(input).flatMap(agent.agent.startQueued(entry.threadId, _, config))
               case QueuedInput.Resume(answers) => agent.agent.startResume(entry.threadId, answers, config)
               case QueuedInput.Recover         => agent.agent.startRecover(entry.threadId, config)
+              // a take closes an entry it cannot read (#3091); one read so here is never run
+              case QueuedInput.Unreadable(problem) => Left(ValidationError("queue.input", problem))
             )
         begun match
           case Left(next)                            => next
@@ -566,11 +807,7 @@ final class AgentWorker private (
             passOver(entry.id, settings.pollInterval)
             Next.Release
           case Right(Left(_: CancelledError)) => Next.Release
-          // worth another attempt later: a transient failure, or one that only needs time (an open circuit) or a
-          // fresh read (a concurrent write)
-          case Right(Left(error))
-              if error.isRetryable || error.isInstanceOf[CircuitOpenError] || error
-                .isInstanceOf[OptimisticLockFailure] =>
+          case Right(Left(error)) if AgentWorker.admissionTransient(error) =>
             logger.warn(s"Worker $holder: entry ${entry.id.value} could not be admitted: ${error.message}")
             Next.Expire
           case Right(Left(error)) => Next.Close(EntryOutcome.Failed(FailureReason.RunFailed(error.message)))
@@ -602,6 +839,20 @@ final class AgentWorker private (
           AttemptPlan.of(now, admitted, latest) match
             case AttemptPlan.Close(outcome) => Next.Close(outcome)
             case _ if slot.drained.get      => Next.Release
+            // a failure no retry can mend - the provider refused the credentials or the request - is not retried: the
+            // thread is settled and the entry closed (#3257)
+            case AttemptPlan.Recover if admitted.isDefined && result.left.exists(AgentWorker.permanent) =>
+              val error   = result.left.toOption.get
+              val message = s"the run failed with an error no retry can mend: ${error.message}"
+              logger.warn(s"Worker $holder: the run of entry ${entry.id.value} failed for good: ${error.message}")
+              settled(
+                now,
+                agent,
+                EntryOutcome.Failed(FailureReason.RunFailed(error.message)),
+                RunOutcome.Failed("RunFailed", message),
+                FailedResult,
+                admitted
+              )
             case _ =>
               result.left.foreach(e =>
                 logger.info(
@@ -616,14 +867,19 @@ final class AgentWorker private (
     @tailrec def next(): Unit =
       pause(every)
       if !stopRequested then
-        sweepOnce().left.foreach(e => logger.warn(s"Worker $holder: the retention sweep failed: ${e.message}"))
+        // a pass that throws - a third-party store's - is logged and the schedule goes on (#3240)
+        Try(sweepOnce()).toEither match
+          case Right(pass) =>
+            pass.left.foreach(e => logger.warn(s"Worker $holder: the retention sweep failed: ${e.message}"))
+          case Left(thrown) => logger.warn(s"Worker $holder: the retention sweep threw: $thrown", thrown)
         next()
     next()
 
   /**
    * One pass of the retention sweep, if no other instance is sweeping the store: every page of `Checkpointer.sweep` by
    * `settings.sweep`, its guard keeping each open entry's runs and its thread's tombstone ([[RunQueue.openRuns]]),
-   * then every closed entry past the ticket lifetime (`RunQueue.reclaim`). Other instances are kept out by a store
+   * then every closed entry past the ticket lifetime (`RunQueue.reclaim`) - also when a page of the sweep failed, so
+   * one failing page never keeps the queue's closed entries, inputs included, past their lifetime. Other instances are kept out by a store
    * claim on a reserved thread id, held and renewed while the pass runs; a pass that loses it stops.
    */
   private[service] def sweepOnce(): Result[SweepReport] =
@@ -651,15 +907,42 @@ final class AgentWorker private (
             case Left(error)                                                         => Left(error)
             case Right(n) if n == settings.sweep.batchSize && !stopRequested && held => reclaimed(total + n)
             case Right(n)                                                            => Right(total + n)
-        val pass =
-          for
-            swept   <- pages(None, 0, 0)
-            entries <- reclaimed(0)
-          yield SweepReport(swept._1, swept._2, entries, skipped = false)
+        // closed entries are reclaimed whether or not the checkpoint sweep got through (#3086): a page that fails
+        // must not keep the queue's inputs past their lifetime; the pass reports the sweep's error first
+        val swept = pages(None, 0, 0)
+        untaken()
+        val entries = reclaimed(0)
+        val pass = (swept, entries) match
+          case (Right((e, t)), Right(n)) => Right(SweepReport(e, t, n, skipped = false))
+          case (Left(error), other) =>
+            other.left.foreach(e =>
+              logger.warn(s"Worker $holder: reclaiming closed queue entries failed: ${e.message}")
+            )
+            Left(error)
+          case (_, Left(error)) => Left(error)
         checkpointer.release(SweepLock, claim.token).left.foreach { e =>
           logger.debug(s"Worker $holder: releasing the sweep's claim: ${e.message}")
         }
         pass
+
+  /**
+   * Closes the queue's heads no worker has taken within `settings.unrunnableAfter` of their submission (#3093) - an
+   * agent no worker serves - a batch at a time while the sweep holds its claim, counting and logging each.
+   */
+  private def untaken(): Unit =
+    @tailrec def next(): Unit =
+      queue.closeUntaken(settings.unrunnableAfter, settings.sweep.batchSize) match
+        case Left(error) => logger.warn(s"Worker $holder: closing untaken queue entries failed: ${error.message}")
+        case Right(closed) =>
+          closed.foreach { e =>
+            logger.warn(
+              s"Worker $holder: closed queue entry ${e.id.value}: no worker took it within ${settings.unrunnableAfter} " +
+                s"(agent '${e.agentId.value}')"
+            )
+            e.outcome.foreach(meter.closed(e.agentId, _))
+          }
+          if closed.size == settings.sweep.batchSize && !stopRequested then next()
+    next()
 
   /** One entry the worker took: its lease, its run once started, and how it is being stopped. */
   final private class Slot(leased: LeasedEntry, val takenAt: Long):
@@ -669,8 +952,17 @@ final class AgentWorker private (
     val renewing: AtomicBoolean       = new AtomicBoolean(true)
     val leaseLost: AtomicBoolean      = new AtomicBoolean(false)
     val drained: AtomicBoolean        = new AtomicBoolean(false)
-    val ended: CountDownLatch         = new CountDownLatch(1)
-    private val run                   = new AtomicReference[Option[AgentRun]](None)
+
+    /** When the last renewal that landed was sent (`System.nanoTime`), or the take: what [[leaseWatch]] times from. */
+    val lastRenewed: AtomicLong = new AtomicLong(takenAt)
+
+    /** This slot recorded an attempt at its entry: one a drain that cuts it gives back (#3241). */
+    val attemptRecorded: AtomicBoolean = new AtomicBoolean(false)
+
+    /** How many attempts the entry has made with this slot's: what its retry's backoff grows with (#3257). */
+    val attemptNumber: AtomicInteger = new AtomicInteger(0)
+    val ended: CountDownLatch        = new CountDownLatch(1)
+    private val run                  = new AtomicReference[Option[AgentRun]](None)
 
     /** The stop asked of the entry (W3), from its take and its renewals: a cancel is never replaced by an interrupt. */
     val stop: AtomicReference[Option[StopRequest]] = new AtomicReference(leased.entry.stopRequest)
@@ -724,6 +1016,7 @@ final class AgentWorker private (
     /** The drain's cancel: the run is cancelled, and the entry given back once it has exited. */
     def cancelForDrain(): Unit =
       drained.set(true)
+      onDrained(entryId)
       run.get.foreach(_.cancel())
 
 @Experimental
@@ -733,14 +1026,21 @@ object AgentWorker:
   /** How long the claim a worker asks for to judge whether a thread is busy lasts, if its release does not land. */
   private val ProbeTtl: FiniteDuration = 5.seconds
 
+  /** The most takes one turn of the loop makes going on past passed-over heads before it pauses (#3096). */
+  private val MaxTakeRounds: Int = 16
+
   /** The reserved thread id whose claim keeps two instances from sweeping one store at once. */
-  val SweepLock: ThreadId = ThreadId("llm4s-worker-retention-sweep")
+  val SweepLock: ThreadId = ThreadId("llm4s-worker-retention-sweep") // in ThreadId.Reserved: no run takes it (#3239)
 
   /** The reserved thread id [[AgentWorker.health]] reads the store at: it has no checkpoints. */
-  val HealthProbe: ThreadId = ThreadId("llm4s-worker-health")
+  val HealthProbe: ThreadId = ThreadId("llm4s-worker-health") // in ThreadId.Reserved
 
   /** The synthetic result a tool call left unanswered gets when an exhausted entry's thread is settled. */
   val ExhaustedResult: String = "cancelled: the run's attempts ran out before this tool call returned a result"
+
+  /** The synthetic result of a tool call left open by a run that failed for good, with an error no retry mends (#3257). */
+  val FailedResult: String =
+    "cancelled: the run failed before this tool call returned a result, and will not be retried"
 
   /** The synthetic result a tool call left unanswered gets when a cancelled entry's run is settled (W3). */
   val CancelledResult: String = "cancelled: the run was cancelled before this tool call returned a result"
@@ -753,6 +1053,47 @@ object AgentWorker:
 
   /** The kind of the `RunOutcome.Failed` an interrupted entry's thread is settled with (W3). */
   val InterruptedKind: String = "Interrupted"
+
+  /**
+   * Whether an attempt whose run could not be admitted is worth another attempt (#3084), its lease left to lapse: a
+   * retryable failure, one that only needs time (an open circuit) or a fresh read (a concurrent write), or the store
+   * failing as the run is admitted - a `ProcessingError` from the checkpointer (a call timeout, a pool's connection
+   * timeout, a busy file), a claim's commit the store refused ([[GraphError.CheckpointWriteFailed]]) or gave up on
+   * ([[GraphError.ClaimLost]]), or a throwable from it ([[GraphError.RunCrashed]]). None is the run's own refusal of the
+   * input, so the entry is not closed on it: its attempts, bounded by `maxAttempts`, decide. Any other refusal - the
+   * thread suspended, at rest, another tenant's, an input that does not validate - closes the entry
+   * `Failed(RunFailed)`.
+   */
+  /**
+   * Whether `error` - a run's failure - is one no retry can mend (#3257): a model call's (`GraphError.NodeFailed`) that
+   * the provider refused for its credentials, its configuration, its content, its length or its model. Anything else,
+   * a tool's failure included, is retried.
+   */
+  private[service] def permanent(error: LLMError): Boolean = error match
+    case GraphError.NodeFailed(_, _, cause) => permanent(cause)
+    case _: AuthenticationError | _: ConfigurationError | _: ContentFilteredError | _: ContextLengthError |
+        _: InvalidInputError | _: ModelNotFoundError =>
+      true
+    case _ => false
+
+  /**
+   * How long before a lease's ttl runs out, from the sending of its last renewal that landed, the lease watch stops the
+   * run (#3259): a tenth of the ttl, but at most half the time between a renewal being due (`renewEvery`) and the
+   * lease lapsing, so the watch never fires before the first renewal of a healthy run is sent, whatever the policy -
+   * `LeasePolicy` keeps `renewEvery` below `ttl`, so the margin is always positive.
+   */
+  private[service] def leaseWatchMargin(lease: LeasePolicy): FiniteDuration =
+    val slack = (lease.ttl - lease.renewEvery) / 2
+    (lease.ttl / 10).min(slack)
+
+  private[service] def admissionTransient(error: LLMError): Boolean = error match
+    case _: ProcessingError | _: CircuitOpenError | _: OptimisticLockFailure                      => true
+    case _: GraphError.CheckpointWriteFailed | _: GraphError.ClaimLost | _: GraphError.RunCrashed => true
+    // the runtime already sent the claim commit again with its id (#3262), and the next attempt reads the thread
+    // again; a row that does not decode, or a closed store, is not (#3264)
+    case _: GraphError.CommitOutcomeUnknown                     => true
+    case _: GraphError.StoreCorrupt | _: GraphError.StoreClosed => false
+    case other                                                  => other.isRetryable
 
   /** The synthetic tool result and the outcome a run stopped by `request` is settled with. */
   private def settlementOf(request: StopRequest): (String, RunOutcome.Failed) = request match
@@ -831,7 +1172,8 @@ object AgentWorker:
           agents.map(a => a.id -> a).toMap,
           settings,
           queueSettings,
-          new QueueMetrics(metrics)
+          new QueueMetrics(metrics),
+          ProbeTtl
         )
       )
 

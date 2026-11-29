@@ -36,8 +36,9 @@ class Part4Spec extends AnyFlatSpec with Matchers with TutorialSpecSupport {
     answer.map(_.sources.headOption) shouldBe Right(Some("delivery"))
     client.assertExhausted() shouldBe Right(())
     val call = client.lastCall.get
-    call.messages.head.content shouldBe helpCentrePrompt
-    call.lastUserText.get should include("[1] " + articles("delivery"))
+    // the pipeline appends its rule that fenced context is data (#3024)
+    call.messages.head.content should startWith(helpCentrePrompt)
+    call.lastUserText.get should include("[1]\n<context>\n" + articles("delivery") + "\n</context>")
   }
 
   "Part 4's help tool" should "return the passages for a query, with their article" in {

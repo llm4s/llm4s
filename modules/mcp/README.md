@@ -23,7 +23,17 @@ version and how to add it.
 | `MCPServerConfig.sse(name, url)` | `SSETransport` | the SSE endpoint of a server using the 2024-11-05 specification |
 | `MCPServerConfig.streamableHTTP(name, url)` | `StreamableHTTPTransport` | the single endpoint of a server using the 2025-03-26 specification |
 
-The client tries the Streamable HTTP transport first and falls back to SSE when the server does not support it.
+The client tries the Streamable HTTP transport first and falls back to SSE when the server refuses it with a 4xx
+(other than 401 or 403). The `timeout` bounds each request, reply included, on every transport. Both HTTP factories
+take `http = MCPHttpOptions(...)`: headers sent with every request, an `ApiKeyProvider` sent as
+`Authorization: Bearer`, and the `Llm4sHttpClient` to send with (the application's proxy and TLS settings).
+
+The client declares no client capabilities, answers a server's `ping`, and refuses its other requests
+(method-not-found). Closing a stdio transport stops the server and every process it started.
+
+A stdio server does not inherit the JVM's environment: it starts with an allowlist (`PATH`, `HOME`, `USER`, `LANG`,
+`TMPDIR` and their Windows counterparts) plus the `env` you pass to `MCPServerConfig.stdio`, which also takes
+`workingDirectory`. `inheritEnvironment = true` passes everything, secrets included.
 
 ## Connecting and listing tools
 
@@ -43,7 +53,27 @@ client.close()
 ```
 
 To give an agent MCP tools alongside local ones, use `new MCPToolRegistry(Seq(config), localTools)`: it is a
-`ToolRegistry`, caches each server's tool list (`cacheTTL`, 10 minutes by default), and is `AutoCloseable`.
+`ToolRegistry`, caches each server's tool list (`cacheTTL`, 10 minutes by default), and is `AutoCloseable`. It
+contacts its servers in parallel at startup, runs one refresh per server at a time, and leaves a server that failed
+alone for a growing interval (1 second, doubling to a minute) before dialling it again; `clearCache()`,
+`refreshCache()` and `healthCheck()` dial at once. `healthCheck()` sends each server a `ping`.
+
+## Tool hints
+
+A server's tool annotations (`readOnlyHint`, `destructiveHint`, ...) are used only for a server you trust:
+
+```scala
+val files    = MCPServerConfig.stdio("files", Seq("my-files-server"), trustAnnotations = true)
+val registry = new MCPToolRegistry(Seq(files))
+val agent    = Agent.builder("assistant", client)
+  .withTools(registry)                                  // each tool carries its server's hints
+  .withMiddleware(ApprovalMiddleware.unlessReadOnly)        // a read-only tool runs without approval
+  .build()
+```
+
+`MCPToolRegistry` is a `ToolHintSource`, so `AgentBuilder.withTools` gives each of a trusted server's tools the hints
+its annotations declare; a read-only tool then runs without approval. Every tool of an untrusted server, and every
+local tool, keeps `ToolHints.default` (not read-only, destructive), which requires approval.
 
 ## Configuration
 

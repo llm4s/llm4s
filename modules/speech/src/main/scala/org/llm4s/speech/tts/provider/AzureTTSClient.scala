@@ -2,7 +2,7 @@ package org.llm4s.speech.tts.provider
 
 import org.llm4s.error.ValidationError
 import org.llm4s.http.Llm4sHttpClient
-import org.llm4s.speech.{ AudioFormat, AudioMeta, CloudSpeechSupport, GeneratedAudio }
+import org.llm4s.speech.{ AudioFormat, AudioMeta, CloudSpeechSupport, GeneratedAudio, OptionChecks }
 import org.llm4s.speech.config.TTSConfig
 import org.llm4s.speech.tts.{ TTSError, TTSOptions, TextToSpeech }
 import org.llm4s.types.Result
@@ -33,13 +33,16 @@ final class AzureTTSClient(config: TTSConfig, httpClient: Llm4sHttpClient = Llm4
 
   override def synthesize(text: String, options: TTSOptions): Result[GeneratedAudio] =
     for {
+      apiKey <- config.currentApiKey()
+      // Azure applies every option; their values are checked first, so SSML is never built from a NaN (#3146).
+      _     <- OptionChecks.tts(options, name, language = true, speakingRate = true, pitch = true, volume = true)
       input <- CloudSpeechSupport.requireText(text)
       _     <- AzureTTSClient.requireRate(options.speakingRate)
       voice = options.voice.getOrElse(config.voice)
       response <- httpClient.postRaw(
         s"${config.baseUrl}/cognitiveservices/v1",
         Map(
-          "Ocp-Apim-Subscription-Key" -> config.apiKey.reveal,
+          "Ocp-Apim-Subscription-Key" -> apiKey.reveal,
           "Content-Type"              -> "application/ssml+xml",
           "X-Microsoft-OutputFormat"  -> AzureTTSClient.outputFormat(options.outputFormat),
           "User-Agent"                -> "llm4s"
@@ -47,7 +50,7 @@ final class AzureTTSClient(config: TTSConfig, httpClient: Llm4sHttpClient = Llm4
         AzureTTSClient.ssml(input, voice, options),
         60.seconds
       )
-      audio <- CloudSpeechSupport.rawBody(name, response, config.apiKey)
+      audio <- CloudSpeechSupport.rawBody(name, response, apiKey)
       _     <- Either.cond(audio.nonEmpty, (), TTSError.SynthesisFailed("Azure TTS returned an empty audio body"))
     } yield GeneratedAudio(audio, AzureTTSClient.metaFor(options.outputFormat), options.outputFormat)
 }
@@ -84,13 +87,24 @@ object AzureTTSClient {
       case _ => Right(())
     }
 
-  private[tts] def ssml(text: String, voice: String, options: TTSOptions): String = {
+  private[speech] def ssml(text: String, voice: String, options: TTSOptions): String = {
     val lang = options.language.getOrElse(localeOf(voice))
-    val body = options.speakingRate match {
-      case Some(rate) => s"<prosody rate='$rate'>${escapeXml(text)}</prosody>"
-      case None       => escapeXml(text)
-    }
+    // Rate, pitch (in semitones) and volume (dB, as a relative percentage) all go into SSML `prosody` (#3146).
+    val attributes = List(
+      options.speakingRate.map(rate => s"rate='$rate'"),
+      options.pitchSemitones.map(p => s"pitch='${signed(p)}st'"),
+      options.volumeGainDb.map(db => s"volume='${signed((math.pow(10, db / 20) - 1) * 100)}%'")
+    ).flatten
+    val body =
+      if (attributes.isEmpty) escapeXml(text)
+      else s"<prosody ${attributes.mkString(" ")}>${escapeXml(text)}</prosody>"
     s"<speak version='1.0' xml:lang='${escapeXml(lang)}'><voice name='${escapeXml(voice)}'>$body</voice></speak>"
+  }
+
+  /** `v` with an explicit sign and at most two decimals, as SSML's relative values are written: `+2`, `-3.5`. */
+  private def signed(v: Double): String = {
+    val rounded = BigDecimal(v).setScale(2, BigDecimal.RoundingMode.HALF_UP).bigDecimal.stripTrailingZeros.toPlainString
+    if (v >= 0) s"+$rounded" else rounded
   }
 
   /** `en-US-JennyNeural` is `en-US`; anything without a locale prefix defaults to `en-US`. */

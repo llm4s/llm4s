@@ -13,8 +13,11 @@ jobs:
   # Run CI checks first
   ci:
     uses: ./.github/workflows/ci.yml
+    # A called workflow's jobs get no more than this: CI's `changes` job asks for pull-requests: read (it reads a
+    # merge group's labels), and a job asking for more than its caller grants fails the whole run before it starts.
     permissions:
       contents: read
+      pull-requests: read
 
   # A release tag must be the `latest` line of docs/_data/support.yml, the Support Policy's table, before anything is
   # published (#2289): the table is updated by hand in the release pull request (docs/reference/release.md).
@@ -58,6 +61,8 @@ jobs:
       
       - name: Setup sbt
         uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
       
       - name: Import GPG key
         run: |
@@ -221,6 +226,8 @@ jobs:
 
       - name: Setup sbt
         uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
 
       - name: Generate and check the SBOMs and licence reports
         run: |
@@ -309,6 +316,8 @@ jobs:
 
       - name: Setup sbt
         uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+        with:
+          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

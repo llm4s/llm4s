@@ -7,6 +7,7 @@ import org.llm4s.llmconnect.model.{
   CompletionOptions,
   ContentPart,
   RequestAdjustment,
+  RequestOption,
   ResponseFormat,
   ResponseFormatMapper,
   ThinkingBlock,
@@ -35,9 +36,9 @@ import scala.annotation.unused
  *    `content` ([[alwaysSendAssistantContent]]) or is sent at all
  *    ([[sendEmptyAssistantTurns]]); the tool-call ids the provider
  *    accepts ([[encodeToolCallId]]); the `response_format` shape
- *    ([[encodeResponseFormat]]); whether a stream asks for usage
- *    ([[streamUsageOption]]); any reasoning fields ([[addReasoning]]); and whether, and
- *    where, an assistant turn's earlier thinking goes back ([[encodeThinking]]).
+ *    ([[encodeResponseFormat]]), or anything else structured output needs
+ *    ([[addResponseFormat]]); whether a stream asks for usage ([[streamUsageOption]]); any
+ *    reasoning fields ([[addReasoning]]); and whether, and where, an assistant turn's earlier thinking goes back ([[encodeThinking]]).
  *  - '''Response:''' how `content` is read back ([[decodeContent]]); where the
  *    model's thinking is ([[thinking]]), and any provider-specific replay data beside it
  *    ([[thinkingDetails]], [[decodeThinkingDetails]]); where its reasoning-token count is
@@ -133,6 +134,28 @@ trait OpenAICompatibleDialect:
    */
   def encodeResponseFormat(format: ResponseFormat): Option[ujson.Value] =
     ResponseFormatMapper.toOpenAIResponseFormat(format)
+
+  /**
+   * Adds `CompletionOptions.responseFormat` to a request body whose `messages` are already set, and returns what it
+   * could not send as asked, which the client reports on `Completion.adjustments` (RFC 0008). For a provider whose
+   * structured output needs more than a `response_format` value, such as an instruction in the messages, as Z.ai's
+   * does (#3066).
+   *
+   * Standard: sets `response_format` to [[encodeResponseFormat]] of the format, and reports the format `Dropped`
+   * when that is `None`, since nothing then asks for it.
+   *
+   * @param body   the request body, with `model` and `messages` set
+   * @param model  the configured model
+   * @param format the caller's response format
+   */
+  def addResponseFormat(body: ujson.Obj, model: ModelName, format: ResponseFormat): Seq[RequestAdjustment] =
+    encodeResponseFormat(format) match {
+      case Some(value) =>
+        body("response_format") = value
+        Nil
+      case None =>
+        List(RequestAdjustment.Dropped(RequestOption.ResponseFormat, s"no response format is sent for $model"))
+    }
 
   /**
    * Whether a streaming request asks for token usage with

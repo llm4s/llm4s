@@ -111,8 +111,9 @@ class CloudSpeechPipelineWireSpec extends AnyFlatSpec with Matchers with EitherV
           .value
           .text
         text shouldBe "Hello world."
-        stt.only.header("Content-Type") shouldBe Some("audio/wav; codecs=audio/pcm; samplerate=24000")
-        stt.only.body shouldBe wav
+        // Azure is sent the 16 kHz mono PCM its short-audio endpoint documents (#3143).
+        stt.only.header("Content-Type") shouldBe Some("audio/wav; codecs=audio/pcm; samplerate=16000")
+        org.llm4s.speech.io.AudioDecoding.parseWav(stt.only.body).get.value.meta shouldBe AudioMeta(16000, 1, 16)
       }
     }
   }

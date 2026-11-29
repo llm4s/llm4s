@@ -4,11 +4,10 @@ import org.llm4s.security.Secret
 import org.llm4s.error.CancelledError
 import org.llm4s.http.Llm4sHttpClient
 import org.llm4s.types.Result
-import org.llm4s.util.Redaction
 import org.slf4j.LoggerFactory
 import ujson.{ Arr, Obj, read }
 
-import scala.concurrent.duration.DurationInt
+import scala.concurrent.duration.{ DurationInt, FiniteDuration }
 import scala.util.Try
 
 /**
@@ -23,12 +22,23 @@ import scala.util.Try
  *
  * @see https://docs.cohere.com/reference/rerank
  */
-class CohereReranker(config: RerankProviderConfig) extends Reranker {
+class CohereReranker(config: RerankProviderConfig, timeout: FiniteDuration) extends Reranker {
+
+  /** A reranker with the default two-minute request timeout. */
+  def this(config: RerankProviderConfig) = this(config, CohereReranker.DefaultTimeout)
 
   private val httpClient = Llm4sHttpClient.create()
   private val logger     = LoggerFactory.getLogger(getClass)
 
-  override def rerank(request: RerankRequest): Result[RerankResponse] = CancelledError.attempt("cohere.rerank") {
+  /** Closes the HTTP client this reranker built (#3008). */
+  override def close(): Unit = httpClient.close()
+
+  override def rerank(request: RerankRequest): Result[RerankResponse] =
+    // no request for nothing to rank: an empty candidate list, or no result asked for, is an empty answer (#3008)
+    if (request.documents.isEmpty || request.topK.exists(_ <= 0)) Right(RerankResponse(results = Seq.empty))
+    else rerankNonEmpty(request)
+
+  private def rerankNonEmpty(request: RerankRequest): Result[RerankResponse] = CancelledError.attempt("cohere.rerank") {
     val topN = request.topK.getOrElse(request.documents.size)
 
     val payload = Obj(
@@ -39,7 +49,8 @@ class CohereReranker(config: RerankProviderConfig) extends Reranker {
       "return_documents" -> request.returnDocuments
     )
 
-    val url = s"${config.baseUrl}/v1/rerank"
+    // a base URL with a trailing slash is not `//v1/rerank` (#3008)
+    val url = s"${config.baseUrl.stripSuffix("/")}/v1/rerank"
 
     logger.debug(s"[CohereReranker] POST $url model=${config.model} docs=${request.documents.size} topN=$topN")
 
@@ -51,7 +62,7 @@ class CohereReranker(config: RerankProviderConfig) extends Reranker {
     val respEither: Result[org.llm4s.http.HttpResponse] =
       config.currentApiKey().flatMap { key =>
         httpClient
-          .post(url, headers(key.reveal), payload.render(), timeout = 2.minutes)
+          .post(url, headers(key.reveal), payload.render(), timeout = timeout)
           .left
           .map {
             case cancelled: CancelledError => cancelled
@@ -93,13 +104,15 @@ class CohereReranker(config: RerankProviderConfig) extends Reranker {
               )
             }
         case status =>
-          val body = Redaction.safeBody(response.body)
-          logger.error(s"[CohereReranker] HTTP error: $body")
+          // the typed error the status stands for, as every provider client maps it, so a 401 is an
+          // AuthenticationError and a 429 a retryable RateLimitError with its Retry-After (#3008)
+          logger.error(s"[CohereReranker] HTTP error $status: ${org.llm4s.util.Redaction.safeBody(response.body)}")
           Left(
-            RerankError(
-              code = Some(status.toString),
-              message = body,
-              provider = "cohere"
+            org.llm4s.llmconnect.provider.HttpErrorMapper.toError(
+              status,
+              response.body,
+              org.llm4s.types.ProviderModelTypes.ProviderId("cohere"),
+              response.headers
             )
           )
       }
@@ -114,6 +127,9 @@ object CohereReranker {
 
   /** Default reranking model */
   val DEFAULT_MODEL: String = "rerank-english-v3.0"
+
+  /** The request timeout of a reranker built without one: two minutes. */
+  val DefaultTimeout: FiniteDuration = 2.minutes
 
   /**
    * Create a Cohere reranker from config.

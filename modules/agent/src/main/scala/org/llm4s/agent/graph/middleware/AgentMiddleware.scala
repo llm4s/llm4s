@@ -332,7 +332,8 @@ trait AgentMiddleware:
    * `AgentStatus.Blocked(id, reason)` - an outcome of `agent.run`, not its `Left` - exactly as a guardrail's block
    * does with the guardrail's name: an input block stores nothing of the turn, an output block removes it, the
    * thread stays usable, and a durable `GuardrailBlocked` event names this middleware and never the reason. Any other
-   * `Left` from a boundary hook blocks the turn too, but reaches the caller as the `Left` of `agent.run`.
+   * `Left` from a boundary hook blocks the turn too, but reaches the caller as the `Left` of `agent.run`, except a
+   * cancellation and a [[GuardrailUnavailable]], which fail the run and leave it to `recover` (#3247).
    *
    * It blocks only there: returned from `promptSections` or `wrapModelCall` it is a failure of the run like
    * any other `Left`.
@@ -384,6 +385,17 @@ trait AgentMiddleware:
    * blocks the turn, removing it; [[block]] blocks it as an outcome, `AgentStatus.Blocked`.
    */
   def afterAgent(answer: String, @unused context: ModelContext): Result[BoundaryResult] = Right(BoundaryResult(answer))
+
+  /**
+   * Whether this middleware's [[afterAgent]] can block or rewrite the final answer (#3231). With streaming
+   * (`withStreaming()`), the answer is then not sent to listeners as the model writes it: the text of a model call that
+   * makes no tool call is held, and the answer is sent as one `TextDelta`, as stored, once every `afterAgent` of the
+   * agent (and, for a handoff target, of the root) has passed it; a blocked answer is never sent. Text the model
+   * writes beside a tool call is sent when the call returns. `false` by default, so a middleware whose `afterAgent`
+   * only reads the answer leaves streaming live; [[GuardrailMiddleware]] and [[GuardrailReviewMiddleware]] are `true`
+   * when they have output guardrails, and a middleware whose `afterAgent` blocks or rewrites should override it too.
+   */
+  def guardsAnswer: Boolean = false
 
   /**
    * Content for the system prompt of each model request: collected before every model step from the committed

@@ -4,10 +4,11 @@ import org.llm4s.util.Redaction
 import org.llm4s.error.{ ProcessingError, ValidationError }
 import org.llm4s.rag.permissions._
 import org.llm4s.types.Result
+import org.llm4s.vectorstore.{ PgMetadataJson, SqlLikePattern }
 
 import java.sql.{ Array => SqlArray, Connection, ResultSet }
 import scala.collection.mutable.ArrayBuffer
-import scala.util.{ Try, Using }
+import scala.util.{ Failure, Try, Using }
 
 /**
  * PostgreSQL implementation of CollectionStore.
@@ -22,63 +23,101 @@ final class PgCollectionStore(
   vectorTableName: String = "vectors"
 ) extends CollectionStore {
 
-  override def create(config: CollectionConfig): Result[Collection] =
-    for {
-      // Validate parent exists and permissions are valid
-      _ <- config.parentPath match {
-        case Some(parent) =>
-          for {
-            parentOpt <- get(parent)
-            _ <- parentOpt.toRight(ValidationError("collection", s"Parent collection not found: ${parent.value}"))
-            parentColl = parentOpt.get
-            _ <- validatePermissionsNotLoosened(parentColl.queryableBy, config.queryableBy)
-            // Mark parent as non-leaf if it was a leaf
-            _ <- if (parentColl.isLeaf) markAsNonLeaf(parent) else Right(())
-          } yield ()
-        case None => Right(())
-      }
-      collection <- doCreate(config)
-    } yield collection
+  // the table name is interpolated into SQL: one that is no identifier is refused here, as in PgSchemaManager (#3015)
+  org.llm4s.util.SqlIdentifier
+    .validate(vectorTableName, "pg-collection-store")
+    .left
+    .foreach(error => throw new IllegalArgumentException(error.message))
 
-  private def doCreate(config: CollectionConfig): Result[Collection] = Try {
-    withConnection { conn =>
-      val queryableByArray = createIntArray(conn, config.queryableBy.map(_.value).toSeq)
-      val metadataJson     = mapToJson(config.metadata)
-
-      Using.resource(conn.prepareStatement("""
-        INSERT INTO llm4s_collections (path, parent_path, queryable_by, is_leaf, metadata)
-        VALUES (?, ?, ?, ?, ?::jsonb)
-        RETURNING id, path, parent_path, queryable_by, is_leaf, metadata
-      """)) { stmt =>
-        stmt.setString(1, config.path.value)
-        stmt.setString(2, config.parentPath.map(_.value).orNull)
-        stmt.setArray(3, queryableByArray)
-        stmt.setBoolean(4, config.isLeaf)
-        stmt.setString(5, metadataJson)
-
-        Using.resource(stmt.executeQuery()) { rs =>
-          if (rs.next()) Right(rowToCollection(rs))
-          else Left(ProcessingError("pg-collection-create", "Failed to create collection: no row returned"))
+  /**
+   * Creates the collection, making its parent a non-leaf if it was a leaf, in one transaction (#2991).
+   *
+   * The parent's row is locked first (`FOR UPDATE`), so an ingest into it, which takes a share lock on the same row,
+   * either finishes before the check for its documents or sees the parent as a non-leaf and is refused. A leaf
+   * holding documents is never demoted: queries used to skip non-leaf collections, and its documents vanished.
+   */
+  override def create(config: CollectionConfig): Result[Collection] = Try {
+    withTransaction { conn =>
+      for {
+        _ <- config.parentPath match {
+          case Some(parent) => prepareParent(conn, parent, config)
+          case None         => Right(())
         }
-      }
+        collection <- insert(conn, config)
+      } yield collection
     }
   }.toEither.left
     .map(e => ProcessingError("pg-collection-create", Redaction.scrubKnown(e.getMessage)))
     .flatMap(identity)
 
-  private def markAsNonLeaf(path: CollectionPath): Result[Unit] = Try {
-    withConnection { conn =>
-      Using.resource(
-        conn.prepareStatement(
-          "UPDATE llm4s_collections SET is_leaf = FALSE, updated_at = NOW() WHERE path = ?"
-        )
-      ) { stmt =>
-        stmt.setString(1, path.value)
-        stmt.executeUpdate()
-        ()
+  /** Locks `parent`, checks `config` may go under it, and makes it a non-leaf if it is an empty leaf. */
+  private def prepareParent(conn: Connection, parent: CollectionPath, config: CollectionConfig): Result[Unit] =
+    for {
+      parentColl <- lockForUpdate(conn, parent).toRight(
+        ValidationError("collection", s"Parent collection not found: ${parent.value}")
+      )
+      _ <- validateNotPublicUnderRestricted(parentColl.queryableBy, config.queryableBy)
+      _ <-
+        if (!parentColl.isLeaf) Right(())
+        else if (holdsChunks(conn, parentColl.id))
+          Left(
+            ValidationError(
+              "collection",
+              s"Cannot create ${config.path.value}: its parent ${parent.value} is a leaf holding documents, and a " +
+                "collection with children holds none. Clear the parent first, or create the collection elsewhere."
+            )
+          )
+        else Right(markAsNonLeaf(conn, parentColl.id))
+    } yield ()
+
+  private def lockForUpdate(conn: Connection, path: CollectionPath): Option[Collection] =
+    Using.resource(
+      conn.prepareStatement(
+        "SELECT id, path, parent_path, queryable_by, is_leaf, metadata FROM llm4s_collections WHERE path = ? FOR UPDATE"
+      )
+    ) { stmt =>
+      stmt.setString(1, path.value)
+      Using.resource(stmt.executeQuery())(rs => if (rs.next()) Some(rowToCollection(rs)) else None)
+    }
+
+  private def holdsChunks(conn: Connection, collectionId: Int): Boolean =
+    Using.resource(
+      conn.prepareStatement(s"SELECT EXISTS (SELECT 1 FROM $vectorTableName WHERE collection_id = ?)")
+    ) { stmt =>
+      stmt.setInt(1, collectionId)
+      Using.resource(stmt.executeQuery())(rs => rs.next() && rs.getBoolean(1))
+    }
+
+  private def markAsNonLeaf(conn: Connection, collectionId: Int): Unit =
+    Using.resource(
+      conn.prepareStatement("UPDATE llm4s_collections SET is_leaf = FALSE, updated_at = NOW() WHERE id = ?")
+    ) { stmt =>
+      stmt.setInt(1, collectionId)
+      stmt.executeUpdate()
+      ()
+    }
+
+  private def insert(conn: Connection, config: CollectionConfig): Result[Collection] = {
+    val queryableByArray = createIntArray(conn, config.queryableBy.map(_.value).toSeq)
+    val metadataJson     = PgMetadataJson.write(config.metadata)
+
+    Using.resource(conn.prepareStatement("""
+      INSERT INTO llm4s_collections (path, parent_path, queryable_by, is_leaf, metadata)
+      VALUES (?, ?, ?, ?, ?::jsonb)
+      RETURNING id, path, parent_path, queryable_by, is_leaf, metadata
+    """)) { stmt =>
+      stmt.setString(1, config.path.value)
+      stmt.setString(2, config.parentPath.map(_.value).orNull)
+      stmt.setArray(3, queryableByArray)
+      stmt.setBoolean(4, config.isLeaf)
+      stmt.setString(5, metadataJson)
+
+      Using.resource(stmt.executeQuery()) { rs =>
+        if (rs.next()) Right(rowToCollection(rs))
+        else Left(ProcessingError("pg-collection-create", "Failed to create collection: no row returned"))
       }
     }
-  }.toEither.left.map(e => ProcessingError("pg-collection-update", Redaction.scrubKnown(e.getMessage)))
+  }
 
   override def get(path: CollectionPath): Result[Option[Collection]] = Try {
     withConnection { conn =>
@@ -114,7 +153,7 @@ final class PgCollectionStore(
 
   override def list(pattern: CollectionPattern): Result[Seq[Collection]] = Try {
     withConnection { conn =>
-      val (whereClause, params) = patternToSql(pattern)
+      val (whereClause, params) = PgCollectionStore.patternToSql(pattern)
       val sql =
         s"SELECT id, path, parent_path, queryable_by, is_leaf, metadata FROM llm4s_collections WHERE $whereClause ORDER BY path"
 
@@ -137,7 +176,7 @@ final class PgCollectionStore(
     pattern: CollectionPattern
   ): Result[Seq[Collection]] = Try {
     withConnection { conn =>
-      val (patternClause, patternParams) = patternToSql(pattern)
+      val (patternClause, patternParams) = PgCollectionStore.patternToSql(pattern)
 
       val sql = if (auth.isAdmin) {
         s"""SELECT id, path, parent_path, queryable_by, is_leaf, metadata
@@ -211,7 +250,7 @@ final class PgCollectionStore(
             parentColl <- parentOpt.toRight(
               ProcessingError("pg-collection-update", s"Parent not found: ${parent.value}")
             )
-            _ <- validatePermissionsNotLoosened(parentColl.queryableBy, queryableBy)
+            _ <- validateNotPublicUnderRestricted(parentColl.queryableBy, queryableBy)
           } yield ()
         case None => Right(())
       }
@@ -247,7 +286,7 @@ final class PgCollectionStore(
     metadata: Map[String, String]
   ): Result[Collection] = Try {
     withConnection { conn =>
-      val metadataJson = mapToJson(metadata)
+      val metadataJson = PgMetadataJson.write(metadata)
 
       Using.resource(conn.prepareStatement("""
         UPDATE llm4s_collections
@@ -268,76 +307,85 @@ final class PgCollectionStore(
     .map(e => ProcessingError("pg-collection-update-metadata", Redaction.scrubKnown(e.getMessage)))
     .flatMap(identity)
 
-  override def delete(path: CollectionPath): Result[Unit] =
-    for {
-      // Check no children
-      children <- listChildren(path)
-      _ <-
-        if (children.nonEmpty) Left(ValidationError("collection", s"Collection has ${children.size} children"))
-        else Right(())
-      // Check no documents
-      docCount <- countDocuments(path)
-      _ <- if (docCount > 0) Left(ValidationError("collection", s"Collection has $docCount documents")) else Right(())
-      // Delete
-      _ <- doDelete(path)
-    } yield ()
-
-  private def doDelete(path: CollectionPath): Result[Unit] = Try {
-    withConnection { conn =>
-      Using.resource(
-        conn.prepareStatement(
-          "DELETE FROM llm4s_collections WHERE path = ?"
-        )
-      ) { stmt =>
-        stmt.setString(1, path.value)
-        stmt.executeUpdate()
-        ()
-      }
-    }
-  }.toEither.left.map(e => ProcessingError("pg-collection-delete", Redaction.scrubKnown(e.getMessage)))
-
-  override def getEffectivePermissions(path: CollectionPath): Result[Set[PrincipalId]] =
-    for {
-      collOpt <- get(path)
-      coll    <- collOpt.toRight(ProcessingError("pg-collection-effective", s"Collection not found: ${path.value}"))
-      result  <- computeEffectivePermissions(coll)
-    } yield result
-
-  private def computeEffectivePermissions(coll: Collection): Result[Set[PrincipalId]] =
-    if (coll.queryableBy.isEmpty) {
-      // This collection is public
-      Right(Set.empty)
-    } else {
-      coll.parentPath match {
-        case None =>
-          // Root collection - just return its own permissions
-          Right(coll.queryableBy)
-        case Some(parentPath) =>
-          // Get parent and intersect permissions
-          for {
-            parentOpt <- get(parentPath)
-            parentColl <- parentOpt.toRight(
-              ProcessingError("pg-collection-effective", s"Parent not found: ${parentPath.value}")
-            )
-            parentEffective <- computeEffectivePermissions(parentColl)
-          } yield
-            if (parentEffective.isEmpty) {
-              // Parent is public, use this collection's permissions
-              coll.queryableBy
-            } else {
-              // Intersect with parent (child can only restrict, never expand)
-              coll.queryableBy.intersect(parentEffective)
+  /**
+   * Deletes a collection with no children and no documents, in one transaction holding the collection's row lock:
+   * the checks and the delete see the same state, and an ingest into it that started meanwhile waits on the lock and
+   * then fails the foreign key, rather than writing chunks under a deleted collection (#3015).
+   */
+  override def delete(path: CollectionPath): Result[Unit] = Try {
+    withTransaction { conn =>
+      lockForUpdate(conn, path) match {
+        case None => Right(())
+        case Some(collection) =>
+          val children = Using.resource(
+            conn.prepareStatement("SELECT COUNT(*) FROM llm4s_collections WHERE parent_path = ?")
+          ) { stmt =>
+            stmt.setString(1, path.value)
+            Using.resource(stmt.executeQuery())(rs => if (rs.next()) rs.getLong(1) else 0L)
+          }
+          if (children > 0) Left(ValidationError("collection", s"Collection has $children children"))
+          else if (holdsChunks(conn, collection.id))
+            Left(ValidationError("collection", s"Collection ${path.value} has documents"))
+          else
+            Using.resource(conn.prepareStatement("DELETE FROM llm4s_collections WHERE id = ?")) { stmt =>
+              stmt.setInt(1, collection.id)
+              stmt.executeUpdate()
+              Right(())
             }
       }
     }
+  }.toEither.left
+    .map(e => ProcessingError("pg-collection-delete", Redaction.scrubKnown(e.getMessage)))
+    .flatMap(identity)
 
+  /** The collection and its ancestors in one query, root first. */
+  override def effectiveAccess(path: CollectionPath): Result[EffectiveAccess] = {
+    val chain = Iterator.iterate(Option(path))(_.flatMap(_.parent)).takeWhile(_.isDefined).flatten.toList.reverse
+    Try {
+      withConnection { conn =>
+        Using.resource(
+          conn.prepareStatement(
+            "SELECT id, path, parent_path, queryable_by, is_leaf, metadata FROM llm4s_collections WHERE path = ANY(?)"
+          )
+        ) { stmt =>
+          stmt.setArray(1, conn.createArrayOf("text", chain.map(_.value).toArray[AnyRef]))
+          Using.resource(stmt.executeQuery()) { rs =>
+            val found = ArrayBuffer[Collection]()
+            while (rs.next())
+              found += rowToCollection(rs)
+            found.map(c => c.path -> c).toMap
+          }
+        }
+      }
+    }.toEither.left
+      .map(e => ProcessingError("pg-collection-effective", Redaction.scrubKnown(e.getMessage)))
+      .flatMap { byPath =>
+        chain
+          .foldLeft[Result[List[Collection]]](Right(Nil)) { (acc, p) =>
+            acc.flatMap(found =>
+              byPath
+                .get(p)
+                .toRight(ProcessingError("pg-collection-effective", s"Collection not found: ${p.value}"))
+                .map(found :+ _)
+            )
+          }
+          .map(EffectiveAccess.of)
+      }
+  }
+
+  @deprecated("an empty set reads as public; use effectiveAccess", since = "1.1.0")
+  override def getEffectivePermissions(path: CollectionPath): Result[Set[PrincipalId]] =
+    effectiveAccess(path).flatMap(EffectiveAccess.legacyPrincipals(path, _))
+
+  /**
+   * The answer [[findAccessible]] gives for exactly `path` (#2990): the same recursive query, so a public child of a
+   * restricted parent, or a child whose principals the parent does not list, is decided as a search decides it.
+   */
   override def canQuery(path: CollectionPath, auth: UserAuthorization): Result[Boolean] =
-    if (auth.isAdmin) {
-      Right(true)
-    } else {
-      for {
-        effective <- getEffectivePermissions(path)
-      } yield effective.isEmpty || auth.principalIds.exists(effective.contains)
+    get(path).flatMap {
+      case None => Left(ProcessingError("pg-collection-can-query", s"Collection not found: ${path.value}"))
+      case Some(_) if auth.isAdmin => Right(true)
+      case Some(_)                 => findAccessible(auth, CollectionPattern.Exact(path)).map(_.nonEmpty)
     }
 
   override def listChildren(parentPath: CollectionPath): Result[Seq[Collection]] = Try {
@@ -401,58 +449,71 @@ final class PgCollectionStore(
       children   <- listChildren(path)
     } yield CollectionStats(docCount, chunkCount, children.size)
 
+  /**
+   * The collection at `config.path`, created (with any missing parents, public) if it is not there. An existing one
+   * whose permissions or leaf flag differ from `config` is refused, not returned as if it matched: a caller ensuring
+   * a restricted collection must not ingest confidential documents into a public one of the same path (#3014).
+   */
   override def ensureExists(config: CollectionConfig): Result[Collection] =
     get(config.path).flatMap {
+      case Some(existing) if existing.queryableBy != config.queryableBy || existing.isLeaf != config.isLeaf =>
+        Left(
+          ValidationError(
+            "collection",
+            s"${config.path.value} exists with different settings (queryableBy ${existing.queryableBy.size} " +
+              s"principal(s), leaf ${existing.isLeaf}) from the ones asked for (queryableBy " +
+              s"${config.queryableBy.size}, leaf ${config.isLeaf}); update it with updatePermissions, or ask for " +
+              "the settings it has"
+          )
+        )
       case Some(existing) => Right(existing)
       case None           =>
         // Need to ensure parent exists first
         config.parentPath match {
           case Some(parent) =>
             for {
-              _    <- ensureExists(CollectionConfig.publicParent(parent))
-              coll <- create(config)
+              _    <- ensureAncestor(parent)
+              coll <- createOrFind(config)
             } yield coll
           case None =>
-            create(config)
+            createOrFind(config)
         }
+    }
+
+  /** `create`, or the collection a concurrent caller created first, rather than its unique violation (#3015). */
+  private def createOrFind(config: CollectionConfig): Result[Collection] =
+    create(config) match {
+      case created @ Right(_) => created
+      case failed @ Left(_) =>
+        get(config.path) match {
+          case Right(Some(existing)) => Right(existing)
+          case _                     => failed
+        }
+    }
+
+  /** `path` as it is, whatever its settings, or created as a public parent (with its own missing ancestors). */
+  private def ensureAncestor(path: CollectionPath): Result[Collection] =
+    get(path).flatMap {
+      case Some(existing) => Right(existing)
+      case None =>
+        path.parent
+          .fold[Result[Unit]](Right(()))(p => ensureAncestor(p).map(_ => ()))
+          .flatMap(_ => createOrFind(CollectionConfig.publicParent(path)))
     }
 
   // Helper methods
 
-  private def patternToSql(pattern: CollectionPattern): (String, Seq[String]) = pattern match {
-    case CollectionPattern.All                       => ("TRUE", Seq.empty)
-    case CollectionPattern.Exact(path)               => ("path = ?", Seq(path.value))
-    case CollectionPattern.ImmediateChildren(parent) => ("parent_path = ?", Seq(parent.value))
-    case CollectionPattern.AllDescendants(prefix) =>
-      ("(path = ? OR path LIKE ?)", Seq(prefix.value, s"${prefix.value}/%"))
-  }
-
-  private def validatePermissionsNotLoosened(
+  /**
+   * A child of a restricted collection may not be public. It may name any principals, including ones its parent does
+   * not: a query needs a principal at every restricted level, so a child can only narrow who reaches it (#2990).
+   */
+  private def validateNotPublicUnderRestricted(
     parent: Set[PrincipalId],
     child: Set[PrincipalId]
   ): Result[Unit] =
-    if (parent.isEmpty) {
-      // Parent is public, child can have any permissions (including restricting)
-      Right(())
-    } else if (child.isEmpty) {
-      // Child is public but parent is restricted - NOT allowed
+    if (parent.nonEmpty && child.isEmpty)
       Left(ValidationError("permissions", "Cannot make collection public when parent is restricted"))
-    } else {
-      // Child permissions must be a subset of parent permissions.
-      // This prevents accidentally loosening permissions through disjoint sets
-      // (where intersection would be empty, treated as public).
-      val invalidPrincipals = child -- parent
-      if (invalidPrincipals.nonEmpty) {
-        Left(
-          ValidationError(
-            "permissions",
-            s"Child collection cannot grant access to principals not in parent: ${invalidPrincipals.map(_.value).mkString(", ")}"
-          )
-        )
-      } else {
-        Right(())
-      }
-    }
+    else Right(())
 
   private def rowToCollection(rs: ResultSet): Collection = {
     val queryableByArray = Option(rs.getArray("queryable_by"))
@@ -462,7 +523,7 @@ final class PgCollectionStore(
 
     val parentPath = Option(rs.getString("parent_path")).flatMap(p => CollectionPath.create(p).toOption)
     val path       = CollectionPath.unsafe(rs.getString("path"))
-    val metadata   = jsonToMap(rs.getString("metadata"))
+    val metadata   = PgMetadataJson.read(rs.getString("metadata"))
 
     Collection(
       id = rs.getInt("id"),
@@ -477,25 +538,45 @@ final class PgCollectionStore(
   private def createIntArray(conn: Connection, values: Seq[Int]): SqlArray =
     conn.createArrayOf("integer", values.map(Int.box).toArray)
 
-  private def mapToJson(map: Map[String, String]): String =
-    if (map.isEmpty) "{}"
-    else {
-      val entries = map.map { case (k, v) =>
-        val escapedKey   = k.replace("\"", "\\\"")
-        val escapedValue = v.replace("\"", "\\\"")
-        s""""$escapedKey":"$escapedValue""""
-      }
-      s"{${entries.mkString(",")}}"
-    }
-
-  private def jsonToMap(json: String): Map[String, String] =
-    if (json == null || json.isEmpty || json == "{}") Map.empty
-    else {
-      // Simple JSON parsing for flat string maps
-      val pattern = """"([^"]+)"\s*:\s*"([^"]*)"""".r
-      pattern.findAllMatchIn(json).map(m => m.group(1) -> m.group(2)).toMap
-    }
-
   private def withConnection[A](f: Connection => A): A =
     Using.resource(getConnection())(f)
+
+  /** Runs `f` in one transaction: committed if it returns a `Right`, rolled back if it returns a `Left` or throws. */
+  private def withTransaction[A](f: Connection => Result[A]): Result[A] =
+    withConnection { conn =>
+      Using.resource(new AutoCloseable {
+        private val original = conn.getAutoCommit
+        conn.setAutoCommit(false)
+        override def close(): Unit = conn.setAutoCommit(original)
+      }) { _ =>
+        Try(f(conn))
+          .flatMap {
+            case done @ Right(_)   => Try(conn.commit()).map(_ => done)
+            case refused @ Left(_) => Try(conn.rollback()).map(_ => refused)
+          }
+          .recoverWith { case e: Exception => Try(conn.rollback()).flatMap(_ => Failure(e)) }
+          .get
+      }
+    }
+}
+
+private[pg] object PgCollectionStore {
+
+  /**
+   * The `WHERE` clause and parameters selecting the collections `pattern` matches.
+   *
+   * `AllDescendants` escapes the prefix before using it in `LIKE`: `_` is a legal path character and a
+   * `LIKE` wildcard, so `tenant_1/%` also matched `tenant11/...` and `tenant-1/...` (#2989), unlike the
+   * exact in-memory [[CollectionPattern.matches]].
+   */
+  def patternToSql(pattern: CollectionPattern): (String, Seq[String]) = pattern match {
+    case CollectionPattern.All                       => ("TRUE", Seq.empty)
+    case CollectionPattern.Exact(path)               => ("path = ?", Seq(path.value))
+    case CollectionPattern.ImmediateChildren(parent) => ("parent_path = ?", Seq(parent.value))
+    case CollectionPattern.AllDescendants(prefix) =>
+      (
+        s"(path = ? OR path LIKE ? ${SqlLikePattern.EscapeClause})",
+        Seq(prefix.value, SqlLikePattern.prefix(s"${prefix.value}/"))
+      )
+  }
 }

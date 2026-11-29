@@ -963,6 +963,53 @@ class RAGWithMocksSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach
     result.toOption.get.mode shouldBe GraphRAGMode.Hybrid
     result.toOption.get.answer shouldBe "hybrid graph answer"
     mockEmbeddingProvider.embedCalls should be > 0
+    result.toOption.get.communityIds should not be empty
+  }
+
+  it should "apply the configured query transformers to hybrid mode's vector search (#3022)" in {
+    val transformed = mutable.ListBuffer.empty[String]
+    val rewriter = new org.llm4s.rag.transform.QueryTransformer {
+      def name: String = "recording"
+      def transform(query: String): Result[String] = {
+        transformed += query
+        Right(s"rewritten $query")
+      }
+    }
+    val config = RAGConfig.default
+      .withGraphStore(createSeededGraphStore())
+      .withGraphRAG(GraphRAGConfig(localTraversalDepth = 1, globalTopCommunities = 2))
+      .withQueryTransformer(rewriter)
+    mockLLMClient.responseOverride = Some("hybrid graph answer")
+    val rag = createMockRAG(withLLM = true, config = config).toOption.get
+    rag.ingestText("Alice works with Bob at Acme Corp.", "doc1").isRight shouldBe true
+    mockEmbeddingProvider.reset()
+
+    val result = rag.queryWithGraphRAGMode("Who is connected to Alice?", GraphRAGMode.Hybrid)
+    result.map(_.mode) shouldBe Right(GraphRAGMode.Hybrid)
+    transformed.toList shouldBe List("Who is connected to Alice?")
+    mockEmbeddingProvider.lastRequest.map(_.input) shouldBe Some(Seq("rewritten Who is connected to Alice?"))
+  }
+
+  "RAG.queryWithGraphRAG" should "route a specific question to Hybrid only with routeToHybrid (#3336)" in {
+    def ragWith(routeToHybrid: Boolean) = {
+      val config = RAGConfig.default
+        .withGraphStore(createSeededGraphStore())
+        .withGraphRAG(GraphRAGConfig(localTraversalDepth = 1, routeToHybrid = routeToHybrid))
+      mockLLMClient.responseOverride = Some("routed answer")
+      val rag = createMockRAG(withLLM = true, config = config).toOption.get
+      rag.ingestText("Alice works with Bob at Acme Corp.", "doc1").isRight shouldBe true
+      mockEmbeddingProvider.reset()
+      rag
+    }
+
+    val default = ragWith(routeToHybrid = false).queryWithGraphRAG("What does Alice do?")
+    default.toOption.get.mode shouldBe GraphRAGMode.Local
+    mockEmbeddingProvider.embedCalls shouldBe 0
+
+    val optedIn = ragWith(routeToHybrid = true).queryWithGraphRAG("What does Alice do?")
+    optedIn.toOption.get.mode shouldBe GraphRAGMode.Hybrid
+    optedIn.toOption.get.answer shouldBe "routed answer"
+    mockEmbeddingProvider.embedCalls should be > 0
   }
 
   // ==========================================================================

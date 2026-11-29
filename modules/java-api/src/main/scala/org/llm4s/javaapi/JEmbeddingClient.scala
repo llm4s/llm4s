@@ -134,7 +134,15 @@ final class JEmbeddingClient private[javaapi] (
       Left(ProcessingError("embed", s"the provider returned ${vectors.length} vectors for $texts texts"))
     else if (lengths.length != 1)
       Left(ProcessingError("embed", s"the provider returned vectors of several lengths: ${lengths.mkString(", ")}"))
-    else Right(new JEmbeddings(reply.metadata.get("model").filter(_.nonEmpty).getOrElse(model), lengths(0), vectors))
+    else
+      Right(
+        new JEmbeddings(
+          reply.metadata.get("model").filter(_.nonEmpty).getOrElse(model),
+          lengths(0),
+          vectors,
+          reply.usage.map(u => new JTokenUsage(u.promptTokens, 0, u.totalTokens, 0, 0, 0)).orNull
+        )
+      )
   }
 
   override def toString: String =

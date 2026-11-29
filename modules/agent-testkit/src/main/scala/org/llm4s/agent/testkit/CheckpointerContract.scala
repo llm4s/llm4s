@@ -130,6 +130,15 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
   protected def reopen(store: Checkpointer, @unused clock: ManualClock): Checkpointer = store
 
   /**
+   * Whether the store keeps what it holds beyond its instance, so a [[reopen]] or [[sibling]] must give back another
+   * instance over the same storage. `true`, the default: a case that restarts the store or opens a second one over its
+   * storage cancels, naming the hook, when the hook hands the same instance back - it would otherwise pass without
+   * testing anything a durable store must do (#3278). A store that keeps nothing beyond its instance, such as
+   * `InMemoryCheckpointer`, sets it to `false`, and those cases then run on the one instance.
+   */
+  protected def durable: Boolean = true
+
+  /**
    * Another store over the same storage as `store`, as another runtime or process would open it,
    * judging claims by the same `clock`; `store` stays open. The default hands `store` back, which is
    * right for a store that keeps nothing beyond its instance, such as `InMemoryCheckpointer`: runtimes
@@ -155,6 +164,28 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
    * are given.
    */
   protected def isolatedCheckpointer(clock: Clock): Checkpointer = newCheckpointer(clock)
+
+  /**
+   * Makes removing `threadId`'s rows in `store` - a store from [[isolatedCheckpointer]] - fail, as rows that cannot be
+   * removed would, until the function returned is called: with `eventsFrom` `None`, removing any of its checkpoints;
+   * with `Some(seq)`, removing any of its events numbered `seq` or later. For the cases that a sweep skips a thread it
+   * cannot prune and still prunes the rest of its page, and that a prune cut short after its checkpoints went is
+   * finished from what is stored (#3086). A SQL store can install a trigger. `None`, the default, skips the cases:
+   * right for a store that has no way to fail one thread's prune, such as `InMemoryCheckpointer`.
+   */
+  protected def refuseDeletes(
+    @unused store: Checkpointer,
+    @unused threadId: ThreadId,
+    @unused eventsFrom: Option[Long]
+  ): Option[() => Unit] = None
+
+  /**
+   * Makes each of `store`'s sweep calls stop as soon as its budget allows - after the first thread of its page - and
+   * says whether it could: for the case that a sweep cut short by its budget resumes where it stopped (#3086). `false`,
+   * the default, skips the case: right for a store whose sweep has no budget to cut it short, such as
+   * `InMemoryCheckpointer`, which prunes each thread in one step.
+   */
+  protected def shortenSweepBudget(@unused store: Checkpointer): Boolean = false
 
   /**
    * Closes a store a case opened besides its own - a [[contenders]] store - once the case is done with it.
@@ -221,11 +252,24 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
 
     /** Closes the store and opens its storage again; see [[CheckpointerContract.reopen]]. */
     def reopened(): Checkpointer =
-      current = reopen(current, clock)
+      val next = reopen(current, clock)
+      sameInstance(next, "reopen")
+      current = next
       current
 
     /** Another store over the same storage; see [[CheckpointerContract.sibling]]. */
-    def other(): Checkpointer = sibling(current, clock)
+    def other(): Checkpointer =
+      val next = sibling(current, clock)
+      sameInstance(next, "sibling")
+      next
+
+    // a durable store whose hook hands the instance back would pass the case vacuously (#3278)
+    private def sameInstance(next: Checkpointer, hook: String): Unit =
+      if durable && (next eq current) then
+        cancel(
+          s"$hook returned the same instance: override $hook to open the store's storage again, " +
+            "or set durable = false for a store that keeps nothing beyond its instance"
+        )
 
     /** `n` stores over the same storage, this one first; see [[CheckpointerContract.contenders]]. */
     def contending(n: Int): Vector[Checkpointer] = contenders(current, clock, n)
@@ -380,6 +424,97 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
     )
   }
 
+  // ---- commits sent again (#3262) ----
+
+  it should "answer a commit sent again with its id with the records it stored, applying nothing again (#3262)" in {
+    val s     = Store()
+    val token = s.claim("run").value.token
+    s.commit(token, events = Vector(s.event("before"))).value
+    // a checkpoint, a pending write, an effect record, metadata and two events: the first attempt lands
+    val first = Commit(
+      token,
+      Some(s.checkpoint("c1", None)),
+      Vector(s.write("c1", "1.0")),
+      Vector(s.event("a", Some("c1")), s.event("b", Some("c1"))),
+      effects = Vector(effectRecord("k", "1.0", "l")),
+      metadata = Some(ThreadMetadata("title" -> "t")),
+      id = Some(CommitId("commit-1"))
+    )
+    val landed = s.store.commit(s.thread, first).value
+    landed.map(_.seq) shouldBe Vector(2L, 3L)
+    // sent again, as a caller that never learned the outcome would: not a conflict with itself, nothing doubled
+    same(s.store.commit(s.thread, first).value, landed)
+    s.latestId() shouldBe Some("c1")
+    s.historyIds() shouldBe Vector("c1")
+    s.store.latest(s.thread).value.value.pendingWrites.map(_.taskId) shouldBe Vector("1.0")
+    s.store.effect(s.thread, keyOf(effectRecord("k", "1.0", "l"))).value.map(_.taskId) shouldBe Some(TaskId("1.0"))
+    s.seqs() shouldBe Vector(1L, 2L, 3L)
+    // an events-only commit, sent three times, appends its events once
+    val events = Commit(token, events = Vector(s.event("c")), id = Some(CommitId("commit-2")))
+    val once   = s.store.commit(s.thread, events).value
+    once.map(_.seq) shouldBe Vector(4L)
+    same(s.store.commit(s.thread, events).value, once)
+    same(s.store.commit(s.thread, events).value, once)
+    // a commit of pending writes alone records them once
+    val writes = Commit(token, pendingWrites = Vector(s.write("c1", "1.1")), id = Some(CommitId("commit-3")))
+    s.store.commit(s.thread, writes).value shouldBe Vector.empty
+    s.store.commit(s.thread, writes).value shouldBe Vector.empty
+    s.store.latest(s.thread).value.value.pendingWrites.map(_.taskId) shouldBe Vector("1.0", "1.1")
+    s.seqs() shouldBe Vector(1L, 2L, 3L, 4L)
+    // the next commit numbers on
+    s.commit(token, events = Vector(s.event("d"))).value.map(_.seq) shouldBe Vector(5L)
+  }
+
+  it should "apply as new a commit sent again with no id, or after another commit landed (#3262)" in {
+    val s         = Store()
+    val token     = s.claim("run").value.token
+    val anonymous = Commit(token, events = Vector(s.event("a")))
+    s.store.commit(s.thread, anonymous).value.map(_.seq) shouldBe Vector(1L)
+    s.store.commit(s.thread, anonymous).value.map(_.seq) shouldBe Vector(2L)
+    // only the thread's last applied commit is recognised
+    val first = Commit(token, events = Vector(s.event("b")), id = Some(CommitId("first")))
+    s.store.commit(s.thread, first).value.map(_.seq) shouldBe Vector(3L)
+    s.store.commit(s.thread, Commit(token, events = Vector(s.event("c")), id = Some(CommitId("second")))).value
+    s.store.commit(s.thread, first).value.map(_.seq) shouldBe Vector(5L)
+    // a commit the store refused was not applied, so the last applied one is still recognised after it
+    val third = Commit(token, Some(s.checkpoint("c1", None)), id = Some(CommitId("third")))
+    s.store.commit(s.thread, third).value
+    s.store
+      .commit(s.thread, Commit(token, Some(s.checkpoint("c2", Some("other"))), id = Some(CommitId("refused"))))
+      .refused shouldBe a[GraphError.CheckpointConflict]
+    s.store.commit(s.thread, third).value shouldBe Vector.empty
+    s.historyIds() shouldBe Vector("c1")
+    s.seqs() shouldBe Vector(1L, 2L, 3L, 4L, 5L)
+  }
+
+  it should "refuse a commit sent again once its token is not the thread's claim, as StaleClaim (#3262)" in {
+    val s     = Store()
+    val first = s.claim("first").value
+    val sent =
+      Commit(first.token, Some(s.checkpoint("c1", None)), events = Vector(s.event("a")), id = Some(CommitId("x")))
+    s.store.commit(s.thread, sent).value
+    s.advance(ttl)
+    val second = s.claim("second").value
+    s.store.commit(s.thread, sent).refused shouldBe
+      GraphError.StaleClaim(s.thread.value, first.token, Some(second.token))
+    // the same id under the new claim is a new commit
+    s.store
+      .commit(s.thread, sent.withToken(second.token).withCheckpoint(s.checkpoint("c2", Some("c1"))))
+      .value
+      .map(_.seq) shouldBe Vector(2L)
+  }
+
+  it should "recognise a commit sent again across a close and reopen (#3262)" in {
+    val s      = Store()
+    val token  = s.claim("run").value.token
+    val sent   = Commit(token, Some(s.checkpoint("c1", None)), events = Vector(s.event("a")), id = Some(CommitId("x")))
+    val landed = s.store.commit(s.thread, sent).value
+    s.reopened()
+    same(s.store.commit(s.thread, sent).value, landed)
+    s.seqs() shouldBe Vector(1L)
+    s.historyIds() shouldBe Vector("c1")
+  }
+
   it should "read back checkpoints, pending writes and events exactly as they were written" in {
     val s     = Store()
     val token = s.claim("run").value.token
@@ -441,6 +576,71 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
     same(s.store.latest(s.thread).value.value, StoredCheckpoint(checkpoint, Vector(write)))
   }
 
+  // surrogates built from their code units: a lone one is not a legal literal to every Scala tokenizer
+  private val high    = 0xd83d.toChar.toString
+  private val low     = 0xdc00.toChar.toString
+  private val lowPair = 0xde00.toChar.toString
+
+  it should "read back text holding an unpaired surrogate, a NUL and a control character exactly (#3097)" in {
+    val s     = Store()
+    val token = s.claim("run").value.token
+    // a tool result cut in the middle of an emoji, and a NUL, inside the content: stored as escapes, never as `?`
+    val text  = s"cut ${high}, lone ${low}, nul \u0000, bell \u0007, emoji $high$lowPair"
+    val value = VersionedJson(1, ujson.Obj("text" -> text))
+    val checkpoint = s
+      .checkpoint("c1", None)
+      .withSnapshot(
+        GraphSnapshot(
+          "g",
+          "v1",
+          "f",
+          0,
+          Map("log" -> value),
+          Vector.empty,
+          Vector.empty,
+          Vector.empty,
+          Vector.empty,
+          false
+        )
+      )
+    val write = PendingWrite("c1", "1.0", "n", Vector(EncodedOperation.Update("log", value)), Vector.empty)
+    val draft = EventDraft("run", Some("c1"), None, None, start, RunEvent.Custom("text", 1, ujson.Obj("text" -> text)))
+    s.commit(token, Some(checkpoint), Vector(write), Vector(draft)).value
+    s.reopened()
+    same(s.store.latest(s.thread).value.value, StoredCheckpoint(checkpoint, Vector(write)))
+    s.store.eventsAfter(s.thread, 0L, 10).value.map(_.event) shouldBe Vector(draft.event)
+  }
+
+  it should "refuse an id holding a NUL or an unpaired surrogate, storing nothing (#3097)" in {
+    val s = Store()
+    for bad <- Vector("a\u0000b", s"a$high", s"${low}a") do
+      s.claim("run", on = ThreadId(bad)).refused shouldBe a[ValidationError]
+      s.claim(bad).refused shouldBe a[ValidationError]
+      s.claim("run", on = newThread(), tenant = Some(bad)).refused shouldBe a[ValidationError]
+    // a paired surrogate is ordinary text
+    val emoji = ThreadId(s"${s.thread.value}-$high$lowPair")
+    val token = s.claim("run", on = emoji).value.token
+    s.commit(token, Some(s.checkpoint("c\u0000", None, on = emoji)), on = emoji).refused shouldBe a[ValidationError]
+    s.commit(token, Some(s.checkpoint("c1", None, on = emoji, runId = s"r$high")), on = emoji).refused shouldBe
+      a[ValidationError]
+    // every text a store keeps in a column of its own: the checkpoint's tenant, and the thread's metadata
+    s.commit(token, Some(s.checkpoint("c1", None, on = emoji).withTenantId(Some(s"t$high"))), on = emoji)
+      .refused shouldBe
+      a[ValidationError]
+    // metadata that ThreadMetadata itself admits, holding a lone surrogate
+    ThreadMetadata.of(Map("topic" -> s"cut $high")).foreach { metadata =>
+      s.store
+        .commit(
+          emoji,
+          Commit(token, Some(s.checkpoint("c1", None, on = emoji)), Vector.empty, Vector.empty).withMetadata(metadata)
+        )
+        .refused shouldBe a[ValidationError]
+    }
+    s.latestId(emoji) shouldBe None
+    s.commit(token, Some(s.checkpoint("c1", None, on = emoji)), on = emoji).value
+    s.latestId(emoji) shouldBe Some("c1")
+  }
+
   // ---- the event log ----
 
   it should "page events after a sequence, ascending, at most `limit` at a time" in {
@@ -452,6 +652,47 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
     s.store.eventsAfter(s.thread, 4L, 2).value.map(_.seq) shouldBe Vector(5L)
     s.store.eventsAfter(s.thread, 5L, 2).value shouldBe empty
     s.store.eventsAfter(newThread(), 0L, 2).value shouldBe empty
+  }
+
+  // #3264: one interrupt rule for every store - a flag set before a call decides nothing, and is kept
+  it should "behave, with the caller's interrupt flag set, as without it, and return with the flag still set" in {
+    val s = Store()
+    def flagged[A](call: => A): (A, Boolean) =
+      @volatile var outcome: Option[(A, Boolean)] = None
+      val runner = Thread.ofVirtual().start { () =>
+        Thread.currentThread().interrupt()
+        val result = call
+        outcome = Some(result -> Thread.currentThread().isInterrupted)
+      }
+      runner.join(contractWait.toMillis)
+      outcome.getOrElse(fail("the call did not return"))
+    val (claimed, flag1) = flagged(s.claim("run"))
+    flag1 shouldBe true
+    val token              = claimed.value.token
+    val (committed, flag2) = flagged(s.commit(token, Some(s.checkpoint("c1", None)), events = Vector(s.event("e"))))
+    flag2 shouldBe true
+    committed.value should have size 1
+    val (read, flag3) = flagged(s.store.latest(s.thread))
+    flag3 shouldBe true
+    read.value.map(_.checkpoint.id) shouldBe Some("c1")
+    val (released, flag4) = flagged(s.store.release(s.thread, token))
+    flag4 shouldBe true
+    released.value shouldBe (())
+    // released: another claim is granted at once
+    s.claim("next").isRight shouldBe true
+  }
+
+  // #3263: a limit near Int.MaxValue once overflowed the in-memory store's slice and answered nothing
+  it should "page events after a sequence with any limit, Int.MaxValue included, and answer none for a limit below 1" in {
+    val s     = Store()
+    val token = s.claim("run").value.token
+    s.commit(token, Some(s.checkpoint("c1", None)), events = (1 to 5).map(i => s.event(s"e$i")).toVector).value
+    s.store.eventsAfter(s.thread, 0L, Int.MaxValue).value.map(_.seq) shouldBe Vector(1L, 2L, 3L, 4L, 5L)
+    s.store.eventsAfter(s.thread, 3L, Int.MaxValue).value.map(_.seq) shouldBe Vector(4L, 5L)
+    s.store.eventsAfter(s.thread, 3L, Int.MaxValue - 1).value.map(_.seq) shouldBe Vector(4L, 5L)
+    s.store.eventsAfter(s.thread, 2L, 0).value shouldBe empty
+    s.store.eventsAfter(s.thread, 2L, -1).value shouldBe empty
+    s.store.eventsAfter(s.thread, 2L, Int.MinValue).value shouldBe empty
   }
 
   it should "compact behind a floor that never moves back, reporting it to replay from before it" in {
@@ -471,10 +712,12 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
   }
 
   it should "number events contiguously and uniquely when one claim commits from many threads at once" in {
-    val s       = Store()
-    val token   = s.claim("run").value.token
+    val s     = Store()
+    val token = s.claim("run").value.token
+    // 8 writers racing is the contention; 10 commits each keeps the case within its wait on storage whose every
+    // durable commit is slow (#3311: ~60 ms each on a Windows runner, so 200 commits outlasted the wait)
     val writers = 8
-    val each    = 25
+    val each    = 10
     s.commit(token, Some(s.checkpoint("c1", None))).value
     val barrier = new CyclicBarrier(writers)
     val results = new LinkedBlockingQueue[Result[Vector[EventRecord]]]()
@@ -484,7 +727,12 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
         (1 to each).foreach(i => results.put(s.commit(token, events = Vector(s.event(s"w$w-$i"), s.event(s"w$w-$i'")))))
       }
     }
-    threads.foreach(_.join(contractWait.toMillis))
+    // every writer finished: a join that timed out returns quietly, and the results would be read mid-race (#3311)
+    val deadline = System.nanoTime() + contractWait.toNanos
+    threads.foreach(t => t.join(math.max(1L, (deadline - System.nanoTime()) / 1000000L)))
+    withClue(s"writers still committing after $contractWait: ") {
+      threads.count(_.isAlive) shouldBe 0
+    }
     val committed = Iterator.continually(results.poll()).takeWhile(_ != null).toVector
     committed should have size (writers * each).toLong
     val seqs = committed.flatMap(_.value.map(_.seq))
@@ -1585,6 +1833,46 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
     s.store.sweep(SweepPolicy(batchSize = 10), Some(newThread()), SweepGuard.none).value.next shouldBe None
   }
 
+  // #3260: with a threadAge, a sweep removes the settled threads nothing has updated for that long, and only those
+  it should "delete in a sweep the settled top-level threads not updated for threadAge, keeping the rest" in {
+    val s      = Store(isolated = true)
+    val tenant = newTenant()
+    val old    = newThread()
+    val failed = newThread()
+    val idle   = newThread()
+    val held   = newThread()
+    val kept   = newThread()
+    registered(s, old, tenant)
+    registered(s, failed, tenant, status = CheckpointStatus.Failed)
+    // a run that stopped mid-turn waits for recover: never removed
+    registered(s, idle, tenant, status = CheckpointStatus.Running)
+    // the guard protects it: a run queue's open entry names it
+    registered(s, kept, tenant)
+    registered(s, held, tenant)
+    s.advance(10.days)
+    // a live claim holds it when the sweep comes: a run on it has begun
+    val token = s.claim("busy", on = held, tenant = tenant.map(_.value)).value.token
+    s.advance(1.second)
+    // recently updated
+    val fresh = newThread()
+    registered(s, fresh, tenant)
+    s.advance(1.second)
+    val guarded: SweepGuard = threads => Right(threads.filter(_ == kept).map(_ -> Set.empty[RunId]).toMap)
+    sweepAll(s.store, SweepPolicy(threadAge = Some(5.days)), guarded)
+    s.store.latest(old).value shouldBe None
+    s.store.latest(failed).value shouldBe None
+    s.store.latest(idle).value shouldBe defined
+    s.store.latest(kept).value shouldBe defined
+    s.store.latest(fresh).value shouldBe defined
+    s.store.latest(held).value shouldBe defined
+    listed(s, ThreadQuery(tenant, limit = ThreadQuery.MaxLimit)).toSet shouldBe Set(idle, kept, fresh, held)
+    s.store.release(held, token).value
+    // without a threadAge, no thread is ever removed
+    sweepAll(s.store, SweepPolicy(retention = RetentionPolicy(maxAge = Some(1.day))))
+    s.store.latest(kept).value shouldBe defined
+    an[IllegalArgumentException] should be thrownBy SweepPolicy(threadAge = Some(0.seconds))
+  }
+
   it should "visit every id in a sweep, the empty one included" in {
     val s     = Store(isolated = true)
     val empty = ThreadId("")
@@ -1720,6 +2008,122 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
     s.store.eventsAfter(deleted, 1L, 10).refused shouldBe GraphError.ThreadDeleted(deleted.value, 1L, 3L)
     reclaimed(sweepAll(s.store, policy)) shouldBe 1
     s.store.eventsAfter(deleted, 1L, 10).refused shouldBe GraphError.ThreadDeleted(deleted.value, 1L, 3L)
+  }
+
+  it should "skip a thread whose prune fails in a sweep, pruning the rest of its page and handing back its cursor" in {
+    // #3086: one thread that fails to prune every time must not stall the sweep of every thread after it
+    val s       = Store(isolated = true)
+    val threads = Vector.fill(4)(newThread())
+    threads.foreach { t =>
+      val token = s.claim("run", t).value.token
+      Vector("c1", "c2", "c3").foldLeft(Option.empty[String]) { (parent, id) =>
+        s.commit(token, Some(s.checkpoint(id, parent, on = t)), events = Vector(s.event(id, Some(id))), on = t).value
+        Some(id)
+      }: Unit
+    }
+    val failing = threads(1)
+    assume(refuseDeletes(s.store, failing, None).isDefined, "the store cannot fail a thread's prune (refuseDeletes)")
+    val policy = SweepPolicy(RetentionPolicy(maxCheckpoints = Some(1)), batchSize = 10)
+
+    val page = s.store.sweep(policy, None, SweepGuard.none).value
+    page.examined shouldBe 4
+    page.next shouldBe None
+    threads.filterNot(_ == failing).foreach(t => s.historyIds(t) shouldBe Vector("c3"))
+    // and in pages of one the sweep still reaches the end of the store, past the failing thread
+    val (pages, visited) = sweepAll(s.store, policy.withBatchSize(1))
+    pages.map(_.examined).sum shouldBe 4
+    visited.flatten.sortBy(_.value) shouldBe threads.sortBy(_.value)
+  }
+
+  it should "prune a thread in a sweep however large its backlog, as prune does" in {
+    // #3086: more checkpoints and events to remove than one bounded step of a store's sweep removes
+    val s     = Store(isolated = true)
+    val token = s.claim("run").value.token
+    val ids   = Vector.tabulate(1050)(i => s"c${i + 1}")
+    ids.foldLeft(Option.empty[String]) { (parent, id) =>
+      s.commit(token, Some(s.checkpoint(id, parent)), events = Vector(s.event(id, Some(id)), s.event(id, Some(id))))
+        .value
+      Some(id)
+    }: Unit
+    val (pages, _) = sweepAll(s.store, SweepPolicy(RetentionPolicy(maxCheckpoints = Some(1))))
+    pages.map(_.examined).sum should be >= 1
+    s.historyIds() shouldBe Vector("c1050")
+    // the events of the kept checkpoint only: c1050's are 2099 and 2100
+    s.store.eventsAfter(s.thread, 0L, 10).refused shouldBe GraphError.ReplayUnavailable(s.thread.value, 2099L)
+    s.store.eventsAfter(s.thread, 2098L, 10).value.map(_.seq) shouldBe Vector(2099L, 2100L)
+  }
+
+  /** Commits `n` checkpoints `c1` to `cn` on `on`, two events recorded against each: `ck`'s are `2k - 1` and `2k`. */
+  private def backlog(s: Store, on: ThreadId, n: Int): Unit =
+    val token = s.claim("run", on).value.token
+    (1 to n).map(i => s"c$i").foldLeft(Option.empty[String]) { (parent, id) =>
+      val events = Vector(s.event(id, Some(id)), s.event(id, Some(id)))
+      s.commit(token, Some(s.checkpoint(id, parent, on = on)), events = events, on = on).value
+      Some(id)
+    }: Unit
+
+  /** `on` is pruned to its newest checkpoint of `n` and that checkpoint's events, as `prune` with `maxCheckpoints = 1`. */
+  private def prunedToLatest(s: Store, on: ThreadId, n: Int): Assertion =
+    s.historyIds(on) shouldBe Vector(s"c$n")
+    s.store.eventsAfter(on, 0L, 10).refused shouldBe GraphError.ReplayUnavailable(on.value, 2L * n - 1)
+    s.store.eventsAfter(on, 2L * n - 2, 10).value.map(_.seq) shouldBe Vector(2L * n - 1, 2L * n)
+
+  it should "finish, by a later sweep or prune, a thread whose prune was cut short in its events or its checkpoints" in {
+    // #3086: what is left of a cut-off prune is worked out from what the store holds, never carried between calls
+    val s         = Store(isolated = true)
+    val inEvents  = newThread()
+    val inHistory = newThread()
+    Vector(inEvents, inHistory).foreach(backlog(s, _, 1050))
+    // inEvents' events from 1500 on cannot be removed, nor any of inHistory's checkpoints: each prune stops part way
+    val undo = refuseDeletes(s.store, inEvents, Some(1500L)).toVector ++ refuseDeletes(s.store, inHistory, None)
+    assume(undo.size == 2, "the store cannot fail a thread's prune (refuseDeletes)")
+    val policy = RetentionPolicy(maxCheckpoints = Some(1))
+    sweepAll(s.store, SweepPolicy(policy))
+    s.store.eventsAfter(inEvents, 1500L, 1).value.map(_.seq) shouldBe Vector(1501L)
+    s.historyIds(inHistory).size should be > 1
+    undo.foreach(_())
+    s.store.prune(inEvents, policy).value shouldBe (())
+    prunedToLatest(s, inEvents, 1050)
+    sweepAll(s.store, SweepPolicy(policy))
+    prunedToLatest(s, inHistory, 1050)
+  }
+
+  it should "leave a retracted turn's events and the floor alone when a prune or a sweep drops nothing" in {
+    // a blocked turn's retraction removes its checkpoints but keeps their durable events: nothing to prune (#3086)
+    val s     = Store(isolated = true)
+    val token = s.claim("run").value.token
+    s.chain(token, Vector("a", "b"))
+    val blocked = s.checkpoint("x", Some("b"), status = CheckpointStatus.Failed)
+    // the closing commit records its event against the checkpoint it keeps, as GraphRuntime's block does
+    val closing = Vector(s.event("failed", Some("x")))
+    s.store.commit(s.thread, Commit(token, Some(blocked), events = closing, retractTurn = true)).value
+    s.historyIds() shouldBe Vector("x")
+    def events = s.store.eventsAfter(s.thread, 0L, 10).value.map(_.seq)
+    val before = events
+    before shouldBe Vector(1L, 2L, 3L)
+    val keepsAll = RetentionPolicy(maxCheckpoints = Some(10))
+    s.store.prune(s.thread, RetentionPolicy.keepAll).value shouldBe (())
+    s.store.prune(s.thread, keepsAll).value shouldBe (())
+    events shouldBe before
+    sweepAll(s.store, SweepPolicy(keepsAll))
+    events shouldBe before
+    s.historyIds() shouldBe Vector("x")
+  }
+
+  it should "resume, in its next call, a sweep its budget cut short, pruning every thread as prune does" in {
+    val s       = Store(isolated = true)
+    val threads = Vector.fill(3)(newThread())
+    threads.foreach(backlog(s, _, 3))
+    assume(shortenSweepBudget(s.store), "the store's sweep has no budget to cut it short (shortenSweepBudget)")
+    val policy = SweepPolicy(RetentionPolicy(maxCheckpoints = Some(1)), batchSize = 10)
+    val first  = s.store.sweep(policy, None, SweepGuard.none).value
+    // the first thread of a page is always finished; the budget then stops the page, its cursor that thread
+    first.examined shouldBe 1
+    first.next shouldBe defined
+    val (pages, visited) = sweepAll(s.store, policy)
+    pages.map(_.examined).sum shouldBe 3
+    visited.flatten.distinct.sortBy(_.value) shouldBe threads.sortBy(_.value)
+    threads.foreach(prunedToLatest(s, _, 3))
   }
 
   it should "delete a thread's whole history, and keep it across a close and reopen" in {
@@ -2136,6 +2540,47 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
     listed(s, all.withAgent("x").withLimit(1).withAfter(page.next)) shouldBe Vector(a)
   }
 
+  // #3260: an operator finds a tenant's old threads without paging the whole registry newest first
+  it should "filter by when the store last changed a thread before an instant, and list oldest first, paged" in {
+    val s      = Store()
+    val tenant = newTenant()
+    val a      = newThread()
+    val b      = newThread()
+    val c      = newThread()
+    registered(s, a, tenant)
+    s.advance(1.second)
+    registered(s, b, tenant)
+    s.advance(1.second)
+    registered(s, c, tenant)
+    val all    = ThreadQuery(tenant)
+    val before = summary(s, tenant, c).value.updatedAt
+    listed(s, all.withUpdatedBefore(before)) shouldBe Vector(b, a)
+    listed(s, all.withOldestFirst(true)) shouldBe Vector(a, b, c)
+    listed(s, all.withOldestFirst(true).withUpdatedBefore(before)) shouldBe Vector(a, b)
+    val page = s.store.threads(all.withOldestFirst(true).withLimit(1)).value
+    page.threads.map(_.threadId) shouldBe Vector(a)
+    listed(s, all.withOldestFirst(true).withLimit(2).withAfter(page.next)) shouldBe Vector(b, c)
+  }
+
+  // #3264: the stores agree on ties and on extreme bounds
+  it should "break a tie on updatedAt by thread id in code-point order, and accept any instant as a bound" in {
+    val s      = Store()
+    val tenant = newTenant()
+    val bmp    = ThreadId(s"tie-${java.util.UUID.randomUUID()}-\uE000")
+    val astral = ThreadId(bmp.value.dropRight(1) + "\uD83D\uDE00")
+    // registered at the same instant: the store's clock does not move between them
+    registered(s, bmp, tenant)
+    registered(s, astral, tenant)
+    val all = ThreadQuery(tenant)
+    if summary(s, tenant, bmp).value.updatedAt == summary(s, tenant, astral).value.updatedAt then
+      // newest first, ties by id descending: U+1F600 after U+E000 by code point (before it by UTF-16 unit)
+      listed(s, all) shouldBe Vector(astral, bmp)
+    listed(s, all.withUpdatedSince(java.time.Instant.MIN)).toSet shouldBe Set(bmp, astral)
+    listed(s, all.withUpdatedSince(java.time.Instant.MAX)) shouldBe empty
+    listed(s, all.withUpdatedBefore(java.time.Instant.MAX)).toSet shouldBe Set(bmp, astral)
+    listed(s, all.withUpdatedBefore(java.time.Instant.MIN)) shouldBe empty
+  }
+
   it should "list a tenant's incomplete root threads that no live claim holds, oldest first, an expired claim's included, paged" in {
     val s        = Store()
     val tenant   = newTenant()
@@ -2451,6 +2896,148 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
     s.store.commit(bare, Commit(bareToken, effects = Vector(record))).value
     s.store.deleteThread(bare, bareToken, None).value
     s.store.effect(bare, keyOf(record)).value shouldBe None
+  }
+
+  // ---- the store SPI (#3324): deleteIdle and pruneKeeping ----
+
+  it should "keep the newest checkpoint of each run pruneKeeping is told to keep (#3324)" in {
+    val s     = Store()
+    val token = s.claim("run").value.token
+    s.commit(token, Some(s.checkpoint("a1", None, runId = "a")), events = Vector(s.event("a1", Some("a1")))).value
+    s.commit(token, Some(s.checkpoint("b1", Some("a1"), runId = "b")), events = Vector(s.event("b1", Some("b1")))).value
+    s.commit(token, Some(s.checkpoint("b2", Some("b1"), runId = "b")), events = Vector(s.event("b2", Some("b2")))).value
+    s.store.pruneKeeping(s.thread, RetentionPolicy(maxCheckpoints = Some(1)), Set(RunId("a")), token).value shouldBe (
+      ()
+    )
+    val kept = s.historyIds()
+    if kept.size == 3 then cancel("the store keeps Checkpointer's default pruneKeeping, which prunes nothing")
+    kept shouldBe Vector("b2", "a1")
+    s.store.pruneKeeping(s.thread, RetentionPolicy(maxCheckpoints = Some(1)), Set.empty, token).value shouldBe (())
+    s.historyIds() shouldBe Vector("b2")
+  }
+
+  it should "prune nothing for a pruneKeeping fenced by a claim that is no longer the thread's (#3322)" in {
+    val s     = Store()
+    val stale = s.claim("run").value.token
+    s.chain(stale, Vector("c1", "c2", "c3"))
+    s.store.release(s.thread, stale).value
+    val current = s.claim("other").value.token
+    current should not be stale
+    val before = s.historyIds()
+    s.store.pruneKeeping(s.thread, RetentionPolicy(maxCheckpoints = Some(1)), Set.empty, stale) match
+      case Right(()) if s.historyIds() == before =>
+        cancel("the store keeps Checkpointer's default pruneKeeping, which prunes nothing")
+      case other => other.left.value shouldBe a[GraphError.StaleClaim]
+    s.historyIds() shouldBe before
+  }
+
+  it should "delete an idle thread no open queue entry names with deleteIdle, fenced by its token (#3324)" in {
+    val s     = Store()
+    val token = s.claim("run").value.token
+    s.chain(token, Vector("c1"))
+    s.store.deleteIdle(s.thread, token).value match
+      case false => cancel("the store keeps Checkpointer's default deleteIdle, which deletes nothing")
+      case true  => s.store.latest(s.thread).value shouldBe None
+  }
+
+  // ---- rewriting in place, for a key rotation's rewrap (#3242) ----
+
+  /**
+   * A thread of `s` with a history of two checkpoints, a pending write on the latest, two events and an effect. A
+   * store that keeps `Checkpointer`'s refusing defaults for a rewrap's members - one outside llm4s cannot override
+   * them - cancels the case: it cannot be rewrapped, which a key scan reports, and is otherwise unaffected.
+   */
+  private def rewritable(s: Store): (FencingToken, EffectRecord) =
+    s.store.effectRecords(newThread()) match
+      case Left(refusal) if Checkpointer.isUnsupported(refusal) =>
+        cancel(s"the store does not rewrite: ${refusal.message}")
+      case _ => ()
+    val token = s.claim("run").value.token
+    val valued = (id: String, parent: Option[String], v: String) =>
+      val c = liveCheckpoint(s, id, parent, 0, Seq("0.0" -> "a"))
+      c.withSnapshot(c.snapshot.withState(Map("k" -> VersionedJson(1, ujson.Str(v)))))
+    s.commit(token, Some(valued("c1", None, "one")), events = Vector(s.event("e1", Some("c1")))).value
+    s.commit(
+      token,
+      Some(valued("c2", Some("c1"), "two")),
+      Vector(
+        s.write("c2", "0.0").withOperations(Vector(EncodedOperation.Update("k", VersionedJson(1, ujson.Str("w")))))
+      ),
+      Vector(s.event("e2", Some("c2")))
+    ).value
+    val record = effectRecord("rk", "0.0", "a", Some(ujson.Str("out")))
+    s.store.commit(s.thread, Commit(token, effects = Vector(record))).value
+    (token, record)
+
+  it should "list a thread's effect records, and rewrite its rows in place, keeping every id, number and place" in {
+    val s               = Store()
+    val (token, record) = rewritable(s)
+    same(s.store.effectRecords(s.thread).value, Vector(record))
+    s.store.effectRecords(newThread()).value shouldBe empty
+
+    val history = s.store.history(s.thread, None, 10).value
+    val latest  = s.store.latest(s.thread).value.value
+    val events  = s.store.eventsAfter(s.thread, 0L, 10).value
+    val owner   = s.store.owner(s.thread).value
+    def restated(c: Checkpoint) =
+      c.withSnapshot(c.snapshot.withState(Map("k" -> VersionedJson(1, ujson.Str(s"new ${c.id}")))))
+    val write =
+      latest.pendingWrites.head.withOperations(Vector(EncodedOperation.Update("k", VersionedJson(1, ujson.Str("w2")))))
+    val outcome = effectRecord("rk", "0.0", "a", Some(ujson.Str("out2")))
+    val renamed = events.map(e => e.withEvent(RunEvent.Custom("renamed", 1, ujson.Obj("n" -> e.seq.toInt))))
+    s.store
+      .rewrite(s.thread, token, StoredRewrite(history.map(restated), Some(Vector(write)), Vector(outcome), renamed))
+      .value
+
+    def check(store: Checkpointer) =
+      same(store.history(s.thread, None, 10).value, history.map(restated))
+      same(store.latest(s.thread).value.value, StoredCheckpoint(restated(latest.checkpoint), Vector(write)))
+      same(store.checkpoint(s.thread, "c1").value.value, restated(history.last))
+      same(store.eventsAfter(s.thread, 0L, 10).value.take(renamed.size), renamed)
+      same(store.effect(s.thread, keyOf(record)).value, Some(outcome))
+      same(store.owner(s.thread).value, owner)
+      same(store.latestOfRuns(s.thread, Set(RunId("run"))).value, Some(restated(latest.checkpoint)))
+    check(s.store)
+    // the claim is the rewriter's still
+    s.commit(token, events = Vector(s.event("after"))).value.map(_.seq) shouldBe Vector(events.last.seq + 1)
+    if durable then check(s.reopened())
+  }
+
+  it should "refuse a rewrite without the thread's current claim, or with pending writes that are not those stored, changing nothing" in {
+    val s               = Store()
+    val (token, record) = rewritable(s)
+    val latest          = s.store.latest(s.thread).value.value
+    val changed         = StoredRewrite(effects = Vector(effectRecord("rk", "0.0", "a", Some(ujson.Str("x")))))
+    s.store.release(s.thread, token).value
+    s.store.rewrite(s.thread, token, changed).left.value shouldBe a[GraphError.StaleClaim]
+    val next = s.claim("next").value.token
+    s.store.rewrite(s.thread, token, changed).left.value shouldBe a[GraphError.StaleClaim]
+    val foreign = latest.pendingWrites.map(_.withTaskId("9.9"))
+    s.store
+      .rewrite(s.thread, next, changed.withPendingWrites(foreign))
+      .left
+      .value shouldBe a[GraphError.InvalidCommit]
+    s.store
+      .rewrite(s.thread, next, StoredRewrite(pendingWrites = Some(Vector.empty)))
+      .left
+      .value shouldBe a[GraphError.InvalidCommit]
+    same(s.store.effect(s.thread, keyOf(record)).value, Some(record))
+    same(s.store.latest(s.thread).value.value, latest)
+  }
+
+  it should "skip, in a rewrite, a checkpoint pruned and an event compacted since they were read" in {
+    val s          = Store()
+    val (token, _) = rewritable(s)
+    val history    = s.store.history(s.thread, None, 10).value
+    val events     = s.store.eventsAfter(s.thread, 0L, 10).value
+    s.store.prune(s.thread, RetentionPolicy(maxCheckpoints = Some(1))).value
+    s.store.compactEvents(s.thread, events.last.seq).value
+    val restated = history.map(c => c.withSnapshot(c.snapshot.withState(Map.empty)))
+    val renamed  = events.map(_.withEvent(RunEvent.Custom("renamed", 1, ujson.Null)))
+    s.store.rewrite(s.thread, token, StoredRewrite(restated, events = renamed)).value
+    same(s.store.history(s.thread, None, 10).value, restated.take(1))
+    s.store.checkpoint(s.thread, "c1").value shouldBe None
+    same(s.store.eventsAfter(s.thread, events.last.seq - 1, 10).value, renamed.takeRight(1))
   }
 
   // ---- two runtimes over one store ----

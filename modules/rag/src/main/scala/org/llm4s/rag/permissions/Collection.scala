@@ -6,7 +6,7 @@ package org.llm4s.rag.permissions
  * Collections organize documents and define access permissions.
  * They form a tree structure where:
  * - Parent collections can have their own queryable_by permissions
- * - Sub-collections inherit parent permissions and can add further restrictions
+ * - Sub-collections inherit every restriction above them and can add further ones ([[EffectiveAccess]])
  * - Documents can only be added to leaf collections
  *
  * @param id Database primary key
@@ -38,13 +38,19 @@ final case class Collection(
   def depth: Int = path.depth
 
   /**
-   * Check if a user with the given authorization can query this collection.
+   * Check if a user with the given authorization passes this collection's own `queryableBy`.
    *
-   * A user can query if:
+   * A user passes if:
    * - The collection is public (empty queryableBy), OR
    * - The user is an admin, OR
    * - The user's principal IDs overlap with the collection's queryableBy set
+   *
+   * It does not see the collection's ancestors, so a public child of a restricted parent passes everyone.
    */
+  @deprecated(
+    "checks only this collection, not its ancestors; use CollectionStore.canQuery or CollectionStore.effectiveAccess",
+    since = "1.1.0"
+  )
   def canQuery(auth: UserAuthorization): Boolean =
     isPublic || auth.isAdmin || auth.principalIds.exists(queryableBy.contains)
 }
@@ -108,11 +114,17 @@ object CollectionConfig {
    * Create a restricted leaf collection configuration.
    *
    * @param path The collection path
-   * @param queryableBy The set of principals that can query this collection
+   * @param queryableBy The set of principals that can query this collection; not empty. An empty set means public,
+   *                    so a set built from a lookup that found no principal (an unknown group, a typo) would have
+   *                    made a confidential collection public: it is refused (#3014). Use [[publicLeaf]] for a
+   *                    public one.
    * @return A configuration for a restricted, leaf collection
+   * @throws IllegalArgumentException when `queryableBy` is empty
    */
-  def restrictedLeaf(path: CollectionPath, queryableBy: Set[PrincipalId]): CollectionConfig =
+  def restrictedLeaf(path: CollectionPath, queryableBy: Set[PrincipalId]): CollectionConfig = {
+    require(queryableBy.nonEmpty, s"restrictedLeaf(${path.value}) needs at least one principal; use publicLeaf")
     CollectionConfig(path, queryableBy = queryableBy, isLeaf = true)
+  }
 
   /**
    * Create a public parent collection configuration (cannot contain documents).
@@ -127,9 +139,12 @@ object CollectionConfig {
    * Create a restricted parent collection configuration.
    *
    * @param path The collection path
-   * @param queryableBy The set of principals that can query this collection
+   * @param queryableBy The set of principals that can query this collection; not empty, as for [[restrictedLeaf]]
    * @return A configuration for a restricted, parent collection
+   * @throws IllegalArgumentException when `queryableBy` is empty
    */
-  def restrictedParent(path: CollectionPath, queryableBy: Set[PrincipalId]): CollectionConfig =
+  def restrictedParent(path: CollectionPath, queryableBy: Set[PrincipalId]): CollectionConfig = {
+    require(queryableBy.nonEmpty, s"restrictedParent(${path.value}) needs at least one principal; use publicParent")
     CollectionConfig(path, queryableBy = queryableBy, isLeaf = false)
+  }
 }

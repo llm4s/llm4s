@@ -1,7 +1,7 @@
 ---
 layout: page
 title: Java and Kotlin
-description: "LLM4S from Java and Kotlin: llm4s-java-api, AI services, RAG, Reactor, threading, migration, and Spring Boot, Quarkus, Micronaut and Helidon."
+description: "LLM4S from Java and Kotlin: llm4s-java-api, AI services, RAG, Reactor, threading, migration, and Spring Boot, Quarkus, Micronaut, Helidon and Jakarta EE."
 parent: User Guide
 nav_order: 400
 has_children: true
@@ -28,6 +28,7 @@ LLM4S from a JVM language other than Scala: `llm4s-java-api` and the modules bui
 - **[Quarkus](quarkus)** - The `quarkus-llm4s` extension: `JLlmClient` beans from `application.properties`, checked at build time
 - **[Micronaut](micronaut)** - A `@Factory` bean for `JLlmClient` configured from `application.yml`, blocking and streamed endpoints and tests
 - **[Helidon](helidon)** - Helidon SE 4: the client built from `application.yaml`, routes on virtual threads, a health check and tests
+- **[Jakarta EE and MicroProfile](jakarta-ee)** - Open Liberty: a CDI-produced client from MicroProfile Config, REST endpoints, a health check and tests on the server
 
 ## Kotlin
 

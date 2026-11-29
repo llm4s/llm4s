@@ -92,7 +92,17 @@ final class PostgresCheckpointer private (
   @volatile private var shut                         = false
   private[postgres] given errorContext: ErrorContext = ErrorContext(config.schema)
   private val callTimeout                            = config.callTimeout
-  private val transactionSetting                     = settings(callTimeout)
+
+  /** How long one sweep call prunes before it hands back its cursor; a spec shortens it to cut a sweep short. */
+  @volatile private[postgres] var sweepBudget: FiniteDuration = config.callTimeout
+  private val transactionSetting                              = settings(callTimeout)
+
+  /**
+   * A write's transaction begins by checking the schema's version (#3090): one that a newer build migrated since this
+   * store opened fails the write with `GraphError.UnsupportedStoreSchema`, changing nothing, so an instance that was
+   * already running when a newer one migrated stops writing, as one that opens after it is refused.
+   */
+  private val writeSetting = s"$transactionSetting; ${schemaGuard(t)}"
   private val notifier = new ChangeNotifier(
     ChangeNotifier.channelFor(config.schema),
     listenerConnection(dataSource, config),
@@ -105,7 +115,11 @@ final class PostgresCheckpointer private (
 
   // ---- claims ----
 
-  def claim(threadId: ThreadId, request: ClaimRequest): Result[RunClaim] = writing("claim") { c =>
+  // an id this store cannot store exactly is refused before anything is read (#3097)
+  def claim(threadId: ThreadId, request: ClaimRequest): Result[RunClaim] =
+    StorableText.ofClaim(threadId, request).toLeft(()).flatMap(_ => claimStorable(threadId, request))
+
+  private def claimStorable(threadId: ThreadId, request: ClaimRequest): Result[RunClaim] = writing("claim") { c =>
     val current = lockOrCreate(c, threadId)
     val now     = clockNow(c)
     current.claim.filter(live => now.isBefore(live.expiresAt)) match
@@ -140,14 +154,51 @@ final class PostgresCheckpointer private (
   def release(threadId: ThreadId, token: FencingToken): Result[Unit] = writing("release") { c =>
     if lockRow(c, threadId).flatMap(_.claim).exists(_.token == token.value) then
       setClaim(c, threadId, None)
-      dropIfEmpty(c, threadId)
+      // a row dropped takes the long-term store's fence and applied keys with it, as a delete and the sweep do (#3101)
+      if updated(c, Sql.dropIfEmpty(t), threadId.value) > 0 then forgetStoreScope(c, threadId)
     Right(())
   }
 
   // ---- data ----
 
-  def commit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] = writing("commit") { c =>
-    val rows     = lockRows(c, threadId +: commit.fence.map(_._1).toVector)
+  def commit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] =
+    StorableText.ofCommit(threadId, commit).toLeft(()).flatMap(_ => commitStorable(threadId, commit))
+
+  private def commitStorable(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] = writing("commit") { c =>
+    val rows    = lockRows(c, threadId +: commit.fence.map(_._1).toVector)
+    val current = rows.get(threadId)
+    resent(c, threadId, current.flatMap(_.claim).map(_.token), commit).getOrElse(applied(c, threadId, rows, commit))
+  }
+
+  /**
+   * What a commit sent again stored (#3262): the records of the thread's last applied commit, if it had `commit`'s id
+   * and token and that token is still the thread's claim (`claimToken`, read under the row's lock); `None` for a
+   * commit to apply.
+   */
+  private def resent(
+    c: Connection,
+    threadId: ThreadId,
+    claimToken: Option[Long],
+    commit: Commit
+  ): Option[Result[Vector[EventRecord]]] =
+    commit.id
+      .filter(_ => claimToken.contains(commit.token.value))
+      .flatMap { id =>
+        query(c, Sql.lastCommit(t), threadId.value, id.value, commit.token.value)(rows =>
+          (rows.getLong(1), rows.getLong(2))
+        ).headOption
+      }
+      .map { (first, count) =>
+        val stored = query(c, Sql.eventsBetween(t), threadId.value, first, first + count)(_.getString(1))
+        decoding("commit", "event")(stored.map(upickle.default.read[EventRecord](_)))
+      }
+
+  private def applied(
+    c: Connection,
+    threadId: ThreadId,
+    rows: Map[ThreadId, Row],
+    commit: Commit
+  ): Result[Vector[EventRecord]] = {
     val current  = rows.get(threadId)
     val latestId = current.flatMap(_.checkpointId)
     // the thread's own claim first, then the fence's, both under the locks the commit is made under
@@ -222,12 +273,16 @@ final class PostgresCheckpointer private (
             record.taskId.value,
             record.lineage,
             commit.token.value,
-            ujson.write(EffectRecord.toJson(record))
+            ujson.write(EffectRecord.toJson(record), escapeUnicode = true)
           )
         }
         val stored = commit.events.zipWithIndex.map { (draft, i) =>
           val seq = row.nextSeq + i
-          (seq, draft, upickle.default.write(EventRecord.committed(threadId.value, seq, commit.token, draft)))
+          (
+            seq,
+            draft,
+            upickle.default.write(EventRecord.committed(threadId.value, seq, commit.token, draft), escapeUnicode = true)
+          )
         }
         if stored.nonEmpty then
           Using.resource(c.prepareStatement(Sql.insertEvent(t))) { insert =>
@@ -239,6 +294,16 @@ final class PostgresCheckpointer private (
           }
           update(c, Sql.setNextSeq(t), row.nextSeq + stored.size, threadId.value)
           notifyCommit(c, threadId)
+        // the last applied commit, for a commit sent again (schema 9, #3262); a commit with no id clears it
+        update(
+          c,
+          Sql.setLastCommit(t),
+          commit.id.map(_.value),
+          commit.id.map(_ => commit.token.value),
+          commit.id.map(_ => row.nextSeq),
+          commit.id.map(_ => stored.size.toLong),
+          threadId.value
+        )
         // handed back decoded from what was stored, as a later read would see them
         stored.map((_, _, json) => upickle.default.read[EventRecord](json))
     }
@@ -253,7 +318,7 @@ final class PostgresCheckpointer private (
     committedAt: Instant,
     checkpoint: Checkpoint
   ): Unit =
-    val json = ujson.write(Checkpoint.toJson(checkpoint))
+    val json = ujson.write(Checkpoint.toJson(checkpoint), escapeUnicode = true)
     // no checkpoint yet means a new thread under the id (a tombstone's, or none); a retraction below empties the
     // history but leaves the thread the same one
     val fresh = row.checkpointId.isEmpty
@@ -387,21 +452,84 @@ final class PostgresCheckpointer private (
    * which a writer with a skewed clock would make too old or too young (rule 1).
    */
   def prune(threadId: ThreadId, policy: RetentionPolicy): Result[Unit] = writing("prune") { c =>
-    lockRow(c, threadId).foreach(pruneRow(c, threadId, _, policy, Set.empty))
+    lockRow(c, threadId).foreach(pruneStep(c, threadId, _, policy, Set.empty, None, Int.MaxValue))
     Right(())
   }
 
+  override def pruneKeeping(
+    threadId: ThreadId,
+    policy: RetentionPolicy,
+    keep: Set[RunId],
+    token: FencingToken
+  ): Result[Unit] =
+    writing("prune") { c =>
+      // fenced by the claim in the row lock's transaction, as a commit is (#3324)
+      lockRow(c, threadId) match
+        case Some(current) if !current.claim.exists(_.token == token.value) =>
+          Left(stale(threadId, Some(current), token))
+        case row =>
+          row.foreach(pruneStep(c, threadId, _, policy, keep, None, Int.MaxValue))
+          Right(())
+    }
+
   /**
-   * [[prune]] of a thread whose row the caller's transaction holds locked, also keeping the newest checkpoint each of
-   * `protectedRuns` committed (a sweep's protected thread, design 4.53).
+   * One step of [[prune]] of a thread whose row the caller's transaction holds locked, also keeping the newest
+   * checkpoint each of `protectedRuns` committed (a sweep's protected thread, design 4.53). Events go first, then
+   * checkpoints, so the floor a prune works towards can always be worked out again from what is stored - the
+   * checkpoints it drops are still there until the events are gone (#3086): a step raises the events' floor towards
+   * it by at most `limit` events, and once it is reached removes at most `limit` of the checkpoints the policy drops,
+   * oldest first. `carried`, the plan an earlier step of the same call worked out, saves reading the history again:
+   * the thread is planned once per call, and a later call plans it again from the rows. With `limit` `Int.MaxValue`
+   * one step is the whole prune, as [[prune]] runs it.
    */
-  private def pruneRow(
+  private def pruneStep(
+    c: Connection,
+    threadId: ThreadId,
+    current: Row,
+    policy: RetentionPolicy,
+    protectedRuns: Set[RunId],
+    carried: Option[RetentionSweep.PrunePlan],
+    limit: Int
+  ): RetentionSweep.Step[RetentionSweep.PrunePlan] =
+    val planned = carried.filter(_.firstSeq == current.firstSeq).getOrElse {
+      val (dropped, floor) = plan(c, threadId, current, policy, protectedRuns)
+      RetentionSweep.PrunePlan(current.firstSeq, floor, dropped)
+    }
+    val target = planned.floor
+    val eventsDone =
+      current.earliestSeq >= target || {
+        val nth =
+          if limit == Int.MaxValue then None
+          else query(c, Sql.eventAtOffset(t), threadId.value, current.earliestSeq, limit)(_.getLong(1)).headOption
+        val to = RetentionSweep.chunkFloor(current.earliestSeq, target, nth)
+        update(c, Sql.deleteEventsBefore(t), threadId.value, to)
+        update(c, Sql.setFloor(t), to, threadId.value)
+        to >= target
+      }
+    if !eventsDone then RetentionSweep.Step.More(Some(planned))
+    else
+      // an open queue entry's evidence is read again in this transaction: an entry opened since the plan keeps its own
+      val queued   = if carried.isEmpty then Set.empty[Long] else queueEvidence(c, threadId)
+      val removing = planned.dropped.take(limit).filterNot(queued).map(java.lang.Long.valueOf).toArray
+      if removing.nonEmpty then update(c, Sql.deleteHistoryAtAny(t), threadId.value, removing)
+      val rest = planned.dropped.drop(limit)
+      if rest.nonEmpty then RetentionSweep.Step.More(Some(planned.copy(dropped = rest)))
+      else RetentionSweep.Step.Done
+
+  private def queueEvidence(c: Connection, threadId: ThreadId): Set[Long] =
+    query(c, Sql.queueEvidence(t), threadId.value)(_.getLong(1)).toSet
+
+  /**
+   * What `policy` prunes of the thread: the positions of the checkpoints it drops, oldest first, and the events' floor
+   * it prunes to - worked out while those checkpoints are still stored.
+   */
+  private def plan(
     c: Connection,
     threadId: ThreadId,
     current: Row,
     policy: RetentionPolicy,
     protectedRuns: Set[RunId]
-  ): Unit =
+  ): (Vector[Long], Long) =
     val cutoff = policy.maxAge.map(age => clockNow(c).minusNanos(age.toNanos))
     // oldest first: (position, id, committed at, run)
     val history =
@@ -411,9 +539,9 @@ final class PostgresCheckpointer private (
     val (kept, evidence) = RetentionSweep.kept(history, policy, cutoff, _._3, _._4, protectedRuns)
     // and an open queue entry's admission evidence (rule 4, design 4.55): the newest checkpoint each of its runs
     // committed, read in this transaction
-    val queued        = query(c, Sql.queueEvidence(t), threadId.value)(_.getLong(1)).toSet
+    val queued        = queueEvidence(c, threadId)
     val keptPositions = (kept ++ evidence).map(_._1).toSet ++ queued
-    history.filterNot(h => keptPositions(h._1)).foreach(h => update(c, Sql.deleteHistoryAt(t), threadId.value, h._1))
+    val dropped       = history.filterNot(h => keptPositions(h._1)).map(_._1)
     // events are kept while their checkpoints are: from the oldest kept checkpoint's first event on
     val byCheckpoint =
       if kept.size == history.size then None
@@ -428,19 +556,22 @@ final class PostgresCheckpointer private (
         .getOrElse(current.nextSeq)
     }
     val bySize = policy.maxEvents.map(n => current.nextSeq - n)
-    val floor  = (Vector(current.earliestSeq) ++ byCheckpoint ++ byAge ++ bySize).max.min(current.nextSeq)
-    update(c, Sql.deleteEventsBefore(t), threadId.value, floor)
-    update(c, Sql.setFloor(t), floor, threadId.value)
+    (dropped, (Vector(current.earliestSeq) ++ byCheckpoint ++ byAge ++ bySize).max.min(current.nextSeq))
 
   /**
-   * One page of the sweep (design 4.53), in up to three transactions, each bounded as every call is - so a sweep call
-   * returns within three times the store's bound: the page's ids read by the primary key; the guard asked outside any
-   * transaction; then, if the policy reclaims, the page's old tombstones reclaimed under the reclamation lock (taken
-   * exclusively, so no claim creates a row from the mark meanwhile), each row locked in id order as every call locks
-   * rows - skipping a row another call holds, which is in use and so no tombstone to reclaim, for a sweep holding the
-   * reclamation lock never waits on a live thread's commit while every claim of a new id waits on it - and removed
-   * only if it is still only an old tombstone; then the rest of the page pruned, the rows locked in that same order.
-   * Time is the database's.
+   * One page of the sweep (design 4.53). The page's ids are read by the primary key, and the guard asked outside any
+   * transaction. Then, if the policy reclaims, the page's old tombstones are reclaimed in one transaction under the
+   * reclamation lock (taken exclusively, so no claim creates a row from the mark meanwhile), each row locked in id
+   * order as every call locks rows - skipping a row another call holds, which is in use and so no tombstone to
+   * reclaim, for a sweep holding the reclamation lock never waits on a live thread's commit while every claim of a new
+   * id waits on it - and removed only if it is still only an old tombstone. Then the rest of the page is pruned in its
+   * order, each thread in transactions of its own (#3086), each removing at most `RetentionSweep.ChunkRows`
+   * checkpoints or events, so every transaction stays well within the call timeout however large a thread's backlog
+   * is and the page always makes progress. A thread whose prune fails is logged and skipped, and the page still hands
+   * back its cursor; once the call timeout has passed - after the page's first thread, which is always finished - the
+   * page stops after the step in flight and hands back the last thread it finished, so the next call starts with the
+   * one it stopped in. A step's work is never carried between calls: the events' floor is worked out again from the
+   * rows that remain. Time is the database's.
    */
   def sweep(policy: SweepPolicy, after: Option[ThreadId], guard: SweepGuard): Result[SweepPage] =
     reading("sweep") { c =>
@@ -453,41 +584,113 @@ final class PostgresCheckpointer private (
       val visited = page.take(policy.batchSize)
       // asked outside the store's transactions: the guard may read another store, such as a run queue
       guard.retained(visited).flatMap { protectedRuns =>
-        val candidates = visited.filterNot(protectedRuns.contains).sortBy(_.value)
-        val reclaimed: Result[Set[ThreadId]] = policy.tombstoneAge match
-          case Some(age) if candidates.nonEmpty =>
-            writing("sweep") { c =>
-              query(c, Sql.lockReclamation, reclamationLock)(_ => ()): Unit
-              val cutoff = clockNow(c).minusNanos(age.toNanos)
-              val gone = candidates.flatMap { threadId =>
-                readRow(c, threadId, Sql.lockedRowIfFree(t)).flatMap { _ =>
-                  query(c, Sql.reclaim(t), threadId.value, cutoff, cutoff)(_.getLong(1)).headOption.map(threadId -> _)
+        // idle threads first, each claimed and deleted as any caller would (#3260); their tombstones are swept later
+        policy.threadAge.foreach { age =>
+          reading("sweep")(c => Right(clockNow(c).minusNanos(age.toNanos))).foreach { idleBefore =>
+            visited.filterNot(protectedRuns.contains).foreach { thread =>
+              // read again under the sweep's claim, so an update that landed before it keeps the thread
+              val updated = () =>
+                reading("sweep") { c =>
+                  Right(
+                    query(
+                      c,
+                      s"SELECT updated_at FROM ${t.threads} WHERE thread_id = ? AND updated_at IS NOT NULL",
+                      thread.value
+                    )(rows => instant(rows, 1)).headOption
+                  )
                 }
-              }
-              // the long-term store's fence of a reclaimed thread goes with its row (#2453)
-              gone.foreach((threadId, _) => forgetStoreScope(c, threadId))
-              // readers of a reclaimed log are still refused: a new thread of the id starts past it
-              gone.map(_._2).maxOption.foreach(first => update(c, Sql.raiseReclaimed(t), first))
-              Right(gone.map(_._1).toSet)
+              RetentionSweep.removeIdle(this, thread, idleBefore, updated, protectedRuns): Unit
             }
-          case _ => Right(Set.empty)
-        reclaimed.flatMap { gone =>
-          val pruning = visited.filterNot(gone).sortBy(_.value)
-          val pruned =
-            if policy.retention == RetentionPolicy.keepAll || pruning.isEmpty then Right(())
-            else
-              writing("sweep") { c =>
-                pruning.foreach { threadId =>
-                  lockRow(c, threadId).foreach { row =>
-                    pruneRow(c, threadId, row, policy.retention, protectedRuns.getOrElse(threadId, Set.empty))
+          }
+        }
+        // in the page's own order, the database's: no id is compared in Scala, whose UTF-16 order is not the collation's
+        val candidates = visited.filterNot(protectedRuns.contains)
+        // one budget for the whole page, reclamation and pruning together (Codex, #3261): a chunk past it is left to
+        // the next call, which starts from the cursor this one returns
+        val deadline = System.nanoTime() + sweepBudget.toNanos
+        // the tombstones reclaimed, and the first one the budget left for the next call
+        val reclaimed: Result[(Set[ThreadId], Option[ThreadId])] = policy.tombstoneAge match
+          case Some(age) if candidates.nonEmpty =>
+            // the page's tombstones old enough, read without a lock (#3261): only they are locked, under the exclusive
+            // reclamation lock, a few at a time, so a page never holds every live thread's row - or every new id's
+            // first claim - for the length of one transaction; the DELETE checks every condition again
+            reading("sweep") { c =>
+              val cutoff = clockNow(c).minusNanos(age.toNanos)
+              Right(
+                query(c, Sql.tombstoneCandidates(t), candidates.map(_.value).toArray, cutoff)(r =>
+                  ThreadId(r.getString(1))
+                )
+              )
+            }.flatMap { tombstones =>
+              val chunks = tombstones.grouped(ReclaimChunk).toVector
+              chunks.zipWithIndex.foldLeft[Result[(Set[ThreadId], Option[ThreadId])]](Right(Set.empty -> None)) {
+                case (done, (chunk, i)) =>
+                  done.flatMap {
+                    // the budget ran out: the rest of the page's tombstones wait for the next call
+                    case (reclaimedSoFar, cut @ Some(_)) => Right(reclaimedSoFar -> cut)
+                    case (reclaimedSoFar, None) if i > 0 && System.nanoTime() - deadline > 0 =>
+                      Right(reclaimedSoFar -> chunk.headOption)
+                    case (reclaimedSoFar, None) =>
+                      writing("sweep") { c =>
+                        query(c, Sql.lockReclamation, reclamationLock)(_ => ()): Unit
+                        val cutoff = clockNow(c).minusNanos(age.toNanos)
+                        val gone = chunk.flatMap { threadId =>
+                          readRow(c, threadId, Sql.lockedRowIfFree(t)).flatMap { _ =>
+                            query(c, Sql.reclaim(t), threadId.value, cutoff, cutoff)(_.getLong(1)).headOption
+                              .map(threadId -> _)
+                          }
+                        }
+                        // the long-term store's fence of a reclaimed thread goes with its row (#2453)
+                        gone.foreach((threadId, _) => forgetStoreScope(c, threadId))
+                        // readers of a reclaimed log are still refused: a new thread of the id starts past it
+                        gone.map(_._2).maxOption.foreach(first => update(c, Sql.raiseReclaimed(t), first))
+                        Right((reclaimedSoFar ++ gone.map(_._1)) -> None)
+                      }
                   }
-                }
-                Right(())
               }
-          pruned.map(_ => SweepPage(visited.size, gone.size, RetentionSweep.next(page, policy.batchSize)))
+            }
+          case _ => Right(Set.empty -> None)
+        reclaimed.flatMap { (gone, cut) =>
+          // a page the budget cut short in its reclamation ends before its first tombstone left: pruned up to it
+          // the page's prefix before that tombstone, in the database's order the page was read in: never a Scala
+          // comparison of ids, whose UTF-16 order differs from the collation's (Codex)
+          val visitedNow = cut.fold(visited)(first => visited.takeWhile(_ != first))
+          // one row locked per transaction, so in the page's own order: its cursor is the last thread finished
+          val pruned =
+            if policy.retention == RetentionPolicy.keepAll then
+              Right(RetentionSweep.Visited(visitedNow.size, 0, cutShort = cut.isDefined))
+            else
+              RetentionSweep.visit[RetentionSweep.PrunePlan](
+                visitedNow,
+                math.max(0L, deadline - System.nanoTime()).nanos,
+                s"PostgresCheckpointer(${config.schema})",
+                shut
+              ) { (threadId, floor) =>
+                if gone(threadId) then Right(RetentionSweep.Step.Done)
+                else
+                  writing("sweep") { c =>
+                    Right(
+                      lockRow(c, threadId)
+                        .fold[RetentionSweep.Step[RetentionSweep.PrunePlan]](RetentionSweep.Step.Done) { row =>
+                          val runs = protectedRuns.getOrElse(threadId, Set.empty)
+                          pruneStep(c, threadId, row, policy.retention, runs, floor, RetentionSweep.ChunkRows)
+                        }
+                    )
+                  }
+              }
+          pruned.map { v =>
+            val next =
+              if v.cutShort then v.cursor(visitedNow, policy.batchSize, after)
+              else if cut.isDefined then visitedNow.lastOption.orElse(after)
+              else v.cursor(page, policy.batchSize)
+            SweepPage(v.examined, gone.size, next)
+          }
         }
       }
     }
+
+  /** The most tombstones one reclaiming transaction locks and deletes (#3261). */
+  private val ReclaimChunk: Int = 50
 
   /** The key of the reclamation lock (see `Sql.lockReclamation`): one per schema. */
   private val reclamationLock = PostgresSchema.lockName(config.schema) + ":reclamation"
@@ -579,8 +782,13 @@ final class PostgresCheckpointer private (
       ChangeNotifier.readUntilWoken(threadId, waiter, timeout)(eventsAfter(threadId, afterSeq, limit))
     }
 
-  /** Whether this store's listening connection is up: for tests. */
-  private[postgres] def listening: Boolean = notifier.listening
+  /**
+   * Whether this store's listening connection is up (#3098): while it is, a commit or close through any store over the
+   * schema wakes this store's waits at once; while it is not - before the first wait, after the connection is lost,
+   * or for good over a `DataSource` whose connections are not PostgreSQL JDBC connections - they poll. For a health
+   * check or a gauge; the store logs each failure to listen at WARN.
+   */
+  def listening: Boolean = notifier.listening
 
   /** The listening connection's backend process id while it is up: for tests that kill it. */
   private[postgres] def listenerPid: Option[Int] = notifier.listenerPid
@@ -590,6 +798,14 @@ final class PostgresCheckpointer private (
 
   /** The channel this store's commits notify and its listener listens on. */
   private[postgres] def channel: String = notifier.channel
+
+  /** A waiter for the close of queue entry `entryId`, woken by [[notifyClosed]] in any store over the schema. */
+  private[postgres] def closeWaiter(entryId: org.llm4s.agent.service.EntryId): ChangeNotifier.Waiter =
+    notifier.register(entryId)
+
+  /** Tells every store listening on the schema's channel that entry `entryId` closed, when this transaction commits. */
+  private[postgres] def notifyClosed(c: Connection, entryId: org.llm4s.agent.service.EntryId): Unit =
+    query(c, ChangeNotifier.NotifySql, notifier.channel, ChangeNotifier.payload(entryId))(_ => ()): Unit
 
   /** Tells every store listening on the schema's channel that `threadId` changed, when this transaction commits. */
   private def notifyCommit(c: Connection, threadId: ThreadId): Unit =
@@ -655,7 +871,113 @@ final class PostgresCheckpointer private (
     threadId: ThreadId,
     token: FencingToken,
     fence: Option[(ThreadId, FencingToken)]
-  ): Result[Unit] = writing("deleteThread") { c =>
+  ): Result[Unit] = writing("deleteThread")(c => deleting(c, threadId, token, fence))
+
+  // under the thread's lock a submission to the run queue also takes: an entry is enqueued before this, or after the
+  // delete (#3260)
+  override def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
+    writing("deleteThread") { c =>
+      query(
+        c,
+        "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+        s"llm4s.agent.queue:${t.quotedSchema}:thread:${threadId.value}"
+      )(_ => ()): Unit
+      val queued =
+        query(c, s"SELECT 1 FROM ${t.queueEntries} WHERE thread_id = ? AND state = 'open' LIMIT 1", threadId.value)(_ =>
+          ()
+        ).nonEmpty
+      if queued then Right(false) else deleting(c, threadId, token, None).map(_ => true)
+    }
+
+  override def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
+    reading("effectRecords") { c =>
+      Right(
+        query(c, s"SELECT record_json FROM ${t.effects} WHERE thread_id = ? ORDER BY effect_key", threadId.value)(
+          _.getString(1)
+        )
+      )
+    }.flatMap { rows =>
+      sequence(rows.map { json =>
+        decoding("effectRecords", "effect record")(ujson.read(json)).flatMap { parsed =>
+          EffectRecord.fromJson(parsed).left.map(e => undecodable("effectRecords", "effect record", e.message, None))
+        }
+      })
+    }
+
+  /** In one transaction, under the thread's row lock and fenced by its claim: only the JSON of rows still stored changes (#3242). */
+  override def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
+    writing("rewrite") { c =>
+      val current = lockRow(c, threadId)
+      val misfit =
+        if !current.flatMap(_.claim).exists(_.token == token.value) then Some(stale(threadId, current, token))
+        else if rewrite.pendingWrites.isEmpty then None
+        else
+          val stored = query(c, Sql.pendingWrites(t), threadId.value)(_.getString(1))
+          decoding("rewrite", "pending write")(stored.map(upickle.default.read[PendingWrite](_))) match
+            case Left(error)   => Some(error)
+            case Right(writes) => rewrite.misfits(threadId, writes)
+      misfit.toLeft(()).map { _ =>
+        val latestId = current.flatMap(_.checkpointId)
+        rewrite.checkpoints.foreach { checkpoint =>
+          val json = ujson.write(Checkpoint.toJson(checkpoint), escapeUnicode = true)
+          update(
+            c,
+            s"UPDATE ${t.history} SET checkpoint_json = ? WHERE thread_id = ? AND checkpoint_id = ?",
+            json,
+            threadId.value,
+            checkpoint.id
+          )
+          if latestId.contains(checkpoint.id) then
+            update(
+              c,
+              s"UPDATE ${t.threads} SET checkpoint_json = ? WHERE thread_id = ? AND checkpoint_id = ?",
+              json,
+              threadId.value,
+              checkpoint.id
+            )
+        }
+        rewrite.pendingWrites.foreach { writes =>
+          val positions =
+            query(c, s"SELECT position FROM ${t.pendingWrites} WHERE thread_id = ? ORDER BY position", threadId.value)(
+              _.getLong(1)
+            )
+          positions.zip(writes).foreach { (position, write) =>
+            update(
+              c,
+              s"UPDATE ${t.pendingWrites} SET write_json = ? WHERE thread_id = ? AND position = ?",
+              upickle.default.write(write, escapeUnicode = true),
+              threadId.value,
+              position
+            )
+          }
+        }
+        rewrite.effects.foreach { record =>
+          update(
+            c,
+            s"UPDATE ${t.effects} SET record_json = ? WHERE thread_id = ? AND effect_key = ?",
+            ujson.write(EffectRecord.toJson(record), escapeUnicode = true),
+            threadId.value,
+            record.key.value
+          )
+        }
+        rewrite.events.foreach { record =>
+          update(
+            c,
+            s"UPDATE ${t.events} SET record_json = ? WHERE thread_id = ? AND seq = ?",
+            upickle.default.write(record, escapeUnicode = true),
+            threadId.value,
+            record.seq
+          )
+        }
+      }
+    }
+
+  private def deleting(
+    c: Connection,
+    threadId: ThreadId,
+    token: FencingToken,
+    fence: Option[(ThreadId, FencingToken)]
+  ): Result[Unit] =
     val rows    = lockRows(c, threadId +: fence.map(_._1).toVector)
     val current = rows.get(threadId)
     val refused = Option
@@ -681,7 +1003,6 @@ final class PostgresCheckpointer private (
         // a reader waiting inside the deleted log is told at once
         notifyCommit(c, threadId)
         Right(())
-  }
 
   /**
    * Closes the store, and its pool if it owns one. Later calls return a `ProcessingError`; closing again does nothing.
@@ -703,7 +1024,15 @@ final class PostgresCheckpointer private (
 
   /** `body` in one read-committed transaction that locks the rows it writes; see [[call]]. */
   private[postgres] def writing[A](operation: String)(body: Connection => Result[A]): Result[A] =
-    call(operation, transactionSetting)(body)
+    call(operation, writeSetting)(body)
+
+  /**
+   * `body` - opening the store: reading and migrating its schema - in one transaction bounded by `migrationTimeout`
+   * rather than `callTimeout` (#3089), on the server (its statement and lock timeouts, so the wait for another
+   * instance's migration too) and the client (the watch, and the connection's network timeout).
+   */
+  private[postgres] def migrating[A](body: Connection => Result[A]): Result[A] =
+    call("open", settings(config.migrationTimeout), config.migrationTimeout, migration = true)(body)
 
   /** `body` in one repeatable-read, read-only transaction, so what it reads is one snapshot; see [[call]]. */
   private[postgres] def reading[A](operation: String)(body: Connection => Result[A]): Result[A] =
@@ -716,45 +1045,90 @@ final class PostgresCheckpointer private (
    * than returned to the pool, so a socket an interrupt closed, or a cancel that may still be in flight, never reaches
    * another call.
    */
-  private def call[A](operation: String, begin: String)(body: Connection => Result[A]): Result[A] =
-    if shut then Left(failure(operation, "the store is closed", None))
+  private def call[A](
+    operation: String,
+    begin: String,
+    timeout: FiniteDuration = callTimeout,
+    migration: Boolean = false
+  )(body: Connection => Result[A]): Result[A] =
+    if shut then
+      Left(GraphError.StoreClosed(PostgresSchema.description(config.schema), s"postgres-checkpointer.$operation"))
     else
       // a flag set before the call decides nothing here: on a virtual thread it would close the socket
       val flagged = Thread.interrupted()
+      // set once the transaction's commit is sent: a failure from then on may have landed (#3262)
+      var committing = false
       val result = Try(dataSource.getConnection()).toEither.left
-        .map(e => failure(operation, describe(e), Some(e)))
+        .map(e => unavailable(operation, describe(e)))
         .flatMap { c =>
-          val watch = Watch.arm(c, callTimeout)
+          val watch = Watch.arm(c, timeout)
+          // a migration's statements may outlast the pool's socket timeout: its connection waits as long as its bound
+          val network = Option.when(migration)(Try(c.getNetworkTimeout).toOption).flatten
+          if migration then
+            Try(
+              c.setNetworkTimeout(
+                DirectExecutor,
+                DurationRounding.ceilMillis(timeout * 2).min(Int.MaxValue.toLong).toInt
+              )
+            ): Unit
           val outcome = Try {
             c.setAutoCommit(false)
             Using.resource(RollbackUnlessCommitted(c)) { guard =>
               execute(c, begin)
               val result = body(c)
               if result.isRight then
+                committing = true
                 c.commit()
                 guard.committed = true
               result
             }
           }
-          val aborted = !watch.disarm()
+          val aborted  = !watch.disarm()
+          val restored = network.forall(ms => Try(c.setNetworkTimeout(DirectExecutor, ms)).isSuccess)
           // back to the pool only as it came, after a call that went well; anything else is discarded, so a connection
           // whose reset or close fails is never left checked out
           val returned =
-            !aborted && outcome.isSuccess && Try(c.setAutoCommit(true)).isSuccess && Try(c.close()).isSuccess
+            !aborted && restored && outcome.isSuccess && Try(c.setAutoCommit(true)).isSuccess && Try(
+              c.close()
+            ).isSuccess
           if !returned then discard(c)
           outcome.toEither.left.map { e =>
-            if aborted then failure(operation, timedOut(callTimeout), Some(e))
+            // a write that failed while its commit was in flight may have landed: its outcome is unknown (#3262)
+            if committing && !migration && !begin.contains("READ ONLY") then
+              GraphError.CommitOutcomeUnknown(
+                PostgresSchema.description(config.schema),
+                s"postgres-checkpointer.$operation",
+                if aborted then timedOut(timeout) else describe(e)
+              )
+            else if aborted || transientState(e) then
+              unavailable(operation, if aborted then timedOut(timeout) else describe(e))
+            else if e.isInstanceOf[UnstorableText] then
+              val unstorable = e.asInstanceOf[UnstorableText]
+              ValidationError(
+                s"postgres-checkpointer.$operation",
+                s"parameter ${unstorable.index} ${unstorable.problem}"
+              )
+            else if newerSchema(e).isDefined then
+              GraphError.UnsupportedStoreSchema(
+                PostgresSchema.description(config.schema),
+                newerSchema(e).get,
+                PostgresSchema.Current
+              )
             else failure(operation, describe(e), Some(e))
           }.flatten
         }
       val interrupted = Thread.currentThread().isInterrupted
       if flagged || interrupted then Thread.currentThread().interrupt()
-      // an interrupt that landed during the call is why it failed
+      // an interrupt that landed during the call is why it failed: a failure of the call itself - however it was
+      // classified, a broken socket's StoreUnavailable included - is the caller's cancel (Codex, #3264), but a write
+      // whose commit was in flight may still have landed, and a refusal the store decided (a stale claim, say) stands
       if interrupted && !flagged then
         result.left.map {
-          case cancelled: CancelledError => cancelled
-          case failed: ProcessingError   => CancelledError(s"postgres-checkpointer.$operation", failed.cause)
-          case other                     => other
+          case cancelled: CancelledError                => cancelled
+          case unknown: GraphError.CommitOutcomeUnknown => unknown
+          case failed: ProcessingError        => CancelledError(s"postgres-checkpointer.$operation", failed.cause)
+          case _: GraphError.StoreUnavailable => CancelledError(s"postgres-checkpointer.$operation", None)
+          case other                          => other
         }
       else result
 
@@ -823,9 +1197,6 @@ final class PostgresCheckpointer private (
       threadId.value
     )
 
-  /** Removes the thread's row once it holds nothing a new thread of its id would not: as `InMemoryCheckpointer`. */
-  private def dropIfEmpty(c: Connection, threadId: ThreadId): Unit = update(c, Sql.dropIfEmpty(t), threadId.value)
-
   private def positionOf(c: Connection, threadId: ThreadId, id: String): Option[Long] =
     query(c, Sql.positionById(t), threadId.value, id)(_.getLong(1)).headOption
 
@@ -837,7 +1208,13 @@ final class PostgresCheckpointer private (
       val first = query(c, Sql.nextWritePosition(t), threadId.value)(_.getLong(1)).head
       Using.resource(c.prepareStatement(Sql.insertWrite(t))) { insert =>
         writes.zipWithIndex.foreach { (write, i) =>
-          bind(insert, threadId.value, first + i, write.checkpointId, upickle.default.write(write))
+          bind(
+            insert,
+            threadId.value,
+            first + i,
+            write.checkpointId,
+            upickle.default.write(write, escapeUnicode = true)
+          )
           insert.addBatch()
         }
         insert.executeBatch(): Unit
@@ -950,7 +1327,7 @@ object PostgresCheckpointer:
     clockSql: String
   ): Result[PostgresCheckpointer] =
     val store    = new PostgresCheckpointer(dataSource, ownsDataSource, config, clockSql)
-    val migrated = store.writing("open")(c => PostgresSchema.migrate(c, config.schema))
+    val migrated = store.migrating(c => PostgresSchema.migrate(c, config.schema))
     migrated match
       case Right(_) => Right(store)
       case Left(error) =>
@@ -1002,6 +1379,14 @@ object PostgresCheckpointer:
    * tenant, or empty for none, so that no tenant is NULL in the indexes - PostgreSQL orders an index scan by the
    * columns after one compared by equality, but not after one tested with `IS NULL`.
    */
+  /** The earliest and latest instants a `timestamptz` holds, well inside its range: what a bound is clamped to. */
+  private val EarliestBound: Instant = java.time.LocalDate.of(-4712, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant
+  private val LatestBound: Instant   = java.time.LocalDate.of(294275, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant
+
+  /** `at`, clamped to what a `timestamptz` holds (#3264): for a query's bound, never a stored time. */
+  private[postgres] def clamped(at: Instant): Instant =
+    if at.isBefore(EarliestBound) then EarliestBound else if at.isAfter(LatestBound) then LatestBound else at
+
   private[postgres] def tenantKey(tenantId: Option[TenantId]): String = tenantId.fold("")(t => "=" + t.value)
 
   /** The statement and parameters of a page of `query`, its claims judged at `now`, the database's clock. */
@@ -1010,10 +1395,12 @@ object PostgresCheckpointer:
     query: ThreadQuery,
     now: Instant
   ): (String, Vector[Any]) =
-    registryStatement(t, query.tenantId, newestFirst = true, query.after, query.limit, now) { where =>
+    registryStatement(t, query.tenantId, newestFirst = !query.oldestFirst, query.after, query.limit, now) { where =>
       query.status.foreach(statusFilter(where, _, now))
       query.agent.foreach(agent => where.add("graph_id = ?", agent))
-      query.updatedSince.foreach(since => where.add("updated_at >= ?", since))
+      // an instant past what a timestamptz holds (Instant.MIN or MAX) is clamped, never thrown (#3264)
+      query.updatedSince.foreach(since => where.add("updated_at >= ?", PostgresCheckpointer.clamped(since)))
+      query.updatedBefore.foreach(before => where.add("updated_at < ?", PostgresCheckpointer.clamped(before)))
       // containment, through the GIN index on the metadata
       if !query.metadata.isEmpty then where.add("metadata @> CAST(? AS jsonb)", ujson.write(query.metadata.toJson))
     }
@@ -1128,10 +1515,31 @@ object PostgresCheckpointer:
       cause
     )
 
-  private def undecodable(operation: String, what: String, problem: String, cause: Option[Throwable])(using
-    ErrorContext
-  ): LLMError =
-    failure(operation, s"a stored $what does not decode: $problem", cause)
+  private def undecodable(
+    operation: String,
+    what: String,
+    problem: String,
+    @scala.annotation.unused cause: Option[Throwable]
+  )(using context: ErrorContext): LLMError =
+    // a row that does not decode is not a failure to retry (#3264)
+    GraphError.StoreCorrupt(
+      PostgresSchema.description(context.schema),
+      s"postgres-checkpointer.$operation",
+      what,
+      problem
+    )
+
+  /** A call that could not be answered now, changing nothing (#3264): the database unreachable, or a bound reached. */
+  private def unavailable(operation: String, detail: String)(using context: ErrorContext): LLMError =
+    GraphError.StoreUnavailable(PostgresSchema.description(context.schema), s"postgres-checkpointer.$operation", detail)
+
+  /**
+   * Whether `e` is a failure the database reports as passing: a timeout it enforced (57014, 55P03, 25P03), a lost or
+   * refused connection (class 08), or a server shutting down (57P01-57P03) - the call changed nothing.
+   */
+  private def transientState(e: Throwable): Boolean = sqlState(e).exists { state =>
+    state.startsWith("08") || Set("57014", "55P03", "25P03", "57P01", "57P02", "57P03")(state)
+  }
 
   private[postgres] def decoding[A](operation: String, what: String)(body: => A)(using ErrorContext): Result[A] =
     Try(body).toEither.left.map(e =>
@@ -1166,6 +1574,37 @@ object PostgresCheckpointer:
     Vector("statement_timeout", "lock_timeout", "idle_in_transaction_session_timeout")
       .map(name => s"SET LOCAL $name = $millis")
       .mkString("; ")
+
+  /** A bound text this store refuses to send, and why (#3097): see `StorableText`. */
+  final private[postgres] case class UnstorableText(index: Int, problem: String)
+      extends RuntimeException(s"parameter $index $problem", null, false, false)
+
+  /** The SQLSTATE [[schemaGuard]] raises for a schema newer than this build's. */
+  private[postgres] val NewerSchemaState: String = "LL4S1"
+
+  /**
+   * A statement that fails with [[NewerSchemaState]], naming the version, when the schema of `t` is newer than this
+   * build's: a single-row read of the version table, run as a write's transaction begins (#3090). It first takes the
+   * schema's advisory lock shared, held to the write's end: a migration holds it exclusively, so a write never reads
+   * the version while a migration is in flight and then writes after it commits.
+   */
+  private[postgres] def schemaGuard(t: PostgresSchema.Tables): String =
+    s"""DO $$llm4s$$ DECLARE found integer; BEGIN
+       |  PERFORM pg_advisory_xact_lock_shared(hashtextextended('${PostgresSchema.lockName(t.schema)}', 0));
+       |  SELECT COALESCE(MAX(version), 0) INTO found FROM ${t.version};
+       |  IF found > ${PostgresSchema.Current} THEN
+       |    RAISE EXCEPTION 'llm4s checkpoint schema version %', found USING ERRCODE = '$NewerSchemaState';
+       |  END IF;
+       |END $$llm4s$$""".stripMargin
+
+  /** The newer schema version [[schemaGuard]] found, if `e` (or a cause) is its failure. */
+  private[postgres] def newerSchema(e: Throwable): Option[Int] =
+    Iterator
+      .iterate(e)(_.getCause)
+      .takeWhile(_ != null)
+      .take(8)
+      .collectFirst { case sql: java.sql.SQLException if sql.getSQLState == NewerSchemaState => sql }
+      .flatMap(sql => "version (\\d+)".r.findFirstMatchIn(Option(sql.getMessage).getOrElse("")).map(_.group(1).toInt))
 
   /** The driver's socket timeout for an owned pool: whole seconds, past twice the call timeout. */
   private[postgres] def socketTimeoutSeconds(callTimeout: FiniteDuration): Long =
@@ -1228,12 +1667,16 @@ object PostgresCheckpointer:
     }
 
   private def bind1(statement: PreparedStatement, index: Int, value: Any): Unit = value match
-    case s: String   => statement.setString(index, s)
-    case l: Long     => statement.setLong(index, l)
-    case i: Int      => statement.setInt(index, i)
+    // text the server would refuse (NUL) or the driver would change (an unpaired surrogate) is never sent (#3097)
+    case s: String if StorableText.problem(s).isDefined => throw UnstorableText(index, StorableText.problem(s).get)
+    case s: String                                      => statement.setString(index, s)
+    case l: Long                                        => statement.setLong(index, l)
+    case i: Int                                         => statement.setInt(index, i)
     case at: Instant => statement.setObject(index, OffsetDateTime.ofInstant(at, ZoneOffset.UTC))
     case a: Array[String] =>
       statement.setArray(index, statement.getConnection.createArrayOf("text", a.map(s => s: AnyRef)))
+    case a: Array[java.lang.Long] =>
+      statement.setArray(index, statement.getConnection.createArrayOf("bigint", a.map(l => l: AnyRef)))
     case other => statement.setObject(index, other)
 
   private[postgres] def update(c: Connection, sql: String, params: Any*): Unit = updated(c, sql, params*): Unit

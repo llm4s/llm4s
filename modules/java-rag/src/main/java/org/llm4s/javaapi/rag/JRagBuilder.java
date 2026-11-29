@@ -31,7 +31,7 @@ import org.llm4s.rag.QuestionCondenser;
 public final class JRagBuilder {
 
   static final JRagBuilder EMPTY =
-      new JRagBuilder(null, null, JRagStore.inMemory(), null, null, null, null, null, null);
+      new JRagBuilder(null, null, JRagStore.inMemory(), null, null, null, null, null, null, null, null, null);
 
   private final JEmbeddingClient embeddings;
   private final JLlmClient llm;
@@ -42,6 +42,9 @@ public final class JRagBuilder {
   private final String systemPrompt;
   private final JCompletionOptions completionOptions;
   private final QuestionCondenser questionCondenser;
+  private final JRagChunking chunkingStrategy;
+  private final JRagFusion fusion;
+  private final JRagReranker reranker;
 
   private JRagBuilder(
       JEmbeddingClient embeddings,
@@ -52,7 +55,10 @@ public final class JRagBuilder {
       Integer topK,
       String systemPrompt,
       JCompletionOptions completionOptions,
-      QuestionCondenser questionCondenser) {
+      QuestionCondenser questionCondenser,
+      JRagChunking chunkingStrategy,
+      JRagFusion fusion,
+      JRagReranker reranker) {
     this.embeddings = embeddings;
     this.llm = llm;
     this.store = store;
@@ -62,6 +68,9 @@ public final class JRagBuilder {
     this.systemPrompt = systemPrompt;
     this.completionOptions = completionOptions;
     this.questionCondenser = questionCondenser;
+    this.chunkingStrategy = chunkingStrategy;
+    this.fusion = fusion;
+    this.reranker = reranker;
   }
 
   /**
@@ -70,7 +79,18 @@ public final class JRagBuilder {
    */
   public JRagBuilder embeddings(JEmbeddingClient embeddings) {
     return new JRagBuilder(
-        embeddings, llm, store, chunkSize, chunkOverlap, topK, systemPrompt, completionOptions, questionCondenser);
+        embeddings,
+        llm,
+        store,
+        chunkSize,
+        chunkOverlap,
+        topK,
+        systemPrompt,
+        completionOptions,
+        questionCondenser,
+        chunkingStrategy,
+        fusion,
+        reranker);
   }
 
   /**
@@ -79,13 +99,35 @@ public final class JRagBuilder {
    */
   public JRagBuilder llm(JLlmClient llm) {
     return new JRagBuilder(
-        embeddings, llm, store, chunkSize, chunkOverlap, topK, systemPrompt, completionOptions, questionCondenser);
+        embeddings,
+        llm,
+        store,
+        chunkSize,
+        chunkOverlap,
+        topK,
+        systemPrompt,
+        completionOptions,
+        questionCondenser,
+        chunkingStrategy,
+        fusion,
+        reranker);
   }
 
   /** Where the chunks are kept: {@link JRag#inMemory()}, the default, or {@link JRag#sqlite(java.nio.file.Path)}. */
   public JRagBuilder store(JRagStore store) {
     return new JRagBuilder(
-        embeddings, llm, store, chunkSize, chunkOverlap, topK, systemPrompt, completionOptions, questionCondenser);
+        embeddings,
+        llm,
+        store,
+        chunkSize,
+        chunkOverlap,
+        topK,
+        systemPrompt,
+        completionOptions,
+        questionCondenser,
+        chunkingStrategy,
+        fusion,
+        reranker);
   }
 
   /**
@@ -95,13 +137,98 @@ public final class JRagBuilder {
    */
   public JRagBuilder chunking(int size, int overlap) {
     return new JRagBuilder(
-        embeddings, llm, store, size, overlap, topK, systemPrompt, completionOptions, questionCondenser);
+        embeddings,
+        llm,
+        store,
+        size,
+        overlap,
+        topK,
+        systemPrompt,
+        completionOptions,
+        questionCondenser,
+        JRagChunking.SENTENCE,
+        fusion,
+        reranker);
+  }
+
+  /**
+   * How documents are split (#3021): by {@code strategy}, in chunks of about {@code size} characters, at least 1,
+   * each repeating the last {@code overlap} characters of the one before, at least 0 and less than {@code size}.
+   * {@code chunking(size, overlap)} is {@code chunking(JRagChunking.SENTENCE, size, overlap)}. A {@code null}
+   * strategy makes {@link #build()} a failed result of kind {@code VALIDATION}.
+   */
+  public JRagBuilder chunking(JRagChunking strategy, int size, int overlap) {
+    return new JRagBuilder(
+        embeddings,
+        llm,
+        store,
+        size,
+        overlap,
+        topK,
+        systemPrompt,
+        completionOptions,
+        questionCondenser,
+        strategy,
+        fusion,
+        reranker);
+  }
+
+  /**
+   * How a question's chunks are searched for (#3021): {@link JRagFusion#rrf()}, the default, fuses the vector and the
+   * keyword search by rank; {@link JRagFusion#weighted(double, double)} by score; {@link JRagFusion#vectorOnly()} and
+   * {@link JRagFusion#keywordOnly()} run one search. {@code null} for the default.
+   */
+  public JRagBuilder fusion(JRagFusion fusion) {
+    return new JRagBuilder(
+        embeddings,
+        llm,
+        store,
+        chunkSize,
+        chunkOverlap,
+        topK,
+        systemPrompt,
+        completionOptions,
+        questionCondenser,
+        chunkingStrategy,
+        fusion,
+        reranker);
+  }
+
+  /**
+   * Reorder the chunks a search found before answering from them (#3021): {@link JRagReranker#llm()} with the chat
+   * client, or {@link JRagReranker#cohere()}. {@code null} or {@link JRagReranker#none()} for none, the default.
+   */
+  public JRagBuilder reranker(JRagReranker reranker) {
+    return new JRagBuilder(
+        embeddings,
+        llm,
+        store,
+        chunkSize,
+        chunkOverlap,
+        topK,
+        systemPrompt,
+        completionOptions,
+        questionCondenser,
+        chunkingStrategy,
+        fusion,
+        reranker);
   }
 
   /** How many chunks a search returns, and a question is answered from, at least 1. The default is 5. */
   public JRagBuilder topK(int topK) {
     return new JRagBuilder(
-        embeddings, llm, store, chunkSize, chunkOverlap, topK, systemPrompt, completionOptions, questionCondenser);
+        embeddings,
+        llm,
+        store,
+        chunkSize,
+        chunkOverlap,
+        topK,
+        systemPrompt,
+        completionOptions,
+        questionCondenser,
+        chunkingStrategy,
+        fusion,
+        reranker);
   }
 
   /**
@@ -110,7 +237,18 @@ public final class JRagBuilder {
    */
   public JRagBuilder systemPrompt(String systemPrompt) {
     return new JRagBuilder(
-        embeddings, llm, store, chunkSize, chunkOverlap, topK, systemPrompt, completionOptions, questionCondenser);
+        embeddings,
+        llm,
+        store,
+        chunkSize,
+        chunkOverlap,
+        topK,
+        systemPrompt,
+        completionOptions,
+        questionCondenser,
+        chunkingStrategy,
+        fusion,
+        reranker);
   }
 
   /**
@@ -123,7 +261,18 @@ public final class JRagBuilder {
    */
   public JRagBuilder completionOptions(JCompletionOptions completionOptions) {
     return new JRagBuilder(
-        embeddings, llm, store, chunkSize, chunkOverlap, topK, systemPrompt, completionOptions, questionCondenser);
+        embeddings,
+        llm,
+        store,
+        chunkSize,
+        chunkOverlap,
+        topK,
+        systemPrompt,
+        completionOptions,
+        questionCondenser,
+        chunkingStrategy,
+        fusion,
+        reranker);
   }
 
   /**
@@ -155,7 +304,18 @@ public final class JRagBuilder {
 
   private JRagBuilder withCondenser(QuestionCondenser condenser) {
     return new JRagBuilder(
-        embeddings, llm, store, chunkSize, chunkOverlap, topK, systemPrompt, completionOptions, condenser);
+        embeddings,
+        llm,
+        store,
+        chunkSize,
+        chunkOverlap,
+        topK,
+        systemPrompt,
+        completionOptions,
+        condenser,
+        chunkingStrategy,
+        fusion,
+        reranker);
   }
 
   /**
@@ -165,7 +325,18 @@ public final class JRagBuilder {
    */
   public LlmResult<JRag> build() {
     return RagBuilds.build(
-        embeddings, llm, store, chunkSize, chunkOverlap, topK, systemPrompt, completionOptions, questionCondenser);
+        embeddings,
+        llm,
+        store,
+        chunkingStrategy,
+        chunkSize,
+        chunkOverlap,
+        topK,
+        systemPrompt,
+        completionOptions,
+        questionCondenser,
+        fusion,
+        reranker);
   }
 
   /** The fields set so far. */
@@ -178,7 +349,7 @@ public final class JRagBuilder {
         + ", store="
         + store
         + ", chunking="
-        + (chunkSize == null ? "default" : chunkSize + "/" + chunkOverlap)
+        + (chunkSize == null ? "default" : chunkingStrategy + " " + chunkSize + "/" + chunkOverlap)
         + ", topK="
         + (topK == null ? "default" : topK)
         + ", systemPrompt="
@@ -187,6 +358,10 @@ public final class JRagBuilder {
         + (completionOptions == null ? "default" : completionOptions)
         + ", questionCondenser="
         + (questionCondenser == null ? "none" : "set")
+        + ", fusion="
+        + (fusion == null ? "default" : fusion)
+        + ", reranker="
+        + (reranker == null ? "none" : reranker)
         + ")";
   }
 }

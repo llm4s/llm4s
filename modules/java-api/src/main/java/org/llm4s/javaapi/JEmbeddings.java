@@ -3,6 +3,7 @@ package org.llm4s.javaapi;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * The vectors one {@code JEmbeddingClient.embed} call returned, one per text and in the order of the texts,
@@ -24,12 +25,19 @@ public final class JEmbeddings {
   private final String model;
   private final int dimensions;
   private final float[][] held;
+  private final JTokenUsage usage;
 
   /** {@code vectors} are the package's own, never handed out uncopied. */
   JEmbeddings(String model, int dimensions, float[][] vectors) {
+    this(model, dimensions, vectors, null);
+  }
+
+  /** {@code usage} is {@code null} when the provider reported none. */
+  JEmbeddings(String model, int dimensions, float[][] vectors, JTokenUsage usage) {
     this.model = model;
     this.dimensions = dimensions;
     this.held = vectors;
+    this.usage = usage;
   }
 
   /** The embedding model, as the provider named it in its reply, or as configured when it did not say. */
@@ -43,6 +51,15 @@ public final class JEmbeddings {
    */
   public int dimensions() {
     return dimensions;
+  }
+
+  /**
+   * The tokens the provider reported this call used, as {@code promptTokens()} and {@code totalTokens()} (an
+   * embedding has no completion tokens); empty when it reported none, and for an empty batch, which calls no
+   * provider (#3021). Not part of {@link #equals(Object)}: two calls that returned the same vectors are equal.
+   */
+  public Optional<JTokenUsage> usage() {
+    return Optional.ofNullable(usage);
   }
 
   /**

@@ -191,9 +191,10 @@ class CommandConfinementExecuteSpec extends AnyFlatSpec with TestTimeLimit with 
       "public class T { public static void main(String[] a) throws Exception { " +
         "java.io.File f = java.io.File.createTempFile(\"llm4s\", \".tmp\"); System.out.print(f); f.delete(); } }"
     )
-    // java is never an extra command (it runs any code); the config names it here only to have a JVM to run
+    // java runs any code, so it is on the denylist: the config opts in to it (#3064) only to have a JVM to run
     val config = WorkspaceSandboxConfig.Permissive.copy(
-      allowedCommands = WorkspaceSandboxConfig.Permissive.allowedCommands + "java"
+      allowedCommands = WorkspaceSandboxConfig.Permissive.allowedCommands + "java",
+      trustedLaunchers = Set("java")
     )
     outcome(workspace(dir, config, confiner), "java T.java")
   }

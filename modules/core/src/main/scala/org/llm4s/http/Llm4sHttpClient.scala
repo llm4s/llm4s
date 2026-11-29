@@ -213,12 +213,27 @@ object HttpResponse:
       if response.statusCode >= 200 && response.statusCode < 300 then Right(response)
       else Left(HttpResponse.serviceError(response, provider, Redaction.safeBody(response.body)))
 
+    /**
+     * The response with its body parsed as JSON, keeping the status code and headers. The status is not checked:
+     * a non-2xx body is parsed too, so call `ensureSuccess` first when only a success should be read.
+     *
+     * @param fieldName the `field` of the `ValidationError` returned when the body is not valid JSON
+     */
     def toJson(fieldName: String = "responseBody"): Result[JsonHttpResponse] =
       Try(ujson.read(response.body)).toResult.left
         .map(err => ValidationError(fieldName, s"Failed to parse JSON response: ${err.message}"))
         .map(json => JsonHttpResponse(response.statusCode, json, response.headers))
 
   extension [A](result: Result[A])
+    /**
+     * Adds context to a `ServiceError`: a `Left(ServiceError)` becomes a `ServiceError` for `provider` with the
+     * same status, request id and `Retry-After` delay, and the message
+     * `Service error from <provider>: <message>: <original message> (HTTP <status>)`.
+     * Any other error, and a `Right`, pass through unchanged.
+     *
+     * @param provider the provider the new error names
+     * @param message  the context put before the original error's message
+     */
     def mapServiceError(
       provider: ProviderId,
       message: String
@@ -761,7 +776,18 @@ trait Llm4sHttpClient extends AutoCloseable {
       HttpResponse(raw.statusCode, new String(raw.body, HttpFailures.charsetOf(raw.headers)), raw.headers)
     }
 
-  /** GET `url` with `params` appended as its query. */
+  /**
+   * Sends a GET to `url`, with `params` URL-encoded and appended as its query: after a `&` when `url`
+   * already has a query, else after a `?`.
+   *
+   * The response body is read as text, as [[sendText]] does. A non-2xx status is a `Right`;
+   * `HttpResponse.ensureSuccess` turns it into an error. Transport failures are the `Left`s described on the trait.
+   *
+   * @param url     absolute `http` or `https` URL
+   * @param headers request headers
+   * @param params  query parameters; empty sends `url` unchanged
+   * @param timeout both of the request's timeouts, 10 seconds by default (`HttpRequest.DefaultTimeout`)
+   */
   final def get(
     url: String,
     headers: Map[String, String] = Map.empty,
@@ -770,7 +796,17 @@ trait Llm4sHttpClient extends AutoCloseable {
   ): Result[HttpResponse] =
     sendText(HttpRequest(HttpMethod.Get, url, headers, params).withTimeout(timeout))
 
-  /** POST a text body. */
+  /**
+   * Sends a POST with `body` as text, encoded as UTF-8.
+   *
+   * The response body is read as text, as [[sendText]] does. A non-2xx status is a `Right`;
+   * `HttpResponse.ensureSuccess` turns it into an error. Transport failures are the `Left`s described on the trait.
+   *
+   * @param url     absolute `http` or `https` URL
+   * @param headers request headers
+   * @param body    the request body
+   * @param timeout both of the request's timeouts, 10 seconds by default (`HttpRequest.DefaultTimeout`)
+   */
   final def post(
     url: String,
     headers: Map[String, String] = Map.empty,
@@ -779,7 +815,17 @@ trait Llm4sHttpClient extends AutoCloseable {
   ): Result[HttpResponse] =
     sendText(HttpRequest(HttpMethod.Post, url, headers).withTextBody(body).withTimeout(timeout))
 
-  /** POST a body of bytes. */
+  /**
+   * Sends a POST with `data` as the body, byte for byte.
+   *
+   * The response body is read as text, as [[sendText]] does. A non-2xx status is a `Right`;
+   * `HttpResponse.ensureSuccess` turns it into an error. Transport failures are the `Left`s described on the trait.
+   *
+   * @param url     absolute `http` or `https` URL
+   * @param headers request headers
+   * @param data    the request body
+   * @param timeout both of the request's timeouts, 10 seconds by default (`HttpRequest.DefaultTimeout`)
+   */
   final def postBytes(
     url: String,
     headers: Map[String, String] = Map.empty,
@@ -788,7 +834,20 @@ trait Llm4sHttpClient extends AutoCloseable {
   ): Result[HttpResponse] =
     sendText(HttpRequest(HttpMethod.Post, url, headers).withBytesBody(data).withTimeout(timeout))
 
-  /** POST `parts` as `multipart/form-data`. */
+  /**
+   * Sends a POST with `parts` as a `multipart/form-data` body. A [[MultipartPart.TextField]] is sent as a
+   * form field, and a [[MultipartPart.FilePart]] as a file with its filename and content type, its content read
+   * from its file or taken from its bytes. A file that cannot be read, or a part content type holding a line
+   * break, is a `Left(ValidationError)`, and nothing is sent.
+   *
+   * The response body is read as text, as [[sendText]] does. A non-2xx status is a `Right`;
+   * `HttpResponse.ensureSuccess` turns it into an error. Transport failures are the `Left`s described on the trait.
+   *
+   * @param url     absolute `http` or `https` URL
+   * @param headers request headers
+   * @param parts   the form fields and files, in order
+   * @param timeout both of the request's timeouts, 10 seconds by default (`HttpRequest.DefaultTimeout`)
+   */
   final def postMultipart(
     url: String,
     headers: Map[String, String] = Map.empty,
@@ -797,7 +856,17 @@ trait Llm4sHttpClient extends AutoCloseable {
   ): Result[HttpResponse] =
     sendText(HttpRequest(HttpMethod.Post, url, headers).withMultipartBody(parts).withTimeout(timeout))
 
-  /** PUT a text body. */
+  /**
+   * Sends a PUT with `body` as text, encoded as UTF-8.
+   *
+   * The response body is read as text, as [[sendText]] does. A non-2xx status is a `Right`;
+   * `HttpResponse.ensureSuccess` turns it into an error. Transport failures are the `Left`s described on the trait.
+   *
+   * @param url     absolute `http` or `https` URL
+   * @param headers request headers
+   * @param body    the request body
+   * @param timeout both of the request's timeouts, 10 seconds by default (`HttpRequest.DefaultTimeout`)
+   */
   final def put(
     url: String,
     headers: Map[String, String] = Map.empty,
@@ -806,7 +875,16 @@ trait Llm4sHttpClient extends AutoCloseable {
   ): Result[HttpResponse] =
     sendText(HttpRequest(HttpMethod.Put, url, headers).withTextBody(body).withTimeout(timeout))
 
-  /** DELETE `url`. */
+  /**
+   * Sends a DELETE to `url`, with no body.
+   *
+   * The response body is read as text, as [[sendText]] does. A non-2xx status is a `Right`;
+   * `HttpResponse.ensureSuccess` turns it into an error. Transport failures are the `Left`s described on the trait.
+   *
+   * @param url     absolute `http` or `https` URL
+   * @param headers request headers
+   * @param timeout both of the request's timeouts, 10 seconds by default (`HttpRequest.DefaultTimeout`)
+   */
   final def delete(
     url: String,
     headers: Map[String, String] = Map.empty,

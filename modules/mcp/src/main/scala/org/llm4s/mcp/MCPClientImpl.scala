@@ -15,16 +15,27 @@ import scala.util.{ Failure, Success, Try }
  *
  * == Transport auto-detection ==
  * For HTTP-based server configs (`StreamableHTTPTransport` or `SSETransport`),
- * this client first attempts to connect using the MCP 2025-06-18 Streamable HTTP
- * protocol.  If the server responds with HTTP 404 or 405, it automatically falls
- * back to the older 2024-11-05 HTTP+SSE protocol.  Stdio servers always use the
- * 2024-11-05 protocol.
+ * this client first attempts to connect using the Streamable HTTP transport. If the server
+ * refuses the `initialize` POST with a 4xx other than 401 or 403, it falls back to the
+ * 2024-11-05 HTTP+SSE transport (a `GET` of the same URL, which opens the event stream).
+ *
+ * == Handshake ==
+ * The client offers protocol version [[MCPClientImpl.LatestProtocolVersion]] on every transport, accepts
+ * any of [[MCPClientImpl.SupportedProtocolVersions]] in reply, and sends the agreed version on every
+ * later HTTP request (`MCP-Protocol-Version`). It declares no client capabilities. A request the server
+ * sends it is answered: `ping` with an empty result, anything else with method-not-found (-32601).
  *
  * == Failures in `getTools` ==
  * `getTools()` returns a `Left` for any failure during tool discovery (network error, JSON-RPC error,
  * unreadable listing, missing transport), so "the server has no tools" (`Right(Seq.empty)`) is distinct from
  * "the server could not be reached". An interrupted call returns `Left(CancelledError)` with the thread's
  * interrupt flag still set (design section 4.4).
+ *
+ * == Lost sessions ==
+ * When a Streamable HTTP or HTTP+SSE server answers 404 for the client's session (it expired, or the server
+ * restarted), or a stdio server's process has exited and been started again, the client runs the handshake again
+ * and retries the request once (#3072). Only those requests are retried: the server refused them or never
+ * received them, so none had run. A request that failed in any other way may have run and is never re-sent.
  *
  * == Thread safety ==
  * This class is not thread-safe. Concurrent calls to `initialize`, `getTools`,
@@ -38,64 +49,66 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
   private val requestId                                   = new AtomicLong(0)
   private var initialized                                 = false
   @volatile private var toolHints: Map[String, ToolHints] = Map.empty
-  private var protocolVersion                             = "2025-06-18" // Updated to latest version
+  private var negotiatedVersion: Option[String]           = None
+  private var serverCaps: Option[Value]                   = None
 
   logger.info(s"MCPClientImpl created for server: ${config.name}")
 
-  // Initialize transport with backward compatibility detection
-  private def initializeTransport(): Result[MCPTransportImpl] =
+  /**
+   * The transport and the server's reply to `initialize`: on the transport already open (a handshake run again after
+   * a lost session, #3072), or on a new one. An HTTP config tries Streamable HTTP first and falls back to HTTP+SSE
+   * when the server refuses the `initialize` POST with a 4xx (#3079).
+   */
+  private def connect(): Result[(MCPTransportImpl, JsonRpcResponse)] =
     transport match {
-      case Some(t) => Right(t)
+      case Some(t) =>
+        t.sendRequest(createInitializeRequest()) match {
+          case Right(response)                 => Right(t -> response)
+          case Left(cancelled: CancelledError) => Left(cancelled)
+          case Left(error)                     => Left(SimpleError(s"Initialize request failed: ${error.message}"))
+        }
       case None =>
         config.transport match {
-          case StreamableHTTPTransport(url, name) =>
-            tryHttpTransportWithFallback(url, name)
-          case SSETransport(url, name) =>
-            tryHttpTransportWithFallback(url, name)
-          case StdioTransport(command, name) =>
-            // Stdio transport uses 2024-11-05 protocol version
-            val stdioTransport = new StdioTransportImpl(command, name)
+          case http: StreamableHTTPTransport => tryHttpTransportWithFallback(http.url, http.name, http.http)
+          case http: SSETransport            => tryHttpTransportWithFallback(http.url, http.name, http.http)
+          case stdio: StdioTransport =>
+            val stdioTransport = StdioTransportImpl.of(stdio, config.timeout)
             transport = Some(stdioTransport)
-            protocolVersion = "2024-11-05"
-            Right(stdioTransport)
+            connect()
         }
     }
 
-  // Unified HTTP transport logic: try Streamable HTTP first, fallback to SSE
-  private def tryHttpTransportWithFallback(url: String, name: String): Result[MCPTransportImpl] = {
-    // Try new 2025-06-18 Streamable HTTP transport first
-    logger.info(s"Attempting to connect using Streamable HTTP transport (2025-06-18) to $url")
-    val newTransport = new StreamableHTTPTransportImpl(url, name, config.timeout)
+  // Unified HTTP transport logic: try Streamable HTTP first, fall back to HTTP+SSE
+  private def tryHttpTransportWithFallback(
+    url: String,
+    name: String,
+    http: MCPHttpOptions
+  ): Result[(MCPTransportImpl, JsonRpcResponse)] = {
+    logger.info(s"Attempting to connect using Streamable HTTP transport to $url")
+    val newTransport = new StreamableHTTPTransportImpl(url, name, config.timeout, http)
 
-    // Test with a simple capability check (not full initialization)
-    val capabilityRequest = createCapabilityCheckRequest("2025-06-18")
-    newTransport.sendRequest(capabilityRequest) match {
-      case Right(_) =>
-        logger.info(s"Successfully connected using Streamable HTTP transport (2025-06-18)")
+    newTransport.sendRequest(createInitializeRequest()) match {
+      case Right(response) =>
+        logger.info(s"Connected to ${config.name} using Streamable HTTP transport")
         transport = Some(newTransport)
-        protocolVersion = "2025-06-18"
-        isTransportInitialized = true // Mark as initialized during testing
-        Right(newTransport)
-      case Left(error) if MCPClientImpl.isUnsupportedTransport(error.message) =>
-        // Server doesn't support new transport, try fallback
-        logger.info(s"Server doesn't support Streamable HTTP, attempting fallback to HTTP+SSE (2024-11-05)")
+        Right(newTransport -> response)
+      case Left(refused: MCPHttpStatus) if MCPClientImpl.fallsBackToLegacy(refused.status) =>
+        // The specification's backwards-compatibility rule: a 4xx to the initialize POST means the server may
+        // speak only the 2024-11-05 HTTP+SSE transport.
+        logger.info(s"Server refused Streamable HTTP (HTTP ${refused.status}), attempting fallback to HTTP+SSE")
         newTransport.close()
 
-        // Try old transport
-        val oldTransport         = new SSETransportImpl(url, name, config.timeout)
-        val oldCapabilityRequest = createCapabilityCheckRequest("2024-11-05")
-        oldTransport.sendRequest(oldCapabilityRequest) match {
-          case Right(_) =>
-            logger.info(s"Successfully connected using HTTP+SSE transport (2024-11-05)")
+        val oldTransport = new SSETransportImpl(url, name, config.timeout, http)
+        oldTransport.sendRequest(createInitializeRequest()) match {
+          case Right(response) =>
+            logger.info(s"Connected to ${config.name} using HTTP+SSE transport (2024-11-05)")
             transport = Some(oldTransport)
-            protocolVersion = "2024-11-05"
-            isTransportInitialized = true // Mark as initialized during testing
-            Right(oldTransport)
+            Right(oldTransport -> response)
           case Left(cancelled: CancelledError) =>
             oldTransport.close()
             Left(cancelled)
           case Left(fallbackError) =>
-            logger.error(s"Both transport methods failed. New: ${error.message}, Old: ${fallbackError.message}")
+            logger.error(s"Both transport methods failed. New: ${refused.message}, Old: ${fallbackError.message}")
             oldTransport.close()
             Left(SimpleError(s"Failed to connect with both transports. Latest error: ${fallbackError.message}"))
         }
@@ -106,23 +119,20 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
     }
   }
 
-  // Create a simple capability check request (use initialize but mark as test)
-  private def createCapabilityCheckRequest(version: String): JsonRpcRequest =
-    createInitializeRequest(version)
-
-  private def createInitializeRequest(version: String): JsonRpcRequest =
+  /**
+   * The `initialize` request. It offers the latest version the client supports on every transport, and declares no
+   * client capability (#3079): the client implements neither `roots` nor `sampling`, and a server that acted on a
+   * declaration of them would wait for answers that never come. `tools` is a server capability, not a client one.
+   */
+  private def createInitializeRequest(): JsonRpcRequest =
     JsonRpcRequest(
-      jsonrpc = "2.0", // Explicitly set to ensure serialization
+      jsonrpc = "2.0",
       id = generateId(),
       method = "initialize",
       params = Some(
         ujson.Obj(
-          "protocolVersion" -> ujson.Str(version),
-          "capabilities" -> ujson.Obj(
-            "tools"    -> ujson.Obj(),
-            "roots"    -> ujson.Obj("listChanged" -> ujson.Bool(false)),
-            "sampling" -> ujson.Obj()
-          ),
+          "protocolVersion" -> ujson.Str(MCPClientImpl.LatestProtocolVersion),
+          "capabilities"    -> ujson.Obj(),
           "clientInfo" -> ujson.Obj(
             "name"    -> ujson.Str("llm4s-mcp"),
             "version" -> ujson.Str("1.0.0")
@@ -131,89 +141,74 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
       )
     )
 
-  // Performs MCP protocol handshake with the server
+  /**
+   * Performs the MCP handshake: `initialize`, whose result is kept (#3079) - the server's protocol version must be one
+   * the client supports, and is then sent on every request; its capabilities are recorded - and then the
+   * `notifications/initialized` notification. A version the client does not support ends the handshake and closes the
+   * transport, as the specification asks.
+   */
   override def initialize(): Result[Unit] =
-    if (initialized) {
-      Right(())
-    } else {
-      initializeTransport().flatMap { transportImpl =>
-        // Check if we already did initialization during transport testing
-        if (isTransportInitialized) {
-          // Send initialized notification to complete handshake (notifications have no ID)
-          val initializedNotification = JsonRpcNotification(
-            jsonrpc = "2.0",
-            method = "notifications/initialized",
-            params = Some(ujson.Obj())
-          )
-
-          transportImpl.sendNotification(initializedNotification) match {
-            case Right(_) =>
-              initialized = true
-              logger.info(s"Completed MCP client initialization for ${config.name} with existing connection")
-              Right(())
-            case Left(cancelled: CancelledError) => Left(cancelled)
-            case Left(notificationError) =>
-              logger.warn(
-                s"Failed to send initialized notification: ${notificationError.message}, but continuing anyway"
-              )
-              // Some servers might not require the initialized notification
-              initialized = true
-              Right(())
-          }
-        } else {
-          // Full initialization process
-          val initRequest = createInitializeRequest(protocolVersion)
-
-          transportImpl.sendRequest(initRequest) match {
-            case Right(response) =>
-              response.result match {
-                case Some(result) =>
-                  Try {
-                    val serverProtocolVersion = result("protocolVersion").str
-                    logger.info(s"Server supports protocol version: $serverProtocolVersion")
-
-                    // Validate protocol version compatibility
-                    if (serverProtocolVersion.startsWith("2024-") || serverProtocolVersion.startsWith("2025-")) {
-                      // Send initialized notification to complete the handshake (notifications have no ID)
-                      val initializedNotification = JsonRpcNotification(
-                        jsonrpc = "2.0",
-                        method = "notifications/initialized",
-                        params = Some(ujson.Obj())
-                      )
-
-                      transportImpl.sendNotification(initializedNotification) match {
-                        case Right(_) =>
-                          initialized = true
-                          logger.info(
-                            s"Successfully initialized MCP client for ${config.name} with protocol $serverProtocolVersion"
-                          )
-                          Right(())
-                        case Left(cancelled: CancelledError) => Left(cancelled)
-                        case Left(notificationError) =>
-                          logger.warn(
-                            s"Failed to send initialized notification: ${notificationError.message}, but continuing anyway"
-                          )
-                          // Some servers might not require the initialized notification
-                          initialized = true
-                          Right(())
-                      }
-                    } else {
-                      Left(SimpleError(s"Unsupported protocol version: $serverProtocolVersion"))
-                    }
-                  }.getOrElse(Left(SimpleError("Invalid initialization response format")))
-                case None =>
-                  Left(SimpleError("Initialize request failed: no result in response"))
-              }
-            case Left(cancelled: CancelledError) => Left(cancelled)
-            case Left(error) =>
-              Left(SimpleError(s"Initialize request failed: ${error.message}"))
-          }
+    if (initialized) Right(())
+    else
+      connect().flatMap { case (transportImpl, response) =>
+        for {
+          result  <- response.result.toRight(SimpleError("Initialize request failed: no result in response"))
+          version <- negotiate(result)
+          _ = transportImpl.useProtocolVersion(version)
+          _ <- notifyInitialized(transportImpl)
+        } yield {
+          negotiatedVersion = Some(version)
+          serverCaps = result.objOpt.flatMap(_.get("capabilities"))
+          initialized = true
+          logger.info(s"Initialized MCP client for ${config.name} with protocol $version")
         }
       }
+
+  private def negotiate(result: Value): Result[String] =
+    result.objOpt.flatMap(_.get("protocolVersion")).flatMap(_.strOpt) match {
+      case None => Left(SimpleError("Invalid initialization response format"))
+      case Some(version) if MCPClientImpl.SupportedProtocolVersions.contains(version) => Right(version)
+      case Some(version) =>
+        logger.error(s"MCP server ${config.name} answered with protocol $version, which this client does not support")
+        close()
+        Left(SimpleError(s"Unsupported protocol version: $version"))
     }
 
-  // Track if transport was initialized during testing
-  private var isTransportInitialized = false
+  private def notifyInitialized(transportImpl: MCPTransportImpl): Result[Unit] =
+    transportImpl.sendNotification(
+      JsonRpcNotification(jsonrpc = "2.0", method = "notifications/initialized", params = Some(ujson.Obj()))
+    ) match {
+      case Left(cancelled: CancelledError) => Left(cancelled)
+      case Left(notificationError)         =>
+        // Some servers might not require the initialized notification
+        logger.warn(s"Failed to send initialized notification: ${notificationError.message}, but continuing anyway")
+        Right(())
+      case Right(_) => Right(())
+    }
+
+  /** The protocol version the last handshake agreed, `None` before one has completed. */
+  private[mcp] def protocolVersion: Option[String] = negotiatedVersion
+
+  /** The `capabilities` the server declared in its reply to `initialize`, `None` before a handshake. */
+  private[mcp] def serverCapabilities: Option[Value] = serverCaps
+
+  /**
+   * Sends the request `newRequest` builds on `transportImpl`; when the server's session is gone (#3072), runs the
+   * handshake again on the same transport and sends a fresh request once more. Only an [[MCPSessionLost]] is
+   * retried: the server refused that request or never received it, so it did not run. Any other failure, which a
+   * request that may have run can end in, is returned as it is.
+   */
+  private def sendRecovering(
+    transportImpl: MCPTransportImpl,
+    newRequest: () => JsonRpcRequest
+  ): Result[JsonRpcResponse] =
+    transportImpl.sendRequest(newRequest()) match {
+      case Left(lost: MCPSessionLost) =>
+        logger.warn(s"MCP server ${config.name}: ${lost.message}; running the handshake again and retrying once")
+        initialized = false
+        initialize().flatMap(_ => transportImpl.sendRequest(newRequest()))
+      case other => other
+    }
 
   /**
    * Retrieves all tools advertised by the MCP server, converting them to
@@ -250,10 +245,8 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
 
   def trySendingRequest(transportImpl: MCPTransportImpl): Result[Seq[ToolFunction[_]]] = {
     val result = for {
-      request    <- MCPClientImpl.listRequest.copy(id = generateId()).asRight[LLMError]
-      response   <- transportImpl.sendRequest(request)
-      toolsValue <- response.result.toRight(SimpleError(s"No tools result from ${config.name}"): LLMError)
-      tools      <- parseTools(toolsValue)
+      entries <- listAllTools(transportImpl)
+      tools   <- parseTools(ujson.Obj("tools" -> ujson.Arr.from(entries)))
     } yield tools
 
     result.left.foreach {
@@ -263,6 +256,60 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
         toolHints = Map.empty
     }
     result
+  }
+
+  /**
+   * Every page of the server's `tools/list` (#3075): the request is sent again with each `nextCursor` until a page
+   * has none. A cursor seen before, or more than [[MCPClientImpl.MaxToolPages]] pages, ends the listing with the
+   * tools read so far and a warning: a server that pages for ever cannot hang discovery.
+   */
+  private def listAllTools(transportImpl: MCPTransportImpl): Result[Seq[Value]] = {
+    def page(cursor: Option[String]): Result[(Seq[Value], Option[String])] =
+      for {
+        response <- sendRecovering(
+          transportImpl,
+          () =>
+            MCPClientImpl.listRequest.copy(
+              id = generateId(),
+              params = cursor.map(c => ujson.Obj("cursor" -> ujson.Str(c)))
+            )
+        )
+        value <- response.result.toRight(SimpleError(s"No tools result from ${config.name}"): LLMError)
+        tools <- value.objOpt
+          .flatMap(_.get("tools"))
+          .flatMap(_.arrOpt)
+          .map(_.toSeq)
+          .toRight(SimpleError(s"Failed to parse tools from ${config.name}: no tools array"): LLMError)
+      } yield tools -> value.objOpt.flatMap(_.get("nextCursor")).flatMap(_.strOpt).filter(_.nonEmpty)
+
+    @scala.annotation.tailrec
+    def loop(cursor: Option[String], seen: Set[String], pages: Int, acc: Seq[Value]): Result[Seq[Value]] =
+      page(cursor) match {
+        case Left(error) => Left(error)
+        case Right((tools, next)) =>
+          val all = acc ++ tools
+          next match {
+            case None => Right(all)
+            case Some(c) if seen.contains(c) =>
+              logger.warn(
+                "MCP server {} repeated a tools/list cursor; keeping the {} tools listed",
+                config.name,
+                all.size
+              )
+              Right(all)
+            case Some(_) if pages + 1 >= MCPClientImpl.MaxToolPages =>
+              logger.warn(
+                "MCP server {} listed more than {} pages of tools; keeping the {} tools listed",
+                config.name,
+                MCPClientImpl.MaxToolPages,
+                all.size
+              )
+              Right(all)
+            case Some(c) => loop(Some(c), seen + c, pages + 1, all)
+          }
+      }
+
+    loop(None, Set.empty, 0, Seq.empty)
   }
 
   private def parseTools(value: Value): Result[Seq[ToolFunction[_]]] = {
@@ -304,6 +351,21 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
 
   override def getToolHints(): Map[String, ToolHints] = toolHints
 
+  /**
+   * Sends `ping` (#3080), running the handshake first if it has not run; a server that answers it with
+   * method-not-found is asked for its tools instead. A lost session is recovered as for any request.
+   */
+  override def ping(): Result[Unit] =
+    for {
+      _             <- initialize()
+      transportImpl <- transport.toRight(SimpleError(s"No transport available for ${config.name}"): LLMError)
+      _ <- sendRecovering(transportImpl, () => JsonRpcRequest("2.0", generateId(), "ping", Some(ujson.Obj()))) match {
+        case Left(error) if error.message.startsWith("JSON-RPC Error -32601") =>
+          sendRecovering(transportImpl, () => MCPClientImpl.listRequest.copy(id = generateId())).map(_ => ())
+        case other => other.map(_ => ())
+      }
+    } yield ()
+
   // Closes the transport connection and resets initialization state
   override def close(): Unit = {
     transport.foreach(_.close())
@@ -317,12 +379,18 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
 
   // Converts an MCP tool definition to llm4s ToolFunction format
   private def convertMCPToolToToolFunction(toolJson: Value): ToolFunction[Value] = {
-    val name        = toolJson("name").str
-    val description = toolJson("description").str
+    val name = toolJson("name").str
+    // `description` is optional in MCP (#3075): a tool without one keeps its title, or an empty description
+    def text(v: Option[Value]) = v.flatMap(_.strOpt).filter(_.nonEmpty)
+    val fields                 = toolJson.obj
+    val description = text(fields.get("description"))
+      .orElse(text(fields.get("title")))
+      .orElse(text(fields.get("annotations").flatMap(_.objOpt).flatMap(_.get("title"))))
+      .getOrElse("")
     val inputSchema = toolJson("inputSchema")
 
-    // Convert MCP input schema to our ObjectSchema format
-    val schema = convertMCPSchemaToObjectSchema(name, inputSchema)
+    // The server's schema, kept as it declared it as far as the model can carry it (#3076)
+    val schema = MCPInputSchema.toSchema(name, inputSchema)
 
     ToolFunction[Value](
       name = name,
@@ -332,90 +400,11 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
     )
   }
 
-  // Converts MCP JSON Schema to ObjectSchema format
-  private def convertMCPSchemaToObjectSchema(toolName: String, mcpSchema: Value): ObjectSchema[Value] = {
-    // MCP uses JSON Schema format for inputSchema
-    val properties = mcpSchema.obj.get("properties") match {
-      case Some(props) =>
-        props.obj.map { case (propName, propSchema) =>
-          PropertyDefinition(
-            name = propName,
-            schema = convertJsonSchemaToSchemaDefinition(propSchema),
-            required = mcpSchema.obj
-              .get("required")
-              .flatMap(_.arrOpt)
-              .exists(_.value.exists(_.strOpt.contains(propName)))
-          )
-        }.toSeq
-      case None => Seq.empty
-    }
-
-    ObjectSchema[Value](
-      description = s"Parameters for $toolName",
-      properties = properties,
-      additionalProperties = false
-    )
-  }
-
-  /**
-   * A property's JSON Schema as the schema model: an object with its own properties, an array with its items, an
-   * `anyOf` with its alternatives, and a type that also allows `null` as nullable. A schema the model has no case
-   * for (no `type`, a `$ref`, a `oneOf`) is kept as the JSON the server sent, so the model is told what the server
-   * expects and never that an object is a string.
-   */
-  private def convertJsonSchemaToSchemaDefinition(jsonSchema: Value): SchemaDefinition[_] =
-    jsonSchema.objOpt match {
-      case None => RawJsonSchema(ujson.Obj())
-      case Some(fields) =>
-        val description = fields.get("description").flatMap(_.strOpt).getOrElse("Parameter")
-        val anyOf       = fields.get("anyOf").flatMap(_.arrOpt).map(_.toList).filter(_.nonEmpty)
-        val types = fields.get("type") match {
-          case Some(ujson.Str(name))  => List(name)
-          case Some(ujson.Arr(names)) => names.toList.flatMap(_.strOpt)
-          case _                      => Nil
-        }
-        (anyOf, types.filterNot(_ == "null")) match {
-          case (Some(alternatives), _) =>
-            val converted = alternatives.map(convertJsonSchemaToSchemaDefinition)
-            AnyOfSchema[Value](description, converted.head, converted.tail: _*)
-          case (None, List(single)) =>
-            val typed = convertTypedSchema(single, description, fields, jsonSchema)
-            if (types.contains("null")) NullableSchema(typed) else typed
-          case _ => RawJsonSchema(ujson.Obj.from(fields))
-        }
-    }
-
-  private def convertTypedSchema(
-    schemaType: String,
-    description: String,
-    fields: scala.collection.Map[String, Value],
-    jsonSchema: Value
-  ): SchemaDefinition[_] =
-    schemaType match {
-      case "string" =>
-        val enumValues = fields.get("enum").flatMap(_.arrOpt).map(_.value.flatMap(_.strOpt).toSeq)
-        StringSchema(description, enumValues)
-      case "number"  => NumberSchema(description)
-      case "integer" => IntegerSchema(description)
-      case "boolean" => BooleanSchema(description)
-      case "array" =>
-        val itemSchema = fields
-          .get("items")
-          .map(convertJsonSchemaToSchemaDefinition)
-          .getOrElse(StringSchema("Array item"))
-        ArraySchema(fields.get("description").flatMap(_.strOpt).getOrElse("Array parameter"), itemSchema)
-      case "object" if fields.get("properties").exists(_.objOpt.isDefined) =>
-        val nested = convertMCPSchemaToObjectSchema(description, jsonSchema)
-        nested.withDescription(description)
-      // a free-form object (no declared properties), and any type this model does not know: as the server wrote it
-      case _ => RawJsonSchema(ujson.Obj.from(fields))
-    }
-
   // Creates tool execution handler that delegates to MCP server
   private def createMCPToolHandler(toolName: String): SafeParameterExtractor => Either[String, Value] = { params =>
     transport match {
       case Some(transportImpl) =>
-        val callRequest = JsonRpcRequest(
+        def callRequest() = JsonRpcRequest(
           jsonrpc = "2.0",
           id = generateId(),
           method = "tools/call", // method value for executing a specific tool
@@ -427,7 +416,7 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
           }
         )
 
-        transportImpl.sendRequest(callRequest) match {
+        sendRecovering(transportImpl, () => callRequest()) match {
           case Right(response) =>
             response.result match {
               case Some(result) =>
@@ -438,11 +427,13 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
                   // that returned the string "24" is not handed back as the number 24.
                   val structured = if (isToolError) None else result.objOpt.flatMap(_.get("structuredContent"))
                   // `content` is read only when it is needed: a result that is only `structuredContent` has none.
-                  def content = result("content").arr
+                  // A result with neither is malformed: `content` is required, so its absence is a parse failure.
+                  def content = result("content").arr.toSeq
                   if (structured.exists(_ != ujson.Null)) {
                     structured.getOrElse(ujson.Null)
                   } else if (content.nonEmpty) {
-                    ujson.Str(content(0)("text").str)
+                    // Every block, in order (#3074): text as it is, any other kind described, never a failure
+                    ujson.Str(MCPClientImpl.contentText(content))
                   } else if (isToolError) {
                     ujson.Str("server reported an error")
                   } else {
@@ -471,25 +462,63 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
 
 object MCPClientImpl {
 
-  /**
-   * What `StreamableHTTPTransportImpl` says when the server answered 404 or 405, the replies of a server that does
-   * not speak Streamable HTTP: `Transport error: HTTP error 404: ...`, and for 405 `Transport error: Server does
-   * not support Streamable HTTP transport (405 Method Not Allowed)`. It is anchored to the start of the message on
-   * purpose: the text of any other failure carries a URL and a response body, and `404` or `405` appears in a port
-   * number (`:40413`) or a body without being the status.
-   */
-  private val UnsupportedTransportMessage =
-    """^Transport error: (?:HTTP error (?:404|405)\b|Server does not support Streamable HTTP transport)""".r
+  /** The protocol version the client offers in `initialize`, on every transport (#3079). */
+  val LatestProtocolVersion: String = "2025-06-18"
 
-  /** Whether `message` reports a 404 or 405 from the server, so the client should try HTTP+SSE instead. */
-  private[mcp] def isUnsupportedTransport(message: String): Boolean =
-    UnsupportedTransportMessage.findFirstIn(message).isDefined
+  /** The versions the client accepts in the server's reply to `initialize`; any other ends the handshake. */
+  val SupportedProtocolVersions: Set[String] = Set("2025-06-18", "2025-03-26", "2024-11-05")
+
+  /**
+   * Whether a Streamable HTTP server that refused the `initialize` POST with `status` should be tried over HTTP+SSE:
+   * any 4xx, as the specification's backwards-compatibility rule says (#3079), except 401 and 403, which say the
+   * credentials are wrong, not the transport, and are reported as they are.
+   */
+  private[mcp] def fallsBackToLegacy(status: Int): Boolean =
+    status >= 400 && status < 500 && status != 401 && status != 403
+
+  /**
+   * A tool result's `content` as one text (#3074): every block in order, separated by a blank line. A `text` block is
+   * its text; an embedded `resource` its text when it has one; any other block (`image`, `audio`, `resource_link`,
+   * a `resource` of binary data, a kind this client does not know) is described by its type, MIME type and URI, so a
+   * call that succeeded is never reported as failed because its first block was not text. Binary data is never
+   * copied into the text: it would cost the model tokens it cannot read.
+   */
+  private[mcp] def contentText(blocks: Seq[Value]): String =
+    blocks.map(contentBlockText).mkString("\n\n")
+
+  private def contentBlockText(block: Value): String = {
+    val fields                = block.objOpt.getOrElse(scala.collection.mutable.LinkedHashMap.empty[String, Value])
+    def str(v: Option[Value]) = v.flatMap(_.strOpt)
+    def field(name: String)   = str(fields.get(name))
+    def described(kind: String, parts: Option[String]*) =
+      s"[$kind${parts.flatten.filter(_.nonEmpty).map(p => s" $p").mkString}]"
+    field("type") match {
+      case Some("text") => field("text").getOrElse("")
+      case Some("image") | Some("audio") =>
+        val kind = field("type").getOrElse("")
+        described(kind, field("mimeType"), field("data").map(d => s"(${d.length} base64 characters)"))
+      case Some("resource") =>
+        val resource = fields.get("resource").flatMap(_.objOpt)
+        val uri      = resource.flatMap(r => str(r.get("uri")))
+        val mime     = resource.flatMap(r => str(r.get("mimeType")))
+        resource.flatMap(r => str(r.get("text"))) match {
+          case Some(text) => s"${described("resource", uri, mime)}\n$text"
+          case None       => described("resource", uri, mime, Some("(binary)"))
+        }
+      case Some("resource_link") =>
+        described("resource link", field("name"), field("uri"), field("mimeType"))
+      case other => described(other.getOrElse("content"), field("mimeType"), field("uri"))
+    }
+  }
 
   /** A tool's name and the hints its MCP annotations declare (the specification's defaults when it has none). */
   private[mcp] def hintsOf(toolJson: Value): (String, ToolHints) =
     toolJson("name").str -> MCPToolAnnotations
       .fromJson(toolJson.objOpt.flatMap(_.get("annotations")).getOrElse(ujson.Null))
       .toToolHints
+
+  /** The most `tools/list` pages read from one server, a bound on a server that pages for ever (#3075). */
+  val MaxToolPages: Int = 100
 
   val listRequest: JsonRpcRequest = JsonRpcRequest(
     jsonrpc = "2.0",

@@ -44,7 +44,8 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
 
     // the model was given the matching chunk as context, and the question
     val prompt = model.conversations.head.messages.collect { case m: UserMessage => m.content }.mkString
-    prompt should include("[1] The cat sat on the mat.")
+    prompt should include("[1]\n<context>\n")
+    RagFakes.firstContext(prompt) shouldBe Some("The cat sat on the mat.")
     prompt should include("Question: Where did the cat sit?")
     // chunks are embedded as documents, the question as a query, with the client's own model
     embedder.requests.filter(_.purpose == InputPurpose.Query).flatMap(_.input).toSet shouldBe
@@ -64,15 +65,18 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     }
   }
 
-  it should "ingest every file of a directory, with the file's name as its id and source" in withTempDir { dir =>
-    Files.writeString(dir.resolve("cats.txt"), "The cat sat on the mat.")
-    Files.writeString(dir.resolve("dogs.txt"), "The dog chewed a bone in the garden.")
-    Files.writeString(dir.resolve("ignored.bin"), "cat cat cat")
+  it should "ingest every file of a directory, with the file's path as its id and its name as source" in withTempDir {
+    dir =>
+      Files.writeString(dir.resolve("cats.txt"), "The cat sat on the mat.")
+      Files.writeString(dir.resolve("dogs.txt"), "The dog chewed a bone in the garden.")
+      Files.writeString(dir.resolve("ignored.bin"), "cat cat cat")
 
-    val log = JRagCheck.ingestDirectory(embeddings(), llm(), dir, "Where did the cat sit?").asScala
-    log.head shouldBe "chunks:2"
-    log(1) shouldBe "cats.txt|cats.txt|docs|true"
-    log.drop(1).map(_.takeWhile(_ != '|')).toSet shouldBe Set("cats.txt", "dogs.txt")
+      val log = JRagCheck.ingestDirectory(embeddings(), llm(), dir, "Where did the cat sit?").asScala
+      log.head shouldBe "chunks:2"
+      // a document's id is its absolute path (#3003): two files of one name in different directories are two documents
+      log(1) shouldBe s"${dir.resolve("cats.txt").toAbsolutePath}|cats.txt|docs|true"
+      log.drop(1).map(_.takeWhile(_ != '|')).toSet shouldBe
+        Set(dir.resolve("cats.txt").toAbsolutePath.toString, dir.resolve("dogs.txt").toAbsolutePath.toString)
   }
 
   it should "ingest a single file" in withTempDir { dir =>
@@ -80,17 +84,19 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     val rag  = pipeline(JRag.builder().embeddings(embeddings()).build())
     try {
       rag.ingest(file).get() shouldBe 1
-      rag.search("cat").get().asScala.map(_.documentId) shouldBe Seq("cats.md")
+      rag.search("cat").get().asScala.map(_.documentId) shouldBe Seq(file.toAbsolutePath.toString)
     } finally rag.close()
   }
 
-  it should "answer from no context, with no sources, when nothing is indexed" in {
-    JRagCheck.empty(embeddings(), llm()).asScala shouldBe Seq(
-      s"answer:$NoContext",
+  it should "answer that nothing relevant was found, with no sources and no model call, when nothing is indexed" in {
+    val model = new EchoingLlm()
+    JRagCheck.empty(embeddings(), llm(model)).asScala shouldBe Seq(
+      s"answer:${org.llm4s.rag.RAGQueryOptions.DefaultNoContextAnswer}",
       "sources:0",
       "search:0",
       "documents:0 chunks:0"
     )
+    model.conversations shouldBe empty
   }
 
   it should "keep what it ingested in SQLite across pipelines over the same file" in withTempDir { dir =>
@@ -101,6 +107,26 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     )
     Files.exists(dir.resolve("docs.db")) shouldBe true
     Files.exists(dir.resolve("docs-fts.db")) shouldBe true
+  }
+
+  it should "delete a document, clear the store, and count what the store holds (#3021)" in {
+    val rag = pipeline(JRag.builder().embeddings(embeddings()).build())
+    try {
+      rag.ingestText("The cat sat on the mat.", "cats").get() shouldBe 1
+      rag.ingestText("The dog chewed a bone.", "dogs").get() shouldBe 1
+      rag.storedChunkCount().get() shouldBe 2L
+      rag.delete("cats").isSuccess shouldBe true
+      rag.search("cat").get().asScala.map(_.documentId) should not contain "cats"
+      rag.delete(" ").isFailure shouldBe true
+      rag.clear().isSuccess shouldBe true
+      rag.storedChunkCount().get() shouldBe 0L
+    } finally rag.close()
+  }
+
+  it should "never throw from close, even closed twice" in {
+    val rag = pipeline(JRag.builder().embeddings(embeddings()).build())
+    rag.close()
+    noException should be thrownBy rag.close()
   }
 
   it should "replace a document ingested again under the same id" in {
@@ -232,9 +258,9 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     JRag.sqlite(Path.of("a.db")) should not be JRag.sqlite(Path.of("b.db"))
     JRag.sqlite(Path.of("a.db")).toString shouldBe "JRagStore(sqlite a.db)"
     JRag.builder().toString shouldBe
-      "JRagBuilder(embeddings=null, llm=none, store=JRagStore(in memory), chunking=default, topK=default, systemPrompt=default, completionOptions=default, questionCondenser=none)"
+      "JRagBuilder(embeddings=null, llm=none, store=JRagStore(in memory), chunking=default, topK=default, systemPrompt=default, completionOptions=default, questionCondenser=none, fusion=default, reranker=none)"
     JRag.builder().llm(llm()).chunking(400, 50).topK(3).systemPrompt("Be brief.").toString should endWith(
-      "llm=set, store=JRagStore(in memory), chunking=400/50, topK=3, systemPrompt=set, completionOptions=default, questionCondenser=none)"
+      "llm=set, store=JRagStore(in memory), chunking=SENTENCE 400/50, topK=3, systemPrompt=set, completionOptions=default, questionCondenser=none, fusion=default, reranker=none)"
     )
   }
 
@@ -255,7 +281,8 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
       rag.ingestText(text, "pets").get().intValue should be > 1
       val answer = rag.ask("Where did the cat sit?").get()
       answer.sources.size shouldBe 1
-      model.conversations.head.messages.head.content shouldBe "Answer in one word."
+      // the pipeline appends its fenced-data rule to the configured prompt (#3024)
+      model.conversations.head.messages.head.content should startWith("Answer in one word.\n\n")
     } finally rag.close()
   }
 
@@ -263,6 +290,8 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     val default = new EchoingLlm()
     val plain   = pipeline(JRag.builder().embeddings(embeddings()).llm(llm(default)).build())
     try {
+      // a question with no context found asks no model (#3022), so there is something to find
+      plain.ingestText("The cat sat on the mat.", "cats").get()
       plain.ask("Where did the cat sit?").get()
       default.options.map(_.temperature) shouldBe Seq(Some(0.0))
     } finally plain.close()
@@ -273,6 +302,7 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     builder.toString should include("completionOptions=JCompletionOptions(")
     val rag = pipeline(builder.build())
     try {
+      rag.ingestText("The cat sat on the mat.", "cats").get()
       rag.ask("Where did the cat sit?").get()
       model.options.map(o => (o.temperature, o.maxTokens)) shouldBe Seq((Some(0.4), Some(200)))
     } finally rag.close()

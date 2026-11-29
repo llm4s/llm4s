@@ -37,7 +37,7 @@ class BedrockContentPartsSpec extends AnyFlatSpec with Matchers with EitherValue
       sendJsonResponse(ex, 200, converseResponse("ok"))
     } { url =>
       val client = new BedrockClient(config(url))
-      result = Some(client.complete(conv, CompletionOptions()))
+      result = Some(client.complete(conv, WithTool))
       client.close()
     }
     (seen.get, result.get)

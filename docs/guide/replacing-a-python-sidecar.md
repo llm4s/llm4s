@@ -6,7 +6,7 @@ search_title: "Replace a Python LLM sidecar with LLM4S in Scala"
 parent: Coming from Another Library
 nav_order: 605
 grand_parent: User Guide
-cites_open_issues: [695, 1442]
+cites_open_issues: [695]
 cites_closed_issues: [2284]
 ---
 
@@ -264,6 +264,9 @@ def classify(client: LLMClient, review: String): Result[Option[String]] =
   service create it once at startup and close it on shutdown, rather than per request as this short example does.
 - **Name the interpreter.** Use the virtual environment's `python` as the command, not whatever `python3` is on the
   `PATH`, so the server runs with the packages you installed.
+- **The server gets only the environment you give it.** It inherits `PATH`, `HOME`, the locale and the temp
+  directory, not your API keys; pass any variable it needs as `env = Map(...)`, and `workingDirectory` to start it
+  elsewhere.
 - **A server that fails to start contributes no tools.** The failure is logged and the registry offers the model only
   the tools it can call. Check at startup that the tools you expect are there, as the sample does.
 - **`timeout`** bounds one call, reply included; a slow model inside the Python function needs a longer one.
@@ -338,4 +341,3 @@ Some sidecars exist only to run a model locally. Before keeping one, check wheth
 - **gRPC bridges** to an existing Python service: MCP over stdio needs no service and no generated stubs, so this page
   does not cover them.
 - **Python in the JVM process** (Jep, GraalPy) could remove the subprocess; it is not supported today.
-- **A user guide for the MCP client and server** is [#1442](https://github.com/llm4s/llm4s/issues/1442).

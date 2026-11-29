@@ -3,14 +3,14 @@ package org.llm4s.toolapi.builtin.shell
 import org.llm4s.toolapi._
 import org.llm4s.toolapi.builtin.filesystem.{ FileConfig, PathPolicy }
 import org.llm4s.types.Result
-import org.llm4s.util.DurationRounding
+import org.llm4s.config.ProgramSearchLoader
+import org.llm4s.util.process.{ CommandTokenizer, ProgramResolver }
 import upickle.default._
 
 import java.io.File
 import java.nio.charset.Charset
 import java.nio.file.{ Path, Paths }
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import scala.concurrent.duration.{ DurationLong, FiniteDuration }
 import scala.collection.mutable
 import scala.util.Try
@@ -41,7 +41,7 @@ object ShellResult {
  *
  * == Execution model ==
  *
- * Commands are tokenized with shell-style quoting (see [[CommandTokenizer]]) and
+ * Commands are tokenized with shell-style quoting (see `org.llm4s.util.process.CommandTokenizer`) and
  * executed directly via `ProcessBuilder` '''without invoking a shell'''. As a
  * consequence:
  *
@@ -91,20 +91,17 @@ object ShellResult {
  *   - Output size limits
  *
  * @example
- * {{{{
+ * {{{
  * import org.llm4s.toolapi.builtin.shell._
  *
  * // Read-only shell (safe commands)
- * val readOnlyShell = ShellTool.create(ShellConfig.readOnly())
+ * val readOnlyShell = ShellTool.createSafe(ShellConfig.readOnly())
  *
  * // Development shell (common dev tools)
- * val devShell = ShellTool.create(ShellConfig.development(
- *   workingDirectory = Some("/home/user/project")
- * ))
+ * val devShell = ShellTool.createSafe(ShellConfig.development(workingDirectory = Some("/home/user/project")))
  *
- * val tools = ToolRegistry.of(Seq(devShell))
- * agent.run("List files in the current directory", tools)
- * }}}}
+ * val tools = devShell.flatMap(shell => org.llm4s.toolapi.ToolRegistry.of(Seq(shell)))
+ * }}}
  */
 object ShellTool {
 
@@ -128,7 +125,9 @@ object ShellTool {
       description = s"Execute shell commands. " +
         s"Allowed commands: ${config.allowedCommands.mkString(", ")}. " +
         s"Timeout: ${config.timeout.toMillis}ms. " +
-        config.workingDirectory.map(d => s"Working directory: $d").getOrElse(""),
+        config.workingDirectory
+          .map(d => s"Working directory: ${FileConfig.describe(Seq(d), FileConfig.userHome)}")
+          .getOrElse(""),
       schema = createSchema
     ).withHandler { extractor =>
       for {
@@ -136,24 +135,37 @@ object ShellTool {
         result  <- executeCommand(command, config).left.map(ToolHandlerError.failed)
       } yield result
     }.build()
+      .map(org.llm4s.toolapi.builtin.BuiltinToolHints.register(_, org.llm4s.toolapi.builtin.BuiltinToolHints.Shell))
 
   private def executeCommand(
     command: String,
     config: ShellConfig
   ): Either[String, ShellResult] =
-    CommandTokenizer.tokenize(command).flatMap { tokens =>
+    // on Windows `\` separates path components, so outside quotes it is kept rather than read as an escape (#3065)
+    CommandTokenizer.tokenize(command, backslashEscapes = !OnWindows).flatMap { tokens =>
       tokens.headOption match {
         case None =>
           Left("Command cannot be empty")
-        case Some(baseCommand) if !config.isCommandAllowed(baseCommand) =>
+        case Some(baseCommand) if !allowed(config, baseCommand, OnWindows) =>
           Left(s"Command '$baseCommand' is not allowed. Allowed: ${config.allowedCommands.mkString(", ")}")
         case Some(baseCommand) =>
           refusal(baseCommand.trim, tokens.drop(1), config, _ => (), OnWindows, WindowsBestFit.hostAnsiCodePage) match {
             case Some(reason) => Left(reason)
-            case None         => runProcess(tokens, command, config)
+            case None         =>
+              // the trimmed name the allowlist matched is what runs (#3059), from the path the resolver finds
+              resolveProgram(baseCommand.trim, config)
+                .flatMap(program => runProcess(program +: tokens.drop(1), command, config))
           }
       }
     }
+
+  /**
+   * Whether the allowlist names `command` as given: exactly, or on Windows, where file names are not case-sensitive,
+   * without regard to case. The suffix is part of the name (`tool.com` is not `tool`), so what runs is what was allowed.
+   */
+  private def allowed(config: ShellConfig, command: String, windows: Boolean): Boolean =
+    config.isCommandAllowed(command) ||
+      (windows && config.allowedCommands.exists(_.equalsIgnoreCase(command.trim)))
 
   /** Commands whose arguments are not file names, so the path policy does not look at them. */
   private val NoFileArguments = Set("echo", "pwd", "date", "whoami", "which")
@@ -184,8 +196,24 @@ object ShellTool {
    * argument (`sort -t /`), because an option before `-t` may have taken `-t` as its value and left the next
    * argument an operand (`sort --random-source -t /etc/passwd` reads `/etc/passwd`).
    */
-  private val TextShortFlags = if (OnWindows) Map.empty[String, Set[Char]] else Map("sort" -> Set('t'))
-  private val TextLongFlags  = Map("sort" -> Set("--field-separator"))
+  private val TextShortFlags =
+    // date's -d and -I take text (`-d "-3 hours"`, `-Ihours`), never a file: not read as more flags (#3059)
+    (if (OnWindows) Map.empty[String, Set[Char]] else Map("sort" -> Set('t'))) + ("date" -> Set('d', 'I'))
+  private val TextLongFlags =
+    Map("sort" -> Set("--field-separator"), "date" -> Set("--date", "--iso-8601", "--rfc-3339"))
+
+  /** Options whose value is the next argument and is text, so that argument is not read as a flag (`date -d "-3 hours"`). */
+  private val TextValueOptions = Map("date" -> Set("-d", "--date"))
+
+  /** `args` without the text values of [[TextValueOptions]]. */
+  private def withoutTextValues(program: String, args: Seq[String]): Seq[String] = {
+    val options = TextValueOptions.getOrElse(program, Set.empty[String])
+    if (options.isEmpty) args
+    else
+      args.indices
+        .filterNot(i => i > 0 && options.contains(args(i - 1)))
+        .map(args)
+  }
 
   /**
    * On Windows, `sort` may be Windows' own `sort.exe`, which writes its output with `/O[UTPUT] file` and its
@@ -252,10 +280,10 @@ object ShellTool {
     ansiCodePage: Option[Charset] = WindowsBestFit.hostAnsiCodePage
   ): (Option[String], PathCheckCost) = {
     var cost = PathCheckCost(0, 0, 0)
-    val verdict = CommandTokenizer.tokenize(command) match {
-      case Left(reason)                                           => Some(reason)
-      case Right(tokens) if tokens.isEmpty                        => Some("Command cannot be empty")
-      case Right(tokens) if !config.isCommandAllowed(tokens.head) => Some(s"Command '${tokens.head}' is not allowed")
+    val verdict = CommandTokenizer.tokenize(command, backslashEscapes = !windows) match {
+      case Left(reason)                                            => Some(reason)
+      case Right(tokens) if tokens.isEmpty                         => Some("Command cannot be empty")
+      case Right(tokens) if !allowed(config, tokens.head, windows) => Some(s"Command '${tokens.head}' is not allowed")
       case Right(tokens) =>
         refusal(tokens.head.trim, tokens.drop(1), config, spent => cost = spent, windows, ansiCodePage)
     }
@@ -279,7 +307,7 @@ object ShellTool {
     val program    = programName(command)
     (if (windows) bestFitRefusal(args, config, ansiCodePage) else None)
       .orElse(
-        deniedFlag(program, args)
+        deniedFlag(program, withoutTextValues(program, args))
           .orElse(windowsSwitch(program, args))
           .map(flag => s"Flag '$flag' is not allowed for '$command'")
       )
@@ -292,7 +320,9 @@ object ShellTool {
    * arguments as UTF-16, so an argument, the working directory or an environment value holding such a character is
    * refused, whatever the program and with or without a path policy (see [[WindowsBestFit]]). On a double-byte ANSI
    * host (code pages 932, 936, 950), an argument the JDK puts in quotes is also refused when it holds a character
-   * whose second byte is 0x5C (`\`), which a byte-wise parser reads as escaping the closing quote (#1807).
+   * whose second byte is 0x5C (`\`), which a byte-wise parser reads as escaping the closing quote (#1807). An
+   * argument holding `"` is refused on every Windows host, since the JDK does not escape it and the program splits
+   * it into several arguments the checks never saw (#3271).
    */
   private def bestFitRefusal(args: Seq[String], config: ShellConfig, ansiCodePage: Option[Charset]): Option[String] =
     args.iterator
@@ -300,6 +330,7 @@ object ShellTool {
         WindowsBestFit
           .refusal(arg, WindowsBestFit.isOptionLike(arg), ansiCodePage)
           .orElse(WindowsBestFit.quotedTrailByteRefusal(arg, ansiCodePage))
+          .orElse(doubleQuoteRefusal(arg))
           .map(why => s"Argument '$arg' is not allowed on Windows: it holds $why")
       )
       .nextOption()
@@ -319,6 +350,20 @@ object ShellTool {
           }
           .nextOption()
       )
+
+  /**
+   * Why `arg` may not be passed on Windows because it holds a double quote, or `None` (#3271). The JDK hands a child
+   * one command-line string, and in its default legacy mode wraps an argument that needs quoting in quotes without
+   * escaping the ones inside: `x" /O "C:\out.txt` reaches `sort.exe` as `"x" /O "C:\out.txt"`, which the child's
+   * parser (`CommandLineToArgvW` or the C runtime's) splits into three arguments, one of them `/O`. Every check here
+   * saw one operand, so an argument that holds `"` is refused, whatever the program and with or without a path
+   * policy (a path policy refuses it anyway: `"` is not valid in a Windows path).
+   */
+  private def doubleQuoteRefusal(arg: String): Option[String] =
+    Option.when(arg.indexOf('"') >= 0)(
+      "a double quote ('\"'), which the program may read as ending the argument, so the one argument the checks " +
+        "saw could reach it as several"
+    )
 
   /**
    * Every argument that looks like a flag, `--` or not before it. A `--` does not reliably end the options: when it
@@ -450,7 +495,7 @@ object ShellTool {
       if (!charge(fullCost(base))) Unchecked
       else {
         resolutions += 1
-        baseReadings = PathPolicy.readings(base).filter(PathPolicy.permits(_, entries))
+        baseReadings = PathPolicy.allowedReadings(base, entries)
         if (baseReadings.isDefined) Allowed else Refused
       }
 
@@ -549,8 +594,11 @@ object ShellTool {
    * modelling each program's options.
    */
   private def attachedValues(program: String, arg: String): Iterator[Int] =
-    if (!isFlag(arg)) Iterator.empty
-    else if (arg.startsWith("--")) {
+    // a `key=path` operand (`dd if=/etc/passwd`): the text after its first `=` is checked as a path too (#3059)
+    if (!isFlag(arg)) {
+      val at = arg.indexOf('=')
+      if (at > 0 && at < arg.length - 1) Iterator.single(at + 1) else Iterator.empty
+    } else if (arg.startsWith("--")) {
       val part = optionPart(program, arg)
       val at   = part.indexOf('=')
       if (at < 0 || at == arg.length - 1) Iterator.empty else Iterator.single(at + 1)
@@ -567,6 +615,28 @@ object ShellTool {
       Some(s"Flag '$flag' follows links, which the path policy does not allow")
     else None
 
+  /**
+   * The absolute path to start for `name` (#3059): an allowlist entry spelled as a path is started as written;
+   * a bare name is looked up by `org.llm4s.util.process.ProgramResolver`, never in the working directory, the JVM's
+   * own directory or a relative `PATH` entry, so a program planted there is not run in its place.
+   */
+  private def resolveProgram(name: String, config: ShellConfig): Either[String, String] =
+    if (name.exists(c => c == '/' || c == '\\')) Right(name)
+    else {
+      val search = ProgramSearchLoader.host()
+      // as given: a suffix the caller wrote (`tool.com`) is the file to run, never one beside it (`tool.exe`)
+      val key = name
+      ProgramResolver
+        .resolve(key, search, untrustedRoots(config), ownerName = "the shell tool")
+        .left
+        .map(refusal => s"${refusal.code}: ${refusal.message}")
+        .map(_.toString)
+    }
+
+  /** Directories nothing inside of is run: the command's working directory, which the agent may write. */
+  private def untrustedRoots(config: ShellConfig): Seq[Path] =
+    config.workingDirectory.flatMap(dir => Try(Paths.get(dir).toAbsolutePath).toOption).toSeq
+
   private def runProcess(
     tokens: Seq[String],
     originalCommand: String,
@@ -576,7 +646,6 @@ object ShellTool {
 
     Try {
       val processBuilder = new ProcessBuilder(tokens: _*)
-        .redirectErrorStream(false)
 
       // Set working directory if configured
       config.workingDirectory.foreach(dir => processBuilder.directory(new File(dir)))
@@ -588,103 +657,35 @@ object ShellTool {
         environment.clear()
         kept.foreach { case (k, v) => environment.put(k, v) }
       }
+      // An inherited PATH keeps only the entries the program itself was looked up in, so a program that looks up
+      // another by name never finds one in the working directory (#3059)
+      if (environment.containsKey("PATH") && !config.environment.contains("PATH")) {
+        val search = ProgramSearchLoader.host().copy(path = Option(environment.get("PATH")))
+        ProgramResolver.childPath(search, untrustedRoots(config)) match {
+          case Some(path) => environment.put("PATH", path)
+          case None       => environment.remove("PATH")
+        }
+      }
       config.environment.foreach { case (k, v) => environment.put(k, v) }
 
-      val process = processBuilder.start()
-
-      // Read stdout and stderr in parallel threads with size limits
-      val stdoutBuilder             = new StringBuilder
-      val stderrBuilder             = new StringBuilder
-      @volatile var stdoutTruncated = false
-      @volatile var stderrTruncated = false
-
-      val stdoutReader = new Thread(() =>
-        readStreamSafely(
-          process.getInputStream,
-          stdoutBuilder,
-          config.maxOutputSize,
-          () => stdoutTruncated = true
-        )
-      )
-
-      val stderrReader = new Thread(() =>
-        readStreamSafely(
-          process.getErrorStream,
-          stderrBuilder,
-          config.maxOutputSize,
-          () => stderrTruncated = true
-        )
-      )
-
-      stdoutReader.start()
-      stderrReader.start()
-
-      // Wait for process to complete with timeout
-      val completed = process.waitFor(DurationRounding.ceilMillis(config.timeout), TimeUnit.MILLISECONDS)
-
-      val (exitCode, timedOut) = if (!completed) {
-        process.destroyForcibly()
-        (-1, true)
-      } else {
-        (process.exitValue(), false)
+      ShellProcess.run(processBuilder, config.timeout, config.maxOutputSize)
+    }.toEither.left
+      .map(e => s"Command execution failed: ${e.getMessage}")
+      .flatMap {
+        case ShellProcess.Interrupted =>
+          Left("Command interrupted: the call was cancelled or timed out, and the command was stopped")
+        case f: ShellProcess.Finished =>
+          Right(
+            ShellResult(
+              command = originalCommand,
+              exitCode = f.exitCode,
+              stdout = f.stdout,
+              stderr = f.stderr,
+              executionTime = (System.currentTimeMillis() - startTime).millis,
+              truncated = f.truncated,
+              timedOut = f.timedOut
+            )
+          )
       }
-
-      // Wait for readers to finish (with small timeout to avoid hanging)
-      stdoutReader.join(500)
-      stderrReader.join(500)
-
-      val endTime = System.currentTimeMillis()
-
-      val truncated = stdoutTruncated || stderrTruncated
-      val stdout = if (stdoutTruncated) {
-        stdoutBuilder.toString + "\n... (truncated)"
-      } else {
-        stdoutBuilder.toString
-      }
-      val stderr = if (stderrTruncated) {
-        stderrBuilder.toString + "\n... (truncated)"
-      } else {
-        stderrBuilder.toString
-      }
-
-      ShellResult(
-        command = originalCommand,
-        exitCode = exitCode,
-        stdout = stdout,
-        stderr = stderr,
-        executionTime = (endTime - startTime).millis,
-        truncated = truncated,
-        timedOut = timedOut
-      )
-    }.toEither.left.map(e => s"Command execution failed: ${e.getMessage}")
-  }
-
-  /**
-   * Safely read from an input stream with size limiting.
-   * Silently handles IOException (e.g., when stream is closed due to process destruction).
-   */
-  private def readStreamSafely(
-    is: java.io.InputStream,
-    builder: StringBuilder,
-    maxSize: Int,
-    onTruncate: () => Unit
-  ): Unit = {
-    val result = scala.util.Try {
-      val buffer = new Array[Byte](1024)
-      var read   = 0
-      while ({ read = is.read(buffer); read != -1 } && builder.length < maxSize) {
-        val toAdd = Math.min(read, maxSize - builder.length)
-        builder.append(new String(buffer, 0, toAdd))
-        if (toAdd < read) onTruncate()
-      }
-      // Drain remaining input to prevent blocking
-      while (is.read(buffer) != -1) onTruncate()
-      is.close()
-    }
-    // Silently ignore IOException - stream may be closed when process is destroyed
-    result.failed.foreach {
-      case _: java.io.IOException => ()
-      case e                      => throw e
-    }
   }
 }

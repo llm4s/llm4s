@@ -135,7 +135,7 @@ and `scripts/check-workflow-security.sh` (Quick Checks) holds a pull request to 
 
 4. **Test thoroughly:**
    ```bash
-   sbt scalafixAll        # Run scalafix checks (enforced in CI/compile)
+   sbt scalafixAll        # Run scalafix checks (enforced in CI by Quick Checks)
    sbt scalafmtAll        # Format code
    sbt compile            # Compile (Scala 3 only)
    sbt test               # Run all tests
@@ -147,6 +147,13 @@ and `scripts/check-workflow-security.sh` (Quick Checks) holds a pull request to 
    - Describe what changed and why
    - Reference related issues: `Fixes #123`
    - Respond to reviewer feedback
+   - While you are still pushing, keep the PR a draft (`gh pr create --draft`, or `gh pr ready --undo`) and mark
+     it ready once (`gh pr ready`). CI runs nothing on a draft and a run when it is marked ready; on a PR that
+     is ready, each push cancels the run in progress and starts another, and those runs share the project's
+     20-job concurrency limit with every other PR. Batch review fixes into one push for the same reason.
+   - A run tests only the modules your change reaches over the project graph (the `Changes` job's log says why each
+     was selected); a build-file change tests everything. If a change reaches a module in a way the graph cannot see,
+     add the `ci:full` label and push again to test everything.
 
 6. **Landing on `main`:**
    - Two pull requests can each be green and still break `main` together (merge skew), because a PR's CI tests the
@@ -433,7 +440,7 @@ Keep `openaiCompatible`'s coverage at or above its floor in `build.sbt`
   and in [the installation guide](docs/getting-started/installation.md).
 - The `Llm4sOpenAICompatibleModule` Scaladoc, which lists the module's providers, and the
   module's line in `CLAUDE.md`'s repository structure.
-- An entry under **Added** in [`CHANGELOG.md`](CHANGELOG.md).
+- An **Added** changelog fragment, `changelog.d/providers/<issue>.md` ([format](changelog.d/README.md)).
 - If `llm4s-config-policy`'s presets should allow it, their provider lists in `ConfigPolicy`.
 
 ## Build Commands

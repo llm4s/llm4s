@@ -28,6 +28,7 @@ import scala.util.Try
  * server that never answers, then interrupted, it returns `Left(CancelledError)` promptly with the
  * thread's interrupt flag still set - not an `ImageUnknownError`, not an `ImageServiceError`.
  */
+@scala.annotation.nowarn("cat=deprecation") // the bespoke vision clients are deprecated (#3155)
 class ImageClientsCancellationSpec extends AnyFlatSpec {
 
   /** Runs `test` with the base URL of a server that holds every request open. */
@@ -101,12 +102,14 @@ class ImageClientsCancellationSpec extends AnyFlatSpec {
   // ---- image processing
 
   "OpenAIVisionClient" should "return CancelledError when its thread is interrupted" in withHeldServer { url =>
-    val client = new OpenAIVisionClient(OpenAIVisionConfig(apiKey = Secret("k"), baseUrl = url + "/v1"))
+    val client =
+      new OpenAIVisionClient(OpenAIVisionConfig(model = "gpt-4o", apiKey = Secret("k"), baseUrl = url + "/v1"))
     ProviderModuleChecks.assertCallCancelsWhenInterrupted("openai-vision analyzeImage")(client.analyzeImage(png()))
   }
 
   "AnthropicVisionClient" should "return CancelledError when its thread is interrupted" in withHeldServer { url =>
-    val client = new AnthropicVisionClient(AnthropicVisionConfig(apiKey = Secret("k"), baseUrl = url))
+    val client =
+      new AnthropicVisionClient(AnthropicVisionConfig(model = "claude-sonnet-4-5", apiKey = Secret("k"), baseUrl = url))
     ProviderModuleChecks.assertCallCancelsWhenInterrupted("anthropic-vision analyzeImage")(client.analyzeImage(png()))
   }
 

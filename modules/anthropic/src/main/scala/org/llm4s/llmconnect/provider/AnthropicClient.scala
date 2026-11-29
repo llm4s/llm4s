@@ -172,7 +172,9 @@ final class AnthropicClient private[provider] (
 
   // Initialize Anthropic client
   private val client = {
-    val builder = AnthropicOkHttpClient.builder().baseUrl(config.baseUrl.asUrl)
+    // One attempt per call: retrying belongs to ReliableClient, whose policy, deadline, breaker and metrics an SDK
+    // retry underneath would bypass (#3210).
+    val builder = AnthropicOkHttpClient.builder().baseUrl(config.baseUrl.asUrl).maxRetries(0)
     config.workloadIdentity match {
       case None =>
         config.apiKeyProvider match {
@@ -202,16 +204,22 @@ final class AnthropicClient private[provider] (
           // the SDK has added its bearer, and registers it before it is sent.
           .addInterceptor(new AnthropicClient.RegisteringBearer)
     }
+    // the section's extra headers (#3133); AnthropicConfig.validate has refused one that carries the credential
+    config.headers.foreach((name, value) => builder.putHeader(name, value))
     AnthropicClient.withNetwork(builder, config.network, config.baseUrl.asUrl).build()
   }
 
   // The timeout goes on each call, not on the SDK client: the client's timeout is one value for every
   // call and covers a streamed response in full, so a short `request` there would cut every stream.
-  // With no value in the section the SDK's own default applies, as before the `timeouts` block existed.
+  // With no `request` in the section the SDK's own default applies, as before the `timeouts` block existed.
   private val requestOptions: Option[RequestOptions] =
     config.timeouts.request.map(t => RequestOptions.builder().timeout(java.time.Duration.ofNanos(t.toNanos)).build())
-  private val streamOptions: Option[RequestOptions] =
-    config.timeouts.stream.map(t => RequestOptions.builder().timeout(java.time.Duration.ofNanos(t.toNanos)).build())
+  // With no `stream` in the section a stream has no overall limit, only the SDK's idle (read) timeout between two
+  // events: the SDK's default call timeout (10 minutes) would cut a long generation partway (#3133).
+  private val streamOptions: RequestOptions =
+    config.timeouts.stream.fold(AnthropicClient.UnboundedStream)(t =>
+      RequestOptions.builder().timeout(java.time.Duration.ofNanos(t.toNanos)).build()
+    )
 
   protected def clientDescription: String = s"Anthropic client for model ${config.model}"
   protected def provider: ProviderId      = ProviderId("anthropic")
@@ -220,6 +228,14 @@ final class AnthropicClient private[provider] (
 
   // sealed thinking is replayed only to the provider and model id it was produced by (see ReplayOrigin)
   private val replayOrigin = ReplayOrigin(providerName, config.model.asString)
+
+  // an SDK failure as an LLMError; a model-not-found error names the model this client asked for (#3132)
+  private def failure(
+    e: Throwable,
+    timeout: Option[scala.concurrent.duration.FiniteDuration] = None,
+    operation: String = "completion"
+  ): LLMError =
+    HttpErrorMapper.naming(AnthropicClient.mapErrorWithin(e, timeout, operation), config.model.asString)
 
   // what the transformer dropped goes on every Completion; this warns once per model and option
   private lazy val adjustmentLog = new AdjustmentLog(providerName)
@@ -243,8 +259,6 @@ final class AnthropicClient private[provider] (
       // a tool schema Anthropic cannot take fails the request here too (#2903)
       .flatMap(t => anthropicTools(t.options).map(tools => (t, tools)))
       .flatMap { (transformed, tools) =>
-        val transformedConversation = conversation.withMessages(transformed.messages)
-
         // Create message parameters builder
         val paramsBuilder = MessageCreateParams
           .builder()
@@ -255,13 +269,22 @@ final class AnthropicClient private[provider] (
         paramsBuilder.maxTokens(maxTokens)
 
         // thinking and effort, from the model's capabilities (RFC 0008; see AnthropicThinking)
-        val thinkingPlan = AnthropicThinking.plan(config.model.asString, transformed.options, maxTokens, capabilities)
-        applyThinking(paramsBuilder, thinkingPlan)
+        AnthropicThinking
+          .belowMaxTokens(
+            AnthropicThinking.plan(config.model.asString, transformed.options, maxTokens, capabilities),
+            maxTokens
+          )
+          .map(thinkingPlan => (transformed, tools, paramsBuilder, thinkingPlan))
+      }
+      .flatMap { (transformed, tools, paramsBuilder, thinkingPlan) =>
+        val transformedConversation = conversation.withMessages(transformed.messages)
+        val formatPlan              = AnthropicStructuredOutput.plan(config.model.asString, transformed.options)
+        applyThinking(paramsBuilder, thinkingPlan, formatPlan)
         val samplingAdjustments = applySamplingParameters(paramsBuilder, transformed.options, thinkingPlan.thinks)
         val (serviceTier, tierAdjustments) = AnthropicServiceTier.plan(transformed.options)
         serviceTier.foreach(paramsBuilder.serviceTier)
         val adjustments =
-          transformed.adjustments ++ samplingAdjustments ++ thinkingPlan.adjustments ++
+          transformed.adjustments ++ samplingAdjustments ++ thinkingPlan.adjustments ++ formatPlan.adjustments ++
             AnthropicPromptCache.requested(transformed.options) ++ tierAdjustments ++
             UnmappedOptions.penalties(AnthropicClient.NoPenalties, transformed.options)
         adjustmentLog.record(config.model.asString, adjustments)
@@ -275,17 +298,24 @@ final class AnthropicClient private[provider] (
         addWebSearch(paramsBuilder)
 
         // Add messages from conversation
-        addMessagesToParams(transformedConversation, paramsBuilder, transformed.options)
+        // a format sent natively needs no instruction in the system prompt
+        addMessagesToParams(
+          transformedConversation,
+          paramsBuilder,
+          if (formatPlan.native) transformed.options.withResponseFormat(None) else transformed.options
+        )
 
-        // Build the parameters
-        val messageParams = paramsBuilder.build()
-        val requestBody   = serializeRequestBody(messageParams)
+        // Build the parameters: a conversation with no turn to send is a Left, not the SDK's exception (#3125)
+        AnthropicClient.built(paramsBuilder).map(params => (transformed, adjustments, params))
+      }
+      .flatMap { (transformed, adjustments, messageParams) =>
+        val requestBody = serializeRequestBody(messageParams)
 
         val messageService = client.messages()
         // Make API call
         val attempt = Try(
           requestOptions.fold(messageService.create(messageParams))(messageService.create(messageParams, _))
-        ).toEither.left.map(AnthropicClient.mapError(_))
+        ).toEither.left.map(failure(_, config.timeouts.request, "completion"))
         // sealed thinking is bound to the request it answers, so it is replayed only while that holds
         val result = attempt
           .flatMap(convertFromAnthropicResponse)
@@ -343,8 +373,6 @@ curl https://api.anthropic.com/v1/messages \
       // a tool schema Anthropic cannot take fails the request here too (#2903)
       .flatMap(t => anthropicTools(t.options).map(tools => (t, tools)))
       .flatMap { (transformed, tools) =>
-        val transformedConversation = conversation.withMessages(transformed.messages)
-
         // Build parameters
         val paramsBuilder = MessageCreateParams
           .builder()
@@ -355,13 +383,22 @@ curl https://api.anthropic.com/v1/messages \
         paramsBuilder.maxTokens(maxTokens)
 
         // thinking and effort, from the model's capabilities (RFC 0008; see AnthropicThinking)
-        val thinkingPlan = AnthropicThinking.plan(config.model.asString, transformed.options, maxTokens, capabilities)
-        applyThinking(paramsBuilder, thinkingPlan)
+        AnthropicThinking
+          .belowMaxTokens(
+            AnthropicThinking.plan(config.model.asString, transformed.options, maxTokens, capabilities),
+            maxTokens
+          )
+          .map(thinkingPlan => (transformed, tools, paramsBuilder, thinkingPlan))
+      }
+      .flatMap { (transformed, tools, paramsBuilder, thinkingPlan) =>
+        val transformedConversation = conversation.withMessages(transformed.messages)
+        val formatPlan              = AnthropicStructuredOutput.plan(config.model.asString, transformed.options)
+        applyThinking(paramsBuilder, thinkingPlan, formatPlan)
         val samplingAdjustments = applySamplingParameters(paramsBuilder, transformed.options, thinkingPlan.thinks)
         val (serviceTier, tierAdjustments) = AnthropicServiceTier.plan(transformed.options)
         serviceTier.foreach(paramsBuilder.serviceTier)
         val adjustments =
-          transformed.adjustments ++ samplingAdjustments ++ thinkingPlan.adjustments ++
+          transformed.adjustments ++ samplingAdjustments ++ thinkingPlan.adjustments ++ formatPlan.adjustments ++
             AnthropicPromptCache.requested(transformed.options) ++ tierAdjustments ++
             UnmappedOptions.penalties(AnthropicClient.NoPenalties, transformed.options)
         adjustmentLog.record(config.model.asString, adjustments)
@@ -374,10 +411,17 @@ curl https://api.anthropic.com/v1/messages \
         addTools(paramsBuilder, tools, transformed.options)
         addWebSearch(paramsBuilder)
         // Add messages from conversation
-        addMessagesToParams(transformedConversation, paramsBuilder, transformed.options)
-        // Build the parameters
-        val messageParams = paramsBuilder.build()
-        val requestBody   = serializeRequestBody(messageParams)
+        // a format sent natively needs no instruction in the system prompt
+        addMessagesToParams(
+          transformedConversation,
+          paramsBuilder,
+          if (formatPlan.native) transformed.options.withResponseFormat(None) else transformed.options
+        )
+        // Build the parameters: a conversation with no turn to send is a Left, not the SDK's exception (#3125)
+        AnthropicClient.built(paramsBuilder).map(params => (transformed, adjustments, params))
+      }
+      .flatMap { (transformed, adjustments, messageParams) =>
+        val requestBody = serializeRequestBody(messageParams)
 
         // Create accumulator for building the final completion
         val accumulator = StreamingAccumulator(config.model)
@@ -397,14 +441,14 @@ curl https://api.anthropic.com/v1/messages \
         var streamedInput = AnthropicClient.StreamedInput()
         // the tier `message_start`'s usage names (#2746)
         var servedTier = Option.empty[ServiceTier]
+        // the model `message_start` names, as `complete` reports the reply's (#3133)
+        var servedModel = Option.empty[ModelName]
 
         // Process the stream
         val attempt = Try {
           val messageService = client.messages()
           Using.resource(
-            streamOptions.fold(messageService.createStreaming(messageParams))(
-              messageService.createStreaming(messageParams, _)
-            )
+            messageService.createStreaming(messageParams, streamOptions)
           ) { streamResponse =>
             import scala.jdk.StreamConverters._
             val stream: Iterator[RawMessageStreamEvent] = streamResponse.stream().toScala(Iterator)
@@ -417,6 +461,7 @@ curl https://api.anthropic.com/v1/messages \
                 val msgStart = messageStartOpt.get()
                 currentMessageId = Some(msgStart.message().id())
                 servedTier = AnthropicServiceTier.served(msgStart.message().usage())
+                servedModel = Try(msgStart.message().model().asString()).toOption.filter(_.nonEmpty).map(ModelName(_))
               }
 
               // Check for content block delta event
@@ -564,7 +609,7 @@ curl https://api.anthropic.com/v1/messages \
             }
           }
         }.toEither.left
-          .map(AnthropicClient.mapError(_))
+          .map(failure(_, config.timeouts.stream, "stream"))
           // an `error` event throws in the SDK, mapped above; a stream that ends with neither is cut off
           .filterOrElse(_ => stopped, AnthropicClient.unfinished(config.baseUrl.asUrl))
 
@@ -590,6 +635,7 @@ curl https://api.anthropic.com/v1/messages \
                 .withCitations(citations.toList)
                 .withAdjustments(adjustments ++ answeredCache(transformed.options, c.usage))
                 .withServedTier(servedTier)
+                .withModel(servedModel.getOrElse(c.model))
             }
         )
 
@@ -612,7 +658,7 @@ curl https://api.anthropic.com/v1/messages \
    */
   override def validate(): Result[Unit] = validateNotClosed.flatMap { _ =>
     Try(client.models().retrieve(config.model.asString, AnthropicClient.ValidationOptions)).toEither.left
-      .map(AnthropicClient.mapError(_))
+      .map(failure(_))
       .map(_ => ())
   }
 
@@ -634,17 +680,24 @@ curl https://api.anthropic.com/v1/messages \
   private def defaultMaxTokens(streaming: Boolean): Int =
     AnthropicMaxTokens.default(modelMaxOutput, streaming)
 
-  /** Puts `plan`'s `thinking` and `output_config.effort` on the request. */
-  private def applyThinking(builder: MessageCreateParams.Builder, plan: AnthropicThinking.Plan): Unit = {
+  /** Puts `plan`'s `thinking`, and its `output_config.effort` with `format`'s `output_config.format`, on the request. */
+  private def applyThinking(
+    builder: MessageCreateParams.Builder,
+    plan: AnthropicThinking.Plan,
+    format: AnthropicStructuredOutput.Plan
+  ): Unit = {
     plan.thinking.foreach {
       case AnthropicThinking.Mode.Disabled => builder.thinking(ThinkingConfigDisabled.builder().build())
       case AnthropicThinking.Mode.Adaptive => builder.thinking(ThinkingConfigAdaptive.builder().build())
       case AnthropicThinking.Mode.Enabled(budgetTokens) =>
         builder.thinking(ThinkingConfigEnabled.builder().budgetTokens(budgetTokens.toLong).build())
     }
-    plan.effort.foreach(effort =>
-      builder.outputConfig(OutputConfig.builder().effort(OutputConfig.Effort.of(effort)).build())
-    )
+    if (plan.effort.isDefined || format.native) {
+      val outputConfig = OutputConfig.builder()
+      plan.effort.foreach(effort => outputConfig.effort(OutputConfig.Effort.of(effort)))
+      format.format.foreach(f => outputConfig.format(f))
+      builder.outputConfig(outputConfig.build())
+    }
   }
 
   // Add messages from conversation to the parameters builder
@@ -653,8 +706,8 @@ curl https://api.anthropic.com/v1/messages \
     paramsBuilder: MessageCreateParams.Builder,
     options: CompletionOptions
   ): Unit = {
-    // Track if we've seen a system message
-    var hasSystemMessage = false
+    // every system message, in order: each is its own system block (#3125)
+    val systems = mutable.ListBuffer.empty[String]
 
     // a tool_use goes out only with its tool_result, in the user turn straight after it, and a
     // tool_result only right after its tool_use: Anthropic rejects either without the other, and a
@@ -681,8 +734,7 @@ curl https://api.anthropic.com/v1/messages \
     // Process messages in order
     messages.zipWithIndex.foreach {
       case (SystemMessage(content), _) =>
-        setSystem(paramsBuilder, appendJsonInstruction(content, options), options)
-        hasSystemMessage = true
+        systems += content
 
       case (um: UserMessage, _) =>
         flushResults()
@@ -745,23 +797,37 @@ curl https://api.anthropic.com/v1/messages \
     }
     flushResults()
 
-    // Add a default system message if none was provided; the JSON instruction is appended to it as
-    // well so structured-output requests keep the instruction when the caller supplied no system prompt
-    if (!hasSystemMessage) {
-      val base = "You are Claude, a helpful AI assistant."
-      setSystem(paramsBuilder, appendJsonInstruction(base, options), options)
+    // No system prompt is sent when the conversation has none (#3125), except a structured-output request's JSON
+    // instruction, which is appended once, to the last system block.
+    val blocks = systems.toList match {
+      case Nil  => jsonInstruction(options).toList
+      case some => some.init :+ appendJsonInstruction(some.last, options)
     }
+    setSystem(paramsBuilder, blocks, options)
   }
 
-  /** Sets the system prompt, as one block with a `cache_control` breakpoint when `options` caches it. */
-  private def setSystem(paramsBuilder: MessageCreateParams.Builder, system: String, options: CompletionOptions): Unit =
-    AnthropicPromptCache.control(options, PromptCache.Scope.System) match {
-      case None => paramsBuilder.system(system)
-      case Some(control) =>
-        paramsBuilder.systemOfTextBlockParams(
-          List(TextBlockParam.builder().text(system).cacheControl(control).build()).asJava
-        )
+  /**
+   * Sets the system prompt: each of `blocks` as its own text block, the last with a `cache_control` breakpoint when
+   * `options` caches the system prompt. A single uncached block is sent as a plain string, and no blocks send none.
+   */
+  private def setSystem(
+    paramsBuilder: MessageCreateParams.Builder,
+    blocks: List[String],
+    options: CompletionOptions
+  ): Unit = {
+    val control = AnthropicPromptCache.control(options, PromptCache.Scope.System)
+    (blocks, control) match {
+      case (Nil, _)           => ()
+      case (List(only), None) => paramsBuilder.system(only)
+      case _ =>
+        val params = blocks.zipWithIndex.map { (text, index) =>
+          val block = TextBlockParam.builder().text(text)
+          control.filter(_ => index == blocks.size - 1).foreach(block.cacheControl)
+          block.build()
+        }
+        paramsBuilder.systemOfTextBlockParams(params.asJava)
     }
+  }
 
   /** `options`' tools as Anthropic's, or the first that cannot be one. */
   private def anthropicTools(options: CompletionOptions): Result[Seq[Tool]] =
@@ -790,13 +856,16 @@ curl https://api.anthropic.com/v1/messages \
   }
 
   private[provider] def appendJsonInstruction(system: String, options: CompletionOptions): String =
-    options.responseFormat match {
-      case None => system
-      case Some(ResponseFormat.Json) =>
-        s"$system\n\nYou MUST respond with valid JSON only. No prose, no markdown, no explanation — only the raw JSON object."
-      case Some(js: ResponseFormat.JsonSchema) =>
+    jsonInstruction(options).fold(system)(instruction => s"$system\n\n$instruction")
+
+  /** The instruction a structured-output request adds to the system prompt, if `options` asks for JSON. */
+  private def jsonInstruction(options: CompletionOptions): Option[String] =
+    options.responseFormat.map {
+      case ResponseFormat.Json =>
+        "You MUST respond with valid JSON only. No prose, no markdown, no explanation — only the raw JSON object."
+      case js: ResponseFormat.JsonSchema =>
         val schemaStr = js.schema.render()
-        s"$system\n\nYou MUST respond with valid JSON only, conforming exactly to this schema:\n$schemaStr\nNo prose, no markdown, no explanation — only the raw JSON object."
+        s"You MUST respond with valid JSON only, conforming exactly to this schema:\n$schemaStr\nNo prose, no markdown, no explanation — only the raw JSON object."
     }
 
   /**
@@ -1053,21 +1122,39 @@ object AnthropicClient {
   /** Why a penalty is reported `Dropped`: the Messages API has no such parameter. */
   private val NoPenalties = "Anthropic's Messages API has no penalty parameters"
 
+  /**
+   * A stream's options when the section sets no `timeouts.stream`: no call timeout (OkHttp's `callTimeout(0)`), and
+   * the SDK's default read timeout (10 minutes) as the longest wait between two bytes, so a stalled stream still ends.
+   */
+  private[provider] val UnboundedStream: RequestOptions =
+    RequestOptions
+      .builder()
+      .timeout(
+        com.anthropic.core.Timeout
+          .builder()
+          .request(java.time.Duration.ZERO)
+          .read(com.anthropic.core.Timeout.default().read())
+          .build()
+      )
+      .build()
+
   /** `validate()`'s request waits ten seconds at most. */
   private val ValidationOptions: RequestOptions =
     RequestOptions.builder().timeout(java.time.Duration.ofSeconds(10)).build()
 
   /**
    * Anthropic's `stop_reason` as a [[FinishReason]] (RFC 0009): `end_turn` and `stop_sequence` are `Stop`, `tool_use`
-   * is `ToolCalls`, `max_tokens` and `model_context_window_exceeded` are `Length`; any other (`pause_turn`) is kept as
-   * `Other`. `refusal` never reaches a `Completion`: [[refused]] makes it an error.
+   * is `ToolCalls`, `max_tokens` and `model_context_window_exceeded` are `Length`, and so is `pause_turn`: the service
+   * paused a long server-tool turn (a web search) and the text so far is partial, so an agent reports the run
+   * truncated rather than complete (#3133). Any other is kept as `Other`. `refusal` never reaches a `Completion`:
+   * [[refused]] makes it an error.
    */
   private[provider] def finishReason(raw: String): FinishReason = raw match {
-    case "end_turn" | "stop_sequence"                   => FinishReason.Stop
-    case "tool_use"                                     => FinishReason.ToolCalls
-    case "max_tokens" | "model_context_window_exceeded" => FinishReason.Length
-    case ""                                             => FinishReason.Unknown
-    case other                                          => FinishReason.Other(other)
+    case "end_turn" | "stop_sequence"                                  => FinishReason.Stop
+    case "tool_use"                                                    => FinishReason.ToolCalls
+    case "max_tokens" | "model_context_window_exceeded" | "pause_turn" => FinishReason.Length
+    case ""                                                            => FinishReason.Unknown
+    case other                                                         => FinishReason.Other(other)
   }
 
   /** The `stop_reason` as the service sent it, when it sent one. */
@@ -1079,6 +1166,18 @@ object AnthropicClient {
     ContentFilteredError.reply(AnthropicProvider.id, reason, cutAfterChars).withUsage(usage)
 
   /** A reply whose `stop_reason` is `refusal` as a `ContentFilteredError`; any other reply unchanged. */
+  /**
+   * The request, or a `ValidationError` when the SDK refuses to build it: a conversation of system messages alone has
+   * no `messages`, which the SDK requires (`IllegalStateException`).
+   */
+  private[provider] def built(builder: MessageCreateParams.Builder): Result[MessageCreateParams] =
+    Try(builder.build()).toEither.left.map(e =>
+      ValidationError(
+        "messages",
+        s"Anthropic needs at least one user, assistant or tool message to send (${e.getMessage})"
+      )
+    )
+
   private[provider] def refused(c: Completion): Result[Completion] =
     c.finishReason match {
       case FinishReason.Other(Refusal) => Left(filtered(Refusal, c.content.length, c.usage))
@@ -1304,13 +1403,24 @@ object AnthropicClient {
    * every message that becomes part of the error is scrubbed of registered credentials and of credential JSON fields,
    * passed through the general redactor and truncated.
    */
-  private[provider] def mapError(e: Throwable): LLMError =
+  private[provider] def mapError(e: Throwable): LLMError = mapErrorWithin(e, None, "completion")
+
+  /** [[mapError]], with the section's configured timeout for `operation`: a call that runs into it is a `TimeoutError`. */
+  private[provider] def mapErrorWithin(
+    e: Throwable,
+    timeout: Option[scala.concurrent.duration.FiniteDuration],
+    operation: String
+  ): LLMError =
     // A failure to get the key from an API key provider is returned as the error it was.
     RotatingKey
       .failure(e)
       .getOrElse(
-        // A 401/403, 429 or 404 says the next step and links its troubleshooting entry (#2285).
-        TroubleshootingLinks.annotate(mapSdkError(e))
+        SdkErrorMapper
+          .timeout(e, timeout, operation)
+          .getOrElse(
+            // A 401/403, 429 or 404 says the next step and links its troubleshooting entry (#2285).
+            TroubleshootingLinks.annotate(mapSdkError(e))
+          )
       )
 
   private def mapSdkError(e: Throwable): LLMError = e match {
@@ -1335,6 +1445,9 @@ object AnthropicClient {
     e match {
       case e: com.anthropic.errors.UnauthorizedException =>
         AuthenticationError(AnthropicProvider.id, safe(e.getMessage)).withHttpStatus(401)
+      // a 403 `permission_error` is the AuthenticationError a streamed one is, and HttpErrorMapper's 403 (#3132)
+      case e: com.anthropic.errors.PermissionDeniedException =>
+        AuthenticationError(AnthropicProvider.id, safe(e.getMessage), "403")
       // the service's Retry-After, as HttpErrorMapper reads it for the other providers, so ReliableClient waits that long
       case e: com.anthropic.errors.RateLimitException =>
         Left(

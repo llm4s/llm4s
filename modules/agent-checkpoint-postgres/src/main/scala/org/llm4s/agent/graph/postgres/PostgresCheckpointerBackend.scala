@@ -17,7 +17,8 @@ import org.llm4s.types.Result
  *  - `url` (`LLM4S_CHECKPOINTER_POSTGRES_URL`), `jdbc:postgresql://host:port/database`, and `user`
  *    (`LLM4S_CHECKPOINTER_POSTGRES_USER`): required;
  *  - `password` (`LLM4S_CHECKPOINTER_POSTGRES_PASSWORD`): unset for none; never logged or put in an error;
- *  - `schema`, `callTimeout`, `connectionTimeout`, `maxPoolSize`: [[PostgresCheckpointerConfig]]'s, with its defaults.
+ *  - `schema`, `callTimeout`, `connectionTimeout`, `maxPoolSize`, `migrationTimeout`: [[PostgresCheckpointerConfig]]'s,
+ *    with its defaults.
  *
  * A `class` rather than an `object` because `java.util.ServiceLoader` instantiates it through a public no-arg
  * constructor.
@@ -25,6 +26,9 @@ import org.llm4s.types.Result
 @Experimental
 final class PostgresCheckpointerBackend extends CheckpointerBackend:
   val kind: String = PostgresCheckpointerBackend.Kind
+
+  /** The block's keys; any other is refused (#3099). */
+  override def keys: Option[Set[String]] = Some(PostgresCheckpointerBackend.Keys)
 
   def open(settings: CheckpointerSettings): Result[CheckpointStore] =
     PostgresCheckpointerBackend
@@ -36,6 +40,10 @@ object PostgresCheckpointerBackend:
 
   /** The `llm4s.agent.checkpointer.kind` this backend serves. */
   val Kind: String = "postgres"
+
+  /** The keys the `postgres` block may hold. */
+  val Keys: Set[String] =
+    Set("url", "user", "password", "schema", "callTimeout", "connectionTimeout", "maxPoolSize", "migrationTimeout")
 
   /** A pgjdbc URL parameter that carries a credential (`password`, `sslpassword`), or user info before the host. */
   private val CredentialParameter = "(?i)[?&;](?:ssl)?password=|^jdbc:postgresql://[^/?]*@".r
@@ -76,8 +84,15 @@ object PostgresCheckpointerBackend:
       callTimeout       <- settings.duration("callTimeout", d.callTimeout)
       connectionTimeout <- settings.duration("connectionTimeout", d.connectionTimeout)
       maxPoolSize       <- settings.int("maxPoolSize", d.maxPoolSize)
+      migrationTimeout  <- settings.duration("migrationTimeout", d.migrationTimeout)
       config <- PostgresCheckpointerConfig
-        .of(settings.optionalString("schema").getOrElse(d.schema), callTimeout, connectionTimeout, maxPoolSize)
+        .of(
+          settings.optionalString("schema").getOrElse(d.schema),
+          callTimeout,
+          connectionTimeout,
+          maxPoolSize,
+          migrationTimeout
+        )
         .left
         .map { e =>
           val block = s"${CheckpointerSettings.Path}.$Kind"

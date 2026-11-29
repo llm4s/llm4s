@@ -1,6 +1,6 @@
 package org.llm4s.reranker
 
-import org.llm4s.error.CancelledError
+import org.llm4s.error.{ AuthenticationError, CancelledError, LLMError }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.utils.CodePointBoundary
 import org.llm4s.llmconnect.model.{ Conversation, SystemMessage, UserMessage }
@@ -44,6 +44,8 @@ class LLMReranker(
 
   require(batchSize > 0, "batchSize must be positive")
 
+  private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
+
   private val defaultSystemPrompt: String =
     """You are a relevance scoring assistant. Your task is to rate how relevant each document is to a given query.
 
@@ -64,17 +66,19 @@ Do not include any explanation or text outside the JSON array."""
       Right(RerankResponse(results = Seq.empty))
     } else {
       CancelledError.attempt("llm.rerank") {
-        scoreAll(request).map { allScores =>
-          // Build results with scores
+        scoreAll(request).map { case (allScores, failedBatches) =>
+          // Scored documents best first, then the ones the model gave no score (a failed batch, an unreadable
+          // value) in their prior order, below every scored one (#3008): a neutral 0.5 let them outrank documents
+          // another batch scored lower
           val results = allScores
+            .sortBy { case (idx, score) => (score.isEmpty, -score.getOrElse(0.0), idx) }
             .map { case (idx, score) =>
               RerankResult(
                 index = idx,
-                score = score,
+                score = score.getOrElse(0.0),
                 document = if (request.returnDocuments) request.documents(idx) else ""
               )
             }
-            .sortBy(-_.score)
 
           // Apply topK filter
           val finalResults = request.topK match {
@@ -84,32 +88,42 @@ Do not include any explanation or text outside the JSON array."""
 
           RerankResponse(
             results = finalResults,
-            metadata = Map("provider" -> "llm", "batch_size" -> batchSize.toString)
+            metadata = Map("provider" -> "llm", "batch_size" -> batchSize.toString) ++
+              Option.when(failedBatches > 0)("failed_batches" -> failedBatches.toString)
           )
         }
       }
     }
 
   /**
-   * Scores the documents in batches. A batch the model fails on gets neutral scores, so one bad
-   * answer does not lose the ranking - but a cancellation is not a bad answer: it ends the call at
-   * once and is returned as it is, with no further batch sent (design section 4.4).
+   * Scores the documents in batches: each document's score, or `None` when the model gave it none, and how many
+   * batches failed. A batch the model fails on leaves its documents unscored, logged at WARN, so one bad answer does
+   * not lose the ranking - but every batch failing, or an authentication failure, is the call's `Left` (#3008), not a
+   * ranking in the original order, and a cancellation ends the call at once (design section 4.4).
    */
-  private def scoreAll(request: RerankRequest): Result[Seq[(Int, Double)]] =
-    request.documents
-      .grouped(batchSize)
-      .zipWithIndex
-      .foldLeft[Result[Vector[(Int, Double)]]](Right(Vector.empty)) { case (done, (batch, batchIdx)) =>
-        done.flatMap { scored =>
-          scoreBatch(request.query, batch, batchIdx * batchSize) match {
-            case Right(scores)                   => Right(scored ++ scores)
-            case Left(cancelled: CancelledError) => Left(cancelled)
-            case Left(_)                         =>
-              // On error, assign neutral scores
-              Right(scored ++ batch.indices.map(i => (batchIdx * batchSize + i, 0.5)))
+  private def scoreAll(request: RerankRequest): Result[(Vector[(Int, Option[Double])], Int)] = {
+    val batches = request.documents.grouped(batchSize).zipWithIndex.toVector
+    batches
+      .foldLeft[Result[(Vector[(Int, Option[Double])], Vector[LLMError])]](Right((Vector.empty, Vector.empty))) {
+        case (done, (batch, batchIdx)) =>
+          done.flatMap { case (scored, failures) =>
+            scoreBatch(request.query, batch, batchIdx * batchSize) match {
+              case Right(scores)                   => Right((scored ++ scores, failures))
+              case Left(cancelled: CancelledError) => Left(cancelled)
+              case Left(auth: AuthenticationError) => Left(auth)
+              case Left(error) =>
+                logger.warn(
+                  s"LLMReranker: batch ${batchIdx + 1} of ${batches.size} failed, left unscored: ${error.message}"
+                )
+                Right((scored ++ batch.indices.map(i => (batchIdx * batchSize + i, None)), failures :+ error))
+            }
           }
-        }
       }
+      .flatMap { case (scores, failures) =>
+        if (failures.nonEmpty && failures.size == batches.size) Left(failures.head)
+        else Right((scores, failures.size))
+      }
+  }
 
   /**
    * Score a batch of documents using LLM.
@@ -118,7 +132,7 @@ Do not include any explanation or text outside the JSON array."""
     query: String,
     documents: Seq[String],
     startIndex: Int
-  ): Result[Seq[(Int, Double)]] = {
+  ): Result[Seq[(Int, Option[Double])]] = {
     val userPrompt = buildUserPrompt(query, documents)
 
     val conversation = Conversation(
@@ -155,7 +169,7 @@ Rate the relevance of each document to the query. Respond with ONLY a JSON array
     response: String,
     expectedCount: Int,
     startIndex: Int
-  ): Result[Seq[(Int, Double)]] =
+  ): Result[Seq[(Int, Option[Double])]] =
     // Extract JSON array from response (handle markdown code blocks). The text is the model's: a
     // document nested more than 512 levels deep is refused before it is parsed (#1562).
     Try(extractJsonArray(response)).toResult
@@ -163,18 +177,13 @@ Rate the relevance of each document to the query. Respond with ONLY a JSON array
       .flatMap { json =>
         Try {
           val arr = json.arr
-          val scores = arr.zipWithIndex.map { case (v, idx) =>
-            val score = v match {
-              case Num(n) => math.max(0.0, math.min(1.0, n))
-              case Str(s) => math.max(0.0, math.min(1.0, s.toDouble))
-              case _      => 0.5
-            }
-            (startIndex + idx, score)
-          }.toSeq
+          // each value on its own (#3008): a number, a numeric string or `{"score": n}`; anything else leaves that
+          // one document unscored, not the whole batch
+          val scores = arr.zipWithIndex.map { case (v, idx) => (startIndex + idx, LLMReranker.scoreOf(v)) }.toSeq
 
-          // Pad with neutral scores if LLM returned fewer than expected
+          // the documents the model gave no value for are unscored
           if (scores.length < expectedCount) {
-            scores ++ (scores.length until expectedCount).map(i => (startIndex + i, 0.5))
+            scores ++ (scores.length until expectedCount).map(i => (startIndex + i, None))
           } else {
             scores.take(expectedCount)
           }
@@ -240,4 +249,19 @@ object LLMReranker {
    * Default batch size for LLM calls.
    */
   val DEFAULT_BATCH_SIZE: Int = 10
+
+  /**
+   * A score the model wrote, clamped to `[0, 1]`: a number, a numeric string, or an object's `score` (or
+   * `relevance`, `relevance_score`); `None` for anything else, or a value that is not finite (#3008).
+   */
+  private[reranker] def scoreOf(value: ujson.Value): Option[Double] = {
+    val raw = value match {
+      case ujson.Num(n) => Some(n)
+      case ujson.Str(s) => s.trim.toDoubleOption
+      case ujson.Obj(fields) =>
+        Seq("score", "relevance", "relevance_score").flatMap(fields.get).headOption.flatMap(scoreOf)
+      case _ => None
+    }
+    raw.filter(n => !n.isNaN && !n.isInfinite).map(n => math.max(0.0, math.min(1.0, n)))
+  }
 }

@@ -53,6 +53,12 @@ object GraphRuntime:
   private val ChildPage: Int = 256
 
   /**
+   * How many times a commit whose outcome is unknown ([[GraphError.CommitOutcomeUnknown]]) is sent again, with its id,
+   * before the run fails with it (#3262): each attempt is bounded by the store's own bound.
+   */
+  private[agent] val UnknownCommitRetries: Int = 2
+
+  /**
    * `config` for a run of a child thread (design 4.42): a child keeps at least its newest event, so the terminal
    * event of an attempt that committed nothing survives until the next `recoverChild` folds its usage - its
    * retention's `maxEvents` is at least 1. Otherwise its retention is the one it was given. That floor does not hold
@@ -62,6 +68,19 @@ object GraphRuntime:
     config.withRetention(config.retention.map { policy =>
       if policy.maxEvents.exists(_ < 1) then policy.withMaxEvents(1) else policy
     })
+
+  /**
+   * `policy` raised by what a run's claim commit adds - one checkpoint and one event - for a top-level thread pruned
+   * after that commit (#3254), and its `maxAge` by `sinceAdmission`, the time from just before the commit to the
+   * prune: it keeps what the policy kept when it pruned before the commit - its age cutoff is the same instant - and
+   * the claim's own checkpoint and event, committed after that instant.
+   */
+  private[graph] def besideClaim(policy: RetentionPolicy, sinceAdmission: FiniteDuration): RetentionPolicy =
+    def plusOne(n: Int) = if n == Int.MaxValue then n else n + 1
+    policy
+      .withMaxCheckpoints(policy.maxCheckpoints.map(plusOne))
+      .withMaxEvents(policy.maxEvents.map(plusOne))
+      .withMaxAge(policy.maxAge.map(_ + sinceAdmission))
 
   /**
    * The id of a new checkpoint that run `runId` writes over `parent`: `<runId>/<n>`, where `n` is one
@@ -275,6 +294,13 @@ final class GraphRuntime(
    * test replaces it to move a lease's end without waiting for it.
    */
   @volatile private[graph] var ticker: () => Long = () => System.nanoTime()
+
+  /**
+   * The clock by which the runtime bounds its waits on a store or thread that may not return - a lost claim's end, a
+   * stalled closing wait, a heartbeat's stop, a busy child - [[WaitClock.system]]. A test replaces it to pass a bound
+   * without waiting it out. Separate from [[ticker]], so that passing a bound never moves a lease.
+   */
+  @volatile private[agent] var waitClock: WaitClock = WaitClock.system
 
   /**
    * A test hook run by an Async committer that a lost claim abandoned, once it refuses every commit
@@ -1079,14 +1105,21 @@ final class GraphRuntime(
     execution: Execution,
     stored: StoredCheckpoint
   ): Result[Execution] =
-    reusableWrites(graph, execution, stored).flatMap { reused =>
-      val finished = execution.frontier.flatMap(task => reused.get(task.id)).collect {
-        case ReusedWrite(TaskResult.Done(command), _) => command.update
-      }
-      finished
-        .foldLeft[Result[ThreadState]](Right(execution.state))((state, update) => state.flatMap(_.applyUpdate(update)))
-        .map(state => if finished.isEmpty then execution else execution.edited(state, execution.superstep))
+    reusableWrites(graph, execution, stored).flatMap(reused =>
+      withFinished(execution, reused.view.mapValues(_.result).toMap)
+    )
+
+  /**
+   * `execution` with the updates of the tasks of its frontier that ran to their end (`results`'s [[TaskResult.Done]]),
+   * applied in the frontier's order; a suspended or blocked task's result is left out.
+   */
+  private def withFinished(execution: Execution, results: collection.Map[TaskId, TaskResult]): Result[Execution] =
+    val finished = execution.frontier.flatMap(task => results.get(task.id)).collect { case TaskResult.Done(command) =>
+      command.update
     }
+    finished
+      .foldLeft[Result[ThreadState]](Right(execution.state))((state, update) => state.flatMap(_.applyUpdate(update)))
+      .map(state => if finished.isEmpty then execution else execution.edited(state, execution.superstep))
 
   /**
    * Whether run `runId` ended as a guardrail's Block ([[NodeResult.Block]]): the thread's latest checkpoint is that
@@ -1094,12 +1127,12 @@ final class GraphRuntime(
    * checkpoint of its own, and a run started on the thread since makes this `false`.
    */
   private[agent] def endedBlocked(threadId: ThreadId, runId: RunId): Result[Boolean] =
+    // the run's own newest checkpoint, not the thread's latest: a later turn, an update or a delete since must not
+    // turn a blocked run into a failed one (#3251)
     checkpointer
-      .latest(threadId)
+      .latestOfRuns(threadId, Set(runId))
       .map(
-        _.exists(s =>
-          s.checkpoint.runId == runId.value && s.checkpoint.outcome.exists(_.isInstanceOf[RunOutcome.Blocked])
-        )
+        _.exists(c => c.status == CheckpointStatus.Failed && c.outcome.exists(_.isInstanceOf[RunOutcome.Blocked]))
       )
 
   /**
@@ -1266,7 +1299,7 @@ final class GraphRuntime(
           .withDeleting(true)
         val commit = Commit(held.claim.token, Some(marker))
         held
-          .committing(commit)(checkpointer.commit(threadId, commit))
+          .committing(commit)(identifiedCommit(threadId, commit))
           .left
           .map(changeRefused(threadId, config))
           .map(_ => ())
@@ -1815,14 +1848,37 @@ final class GraphRuntime(
    * does next is unchanged. Pruning a checkpoint also removes earlier events; `maxAge` and `maxEvents`
    * may remove more, including the latest checkpoint's. Removing events raises the replay floor
    * ([[GraphError.ReplayUnavailable]]). A thread of another tenant is [[GraphError.TenantMismatch]];
-   * an unknown thread is `Right(())`. It needs no claim, so it may run while a run executes.
+   * an unknown thread is `Right(())`.
+   *
+   * It holds the thread's claim for the check and the prune (#3322), so no commit - from this runtime or another
+   * on the same store - lands between them: the tenant it checked is the thread's when it prunes, and a thread
+   * deleted and created again by another tenant meanwhile is refused, not pruned. A thread a run holds is
+   * [[GraphError.ThreadBusy]]; that run prunes it to its own `RunConfig.retention` at admission. A claim that took
+   * over an expired one keeps the newest checkpoint of the run it replaced, as admission's prune does.
    */
   def prune(threadId: ThreadId, policy: RetentionPolicy, config: RunConfig = RunConfig()): Result[Unit] =
     admission(threadId) {
-      checkpointer
-        .latest(threadId)
-        .flatMap(_.fold[Result[Unit]](Right(()))(checkTenant(threadId, _, config)))
-        .flatMap(_ => checkpointer.prune(threadId, policy))
+      def checked: Result[Option[Unit]] =
+        checkpointer
+          .latest(threadId)
+          .flatMap(_.fold[Result[Option[Unit]]](Right(None))(s => checkTenant(threadId, s, config).map(Some(_))))
+      checked.flatMap {
+        // an unknown thread has nothing to prune, and taking a claim on it would create it
+        case None => Right(())
+        case Some(_) =>
+          holding(threadId, config)(checked.map(_ => ())) { held =>
+            // checked again under the claim: the thread may have been deleted or recreated meanwhile
+            // through the loss gate, as a commit is, and fenced by the claim at the store (#3322): a claim found lost
+            // while the check ran is never written under, and one the store has since replaced is refused there
+            checked.flatMap {
+              case None => Right(())
+              case Some(_) =>
+                held.committing(Commit(held.claim.token))(
+                  checkpointer.pruneKeeping(threadId, policy, held.claim.takenOverFrom.toSet, held.claim.token)
+                )
+            }
+          }
+      }
     }
 
   /**
@@ -1914,7 +1970,7 @@ final class GraphRuntime(
             }
             .flatMap { (claim, sentAt) =>
               var heartbeat = Option.empty[Heartbeat]
-              // when the claim was found lost, as a System.nanoTime value; set before `lossSignal` completes
+              // when the claim was found lost, as a [[waitClock]] value; set before `lossSignal` completes
               val lost = AtomicReference[Option[Long]](None)
               // the claim that replaced this one, when the loss named one; set before `lost`
               val lostTo     = AtomicReference[Option[FencingToken]](None)
@@ -1934,7 +1990,7 @@ final class GraphRuntime(
                 // that replaced this one if it named one; idempotent, keeping the first replacement named
                 def claimLost(current: Option[FencingToken]): Unit =
                   current.foreach(c => lostTo.compareAndSet(None, Some(c)): Unit)
-                  lost.compareAndSet(None, Some(System.nanoTime())): Unit
+                  lost.compareAndSet(None, Some(waitClock.now())): Unit
                   // fenced before the caller is woken, so no write begins once the loss is acted on
                   if gate.fence(GraphError.StaleClaim(threadId.value, claim.token, lostTo.get)) then
                     GraphRuntime.logger.warn(
@@ -2076,7 +2132,7 @@ final class GraphRuntime(
 
   /**
    * Runs `work` on a virtual thread named `name` and waits for it: for as long as it takes while the claim
-   * holds, but once it is found lost - `lostAt`, a `System.nanoTime` value set before `lossSignal` is
+   * holds, but once it is found lost - `lostAt`, a [[waitClock]] value set before `lossSignal` is
    * completed - only until [[lossBound]] after the loss. Past that `work` is given up, and `givenUp`'s value
    * returned without it, so that a store hung on `work`'s next call cannot hold the caller, or the thread,
    * past the bound. `givenUp` runs on the caller's thread, before it is returned, and must not call the
@@ -2114,7 +2170,7 @@ final class GraphRuntime(
           case None =>
             DefaultRunHandle.guarded(java.util.concurrent.CompletableFuture.anyOf(attempt, lossSignal).get())
           case Some(at) =>
-            val remaining = at + lossBound - System.nanoTime()
+            val remaining = waitClock.remaining(at + lossBound, WaitClock.Bound.Loss)
             if remaining <= 0 then
               attempt.complete(Right(givenUp()) -> false): Unit
               Right(())
@@ -2154,7 +2210,7 @@ final class GraphRuntime(
   /**
    * Stops `heartbeat` and gives back the claim whose token is `token`.
    *
-   * A claim found lost - `lostAt` is when, as a `System.nanoTime` value, read before and again after the
+   * A claim found lost - `lostAt` is when, as a [[waitClock]] value, read before and again after the
    * heartbeat stops - is given back on a detached thread ([[releaseDetached]]) without joining the
    * heartbeat, whose renewal may be stuck in the store: waited for only until [[lossBound]] after the
    * loss, so that a healthy store still frees the thread at once and a hung one never holds the end past
@@ -2174,45 +2230,47 @@ final class GraphRuntime(
     lostAt: => Option[Long],
     detach: Boolean = false
   ): Unit =
-    def untilBound(at: Long): Long = math.max(0L, at + lossBound - System.nanoTime())
     lostAt match
       case Some(at) =>
         heartbeat.foreach(_.halt())
-        releaseDetached(threadId, token, untilBound(at))
+        releaseDetached(threadId, token, Some(at + lossBound))
       // a run whose closing commit is stuck in the store: neither its renewal nor its release is waited for
       case None if detach =>
         heartbeat.foreach(_.halt())
-        releaseDetached(threadId, token, 0L)
+        releaseDetached(threadId, token, None)
       case None =>
         val joined = heartbeat.forall(_.stop())
         lostAt match
-          case Some(at)       => releaseDetached(threadId, token, if joined then untilBound(at) else 0L)
+          case Some(at)       => releaseDetached(threadId, token, Option.when(joined)(at + lossBound))
           case None if joined => releaseClaim(threadId, token)
-          case None           => releaseDetached(threadId, token, 0L)
+          case None           => releaseDetached(threadId, token, None)
 
   /**
    * Gives back the claim whose token is `token` on a detached virtual thread, `llm4s-release-<threadId>`,
-   * waiting for it at most `wait`: for a run whose end must not depend on the store answering - it lost
-   * its claim, or a renewal of it could not be joined. Best effort: a release that never lands leaves
+   * waiting for it until `until` (a [[waitClock]] value), or not at all without one: for a run whose end
+   * must not depend on the store answering - it lost its claim, or a renewal of it could not be joined.
+   * Best effort: a release that never lands leaves
    * the claim to lapse after `claims.ttl`. A release is by token, so one that lands late cannot release
    * a claim another run has taken since. Never throws, and keeps the caller's interrupt flag.
    */
-  private def releaseDetached(threadId: ThreadId, token: FencingToken, wait: Long): Unit =
+  private def releaseDetached(threadId: ThreadId, token: FencingToken, until: Option[Long]): Unit =
     val releaser =
       Thread.ofVirtual().name(s"llm4s-release-${threadId.value}").start(() => releasing(threadId, token))
-    if joinWithin(releaser, System.nanoTime() + wait, Thread.interrupted()) then Thread.currentThread().interrupt()
+    val deadline = until.getOrElse(waitClock.now())
+    if joinWithin(releaser, deadline, WaitClock.Bound.Release, Thread.interrupted()) then
+      Thread.currentThread().interrupt()
 
   /**
-   * Joins `t` until `deadline` (a `System.nanoTime` value), even if interrupted; whether an interrupt
-   * arrived, counting `interrupted`.
+   * Joins `t` until `deadline` (a [[waitClock]] value), even if interrupted; whether an interrupt
+   * arrived, counting `interrupted`. `bound` is what the wait is for.
    */
-  @tailrec private def joinWithin(t: Thread, deadline: Long, interrupted: Boolean): Boolean =
-    val remaining = deadline - System.nanoTime()
+  @tailrec private def joinWithin(t: Thread, deadline: Long, bound: WaitClock.Bound, interrupted: Boolean): Boolean =
+    val remaining = waitClock.remaining(deadline, bound)
     if remaining <= 0 || !t.isAlive then interrupted
     else
       CancelledError.catchInterrupt(t.join(java.time.Duration.ofNanos(remaining))) match
-        case Right(_) => joinWithin(t, deadline, interrupted)
-        case Left(_)  => joinWithin(t, deadline, interrupted = true)
+        case Right(_) => joinWithin(t, deadline, bound, interrupted)
+        case Left(_)  => joinWithin(t, deadline, bound, interrupted = true)
 
   /**
    * Forgets the hub's hand-over mark for `threadId` unless the thread is still in use in this runtime:
@@ -2278,6 +2336,8 @@ final class GraphRuntime(
     admit: Admitting => Result[Run[I, O]]
   ): Result[RunHandle[O]] = admission(threadId) {
     observer.filter(_.capacity < 2) match
+      // the worker's own thread ids are never run on (#3239)
+      case _ if ThreadId.isReserved(threadId) => Left(ThreadId.reservedError(threadId))
       case Some(o) =>
         Left(ValidationError("capacity", s"must be at least 2 (one slot is reserved for a LiveGap), was ${o.capacity}"))
       case None =>
@@ -2337,7 +2397,7 @@ final class GraphRuntime(
                 // twice `claims.ttl` after the loss, it is settled without it, as ClaimLost
                 run.stopper = () =>
                   handle.stop(StopCause.ClaimLost)
-                  handle.endWithin(run.lossDeadline, () => run.endedWithoutRunThread(), () => releaseBoth())
+                  handle.endWithin(run.lossDeadline, () => run.endedWithoutRunThread(), () => releaseBoth(), waitClock)
                 // while the claim holds, a closing wait stuck on the store is bounded too (#1919), through the
                 // same settling as the loss watchdog: whichever comes first ends the run
                 run.closing = () =>
@@ -2346,7 +2406,18 @@ final class GraphRuntime(
                     () => run.stalledSince,
                     closeBound,
                     () => run.closedWithoutRunThread(),
-                    () => releaseBoth()
+                    () => releaseBoth(),
+                    waitClock
+                  )
+                // a cancel or an expiry bounds the run's end as a lost claim does (#3253): a node that ignores its
+                // interrupt is given up on after the same bound, the run settled without its thread and its claim
+                // released, fenced so nothing more of it lands
+                handle.onStopped = () =>
+                  handle.endWithin(
+                    waitClock.now() + lossBound,
+                    () => run.stoppedWithoutRunThread(),
+                    () => releaseBoth(),
+                    waitClock
                   )
                 run.abandonedWrites = Some(abandoned)
                 handle.launch(() => run.execute(), run.crashed, () => releaseBoth(), run.deadline)
@@ -2529,11 +2600,33 @@ final class GraphRuntime(
    */
   private def commitAndDeliver(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] =
     commitLocks.withThreadLock(threadId) {
-      Try(checkpointer.commit(threadId, commit)).toResult.flatten.map { records =>
+      identifiedCommit(threadId, commit).map { records =>
         hub.durable(threadId, records)
         records
       }
     }
+
+  /**
+   * Commits `commit` under an id of its own (`CommitId`; a fresh one if it has none), sending it again, as it is,
+   * when its outcome is unknown (#3262): the store answers a commit that landed with the records it stored, and applies
+   * one that did not. Called under the thread's commit lock, so no other commit of this runtime lands on the thread in
+   * between. At most `GraphRuntime.UnknownCommitRetries` more attempts; an attempt the store could not answer
+   * ([[GraphError.StoreUnavailable]]) after an unknown one leaves the outcome unknown.
+   */
+  private def identifiedCommit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] =
+    val identified                          = if commit.id.isDefined then commit else commit.withId(CommitId.random())
+    def send(): Result[Vector[EventRecord]] = Try(checkpointer.commit(threadId, identified)).toResult.flatten
+    @tailrec
+    def again(unknown: GraphError.CommitOutcomeUnknown, left: Int): Result[Vector[EventRecord]] =
+      if left <= 0 then Left(unknown)
+      else
+        send() match
+          case Left(next: GraphError.CommitOutcomeUnknown) => again(next, left - 1)
+          case Left(_: GraphError.StoreUnavailable)        => again(unknown, left - 1)
+          case other                                       => other
+    send() match
+      case Left(unknown: GraphError.CommitOutcomeUnknown) => again(unknown, GraphRuntime.UnknownCommitRetries)
+      case other                                          => other
 
   abstract private class Committer(threadId: ThreadId):
     def submit(commit: Commit): Unit
@@ -2564,10 +2657,10 @@ final class GraphRuntime(
     private var orphanCounted = 0
 
     /**
-     * When a commit last began or returned, as a `System.nanoTime` value; under `gate`. With one in flight, how long
+     * When a commit last began or returned, as a [[waitClock]] value; under `gate`. With one in flight, how long
      * the committer has made no progress: what bounds a run's closing wait ([[stalledSince]]).
      */
-    private var progressAt = System.nanoTime()
+    private var progressAt = waitClock.now()
 
     /**
      * When the committer last made progress - a commit began or returned - if a commit is in flight now; `None`
@@ -2606,7 +2699,7 @@ final class GraphRuntime(
       val fence = withLock(gate) {
         if fencedBy.isEmpty then
           inFlight += 1
-          progressAt = System.nanoTime()
+          progressAt = waitClock.now()
         fencedBy
       }
       fence match
@@ -2616,7 +2709,7 @@ final class GraphRuntime(
             def close(): Unit =
               val orphaned = withLock(gate) {
                 inFlight -= 1
-                progressAt = System.nanoTime()
+                progressAt = waitClock.now()
                 val counted = orphanCounted > 0
                 if counted then orphanCounted -= 1
                 counted
@@ -2767,14 +2860,15 @@ final class GraphRuntime(
       orphan()
       abandoning(threadId)
       writer.shutdown()
-      val deadline = System.nanoTime() + claims.ttl.toNanos
+      val deadline = waitClock.now() + claims.ttl.toNanos
       @tailrec def await(interrupted: Boolean): Boolean =
-        val remaining = deadline - System.nanoTime()
+        val remaining = waitClock.remaining(deadline, WaitClock.Bound.Drain)
         if remaining <= 0 then interrupted
         else
           CancelledError.catchInterrupt(writer.awaitTermination(remaining, TimeUnit.NANOSECONDS)) match
-            case Right(_) => interrupted
-            case Left(_)  => await(interrupted = true)
+            case Right(true) => interrupted
+            case Right(_)    => await(interrupted)
+            case Left(_)     => await(interrupted = true)
       if await(Thread.interrupted()) then Thread.currentThread().interrupt()
       !writer.isTerminated
 
@@ -2988,11 +3082,11 @@ final class GraphRuntime(
     def stop(): Boolean =
       withLock(lock) { over = true }
       stopped.countDown()
-      val deadline = System.nanoTime() + claims.ttl.toNanos
+      val deadline = waitClock.now() + claims.ttl.toNanos
       // the beat first, so that no renewal starts after the one read below
-      val interrupted = joinWithin(beat, deadline, Thread.interrupted())
+      val interrupted = joinWithin(beat, deadline, WaitClock.Bound.Stop, Thread.interrupted())
       if renewal.get.exists(_.isAlive) then joiningRenewal(threadId)
-      val all = renewal.get.fold(interrupted)(joinWithin(_, deadline, interrupted))
+      val all = renewal.get.fold(interrupted)(joinWithin(_, deadline, WaitClock.Bound.Stop, interrupted))
       if all then Thread.currentThread().interrupt()
       !beat.isAlive && renewal.get.forall(!_.isAlive)
 
@@ -3034,6 +3128,12 @@ final class GraphRuntime(
 
     /** What the claim leaves for `execute`: pending writes `loop` reuses. */
     private var claimedReused: Map[TaskId, ReusedWrite] = Map.empty
+
+    /**
+     * The results of the tasks of `position`'s superstep that have finished, reused or run (#3252): a settling stop that
+     * cuts the superstep keeps a finished call's real result rather than settle it as cut, as `abandon` does.
+     */
+    private val finishedTasks = new java.util.concurrent.ConcurrentHashMap[TaskId, TaskResult]()
 
     /** The sequence number of the claim's event; set by the claim. */
     var claimSeq: Long = 0L
@@ -3109,11 +3209,24 @@ final class GraphRuntime(
               // the tasks created for the run before its claim get the claim's root lineage (design §4.24)
               carry().flatMap((carried, reused) => amend(execution).map((carried, reused, _))).flatMap {
                 (carried, reused, execution) =>
-                  // a top-level thread is pruned under the store claim, before the run's first event: nothing of the
-                  // run exists to be pruned. A child thread only after the claim commit, which stores what `amend`
-                  // folded from the events retention would remove (design 4.42): a commit that fails prunes nothing
-                  val child = origin.isDefined
-                  if !child then config.retention.foreach(retain)
+                  // every thread is pruned only after the claim commit, so a commit that fails prunes nothing
+                  // (#3254); a child's claim commit also stores what `amend` folded from the events retention would
+                  // remove (design 4.42)
+                  val child      = origin.isDefined
+                  val committing = System.nanoTime()
+                  // the checkpoint the claim commit will supersede, read under the claim: a prune before the commit
+                  // always kept it as the latest, so the prune after it keeps its run's newest checkpoint (#3254)
+                  val previous =
+                    if child || config.retention.forall(_ == RetentionPolicy.keepAll) then Set.empty[RunId]
+                    else
+                      checkpointer
+                        .latest(threadId)
+                        .toOption
+                        .flatten
+                        .map(_.checkpoint)
+                        .filter(c => parent.contains(c.id))
+                        .map(c => RunId(c.runId))
+                        .toSet
                   if retainChildren then
                     abandonLater = keepChildren(
                       threadId,
@@ -3132,9 +3245,15 @@ final class GraphRuntime(
                     fence,
                     metadata
                   )
-                    .map { run =>
-                      if child then config.retention.foreach(retain)
-                      run
+                    .map {
+                      run =>
+                        // a top-level thread keeps, besides the claim's own checkpoint and event, what the policy keeps
+                        config.retention.foreach { p =>
+                          // the age cutoff of a prune before the commit, plus a millisecond for the stores' rounding
+                          val since = FiniteDuration(System.nanoTime() - committing + 1000000L, TimeUnit.NANOSECONDS)
+                          retain(if child then p else GraphRuntime.besideClaim(p, since), previous, granted.token)
+                        }
+                        run
                     }
               }
             )
@@ -3230,15 +3349,17 @@ final class GraphRuntime(
 
     /**
      * Prunes the thread to `policy` as the run is admitted, under the store claim, so no other run writes meanwhile; a
-     * failure is logged, never the run's. `keepAll` removes nothing, so it is skipped. A top-level thread is pruned
-     * before the run's claim commit, so nothing of this run exists yet to be pruned, by any limit. A child thread is
-     * pruned only after it, before the run is launched (design 4.42): the claim checkpoint stores the usage the child
-     * runner folded from the terminal events this removes, so a crash before it removes nothing unfolded; the claim's
-     * own checkpoint and event count against the limits, and `maxEvents` is at least 1 ([[GraphRuntime.childConfig]]).
+     * failure is logged, never the run's. `keepAll` removes nothing, so it is skipped. Every thread is pruned only after
+     * the run's claim commit, before the run is launched, so a start refused at its commit has pruned nothing (#3254).
+     * A top-level thread's limits are raised by the claim's own checkpoint and event ([[GraphRuntime.besideClaim]]), so
+     * it keeps what pruning before the commit kept. A child's claim checkpoint stores the usage the child runner folded
+     * from the terminal events this removes, so a crash before it removes nothing unfolded; the claim's own checkpoint
+     * and event count against its limits, and `maxEvents` is at least 1 ([[GraphRuntime.childConfig]], design 4.42).
      */
-    private def retain(policy: RetentionPolicy): Unit =
+    private def retain(policy: RetentionPolicy, keep: Set[RunId], token: FencingToken): Unit =
       if policy != RetentionPolicy.keepAll then
-        Try(checkpointer.prune(threadId, policy)).toResult.flatten.left.foreach(error =>
+        // fenced by the run's claim at the store (#3322): a claim lost meanwhile prunes nothing
+        Try(checkpointer.pruneKeeping(threadId, policy, keep, token)).toResult.flatten.left.foreach(error =>
           GraphRuntime.logger.warn(
             s"Pruning ${threadId.value} to its retention as run ${runId.value} was admitted failed: ${error.message}"
           )
@@ -3273,23 +3394,23 @@ final class GraphRuntime(
       RunEvent.RunFailed(RunFailedDetails(message, lostUsage, failedSteps.get))
 
     /**
-     * When the claim was found lost, at any stage of the run, as a `System.nanoTime` value; set once. The
+     * When the claim was found lost, at any stage of the run, as a [[waitClock]] value; set once. The
      * run's end is bounded from it: see [[lossDeadline]].
      */
     private val lostAt = AtomicReference[Option[Long]](None)
 
     /** Records that the claim is lost, now, unless it was recorded already. */
-    private def markLost(): Unit = lostAt.compareAndSet(None, Some(System.nanoTime())): Unit
+    private def markLost(): Unit = lostAt.compareAndSet(None, Some(waitClock.now())): Unit
 
     /** Whether the claim has been found lost. */
     def claimWasLost: Boolean = lostAt.get.isDefined
 
     /**
-     * When a run whose claim was found lost must have ended, as a `System.nanoTime` value: twice
+     * When a run whose claim was found lost must have ended, as a [[waitClock]] value: twice
      * `claims.ttl` after the loss. By then its admission has returned, its result is set, and its local
      * slot is free, whatever the store is doing.
      */
-    def lossDeadline: Long = lostAt.get.getOrElse(System.nanoTime()) + lossBound
+    def lossDeadline: Long = lostAt.get.getOrElse(waitClock.now()) + lossBound
 
     /** Completed once the claim is found lost; an admission waiting on its claim's commit wakes on it. */
     private val lossSignal = new java.util.concurrent.CompletableFuture[Unit]()
@@ -3434,6 +3555,37 @@ final class GraphRuntime(
         )
       RunResult.Failed(position._1.state, lost)
 
+    /**
+     * The run's result when a cancel or an expiry is given up on ([[DefaultRunHandle.endWithin]], #3253): its run
+     * thread has not ended within the bound - a node ignores its interrupt. As [[endedWithoutRunThread]] ends a lost
+     * run: the committer is fenced and orphaned, and the run's subscriptions cut at what the hub has handed over, so
+     * nothing more of the run lands; it fails as the stop does, `Cancelled` or `DeadlineExceeded`, at the last
+     * durable checkpoint, which `recover` continues from. A run whose claim was lost meanwhile ends as that does.
+     * Never throws.
+     */
+    def stoppedWithoutRunThread(): RunResult[O] =
+      if claimWasLost then endedWithoutRunThread()
+      else
+        val (execution, checkpointId) = position
+        val error: LLMError = cause.get match
+          case Some(StopCause.Expired) => GraphError.DeadlineExceeded(threadId.value, Some(checkpointId))
+          case _                       => GraphError.Cancelled(Some(threadId.value), Some(checkpointId))
+        GraphRuntime.logger.warn(
+          s"Run ${named(runId)} on thread '${threadId.value}' did not stop within ${lossBound / 1000000} ms of its " +
+            "stop; ending it without its run thread"
+        )
+        DefaultRunHandle
+          .guarded {
+            committer.settledWithoutRunThread(error)
+            abandonedWrites.foreach(cut => hub.atMark(threadId)(cut.abandonAfter))
+          }
+          .left
+          .foreach(thrown =>
+            GraphRuntime.logger
+              .warn(s"Ending run '${runId.value}' on thread '${threadId.value}' without it failed", thrown)
+          )
+        RunResult.Failed(execution.state, error)
+
     /** Runs the claimed execution to its end; on the run thread. */
     def execute(): RunResult[O] =
       val (execution, checkpointId) = position
@@ -3481,6 +3633,8 @@ final class GraphRuntime(
         case Some(_) if !finishing() => cancelled()
         case Some(error)             => stop(execution, GraphError.CheckpointWriteFailed(threadId.value, error))
         case None =>
+          finishedTasks.clear()
+          reused.foreach((id, write) => finishedTasks.put(id, write.result))
           position = execution -> checkpointId
           // the claim was found lost before the run could be interrupted: during admission, say
           if cause.get.contains(StopCause.ClaimLost) then lostClaim(execution, None)
@@ -3668,7 +3822,9 @@ final class GraphRuntime(
         owner = Some(task.arrivalId -> task.arrivalLineage),
         resumeDigest = task.resumeDigest,
         deadline = deadlineAt,
-        admitted = admittedState
+        admitted = admittedState,
+        // a recorded stop cancels the task as its interrupt does, also once the node swallowed that (#3253)
+        stopped = () => stopRecorded
       )
       def settled(executed: Result[TaskResult]): Result[Settled] =
         executed.flatMap(result => graph.encodeWrite(checkpointId, task, result).map(result -> _)) match
@@ -3676,7 +3832,9 @@ final class GraphRuntime(
           case Left(cancelled: CancelledError) =>
             uncommitted(context)
             Left(cancelled)
-          case Right(_) if Thread.currentThread().isInterrupted =>
+          // a task that returned after a stop was recorded - it swallowed the interrupt - is dropped, never committed
+          // for recover to reuse (#3253)
+          case Right(_) if Thread.currentThread().isInterrupted || stopRecorded =>
             uncommitted(context)
             Left(CancelledError(s"task ${task.id.value}"))
           case Right((result, write)) =>
@@ -3685,6 +3843,9 @@ final class GraphRuntime(
               case TaskResult.Done(_) | TaskResult.Held => RunEvent.TaskCompleted
               case TaskResult.Parked(_, _, _)           => RunEvent.TaskSuspended(task.id.value)
               case TaskResult.Blocked(_, e)             => RunEvent.TaskFailed(e.message)
+            // finished before any stop was asked - one that ends after it (it swallowed the interrupt) counts as cut - and
+            // recorded before its write is submitted, so a stop that sees the write stored sees the task finished
+            if !stopRecorded then finishedTasks.put(task.id, result)
             committer.submit(
               Commit(token, None, Vector(write), draft(Some(checkpointId), Some(task), event) +: sink.customEvents)
             )
@@ -3701,7 +3862,7 @@ final class GraphRuntime(
             )
             Left(error)
       graph.executeTask(task, execution, context) match
-        case Right(_: TaskResult.Blocked) if Thread.currentThread().isInterrupted =>
+        case Right(_: TaskResult.Blocked) if Thread.currentThread().isInterrupted || stopRecorded =>
           uncommitted(context)
           Left(CancelledError(s"task ${task.id.value}"))
         // a blocked task has no pending write, since its error is not data: its event records the failure,
@@ -3814,18 +3975,20 @@ final class GraphRuntime(
       // Recording it makes a later cancel or expiry fail its compare-and-set and send no interrupt,
       // which would otherwise land on the closing commits below.
       cause.compareAndSet(None, Some(StopCause.Cancelled)): Unit
-      val result = cause.get.getOrElse(StopCause.Cancelled) match
-        case StopCause.ClaimLost => lostClaim(execution, None)
+      // the cause and the settlement as one pair, read once (#3243): a settling stop that lost to a plain cancel is
+      // never seen with its settlement, and the settlement cannot be withdrawn between a check and its use
+      val (stopCause, settled) = signal.recorded()
+      val result = (stopCause.getOrElse(StopCause.Cancelled), settled) match
+        case (StopCause.ClaimLost, _) => lostClaim(execution, None)
         // `Finishing` here means an interrupt from inside the run reached the outcome's commit
-        case StopCause.Cancelled if signal.settlement.get.isDefined =>
-          closeSettled(execution, checkpointId, signal.settlement.get.get)
-        case StopCause.Cancelled | StopCause.Finishing =>
+        case (StopCause.Cancelled, Some(settlement)) => closeSettled(execution, checkpointId, settlement)
+        case (StopCause.Cancelled | StopCause.Finishing, _) =>
           closeStopped(
             execution,
             RunEvent.RunCancelled(RunStoppedDetails(lostUsage, failedSteps.get)),
             GraphError.Cancelled(Some(threadId.value), Some(checkpointId))
           )
-        case StopCause.Expired =>
+        case (StopCause.Expired, _) =>
           closeStopped(
             execution,
             RunEvent.RunTimedOut(RunStoppedDetails(lostUsage, failedSteps.get)),
@@ -3843,9 +4006,12 @@ final class GraphRuntime(
      * run as any closing commit does. Fails with [[GraphError.Cancelled]] naming the settled checkpoint.
      */
     private def closeSettled(execution: Execution, parent: String, settlement: StopSettlement): RunResult[O] =
-      val built = amended(execution, settlement.amend).flatMap { settled =>
-        newCheckpoint(settled, Some(parent), CheckpointStatus.Failed, Some(settlement.outcome)).map(settled -> _)
-      }
+      import scala.jdk.CollectionConverters.*
+      // the cut superstep's finished calls keep their results: only the cut ones are settled (#3252)
+      val built =
+        withFinished(execution, finishedTasks.asScala).flatMap(amended(_, settlement.amend)).flatMap { settled =>
+          newCheckpoint(settled, Some(parent), CheckpointStatus.Failed, Some(settlement.outcome)).map(settled -> _)
+        }
       built match
         case Left(problem) =>
           GraphRuntime.logger.warn(

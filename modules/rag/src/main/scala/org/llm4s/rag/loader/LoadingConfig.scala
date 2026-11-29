@@ -9,7 +9,7 @@ package org.llm4s.rag.loader
  * @param useHints Whether to use loader hints for processing
  * @param skipEmptyDocuments Whether to skip documents with empty content
  * @param enableVersioning Track versions for sync operations
- * @param parallelism Maximum concurrent document processing
+ * @param parallelism The most documents `ingestAsync` processes at once (#3003)
  * @param batchSize Documents per embedding batch
  */
 final case class LoadingConfig(

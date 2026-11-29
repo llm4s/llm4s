@@ -62,7 +62,7 @@ class JavaRagGuideSpec extends AnyWordSpec with TestTimeLimit with Matchers {
 
     "all be in RagGuideSnippets.java, so javac compiles each one" in {
       val blocks = blocksIn("java")
-      blocks should have size 9
+      blocks should have size 12
       blocks.foreach { block =>
         withClue(s"This block of $GuideFile is not in RagGuideSnippets.java:\n$block\n") {
           snippets should include(squash(block))
@@ -85,7 +85,8 @@ class JavaRagGuideSpec extends AnyWordSpec with TestTimeLimit with Matchers {
         lines.head shouldBe "Refunds are paid within 14 days."
         lines(1) should startWith("  refund-policy (")
         lines(1) should endWith("): Refunds are paid within 14 days.")
-        lines.drop(1).exists(_.startsWith("  shipping.txt (")) shouldBe true
+        // a file's id is its absolute path (#3003)
+        lines.drop(1).exists(_.startsWith(s"  ${docs.resolve("shipping.txt").toAbsolutePath} (")) shouldBe true
         RagGuideSnippets.search(rag).asScala.map(_.documentId).head shouldBe "refund-policy"
       } finally rag.close()
     }
@@ -125,6 +126,30 @@ class JavaRagGuideSpec extends AnyWordSpec with TestTimeLimit with Matchers {
       out.trim shouldBe "Orders ship within 2 days."
     }
 
+    "sync a directory, then find nothing changed" in withDocs { docs =>
+      val rag = pipeline()
+      try {
+        val (out, _) = captured { val _ = RagGuideSnippets.sync(rag, docs) }
+        out.trim shouldBe "1 added, 0 updated, 0 deleted"
+        RagGuideSnippets.sync(rag, docs).unchanged shouldBe 1
+      } finally rag.close()
+    }
+
+    "answer from the chunks the options let through" in withDocs { docs =>
+      val rag = pipeline()
+      try {
+        RagGuideSnippets.ingest(rag, docs)
+        // the refund policy is billing's, but has no source: the filter leaves no chunk, so the model is not asked
+        RagGuideSnippets.filtered(rag).sources.size shouldBe 0
+      } finally rag.close()
+    }
+
+    "build a pipeline with the builder's chunking, fusion and reranker" in {
+      val rag = RagGuideSnippets.tuned(embeddings(), llm())
+      try rag.ingestText("Refunds are paid within 14 days.", "refund-policy").get() shouldBe 1
+      finally rag.close()
+    }
+
     "react to each kind of failure" in {
       val limited =
         JRag.builder().embeddings(embeddings()).llm(llm(new EchoingLlm(Some(RateLimitError(ProviderId("openai"))))))
@@ -132,6 +157,8 @@ class JavaRagGuideSpec extends AnyWordSpec with TestTimeLimit with Matchers {
       Seq(limited -> "Try again later", noModel -> "Fix the setup: JRag.ask needs a chat client").foreach {
         case (builder, expected) =>
           val rag = builder.build().get()
+          // with nothing found the model is not asked (#3022): index a chunk for it to answer from
+          rag.ingestText("Orders ship within 2 days.", "shipping").get()
           try captured(RagGuideSnippets.handle(rag))._2 should startWith(expected)
           finally rag.close()
       }

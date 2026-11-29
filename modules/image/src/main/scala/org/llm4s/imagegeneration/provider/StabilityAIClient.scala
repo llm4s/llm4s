@@ -1,6 +1,7 @@
 package org.llm4s.imagegeneration.provider
 
 import org.llm4s.imagegeneration._
+import org.llm4s.security.Secret
 import org.slf4j.LoggerFactory
 import java.time.Instant
 import java.nio.file.Path
@@ -8,6 +9,8 @@ import scala.util.Try
 import scala.concurrent.duration.*
 import scala.concurrent.{ Future, ExecutionContext, blocking }
 import org.llm4s.error.LLMError
+import org.llm4s.llmconnect.config.ProviderConfig
+import org.llm4s.util.Redaction
 
 /**
  * Stability AI API client for image generation.
@@ -76,7 +79,10 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
     val result = for {
       validPrompt <- validatePrompt(prompt)
       validCount  <- validateCount(count)
-      images      <- makeApiRequest(validPrompt, validCount, options)
+      apiKey      <- config.currentApiKey()
+      _           <- ProviderConfig.nonEmpty("Stability AI image", "apiKey", apiKey.reveal)
+      dimensions  <- sizeToApiFormat(options.size)
+      images      <- makeApiRequest(validPrompt, validCount, options, dimensions, apiKey)
     } yield images
     result
   }
@@ -142,13 +148,13 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
    * Note: Stability AI doesn't provide a dedicated health endpoint,
    * so we use a minimal user account request as a health check.
    */
-  override def health(): Either[LLMError, ServiceStatus] = {
+  override def health(): Either[LLMError, ServiceStatus] = config.currentApiKey().flatMap { apiKey =>
     val healthUrl = s"${config.baseUrl}/v1/user/account"
 
     httpClient
       .get(
         healthUrl,
-        headers = Map("Authorization" -> s"Bearer ${config.apiKey.reveal}"),
+        headers = Map("Authorization" -> s"Bearer ${apiKey.reveal}"),
         timeout = 5.seconds
       )
       .toEither
@@ -206,9 +212,15 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
     }
 
   /**
-   * Convert ImageSize to Stability AI API format (width and height).
+   * The width and height sent for `size`. SDXL models take only their 1024-class sizes, so each named size goes to
+   * the SDXL size of its shape (`Square512`, the default, to 1024x1024) and a custom size must be one of them; other
+   * engines get the size as asked (`Auto` as 1024x1024).
    */
-  private def sizeToApiFormat(size: ImageSize): (Int, Int) =
+  private def sizeToApiFormat(size: ImageSize): Either[LLMError, (Int, Int)] =
+    if (StabilityAIClient.isSdxl(config.model)) StabilityAIClient.sdxlSize(size, config.model)
+    else Right(otherEngineSize(size))
+
+  private def otherEngineSize(size: ImageSize): (Int, Int) =
     // All standard ImageSize dimensions are already multiples of 64
     size match {
       case ImageSize.Auto               => (1024, 1024)
@@ -227,9 +239,11 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
   private def makeApiRequest(
     prompt: String,
     count: Int,
-    options: ImageGenerationOptions
+    options: ImageGenerationOptions,
+    dimensions: (Int, Int),
+    apiKey: Secret
   ): Either[LLMError, Seq[GeneratedImage]] = {
-    val (width, height) = sizeToApiFormat(options.size)
+    val (width, height) = dimensions
 
     // Immutable build - no ArrayBuffer needed
     val textPrompts =
@@ -243,9 +257,10 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
         "height"       -> ujson.Num(height.toDouble),
         "width"        -> ujson.Num(width.toDouble),
         "samples"      -> ujson.Num(count.toDouble),
-        "steps"        -> ujson.Num(options.inferenceSteps.toDouble),
-        "sampler"      -> ujson.Str(options.samplerName.getOrElse("AUTO"))
-      ) ++ options.seed.map(s => "seed" -> ujson.Num(s.toDouble))
+        "steps"        -> ujson.Num(options.inferenceSteps.toDouble)
+      ) ++ options.seed.map(s => "seed" -> ujson.Num(s.toDouble)) ++
+        // Left out unless set: the API then picks a sampler itself; "AUTO" is not one of its values.
+        options.samplerName.map(name => "sampler" -> ujson.Str(name))
     val requestBody = ujson.Obj.from(requestFields)
 
     val url = s"${config.baseUrl}/v1/generation/${config.model}/text-to-image"
@@ -254,7 +269,7 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
       .post(
         url,
         headers = Map(
-          "Authorization" -> s"Bearer ${config.apiKey.reveal}",
+          "Authorization" -> s"Bearer ${apiKey.reveal}",
           "Content-Type"  -> "application/json",
           "Accept"        -> "application/json" // Request JSON response with base64 images
         ),
@@ -266,53 +281,116 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
       .map(e => ImageErrors.fromThrowable(e, "stability-ai.request")(ImageUnknownError.apply))
       .flatMap { response => // type of response in inferred - no import needed
         if (response.statusCode == 200) {
-          parseResponseBody(response.body, prompt, options)
+          parseResponseBody(response.body, prompt, options, dimensions)
         } else {
-          handleErrorStatus(response.statusCode)
+          handleErrorStatus(response.statusCode, response.body)
         }
       }
   }
 
   /**
-   * Take Int, not Response - no requests.Response in signature
+   * The error a non-200 answer is. The provider's `message` (or the whole body when it has none) is kept, redacted
+   * and capped, so a 400 says what was wrong with the request.
    */
-  private def handleErrorStatus(statusCode: Int): Either[LLMError, Nothing] =
+  private def handleErrorStatus(statusCode: Int, body: String): Either[LLMError, Nothing] = {
+    val detail = Redaction.safeBody(
+      Try(ujson.read(body)("message").str).toOption.filter(_.trim.nonEmpty).getOrElse(body)
+    )
     statusCode match {
-      case 401 => Left(ImageAuthenticationError("Invalid API key"))
-      case 429 => Left(ImageRateLimitError("Rate limit exceeded"))
-      case 400 => Left(ImageValidationError("Invalid request"))
-      case 402 => Left(InsufficientResourcesError("Payment required or insufficient credits"))
+      case 401 => Left(ImageAuthenticationError(s"Invalid API key: $detail"))
+      case 429 => Left(ImageRateLimitError(s"Rate limit exceeded: $detail"))
+      case 400 => Left(ImageValidationError(s"Invalid request: $detail"))
+      case 402 => Left(InsufficientResourcesError(s"Payment required or insufficient credits: $detail"))
       case code =>
-        Left(ImageServiceError(s"API error (status $code)", code))
+        Left(ImageServiceError(s"API error (status $code): $detail", code))
     }
+  }
 
   // Take String, not Response - no requests.Response in signature
+  /**
+   * The artifacts as images. An artifact whose `finishReason` is `CONTENT_FILTERED` (a blurred image) or `ERROR` is
+   * no image: it is dropped with a warning, and a response with nothing else is an [[InvalidPromptError]] (filtered)
+   * or an [[ImageServiceError]] (failed).
+   */
   private def parseResponseBody(
     body: String,
     prompt: String,
-    options: ImageGenerationOptions
+    options: ImageGenerationOptions,
+    dimensions: (Int, Int)
   ): Either[LLMError, Seq[GeneratedImage]] =
     Try {
       val json      = ujson.read(body)
-      val artifacts = json("artifacts").arr
+      val artifacts = json("artifacts").arr.toSeq
 
-      val images = artifacts.map { artifact =>
-        val base64Data = artifact("base64").str
-        val seed       = artifact.obj.get("seed").map(_.num.toLong)
+      artifacts.map { artifact =>
+        val finishReason = artifact.obj.get("finishReason").flatMap(_.strOpt)
+        val base64Data   = artifact("base64").str
+        val seed         = artifact.obj.get("seed").map(_.num.toLong)
+        val sniffed      = ImageBytes.sniffBase64(base64Data)
 
-        GeneratedImage(
+        finishReason -> GeneratedImage(
           data = base64Data,
-          format = options.format,
-          size = options.size,
+          format = sniffed.format.getOrElse(options.format),
+          size = sniffed.size.getOrElse(ImageBytes.fromDimensions(dimensions._1, dimensions._2)),
           createdAt = Instant.now(),
           prompt = prompt,
           seed = seed.orElse(options.seed),
           filePath = None,
           url = None
         )
-      }.toSeq
+      }
+    }.toEither.left
+      .map(e => ImageErrors.fromThrowable(e, "stability-ai.request")(ImageUnknownError.apply))
+      .flatMap { artifacts =>
+        val (unusable, usable) = artifacts.partition { case (reason, _) =>
+          reason.exists(r => r == "CONTENT_FILTERED" || r == "ERROR")
+        }
+        if (unusable.nonEmpty)
+          logger.warn(
+            s"Stability AI returned ${unusable.size} of ${artifacts.size} image(s) unusable: " +
+              unusable.flatMap(_._1).distinct.mkString(", ")
+          )
+        if (usable.nonEmpty) {
+          logger.info(s"Successfully generated ${usable.length} image(s)")
+          Right(usable.map(_._2))
+        } else if (unusable.exists(_._1.contains("CONTENT_FILTERED")))
+          Left(InvalidPromptError("Stability AI filtered every image (finishReason CONTENT_FILTERED)"))
+        else if (unusable.nonEmpty)
+          Left(ImageServiceError("Stability AI failed every image (finishReason ERROR)", 500))
+        else Left(ImageValidationError("No images were generated"))
+      }
+}
 
-      logger.info(s"Successfully generated ${images.length} image(s)")
-      images
-    }.toEither.left.map(e => ImageErrors.fromThrowable(e, "stability-ai.request")(ImageUnknownError.apply))
+private[provider] object StabilityAIClient {
+
+  /** The sizes Stability's SDXL v1 engines accept (its text-to-image reference). */
+  val SdxlSizes: Seq[(Int, Int)] =
+    Seq(
+      (1024, 1024),
+      (1152, 896),
+      (896, 1152),
+      (1216, 832),
+      (832, 1216),
+      (1344, 768),
+      (768, 1344),
+      (1536, 640),
+      (640, 1536)
+    )
+
+  def isSdxl(model: String): Boolean = model.startsWith("stable-diffusion-xl")
+
+  /** The SDXL size sent for `size`: a named size goes to the SDXL size of its shape; a custom one must be listed. */
+  def sdxlSize(size: ImageSize, model: String): Either[LLMError, (Int, Int)] =
+    size match {
+      case ImageSize.Auto | ImageSize.Square512 | ImageSize.Square1024 => Right((1024, 1024))
+      case ImageSize.Landscape768x512 | ImageSize.Landscape1536x1024   => Right((1216, 832))
+      case ImageSize.Portrait512x768 | ImageSize.Portrait1024x1536     => Right((832, 1216))
+      case ImageSize.Custom(w, h) if SdxlSizes.contains((w, h))        => Right((w, h))
+      case ImageSize.Custom(w, h) =>
+        Left(
+          ImageValidationError(
+            s"$model does not take ${w}x$h. Sizes it takes: ${SdxlSizes.map { case (a, b) => s"${a}x$b" }.mkString(", ")}"
+          )
+        )
+    }
 }

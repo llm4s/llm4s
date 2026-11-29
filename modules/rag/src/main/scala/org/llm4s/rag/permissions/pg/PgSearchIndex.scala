@@ -16,6 +16,7 @@ import org.llm4s.vectorstore.{
 import org.llm4s.util.RateLimitedLogger
 import org.llm4s.security.Secret
 import org.llm4s.vectorstore.JdbcUrlCredentials
+import org.llm4s.vectorstore.{ PgMetadataFilterSql, PgMetadataJson }
 
 import org.slf4j.LoggerFactory
 
@@ -83,9 +84,10 @@ final class PgSearchIndex private (
     additionalFilter: Option[MetadataFilter]
   ): Result[Seq[ScoredRecord]] =
     for {
-      // Step 1: Get accessible collection IDs
+      // Step 1: Get accessible collection IDs. Not only leaves: a collection made a non-leaf while it held documents
+      // (before #2991, creating a child did that) still has them, and they stay searchable.
       accessibleCollections <- _collections.findAccessible(auth, collectionPattern)
-      collectionIds = accessibleCollections.filter(_.isLeaf).map(_.id)
+      collectionIds = accessibleCollections.map(_.id)
 
       // Step 2: Perform vector search with permission filter
       results <-
@@ -109,8 +111,8 @@ final class PgSearchIndex private (
     val collectionPlaceholders = collectionIds.map(_ => "?").mkString(",")
 
     val (additionalWhereClause, additionalParams) = additionalFilter match {
-      case Some(filter) => filterToSql(filter)
-      case None         => ("", Seq.empty[Any])
+      case Some(filter) => PgMetadataFilterSql(filter)
+      case None         => ("", Seq.empty[String])
     }
 
     val whereClause = if (auth.isAdmin) {
@@ -136,14 +138,7 @@ final class PgSearchIndex private (
       }
 
       additionalParams.foreach { param =>
-        param match {
-          case s: String  => stmt.setString(paramIdx, s)
-          case i: Int     => stmt.setInt(paramIdx, i)
-          case l: Long    => stmt.setLong(paramIdx, l)
-          case d: Double  => stmt.setDouble(paramIdx, d)
-          case b: Boolean => stmt.setBoolean(paramIdx, b)
-          case _          => stmt.setObject(paramIdx, param)
-        }
+        stmt.setString(paramIdx, param)
         paramIdx += 1
       }
 
@@ -164,14 +159,19 @@ final class PgSearchIndex private (
       val vectorStr           = embeddingToString(queryVector)
       val (whereClause, bind) = permissionFilter(auth, collectionIds, additionalFilter)
 
+      // only rows of the query's dimension compare; the distance becomes (1 + cos) / 2, as in PgVectorStore (#3006)
+      val dim = queryVector.length
       val sql = s"""
         SELECT id, embedding, embedding_dim, content, metadata,
-               1 - (embedding <=> ?::vector) AS similarity
+               (embedding::vector($dim)) <=> ?::vector($dim) AS distance
         FROM $vectorTableName
-        WHERE $whereClause
-        ORDER BY embedding <=> ?::vector
+        WHERE embedding_dim = $dim AND ($whereClause)
+        ORDER BY (embedding::vector($dim)) <=> ?::vector($dim)
         LIMIT ?
       """
+
+      // the same scan budget as PgVectorStore: a permission filter that admits few rows still gets topK (#3005)
+      org.llm4s.vectorstore.PgHnswSearch.prepare(conn, topK)
 
       Using.resource(conn.prepareStatement(sql)) { stmt =>
         // Query vector for similarity calculation
@@ -185,10 +185,13 @@ final class PgSearchIndex private (
           val buffer = ArrayBuffer[ScoredRecord]()
           while (rs.next())
             rowToRecord(rs).foreach { record =>
-              val score = math.max(0.0, math.min(1.0, rs.getDouble("similarity")))
-              buffer += ScoredRecord(record, score)
+              buffer += ScoredRecord(
+                record,
+                org.llm4s.vectorstore.VectorScores.fromCosineDistance(rs.getDouble("distance"))
+              )
             }
-          buffer.toSeq
+          // a relaxed-order iterative scan may return rows slightly out of order (PgHnswSearch)
+          buffer.toSeq.sortBy(r => (-r.score, r.record.id))
         }
       }
     }
@@ -210,7 +213,7 @@ final class PgSearchIndex private (
   ): Result[Seq[KeywordSearchResult]] =
     for {
       accessibleCollections <- _collections.findAccessible(auth, collectionPattern)
-      collectionIds = accessibleCollections.filter(_.isLeaf).map(_.id)
+      collectionIds = accessibleCollections.map(_.id)
       results <-
         if (collectionIds.isEmpty || queryText.trim.isEmpty) Right(Seq.empty[KeywordSearchResult])
         else keywordSearchWithPermissions(auth, collectionIds, queryText, topK, additionalFilter)
@@ -246,7 +249,7 @@ final class PgSearchIndex private (
               id = rs.getString("id"),
               content = Option(rs.getString("content")).getOrElse(""),
               score = rs.getDouble("score"),
-              metadata = jsonToMap(rs.getString("metadata"))
+              metadata = PgMetadataJson.read(rs.getString("metadata"))
             )
           buffer.toSeq
         }
@@ -254,12 +257,37 @@ final class PgSearchIndex private (
     }
   }.toEither.left.map(e => ProcessingError("pg-search-index-keyword-query", Redaction.scrubKnown(e.getMessage)))
 
+  /**
+   * Replaces the document's chunks in `collectionPath` in one transaction: the chunks it had there before are deleted,
+   * so none of them stays searchable under its old content or permissions (#2988). A copy in another collection is
+   * kept; [[moveDocument]] removes those too.
+   */
   override def ingest(
     collectionPath: CollectionPath,
     documentId: String,
     chunks: Seq[ChunkWithEmbedding],
     metadata: Map[String, String],
     readableBy: Set[PrincipalId]
+  ): Result[Seq[String]] =
+    write(collectionPath, documentId, chunks, metadata, readableBy, everywhere = false)
+
+  /** [[ingest]], deleting the document from every other collection in the same transaction. */
+  override def moveDocument(
+    collectionPath: CollectionPath,
+    documentId: String,
+    chunks: Seq[ChunkWithEmbedding],
+    metadata: Map[String, String],
+    readableBy: Set[PrincipalId]
+  ): Result[Seq[String]] =
+    write(collectionPath, documentId, chunks, metadata, readableBy, everywhere = true)
+
+  private def write(
+    collectionPath: CollectionPath,
+    documentId: String,
+    chunks: Seq[ChunkWithEmbedding],
+    metadata: Map[String, String],
+    readableBy: Set[PrincipalId],
+    everywhere: Boolean
   ): Result[Seq[String]] =
     for {
       // Verify collection exists and is a leaf
@@ -280,15 +308,21 @@ final class PgSearchIndex private (
         }
 
       // Insert chunks
-      count <- insertChunks(collection.id, documentId, chunks, metadata, readableBy)
+      count <- replaceChunks(collection.id, documentId, chunks, metadata, readableBy, everywhere)
     } yield count
 
-  private def insertChunks(
+  /**
+   * Deletes the document's chunks (in `collectionId`, or in every collection if `everywhere`) and inserts `chunks`, in
+   * one transaction. Two writes of one document run one after the other, under a transaction-scoped advisory lock on
+   * its id: otherwise the later one's delete could miss rows the earlier one inserted, and keep them.
+   */
+  private def replaceChunks(
     collectionId: Int,
     documentId: String,
     chunks: Seq[ChunkWithEmbedding],
     metadata: Map[String, String],
-    readableBy: Set[PrincipalId]
+    readableBy: Set[PrincipalId],
+    everywhere: Boolean
   ): Result[Seq[String]] = Try {
     withConnection { conn =>
       Using.resource(new AutoCloseable {
@@ -298,6 +332,14 @@ final class PgSearchIndex private (
       }) { _ =>
         val attempt =
           Try {
+            // Re-checked under a share lock: PgCollectionStore.create locks the row to make a leaf a parent, so a
+            // child created meanwhile either waits for this ingest or has already made the collection a non-leaf.
+            if (!isLeafLocked(conn, collectionId))
+              throw new IllegalStateException(s"Cannot ingest into non-leaf collection (id $collectionId)")
+
+            lockDocument(conn, documentId)
+            deleteChunks(conn, collectionId, documentId, everywhere)
+
             val sql = s"""
               INSERT INTO $vectorTableName
               (id, embedding, embedding_dim, content, metadata, collection_id, readable_by)
@@ -325,7 +367,7 @@ final class PgSearchIndex private (
                 stmt.setString(2, embeddingToString(chunk.embedding))
                 stmt.setInt(3, chunk.dimensions)
                 stmt.setString(4, chunk.content)
-                stmt.setString(5, mapToJson(chunkMetadata))
+                stmt.setString(5, PgMetadataJson.write(chunkMetadata))
                 stmt.setInt(6, collectionId)
                 stmt.setArray(7, readableByArray)
                 stmt.addBatch()
@@ -343,6 +385,34 @@ final class PgSearchIndex private (
     }
   }.toEither.left.map(e => ProcessingError("pg-search-index-insert", Redaction.scrubKnown(e.getMessage)))
 
+  private def lockDocument(conn: Connection, documentId: String): Unit =
+    Using.resource(conn.prepareStatement("SELECT pg_advisory_xact_lock(?, hashtext(?))")) { stmt =>
+      stmt.setInt(1, PgSearchIndex.DocumentLockClass)
+      stmt.setString(2, documentId)
+      Using.resource(stmt.executeQuery())(_ => ())
+    }
+
+  private def deleteChunks(conn: Connection, collectionId: Int, documentId: String, everywhere: Boolean): Unit = {
+    val scope = if (everywhere) "collection_id IS NOT NULL" else "collection_id = ?"
+    Using.resource(
+      conn.prepareStatement(s"DELETE FROM $vectorTableName WHERE $scope AND ${PgSearchIndex.DocIdMatch}")
+    ) { stmt =>
+      if (everywhere) stmt.setString(1, documentId)
+      else {
+        stmt.setInt(1, collectionId)
+        stmt.setString(2, documentId)
+      }
+      stmt.executeUpdate()
+      ()
+    }
+  }
+
+  private def isLeafLocked(conn: Connection, collectionId: Int): Boolean =
+    Using.resource(conn.prepareStatement("SELECT is_leaf FROM llm4s_collections WHERE id = ? FOR SHARE")) { stmt =>
+      stmt.setInt(1, collectionId)
+      Using.resource(stmt.executeQuery())(rs => rs.next() && rs.getBoolean("is_leaf"))
+    }
+
   override def deleteDocument(collectionPath: CollectionPath, documentId: String): Result[Long] =
     for {
       collectionOpt <- _collections.get(collectionPath)
@@ -356,7 +426,7 @@ final class PgSearchIndex private (
     withConnection { conn =>
       Using.resource(conn.prepareStatement(s"""
         DELETE FROM $vectorTableName
-        WHERE collection_id = ? AND metadata->>'docId' = ?
+        WHERE collection_id = ? AND ${PgSearchIndex.DocIdMatch}
       """)) { stmt =>
         stmt.setInt(1, collectionId)
         stmt.setString(2, documentId)
@@ -370,7 +440,7 @@ final class PgSearchIndex private (
     withConnection { conn =>
       Using.resource(conn.prepareStatement(s"""
         DELETE FROM $vectorTableName
-        WHERE collection_id IS NOT NULL AND metadata->>'docId' = ?
+        WHERE collection_id IS NOT NULL AND ${PgSearchIndex.DocIdMatch}
       """)) { stmt =>
         stmt.setString(1, documentId)
         stmt.executeUpdate().toLong
@@ -398,16 +468,57 @@ final class PgSearchIndex private (
     }
   }.toEither.left.map(e => ProcessingError("pg-search-index-clear", Redaction.scrubKnown(e.getMessage)))
 
-  override def initializeSchema(): Result[Unit] =
-    withConnection { conn =>
-      for {
-        _ <- PgSchemaManager.initializeSchema(conn)
-        _ <- PgSchemaManager.extendVectorsTable(conn, vectorTableName)
-      } yield ()
+  // a connection that cannot be had is a Left, not an exception out of a Result API (#3015)
+  /**
+   * Creates an HNSW index for faster permission searches: one per embedding dimension the table holds, each a partial
+   * index on `(embedding::vector(n))` for the rows of dimension `n`, the expression [[query]] orders by. The same
+   * indexes `PgVectorStore.createHnswIndex` builds on a table the two share (#3351). Call it after bulk loading; a
+   * dimension added later needs another call. An index is rebuilt under a new name before the old one is dropped, so a
+   * failed build leaves the old one in place.
+   *
+   * @param m maximum connections per layer (pgvector's default 16)
+   * @param efConstruction size of the candidate list while building (pgvector's default 64)
+   */
+  def createHnswIndex(m: Int = 16, efConstruction: Int = 64): Result[Unit] =
+    Try(
+      withConnection(conn => org.llm4s.vectorstore.PgHnswIndex.buildAll(conn, vectorTableName, m, efConstruction))
+    ).toEither.left
+      .map(e =>
+        ProcessingError("pg-search-index", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
+      )
+
+  /**
+   * Creates the HNSW index for the rows of dimension `dimensions` (see the other overload), whether or not the table
+   * holds any yet: 1 to 2,000 dimensions, pgvector's limit.
+   */
+  def createHnswIndex(dimensions: Int, m: Int, efConstruction: Int): Result[Unit] =
+    org.llm4s.vectorstore.PgHnswIndex.checkDimensions(dimensions, "pg-search-index").flatMap { _ =>
+      Try(
+        withConnection(conn =>
+          org.llm4s.vectorstore.PgHnswIndex.build(conn, vectorTableName, dimensions, m, efConstruction)
+        )
+      ).toEither.left
+        .map(e =>
+          ProcessingError("pg-search-index", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
+        )
     }
 
+  override def initializeSchema(): Result[Unit] =
+    Try {
+      withConnection { conn =>
+        for {
+          _ <- PgSchemaManager.initializeSchema(conn)
+          _ <- PgSchemaManager.extendVectorsTable(conn, vectorTableName)
+        } yield ()
+      }
+    }.toEither.left
+      .map(e => ProcessingError("pg-schema-init", Redaction.scrubKnown(e.getMessage)))
+      .flatMap(identity)
+
   override def dropSchema(): Result[Unit] =
-    withConnection(conn => PgSchemaManager.dropSchema(conn, vectorTableName))
+    Try(withConnection(conn => PgSchemaManager.dropSchema(conn, vectorTableName))).toEither.left
+      .map(e => ProcessingError("pg-schema-drop", Redaction.scrubKnown(e.getMessage)))
+      .flatMap(identity)
 
   private val closed = new AtomicBoolean(false)
 
@@ -417,43 +528,6 @@ final class PgSearchIndex private (
 
   // Helper methods
 
-  private def filterToSql(filter: MetadataFilter): (String, Seq[Any]) = filter match {
-    case MetadataFilter.All =>
-      ("", Seq.empty)
-
-    case MetadataFilter.Equals(key, value) =>
-      ("metadata->>? = ?", Seq(key, value))
-
-    case MetadataFilter.Contains(key, substring) =>
-      ("metadata->>? LIKE ?", Seq(key, s"%$substring%"))
-
-    case MetadataFilter.HasKey(key) =>
-      ("metadata ? ?", Seq(key))
-
-    case MetadataFilter.In(key, values) =>
-      val placeholders = values.map(_ => "?").mkString(",")
-      (s"metadata->>? IN ($placeholders)", Seq(key) ++ values.toSeq)
-
-    case MetadataFilter.And(left, right) =>
-      val (leftSql, leftParams)   = filterToSql(left)
-      val (rightSql, rightParams) = filterToSql(right)
-      if (leftSql.isEmpty && rightSql.isEmpty) ("", Seq.empty)
-      else if (leftSql.isEmpty) (rightSql, rightParams)
-      else if (rightSql.isEmpty) (leftSql, leftParams)
-      else (s"($leftSql AND $rightSql)", leftParams ++ rightParams)
-
-    case MetadataFilter.Or(left, right) =>
-      val (leftSql, leftParams)   = filterToSql(left)
-      val (rightSql, rightParams) = filterToSql(right)
-      if (leftSql.isEmpty || rightSql.isEmpty) ("", Seq.empty)
-      else (s"($leftSql OR $rightSql)", leftParams ++ rightParams)
-
-    case MetadataFilter.Not(inner) =>
-      val (innerSql, innerParams) = filterToSql(inner)
-      if (innerSql.isEmpty) ("", Seq.empty)
-      else (s"NOT ($innerSql)", innerParams)
-  }
-
   private def rowToRecord(rs: ResultSet): Option[VectorRecord] = {
     val id           = rs.getString("id")
     val embeddingStr = rs.getString("embedding")
@@ -461,7 +535,7 @@ final class PgSearchIndex private (
 
     parseEmbedding(embeddingStr) match {
       case Some(embedding) =>
-        val metadata = jsonToMap(rs.getString("metadata"))
+        val metadata = PgMetadataJson.read(rs.getString("metadata"))
 
         Some(
           VectorRecord(
@@ -492,37 +566,21 @@ final class PgSearchIndex private (
   private def createIntArray(conn: Connection, values: Seq[Int]): SqlArray =
     conn.createArrayOf("integer", values.map(Int.box).toArray)
 
-  private def mapToJson(map: Map[String, String]): String =
-    if (map.isEmpty) "{}"
-    else {
-      val entries = map.map { case (k, v) =>
-        val escapedKey   = k.replace("\\", "\\\\").replace("\"", "\\\"")
-        val escapedValue = v.replace("\\", "\\\\").replace("\"", "\\\"")
-        s""""$escapedKey":"$escapedValue""""
-      }
-      s"{${entries.mkString(",")}}"
-    }
-
-  private def jsonToMap(json: String): Map[String, String] =
-    if (json == null || json.isEmpty || json == "{}") Map.empty
-    else {
-      // Simple JSON parsing for flat string maps
-      val pattern = """"([^"\\]*(?:\\.[^"\\]*)*)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""".r
-      pattern
-        .findAllMatchIn(json)
-        .map { m =>
-          val key   = m.group(1).replace("\\\"", "\"").replace("\\\\", "\\")
-          val value = m.group(2).replace("\\\"", "\"").replace("\\\\", "\\")
-          key -> value
-        }
-        .toMap
-    }
-
   private def withConnection[A](f: Connection => A): A =
     Using.resource(dataSource.getConnection)(f)
 }
 
 object PgSearchIndex {
+
+  /** The first key of the advisory lock a write of one document takes: `pg_advisory_xact_lock(class, hashtext(id))`. */
+  private[pg] val DocumentLockClass: Int = 0x6c347264 // "l4rd"
+
+  /**
+   * Selects a document's chunks by the `docId` each carries, binding the id as one parameter. A containment test, not
+   * `metadata->>'docId' = ?`, so the GIN index on `metadata` serves it: a re-ingest's delete would otherwise scan the
+   * whole collection, and a bulk load would grow quadratically.
+   */
+  private[pg] val DocIdMatch = "metadata @> jsonb_build_object('docId', ?::text)"
 
   /** The text search configuration of [[PgSearchIndex.keywordQuery]]. */
   private[pg] val TextSearchConfig = "english"
@@ -604,19 +662,32 @@ object PgSearchIndex {
     val pattern = """jdbc:postgresql://([^:/]+):?(\d+)?/(.+)""".r
     jdbcUrl match {
       case pattern(host, portStr, database) =>
-        val port = Option(portStr).map(_.toInt).getOrElse(5432)
-        apply(
-          SearchIndex.PgConfig(
-            host = host,
-            port = port,
-            database = database,
-            user = user,
-            password = password,
-            vectorTableName = vectorTableName
-          )
-        )
+        // a port that is no port is a Left, not a NumberFormatException (#3015)
+        Option(portStr).fold[Option[Int]](Some(5432))(_.toIntOption.filter(p => p > 0 && p <= 65535)) match {
+          case None =>
+            Left(
+              ProcessingError(
+                "pg-search-index",
+                s"Invalid port in JDBC URL: jdbc:${Redaction.url(jdbcUrl.stripPrefix("jdbc:"))}"
+              )
+            )
+          case Some(port) =>
+            apply(
+              SearchIndex.PgConfig(
+                host = host,
+                port = port,
+                database = database,
+                user = user,
+                password = password,
+                vectorTableName = vectorTableName
+              )
+            )
+        }
       case _ =>
-        Left(ProcessingError("pg-search-index", s"Invalid JDBC URL: $jdbcUrl"))
+        // the URL may carry `?password=`: it is not echoed whole (#3015)
+        Left(
+          ProcessingError("pg-search-index", s"Invalid JDBC URL: jdbc:${Redaction.url(jdbcUrl.stripPrefix("jdbc:"))}")
+        )
     }
   }
 }

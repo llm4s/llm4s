@@ -80,12 +80,13 @@ class STTProviderFeatureWiringSpec extends AnyFlatSpec with Matchers {
     )
 
     transcription.text shouldBe "hello world"
-    transcription.language shouldBe Some("en-US")
+    // Vosk's model decides the language: the requested one is not used, so it is not reported (#3146).
+    transcription.language shouldBe None
     transcription.timestamps.map(_.word) shouldBe List("hello", "world")
     transcription.confidence shouldBe Some(0.7)
   }
 
-  it should "fall back to segment text when filtering removes all words" in {
+  it should "leave no text when filtering removes all words, rather than fall back to everything (#3146)" in {
     val segments = Seq(
       VoskSpeechToText.ParsedSegment(
         "segment text",
@@ -93,14 +94,12 @@ class STTProviderFeatureWiringSpec extends AnyFlatSpec with Matchers {
       )
     )
 
-    val transcription = VoskSpeechToText.buildTranscription(
-      segments,
-      STTOptions(enableTimestamps = false, confidenceThreshold = 0.5)
-    )
-
-    transcription.text shouldBe "segment text"
-    transcription.timestamps shouldBe Nil
-    transcription.confidence shouldBe Some(0.2)
+    // An empty transcription is refused, so the engine reports the run as failed.
+    scala.util
+      .Try(
+        VoskSpeechToText.buildTranscription(segments, STTOptions(enableTimestamps = false, confidenceThreshold = 0.5))
+      )
+      .isFailure shouldBe true
   }
 
   it should "decide when Vosk should request word metadata" in {
@@ -172,9 +171,9 @@ class STTProviderFeatureWiringSpec extends AnyFlatSpec with Matchers {
       STTOptions(enableTimestamps = true, confidenceThreshold = 0.5)
     )
 
-    parsed.text shouldBe "segment text"
-    parsed.timestamps.map(_.word) shouldBe List("drop")
-    parsed.confidence shouldBe Some(0.2)
+    // No word passes: nothing is left, not every word (#3146).
+    parsed.text shouldBe ""
+    parsed.timestamps shouldBe empty
   }
 
   it should "fall back to plain text output when stdout is not json" in {
@@ -213,14 +212,16 @@ class STTProviderFeatureWiringSpec extends AnyFlatSpec with Matchers {
 
   it should "build whisper cli args from options" in {
     val inputPath = Files.createTempFile("whisper-args", ".wav")
+    val outputDir = inputPath.resolveSibling("whisper-out")
     try {
       val args = WhisperSpeechToText.buildArgs(
         command = Seq("whisper"),
         model = "base",
         configuredOutputFormat = "txt",
         inputPath = inputPath,
+        outputDir = outputDir,
         options = STTOptions(
-          language = Some("en"),
+          language = Some("en-GB"),
           prompt = Some("hello"),
           enableTimestamps = true
         )
@@ -233,84 +234,17 @@ class STTProviderFeatureWiringSpec extends AnyFlatSpec with Matchers {
         "base",
         "--output_format",
         "json",
-        "--language",
-        "en",
-        "--initial_prompt",
-        "hello",
+        "--output_dir",
+        outputDir.toString,
+        "--verbose",
+        "False",
+        // `--flag=value`, so a value starting with `-` is never read as an option (#3145).
+        "--language=en",
+        "--initial_prompt=hello",
         "--word_timestamps",
         "True"
       )
     } finally Files.deleteIfExists(inputPath)
-  }
-
-  it should "prefer generated CLI output files over stdout when present" in {
-    val inputPath  = Files.createTempFile("whisper-output", ".wav")
-    val outputPath = inputPath.resolveSibling(inputPath.getFileName.toString + ".json")
-    Files.writeString(outputPath, """{ "text": "from file" }""")
-
-    try WhisperSpeechToText.resolveCliOutput(inputPath, "json", "from stdout") shouldBe """{ "text": "from file" }"""
-    finally {
-      Files.deleteIfExists(outputPath)
-      Files.deleteIfExists(inputPath)
-    }
-  }
-
-  it should "fall back to the stem-based output path and finally stdout" in {
-    val inputPath     = Files.createTempFile("whisper-stem", ".wav")
-    val stemOutput    = inputPath.resolveSibling(inputPath.getFileName.toString.stripSuffix(".wav") + ".json")
-    val stdoutPayload = "from stdout"
-
-    Files.writeString(stemOutput, """{ "text": "from stem file" }""")
-
-    try {
-      WhisperSpeechToText.resolveCliOutput(inputPath, "json", stdoutPayload) shouldBe """{ "text": "from stem file" }"""
-      Files.deleteIfExists(stemOutput)
-      WhisperSpeechToText.resolveCliOutput(inputPath, "json", stdoutPayload) shouldBe stdoutPayload
-    } finally {
-      Files.deleteIfExists(stemOutput)
-      Files.deleteIfExists(inputPath)
-    }
-  }
-
-  it should "delete generated transcript files left next to the input" in {
-    val inputPath  = Files.createTempFile("whisper-cleanup", ".wav")
-    val nameOutput = inputPath.resolveSibling(inputPath.getFileName.toString + ".json")
-    val stemOutput = inputPath.resolveSibling(inputPath.getFileName.toString.stripSuffix(".wav") + ".json")
-    Files.writeString(nameOutput, "{}")
-    Files.writeString(stemOutput, "{}")
-
-    try {
-      WhisperSpeechToText.deleteGeneratedOutputs(inputPath, "json")
-      Files.exists(nameOutput) shouldBe false
-      Files.exists(stemOutput) shouldBe false
-    } finally {
-      Files.deleteIfExists(nameOutput)
-      Files.deleteIfExists(stemOutput)
-      Files.deleteIfExists(inputPath)
-    }
-  }
-
-  it should "preserve pre-existing sidecar files and only delete ones created by the run" in {
-    val inputPath  = Files.createTempFile("whisper-preserve", ".wav")
-    val nameOutput = inputPath.resolveSibling(inputPath.getFileName.toString + ".json")
-    val stemOutput = inputPath.resolveSibling(inputPath.getFileName.toString.stripSuffix(".wav") + ".json")
-
-    // The stem sidecar exists before the run (a user's pre-existing transcript); the name sidecar does not.
-    Files.writeString(stemOutput, "{}")
-    val preExisting = WhisperSpeechToText.existingGeneratedOutputs(inputPath, "json")
-
-    // Simulate the CLI creating a new sidecar during the run.
-    Files.writeString(nameOutput, "{}")
-
-    try {
-      WhisperSpeechToText.deleteGeneratedOutputs(inputPath, "json", preserve = preExisting)
-      Files.exists(stemOutput) shouldBe true  // pre-existing, preserved
-      Files.exists(nameOutput) shouldBe false // created by the run, removed
-    } finally {
-      Files.deleteIfExists(nameOutput)
-      Files.deleteIfExists(stemOutput)
-      Files.deleteIfExists(inputPath)
-    }
   }
 
   "STTOptions.validateBatch" should "re-run strict validation for every element" in {

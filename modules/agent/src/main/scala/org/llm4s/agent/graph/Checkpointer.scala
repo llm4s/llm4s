@@ -31,6 +31,11 @@ import scala.util.Try
  *    one whose token is the highest it has seen, records nothing after another run took over - and
  *    fence [[deleteThread]] by its token in the same way, atomically with the delete; a commit's
  *    [[Commit.fence]] and a delete's `fence` are another thread's claim, checked in that same atomic step;
+ *  - recognise a commit sent again (#3262): one whose [[org.llm4s.agent.graph.Commit.id Commit.id]] is that of the thread's last applied commit, under
+ *    that commit's token, while the token is still the thread's current claim, applies nothing and returns the event
+ *    records the commit stored (those still in the log), checked right after the token and before every other
+ *    refusal; a commit with no id, or any other id, is a new commit. The store keeps the id, token and event range of
+ *    the last applied commit per thread, durably, and nothing older;
  *  - accept a new checkpoint only when its `parent` is the thread's latest checkpoint id - the
  *    thread version the writer expects ([[org.llm4s.agent.graph.GraphError.CheckpointConflict GraphError.CheckpointConflict]] otherwise) - and its id is
  *    not already in the thread's history, and only pending writes naming the resulting latest
@@ -87,12 +92,23 @@ import scala.util.Try
  *    the checkpoint it answers with through [[prune]] while an open entry of the store's run queue names that run;
  *  - visit every thread it holds, tombstones included, through [[sweep]], a bounded page at a time, pruning each as
  *    [[prune]] does and reclaiming old tombstones, but never what the sweep's [[org.llm4s.agent.graph.SweepGuard SweepGuard]] protects;
- *  - return from every call within a bound it documents (#1919) - see below.
+ *  - return from every call within a bound it documents (#1919) - see below;
+ *  - treat a caller's interrupt flag the same way (#3264): a call made with the flag already set behaves as one made
+ *    without it - a commit lands, a release releases - and returns with the flag still set; only an interrupt that
+ *    arrives while the call waits may end it, with `Left(CancelledError)` and nothing changed;
+ *  - fail in kind (#3264): [[GraphError.StoreUnavailable]] for a call that could not be answered now and changed
+ *    nothing (busy, a bound reached, the storage unreachable: retryable), [[GraphError.StoreClosed]] once it is
+ *    closed, [[GraphError.StoreCorrupt]] for a stored row that does not decode, and [[GraphError.CommitOutcomeUnknown]]
+ *    for a write that failed while its commit was in flight (#3262); anything else is a `ProcessingError`.
  *
  * '''Every call returns within a bound.''' A store times out its own calls: it documents a bound, set by its
  * configuration (such as `SqliteCheckpointerConfig.busyTimeout`), within which every call returns, whatever its
  * storage is doing - waiting for a lock, for another connection's or process's write, for the store's own earlier
- * calls, or for a network - and a call that reaches the bound fails, changing nothing. [[awaitEventsAfter]] returns
+ * calls, or for a network - and a call that reaches the bound fails, changing nothing, except a write whose bound
+ * passes while its commit is in flight on a networked store, such as PostgreSQL: that call fails
+ * [[GraphError.CommitOutcomeUnknown]], since the commit may have landed (#3262). A `commit` with an id can be sent
+ * again as it is, with the same id, before any other commit on the thread: if the first attempt landed, the answer is
+ * the records it stored; if not, it is applied now. [[awaitEventsAfter]] returns
  * within its `timeout` plus that bound. A store that cannot bound some call - a disk that stalls inside a write, say,
  * which no driver can time out - documents which call, and why. Keep the bound well inside `ClaimPolicy.ttl -
  * ClaimPolicy.renewEvery`: a renewal must land within that, and a store that serialises its calls queues a renewal
@@ -161,7 +177,9 @@ trait Checkpointer:
    * Applies `commit` atomically, fenced by its token, and returns its events with their sequence numbers,
    * each recording that token. A `Commit.fence` of `(other, otherToken)` fences it by `other`'s claim too, checked
    * in the same transaction or under the same lock as the write, after the thread's own claim: otherwise
-   * `Left(GraphError.StaleClaim(other, otherToken, otherCurrent))` with nothing written.
+   * `Left(GraphError.StaleClaim(other, otherToken, otherCurrent))` with nothing written. A commit sent again with the
+   * [[org.llm4s.agent.graph.Commit.id Commit.id]] of the thread's last applied commit, under its token while that is still the thread's claim, applies
+   * nothing and returns the records that commit stored (#3262).
    */
   def commit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]]
 
@@ -207,6 +225,78 @@ trait Checkpointer:
    * is `Right(())`.
    */
   def prune(threadId: ThreadId, policy: RetentionPolicy): Result[Unit]
+
+  /**
+   * [[deleteThread]] for the sweep's idle-thread removal (#3260), fenced by `token` alone, done only if no open entry
+   * of the store's run queue names the thread - checked atomically with the delete, under the lock or in the
+   * transaction a submission to that queue also takes, so an entry enqueued after the sweep's guard ran keeps the
+   * thread. Whether it deleted.
+   *
+   * Part of the store SPI (#3324): a store, or a wrapper that delegates to one, overrides it - llm4s's own (in-memory,
+   * SQLite, PostgreSQL, `EncryptingCheckpointer`, `MeteredCheckpointer`) all do, and `CheckpointerContract` checks it.
+   * The default deletes nothing and answers `false`, so a sweep over a store that does not override it leaves idle
+   * threads in place rather than delete one an entry enqueued since its guard ran still needs. A wrapper forwards it
+   * to the store it wraps.
+   */
+  def deleteIdle(
+    @scala.annotation.unused threadId: ThreadId,
+    @scala.annotation.unused token: FencingToken
+  ): Result[Boolean] =
+    Right(false)
+
+  /**
+   * [[prune]], also keeping the newest checkpoint each of `keep` committed, as a sweep's guard keeps them: what a run's
+   * admission prunes with once its claim commit has landed, keeping the thread's checkpoint from before the claim -
+   * the latest a prune before the commit always kept (#3254).
+   *
+   * Fenced by `token` (#3324): `GraphError.StaleClaim`, with nothing removed, unless `token` is the thread's current
+   * claim, checked atomically with the delete - under the lock or in the transaction - as [[commit]] checks it. So a
+   * caller that lost its claim while it waited (another runtime took the thread over, deleted it, created it again)
+   * never prunes the new thread's history. An unknown thread is `Right(())`.
+   *
+   * Part of the store SPI: every llm4s store and wrapper overrides it, and `CheckpointerContract` checks it. The
+   * default prunes nothing - it cannot fence the delete - so a store that does not override it is pruned only by
+   * [[prune]] and the sweep. A wrapper forwards it to the store it wraps.
+   */
+  def pruneKeeping(
+    @scala.annotation.unused threadId: ThreadId,
+    @scala.annotation.unused policy: RetentionPolicy,
+    @scala.annotation.unused keep: Set[RunId],
+    @scala.annotation.unused token: FencingToken
+  ): Result[Unit] = Right(())
+
+  /**
+   * Every effect record the thread holds, in key order (#3242): what a key rotation's rewrap re-seals, which
+   * [[effect]] cannot list. Needs no claim; an unknown thread has none. The default refuses - a store that cannot list
+   * them cannot be rewrapped, and a scan of it fails rather than miss what they were sealed with - and every llm4s
+   * store lists them. Part of the store SPI (#3324): a store, or a wrapper forwarding to one, overrides it.
+   */
+  def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
+    Left(Checkpointer.unsupported(threadId, "list its effect records"))
+
+  /**
+   * Replaces, in place, values the thread already stores (#3242), fenced by `token` as a [[commit]] is
+   * (`GraphError.StaleClaim` otherwise, changing nothing), all of it or none of it:
+   *
+   *  - each of `rewrite.checkpoints` replaces the checkpoint of its id in the history - the latest one included -
+   *    keeping its place, its commit time and every index the store keeps of it; one no longer in the history (pruned
+   *    since it was read) is skipped;
+   *  - `rewrite.pendingWrites`, when given, replaces the latest checkpoint's pending writes one for one, in their
+   *    order: they must name the same checkpoints and tasks as those stored (`GraphError.InvalidCommit` otherwise);
+   *  - each of `rewrite.effects` replaces the stored record of its key; one no longer stored is skipped;
+   *  - each of `rewrite.events` replaces the stored event of its sequence number, keeping when it was committed; one
+   *    compacted or pruned since is skipped.
+   *
+   * Nothing else changes: no id, sequence number, position, commit time, claim or registry entry. It is how a rewrap
+   * re-seals a thread under the current key without changing what a replay sees. The default refuses, as
+   * [[effectRecords]]'s does; every llm4s store rewrites. Part of the store SPI (#3324), as [[effectRecords]] is.
+   */
+  def rewrite(
+    threadId: ThreadId,
+    @scala.annotation.unused token: FencingToken,
+    @scala.annotation.unused rewrite: StoredRewrite
+  ): Result[Unit] =
+    Left(Checkpointer.unsupported(threadId, "rewrite what it stores in place"))
 
   /**
    * Up to `limit` events with `seq > afterSeq`, ascending. `afterSeq` `0` reads from the thread's first
@@ -342,8 +432,13 @@ trait Checkpointer:
    *    [[children]] after a reclaimed child refuses its cursor.
    *
    * Like [[prune]], it needs no claim and changes nothing a run reads or writes; it reads no tenant, for it is the
-   * operator's, store-wide. Each call returns within the store's bound, whatever the store holds. Run one sweep at a
-   * time per store (a worker's schedule does: Stage 5, W2); two at once are safe, only wasteful.
+   * operator's, store-wide. Each call returns within the store's bound, whatever the store holds, and always makes
+   * progress (#3086): a store may prune a thread in several bounded steps, each leaving the thread in a state a later
+   * sweep or [[prune]] finishes from; a call that reaches its bound after its first thread stops early, its `next`
+   * the last thread it finished, so the next call starts with the one it stopped in; a thread whose prune fails is
+   * logged and skipped, and the page still returns its `next`. Only a `CancelledError`, a closed store, or a failure of the
+   * page as a whole - reading it, the guard, reclaiming its tombstones - is a `Left`. Run one sweep at a time per
+   * store (a worker's schedule does: Stage 5, W2); two at once are safe, only wasteful.
    */
   def sweep(policy: SweepPolicy, after: Option[ThreadId], guard: SweepGuard): Result[SweepPage]
 
@@ -403,6 +498,59 @@ object Checkpointer:
     Thread.currentThread().interrupt()
     Left(CancelledError(s"waiting for events on thread ${threadId.value}", Some(interrupted)))
 
+  /** What a store without a key rotation's capabilities answers (#3242). */
+  private[agent] def unsupported(threadId: ThreadId, what: String): ValidationError =
+    ValidationError("checkpointer", s"this store cannot $what, so thread ${threadId.value} cannot be rewrapped")
+
+  /** Whether `error` is a store's refusal of a key rotation's capabilities: [[unsupported]]'s. */
+  private[agent] def isUnsupported(error: org.llm4s.error.LLMError): Boolean = error match
+    case v: ValidationError => v.field == "checkpointer" && v.message.contains("cannot be rewrapped")
+    case _                  => false
+
+/**
+ * What [[Checkpointer.rewrite]] replaces in place (#3242): checkpoints by id, the latest checkpoint's pending writes one
+ * for one, effect records by key, and events by sequence number. For a key rotation's rewrap, not callers; public so a
+ * store written outside llm4s can implement [[Checkpointer.rewrite]] (#3324). Built with the companion's `apply` and
+ * the `with*` setters.
+ */
+@Experimental
+final case class StoredRewrite private (
+  checkpoints: Vector[Checkpoint],
+  pendingWrites: Option[Vector[PendingWrite]],
+  effects: Vector[EffectRecord],
+  events: Vector[EventRecord]
+):
+  def withCheckpoints(value: Vector[Checkpoint]): StoredRewrite             = copy(checkpoints = value)
+  def withPendingWrites(value: Vector[PendingWrite]): StoredRewrite         = copy(pendingWrites = Some(value))
+  def withPendingWrites(value: Option[Vector[PendingWrite]]): StoredRewrite = copy(pendingWrites = value)
+  def withEffects(value: Vector[EffectRecord]): StoredRewrite               = copy(effects = value)
+  def withEvents(value: Vector[EventRecord]): StoredRewrite                 = copy(events = value)
+
+  def isEmpty: Boolean = checkpoints.isEmpty && pendingWrites.isEmpty && effects.isEmpty && events.isEmpty
+
+  /** Problems with the pending writes against those stored: they must name the same checkpoints and tasks, in order. */
+  private[agent] def misfits(threadId: ThreadId, stored: Vector[PendingWrite]): Option[GraphError] =
+    pendingWrites.flatMap { writes =>
+      val same = writes.size == stored.size && writes.zip(stored).forall { (w, s) =>
+        w.checkpointId == s.checkpointId && w.taskId == s.taskId && w.nodeId == s.nodeId
+      }
+      Option.unless(same)(
+        GraphError.InvalidCommit(
+          threadId.value,
+          "a rewrite's pending writes must name the checkpoints and tasks of those stored, in their order"
+        )
+      )
+    }
+
+@Experimental
+object StoredRewrite:
+  def apply(
+    checkpoints: Vector[Checkpoint] = Vector.empty,
+    pendingWrites: Option[Vector[PendingWrite]] = None,
+    effects: Vector[EffectRecord] = Vector.empty,
+    events: Vector[EventRecord] = Vector.empty
+  ): StoredRewrite = new StoredRewrite(checkpoints, pendingWrites, effects, events)
+
 /**
  * A [[org.llm4s.agent.graph.Checkpointer Checkpointer]] in memory. Checkpoints and pending writes are stored as JSON and decoded on
  * read, exactly as a database-backed store would, so nothing executable survives a round trip.
@@ -459,7 +607,9 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
     /** The newest checkpoint of each run in `history`: the run-id lookup's index (design 4.55). */
     runs: Map[String, Stored] = Map.empty,
     /** When the store last deleted a thread of the id, by its clock: the tombstone's age (design 4.53). */
-    deletedAt: Option[Instant] = None
+    deletedAt: Option[Instant] = None,
+    /** The last commit applied to the thread, if it carried an id: what a commit sent again is answered with (#3262). */
+    lastCommit: Option[LastCommit] = None
   ):
     def latestId: Option[String] = history.lastOption.map(_.id)
 
@@ -477,6 +627,9 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
 
   final private case class StoredEffect(taskId: TaskId, lineage: String, json: ujson.Value)
 
+  /** A commit's id and token, and the events it stored: `count` from `firstSeq` (#3262). */
+  final private case class LastCommit(id: String, token: Long, firstSeq: Long, count: Int)
+
   // ordered by id, so a sweep pages through it
   private val threads   = mutable.TreeMap.empty[String, ThreadRecord]
   private var lastToken = 0L
@@ -491,6 +644,9 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
   private val childIndex = mutable.Map.empty[String, mutable.TreeMap[Long, String]]
   private var lastChild  = 0L
   private val lock       = new java.util.concurrent.locks.ReentrantLock()
+
+  /** How long one sweep call works before it hands back its cursor: in memory, each thread is pruned in one step. */
+  private val InMemorySweepBudget = FiniteDuration(5, TimeUnit.SECONDS)
 
   /** Signalled, under `lock`, whenever a commit appends events or a thread is deleted. */
   private val appended = lock.newCondition()
@@ -567,7 +723,11 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
   private def settled(status: CheckpointStatus): Boolean =
     status == CheckpointStatus.Completed || status == CheckpointStatus.Failed
 
-  def claim(threadId: ThreadId, request: ClaimRequest): Result[RunClaim] = withLock(lock) {
+  // an id this store cannot store exactly is refused before anything is read (#3097)
+  def claim(threadId: ThreadId, request: ClaimRequest): Result[RunClaim] =
+    StorableText.ofClaim(threadId, request).toLeft(()).flatMap(_ => claimStorable(threadId, request))
+
+  private def claimStorable(threadId: ThreadId, request: ClaimRequest): Result[RunClaim] = withLock(lock) {
     val current = record(threadId)
     val now     = clock.instant()
     current.claim.filter(c => now.isBefore(c.expiresAt)) match
@@ -603,8 +763,23 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
     Right(())
   }
 
-  def commit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] = withLock(lock) {
-    val current                 = record(threadId)
+  def commit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] =
+    StorableText.ofCommit(threadId, commit).toLeft(()).flatMap(_ => commitStorable(threadId, commit))
+
+  private def commitStorable(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] = withLock(lock) {
+    val current = record(threadId)
+    // a commit sent again under the current claim: the records it stored, nothing applied again (#3262)
+    val replayed = for
+      id   <- commit.id
+      last <- current.lastCommit
+      if last.id == id.value && last.token == commit.token.value && current.claim.exists(_.token == last.token)
+    yield current.events
+      .filter((seq, _, _) => seq >= last.firstSeq && seq < last.firstSeq + last.count)
+      .map((_, json, _) => upickle.default.read[EventRecord](json))
+    replayed.fold(applied(threadId, current, commit))(Right(_))
+  }
+
+  private def applied(threadId: ThreadId, current: ThreadRecord, commit: Commit): Result[Vector[EventRecord]] = {
     val latestId                = current.latestId
     def invalid(reason: String) = GraphError.InvalidCommit(threadId.value, reason)
     // the thread's own claim first, then the fence's, both under the one lock the commit is made under
@@ -670,7 +845,8 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
             child = commit.checkpoint.fold(current.child)(placed(threadId, current, _)),
             metadata = commit.metadata.getOrElse(current.metadata),
             updatedAt =
-              if commit.checkpoint.isDefined || commit.metadata.isDefined then committedAt else current.updatedAt
+              if commit.checkpoint.isDefined || commit.metadata.isDefined then committedAt else current.updatedAt,
+            lastCommit = commit.id.map(id => LastCommit(id.value, commit.token.value, current.nextSeq, stored.size))
           )
         )
         // an open queue entry whose attempt this is was admitted, whatever a later retraction removes (design 4.55)
@@ -724,6 +900,17 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
     pruned(threadId, policy, Set.empty)
   }
 
+  override def pruneKeeping(
+    threadId: ThreadId,
+    policy: RetentionPolicy,
+    keep: Set[RunId],
+    token: FencingToken
+  ): Result[Unit] = withLock(lock) {
+    threads.get(threadId.value) match
+      case Some(current) if !current.claim.exists(_.token == token.value) => Left(stale(threadId, current, token))
+      case _                                                              => pruned(threadId, policy, keep)
+  }
+
   /** [[prune]], also keeping the newest checkpoint each of `protectedRuns` committed; under `lock`. */
   private def pruned(threadId: ThreadId, policy: RetentionPolicy, protectedRuns: Set[RunId]): Result[Unit] =
     val current = record(threadId)
@@ -768,24 +955,34 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
     val visited = page.take(policy.batchSize)
     // asked outside the lock: the guard may read another store
     guard.retained(visited).flatMap { protectedRuns =>
-      withLock(lock) {
-        val cutoff = policy.tombstoneAge.map(age => clock.instant().minusNanos(age.toNanos))
-        visited
-          .foldLeft[Result[Int]](Right(0)) { (reclaimed, threadId) =>
-            reclaimed.flatMap { count =>
-              threads.get(threadId.value) match
-                case Some(current) if !protectedRuns.contains(threadId) && cutoff.exists(current.reclaimable) =>
-                  // readers of the reclaimed log are still refused: a new thread of the id starts past it
-                  reclaimedFirst = math.max(reclaimedFirst, current.firstSeq)
-                  remove(threadId)
-                  Right(count + 1)
-                case Some(_) if policy.retention != RetentionPolicy.keepAll =>
-                  pruned(threadId, policy.retention, protectedRuns.getOrElse(threadId, Set.empty)).map(_ => count)
-                case _ => Right(count)
-            }
-          }
-          .map(SweepPage(visited.size, _, RetentionSweep.next(page, policy.batchSize)))
+      // idle threads first, each claimed and deleted as any caller would (#3260); their tombstones are swept later
+      policy.threadAge.foreach { age =>
+        val idleBefore = clock.instant().minusNanos(age.toNanos)
+        visited.foreach { t =>
+          // read again under the sweep's claim, so an update that landed before it keeps the thread
+          val updated = () => Right(withLock(lock)(threads.get(t.value).filter(_.history.nonEmpty).map(_.updatedAt)))
+          RetentionSweep.removeIdle(this, t, idleBefore, updated, protectedRuns): Unit
+        }
       }
+      val cutoff = policy.tombstoneAge.map(age => clock.instant().minusNanos(age.toNanos))
+      // each thread under the lock on its own, so a sweep never holds every other call for a whole page, and a
+      // thread whose prune fails is skipped rather than failing the page (#3086)
+      RetentionSweep
+        .visit[Unit](visited, InMemorySweepBudget, "InMemoryCheckpointer", closed = false) { (threadId, _) =>
+          withLock(lock) {
+            threads.get(threadId.value) match
+              case Some(current) if !protectedRuns.contains(threadId) && cutoff.exists(current.reclaimable) =>
+                // readers of the reclaimed log are still refused: a new thread of the id starts past it
+                reclaimedFirst = math.max(reclaimedFirst, current.firstSeq)
+                remove(threadId)
+                Right(RetentionSweep.Step.Reclaimed)
+              case Some(_) if policy.retention != RetentionPolicy.keepAll =>
+                pruned(threadId, policy.retention, protectedRuns.getOrElse(threadId, Set.empty))
+                  .map(_ => RetentionSweep.Step.Done)
+              case _ => Right(RetentionSweep.Step.Done)
+          }
+        }
+        .map(v => SweepPage(v.examined, v.reclaimed, v.cursor(page, policy.batchSize)))
     }
 
   def eventsAfter(threadId: ThreadId, afterSeq: Long, limit: Int): Result[Vector[EventRecord]] = withLock(lock) {
@@ -801,7 +998,8 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
       val from =
         current.events.search(first)(using Ordering.by[(Long, ujson.Value, Instant), Long](_._1)).insertionPoint
       Try(
-        current.events.slice(from, from + limit).map((_, json, _) => upickle.default.read[EventRecord](json))
+        // drop then take: `from + limit` overflows for a limit near Int.MaxValue (#3263); a limit below 1 takes none
+        current.events.drop(from).take(math.max(limit, 0)).map((_, json, _) => upickle.default.read[EventRecord](json))
       ).toResult
   }
 
@@ -835,6 +1033,47 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
     store(threadId, current.copy(events = current.events.filter(_._1 >= floor), earliestSeq = floor))
     Right(())
   }
+
+  // under the lock the run queue's submissions take: an entry is enqueued before this, or after the delete (#3260)
+  override def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] = withLock(lock) {
+    if runQueue.hasOpen(threadId) then Right(false) else deleteThread(threadId, token, None).map(_ => true)
+  }
+
+  override def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] = withLock(lock) {
+    sequence(record(threadId).effects.toVector.sortBy(_._1).map((_, e) => EffectRecord.fromJson(e.json)))
+  }
+
+  override def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
+    withLock(lock) {
+      val current = record(threadId)
+      val misfit =
+        if !current.claim.exists(_.token == token.value) then Some(stale(threadId, current, token))
+        else
+          Try(current.pendingWrites.map(upickle.default.read[PendingWrite](_))).toResult match
+            case Left(error)   => Some(error)
+            case Right(stored) => rewrite.misfits(threadId, stored)
+      misfit.toLeft(()).map { _ =>
+        val replaced = rewrite.checkpoints.map(c => c.id -> Checkpoint.toJson(c)).toMap
+        val history  = current.history.map(s => replaced.get(s.id).fold(s)(json => s.copy(json = json)))
+        val byId     = history.map(s => s.id -> s).toMap
+        val events   = rewrite.events.map(e => e.seq -> upickle.default.writeJs(e)).toMap
+        store(
+          threadId,
+          current.copy(
+            history = history,
+            // the run-id index holds the same rows as the history
+            runs = current.runs.map((run, s) => run -> byId.getOrElse(s.id, s)),
+            pendingWrites = rewrite.pendingWrites.fold(current.pendingWrites)(_.map(upickle.default.writeJs(_))),
+            effects = rewrite.effects.foldLeft(current.effects) { (effects, r) =>
+              effects
+                .get(r.key.value)
+                .fold(effects)(e => effects.updated(r.key.value, e.copy(json = EffectRecord.toJson(r))))
+            },
+            events = current.events.map((seq, json, at) => (seq, events.getOrElse(seq, json), at))
+          )
+        )
+      }
+    }
 
   def deleteThread(
     threadId: ThreadId,
@@ -916,8 +1155,14 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
 
   def threads(query: ThreadQuery): Result[ThreadPage] = withLock(lock) {
     val listed = registered(query.tenantId).filter(query.matches)
-    val after  = query.after.fold(listed)(cursor => listed.filter(t => RegistryOrder.before(t.cursor, cursor)))
-    Right(ThreadPage.of(after.sorted(using RegistryOrder.newestFirst).take(query.limit + 1), query.limit))
+    // the page's order: newest first, or oldest first (#3260), `after` a cursor in that order
+    val after = query.after.fold(listed)(cursor =>
+      listed.filter(t =>
+        if query.oldestFirst then RegistryOrder.before(cursor, t.cursor) else RegistryOrder.before(t.cursor, cursor)
+      )
+    )
+    val order = if query.oldestFirst then RegistryOrder.newestFirst.reverse else RegistryOrder.newestFirst
+    Right(ThreadPage.of(after.sorted(using order).take(query.limit + 1), query.limit))
   }
 
   def incompleteThreads(
@@ -956,10 +1201,28 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
 
 private object RegistryOrder:
 
+  /**
+   * Thread ids by code point - UTF-8 byte order, as the SQL stores compare them (`COLLATE "C"`, SQLite's `BINARY`) -
+   * never by UTF-16 unit, which puts a supplementary character before U+E000-U+FFFF (#3264).
+   */
+  private val byCodePoint: Ordering[String] = (a: String, b: String) =>
+    @scala.annotation.tailrec
+    def at(i: Int, j: Int): Int =
+      if i >= a.length || j >= b.length then (a.length - i).sign - (b.length - j).sign
+      else
+        val (x, y) = (a.codePointAt(i), b.codePointAt(j))
+        if x != y then Integer.compare(x, y) else at(i + Character.charCount(x), j + Character.charCount(y))
+    at(0, 0)
+
   /** The registry's order: newest first by `updatedAt`, then by thread id, descending. */
   val newestFirst: Ordering[ThreadSummary] =
-    Ordering.by[ThreadSummary, (Instant, String)](t => (t.updatedAt, t.threadId.value)).reverse
+    Ordering
+      .by[ThreadSummary, (Instant, String)](t => (t.updatedAt, t.threadId.value))(using
+        Ordering.Tuple2(using Ordering[Instant], byCodePoint)
+      )
+      .reverse
 
   /** Whether position `a` comes before `b` in ascending order: by `updatedAt`, then by thread id. */
   def before(a: ThreadCursor, b: ThreadCursor): Boolean =
-    a.updatedAt.isBefore(b.updatedAt) || (a.updatedAt == b.updatedAt && a.threadId.value < b.threadId.value)
+    a.updatedAt.isBefore(b.updatedAt) ||
+      (a.updatedAt == b.updatedAt && byCodePoint.lt(a.threadId.value, b.threadId.value))

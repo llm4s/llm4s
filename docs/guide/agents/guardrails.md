@@ -58,6 +58,45 @@ trace and - when you admit before you queue - no queue entry; a query one of the
 query as it was submitted, before any middleware's `beforeAgent` hook, so text such a hook adds to the query is not
 checked by them.
 
+**Imported history is admitted with the query** (#3235). `agent.run(threadId, query, config, history)` runs every
+imported user message's text through the same input guardrails: a message they rewrite is stored and sent only as
+rewritten, and when they refuse the query or any imported message the turn ends `AgentStatus.Blocked(guardrail,
+reason)`, as any refused query does, with nothing stored: no thread is created, and the import can be tried again on
+the same thread id. Imported assistant messages and tool results are not checked: they are earlier turns' model
+and tool output. A `resume` answer (a tool question's reply, an approval's rejection reason, a reviewer's
+`GuardrailVerdict.Edit`) is not checked by the input guardrails either.
+
+**What guardrails do not see** (#3246). Input guardrails run only on the turn's query and its imported user
+messages, and output guardrails only on the turn's final answer (the last assistant message, the one without tool
+calls). Nothing else passes through them:
+
+- the system prompt and the middleware's prompt sections;
+- a tool call's arguments, and a tool's result - unless you add `ToolGuardrailMiddleware` (below);
+- the text of an assistant message that also makes tool calls, which is stored and streams live;
+- a turn that ends `StepLimitReached` or `TokenLimitReached`: it has no final answer, so no output guardrail runs.
+
+**Guardrails over tool results and arguments.** `ToolGuardrailMiddleware(results, arguments)` (experimental) runs
+guardrails over every successful tool result, and optionally over every call's arguments (as JSON text), with the
+same allow, rewrite and refuse semantics as input guardrails:
+
+```scala
+import org.llm4s.agent.Agent
+import org.llm4s.agent.graph.middleware.ToolGuardrailMiddleware
+import org.llm4s.agent.guardrails.builtin.{ PIIMasker, PromptInjectionDetector }
+
+val agent = Agent.builder("researcher", client)
+  .withTools(tools)
+  .withMiddleware(new ToolGuardrailMiddleware(results = Seq(PromptInjectionDetector(), PIIMasker())))
+  .build()
+```
+
+A rewrite replaces the result, and the thread stores and the model sees the rewritten text, never the original. A
+refusal replaces the result with a `ToolOutcome.Error` naming the guardrail, and the run goes on, rather than
+ending `Blocked`: a tool's content is not the user's turn. An argument guardrail can refuse a call before the tool
+runs, but not rewrite it, since a middleware cannot change the arguments a tool runs with. A guardrail that fails
+without refusing (a judge whose provider is down) refuses, closed. For anything finer, a middleware's own
+`wrapToolCall` can rewrite the outcome `next` returns or replace it with `ToolOutcome.Error`.
+
 ### `GuardrailMiddleware`: choosing the position
 
 `withInputGuardrails` and `withOutputGuardrails` are `@Stable`. Underneath they install a `GuardrailMiddleware`
@@ -89,6 +128,12 @@ the whole turn - the query, any tool calls and results, and the answer - so `res
 conversation as it was before the turn and the model never sees the blocked answer again. `usage`
 still counts the blocked turn's model calls. A guardrail that transforms (`PIIMasker`) changes the
 stored query or answer instead.
+
+With streaming (`withStreaming()`), an agent with output guardrails does not stream its answer as the model writes
+it: the answer's text is held until the output guardrails have passed it, and is then sent as one `TextDelta`, as
+stored - masked if a guardrail masked it. A blocked answer is never sent to a listener. Text the model writes beside a
+tool call is not the answer and still streams live. A middleware of your own whose `afterAgent` blocks or rewrites the
+answer gets the same by overriding `guardsAnswer` to `true` ([Streaming](streaming#guarded-answers)).
 
 Underneath, a block is the graph runtime's *Block*: the run ends as a finished failure
 (`RunResult.Failed` with a `GuardrailBlocked` error, the thread's checkpoint `Failed`), which
@@ -358,7 +403,10 @@ composite has its model calls counted in the thread's usage (a hand-written wrap
 `validate(value)` loses that). An `InputGuardrail` passed to `InputGuardrail.from` comes back unchanged.
 
 `all` runs every guardrail and reports every failure; `any` stops at the first guardrail that passes, so
-those after it do not run; `sequential` stops at the first failure.
+those after it do not run; `sequential` stops at the first failure. `all` and `sequential` thread the value
+through their guardrails as a guardrail list does: each sees the value as the one before it rewrote it, and a
+masking guardrail's rewrite (`PIIMasker`, `PIIDetector.masking`) is what the composite returns. `any` returns
+the passing guardrail's value.
 
 ---
 
@@ -582,8 +630,12 @@ Each has the factories `strict`, `balanced`, `lenient` and `monitoring` (`Ground
 - `SourceAttributionGuardrail` passes without a judge call when the context has no chunks or `requireAttributions` is
   `false`. Give it a context with `sources`, or the judge has no source names to look for.
 - `GuardrailAction.Warn` logs and passes. None of them can repair an answer, so `GuardrailAction.Fix` does not fix:
-  `GroundingGuardrail` and `TopicBoundaryGuardrail` block as `Block` does, and the other two log and pass as `Warn`
-  does.
+  `GroundingGuardrail` and `TopicBoundaryGuardrail` block as `Block` does (`GroundingGuardrail` also on a context
+  with no chunks), and the other two log and pass as `Warn` does.
+- The judge's reply is read line by line (`SCORE:`, `OVERALL_SCORE:` and `CHUNK_SCORES:`, `ATTRIBUTION_SCORE:`,
+  `RELEVANCE_SCORE:`), each score with the grammar an `LLMGuardrail` reads: one plain number from 0 to 1, never
+  clamped. A score on another scale (`2/10`, `30%`, `85`), a missing score line or a reply without the structure asked
+  for is a `Left`, never a pass.
 - `TopicBoundaryGuardrail` is an ordinary `InputGuardrail` on the query: pass it in `input`, with no wrapping.
 
 ---
@@ -642,6 +694,15 @@ type, so `summarize` counts that text once for each type (`123456789` gives `SSN
 `PIIType.all`), and `PIIDetector`'s block message lists both types. A finding is one match of one type, so the sum of
 the counts is how often the patterns fired, not how many stretches of PII the text holds.
 
+The patterns match the text and a normalised copy of it (#3244), as `SecretLeakGuardrail`'s do, so normalising
+never loses a match the text itself holds (a superscript `²` after an SSN, which NFKC makes a digit). In the copy,
+format characters (a zero-width space, a soft hyphen, joiners) and combining marks are removed, every dash (a
+non-breaking hyphen, an en dash) reads as `-`, and everything else is in Unicode NFKC, so fullwidth digits and a fullwidth `@` or `.` read as
+ASCII. `123-45-\u200B6789`, `１２３-４５-６７８９` and `alice＠example.com` are all found, and an SSN or card number may
+also be written with dots (`123.45.6789`, `4111.1111.1111.1111`). A match is reported and masked at the original
+text's indices, so an invisible character inside it is masked with it. Groups on separate lines are still not joined
+into one number.
+
 ---
 
 ## Prompt Injection Protection
@@ -696,6 +757,11 @@ val forStories: Result[PromptInjectionDetector] =
     .map(_.withSensitivity(InjectionSensitivity.Medium))
 ```
 
+The detector runs at admission, on the caller's thread and before any run budget applies, so every default pattern
+matches in time linear in the input, and every match - a custom pattern's too - is bounded: a pattern that needs more
+than ten million character reads plus 100 per input character counts as a match, so an input is never let through
+unscanned (#3233). A custom `InjectionPattern` should avoid unbounded gaps (`a.*b.*c`) for the same reason.
+
 ---
 
 ## Error Handling
@@ -720,10 +786,20 @@ agent.run(query) match {
     }
 
   case Left(error) =>
-    // a provider error, a tool's failure, a blank query, or another middleware's beforeAgent/afterAgent Left
+    // a provider error, a tool's failure, a blank query, a guardrail that could not decide (GuardrailUnavailable),
+    // or another middleware's beforeAgent/afterAgent Left
     println(s"Run failed: ${error.message}")
 }
 ```
+
+**A guardrail that could not decide is not a block** (#3247). An LLM judge whose provider call fails - a rate limit,
+a timeout, a refused key - returns that error, not a `ValidationError`. When no guardrail of the list refused, the
+run fails with `GuardrailUnavailable(guardrail, cause)` instead of ending `Blocked`: nothing is let through, but the
+answer is not retracted either. `run` returns it as its `Left` (wrapped in the failed node's `GraphError`), the
+durable events record a failed task rather than a `GuardrailBlocked`, and `agent.recover(threadId)` runs the output
+guardrails again on the kept answer, asking the judge again. An input judge's outage at admission starts no turn.
+When one guardrail refuses and another could not decide, the turn is blocked. Inside `CompositeGuardrail.all` and
+`.any` the same rule holds: a provider error with no refusal beside it is returned unchanged.
 
 ### What a Failing Check Does: `GuardrailAction`
 
@@ -817,6 +893,7 @@ class GuardrailSpec extends AnyFlatSpec with Matchers {
 | [LLMJudgeGuardrailExample](/examples/#guardrails-examples) | LLM-as-Judge patterns |
 | [CompositeGuardrailExample](/examples/#composite) | Combining guardrails |
 | [CustomGuardrailExample](/examples/#custom) | Building custom validators |
+| [PromptInjectionExample](/examples/#prompt-injection) | Prompt-injection detection, sensitivity and custom patterns, no API key |
 | [FactualityGuardrailExample](/examples/#guardrails-examples) | RAG factuality checking |
 
 [Browse all examples →](/examples/)

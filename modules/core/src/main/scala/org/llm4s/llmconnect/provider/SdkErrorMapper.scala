@@ -5,6 +5,7 @@ import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.util.Redaction
 
 import java.util.regex.Pattern
+import scala.concurrent.duration.FiniteDuration
 
 /**
  * Maps an exception thrown by a vendor SDK (openai-java, anthropic-java, the AWS SDK, a Spring AI model), which
@@ -33,6 +34,39 @@ import java.util.regex.Pattern
  * pattern runs in linear time, so mapping an exception that carries a large response body is cheap.
  */
 private[llm4s] object SdkErrorMapper {
+
+  /**
+   * A configured SDK call timeout, distinguished from an ordinary I/O failure: an `InterruptedIOException` in the
+   * cause chain - OkHttp's call timeout, or a read timing out - when the section configured `duration`. A connect
+   * timeout is not one: the SDKs' connect timeout is their own (a minute in openai-java and anthropic-java),
+   * whatever `timeouts.request` says, so reporting it as `duration` would be wrong; it stays the ordinary
+   * mapping's `NetworkError`.
+   */
+  def timeout(t: Throwable, duration: Option[FiniteDuration], operation: String): Option[TimeoutError] =
+    Option
+      .when(!CancelledError.isCancellation(t))(duration)
+      .flatten
+      .filter(_ => configuredTimeoutElapsed(t))
+      .map(timeout =>
+        TimeoutError(
+          s"$operation timed out after $timeout",
+          timeout,
+          operation,
+          Some(t)
+        )
+      )
+
+  private def configuredTimeoutElapsed(t: Throwable): Boolean = {
+    val seen  = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap[Throwable, java.lang.Boolean]())
+    val chain = Iterator.iterate(t)(_.getCause).takeWhile(c => c != null && seen.add(c)).toList
+    !chain.exists(isConnectTimeout) && chain.exists(_.isInstanceOf[java.io.InterruptedIOException])
+  }
+
+  // The JDK's and OkHttp's connect timeouts are SocketTimeoutExceptions whose message names the connect
+  // ("Connect timed out", "connect timed out", "Failed to connect to ... after 10000ms").
+  private def isConnectTimeout(c: Throwable): Boolean =
+    c.isInstanceOf[java.net.SocketTimeoutException] &&
+      Option(c.getMessage).exists(_.toLowerCase(java.util.Locale.ROOT).contains("connect"))
 
   private val Unauthorized    = 401
   private val TooManyRequests = 429

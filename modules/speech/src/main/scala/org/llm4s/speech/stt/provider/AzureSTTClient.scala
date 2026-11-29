@@ -1,8 +1,10 @@
 package org.llm4s.speech.stt.provider
 
 import org.llm4s.http.Llm4sHttpClient
-import org.llm4s.speech.{ AudioInput, CloudSpeechSupport }
+import org.llm4s.speech.{ AudioInput, CloudSpeechSupport, OptionChecks }
 import org.llm4s.speech.config.STTConfig
+import org.llm4s.speech.io.AudioDecoding
+import org.llm4s.speech.processing.AudioPreprocessing
 import org.llm4s.speech.stt.{ STTError, STTOptions, SpeechToText, Transcription }
 import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
@@ -35,24 +37,24 @@ final class AzureSTTClient(config: STTConfig, httpClient: Llm4sHttpClient = Llm4
 
   override def transcribe(input: AudioInput, options: STTOptions): Result[Transcription] =
     for {
-      audio <- CloudSpeechSupport.readAudio(input)
-      sampleRate = CloudSpeechSupport
-        .wavSampleRate(audio)
-        .orElse(AzureSTTClient.declaredSampleRate(input))
-        .getOrElse(AzureSTTClient.DefaultSampleRate)
-      language = options.language.getOrElse(config.model)
+      apiKey <- config.currentApiKey()
+      // The simple-format short-audio endpoint returns no timestamps or confidence and takes no prompt (#3146).
+      _     <- OptionChecks.stt(options, name, timestamps = false, prompt = false, confidence = false)
+      audio <- AzureSTTClient.prepare(input)
+      sampleRate = AzureSTTClient.DefaultSampleRate
+      language   = options.language.getOrElse(config.model)
       response <- httpClient.postBytes(
         s"${config.baseUrl}/speech/recognition/conversation/cognitiveservices/v1" +
           s"?language=${URLEncoder.encode(language, StandardCharsets.UTF_8)}&format=simple",
         Map(
-          "Ocp-Apim-Subscription-Key" -> config.apiKey.reveal,
+          "Ocp-Apim-Subscription-Key" -> apiKey.reveal,
           "Content-Type"              -> s"audio/wav; codecs=audio/pcm; samplerate=$sampleRate",
           "Accept"                    -> "application/json"
         ),
         audio,
         120.seconds
       )
-      body          <- CloudSpeechSupport.textBody(name, response, config.apiKey)
+      body          <- CloudSpeechSupport.textBody(name, response, apiKey)
       transcription <- AzureSTTClient.parse(body, language)
     } yield transcription
 }
@@ -61,12 +63,31 @@ object AzureSTTClient {
 
   private[provider] val DefaultSampleRate = 16000
 
-  private[provider] def declaredSampleRate(input: AudioInput): Option[Int] =
-    input match {
-      case AudioInput.BytesAudio(_, rate, _)  => Some(rate)
-      case AudioInput.StreamAudio(_, rate, _) => Some(rate)
-      case _                                  => None
-    }
+  /** Azure's REST endpoint for short audio recognises at most about 60 seconds per request. */
+  private[provider] val MaxSeconds = 60.0
+
+  /**
+   * `input` as the endpoint documents its input: 16 kHz mono 16-bit PCM in a WAV container (#3143). Any WAV, or raw
+   * PCM at its declared rate, is decoded, mixed down and resampled; a file that is not WAV (MP3, say) is an
+   * `UnsupportedFormat`, and audio over [[MaxSeconds]] a `ValidationError`, before anything is sent.
+   */
+  private[speech] def prepare(input: AudioInput): Result[Array[Byte]] =
+    for {
+      pcm <- AudioDecoding.decode(input)
+      _ <-
+        if (pcm.durationSeconds <= MaxSeconds) Right(())
+        else
+          Left(
+            org.llm4s.error.ValidationError(
+              "audio",
+              f"is ${pcm.durationSeconds}%.1f s long; Azure's short-audio endpoint takes at most ${MaxSeconds}%.0f s"
+            )
+          )
+      // Mixed down and resampled only: silence is kept, so the recording is sent as it was.
+      mono      <- AudioPreprocessing.toMono(pcm.data, pcm.meta)
+      resampled <- AudioPreprocessing.resamplePcm16(mono._1, mono._2, DefaultSampleRate)
+      wav       <- AudioDecoding.toWav(AudioDecoding.Pcm(resampled._1, resampled._2))
+    } yield wav
 
   private[provider] def parse(body: String, language: String): Result[Transcription] =
     Try {

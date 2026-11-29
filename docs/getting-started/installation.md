@@ -515,8 +515,8 @@ llm4s.providers.claude-bedrock {
 }
 ```
 
-Credentials come from the AWS default credential chain (environment variables, `~/.aws`, an
-instance or task role), or from a `profile`, or from explicit `accessKeyId` / `secretAccessKey`
+Credentials come from the AWS default credential chain (environment variables, web identity (EKS
+IRSA), `~/.aws` profiles including `role_arn` and SSO, an instance or task role), or from a `profile`, or from explicit `accessKeyId` / `secretAccessKey`
 (plus `sessionToken` for temporary credentials).
 
 ### For Voyage AI embeddings
@@ -899,6 +899,28 @@ The checks a provider module's own `Llm4s<Name>ModuleSpec` makes: discovery, sol
 explicit registration and the config-to-client round trip. It requires JDK 21: its interruption checks
 and its local test server run on virtual threads. See
 [Writing a provider](../guide/writing-a-provider#testing).
+
+### For vector store authors (testing a `VectorStore` or `KeywordIndex`)
+
+```scala
+// same version as llm4s-rag; test scope only
+libraryDependencies += "org.llm4s" %% "llm4s-rag-testkit" % llm4sVersion % Test
+```
+
+`VectorStoreContract` and `KeywordIndexContract`, the suites every `VectorStore` and `KeywordIndex` in this
+repository passes, and `MetadataFilterMatrix`, the filters they all answer alike. See
+[Vector Store](../guide/vector-store#testing-a-store-with-the-contract-suites).
+
+### For memory store authors (testing a `MemoryStore`)
+
+```scala
+// same version as llm4s-memory; test scope only
+libraryDependencies += "org.llm4s" %% "llm4s-memory-testkit" % llm4sVersion % Test
+```
+
+`MemoryStoreContract` and `TransactionalMemoryStoreContract`, the suites every `MemoryStore` in this repository
+passes, and `MemoryFilterMatrix`, the filters they all answer alike. See
+[Memory System](../guide/agents/memory#testing-a-store-with-the-contract-suites).
 
 ### For checkpoint store authors (testing a `Checkpointer`)
 

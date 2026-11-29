@@ -26,10 +26,13 @@ object UUIDResult {
  *
  * @example
  * {{{
+ * import org.llm4s.toolapi.ToolRegistry
  * import org.llm4s.toolapi.builtin.core.UUIDTool
  *
- * val tools = ToolRegistry.of(Seq(UUIDTool.tool))
- * agent.run("Generate a unique ID for this transaction", tools)
+ * for {
+ *   uuid     <- UUIDTool.toolSafe
+ *   registry <- ToolRegistry.of(Seq(uuid))
+ * } yield registry
  * }}}
  */
 object UUIDTool {
@@ -96,7 +99,7 @@ object UUIDTool {
       requestedCount(extractor).map { count =>
         val uuids = (1 to count).map { _ =>
           val uuid = UUID.randomUUID()
-          val uuidStr = format.toLowerCase match {
+          val uuidStr = format.toLowerCase(java.util.Locale.ROOT) match {
             case "compact" => uuid.toString.replace("-", "")
             case _         => uuid.toString
           }
@@ -111,5 +114,6 @@ object UUIDTool {
         UUIDsResult(uuids)
       }
     }.build()
+      .map(org.llm4s.toolapi.builtin.BuiltinToolHints.register(_, org.llm4s.toolapi.builtin.BuiltinToolHints.Pure))
 
 }

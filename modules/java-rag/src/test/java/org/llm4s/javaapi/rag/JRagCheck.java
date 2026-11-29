@@ -95,6 +95,112 @@ final class JRagCheck {
     return log;
   }
 
+  /**
+   * Query options from Java (#3022): a metadata filter, a minimum score, a {@code topK} and a no-context answer, on
+   * {@code search} and {@code ask}; each logged as {@code documentId} lists or the answer.
+   */
+  static List<String> queryOptions(JEmbeddingClient embeddings, JLlmClient llm) {
+    List<String> log = new ArrayList<>();
+    try (JRag rag = JRag.builder().embeddings(embeddings).llm(llm).fusion(JRagFusion.vectorOnly()).build().get()) {
+      rag.ingestText("The cat sat on the mat.", "cats", Map.of("kind", "pet", "lang", "en")).get();
+      rag.ingestText("The dog sat on the rug.", "dogs", Map.of("kind", "pet", "lang", "de")).get();
+      rag.ingestText("Scala runs on the JVM.", "scala", Map.of("kind", "code", "lang", "en")).get();
+
+      JRagFilter pets = JRagFilter.equalTo("kind", "pet");
+      log.add("pets:" + documentIds(rag.search("sat", JRagQueryOptions.defaults().filter(pets)).get()));
+      JRagFilter englishPets = pets.and(JRagFilter.in("lang", List.of("en")));
+      log.add("english pets:" + documentIds(rag.search("sat", JRagQueryOptions.defaults().filter(englishPets)).get()));
+      log.add(
+          "not pets:"
+              + documentIds(rag.search("sat", JRagQueryOptions.defaults().filter(pets.negate())).get()));
+      log.add(
+          "top1:" + documentIds(rag.search("cat sat", JRagQueryOptions.defaults().topK(1)).get()));
+      log.add(
+          "close only:"
+              + documentIds(rag.search("cat mat", JRagQueryOptions.defaults().minScore(0.9)).get()));
+
+      JRagAnswer none =
+          rag.ask(
+                  "Where did the cat sit?",
+                  JRagQueryOptions.defaults().filter(JRagFilter.hasKey("absent")).noContextAnswer("No idea."))
+              .get();
+      log.add("none:" + none.answer() + " sources:" + none.sources().size() + " usage:" + none.usage().isPresent());
+      log.add("invalid:" + rag.search("cat", JRagQueryOptions.defaults().minScore(2.0)).getError().getKind());
+      log.add("null:" + rag.search("cat", (JRagQueryOptions) null).getError().getKind());
+    }
+    return log;
+  }
+
+  /**
+   * The builder's chunking, fusion and reranker options (#3021), each built into a pipeline that searches; the LLM
+   * reranker asks {@code scorer}, a model that answers with scores.
+   */
+  static List<String> builderOptions(JEmbeddingClient embeddings, JLlmClient llm, JLlmClient scorer) {
+    List<String> log = new ArrayList<>();
+    JRagBuilder base = JRag.builder().embeddings(embeddings).llm(llm);
+    List<JRagBuilder> builders =
+        List.of(
+            base.chunking(JRagChunking.SIMPLE, 10, 0),
+            base.chunking(JRagChunking.MARKDOWN, 200, 20),
+            base.fusion(JRagFusion.rrf(10)),
+            base.fusion(JRagFusion.weighted(0.7, 0.3)),
+            base.fusion(JRagFusion.keywordOnly()),
+            base.llm(scorer).reranker(JRagReranker.llm().candidates(5)),
+            base.reranker(JRagReranker.none()));
+    for (JRagBuilder builder : builders) {
+      try (JRag rag = builder.build().get()) {
+        int chunks = rag.ingestText("The cat sat on the mat.", "cats").get();
+        log.add(chunks + ":" + documentIds(rag.search("cat").get()));
+      }
+    }
+    log.add("bad weights:" + base.fusion(JRagFusion.weighted(-1, 0)).build().getError().getKind());
+    log.add("bad k:" + base.fusion(JRagFusion.rrf(0)).build().getError().getKind());
+    log.add("bad candidates:" + base.reranker(JRagReranker.llm().candidates(0)).build().getError().getKind());
+    log.add("no strategy:" + base.chunking(null, 100, 10).build().getError().getKind());
+    log.add(
+        "llm reranker without llm:"
+            + JRag.builder().embeddings(embeddings).reranker(JRagReranker.llm()).build().getError().getKind());
+    return log;
+  }
+
+  /**
+   * {@code sync} over a directory (#3021), with a SQLite store opened again between syncs: the second sync finds the
+   * first's documents unchanged, then picks up an edit, a new file and a deleted one.
+   */
+  static List<String> sync(JEmbeddingClient embeddings, Path dir, Path store) throws java.io.IOException {
+    List<String> log = new ArrayList<>();
+    java.nio.file.Files.writeString(dir.resolve("cats.txt"), "The cat sat on the mat.");
+    java.nio.file.Files.writeString(dir.resolve("dogs.txt"), "The dog chewed a bone.");
+    try (JRag first = JRag.builder().embeddings(embeddings).store(JRag.sqlite(store)).build().get()) {
+      log.add("first:" + describe(first.sync(dir).get()));
+    }
+    try (JRag second = JRag.builder().embeddings(embeddings).store(JRag.sqlite(store)).build().get()) {
+      log.add("reopened:" + second.documentCount() + "/" + second.chunkCount() + "/" + second.storedChunkCount().get());
+      log.add("again:" + describe(second.sync(dir).get()));
+      java.nio.file.Files.writeString(dir.resolve("cats.txt"), "The cat slept on the sofa.");
+      java.nio.file.Files.delete(dir.resolve("dogs.txt"));
+      java.nio.file.Files.writeString(dir.resolve("birds.txt"), "The bird sang in the tree.");
+      log.add("changed:" + describe(second.sync(dir).get()));
+      log.add("documents:" + second.documentCount());
+      log.add("missing:" + second.sync(dir.resolve("absent")).getError().getKind());
+      log.add("blank source:" + second.sync(dir, " ").getError().getKind());
+    }
+    return log;
+  }
+
+  private static String describe(JRagSyncStats stats) {
+    return stats.added()
+        + " added, "
+        + stats.updated()
+        + " updated, "
+        + stats.deleted()
+        + " deleted, "
+        + stats.unchanged()
+        + " unchanged, "
+        + stats.failures().size()
+        + " failed";
+  }
+
   /** Each call, read as a Java caller reads a failure: its kind and message, nothing thrown. */
   static List<String> failures(JRag rag) {
     List<String> log = new ArrayList<>();

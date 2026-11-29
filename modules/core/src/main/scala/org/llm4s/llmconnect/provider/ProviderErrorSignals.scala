@@ -39,7 +39,8 @@ private[llm4s] object ProviderErrorSignals {
 
   private val ModelMissingPhrases = Seq("not found", "does not exist", "not exist")
 
-  private val InvalidModelPhrases = Seq("invalid model", "not a valid model")
+  // Bedrock's ValidationException: "The provided model identifier is invalid."
+  private val InvalidModelPhrases = Seq("invalid model", "not a valid model", "model identifier is invalid")
 
   /** The statuses a refusal for length arrives with: 400 almost everywhere, 413 and 422 from some gateways. */
   private val RefusedRequest = Set(400, 413, 422)

@@ -24,11 +24,29 @@ final private[postgres] case class ScriptedPostgres(
 ) {
   private val log = new CopyOnWriteArrayList[(String, Vector[Any])]()
 
+  /** When set, every commit fails as a connection reset mid-commit does: its outcome is unknown (#3262). */
+  @volatile var failCommits: Boolean = false
+
+  /** When set, a query whose SQL contains it interrupts its thread and fails as a closed socket does (#3264). */
+  @volatile var interruptOn: Option[String] = None
+
   /** Every statement made since the store opened, with its bound parameters. */
   def made: Vector[(String, Vector[Any])] = log.asScala.toVector
 
   /** The parameters of every statement made whose SQL is `sql`, in order. */
   def madeWith(sql: String): Vector[Vector[Any]] = made.collect { case (`sql`, params) => params }
+
+  /** The SQL run with `execute` - the transactions' `SET LOCAL` bounds among it - not recorded in [[made]]. */
+  val executed: CopyOnWriteArrayList[String] = new CopyOnWriteArrayList[String]()
+
+  /** What opening a store with `config` ran with `execute`, in order. */
+  def opening(config: PostgresCheckpointerConfig = PostgresCheckpointerConfig.default): Vector[String] =
+    executed.clear()
+    PostgresCheckpointer.create(Pool(() => connection()), ownsDataSource = false, config).value.close()
+    executed.asScala.toVector
+
+  /** The network timeouts set on the script's connections, in milliseconds, in order. */
+  val networkTimeouts: CopyOnWriteArrayList[Int] = new CopyOnWriteArrayList[Int]()
 
   /** A store over the script's connections; what opening it ran is not recorded. */
   def store(config: PostgresCheckpointerConfig = PostgresCheckpointerConfig.default): PostgresCheckpointer =
@@ -54,11 +72,16 @@ final private[postgres] case class ScriptedPostgres(
       .asInstanceOf[Connection]
     lazy val handler: InvocationHandler = (_: Any, method: Method, args: Array[AnyRef]) =>
       method.getName match {
-        case "prepareStatement" => statement(args(0).toString, self)
-        case "createStatement"  => statement("", self)
-        case "createArrayOf"    => textArray(args(1).asInstanceOf[Array[AnyRef]].toVector)
+        case "prepareStatement"      => statement(args(0).toString, self)
+        case "createStatement"       => statement("", self)
+        case "createArrayOf"         => textArray(args(1).asInstanceOf[Array[AnyRef]].toVector)
+        case "commit" if failCommits => throw new SQLException("connection reset", "08006")
         case "setAutoCommit" | "rollback" | "commit" | "abort" | "close" => null
         case "isClosed"                                                  => java.lang.Boolean.FALSE
+        case "getNetworkTimeout"                                         => Integer.valueOf(0)
+        case "setNetworkTimeout" =>
+          networkTimeouts.add(args(1).asInstanceOf[Integer].intValue)
+          null
         case other => throw new UnsupportedOperationException(other)
       }
     self
@@ -92,7 +115,9 @@ final private[postgres] case class ScriptedPostgres(
             args(1).asInstanceOf[java.sql.Array].getArray.asInstanceOf[Array[?]].toVector
           null
         case "getConnection" => connection
-        case "execute"       => java.lang.Boolean.FALSE
+        case "execute" =>
+          Option(args).foreach(a => executed.add(a.head.toString))
+          java.lang.Boolean.FALSE
         // each row of a batch is recorded as a statement of its own
         case "addBatch" =>
           log.add(prepared -> bound)
@@ -104,6 +129,10 @@ final private[postgres] case class ScriptedPostgres(
         case "executeQuery" =>
           val sql = Option(args).map(_.head.toString).getOrElse(prepared)
           log.add(sql -> bound)
+          // an interrupt landing mid-query on a virtual thread: the driver's socket is closed under it (#3264)
+          if interruptOn.exists(sql.contains) then
+            Thread.currentThread().interrupt()
+            throw new SQLException("An I/O error occurred while sending to the backend.", "08006")
           results(rowsFor(sql, bound))
         case "close" => null
         case other   => throw new SQLException(s"$other is not scripted")

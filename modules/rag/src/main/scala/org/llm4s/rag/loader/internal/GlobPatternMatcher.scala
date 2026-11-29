@@ -3,7 +3,6 @@ package org.llm4s.rag.loader.internal
 import org.llm4s.security.RegexSafetyManager
 
 import java.util.regex.Pattern
-import scala.collection.mutable
 
 /**
  * Utility for matching URLs against glob-style patterns.
@@ -21,8 +20,11 @@ import scala.collection.mutable
  */
 object GlobPatternMatcher {
 
-  // Cache compiled patterns for performance
-  private val patternCache = mutable.Map[String, Pattern]()
+  /** The most compiled patterns kept; the least recently used is dropped first. */
+  private[loader] val MaxCachedPatterns: Int = 1024
+
+  // Compiled patterns, shared by every crawl in the process, so bounded and thread-safe
+  private val patternCache = new BoundedCache[String, Pattern](MaxCachedPatterns)
 
   /**
    * Check if a URL matches any of the given patterns.
@@ -44,6 +46,17 @@ object GlobPatternMatcher {
   def matches(url: String, pattern: String): Boolean = {
     val regex = patternCache.getOrElseUpdate(pattern, compileGlob(pattern))
     regex.matcher(url).matches()
+  }
+
+  /**
+   * Whether `url` matches any of `patterns` as the crawler reads them (#3011): a pattern with a scheme
+   * (`https://example.com/` then a double star) is matched against the whole URL, and one without (`docs.example.com/`
+   * then a double star, as the guide writes them) against the URL's host and path, so the scheme never stops it
+   * matching. A single star matches within one path segment and a double star across segments.
+   */
+  def matchesAnyUrl(url: String, patterns: Seq[String]): Boolean = {
+    val schemeless = url.replaceFirst("^[a-zA-Z][a-zA-Z0-9+.-]*://", "")
+    patterns.exists(p => if (p.contains("://")) matches(url, p) else matches(schemeless, p))
   }
 
   /**
@@ -107,4 +120,7 @@ object GlobPatternMatcher {
    * Clear the pattern cache (for testing or memory management).
    */
   def clearCache(): Unit = patternCache.clear()
+
+  /** How many compiled patterns are cached. */
+  private[loader] def cacheSize: Int = patternCache.size
 }

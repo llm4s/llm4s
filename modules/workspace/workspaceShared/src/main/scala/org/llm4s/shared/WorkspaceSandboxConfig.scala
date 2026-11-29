@@ -25,7 +25,27 @@ import scala.concurrent.duration.*
  * @param allowedCommands      Set of bare executable names permitted by executeCommand.
  *                             Defaults to [[WorkspaceSandboxConfig.ReadOnlyCommands]].
  *                             Use [[WorkspaceSandboxConfig.ReadWriteCommands]] to also permit
- *                             write-capable commands (cp, mv, rm, mkdir, …).
+ *                             write-capable commands (cp, mv, rm, mkdir, …). Held to the checks
+ *                             `WORKSPACE_EXTRA_COMMANDS` gets (#3064): bare names, no batch file, nothing on
+ *                             [[WorkspaceSandboxConfig.NeverAllowedCommands]] unless also in `trustedLaunchers`.
+ * @param trustedLaunchers     Programs on [[WorkspaceSandboxConfig.NeverAllowedCommands]] - interpreters and launchers,
+ *                             each of which runs any code it is given - that `allowedCommands` may name anyway: an
+ *                             operator's explicit opt-in, as for a workspace that must run `java`. Naming one makes the
+ *                             allowlist no bound on what commands run; confinement (paths, network) still applies.
+ *                             Empty by default; never read from `WORKSPACE_EXTRA_COMMANDS`.
+ * @param readExecPaths        Absolute directories outside the workspace that a confined command may also read and
+ *                             execute from, besides the system ones (`/usr`, `/opt`, ...): a toolchain under `/nix` or
+ *                             `/snap`, which a `PATH` entry resolves but Landlock would refuse (exit 126) (#3064).
+ *                             Never `/`, nor a path holding `..`; a grant over the workspace, or over the runner's own
+ *                             temporary directories, is dropped by the runner. Read and execute only: nothing there
+ *                             becomes writable
+ * @param inheritedVariables   Names of the runner's environment variables a command also inherits, besides the fixed
+ *                             list (`PATH`, `HOME`, the locale, ...) (#3064): `SBT_OPTS`, `COURSIER_CACHE`.
+ *                             `ContainerisedWorkspace` passes each into the container (`docker run -e NAME`) from its
+ *                             own process's environment. Never a `LD_` or `DYLD_` loader variable, nor an `LLM4S_`
+ *                             one (the runner's own, its token among them)
+ * @param maxConcurrentCommands The most commands that run at once (#3064); one more waits at the command gate, then is
+ *                             refused `WORKSPACE_BUSY`. `None`, the default, is no cap
  */
 final case class WorkspaceSandboxConfig(
   limits: WorkspaceLimits = WorkspaceSandboxConfig.DefaultLimits,
@@ -36,7 +56,11 @@ final case class WorkspaceSandboxConfig(
   readOnlyPaths: List[String] = Nil,
   allowedPaths: List[String] = Nil,
   networkAllowed: Boolean = false,
-  allowedCommands: Set[String] = WorkspaceSandboxConfig.ReadOnlyCommands
+  allowedCommands: Set[String] = WorkspaceSandboxConfig.ReadOnlyCommands,
+  trustedLaunchers: Set[String] = Set.empty,
+  readExecPaths: List[String] = Nil,
+  inheritedVariables: Set[String] = Set.empty,
+  maxConcurrentCommands: Option[Int] = None
 ) {
 
   /**
@@ -359,6 +383,17 @@ object WorkspaceSandboxConfig {
     NeverAllowedPrefixes.exists(key.startsWith) || DynamicLoader.matches(key)
   }
 
+  /** `names` held to every check but the denylist: bare program names, no Windows batch file. */
+  private def bareNames(names: Set[String]): Either[String, Unit] =
+    names.toSeq.sorted
+      .collectFirst {
+        case name if !CommandName.matches(name) || name.startsWith(".") || name.startsWith("-") =>
+          s"'$name' is not a bare program name"
+        case name if BatchExtensions.exists(programKey(name, windows = true).endsWith) =>
+          s"'$name' is a Windows batch file, which Windows runs through cmd.exe, so it cannot be added to the allowlist"
+      }
+      .toLeft(())
+
   private def parseCommandNames(names: String): Either[String, Set[String]] = {
     val parsed = Option(names).getOrElse("").split("[,\\s]+").toSeq.map(_.trim).filter(_.nonEmpty)
     parsed
@@ -531,6 +566,45 @@ object WorkspaceSandboxConfig {
       _ <- check(config.limits.maxOutputSize > 0, "limits.maxOutputSize must be positive")
       _ <- check(config.defaultCommandTimeout > Duration.Zero, "defaultCommandTimeout must be positive")
       _ <- check(config.defaultCommandTimeout <= 1.hour, "defaultCommandTimeout must be at most 1 hour")
+      // the allowlist of a JSON config is held to the checks WORKSPACE_EXTRA_COMMANDS gets (#3064): bare names, no
+      // batch files, nothing that runs other programs. The built-in profiles' own entries are exempt (`find` and
+      // `git` are allowed there under their per-program rules)
+      _ <- {
+        val builtIn = ReadWriteCommands
+        // a trusted launcher is still a bare name, never a batch file; it is only spared the denylist
+        val trusted = config.trustedLaunchers.map(programKey(_, windows = true))
+        val checked = config.allowedCommands.filterNot(builtIn.contains)
+        parseCommandNames(checked.filterNot(n => trusted.contains(programKey(n, windows = true))).mkString(","))
+          .flatMap(_ => bareNames(checked.filter(n => trusted.contains(programKey(n, windows = true)))))
+          .flatMap(_ => bareNames(config.trustedLaunchers))
+          .map(_ => ())
+      }
+      _ <- config.readExecPaths
+        .collectFirst {
+          case p if !p.startsWith("/")             => s"readExecPaths: '$p' is not an absolute path"
+          case p if p.split('/').exists(_ == "..") => s"readExecPaths: '$p' holds '..'"
+          case p if p.split('/').forall(_.isEmpty) => "readExecPaths: '/' would grant every file"
+          case p if p.exists(_.isControl)          => s"readExecPaths: '$p' holds a control character"
+        }
+        .toLeft(())
+      _ <- config.inheritedVariables.toSeq.sorted
+        .collectFirst {
+          case n if !VariableName.matches(n) => s"inheritedVariables: '$n' is not a variable name"
+          case n if ForbiddenVariablePrefixes.exists(n.toUpperCase(java.util.Locale.ROOT).startsWith) =>
+            s"inheritedVariables: '$n' cannot be passed to commands (a loader variable, or one of the runner's own)"
+        }
+        .toLeft(())
+      _ <- check(config.maxConcurrentCommands.forall(_ > 0), "maxConcurrentCommands must be positive")
     } yield ()
   }
+
+  /** What makes an environment variable's name in [[WorkspaceSandboxConfig.inheritedVariables]]. */
+  private val VariableName = "[A-Za-z_][A-Za-z0-9_]*".r
+
+  /**
+   * Variables never inherited, whatever `inheritedVariables` says: the dynamic loader's (which would load code into
+   * every program a command starts) and the runner's own (`LLM4S_RUNNER_TOKEN`, with which a command could drive the
+   * runner).
+   */
+  private val ForbiddenVariablePrefixes: Seq[String] = Seq("LD_", "DYLD_", "LLM4S_")
 }

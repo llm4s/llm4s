@@ -4,10 +4,11 @@ import org.llm4s.toolapi._
 import org.llm4s.types.Result
 import upickle.default._
 
-import java.nio.file.{ Files, LinkOption, Paths }
+import java.nio.file.{ Files, LinkOption, Path, Paths }
 import java.nio.file.attribute.BasicFileAttributes
 import scala.jdk.CollectionConverters._
-import scala.util.Try
+import scala.collection.mutable
+import scala.util.{ Try, Using }
 
 /**
  * Information about a single file or directory entry.
@@ -28,6 +29,10 @@ object FileEntry {
 
 /**
  * Result from listing a directory.
+ *
+ * @param totalFiles the regular files among `entries`, the page returned, not the whole directory
+ * @param totalDirectories the directories among `entries`, the page returned, not the whole directory
+ * @param truncated whether the directory has more entries the listing would show than `entries` holds
  */
 case class ListDirectoryResult(
   path: String,
@@ -54,12 +59,11 @@ object ListDirectoryResult {
  * {{{
  * import org.llm4s.toolapi.builtin.filesystem._
  *
- * val listTool = ListDirectoryTool.create(FileConfig(
- *   allowedPaths = Some(Seq("/tmp", "/home/user"))
- * ))
- *
- * val tools = ToolRegistry.of(Seq(listTool))
- * agent.run("List files in /tmp", tools)
+ * // a directory reached through a link (`/tmp` on macOS) is refused unless followSymlinks is set
+ * for {
+ *   listTool <- ListDirectoryTool.createSafe(FileConfig(allowedPaths = Some(Seq("/srv/agent-data"))))
+ *   registry <- org.llm4s.toolapi.ToolRegistry.of(Seq(listTool))
+ * } yield registry
  * }}}
  */
 object ListDirectoryTool {
@@ -77,7 +81,7 @@ object ListDirectoryTool {
     .withProperty(
       Schema.property(
         "max_entries",
-        Schema.integer(s"Maximum number of entries to return (default: $MaxEntries)")
+        Schema.integer(s"Maximum number of entries to return, 1 to $MaxEntries (default: $MaxEntries)")
       )
     )
     .withProperty(
@@ -96,16 +100,22 @@ object ListDirectoryTool {
       description = s"List contents of a directory. Returns file names, sizes, and types. " +
         s"Maximum entries: $MaxEntries. " +
         s"Blocked paths: ${config.describedBlockedPaths}. " +
-        config.allowedPaths.map(p => s"Allowed paths: ${p.mkString(", ")}").getOrElse(""),
+        config.describedAllowedPaths.map(p => s"Allowed paths: $p").getOrElse(""),
       schema = createSchema
     ).withHandler { extractor =>
       for {
         pathStr <- extractor.getString("path")
-        maxEntries    = extractor.getInt("max_entries").fold(_ => MaxEntries, identity).min(MaxEntries)
-        includeHidden = extractor.getBoolean("include_hidden").fold(_ => false, identity)
-        result <- listDirectory(pathStr, maxEntries, includeHidden, config).left.map(ToolHandlerError.failed)
+        // absent or null is the default; a wrong type refuses the call
+        maxEntries <- extractor
+          .getOptionalInt("max_entries")
+          .map(_.getOrElse(MaxEntries).max(1).min(MaxEntries))
+        includeHidden <- extractor.getOptionalBoolean("include_hidden").map(_.getOrElse(false))
+        result        <- listDirectory(pathStr, maxEntries, includeHidden, config).left.map(ToolHandlerError.failed)
       } yield result
     }.build()
+      .map(
+        org.llm4s.toolapi.builtin.BuiltinToolHints.register(_, org.llm4s.toolapi.builtin.BuiltinToolHints.ReadOnlyLocal)
+      )
 
   /**
    * Default list directory tool instance, returning a Result for safe error handling.
@@ -122,8 +132,10 @@ object ListDirectoryTool {
       Try(Paths.get(pathStr).toAbsolutePath.normalize()).toEither.left.map(e => s"Invalid path: ${e.getMessage}")
 
     pathResult.flatMap { path =>
+      // the entries are resolved once, for the directory and every child judged below
+      val entries = config.entries
       // Security check: the policy judges the real location, and the directory is listed from that resolved path
-      config.resolve(path) match {
+      PathPolicy.resolve(path, entries) match {
         case None =>
           Left(s"Access denied: path '$pathStr' is not allowed")
         case Some(real) =>
@@ -133,60 +145,95 @@ object ListDirectoryTool {
             if (config.followSymlinks) Array.empty[LinkOption] else Array(LinkOption.NOFOLLOW_LINKS)
           if (!Files.exists(path, directoryLinkOptions: _*)) {
             Left(s"Directory not found: $pathStr")
+          } else if (!config.followSymlinks && Files.isSymbolicLink(path)) {
+            Left(s"Not a directory: '$pathStr' is a symbolic link, which is not followed (followSymlinks is off)")
           } else if (!Files.isDirectory(path, directoryLinkOptions: _*)) {
             Left(s"Not a directory: $pathStr")
           } else {
-            Try {
-              // List directory contents
-              val allEntries = Files
-                .list(real)
-                .iterator()
-                .asScala
-                .toSeq
-                .filter(p => includeHidden || !p.getFileName.toString.startsWith("."))
-                .sortBy(_.getFileName.toString)
-
-              val truncated      = allEntries.size > maxEntries
-              val limitedEntries = allEntries.take(maxEntries)
-
-              var fileCount = 0
-              var dirCount  = 0
-
-              val entries = limitedEntries.map { entryPath =>
-                // An entry that is a link out of the allowed area is described as the link, never followed
-                val linkOptions =
-                  if (config.followSymlinks && config.resolve(entryPath).isDefined) Array.empty[LinkOption]
-                  else Array(LinkOption.NOFOLLOW_LINKS)
-                val attrs = Files.readAttributes(entryPath, classOf[BasicFileAttributes], linkOptions: _*)
-
-                val isDir     = attrs.isDirectory
-                val isFile    = attrs.isRegularFile
-                val isSymlink = attrs.isSymbolicLink
-
-                if (isDir) dirCount += 1
-                if (isFile) fileCount += 1
-
-                FileEntry(
-                  name = entryPath.getFileName.toString,
-                  path = path.resolve(entryPath.getFileName).toString,
-                  isDirectory = isDir,
-                  isFile = isFile,
-                  isSymlink = isSymlink,
-                  size = if (isFile) attrs.size() else 0L,
-                  lastModified = attrs.lastModifiedTime().toMillis
-                )
-              }
-
-              ListDirectoryResult(
-                path = path.toString,
-                entries = entries,
-                totalFiles = fileCount,
-                totalDirectories = dirCount,
-                truncated = truncated
-              )
-            }.toEither.left.map(e => s"Failed to list directory: ${e.getMessage}")
+            listResolved(path, real, maxEntries, includeHidden, config, entries)
           }
       }
+    }
+  }
+
+  /**
+   * Lists the directory at `real`, the resolved location of `path` (#3054):
+   *
+   *  - a child the policy refuses is left out, as the runner leaves it out, so a blocked `.ssh` is not described;
+   *  - the stream is closed, and only the first `maxEntries` names (by name) are kept while the directory is read,
+   *    so a directory of millions of entries costs one pass and `maxEntries` entries of memory;
+   *  - a child whose attributes cannot be read (deleted while listed) is left out rather than failing the call;
+   *  - `real` is read without following a link, before and after the listing, and the listing is refused when it is
+   *    not the same directory both times, so a link swapped in for it is not listed through (#3056).
+   */
+  private def listResolved(
+    path: Path,
+    real: Path,
+    maxEntries: Int,
+    includeHidden: Boolean,
+    config: FileConfig,
+    entries: PathPolicy.Entries
+  ): Either[String, ListDirectoryResult] = {
+    def visible(name: String): Boolean =
+      (includeHidden || !name.startsWith(".")) &&
+        // a write_file staging file a crash left behind is not an entry of the directory (#3272)
+        !WriteFileTool.isStagingName(name)
+    def allowed(name: String): Boolean = PathPolicy.resolve(real.resolve(name), entries).isDefined
+    def directoryKey(): Try[Option[AnyRef]] =
+      Try(Files.readAttributes(real, classOf[BasicFileAttributes], LinkOption.NOFOLLOW_LINKS)).flatMap { attrs =>
+        if (attrs.isDirectory) scala.util.Success(Option(attrs.fileKey))
+        else scala.util.Failure(new java.nio.file.NotDirectoryException(real.toString))
+      }
+
+    val listed = for {
+      before <- directoryKey()
+      names <- Try(Using.resource(Files.newDirectoryStream(real)) { stream =>
+        // a max-heap of the smallest names seen, so its head is the one to drop when a smaller name arrives
+        val kept = mutable.PriorityQueue.empty[String]
+        var more = false
+        stream.iterator().asScala.foreach { child =>
+          val name = child.getFileName.toString
+          if (visible(name)) {
+            if (kept.size < maxEntries) { if (allowed(name)) kept.enqueue(name) }
+            else if (name < kept.head) {
+              if (allowed(name)) { kept.dequeue(); kept.enqueue(name); more = true }
+            } else if (!more && allowed(name)) more = true
+          }
+        }
+        (kept.dequeueAll.reverse.toSeq, more)
+      })
+      after <- directoryKey()
+      _ <-
+        if (before == after) scala.util.Success(())
+        else
+          scala.util.Failure(new java.nio.file.FileSystemException(real.toString, null, "changed while it was listed"))
+    } yield names
+
+    listed.toEither.left.map(e => s"Failed to list directory: ${reason(e)}").map { case (names, truncated) =>
+      val described = names.flatMap { name =>
+        val entryPath = real.resolve(name)
+        // a link is followed only with followSymlinks, and only an allowed one is listed at all
+        val linkOptions = if (config.followSymlinks) Array.empty[LinkOption] else Array(LinkOption.NOFOLLOW_LINKS)
+        Try(Files.readAttributes(entryPath, classOf[BasicFileAttributes], linkOptions: _*)).toOption.map { attrs =>
+          FileEntry(
+            name = name,
+            path = path.resolve(name).toString,
+            isDirectory = attrs.isDirectory,
+            isFile = attrs.isRegularFile,
+            // read apart from the attributes, which describe the target when the link is followed (#3056)
+            isSymlink = Files.isSymbolicLink(entryPath),
+            size = if (attrs.isRegularFile) attrs.size() else 0L,
+            lastModified = attrs.lastModifiedTime().toMillis
+          )
+        }
+      }
+      ListDirectoryResult(
+        path = path.toString,
+        entries = described,
+        totalFiles = described.count(_.isFile),
+        totalDirectories = described.count(_.isDirectory),
+        truncated = truncated
+      )
     }
   }
 }

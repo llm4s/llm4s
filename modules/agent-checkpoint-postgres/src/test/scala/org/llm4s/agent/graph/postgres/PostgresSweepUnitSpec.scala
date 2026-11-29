@@ -45,15 +45,21 @@ class PostgresSweepUnitSpec extends AnyFlatSpec with Matchers with EitherValues 
   private def rowOf(id: Any): Vector[Any] = if id == "a" then threadRow(7L, 7L) else threadRow(10L, 1L)
 
   "A sweep" should "reclaim the page's old tombstones under the reclamation lock, raise the mark, and prune the rest" in {
-    val script = Script {
-      case (sql, _) if sql.startsWith(s"SELECT thread_id FROM ${t.threads} ORDER BY") =>
-        Vector(Vector("a"), Vector("b"), Vector("c"))
-      case (sql, Vector(id)) if sql == Sql.lockedRow(t) || sql == Sql.lockedRowIfFree(t) => Vector(rowOf(id))
-      case (sql, Vector("a", _, _)) if sql == Sql.reclaim(t)                             => Vector(Vector(7L))
-      case (sql, _) if sql == Sql.reclaim(t)                                             => Vector.empty
-      case (sql, _) if sql == Sql.historyAges(t) =>
-        Vector(Vector(1L, "b1", now, "r"), Vector(2L, "b2", now, "s"))
-    }
+    // a scripted store that binds arrays: the prune asks for the first event of the checkpoints it keeps
+    val script = ScriptedPostgres(
+      now,
+      {
+        case (sql, _) if sql.startsWith(s"SELECT thread_id FROM ${t.threads} ORDER BY") =>
+          Vector(Vector("a"), Vector("b"), Vector("c"))
+        case (sql, _) if sql == Sql.tombstoneCandidates(t)                                 => Vector(Vector("a"))
+        case (sql, Vector(id)) if sql == Sql.lockedRow(t) || sql == Sql.lockedRowIfFree(t) => Vector(rowOf(id))
+        case (sql, Vector("a", _, _)) if sql == Sql.reclaim(t)                             => Vector(Vector(7L))
+        case (sql, _) if sql == Sql.reclaim(t)                                             => Vector.empty
+        case (sql, _) if sql == Sql.historyAges(t) =>
+          Vector(Vector(1L, "b1", now, "r"), Vector(2L, "b2", now, "s"))
+        case (sql, _) if sql == Sql.firstEventOf(t) => Vector(Vector(null))
+      }
+    )
     val store  = script.store()
     val asked  = new CopyOnWriteArrayList[Vector[ThreadId]]()
     val policy = SweepPolicy(RetentionPolicy(maxEvents = Some(1)), tombstoneAge = Some(1.day), batchSize = 2)
@@ -80,12 +86,92 @@ class PostgresSweepUnitSpec extends AnyFlatSpec with Matchers with EitherValues 
     made.filter(_._1 == Sql.setFloor(t)).map(_._2.last) shouldBe Vector("b")
     // maxEvents = 1 of events 1 to 9: the floor is 9
     made.filter(_._1 == Sql.setFloor(t)).map(_._2.head) shouldBe Vector(9L)
-    made.map(_._1) should not contain Sql.deleteHistoryAt(t)
+    made.map(_._1) should not contain Sql.deleteHistoryAtAny(t)
+  }
+
+  // #3261: a page of live threads takes neither the exclusive reclamation lock nor any row's lock
+  it should "lock nothing when the page holds no tombstone old enough, and lock only the tombstones otherwise" in {
+    val script = Script {
+      case (sql, _) if sql.startsWith(s"SELECT thread_id FROM ${t.threads} ORDER BY") =>
+        Vector(Vector("a"), Vector("b"))
+      case (sql, _) if sql == Sql.tombstoneCandidates(t) => Vector.empty
+    }
+    script.store().sweep(SweepPolicy(tombstoneAge = Some(1.day)), None, SweepGuard.none).value shouldBe
+      SweepPage(2, 0, None)
+    script.made.map(_._1) should not contain Sql.lockReclamation
+    script.made.map(_._1) should not contain Sql.lockedRowIfFree(t)
+    // the candidates are read once for the page, every unprotected thread asked about, without a lock
+    script.made.filter(_._1 == Sql.tombstoneCandidates(t)) should have size 1
+    (Sql.tombstoneCandidates(t) should not).include("FOR UPDATE")
+  }
+
+  // #3261 (Codex): reclamation and pruning share the page's one budget; a page that runs out of it mid-reclamation
+  // stops between chunks, and its cursor makes the next call start at the first tombstone left
+  it should "stop reclaiming between chunks once the page's budget is spent, handing back a cursor to resume from" in {
+    val ids = (1 to 60).map(i => f"t$i%03d").toVector
+    val script = Script {
+      case (sql, _) if sql.startsWith(s"SELECT thread_id FROM ${t.threads} ORDER BY") => ids.map(Vector(_))
+      case (sql, _) if sql == Sql.tombstoneCandidates(t)                              => ids.map(Vector(_))
+      case (sql, _) if sql == Sql.lockedRowIfFree(t)                                  => Vector(rowOf("a"))
+      case (sql, _) if sql == Sql.reclaim(t)                                          => Vector(Vector(7L))
+    }
+    val store = script.store()
+    // spent at once: the first chunk always runs, so every call makes progress, and no other does
+    store.sweepBudget = Duration.Zero
+    val page = store.sweep(SweepPolicy(tombstoneAge = Some(1.day), batchSize = 100), None, SweepGuard.none).value
+    script.made.count(_._1 == Sql.reclaim(t)) shouldBe 50
+    page.reclaimed shouldBe 50
+    page.examined shouldBe 50
+    page.next shouldBe Some(ThreadId("t050"))
+  }
+
+  // Codex on #3264: a sweep whose prune an interrupt ends stops, rather than going on through the page
+  it should "stop, with CancelledError, when an interrupt ends one of its thread's prunes" in {
+    val script = ScriptedPostgres(
+      now,
+      {
+        case (sql, _) if sql.startsWith(s"SELECT thread_id FROM ${t.threads} ORDER BY") =>
+          Vector(Vector("b"), Vector("c"))
+        case (sql, Vector(id)) if sql == Sql.lockedRow(t) => Vector(rowOf(id))
+      }
+    )
+    val store = script.store()
+    script.interruptOn = Some(Sql.lockedRow(t))
+    val outcome = new java.util.concurrent.LinkedBlockingQueue[Either[org.llm4s.error.LLMError, SweepPage]]()
+    Thread.ofVirtual().start { () =>
+      outcome.add(store.sweep(SweepPolicy(RetentionPolicy(maxEvents = Some(1))), None, SweepGuard.none)): Unit
+    }
+    outcome.poll(10, java.util.concurrent.TimeUnit.SECONDS).left.value shouldBe a[org.llm4s.error.CancelledError]
+    // the first thread's prune was the only one tried
+    script.madeWith(Sql.lockedRow(t)) shouldBe Vector(Vector("b"))
+  }
+
+  // Codex on #3261: the page cut short is the database's order's prefix - never a Scala comparison of ids, whose
+  // UTF-16 order puts U+1F600 before U+E000 where a C collation puts it after
+  it should "cut a page short by the database's order, ids whose UTF-16 and code-point orders differ included" in {
+    val bmp    = (1 to 50).map(i => f"\uE000$i%02d").toVector
+    val astral = "\uD83D\uDE00"
+    // the database's order: code point, U+E000 before U+1F600
+    val ids = bmp :+ astral
+    val script = Script {
+      case (sql, _) if sql.startsWith(s"SELECT thread_id FROM ${t.threads} ORDER BY") => ids.map(Vector(_))
+      case (sql, _) if sql == Sql.tombstoneCandidates(t)                              => ids.map(Vector(_))
+      case (sql, _) if sql == Sql.lockedRowIfFree(t)                                  => Vector(rowOf("a"))
+      case (sql, _) if sql == Sql.reclaim(t)                                          => Vector(Vector(7L))
+    }
+    val store = script.store()
+    store.sweepBudget = Duration.Zero
+    // keep-all: nothing to prune, so the cursor is the page cut short at the 51st, the astral id
+    val page = store.sweep(SweepPolicy(tombstoneAge = Some(1.day), batchSize = 100), None, SweepGuard.none).value
+    page.reclaimed shouldBe 50
+    page.examined shouldBe 50
+    page.next shouldBe Some(ThreadId(bmp.last))
   }
 
   it should "skip, not wait for, a tombstone whose row another call holds" in {
     val script = Script {
       case (sql, _) if sql.startsWith(s"SELECT thread_id FROM ${t.threads} ORDER BY") => Vector(Vector("a"))
+      case (sql, _) if sql == Sql.tombstoneCandidates(t)                              => Vector(Vector("a"))
       // SKIP LOCKED reads no row: a claim of the id holds it
       case (sql, _) if sql == Sql.lockedRowIfFree(t) => Vector.empty
     }
@@ -115,6 +201,74 @@ class PostgresSweepUnitSpec extends AnyFlatSpec with Matchers with EitherValues 
     store.sweep(SweepPolicy(tombstoneAge = Some(1.day)), None, _ => Left(unreachable)).left.value shouldBe unreachable
     script.made.map(_._1) should not contain Sql.lockReclamation
     script.made.map(_._1).filter(_.startsWith("DELETE")) shouldBe empty
+  }
+
+  it should "skip a thread whose prune fails, prune the rest of the page, and still hand back its cursor (#3086)" in {
+    val s = ScriptedPostgres(
+      now,
+      {
+        case (sql, _) if sql.startsWith(s"SELECT thread_id FROM ${t.threads} ORDER BY") =>
+          Vector(Vector("a"), Vector("b"), Vector("c"), Vector("d"))
+        case (sql, Vector("b")) if sql == Sql.lockedRow(t) => throw new SQLException("pruning this thread is refused")
+        case (sql, _) if sql == Sql.lockedRow(t)           => Vector(threadRow(10L, 1L))
+      }
+    )
+    val policy = SweepPolicy(RetentionPolicy(maxEvents = Some(1)), batchSize = 3)
+    s.store().sweep(policy, None, SweepGuard.none).value shouldBe SweepPage(3, 0, Some(ThreadId("c")))
+    // each thread in a transaction of its own: a and c are pruned although b failed between them
+    s.madeWith(Sql.setFloor(t)) shouldBe Vector(Vector(9L, "a"), Vector(9L, "c"))
+  }
+
+  it should "prune a large backlog in steps of at most ChunkRows events, then checkpoints, raising the floor" in {
+    // b: checkpoints at positions 1 to 1501 and events 1 to 3000; maxCheckpoints = 1 keeps position 1501, whose
+    // first event is 3000
+    lazy val s: ScriptedPostgres = ScriptedPostgres(
+      now,
+      {
+        case (sql, _) if sql.startsWith(s"SELECT thread_id FROM ${t.threads} ORDER BY") => Vector(Vector("b"))
+        case (sql, _) if sql == Sql.lockedRow(t) =>
+          val floor = s.madeWith(Sql.setFloor(t)).lastOption.fold(1L)(_.head.asInstanceOf[Long])
+          Vector(Vector(null, 3001L, floor, 1L, null, null, null, null, null))
+        case (sql, _) if sql == Sql.historyAges(t) =>
+          val gone = s.madeWith(Sql.deleteHistoryAtAny(t)).flatMap(_(1).asInstanceOf[Vector[Any]]).toSet
+          (1L to 1501L).filterNot(p => gone(java.lang.Long.valueOf(p))).toVector.map(p => Vector(p, s"h$p", now, "r"))
+        case (sql, _) if sql == Sql.firstEventOf(t) => Vector(Vector(3000L))
+        case (sql, Vector(_, floor: java.lang.Long, _)) if sql == Sql.eventAtOffset(t) =>
+          Option(floor + 1000L).filter(_ < 3000L).toVector.map(Vector(_))
+      }
+    )
+    val page = s.store().sweep(SweepPolicy(RetentionPolicy(maxCheckpoints = Some(1))), None, SweepGuard.none)
+    page.value shouldBe SweepPage(1, 0, None)
+    s.madeWith(Sql.deleteHistoryAtAny(t)).map(_(1).asInstanceOf[Vector[Any]].size) shouldBe Vector(1000, 500)
+    s.madeWith(Sql.deleteEventsBefore(t)).map(_(1)) shouldBe Vector(1001L, 2001L, 3000L)
+    s.madeWith(Sql.setFloor(t)).map(_.head) shouldBe Vector(1001L, 2001L, 3000L)
+    // events go first, so the checkpoints the floor follows are still stored whenever a step works it out again
+    val made = s.made.map(_._1)
+    made.lastIndexOf(Sql.setFloor(t)) should be < made.indexOf(Sql.deleteHistoryAtAny(t))
+  }
+
+  it should "plan a thread once per call, however many steps its checkpoints take to remove" in {
+    // #3086: 10,000 checkpoints to drop are ten steps; each step reading the whole history again would be quadratic
+    lazy val s: ScriptedPostgres = ScriptedPostgres(
+      now,
+      {
+        case (sql, _) if sql.startsWith(s"SELECT thread_id FROM ${t.threads} ORDER BY") => Vector(Vector("b"))
+        case (sql, _) if sql == Sql.lockedRow(t) => Vector(Vector(null, 3L, 2L, 1L, null, null, null, null, null))
+        case (sql, _) if sql == Sql.historyAges(t) =>
+          val gone = s.madeWith(Sql.deleteHistoryAtAny(t)).flatMap(_(1).asInstanceOf[Vector[Any]]).toSet
+          (1L to 10001L).filterNot(p => gone(java.lang.Long.valueOf(p))).toVector.map(p => Vector(p, s"h$p", now, "r"))
+        case (sql, _) if sql == Sql.firstEventOf(t) => Vector(Vector(2L))
+      }
+    )
+    val store = s.store()
+    store.sweep(SweepPolicy(RetentionPolicy(maxCheckpoints = Some(1))), None, SweepGuard.none).value shouldBe
+      SweepPage(1, 0, None)
+    s.madeWith(Sql.historyAges(t)).size shouldBe 1
+    s.madeWith(Sql.deleteHistoryAtAny(t)).map(_(1).asInstanceOf[Vector[Any]].size) shouldBe Vector.fill(10)(1000)
+    // a later call plans it again from the rows: nothing is left to drop
+    store.sweep(SweepPolicy(RetentionPolicy(maxCheckpoints = Some(1))), None, SweepGuard.none).value
+    s.madeWith(Sql.historyAges(t)).size shouldBe 2
+    s.madeWith(Sql.deleteHistoryAtAny(t)).size shouldBe 10
   }
 
   "A reader of an id with no row" should "be judged against the reclamation mark" in {
@@ -155,7 +309,8 @@ class PostgresSweepUnitSpec extends AnyFlatSpec with Matchers with EitherValues 
    * the clock as `now`; every other query reads no row. `made` is every statement prepared, with its parameters.
    */
   final private case class Script(answer: PartialFunction[(String, Vector[Any]), Vector[Vector[Any]]]) {
-    private val log = new CopyOnWriteArrayList[(String, Vector[Any])]()
+    private val log    = new CopyOnWriteArrayList[(String, Vector[Any])]()
+    private val arrays = new java.util.IdentityHashMap[AnyRef, Vector[AnyRef]]()
 
     def made: Vector[(String, Vector[Any])] = log.asScala.toVector
 
@@ -180,8 +335,20 @@ class PostgresSweepUnitSpec extends AnyFlatSpec with Matchers with EitherValues 
     private def connection(): Connection = {
       val handler: InvocationHandler = (_: Any, method: Method, args: Array[AnyRef]) =>
         method.getName match {
-          case "prepareStatement"                                          => statement(args(0).toString)
-          case "createStatement"                                           => statement("")
+          case "prepareStatement" => statement(args(0).toString)
+          case "createStatement"  => statement("")
+          // an array parameter (the sweep's tombstone candidates, #3261): bound as its elements
+          case "createArrayOf" =>
+            val elements = args(1).asInstanceOf[Array[AnyRef]].toVector
+            val array = Proxy
+              .newProxyInstance(
+                getClass.getClassLoader,
+                Array(classOf[java.sql.Array]),
+                (_: Any, m: Method, _: Array[AnyRef]) => if m.getName == "hashCode" then Integer.valueOf(0) else null
+              )
+              .asInstanceOf[java.sql.Array]
+            arrays.put(array, elements)
+            array
           case "setAutoCommit" | "rollback" | "commit" | "abort" | "close" => null
           case "isClosed"                                                  => java.lang.Boolean.FALSE
           case other => throw new UnsupportedOperationException(other)
@@ -197,7 +364,11 @@ class PostgresSweepUnitSpec extends AnyFlatSpec with Matchers with EitherValues 
           case "setString" | "setLong" | "setInt" | "setObject" =>
             params(args(0).asInstanceOf[Int]) = args(1)
             null
-          case "execute" => java.lang.Boolean.FALSE
+          case "setArray" =>
+            params(args(0).asInstanceOf[Int]) = arrays.get(args(1))
+            null
+          case "getConnection" => connection()
+          case "execute"       => java.lang.Boolean.FALSE
           case "executeUpdate" =>
             log.add(prepared -> bound)
             Integer.valueOf(1)

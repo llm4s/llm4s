@@ -316,7 +316,7 @@ for
               .withNamespace("admin")              // Vault Enterprise / HCP only
               .withRefreshInterval(1.minute)
           )
-  config <- Llm4sConfig.provider(ProviderName("openai-main")).flatMap(_.withApiKeyProvider(keys))
+  config <- Llm4sConfig.provider(ProviderName("openai-main"), keys)
   client <- LLMConnect.getClient(config)
 yield client
 ```
@@ -343,7 +343,7 @@ for
               .withField("apiKey")                 // a key/value secret; omit for a plain SecretString
               .withRefreshInterval(1.minute)
           )
-  config <- Llm4sConfig.provider(ProviderName("openai-main")).flatMap(_.withApiKeyProvider(keys))
+  config <- Llm4sConfig.provider(ProviderName("openai-main"), keys)
   client <- LLMConnect.getClient(config)
 yield client
 ```
@@ -538,21 +538,32 @@ val clientLayer: ZLayer[Scope, LLMError, LLMClient] =
 
 ### Workspace Execution
 
-For workspace-based execution (containerized command execution), the `ContainerisedWorkspace` manages its own lifecycle:
+For workspace-based execution (containerized command execution), `ContainerisedWorkspace` is `AutoCloseable`:
+`close()` stops and removes its container.
 
 ```scala
 import scala.util.Using
-import org.llm4s.workspace.ContainerisedWorkspace
+import org.llm4s.workspace.{ ContainerOptions, ContainerisedWorkspace }
 
-// ContainerisedWorkspace does not extend AutoCloseable — define a Releasable
-implicit val workspaceReleasable: Using.Releasable[ContainerisedWorkspace] =
-  (ws: ContainerisedWorkspace) => ws.stopContainer()
+// port 0: Docker chooses a free one; the limits bound the runner and every command together
+val options = ContainerOptions().withMemoryBytes(4L << 30).withPidsLimit(2048).withCpus(2.0)
 
-Using.resource(new ContainerisedWorkspace("/app/workspace", "llm4s-runner:latest", 8090)) { workspace =>
-  // Run an allowlisted program inside the isolated container: a program and its arguments, not shell text
-  workspace.executeCommand("ls -la src")
+Using.resource(new ContainerisedWorkspace("/app/workspace", "ghcr.io/llm4s/workspace-runner:<version>", 0, options = options)) { workspace =>
+  workspace.start() match {
+    // Run an allowlisted program inside the isolated container: a program and its arguments, not shell text
+    case Right(())   => workspace.executeCommand("ls -la src")
+    case Left(error) => println(s"The workspace did not start: ${error.message}")
+  }
 }
 ```
+
+The runner runs as a non-root user with no capability, and refuses an image of another protocol version than the
+client's ([Workspace sandbox](../reference/workspace-sandbox#the-runners-user-capabilities-and-limits)).
+
+The container's port is published on `127.0.0.1` only, and the runner opens a WebSocket only for the token the client
+made for that container, so nothing else on the host can drive it. A container never outlives its client for long: it
+starts with `--rm`, a JVM shutdown hook removes it, and the runner exits by itself after `idleTimeout` (5 minutes by
+default) with no client connected. See [Workspace sandbox](../reference/workspace-sandbox#who-can-reach-the-runner).
 
 ---
 
@@ -847,6 +858,8 @@ Before deploying to production, verify:
 - [ ] Secrets not logged (check log output for key patterns)
 - [ ] Input validation in place for user-provided prompts
 - [ ] Rate limiting at application level (not just provider)
+- [ ] SQLite stores (checkpointer, memory, RAG) in a directory only the service account can read; no WARN that a database
+  file is readable by group or others ([File permissions](agents/durable-checkpointers#file-permissions))
 
 ### Cost & Performance
 
