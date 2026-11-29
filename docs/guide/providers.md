@@ -1119,9 +1119,15 @@ as an `Adjusted` adjustment naming the model. `Thinking.Off` wins over a `reason
 and `XHigh` have no Z.ai level of their own and are reported as adjusted. GLM-5.3 accepts only `low`, `high` and `max`. GLM-5.2
 accepts `none`, `low`, `medium`, `high` and `max`, but Z.ai currently runs `low` and `medium` as
 `high` on it; llm4s still sends the level requested. The GLM-4.x and earlier GLM-5 models document
-no `reasoning_effort`. With `reasoning` unset, neither field is sent. A GLM thinking
+no `reasoning_effort`, so a level set for one is reported `Dropped`. With `reasoning` unset, neither field is sent. A GLM thinking
 model's `reasoning_content` on Z.ai, and a model's `reasoning` and `reasoning_details` on OpenRouter,
 are returned on the message and sent back (see [Thinking in conversation history](#thinking-in-conversation-history)).
+
+Z.ai documents only `text` and `json_object` for `response_format`, and its models answer a `json_schema`
+request in prose. So `ResponseFormat.JsonSchema` goes to Z.ai as `json_object`, with the schema added to the
+system message (a new first message if the conversation has none), the route Z.ai's structured-output guide
+documents. The completion reports it as an `Adjusted` adjustment: the schema is an instruction to the model,
+and nothing on Z.ai's side enforces it.
 
 ---
 
