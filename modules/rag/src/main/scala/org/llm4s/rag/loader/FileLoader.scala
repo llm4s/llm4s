@@ -147,16 +147,21 @@ object FileLoader {
    * resolves it. A `..` after a symbolic link climbs out of the link's target, not out of the link's directory:
    * `docs/link/../a.md` with `docs/link -> archive/sub` is `archive/a.md`, so the link is replaced by its real path
    * before the `..` applies. Every other `..` is lexical (`docs/../docs/a.md` is `docs/a.md`), and a path with no `..`
-   * keeps its links, so a tree reached through a linked root keeps the ids it is named by.
+   * keeps its links, so a tree reached through a linked root keeps the ids it is named by. On Windows, which resolves
+   * every `..` lexically before following links, the id is lexical too: it names the file Windows reads.
    */
   private[rag] def idOf(path: Path): String = {
     val absolute = path.toAbsolutePath
-    val root     = Option(absolute.getRoot)
+    // Windows collapses `..` in a path before it follows any link (GetFullPathName), so there the read, and the id,
+    // are lexical
+    val lexicalDotDot = absolute.getFileSystem.getSeparator == "\\"
+    val root          = Option(absolute.getRoot)
     val resolved = absolute.iterator().asScala.foldLeft(root.getOrElse(absolute.getFileSystem.getPath(""))) {
       case (prefix, name) if name.toString == "." => prefix
       case (prefix, name) if name.toString == ".." =>
         val real =
-          if (java.nio.file.Files.isSymbolicLink(prefix)) scala.util.Try(prefix.toRealPath()).getOrElse(prefix)
+          if (!lexicalDotDot && java.nio.file.Files.isSymbolicLink(prefix))
+            scala.util.Try(prefix.toRealPath()).getOrElse(prefix)
           else prefix
         Option(real.getParent).getOrElse(real)
       case (prefix, name) => prefix.resolve(name.toString)

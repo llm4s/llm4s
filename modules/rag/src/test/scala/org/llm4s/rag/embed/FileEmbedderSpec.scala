@@ -393,8 +393,12 @@ class FileEmbedderSpec extends AnyFunSuite with Matchers {
     try {
       assume(linked.isSuccess, "symbolic links cannot be created here")
       val config = FileEmbeddingConfig(textModel = testTextModel, localModels = testLocalModels)
-      FileEmbedder.encodeFromPath(root.resolve("docs/link/../a.txt"), mockClient, config).map(_.map(_.id)) shouldBe
-        Right(Seq(s"${root.resolve("archive/a.txt").toRealPath()}#chunk_0"))
+      // POSIX follows the link before `..` (archive/a.txt); Windows collapses `..` first (docs/a.txt)
+      val read = if (System.getProperty("os.name", "").toLowerCase.contains("win")) "docs/a.txt" else "archive/a.txt"
+      val ids  = FileEmbedder.encodeFromPath(root.resolve("docs/link/../a.txt"), mockClient, config).map(_.map(_.id))
+      ids.map(_.map(id => java.nio.file.Path.of(id.stripSuffix("#chunk_0")).toRealPath())) shouldBe
+        Right(Seq(root.resolve(read).toRealPath()))
+      ids.map(_.map(_.endsWith("#chunk_0"))) shouldBe Right(Seq(true))
     } finally {
       Seq("docs/link", "docs/a.txt", "archive/a.txt", "archive/sub", "archive", "docs").foreach(p =>
         Files.deleteIfExists(root.resolve(p))

@@ -41,14 +41,17 @@ class FileIdsAndExclusionsSpec extends AnyFlatSpec with Matchers {
 
   it should "name the file actually read when `..` follows a symbolic link" in withTree("notes/a.md", "archive/a.md") {
     root =>
+      Files.createDirectories(root.resolve("archive/sub")) // first, so Windows makes a directory link
       val linked = scala.util.Try(Files.createSymbolicLink(root.resolve("notes/link"), root.resolve("archive/sub")))
-      Files.createDirectories(root.resolve("archive/sub"))
       assume(linked.isSuccess, "symbolic links cannot be created here")
-      // notes/link/../a.md is archive/a.md on disk, not notes/a.md: its id must say so
       val viaLink = FileLoader(root.resolve("notes/link/../a.md")).load().toList.flatMap(_.toOption)
-      viaLink.map(_.id) shouldBe List(root.resolve("archive/a.md").toRealPath().toString)
-      viaLink.map(_.content.trim) shouldBe List("The contents of archive/a.md.")
-      ids(FileLoader(root.resolve("notes/a.md"))) should not be viaLink.map(_.id)
+      viaLink should have size 1
+      val doc = viaLink.head
+      // POSIX follows the link before `..`, so this is archive/a.md; Windows collapses `..` first, so notes/a.md
+      val expected = if (isWindows) "notes/a.md" else "archive/a.md"
+      doc.content.trim shouldBe s"The contents of $expected."
+      // the id names the file that was read (compared as real paths: Windows may give a short 8.3 temp path)
+      Path.of(doc.id).toRealPath() shouldBe root.resolve(expected).toRealPath()
   }
 
   it should "be the same in the path metadata" in withTree("a.md") { root =>
