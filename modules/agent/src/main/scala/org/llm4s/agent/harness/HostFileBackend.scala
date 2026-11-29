@@ -702,6 +702,11 @@ final class HostFileBackend private (
       yield FileLines(Text.page(lines, offset, limit), offset, lines.size)
     )
 
+  override def readText(path: VPath, ctx: FileContext): Result[String] =
+    whileOpen("read", path)(
+      resolve("read", path).flatMap(target => io("read", path)(fileBytes("read", path, target).map(text)))
+    )
+
   /**
    * The files within `under`, depth first in path order, reading at most `maxScanEntries` directory entries
    * in all. The walk stops at the first directory the remaining budget cannot read whole, so a cut walk's

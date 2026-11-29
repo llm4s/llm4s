@@ -34,6 +34,9 @@ final class StaticFileBackend private (files: Map[VPath, FileEntry]) extends Fil
   def read(path: VPath, offset: Int, limit: Int, ctx: FileContext): Result[FileLines] =
     FileTree.read(files, path, offset, limit)
 
+  override def readText(path: VPath, ctx: FileContext): Result[String] =
+    FileTree.fileOf("read", files, path).map(_.content)
+
   private def readOnly[A](operation: String, path: VPath): Result[A] =
     Left(BackendRefused.at(operation, path, "is read-only: the application's files cannot be changed"))
 

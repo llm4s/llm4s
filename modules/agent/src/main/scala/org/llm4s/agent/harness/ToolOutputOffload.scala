@@ -416,6 +416,9 @@ object OffloadBackend extends FileBackend:
       )
     else FileTree.read(all, path, offset, limit)
 
+  override def readText(path: VPath, ctx: FileContext): Result[String] =
+    FileTree.fileOf("read", files(ctx), path).map(_.content)
+
   private def readOnly[A](operation: String, path: VPath): Result[A] =
     Left(BackendRefused.at(operation, path, "is read-only: offloaded tool results cannot be changed"))
 
