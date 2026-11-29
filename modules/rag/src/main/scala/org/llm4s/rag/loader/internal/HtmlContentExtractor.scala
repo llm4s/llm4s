@@ -73,7 +73,7 @@ object HtmlContentExtractor {
    * @return ExtractionResult with title, content, and links
    */
   def extract(html: String, baseUrl: String): ExtractionResult = {
-    val doc = Jsoup.parse(html.replace("\uE000", ""), baseUrl)
+    val doc = Jsoup.parse(html, baseUrl)
 
     // Extract metadata before removing elements
     val title       = extractTitle(doc)
@@ -108,7 +108,7 @@ object HtmlContentExtractor {
    * @return Sequence of absolute URLs
    */
   def extractLinksOnly(html: String, baseUrl: String): Seq[String] = {
-    val doc = Jsoup.parse(html.replace("\uE000", ""), baseUrl)
+    val doc = Jsoup.parse(html, baseUrl)
     extractLinks(doc, baseUrl)
   }
 
@@ -163,6 +163,13 @@ object HtmlContentExtractor {
     // Try to find main content area
     val mainContent = findMainContent(doc)
 
+    // The page's own U+E000, removed from the decoded text (Jsoup has already turned `&#xE000;` into one), so the only
+    // ones left are the tokens below
+    doc.getAllElements.asScala.foreach(_.textNodes().asScala.foreach { node =>
+      val whole = node.getWholeText
+      if (whole.indexOf('\uE000') >= 0) node.text(whole.replace("\uE000", ""))
+    })
+
     // Get text, preserving its structure
     val pres = scala.collection.mutable.ArrayBuffer.empty[String]
     val text = formatElement(Option(mainContent).getOrElse(doc.body()), pres)
@@ -177,15 +184,15 @@ object HtmlContentExtractor {
       .mkString("\n")
       .replaceAll("\n{3,}", "\n\n")
       .trim
-    // the text before a token on its line, the block, then the rest of the line, itself expanded; a token is never
-    // output (U+E000, a private-use character that String.trim leaves alone; the page's own were removed before parsing, so
-    // every token is one of ours)
+    // the text before a token on its line, the block, then the rest of the line, itself expanded. A token (U+E000, a
+    // private-use character String.trim leaves alone) is never output, and only an index this extraction issued is
+    // replaced; anything else matching the pattern is dropped
     def expand(line: String): Seq[String] =
       PreToken.findFirstMatchIn(line) match {
         case None => Seq(line).filter(_.nonEmpty)
         case Some(m) =>
-          Seq(line.substring(0, m.start).trim).filter(_.nonEmpty) ++
-            Seq("```", pres.lift(m.group(1).toInt).getOrElse(""), "```") ++ expand(line.substring(m.end).trim)
+          val block = m.group(1).toIntOption.flatMap(pres.lift).toSeq.flatMap(code => Seq("```", code, "```"))
+          Seq(line.substring(0, m.start).trim).filter(_.nonEmpty) ++ block ++ expand(line.substring(m.end).trim)
       }
     normalised
       .split("\n", -1)

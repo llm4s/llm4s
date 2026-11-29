@@ -189,6 +189,33 @@ class LoaderFidelitySpec extends AnyFlatSpec with Matchers with EitherValues {
     (lines("<p>a\u0000pre0\u0000b</p><pre>x</pre>") should not).include("\u0000")
   }
 
+  it should "drop an entity-encoded forged token, whatever its index, and substitute nothing" in {
+    def text(html: String) = HtmlContentExtractor.extract(html, "https://example.com/").content
+    val huge               = text("<p>a&#xE000;pre2147483648&#xE000;b</p><pre>secret</pre>")
+    val small              = text("<p>a&#xE000;pre0&#xE000;b</p><pre>secret</pre>")
+    Seq(huge, small).foreach { t =>
+      (t should not).include("\uE000")
+      t.split("secret", -1).length shouldBe 2 // the real block once, never swapped into the paragraph
+    }
+    small should include("apre0b")
+  }
+
+  "UrlLoader" should "load structured text types as text, not through the parser-less extractor" in {
+    val types = Seq(
+      "application/ld+json; charset=utf-8" -> """{"@context":"https://schema.org","name":"café"}""",
+      "application/rss+xml"                -> """<rss><channel><title>café</title></channel></rss>""",
+      "application/atom+xml"               -> """<feed><title>café</title></feed>"""
+    )
+    types.foreach { (contentType, body) =>
+      withServer("/doc" -> Reply(200, body, Map("Content-Type" -> contentType))) { site =>
+        UrlLoader(s"${site.baseUrl}/doc").withUrlPolicy(loopbackPolicy).load().next() match {
+          case LoadResult.Success(doc) => doc.content should include("café")
+          case other                   => fail(s"$contentType: $other")
+        }
+      }
+    }
+  }
+
   "TikaDocumentExtractor" should "read a DOCX table's text, and an HTML file's text rather than its markup" in {
     val out = new ByteArrayOutputStream()
     scala.util.Using.resource(new org.apache.poi.xwpf.usermodel.XWPFDocument()) { doc =>

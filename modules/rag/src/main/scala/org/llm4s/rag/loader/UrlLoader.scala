@@ -151,8 +151,12 @@ object UrlLoader {
     contentType: String
   ): org.llm4s.types.Result[String] = {
     val mime = contentType.toLowerCase(java.util.Locale.ROOT).split(";").head.trim
+    // text, JSON, XML and every structured `+json` / `+xml` type (ld+json, rss+xml, atom+xml) is decoded and returned
+    // as it is; only a binary format goes to the extractor, whose parser-less fallback cannot read these
+    val isText = mime.isEmpty || mime.startsWith("text/") || mime == "application/json" || mime == "application/xml" ||
+      mime.endsWith("+json") || mime.endsWith("+xml")
     if (mime.contains("html")) Right(internal.HtmlContentExtractor.extract(resp.body, resp.url).content)
-    else if (mime.startsWith("text/") || mime.isEmpty) Right(resp.body)
+    else if (isText) Right(resp.body)
     else {
       val name = Option(new java.net.URI(resp.url).getPath).map(_.split('/').lastOption.getOrElse("")).getOrElse("")
       org.llm4s.extract.TikaDocumentExtractor.extract(resp.bodyBytes, name, Some(mime)).map(_.text)
