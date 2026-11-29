@@ -171,7 +171,7 @@ object HTTPTool {
    * Methods that write, and so carry an agent call's idempotency key (#1740). They are also the only methods a
    * request body is sent with (#3048): `HttpURLConnection` sends any request whose body is written as a `POST`.
    */
-  private val KeyedMethods: Set[String] = Set("POST", "PUT", "PATCH", "DELETE")
+  private val KeyedMethods: Set[String] = Set("POST", "PUT", "DELETE")
 
   /**
    * `headers` with `Idempotency-Key: <the call's key>` added when the tool runs as an agent's call (`call` is set) with
@@ -656,8 +656,17 @@ object HTTPTool {
             Option(connection.getErrorStream).getOrElse(new java.io.ByteArrayInputStream(Array.emptyByteArray))
           else connection.getInputStream
         // a gzip body is decompressed, and the size cap applies to what it decompresses to
-        val gzipped                  = Option(connection.getContentEncoding).exists(_.trim.equalsIgnoreCase("gzip"))
-        val inputStream: InputStream = if (gzipped) new java.util.zip.GZIPInputStream(raw) else raw
+        val gzipped = Option(connection.getContentEncoding).exists(_.trim.equalsIgnoreCase("gzip"))
+        // decompressed only when there is a body: a HEAD, a 204/304 or a bodyless error with that header has none,
+        // and a GZIPInputStream over nothing throws
+        val inputStream: InputStream =
+          if (!gzipped) raw
+          else {
+            val peeked = new java.io.PushbackInputStream(raw, 1)
+            val first  = peeked.read()
+            if (first < 0) peeked
+            else { peeked.unread(first); new java.util.zip.GZIPInputStream(peeked) }
+          }
 
         // Read at most maxResponseSize bytes (plus one, to detect a longer body) so that an oversized or endless
         // response never has to fit in memory, then decode. A cut that falls inside a multi-byte character decodes it

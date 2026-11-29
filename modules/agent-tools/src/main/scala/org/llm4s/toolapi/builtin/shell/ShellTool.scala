@@ -3,7 +3,8 @@ package org.llm4s.toolapi.builtin.shell
 import org.llm4s.toolapi._
 import org.llm4s.toolapi.builtin.filesystem.{ FileConfig, PathPolicy }
 import org.llm4s.types.Result
-import org.llm4s.util.process.{ CommandTokenizer, ProgramResolver, ProgramSearch }
+import org.llm4s.config.ProgramSearchLoader
+import org.llm4s.util.process.{ CommandTokenizer, ProgramResolver }
 import upickle.default._
 
 import java.io.File
@@ -40,7 +41,7 @@ object ShellResult {
  *
  * == Execution model ==
  *
- * Commands are tokenized with shell-style quoting (see [[CommandTokenizer]]) and
+ * Commands are tokenized with shell-style quoting (see `org.llm4s.util.process.CommandTokenizer`) and
  * executed directly via `ProcessBuilder` '''without invoking a shell'''. As a
  * consequence:
  *
@@ -608,13 +609,13 @@ object ShellTool {
 
   /**
    * The absolute path to start for `name` (#3059): an allowlist entry spelled as a path is started as written;
-   * a bare name is looked up by [[org.llm4s.util.process.ProgramResolver]], never in the working directory, the JVM's
+   * a bare name is looked up by `org.llm4s.util.process.ProgramResolver`, never in the working directory, the JVM's
    * own directory or a relative `PATH` entry, so a program planted there is not run in its place.
    */
   private def resolveProgram(name: String, config: ShellConfig): Either[String, String] =
     if (name.exists(c => c == '/' || c == '\\')) Right(name)
     else {
-      val search = ProgramSearch.host()
+      val search = ProgramSearchLoader.host()
       val key    = if (search.windows) programName(name) else name
       ProgramResolver
         .resolve(key, search, untrustedRoots(config), ownerName = "the shell tool")
@@ -650,7 +651,7 @@ object ShellTool {
       // An inherited PATH keeps only the entries the program itself was looked up in, so a program that looks up
       // another by name never finds one in the working directory (#3059)
       if (environment.containsKey("PATH") && !config.environment.contains("PATH")) {
-        val search = ProgramSearch.host().copy(path = Option(environment.get("PATH")))
+        val search = ProgramSearchLoader.host().copy(path = Option(environment.get("PATH")))
         ProgramResolver.childPath(search, untrustedRoots(config)) match {
           case Some(path) => environment.put("PATH", path)
           case None       => environment.remove("PATH")

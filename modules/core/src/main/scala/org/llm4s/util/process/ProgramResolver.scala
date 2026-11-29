@@ -2,11 +2,11 @@ package org.llm4s.util.process
 
 import java.io.File
 import java.nio.file.{ Files, Path, Paths }
-import scala.jdk.OptionConverters._
 import scala.util.Try
 
 /**
- * Where a program is looked for (#1790, #3059): the host's facts that decide it, read once.
+ * Where a program is looked for (#1790, #3059): the host's facts that decide it, as a value. The host's own are read
+ * at the edge by `org.llm4s.config.ProgramSearchLoader`; this package reads no environment.
  *
  * @param windows           whether the host is Windows: programs are files named `<name>.exe` or `<name>.com`, and the
  *                          system directories are searched before `PATH`
@@ -24,37 +24,6 @@ final private[llm4s] case class ProgramSearch(
   workingDirectory: Option[Path],
   javaDirectory: Option[Path]
 )
-
-private[llm4s] object ProgramSearch {
-
-  /** The search of the host this JVM runs on. */
-  def host(): ProgramSearch = {
-    val windows = System.getProperty("os.name", "").startsWith("Windows")
-    // scalafix:off DisableSyntax.NoSystemGetenv
-    val env = (name: String) => Option(System.getenv(name)).map(_.trim).filter(_.nonEmpty)
-    // scalafix:on DisableSyntax.NoSystemGetenv
-    val systemDirectories =
-      if (!windows) Nil
-      else {
-        val windowsDirectory = env("SystemRoot")
-          .orElse(env("windir"))
-          .flatMap(dir => Try(Paths.get(dir)).toOption)
-          .filter(_.isAbsolute)
-          .getOrElse(Paths.get("C:\\Windows"))
-        Seq(windowsDirectory.resolve("System32"), windowsDirectory)
-      }
-    val javaDirectory = Try(ProcessHandle.current().info().command().toScala).toOption.flatten
-      .flatMap(command => Try(Option(Paths.get(command).getParent)).toOption.flatten)
-      .orElse(Option(System.getProperty("java.home")).map(home => Paths.get(home, "bin")))
-    ProgramSearch(
-      windows = windows,
-      systemDirectories = systemDirectories,
-      path = env("PATH"),
-      workingDirectory = Option(System.getProperty("user.dir")).flatMap(dir => Try(Paths.get(dir)).toOption),
-      javaDirectory = javaDirectory
-    )
-  }
-}
 
 /**
  * Turns an allowlisted program name into the absolute path to start (#1790, #3059), shared by the workspace runner

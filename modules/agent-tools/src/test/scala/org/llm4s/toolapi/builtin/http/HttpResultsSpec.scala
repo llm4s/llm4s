@@ -31,6 +31,11 @@ class HttpResultsSpec extends AnyFlatSpec with Matchers with EitherValues with O
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
     server.createContext("/missing", (ex: HttpExchange) => respond(ex, 404, Array.emptyByteArray))
     server.createContext(
+      "/gzip-empty",
+      (ex: HttpExchange) =>
+        respond(ex, if (ex.getRequestMethod == "HEAD") 200 else 404, Array.emptyByteArray, "Content-Encoding" -> "gzip")
+    )
+    server.createContext(
       "/latin1",
       (ex: HttpExchange) =>
         respond(
@@ -95,6 +100,13 @@ class HttpResultsSpec extends AnyFlatSpec with Matchers with EitherValues with O
     val result = call(config, "url" -> s"$base/missing", "method" -> "HEAD").value
     result.statusCode shouldBe 404
     result.body shouldBe ""
+  }
+
+  it should "not decompress a gzip-labelled response that has no body" in {
+    call(config, "url" -> s"$base/gzip-empty", "method" -> "HEAD").value.statusCode shouldBe 200
+    val missing = call(config, "url" -> s"$base/gzip-empty").value
+    missing.statusCode shouldBe 404
+    missing.body shouldBe ""
   }
 
   it should "decode a body in the charset its Content-Type names" in {
