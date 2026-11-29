@@ -103,8 +103,10 @@ int chunks = rag.ingest(docs).get();
 chunks += rag.ingestText("Refunds are paid within 14 days.", "refund-policy", Map.of("team", "billing")).get();
 ```
 
-A file's id is its name. Ingesting an id again replaces what was indexed under it, so re-ingest a document after it
-changes. `documentCount()` and `chunkCount()` say what this pipeline has indexed.
+A file's id is its absolute path, and a directory is read with its subdirectories. Ingesting an id again replaces what
+was indexed under it, so re-ingest a document after it changes; `delete(documentId)` removes one and `clear()`
+removes them all. `documentCount()` and `chunkCount()` say what this pipeline has indexed since it was built, and
+`storedChunkCount()` what the store holds, including what an earlier run of a SQLite store indexed.
 
 ## Ask a question
 

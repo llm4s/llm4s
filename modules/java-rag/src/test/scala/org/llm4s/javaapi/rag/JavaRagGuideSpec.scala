@@ -85,7 +85,8 @@ class JavaRagGuideSpec extends AnyWordSpec with TestTimeLimit with Matchers {
         lines.head shouldBe "Refunds are paid within 14 days."
         lines(1) should startWith("  refund-policy (")
         lines(1) should endWith("): Refunds are paid within 14 days.")
-        lines.drop(1).exists(_.startsWith("  shipping.txt (")) shouldBe true
+        // a file's id is its absolute path (#3003)
+        lines.drop(1).exists(_.startsWith(s"  ${docs.resolve("shipping.txt").toAbsolutePath} (")) shouldBe true
         RagGuideSnippets.search(rag).asScala.map(_.documentId).head shouldBe "refund-policy"
       } finally rag.close()
     }
