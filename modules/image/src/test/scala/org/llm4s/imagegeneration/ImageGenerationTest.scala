@@ -248,7 +248,7 @@ class ImageGenerationTest extends AnyFunSuite with Matchers {
 
     val openAIConfig = OpenAIConfig(apiKey = Secret("test-key"))
     openAIConfig.model shouldBe "gpt-image-2.6-sunburst"
-    openAIConfig.timeout shouldBe 30000.millis
+    openAIConfig.timeout shouldBe 2.minutes
     openAIConfig.provider shouldBe ImageGenerationProvider.DALLE
   }
 

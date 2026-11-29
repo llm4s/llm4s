@@ -140,8 +140,9 @@ in the Beta `llm4s-bedrock`, [web-identity, assume-role and SSO credentials load
 [openai-compatible reads replies and builds requests more strictly](#openai-compatible-reads-replies-and-builds-requests-more-strictly-3130-3131);
 [Gemini sends its key in a header, asks for thought summaries and answers a call with no result](#gemini-sends-its-key-in-a-header-asks-for-thought-summaries-and-answers-a-call-with-no-result-3134-3220);
 [provider errors map alike, and Anthropic and Bedrock requests change](#provider-errors-map-alike-and-anthropic-and-bedrock-requests-change-3132-3133-3128-3129);
-and, in the secret-store, speech, image and Jev modules,
-[rotating keys, stale-on-error and a Vault token function](#secret-stores-rotating-keys-stale-on-error-a-vault-token-function-speech-image-and-jev-keys-rotate-3103-3104-3105-3107-3108).
+in the secret-store, speech, image and Jev modules,
+[rotating keys, stale-on-error and a Vault token function](#secret-stores-rotating-keys-stale-on-error-a-vault-token-function-speech-image-and-jev-keys-rotate-3103-3104-3105-3107-3108);
+and, in the Beta `llm4s-image`, [image generation reports what the provider made, prices it, and sends working defaults](#image-generation-reports-what-the-provider-made-prices-it-and-sends-working-defaults-3150-3151-3152).
 
 ## An `openai` section on api.openai.com uses the Responses API (#2900)
 
@@ -1169,6 +1170,29 @@ still compiles; what it accepts changes:
 | An OpenAI response entry with neither `b64_json` nor `url` became an empty image | `Left(ImageValidationError)` from the client |
 | Both `saveToFile`s truncated an existing file in place, the source image included | A `Left` (`ImageValidationError`, or `InvalidInputError` for `ProcessedImage`) unless `overwrite = true`; the write goes to a temporary file that is then moved into place |
 | `asBytes` threw `IllegalArgumentException` on invalid base64 | Deprecated: use `bytes`, an `Either[ImageGenerationError, Array[Byte]]` |
+
+## Image generation reports what the provider made, prices it, and sends working defaults (#3150, #3151, #3152)
+
+`llm4s-image` is Beta. `GeneratedImage` gains `quality` and `usage` (with defaults, so construction compiles; a
+positional pattern on it needs the two new fields), and `ImageTokenUsage` is new. `HuggingFaceClient.generateAllImages`
+is removed. What the clients send and report changes:
+
+| Before (1.0.0) | After |
+|---|---|
+| `GeneratedImage.size`, `format` and `seed` echoed the options | `size` and `format` read from the image's bytes, else the response, else what was sent; `seed` is the one used, or `None` (always `None` for OpenAI, which takes none) |
+| Hugging Face `count = 3` sent one request and returned three copies labelled `seed + 1`, `+ 2`, `+ 3` | Three requests, each with its own seed (`seed`, `seed + 1`, ..., or a random one each), reported on its image |
+| Hugging Face reported every non-200 as a retryable status 500 | The real status: 400 `ImageValidationError`, 401/403 `ImageAuthenticationError`, 402 `InsufficientResourcesError`, 429 `ImageRateLimitError`, else `ImageServiceError(_, status)`; a transport failure is status 0 |
+| Hugging Face `health()` sent the token to `huggingface.co` whatever `baseUrl` was | With a non-default `baseUrl` it reports `Unknown` and sends nothing |
+| Hugging Face and Stability AI sent a blank key | Refused before sending, as OpenAI does |
+| `OpenAIConfig.timeout` was 30 seconds | 2 minutes |
+| Stability AI sent `Square512` to SDXL and `sampler = "AUTO"` | SDXL gets the SDXL size of the requested shape (1024x1024 by default) and a custom size SDXL does not take is refused; `sampler` only when set. A 400 keeps the API's message; an all-`CONTENT_FILTERED` response is an `InvalidPromptError` |
+| Stable Diffusion sent `apiKey` as `Bearer`, and `health()` sent none | A `user:pass` key is sent as HTTP Basic on every call and on `health()`; another key stays `Bearer` |
+| Stable Diffusion sent any prompt and count, and `Auto` as 0x0 | A blank prompt or a count outside 1 to 10 is refused; `Auto` sends no size |
+| `InstrumentedImageGenerationClient` priced by the requested size and `standard` quality, so almost no call was priced; a failed `Future` recorded nothing | Each image priced by its reported usage (per-token rates for the GPT Image models), else its reported quality and size; a failed `Future` is recorded as an error |
+
+`ImagePricingRegistry.estimateCost` and `costPerImageWithDefaults` still price by what you pass;
+`ImagePricingRegistry.imageCost(model, image, quality)` prices a returned image. `samplerName` is backend-specific:
+A1111's names (`Euler a`) or Stability's v1 values (`K_EULER_ANCESTRAL`).
 
 ## File tools refuse name aliases and firmlinked paths, and `VectorMemoryStore` names its file (#3236, #3237, #3238)
 

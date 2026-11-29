@@ -175,18 +175,16 @@ class ImageClientsErrorPathsSpec extends AnyFlatSpec with Matchers {
 
   // ---- HuggingFace's own steps report a failure inside them as a Left
 
-  "HuggingFaceClient" should "report a failure while encoding, building the payload or assembling images as an ImageServiceError" in {
+  "HuggingFaceClient" should "report a failure while encoding or building the payload as an ImageUnknownError, not a service 500" in {
     val client = new HuggingFaceClient(HuggingFaceConfig(apiKey = Secret("k")), Failing)
 
-    val encoded   = client.convertToBase64(null)
-    val payload   = client.buildPayload("a cat", null)
-    val assembled = client.generateAllImages("a cat", 1, null, "Zm9v")
+    val encoded = client.convertToBase64(null)
+    val payload = client.buildPayload("a cat", null)
 
-    Seq("convertToBase64" -> encoded, "buildPayload" -> payload, "generateAllImages" -> assembled).foreach {
-      case (step, result) =>
-        withClue(s"$step: ") {
-          result.left.toOption.get should matchPattern { case ImageServiceError(_, 500) => }
-        }
+    Seq("convertToBase64" -> encoded, "buildPayload" -> payload).foreach { case (step, result) =>
+      withClue(s"$step: ") {
+        result.left.toOption.get shouldBe a[ImageUnknownError]
+      }
     }
   }
 

@@ -538,7 +538,7 @@ class ImageGenerationClientsTest
     (mockHttpClient.post _).when(*, *, *, *).returns(Success(createResponse(503, "unavailable")))
 
     val result = client.generateImage(prompt)
-    result.left.value shouldBe ImageServiceError("API error (status 503)", 503)
+    result.left.value shouldBe ImageServiceError("API error (status 503): unavailable", 503)
     result.left.value shouldBe a[TransientImageServiceError]
   }
 
