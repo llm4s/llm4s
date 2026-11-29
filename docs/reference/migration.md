@@ -1209,6 +1209,16 @@ retention are experimental.
 | An exhausted entry's thread was settled under a random run id; a re-taken entry's slot could be removed by its old one; a hung lease renewal was noticed only once it returned (#3259) | The settlement is the entry's admitted run; slots are removed only by themselves; a watch stops a run once no renewal has landed for 90% of the lease ttl |
 | The retention sweep never removed a thread, and `ThreadQuery` could not find old ones (#3260) | `SweepPolicy.threadAge` (`llm4s.agent.worker.sweep.threadAge`, unset by default) deletes settled top-level threads not updated for that long, under a claim; `ThreadQuery.withUpdatedBefore` and `withOldestFirst` list a tenant's oldest threads. `SweepPolicy.apply`/`of` and `ThreadQuery.apply` gain trailing parameters with defaults, so source is unchanged; a positional pattern on either case class needs the new fields |
 
+## Checkpointer stores: prune in SQL, `GraphRuntime.prune` holds the claim, and the store SPI is public (#3088, #3322, #3324)
+
+`Checkpointer`, `GraphRuntime` and `SqliteCheckpointer` are experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| `SqliteCheckpointer.prune` read and decoded every event of the thread inside its write transaction to find where the kept checkpoints' events start, and one event that did not decode made it fail every time (#3088) | Opening a file brings it to schema 15, adding `checkpoint_id` to `llm4s_checkpoint_events` (backfilled from `record_json` where it decodes) with an index; `prune` works out its floors in SQL, as the PostgreSQL store does. Only a row from before schema 7, with no commit time, is decoded. Nothing to do: the step runs when the store opens |
+| `GraphRuntime.prune` read the thread and its tenant, then pruned, with no claim: a commit from another runtime could land between the two (#3322) | It holds the thread's claim for the check and the prune. A thread a run holds is `ThreadBusy`; that run prunes to its own `RunConfig.retention` at admission. Retry, or prune when the thread is idle. An unknown thread is still `Right(())` and is not created |
+| `deleteIdle`, `pruneKeeping`, `effectRecords` and `rewrite` were `private[agent]`: a store or wrapper written outside llm4s got an unchecked `deleteThread`, a plain `prune`, and refusals (#3324) | All four are public members of the experimental store SPI, and `StoredRewrite` is public (`StoredRewrite(...)` and `with*`; its `copy` is private). Override them in a store, or forward them in a wrapper. `pruneKeeping` now takes the caller's `FencingToken` and is `GraphError.StaleClaim`, removing nothing, unless it is the thread's current claim (checked atomically with the delete); `GraphRuntime` passes its claim's. Without an override, `deleteIdle` deletes nothing and answers `false`, and `pruneKeeping` prunes nothing, since it cannot fence the delete. `CheckpointerContract` checks both, and cancels the case for a store that keeps the defaults |
+
 ## Checkpointer stores: typed errors, one interrupt rule, unknown commit outcomes (#3261, #3262, #3263, #3264, #3269)
 
 `Checkpointer`, `GraphError`, the SQLite and PostgreSQL stores, `LongTermStore` and `StoreFileBackend` are

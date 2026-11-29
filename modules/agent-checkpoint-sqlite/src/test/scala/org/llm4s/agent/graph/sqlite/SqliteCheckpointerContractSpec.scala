@@ -193,8 +193,8 @@ class SqliteTwoConnectionsContractSpec extends AnyFlatSpec with CheckpointerCont
     def commit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] = next.commit(threadId, commit)
     def effect(threadId: ThreadId, key: org.llm4s.agent.graph.EffectKey)        = next.effect(threadId, key)
     def latest(threadId: ThreadId): Result[Option[StoredCheckpoint]]            = next.latest(threadId)
-    override private[agent] def effectRecords(threadId: ThreadId)               = next.effectRecords(threadId)
-    override private[agent] def rewrite(
+    override def effectRecords(threadId: ThreadId)                              = next.effectRecords(threadId)
+    override def rewrite(
       threadId: ThreadId,
       token: FencingToken,
       rewrite: org.llm4s.agent.graph.StoredRewrite

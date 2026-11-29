@@ -2898,6 +2898,48 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
     s.store.effect(bare, keyOf(record)).value shouldBe None
   }
 
+  // ---- the store SPI (#3324): deleteIdle and pruneKeeping ----
+
+  it should "keep the newest checkpoint of each run pruneKeeping is told to keep (#3324)" in {
+    val s     = Store()
+    val token = s.claim("run").value.token
+    s.commit(token, Some(s.checkpoint("a1", None, runId = "a")), events = Vector(s.event("a1", Some("a1")))).value
+    s.commit(token, Some(s.checkpoint("b1", Some("a1"), runId = "b")), events = Vector(s.event("b1", Some("b1")))).value
+    s.commit(token, Some(s.checkpoint("b2", Some("b1"), runId = "b")), events = Vector(s.event("b2", Some("b2")))).value
+    s.store.pruneKeeping(s.thread, RetentionPolicy(maxCheckpoints = Some(1)), Set(RunId("a")), token).value shouldBe (
+      ()
+    )
+    val kept = s.historyIds()
+    if kept.size == 3 then cancel("the store keeps Checkpointer's default pruneKeeping, which prunes nothing")
+    kept shouldBe Vector("b2", "a1")
+    s.store.pruneKeeping(s.thread, RetentionPolicy(maxCheckpoints = Some(1)), Set.empty, token).value shouldBe (())
+    s.historyIds() shouldBe Vector("b2")
+  }
+
+  it should "prune nothing for a pruneKeeping fenced by a claim that is no longer the thread's (#3322)" in {
+    val s     = Store()
+    val stale = s.claim("run").value.token
+    s.chain(stale, Vector("c1", "c2", "c3"))
+    s.store.release(s.thread, stale).value
+    val current = s.claim("other").value.token
+    current should not be stale
+    val before = s.historyIds()
+    s.store.pruneKeeping(s.thread, RetentionPolicy(maxCheckpoints = Some(1)), Set.empty, stale) match
+      case Right(()) if s.historyIds() == before =>
+        cancel("the store keeps Checkpointer's default pruneKeeping, which prunes nothing")
+      case other => other.left.value shouldBe a[GraphError.StaleClaim]
+    s.historyIds() shouldBe before
+  }
+
+  it should "delete an idle thread no open queue entry names with deleteIdle, fenced by its token (#3324)" in {
+    val s     = Store()
+    val token = s.claim("run").value.token
+    s.chain(token, Vector("c1"))
+    s.store.deleteIdle(s.thread, token).value match
+      case false => cancel("the store keeps Checkpointer's default deleteIdle, which deletes nothing")
+      case true  => s.store.latest(s.thread).value shouldBe None
+  }
+
   // ---- rewriting in place, for a key rotation's rewrap (#3242) ----
 
   /**
@@ -2972,7 +3014,7 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
     s.store.rewrite(s.thread, token, changed).left.value shouldBe a[GraphError.StaleClaim]
     val foreign = latest.pendingWrites.map(_.withTaskId("9.9"))
     s.store
-      .rewrite(s.thread, next, changed.copy(pendingWrites = Some(foreign)))
+      .rewrite(s.thread, next, changed.withPendingWrites(foreign))
       .left
       .value shouldBe a[GraphError.InvalidCommit]
     s.store

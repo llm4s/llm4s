@@ -45,6 +45,8 @@ import scala.util.{ Try, Using }
  *    (`stop_json`, design 4.57).
  *  - from version 13, a queue entry's retry time and crash count (`not_before_nanos`, `crashes`, `attempt_open`,
  *    [[addRetryAccounting]]).
+ *  - from version 15, the checkpoint each event names (`checkpoint_id` on `llm4s_checkpoint_events`,
+ *    [[addEventCheckpoints]]), for `prune` (#3088).
  *  - from version 14, each thread's last applied commit (`last_commit_id`, `last_commit_token`,
  *    `last_commit_first_seq`, `last_commit_events`, [[addLastCommit]]), for a commit sent again (#3262).
  *  - from version 12, the meta table's `last_child`: the highest place a child thread has taken, so a new child's
@@ -58,7 +60,7 @@ private[sqlite] object SqliteSchema:
   private val logger = LoggerFactory.getLogger(getClass)
 
   /** The schema version this build writes. */
-  val Current: Int = 14
+  val Current: Int = 15
 
   /** A migration from the version it is keyed by to the next. */
   type Step = Connection => Unit
@@ -80,9 +82,29 @@ private[sqlite] object SqliteSchema:
     11 -> addChildCounter,
     // reads only what version 10 added (#3257)
     12 -> addRetryAccounting,
-    // the newest step, keyed off Current so it renumbers with it; it reads only the threads table (#3262)
-    (Current - 1) -> addLastCommit
+    // reads only the threads table (#3262)
+    13 -> addLastCommit,
+    // the newest step, keyed off Current so it renumbers with it; it reads only the events table (#3088)
+    (Current - 1) -> addEventCheckpoints
   )
+
+  /**
+   * Version 15: each event row names the checkpoint its record does (`checkpoint_id`, #3088), indexed by
+   * `(thread_id, checkpoint_id, seq)`, so `prune` finds where a kept checkpoint's events start in SQL, as the
+   * PostgreSQL store does, rather than reading and decoding the thread's whole log inside its write transaction.
+   * Backfilled from `record_json` where it holds a text `checkpointId`; a row whose JSON cannot be read keeps none
+   * (its reads already fail as undecodable, and the file still opens).
+   */
+  private def addEventCheckpoints(connection: Connection): Unit =
+    statements(
+      connection,
+      "ALTER TABLE llm4s_checkpoint_events ADD COLUMN checkpoint_id TEXT",
+      """UPDATE llm4s_checkpoint_events SET checkpoint_id = CASE
+        |  WHEN json_valid(record_json) AND json_type(record_json, '$.checkpointId') = 'text'
+        |  THEN json_extract(record_json, '$.checkpointId') END""".stripMargin,
+      """CREATE INDEX llm4s_checkpoint_events_checkpoint
+        |ON llm4s_checkpoint_events (thread_id, checkpoint_id, seq)""".stripMargin
+    )
 
   /**
    * Version 14: commits sent again (#3262). Each thread's row gains the last applied commit's id, token and events
