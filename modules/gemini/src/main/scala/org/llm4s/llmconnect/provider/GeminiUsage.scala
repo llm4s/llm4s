@@ -8,7 +8,9 @@ import scala.util.Try
  * The token usage in a Gemini or Vertex AI response's `usageMetadata`, which both APIs return in the same
  * form - on a `generateContent` response and on the chunks of a `streamGenerateContent` stream.
  *
- *  - `promptTokenCount` becomes `promptTokens`. It includes the cached tokens.
+ *  - `promptTokenCount` becomes `promptTokens`, with `toolUsePromptTokenCount` (the tokens a built-in tool such as
+ *    Google Search added to the prompt, counted in `totalTokenCount` but not in `promptTokenCount`) added (#3134).
+ *    It includes the cached tokens.
  *  - `candidatesTokenCount` becomes `completionTokens`, or 0 when absent, as it is when the model wrote nothing.
  *  - `thoughtsTokenCount` (a thinking model's reasoning, billed as output but not part of
  *    `candidatesTokenCount`) becomes `thinkingTokens`.
@@ -28,7 +30,8 @@ private[provider] object GeminiUsage {
     def count(key: String): Option[Int] =
       Try(usage(key).num).toOption.filter(n => n >= 0 && n <= Int.MaxValue).map(_.toInt)
 
-    count("promptTokenCount").map { prompt =>
+    count("promptTokenCount").map { counted =>
+      val prompt     = counted + count("toolUsePromptTokenCount").getOrElse(0)
       val completion = count("candidatesTokenCount").getOrElse(0)
       val thoughts   = count("thoughtsTokenCount")
       TokenUsage(

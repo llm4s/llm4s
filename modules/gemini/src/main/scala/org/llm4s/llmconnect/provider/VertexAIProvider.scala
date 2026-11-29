@@ -96,7 +96,15 @@ object VertexAIProvider extends ProviderDescriptor:
         location = location,
         credentialFilePath = section.apiKey.map(_.asKey)
       )
-    yield config.withGoogleSearch(search)
+      // a section's `baseUrl` replaces the regional endpoint; the OAuth2 token goes there, so only over TLS (#3134)
+      baseUrl <- section.baseUrl.fold[Result[Option[org.llm4s.types.ProviderModelTypes.BaseUrl]]](Right(None)) { url =>
+        org.llm4s.llmconnect.auth.TokenExchange
+          .requireSecureUrl(url.asUrl, "baseUrl", "the Vertex AI access token")
+          .left
+          .map(ProviderConfig.inSection(context.providerName))
+          .map(_ => Some(url))
+      }
+    yield config.withGoogleSearch(search).withBaseUrl(baseUrl)
 
   /**
    * The section's `location`, else the default; a section that names its region only with the removed

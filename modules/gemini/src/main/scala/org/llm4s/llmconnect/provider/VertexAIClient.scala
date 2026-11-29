@@ -65,6 +65,15 @@ final class VertexAIClient private[provider] (
 )(using val registryService: ModelRegistryService)
     extends BaseLifecycleLLMClient {
 
+  // A configured baseUrl receives the OAuth2 token: only over TLS, or plain http to a loopback host (#3134), for a
+  // config built by hand as for one VertexAIProvider loaded.
+  config.baseUrl.foreach(url =>
+    org.llm4s.llmconnect.auth.TokenExchange
+      .requireSecureUrl(url.asUrl, "baseUrl", "the Vertex AI access token")
+      .left
+      .foreach(error => throw new IllegalArgumentException(error.message))
+  )
+
   // The injected client, or one routed by the config's proxy and TLS settings when none was given.
   private[provider] val http: Llm4sHttpClient = Llm4sHttpClient.resolve(httpClient, config.network)
 
@@ -132,7 +141,7 @@ final class VertexAIClient private[provider] (
     }
 
   private def modelUrl(suffix: String): String = {
-    val base = config.computedBaseUrl
+    val base = config.effectiveBaseUrl
     s"$base/projects/${config.projectId}/locations/${config.location}/publishers/google/models/${config.model}:$suffix"
   }
 
@@ -381,7 +390,7 @@ final class VertexAIClient private[provider] (
   override def validate(): Result[Unit] = validateNotClosed.flatMap { _ =>
     sendWithToken(auth =>
       http.get(
-        s"${config.computedBaseUrl}/publishers/google/models/${config.model}",
+        s"${config.effectiveBaseUrl}/publishers/google/models/${config.model}",
         auth,
         timeout = requestTimeout.min(VertexAIClient.ValidationTimeout)
       )

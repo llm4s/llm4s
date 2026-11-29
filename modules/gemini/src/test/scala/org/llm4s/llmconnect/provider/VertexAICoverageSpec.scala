@@ -632,7 +632,8 @@ class VertexAICoverageSpec extends AnyFlatSpec with Matchers with MockFactory {
       CompletionOptions().withThinking(Thinking.Adaptive)
     )
     result.isRight shouldBe true
-    ujson.read(capturedBody)("generationConfig")("thinkingConfig") shouldBe ujson.Obj("thinkingBudget" -> -1)
+    ujson.read(capturedBody)("generationConfig")("thinkingConfig") shouldBe
+      ujson.Obj("thinkingBudget" -> -1, "includeThoughts" -> true)
     result.toOption.get.adjustments shouldBe Nil
   }
 

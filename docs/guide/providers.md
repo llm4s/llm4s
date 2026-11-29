@@ -629,6 +629,7 @@ llm4s {
 | `project` | yes | The GCP project ID that owns your Vertex AI resources |
 | `location` | no | The GCP region; requests go to `https://<location>-aiplatform.googleapis.com/v1`, or `https://aiplatform.googleapis.com/v1` for `global`. Default `us-central1` |
 | `apiKey` | no | A path to a service-account credential file - not an API key |
+| `baseUrl` | no | Replaces the regional endpoint, for a Private Service Connect endpoint, a proxy or a test server: everything before `/projects/...`, such as `https://vertex.example.internal/v1`. It receives the OAuth2 token, so it must be `https` (plain `http` only to a loopback host) |
 
 Because Vertex AI has no API key, it has no shared `llm4s.credentials` key: nothing is bound for
 it, and `GOOGLE_API_KEY` / `GEMINI_API_KEY` apply to the Gemini API provider only.

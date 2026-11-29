@@ -45,4 +45,11 @@ class GeminiUsageSpec extends AnyFlatSpec with Matchers {
     )
     GeminiUsage.fromResponse(json) shouldBe Some(TokenUsage(promptTokens = 10, completionTokens = 0, totalTokens = 10))
   }
+
+  it should "count the prompt tokens a built-in tool added (#3134)" in {
+    val json = ujson.read(
+      """{"usageMetadata":{"promptTokenCount":100,"toolUsePromptTokenCount":40,"candidatesTokenCount":5,"totalTokenCount":145}}"""
+    )
+    GeminiUsage.fromResponse(json).map(u => (u.promptTokens, u.totalTokens)) shouldBe Some((140, 145))
+  }
 }
