@@ -493,7 +493,7 @@ final class OpenAIClient private[provider] (
     what: String,
     timeout: Option[scala.concurrent.duration.FiniteDuration] = None,
     operation: String = "completion"
-  )(body: => A): Result[A] = callMapping(what, OpenAIClient.mapError(_, provider, timeout, operation))(body)
+  )(body: => A): Result[A] = callMapping(what, OpenAIClient.mapErrorWithin(_, provider, timeout, operation))(body)
 
   /** [[call]] with `mapping` for the failure; the Responses stream reads an `SseException` through its error table. */
   private def callMapping[A](what: String, mapping: Throwable => LLMError)(body: => A): Result[A] =
@@ -1281,11 +1281,15 @@ object OpenAIClient {
    * carrying its `Retry-After`, and so on. A configured SDK call timeout is a `TimeoutError`; other I/O
    * failures are mapped by their cause.
    */
-  private[provider] def mapError(
+  private[provider] def mapError(e: Throwable, provider: ProviderId): LLMError =
+    mapErrorWithin(e, provider, None, "completion")
+
+  /** [[mapError]], with the section's configured timeout for `operation`: a call that runs into it is a `TimeoutError`. */
+  private[provider] def mapErrorWithin(
     e: Throwable,
     provider: ProviderId,
-    timeout: Option[scala.concurrent.duration.FiniteDuration] = None,
-    operation: String = "completion"
+    timeout: Option[scala.concurrent.duration.FiniteDuration],
+    operation: String
   ): LLMError =
     SdkErrorMapper
       .timeout(e, timeout, operation)
@@ -1362,7 +1366,7 @@ object OpenAIClient {
     timeout: Option[scala.concurrent.duration.FiniteDuration] = None,
     operation: String = "completion"
   ): LLMError = {
-    val mapped = mapError(e, provider, timeout, operation)
+    val mapped = mapErrorWithin(e, provider, timeout, operation)
     if (carriesReasoning) explained(mapped, errorObjectOf(e), carriesReasoning) else mapped
   }
 

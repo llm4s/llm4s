@@ -235,7 +235,7 @@ final class AnthropicClient private[provider] (
     timeout: Option[scala.concurrent.duration.FiniteDuration] = None,
     operation: String = "completion"
   ): LLMError =
-    HttpErrorMapper.naming(AnthropicClient.mapError(e, timeout, operation), config.model.asString)
+    HttpErrorMapper.naming(AnthropicClient.mapErrorWithin(e, timeout, operation), config.model.asString)
 
   // what the transformer dropped goes on every Completion; this warns once per model and option
   private lazy val adjustmentLog = new AdjustmentLog(providerName)
@@ -1403,10 +1403,13 @@ object AnthropicClient {
    * every message that becomes part of the error is scrubbed of registered credentials and of credential JSON fields,
    * passed through the general redactor and truncated.
    */
-  private[provider] def mapError(
+  private[provider] def mapError(e: Throwable): LLMError = mapErrorWithin(e, None, "completion")
+
+  /** [[mapError]], with the section's configured timeout for `operation`: a call that runs into it is a `TimeoutError`. */
+  private[provider] def mapErrorWithin(
     e: Throwable,
-    timeout: Option[scala.concurrent.duration.FiniteDuration] = None,
-    operation: String = "completion"
+    timeout: Option[scala.concurrent.duration.FiniteDuration],
+    operation: String
   ): LLMError =
     // A failure to get the key from an API key provider is returned as the error it was.
     RotatingKey
