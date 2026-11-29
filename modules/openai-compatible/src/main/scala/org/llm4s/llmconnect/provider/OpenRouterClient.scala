@@ -428,8 +428,11 @@ private[provider] object OpenRouterThinkingBudget:
  */
 private[llm4s] object OpenRouterDialect extends OpenRouterModelDialect(None):
 
-  /** An OpenAI o-series model id: `o1`, `o3` or `o4` as a whole name segment (`openai/o3-mini`, `o1`). */
-  private[provider] val OSeries: scala.util.matching.Regex = """(?:^|/)o[134](?:-|$)""".r
+  /**
+   * An OpenAI o-series model id: `o1`, `o3` or `o4` as a whole name segment (`openai/o3-mini`, `o1`), with or
+   * without an OpenRouter variant suffix (`openai/o3:online`, `:free`, `:nitro`).
+   */
+  private[provider] val OSeries: scala.util.matching.Regex = """(?:^|/)o[134](?:[-:]|$)""".r
 
   /** The `reasoning_effort` levels an o-series model takes through OpenRouter. */
   private[provider] val OSeriesLevels: Set[ReasoningEffort] =

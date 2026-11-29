@@ -46,6 +46,15 @@ class OpenAICompatibleRequestHardeningSpec extends AnyFlatSpec with Matchers wit
     report.collect { case a: RequestAdjustment.Adjusted => a.option } should contain(RequestOption.Reasoning)
   }
 
+  it should "take an o-series id with an OpenRouter variant suffix for one" in {
+    Seq("openai/o3:online", "openai/o1:free", "openai/o4-mini:nitro", "openai/o3-mini").foreach { id =>
+      withClue(id)(OpenRouterDialect.OSeries.findFirstIn(id) should not be empty)
+    }
+    Seq("sao10k/l3-euryale-70b", "openai/gpt-4o", "anthropic/claude-opus-4:online").foreach { id =>
+      withClue(id)(OpenRouterDialect.OSeries.findFirstIn(id) shouldBe empty)
+    }
+  }
+
   it should "not take a model whose name merely contains o1 for an o-series one" in {
     val body = ujson.Obj()
     OpenRouterDialect.addReasoning(body, ModelName("sao10k/l3-euryale-70b"), high)
