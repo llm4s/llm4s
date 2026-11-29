@@ -2,7 +2,7 @@ package org.llm4s.agent
 
 import org.llm4s.agent.AgentFixture._
 import org.llm4s.agent.SpecTools.{ call, calling }
-import org.llm4s.agent.graph.ThreadId
+import org.llm4s.agent.graph.{ RunConfig, ThreadId }
 import org.llm4s.agent.graph.tool.{ ToolContent, ToolOutcome }
 import org.llm4s.agent.graph.toolloop.AgentInput
 import org.llm4s.error.{ UnsupportedContentPartError, ValidationError }
@@ -107,5 +107,34 @@ class AgentMultimodalSpec extends AnyFlatSpec with Matchers with EitherValues {
     upickle.default.write(AgentInput("q")) shouldBe """{"query":"q"}"""
     AgentInput.fromMessage(UserMessage(Vector(ContentPart.Text("a"), chart, ContentPart.Text("b")))).media shouldBe
       Vector(chart)
+  }
+
+  "A multimodal turn handed off to an agent whose admission rewrites the query" should "keep the image, for the specialist and the thread" in {
+    import org.llm4s.agent.guardrails.InputGuardrail
+    val redact: InputGuardrail = new InputGuardrail {
+      val name: String                            = "Redact"
+      def validate(value: String): Result[String] = Right(value.replace("4111", "[card]"))
+    }
+    val root = ScriptedLLMClient.of(
+      CompletionFixture.withMessage(
+        AssistantMessage(
+          None,
+          Seq(ToolCall(ToolCallId("call_h"), "handoff_to_specialist", ujson.Obj("reason" -> "specialist")))
+        )
+      )
+    )
+    val specialist = ScriptedLLMClient.of(CompletionFixture.simple("a chart"))
+    val agent = built(
+      Agent
+        .builder("triage", root)
+        .withHandoffs(Handoff.to("specialist", Agent.builder("specialist", specialist).withInputGuardrails(redact)))
+    )
+    val result = agent
+      .run(ThreadId("handoff-media"), UserMessage(Vector(ContentPart.Text("card 4111, see this"), chart)), RunConfig())
+      .value
+    result.answer shouldBe Some("a chart")
+    val sent = specialist.sent.head.collect { case u: UserMessage => u }.head
+    sent.parts shouldBe Vector(ContentPart.Text("card [card], see this"), chart)
+    result.messages.collect { case u: UserMessage => u }.head.parts shouldBe sent.parts
   }
 }

@@ -1704,7 +1704,17 @@ object ToolLoop:
               val command = handedOff
               NodeResult.Continue(
                 rewritten.fold(command) { case (id, text) =>
-                  command.update(messages, MessageUpdate.Replace(id, StoredMessage(id, UserMessage(text))))
+                  // the target's rewrite replaces the text only: the turn's images and documents stay, in order
+                  val media = state
+                    .get(messages)
+                    .toOption
+                    .flatMap(_.find(_.id == id))
+                    .collect { case StoredMessage(_, um: UserMessage) => um.parts.filter(ContentPart.isMedia).toVector }
+                    .getOrElse(Vector.empty)
+                  command.update(
+                    messages,
+                    MessageUpdate.Replace(id, StoredMessage(id, UserMessage(ContentPart.Text(text) +: media)))
+                  )
                 }
               )
         case _ =>
