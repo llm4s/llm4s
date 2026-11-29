@@ -391,7 +391,7 @@ which runs the tests of the modules no leg measures (each module's tests run in 
 merge needs, waits for all of them. Coverage floors are enforced per module in the coverage legs; see
 [Test Coverage](test-coverage#what-ci-runs).
 
-Not every event runs every job. A draft pull request runs none (mark it ready for review to start CI). On a pull
+Not every event runs every job. A draft pull request runs none, and `All Tests Pass` fails it: mark it ready. On a pull
 request the `Changes` job (`scripts/ci-changes.sh`, which lists the paths behind each decision) skips what the change
 cannot affect: the coverage legs and `Test (other modules)` need a change to code (anything but docs/, the top-level
 markdown, other workflows and scripts/), `Test (Windows)` a change to what `PlatformTests` runs, `Integration Tests`

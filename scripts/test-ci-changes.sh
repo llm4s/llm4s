@@ -744,6 +744,23 @@ atp 'an MCP change without the reference tier fails (#3308)'   fail pull_request
 atp 'an MCP change with the reference tier passed passes'      pass pull_request x "$SKIPS mcp-reference-integration=success" "${PART/mcp=false/mcp=true} legs=$LEGS1"
 atp 'a failed reference tier on a pull request fails'          fail pull_request x "$SKIPS mcp-reference-integration=failure" "$PART legs=$LEGS1"
 atp 'a failed reference tier on a push to main is not the gate' pass push refs/heads/main "mcp-reference-integration=failure" "full=true"
+# A draft (#3227): GitHub counts a skipped required check as passed, so All Tests Pass runs on a draft and fails it
+DRAFT_PR='draft=true code=false docs=false windows=false integration=false consumers=false workspace=false mcp=false performance=false spring=false other=false modules= legs=[] full=false'
+NOTHING_RAN='quick-checks=skipped test=skipped test-windows=skipped performance-tests=skipped coverage=skipped scaladoc=skipped integration-tests=skipped consumers=skipped spring-compat=skipped'
+atp 'a draft, where nothing ran, fails (#3227)'               fail pull_request x "$NOTHING_RAN" "$DRAFT_PR"
+label='All Tests Pass: a draft fails as a draft, saying to mark it ready (#3227)'
+if grep -q '::error::A draft pull request is not tested: mark it ready for review' "$WORK/gate.out"; then ok "$label"; else bad "$label" "$(cat "$WORK/gate.out")"; fi
+atp 'a draft fails even with every job reported passed (#3227)' fail pull_request x "" "${PART/draft=false/draft=true} legs=$LEGS1"
+label='ci.yml: All Tests Pass is not skipped on a draft, and reads the draft output (#3227)'
+# shellcheck disable=SC2016 # the ${{ }} are GitHub expressions, matched literally
+if out="$(ruby -ryaml -e '
+  j = YAML.load_file(ARGV[0])["jobs"]["all-tests-pass"]
+  errs = []
+  errs << "its condition (#{j["if"]}) is not always(): skipped on a draft, it counts as passed" unless j["if"].to_s.gsub(/\s/, "") == "${{always()}}"
+  errs << "its step does not read needs.changes.outputs.draft" unless j["steps"][0].dig("env", "DRAFT") == "${{ needs.changes.outputs.draft }}"
+  puts errs
+  exit(errs.empty? ? 0 : 1)
+' "$CI")"; then ok "$label"; else bad "$label" "$out"; fi
 
 # scripts/merge-group-labels.sh: every pull request of a merge group is looked up for ci:full (#3185)
 LABELS="$(cd "$(dirname "$SCRIPT")" && pwd)/merge-group-labels.sh"

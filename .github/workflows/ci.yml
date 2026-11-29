@@ -2,9 +2,9 @@ name: CI
 
 # What runs where (the conditions are on the jobs; All Tests Pass knows which may be skipped, and when):
 #   - a pull request: everything but the main-only tiers, less what its change cannot affect (the `changes` job), and
-#     nothing at all on a draft. The `ready_for_review` type runs it when a draft is marked ready. Each coverage leg
-#     tests only the modules the change reaches over the project graph (#3185, #3186), and a leg with none is left
-#     out; a build-file change or the `ci:full` label selects every module.
+#     nothing on a draft but All Tests Pass, which fails it (#3227). The `ready_for_review` type runs it when a draft
+#     is marked ready. Each coverage leg tests only the modules the change reaches over the project graph (#3185,
+#     #3186), and a leg with none is left out; a build-file change or the `ci:full` label selects every module.
 #   - a merge group: as a pull request, selected by the group's diff against main (base_sha..head_sha): what that
 #     cannot reach already passed on main, which lands on exactly the commit the group tested (#3183).
 #   - a push to main the merge queue tested (a `merge_group` run with this commit as its head and a successful All
@@ -78,8 +78,8 @@ jobs:
   # the PR's change; a merge group compares its base_sha with its head_sha. Every other job needs this one and reads
   # its outputs. On a push, the nightly run, a manual run and a release it emits only `modules`, `legs` (every leg in
   # full) and `full=true`: the decisions stay empty, and each job's condition (`!= 'false'`, `!= 'true'`) then runs
-  # it. A draft pull request runs nothing else: every decision is false, and All Tests Pass is skipped rather than
-  # reporting a pass for tests that did not run. Marking it ready for review (`ready_for_review`) starts a run. The
+  # it. A draft pull request runs nothing else: every decision is false, and All Tests Pass fails it (a skipped
+  # required check counts as passed, #3227). Marking it ready for review (`ready_for_review`) starts a run. The
   # `ci:full` label is read when the run starts: add it, then push (a re-run reuses the event the run started with).
   # The log says why each module was selected.
   changes:
@@ -2490,11 +2490,11 @@ jobs:
 
   # All tests must pass. The one check a merge needs (docs/reference/merge-queue.md), so it knows, job by job, when
   # `skipped` is a pass: never for the jobs every event runs; on a push to main for those the nightly run takes there;
-  # on a pull request for a job its change does not need (`changes`). Skipped itself on a draft pull request, where
-  # nothing ran: neither a pass nor a failure.
+  # on a pull request for a job its change does not need (`changes`). Fails a draft pull request, where nothing ran:
+  # GitHub counts a skipped required check as passed, so a skip showed an untested draft as mergeable (#3227).
   all-tests-pass:
     name: All Tests Pass
-    if: ${{ always() && needs.changes.outputs.draft != 'true' }}
+    if: ${{ always() }}
     # workspace-integration and performance-tests run only where they apply (#1982): skipped is a pass for them, failed
     # is not, so a PR that changes the workspace cannot merge with the live suites red. `changes` runs on every event.
     needs: [changes, quick-checks, test, test-windows, performance-tests, coverage, scaladoc, docs-tests, integration-tests, consumers, spring-compat, workspace-integration, mcp-reference-integration]
@@ -2517,7 +2517,13 @@ jobs:
           OTHER: ${{ needs.changes.outputs.other }}
           FULL: ${{ needs.changes.outputs.full }}
           QUEUED: ${{ needs.changes.outputs.queued }}
+          DRAFT: ${{ needs.changes.outputs.draft }}
         run: |
+          if [[ "$DRAFT" == "true" ]]; then
+            echo "::error::A draft pull request is not tested: mark it ready for review (gh pr ready) to run CI"
+            echo "Already ready? Its ready_for_review run was cancelled by this one: push, or gh pr ready --undo && gh pr ready"
+            exit 1
+          fi
           failed=0
           # require LABEL RESULT [SKIP_OK]: RESULT must be success, or skipped when SKIP_OK is true
           require() {
