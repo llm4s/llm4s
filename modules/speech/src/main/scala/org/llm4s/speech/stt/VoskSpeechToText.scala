@@ -148,16 +148,25 @@ final class VoskSpeechToText(
    * @return Result containing raw audio bytes or ProcessingError
    */
   private def prepareAudioForVosk(input: AudioInput): Result[Array[Byte]] =
-    // One decoder for every input (#3143): a WAV file's header is parsed, never fed to the recognizer as audio, and
-    // the result is mixed down and resampled to the rate the recognizer is set to, files included.
-    AudioDecoding
-      .decode(input)
-      .flatMap(pcm => AudioPreprocessing.standardizeForSTT(pcm.data, pcm.meta, targetRate = targetSampleRate))
-      .map { case (b, _) => b }
+    VoskSpeechToText.prepare(input, targetSampleRate)
 
 }
 
 object VoskSpeechToText {
+
+  /**
+   * `input` as the recognizer takes it: 16-bit mono PCM at `targetSampleRate`. Silence is kept, so word times are
+   * relative to the start of the input.
+   */
+  private[speech] def prepare(input: AudioInput, targetSampleRate: Int): Result[Array[Byte]] =
+    // One decoder for every input (#3143): a WAV file's header is parsed, never fed to the recognizer as audio, and
+    // the result is mixed down and resampled to the rate the recognizer is set to, files included. Silence is not
+    // trimmed: the recognizer's word times must stay relative to the start of the input.
+    for {
+      pcm       <- AudioDecoding.decode(input)
+      mono      <- AudioPreprocessing.toMono(pcm.data, pcm.meta)
+      resampled <- AudioPreprocessing.resamplePcm16(mono._1, mono._2, targetSampleRate)
+    } yield resampled._1
   import SttJsonSupport.{ stringField, doubleField, arrayField }
 
   /** Default Vosk model path for small English model */

@@ -95,4 +95,17 @@ class SpeechOptionsSupportSpec extends AnyFlatSpec with Matchers with EitherValu
     new OpenAISTTClient(stt, http).transcribe(ttsPcm).isRight shouldBe true
     AudioDecoding.isWav(http.only.fileContents("file")) shouldBe true
   }
+
+  "Vosk's input preparation" should "keep leading silence, so word times stay relative to the input's start" in {
+    // 2 s of silence, then 0.5 s of a loud square wave, 16 kHz mono 16-bit.
+    val silence = Array.fill[Byte](2 * 16000 * 2)(0)
+    val tone =
+      Array.tabulate[Byte](8000 * 2)(i => if (i % 2 == 0) 0 else (if ((i / 40) % 2 == 0) 0x40 else 0xc0).toByte)
+    val wav = AudioDecoding.toWav(AudioDecoding.Pcm(silence ++ tone, AudioMeta(16000, 1, 16))).value
+    val pcm = VoskSpeechToText.prepare(AudioInput.BytesAudio(wav, 16000), 16000).value
+    pcm.length shouldBe silence.length + tone.length
+    pcm.take(silence.length).forall(_ == 0) shouldBe true
+    // A recognizer word at sample n of this stream is at n / 16000 s of the input: the first loud sample is at 2 s.
+    (pcm.indexWhere(_ != 0) / 2).toDouble / 16000 shouldBe 2.0 +- 0.001
+  }
 }

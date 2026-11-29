@@ -82,8 +82,10 @@ object AzureSTTClient {
               f"is ${pcm.durationSeconds}%.1f s long; Azure's short-audio endpoint takes at most ${MaxSeconds}%.0f s"
             )
           )
-      standard <- AudioPreprocessing.standardizeForSTT(pcm.data, pcm.meta, DefaultSampleRate)
-      wav      <- AudioDecoding.toWav(AudioDecoding.Pcm(standard._1, standard._2))
+      // Mixed down and resampled only: silence is kept, so the recording is sent as it was.
+      mono      <- AudioPreprocessing.toMono(pcm.data, pcm.meta)
+      resampled <- AudioPreprocessing.resamplePcm16(mono._1, mono._2, DefaultSampleRate)
+      wav       <- AudioDecoding.toWav(AudioDecoding.Pcm(resampled._1, resampled._2))
     } yield wav
 
   private[provider] def parse(body: String, language: String): Result[Transcription] =
