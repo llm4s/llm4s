@@ -38,12 +38,9 @@ class GeminiApiKeyFileSpec extends AnyWordSpec with Matchers with EitherValues:
   /** A HOCON string for `path`: quoted and escaped, since a Windows path holds backslashes. */
   private def quoted(path: Path): String = "\"" + path.toString.replace("\\", "\\\\") + "\""
 
-  /** The `key` query parameter of each request the server saw. */
-  private def keyParam(rawQuery: String): String =
-    Option(rawQuery).toList
-      .flatMap(_.split('&'))
-      .collectFirst { case param if param.startsWith("key=") => param.drop(4) }
-      .getOrElse("<none>")
+  /** The `x-goog-api-key` header of a request the server saw (#3134: never the URL's `key` parameter). */
+  private def keyHeader(exchange: com.sun.net.httpserver.HttpExchange): String =
+    Option(exchange.getRequestHeaders.getFirst("x-goog-api-key")).getOrElse("<none>")
 
   "a gemini section with apiKeyFile" should {
 
@@ -51,7 +48,8 @@ class GeminiApiKeyFileSpec extends AnyWordSpec with Matchers with EitherValues:
       val file = keyFile("gemini-first-key-0001\n")
       val seen = new ConcurrentLinkedQueue[String]()
       withServer("/") { exchange =>
-        seen.add(keyParam(exchange.getRequestURI.getRawQuery))
+        Option(exchange.getRequestURI.getRawQuery).exists(_.contains("key=")) shouldBe false
+        seen.add(keyHeader(exchange))
         sendJsonResponse(exchange, 200, reply)
       } { baseUrl =>
         given ProviderRegistry = ProviderRegistry.default

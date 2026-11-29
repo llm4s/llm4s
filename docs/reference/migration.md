@@ -137,7 +137,8 @@ and, in the Experimental `llm4s-schema-derivation`,
 in the Beta `llm4s-bedrock`, [web-identity, assume-role and SSO credentials load](#bedrock-loads-web-identity-assume-role-and-sso-credentials-3127);
 [Anthropic sends every system message, and no default one](#anthropic-sends-every-system-message-and-no-default-one-3125);
 [Vertex AI prefers the configured credential file, and retries a refused token](#vertex-ai-prefers-the-configured-credential-file-and-retries-a-refused-token-3126);
-and [openai-compatible reads replies and builds requests more strictly](#openai-compatible-reads-replies-and-builds-requests-more-strictly-3130-3131).
+[openai-compatible reads replies and builds requests more strictly](#openai-compatible-reads-replies-and-builds-requests-more-strictly-3130-3131);
+and [Gemini sends its key in a header, asks for thought summaries and drops a call with no result](#gemini-sends-its-key-in-a-header-asks-for-thought-summaries-and-drops-a-call-with-no-result-3134-3220).
 
 ## An `openai` section on api.openai.com uses the Responses API (#2900)
 
@@ -301,6 +302,20 @@ dependency (such as `llm4s-rag`) brought `sts` in.
 | OpenRouter sent `xhigh` and `max` as written to an o-series model, and took any id containing `o1` for one | The nearest of `low`, `medium` and `high`, reported `Adjusted`; o-series is matched by name segment |
 | A config with an `apiKey` and an `Authorization` header (any case) sent both | It fails with a `ConfigurationError` naming `headers`; remove one |
 | A static key over plain `http` to a host that is not loopback was sent silently | It is still sent, with a warning logged when the client is built |
+
+## Gemini sends its key in a header, asks for thought summaries and drops a call with no result (#3134, #3220)
+
+`llm4s-gemini` is frozen, and no signature changed; `VertexAIConfig` gains `baseUrl`, `withBaseUrl` and
+`effectiveBaseUrl`, and keeps its 1.0 `apply` as an overload.
+
+| Before (1.0.0) | After |
+|---|---|
+| The Gemini API key went in the URL (`?key=`), so it reached proxy and HTTP-client logs | It goes in the `x-goog-api-key` header. A proxy or gateway that read `key` from the query string must read the header |
+| A request that thinks never asked for thought summaries | `thinkingConfig.includeThoughts` is `true` whenever `thinking` or `reasoning` is set and thinking is not off, so summaries arrive as thinking (billed as thinking tokens, as before) |
+| `toolUsePromptTokenCount` (Google Search grounding) was not counted | It is added to `promptTokens`, and to the cost estimate |
+| A model named `models/gemini-...` called `.../models/models/...` | The prefix is dropped from the URL |
+| Vertex AI's endpoint was always the regional one | A section's `baseUrl` (`https`, or `http` to loopback) replaces it |
+| A function call with no result in the turn after it was still sent | It is left out (logged), the turn's thought signature moving to the first call kept; a model turn left with nothing is not sent |
 
 ## GraphRAG is refused in every mode on a `RAG` with a `SearchIndex` (#2964)
 

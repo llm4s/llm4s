@@ -482,7 +482,7 @@ class GeminiClientHttpSpec extends AnyFlatSpec with Matchers with MockFactory {
       CompletionOptions().withReasoning(ReasoningEffort.High)
     )(
       "generationConfig"
-    )("thinkingConfig") shouldBe ujson.Obj("thinkingLevel" -> "HIGH")
+    )("thinkingConfig") shouldBe ujson.Obj("thinkingLevel" -> "HIGH", "includeThoughts" -> true)
     requestBody(testConfig, CompletionOptions().withReasoning(ReasoningEffort.High))(
       "generationConfig"
     ).obj.keySet should

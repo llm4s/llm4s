@@ -34,6 +34,9 @@ import org.llm4s.types.Result
  *                 sets it when it builds the client). `None` skips that lookup.
  * @param timeouts how long a request and a stream may take: the section's `timeouts` block. An absent
  *                 value keeps the client's own default ([[ProviderTimeouts]])
+ * @param baseUrl  the endpoint in place of [[computedBaseUrl]]: a Private Service Connect endpoint, a proxy or a
+ *                 test server, ending where `computedBaseUrl` ends (`.../v1`); the section's `baseUrl` (#3134). The
+ *                 OAuth2 token goes there, so it must be `https` (plain `http` only to a loopback host).
  */
 @Stable
 final case class VertexAIConfig private (
@@ -46,7 +49,8 @@ final case class VertexAIConfig private (
   override val timeouts: ProviderTimeouts,
   wellKnownCredentialPath: Option[String],
   googleSearch: Boolean,
-  override val network: HttpNetworkSettings
+  override val network: HttpNetworkSettings,
+  baseUrl: Option[BaseUrl]
 ) extends ProviderConfig:
   override val providerId: ProviderId                                    = ProviderId("vertexai")
   override def withModel(model: ModelName): VertexAIConfig               = copy(model = model)
@@ -72,6 +76,15 @@ final case class VertexAIConfig private (
   /** Whether every request carries Vertex AI's `googleSearch` grounding tool; see `GeminiConfig.googleSearch`. */
   def withGoogleSearch(enabled: Boolean): VertexAIConfig = copy(googleSearch = enabled)
 
+  /** Requests go to `baseUrl` in place of [[computedBaseUrl]] (#3134). */
+  def withBaseUrl(baseUrl: BaseUrl): VertexAIConfig = copy(baseUrl = Some(baseUrl))
+
+  /** Requests go to `baseUrl` when set, else to [[computedBaseUrl]]. */
+  def withBaseUrl(baseUrl: Option[BaseUrl]): VertexAIConfig = copy(baseUrl = baseUrl)
+
+  /** Where requests go: [[baseUrl]] when set, else [[computedBaseUrl]], without a trailing `/`. */
+  def effectiveBaseUrl: String = baseUrl.fold(computedBaseUrl)(_.asUrl.stripSuffix("/"))
+
   /**
    * Base URL derived from the location, e.g. `"https://us-central1-aiplatform.googleapis.com/v1"`; the `global`
    * location has no regional host and is `"https://aiplatform.googleapis.com/v1"` (#3126).
@@ -80,12 +93,13 @@ final case class VertexAIConfig private (
     if (location.trim.equalsIgnoreCase("global")) "https://aiplatform.googleapis.com/v1"
     else s"https://$location-aiplatform.googleapis.com/v1"
 
-  override def endpointUrl: Option[BaseUrl] = Some(BaseUrl(computedBaseUrl))
+  override def endpointUrl: Option[BaseUrl] = Some(BaseUrl(effectiveBaseUrl))
 
   override def toString: String =
     s"VertexAIConfig(projectId=$projectId, location=$location, model=$model, " +
       s"credentialFilePath=${credentialFilePath.map(_ => "<redacted>").getOrElse("none")}, " +
-      s"contextWindow=$contextWindow, reserveCompletion=$reserveCompletion, googleSearch=$googleSearch)"
+      s"contextWindow=$contextWindow, reserveCompletion=$reserveCompletion, googleSearch=$googleSearch" +
+      s"${baseUrl.fold("")(u => s", baseUrl=${org.llm4s.http.HttpFailures.safeEndpoint(u.asUrl)}")})"
 
 object VertexAIConfig:
 
@@ -106,7 +120,8 @@ object VertexAIConfig:
 
   /**
    * Builds a config without validating it; [[fromValues]] validates. `timeouts` defaults to
-   * [[ProviderTimeouts.default]], `wellKnownCredentialPath` to `None` and `googleSearch` to `false`.
+   * [[ProviderTimeouts.default]], `wellKnownCredentialPath` to `None`, `googleSearch` to `false` and `baseUrl` to
+   * `None` ([[computedBaseUrl]]).
    */
   def apply(
     projectId: String,
@@ -117,7 +132,8 @@ object VertexAIConfig:
     reserveCompletion: Int,
     timeouts: ProviderTimeouts = ProviderTimeouts.default,
     wellKnownCredentialPath: Option[String] = None,
-    googleSearch: Boolean = false
+    googleSearch: Boolean = false,
+    baseUrl: Option[BaseUrl] = None
   ): VertexAIConfig =
     new VertexAIConfig(
       projectId,
@@ -129,7 +145,33 @@ object VertexAIConfig:
       timeouts,
       wellKnownCredentialPath,
       googleSearch,
-      network = HttpNetworkSettings.default
+      network = HttpNetworkSettings.default,
+      baseUrl = baseUrl
+    )
+
+  /** The 1.0 `apply`, kept for binary compatibility; the one above adds `baseUrl`. */
+  def apply(
+    projectId: String,
+    location: String,
+    model: ModelName,
+    credentialFilePath: Option[String],
+    contextWindow: Int,
+    reserveCompletion: Int,
+    timeouts: ProviderTimeouts,
+    wellKnownCredentialPath: Option[String],
+    googleSearch: Boolean
+  ): VertexAIConfig =
+    apply(
+      projectId,
+      location,
+      model,
+      credentialFilePath,
+      contextWindow,
+      reserveCompletion,
+      timeouts,
+      wellKnownCredentialPath,
+      googleSearch,
+      None
     )
 
   /**

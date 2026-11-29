@@ -800,4 +800,33 @@ class VertexAIClientHttpSpec extends AnyFlatSpec with Matchers with MockFactory 
     client.complete(conversation("Hi"), CompletionOptions().withServiceTier(ServiceTier.Other("dedicated")))
     capturedHeaders.get("X-Vertex-AI-LLM-Shared-Request-Type") shouldBe Some("dedicated")
   }
+
+  "A Vertex AI baseUrl" should "replace the regional endpoint for every request (#3134)" in {
+    val mockHttp = stub[StubbedHttpCalls]
+    val seen     = new java.util.concurrent.ConcurrentLinkedQueue[String]()
+    (mockHttp.onPost _).when(*, *, *, *).onCall {
+      (url: String, _: Map[String, String], _: String, _: scala.concurrent.duration.FiniteDuration) =>
+        seen.add(url)
+        Right(
+          if (url.contains("oauth2.googleapis.com")) HttpResponse(200, tokenBody, Map.empty) else httpOk(successBody)
+        )
+    }
+    (mockHttp.onGet _).when(*, *, *, *).returns(Right(HttpResponse(200, tokenBody, Map.empty)))
+    val config = testConfig.withBaseUrl(org.llm4s.types.ProviderModelTypes.BaseUrl("https://vertex.psc.example/v1/"))
+    config.endpointUrl.map(_.asUrl) shouldBe Some("https://vertex.psc.example/v1")
+    val client =
+      new VertexAIClient(config, org.llm4s.metrics.MetricsCollector.noop, ProviderExchangeLogging.Disabled, mockHttp)
+    client.complete(conversation("Hi"), CompletionOptions()).isRight shouldBe true
+    import scala.jdk.CollectionConverters.*
+    seen.asScala.filterNot(_.contains("oauth2")) should not be empty
+    seen.asScala
+      .filterNot(_.contains("oauth2"))
+      .forall(
+        _.startsWith("https://vertex.psc.example/v1/projects/my-gcp-project/")
+      ) shouldBe true
+  }
+
+  it should "default to the regional endpoint" in {
+    testConfig.endpointUrl.map(_.asUrl) shouldBe Some("https://us-central1-aiplatform.googleapis.com/v1")
+  }
 }
