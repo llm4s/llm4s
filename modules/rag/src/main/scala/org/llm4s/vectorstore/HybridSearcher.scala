@@ -334,16 +334,29 @@ object HybridSearcher {
   ): HybridSearcher =
     new HybridSearcher(vectorStore, keywordIndex, defaultStrategy)
 
+  /** The searcher over `vectorStore` and `keywordIndex`, or `vectorStore` closed when the index failed. */
+  private def withKeywordIndex(
+    vectorStore: VectorStore,
+    keywordIndex: => Result[KeywordIndex],
+    strategy: FusionStrategy
+  ): Result[HybridSearcher] =
+    keywordIndex match {
+      case Right(index) => Right(new HybridSearcher(vectorStore, index, strategy))
+      case Left(error) =>
+        scala.util.Try(vectorStore.close())
+        Left(error)
+    }
+
   /**
    * Create a hybrid searcher with in-memory stores.
    *
    * @return Hybrid searcher or error
    */
   def inMemory(): Result[HybridSearcher] =
-    for {
-      vectorStore  <- VectorStoreFactory.inMemory()
-      keywordIndex <- KeywordIndex.inMemory()
-    } yield new HybridSearcher(vectorStore, keywordIndex, FusionStrategy.default)
+    // a keyword index that fails to open closes the vector store it would have joined (#3003)
+    VectorStoreFactory
+      .inMemory()
+      .flatMap(vectorStore => withKeywordIndex(vectorStore, KeywordIndex.inMemory(), FusionStrategy.default))
 
   /**
    * Create a hybrid searcher with SQLite file-based stores.
@@ -353,10 +366,10 @@ object HybridSearcher {
    * @return Hybrid searcher or error
    */
   def sqlite(vectorDbPath: String, keywordDbPath: String): Result[HybridSearcher] =
-    for {
-      vectorStore  <- VectorStoreFactory.sqlite(vectorDbPath)
-      keywordIndex <- SQLiteKeywordIndex(keywordDbPath)
-    } yield new HybridSearcher(vectorStore, keywordIndex, FusionStrategy.default)
+    // a keyword index that fails to open closes the vector store it would have joined (#3003)
+    VectorStoreFactory
+      .sqlite(vectorDbPath)
+      .flatMap(vectorStore => withKeywordIndex(vectorStore, SQLiteKeywordIndex(keywordDbPath), FusionStrategy.default))
 
   /**
    * Create a hybrid searcher with PostgreSQL backends for both vector and keyword search.
@@ -472,10 +485,10 @@ object HybridSearcher {
     keywordConfig: PgKeywordIndex.Config,
     defaultStrategy: FusionStrategy = FusionStrategy.default
   ): Result[HybridSearcher] =
-    for {
-      vectorStore  <- PgVectorStore(vectorConfig)
-      keywordIndex <- PgKeywordIndex(keywordConfig)
-    } yield new HybridSearcher(vectorStore, keywordIndex, defaultStrategy)
+    // a keyword index that fails to open closes the vector store it would have joined (#3003)
+    PgVectorStore(vectorConfig).flatMap(vectorStore =>
+      withKeywordIndex(vectorStore, PgKeywordIndex(keywordConfig), defaultStrategy)
+    )
 
   /**
    * Configuration for hybrid searcher.
@@ -517,10 +530,12 @@ object HybridSearcher {
    * @return Hybrid searcher or error
    */
   def apply(config: Config): Result[HybridSearcher] =
-    for {
-      vectorStore  <- VectorStoreFactory.create(config.vectorStoreConfig)
-      keywordIndex <- SQLiteKeywordIndex(config.keywordIndexConfig)
-    } yield new HybridSearcher(vectorStore, keywordIndex, config.defaultStrategy)
+    // a keyword index that fails to open closes the vector store it would have joined (#3003)
+    VectorStoreFactory
+      .create(config.vectorStoreConfig)
+      .flatMap(vectorStore =>
+        withKeywordIndex(vectorStore, SQLiteKeywordIndex(config.keywordIndexConfig), config.defaultStrategy)
+      )
 }
 
 /**

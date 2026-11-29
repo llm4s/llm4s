@@ -36,9 +36,9 @@ object PositionalPatternsGainFieldsTest {
     case ConsolidationConfig(max, _, _) => max
   }
 
-  // RAGConfig gained `legFailurePolicy` (#2995)
+  // RAGConfig gained `legFailurePolicy` (#2995) and `embeddingBatching` (#3001)
   def topK(config: RAGConfig): Int = config match {
-    case RAGConfig(_, _, _, _, _, _, topK, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => topK
+    case RAGConfig(_, _, _, _, _, _, topK, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => topK
   }
 
   // FileConfig gained `blockedNames` and `allowHardLinks`, WriteConfig `allowHardLinks` (#3272)

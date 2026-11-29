@@ -639,7 +639,8 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
       isPlainIngestRefusal(rag.ingest("does-not-matter.txt")) shouldBe true
 
       rag.chunkCount shouldBe 0
-      rag.stats.map(_.vectorCount) shouldBe Right(0L)
+      // the shared table's totals are not for a permissioned RAG (#3014)
+      rag.stats.isLeft shouldBe true
     } finally rag.close()
   }
 

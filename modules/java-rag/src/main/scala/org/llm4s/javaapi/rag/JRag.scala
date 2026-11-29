@@ -1,6 +1,6 @@
 package org.llm4s.javaapi.rag
 
-import org.llm4s.error.{ ConfigurationError, ValidationError }
+import org.llm4s.error.{ ConfigurationError, Safety, ValidationError }
 import org.llm4s.javaapi.{ FacadeInternals, JMessage, JMessageRole, LlmResult }
 import org.llm4s.llmconnect.model.{ AssistantMessage, Message, ToolCall, ToolCallId, ToolMessage, UserMessage }
 import org.llm4s.rag.{ RAG, RAGAnswerResult, RAGSearchResult }
@@ -42,9 +42,10 @@ final class JRag private[rag] (token: RagFacadeToken, rag: RAG) extends AutoClos
   RagFacadeToken.check(token, "JRag")
 
   /**
-   * Ingests a file, or every file directly in a directory whose name ends in `.txt`, `.md`, `.pdf`, `.docx`, `.json`,
-   * `.xml` or `.html`, returning how many chunks were indexed. A file's id is its name: ingesting a file of the same
-   * name again replaces what was indexed under it. The same as `ingest(path, Map.of())`.
+   * Ingests a file, or every file in a directory and its subdirectories that `DirectoryLoader` reads, returning how
+   * many chunks were indexed. A file's id is its absolute path: ingesting the same file again replaces what was
+   * indexed under it, and two files of the same name in different directories are two documents. The same as
+   * `ingest(path, Map.of())`.
    */
   def ingest(path: Path): LlmResult[Integer] = ingest(path, java.util.Map.of())
 
@@ -225,14 +226,44 @@ final class JRag private[rag] (token: RagFacadeToken, rag: RAG) extends AutoClos
       } yield JRag.sources(results)
     }
 
-  /** How many documents this pipeline has indexed: a document ingested twice counts once. */
+  /**
+   * Deletes the document `documentId` - every chunk indexed under it - from the store (#3021): the way to remove a
+   * stale document from a persistent store. Deleting an id that is not indexed succeeds. A `null` or blank id is a
+   * failed result of kind `VALIDATION`.
+   */
+  def delete(documentId: String): LlmResult[Void] =
+    RagBuilds.guarded("JRag.delete") {
+      JRag.nonBlank("documentId", documentId).flatMap(id => rag.deleteDocument(id)).map(_ => null: Void)
+    }
+
+  /** Deletes every document from the store (#3021). */
+  def clear(): LlmResult[Void] =
+    RagBuilds.guarded("JRag.clear")(rag.clear().map(_ => null: Void))
+
+  /**
+   * How many chunks the store holds, read from the store (#3021): unlike [[chunkCount]], it counts what an earlier
+   * run of a persistent store indexed too.
+   */
+  def storedChunkCount(): LlmResult[java.lang.Long] =
+    RagBuilds.guarded("JRag.storedChunkCount")(rag.stats.map(s => java.lang.Long.valueOf(s.vectorCount)))
+
+  /**
+   * How many documents this pipeline has indexed since it was built: a document ingested twice counts once. A store
+   * reopened from a file starts at 0; [[storedChunkCount]] reads the store.
+   */
   def documentCount: Int = rag.documentCount
 
-  /** How many chunks this pipeline has indexed: a document ingested again replaces its chunks. */
+  /**
+   * How many chunks this pipeline has indexed since it was built: a document ingested again replaces its chunks. A
+   * store reopened from a file starts at 0; [[storedChunkCount]] reads the store.
+   */
   def chunkCount: Int = rag.chunkCount
 
-  /** Releases the store. The embedding and chat clients the pipeline was built with are not closed. */
-  override def close(): Unit = rag.close()
+  /**
+   * Releases the store. The embedding and chat clients the pipeline was built with are not closed. Never throws, as
+   * every other call here does not (#3021): a store that fails to close is left as it is.
+   */
+  override def close(): Unit = Safety.safely(rag.close()): Unit
 
   override def toString: String = s"JRag($documentCount documents, $chunkCount chunks)"
 }

@@ -241,19 +241,32 @@ object LoadStats {
 }
 
 /**
+ * A document a sync could not bring up to date, and why (#3002): an ingest, a registry read or write, or a chunk
+ * delete that failed. `documentId` is `None` for a failure that names no document (the deletion pass's registry read).
+ */
+final case class SyncFailure(documentId: Option[String], error: LLMError)
+
+/**
  * Statistics for sync operations.
  *
  * @param added New documents added
  * @param updated Existing documents updated
  * @param deleted Documents removed
  * @param unchanged Documents with no changes
+ * @param failed Documents that failed (#3002): their previous version, if any, stays as it was
+ * @param failures what failed, one entry per failure, each also logged at WARN
  */
 final case class SyncStats(
   added: Int,
   updated: Int,
   deleted: Int,
-  unchanged: Int
+  unchanged: Int,
+  failed: Int = 0,
+  failures: Seq[SyncFailure] = Seq.empty
 ) {
+
+  /** Whether anything failed: a sync with failures still returns `Right`, with what it did. */
+  def hasFailures: Boolean = failed > 0
 
   def total: Int   = added + updated + deleted + unchanged
   def changed: Int = added + updated + deleted

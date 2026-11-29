@@ -449,15 +449,30 @@ final class PgCollectionStore(
       children   <- listChildren(path)
     } yield CollectionStats(docCount, chunkCount, children.size)
 
+  /**
+   * The collection at `config.path`, created (with any missing parents, public) if it is not there. An existing one
+   * whose permissions or leaf flag differ from `config` is refused, not returned as if it matched: a caller ensuring
+   * a restricted collection must not ingest confidential documents into a public one of the same path (#3014).
+   */
   override def ensureExists(config: CollectionConfig): Result[Collection] =
     get(config.path).flatMap {
+      case Some(existing) if existing.queryableBy != config.queryableBy || existing.isLeaf != config.isLeaf =>
+        Left(
+          ValidationError(
+            "collection",
+            s"${config.path.value} exists with different settings (queryableBy ${existing.queryableBy.size} " +
+              s"principal(s), leaf ${existing.isLeaf}) from the ones asked for (queryableBy " +
+              s"${config.queryableBy.size}, leaf ${config.isLeaf}); update it with updatePermissions, or ask for " +
+              "the settings it has"
+          )
+        )
       case Some(existing) => Right(existing)
       case None           =>
         // Need to ensure parent exists first
         config.parentPath match {
           case Some(parent) =>
             for {
-              _    <- ensureExists(CollectionConfig.publicParent(parent))
+              _    <- ensureAncestor(parent)
               coll <- createOrFind(config)
             } yield coll
           case None =>
@@ -474,6 +489,16 @@ final class PgCollectionStore(
           case Right(Some(existing)) => Right(existing)
           case _                     => failed
         }
+    }
+
+  /** `path` as it is, whatever its settings, or created as a public parent (with its own missing ancestors). */
+  private def ensureAncestor(path: CollectionPath): Result[Collection] =
+    get(path).flatMap {
+      case Some(existing) => Right(existing)
+      case None =>
+        path.parent
+          .fold[Result[Unit]](Right(()))(p => ensureAncestor(p).map(_ => ()))
+          .flatMap(_ => createOrFind(CollectionConfig.publicParent(path)))
     }
 
   // Helper methods

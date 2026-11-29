@@ -114,11 +114,17 @@ object CollectionConfig {
    * Create a restricted leaf collection configuration.
    *
    * @param path The collection path
-   * @param queryableBy The set of principals that can query this collection
+   * @param queryableBy The set of principals that can query this collection; not empty. An empty set means public,
+   *                    so a set built from a lookup that found no principal (an unknown group, a typo) would have
+   *                    made a confidential collection public: it is refused (#3014). Use [[publicLeaf]] for a
+   *                    public one.
    * @return A configuration for a restricted, leaf collection
+   * @throws IllegalArgumentException when `queryableBy` is empty
    */
-  def restrictedLeaf(path: CollectionPath, queryableBy: Set[PrincipalId]): CollectionConfig =
+  def restrictedLeaf(path: CollectionPath, queryableBy: Set[PrincipalId]): CollectionConfig = {
+    require(queryableBy.nonEmpty, s"restrictedLeaf(${path.value}) needs at least one principal; use publicLeaf")
     CollectionConfig(path, queryableBy = queryableBy, isLeaf = true)
+  }
 
   /**
    * Create a public parent collection configuration (cannot contain documents).
@@ -133,9 +139,12 @@ object CollectionConfig {
    * Create a restricted parent collection configuration.
    *
    * @param path The collection path
-   * @param queryableBy The set of principals that can query this collection
+   * @param queryableBy The set of principals that can query this collection; not empty, as for [[restrictedLeaf]]
    * @return A configuration for a restricted, parent collection
+   * @throws IllegalArgumentException when `queryableBy` is empty
    */
-  def restrictedParent(path: CollectionPath, queryableBy: Set[PrincipalId]): CollectionConfig =
+  def restrictedParent(path: CollectionPath, queryableBy: Set[PrincipalId]): CollectionConfig = {
+    require(queryableBy.nonEmpty, s"restrictedParent(${path.value}) needs at least one principal; use publicParent")
     CollectionConfig(path, queryableBy = queryableBy, isLeaf = false)
+  }
 }
