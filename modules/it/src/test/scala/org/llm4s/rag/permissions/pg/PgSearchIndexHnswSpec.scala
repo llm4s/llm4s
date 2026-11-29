@@ -4,14 +4,15 @@ import org.llm4s.it.Tier
 import org.llm4s.it.tags.Docker
 import org.llm4s.rag.permissions._
 import org.llm4s.security.Secret
-import org.llm4s.vectorstore.PgVectorStore
+import org.llm4s.error.ProcessingError
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 /**
- * A permission search over an HNSW-indexed table returns `topK` authorised rows when `topK` is above pgvector's
- * default scan budget (40) and the permission filter admits only some of the rows (#3005).
+ * `PgSearchIndex.createHnswIndex` builds the partial per-dimension HNSW index (#3351), and a permission search over
+ * the indexed table returns `topK` authorised rows when `topK` is above pgvector's default scan budget (40) and the
+ * permission filter admits only some of the rows (#3005).
  *
  * To run:
  *   export PGVECTOR_TEST_URL=jdbc:postgresql://localhost:5432/postgres
@@ -51,9 +52,7 @@ class PgSearchIndexHnswSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
               index.ingest(path, s"doc-$i", Seq(ChunkWithEmbedding(s"text $i", vector(i), 0))).map(_ => ())
             }
           }
-          store <- PgVectorStore(url, pgUser, pgPassword, tableName)
-          _     <- store.createHnswIndex(dimensions = 3, m = 16, efConstruction = 64)
-          _ = store.close()
+          _ <- index.createHnswIndex(dimensions = 3, m = 16, efConstruction = 64)
         } yield UserAuthorization(Set(allowed))
         built match {
           case Right(auth) =>
@@ -72,6 +71,41 @@ class PgSearchIndexHnswSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
     } PgSuiteCleanup.removeOwn(index, root, url, pgUser, pgPassword, Seq(tableName))
     searchIndex.foreach(_.close())
     super.afterAll()
+  }
+
+  private def hnswIndexes(): Map[String, String] =
+    scala.util.Using.resource(java.sql.DriverManager.getConnection(pgUrl.get, pgUser, pgPassword.reveal)) { conn =>
+      scala.util.Using.resource(
+        conn.prepareStatement("SELECT indexname, indexdef FROM pg_indexes WHERE tablename = ?")
+      ) { stmt =>
+        stmt.setString(1, tableName)
+        scala.util.Using.resource(stmt.executeQuery()) { rs =>
+          val found = Map.newBuilder[String, String]
+          while (rs.next()) found += rs.getString(1) -> rs.getString(2)
+          found.result().filter(_._2.contains("USING hnsw"))
+        }
+      }
+    }
+
+  "createHnswIndex" should "build a partial HNSW index for the rows of one dimension" in {
+    Tier.require(searchIndex.isDefined, "PostgreSQL with pgvector not available")
+    val indexes = hnswIndexes()
+    indexes.keySet shouldBe Set(s"idx_${tableName}_hnsw_3")
+    indexes.values.head should include("(embedding)::vector(3)")
+    indexes.values.head should include("WHERE (embedding_dim = 3)")
+  }
+
+  it should "rebuild one index per dimension the table holds, keeping the name" in {
+    Tier.require(searchIndex.isDefined, "PostgreSQL with pgvector not available")
+    searchIndex.get.createHnswIndex() shouldBe Right(())
+    hnswIndexes().keySet shouldBe Set(s"idx_${tableName}_hnsw_3")
+  }
+
+  it should "refuse a dimension pgvector cannot index" in {
+    Tier.require(searchIndex.isDefined, "PostgreSQL with pgvector not available")
+    searchIndex.get.createHnswIndex(dimensions = 0, m = 16, efConstruction = 64).left.toOption.get shouldBe
+      a[ProcessingError]
+    searchIndex.get.createHnswIndex(dimensions = 2001, m = 16, efConstruction = 64).isLeft shouldBe true
   }
 
   "A permission search" should "return topK authorised rows when topK is above the default scan budget" in {

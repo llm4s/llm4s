@@ -8,12 +8,22 @@ import org.llm4s.vectorstore.MetadataFilter
  * A record is one document whose `_id` is the record's ID:
  *
  * {{{
- * { "id": "doc-1", "embedding": [0.1, 0.2], "content": "text", "metadata": { "lang": "en" }, "seq": 1730000000000000 }
+ * { "id": "doc-1", "embedding": [0.1, 0.2], "content": "text", "metadata": { "a.b": "en" },
+ *   "metadata_entries": ["3:a.ben"], "metadata_keys": ["a.b"], "seq": 1730000000000000 }
  * }}}
  *
  * `id` repeats `_id` as a `keyword`, because a prefix query on `_id` is not allowed; `seq` is a per-write sequence
- * that `list` sorts on, so records come back in insertion order. Every metadata value is mapped as a `keyword`
- * (a dynamic template under `metadata`), which is what makes exact, set, existence and substring matches possible.
+ * that `list` sorts on, so records come back in insertion order.
+ *
+ * `metadata` is kept as written in `_source` but not indexed (`"enabled": false`), so no metadata key ever becomes a
+ * field path: a key holding `.` would otherwise map `metadata.a` as an object, and a later record with a plain `a`
+ * key would be refused (#3167). Filters run on two `keyword` arrays instead: `metadata_keys`, every key as written,
+ * for `HasKey`, and `metadata_entries`, each entry as [[entry]] encodes it, for `Equals`, `In` and `Contains`. An
+ * entry is the key's length, `:`, the key and the value, so two entries are equal exactly when key and value are, and
+ * a `Contains` is a `wildcard` behind the literal key prefix. A `flattened` field (Elasticsearch) would also keep keys
+ * from being paths, but it reads `a.b` and a nested `a` → `b` as one key, has no OpenSearch counterpart that takes a
+ * `wildcard`, and leaves no exact way to tell one key from another; nested `{key, value}` documents would cost one
+ * hidden document per entry and a `nested` query inside every kNN filter.
  *
  * OpenSearch shares all of this but the vector field and the kNN query; those are in
  * [[org.llm4s.vectorstore.opensearch.OpenSearchQueries]].
@@ -24,6 +34,8 @@ private[vectorstore] object ElasticsearchQueries {
   val EmbeddingField = "embedding"
   val ContentField   = "content"
   val MetadataField  = "metadata"
+  val EntriesField   = "metadata_entries"
+  val KeysField      = "metadata_keys"
   val SeqField       = "seq"
 
   /** The body of `PUT /<index>`: the mapping, with the vector sized and the similarity set. */
@@ -42,23 +54,35 @@ private[vectorstore] object ElasticsearchQueries {
   /** The index mapping around `vectorField`, the mapping of the `embedding` field. */
   def mappings(vectorField: ujson.Obj): ujson.Obj =
     ujson.Obj(
-      "dynamic_templates" -> ujson.Arr(
-        ujson.Obj(
-          "llm4s_metadata_keywords" -> ujson.Obj(
-            "path_match"         -> s"$MetadataField.*",
-            "match_mapping_type" -> "string",
-            "mapping"            -> ujson.Obj("type" -> "keyword")
-          )
-        )
-      ),
       "properties" -> ujson.Obj(
         IdField        -> ujson.Obj("type" -> "keyword"),
         EmbeddingField -> vectorField,
         ContentField   -> ujson.Obj("type" -> "text"),
-        MetadataField  -> ujson.Obj("type" -> "object", "dynamic" -> true),
+        MetadataField  -> ujson.Obj("type" -> "object", "enabled" -> false),
+        EntriesField   -> ujson.Obj("type" -> "keyword"),
+        KeysField      -> ujson.Obj("type" -> "keyword"),
         SeqField       -> ujson.Obj("type" -> "long")
       )
     )
+
+  /**
+   * Whether `mapping`, an index's mapping as `GET /<index>` reports it, was created by an llm4s before #3167: it maps
+   * `metadata` as an object of fields and has no `metadata_entries`. Filters on such an index match nothing, and a
+   * write may be refused, so the store refuses it with [[legacyLayoutMessage]].
+   */
+  def isLegacyMapping(mapping: ujson.Value): Boolean =
+    mapping.objOpt.flatMap(_.get("properties")).flatMap(_.objOpt).exists { props =>
+      props.contains(MetadataField) && !props.contains(EntriesField)
+    }
+
+  /** Why a pre-#3167 index is refused, and what to do. */
+  def legacyLayoutMessage(product: String, index: String): String =
+    s"the $product index '$index' was created by an earlier llm4s, which indexed metadata keys as field paths; " +
+      "filters on it would match nothing. Reindex it into a new index (docs/reference/migration.md, " +
+      "Vector stores agree on dotted keys, list order and large batches)"
+
+  /** The encoded metadata entry `key` → `value`: the key's length, `:`, the key, then the value. */
+  def entry(key: String, value: String): String = s"${key.length}:$key$value"
 
   /** A vector as a JSON array. */
   def vector(values: Array[Float]): ujson.Arr = ujson.Arr.from(values.iterator.map(f => ujson.Num(f.toDouble)))
@@ -75,6 +99,8 @@ private[vectorstore] object ElasticsearchQueries {
       IdField        -> id,
       EmbeddingField -> vector(embedding),
       MetadataField  -> ujson.Obj.from(metadata.map { case (k, v) => k -> ujson.Str(v) }),
+      EntriesField   -> ujson.Arr.from(metadata.toSeq.sorted.map { case (k, v) => ujson.Str(entry(k, v)) }),
+      KeysField      -> ujson.Arr.from(metadata.keys.toSeq.sorted.map(ujson.Str(_))),
       SeqField       -> ujson.Num(seq.toDouble)
     )
     content.foreach(c => doc(ContentField) = c)
@@ -93,21 +119,25 @@ private[vectorstore] object ElasticsearchQueries {
       MatchAll
 
     case MetadataFilter.Equals(key, value) =>
-      ujson.Obj("term" -> ujson.Obj(metadataField(key) -> value))
+      ujson.Obj("term" -> ujson.Obj(EntriesField -> entry(key, value)))
 
     case MetadataFilter.Contains(key, substring) =>
       ujson.Obj(
-        "wildcard" -> ujson.Obj(metadataField(key) -> ujson.Obj("value" -> s"*${escapeWildcard(substring)}*"))
+        "wildcard" -> ujson.Obj(
+          EntriesField -> ujson.Obj("value" -> s"${escapeWildcard(entry(key, ""))}*${escapeWildcard(substring)}*")
+        )
       )
 
     case MetadataFilter.HasKey(key) =>
-      ujson.Obj("exists" -> ujson.Obj("field" -> metadataField(key)))
+      ujson.Obj("term" -> ujson.Obj(KeysField -> key))
 
     case MetadataFilter.In(_, values) if values.isEmpty =>
       MatchNone
 
     case MetadataFilter.In(key, values) =>
-      ujson.Obj("terms" -> ujson.Obj(metadataField(key) -> ujson.Arr.from(values.toSeq.sorted.map(ujson.Str(_)))))
+      ujson.Obj(
+        "terms" -> ujson.Obj(EntriesField -> ujson.Arr.from(values.toSeq.sorted.map(v => ujson.Str(entry(key, v)))))
+      )
 
     case MetadataFilter.And(left, right) =>
       ujson.Obj("bool" -> ujson.Obj("filter" -> ujson.Arr(filterQuery(left), filterQuery(right))))
@@ -151,8 +181,6 @@ private[vectorstore] object ElasticsearchQueries {
       "size"  -> limit,
       "sort"  -> ujson.Arr(ujson.Obj(SeqField -> "asc"), ujson.Obj(IdField -> "asc"))
     )
-
-  private def metadataField(key: String): String = s"$MetadataField.$key"
 
   /** Escapes the wildcard query's special characters, so a substring matches literally. */
   private def escapeWildcard(s: String): String =

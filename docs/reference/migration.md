@@ -737,6 +737,45 @@ must appear together in a phrase. Nothing is needed for stale full-text rows; op
 | `collection_id` was a plain integer | A foreign key to `llm4s_collections` with `ON DELETE RESTRICT` (`NOT VALID`, so rows already there are not checked); deleting a collection that holds chunks fails |
 | `PgCollectionStore` with a table name that is no SQL identifier was built; `fromJdbcUrl` threw on a bad port and echoed the URL | The constructor refuses it; `fromJdbcUrl` returns a `Left` and scrubs the URL. `PrincipalId.userOf`, `groupOf` and `UserAuthorization.forUserOf` return a `Result` where `user`, `group` and `forUser` throw |
 
+## Vector stores agree on dotted keys, list order and large batches (#3167, #3351, #3025)
+
+`llm4s-rag`, `llm4s-vectorstore-elasticsearch` and `llm4s-vectorstore-redis` are Beta. Every backend now passes the
+same `VectorStoreContract` cases for these:
+
+| Before | After |
+|---|---|
+| Elasticsearch and OpenSearch mapped `metadata` as an object, so a key holding `.` (`"a.b"`) became the path `metadata.a.b`, and a later record with a plain `"a"` key was refused | `metadata` is kept in `_source` but not indexed (`"enabled": false`); filters run on two new `keyword` fields, `metadata_keys` and `metadata_entries`. Any key works, `.` included. **An index created by an earlier release must be reindexed** (below): the store refuses it with a `ConfigurationError` on a write or a filtered read |
+| Qdrant read a key holding `.` as a nested path, so `Equals("a.b", ...)` and `HasKey("a.b")` matched nothing | Filters quote the key. A filter on a key holding `"` or `\` is refused with a `ValidationError` (Qdrant's path syntax cannot quote them); such keys are still stored |
+| `list` order differed: SQLite and Postgres newest first, Qdrant by point id | Insertion order, oldest first, everywhere, a record written again counting from its latest write. Postgres orders by `created_at, id`, and each row of an `upsertBatch` takes its own `clock_timestamp()`, so pages of a batch neither repeat nor skip; SQLite orders by `created_at, rowid` |
+| Qdrant `list` was in point-id order | Each write stores a sequence number under the payload key `llm4s_seq`, and a collection the store creates indexes it; `list` scrolls by it. A collection created by an earlier release keeps point-id order until it is recreated |
+| `PgVectorStore.getBatch` and `deleteBatch` failed past 65,535 ids; Qdrant, Elasticsearch and OpenSearch sent a whole batch in one request (HTTP 413 for a few thousand large vectors) | Postgres binds the ids as one array (`= ANY(?)`). Qdrant, Elasticsearch and OpenSearch send 500 records per upsert request and 1,000 ids per get or delete request; a failed chunk fails the call and leaves the chunks before it written |
+| Elasticsearch, OpenSearch and Redis remembered that their index existed, so after another process's `clear()` a write recreated it with dynamic mappings (no vector field) or left Redis hashes unindexed | Every write asks whether the index exists, and creates it when it does not |
+| `PgSearchIndex` had no way to build an HNSW index | `PgSearchIndex.createHnswIndex()` and `createHnswIndex(dimensions, m, efConstruction)` build the same partial per-dimension indexes as `PgVectorStore` |
+
+Elasticsearch's default `int8_hnsw` index quantises vectors, and its score never falls below `0.5`, so a vector
+pointing away from the query scores `0.5` there rather than `0` (checked against Elasticsearch 8.15). Scores of `0.5`
+and above, and so the ranking of every hit with a non-negative cosine, are unchanged. An index whose
+`dense_vector` field you create with `"index_options": {"type": "hnsw"}` keeps the full floats.
+
+**Reindexing an Elasticsearch or OpenSearch index.** Point a store of this release at a new index and copy the records
+across, then switch your application to the new index (or move an alias):
+
+```scala
+for {
+  old   <- ElasticsearchVectorStore(ElasticsearchConfig(baseUrl = url, index = "docs"))
+  fresh <- ElasticsearchVectorStore(ElasticsearchConfig(baseUrl = url, index = "docs-v2"))
+  total <- old.count()
+  _ <- (0L until total by 500L).foldLeft[Result[Unit]](Right(())) { (acc, offset) =>
+         acc.flatMap(_ => old.list(limit = 500, offset = offset.toInt).flatMap(fresh.upsertBatch))
+       }
+} yield ()
+```
+
+Reads of the old index without a filter still work, so the copy above runs on it. `list` pages with `from`, so an
+index of more than 10,000 records (`index.max_result_window`) needs that setting raised for the copy, or a
+`_reindex` whose script adds `metadata_keys` and `metadata_entries` (each entry is the key's length, `:`, the key,
+then the value) into an index created by this release.
+
 ## RAG ingest batches embeddings, sync reports failures, and path ingest uses the loaders (#3001, #3002, #3003, #3014, #3021)
 
 `llm4s-rag` and `llm4s-java-rag` are Beta. Several behaviours change:

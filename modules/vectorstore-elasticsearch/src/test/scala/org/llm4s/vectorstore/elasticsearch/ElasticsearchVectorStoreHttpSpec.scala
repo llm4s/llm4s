@@ -34,7 +34,8 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     respond: PartialFunction[(String, String), Result[HttpResponse]],
     cfg: ElasticsearchConfig = config
   ): (ElasticsearchVectorStore, FakeElasticsearch) = {
-    val fake = new FakeElasticsearch(respond)
+    // a filtered read first checks the index's layout (#3167): an index the test does not describe exists, current
+    val fake = new FakeElasticsearch(respond.orElse { case ("GET", IndexUrl) => ok("{}") })
     (ElasticsearchVectorStore(cfg, fake).value, fake)
   }
 
@@ -80,9 +81,10 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     mapping("properties")("id")("type").str shouldBe "keyword"
     mapping("properties")("content")("type").str shouldBe "text"
     mapping("properties")("seq")("type").str shouldBe "long"
-    val template = mapping("dynamic_templates")(0)("llm4s_metadata_keywords")
-    template("path_match").str shouldBe "metadata.*"
-    template("mapping")("type").str shouldBe "keyword"
+    mapping("properties")("metadata") shouldBe ujson.Obj("type" -> "object", "enabled" -> false)
+    mapping("properties")("metadata_entries")("type").str shouldBe "keyword"
+    mapping("properties")("metadata_keys")("type").str shouldBe "keyword"
+    mapping.obj.contains("dynamic_templates") shouldBe false
 
     val bulk = fake.sent("POST", s"$IndexUrl/_bulk?refresh=wait_for").head
     bulk.headers("Content-Type") shouldBe "application/x-ndjson"
@@ -94,21 +96,111 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     lines(1)("embedding").arr.map(_.num) shouldBe Seq(0.5, 0.25)
     lines(1)("content").str shouldBe "hello"
     lines(1)("metadata") shouldBe ujson.Obj("lang" -> "en")
+    lines(1)("metadata_entries") shouldBe ujson.Arr("4:langen")
+    lines(1)("metadata_keys") shouldBe ujson.Arr("lang")
     lines(1)("seq").num should be > 0.0
   }
 
-  it should "check for the index only once, and not create one that exists" in {
+  it should "encode every metadata entry so a key holding a dot is one key, not a path (#3167)" in {
+    ElasticsearchQueries.entry("a.b", "x") shouldBe "3:a.bx"
+    ElasticsearchQueries.entry("a", ".bx") shouldBe "1:a.bx"
+    ElasticsearchQueries.entry("", "") shouldBe "0:"
+    val doc = ElasticsearchQueries.document("d", Array(1f), None, Map("a.b" -> "x", "a" -> "y"), 1L)
+    doc("metadata") shouldBe ujson.Obj("a" -> "y", "a.b" -> "x")
+    doc("metadata_entries") shouldBe ujson.Arr("1:ay", "3:a.bx")
+    doc("metadata_keys") shouldBe ujson.Arr("a", "a.b")
+  }
+
+  it should "ask for the index on every write, not create one that exists, and create it again once deleted (#3025)" in {
+    var exists = true
     val (es, fake) = store {
-      case ("GET", IndexUrl)                                       => ok("""{"vectors":{}}""")
+      case ("GET", IndexUrl) => if (exists) ok("""{"vectors":{}}""") else IndexNotFound
+      case ("PUT", IndexUrl) =>
+        exists = true
+        ok("""{"acknowledged":true}""")
       case ("POST", u) if u == s"$IndexUrl/_bulk?refresh=wait_for" => BulkOk
     }
 
     es.upsert(record) shouldBe Right(())
     es.upsert(record.copy(id = "doc-2")) shouldBe Right(())
-
-    fake.sent("GET", IndexUrl) should have size 1
     fake.sent("PUT", IndexUrl) shouldBe empty
-    fake.sent("POST", s"$IndexUrl/_bulk?refresh=wait_for") should have size 2
+    exists = false // another process's clear()
+    es.upsert(record.copy(id = "doc-3")) shouldBe Right(())
+
+    fake.sent("GET", IndexUrl) should have size 3
+    fake.sent("PUT", IndexUrl) should have size 1
+    fake.sent("POST", s"$IndexUrl/_bulk?refresh=wait_for") should have size 3
+  }
+
+  it should "refuse an index created before #3167, whose metadata keys are field paths" in {
+    val legacy = ujson.Obj(
+      "vectors" -> ujson.Obj(
+        "mappings" -> ujson.Obj(
+          "properties" -> ujson.Obj("metadata" -> ujson.Obj("properties" -> ujson.Obj("lang" -> ujson.Obj())))
+        )
+      )
+    )
+    val (es, fake) = store { case ("GET", IndexUrl) => ok(legacy) }
+
+    val error = es.upsert(record).left.value
+    error shouldBe a[ConfigurationError]
+    error.message should include("Reindex")
+    es.count(Some(MetadataFilter.Equals("lang", "en"))).left.value shouldBe a[ConfigurationError]
+    fake.requests.map(_.method).distinct shouldBe Seq("GET")
+    fake.requests.map(_.url).distinct shouldBe Seq(IndexUrl)
+  }
+
+  it should "send a large batch in chunks of 500, then refresh the whole index once (#3025)" in {
+    val (es, fake) = store {
+      case ("GET", IndexUrl)                         => ok("{}")
+      case ("POST", u) if u == s"$IndexUrl/_bulk"    => BulkOk
+      case ("POST", u) if u == s"$IndexUrl/_refresh" => ok("""{"_shards":{"total":3,"successful":3,"failed":0}}""")
+    }
+    val records = (1 to 1201).map(i => VectorRecord(s"r$i", Array(i.toFloat, 0f)))
+
+    es.upsertBatch(records) shouldBe Right(())
+
+    // a _bulk refresh covers only the shards that request touched, so no chunk waits for one: one _refresh follows
+    val writes = fake.requests.filter(_.method == "POST").toSeq
+    writes.map(_.url) shouldBe
+      Seq(s"$IndexUrl/_bulk", s"$IndexUrl/_bulk", s"$IndexUrl/_bulk", s"$IndexUrl/_refresh")
+    writes.init.map(_.ndjson.size / 2) shouldBe Seq(500, 500, 201)
+    writes.init.flatMap(_.ndjson.grouped(2).map(_.head("index")("_id").str)) shouldBe records.map(_.id)
+  }
+
+  it should "send no refresh for a chunked batch when refreshOnWrite is off" in {
+    val (es, fake) = store(
+      {
+        case ("GET", IndexUrl)                      => ok("{}")
+        case ("POST", u) if u == s"$IndexUrl/_bulk" => BulkOk
+      },
+      config.withRefreshOnWrite(false)
+    )
+    es.upsertBatch((1 to 501).map(i => VectorRecord(s"r$i", Array(1f, 0f)))) shouldBe Right(())
+    es.deleteBatch((1 to 1001).map(i => s"r$i")) shouldBe Right(())
+    fake.requests.filter(_.method == "POST").map(_.url).distinct shouldBe Seq(s"$IndexUrl/_bulk")
+  }
+
+  it should "refresh the whole index once after a chunked delete" in {
+    val (es, fake) = store {
+      case ("GET", IndexUrl)                         => ok("{}")
+      case ("POST", u) if u == s"$IndexUrl/_bulk"    => BulkOk
+      case ("POST", u) if u == s"$IndexUrl/_refresh" => ok("{}")
+    }
+    es.deleteBatch((1 to 1001).map(i => s"r$i")) shouldBe Right(())
+    fake.requests.filter(_.method == "POST").map(_.url) shouldBe
+      Seq(s"$IndexUrl/_bulk", s"$IndexUrl/_bulk", s"$IndexUrl/_refresh")
+  }
+
+  it should "stop at the first chunk that fails" in {
+    val failed =
+      ok("""{"errors":true,"items":[{"index":{"_id":"r1","status":400,"error":{"reason":"bad"}}}]}""")
+    val (es, fake) = store {
+      case ("GET", IndexUrl)                      => ok("{}")
+      case ("POST", u) if u == s"$IndexUrl/_bulk" => failed
+    }
+    es.upsertBatch((1 to 1200).map(i => VectorRecord(s"r$i", Array(1f, 0f)))).left.value shouldBe a[ProcessingError]
+    fake.requests.count(_.url.startsWith(s"$IndexUrl/_bulk")) shouldBe 1
   }
 
   it should "send one action and one document per record in a batch, with increasing sequence numbers" in {
@@ -272,7 +364,7 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     results.head.record.metadata shouldBe Map("lang" -> "en")
     results.head.record.embedding shouldBe Array(1f, 0f)
 
-    val body = fake.requests.head.json
+    val body = fake.requests.filter(_.method == "POST").head.json
     body("size").num shouldBe 3
     body("knn") shouldBe ujson.Obj(
       "field"          -> "embedding",
@@ -287,8 +379,8 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
 
     es.search(Array(1f), topK = 20, filter = Some(MetadataFilter.Equals("lang", "en"))) shouldBe Right(Seq.empty)
 
-    val knn = fake.requests.head.json("knn")
-    knn("filter") shouldBe ujson.Obj("term" -> ujson.Obj("metadata.lang" -> "en"))
+    val knn = fake.requests.filter(_.method == "POST").head.json("knn")
+    knn("filter") shouldBe ujson.Obj("term" -> ujson.Obj("metadata_entries" -> "4:langen"))
     knn("num_candidates").num shouldBe 200
   }
 
@@ -306,7 +398,7 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
 
     es.search(Array(1f), topK = 5000)
 
-    fake.requests.head.json("knn")("num_candidates").num shouldBe 10000
+    fake.requests.filter(_.method == "POST").head.json("knn")("num_candidates").num shouldBe 10000
   }
 
   it should "answer an index that does not exist yet with no results" in {
@@ -351,24 +443,24 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     ElasticsearchQueries.filterQuery(MetadataFilter.All) shouldBe ujson.Obj("match_all" -> ujson.Obj())
   }
 
-  it should "translate Equals to a term query on the metadata key" in {
+  it should "translate Equals to a term query on the encoded entry" in {
     ElasticsearchQueries.filterQuery(MetadataFilter.Equals("lang", "en")) shouldBe
-      ujson.Obj("term" -> ujson.Obj("metadata.lang" -> "en"))
+      ujson.Obj("term" -> ujson.Obj("metadata_entries" -> "4:langen"))
   }
 
   it should "translate Contains to a wildcard query that matches the substring literally" in {
     ElasticsearchQueries.filterQuery(MetadataFilter.Contains("path", "a*b?c\\d")) shouldBe
-      ujson.Obj("wildcard" -> ujson.Obj("metadata.path" -> ujson.Obj("value" -> "*a\\*b\\?c\\\\d*")))
+      ujson.Obj("wildcard" -> ujson.Obj("metadata_entries" -> ujson.Obj("value" -> "4:path*a\\*b\\?c\\\\d*")))
   }
 
-  it should "translate HasKey to an exists query" in {
+  it should "translate HasKey to a term query on the keys" in {
     ElasticsearchQueries.filterQuery(MetadataFilter.HasKey("author")) shouldBe
-      ujson.Obj("exists" -> ujson.Obj("field" -> "metadata.author"))
+      ujson.Obj("term" -> ujson.Obj("metadata_keys" -> "author"))
   }
 
   it should "translate In to a terms query, and an empty In to match_none" in {
     ElasticsearchQueries.filterQuery(MetadataFilter.In("lang", Set("fr", "en"))) shouldBe
-      ujson.Obj("terms" -> ujson.Obj("metadata.lang" -> ujson.Arr("en", "fr")))
+      ujson.Obj("terms" -> ujson.Obj("metadata_entries" -> ujson.Arr("4:langen", "4:langfr")))
     ElasticsearchQueries.filterQuery(MetadataFilter.In("lang", Set.empty)) shouldBe
       ujson.Obj("match_none" -> ujson.Obj())
   }
@@ -380,8 +472,8 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
       ujson.Obj(
         "bool" -> ujson.Obj(
           "filter" -> ujson.Arr(
-            ujson.Obj("exists" -> ujson.Obj("field" -> "metadata.a")),
-            ujson.Obj("exists" -> ujson.Obj("field" -> "metadata.b"))
+            ujson.Obj("term" -> ujson.Obj("metadata_keys" -> "a")),
+            ujson.Obj("term" -> ujson.Obj("metadata_keys" -> "b"))
           )
         )
       )
@@ -392,8 +484,8 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
       ujson.Obj(
         "bool" -> ujson.Obj(
           "should" -> ujson.Arr(
-            ujson.Obj("exists" -> ujson.Obj("field" -> "metadata.a")),
-            ujson.Obj("exists" -> ujson.Obj("field" -> "metadata.b"))
+            ujson.Obj("term" -> ujson.Obj("metadata_keys" -> "a")),
+            ujson.Obj("term" -> ujson.Obj("metadata_keys" -> "b"))
           ),
           "minimum_should_match" -> 1
         )
@@ -402,7 +494,9 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
 
   it should "translate Not to a bool must_not" in {
     ElasticsearchQueries.filterQuery(MetadataFilter.Not(MetadataFilter.Equals("lang", "en"))) shouldBe
-      ujson.Obj("bool" -> ujson.Obj("must_not" -> ujson.Arr(ujson.Obj("term" -> ujson.Obj("metadata.lang" -> "en")))))
+      ujson.Obj(
+        "bool" -> ujson.Obj("must_not" -> ujson.Arr(ujson.Obj("term" -> ujson.Obj("metadata_entries" -> "4:langen"))))
+      )
   }
 
   it should "nest, through the DSL" in {
@@ -411,8 +505,8 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     val query  = ElasticsearchQueries.filterQuery(filter)
 
     query("bool")("should")(0)("bool")("filter")(1) shouldBe
-      ujson.Obj("bool" -> ujson.Obj("must_not" -> ujson.Arr(ujson.Obj("exists" -> ujson.Obj("field" -> "metadata.b")))))
-    query("bool")("should")(1) shouldBe ujson.Obj("terms" -> ujson.Obj("metadata.c" -> ujson.Arr("x")))
+      ujson.Obj("bool" -> ujson.Obj("must_not" -> ujson.Arr(ujson.Obj("term" -> ujson.Obj("metadata_keys" -> "b")))))
+    query("bool")("should")(1) shouldBe ujson.Obj("terms" -> ujson.Obj("metadata_entries" -> ujson.Arr("1:cx")))
   }
 
   // ============================================================
@@ -517,7 +611,7 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     }
 
     es.getBatch(Seq("a", "b")).value.map(_.id) shouldBe Seq("a")
-    fake.requests.head.json shouldBe ujson.Obj("ids" -> ujson.Arr("a", "b"))
+    fake.requests.filter(_.method == "POST").head.json shouldBe ujson.Obj("ids" -> ujson.Arr("a", "b"))
     fake.requests.head.headers("Content-Type") shouldBe "application/json"
   }
 
@@ -579,7 +673,7 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     }
 
     es.deleteByPrefix("doc-") shouldBe Right(4L)
-    fake.requests.head.json shouldBe ujson.Obj(
+    fake.requests.filter(_.method == "POST").head.json shouldBe ujson.Obj(
       "query" -> ujson.Obj("prefix" -> ujson.Obj("id" -> ujson.Obj("value" -> "doc-")))
     )
   }
@@ -605,7 +699,9 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
     )
 
     es.deleteByFilter(MetadataFilter.Equals("lang", "en")) shouldBe Right(2L)
-    fake.requests.head.json shouldBe ujson.Obj("query" -> ujson.Obj("term" -> ujson.Obj("metadata.lang" -> "en")))
+    fake.requests.filter(_.method == "POST").head.json shouldBe ujson.Obj(
+      "query" -> ujson.Obj("term" -> ujson.Obj("metadata_entries" -> "4:langen"))
+    )
   }
 
   // ============================================================
@@ -617,9 +713,9 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
 
     es.count() shouldBe Right(7L)
     es.count(Some(MetadataFilter.HasKey("k"))) shouldBe Right(7L)
-    fake.requests.map(_.json("query")) shouldBe Seq(
+    fake.requests.filter(_.method == "POST").map(_.json("query")) shouldBe Seq(
       ujson.Obj("match_all" -> ujson.Obj()),
-      ujson.Obj("exists"    -> ujson.Obj("field" -> "metadata.k"))
+      ujson.Obj("term"      -> ujson.Obj("metadata_keys" -> "k"))
     )
   }
 
@@ -639,8 +735,8 @@ class ElasticsearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Ei
       "a",
       "b"
     )
-    fake.requests.head.json shouldBe ujson.Obj(
-      "query" -> ujson.Obj("term" -> ujson.Obj("metadata.k" -> "v")),
+    fake.requests.filter(_.method == "POST").head.json shouldBe ujson.Obj(
+      "query" -> ujson.Obj("term" -> ujson.Obj("metadata_entries" -> "1:kv")),
       "from"  -> 4,
       "size"  -> 2,
       "sort"  -> ujson.Arr(ujson.Obj("seq" -> "asc"), ujson.Obj("id" -> "asc"))

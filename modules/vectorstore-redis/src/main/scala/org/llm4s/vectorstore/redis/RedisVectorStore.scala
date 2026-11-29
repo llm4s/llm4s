@@ -53,9 +53,6 @@ final class RedisVectorStore private (
 
   private val prefix = config.effectivePrefix
 
-  /** The vector size of the index once it is known to exist; `clear()` resets it. */
-  @volatile private var indexDimension: Option[Int] = None
-
   // ============================================================
   // Writes
   // ============================================================
@@ -113,7 +110,6 @@ final class RedisVectorStore private (
         case RedisReply.Error(message) if !isIndexMissing(message) => Left(refused("clear", message))
         case _                                                     => Right(())
       }
-      _ = indexDimension = None
       _ <- scanAndDelete(s"${globLiteral(prefix)}*")
     } yield ()
 
@@ -212,37 +208,30 @@ final class RedisVectorStore private (
 
   /**
    * The index's vector size: read from `FT.INFO` when the index exists, else `dimension`, with which the index is
-   * created.
+   * created. Asked on every write, never cached: another process may drop the index (its own `clear()`), and hashes
+   * written with no index would be invisible to every search (#3025).
    */
   private def ensureIndex(dimension: Int): Result[Int] =
-    indexDimension match {
-      case Some(known) => Right(known)
-      case None =>
-        indexInfo()
-          .flatMap {
-            case Some(existing) => Right(existing.getOrElse(dimension))
-            case None if dimension < 1 =>
-              Left(ValidationError("embedding", "a record's embedding must not be empty"))
-            case None =>
-              createIndexCommand(dimension, sortable = true)
-                .flatMap {
-                  // valkey-search has no SORTABLE: its SORTBY sorts any indexed field, so create the index without it.
-                  case RedisReply.Error(message) if message.contains("SORTABLE") =>
-                    createIndexCommand(dimension, sortable = false)
-                  case reply => Right(reply)
-                }
-                .flatMap {
-                  // Another writer may have created it between the check and this command: that is the same outcome.
-                  case RedisReply.Error(message) if !message.toLowerCase.contains("already exists") =>
-                    Left(refused("create index", message))
-                  case _ => Right(dimension)
-                }
-          }
-          .map { d =>
-            indexDimension = Some(d)
-            d
-          }
-    }
+    indexInfo()
+      .flatMap {
+        case Some(existing) => Right(existing.getOrElse(dimension))
+        case None if dimension < 1 =>
+          Left(ValidationError("embedding", "a record's embedding must not be empty"))
+        case None =>
+          createIndexCommand(dimension, sortable = true)
+            .flatMap {
+              // valkey-search has no SORTABLE: its SORTBY sorts any indexed field, so create the index without it.
+              case RedisReply.Error(message) if message.contains("SORTABLE") =>
+                createIndexCommand(dimension, sortable = false)
+              case reply => Right(reply)
+            }
+            .flatMap {
+              // Another writer may have created it between the check and this command: that is the same outcome.
+              case RedisReply.Error(message) if !message.toLowerCase.contains("already exists") =>
+                Left(refused("create index", message))
+              case _ => Right(dimension)
+            }
+      }
 
   private def createIndexCommand(dimension: Int, sortable: Boolean): Result[RedisReply] =
     connection.execute(command("FT.CREATE", createIndex(config, dimension, sortable).map(s => s: Arg)*))

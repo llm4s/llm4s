@@ -1,6 +1,14 @@
 package org.llm4s.vectorstore.elasticsearch
 
-import org.llm4s.error.{ AuthenticationError, LLMError, ProcessingError, RateLimitError, ServiceError, ValidationError }
+import org.llm4s.error.{
+  AuthenticationError,
+  ConfigurationError,
+  LLMError,
+  ProcessingError,
+  RateLimitError,
+  ServiceError,
+  ValidationError
+}
 import org.llm4s.http.{ HttpResponse, Llm4sHttpClient }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
@@ -71,8 +79,13 @@ final private[vectorstore] class SearchIndexStore(
 
   private val product = backend.product
 
-  /** Set once the index is known to exist; `clear()` resets it. */
-  @volatile private var indexReady = false
+  /**
+   * Set once `GET /<index>` has shown the index has the current metadata layout, so a filtered read need not ask
+   * again; `clear()` resets it. Whether the index exists is never cached: another process may delete it (its own
+   * `clear()`), and a `_bulk` write to a missing index would create one with dynamic mappings and no vector field
+   * (#3025), so every write asks.
+   */
+  @volatile private var layoutChecked = false
 
   // ============================================================
   // Writes
@@ -87,12 +100,14 @@ final private[vectorstore] class SearchIndexStore(
       for {
         dimension <- checkDimensions(records)
         _         <- ensureIndex(dimension)
-        body = records.map { r =>
-          val action = ujson.Obj("index" -> ujson.Obj("_id" -> r.id))
-          val doc    = document(r.id, r.embedding, r.content, r.metadata, SearchIndexStore.nextSeq())
-          s"${ujson.write(action)}\n${ujson.write(doc)}\n"
-        }.mkString
-        _ <- bulk("upsert", body, tolerateNotFound = false)
+        bodies = records.grouped(SearchIndexStore.UpsertChunk).map { chunk =>
+          chunk.map { r =>
+            val action = ujson.Obj("index" -> ujson.Obj("_id" -> r.id))
+            val doc    = document(r.id, r.embedding, r.content, r.metadata, SearchIndexStore.nextSeq())
+            s"${ujson.write(action)}\n${ujson.write(doc)}\n"
+          }.mkString
+        }
+        _ <- bulkAll("upsert", bodies, tolerateNotFound = false)
       } yield ()
 
   override def delete(id: String): Result[Unit] =
@@ -104,19 +119,21 @@ final private[vectorstore] class SearchIndexStore(
       indexExists().flatMap {
         case false => Right(())
         case true =>
-          val body = ids.map(id => s"${ujson.write(ujson.Obj("delete" -> ujson.Obj("_id" -> id)))}\n").mkString
-          bulk("delete", body, tolerateNotFound = true)
+          val bodies = ids.grouped(SearchIndexStore.IdChunk).map { chunk =>
+            chunk.map(id => s"${ujson.write(ujson.Obj("delete" -> ujson.Obj("_id" -> id)))}\n").mkString
+          }
+          bulkAll("delete", bodies, tolerateNotFound = true)
       }
 
   override def deleteByPrefix(prefix: String): Result[Long] =
     deleteByQuery("delete by prefix", idPrefixQuery(prefix))
 
   override def deleteByFilter(filter: MetadataFilter): Result[Long] =
-    deleteByQuery("delete by filter", filterQuery(filter))
+    checkLayout(Some(filter)).flatMap(_ => deleteByQuery("delete by filter", filterQuery(filter)))
 
   override def clear(): Result[Unit] =
     httpClient.delete(indexUrl, headers = authHeaders, timeout = backend.timeout).flatMap { response =>
-      indexReady = false
+      layoutChecked = false
       if (response.statusCode == 404 || isSuccess(response)) Right(())
       else Left(failure("clear", response))
     }
@@ -134,19 +151,21 @@ final private[vectorstore] class SearchIndexStore(
     else if (topK > backend.maxTopK)
       Left(ValidationError("topK", s"must be at most ${backend.maxTopK} for an $product kNN search"))
     else
-      postOptional("search", s"$indexUrl/_search", backend.searchBody(queryVector, topK, filter)).flatMap {
-        case None => Right(Seq.empty)
-        case Some(json) =>
-          parse("search") {
-            hits(json).map { hit =>
-              val raw = hit.obj.get("_score").collect { case ujson.Num(n) => n }
-              ScoredRecord(
-                toRecord(hit),
-                raw.fold(0.0)(r => org.llm4s.vectorstore.VectorScores.clamp(backend.score(r)))
-              )
+      checkLayout(filter)
+        .flatMap(_ => postOptional("search", s"$indexUrl/_search", backend.searchBody(queryVector, topK, filter)))
+        .flatMap {
+          case None => Right(Seq.empty)
+          case Some(json) =>
+            parse("search") {
+              hits(json).map { hit =>
+                val raw = hit.obj.get("_score").collect { case ujson.Num(n) => n }
+                ScoredRecord(
+                  toRecord(hit),
+                  raw.fold(0.0)(r => org.llm4s.vectorstore.VectorScores.clamp(backend.score(r)))
+                )
+              }
             }
-          }
-      }
+        }
 
   override def get(id: String): Result[Option[VectorRecord]] =
     httpClient
@@ -160,27 +179,32 @@ final private[vectorstore] class SearchIndexStore(
       }
 
   override def getBatch(ids: Seq[String]): Result[Seq[VectorRecord]] =
-    if (ids.isEmpty) Right(Seq.empty)
-    else
-      postOptional("get batch", s"$indexUrl/_mget", ujson.Obj("ids" -> ujson.Arr.from(ids.map(ujson.Str(_))))).flatMap {
-        case None => Right(Seq.empty)
-        case Some(json) =>
-          parse("get batch") {
-            json("docs").arr.toSeq.filter(_.obj.get("found").contains(ujson.Bool(true))).map(toRecord)
+    ids.grouped(SearchIndexStore.IdChunk).foldLeft[Result[Vector[VectorRecord]]](Right(Vector.empty)) { (acc, chunk) =>
+      acc.flatMap { found =>
+        postOptional("get batch", s"$indexUrl/_mget", ujson.Obj("ids" -> ujson.Arr.from(chunk.map(ujson.Str(_)))))
+          .flatMap {
+            case None => Right(found)
+            case Some(json) =>
+              parse("get batch") {
+                found ++ json("docs").arr.toSeq.filter(_.obj.get("found").contains(ujson.Bool(true))).map(toRecord)
+              }
           }
       }
+    }
 
   override def count(filter: Option[MetadataFilter]): Result[Long] =
-    countMatching(query(filter))
+    checkLayout(filter).flatMap(_ => countMatching(query(filter)))
 
   override def list(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] =
     if (offset < 0) Left(ValidationError("offset", s"must not be negative, got $offset"))
     else if (limit <= 0) Right(Seq.empty)
     else
-      postOptional("list", s"$indexUrl/_search", listPage(limit, offset, filter)).flatMap {
-        case None       => Right(Seq.empty)
-        case Some(json) => parse("list")(hits(json).map(toRecord))
-      }
+      checkLayout(filter)
+        .flatMap(_ => postOptional("list", s"$indexUrl/_search", listPage(limit, offset, filter)))
+        .flatMap {
+          case None       => Right(Seq.empty)
+          case Some(json) => parse("list")(hits(json).map(toRecord))
+        }
 
   override def stats(): Result[VectorStoreStats] =
     indexExists().flatMap {
@@ -211,16 +235,30 @@ final private[vectorstore] class SearchIndexStore(
     }
   }
 
+  /**
+   * Whether the index exists, asked of the cluster every time (see `layoutChecked`). An index whose mapping is the
+   * pre-#3167 layout is refused with a [[org.llm4s.error.ConfigurationError]].
+   */
   private def indexExists(): Result[Boolean] =
-    if (indexReady) Right(true)
-    else
-      httpClient.get(indexUrl, headers = authHeaders, timeout = backend.timeout).flatMap { response =>
-        if (response.statusCode == 404) Right(false)
-        else if (isSuccess(response)) {
-          indexReady = true
+    httpClient.get(indexUrl, headers = authHeaders, timeout = backend.timeout).flatMap { response =>
+      if (response.statusCode == 404) Right(false)
+      else if (!isSuccess(response)) Left(failure("check index", response))
+      else {
+        val legacy = Try(ujson.read(response.body)).toOption
+          .flatMap(_.objOpt)
+          .exists(_.values.exists(idx => idx.objOpt.flatMap(_.get("mappings")).exists(isLegacyMapping)))
+        if (legacy) Left(ConfigurationError(legacyLayoutMessage(product, backend.index)))
+        else {
+          layoutChecked = true
           Right(true)
-        } else Left(failure("check index", response))
+        }
       }
+    }
+
+  /** Before a filtered read: refuses a pre-#3167 index, whose metadata fields no filter can match. */
+  private def checkLayout(filter: Option[MetadataFilter]): Result[Unit] =
+    if (filter.isEmpty || layoutChecked) Right(())
+    else indexExists().map(_ => ())
 
   private def ensureIndex(dimension: Int): Result[Unit] =
     indexExists().flatMap {
@@ -231,10 +269,8 @@ final private[vectorstore] class SearchIndexStore(
           .put(indexUrl, headers = jsonHeaders, body = body, timeout = backend.timeout)
           .flatMap { response =>
             // Another writer may have created it between the check and this request: that is the same outcome.
-            if (isSuccess(response) || response.body.contains("resource_already_exists_exception")) {
-              indexReady = true
-              Right(())
-            } else Left(failure("create index", response))
+            if (isSuccess(response) || response.body.contains("resource_already_exists_exception")) Right(())
+            else Left(failure("create index", response))
           }
     }
 
@@ -265,8 +301,44 @@ final private[vectorstore] class SearchIndexStore(
   // Requests
   // ============================================================
 
-  private def bulk(operation: String, body: String, tolerateNotFound: Boolean): Result[Unit] = {
-    val url = s"$indexUrl/_bulk${refreshParam("wait_for")}"
+  /**
+   * Sends `bodies` as one `_bulk` request each, in order, stopping at the first failure. Chunks keep a request well
+   * under the servers' default limit (`http.max_content_length`, 100 MB) for embeddings of a few thousand dimensions
+   * (#3025).
+   *
+   * With `refreshOnWrite`, a single request waits for a refresh (`refresh=wait_for`), as before. Several requests send
+   * no refresh parameter and are followed by one `POST /<index>/_refresh`: a `_bulk` refresh covers only the shards
+   * that request touched, so waiting on the last chunk alone could leave a shard written only by an earlier chunk
+   * unrefreshed, and an immediate read would miss its records.
+   */
+  private def bulkAll(operation: String, bodies: Iterator[String], tolerateNotFound: Boolean): Result[Unit] = {
+    val first = if (bodies.hasNext) Some(bodies.next()) else None
+    first match {
+      case None                          => Right(())
+      case Some(only) if !bodies.hasNext => bulk(operation, only, tolerateNotFound, refresh = refreshParam("wait_for"))
+      case Some(head) =>
+        @annotation.tailrec
+        def loop(body: String): Result[Unit] =
+          bulk(operation, body, tolerateNotFound, refresh = "") match {
+            case Right(_) if bodies.hasNext => loop(bodies.next())
+            case Right(_)                   => refreshIndex(operation)
+            case left @ Left(_)             => left
+          }
+        loop(head)
+    }
+  }
+
+  /** `POST /<index>/_refresh`, when `refreshOnWrite` is set: every shard's writes become visible. */
+  private def refreshIndex(operation: String): Result[Unit] =
+    if (!backend.refreshOnWrite) Right(())
+    else
+      httpClient
+        .post(s"$indexUrl/_refresh", headers = jsonHeaders, body = "", timeout = backend.timeout)
+        .flatMap(json(s"$operation refresh", _))
+        .map(_ => ())
+
+  private def bulk(operation: String, body: String, tolerateNotFound: Boolean, refresh: String): Result[Unit] = {
+    val url = s"$indexUrl/_bulk$refresh"
     httpClient
       .post(
         url,
@@ -416,6 +488,12 @@ final private[vectorstore] class SearchIndexStore(
 private[vectorstore] object SearchIndexStore {
 
   private val seqs = new AtomicLong(0L)
+
+  /** The most records one `_bulk` upsert request carries: 500 vectors of 1,536 dimensions are about 8 MB. */
+  val UpsertChunk: Int = 500
+
+  /** The most ids one `_mget` or `_bulk` delete request carries. */
+  val IdChunk: Int = 1000
 
   /** A sequence number that increases on every call and roughly tracks the clock across processes. */
   def nextSeq(): Long =

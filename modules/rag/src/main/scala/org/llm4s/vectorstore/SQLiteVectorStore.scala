@@ -295,7 +295,7 @@ final class SQLiteVectorStore private (
   override def list(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] = locked {
     Try {
       val (whereClause, params) = filter.map(filterToSql).getOrElse(("1=1", Seq.empty))
-      val sql                   = s"SELECT * FROM vectors WHERE $whereClause ORDER BY created_at DESC LIMIT ? OFFSET ?"
+      val sql = s"SELECT * FROM vectors WHERE $whereClause ORDER BY created_at, rowid LIMIT ? OFFSET ?"
 
       Using.resource(connection.prepareStatement(sql)) { stmt =>
         params.zipWithIndex.foreach { case (param, idx) =>

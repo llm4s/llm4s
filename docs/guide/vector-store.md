@@ -141,7 +141,14 @@ over the rows of its query's dimension only. A rebuild builds the new index befo
 sets `hnsw.ef_search` to at least `topK` (pgvector's default, 40, would cap an indexed search at 40 rows).
 
 Every store scores a search hit `(1 + cos) / 2`: identical vectors 1, orthogonal 0.5, opposite 0. A zero vector has
-no direction and scores 0.
+no direction and scores 0. On Elasticsearch's default quantised index an opposite vector scores 0.5 (see
+[Elasticsearch](#elasticsearch)).
+
+Every store's `list` returns records in insertion order, oldest first (a record written again counts from its latest
+write), and pages that together hold every record once. `getBatch` and `deleteBatch` take any number of ids, and
+`upsertBatch` any number of records: pgvector binds the ids as one array, and the HTTP stores send a large batch in
+chunks (500 records, or 1,000 ids, per request). A permission index (`PgSearchIndex`) on a pgvector table builds the
+same HNSW indexes with its own `createHnswIndex()`.
 
 **Setup:** Requires PostgreSQL with pgvector extension:
 ```sql
@@ -233,6 +240,11 @@ val cloudStore = VectorStoreFactory.qdrantCloud(
 store.close()
 ```
 
+Metadata is one payload field per key (`meta_<key>`), and filters quote the key, so a key holding `.` is one key, not
+a nested path. Qdrant's path syntax cannot quote a key holding `"` or `\`: a filter on such a key is refused with a
+`ValidationError`. `list` scrolls by a write sequence (`llm4s_seq`) that a collection the store creates indexes; a
+collection created before that index existed is listed in point-id order.
+
 ### Elasticsearch
 
 `ElasticsearchVectorStore` keeps the vectors in one index of an Elasticsearch cluster, through the REST API and
@@ -288,25 +300,34 @@ val store = for {
 How it maps onto Elasticsearch:
 
 - **Index**: created on the first upsert when it does not exist, with a `dense_vector` field (`embedding`, indexed
-  for kNN with the configured similarity and size), `content` as `text`, `id` as `keyword`, and every metadata value
-  as a `keyword` under `metadata` (a dynamic template). `clear()` deletes the index; the next upsert creates it again.
-  Reads of an index that does not exist yet answer as an empty store.
-- **Writes**: `upsert` and `upsertBatch` are one `_bulk` request, and the document `_id` is the record ID, so an
-  upsert replaces. A record whose size differs from the configured `dimensions` is refused before anything is sent;
-  a record Elasticsearch rejects is reported with its ID and reason. `deleteByPrefix` and `deleteByFilter` are
-  `_delete_by_query` and return the number deleted.
+  for kNN with the configured similarity and size), `content` as `text`, `id` as `keyword`, and `metadata` kept in
+  `_source` as written but not indexed, beside two `keyword` arrays the filters use: `metadata_keys` and
+  `metadata_entries` (each entry the key's length, `:`, the key and the value). So no metadata key is a field path,
+  and a key may hold `.`. `clear()` deletes the index; the next upsert creates it again. Whether the index exists is
+  asked on every write, so an index another process deleted is created again with the right mapping. Reads of an
+  index that does not exist yet answer as an empty store. An index an earlier release created mapped metadata keys as
+  fields: the store refuses it on a write or a filtered read, and it must be
+  [reindexed](../reference/migration#vector-stores-agree-on-dotted-keys-list-order-and-large-batches-3167-3351-3025).
+- **Writes**: `upsertBatch` sends `_bulk` requests of 500 records (`deleteBatch` and `getBatch` 1,000 ids), only
+  the last waiting for a refresh, and the document `_id` is the record ID, so an upsert replaces. A failed request
+  fails the call and leaves the ones before it written. A record whose size differs from the configured `dimensions`
+  is refused before anything is sent; a record Elasticsearch rejects is reported with its ID and reason.
+  `deleteByPrefix` and `deleteByFilter` are `_delete_by_query` and return the number deleted.
 - **Search**: an approximate kNN search with the metadata filter inside the `knn` clause, so `topK` results come back
   when that many records match. Elasticsearch's `_score` is clamped to `[0, 1]`: it already lies there for `cosine`
-  and `l2_norm` (and for `dot_product` over unit vectors), while `max_inner_product` can score above 1.
-- **Filters**: `Equals` is a `term` query, `In` a `terms` query, `HasKey` an `exists` query, `Contains` a `wildcard`
-  query (`*substring*`, matched literally), and `And`, `Or` and `Not` are `bool` queries.
+  and `l2_norm` (and for `dot_product` over unit vectors), while `max_inner_product` can score above 1. The store
+  leaves `index_options` to Elasticsearch, whose default since 8.14, `int8_hnsw`, quantises vectors: a vector pointing
+  away from the query (cosine below 0) then scores 0.5, as an orthogonal one does, rather than down to 0. Hits with a
+  non-negative cosine score and rank as on the other stores.
+- **Filters**: `Equals` and `In` are `term` and `terms` queries on `metadata_entries`, `HasKey` a `term` query on
+  `metadata_keys`, `Contains` a `wildcard` query behind the literal key (the substring matched literally), and
+  `And`, `Or` and `Not` are `bool` queries.
 - **Errors**: a 401 or 403 is an `AuthenticationError`, a 429 a `RateLimitError`, any other failing status a
   `ServiceError` with the status and the redacted body; configured credentials are masked wherever a body echoes them.
 
 Limits to know: `list` pages with `from` and `size`, so `offset + limit` cannot exceed the index's
-`max_result_window` (10,000 by default); `Contains` is a leading-wildcard query, which a cluster with
-`search.allow_expensive_queries: false` refuses; a metadata key containing a dot is mapped as a nested object path,
-so keys `a` and `a.b` cannot both be used. The base URL must be `https` when credentials are configured, unless the
+`max_result_window` (10,000 by default); `Contains` is a `wildcard` query, which a cluster with
+`search.allow_expensive_queries: false` refuses. The base URL must be `https` when credentials are configured, unless the
 host is loopback. `ElasticsearchVectorStoreSpec` in `modules/it` (`@Docker` tier, `ELASTICSEARCH_TEST_URL`) runs every
 operation against a real cluster.
 

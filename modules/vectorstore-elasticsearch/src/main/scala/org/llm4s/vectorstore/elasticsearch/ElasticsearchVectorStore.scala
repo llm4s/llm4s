@@ -14,8 +14,16 @@ import scala.concurrent.duration.FiniteDuration
  * [[ElasticsearchConfig#dimensions]] (or to the first record) and indexed for kNN with the configured
  * [[ElasticsearchSimilarity]]. Writes go through `_bulk`; `search` is an approximate kNN search whose metadata filter
  * is applied inside the kNN (so `topK` results come back when that many match); the other reads are plain queries.
- * Each [[org.llm4s.vectorstore.MetadataFilter]] becomes a query DSL clause: `Equals` a `term`, `In` a `terms`,
- * `HasKey` an `exists`, `Contains` a `wildcard` (`*substring*`), and `And`, `Or` and `Not` a `bool` query.
+ * Metadata is kept in `_source` as written and filtered through two `keyword` arrays, so a key may hold any character,
+ * `.` included (see [[ElasticsearchQueries]]). Each [[org.llm4s.vectorstore.MetadataFilter]] becomes a query DSL
+ * clause: `Equals` a `term`, `In` a `terms`, `HasKey` a `term` on the keys, `Contains` a `wildcard`, and `And`, `Or`
+ * and `Not` a `bool` query. An index created before #3167 indexed keys as field paths; the store refuses it with a
+ * [[org.llm4s.error.ConfigurationError]] on a write or a filtered read, and it must be reindexed.
+ *
+ * A batch goes in chunks: 500 records per `_bulk` upsert, 1,000 ids per `_mget` or `_bulk` delete. A failed chunk
+ * fails the call, leaving the chunks before it written. Whether the index exists is asked on every write, so a store
+ * whose index another process deleted creates it again rather than letting `_bulk` create one without a vector field.
+ * Scores: see [[ElasticsearchSimilarity]], for why an opposite vector scores `0.5` on a default index.
  *
  * Reads of an index that does not exist yet answer as an empty store, and `clear()` deletes the index, which the next
  * upsert creates again. Every operation returns a `Result`: a transport failure is the client's
@@ -24,7 +32,7 @@ import scala.concurrent.duration.FiniteDuration
  * [[org.llm4s.error.ServiceError]] carrying the status and the (redacted) body.
  *
  * `list` pages with `from` and `size`, so `offset + limit` may not exceed the index's `max_result_window`
- * (10,000 by default). `Contains` is a leading-wildcard query, refused by a cluster that sets
+ * (10,000 by default). `Contains` is a `wildcard` query, refused by a cluster that sets
  * `search.allow_expensive_queries: false`.
  */
 final class ElasticsearchVectorStore private (

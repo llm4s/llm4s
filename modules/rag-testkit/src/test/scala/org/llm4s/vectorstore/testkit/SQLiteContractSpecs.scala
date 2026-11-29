@@ -10,9 +10,7 @@ import scala.util.Using
 /** The issues the SQLite stores' known failures are tracked in, shared by the in-memory and file-backed specs. */
 private object SQLiteKnownFailures {
 
-  val vectorStore: Map[String, String] = Map(
-    "list returns records in insertion order" -> "llm4s/llm4s#3025: list is newest first"
-  )
+  val vectorStore: Map[String, String] = Map.empty
 
   val keywordIndex: Map[String, String] = Map(
     "unsegmented text is found by a word inside it" ->

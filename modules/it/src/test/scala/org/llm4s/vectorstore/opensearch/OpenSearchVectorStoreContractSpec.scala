@@ -11,7 +11,7 @@ import scala.util.Try
 
 /**
  * `OpenSearchVectorStore` (Lucene engine, cosine space) against a real OpenSearch passes [[VectorStoreContract]]
- * (#3000), but for the known failures below. Every case has an index of its own, removed by `clear()` afterwards.
+ * (#3000). Every case has an index of its own, removed by `clear()` afterwards.
  *
  * To run (see `OpenSearchVectorStoreSpec` for the container):
  * {{{
@@ -41,11 +41,4 @@ class OpenSearchVectorStoreContractSpec extends AnyFunSuite with VectorStoreCont
     Try(store.clear())
     store.close()
   }
-
-  override protected def knownFailures: Map[String, String] = Map(
-    "filters select by keys holding a dot, a space or a colon" ->
-      "llm4s/llm4s#3167: a key with '.' maps metadata as an object, and a plain key beside it is refused",
-    "upsertBatch takes a batch larger than one request" ->
-      "llm4s/llm4s#3025: the whole batch goes in one _bulk request (HTTP 413)"
-  )
 }

@@ -1,7 +1,7 @@
 package org.llm4s.vectorstore
 
 import org.llm4s.types.Result
-import org.llm4s.error.ProcessingError
+import org.llm4s.error.{ ProcessingError, ValidationError }
 import org.llm4s.http.Llm4sHttpClient
 
 import java.nio.ByteBuffer
@@ -28,6 +28,17 @@ import org.llm4s.security.Secret
  * Requirements:
  * - Qdrant server running (docker or cloud)
  * - REST API enabled (default port 6333)
+ *
+ * Metadata is stored as one payload field per key, `meta_<key>`, and a filter addresses it as a quoted path
+ * (`"meta_a.b"`), so a key holding `.`, a space, `:` or `[` matches as written rather than as a nested path (#3167).
+ * Qdrant's path syntax has no escape for `"` or `\` inside a quoted key, so a filter on a key holding either is
+ * refused with a [[org.llm4s.error.ValidationError]]; such keys are still stored and read back.
+ *
+ * `list` returns records in insertion order: each write stores a sequence number under `llm4s_seq`, which a collection
+ * this store creates indexes, and `list` scrolls by it. A collection created before #3025 has no such index; there
+ * `list` falls back to Qdrant's point-id order. Batches go in chunks: 500 points per upsert, 1,000 ids per get or
+ * delete, so 5,000 vectors of 1,536 dimensions stay under Qdrant's 32 MB request limit; a failed chunk fails the call,
+ * leaving the chunks before it written.
  *
  * @param baseUrl Base URL for Qdrant API (e.g., "http://localhost:6333")
  * @param collectionName Name of the collection to use
@@ -105,10 +116,22 @@ final class QdrantVectorStore private (
           "distance" -> "Cosine"
         )
       )
-      httpPut(collectionsUrl, body)
+      // the integer index on the write sequence is what lets `list` scroll in insertion order (#3025)
+      httpPut(collectionsUrl, body).flatMap(_ =>
+        httpPut(
+          s"$collectionsUrl/index?wait=true",
+          ujson.Obj("field_name" -> QdrantVectorStore.SeqKey, "field_schema" -> "integer")
+        )
+      )
     }.toEither.left
       .map(e => ProcessingError("qdrant-store", s"Failed to create collection: ${Redaction.scrubKnown(e.getMessage)}"))
       .flatMap(identity)
+
+  /** Runs `f` over `items` in chunks of `size`, in order, stopping at the first failure. */
+  private def inChunks[A, B](items: Seq[A], size: Int)(f: Seq[A] => Result[Seq[B]]): Result[Seq[B]] =
+    items.grouped(size).foldLeft[Result[Vector[B]]](Right(Vector.empty)) { (acc, chunk) =>
+      acc.flatMap(done => f(chunk).map(done ++ _))
+    }
 
   override def upsert(record: VectorRecord): Result[Unit] =
     upsertBatch(Seq(record))
@@ -124,20 +147,22 @@ final class QdrantVectorStore private (
         else Right(())
 
       ensureResult.flatMap { _ =>
-        Try {
-          val points = ujson.Arr(records.map { record =>
-            ujson.Obj(
-              "id"      -> pointId(record.id),
-              "vector"  -> ujson.Arr(record.embedding.toIndexedSeq.map(f => ujson.Num(f.toDouble)): _*),
-              "payload" -> recordToPayload(record)
-            )
-          }: _*)
+        inChunks(records, QdrantVectorStore.UpsertChunk) { chunk =>
+          Try {
+            val points = ujson.Arr(chunk.map { record =>
+              ujson.Obj(
+                "id"      -> pointId(record.id),
+                "vector"  -> ujson.Arr(record.embedding.toIndexedSeq.map(f => ujson.Num(f.toDouble)): _*),
+                "payload" -> recordToPayload(record)
+              )
+            }: _*)
 
-          val body = ujson.Obj("points" -> points)
-          httpPut(s"$pointsUrl?wait=true", body)
-        }.toEither.left
-          .map(e => ProcessingError("qdrant-store", s"Failed to upsert: ${Redaction.scrubKnown(e.getMessage)}"))
-          .flatMap(identity)
+            val body = ujson.Obj("points" -> points)
+            httpPut(s"$pointsUrl?wait=true", body).map(_ => Seq.empty[Unit])
+          }.toEither.left
+            .map(e => ProcessingError("qdrant-store", s"Failed to upsert: ${Redaction.scrubKnown(e.getMessage)}"))
+            .flatMap(identity)
+        }.map(_ => ())
       }
     }
 
@@ -146,38 +171,40 @@ final class QdrantVectorStore private (
     topK: Int,
     filter: Option[MetadataFilter]
   ): Result[Seq[ScoredRecord]] =
-    Try {
-      val body = ujson.Obj(
-        "vector"       -> ujson.Arr(queryVector.toIndexedSeq.map(f => ujson.Num(f.toDouble)): _*),
-        "limit"        -> topK,
-        "with_payload" -> true,
-        "with_vector"  -> true
-      )
+    checkFilter(filter).flatMap(_ =>
+      Try {
+        val body = ujson.Obj(
+          "vector"       -> ujson.Arr(queryVector.toIndexedSeq.map(f => ujson.Num(f.toDouble)): _*),
+          "limit"        -> topK,
+          "with_payload" -> true,
+          "with_vector"  -> true
+        )
 
-      filter.foreach(f => body("filter") = filterToQdrant(f))
+        filter.foreach(f => body("filter") = filterToQdrant(f))
 
-      httpPostOptional(s"$pointsUrl/search", body).map { responseOpt =>
-        val results = responseOpt.map(_("result").arr).getOrElse(ujson.Arr().arr)
-        results.map { point =>
-          val id       = recordId(point)
-          val score    = point("score").num
-          val vector   = point("vector").arr.map(_.num.toFloat).toArray
-          val payload  = point("payload").obj
-          val content  = payload.get("content").flatMap(v => if (v.isNull) None else Some(v.str))
-          val metadata = payloadToMetadata(payload)
+        httpPostOptional(s"$pointsUrl/search", body).map { responseOpt =>
+          val results = responseOpt.map(_("result").arr).getOrElse(ujson.Arr().arr)
+          results.map { point =>
+            val id       = recordId(point)
+            val score    = point("score").num
+            val vector   = point("vector").arr.map(_.num.toFloat).toArray
+            val payload  = point("payload").obj
+            val content  = payload.get("content").flatMap(v => if (v.isNull) None else Some(v.str))
+            val metadata = payloadToMetadata(payload)
 
-          // Qdrant's cosine score is in [-1, 1]: mapped to [0, 1] as every store maps it (#3006)
-          val normalizedScore = VectorScores.fromCosine(score)
+            // Qdrant's cosine score is in [-1, 1]: mapped to [0, 1] as every store maps it (#3006)
+            val normalizedScore = VectorScores.fromCosine(score)
 
-          ScoredRecord(
-            VectorRecord(id, vector, content, metadata),
-            normalizedScore
-          )
-        }.toSeq
-      }
-    }.toEither.left
-      .map(e => ProcessingError("qdrant-store", s"Search failed: ${Redaction.scrubKnown(e.getMessage)}"))
-      .flatMap(identity)
+            ScoredRecord(
+              VectorRecord(id, vector, content, metadata),
+              normalizedScore
+            )
+          }.toSeq
+        }
+      }.toEither.left
+        .map(e => ProcessingError("qdrant-store", s"Search failed: ${Redaction.scrubKnown(e.getMessage)}"))
+        .flatMap(identity)
+    )
 
   override def get(id: String): Result[Option[VectorRecord]] =
     Try {
@@ -189,11 +216,10 @@ final class QdrantVectorStore private (
       .flatMap(identity)
 
   override def getBatch(ids: Seq[String]): Result[Seq[VectorRecord]] =
-    if (ids.isEmpty) Right(Seq.empty)
-    else
+    inChunks(ids, QdrantVectorStore.IdChunk) { chunk =>
       Try {
         val body = ujson.Obj(
-          "ids"          -> ujson.Arr(ids.map(id => ujson.Str(pointId(id))): _*),
+          "ids"          -> ujson.Arr(chunk.map(id => ujson.Str(pointId(id))): _*),
           "with_payload" -> true,
           "with_vector"  -> true
         )
@@ -204,22 +230,23 @@ final class QdrantVectorStore private (
       }.toEither.left
         .map(e => ProcessingError("qdrant-store", s"Failed to get batch: ${Redaction.scrubKnown(e.getMessage)}"))
         .flatMap(identity)
+    }
 
   override def delete(id: String): Result[Unit] =
     deleteBatch(Seq(id))
 
   override def deleteBatch(ids: Seq[String]): Result[Unit] =
-    if (ids.isEmpty) Right(())
-    else
+    inChunks(ids, QdrantVectorStore.IdChunk) { chunk =>
       Try {
         val body = ujson.Obj(
-          "points" -> ujson.Arr(ids.map(id => ujson.Str(pointId(id))): _*)
+          "points" -> ujson.Arr(chunk.map(id => ujson.Str(pointId(id))): _*)
         )
         // no collection: nothing to delete (#3004)
-        httpPostOptional(s"$pointsUrl/delete?wait=true", body).map(_ => ())
+        httpPostOptional(s"$pointsUrl/delete?wait=true", body).map(_ => Seq.empty[Unit])
       }.toEither.left
         .map(e => ProcessingError("qdrant-store", s"Failed to delete: ${Redaction.scrubKnown(e.getMessage)}"))
         .flatMap(identity)
+    }.map(_ => ())
 
   override def deleteByPrefix(prefix: String): Result[Long] =
     // Qdrant has no prefix match on a payload value without a text index: the points are scrolled, reading only the
@@ -279,6 +306,9 @@ final class QdrantVectorStore private (
   }
 
   override def deleteByFilter(filter: MetadataFilter): Result[Long] =
+    checkFilter(Some(filter)).flatMap(_ => deleteMatching(filter))
+
+  private def deleteMatching(filter: MetadataFilter): Result[Long] =
     Try {
       // the count first: a failed count fails the call rather than reporting 0 deleted (#3004); a missing
       // collection counts 0 and has nothing to delete
@@ -293,6 +323,9 @@ final class QdrantVectorStore private (
       .flatMap(identity)
 
   override def count(filter: Option[MetadataFilter]): Result[Long] =
+    checkFilter(filter).flatMap(_ => countMatching(filter))
+
+  private def countMatching(filter: Option[MetadataFilter]): Result[Long] =
     Try {
       val body = ujson.Obj("exact" -> true)
       filter.foreach(f => body("filter") = filterToQdrant(f))
@@ -304,27 +337,88 @@ final class QdrantVectorStore private (
       .flatMap(identity)
 
   override def list(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] =
-    // Qdrant's scroll offset is a point id, not a row count: the pages are followed by `next_page_offset`, the first
-    // `offset` records skipped (#3004). Records come in point-id order.
     if (limit <= 0) Right(Seq.empty)
     else
-      Try {
-        val pageSize = math.min(math.max(limit, 64), 1024)
-        @annotation.tailrec
-        def loop(next: Option[ujson.Value], skip: Int, taken: Vector[VectorRecord]): Result[Seq[VectorRecord]] =
-          scrollPage(next, pageSize, ujson.True, withVector = true, filter) match {
-            case Left(error) => Left(error)
-            case Right(None) => Right(taken)
-            case Right(Some((points, following))) =>
-              val (skipped, rest) = (math.min(skip, points.size), points.drop(skip))
-              val collected       = taken ++ rest.take(limit - taken.size).map(pointToRecord)
-              if (collected.size >= limit || following.isEmpty) Right(collected)
-              else loop(following, skip - skipped, collected)
-          }
-        loop(None, math.max(0, offset), Vector.empty)
-      }.toEither.left
-        .map(e => ProcessingError("qdrant-store", s"Failed to list: ${Redaction.scrubKnown(e.getMessage)}"))
-        .flatMap(identity)
+      checkFilter(filter).flatMap(_ => httpGetOptional(collectionsUrl)).flatMap {
+        case None => Right(Seq.empty)
+        case Some(info) =>
+          val ordered = Try(info("result")("payload_schema").obj.contains(QdrantVectorStore.SeqKey)).getOrElse(false)
+          if (ordered) listInWriteOrder(limit, math.max(0, offset), filter)
+          else listInPointIdOrder(limit, offset, filter)
+      }
+
+  /**
+   * One page of `list` in insertion order: the points scrolled by `llm4s_seq`, ascending, the first `offset` skipped.
+   * A scroll ordered by a payload field has no `next_page_offset`, so each page starts from the last page's last
+   * sequence number (inclusive), and the points already read at that number are dropped (#3025).
+   */
+  private def listInWriteOrder(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] =
+    Try {
+      val pageSize = math.min(math.max(limit + offset, 64), 1024)
+      def seqOf(point: ujson.Value): Option[Long] =
+        point.obj.get("payload").flatMap(_.objOpt).flatMap(_.get(QdrantVectorStore.SeqKey)).collect {
+          case ujson.Num(n) => n.toLong
+        }
+      @annotation.tailrec
+      def loop(
+        start: Option[Long],
+        readAtStart: Set[String],
+        skip: Int,
+        taken: Vector[VectorRecord]
+      ): Result[Seq[VectorRecord]] = {
+        val orderBy = ujson.Obj("key" -> QdrantVectorStore.SeqKey, "direction" -> "asc")
+        start.foreach(s => orderBy("start_from") = ujson.Num(s.toDouble))
+        val body = ujson.Obj("limit" -> pageSize, "with_payload" -> true, "with_vector" -> true, "order_by" -> orderBy)
+        filter.foreach(f => body("filter") = filterToQdrant(f))
+        httpPostOptional(s"$pointsUrl/scroll", body) match {
+          case Left(error) => Left(error)
+          case Right(None) => Right(taken)
+          case Right(Some(response)) =>
+            val points    = response("result")("points").arr.toSeq
+            val fresh     = points.filterNot(p => readAtStart.contains(pointIdString(p("id"))))
+            val rest      = fresh.drop(skip)
+            val collected = taken ++ rest.take(limit - taken.size).map(pointToRecord)
+            val last      = points.lastOption.flatMap(seqOf)
+            if (collected.size >= limit || points.size < pageSize || last.isEmpty) Right(collected)
+            else if (fresh.isEmpty)
+              Left(
+                ProcessingError("qdrant-store", s"Failed to list: more than $pageSize points share one write sequence")
+              )
+            else {
+              val atLast = points.filter(p => seqOf(p) == last).map(p => pointIdString(p("id"))).toSet
+              val read   = if (last == start) readAtStart ++ atLast else atLast
+              loop(last, read, skip - (fresh.size - rest.size), collected)
+            }
+        }
+      }
+      loop(None, Set.empty, offset, Vector.empty)
+    }.toEither.left
+      .map(e => ProcessingError("qdrant-store", s"Failed to list: ${Redaction.scrubKnown(e.getMessage)}"))
+      .flatMap(identity)
+
+  /**
+   * One page of `list` for a collection without the `llm4s_seq` index: in point-id order. Qdrant's scroll offset is a
+   * point id, not a row count, so the pages are followed by `next_page_offset`, the first `offset` records skipped
+   * (#3004).
+   */
+  private def listInPointIdOrder(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] =
+    Try {
+      val pageSize = math.min(math.max(limit, 64), 1024)
+      @annotation.tailrec
+      def loop(next: Option[ujson.Value], skip: Int, taken: Vector[VectorRecord]): Result[Seq[VectorRecord]] =
+        scrollPage(next, pageSize, ujson.True, withVector = true, filter) match {
+          case Left(error) => Left(error)
+          case Right(None) => Right(taken)
+          case Right(Some((points, following))) =>
+            val (skipped, rest) = (math.min(skip, points.size), points.drop(skip))
+            val collected       = taken ++ rest.take(limit - taken.size).map(pointToRecord)
+            if (collected.size >= limit || following.isEmpty) Right(collected)
+            else loop(following, skip - skipped, collected)
+        }
+      loop(None, math.max(0, offset), Vector.empty)
+    }.toEither.left
+      .map(e => ProcessingError("qdrant-store", s"Failed to list: ${Redaction.scrubKnown(e.getMessage)}"))
+      .flatMap(identity)
 
   override def clear(): Result[Unit] =
     // Delete collection - it will be recreated on next upsert; one that does not exist is already clear
@@ -451,6 +545,7 @@ final class QdrantVectorStore private (
   private def recordToPayload(record: VectorRecord): ujson.Obj = {
     val payload = ujson.Obj()
     payload(QdrantVectorStore.IdKey) = record.id
+    payload(QdrantVectorStore.SeqKey) = ujson.Num(QdrantVectorStore.nextSeq().toDouble)
     record.content.foreach(c => payload("content") = c)
     record.metadata.foreach { case (k, v) =>
       payload(s"meta_$k") = v
@@ -474,6 +569,33 @@ final class QdrantVectorStore private (
     VectorRecord(id, vector, content, metadata)
   }
 
+  /**
+   * The filter path of metadata key `key`: its payload field, quoted, so `.`, `[` and the like are part of the key and
+   * not path syntax (#3167). `checkFilter` has refused a key Qdrant cannot quote.
+   */
+  private def metaPath(key: String): String = "\"meta_" + key + "\""
+
+  /** Refuses a filter on a key holding `"` or a backslash, which Qdrant's path syntax cannot quote. */
+  private def checkFilter(filter: Option[MetadataFilter]): Result[Unit] = {
+    def keys(f: MetadataFilter): Seq[String] = f match {
+      case MetadataFilter.All              => Seq.empty
+      case MetadataFilter.Equals(key, _)   => Seq(key)
+      case MetadataFilter.Contains(key, _) => Seq(key)
+      case MetadataFilter.HasKey(key)      => Seq(key)
+      case MetadataFilter.In(key, _)       => Seq(key)
+      case MetadataFilter.And(left, right) => keys(left) ++ keys(right)
+      case MetadataFilter.Or(left, right)  => keys(left) ++ keys(right)
+      case MetadataFilter.Not(inner)       => keys(inner)
+    }
+    filter.toSeq.flatMap(keys).find(k => k.contains('"') || k.contains('\\')) match {
+      case Some(key) =>
+        Left(
+          ValidationError("filter", s"Qdrant cannot filter on the metadata key '$key': it holds a quote or a backslash")
+        )
+      case None => Right(())
+    }
+  }
+
   private def filterToQdrant(filter: MetadataFilter): ujson.Obj = filter match {
     case MetadataFilter.All =>
       ujson.Obj()
@@ -482,7 +604,7 @@ final class QdrantVectorStore private (
       ujson.Obj(
         "must" -> ujson.Arr(
           ujson.Obj(
-            "key"   -> s"meta_$key",
+            "key"   -> metaPath(key),
             "match" -> ujson.Obj("value" -> value)
           )
         )
@@ -492,7 +614,7 @@ final class QdrantVectorStore private (
       ujson.Obj(
         "must" -> ujson.Arr(
           ujson.Obj(
-            "key"   -> s"meta_$key",
+            "key"   -> metaPath(key),
             "match" -> ujson.Obj("text" -> substring)
           )
         )
@@ -501,13 +623,13 @@ final class QdrantVectorStore private (
     case MetadataFilter.HasKey(key) =>
       // a key that is present: `is_empty` matches a missing, null or empty field, so its negation is presence; the
       // `is_null` condition matched only an explicit null, so HasKey matched nothing (#3004)
-      ujson.Obj("must_not" -> ujson.Arr(ujson.Obj("is_empty" -> ujson.Obj("key" -> s"meta_$key"))))
+      ujson.Obj("must_not" -> ujson.Arr(ujson.Obj("is_empty" -> ujson.Obj("key" -> metaPath(key)))))
 
     case MetadataFilter.In(key, values) =>
       ujson.Obj(
         "must" -> ujson.Arr(
           ujson.Obj(
-            "key"   -> s"meta_$key",
+            "key"   -> metaPath(key),
             "match" -> ujson.Obj("any" -> ujson.Arr(values.toSeq.map(ujson.Str(_)): _*))
           )
         )
@@ -540,6 +662,21 @@ object QdrantVectorStore {
 
   /** Payload key holding the record's own ID; see `pointId` for why it is not the point ID. */
   private[vectorstore] val IdKey = "llm4s_id"
+
+  /** Payload key holding the write's sequence number, which `list` orders by (#3025). */
+  private[vectorstore] val SeqKey = "llm4s_seq"
+
+  /** The most points one upsert request carries: 500 vectors of 1,536 dimensions are about 8 MB of JSON. */
+  private[vectorstore] val UpsertChunk: Int = 500
+
+  /** The most ids one get or delete request carries. */
+  private[vectorstore] val IdChunk: Int = 1000
+
+  private val seqs = new java.util.concurrent.atomic.AtomicLong(0L)
+
+  /** A sequence number that increases on every call and tracks the clock (microseconds) across processes. */
+  private[vectorstore] def nextSeq(): Long =
+    seqs.updateAndGet(prev => math.max(prev + 1, System.currentTimeMillis() * 1000L))
 
   private val UuidPattern = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}".r
 

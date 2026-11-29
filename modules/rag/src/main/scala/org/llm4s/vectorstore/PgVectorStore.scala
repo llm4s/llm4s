@@ -72,20 +72,7 @@ final class PgVectorStore private (
    * @param efConstruction Size of dynamic candidate list (default 64)
    */
   def createHnswIndex(m: Int = 16, efConstruction: Int = 64): Result[Unit] =
-    Try {
-      withConnection { conn =>
-        Using.resource(conn.createStatement()) { stmt =>
-          val dims = Using.resource(stmt.executeQuery(s"SELECT DISTINCT embedding_dim FROM $tableName")) { rs =>
-            val found = ArrayBuffer.empty[Int]
-            while (rs.next()) found += rs.getInt(1)
-            found.toSeq
-          }
-          dims.foreach(dim => buildHnswIndex(stmt, dim, m, efConstruction))
-          stmt.execute(s"DROP INDEX IF EXISTS idx_${tableName}_hnsw")
-          ()
-        }
-      }
-    }.toEither.left.map(e =>
+    Try(withConnection(conn => PgHnswIndex.buildAll(conn, tableName, m, efConstruction))).toEither.left.map(e =>
       ProcessingError("pgvector-store", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
     )
 
@@ -94,46 +81,24 @@ final class PgVectorStore private (
    * holds any yet.
    */
   def createHnswIndex(dimensions: Int, m: Int, efConstruction: Int): Result[Unit] =
-    if (dimensions <= 0 || dimensions > PgVectorStore.MaxIndexedDimensions)
-      Left(
-        ProcessingError(
-          "pgvector-store",
-          s"An HNSW index takes 1 to ${PgVectorStore.MaxIndexedDimensions} dimensions, not $dimensions"
-        )
+    PgHnswIndex.checkDimensions(dimensions, "pgvector-store").flatMap { _ =>
+      Try(withConnection(conn => PgHnswIndex.build(conn, tableName, dimensions, m, efConstruction))).toEither.left.map(
+        e => ProcessingError("pgvector-store", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
       )
-    else
-      Try {
-        withConnection { conn =>
-          Using.resource(conn.createStatement())(stmt => buildHnswIndex(stmt, dimensions, m, efConstruction))
-        }
-      }.toEither.left.map(e =>
-        ProcessingError("pgvector-store", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
-      )
-
-  private def buildHnswIndex(stmt: java.sql.Statement, dim: Int, m: Int, efConstruction: Int): Unit = {
-    val name  = s"idx_${tableName}_hnsw_$dim"
-    val fresh = s"${name}_new"
-    stmt.execute(s"DROP INDEX IF EXISTS $fresh")
-    stmt.execute(
-      s"CREATE INDEX $fresh ON $tableName USING hnsw ((embedding::vector($dim)) vector_cosine_ops) " +
-        s"WITH (m = ${m.toInt}, ef_construction = ${efConstruction.toInt}) WHERE embedding_dim = $dim"
-    )
-    stmt.execute(s"DROP INDEX IF EXISTS $name")
-    stmt.execute(s"ALTER INDEX $fresh RENAME TO $name")
-  }
+    }
 
   override def upsert(record: VectorRecord): Result[Unit] =
     Try {
       withConnection { conn =>
         val sql = s"""
-          INSERT INTO $tableName (id, embedding, embedding_dim, content, metadata)
-          VALUES (?, ?::vector, ?, ?, ?::jsonb)
+          INSERT INTO $tableName (id, embedding, embedding_dim, content, metadata, created_at)
+          VALUES (?, ?::vector, ?, ?, ?::jsonb, clock_timestamp())
           ON CONFLICT (id) DO UPDATE SET
             embedding = EXCLUDED.embedding,
             embedding_dim = EXCLUDED.embedding_dim,
             content = EXCLUDED.content,
             metadata = EXCLUDED.metadata,
-            created_at = NOW()
+            created_at = clock_timestamp()
         """
 
         Using.resource(conn.prepareStatement(sql)) { stmt =>
@@ -161,14 +126,14 @@ final class PgVectorStore private (
           conn.setAutoCommit(false)
           val result = Try {
             val sql = s"""
-            INSERT INTO $tableName (id, embedding, embedding_dim, content, metadata)
-            VALUES (?, ?::vector, ?, ?, ?::jsonb)
+            INSERT INTO $tableName (id, embedding, embedding_dim, content, metadata, created_at)
+            VALUES (?, ?::vector, ?, ?, ?::jsonb, clock_timestamp())
             ON CONFLICT (id) DO UPDATE SET
               embedding = EXCLUDED.embedding,
               embedding_dim = EXCLUDED.embedding_dim,
               content = EXCLUDED.content,
               metadata = EXCLUDED.metadata,
-              created_at = NOW()
+              created_at = clock_timestamp()
           """
 
             Using.resource(conn.prepareStatement(sql)) { stmt =>
@@ -321,13 +286,11 @@ final class PgVectorStore private (
     else
       Try {
         withConnection { conn =>
-          val placeholders = ids.map(_ => "?").mkString(",")
-          val sql          = s"SELECT * FROM $tableName WHERE id IN ($placeholders)"
+          // one array parameter, however many ids: `IN (?, ...)` failed past 65,535 bind parameters (#3025)
+          val sql = s"SELECT * FROM $tableName WHERE id = ANY(?)"
 
           Using.resource(conn.prepareStatement(sql)) { stmt =>
-            ids.zipWithIndex.foreach { case (id, idx) =>
-              stmt.setString(idx + 1, id)
-            }
+            stmt.setArray(1, conn.createArrayOf("text", ids.toArray[AnyRef]))
             Using.resource(stmt.executeQuery()) { rs =>
               val records                 = ArrayBuffer.empty[VectorRecord]
               var error: Option[LLMError] = None
@@ -369,11 +332,8 @@ final class PgVectorStore private (
     else
       Try {
         withConnection { conn =>
-          val placeholders = ids.map(_ => "?").mkString(",")
-          Using.resource(conn.prepareStatement(s"DELETE FROM $tableName WHERE id IN ($placeholders)")) { stmt =>
-            ids.zipWithIndex.foreach { case (id, idx) =>
-              stmt.setString(idx + 1, id)
-            }
+          Using.resource(conn.prepareStatement(s"DELETE FROM $tableName WHERE id = ANY(?)")) { stmt =>
+            stmt.setArray(1, conn.createArrayOf("text", ids.toArray[AnyRef]))
             stmt.executeUpdate()
             ()
           }
@@ -437,7 +397,7 @@ final class PgVectorStore private (
     Try {
       withConnection { conn =>
         val (whereClause, params) = filter.map(filterToSql).getOrElse(("TRUE", Seq.empty))
-        val sql = s"SELECT * FROM $tableName WHERE $whereClause ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        val sql = s"SELECT * FROM $tableName WHERE $whereClause ORDER BY created_at, id LIMIT ? OFFSET ?"
 
         Using.resource(conn.prepareStatement(sql)) { stmt =>
           params.zipWithIndex.foreach { case (param, idx) =>
@@ -562,7 +522,7 @@ final class PgVectorStore private (
 object PgVectorStore {
 
   /** The most dimensions pgvector's HNSW index takes on a `vector` column. */
-  val MaxIndexedDimensions: Int = 2000
+  val MaxIndexedDimensions: Int = PgHnswIndex.MaxIndexedDimensions
 
   /**
    * Validate a table name against PostgreSQL identifier rules.
