@@ -299,17 +299,20 @@ class ClaimLivenessSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
 
   private val unreachable: () => Option[Result[RunClaim]] = () => Some(Left(ProcessingError("store", "unreachable")))
 
-  private def eventually(condition: => Boolean): Unit = {
-    val deadline = System.nanoTime() + 5.seconds.toNanos
-    while !condition && System.nanoTime() < deadline do Thread.sleep(5)
-    condition shouldBe true
-  }
+  private def eventually(condition: => Boolean): Unit = eventually(5.seconds)(condition)
 
   private def eventually(within: FiniteDuration)(condition: => Boolean): Unit = {
     val deadline = System.nanoTime() + within.toNanos
     while !condition && System.nanoTime() < deadline do Thread.sleep(5)
     condition shouldBe true
   }
+
+  /**
+   * The bound on a wait for the renewal loop's forward progress, a counter that only grows. A longer wait cannot make a
+   * failing test pass, only let a loaded runner (the coverage leg) catch up. It is a sixth of [[TestTimeLimit]], so a
+   * test with four such waits still fails on the one that hung rather than on the time limit.
+   */
+  private val Progress = 20.seconds
 
   // ---- 1 and 2: a run judges its own lease, and a loss stops it at once ----
 
@@ -324,7 +327,7 @@ class ClaimLivenessSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
           two.awaitEntered()
           store.onRenew = unreachable
           val failing = store.renewals.get
-          eventually(store.renewals.get > failing + 1)
+          eventually(Progress)(store.renewals.get > failing + 1)
           val token  = tokenOf(store)
           val before = events(store)
 
@@ -399,18 +402,18 @@ class ClaimLivenessSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
     store.onRenew = unreachable
     time.advance(20.seconds)
     val failing = store.renewals.get
-    eventually(store.renewals.get > failing + 1)
+    eventually(Progress)(store.renewals.get > failing + 1)
 
     store.onRenew = () => None
     val landed = store.renewed.get
-    eventually(store.renewed.get > landed)
+    eventually(Progress)(store.renewed.get > landed)
     // past the lease the grant gave, inside the one the renewal gave
     time.advance(25.seconds)
     // a beat starts a renewal only once the last has ended, at the end of a beat that judged the lease
     // still held: the third renewal to reach the store after the advance was started by a beat that
     // judged the lease after it - one that judged by the grant's lease would have stopped the run
     val judged = store.renewals.get
-    eventually(store.renewals.get > judged + 2)
+    eventually(Progress)(store.renewals.get > judged + 2)
     two.gate.countDown()
     await(handle).completed._2 shouldBe Vector("x", "second")
   }
@@ -448,7 +451,7 @@ class ClaimLivenessSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
     store.onRenew = unreachable
     time.advance(20.seconds)
     val failing = store.renewals.get
-    eventually(store.renewals.get > failing + 1)
+    eventually(Progress)(store.renewals.get > failing + 1)
 
     // the next renewal, sent at 20s, succeeds in the store but is held before the run hears of it
     val holding  = new AtomicBoolean(true)
@@ -554,18 +557,18 @@ class ClaimLivenessSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
     // a renewal in flight as the clock broke may have read it first and landed; renewals run one at a time, so
     // once two more have begun it has returned, and every renewal since has read the broken clock
     val failing = store.renewals.get
-    eventually(30.seconds)(store.renewals.get > failing + 1)
+    eventually(Progress)(store.renewals.get > failing + 1)
     val landedBefore = store.renewed.get
     val since        = store.renewals.get
-    eventually(30.seconds)(store.renewals.get > since + 1)
+    eventually(Progress)(store.renewals.get > since + 1)
     store.renewed.get shouldBe landedBefore
 
     time.broken = false
-    eventually(30.seconds)(store.renewed.get > landedBefore)
+    eventually(Progress)(store.renewed.get > landedBefore)
     time.advance(25.seconds)
     // three renewals after the advance: a beat has judged the renewed lease still held since it
     val judged = store.renewals.get
-    eventually(30.seconds)(store.renewals.get > judged + 2)
+    eventually(Progress)(store.renewals.get > judged + 2)
     two.gate.countDown()
     await(handle).completed._2 shouldBe Vector("x", "second")
   }
@@ -2109,7 +2112,7 @@ class ClaimLivenessSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
     // the claim commit is slow: renewals must not wait for the run to launch
     store.onCommit = commit => {
       if during.get < 0 && commit.checkpoint.nonEmpty then {
-        val deadline = System.nanoTime() + 2.seconds.toNanos
+        val deadline = System.nanoTime() + Progress.toNanos
         while store.renewals.get == 0 && System.nanoTime() < deadline do Thread.sleep(5)
         during.set(store.renewals.get)
       }
@@ -2147,7 +2150,7 @@ class ClaimLivenessSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
     val during = new AtomicInteger(-1)
     store.onCommit = commit => {
       if commit.events.exists(_.event.isInstanceOf[RunEvent.StateUpdated]) then {
-        val deadline = System.nanoTime() + 2.seconds.toNanos
+        val deadline = System.nanoTime() + Progress.toNanos
         while store.renewals.get == before && System.nanoTime() < deadline do Thread.sleep(5)
         during.set(store.renewals.get - before)
       }
@@ -2167,10 +2170,10 @@ class ClaimLivenessSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
     val thief    = new AtomicReference[Option[Result[RunClaim]]](None)
     // the delete stalls for 40s of a 30s ttl, letting a renewal land at 20s and again at 40s
     store.onDelete = () => {
-      Seq(20.seconds, 20.seconds).foreach { step =>
+      Seq(20.seconds, 20.seconds).zipWithIndex.foreach { (step, i) =>
         time.advance(step)
         val landed = store.renewed.get
-        eventually(store.renewed.get > landed)
+        withClue(s"renewal ${i + 1} of 2 during the delete: ")(eventually(Progress)(store.renewed.get > landed))
       }
       thief.set(Some(store.claim(thread, ClaimRequest(RunId("thief"), None, 30.seconds))))
     }
