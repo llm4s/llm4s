@@ -72,6 +72,16 @@ final class StoppingCheckpointer(underlying: Checkpointer, at: Commit => Option[
   def checkpoint(threadId: ThreadId, checkpointId: String): Result[Option[Checkpoint]] =
     alive(underlying.checkpoint(threadId, checkpointId))
   def prune(threadId: ThreadId, policy: RetentionPolicy): Result[Unit] = alive(underlying.prune(threadId, policy))
+  // the store SPI's members are forwarded too (#3324): without them this wrapper would get the defaults, which leave
+  // idle threads in place, skip a prune that must keep a run's checkpoint, and refuse a key rotation's rewrap
+  override def pruneKeeping(threadId: ThreadId, policy: RetentionPolicy, keep: Set[org.llm4s.agent.graph.RunId]) =
+    alive(underlying.pruneKeeping(threadId, policy, keep))
+  override def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
+    alive(underlying.deleteIdle(threadId, token))
+  override def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
+    alive(underlying.effectRecords(threadId))
+  override def rewrite(threadId: ThreadId, token: FencingToken, rewrite: org.llm4s.agent.graph.StoredRewrite) =
+    alive(underlying.rewrite(threadId, token, rewrite))
   def eventsAfter(threadId: ThreadId, afterSeq: Long, limit: Int): Result[Vector[EventRecord]] =
     alive(underlying.eventsAfter(threadId, afterSeq, limit))
   def compactEvents(threadId: ThreadId, beforeSeq: Long): Result[Unit] =

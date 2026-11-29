@@ -156,17 +156,17 @@ final class MeteredCheckpointer private (val inner: Checkpointer, metrics: Metri
   def checkpoint(threadId: ThreadId, checkpointId: String): Result[Option[Checkpoint]] =
     inner.checkpoint(threadId, checkpointId)
   def prune(threadId: ThreadId, policy: RetentionPolicy): Result[Unit] = inner.prune(threadId, policy)
-  override private[agent] def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
+  override def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
     inner.deleteIdle(threadId, token)
-  override private[agent] def pruneKeeping(
+  override def pruneKeeping(
     threadId: ThreadId,
     policy: RetentionPolicy,
     keep: Set[RunId]
   ): Result[Unit] =
     inner.pruneKeeping(threadId, policy, keep)
-  override private[agent] def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
+  override def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
     inner.effectRecords(threadId)
-  override private[agent] def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
+  override def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
     inner.rewrite(threadId, token, rewrite)
   def eventsAfter(threadId: ThreadId, afterSeq: Long, limit: Int): Result[Vector[EventRecord]] =
     inner.eventsAfter(threadId, afterSeq, limit)

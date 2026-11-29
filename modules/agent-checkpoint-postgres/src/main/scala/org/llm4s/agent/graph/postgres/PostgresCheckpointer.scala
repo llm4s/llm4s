@@ -456,7 +456,7 @@ final class PostgresCheckpointer private (
     Right(())
   }
 
-  override private[agent] def pruneKeeping(
+  override def pruneKeeping(
     threadId: ThreadId,
     policy: RetentionPolicy,
     keep: Set[RunId]
@@ -869,7 +869,7 @@ final class PostgresCheckpointer private (
 
   // under the thread's lock a submission to the run queue also takes: an entry is enqueued before this, or after the
   // delete (#3260)
-  override private[agent] def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
+  override def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
     writing("deleteThread") { c =>
       query(
         c,
@@ -883,7 +883,7 @@ final class PostgresCheckpointer private (
       if queued then Right(false) else deleting(c, threadId, token, None).map(_ => true)
     }
 
-  override private[agent] def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
+  override def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
     reading("effectRecords") { c =>
       Right(
         query(c, s"SELECT record_json FROM ${t.effects} WHERE thread_id = ? ORDER BY effect_key", threadId.value)(
@@ -899,7 +899,7 @@ final class PostgresCheckpointer private (
     }
 
   /** In one transaction, under the thread's row lock and fenced by its claim: only the JSON of rows still stored changes (#3242). */
-  override private[agent] def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
+  override def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
     writing("rewrite") { c =>
       val current = lockRow(c, threadId)
       val misfit =
