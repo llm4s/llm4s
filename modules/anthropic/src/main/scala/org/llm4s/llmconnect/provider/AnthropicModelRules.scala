@@ -56,6 +56,13 @@ private[llm4s] object AnthropicModelRules {
    */
   def adaptiveOnly(modelId: String): Boolean = generation(modelId).exists(_.adaptiveOnly)
 
+  /**
+   * Whether `modelId` names a Claude model that takes `output_config.format` (structured outputs): Opus from 4.1,
+   * Sonnet and Haiku from 4.5, every Fable and Mythos, and an alias with no version, which is the family's current
+   * model (#3133). The ids that put the version first (`claude-3-7-sonnet-...`) are older models, which do not.
+   */
+  def takesStructuredOutput(modelId: String): Boolean = generation(modelId).exists(_.takesStructuredOutput)
+
   /** A Claude model as its id names it; `version` is `None` for an alias such as `claude-opus-latest`. */
   final private[provider] case class Claude(family: String, version: Option[(Int, Int)]) {
     private def from(major: Int, minor: Int) = version.forall(Ordering[(Int, Int)].gteq(_, (major, minor)))
@@ -64,6 +71,12 @@ private[llm4s] object AnthropicModelRules {
       case "fable" | "mythos" => true
       case "opus"             => from(4, 7)
       case _                  => from(5, 0)
+    }
+
+    def takesStructuredOutput: Boolean = family match {
+      case "fable" | "mythos" => true
+      case "opus"             => from(4, 1)
+      case _                  => from(4, 5)
     }
 
     /**

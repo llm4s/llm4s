@@ -62,7 +62,7 @@ class AnthropicFinishReasonSpec extends AnyFlatSpec with Matchers {
     "tool_use"                      -> FinishReason.ToolCalls,
     "max_tokens"                    -> FinishReason.Length,
     "model_context_window_exceeded" -> FinishReason.Length,
-    "pause_turn"                    -> FinishReason.Other("pause_turn"),
+    "pause_turn"                    -> FinishReason.Length,
     "brand_new"                     -> FinishReason.Other("brand_new")
   )
 
