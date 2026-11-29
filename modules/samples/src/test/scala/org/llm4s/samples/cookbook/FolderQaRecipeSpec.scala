@@ -35,7 +35,7 @@ class FolderQaRecipeSpec extends AnyFlatSpec with Matchers with EitherValues {
     client.calls should have size 1
     val prompt = client.calls.head._1.messages.filter(_.role == MessageRole.User).map(_.content).mkString
     prompt should include("25 days")
-    prompt.linesIterator.count(_.matches("\\[\\d+\\] .*")) shouldBe 2 // topK = 2 of the 3 files
+    prompt.linesIterator.count(_.matches("\\[\\d+\\]")) shouldBe 2 // topK = 2 of the 3 files
   }
 
   it should "fail with a Left, not an exception, for a folder that does not exist" in {

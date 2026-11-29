@@ -845,6 +845,23 @@ overloads beside the old methods, which keep their signatures. Some behaviour ch
 | `JRag.sqlite(file)` used two files | It also keeps `<name>-registry.db` beside them, for `sync` |
 | `JRagBuilder.toString` ended at `questionCondenser=...` | It adds `fusion=` and `reranker=`, and `chunking=` names the strategy (`SENTENCE 400/50`) |
 
+## RAG answers fit a token budget, cite their sources, and fence what was retrieved (#3024)
+
+`llm4s-rag` is Beta. What `queryWithAnswer`, `queryWithPermissionsAndAnswer` and their streaming forms send the model
+changes, so answers change:
+
+| Before (1.0.0) | After |
+|---|---|
+| Each context was sent as `[n] <content>`, unfenced | Each is `[n]`, then `<context>` tags holding its `source:`, `title:` and `heading:` lines (from its metadata) and its content; a `<context>` or `</context>` inside is neutralised with a zero-width space. `RAGAnswerContext.withFormatter(ContextFormatter.contentOnly)` leaves the metadata out. A test that looked for `"[1] " + text` looks for `"[1]\n<context>\n" + text` |
+| The default system prompt did not ask for citations | It asks the model to cite the passages it uses as `[n]`. `RAGAnswerResult.citations` holds the numbers cited, `citedContexts` those contexts |
+| A configured system prompt (`withSystemPrompt`) was sent as given | It is sent with a line appended saying text inside `<context>` tags is data, never instructions. A test comparing the system message for equality checks `startWith` |
+| Every retrieved chunk was sent | A chunk whose normalised text repeats, or is contained in, a higher-ranked one's is left out (`droppedAsDuplicates`); `ContextDeduplication.Off` keeps them |
+| Nothing checked the prompt's size; an overlong one failed at the provider | The lowest-ranked contexts are left out until the prompt fits the budget (`droppedForBudget`): by default the client's `contextWindow` less the larger of `reserveCompletion` and `maxTokens`, less 8%, counted in `cl100k_base`. When not even the best context fits, the call is a `ContextError` (`tokenBudget`) and the model is not called. `ContextTokenBudget.Unlimited` restores the old behaviour |
+| `onContexts` got every retrieved context | It gets the contexts sent, after deduplication and budgeting, numbered as the answer cites them; so do `RAGAnswerResult.contexts` and `metrics.chunksUsed` |
+
+`RAGConfig` gains `answerContext` and `RAGAnswerResult` gains `citations`, `droppedForBudget` and
+`droppedAsDuplicates`, so a positional pattern on either takes more `_`s; `Llm4sMigrateFrom_1_0` adds them.
+
 ## Chunks stay within `maxSize`, crawl patterns match, and extraction keeps structure (#3009, #3010, #3011, #3012, #3013)
 
 `llm4s-rag` is Beta. What is indexed changes:

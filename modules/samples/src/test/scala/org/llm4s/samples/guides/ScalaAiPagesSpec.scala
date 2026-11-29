@@ -10,6 +10,7 @@ import org.llm4s.llmconnect.{ LLMClient, LLMConnect }
 import org.llm4s.llmconnect.model.{ Conversation, MessageRole }
 import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.model.ModelRegistryService
+import org.llm4s.rag.{ ContextDeduplication, ContextTokenBudget, RAGAnswerContext }
 import org.llm4s.rag.{ QuestionCondenser, RAG, RAGAnswerResult, RAGConfig, RAGQueryOptions }
 import org.llm4s.rag.RAG.RAGConfigOps
 import org.llm4s.samples.cookbook.BagOfWordsEmbeddings
@@ -176,6 +177,17 @@ class ScalaAiPagesSpec extends AnyFlatSpec with Matchers with EitherValues {
     )
   // end snippet
 
+  // snippet: rag/answer-context
+  def budgetedConfig(client: LLMClient): RAGConfig =
+    RAGConfig.default
+      .withLLM(client)
+      .withAnswerContext(
+        RAGAnswerContext.default
+          .withTokenBudget(ContextTokenBudget.Tokens(6000))
+          .withDeduplication(ContextDeduplication.ExactText)
+      )
+  // end snippet
+
   "The RAG page's pipeline" should "ingest, retrieve the matching passage and answer from it" in {
     val client = ScriptedLLMClient.respondingTo {
       case c if c.messages.exists(_.content.contains("Opaque types hide")) => Reply.text("Their representation.")
@@ -231,6 +243,31 @@ class ScalaAiPagesSpec extends AnyFlatSpec with Matchers with EitherValues {
     (none.answer, none.contexts) shouldBe ((RAGQueryOptions.DefaultNoContextAnswer, Seq.empty))
     some.contexts.map(_.metadata("docId")) shouldBe Seq("opaque-en")
     client.callCount shouldBe 1
+  }
+
+  "The RAG page's answer context" should "drop the repeated passage, fence the rest and report the citations" in {
+    val client             = ScriptedLLMClient.always(Reply.text("Their representation [1]."))
+    given ProviderRegistry = ProviderRegistry.default.withEmbeddingProvider(BagOfWordsEmbeddings)
+    val answer = for {
+      models <- Llm4sConfig.modelRegistryService()
+      given ModelRegistryService = models
+      config = budgetedConfig(client).withEmbeddings(
+        BagOfWordsEmbeddings.id.asString,
+        BagOfWordsEmbeddings.Model.asString,
+        BagOfWordsEmbeddings.Dimensions
+      )
+      rag <- RAG.build(config, _ => Right(BagOfWordsEmbeddings.config))
+      _   <- rag.ingestText("Opaque types hide their representation.", "opaque-a")
+      _   <- rag.ingestText("Opaque types hide their representation.", "opaque-b")
+      result = rag.queryWithAnswer("Opaque types hide their representation.", Some(2))
+      _      = rag.close()
+      answer <- result
+    } yield answer
+
+    answer.value.contexts should have size 1
+    answer.value.droppedAsDuplicates should have size 1
+    answer.value.citedContexts shouldBe answer.value.contexts
+    client.lastCall.flatMap(_.lastUserText).getOrElse(fail("no call was made")) should include("<context>")
   }
 
   "The RAG page's question condenser" should "ask the small model for the standalone question" in {
