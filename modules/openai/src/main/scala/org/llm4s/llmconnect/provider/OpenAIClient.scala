@@ -310,7 +310,7 @@ final class OpenAIClient private[provider] (
       )
       _    = adjustmentLog.record(model, adjustments) // once the request is built, so a failed build spends no warning
       body = serializeParams(params)
-      response   <- call("completion")(transport.createChatCompletion(params))
+      response   <- call("completion", config.timeouts.request)(transport.createChatCompletion(params))
       completion <- convertFromOpenAIFormat(response).flatMap(c => filteredReply(c.withAdjustments(adjustments)))
     } yield (body, serialize(response), completion)
 
@@ -335,7 +335,8 @@ final class OpenAIClient private[provider] (
         OpenAIClient.mapResponsesError(
           _,
           provider,
-          carriesReasoning = OpenAIReasoningRejection.carriesReasoning(params)
+          carriesReasoning = OpenAIReasoningRejection.carriesReasoning(params),
+          timeout = config.timeouts.request
         )
       )(
         transport.createResponse(params)
@@ -410,7 +411,10 @@ final class OpenAIClient private[provider] (
         val stream    = new OpenAIResponsesStream(onChunk)
         val carried   = OpenAIReasoningRejection.carriesReasoning(params)
         // `onChunk` runs inside `call`, so a caller's failure is a `Left` too, with the stream closed
-        val attempt = callMapping("response stream", OpenAIClient.mapResponsesStreamError(_, provider, carried)) {
+        val attempt = callMapping(
+          "response stream",
+          OpenAIClient.mapResponsesStreamError(_, provider, carried, config.timeouts.stream, "stream")
+        ) {
           Using.resource(transport.createResponseStream(params)) { response =>
             response.stream().forEach { event =>
               rawEvents.append(serialize(event)).append('\n')
@@ -485,7 +489,11 @@ final class OpenAIClient private[provider] (
   }
 
   /** Runs one SDK call, logging and mapping any failure to an [[org.llm4s.error.LLMError LLMError]]. */
-  private def call[A](what: String)(body: => A): Result[A] = callMapping(what, OpenAIClient.mapError(_, provider))(body)
+  private def call[A](
+    what: String,
+    timeout: Option[scala.concurrent.duration.FiniteDuration] = None,
+    operation: String = "completion"
+  )(body: => A): Result[A] = callMapping(what, OpenAIClient.mapErrorWithin(_, provider, timeout, operation))(body)
 
   /** [[call]] with `mapping` for the failure; the Responses stream reads an `SseException` through its error table. */
   private def callMapping[A](what: String, mapping: Throwable => LLMError)(body: => A): Result[A] =
@@ -512,7 +520,7 @@ final class OpenAIClient private[provider] (
     adjustments: Seq[RequestAdjustment],
     onChunk: StreamedChunk => Unit
   ): Result[Completion] =
-    call("fake streaming")(transport.createChatCompletion(params)) match {
+    call("fake streaming", config.timeouts.request)(transport.createChatCompletion(params)) match {
       case Left(error) =>
         recordExchange(startedAt, Some(requestBody), None, Left(error))
         Left(error)
@@ -540,7 +548,7 @@ final class OpenAIClient private[provider] (
     val rawStream   = StringBuilder()
     val state       = new StreamState
 
-    val attempt = call("native streaming") {
+    val attempt = call("native streaming", config.timeouts.stream, "stream") {
       Using.resource(transport.createChatCompletionStream(params)) { response =>
         response.stream().forEach { chunk =>
           rawStream.append(serialize(chunk)).append('\n')
@@ -1270,11 +1278,22 @@ object OpenAIClient {
   /**
    * Maps an SDK failure to an [[org.llm4s.error.LLMError LLMError]]. An HTTP error from the service keeps its status
    * code, body and headers, so a 401 becomes an `AuthenticationError`, a 429 a `RateLimitError`
-   * carrying its `Retry-After`, and so on; an I/O failure is mapped by its cause, so a timeout
-   * stays a `NetworkError`.
+   * carrying its `Retry-After`, and so on. A configured SDK call timeout is a `TimeoutError`; other I/O
+   * failures are mapped by their cause.
    */
   private[provider] def mapError(e: Throwable, provider: ProviderId): LLMError =
-    OpenAIClientTransport.identityTokenFailure(e).getOrElse(mapSdkError(e, provider))
+    mapErrorWithin(e, provider, None, "completion")
+
+  /** [[mapError]], with the section's configured timeout for `operation`: a call that runs into it is a `TimeoutError`. */
+  private[provider] def mapErrorWithin(
+    e: Throwable,
+    provider: ProviderId,
+    timeout: Option[scala.concurrent.duration.FiniteDuration],
+    operation: String
+  ): LLMError =
+    SdkErrorMapper
+      .timeout(e, timeout, operation)
+      .getOrElse(OpenAIClientTransport.identityTokenFailure(e).getOrElse(mapSdkError(e, provider)))
 
   /**
    * A service reply's body is scrubbed of registered credentials and of credential JSON fields before `HttpErrorMapper`
@@ -1328,18 +1347,26 @@ object OpenAIClient {
   private[provider] def mapResponsesStreamError(
     e: Throwable,
     provider: ProviderId,
-    carriedReasoning: Boolean = false
+    carriedReasoning: Boolean = false,
+    timeout: Option[scala.concurrent.duration.FiniteDuration] = None,
+    operation: String = "completion"
   ): LLMError = e match {
     case sse: SseException =>
-      streamErrorObject(sse).fold(mapResponsesError(e, provider, carriedReasoning)) { error =>
+      streamErrorObject(sse).fold(mapResponsesError(e, provider, carriedReasoning, timeout, operation)) { error =>
         explained(OpenAIResponsesReply.errorOf(error, provider), error, carriedReasoning)
       }
-    case _ => mapResponsesError(e, provider, carriedReasoning)
+    case _ => mapResponsesError(e, provider, carriedReasoning, timeout, operation)
   }
 
   /** [[mapError]], with the hint for a rejected reasoning item when the request `carriesReasoning`. */
-  private[provider] def mapResponsesError(e: Throwable, provider: ProviderId, carriesReasoning: Boolean): LLMError = {
-    val mapped = mapError(e, provider)
+  private[provider] def mapResponsesError(
+    e: Throwable,
+    provider: ProviderId,
+    carriesReasoning: Boolean,
+    timeout: Option[scala.concurrent.duration.FiniteDuration] = None,
+    operation: String = "completion"
+  ): LLMError = {
+    val mapped = mapErrorWithin(e, provider, timeout, operation)
     if (carriesReasoning) explained(mapped, errorObjectOf(e), carriesReasoning) else mapped
   }
 

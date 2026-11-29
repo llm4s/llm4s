@@ -230,8 +230,12 @@ final class AnthropicClient private[provider] (
   private val replayOrigin = ReplayOrigin(providerName, config.model.asString)
 
   // an SDK failure as an LLMError; a model-not-found error names the model this client asked for (#3132)
-  private def failure(e: Throwable): LLMError =
-    HttpErrorMapper.naming(AnthropicClient.mapError(e), config.model.asString)
+  private def failure(
+    e: Throwable,
+    timeout: Option[scala.concurrent.duration.FiniteDuration] = None,
+    operation: String = "completion"
+  ): LLMError =
+    HttpErrorMapper.naming(AnthropicClient.mapErrorWithin(e, timeout, operation), config.model.asString)
 
   // what the transformer dropped goes on every Completion; this warns once per model and option
   private lazy val adjustmentLog = new AdjustmentLog(providerName)
@@ -311,7 +315,7 @@ final class AnthropicClient private[provider] (
         // Make API call
         val attempt = Try(
           requestOptions.fold(messageService.create(messageParams))(messageService.create(messageParams, _))
-        ).toEither.left.map(failure)
+        ).toEither.left.map(failure(_, config.timeouts.request, "completion"))
         // sealed thinking is bound to the request it answers, so it is replayed only while that holds
         val result = attempt
           .flatMap(convertFromAnthropicResponse)
@@ -605,7 +609,7 @@ curl https://api.anthropic.com/v1/messages \
             }
           }
         }.toEither.left
-          .map(failure)
+          .map(failure(_, config.timeouts.stream, "stream"))
           // an `error` event throws in the SDK, mapped above; a stream that ends with neither is cut off
           .filterOrElse(_ => stopped, AnthropicClient.unfinished(config.baseUrl.asUrl))
 
@@ -654,7 +658,7 @@ curl https://api.anthropic.com/v1/messages \
    */
   override def validate(): Result[Unit] = validateNotClosed.flatMap { _ =>
     Try(client.models().retrieve(config.model.asString, AnthropicClient.ValidationOptions)).toEither.left
-      .map(failure)
+      .map(failure(_))
       .map(_ => ())
   }
 
@@ -1399,13 +1403,24 @@ object AnthropicClient {
    * every message that becomes part of the error is scrubbed of registered credentials and of credential JSON fields,
    * passed through the general redactor and truncated.
    */
-  private[provider] def mapError(e: Throwable): LLMError =
+  private[provider] def mapError(e: Throwable): LLMError = mapErrorWithin(e, None, "completion")
+
+  /** [[mapError]], with the section's configured timeout for `operation`: a call that runs into it is a `TimeoutError`. */
+  private[provider] def mapErrorWithin(
+    e: Throwable,
+    timeout: Option[scala.concurrent.duration.FiniteDuration],
+    operation: String
+  ): LLMError =
     // A failure to get the key from an API key provider is returned as the error it was.
     RotatingKey
       .failure(e)
       .getOrElse(
-        // A 401/403, 429 or 404 says the next step and links its troubleshooting entry (#2285).
-        TroubleshootingLinks.annotate(mapSdkError(e))
+        SdkErrorMapper
+          .timeout(e, timeout, operation)
+          .getOrElse(
+            // A 401/403, 429 or 404 says the next step and links its troubleshooting entry (#2285).
+            TroubleshootingLinks.annotate(mapSdkError(e))
+          )
       )
 
   private def mapSdkError(e: Throwable): LLMError = e match {

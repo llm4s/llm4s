@@ -1,6 +1,14 @@
 package org.llm4s.llmconnect.provider
 
-import org.llm4s.error.{ AuthenticationError, LLMError, NetworkError, RateLimitError, Safety, UnknownError }
+import org.llm4s.error.{
+  AuthenticationError,
+  LLMError,
+  NetworkError,
+  RateLimitError,
+  Safety,
+  TimeoutError,
+  UnknownError
+}
 import org.llm4s.testutil.{ EchoedCredentials, LinearTime, PerformanceTest, SmallStack }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.util.Redaction
@@ -53,6 +61,42 @@ class SdkErrorMapperSpec extends AnyFlatSpec with Matchers {
     unknownWithCause(new RuntimeException("""{"status": 4010}"""))
     unknownWithCause(new RuntimeException("status: 4290"))
     unknownWithCause(new RuntimeException("http_status=14290"))
+  }
+
+  "SdkErrorMapper.timeout" should "report OkHttp's call timeout as the configured timeout (#3309)" in {
+    val callTimeout = new java.io.InterruptedIOException("timeout")
+    SdkErrorMapper.timeout(
+      callTimeout,
+      Some(scala.concurrent.duration.FiniteDuration(5, "minutes")),
+      "completion"
+    ) match {
+      case Some(e: TimeoutError) =>
+        e.timeoutDuration shouldBe scala.concurrent.duration.FiniteDuration(5, "minutes")
+        e.operation shouldBe "completion"
+      case other => fail(s"expected a TimeoutError, got $other")
+    }
+  }
+
+  it should "report a read timeout under a wrapper as the configured timeout (#3309)" in {
+    val read = new RuntimeException("stream failed", new java.net.SocketTimeoutException("Read timed out"))
+    SdkErrorMapper
+      .timeout(read, Some(scala.concurrent.duration.FiniteDuration(30, "seconds")), "stream") shouldBe a[Some[?]]
+  }
+
+  it should "not report a connect timeout as the configured request timeout (#3309)" in {
+    val minutes = Some(scala.concurrent.duration.FiniteDuration(5, "minutes"))
+    Seq(
+      new java.net.SocketTimeoutException("Connect timed out"),
+      new java.net.SocketTimeoutException("connect timed out"),
+      new RuntimeException(
+        "call failed",
+        new java.net.SocketTimeoutException("Failed to connect to /10.0.0.1:443 after 60000ms")
+      )
+    ).foreach(t => SdkErrorMapper.timeout(t, minutes, "completion") shouldBe None)
+  }
+
+  it should "report nothing when the section configured no timeout (#3309)" in {
+    SdkErrorMapper.timeout(new java.io.InterruptedIOException("timeout"), None, "completion") shouldBe None
   }
 
   it should "map OkHttp's call timeout, InterruptedIOException(\"timeout\"), to a retryable NetworkError (#380)" in {
