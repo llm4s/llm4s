@@ -5,7 +5,6 @@ import org.llm4s.llmconnect.model._
 import org.llm4s.rag.evaluation._
 import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
-import org.llm4s.util.BoundedJson
 
 import scala.util.Try
 
@@ -131,7 +130,7 @@ Respond with ONLY a JSON array of strings:"""
     val options = CompletionOptions(temperature = Some(0.0), maxTokens = Some(1000))
 
     for {
-      completion <- llmClient.complete(conversation, options)
+      completion <- Judge.complete(llmClient, conversation, options, Faithfulness.ClaimsShape)
       claims     <- parseClaims(completion.content)
     } yield claims
   }
@@ -209,7 +208,7 @@ For each claim, determine if it is supported by the context. Respond with ONLY J
     val options = CompletionOptions(temperature = Some(0.0), maxTokens = Some(2000))
 
     for {
-      completion    <- llmClient.complete(conversation, options)
+      completion    <- Judge.complete(llmClient, conversation, options, Faithfulness.VerificationsShape)
       verifications <- parseVerifications(completion.content, claims)
     } yield verifications
   }
@@ -218,7 +217,8 @@ For each claim, determine if it is supported by the context. Respond with ONLY J
    * Parse extracted claims from LLM response.
    */
   private def parseClaims(response: String): Result[Seq[String]] =
-    readArray(response)
+    Judge
+      .readArray(response, "claims")
       .flatMap(arr => Try(arr.map(_.str)).toResult)
       .left
       .map(e => EvaluationError.parseError(s"Failed to parse claims: ${e.message}"))
@@ -227,7 +227,8 @@ For each claim, determine if it is supported by the context. Respond with ONLY J
    * Parse verification results from LLM response.
    */
   private def parseVerifications(response: String, originalClaims: Seq[String]): Result[Seq[ClaimVerification]] =
-    readArray(response)
+    Judge
+      .readArray(response, "verifications")
       .flatMap { arr =>
         Try {
           arr.zipWithIndex.map { case (v, idx) =>
@@ -243,49 +244,13 @@ For each claim, determine if it is supported by the context. Respond with ONLY J
       .left
       .map(e => EvaluationError.parseError(s"Failed to parse verifications: ${e.message}"))
 
-  /**
-   * The JSON array in a reply. The text is the model's: a document nested more than 512 levels deep is
-   * refused before it is parsed, since a value that deep overflows the stack of whatever renders it,
-   * an `InvalidData` message included (#1562).
-   */
-  private def readArray(response: String): Result[Seq[ujson.Value]] =
-    Try(extractJsonArray(response)).toResult
-      .flatMap(jsonStr => BoundedJson.read(jsonStr))
-      .flatMap(json => Try(json.arr.toSeq).toResult)
-
-  /**
-   * Extract JSON array from potentially markdown-wrapped response.
-   */
-  private def extractJsonArray(response: String): String = {
-    val trimmed = response.trim
-
-    // Handle markdown code blocks
-    val withoutCodeBlock = if (trimmed.startsWith("```")) {
-      val lines = trimmed.split("\n")
-      val start = 1 // Skip first line (```json or ```)
-      val end   = lines.lastIndexWhere(_.trim == "```")
-      if (end > start) {
-        lines.slice(start, end).mkString("\n")
-      } else {
-        trimmed.stripPrefix("```json").stripPrefix("```").stripSuffix("```")
-      }
-    } else {
-      trimmed
-    }
-
-    // Find JSON array bounds
-    val startIdx = withoutCodeBlock.indexOf('[')
-    val endIdx   = withoutCodeBlock.lastIndexOf(']')
-
-    if (startIdx >= 0 && endIdx > startIdx) {
-      withoutCodeBlock.substring(startIdx, endIdx + 1)
-    } else {
-      withoutCodeBlock
-    }
-  }
 }
 
 object Faithfulness {
+
+  private[metrics] val ClaimsShape = Judge.strings("claims", "an atomic factual claim of the text")
+  private[metrics] val VerificationsShape =
+    Judge.objects("verifications", "claim" -> "string", "supported" -> "boolean", "evidence" -> "string|null")
 
   /**
    * Default batch size for claim verification.

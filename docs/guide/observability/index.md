@@ -499,7 +499,9 @@ event with none is a trace of its own. Each `traceEvent` call is one POST. Nothi
 spans Langfuse reports as rejected, is logged with the response body redacted and returned as a `Left`.
 
 `RAGASLangfuseObserver` (`llm4s-rag`) sends an evaluation's trace the same way, and its scores to
-`/api/public/scores`, each naming the trace's 32-hex-digit id.
+`/api/public/scores`, each naming the trace's 32-hex-digit id. Its `log*` methods return a `Result`, and
+`logEvaluations` sends a whole batch's results in those two requests
+([RAG evaluation](../rag-evaluation#sending-results-to-langfuse)).
 
 ### What an agent run sends
 

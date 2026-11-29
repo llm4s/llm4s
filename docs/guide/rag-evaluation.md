@@ -186,6 +186,55 @@ def printSummary(evaluator: RAGASEvaluator, samples: Seq[EvalSample]): Unit =
 A sample on which every metric fails is left out of the summary; the batch fails only when every
 sample fails.
 
+### Concurrency, timeouts and structured output
+
+`EvaluatorOptions` sets how the evaluator calls its judge. By default it evaluates one sample at a
+time. With `parallelEvaluation`, `evaluateBatch` evaluates up to `maxConcurrency` samples at once,
+each sample's metrics one after another, so no more than `maxConcurrency` metrics run at a time; the
+results keep the order of the samples. `evaluate` on one sample runs its metrics concurrently instead.
+`timeout` (2 minutes by default) bounds one metric on one sample, its judge and embedding calls
+included. A metric that takes longer fails with code `TIMED_OUT` in `EvalResult.failedMetrics`, and its
+call is interrupted; a call that ignores the interrupt finishes in the background and its result is
+discarded.
+
+```scala
+import org.llm4s.rag.evaluation._
+import scala.concurrent.duration._
+
+def evaluateConcurrently(evaluator: RAGASEvaluator, samples: Seq[EvalSample]) =
+  evaluator
+    .withOptions(EvaluatorOptions(parallelEvaluation = true, maxConcurrency = 8, timeout = 90.seconds))
+    .evaluateBatch(samples)
+```
+
+Each judge call asks for structured output: a strict `ResponseFormat.JsonSchema` whose one field holds
+the array the prompt describes. OpenAI, Azure OpenAI, Gemini and Ollama enforce it. A client that refuses
+the format with a `ValidationError` is asked once more without it. The reply is read leniently either way:
+the schema's object, a bare JSON array, or the first array in prose or a Markdown fence.
+
+### Sending results to Langfuse
+
+`RAGASLangfuseObserver` sends each evaluation to Langfuse as a trace with its scores. `from` and `apply`
+return a `Left` when the public or secret key is missing or blank. Each `log*` method returns a
+`Result`: a failed export, or one Langfuse rejects in part, is a `Left`. Each call makes at most two
+requests, one for its spans and one for its scores, so log a batch's results with `logEvaluations`
+rather than calling `logEvaluation` once per result.
+
+```scala
+import org.llm4s.config.LangfuseConfigLoader
+import org.llm4s.rag.evaluation._
+import org.llm4s.types.Result
+
+def evaluateAndLog(evaluator: RAGASEvaluator, samples: Seq[EvalSample]): Result[EvalSummary] =
+  for {
+    config   <- LangfuseConfigLoader.default()
+    observer <- RAGASLangfuseObserver.from(config)
+    summary  <- evaluator.evaluateBatch(samples)
+    _        <- observer.logEvaluations(summary.results)
+    _        <- observer.logEvaluationSummary(summary)
+  } yield summary
+```
+
 ---
 
 ## Benchmarking Harness
@@ -368,6 +417,14 @@ val results: Result[BenchmarkResults] = runner.flatMap(_.runSuite(suite))
 results.foreach(r => println(BenchmarkReport.console(r)))
 val saved: Result[Unit] = results.flatMap(r => BenchmarkReport.save(r, "data/results/my-comparison.json"))
 ```
+
+By default a suite's experiments run one after another. With
+`BenchmarkRunnerOptions(parallelExperiments = true)` up to `maxConcurrentExperiments` (4 by default)
+run at once, each with its own pipeline and stores, and the results keep the suite's order. The chat
+and embedding clients, and a reranker you pass, are shared, so they must be safe to call from several
+threads, as llm4s's own clients are. Timings are wall-clock, so experiments that share a provider slow
+each other down: leave this option off when you compare latencies. `evaluatorOptions` sets the
+`EvaluatorOptions` that every experiment is judged with.
 
 ### Custom Dataset Format
 

@@ -7,6 +7,7 @@ import org.llm4s.rag.evaluation.metrics._
 import org.llm4s.trace.Tracing
 import org.llm4s.types.Result
 import org.llm4s.error.LLMError
+import org.llm4s.rag.BoundedParallel
 
 /**
  * Main RAGAS evaluator that orchestrates all metrics.
@@ -86,10 +87,17 @@ class RAGASEvaluator(
    * For example, Context Precision requires ground_truth, so it will be skipped
    * if the sample doesn't have ground_truth.
    *
+   * With `options.parallelEvaluation` the metrics run at the same time, at most `options.maxConcurrency` at once.
+   * Each metric has `options.timeout`: one that takes longer is a failed metric (code `TIMED_OUT`, in
+   * `failedMetrics`), not a hang (#3018).
+   *
    * @param sample The evaluation sample
    * @return Evaluation result with all metric scores and composite RAGAS score
    */
-  def evaluate(sample: EvalSample): Result[EvalResult] = {
+  def evaluate(sample: EvalSample): Result[EvalResult] =
+    RAGASEvaluator.validate(options).flatMap(_ => evaluateWith(sample, metricsInParallel = options.parallelEvaluation))
+
+  private def evaluateWith(sample: EvalSample, metricsInParallel: Boolean): Result[EvalResult] = {
     val startTime         = System.nanoTime()
     val applicableMetrics = activeMetrics.filter(_.canEvaluate(sample))
 
@@ -98,16 +106,13 @@ class RAGASEvaluator(
     }
 
     // a metric that throws (a score its result refuses, a judge reply its parser chokes on) fails that metric, not
-    // the batch (#3017)
-    val results = applicableMetrics.map { metric =>
-      metric.name -> scala.util
-        .Try(metric.evaluate(sample))
-        .toEither
-        .left
-        .map(e => EvaluationError(Some("METRIC_FAILED"), s"${metric.name} failed: ${e.getMessage}"): LLMError)
-        .flatten
-    }
-    val evalResult = RAGASEvaluator.summarizeNamed(sample, results)
+    // the batch (#3017); one that outlasts the timeout fails the same way (#3018)
+    val concurrency = if (metricsInParallel) options.maxConcurrency else 1
+    val scores =
+      BoundedParallel.map(applicableMetrics, concurrency, "ragas-metric")(runMetric(_, sample))((metric, e) =>
+        RAGASEvaluator.metricFailed(metric.name, e)
+      )
+    val evalResult = RAGASEvaluator.summarizeNamed(sample, applicableMetrics.map(_.name).zip(scores))
 
     // Emit trace event for evaluation completion
     evalResult.foreach { _ =>
@@ -123,13 +128,27 @@ class RAGASEvaluator(
     evalResult
   }
 
+  /** One metric on one sample, within `options.timeout`. */
+  private def runMetric(metric: RAGASMetric, sample: EvalSample): Result[MetricResult] =
+    BoundedParallel.withTimeout(options.timeout, s"ragas-${metric.name}")(metric.evaluate(sample))(
+      onTimeout = EvaluationError.timedOut(metric.name, options.timeout),
+      failure = e => RAGASEvaluator.metricFailed(metric.name, e)
+    )
+
   /**
    * Evaluate multiple samples.
+   *
+   * With `options.parallelEvaluation` the samples are evaluated at the same time, at most `options.maxConcurrency` at
+   * once, each sample's metrics one after another, so no more than `maxConcurrency` metrics are ever running. The
+   * results keep the order of `samples` (#3018).
    *
    * @param samples The evaluation samples
    * @return Summary with individual results and aggregate statistics
    */
-  def evaluateBatch(samples: Seq[EvalSample]): Result[EvalSummary] = {
+  def evaluateBatch(samples: Seq[EvalSample]): Result[EvalSummary] =
+    RAGASEvaluator.validate(options).flatMap(_ => evaluateAll(samples))
+
+  private def evaluateAll(samples: Seq[EvalSample]): Result[EvalSummary] = {
     if (samples.isEmpty) {
       return Right(
         EvalSummary(
@@ -141,7 +160,12 @@ class RAGASEvaluator(
       )
     }
 
-    val results = samples.map(sample => sample -> evaluate(sample))
+    val concurrency = if (options.parallelEvaluation) options.maxConcurrency else 1
+    val evaluated =
+      BoundedParallel.map(samples, concurrency, "ragas-sample")(evaluateWith(_, metricsInParallel = false))((_, e) =>
+        EvaluationError(Some("EVALUATION_FAILED"), s"evaluation failed: ${e.getMessage}")
+      )
+    val results = samples.zip(evaluated)
 
     // Collect all successes, and keep the failures with their samples (#3017)
     val successes = results.collect { case (_, Right(r)) => r }
@@ -201,7 +225,7 @@ class RAGASEvaluator(
       case Some(metric) if !metric.canEvaluate(sample) =>
         Left(EvaluationError(s"Metric '$metricName' cannot be evaluated: missing required inputs"))
       case Some(metric) =>
-        metric.evaluate(sample)
+        RAGASEvaluator.validate(options).flatMap(_ => runMetric(metric, sample))
     }
 
   /**
@@ -253,6 +277,20 @@ class RAGASEvaluator(
 }
 
 object RAGASEvaluator {
+
+  /** A metric that threw: that metric's failure, not the batch's (#3017). */
+  private def metricFailed(name: String, e: Throwable): LLMError =
+    EvaluationError(Some("METRIC_FAILED"), s"$name failed: ${e.getMessage}")
+
+  /** Options the evaluator cannot run with (#3018). */
+  private[evaluation] def validate(options: EvaluatorOptions): Result[Unit] =
+    if (options.maxConcurrency < 1)
+      Left(
+        EvaluationError(Some("INVALID_OPTIONS"), s"maxConcurrency must be at least 1, was ${options.maxConcurrency}")
+      )
+    else if (options.timeout.toMillis < 1)
+      Left(EvaluationError(Some("INVALID_OPTIONS"), s"timeout must be at least 1 ms, was ${options.timeout}"))
+    else Right(())
 
   /**
    * Combine per-metric results into a single evaluation outcome: fail if every

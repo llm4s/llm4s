@@ -3,11 +3,7 @@ package org.llm4s.rag.evaluation.metrics
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
 import org.llm4s.rag.evaluation._
-import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
-import org.llm4s.util.BoundedJson
-
-import scala.util.Try
 
 /**
  * Context Precision metric: measures if relevant contexts are ranked at the top.
@@ -137,7 +133,7 @@ Respond with ONLY a JSON array:"""
     val options = CompletionOptions(temperature = Some(0.0), maxTokens = Some(1000))
 
     for {
-      completion <- llmClient.complete(conversation, options)
+      completion <- Judge.complete(llmClient, conversation, options, ContextPrecision.RelevancesShape)
       relevances <- parseRelevances(completion.content, contexts.size)
     } yield relevances
   }
@@ -171,7 +167,8 @@ Respond with ONLY a JSON array:"""
    * Parse relevance assessments from LLM response.
    */
   private def parseRelevances(response: String, expectedCount: Int): Result[Seq[Double]] =
-    readArray(response)
+    Judge
+      .readArray(response, "relevances")
       .flatMap { arr =>
         // each field read leniently (#3018): `"index": "0"` and `"relevant": "true"` are what they say; an element
         // with no index takes its position
@@ -202,47 +199,11 @@ Respond with ONLY a JSON array:"""
       .left
       .map(e => EvaluationError.parseError(s"Failed to parse relevance assessments: ${e.message}"))
 
-  /**
-   * The JSON array in a reply. The text is the model's: a document nested more than 512 levels deep is
-   * refused before it is parsed, since a value that deep overflows the stack of whatever renders it,
-   * an `InvalidData` message included (#1562).
-   */
-  private def readArray(response: String): Result[Seq[ujson.Value]] =
-    Try(extractJsonArray(response)).toResult
-      .flatMap(jsonStr => BoundedJson.read(jsonStr))
-      .flatMap(json => Try(json.arr.toSeq).toResult)
-
-  /**
-   * Extract JSON array from potentially markdown-wrapped response.
-   */
-  private def extractJsonArray(response: String): String = {
-    val trimmed = response.trim
-
-    val withoutCodeBlock = if (trimmed.startsWith("```")) {
-      val lines = trimmed.split("\n")
-      val start = 1
-      val end   = lines.lastIndexWhere(_.trim == "```")
-      if (end > start) {
-        lines.slice(start, end).mkString("\n")
-      } else {
-        trimmed.stripPrefix("```json").stripPrefix("```").stripSuffix("```")
-      }
-    } else {
-      trimmed
-    }
-
-    val startIdx = withoutCodeBlock.indexOf('[')
-    val endIdx   = withoutCodeBlock.lastIndexOf(']')
-
-    if (startIdx >= 0 && endIdx > startIdx) {
-      withoutCodeBlock.substring(startIdx, endIdx + 1)
-    } else {
-      withoutCodeBlock
-    }
-  }
 }
 
 object ContextPrecision {
+
+  private[metrics] val RelevancesShape = Judge.objects("relevances", "index" -> "integer", "relevant" -> "boolean")
 
   /**
    * Create a new ContextPrecision metric.
