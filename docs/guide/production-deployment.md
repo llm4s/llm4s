@@ -545,7 +545,7 @@ For workspace-based execution (containerized command execution), `ContainerisedW
 import scala.util.Using
 import org.llm4s.workspace.ContainerisedWorkspace
 
-Using.resource(new ContainerisedWorkspace("/app/workspace", "llm4s-runner:latest", 8090)) { workspace =>
+Using.resource(new ContainerisedWorkspace("/app/workspace", "ghcr.io/llm4s/workspace-runner:<version>", 8090)) { workspace =>
   if (workspace.startContainer())
     // Run an allowlisted program inside the isolated container: a program and its arguments, not shell text
     workspace.executeCommand("ls -la src")

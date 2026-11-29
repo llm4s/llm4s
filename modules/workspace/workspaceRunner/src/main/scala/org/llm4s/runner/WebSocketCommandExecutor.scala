@@ -200,7 +200,7 @@ final private[runner] class WebSocketCommandExecutor(
             val (take, used) = WebSocketCommandExecutor.fitting(buffer, charsRead, math.max(limit - captured, 0L))
             // streamed within the same bound as it is kept: past it, the output is drained and dropped, never sent
             if (take > 0) send(StreamingOutputMessage(cmd.commandId, outputType, new String(buffer, 0, take)))
-            accumulator.appendAll(buffer, 0, take)
+            accumulator.synchronized(accumulator.appendAll(buffer, 0, take))
             captured += used
             if (take < charsRead) truncated.set(true)
           }
@@ -280,10 +280,25 @@ final private[runner] class WebSocketCommandExecutor(
       exitCodePromise.trySuccess(exitCode)
     }
 
-    stdoutDone.future
-      .flatMap(_ => stderrDone.future)
-      .flatMap(_ => exitDone.future)
+    // Once the process has exited and been released, its output is waited for a bounded time (#3062): a process it left
+    // behind (a daemon that inherited stdout) can hold the pipes open for ever. Past the wait the streams are closed,
+    // the output read so far is the result, and it is marked truncated.
+    exitDone.future
       .flatMap(_ => exitCodePromise.future)
+      .flatMap { code =>
+        val streams = stdoutDone.future.flatMap(_ => stderrDone.future)
+        val bounded = Promise[Int]()
+        streams.onComplete(_ => bounded.trySuccess(code))
+        WebSocketCommandExecutor.after(WebSocketCommandExecutor.StreamWait) { () =>
+          if (!streams.isCompleted && bounded.trySuccess(code)) {
+            stdoutTruncated.set(true)
+            stderrTruncated.set(true)
+            Try(process.getInputStream.close())
+            Try(process.getErrorStream.close())
+          }
+        }
+        bounded.future
+      }
       .onComplete {
         case Success(_) if survivedKill.get() =>
           prepared.discard() // reported when the kill failed
@@ -303,7 +318,7 @@ final private[runner] class WebSocketCommandExecutor(
                 else rawExitCode
               val marker =
                 if (commandTimedOut.get()) s"[timed out after ${prepared.timeout.toSeconds}s and was killed]\n" else ""
-              val fullStderr = marker + stderrAccumulator.result()
+              val fullStderr = marker + stderrAccumulator.synchronized(stderrAccumulator.result())
               // cut by its encoded bytes, as it was captured: the marker counts against the same bound
               val stderrWithMarker = WebSocketCommandExecutor.cutEncoded(fullStderr, limit)
               val isOutputTruncated =
@@ -313,7 +328,7 @@ final private[runner] class WebSocketCommandExecutor(
                 ResponseMessage(
                   ExecuteCommandResponse(
                     commandId = cmd.commandId,
-                    stdout = stdoutAccumulator.result(),
+                    stdout = stdoutAccumulator.synchronized(stdoutAccumulator.result()),
                     // a command its timeout killed says so, as the direct path's TIMEOUT does: exit -1 alone is ambiguous.
                     // First, so a bound that cuts stderr's end keeps it
                     // Within the stream's bound like any output: a marker that does not fit is cut, and says so.
@@ -333,7 +348,8 @@ final private[runner] class WebSocketCommandExecutor(
           fail(
             Option(ex.getMessage).getOrElse("Command execution failed"),
             "EXECUTION_FAILED",
-            Some(ex.getStackTrace.mkString("\n"))
+            // no stack trace on the wire: it reaches the model (#3061)
+            None
           )
       }
   }
@@ -382,6 +398,24 @@ private[runner] object WebSocketCommandExecutor {
 
   /** How long a command's end waits for the registry to release it: kill and wait for what it left running. */
   val ReleaseWait: FiniteDuration = ProcessRegistry.KillWait * 2
+
+  /**
+   * How long a command's output is waited for once its process has exited and been released (#3062): long enough for
+   * a pipe's last bytes, short enough that a survivor holding the pipe cannot keep the command from completing.
+   */
+  val StreamWait: FiniteDuration = 2.seconds
+
+  private lazy val timers: java.util.concurrent.ScheduledExecutorService =
+    java.util.concurrent.Executors.newSingleThreadScheduledExecutor { (r: Runnable) =>
+      val t = new Thread(r, "llm4s-runner-stream-wait")
+      t.setDaemon(true)
+      t
+    }
+
+  /** Runs `task` once `delay` has passed, on a daemon timer thread. */
+  def after(delay: FiniteDuration)(task: () => Unit): Unit = {
+    val _ = timers.schedule((() => task()): Runnable, delay.toMillis, TimeUnit.MILLISECONDS)
+  }
 
   /** The most characters of each stream a command keeps: what it asked for, within `0..runnerMax`. */
   /**

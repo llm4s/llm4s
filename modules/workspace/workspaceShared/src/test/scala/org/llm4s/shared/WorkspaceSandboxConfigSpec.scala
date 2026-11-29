@@ -389,6 +389,31 @@ class WorkspaceSandboxConfigSpec extends AnyFlatSpec with Matchers {
     WorkspaceSandboxConfig.programKey("sort.exe", windows = false) shouldBe "sort.exe"
     WorkspaceSandboxConfig.programKey("Git", windows = false) shouldBe "Git"
   }
+
+  "WorkspaceSandboxConfig.validate" should "refuse a launcher in allowedCommands unless it is also a trusted launcher (#3064)" in {
+    val withJava = WorkspaceSandboxConfig.Permissive.copy(
+      allowedCommands = WorkspaceSandboxConfig.Permissive.allowedCommands + "java"
+    )
+    WorkspaceSandboxConfig.validate(withJava) shouldBe Left(
+      "'java' runs other programs, so it cannot be added to the allowlist"
+    )
+    WorkspaceSandboxConfig.validate(withJava.copy(trustedLaunchers = Set("java"))) shouldBe Right(())
+    // only the launcher named is spared, and a trusted name is still a bare program name and no batch file
+    WorkspaceSandboxConfig.validate(
+      withJava.copy(allowedCommands = withJava.allowedCommands + "python3", trustedLaunchers = Set("java"))
+    ) shouldBe Left("'python3' runs other programs, so it cannot be added to the allowlist")
+    WorkspaceSandboxConfig.validate(withJava.copy(trustedLaunchers = Set("java", "run.bat"))).isLeft shouldBe true
+    WorkspaceSandboxConfig.validate(withJava.copy(trustedLaunchers = Set("java", "../java"))).isLeft shouldBe true
+  }
+
+  it should "read a config with no trustedLaunchers as trusting none, and round-trip one that has them" in {
+    val old = upickle.default.read[WorkspaceSandboxConfig](
+      upickle.default.write(WorkspaceSandboxConfig.Permissive).replace(",\"trustedLaunchers\":[]", "")
+    )
+    old.trustedLaunchers shouldBe Set.empty
+    val trusting = WorkspaceSandboxConfig.Permissive.copy(trustedLaunchers = Set("java"))
+    upickle.default.read[WorkspaceSandboxConfig](upickle.default.write(trusting)) shouldBe trusting
+  }
 }
 
 object WorkspaceSandboxConfigSpec {
@@ -581,4 +606,5 @@ object WorkspaceSandboxConfigSpec {
     "volta",
     "fnm"
   )
+
 }

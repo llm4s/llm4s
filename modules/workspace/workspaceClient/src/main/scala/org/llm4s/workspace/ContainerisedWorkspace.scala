@@ -86,6 +86,8 @@ class ContainerisedWorkspace(
   // the container's name, which the integration suites `docker exec` into
   private[workspace] val containerName = s"workspace-runner-${java.util.UUID.randomUUID().toString}"
   private val containerPort            = 8080
+  // the host directory as an absolute, canonical path: a relative `workspace` would be a Docker named volume (#3063)
+  private val mountedDir: String = new File(workspaceDir).getAbsoluteFile.toPath.normalize().toString
   // 127.0.0.1, not localhost: the port is published on the IPv4 loopback only, and localhost may resolve to ::1
   private val wsUrl = s"ws://127.0.0.1:$hostPort/ws"
   // this container's token (#3046), passed to it in its environment and sent on every handshake
@@ -94,7 +96,6 @@ class ContainerisedWorkspace(
   // Constants
   private val MaxStartupAttempts       = 10
   private val ConnectionTimeoutMs      = 10000L
-  private val DefaultCommandTimeoutSec = 30
   private val ResponseTimeoutBufferSec = 5
   // a runner that accepts connections but answers no heartbeat on this many in a row is given up on
   private val MaxUnansweredConnections = 3
@@ -244,7 +245,7 @@ class ContainerisedWorkspace(
     logger.info(s"Starting workspace runner container: $containerName (hostPort=$hostPort, image=$imageName)")
 
     // Ensure the workspace directory exists
-    val dir = new File(workspaceDir)
+    val dir = new File(mountedDir)
     if (!dir.exists()) {
       dir.mkdirs()
     }
@@ -254,7 +255,7 @@ class ContainerisedWorkspace(
       containerName,
       hostPort,
       containerPort,
-      workspaceDir,
+      mountedDir,
       imageName,
       extraAllowedCommands,
       sandboxConfig,
@@ -550,6 +551,10 @@ class ContainerisedWorkspace(
           case _: InterruptedException =>
             Thread.currentThread().interrupt() // kept for the caller, which is being cancelled
             "interrupted while waiting for the response"
+          case _: java.util.concurrent.TimeoutException =>
+            // a real message, not the exception's class name (#3063)
+            s"No response from the workspace runner within ${responseTimeoutSeconds(command)}s; the command was " +
+              "cancelled"
           case e => Option(e.getMessage).getOrElse(e.toString)
         }
     } yield response
@@ -612,8 +617,13 @@ class ContainerisedWorkspace(
     val gateSec = WireDurations.toWholeSeconds(WorkspaceSandboxConfig.CommandGateWait)
     command match {
       case exec: ExecuteCommandCommand =>
+        // the runner's own timeout: the request's, else the sandbox's default, at most an hour (#3063), never a
+        // fixed 30 s that kills a longer command the runner would have let run
+        val runnerDefault = sandboxConfig.getOrElse(WorkspaceSandboxConfig.Permissive).defaultCommandTimeout
         val commandTimeoutSec =
-          exec.timeout.map(WireDurations.toWholeSeconds).getOrElse(DefaultCommandTimeoutSec.toLong)
+          WireDurations.toWholeSeconds(
+            exec.timeout.getOrElse(runnerDefault).min(ContainerisedWorkspace.MaxCommandTimeout)
+          )
         gateSec + commandTimeoutSec + ResponseTimeoutBufferSec
       case _ =>
         // longer than the runner lets a file change take before it must commit, so the runner refuses an overdue
@@ -866,6 +876,9 @@ object ContainerisedWorkspace {
    *
    * @return the argument vector, or why the sandbox config or `extraAllowedCommands` is one the runner would refuse
    */
+  /** The longest a command runs on the runner, whatever its request asks (#3062): the bound its config has. */
+  val MaxCommandTimeout: FiniteDuration = 1.hour
+
   private[workspace] def dockerRunArgs(
     containerName: String,
     hostPort: Int,
@@ -881,6 +894,10 @@ object ContainerisedWorkspace {
     for {
       _ <- sandboxConfig.fold[Either[String, Unit]](Right(()))(WorkspaceSandboxConfig.validate)
       _ <- sandboxConfig.getOrElse(WorkspaceSandboxConfig.Permissive).withExtraCommands(extra)
+      _ <-
+        if (new File(workspaceDir).getAbsolutePath.contains(","))
+          Left(s"The workspace directory '$workspaceDir' holds a ',', which a Docker bind mount cannot name")
+        else Right(())
     } yield {
       val extraEnv =
         if (extra.isEmpty) Seq.empty
@@ -904,13 +921,18 @@ object ContainerisedWorkspace {
         "--name",
         containerName,
         "-p",
-        s"127.0.0.1:$hostPort:$containerPort"
+        s"127.0.0.1:$hostPort:$containerPort",
+        // the runner and its commands can never gain privileges through setuid or file capabilities (#3064)
+        "--security-opt",
+        "no-new-privileges"
       ) ++
         (if (commandCgroups) CommandCgroupsArgs else Nil) ++ (if (noEgress) NoEgressArgs else Nil) ++
         Seq("-e", RunnerHandshake.TokenEnvVar, "-e", s"${RunnerHandshake.IdleTimeoutEnvVar}=$idleSeconds") ++
         extraEnv ++ configEnv ++ Seq(
-          "-v",
-          s"$workspaceDir:/workspace",
+          // a bind mount by an absolute source (#3063): `-v name:/workspace` with a relative name is a named volume,
+          // and a `:` in the path would be misread
+          "--mount",
+          s"type=bind,source=${new File(workspaceDir).getAbsoluteFile.toPath.normalize()},target=/workspace",
           imageName
         )
     }
