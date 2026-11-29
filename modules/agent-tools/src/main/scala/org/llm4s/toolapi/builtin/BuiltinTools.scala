@@ -117,13 +117,13 @@ object BuiltinTools {
   } yield safeTools ++ Seq(readFile, listDir, fileInfo)
 
   /**
-   * Development tools with full read/write and shell access,
-   * returning a Result for safe error handling.
+   * Development tools: file reads and writes and a shell, returning a Result for safe error handling.
    *
    * Includes:
    * - All core utilities
    * - Read-only HTTP (`GET` and `HEAD`, with the SSRF guard: `HTTPTool.toolSafe`)
-   * - File system read/write
+   * - File reads inside `workingDirectory` (anywhere outside `FileConfig.DefaultBlockedPaths` without one), and
+   *   writes inside `fileAllowedPaths` and `workingDirectory`
    * - Shell with common dev commands
    *
    * WARNING: These tools have significant access to the system.

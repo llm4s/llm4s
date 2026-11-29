@@ -91,7 +91,7 @@ object ShellResult {
  *   - Output size limits
  *
  * @example
- * {{{{
+ * {{{
  * import org.llm4s.toolapi.builtin.shell._
  *
  * // Read-only shell (safe commands)
@@ -101,7 +101,7 @@ object ShellResult {
  * val devShell = ShellTool.createSafe(ShellConfig.development(workingDirectory = Some("/home/user/project")))
  *
  * val tools = devShell.flatMap(shell => org.llm4s.toolapi.ToolRegistry.of(Seq(shell)))
- * }}}}
+ * }}}
  */
 object ShellTool {
 

@@ -17,33 +17,29 @@ package org.llm4s.toolapi.builtin
  *
  * == Available Tools ==
  *
- * - [[HTTPTool]]: Make HTTP requests (GET, POST, PUT, DELETE, etc.)
+ * - [[HTTPTool]]: Make HTTP requests (GET and HEAD by default; other methods when `HttpConfig.allowedMethods` names them)
  *
  * @example
  * {{{
+ * import scala.concurrent.duration._
  * import org.llm4s.toolapi.builtin.http._
  * import org.llm4s.toolapi.ToolRegistry
  *
  * // Read-only HTTP tool (GET/HEAD only)
  * for {
  *   readOnlyTool <- HTTPTool.createSafe(HttpConfig.readOnly())
- *   registry <- ToolRegistry.of(Seq(readOnlyTool))
+ *   registry     <- ToolRegistry.of(Seq(readOnlyTool))
  * } yield registry
  *
  * // Restricted to specific domains
  * for {
- *   restrictedTool <- HTTPTool.createSafe(HttpConfig.restricted(
- *     Seq("api.example.com", "data.example.org")
- *   ))
- *   registry <- ToolRegistry.of(Seq(restrictedTool))
+ *   restrictedTool <- HTTPTool.createSafe(HttpConfig.restricted(Seq("api.example.com", "data.example.org")))
+ *   registry       <- ToolRegistry.of(Seq(restrictedTool))
  * } yield registry
  *
- * // Full access with custom timeout
+ * // The default methods (GET and HEAD) and SSRF guard, with a longer timeout and a larger response cap
  * for {
- *   fullTool <- HTTPTool.createSafe(HttpConfig(
- *     timeout = 60.seconds,
- *     maxResponseSize = 50 * 1024 * 1024
- *   ))
+ *   fullTool <- HTTPTool.createSafe(HttpConfig(timeout = 60.seconds, maxResponseSize = 50 * 1024 * 1024))
  *   registry <- ToolRegistry.of(Seq(fullTool))
  * } yield registry
  * }}}

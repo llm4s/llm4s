@@ -122,7 +122,7 @@ a call without it comes back as a `Left` naming it. The others have defaults.
 | `get_current_datetime` | core | `timezone` (default UTC; any case, so `europe/berlin` is `Europe/Berlin`), `format` (`iso` or `human`: English text; anything else is an error) | `datetime`, `timezone`, `timestamp` (milliseconds), `epochSeconds`, `iso8601` (with the zone in brackets), `rfc3339` (offset only), `components` |
 | `calculator` | core | **`operation`** (`add`, `subtract`, `multiply`, `divide`, `power`, `sqrt`, `percentage`, `abs`, `min`, `max`, `modulo`: the remainder, with the sign of `a`), **`a`**, `b` (needed by the two-operand operations) | `expression`, `result`, `formatted` (written out in full, never rounded) |
 | `generate_uuid` | core | `count` (1 to 10, default 1), `format` (`standard` or `compact`) | `uuids`: each with `uuid`, `version`, `variant` |
-| `json_tool` | core | **`operation`** (`parse`, `format`, `query`, `validate`), **`json`**, `path` (for `query`: `a.b[0]`, `["a.b"]` for a key holding `.` or brackets, a leading `$` for the document) | `success`, `result`, `formatted` (numbers exactly as written) |
+| `json_tool` | core | **`operation`** (`parse`, `format`, `query`, `validate`), **`json`**, `path` (for `query`: `a.b[0]`, `["a.b"]` for a key holding `.` or brackets, a leading `$` for the document) | `success`, `result` (numbers as doubles), `formatted` (numbers exactly as written) |
 | `http_request` | http | **`url`**, `method`, `headers`, `body`, `content_type` | `statusCode`, `headers`, `body`, `contentType`, `truncated`, and more |
 | `read_file` | files | **`path`**, `start_line`, `max_lines`, `offset`, `encoding` | `path`, `content`, `size`, `lines`, `truncated`, `nextOffset` |
 | `list_directory` | files | **`path`**, `max_entries` (1 to 100), `include_hidden` | `entries`, `totalFiles` and `totalDirectories` (of the entries returned), `truncated` |
@@ -134,6 +134,24 @@ a call without it comes back as a `Left` naming it. The others have defaults.
 | `exa_search` | none | **`query`** | results with `title`, `url`, `text`, `highlights`, and more |
 
 `json_tool` queries use dot notation for objects and brackets for arrays: `data.users[0].name`. A path is read to the end: an empty segment (`a..b`), an index that is not a whole number (`a[x]`, `a[-1]`) or an index too large for an `Int` is an error that names the text it stopped at, not a silently shortened query. Every operation refuses a document nested more than 512 levels deep.
+
+### The file tools and the workspace
+
+The built-in file tools read text files on the host, and write them in the development bundle. They do not edit a
+file in place, delete, move, search or read bytes, and they will not gain those features in 1.x. An agent that needs
+them uses the workspace: `llm4s-workspace-client` keeps the files in a container, and the harness file tools of
+`llm4s-agent` work on them through `WorkspaceFileBackend` ([Workspace Sandbox](agents/#workspace-sandbox)).
+
+| Feature | Built-in file tools (`llm4s-agent-tools`) | Workspace (`llm4s-workspace-client`) |
+|---------|-------------------------------------------|--------------------------------------|
+| Where the files are | The host, inside `allowedPaths` | A container |
+| Read a text file | `read_file`: the whole file, or a page with `start_line` and `max_lines` | `readFile` with a line range; the harness `read_file` |
+| Write or append | `write_file` (development bundle), creating parent directories | `writeFile`, also as a compare-and-set on the file's hash; the harness `write_file` |
+| Edit in place | No | `modifyFile` (replace, insert, delete lines, regex replace); the harness `edit_file` |
+| Delete | No | `deleteFile` (a file or an empty directory); the harness `delete` |
+| List | `list_directory`: one directory, at most 100 entries | `exploreFiles`, recursive with exclusions and a depth; the harness `ls` and `glob` |
+| Search contents | No | `searchFiles` (regex or literal, with context lines); the harness `grep` |
+| Move, or read and write bytes | No | No |
 
 ## 4. Web search
 

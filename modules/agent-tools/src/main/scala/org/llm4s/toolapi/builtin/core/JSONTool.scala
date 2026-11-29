@@ -34,7 +34,9 @@ object JSONResult {
  * - validate: Check if string is valid JSON
  *
  * Numbers keep their spelling in `formatted` (#3065): `9007199254740993` stays `9007199254740993` and `1.0` stays
- * `1.0`. `result` is a `ujson.Value`, which holds a number as a `Double`, so a number there is the nearest `Double`.
+ * `1.0`. `result` is a `ujson.Value`, which holds a number as a `Double`, so a number there is the nearest `Double`:
+ * a tool's result reaches the model as a `ujson.Value` (`ToolFunction.execute`), so no field can carry more, and the
+ * tool's description tells the model to read exact numbers from `formatted`.
  * A key holding `.`, `[` or `]` is written in brackets and quotes, `["a.b"]` or `['a.b']` (a `\` escapes the quote
  * or itself), and a leading `$` is the document itself, as in JSONPath (`$.a` is the key `a`; a key named `$` is
  * `["$"]`).
@@ -94,7 +96,9 @@ object JSONTool {
         "Use 'parse' to convert JSON string to structured data, " +
         "'format' to pretty-print JSON, " +
         "'query' to extract values using path notation (e.g., 'data.users[0].name'), " +
-        "'validate' to check if a string is valid JSON.",
+        "'validate' to check if a string is valid JSON. " +
+        "'formatted' keeps every number exactly as written; 'result' holds numbers as 64-bit floats, so read a " +
+        "large integer or a number's exact spelling from 'formatted'.",
       schema = schema
     ).withHandler { extractor =>
       for {
