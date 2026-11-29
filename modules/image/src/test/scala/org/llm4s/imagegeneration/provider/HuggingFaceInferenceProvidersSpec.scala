@@ -192,6 +192,90 @@ class HuggingFaceInferenceProvidersSpec extends AnyFlatSpec with Matchers with E
     client.health().value.status shouldBe HealthStatus.Degraded
   }
 
+  // ---- #3150
+
+  private def answering(status: Int, body: String): Recording =
+    new Recording(HttpRawResponse(status, body.getBytes("UTF-8")), HttpResponse(200, "{}"))
+
+  private def sentSeed(call: Call): Option[Long] =
+    ujson.read(call.body)("parameters").obj.get("seed").map(_.num.toLong)
+
+  "HuggingFaceClient.generateImages" should "send one request per image, each with its own seed, and report it (#3150)" in {
+    val http   = recording()
+    val client = new HuggingFaceClient(HuggingFaceConfig(apiKey = Secret("hf_test")), http)
+
+    val images = client.generateImages("a red fox", 3, ImageGenerationOptions(seed = Some(42L))).value
+
+    http.calls.map(sentSeed) shouldBe Seq(Some(42L), Some(43L), Some(44L))
+    images.map(_.seed) shouldBe Seq(Some(42L), Some(43L), Some(44L))
+  }
+
+  it should "give several images without a seed a different random seed each, and report them" in {
+    val http   = recording()
+    val client = new HuggingFaceClient(HuggingFaceConfig(apiKey = Secret("hf_test")), http)
+
+    val images = client.generateImages("a red fox", 3).value
+
+    val seeds = http.calls.map(sentSeed)
+    seeds.foreach(_ shouldBe defined)
+    images.map(_.seed) shouldBe seeds
+  }
+
+  it should "leave a single image without a seed to the server and report None" in {
+    val http = recording()
+    new HuggingFaceClient(HuggingFaceConfig(apiKey = Secret("hf_test")), http)
+      .generateImage("p")
+      .value
+      .seed shouldBe None
+    sentSeed(http.calls.loneElement) shouldBe None
+  }
+
+  it should "report the format and size the bytes declare, not the ones asked for" in {
+    val http   = new Recording(HttpRawResponse(200, ImageFixtures.jpeg(1024, 1024)), HttpResponse(200, "{}"))
+    val client = new HuggingFaceClient(HuggingFaceConfig(apiKey = Secret("hf_test")), http)
+
+    val image = client.generateImage("p", ImageGenerationOptions(size = ImageSize.Square512)).value
+
+    image.format shouldBe org.llm4s.media.MediaType.Jpeg
+    image.size shouldBe ImageSize.Square1024
+  }
+
+  it should "refuse a blank token before sending anything" in {
+    val http   = recording()
+    val result = new HuggingFaceClient(HuggingFaceConfig(apiKey = Secret("  ")), http).generateImage("p")
+
+    result.isLeft shouldBe true
+    http.calls shouldBe empty
+  }
+
+  it should "map each error status to its own error with the real status" in {
+    def errorFor(status: Int) =
+      new HuggingFaceClient(HuggingFaceConfig(apiKey = Secret("hf_test")), answering(status, """{"error":"no"}"""))
+        .generateImage("p")
+        .left
+        .value
+
+    errorFor(400) shouldBe a[ImageValidationError]
+    errorFor(401) shouldBe a[ImageAuthenticationError]
+    errorFor(402) shouldBe a[InsufficientResourcesError]
+    errorFor(403) shouldBe a[ImageAuthenticationError]
+    errorFor(429) shouldBe a[ImageRateLimitError]
+    errorFor(404) should matchPattern { case ImageServiceError(_, 404) => }
+    errorFor(404).isRetryable shouldBe false
+    errorFor(503) should matchPattern { case ImageServiceError(_, 503) => }
+    errorFor(503).isRetryable shouldBe true
+    Seq(400, 402, 403, 404).foreach(s => withClue(s"$s: ")(errorFor(s).isRetryable shouldBe false))
+  }
+
+  "HuggingFaceClient.health" should "not call the Hub, nor send the token, when baseUrl is not Hugging Face's router" in {
+    val http = recording()
+    val config =
+      HuggingFaceConfig(apiKey = Secret("hf_test"), baseUrl = "https://hf-proxy.internal.example/hf-inference")
+
+    new HuggingFaceClient(config, http).health().value.status shouldBe HealthStatus.Unknown
+    http.calls shouldBe empty
+  }
+
   extension [A](buffer: mutable.Buffer[A]) {
     private def loneElement: A = {
       buffer should have size 1

@@ -146,7 +146,18 @@ object ImageSize {
   final case class Custom(width: Int, height: Int) extends ImageSize
 }
 
-/** Options for image generation */
+/**
+ * Options for image generation.
+ *
+ * What a provider does with each one differs; the [[GeneratedImage]] it returns reports what it actually produced.
+ *  - `size`: what is asked for. A provider that cannot produce it sends the nearest size it can (OpenAI GPT Image
+ *    models and Stability's SDXL have no 512x512, so `Square512`, the default, becomes 1024x1024 there).
+ *  - `format`: only a fallback label for bytes whose format cannot be read. No provider converts the image; set
+ *    `outputFormat` to ask OpenAI for JPEG or WebP.
+ *  - `samplerName`: backend-specific, sent as given. Stable Diffusion (A1111) takes its sampler names (`"Euler a"`,
+ *    the default there); Stability AI its v1 enum (`K_EULER_ANCESTRAL`, ...), and chooses one itself when unset.
+ *    No single value is valid for both. OpenAI and Hugging Face ignore it.
+ */
 case class ImageGenerationOptions(
   size: ImageSize = ImageSize.Square512,
   format: ImageMediaType = MediaType.Png,
@@ -154,7 +165,7 @@ case class ImageGenerationOptions(
   guidanceScale: Double = 7.5,
   inferenceSteps: Int = 20,
   negativePrompt: Option[String] = None,
-  samplerName: Option[String] = None, // Optional sampler name
+  samplerName: Option[String] = None, // Backend-specific: A1111 "Euler a", Stability "K_EULER_ANCESTRAL"
   // New options for GPT Image models
   quality: Option[String] = None,        // GPT Image: "low", "medium", "high", "auto"; DALL·E: "standard", "hd"
   style: Option[String] = None,          // DALL·E only: "vivid" or "natural"
@@ -204,24 +215,48 @@ case class ServiceStatus(
   averageGenerationTime: Option[FiniteDuration] = None
 )
 
-/** Represents a generated image */
+/**
+ * The token usage OpenAI reported for a GPT Image call, this image's share of it: a call that returned `n` images
+ * reports `1/n` of the call's tokens on each, so the images' usages add up to the call's.
+ *
+ * @param inputTextTokens   prompt tokens
+ * @param inputImageTokens  input image tokens (an edit's source image and mask)
+ * @param outputImageTokens image tokens generated
+ * @param outputTextTokens  text tokens generated, when the response splits them out
+ */
+final case class ImageTokenUsage(
+  inputTextTokens: Long,
+  inputImageTokens: Long,
+  outputImageTokens: Long,
+  outputTextTokens: Long
+)
+
+/**
+ * A generated image, described by what the provider returned rather than by what was asked for (#3151): `format`
+ * and `size` are read from the image's own bytes, or from the provider's response, and only fall back to what was
+ * sent when neither says.
+ */
 case class GeneratedImage(
   /** Base64 encoded image data */
   data: String,
-  /** Image format */
+  /** Image format: from the image's bytes, else the provider's response, else the requested label */
   format: ImageMediaType,
-  /** Image dimensions */
+  /** Image dimensions: from the image's bytes, else the provider's response, else the size sent */
   size: ImageSize,
   /** Generation timestamp */
   createdAt: Instant = Instant.now(),
   /** Original prompt used */
   prompt: String,
-  /** Seed used for generation (if available) */
+  /** The seed the image was generated with, when it is known: `None` when the provider does not report it */
   seed: Option[Long] = None,
   /** Optional file path if saved to disk */
   filePath: Option[Path] = None,
   /** Optional URL if generated via URL method */
-  url: Option[String] = None
+  url: Option[String] = None,
+  /** The quality the provider used (OpenAI's `quality`), when it reports or was sent one */
+  quality: Option[String] = None,
+  /** This image's share of the call's token usage, when the provider reports it (OpenAI GPT Image models) */
+  usage: Option[ImageTokenUsage] = None
 ) {
 
   /**
@@ -287,7 +322,10 @@ trait ImageGenerationConfig {
 case class StableDiffusionConfig(
   /** Base URL of the Stable Diffusion server (e.g., http://localhost:7860) */
   baseUrl: String = "http://localhost:7860",
-  /** API key if required */
+  /**
+   * Credentials, if the server needs them. A1111's `--api-auth user:pass` takes HTTP Basic, so a key holding a `:`
+   * is sent as `Basic` credentials; any other key as a `Bearer` token, for a proxy that checks one.
+   */
   apiKey: Option[Secret] = None,
   /** Model name (informational for Stable Diffusion web UI) */
   model: String = "stable-diffusion-v1-5",
@@ -379,8 +417,8 @@ case class OpenAIConfig(
   model: String = OpenAIConfig.DefaultModel,
   /** Base URL for OpenAI API */
   baseUrl: String = "https://api.openai.com/v1",
-  /** Request timeout */
-  override val timeout: FiniteDuration = 30.seconds,
+  /** Request timeout: a complex prompt can take up to about two minutes (OpenAI's image generation guide) */
+  override val timeout: FiniteDuration = 2.minutes,
   /** Asked for the key on every request in place of `apiKey`, when set (#3107). */
   apiKeyProvider: Option[ApiKeyProvider] = None
 ) extends ImageGenerationConfig {
