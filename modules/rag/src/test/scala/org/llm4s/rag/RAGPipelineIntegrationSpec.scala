@@ -139,9 +139,9 @@ class RAGPipelineIntegrationSpec extends AnyFlatSpec with Matchers with OptionVa
     rrfResults.map(_.vectorScore) shouldBe weightedResults.map(_.vectorScore)
 
     // Reciprocal rank fusion scores by rank (1/(k+rank)), so they stay small and are
-    // unrelated to the channel scores; weighted fusion normalises into [0, 1].
+    // unrelated to the channel scores; weighted fusion combines scores in [0, 1] (#3006).
     rrfResults.map(_.score).max should be < 0.1
-    weightedResults.map(_.score).max shouldBe 1.0 +- 1e-9
+    weightedResults.map(_.score).max should ((be > 0.5).and(be <= 1.0))
   }
 
   it should "fuse by reciprocal rank: 1/(60+vectorRank) + 1/(60+keywordRank) per chunk" in {
@@ -463,11 +463,10 @@ class RAGPipelineIntegrationSpec extends AnyFlatSpec with Matchers with OptionVa
     ingestAll(weighted)
     val got = weighted.query(query, topK = Some(5)).fold(err => fail(err.message), identity)
 
-    // Per-channel normalisation: the best keyword hit scores 1.0 (the weakest genuine hit 0.1), and a chunk
-    // only the vector channel found contributes nothing, so it scores 0.0. (Which of several tied chunks comes
-    // next is not specified, so only the top and the zero floor are pinned.)
+    // Keyword scores are saturated against the channel's median (#3006): the best hit scores above 0.5 and below
+    // 1.0, and a chunk only the vector channel found contributes nothing, so it scores 0.0.
     docIdOf(got.head.id) shouldBe docIdOf(keywordHits.head.id)
-    got.head.score shouldBe 1.0 +- 1e-9
+    got.head.score should ((be >= 0.5).and(be < 1.0))
     val keywordIds = keywordHits.map(_.id).toSet
     got.filterNot(r => keywordIds.contains(r.id)).foreach(_.score shouldBe 0.0)
   }

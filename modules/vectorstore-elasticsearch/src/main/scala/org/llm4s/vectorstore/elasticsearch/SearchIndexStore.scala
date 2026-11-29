@@ -140,7 +140,10 @@ final private[vectorstore] class SearchIndexStore(
           parse("search") {
             hits(json).map { hit =>
               val raw = hit.obj.get("_score").collect { case ujson.Num(n) => n }
-              ScoredRecord(toRecord(hit), raw.fold(0.0)(r => math.max(0.0, math.min(1.0, backend.score(r)))))
+              ScoredRecord(
+                toRecord(hit),
+                raw.fold(0.0)(r => org.llm4s.vectorstore.VectorScores.clamp(backend.score(r)))
+              )
             }
           }
       }

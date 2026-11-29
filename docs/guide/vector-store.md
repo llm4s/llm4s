@@ -128,11 +128,20 @@ val store2 = VectorStoreFactory.pgvector(
   tableName = "embeddings"
 )
 
-// Create HNSW index for faster search (optional)
+// Create HNSW indexes for faster search (optional): one per dimension the table holds; or
+// createHnswIndex(dimensions = 1536, m = 16, efConstruction = 64) for one the table will hold
 store.asInstanceOf[PgVectorStore].createHnswIndex()
 
 store.close()
 ```
+
+The `embedding` column takes vectors of any dimension, which pgvector cannot index as a whole, so `createHnswIndex`
+builds a partial index on `(embedding::vector(n))` for each dimension `n`, and a search orders by that expression,
+over the rows of its query's dimension only. A rebuild builds the new index before dropping the old one. A search
+sets `hnsw.ef_search` to at least `topK` (pgvector's default, 40, would cap an indexed search at 40 rows).
+
+Every store scores a search hit `(1 + cos) / 2`: identical vectors 1, orthogonal 0.5, opposite 0. A zero vector has
+no direction and scores 0.
 
 **Setup:** Requires PostgreSQL with pgvector extension:
 ```sql
@@ -813,13 +822,14 @@ instead.
 
 #### How WeightedScore combines the two channels
 
-Vector similarity and BM25 scores live on different scales, so each channel is first rescaled on its own: its best
-hit becomes `1.0`, its weakest hit becomes `0.1`, and everything between is spread linearly. A chunk the channel did
-not return at all scores `0.0` for that channel. The final score is the weighted average of the two channel scores,
-so it lies in `[0, 1]`. If a channel returned a single hit, or all its hits tie, each of them scores `1.0`.
-
-The `0.1` floor is deliberate. With plain min-max the weakest hit would map to `0.0`, the same as a miss, so a
-relevant chunk that happened to rank last in one channel would contribute nothing from it.
+Vector similarity and keyword scores live on different scales, so each channel is brought to `[0, 1]` on its own. A
+vector score is already on one scale on every store, `(1 + cos) / 2`, and is kept as it is: a weak match stays weak.
+A keyword score (BM25 on SQLite, `ts_rank` on Postgres) has no fixed scale, so it is saturated against the channel's
+median hit, `s / (s + median)`: a hit at the median scores `0.5`, better ones approach `1.0`. A channel's only hit, or
+hits that all tie, score `0.5`, so one marginal keyword hit does not count as much as a perfect match. A chunk the
+channel did not return at all scores `0.0` for that channel, and any genuine hit scores above it. The final score is
+the weighted average of the two channel scores, so it lies in `[0, 1]`. Equal scores are ordered by the best rank the
+chunk had in either channel, then by id.
 
 ```scala
 import org.llm4s.vectorstore._
@@ -837,7 +847,7 @@ val hits = for {
     strategy = FusionStrategy.WeightedScore(vectorWeight = 1.0, keywordWeight = 0.0)
   )
 } yield found.map(hit => hit.id -> hit.score)
-// Right(Seq("strong" -> 1.0, "weak" -> 0.1)): the weak hit is not 0.0
+// Right(Seq("strong" -> 1.0, "weak" -> 0.8)): cosine 0.6 is (1 + 0.6) / 2 on every store
 ```
 
 #### Invalid weights

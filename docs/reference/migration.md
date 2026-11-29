@@ -598,6 +598,24 @@ one more `_`.
 A query that relied on every word being required, or on FTS5 operators, now finds more chunks: put the words that
 must appear together in a phrase. Nothing is needed for stale full-text rows; opening the index repairs them.
 
+## Vector scores share one scale, and the stores' writes and schema are safe to repeat (#3004, #3005, #3006, #3007, #3015, #3016)
+
+`llm4s-rag` is Beta. Several behaviours change:
+
+| Before (1.0.0) | After |
+|---|---|
+| `PgVectorStore`, `PgSearchIndex` and `QdrantVectorStore` scored a hit `cos` clamped at 0, the others `(1 + cos) / 2` | Every store scores `(1 + cos) / 2`: identical 1, orthogonal 0.5, opposite 0. A score threshold tuned on pgvector or Qdrant scores is lower than it should be: map `t` to `(1 + t) / 2` |
+| A zero vector made a pgvector or Redis search fail, and scored 0.5 on SQLite | It scores 0 |
+| `WeightedScore` min-max normalised each channel, so a channel's only hit, or tied hits, scored 1.0 | Vector scores are kept on their shared scale; keyword scores are saturated against the channel's median, `s / (s + median)` (a lone hit scores 0.5). Equal fused scores are ordered by best rank, then id |
+| `PgVectorStore.createHnswIndex` always failed (the column has no dimension) and dropped the old index first | It builds a partial index on `(embedding::vector(n))` per dimension, before dropping the one it replaces; `createHnswIndex(dimensions, m, efConstruction)` builds one for a given dimension. A search scores only rows of its query's dimension and sets `hnsw.ef_search` to at least `topK` |
+| `QdrantVectorStore`: `deleteByPrefix` returned `Left` after deleting, `list` repeated its first page, `HasKey` matched nothing, a delete on a store with no collection failed | All fixed; a store built without a client closes the one it built |
+| `SQLiteVectorStore` kept every record's content again in an unused `vectors_fts` table | The table is dropped when the store opens |
+| The SQLite stores let two threads' writes share one transaction; a failed commit threw | Each store runs one operation at a time; commit and rollback failures are `Left`, and autocommit is restored |
+| `SQLiteVectorStore` checked the query's dimension against one arbitrary row | It scores only rows of the query's dimension, and refuses a dimension no row has |
+| `PgSchemaManager.initializeSchema` failed the second time outside `public`, and two replicas starting together could fail | It is idempotent in any schema, under an advisory lock |
+| `collection_id` was a plain integer | A foreign key to `llm4s_collections` with `ON DELETE RESTRICT` (`NOT VALID`, so rows already there are not checked); deleting a collection that holds chunks fails |
+| `PgCollectionStore` with a table name that is no SQL identifier was built; `fromJdbcUrl` threw on a bad port and echoed the URL | The constructor refuses it; `fromJdbcUrl` returns a `Left` and scrubs the URL. `PrincipalId.userOf`, `groupOf` and `UserAuthorization.forUserOf` return a `Result` where `user`, `group` and `forUser` throw |
+
 ## `SemanticMemoryMiddleware` bounds only what it wrote, and tenants never share storage (#3032, #3034)
 
 `llm4s-agent-memory` is Experimental, `llm4s-memory` and `llm4s-memory-postgres` Beta. `MemoryStore` gains

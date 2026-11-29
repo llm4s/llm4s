@@ -602,8 +602,8 @@ private[llm4s] object HybridFusion {
       )
     }
 
-    // Sort by RRF score descending and take top K
-    fused.sortBy(-_.score).take(topK)
+    // Sort by RRF score descending and take top K; ties by best rank, then id, never by Set order (#3006)
+    HybridFusion.ranked(fused, vectorMap.view.mapValues(_._1).toMap, keywordMap.view.mapValues(_._1).toMap, topK)
   }
 
   /** Weighted fusion: each channel's scores normalised to (0, 1], then combined with the weights. */
@@ -614,9 +614,9 @@ private[llm4s] object HybridFusion {
     vectorWeight: Double,
     keywordWeight: Double
   ): Seq[HybridSearchResult] = {
-    // Normalize each channel's scores to (0, 1]; a chunk a channel did not find scores 0 there.
-    val normalizeVector  = ScoreNormalisation.over(vectorResults.map(_.score))
-    val normalizeKeyword = ScoreNormalisation.over(keywordResults.map(_.score))
+    // Each channel's scores to [0, 1] (ScoreNormalisation); a chunk a channel did not find scores 0 there.
+    val normalizeVector  = ScoreNormalisation.vector
+    val normalizeKeyword = ScoreNormalisation.keyword(keywordResults.map(_.score))
 
     // Build maps
     val vectorMap: Map[String, ScoredRecord] =
@@ -650,8 +650,27 @@ private[llm4s] object HybridFusion {
       )
     }
 
-    fused.sortBy(-_.score).take(topK)
+    val vectorRanks  = vectorResults.zipWithIndex.map((r, i) => r.record.id -> (i + 1)).reverse.toMap
+    val keywordRanks = keywordResults.zipWithIndex.map((r, i) => r.id -> (i + 1)).reverse.toMap
+    HybridFusion.ranked(fused, vectorRanks, keywordRanks, topK)
   }
+
+  /**
+   * `fused` best first, cut to `topK`: by score, then by the best rank an id had in either channel, then by id, so
+   * which of two equal scores survives the cut does not depend on a `Set`'s iteration order (#3006).
+   */
+  private def ranked(
+    fused: Seq[HybridSearchResult],
+    vectorRanks: Map[String, Int],
+    keywordRanks: Map[String, Int],
+    topK: Int
+  ): Seq[HybridSearchResult] =
+    fused
+      .sortBy { r =>
+        val best = math.min(vectorRanks.getOrElse(r.id, Int.MaxValue), keywordRanks.getOrElse(r.id, Int.MaxValue))
+        (-r.score, best, r.id)
+      }
+      .take(topK)
 }
 
 private[llm4s] object RerankMapping {

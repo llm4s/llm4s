@@ -25,11 +25,8 @@ private object RedisContractStores {
     RedisVectorStore(config).fold(e => Assertions.fail(e.formatted), identity)
   }
 
-  /** Redis's known failures. Valkey answers a zero vector's distance with a number, so it has none. */
-  val knownFailures: Map[String, String] = Map(
-    "a stored zero vector is refused or never fails a search" ->
-      "llm4s/llm4s#3006: a zero vector's distance is nan, which the reply parser rejects"
-  )
+  /** Redis's known failures: none since a zero vector's `nan` distance scores 0 (#3006). */
+  val knownFailures: Map[String, String] = Map.empty
 
   def release(store: VectorStore): Unit = {
     Try(store.clear())
