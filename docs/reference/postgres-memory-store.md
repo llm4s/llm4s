@@ -124,6 +124,9 @@ Many tenants share one table: a store belongs to the `tenant` it is built with (
 `fromDataSource(..., tenant = Some("alice"))`), and every statement it runs - `recall`, `search`, `count`, `delete`,
 `deleteMatching`, `clear()`, bounds eviction and applied writes - touches only that tenant's rows. `None` is the rows
 of no tenant, among them every row written before the store had tenants; a tenant is never the empty string.
+Bounds eviction ranks and deletes inside the database, in the applied write's transaction (#3328). It deletes a ranked
+row only if it is still the version it ranked, so a memory another writer changed meanwhile - with `store` or `update`,
+which do not wait for the tenant's lock - is not evicted on its old ranking; eviction ranks again, seeing the change.
 Two stores over one table and tenant report the same `storageIdentity`, so `SemanticMemoryMiddleware` refuses a
 resolver that gives two tenants the same rows. The identity names the cluster by its `system_identifier`
 (`pg_control_system()`), not by the address a connection used, then the database, the schema-qualified table and the

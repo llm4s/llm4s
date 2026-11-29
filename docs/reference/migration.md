@@ -911,6 +911,18 @@ reads the cluster's system identifier with `pg_control_system()`, which PostgreS
 server revoked it, the middleware refuses the turn until you
 `GRANT EXECUTE ON FUNCTION pg_control_system() TO <role>`.
 
+## Memory eviction ranks and deletes inside the store (#3328)
+
+`llm4s-memory` and `llm4s-memory-postgres` are Beta. No signature changes; three behaviours do.
+
+| Before (1.0.0) | After |
+|---|---|
+| `MemoryBounds.overflow` broke ties of importance and time by the id's UTF-16 code units | By its UTF-8 bytes, as recall and the SQL stores order ids; only ids beyond the Basic Multilingual Plane sort differently |
+| `SQLiteMemoryStore.update` wrote back whatever it had read, even a memory deleted or evicted meanwhile | `NotFoundError` if the memory is gone, `OptimisticLockFailure` if another writer changed it, as `PostgresMemoryStore.update` answers |
+| `PostgresMemoryStore` eviction read the ranked rows, then deleted by id, deleting a row another writer had just changed | One ranked `DELETE`, matching each row's version; a row changed meanwhile is kept and eviction ranks again |
+
+Retry a `SQLiteMemoryStore.update` that fails with `OptimisticLockFailure`, as for `PostgresMemoryStore`.
+
 ## `llm4s-memory-testkit`, a new module (#3329)
 
 Nothing to change: `llm4s-memory-testkit` is a new, experimental test library over `llm4s-memory`, and no published

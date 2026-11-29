@@ -78,15 +78,22 @@ class PostgresTransactionalUnitSpec extends AnyFlatSpec with Matchers with Eithe
       else if (sql == s"SELECT COUNT(*) FROM ${table}_applied WHERE tenant = ?") rows(Seq(Seq(s.applied.size)))
       else if (sql == s"SELECT 1 FROM $table WHERE id = ? AND tenant = ?")
         rows(s.memories.get(params(1).toString).map(_ => Seq(1)).toSeq)
-      else if (sql.startsWith("SELECT id, importance, created_at, octet_length(content)")) {
-        // the size the SQL computes, and the owner it filters by, if any (#3040)
-        val owner = params.get(2).map(k => k.toString -> params(3).toString)
-        rows(s.memories.values.toSeq.flatMap { r =>
+      else if (sql.startsWith("WITH ranked AS (SELECT id, version")) {
+        // the ranked delete (#3328): the size the SQL computes, and the owner it filters by, if any (#3040)
+        val withOwner = params.size == 6
+        val owner     = Option.when(withOwner)(params(2).toString -> params(3).toString)
+        val first     = if (withOwner) 4 else 2
+        val bounds = MemoryBounds(params(first).asInstanceOf[Long].toInt, params(first + 1).asInstanceOf[Long])
+          .withOwner(owner.map { case (k, v) => MemoryBounds.Owner(k, v) })
+        val counted = s.memories.values.toSeq.flatMap { r =>
           val metadata = PostgresMemoryStore.jsonToMetadata(r.metadata)
-          Option.when(owner.forall { case (k, v) => metadata.get(k).contains(v) })(
-            Seq(r.id, r.importance.orNull, r.at, MemoryBounds.sizeOf(r.content, metadata))
+          Option.when(bounds.counts(metadata))(
+            MemoryBounds.Entry(MemoryId(r.id), r.importance, r.at, MemoryBounds.sizeOf(r.content, metadata))
           )
-        })
+        }
+        val evicted = bounds.overflow(counted).map(_.value)
+        state = s.copy(memories = s.memories -- evicted)
+        rows(Seq(Seq(evicted.size.toLong, evicted.size.toLong)))
       } else throw new UnsupportedOperationException(sql)
     }
 

@@ -238,9 +238,7 @@ final class PostgresMemoryStore private[memory] (
             val addIds  = adds.map(_.id).toSet
             val removed = deleteIds(conn, remove.distinct.filterNot(addIds.contains))
             writeAll(conn, adds)
-            val evicted = bounds.overflow(entries(conn, bounds))
-            deleteIds(conn, evicted): Unit
-            AppliedWrite(adds.map(_.id), removed, evicted.size)
+            AppliedWrite(adds.map(_.id), removed, evictOverflow(conn, bounds))
           }
         Using.resource(
           conn.prepareStatement(s"INSERT INTO $appliedTable (key, scope, outcome, tenant) VALUES (?, ?, ?, ?)")
@@ -368,37 +366,47 @@ final class PostgresMemoryStore private[memory] (
     }
 
   /**
-   * Every memory of this tenant that `bounds` counts, as [[MemoryBounds.overflow]] ranks it: its id, importance, time
-   * and size, computed in SQL, so no content or metadata is sent (#3040). A bound with an owner reads only the owner's
-   * rows, through the GIN metadata index.
+   * Evicts what `bounds` does not allow, ranked and deleted inside the database (#3328): the tenant's memories `bounds`
+   * counts, ranked as [[MemoryBounds.overflow]] ranks them - lowest importance (none counts as 0.5), oldest, smallest
+   * id (`COLLATE "C"`: its UTF-8 bytes) - and deleted from the front of that order while the rest are over either
+   * bound. Each is sized in SQL as [[MemoryBounds.sizeOf]] sizes it, so no row is sent (#3040).
+   *
+   * Plain writes (`store`, `update`, ...) do not take the tenant's lock, so one can change a ranked row while the
+   * statement runs. The delete matches a row by its id and its version: PostgreSQL re-reads a row changed meanwhile
+   * and finds a new version, so a memory another writer made important is not deleted on its old ranking. While a
+   * pass deletes fewer rows than it ranked, eviction ranks again, now seeing that write. Returns how many it deleted.
    */
-  private def entries(conn: Connection, bounds: MemoryBounds): Vector[MemoryBounds.Entry] = {
+  private def evictOverflow(conn: Connection, bounds: MemoryBounds): Int = {
     val owned = bounds.owner.fold("")(_ => " AND metadata @> jsonb_build_object(CAST(? AS text), CAST(? AS text))")
+    val size =
+      "octet_length(content) + COALESCE((SELECT sum(octet_length(key) + octet_length(COALESCE(value, 'null'))) " +
+        "FROM jsonb_each_text(metadata)), 0)"
     val sql =
-      "SELECT id, importance, created_at, octet_length(content) + COALESCE((SELECT sum(octet_length(key) + " +
-        s"octet_length(COALESCE(value, 'null'))) FROM jsonb_each_text(metadata)), 0) FROM $tableName WHERE tenant = ?" +
-        owned
-    Using.resource(conn.prepareStatement(sql)) { stmt =>
-      stmt.setString(1, tenantKey)
-      bounds.owner.foreach { o =>
-        stmt.setString(2, o.key)
-        stmt.setString(3, o.value)
-      }
-      Using.resource(stmt.executeQuery()) { rs =>
-        val out = Vector.newBuilder[MemoryBounds.Entry]
-        while (rs.next()) {
-          val importance = rs.getDouble(2)
-          val known      = !rs.wasNull()
-          out += MemoryBounds.Entry(
-            MemoryId(rs.getString(1)),
-            if (known) Some(importance) else None,
-            rs.getTimestamp(3).toInstant,
-            rs.getLong(4)
-          )
+      "WITH ranked AS (SELECT id, version FROM (SELECT id, version, size, ROW_NUMBER() OVER w AS rn, " +
+        "SUM(size) OVER w AS cum, COUNT(*) OVER () AS n, SUM(size) OVER () AS total FROM (SELECT id, version, " +
+        s"COALESCE(importance, 0.5) AS imp, created_at AS ts, $size AS size FROM $tableName WHERE tenant = ?$owned) c " +
+        "WINDOW w AS (ORDER BY imp, ts, id COLLATE \"C\" ROWS UNBOUNDED PRECEDING)) r " +
+        "WHERE n - rn + 1 > ? OR total - (cum - size) > ?), " +
+        s"gone AS (DELETE FROM $tableName t USING ranked WHERE t.tenant = ? AND t.id = ranked.id " +
+        "AND t.version = ranked.version RETURNING 1) SELECT (SELECT count(*) FROM ranked), (SELECT count(*) FROM gone)"
+    @scala.annotation.tailrec
+    def pass(evicted: Int, passes: Int): Int = {
+      val (ranked, gone) = Using.resource(conn.prepareStatement(sql)) { stmt =>
+        stmt.setString(1, tenantKey)
+        val next = bounds.owner.fold(2) { o =>
+          stmt.setString(2, o.key)
+          stmt.setString(3, o.value)
+          4
         }
-        out.result()
+        stmt.setLong(next, bounds.maxMemories.toLong)
+        stmt.setLong(next + 1, bounds.maxBytes)
+        stmt.setString(next + 2, tenantKey)
+        Using.resource(stmt.executeQuery())(rs => if (rs.next()) (rs.getLong(1), rs.getLong(2)) else (0L, 0L))
       }
+      if (gone < ranked && passes < PostgresMemoryStore.MaxEvictionPasses) pass(evicted + gone.toInt, passes + 1)
+      else evicted + gone.toInt
     }
+    pass(0, 1)
   }
 
   /** The store's statistics, by aggregate queries over this tenant's rows: no memory is read (#3040). */
@@ -1322,6 +1330,9 @@ object PostgresMemoryStore {
 
   /** The most dimensions pgvector's HNSW index takes for `vector`; a wider declared column is typed but not indexed. */
   private[memory] val MaxIndexedDimensions: Int = 2000
+
+  /** How many times eviction ranks again after a concurrent write changed a row it ranked (#3328). */
+  private[memory] val MaxEvictionPasses: Int = 10
 
   /**
    * One statement typing `table`'s embedding column `vector(n)`, if it is not yet. An untyped column (every table

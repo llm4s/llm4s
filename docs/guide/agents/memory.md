@@ -539,6 +539,11 @@ for {
   knowledge you loaded with `recordKnowledge`, facts your application stored - are never counted
   or evicted, so attaching the middleware to a store that already holds data deletes none of it.
   A `MemoryBounds` used on its own, without `withOwner`, counts the whole store.
+  The SQL stores rank and evict inside the database, in the write's own transaction (SQLite under
+  its write lock; PostgreSQL deletes a ranked row only if no other writer changed it meanwhile, and
+  ranks again if one did), so a memory another writer makes important while a write evicts is never
+  evicted after that change lands.
+  Ties of importance and time go by id, smallest first, as recall orders ids.
 - **Safe across a crash.** Each recording and each consolidated group is one replayable effect of
   the agent runtime: after a crash, `agent.recover` neither records a turn twice nor brings back a
   memory a later consolidation removed. A store that is not transactional records too, but a

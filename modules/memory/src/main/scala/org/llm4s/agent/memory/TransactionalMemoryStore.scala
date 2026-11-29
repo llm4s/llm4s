@@ -80,11 +80,12 @@ final case class MemoryBounds private (maxMemories: Int, maxBytes: Long, owner: 
 
   /**
    * The memories to evict from `entries` - (id, importance, timestamp, size) - so that the rest are within both
-   * bounds: lowest importance first (a memory with none counts as 0.5), then oldest, then by id. `entries` are the
-   * memories that [[counts]]: a store passes only those.
+   * bounds: lowest importance first (a memory with none counts as 0.5), then oldest, then by id, compared by its UTF-8
+   * bytes as recall and the SQL stores compare ids. `entries` are the memories that [[counts]]: a store passes only
+   * those. The SQL stores rank and delete in one statement instead, in this order (#3328).
    */
   def overflow(entries: Seq[MemoryBounds.Entry]): Vector[MemoryId] = {
-    val ordered = entries.sortBy(e => (e.importance.getOrElse(0.5), e.timestamp, e.id.value)).toVector
+    val ordered = entries.sorted(MemoryBounds.EvictionOrder).toVector
     @scala.annotation.tailrec
     def evict(i: Int, count: Long, bytes: Long): Int =
       if (i < ordered.size && (count > maxMemories || bytes > maxBytes))
@@ -106,6 +107,18 @@ object MemoryBounds {
 
   /** The writer whose memories bounds count: those whose metadata has `key` set to `value`. */
   final case class Owner(key: String, value: String)
+
+  /** Eviction's order: lowest importance (none counts as 0.5), then oldest, then the id's UTF-8 bytes. */
+  private[memory] val EvictionOrder: Ordering[Entry] = new Ordering[Entry] {
+    def compare(x: Entry, y: Entry): Int = {
+      val byImportance = java.lang.Double.compare(x.importance.getOrElse(0.5), y.importance.getOrElse(0.5))
+      if (byImportance != 0) byImportance
+      else {
+        val byTime = x.timestamp.compareTo(y.timestamp)
+        if (byTime != 0) byTime else MemoryFilter.compareIds(x.id, y.id)
+      }
+    }
+  }
 
   /** One stored memory, as [[MemoryBounds.overflow]] ranks it. */
   final case class Entry(id: MemoryId, importance: Option[Double], timestamp: Instant, size: Long)

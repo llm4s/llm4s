@@ -20,13 +20,6 @@ import scala.util.Try
 @Docker
 class PostgresTransactionalMemoryStoreSpec extends TransactionalMemoryStoreContract {
 
-  override protected def knownFailures: Map[String, String] = Map(
-    "evict memories of one importance and time by id, smallest UTF-8 bytes first" ->
-      "#3328: MemoryBounds.overflow breaks ties by UTF-16 code units, not by recall's UTF-8 byte order",
-    "never evict a memory that a concurrent update made important" ->
-      "#3328: eviction ranks what it read, then deletes by id, so it deletes a memory updated in between"
-  )
-
   private def isEnabled = sys.env.get("POSTGRES_TEST_ENABLED").exists(_.toBoolean)
 
   private def config(table: String) = PostgresMemoryStore.Config(
