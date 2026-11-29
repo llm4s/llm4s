@@ -270,7 +270,9 @@ class VertexAICoverageSpec extends AnyFlatSpec with Matchers with MockFactory {
     val conv = Conversation(
       Seq(
         UserMessage("What is the weather?"),
-        AssistantMessage(None, Seq(ToolCall(ToolCallId("tc-1"), "get_weather", ujson.Obj("location" -> "London"))))
+        AssistantMessage(None, Seq(ToolCall(ToolCallId("tc-1"), "get_weather", ujson.Obj("location" -> "London")))),
+        // a call goes out only with its result (#3220)
+        ToolMessage("sunny", ToolCallId("tc-1"))
       )
     )
 
@@ -632,7 +634,8 @@ class VertexAICoverageSpec extends AnyFlatSpec with Matchers with MockFactory {
       CompletionOptions().withThinking(Thinking.Adaptive)
     )
     result.isRight shouldBe true
-    ujson.read(capturedBody)("generationConfig")("thinkingConfig") shouldBe ujson.Obj("thinkingBudget" -> -1)
+    ujson.read(capturedBody)("generationConfig")("thinkingConfig") shouldBe
+      ujson.Obj("thinkingBudget" -> -1, "includeThoughts" -> true)
     result.toOption.get.adjustments shouldBe Nil
   }
 

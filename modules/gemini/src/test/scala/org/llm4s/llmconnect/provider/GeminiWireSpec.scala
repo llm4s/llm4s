@@ -46,6 +46,30 @@ class GeminiWireSpec extends AnyWordSpec with Matchers {
       responses.map(_("response")("result").str).toList shouldBe List("one", "two")
     }
 
+    "leave out a call with no result, keeping the paired call, and move the turn's signature to it (#3220)" in {
+      val signed = AssistantMessage(None, Seq(call("a", "lookup"), call("b", "fetch")))
+      val first  = ujson.Obj("functionCall" -> ujson.Obj("name" -> "lookup"), "thoughtSignature" -> "sig-1")
+      val second = ujson.Obj("functionCall" -> ujson.Obj("name" -> "fetch"))
+      val kept   = GeminiWire.pairedParts(Seq(first, second), signed, _ == ToolCallId("b"))
+      kept.map(_("functionCall")("name").str) shouldBe Seq("fetch")
+      kept.head("thoughtSignature").str shouldBe "sig-1"
+      // the input parts are not changed
+      second.obj.contains("thoughtSignature") shouldBe false
+
+      val encoded = encode(
+        UserMessage("Check."),
+        AssistantMessage(None, Seq(call("a", "lookup"), call("b", "fetch"))),
+        ToolMessage("two", ToolCallId("b"))
+      )
+      encoded.contents(1)("parts").arr.flatMap(_.obj.get("functionCall")).map(_("name").str).toList shouldBe
+        List("fetch")
+    }
+
+    "leave out a model turn whose every call has no result and that has no text (#3220)" in {
+      val encoded = encode(UserMessage("Check."), AssistantMessage(None, Seq(call("a", "lookup"))), UserMessage("?"))
+      encoded.contents.map(_("role").str) shouldBe Vector("user", "user")
+    }
+
     "name a result for the call of its own turn when a call id is reused across turns" in {
       val encoded = encode(
         UserMessage("1"),

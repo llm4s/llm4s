@@ -17,9 +17,15 @@ import scala.util.Try
  *  - Every [[SystemMessage]] is sent, in order, as its own `systemInstruction.parts` entry.
  *  - A run of [[ToolMessage]]s is one `user` content: one `functionResponse` per result paired with a call of the
  *    model turn straight before it ([[ToolResultPairing]]), named for that call, then each unpaired result as text.
+ *  - A model turn's function call with no result in the run after it is left out, as Anthropic and Bedrock leave
+ *    it out (Gemini wants a `functionResponse` for every `functionCall` of the turn before it, #3220); the other
+ *    calls keep their thought signatures, and a signature that rode on the call left out moves to the first call
+ *    kept, where Gemini looks for it. The drop is logged.
  *  - A stream chunk that cannot be read is an error, as the same reply is on `complete`.
  */
 private[provider] object GeminiWire {
+
+  private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
 
   /** A request's `systemInstruction`, when it has one, and its `contents`. */
   final case class Encoded(systemInstruction: Option[ujson.Obj], contents: Vector[ujson.Value])
@@ -70,8 +76,8 @@ private[provider] object GeminiWire {
           am.toolCalls.filter(tc => pairing.callPaired(index, tc.id)).map(tc => tc.id.asString -> tc.name).toMap
         turnIdsSentWithId.clear()
         // text, then function calls, each part carrying the thought signature Gemini gave it (if it is still
-        // valid); every call goes back, so no signature Gemini wants preserved is lost
-        val parts = GeminiThoughtSignatures.parts(provider, am)
+        // valid); only the paired calls go back (#3220)
+        val parts = pairedParts(GeminiThoughtSignatures.parts(provider, am), am, pairing.callPaired(index, _))
         // a functionCall part sent with Gemini's own id needs that id echoed on its functionResponse; an empty
         // id is "no id", as GeminiThoughtSignatures.parse and matchesCall read it
         parts.foreach { p =>
@@ -83,7 +89,7 @@ private[provider] object GeminiWire {
             .filter(_.nonEmpty)
             .foreach(turnIdsSentWithId += _)
         }
-        if (parts.nonEmpty && (am.toolCalls.nonEmpty || am.text.isDefined))
+        if (parts.nonEmpty)
           contents += ujson.Obj("role" -> "model", "parts" -> ujson.Arr.from(parts))
 
       case (tm: ToolMessage, index) if pairing.resultPaired(index) =>
@@ -104,6 +110,37 @@ private[provider] object GeminiWire {
       ujson.Obj("parts" -> ujson.Arr.from(systems.map(s => ujson.Obj("text" -> s))))
     )
     Encoded(systemInstruction, contents.toVector)
+  }
+
+  /**
+   * `parts` (the text parts, then one `functionCall` part per call of `am`, in order) without the calls `paired`
+   * refuses. When a call left out carried the turn's thought signature and no call kept carries one, the signature
+   * moves to the first call kept: Gemini reads a parallel turn's signature from its first `functionCall` part.
+   */
+  private[provider] def pairedParts(
+    parts: Seq[ujson.Value],
+    am: AssistantMessage,
+    paired: org.llm4s.llmconnect.model.ToolCallId => Boolean
+  ): Seq[ujson.Value] = {
+    val (text, calls)   = parts.splitAt(parts.size - am.toolCalls.size)
+    val (kept, dropped) = calls.zip(am.toolCalls).partition((_, tc) => paired(tc.id))
+    if (dropped.isEmpty) parts
+    else {
+      logger.warn(
+        s"Gemini: leaving out ${dropped.size} function call(s) with no result in the turn after it: " +
+          dropped.map(_._2.name).mkString(", ")
+      )
+      def signature(p: ujson.Value) =
+        p.objOpt.flatMap(_.get(GeminiThoughtSignatures.Field)).flatMap(_.strOpt).filter(_.nonEmpty)
+      val keptParts = kept.map(_._1).map(ujson.copy)
+      val moved     = dropped.map(_._1).flatMap(signature).headOption
+      (keptParts.headOption, moved) match {
+        case (Some(first), Some(sig)) if !keptParts.exists(signature(_).isDefined) =>
+          first.obj(GeminiThoughtSignatures.Field) = sig
+        case _ => ()
+      }
+      text ++ keptParts
+    }
   }
 
   /**
