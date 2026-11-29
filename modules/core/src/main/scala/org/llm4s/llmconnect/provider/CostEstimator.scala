@@ -70,7 +70,11 @@ object CostEstimator {
         cacheCreate * shortWrites + price(pricing.cacheCreationInputTokenCostAbove1hr).getOrElse(
           cacheCreate
         ) * longWrites
-      val hasCacheBreakdown = usage.cachedTokens.isDefined || usage.cacheCreationTokens.isDefined
+      // a count of zero is no cache use, so it needs no cache price: a reply reporting `cached_tokens: 0` is priced
+      // as one reporting nothing (#3130)
+      val cacheReads        = usage.cachedTokens.filter(_ > 0)
+      val cacheWrites       = usage.cacheCreationTokens.filter(_ > 0)
+      val hasCacheBreakdown = cacheReads.isDefined || cacheWrites.isDefined
 
       val normalInputTokens =
         math.max(
@@ -89,7 +93,7 @@ object CostEstimator {
 
       def estimateInputCostWithCaching(outputCost: BigDecimal): Option[BigDecimal] =
         if (hasCacheBreakdown) {
-          (usage.cachedTokens, usage.cacheCreationTokens) match {
+          (cacheReads, cacheWrites) match {
             case (Some(_), Some(_)) =>
               for {
                 inCost      <- price(pricing.inputCostPerToken)
