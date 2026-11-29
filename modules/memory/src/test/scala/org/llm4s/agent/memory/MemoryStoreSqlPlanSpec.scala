@@ -125,6 +125,37 @@ class MemoryStoreSqlPlanSpec extends AnyFlatSpec with Matchers with BeforeAndAft
     }
   }
 
+  // Codex on #3384: eviction's SQL sizes the metadata; a legacy row the SQL could not parse used to count as none
+  it should "size a legacy row's metadata as MemoryBounds.sizeOf does when it evicts, and keep reading it alike" in {
+    val bell   = "\u0007"
+    val legacy = s"""{"note":"ring${bell}ing","tag":"plain"}"""
+    val read   = Map("note" -> s"ring${bell}ing", "tag" -> "plain")
+    store(dbPath) { first =>
+      first.storeAll(Seq(memory("old", "legacy row"), memory("kept", "legacy row").withImportance(0.9))) shouldBe
+        a[Right[_, _]]
+    }
+    Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$dbPath")) { c =>
+      Using.resource(c.prepareStatement("UPDATE memories SET metadata_json = ?")) { stmt =>
+        stmt.setString(1, legacy)
+        stmt.executeUpdate()
+      }
+    }
+    // each row is 10 bytes of content and 20 of metadata: 60 in all, so a bound of 35 evicts one
+    MemoryBounds.sizeOf("legacy row", read) shouldBe 30L
+    store(dbPath) { reopened =>
+      val write = reopened.applyAtomically(AppliedWriteKey("s", "k"), 1, Nil, Nil, MemoryBounds(100, 35))
+      write.map(_._2.evicted) shouldBe Right(1)
+      reopened.recall(MemoryFilter.All, 10).map(_.map(m => m.id.value -> m.metadata)) shouldBe Right(
+        Seq("kept" -> read)
+      )
+      // and with an owner taken from that metadata, the legacy row counts as the owner's
+      reopened.store(memory("third", "legacy row").withMetadata(read)) shouldBe a[Right[_, _]]
+      reopened
+        .applyAtomically(AppliedWriteKey("s", "k2"), 1, Nil, Nil, MemoryBounds(1, 1L << 20).withOwner("tag", "plain"))
+        .map(_._2.evicted) shouldBe Right(1)
+    }
+  }
+
   private def store[A](path: String)(f: SQLiteMemoryStore => A): A = {
     val opened = SQLiteMemoryStore(path).fold(e => fail(e.message), identity)
     Using.resource(new AutoCloseable { override def close(): Unit = opened.close() })(_ => f(opened))

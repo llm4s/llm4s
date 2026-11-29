@@ -89,8 +89,9 @@ final case class InMemoryStore private (
 
     config.maxMemories match {
       case Some(max) if updated.size > max =>
-        val toRemove    = updated.size - math.max(max, 1)
-        val sorted      = (updated - memory.id).values.toSeq.sortBy(_.timestamp)
+        val toRemove = updated.size - math.max(max, 1)
+        // oldest first, then by id as recall orders ids, so the same store always evicts the same memories
+        val sorted      = (updated - memory.id).values.toSeq.sorted(MemoryFilter.RecallOrder.reverse)
         val idsToRemove = sorted.take(toRemove).map(_.id).toSet
         Right(copy(memories = updated -- idsToRemove))
 

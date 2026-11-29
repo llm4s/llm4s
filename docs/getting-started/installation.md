@@ -911,6 +911,17 @@ libraryDependencies += "org.llm4s" %% "llm4s-rag-testkit" % llm4sVersion % Test
 repository passes, and `MetadataFilterMatrix`, the filters they all answer alike. See
 [Vector Store](../guide/vector-store#testing-a-store-with-the-contract-suites).
 
+### For memory store authors (testing a `MemoryStore`)
+
+```scala
+// same version as llm4s-memory; test scope only
+libraryDependencies += "org.llm4s" %% "llm4s-memory-testkit" % llm4sVersion % Test
+```
+
+`MemoryStoreContract` and `TransactionalMemoryStoreContract`, the suites every `MemoryStore` in this repository
+passes, and `MemoryFilterMatrix`, the filters they all answer alike. See
+[Memory System](../guide/agents/memory#testing-a-store-with-the-contract-suites).
+
 ### For checkpoint store authors (testing a `Checkpointer`)
 
 ```scala

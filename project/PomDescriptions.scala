@@ -74,6 +74,8 @@ object PomDescriptions {
       "Agent memory for LLM4S: memory managers with in-memory and SQLite stores.",
     "llm4s-memory-postgres" ->
       "Postgres and pgvector store for LLM4S agent memory.",
+    "llm4s-memory-testkit" ->
+      "Test suites for authors of LLM4S memory stores: the MemoryStore and TransactionalMemoryStore contracts.",
     "llm4s-observability" ->
       "Tracing backends for LLM4S: Langfuse, a trace collector and store, and a cost tracker.",
     "llm4s-observability-micrometer" ->

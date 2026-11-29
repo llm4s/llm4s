@@ -44,6 +44,7 @@ object PlatformTests {
     "agentTools",
     "agentCheckpointSqlite",
     "memory",
+    "memoryTestkit",
     "speech",
     "image",
     "rag"

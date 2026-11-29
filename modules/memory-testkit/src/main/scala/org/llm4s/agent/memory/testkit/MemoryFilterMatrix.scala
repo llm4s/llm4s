@@ -1,14 +1,21 @@
-package org.llm4s.agent.memory
+package org.llm4s.agent.memory.testkit
+
+import org.llm4s.agent.memory.{ EntityId, Memory, MemoryFilter, MemoryId, MemoryType }
+import org.llm4s.annotation.Experimental
 
 import java.time.Instant
 
 /**
- * The memories and filters of the filter contract: `MemoryStoreFilterContractSpec` runs them against this module's
- * stores, and `modules/it` against `PostgresMemoryStore`. It uses only main classes and the JDK, because `modules/it`
- * compiles this one file into its own tests (`Test / unmanagedSources`) rather than depend on this module's tests and,
- * through them, core's (#3217).
+ * The memories and filters every store answers alike (#3031, #3329): what [[MemoryFilter.matches]] says about each of
+ * [[fixtures]] is what a store must answer for `recall`, `count`, `deleteMatching` and `search` with each of
+ * [[filters]]. [[MemoryStoreContract]] runs the whole matrix, and random trees of its leaves ([[randomTree]]).
+ *
+ * The rows are chosen to catch a store that translates a filter loosely: `%` and `_` read as `LIKE` wildcards, case
+ * folding that is not `String.toLowerCase`'s, a `NULL` column that makes `Not` drop a row, a metadata key read as a
+ * JSON path.
  */
-object MemoryStoreFilterFixtures {
+@Experimental
+object MemoryFilterMatrix {
 
   private val base = Instant.ofEpochMilli(1700000000000L)
 
@@ -158,6 +165,7 @@ object MemoryStoreFilterFixtures {
     "ByMetadata is case sensitive, upper" -> MemoryFilter.ByMetadata("lang", "FR")
   )
 
+  /** True for a filter that is not `And`, `Or` or `Not`. */
   def isLeaf(filter: MemoryFilter): Boolean = filter match {
     case _: MemoryFilter.And | _: MemoryFilter.Or | _: MemoryFilter.Not => false
     case _                                                              => true
@@ -172,11 +180,4 @@ object MemoryStoreFilterFixtures {
         case 1 => MemoryFilter.Or(randomTree(leaves, random, depth - 1), randomTree(leaves, random, depth - 1))
         case _ => MemoryFilter.Not(randomTree(leaves, random, depth - 1))
       }
-
-  /** Release a store's connection, if it holds one. */
-  def close(store: MemoryStore): Unit = store match {
-    case s: SQLiteMemoryStore => s.close()
-    case s: VectorMemoryStore => s.close()
-    case _                    => ()
-  }
 }

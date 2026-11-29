@@ -10,7 +10,7 @@ import java.time.Instant
 
 /**
  * How `PostgresMemoryStore` translates a `MemoryFilter` (#3031): SQL narrows, `matches` decides. What SQL these
- * conditions select on a real database is `modules/it`'s `PostgresMemoryStoreFilterContractSpec`; this pins the
+ * conditions select on a real database is `modules/it`'s `PostgresKeywordMemoryStoreContractSpec`; this pins the
  * translation itself: every leaf is never NULL, a metadata key is bound rather than interpolated, and what SQL cannot
  * say exactly is left to `matches` rather than refused.
  */

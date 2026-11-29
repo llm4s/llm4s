@@ -78,15 +78,22 @@ class PostgresTransactionalUnitSpec extends AnyFlatSpec with Matchers with Eithe
       else if (sql == s"SELECT COUNT(*) FROM ${table}_applied WHERE tenant = ?") rows(Seq(Seq(s.applied.size)))
       else if (sql == s"SELECT 1 FROM $table WHERE id = ? AND tenant = ?")
         rows(s.memories.get(params(1).toString).map(_ => Seq(1)).toSeq)
-      else if (sql.startsWith("SELECT id, importance, created_at, octet_length(content)")) {
-        // the size the SQL computes, and the owner it filters by, if any (#3040)
-        val owner = params.get(2).map(k => k.toString -> params(3).toString)
-        rows(s.memories.values.toSeq.flatMap { r =>
+      else if (sql.startsWith("WITH ranked AS (SELECT id, version")) {
+        // the ranked delete (#3328): the size the SQL computes, and the owner it filters by, if any (#3040)
+        val withOwner = params.size == 6
+        val owner     = Option.when(withOwner)(params(2).toString -> params(3).toString)
+        val first     = if (withOwner) 4 else 2
+        val bounds = MemoryBounds(params(first).asInstanceOf[Long].toInt, params(first + 1).asInstanceOf[Long])
+          .withOwner(owner.map { case (k, v) => MemoryBounds.Owner(k, v) })
+        val counted = s.memories.values.toSeq.flatMap { r =>
           val metadata = PostgresMemoryStore.jsonToMetadata(r.metadata)
-          Option.when(owner.forall { case (k, v) => metadata.get(k).contains(v) })(
-            Seq(r.id, r.importance.orNull, r.at, MemoryBounds.sizeOf(r.content, metadata))
+          Option.when(bounds.counts(metadata))(
+            MemoryBounds.Entry(MemoryId(r.id), r.importance, r.at, MemoryBounds.sizeOf(r.content, metadata))
           )
-        })
+        }
+        val evicted = bounds.overflow(counted).map(_.value)
+        state = s.copy(memories = s.memories -- evicted)
+        rows(Seq(Seq(evicted.size.toLong, evicted.size.toLong)))
       } else throw new UnsupportedOperationException(sql)
     }
 
@@ -239,11 +246,16 @@ class PostgresTransactionalUnitSpec extends AnyFlatSpec with Matchers with Eithe
     db.locks.toVector shouldBe Vector("mem/") // and one per tenant: the table, then the tenant ('' for none)
   }
 
-  "PostgresMemoryStore.Config" should "accept a table name only while every name derived from it fits 63 bytes" in {
-    (PostgresMemoryStore.Config(tableName = "t" * 55).tableName should have).length(55)
-    an[IllegalArgumentException] should be thrownBy PostgresMemoryStore.Config(tableName = "t" * 56)
-    // `<table>_applied`, the longest derived name, fits PostgreSQL's limit untruncated
-    (("t" * 55) + "_applied").length should be <= 63
+  "PostgresMemoryStore.Config" should "accept a table name of up to 63 characters, PostgreSQL's limit (#3382)" in {
+    (PostgresMemoryStore.Config(tableName = "t" * 63).tableName should have).length(63)
+    an[IllegalArgumentException] should be thrownBy PostgresMemoryStore.Config(tableName = "t" * 64)
+    // every name derived from it is fitted: `<table>_applied` keeps its suffix and fits
+    val store = new PostgresMemoryStore(new FakeDataSource(new FakePostgres("t" * 63)), "t" * 63, None)
+    store.close()
+    org.llm4s.vectorstore.PgIdentifiers
+      .derived("", "t" * 63, "_applied") should (endWith("_applied").and(have).length(63))
+    // a name that fitted before is unchanged
+    org.llm4s.vectorstore.PgIdentifiers.derived("", "t" * 55, "_applied") shouldBe ("t" * 55) + "_applied"
   }
 
   it should "hold the password as a Secret that its toString masks" in KnownSecrets.isolated {

@@ -6,7 +6,7 @@ import java.util.Locale
 
 /**
  * Names derived from a validated Postgres table name - its indexes, constraints and companion tables - that always fit
- * in an identifier and stay distinct (#3374).
+ * in an identifier and stay distinct (#3374, #3382).
  *
  * PostgreSQL truncates an identifier to 63 bytes, so `idx_<table>_dim`, `idx_<table>_created` and
  * `idx_<table>_metadata` used to become one name for a table of 59 or more characters, and `CREATE INDEX IF NOT EXISTS`
@@ -15,7 +15,10 @@ import java.util.Locale
  * a hash of the whole table name: two tables that share a long prefix still get different names, and the suffix
  * keeps one table's names apart from each other.
  *
- * Callers pass a table name `SqlIdentifier.validate` accepted (ASCII, so a character is a byte). The hash is of its
+ * It is in core, beside [[PostgresVectorHelpers]], because `llm4s-rag` and `llm4s-memory-postgres` both derive names this
+ * way and must not depend on each other (#3382).
+ *
+ * Callers pass a validated table name (ASCII letters, digits and `_`, so a character is a byte). The hash is of its
  * lower-cased form, the name Postgres folds an unquoted identifier to, so `Docs` and `docs` derive the same names, as
  * they name the same table.
  */

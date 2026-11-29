@@ -17,7 +17,7 @@ import scala.collection.mutable
  * What `PostgresMemoryStore` sends for each operation (#3030, #3031), over a data source that records every
  * statement and answers queries with canned rows: what is embedded on write, which reads the database limits and
  * which it streams for `matches` to decide. What the SQL selects on a real database is `modules/it`'s
- * `PostgresMemoryStoreSpec` and `PostgresMemoryStoreFilterContractSpec`.
+ * `PostgresMemoryStoreSpec` and `PostgresKeywordMemoryStoreContractSpec`.
  */
 class PostgresMemoryStoreQueryPlanSpec extends AnyFlatSpec with Matchers {
 

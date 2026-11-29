@@ -1,18 +1,35 @@
-package org.llm4s.agent.memory
+package org.llm4s.agent.memory.testkit
 
-import org.scalatest.EitherValues
-import org.scalatest.flatspec.AnyFlatSpecLike
-import org.scalatest.matchers.should.Matchers
+import org.llm4s.agent.memory._
+import org.llm4s.annotation.Experimental
+import org.llm4s.types.Result
 
 import java.time.Instant
+import java.util.concurrent.{ CyclicBarrier, Executors, TimeUnit }
 
 /**
- * The contract of a [[TransactionalMemoryStore]] (design §4.31): applied writes recorded with the write, fenced by
- * the token per scope, bounded by eviction in the same transaction. Mixed into one spec per store: this module's are
- * in `TransactionalMemoryStoreSpecs.scala`. It uses only ScalaTest and main classes, because `modules/it` compiles this
- * one file into its own tests (`Test / unmanagedSources`) for `PostgresMemoryStore` (#3217).
+ * The contract every [[org.llm4s.agent.memory.TransactionalMemoryStore]] must meet (design §4.31, #3328, #3329), as a
+ * ScalaTest suite: applied writes recorded with the write, fenced by the token per scope, and bounded by eviction in
+ * the same transaction. Mix it into a spec and implement [[storeName]] and [[newStore]] (or [[withStore]], to release
+ * the store afterwards).
+ *
+ * The cases:
+ *
+ *  - '''Applied writes.''' A write and its recorded outcome; a key applied again replays the outcome and writes
+ *    nothing, even after what it stored was deleted; a replacement whose sources another writer already replaced
+ *    writes nothing; `forgetApplied`; applied keys kept by `clear()`.
+ *  - '''Fencing.''' A token older than its scope's newest refused by every operation, changing nothing.
+ *  - '''Eviction.''' Beyond `maxMemories` and `maxBytes`, lowest importance first (none counts as 0.5), then oldest,
+ *    then by id (its UTF-8 bytes, as recall orders ids); with an owner, only the owner's memories counted and evicted.
+ *  - '''Eviction against concurrent writers''' (#3328), on two handles of one storage ([[withSecondHandle]]): a
+ *    memory another handle makes important while a write evicts is either evicted before that write lands - and then
+ *    the other handle's update fails - or kept; never evicted after it.
+ *
+ * A store with a known defect lists the case in `knownFailures` with its issue; one that cannot run a case lists it
+ * in `unsupported` (see [[MemoryContractCases]]).
  */
-trait TransactionalMemoryStoreContract extends AnyFlatSpecLike with Matchers with EitherValues {
+@Experimental
+trait TransactionalMemoryStoreContract extends MemoryContractCases {
 
   /** A fresh, empty store. */
   protected def newStore(): TransactionalMemoryStore
@@ -22,6 +39,22 @@ trait TransactionalMemoryStoreContract extends AnyFlatSpecLike with Matchers wit
 
   /** Runs `body` on a fresh store, then releases it. */
   protected def withStore[A](body: TransactionalMemoryStore => A): A = body(newStore())
+
+  /**
+   * Runs `body` on a second handle on `store`'s storage - another instance over the same file, table or server, as a
+   * second process would open it - then releases that handle. The concurrency cases write through both handles at
+   * once. A store that is a value, which no second handle can share (`InMemoryStore`), keeps this default, which
+   * cancels those cases.
+   */
+  protected def withSecondHandle[A](store: TransactionalMemoryStore)(body: TransactionalMemoryStore => A): A =
+    cancel(s"$storeName has no second handle on its storage")
+
+  /** How many times each concurrency case races its two writers. */
+  protected def concurrencyRounds: Int = 20
+
+  /** Registers a case run on a fresh store. */
+  private def storeCase(name: String)(body: TransactionalMemoryStore => Any): Unit =
+    contractCase(name)(withStore(body))
 
   private val scopeA = "scope-a"
   private val scopeB = "scope-b"
@@ -52,7 +85,7 @@ trait TransactionalMemoryStoreContract extends AnyFlatSpecLike with Matchers wit
 
   behavior.of(s"A transactional memory store ($storeName)")
 
-  it should "apply a write and record its outcome" in withStore { s0 =>
+  storeCase("apply a write and record its outcome") { s0 =>
     val m         = memory("one")
     val (s1, out) = applied(s0, key("k"), 1, Seq(m))
     out shouldBe AppliedWrite(Vector(m.id), Vector.empty, 0)
@@ -61,14 +94,14 @@ trait TransactionalMemoryStoreContract extends AnyFlatSpecLike with Matchers wit
     s1.appliedWriteCount.value shouldBe 1
   }
 
-  it should "return the recorded outcome for a key already applied, and write nothing" in withStore { s0 =>
+  storeCase("return the recorded outcome for a key already applied, and write nothing") { s0 =>
     val (s1, first)  = applied(s0, key("k"), 1, Seq(memory("one")))
     val (s2, second) = applied(s1, key("k"), 1, Seq(memory("other")), Nil)
     second shouldBe first
     contents(s2) shouldBe Vector("one")
   }
 
-  it should "never re-insert a memory deleted after its write was applied" in withStore { s0 =>
+  storeCase("never re-insert a memory deleted after its write was applied") { s0 =>
     val m         = memory("one")
     val (s1, out) = applied(s0, key("record"), 1, Seq(m))
     // another writer consolidates it away
@@ -79,7 +112,7 @@ trait TransactionalMemoryStoreContract extends AnyFlatSpecLike with Matchers wit
     contents(s3) shouldBe Vector("summary")
   }
 
-  it should "replace what it names, and report what it deleted" in withStore { s0 =>
+  storeCase("replace what it names, and report what it deleted") { s0 =>
     val a         = memory("a")
     val c         = memory("c")
     val (s1, _)   = applied(s0, key("add"), 1, Seq(a, c))
@@ -88,7 +121,7 @@ trait TransactionalMemoryStoreContract extends AnyFlatSpecLike with Matchers wit
     contents(s2) shouldBe Vector("b")
   }
 
-  it should "write nothing for a replacement whose sources another writer already replaced" in withStore { s0 =>
+  storeCase("write nothing for a replacement whose sources another writer already replaced") { s0 =>
     val a       = memory("a")
     val b       = memory("b")
     val (s1, _) = applied(s0, key("add"), 1, Seq(a, b))
@@ -102,14 +135,14 @@ trait TransactionalMemoryStoreContract extends AnyFlatSpecLike with Matchers wit
     applied(s3, key("second", scopeB), 1, Seq(memory("summary 2")), Seq(a.id, b.id))._2 shouldBe second
   }
 
-  it should "keep two keys of one write apart" in withStore { s0 =>
+  storeCase("keep two keys of one write apart") { s0 =>
     val (s1, _) = applied(s0, key("one"), 1, Seq(memory("one")))
     val (s2, _) = applied(s1, key("two"), 1, Seq(memory("two")))
     contents(s2) shouldBe Vector("one", "two")
     s2.appliedWriteCount.value shouldBe 2
   }
 
-  it should "forget an applied key, so the key applies again" in withStore { s0 =>
+  storeCase("forget an applied key, so the key applies again") { s0 =>
     val (s1, _) = applied(s0, key("k"), 1, Seq(memory("one")))
     val s2      = s1.forgetApplied(key("k"), 1).value
     s2.appliedWriteCount.value shouldBe 0
@@ -119,7 +152,7 @@ trait TransactionalMemoryStoreContract extends AnyFlatSpecLike with Matchers wit
     s3.forgetApplied(key("never"), 1).isRight shouldBe true
   }
 
-  it should "refuse every operation with a token older than the scope's newest, changing nothing" in withStore { s0 =>
+  storeCase("refuse every operation with a token older than the scope's newest, changing nothing") { s0 =>
     val (s1, _) = applied(s0, key("k"), 5, Seq(memory("one")))
     s1.applyAtomically(key("other"), 4, Seq(memory("stale")), Nil, big).isLeft shouldBe true
     s1.applyAtomically(key("k"), 4, Nil, Nil, big).isLeft shouldBe true
@@ -136,13 +169,13 @@ trait TransactionalMemoryStoreContract extends AnyFlatSpecLike with Matchers wit
     contents(s4) shouldBe Vector("one", "three", "two")
   }
 
-  it should "fence a read: a token that read the outcome raises the scope's newest" in withStore { s0 =>
+  storeCase("fence a read: a token that read the outcome raises the scope's newest") { s0 =>
     val (s1, _) = applied(s0, key("k"), 1, Seq(memory("one")))
     val s2      = s1.appliedWrite(key("k"), 3).value._1
     s2.forgetApplied(key("k"), 2).isLeft shouldBe true
   }
 
-  it should "evict beyond maxMemories in the same write: lowest importance first, then oldest" in withStore { s0 =>
+  storeCase("evict beyond maxMemories in the same write: lowest importance first, then oldest") { s0 =>
     val bounds  = MemoryBounds(maxMemories = 3)
     val low     = memory("low", Some(0.1), at = 10)
     val old     = memory("old", Some(0.5), at = 1)
@@ -157,7 +190,7 @@ trait TransactionalMemoryStoreContract extends AnyFlatSpecLike with Matchers wit
     s2.count().value shouldBe 3
   }
 
-  it should "evict beyond maxBytes" in withStore { s0 =>
+  storeCase("evict beyond maxBytes") { s0 =>
     val bounds  = MemoryBounds(maxMemories = 100, maxBytes = 25)
     val (s1, _) = applied(s0, key("a"), 1, Seq(memory("0123456789", at = 1), memory("abcdefghij", at = 2)), Nil, bounds)
     contents(s1) shouldBe Vector("0123456789", "abcdefghij")
@@ -167,7 +200,7 @@ trait TransactionalMemoryStoreContract extends AnyFlatSpecLike with Matchers wit
   }
 
   // #3034: a writer bounds what it wrote, never what someone else stored in the same store
-  it should "with an owner, count and evict only the owner's memories" in withStore { s0 =>
+  storeCase("with an owner, count and evict only the owner's memories") { s0 =>
     val bounds = MemoryBounds(maxMemories = 2).withOwner("writer", "me")
     val mine   = (m: Memory) => m.withMetadata(Map("writer" -> "me"))
     val loaded = (1 to 5).map(i => memory(s"loaded $i", None, at = i.toLong))
@@ -183,14 +216,14 @@ trait TransactionalMemoryStoreContract extends AnyFlatSpecLike with Matchers wit
     MemoryBounds().counts(Map.empty) shouldBe true
   }
 
-  it should "keep applied keys when the store is cleared" in withStore { s0 =>
+  storeCase("keep applied keys when the store is cleared") { s0 =>
     val (s1, out) = applied(s0, key("k"), 1, Seq(memory("one")))
     val s2        = s1.clear().value.asInstanceOf[TransactionalMemoryStore]
     s2.appliedWrite(key("k"), 1).value._2 shouldBe Some(out)
     s2.applyAtomically(key("k"), 0, Nil, Nil, big).isLeft shouldBe true
   }
 
-  it should "replace atomically: the added memories in, the removed ones out" in withStore { s0 =>
+  storeCase("replace atomically: the added memories in, the removed ones out") { s0 =>
     val a  = memory("a")
     val b  = memory("b")
     val s1 = s0.storeAll(Seq(a, b)).value
@@ -198,21 +231,86 @@ trait TransactionalMemoryStoreContract extends AnyFlatSpecLike with Matchers wit
     contents(s2) shouldBe Vector("ab")
   }
 
-  it should "store a repeated id once, as its last occurrence" in withStore { s0 =>
+  storeCase("store a repeated id once, as its last occurrence") { s0 =>
     val m       = memory("first")
     val (s1, a) = applied(s0, key("k"), 1, Seq(m, m.copy(content = "second")))
     a.added shouldBe Vector(m.id)
     contents(s1) shouldBe Vector("second")
   }
 
-}
-
-object TransactionalMemoryStoreContract {
-
-  /** `body`, then `cleanup` whatever `body` did; `body`'s throw, if any, is rethrown. */
-  def after[A](cleanup: => Unit)(body: => A): A = {
-    val result = scala.util.Try(body)
-    cleanup
-    result.get
+  storeCase("evict memories of one importance and time by id, smallest UTF-8 bytes first") { s0 =>
+    val at = Instant.ofEpochSecond(1_700_000_000L)
+    // By UTF-16 code units "😀" sorts before "～"; by UTF-8 bytes, as SQL orders them, after it
+    val tied = Seq("b", "～", "😀", "a").map(id => Memory(MemoryId(id), id, MemoryType.Task, Map.empty, at, Some(0.5)))
+    val (s1, a) = applied(s0, key("tie"), 1, tied, Nil, MemoryBounds(maxMemories = 1))
+    a.evicted shouldBe 3
+    s1.recall(MemoryFilter.All, 10).value.map(_.id.value) shouldBe Seq("😀")
   }
+
+  // ===== Eviction against concurrent writers (#3328) =====
+
+  /**
+   * `rounds` races: each puts `seed` in the store, then runs `evict` on `store` and `other` on the second handle at
+   * once - released together by a barrier, never by sleeping - and checks the outcome with `check`.
+   */
+  private def race[B](name: String)(other: (TransactionalMemoryStore, Memory) => Result[B])(
+    check: (TransactionalMemoryStore, Memory, AppliedWrite, Result[B]) => Any
+  ): Unit =
+    storeCase(name) { store =>
+      withSecondHandle(store) { second =>
+        val pool = Executors.newFixedThreadPool(2)
+        MemoryContractCases.after(pool.shutdownNow(): Unit) {
+          (1 to concurrencyRounds).foreach { round =>
+            ok(store.clear())
+            // four memories within the bound; `victim`, the oldest of the least important, ranks first for eviction
+            val seed   = (1 to 4).map(i => memory(s"seed $i", Some(0.2), at = i.toLong))
+            val victim = seed.head
+            ok(store.storeAll(seed))
+            val barrier = new CyclicBarrier(2)
+            val evicting = pool.submit { () =>
+              barrier.await()
+              store.applyAtomically(
+                key(s"race-$round"),
+                1,
+                Seq(memory(s"new $round", Some(0.3), at = 10)),
+                Nil,
+                MemoryBounds(maxMemories = 4)
+              )
+            }
+            val racing = pool.submit { () =>
+              barrier.await()
+              other(second, victim)
+            }
+            val written = evicting.get(60, TimeUnit.SECONDS)
+            val raced   = racing.get(60, TimeUnit.SECONDS)
+            withClue(s"round $round: ")(check(store, victim, ok(written)._2, raced))
+          }
+        }
+      }
+    }
+
+  race("never evict a memory that a concurrent update made important")((second, victim) =>
+    second.update(victim.id, _.withImportance(1.0))
+  ) { (store, victim, write, updated) =>
+    write.evicted shouldBe 1
+    // Either the update came first, and the write evicted another memory, or the write did, and the update found
+    // nothing to update: never an update that succeeded on a memory the write then evicted
+    val kept = ok(store.get(victim.id))
+    if (updated.isRight) kept.flatMap(_.importance) shouldBe Some(1.0)
+    else kept shouldBe None
+    ok(store.count()) shouldBe 4L
+  }
+
+  race("never evict a memory that a concurrent store replaced with an important one")((second, victim) =>
+    second.store(victim.withImportance(1.0))
+  ) { (store, victim, write, stored) =>
+    ok(stored)
+    write.evicted shouldBe 1
+    // Either the store came first, and the write evicted another memory, or the write did, and the store put the
+    // memory back: it is there, important, either way
+    ok(store.get(victim.id)).flatMap(_.importance) shouldBe Some(1.0)
+    ok(store.count()) should (be(4L).or(be(5L)))
+  }
+
+  registerConsistencyCheck("TransactionalMemoryStoreContract")
 }
