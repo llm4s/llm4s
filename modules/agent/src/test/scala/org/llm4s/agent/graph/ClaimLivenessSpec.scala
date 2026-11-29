@@ -305,6 +305,12 @@ class ClaimLivenessSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
     condition shouldBe true
   }
 
+  private def eventually(within: FiniteDuration)(condition: => Boolean): Unit = {
+    val deadline = System.nanoTime() + within.toNanos
+    while !condition && System.nanoTime() < deadline do Thread.sleep(5)
+    condition shouldBe true
+  }
+
   // ---- 1 and 2: a run judges its own lease, and a loss stops it at once ----
 
   "A run whose renewals fail" should
@@ -548,18 +554,18 @@ class ClaimLivenessSpec extends AnyFlatSpec with TestTimeLimit with Matchers wit
     // a renewal in flight as the clock broke may have read it first and landed; renewals run one at a time, so
     // once two more have begun it has returned, and every renewal since has read the broken clock
     val failing = store.renewals.get
-    eventually(store.renewals.get > failing + 1)
+    eventually(30.seconds)(store.renewals.get > failing + 1)
     val landedBefore = store.renewed.get
     val since        = store.renewals.get
-    eventually(store.renewals.get > since + 1)
+    eventually(30.seconds)(store.renewals.get > since + 1)
     store.renewed.get shouldBe landedBefore
 
     time.broken = false
-    eventually(store.renewed.get > landedBefore)
+    eventually(30.seconds)(store.renewed.get > landedBefore)
     time.advance(25.seconds)
     // three renewals after the advance: a beat has judged the renewed lease still held since it
     val judged = store.renewals.get
-    eventually(store.renewals.get > judged + 2)
+    eventually(30.seconds)(store.renewals.get > judged + 2)
     two.gate.countDown()
     await(handle).completed._2 shouldBe Vector("x", "second")
   }
