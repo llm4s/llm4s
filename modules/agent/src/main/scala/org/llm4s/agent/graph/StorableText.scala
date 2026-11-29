@@ -36,7 +36,7 @@ private[llm4s] object StorableText:
 
   /**
    * [[refusal]] for every text of a commit a store keeps in a column of its own: the thread, its checkpoint's id, run,
-   * tenant, graph and parent thread, its metadata's keys and values, and its effects' keys.
+   * tenant, graph and parent thread, its metadata's keys and values, its effects' keys and its id.
    */
   def ofCommit(threadId: ThreadId, commit: Commit): Option[ValidationError] =
     refusal(
@@ -48,5 +48,5 @@ private[llm4s] object StorableText:
         commit.metadata.toVector.flatMap(
           _.entries.toVector.flatMap((k, v) => Vector("metadataKey" -> k, "metadataValue" -> v))
         ) ++
-        commit.effects.map(e => "effectKey" -> e.key.value)*
+        commit.effects.map(e => "effectKey" -> e.key.value) ++ commit.id.map(i => "commitId" -> i.value)*
     )

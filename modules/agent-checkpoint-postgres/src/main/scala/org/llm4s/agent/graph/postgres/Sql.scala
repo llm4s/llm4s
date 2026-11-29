@@ -237,6 +237,21 @@ private[postgres] object Sql:
 
   def setNextSeq(t: Tables): String = s"UPDATE ${t.threads} SET next_seq = ? WHERE thread_id = ?"
 
+  /** The thread's last applied commit (schema 9, #3262): its id, token, first event number and event count. */
+  def setLastCommit(t: Tables): String =
+    s"""UPDATE ${t.threads}
+       |SET last_commit_id = ?, last_commit_token = ?, last_commit_first_seq = ?, last_commit_events = ?
+       |WHERE thread_id = ?""".stripMargin
+
+  /** The first event number and event count of the thread's last applied commit, if it had the id and token bound. */
+  def lastCommit(t: Tables): String =
+    s"""SELECT last_commit_first_seq, last_commit_events FROM ${t.threads}
+       |WHERE thread_id = ? AND last_commit_id = ? AND last_commit_token = ?""".stripMargin
+
+  /** The events numbered from the second bound up to the third, exclusive, ascending. */
+  def eventsBetween(t: Tables): String =
+    s"SELECT record_json FROM ${t.events} WHERE thread_id = ? AND seq >= ? AND seq < ? ORDER BY seq"
+
   def eventsAfter(t: Tables): String =
     s"SELECT record_json FROM ${t.events} WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT ?"
 

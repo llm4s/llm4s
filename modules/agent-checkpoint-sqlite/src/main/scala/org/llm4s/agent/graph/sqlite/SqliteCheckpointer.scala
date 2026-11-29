@@ -144,7 +144,49 @@ final class SqliteCheckpointer private (
     StorableText.ofCommit(threadId, commit).toLeft(()).flatMap(_ => commitStorable(threadId, commit))
 
   private def commitStorable(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] = writing("commit") { c =>
-    val current  = readRow(c, threadId)
+    val current = readRow(c, threadId)
+    resent(c, threadId, current.flatMap(_.claim).map(_.token), commit).getOrElse(applied(c, threadId, current, commit))
+  }
+
+  /**
+   * What a commit sent again stored (#3262): the records of the thread's last applied commit, if it had `commit`'s id
+   * and token and that token is still the thread's claim (`claimToken`); `None` for a commit to apply.
+   */
+  private def resent(
+    c: Connection,
+    threadId: ThreadId,
+    claimToken: Option[Long],
+    commit: Commit
+  ): Option[Result[Vector[EventRecord]]] =
+    commit.id
+      .filter(_ => claimToken.contains(commit.token.value))
+      .flatMap { id =>
+        query(
+          c,
+          """SELECT last_commit_first_seq, last_commit_events FROM llm4s_checkpoint_threads
+          |WHERE thread_id = ? AND last_commit_id = ? AND last_commit_token = ?""".stripMargin,
+          threadId.value,
+          id.value,
+          commit.token.value
+        )(rows => (rows.getLong(1), rows.getLong(2))).headOption
+      }
+      .map { (first, count) =>
+        val rows = query(
+          c,
+          "SELECT record_json FROM llm4s_checkpoint_events WHERE thread_id = ? AND seq >= ? AND seq < ? ORDER BY seq",
+          threadId.value,
+          first,
+          first + count
+        )(_.getString(1))
+        decoding("commit", "event")(rows.map(upickle.default.read[EventRecord](_)))
+      }
+
+  private def applied(
+    c: Connection,
+    threadId: ThreadId,
+    current: Option[Row],
+    commit: Commit
+  ): Result[Vector[EventRecord]] = {
     val latestId = current.flatMap(_.checkpointId)
     // the thread's own claim first, then the fence's, both in the transaction the commit is made in
     val fenced = Option
@@ -300,6 +342,18 @@ final class SqliteCheckpointer private (
             nextSeq + stored.size,
             threadId.value
           )
+        // the last applied commit, for a commit sent again (schema 14, #3262); a commit with no id clears it
+        update(
+          c,
+          """UPDATE llm4s_checkpoint_threads
+          |SET last_commit_id = ?, last_commit_token = ?, last_commit_first_seq = ?, last_commit_events = ?
+          |WHERE thread_id = ?""".stripMargin,
+          commit.id.map(_.value),
+          commit.id.map(_ => commit.token.value),
+          commit.id.map(_ => nextSeq),
+          commit.id.map(_ => stored.size.toLong),
+          threadId.value
+        )
         // handed back decoded from what was stored, as a later read would see them
         stored.map((_, json) => upickle.default.read[EventRecord](json))
     }

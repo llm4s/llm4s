@@ -41,6 +41,8 @@ import scala.util.Using
  *    history row for the run-id lookup.
  *  - the long-term store (version 6, #2453, [[addLongTermStore]]): `checkpoint_store_items`,
  *    `checkpoint_store_applied` and `checkpoint_store_fences`.
+ *  - from version 9, each thread's last applied commit on its row (`last_commit_id`, `last_commit_token`,
+ *    `last_commit_first_seq`, `last_commit_events`, [[addLastCommit]]), for a commit sent again (#3262).
  *
  * Opening a store brings the schema to [[Current]] in one transaction under a transaction-scoped advisory lock on the
  * schema's name, so instances that start together migrate it once; it refuses a schema whose version is newer than
@@ -51,7 +53,7 @@ import scala.util.Using
 private[postgres] object PostgresSchema:
 
   /** The schema version this build writes. */
-  val Current: Int = 8
+  val Current: Int = 9
 
   /** A migration from the version it is keyed by to the next, given the tables' names. */
   type Step = Tables => Vector[String]
@@ -66,7 +68,23 @@ private[postgres] object PostgresSchema:
       4 -> addStopRequests,
       5 -> addLongTermStore,
       6 -> addRetryAccounting,
-      7 -> addStoreTenantIndex
+      7 -> addStoreTenantIndex,
+      8 -> addLastCommit
+    )
+
+  /**
+   * Version 9: commits sent again (#3262). Each thread's row gains the last applied commit's id, token and events
+   * (`last_commit_id`, `last_commit_token`, `last_commit_first_seq`, `last_commit_events`), so a commit sent again
+   * under the same claim - after a write whose outcome was unknown - is answered with the records it stored rather
+   * than applied twice. Every row of a version-8 schema has none: a commit sent again after the upgrade is a new one.
+   */
+  private def addLastCommit(t: Tables): Vector[String] =
+    Vector(
+      s"""ALTER TABLE ${t.threads}
+         |  ADD COLUMN last_commit_id text,
+         |  ADD COLUMN last_commit_token bigint,
+         |  ADD COLUMN last_commit_first_seq bigint,
+         |  ADD COLUMN last_commit_events bigint""".stripMargin
     )
 
   /**

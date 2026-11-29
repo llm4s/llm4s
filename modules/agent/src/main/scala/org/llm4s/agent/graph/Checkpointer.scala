@@ -31,6 +31,11 @@ import scala.util.Try
  *    one whose token is the highest it has seen, records nothing after another run took over - and
  *    fence [[deleteThread]] by its token in the same way, atomically with the delete; a commit's
  *    [[Commit.fence]] and a delete's `fence` are another thread's claim, checked in that same atomic step;
+ *  - recognise a commit sent again (#3262): one whose [[org.llm4s.agent.graph.Commit.id Commit.id]] is that of the thread's last applied commit, under
+ *    that commit's token, while the token is still the thread's current claim, applies nothing and returns the event
+ *    records the commit stored (those still in the log), checked right after the token and before every other
+ *    refusal; a commit with no id, or any other id, is a new commit. The store keeps the id, token and event range of
+ *    the last applied commit per thread, durably, and nothing older;
  *  - accept a new checkpoint only when its `parent` is the thread's latest checkpoint id - the
  *    thread version the writer expects ([[org.llm4s.agent.graph.GraphError.CheckpointConflict GraphError.CheckpointConflict]] otherwise) - and its id is
  *    not already in the thread's history, and only pending writes naming the resulting latest
@@ -101,7 +106,9 @@ import scala.util.Try
  * storage is doing - waiting for a lock, for another connection's or process's write, for the store's own earlier
  * calls, or for a network - and a call that reaches the bound fails, changing nothing, except a write whose bound
  * passes while its commit is in flight on a networked store, such as PostgreSQL: that call fails
- * [[GraphError.CommitOutcomeUnknown]], since the commit may have landed (#3262). [[awaitEventsAfter]] returns
+ * [[GraphError.CommitOutcomeUnknown]], since the commit may have landed (#3262). A `commit` with an id can be sent
+ * again as it is, with the same id, before any other commit on the thread: if the first attempt landed, the answer is
+ * the records it stored; if not, it is applied now. [[awaitEventsAfter]] returns
  * within its `timeout` plus that bound. A store that cannot bound some call - a disk that stalls inside a write, say,
  * which no driver can time out - documents which call, and why. Keep the bound well inside `ClaimPolicy.ttl -
  * ClaimPolicy.renewEvery`: a renewal must land within that, and a store that serialises its calls queues a renewal
@@ -170,7 +177,9 @@ trait Checkpointer:
    * Applies `commit` atomically, fenced by its token, and returns its events with their sequence numbers,
    * each recording that token. A `Commit.fence` of `(other, otherToken)` fences it by `other`'s claim too, checked
    * in the same transaction or under the same lock as the write, after the thread's own claim: otherwise
-   * `Left(GraphError.StaleClaim(other, otherToken, otherCurrent))` with nothing written.
+   * `Left(GraphError.StaleClaim(other, otherToken, otherCurrent))` with nothing written. A commit sent again with the
+   * [[org.llm4s.agent.graph.Commit.id Commit.id]] of the thread's last applied commit, under its token while that is still the thread's claim, applies
+   * nothing and returns the records that commit stored (#3262).
    */
   def commit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]]
 
@@ -570,7 +579,9 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
     /** The newest checkpoint of each run in `history`: the run-id lookup's index (design 4.55). */
     runs: Map[String, Stored] = Map.empty,
     /** When the store last deleted a thread of the id, by its clock: the tombstone's age (design 4.53). */
-    deletedAt: Option[Instant] = None
+    deletedAt: Option[Instant] = None,
+    /** The last commit applied to the thread, if it carried an id: what a commit sent again is answered with (#3262). */
+    lastCommit: Option[LastCommit] = None
   ):
     def latestId: Option[String] = history.lastOption.map(_.id)
 
@@ -587,6 +598,9 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
         metadata.isEmpty && deletedAt.exists(_.isBefore(cutoff)) && claim.forall(_.expiresAt.isBefore(cutoff))
 
   final private case class StoredEffect(taskId: TaskId, lineage: String, json: ujson.Value)
+
+  /** A commit's id and token, and the events it stored: `count` from `firstSeq` (#3262). */
+  final private case class LastCommit(id: String, token: Long, firstSeq: Long, count: Int)
 
   // ordered by id, so a sweep pages through it
   private val threads   = mutable.TreeMap.empty[String, ThreadRecord]
@@ -725,7 +739,19 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
     StorableText.ofCommit(threadId, commit).toLeft(()).flatMap(_ => commitStorable(threadId, commit))
 
   private def commitStorable(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] = withLock(lock) {
-    val current                 = record(threadId)
+    val current = record(threadId)
+    // a commit sent again under the current claim: the records it stored, nothing applied again (#3262)
+    val replayed = for
+      id   <- commit.id
+      last <- current.lastCommit
+      if last.id == id.value && last.token == commit.token.value && current.claim.exists(_.token == last.token)
+    yield current.events
+      .filter((seq, _, _) => seq >= last.firstSeq && seq < last.firstSeq + last.count)
+      .map((_, json, _) => upickle.default.read[EventRecord](json))
+    replayed.fold(applied(threadId, current, commit))(Right(_))
+  }
+
+  private def applied(threadId: ThreadId, current: ThreadRecord, commit: Commit): Result[Vector[EventRecord]] = {
     val latestId                = current.latestId
     def invalid(reason: String) = GraphError.InvalidCommit(threadId.value, reason)
     // the thread's own claim first, then the fence's, both under the one lock the commit is made under
@@ -791,7 +817,8 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
             child = commit.checkpoint.fold(current.child)(placed(threadId, current, _)),
             metadata = commit.metadata.getOrElse(current.metadata),
             updatedAt =
-              if commit.checkpoint.isDefined || commit.metadata.isDefined then committedAt else current.updatedAt
+              if commit.checkpoint.isDefined || commit.metadata.isDefined then committedAt else current.updatedAt,
+            lastCommit = commit.id.map(id => LastCommit(id.value, commit.token.value, current.nextSeq, stored.size))
           )
         )
         // an open queue entry whose attempt this is was admitted, whatever a later retraction removes (design 4.55)

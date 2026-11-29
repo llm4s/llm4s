@@ -1089,8 +1089,8 @@ object AgentWorker:
   private[service] def admissionTransient(error: LLMError): Boolean = error match
     case _: ProcessingError | _: CircuitOpenError | _: OptimisticLockFailure                      => true
     case _: GraphError.CheckpointWriteFailed | _: GraphError.ClaimLost | _: GraphError.RunCrashed => true
-    // the next attempt reads the thread again, so a claim commit whose outcome is unknown is retried (#3262); a row
-    // that does not decode, or a closed store, is not (#3264)
+    // the runtime already sent the claim commit again with its id (#3262), and the next attempt reads the thread
+    // again; a row that does not decode, or a closed store, is not (#3264)
     case _: GraphError.CommitOutcomeUnknown                     => true
     case _: GraphError.StoreCorrupt | _: GraphError.StoreClosed => false
     case other                                                  => other.isRetryable

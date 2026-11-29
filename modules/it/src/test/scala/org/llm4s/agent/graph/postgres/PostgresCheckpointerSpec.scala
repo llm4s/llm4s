@@ -330,8 +330,32 @@ class PostgresCheckpointerSpec
          |ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN stop_json;
          |ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN not_before, DROP COLUMN crashes, DROP COLUMN attempt_open;
          |DROP INDEX IF EXISTS $q.checkpoint_store_items_tenant;
+         |ALTER TABLE $q.checkpoint_threads DROP COLUMN last_commit_id, DROP COLUMN last_commit_token,
+         |  DROP COLUMN last_commit_first_seq, DROP COLUMN last_commit_events;
          |UPDATE $q.checkpoint_schema SET version = 4""".stripMargin
     )
+  }
+
+  "A version-8 schema" should "open at the current version, a commit sent again after the upgrade a new one (#3262)" in {
+    val config = fresh()
+    val store  = PgCheckpointerDb.store(config)
+    val t      = ThreadId("v8-thread")
+    val token  = store.claim(t, ClaimRequest(RunId("run"), None, 30.seconds)).value.token
+    val sent   = Commit(token, events = Vector(event("a", None)), id = Some(CommitId("sent")))
+    store.commit(t, sent).value.map(_.seq) shouldBe Vector(1L)
+    store.close()
+    val q = s""""${config.schema}""""
+    PgCheckpointerDb.execute(
+      s"""ALTER TABLE $q.checkpoint_threads DROP COLUMN last_commit_id, DROP COLUMN last_commit_token,
+         |  DROP COLUMN last_commit_first_seq, DROP COLUMN last_commit_events;
+         |UPDATE $q.checkpoint_schema SET version = 8""".stripMargin
+    )
+    val reopened = PgCheckpointerDb.store(config)
+    PgCheckpointerDb.scalar(s"SELECT version FROM $q.checkpoint_schema")(_.getInt(1)) shouldBe PostgresSchema.Current
+    // the version-8 schema kept no last commit: the commit is applied again, and recognised from then on
+    reopened.commit(t, sent).value.map(_.seq) shouldBe Vector(2L)
+    reopened.commit(t, sent).value.map(_.seq) shouldBe Vector(2L)
+    reopened.close()
   }
 
   "A version-6 schema" should "open at the current version, its open entry takeable with no retry time (#3257)" in {
@@ -347,6 +371,8 @@ class PostgresCheckpointerSpec
     PgCheckpointerDb.execute(
       s"""ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN not_before, DROP COLUMN crashes, DROP COLUMN attempt_open;
          |DROP INDEX IF EXISTS $q.checkpoint_store_items_tenant;
+         |ALTER TABLE $q.checkpoint_threads DROP COLUMN last_commit_id, DROP COLUMN last_commit_token,
+         |  DROP COLUMN last_commit_first_seq, DROP COLUMN last_commit_events;
          |UPDATE $q.checkpoint_schema SET version = 6""".stripMargin
     )
     val reopened = PgCheckpointerDb.store(config)
@@ -399,6 +425,8 @@ class PostgresCheckpointerSpec
          |DROP SEQUENCE $q.checkpoint_queue_entry_ids, $q.checkpoint_queue_lease_tokens;
          |DROP INDEX $q.checkpoint_history_run;
          |ALTER TABLE $q.checkpoint_history DROP COLUMN run_id;
+         |ALTER TABLE $q.checkpoint_threads DROP COLUMN last_commit_id, DROP COLUMN last_commit_token,
+         |  DROP COLUMN last_commit_first_seq, DROP COLUMN last_commit_events;
          |UPDATE $q.checkpoint_schema SET version = 3""".stripMargin
     )
   }
