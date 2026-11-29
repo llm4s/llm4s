@@ -665,6 +665,25 @@ must appear together in a phrase. Nothing is needed for stale full-text rows; op
 | `collection_id` was a plain integer | A foreign key to `llm4s_collections` with `ON DELETE RESTRICT` (`NOT VALID`, so rows already there are not checked); deleting a collection that holds chunks fails |
 | `PgCollectionStore` with a table name that is no SQL identifier was built; `fromJdbcUrl` threw on a bad port and echoed the URL | The constructor refuses it; `fromJdbcUrl` returns a `Left` and scrubs the URL. `PrincipalId.userOf`, `groupOf` and `UserAuthorization.forUserOf` return a `Result` where `user`, `group` and `forUser` throw |
 
+## RAG ingest batches embeddings, sync reports failures, and path ingest uses the loaders (#3001, #3002, #3003, #3014, #3021)
+
+`llm4s-rag` and `llm4s-java-rag` are Beta. Several behaviours change:
+
+| Before (1.0.0) | After |
+|---|---|
+| All of a document's chunks went in one embedding request | Requests carry at most 64 texts and 200,000 characters (`RAGConfig.withEmbeddingBatching`); a refused request of one text names its chunk |
+| `sync` skipped a failed ingest or registry read silently, and unregistered a document whose chunk delete failed | `SyncStats` gains `failed` and `failures` (each logged at WARN); a document is unregistered only once its chunks are deleted |
+| `ingest(path)` used the bare file name as the id, read one directory level, and stopped at the first bad file | It reads through `FileLoader` / `DirectoryLoader`: the id is the absolute path, directories are recursed, and a bad file is skipped (WARN) unless `failFast`. Re-ingest files ingested before under their name, or delete the old ids |
+| `withCohereReranking(model)` used the resolved config's model | It uses `model` |
+| `LoadingConfig.parallelism` was never read, and `failFast` did not stop `ingestAsync` | `ingestAsync` runs at most `parallelism` documents at once, and stops after a failed group under `failFast` |
+| A `topK` of 0 or less reached the stores; with a reranker, a `topK` above `rerankTopK` returned at most `rerankTopK` | It is a `ValidationError`; at least `topK` candidates are fetched |
+| The keyword file beside `withSQLite(path)` was `path.replace(".db", "-fts.db")` | Only the file name's extension changes (`rag.db` -> `rag-fts.db`; `store` -> `store-fts.db`) |
+| A loader hint replaced a configured semantic chunker, and a `Semantic` hint became the sentence chunker | A configured semantic chunker is kept; a `Semantic` hint gets the embedding-backed chunker |
+| `CollectionConfig.restrictedLeaf(path, Set.empty)` made a public collection | It throws `IllegalArgumentException`; use `publicLeaf` |
+| `ensureExists` returned an existing collection whatever its permissions | It is a `ValidationError` when the permissions or leaf flag differ |
+| `RAG.stats` on a permissioned RAG counted every collection | It is refused; use `searchIndex.stats(path)` |
+| `JRag` could not delete or clear, its stream callbacks pinned virtual threads | `delete(documentId)`, `clear()` and `storedChunkCount()`; callbacks run under a `ReentrantLock` |
+
 ## `SemanticMemoryMiddleware` bounds only what it wrote, and tenants never share storage (#3032, #3034)
 
 `llm4s-agent-memory` is Experimental, `llm4s-memory` and `llm4s-memory-postgres` Beta. `MemoryStore` gains

@@ -128,14 +128,39 @@ final class RAG private (
 
   /**
    * Ingest a document from a Path with metadata.
+   *
+   * A file is read with [[org.llm4s.rag.loader.FileLoader FileLoader]] and a directory, recursively, with
+   * [[org.llm4s.rag.loader.DirectoryLoader DirectoryLoader]], so ids, recursion and failures are the loader API's
+   * (#3003): a document's id is its absolute path, so `a/readme.md` and `b/readme.md` are two documents. A file that
+   * cannot be read fails the call under `failFast`; otherwise it is skipped and logged at WARN, and the rest are
+   * ingested. A directory that cannot be listed fails the call.
+   *
+   * @return the number of chunks indexed
    */
   def ingestPath(path: Path, metadata: Map[String, String]): Result[Int] =
     plainIngestAllowed("ingest").flatMap { _ =>
-      val file = path.toFile
-      if (file.isDirectory) {
-        ingestDirectory(file, metadata)
-      } else {
-        ingestFile(file, metadata)
+      val loader: DocumentLoader =
+        if (path.toFile.isDirectory) DirectoryLoader(path.toFile).withMetadata(metadata)
+        else FileLoader(path.toFile.getPath, metadata)
+      loader.load().foldLeft[Result[Int]](Right(0)) { (acc, result) =>
+        acc.flatMap { count =>
+          result match {
+            case LoadResult.Success(doc) =>
+              ingestDocument(doc) match {
+                case Right(added)                                 => Right(count + added)
+                case Left(error) if config.loadingConfig.failFast => Left(error)
+                case Left(error) =>
+                  RAG.logger.warn(s"ingest: skipping ${doc.id}: ${error.message}")
+                  Right(count)
+              }
+            case LoadResult.ListingFailure(_, error)                                 => Left(error)
+            case LoadResult.Failure(_, error, _, _) if config.loadingConfig.failFast => Left(error)
+            case LoadResult.Failure(source, error, _, _) =>
+              RAG.logger.warn(s"ingest: skipping $source: ${error.message}")
+              Right(count)
+            case LoadResult.Skipped(_, _) => Right(count)
+          }
+        }
       }
     }
 
@@ -431,6 +456,7 @@ final class RAG private (
     var unchanged                      = 0
     val seenIds                        = scala.collection.mutable.Set[String]()
     val readFailures                   = Vector.newBuilder[LoadResult.Failure]
+    val failures                       = Vector.newBuilder[SyncFailure]
     var listingError: Option[LLMError] = None
     val results                        = loader.load()
 
@@ -449,31 +475,26 @@ final class RAG private (
           registry.getVersion(doc.id) match {
             case Right(None) =>
               // New document
-              ingestDocument(doc, sourceId) match {
-                case Right(_) =>
-                  registry.register(doc.id, docVersion, sourceId)
-                  added += 1
-                case Left(_) =>
-                // Failed to ingest - skip
+              ingestAndRegister(doc, docVersion, sourceId, "sync") match {
+                case None          => added += 1
+                case Some(failure) => failures += failure
               }
 
             case Right(Some(existingVersion)) if existingVersion.contentHash != docVersion.contentHash =>
               // Changed document - re-ingest, which replaces its chunks. No delete first: a document
               // that fails to re-ingest keeps its previous version.
-              ingestDocument(doc, sourceId) match {
-                case Right(_) =>
-                  registry.register(doc.id, docVersion, sourceId)
-                  updated += 1
-                case Left(_) =>
-                // Failed to ingest - skip
+              ingestAndRegister(doc, docVersion, sourceId, "sync") match {
+                case None          => updated += 1
+                case Some(failure) => failures += failure
               }
 
             case Right(Some(_)) =>
               // Unchanged
               unchanged += 1
 
-            case Left(_) =>
-            // Registry error - skip
+            case Left(error) =>
+              // Registry error: the document was listed, so it is kept, and the failure reported (#3002)
+              failures += RAG.syncFailure("sync", Some(doc.id), error)
           }
         }
 
@@ -491,8 +512,8 @@ final class RAG private (
         Left(error)
 
       case None =>
-        val deleted = deleteUnlisted(sourceId, seenIds.toSet, readFailures.result(), "sync")
-        Right(SyncStats(added, updated, deleted, unchanged))
+        val (deleted, deleteFailures) = deleteUnlisted(sourceId, seenIds.toSet, readFailures.result(), "sync")
+        Right(RAG.syncStats(added, updated, deleted, unchanged, failures.result() ++ deleteFailures))
     }
   }
 
@@ -501,14 +522,17 @@ final class RAG private (
    * `sourceId` that the loader did not list; other sources' documents are never considered. A document whose read failed counts as listed. A read failure that does
    * not name its document could be any unlisted one, so then nothing is deleted.
    *
-   * @return the number of documents deleted
+   * A document is unregistered only once its chunks are deleted: one whose delete failed stays registered, so the
+   * next sync tries again, and is reported rather than counted (#3002).
+   *
+   * @return the number of documents deleted, and what failed
    */
   private def deleteUnlisted(
     sourceId: String,
     seenIds: Set[String],
     readFailures: Seq[LoadResult.Failure],
     operation: String
-  ): Int = {
+  ): (Int, Seq[SyncFailure]) = {
     val (named, unnamed) = readFailures.partition(_.documentId.isDefined)
     val keptIds          = named.flatMap(_.documentId).toSet
 
@@ -524,23 +548,40 @@ final class RAG private (
         s"$operation: skipping the deletion pass: ${unnamed.size} read failure(s) do not name their document, " +
           s"so any unlisted document could be one of them: ${RAG.describeFailures(unnamed)}"
       )
-      0
+      (0, Seq.empty)
     } else {
       registry.documentIds(sourceId) match {
         case Right(registeredIds) =>
-          val deletedIds = registeredIds -- seenIds -- keptIds
-          deletedIds.foreach { id =>
-            deleteDocumentChunks(id)
-            registry.unregister(id)
+          val outcomes = (registeredIds -- seenIds -- keptIds).toSeq.sorted.map { id =>
+            deleteDocumentChunks(id).flatMap(_ => registry.unregister(id)) match {
+              case Right(_)    => None
+              case Left(error) => Some(RAG.syncFailure(operation, Some(id), error))
+            }
           }
-          deletedIds.size
+          (outcomes.count(_.isEmpty), outcomes.flatten)
 
-        case Left(_) =>
-          // Registry error - skip deletion check
-          0
+        case Left(error) =>
+          // the registry could not be read: nothing is deleted, and that is reported (#3002)
+          (0, Seq(RAG.syncFailure(operation, None, error)))
       }
     }
   }
+
+  /**
+   * Ingests `doc` and registers `version` for it; the failure, logged, when either fails (#3002). A document that
+   * fails to ingest keeps its previous version; one that ingested but could not be registered is re-ingested by the
+   * next sync.
+   */
+  private def ingestAndRegister(
+    doc: Document,
+    version: DocumentVersion,
+    sourceId: String,
+    operation: String
+  ): Option[SyncFailure] =
+    ingestDocument(doc, sourceId).flatMap(_ => registry.register(doc.id, version, sourceId)) match {
+      case Right(_)    => None
+      case Left(error) => Some(RAG.syncFailure(operation, Some(doc.id), error))
+    }
 
   /**
    * Full refresh - re-process all documents.
@@ -677,73 +718,54 @@ final class RAG private (
   private def ingestResultsAsync(
     results: Seq[LoadResult]
   )(implicit ec: ExecutionContext): Future[Result[LoadStats]] = {
-    val batchSize = config.loadingConfig.batchSize
+    type Outcome = (String, Option[(String, org.llm4s.error.LLMError)])
 
-    // Process each result asynchronously
-    val futureOutcomes: Seq[Future[(String, Option[(String, org.llm4s.error.LLMError)])]] =
-      results.map { result =>
-        Future {
-          result match {
-            case LoadResult.Success(doc) =>
-              if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
-                ("skipped", None)
-              } else {
-                ingestDocument(doc) match {
-                  case Right(_)    => ("success", None)
-                  case Left(error) => ("failed", Some((doc.id, error)))
-                }
-              }
-            case LoadResult.Failure(source, error, _, _) =>
-              ("failed", Some((source, error)))
-            case LoadResult.ListingFailure(source, error) => // ingestAsync returns these as the Left first
-              ("failed", Some((source, error)))
-            case LoadResult.Skipped(_, _) =>
+    // One result's outcome, run on `ec`; created only when its group starts
+    def outcome(result: LoadResult): Future[Outcome] =
+      Future {
+        result match {
+          case LoadResult.Success(doc) =>
+            if (config.loadingConfig.skipEmptyDocuments && doc.content.trim.isEmpty) {
               ("skipped", None)
-          }
-        }.recover { case ex =>
-          ("failed", Some(("unknown", org.llm4s.error.Safety.fromThrowable(ex))))
+            } else {
+              ingestDocument(doc) match {
+                case Right(_)    => ("success", None)
+                case Left(error) => ("failed", Some((doc.id, error)))
+              }
+            }
+          case LoadResult.Failure(source, error, _, _) =>
+            ("failed", Some((source, error)))
+          case LoadResult.ListingFailure(source, error) => // ingestAsync returns these as the Left first
+            ("failed", Some((source, error)))
+          case LoadResult.Skipped(_, _) =>
+            ("skipped", None)
+        }
+      }.recover { case ex =>
+        ("failed", Some(("unknown", org.llm4s.error.Safety.fromThrowable(ex))))
+      }
+
+    // At most `parallelism` documents at once: each group's futures are created only after the previous group has
+    // finished, and under failFast no group starts after one that failed (#3003). Before, every future was created
+    // up front, so all documents ran at once and failFast stopped nothing.
+    val parallelism = math.max(1, config.loadingConfig.parallelism)
+    val groups      = results.grouped(parallelism).toSeq
+
+    groups
+      .foldLeft(Future.successful(Vector.empty[Outcome])) { (accFuture, group) =>
+        accFuture.flatMap { done =>
+          val stop = config.loadingConfig.failFast && done.exists(_._1 == "failed")
+          if (stop) Future.successful(done)
+          else Future.sequence(group.map(outcome)).map(done ++ _)
         }
       }
-
-    // Process in batches to control parallelism
-    val batches = futureOutcomes.grouped(batchSize).toSeq
-
-    // Aggregate batch results sequentially
-    batches
-      .foldLeft(Future.successful((0, 0, 0, Seq.empty[(String, org.llm4s.error.LLMError)]))) {
-        case (accFuture, batchFutures) =>
-          for {
-            (successful, failed, skipped, errors) <- accFuture
-            batchResults                          <- Future.sequence(batchFutures)
-          } yield {
-            var s = successful
-            var f = failed
-            var k = skipped
-            var e = errors
-
-            batchResults.foreach {
-              case ("success", _)             => s += 1
-              case ("failed", Some(errTuple)) => f += 1; e = e :+ errTuple
-              case ("skipped", _)             => k += 1
-              case _                          => ()
-            }
-
-            (s, f, k, e)
-          }
-      }
-      .map { case (successful, failed, skipped, errors) =>
+      .map { outcomes =>
+        val errors     = outcomes.collect { case ("failed", Some(err)) => err }
+        val successful = outcomes.count(_._1 == "success")
+        val skipped    = outcomes.count(_._1 == "skipped")
         if (config.loadingConfig.failFast && errors.nonEmpty) {
           Left(errors.head._2)
         } else {
-          Right(
-            LoadStats(
-              results.size,
-              successful,
-              failed,
-              skipped,
-              errors
-            )
-          )
+          Right(LoadStats(results.size, successful, errors.size, skipped, errors))
         }
       }
   }
@@ -850,27 +872,24 @@ final class RAG private (
         var updated   = 0
         var unchanged = 0
         val seenIds   = scala.collection.mutable.Set[String]()
+        val failures  = Vector.newBuilder[SyncFailure]
 
         changeResults.foreach {
           case ProcessDoc(doc, NewDoc) =>
             seenIds += doc.id
             val docVersion = doc.version.getOrElse(DocumentVersion.fromContent(doc.content))
-            ingestDocument(doc, sourceId) match {
-              case Right(_) =>
-                registry.register(doc.id, docVersion, sourceId)
-                added += 1
-              case Left(_) => // Failed to ingest - skip
+            ingestAndRegister(doc, docVersion, sourceId, "syncAsync") match {
+              case None          => added += 1
+              case Some(failure) => failures += failure
             }
 
           case ProcessDoc(doc, UpdatedDoc) =>
             seenIds += doc.id
             val docVersion = doc.version.getOrElse(DocumentVersion.fromContent(doc.content))
             // Re-ingesting replaces the chunks; a failure keeps the previous version, as in sync.
-            ingestDocument(doc, sourceId) match {
-              case Right(_) =>
-                registry.register(doc.id, docVersion, sourceId)
-                updated += 1
-              case Left(_) => // Failed to ingest - skip
+            ingestAndRegister(doc, docVersion, sourceId, "syncAsync") match {
+              case None          => updated += 1
+              case Some(failure) => failures += failure
             }
 
           case ProcessDoc(doc, UnchangedDoc) =>
@@ -881,8 +900,8 @@ final class RAG private (
             seenIds += doc.id
         }
 
-        val deleted = deleteUnlisted(sourceId, seenIds.toSet, readFailures, "syncAsync")
-        Right(SyncStats(added, updated, deleted, unchanged))
+        val (deleted, deleteFailures) = deleteUnlisted(sourceId, seenIds.toSet, readFailures, "syncAsync")
+        Right(RAG.syncStats(added, updated, deleted, unchanged, failures.result() ++ deleteFailures))
       }
   }
 
@@ -902,10 +921,14 @@ final class RAG private (
 
   private def ingestDocument(doc: Document, sourceId: String = DocumentRegistry.DefaultSourceId): Result[Int] = {
     // Choose chunker based on hints if configured
+    // A hint never replaces a configured semantic chunker, and a semantic hint gets the embedding-backed chunker,
+    // not the sentence chunker ChunkerFactory.create falls back to (#3003).
     val effectiveChunker = if (config.loadingConfig.useHints) {
       doc.hints.flatMap(_.chunkingStrategy) match {
-        case Some(strategy) => ChunkerFactory.create(strategy)
-        case None           => chunker
+        case Some(_) if config.chunkingStrategy == ChunkerFactory.Strategy.Semantic => chunker
+        case Some(ChunkerFactory.Strategy.Semantic) => ChunkerFactory.semantic(embeddingClient, embeddingModelConfig)
+        case Some(strategy)                         => ChunkerFactory.create(strategy)
+        case None                                   => chunker
       }
     } else {
       chunker
@@ -972,14 +995,13 @@ final class RAG private (
   }
 
   /** [[query]]'s search, timed by `meter`, emitting nothing. */
-  private def retrieve(query: String, topK: Option[Int], meter: QueryMeter): Result[Seq[RAGSearchResult]] = {
-    val k = topK.getOrElse(config.topK)
+  private def retrieve(query: String, topK: Option[Int], meter: QueryMeter): Result[Seq[RAGSearchResult]] =
     for {
+      k                <- RAG.validTopK(topK.getOrElse(config.topK))
       transformedQuery <- applyQueryTransforms(query, meter)
       queryEmbedding   <- embedQuery(transformedQuery, meter)
       results          <- searchWithStrategy(queryEmbedding, transformedQuery, k, meter)
     } yield results.map(toSearchResult)
-  }
 
   /**
    * Search and generate an answer using LLM.
@@ -1167,8 +1189,8 @@ final class RAG private (
           )
         }
       case GraphRAGMode.Hybrid =>
-        val k = topK.getOrElse(config.topK)
         for {
+          k              <- RAG.validTopK(topK.getOrElse(config.topK))
           queryEmbedding <- embedQuery(question, new QueryMeter)
           vectorResults  <- searchWithStrategy(queryEmbedding, question, k, new QueryMeter)
           hybrid         <- engine.hybridSearch(question, vectorResults, config.graphRAGConfig.localTraversalDepth)
@@ -1241,10 +1263,11 @@ final class RAG private (
           )
         )
       case Some(index) =>
-        val k = topK.getOrElse(config.topK)
-        // As HybridSearcher.searchWithReranking: with a reranker, fetch rerankTopK candidates for it to order
-        val candidates = if (reranker.isDefined) config.rerankTopK else k
+        // As HybridSearcher.searchWithReranking: with a reranker, at least rerankTopK candidates for it to order,
+        // and never fewer than topK (#3003)
         for {
+          k <- RAG.validTopK(topK.getOrElse(config.topK))
+          candidates = if (reranker.isDefined) math.max(config.rerankTopK, k) else k
           transformedQuery <- applyQueryTransforms(queryText, meter)
           fused   <- meter.search(permissionSearch(index, auth, collectionPattern, transformedQuery, candidates, meter))
           results <- rerankOrTake(transformedQuery, fused, k, meter)
@@ -1570,6 +1593,15 @@ final class RAG private (
   /** Get store statistics */
   def stats: Result[RAGStats] =
     for {
+      // on a permissioned RAG the shared table's totals would count every collection's chunks for any caller (#3014)
+      _ <- config.searchIndex.fold[Result[Unit]](Right(()))(_ =>
+        Left(
+          ConfigurationError(
+            "stats is not available on a RAG built with .withSearchIndex: the store's totals count every " +
+              "collection's chunks, whoever asks. Use searchIndex.stats(collectionPath) instead."
+          )
+        )
+      )
       vectorCount <- hybridSearcher.vectorStore.count()
     } yield RAGStats(
       documentCount = documentCount,
@@ -1623,35 +1655,6 @@ final class RAG private (
   private def applyQueryTransforms(query: String, meter: QueryMeter): Result[String] =
     if (queryTransformers.isEmpty) Right(query)
     else meter.rewrite(QueryTransformer.applyChain(query, queryTransformers))
-
-  private val supportedExtensions = Set(".txt", ".md", ".pdf", ".docx", ".json", ".xml", ".html")
-
-  private def ingestDirectory(dir: File, metadata: Map[String, String]): Result[Int] = {
-    val files = Option(dir.listFiles())
-      .map(_.toSeq)
-      .getOrElse(Seq.empty)
-      .filter(f => f.isFile && supportedExtensions.exists(ext => f.getName.toLowerCase.endsWith(ext)))
-
-    files.foldLeft[Result[Int]](Right(0)) { (acc, file) =>
-      for {
-        count <- acc
-        added <- ingestFile(file, metadata)
-      } yield count + added
-    }
-  }
-
-  private def ingestFile(file: File, metadata: Map[String, String]): Result[Int] = {
-    val docId = file.getName
-
-    TikaDocumentExtractor.extractFromPath(file.getAbsolutePath) match {
-      case Left(error) =>
-        Left(ProcessingError("ingest", s"Failed to extract ${file.getName}: ${error.message}"))
-      case Right(document) =>
-        val fullMetadata = metadata + ("source" -> file.getName) + ("path" -> file.getAbsolutePath)
-        val chunks       = chunker.chunkWithSource(document.text, file.getName, config.chunkingConfig)
-        indexChunks(docId, chunks, fullMetadata).map(_.size)
-    }
-  }
 
   private def indexChunks(
     docId: String,
@@ -1815,7 +1818,19 @@ final class RAG private (
       }
   }
 
-  private def embedBatch(texts: Seq[String]): Result[Seq[Array[Float]]] = {
+  /**
+   * Embeds `texts` in requests within `config.embeddingBatching`'s bounds (#3001): a document of thousands of chunks
+   * is no longer one request a provider refuses. A request of one text that fails names its chunk.
+   */
+  private def embedBatch(texts: Seq[String]): Result[Seq[Array[Float]]] =
+    config.embeddingBatching.embedAll(texts)(embedRequest) { (error, from, size) =>
+      error match {
+        case e: EmbeddingError if size == 1 => EmbeddingError(e.code, s"chunk $from: ${e.message}", e.provider)
+        case other                          => other
+      }
+    }
+
+  private def embedRequest(texts: Seq[String]): Result[Seq[Array[Float]]] = {
     val request = EmbeddingRequest(texts, embeddingModelConfig)
     tracedEmbeddingClient.embed(request).flatMap { response =>
       if (response.embeddings.isEmpty) {
@@ -1863,7 +1878,8 @@ final class RAG private (
     topK: Int,
     meter: QueryMeter
   ): Result[Seq[HybridSearchResult]] = {
-    val candidates = if (reranker.isDefined) config.rerankTopK else topK
+    // never fewer candidates than the caller asked for: a topK above rerankTopK returned at most rerankTopK (#3003)
+    val candidates = if (reranker.isDefined) math.max(config.rerankTopK, topK) else topK
     meter
       .search(hybridSearcher.search(queryEmbedding, queryText, candidates, config.fusionStrategy))
       .flatMap(rerankOrTake(queryText, _, topK, meter))
@@ -1977,6 +1993,19 @@ Answer:"""
 object RAG {
 
   private val logger = LoggerFactory.getLogger(classOf[RAG])
+
+  /** A sync failure, logged at WARN as it is recorded (#3002). */
+  private def syncFailure(operation: String, documentId: Option[String], error: LLMError): SyncFailure = {
+    logger.warn(s"$operation: ${documentId.fold("the deletion pass")(id => s"document $id")} failed: ${error.message}")
+    SyncFailure(documentId, error)
+  }
+
+  /** `topK`, or a `ValidationError` for one below 1, which used to reach the stores (#3003). */
+  private[rag] def validTopK(topK: Int): Result[Int] =
+    if (topK >= 1) Right(topK) else Left(ValidationError("topK", s"topK must be at least 1, got $topK"))
+
+  private def syncStats(added: Int, updated: Int, deleted: Int, unchanged: Int, failures: Seq[SyncFailure]) =
+    SyncStats(added, updated, deleted, unchanged, failed = failures.size, failures = failures)
 
   /** A document's chunks as both stores held them before a re-ingest. */
   final private case class StoredVersion(vectors: Seq[VectorRecord], keywords: Seq[KeywordDocument]) {
@@ -2096,11 +2125,28 @@ object RAG {
     existingSearcher: Option[HybridSearcher]
   ): Result[RAG] = {
     val chunker = createChunker(config, embeddingClient, embeddingModelConfig)
+    existingSearcher.fold(createHybridSearcher(config))(Right(_)).flatMap { hybridSearcher =>
+      // a later step that fails closes the searcher this build opened, rather than leaking its pool (#3003)
+      assembleWith(config, embeddingClient, embeddingModelConfig, resolveRerankerConfig, chunker, hybridSearcher).left
+        .map { error =>
+          if (existingSearcher.isEmpty) scala.util.Try(hybridSearcher.close())
+          error
+        }
+    }
+  }
+
+  private def assembleWith(
+    config: RAGConfig,
+    embeddingClient: EmbeddingClient,
+    embeddingModelConfig: EmbeddingModelConfig,
+    resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
+    chunker: DocumentChunker,
+    hybridSearcher: HybridSearcher
+  ): Result[RAG] =
     for {
-      hybridSearcher <- existingSearcher.fold(createHybridSearcher(config))(Right(_))
-      reranker       <- createReranker(config, resolveRerankerConfig)
-      registry       <- createRegistry(config)
-      graphRAG       <- createGraphRAG(config)
+      reranker <- createReranker(config, resolveRerankerConfig)
+      registry <- createRegistry(config)
+      graphRAG <- createGraphRAG(config)
       rag = new RAG(
         config = config,
         embeddingClient = embeddingClient,
@@ -2123,6 +2169,19 @@ object RAG {
           Right(())
         }
     } yield rag
+
+  /**
+   * The keyword index file beside `vectorPath`: its file name's extension replaced by `-fts` plus that extension
+   * (`rag.db` -> `rag-fts.db`), or `-fts.db` appended to a name with none, so the two stores never share a file and
+   * a `.db` elsewhere in the path is left alone (#3003).
+   */
+  private[rag] def keywordPathFor(vectorPath: String): String = {
+    val file = new File(vectorPath)
+    val name = file.getName
+    val dot  = name.lastIndexOf('.')
+    val keywordName =
+      if (dot > 0) s"${name.substring(0, dot)}-fts${name.substring(dot)}" else s"$name-fts.db"
+    Option(file.getParentFile).fold(keywordName)(parent => new File(parent, keywordName).getPath)
   }
 
   private def createRegistry(config: RAGConfig): Result[DocumentRegistry] =
@@ -2291,7 +2350,7 @@ object RAG {
           case (Some(vectorPath), Some(keywordPath)) =>
             HybridSearcher.sqlite(vectorPath, keywordPath)
           case (Some(vectorPath), None) =>
-            HybridSearcher.sqlite(vectorPath, vectorPath.replace(".db", "-fts.db"))
+            HybridSearcher.sqlite(vectorPath, RAG.keywordPathFor(vectorPath))
           case _ =>
             HybridSearcher.inMemory()
         }
@@ -2304,10 +2363,11 @@ object RAG {
     config.rerankingStrategy match {
       case RerankingStrategy.None =>
         Right(None)
-      case RerankingStrategy.Cohere(_) =>
+      case RerankingStrategy.Cohere(model) =>
         resolveRerankerConfig().flatMap {
           case Some(cfg) =>
-            Right(Some(RerankerFactory.cohere(cfg)))
+            // the strategy's model, as withCohereReranking(model) asked, not the resolved config's (#3003)
+            Right(Some(RerankerFactory.cohere(cfg.withModel(model))))
           case None =>
             Left(
               ConfigurationError(
