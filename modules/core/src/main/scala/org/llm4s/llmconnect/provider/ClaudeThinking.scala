@@ -6,7 +6,7 @@ import org.llm4s.model.{ EffortMapping, ModelCapabilities }
 import org.llm4s.types.Result
 
 /**
- * Maps `CompletionOptions.thinking` and `reasoning` onto Anthropic's `thinking` and `output_config.effort`
+ * Maps `CompletionOptions.thinking` and `reasoning` onto Claude's `thinking` and `output_config.effort`
  * (RFC 0008), from the model's registry capabilities. Pure, so the mapping is tested without a client.
  *
  * `thinking`:
@@ -32,8 +32,12 @@ import org.llm4s.types.Result
  * `output_config` there is nowhere to send it: with `Off` it is overridden (reported `Adjusted`), otherwise `Dropped`.
  *
  * A model the registry does not know (`caps = None`) is sent what was asked, since the registry cannot say otherwise.
+ *
+ * It is in core because two modules that may not depend on each other plan Claude's thinking with it:
+ * `llm4s-anthropic` (through its `AnthropicThinking`) for the Messages API and `llm4s-bedrock` for Claude on
+ * Converse (#3129).
  */
-private[provider] object AnthropicThinking {
+private[llm4s] object ClaudeThinking {
 
   /** What goes in the request's `thinking`. */
   enum Mode {

@@ -54,9 +54,9 @@ class BedrockToolInputDepthSpec extends AnyWordSpec with Matchers {
       val client = new BedrockClient(config(url))
       outcome.set(SmallStack.run {
         val first = Conversation(Seq(UserMessage("weather?")))
-        client.complete(first, CompletionOptions()).flatMap { completion =>
+        client.complete(first, WithTool).flatMap { completion =>
           val turn = Conversation(first.messages ++ Seq(completion.message, ToolMessage("Sunny", ToolCallId("tc-1"))))
-          client.complete(turn, CompletionOptions())
+          client.complete(turn, WithTool)
         } match {
           case Right(_) =>
             val body = sentBack.get().getOrElse("")

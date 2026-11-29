@@ -138,7 +138,8 @@ in the Beta `llm4s-bedrock`, [web-identity, assume-role and SSO credentials load
 [Anthropic sends every system message, and no default one](#anthropic-sends-every-system-message-and-no-default-one-3125);
 [Vertex AI prefers the configured credential file, and retries a refused token](#vertex-ai-prefers-the-configured-credential-file-and-retries-a-refused-token-3126);
 [openai-compatible reads replies and builds requests more strictly](#openai-compatible-reads-replies-and-builds-requests-more-strictly-3130-3131);
-and [Gemini sends its key in a header, asks for thought summaries and answers a call with no result](#gemini-sends-its-key-in-a-header-asks-for-thought-summaries-and-answers-a-call-with-no-result-3134-3220).
+[Gemini sends its key in a header, asks for thought summaries and answers a call with no result](#gemini-sends-its-key-in-a-header-asks-for-thought-summaries-and-answers-a-call-with-no-result-3134-3220);
+and [provider errors map alike, and Anthropic and Bedrock requests change](#provider-errors-map-alike-and-anthropic-and-bedrock-requests-change-3132-3133-3128-3129).
 
 ## An `openai` section on api.openai.com uses the Responses API (#2900)
 
@@ -332,6 +333,43 @@ dependency (such as `llm4s-rag`) brought `sts` in.
 | A model named `models/gemini-...` called `.../models/models/...` | The prefix is dropped from the URL |
 | Vertex AI's endpoint was always the regional one | A section's `baseUrl` (`https`, or `http` to loopback) replaces it |
 | A function call with no result in the turn after it was sent with no response | It still goes back unchanged, signature and all, and the next user turn carries a `functionResponse` for it with `{"error": "no result was recorded for this call"}` (logged). A call that ends the conversation gets none |
+
+## Provider errors map alike, and Anthropic and Bedrock requests change (#3132, #3133, #3128, #3129)
+
+`llm4s-anthropic` and `llm4s-gemini` are frozen, and no signature changed; `AnthropicConfig` gains `headers` and
+`withHeaders`. `llm4s-bedrock` is Beta. A few failures now map to the error type the other backends give them
+(#3132):
+
+| Before (1.0.0) | After |
+|---|---|
+| Anthropic: a non-streamed 403 was a `ServiceError(403)` | An `AuthenticationError` (code `403`), as a streamed `permission_error` already was |
+| Anthropic: a `ModelNotFoundError` did not name the model | It names the configured model, as Gemini, Vertex AI and openai-compatible do |
+| Bedrock: `ServiceQuotaExceededException` was a retried `RateLimitError` | A `ServiceError` with its status (400), not retried: a hard quota does not lift by waiting |
+| Bedrock: `ResourceNotFoundException` was a `ServiceError(404)`, and "The provided model identifier is invalid" a `ValidationError` | A `ModelNotFoundError` naming the model |
+| Bedrock: `ModelTimeoutException` was a `ServiceError(408)` | A `TimeoutError` |
+| Bedrock: `ThrottlingException` was a `RateLimitError` with no message, status or request id | It carries the service's message, the 429 and the request id; every mapped error carries the request id |
+| Gemini: an expired API key was a `ValidationError` | An `AuthenticationError`, by the body's `API_KEY_INVALID` reason |
+| Gemini and Vertex AI: a 429's `RetryInfo.retryDelay` was ignored | It is the `RateLimitError`'s `retryAfter` when no `Retry-After` header is sent, so `ReliableClient` waits that long |
+
+Anthropic requests (#3133):
+
+| Before (1.0.0) | After |
+|---|---|
+| With no `timeouts.stream`, a stream was cut after the SDK's 10-minute call timeout | A stream has no overall limit unless `timeouts.stream` sets one; the SDK's 10-minute idle limit between two events still applies |
+| `pause_turn` (a long web-search turn the service paused) finished `Other("pause_turn")`, so an agent run ended `Completed` with partial text | It finishes `Length`, so the run ends `Truncated`. The paused turn is not continued |
+| `ResponseFormat.JsonSchema` was only an instruction in the system prompt | To Opus 4.1+, Sonnet and Haiku 4.5+ and the Claude 5 models it goes as `output_config.format`, which Anthropic enforces, with `additionalProperties: false` on each object and the numeric and length bounds removed (reported `Adjusted`). Other models, and `ResponseFormat.Json`, keep the instruction, now reported `Adjusted` |
+| The section's `headers` were ignored | They are sent on every request; one named `x-api-key` or `Authorization` fails the config |
+| A stream's `Completion.model` was the configured model | It is the model `message_start` names, as `complete` reports the reply's |
+
+Bedrock requests (#3128, #3129):
+
+| Before (1.0.0) | After |
+|---|---|
+| A call with no tools over a history with tool calls sent `toolUse` and `toolResult` blocks, which Converse rejects | The calls and results go as text |
+| `temperature` and `topP` were both sent to Claude | For a Claude id `topP` is dropped beside a `temperature`, reported `Dropped`, as `llm4s-anthropic` does |
+| `responseFormat` was ignored, unreported | The schema goes as a system-prompt instruction, reported `Adjusted`; nothing enforces it |
+| `reasoning` and `thinking` were reported `Dropped` for every model | A Claude model that thinks gets `thinking` (a budget fitted below `maxTokens`, or adaptive) and `output_config.effort` in `additionalModelRequestFields`, following `llm4s-anthropic`'s rules: `maxTokens` is set when you set none, and `temperature` and `topP` are dropped. Other models still report them `Dropped` |
+| A listener that threw left the ConverseStream running | The request is cancelled and the call returns an error |
 
 ## GraphRAG is refused in every mode on a `RAG` with a `SearchIndex` (#2964)
 

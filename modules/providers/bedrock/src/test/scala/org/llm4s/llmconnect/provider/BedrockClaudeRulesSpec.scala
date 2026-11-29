@@ -72,11 +72,26 @@ class BedrockClaudeRulesSpec extends AnyFlatSpec with Matchers with TableDrivenP
   }
 
   "BedrockClaudeRules.adjust" should "rule the sampling parameters out where the registry is silent" in {
-    val found = ModelCapabilities().withDisallowedParams(Set("logprobs"))
-    BedrockClaudeRules.adjust("us.anthropic.claude-sonnet-5-5", found) shouldBe found.withSupportsSamplingParams(false)
+    val found    = ModelCapabilities().withDisallowedParams(Set("logprobs"))
+    val adjusted = BedrockClaudeRules.adjust("us.anthropic.claude-sonnet-5-5", found)
+    adjusted.supportsSamplingParams shouldBe Some(false)
+    adjusted.disallowedParams shouldBe found.disallowedParams
     BedrockClaudeRules.adjust("anthropic.claude-sonnet-4-6", found) shouldBe found
     val stated = found.withSupportsSamplingParams(true)
-    BedrockClaudeRules.adjust("us.anthropic.claude-sonnet-5-5", stated) shouldBe stated
+    BedrockClaudeRules.adjust("us.anthropic.claude-sonnet-5-5", stated).supportsSamplingParams shouldBe Some(true)
+  }
+
+  it should "rule a thinking budget out and adaptive thinking and effort in, as llm4s-anthropic does (#3129)" in {
+    val adjusted = BedrockClaudeRules.adjust("us.anthropic.claude-sonnet-5-5", ModelCapabilities())
+    adjusted.supportsBudgetThinking shouldBe Some(false)
+    adjusted.supportsAdaptiveThinking shouldBe Some(true)
+    adjusted.supportsOutputConfig shouldBe Some(true)
+  }
+
+  "BedrockClaudeRules.takesThinking" should "be true for Claude 4 and later by name, and false for other models" in {
+    BedrockClaudeRules.takesThinking("eu.anthropic.claude-opus-9-9", None) shouldBe true
+    BedrockClaudeRules.takesThinking("anthropic.claude-3-5-sonnet-20240620-v1:0", None) shouldBe false
+    BedrockClaudeRules.takesThinking("amazon.nova-pro-v1:0", None) shouldBe false
   }
 
   "The bundled catalog" should "flag no Bedrock Claude model that the name rule would send sampling parameters to" in {

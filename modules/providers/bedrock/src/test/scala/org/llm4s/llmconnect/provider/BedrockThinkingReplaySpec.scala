@@ -56,7 +56,7 @@ class BedrockThinkingReplaySpec extends AnyWordSpec with Matchers {
     "put its reasoning blocks on the message, with signature and redacted content" in {
       withServer("/")(ex => sendJsonResponse(ex, 200, reasoningReply)) { url =>
         val client = new BedrockClient(config(url))
-        val c      = client.complete(Conversation(Seq(UserMessage("Weather?"))), CompletionOptions()).toOption.value
+        val c      = client.complete(Conversation(Seq(UserMessage("Weather?"))), WithTool).toOption.value
         client.close()
         c.message.thinking shouldBe Seq(
           ThinkingBlock.Text("The user wants Paris weather.", Some("sig-1")),
@@ -76,9 +76,9 @@ class BedrockThinkingReplaySpec extends AnyWordSpec with Matchers {
       } { url =>
         val client = new BedrockClient(config(url))
         val ask    = UserMessage("Weather?")
-        val first  = client.complete(Conversation(Seq(ask)), CompletionOptions()).toOption.value
+        val first  = client.complete(Conversation(Seq(ask)), WithTool).toOption.value
         val again  = Conversation(Seq(ask, first.message, ToolMessage("sunny", ToolCallId("tc-1"))))
-        client.complete(again, CompletionOptions()).isRight shouldBe true
+        client.complete(again, WithTool).isRight shouldBe true
         client.close()
 
         val turn = seen.asScala.toList(1)("messages")(1)
@@ -101,7 +101,7 @@ class BedrockThinkingReplaySpec extends AnyWordSpec with Matchers {
         val conv = Conversation(
           Seq(UserMessage("hi"), AssistantMessage("Hello.").withThinking("unsigned"), UserMessage("again"))
         )
-        client.complete(conv, CompletionOptions()).isRight shouldBe true
+        client.complete(conv, WithTool).isRight shouldBe true
         client.close()
         seen.peek()("messages")(1)("content").arr.map(_.obj.keySet.head) shouldBe Seq("text")
       }
@@ -116,7 +116,7 @@ class BedrockThinkingReplaySpec extends AnyWordSpec with Matchers {
       sendJsonResponse(ex, 200, converseResponse("ok"))
     } { url =>
       val client = new BedrockClient(config(url))
-      client.complete(Conversation(messages), CompletionOptions()).isRight shouldBe true
+      client.complete(Conversation(messages), WithTool).isRight shouldBe true
       client.close()
     }
     seen.peek()("messages").arr.toSeq
@@ -126,7 +126,7 @@ class BedrockThinkingReplaySpec extends AnyWordSpec with Matchers {
 
   /** `message` as the client returns it in answer to `history`: its sealed thinking bound to it. */
   private def answering(history: Message*)(message: AssistantMessage): AssistantMessage =
-    ThinkingReplay.bind(ReplayOrigin("bedrock", Model), message, history, CompletionOptions())
+    ThinkingReplay.bind(ReplayOrigin("bedrock", Model), message, history, WithTool)
 
   "tool results" should {
     "not pair with a call that a user message separates them from: the call is left out, the result sent as text" in {
@@ -213,7 +213,7 @@ class BedrockThinkingReplaySpec extends AnyWordSpec with Matchers {
       withServer("/")(sendEventStream(_, frames)) { url =>
         val client = new BedrockClient(config(url))
         val c = client
-          .streamComplete(Conversation(Seq(UserMessage("Hello"))), CompletionOptions())(_ => ())
+          .streamComplete(Conversation(Seq(UserMessage("Hello"))), WithTool)(_ => ())
           .toOption
           .value
         client.close()
@@ -279,11 +279,11 @@ class BedrockThinkingReplaySpec extends AnyWordSpec with Matchers {
       } { url =>
         val client  = new BedrockClient(config(url))
         val history = Seq(UserMessage("Hello"), AssistantMessage("Hi."), UserMessage("Weather?"))
-        val first   = client.complete(Conversation(history), CompletionOptions()).toOption.value
+        val first   = client.complete(Conversation(history), WithTool).toOption.value
         first.message.thinkingBinding shouldBe defined
         val answer = ToolMessage("sunny", ToolCallId("tc-1"))
-        client.complete(Conversation(history :+ first.message :+ answer), CompletionOptions()).isRight shouldBe true
-        client.complete(Conversation(history.drop(2) :+ first.message :+ answer), CompletionOptions()).isRight shouldBe
+        client.complete(Conversation(history :+ first.message :+ answer), WithTool).isRight shouldBe true
+        client.complete(Conversation(history.drop(2) :+ first.message :+ answer), WithTool).isRight shouldBe
           true
         client.close()
 
