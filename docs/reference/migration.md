@@ -829,6 +829,30 @@ language, open the index with the configuration the error names, or drop the key
 again under the new one. A caller that changed `host`, `port` or `database` with `copy` on a `fromJdbc` config also
 needs `url = None`, or the `with` setters.
 
+## Permission RAG: explicit visibility and reads for one user (#3350)
+
+`llm4s-rag` is Beta. Everything here is added beside the existing API except two behaviour changes and one
+deprecation:
+
+| Before | After |
+|---|---|
+| `findAccessible(auth, pattern)` returned each collection's full `queryableBy` to any caller | For a non-admin, `queryableBy` holds only the caller's own principals that grant access; an admin still sees the full set. Read the full set with `get(path)` in trusted code |
+| `PrincipalId(0)` built the reserved id | It throws `IllegalArgumentException`; `PrincipalId.fromRaw(0)` was and stays a `ValidationError` |
+| `updatePermissions(path, Set.empty)` made a collection public | `updatePermissions` is deprecated: use `updateVisibility(path, Visibility.Public)`, `Visibility.Nobody` or `Visibility.restrictedTo(...)` |
+
+New: `Visibility` (`Public`, `Restricted`, `Nobody`; `Visibility.restricted(set)` refuses an empty set),
+`CollectionConfig.leaf` / `parent` / `withVisibility`, `Collection.visibility`, `SearchIndex.ingest` and
+`moveDocument` taking a `Visibility` for the document, and `get`, `list`, `countDocuments`, `countChunks` and `stats`
+overloads on `CollectionStore` (and `SearchIndex.stats`) that take a `UserAuthorization`. A `CollectionStore` of your
+own inherits defaults: its per-user counts work for an admin and return a `ConfigurationError` for anyone else until
+it overrides `countDocuments(path, auth)` and `countChunks(path, auth)`. `Visibility.Nobody` is stored as the reserved
+id 0 in `queryable_by` or `readable_by`: no schema change, and older llm4s reads it as a restricted collection no
+principal can reach.
+
+Writes stay trusted in 1.x: `ingestWithPermissions`, `deleteFromCollection`, `clearCollection`, the collection store's
+`create`, `updateVisibility` and `delete`, and `principals.delete` take no authorization. External principal ids are
+compared exactly; pass your identity provider's canonical id.
+
 ## RAG ingest batches embeddings, sync reports failures, and path ingest uses the loaders (#3001, #3002, #3003, #3014, #3021)
 
 `llm4s-rag` and `llm4s-java-rag` are Beta. Several behaviours change:

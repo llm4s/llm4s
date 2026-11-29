@@ -227,13 +227,14 @@ final class PgCollectionStore(
         Using.resource(stmt.executeQuery()) { rs =>
           val buffer = ArrayBuffer[Collection]()
           while (rs.next())
-            buffer += rowToCollection(rs)
+            buffer += rowToCollection(rs).seenBy(auth) // a non-admin sees only its own principals (#3350)
           buffer.toSeq
         }
       }
     }
   }.toEither.left.map(e => ProcessingError("pg-collection-find-accessible", Redaction.scrubKnown(e.getMessage)))
 
+  @deprecated("an empty set makes the collection public; use updateVisibility", since = "1.1.0")
   override def updatePermissions(
     path: CollectionPath,
     queryableBy: Set[PrincipalId]
@@ -442,6 +443,39 @@ final class PgCollectionStore(
     }
   }.toEither.left.map(e => ProcessingError("pg-collection-count-chunks", Redaction.scrubKnown(e.getMessage)))
 
+  /** The documents `auth` may read: in a collection it may query, those whose `readable_by` admits it (#3350). */
+  override def countDocuments(path: CollectionPath, auth: UserAuthorization): Result[Long] =
+    visible(path, auth).flatMap(_ =>
+      if (auth.isAdmin) countDocuments(path)
+      else countReadable(path, auth, "COUNT(DISTINCT v.metadata->>'docId')", "pg-collection-count-docs")
+    )
+
+  /** The chunks of the documents [[countDocuments(path, auth)]] counts. */
+  override def countChunks(path: CollectionPath, auth: UserAuthorization): Result[Long] =
+    visible(path, auth).flatMap(_ =>
+      if (auth.isAdmin) countChunks(path)
+      else countReadable(path, auth, "COUNT(*)", "pg-collection-count-chunks")
+    )
+
+  private def countReadable(path: CollectionPath, auth: UserAuthorization, count: String, op: String): Result[Long] =
+    Try {
+      withConnection { conn =>
+        Using.resource(conn.prepareStatement(s"""
+          SELECT $count
+          FROM $vectorTableName v
+          JOIN llm4s_collections c ON v.collection_id = c.id
+          WHERE c.path = ? AND (v.readable_by = '{}' OR v.readable_by && ?)
+        """)) { stmt =>
+          stmt.setString(1, path.value)
+          stmt.setArray(2, createIntArray(conn, auth.asSeq))
+          Using.resource(stmt.executeQuery()) { rs =>
+            rs.next()
+            rs.getLong(1)
+          }
+        }
+      }
+    }.toEither.left.map(e => ProcessingError(op, Redaction.scrubKnown(e.getMessage)))
+
   override def stats(path: CollectionPath): Result[CollectionStats] =
     for {
       docCount   <- countDocuments(path)
@@ -462,7 +496,7 @@ final class PgCollectionStore(
             "collection",
             s"${config.path.value} exists with different settings (queryableBy ${existing.queryableBy.size} " +
               s"principal(s), leaf ${existing.isLeaf}) from the ones asked for (queryableBy " +
-              s"${config.queryableBy.size}, leaf ${config.isLeaf}); update it with updatePermissions, or ask for " +
+              s"${config.queryableBy.size}, leaf ${config.isLeaf}); update it with updateVisibility, or ask for " +
               "the settings it has"
           )
         )
@@ -519,7 +553,8 @@ final class PgCollectionStore(
     val queryableByArray = Option(rs.getArray("queryable_by"))
       .map(_.getArray.asInstanceOf[Array[java.lang.Integer]])
       .getOrElse(Array.empty[java.lang.Integer])
-    val queryableBy = queryableByArray.map(i => PrincipalId(i.intValue())).toSet
+    // `stored`, not `PrincipalId(_)`: Visibility.Nobody is stored as the reserved id 0 (#3350)
+    val queryableBy = queryableByArray.map(i => PrincipalId.stored(i.intValue())).toSet
 
     val parentPath = Option(rs.getString("parent_path")).flatMap(p => CollectionPath.create(p).toOption)
     val path       = CollectionPath.unsafe(rs.getString("path"))

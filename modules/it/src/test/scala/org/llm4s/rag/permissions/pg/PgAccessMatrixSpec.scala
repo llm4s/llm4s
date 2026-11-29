@@ -155,10 +155,10 @@ class PgAccessMatrixSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAl
   it should "follow updatePermissions on the next query" in {
     index()
     val (_, team, secret) = principals.get
-    index().collections.updatePermissions(under("open/secret"), Set(team)).isRight shouldBe true
+    index().collections.updateVisibility(under("open/secret"), Visibility.restrictedTo(team)).isRight shouldBe true
     visible(who.bob, CollectionPattern.Exact(under("open/secret"))) shouldBe Set("s1")
     visible(who.carol, CollectionPattern.Exact(under("open/secret"))) shouldBe Set.empty
-    index().collections.updatePermissions(under("open/secret"), Set(secret)).isRight shouldBe true
+    index().collections.updateVisibility(under("open/secret"), Visibility.restrictedTo(secret)).isRight shouldBe true
     visible(who.carol, CollectionPattern.Exact(under("open/secret"))) shouldBe Set("s1")
   }
 

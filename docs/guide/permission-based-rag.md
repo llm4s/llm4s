@@ -346,6 +346,36 @@ path. Missing parents are created public. `restrictedLeaf` and `restrictedParent
 (`IllegalArgumentException`): an empty set means public, and a set built from a lookup that found nobody would
 otherwise make the collection public. Use `publicLeaf` or `publicParent` for a public collection.
 
+### Visibility
+
+A `Visibility` says who may read a collection or a document at its own level without an empty set: `Public` (no
+restriction at this level), `Restricted` (any one of a non-empty set of principals) or `Nobody` (no one but an
+admin). `Visibility.restricted(set)` returns a `ValidationError` for an empty set, so a lookup that found no principal
+cannot open a collection; `Visibility.restrictedTo(first, rest*)` cannot be empty. Levels narrow, as before: a
+collection under a `Nobody` collection is closed too, and a document's visibility narrows its collection's.
+
+```scala
+val hrGroup = PrincipalId.group(3)
+
+// A leaf only HR may query, and one no one but an admin may, whatever is found for its readers
+collections.create(CollectionConfig.leaf(CollectionPath.unsafe("hr"), Visibility.restrictedTo(hrGroup)))
+collections.create(CollectionConfig.leaf(CollectionPath.unsafe("quarantine"), Visibility.Nobody))
+
+// Readers resolved from a lookup: an empty result is an error here, not a public collection
+val readers: Set[PrincipalId] = Set.empty
+val closedOrRestricted: Result[CollectionConfig] =
+  Visibility.restricted(readers).map(v => CollectionConfig.leaf(CollectionPath.unsafe("payroll"), v))
+
+// Change it later; updatePermissions(path, Set.empty), which made a collection public, is deprecated
+collections.updateVisibility(CollectionPath.unsafe("hr"), Visibility.Nobody)
+
+// A document no one but an admin may read, in a collection others may query
+searchIndex.ingest(CollectionPath.unsafe("hr"), "draft", Seq.empty, Map.empty, Visibility.Nobody)
+```
+
+`Nobody` is stored as the reserved principal id 0, which no principal has (`PrincipalId(0)` throws), so it needs no
+schema change and a search admits no one to it. `Collection.visibility` reads a collection's.
+
 ### Permission Inheritance
 
 Permissions flow down the hierarchy:
@@ -416,6 +446,22 @@ collections.canQuery(CollectionPath.unsafe("internal"), userAuth)
 collections.stats(CollectionPath.unsafe("confluence/EN"))
 // Right(CollectionStats(documentCount = 42, chunkCount = 156, subCollectionCount = 0))
 ```
+
+`get`, `list`, `countDocuments`, `countChunks` and `stats` without a `UserAuthorization` read everything, so they
+belong to trusted code. To answer a user, pass its authorization: a collection it may not query reads as a missing one
+(`None`, or the same `ValidationError`), counts include only the documents it may read, and a non-admin sees in
+`queryableBy` only its own principals that grant access (as `findAccessible` now returns it), never who else may.
+
+```scala
+val path = CollectionPath.unsafe("confluence/EN")
+collections.get(path, userAuth)                      // Right(None) when userAuth may not query it
+collections.list(CollectionPattern.All, userAuth)    // findAccessible(userAuth, CollectionPattern.All)
+collections.countDocuments(path, userAuth)           // only the documents userAuth may read
+searchIndex.stats(path, userAuth)                    // collections.stats(path, userAuth)
+```
+
+A `CollectionStore` that is not `PgCollectionStore` answers an admin's counts from its plain counts and refuses a
+non-admin's with a `ConfigurationError` until it overrides `countDocuments(path, auth)` and `countChunks(path, auth)`.
 
 ---
 
@@ -847,8 +893,10 @@ object MultiTenantRAGExample extends App {
 **The write API is trusted.** Permissions apply to reads only: `ingestWithPermissions`, `deleteFromCollection`,
 `clearCollection`, `collections.create`, `updatePermissions` and `delete`, and `principals.delete` take no
 `UserAuthorization`, and `RAG.deleteDocument(docId)` deletes the id from every collection. Call them only from code
-that has already decided the caller may write, never with a value a user chose. `RAG.stats` is refused on a
-permissioned RAG, since the shared table's totals count every collection; use `searchIndex.stats(path)`. External
+that has already decided the caller may write, never with a value a user chose. This stays so in 1.x: llm4s has no
+writer model to check a write against, and an authorization the same caller supplies would authorise nothing.
+`RAG.stats` is refused on a permissioned RAG, since the shared table's totals count every collection; use
+`searchIndex.stats(path, auth)` for a user, or `searchIndex.stats(path)` in trusted code. External
 ids are compared as written (`John@x.com` and `john@x.com` are two principals): normalise them before
 `getOrCreate`, and use either application-chosen or store-assigned ids, not both.
 

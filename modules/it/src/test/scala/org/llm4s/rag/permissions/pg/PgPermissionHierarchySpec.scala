@@ -88,7 +88,7 @@ class PgPermissionHierarchySpec extends AnyFlatSpec with Matchers with BeforeAnd
     val salaries = under("hr/salaries")
 
     store.ensureExists(CollectionConfig.publicLeaf(salaries)).isRight shouldBe true
-    store.updatePermissions(under("hr"), Set(hr)).isRight shouldBe true
+    store.updateVisibility(under("hr"), Visibility.restrictedTo(hr)).isRight shouldBe true
 
     store.canQuery(salaries, UserAuthorization.Anonymous) shouldBe Right(false)
     store.canQuery(salaries, UserAuthorization(Set(hr))) shouldBe Right(true)

@@ -19,7 +19,13 @@ import org.llm4s.types.Result
  * Uses integer representation for efficient database queries:
  * - Positive integers represent users
  * - Negative integers represent groups
- * - Zero is reserved (not used)
+ * - Zero is reserved: `PrincipalId(0)` throws, and [[PrincipalId.fromRaw]] refuses it (#3350). The sign is the kind,
+ *   so [[PrincipalId.user]] and [[PrincipalId.group]] (or [[PrincipalId.userOf]] and [[PrincipalId.groupOf]]) are the
+ *   way to build one of a known kind; [[UserAuthorization.forUser]] refuses a user id that is a group's and the reverse.
+ *
+ * Ids are either all assigned by the [[PrincipalStore]] ([[PrincipalStore.getOrCreate]]) or all chosen by the
+ * application, never both: a store-assigned id and an application-chosen one can be the same number for two different
+ * principals.
  *
  * @param value The integer ID (positive=user, negative=group)
  */
@@ -38,6 +44,25 @@ final case class PrincipalId(value: Int) extends AnyVal {
 }
 
 object PrincipalId {
+
+  /**
+   * A principal id; `value` must not be zero, which is reserved (#3350).
+   *
+   * @throws IllegalArgumentException for zero; [[fromRaw]] returns a `ValidationError` instead
+   */
+  def apply(value: Int): PrincipalId = {
+    require(value != 0, "Principal ID cannot be zero")
+    new PrincipalId(value)
+  }
+
+  /**
+   * The reserved id 0, which no principal has and so no [[UserAuthorization]] holds: the stored form of
+   * [[Visibility.Nobody]]. A `queryableBy` or `readableBy` holding only this is "nobody but an admin".
+   */
+  private[permissions] val NobodyMarker: PrincipalId = new PrincipalId(0)
+
+  /** A stored id, which may be the reserved [[NobodyMarker]]. */
+  private[permissions] def stored(value: Int): PrincipalId = new PrincipalId(value)
 
   /** Create a user principal ID (ensures positive) */
   def user(id: Int): PrincipalId = {
@@ -84,13 +109,21 @@ sealed trait ExternalPrincipal {
 
 object ExternalPrincipal {
 
-  /** A user identified by email or username */
+  /**
+   * A user identified by email or username.
+   *
+   * The id is compared exactly, byte for byte: `John@x.com` and `john@x.com` are two principals, and
+   * [[PrincipalStore.getOrCreate]] creates a second one for a spelling it has not seen. llm4s does not normalise it,
+   * because what is the same user is the identity provider's rule (an email's local part may be case-sensitive) and a
+   * change of rule would orphan every principal already stored. Pass the identity provider's canonical id (its
+   * subject id, or the email lower-cased the same way everywhere) both when granting and when authorising.
+   */
   final case class User(email: String) extends ExternalPrincipal {
     def externalId: String = s"user:$email"
     def value: String      = email
   }
 
-  /** A group identified by name */
+  /** A group identified by name, compared exactly as [[User]]'s id is. */
   final case class Group(name: String) extends ExternalPrincipal {
     def externalId: String = s"group:$name"
     def value: String      = name
@@ -253,6 +286,72 @@ object CollectionPattern {
     case p if p.endsWith("/*")  => CollectionPath.create(p.dropRight(2)).map(ImmediateChildren.apply)
     case p                      => CollectionPath.create(p).map(Exact.apply)
   }
+}
+
+/**
+ * Who may read a collection or a document, at its own level: anyone the levels above allow ([[Visibility.Public]]),
+ * only these principals ([[Visibility.Restricted]]), or no one but an admin ([[Visibility.Nobody]]) (#3350).
+ *
+ * It says what `queryableBy` and `readableBy` sets cannot: there an empty set means public (for a collection) or
+ * "as the collection" (for a document), so a set built from a lookup that found no principal (an unknown group, a
+ * typo) opens what was meant to be closed. A `Visibility` is never empty: [[Visibility.restricted]] refuses an empty
+ * set, and "no one" is said with [[Visibility.Nobody]].
+ *
+ * Levels narrow: a collection is readable only by a user allowed at every collection from the root down
+ * ([[EffectiveAccess]]), and a document's visibility narrows its collection's. So `Public` on a document means "anyone
+ * who may query its collection", and on a sub-collection "anyone its parents allow".
+ */
+sealed trait Visibility {
+
+  /** The `queryableBy` / `readableBy` set this is stored as: empty for `Public`, the reserved id 0 for `Nobody`. */
+  private[permissions] def principals: Set[PrincipalId]
+}
+
+object Visibility {
+
+  /** No restriction at this level. */
+  case object Public extends Visibility {
+    private[permissions] def principals: Set[PrincipalId] = Set.empty
+  }
+
+  /** Readable by no one but an admin. */
+  case object Nobody extends Visibility {
+    private[permissions] def principals: Set[PrincipalId] = Set(PrincipalId.NobodyMarker)
+  }
+
+  /**
+   * Readable by a user holding any one of `anyOf`.
+   *
+   * @param anyOf The principals; never empty (built with [[restricted]])
+   */
+  final case class Restricted private[Visibility] (anyOf: Set[PrincipalId]) extends Visibility {
+    private[permissions] def principals: Set[PrincipalId] = anyOf
+  }
+
+  /**
+   * Restricted to `anyOf`, or a `ValidationError` for an empty set: say [[Nobody]] or [[Public]] instead.
+   */
+  def restricted(anyOf: Set[PrincipalId]): Result[Visibility] =
+    if (anyOf.isEmpty)
+      Left(
+        ValidationError(
+          "visibility",
+          "a restricted visibility needs at least one principal; use Visibility.Nobody for no one, or " +
+            "Visibility.Public for no restriction"
+        )
+      )
+    else Right(Restricted(anyOf))
+
+  /**
+   * Restricted to `first` and `rest`: never empty, so it cannot fail.
+   */
+  def restrictedTo(first: PrincipalId, rest: PrincipalId*): Visibility = Restricted(rest.toSet + first)
+
+  /** The visibility a stored `queryableBy` or `readableBy` set means: empty is public, the reserved id 0 nobody. */
+  private[permissions] def ofStored(principals: Set[PrincipalId]): Visibility =
+    if (principals.isEmpty) Public
+    else if (principals.contains(PrincipalId.NobodyMarker)) Nobody
+    else Restricted(principals)
 }
 
 /**

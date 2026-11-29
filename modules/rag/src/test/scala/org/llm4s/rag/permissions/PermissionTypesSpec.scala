@@ -243,8 +243,10 @@ class PermissionTypesSpec extends AnyFlatSpec with Matchers {
     PrincipalId(-5).toString shouldBe "Group(5)"
   }
 
-  it should "format zero ID correctly" in {
-    PrincipalId(0).toString shouldBe "PrincipalId(0)"
+  it should "refuse zero, the reserved id, at construction (#3350)" in {
+    an[IllegalArgumentException] should be thrownBy PrincipalId(0)
+    PrincipalId.fromRaw(0).isLeft shouldBe true
+    PrincipalId.NobodyMarker.toString shouldBe "PrincipalId(0)"
   }
 
   "PrincipalId.user" should "reject non-positive IDs" in {
