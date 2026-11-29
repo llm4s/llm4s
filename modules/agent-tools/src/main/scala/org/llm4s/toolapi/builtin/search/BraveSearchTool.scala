@@ -175,7 +175,7 @@ object SafeSearch {
    * @param value The string value (e.g., "off", "moderate", "strict")
    * @return The corresponding SafeSearch enum, defaulting to Moderate for invalid values
    */
-  def fromString(value: String): SafeSearch = value.toLowerCase match {
+  def fromString(value: String): SafeSearch = value.toLowerCase(java.util.Locale.ROOT) match {
     case "off"      => Off
     case "moderate" => Moderate
     case "strict"   => Strict

@@ -71,8 +71,9 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/harness/memory/MemoryConsolidation"  -> 3,
     "org/llm4s/rag/RAGConfig"                             -> 29,
     "org/llm4s/toolapi/builtin/filesystem/FileConfig"     -> 6,
-    "org/llm4s/toolapi/builtin/filesystem/WriteConfig"    -> 5,
-    "org/llm4s/toolapi/builtin/filesystem/ReadFileResult" -> 6
+    "org/llm4s/toolapi/builtin/filesystem/WriteConfig"    -> 7,
+    "org/llm4s/toolapi/builtin/filesystem/ReadFileResult" -> 6,
+    "org/llm4s/toolapi/builtin/core/DateTimeResult"       -> 7
   )
 
   /** `old` (a type's arity in some release) as `(old, current)` pairs. */
@@ -149,7 +150,8 @@ object PositionalPatternsGainFields {
    * `OpenAIConfig` gained `api`, `reasoningSummary` and `keepReasoning`, `ModelMetadata` `supportedEndpoints` (#2900),
    * `MemoryBounds` `owner`, `PostgresMemoryStore.Config` `tenant` and `embeddingDimensions` (#3032, #3034, #3037),
    * `ConsolidationConfig` `maxMemoriesScanned`, `MemoryRecall` `excludeCurrentThread` and `scope`, `MemoryConsolidation`
-   * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995) and `Commit` `id` (#3262). 0.7.0 had the same arities, so
+   * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995), `Commit` `id` (#3262), `WriteConfig` `blockedPaths`
+   * and `blockedNames` (#3055) and `DateTimeResult` `rfc3339` and `epochSeconds` (#3065). 0.7.0 had the same arities, so
    * [[Llm4sMigrateFrom_0_7]] and [[Llm4sMigrateFrom_1_0]] both run this map.
    */
   val arity10: Map[String, (Int, Int)] = toCurrent(
@@ -165,7 +167,8 @@ object PositionalPatternsGainFields {
       "org/llm4s/rag/RAGConfig"                             -> 28,
       "org/llm4s/toolapi/builtin/filesystem/FileConfig"     -> 4,
       "org/llm4s/toolapi/builtin/filesystem/WriteConfig"    -> 4,
-      "org/llm4s/toolapi/builtin/filesystem/ReadFileResult" -> 5
+      "org/llm4s/toolapi/builtin/filesystem/ReadFileResult" -> 5,
+      "org/llm4s/toolapi/builtin/core/DateTimeResult"       -> 5
     )
   )
 

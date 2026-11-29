@@ -149,4 +149,85 @@ class ListDirectoryToolSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
   it should "refuse a call without a path" in {
     list("max_entries" -> 10).isLeft shouldBe true
   }
+
+  // #3054
+  private def symlink(link: Path, target: Path): Path =
+    scala.util.Try(Files.createSymbolicLink(link, target)).getOrElse(cancel("symbolic links are not available"))
+
+  private def toolWith(config: FileConfig): ToolFunction[ListDirectoryResult] =
+    ListDirectoryTool.createSafe(config).fold(e => fail(s"Tool creation failed: ${e.formatted}"), identity)
+
+  private def listWith(config: FileConfig, params: (String, ujson.Value)*): ListDirectoryResult =
+    toolWith(config)
+      .handler(SafeParameterExtractor(ujson.Obj.from(params)))
+      .fold(err => fail(s"Expected Right but got Left: ${err.message}"), identity)
+
+  it should "leave out a child the policy blocks, by path or by name (#3054)" in {
+    dir(".ssh")
+    file(".env", bytes = 5)
+    file("visible.txt")
+    val config = FileConfig(
+      allowedPaths = Some(Seq(tempDir.toString)),
+      blockedPaths = Seq(tempDir.resolve(".ssh").toString)
+    )
+
+    val result = listWith(config, "path" -> tempDir.toString, "include_hidden" -> true)
+
+    result.entries.map(_.name) shouldBe Seq("visible.txt")
+    result.truncated shouldBe false
+  }
+
+  it should "fill the page with allowed entries when a blocked one sorts first (#3054)" in {
+    dir("a-blocked")
+    file("b.txt")
+    file("c.txt")
+    val config = FileConfig(
+      allowedPaths = Some(Seq(tempDir.toString)),
+      blockedPaths = Seq(tempDir.resolve("a-blocked").toString)
+    )
+
+    val result = listWith(config, "path" -> tempDir.toString, "max_entries" -> 2)
+
+    result.entries.map(_.name) shouldBe Seq("b.txt", "c.txt")
+    result.truncated shouldBe false
+  }
+
+  it should "keep the first max_entries names whatever order the directory yields them in (#3054)" in {
+    scala.util.Random.shuffle((0 until 50).toList).foreach(i => file(f"f-$i%02d"))
+
+    val result = listOk("path" -> tempDir.toString, "max_entries" -> 7)
+
+    result.entries.map(_.name) shouldBe (0 until 7).map(i => f"f-$i%02d")
+    result.truncated shouldBe true
+  }
+
+  it should "read a max_entries below 1 as 1 (#3054)" in {
+    file("a.txt")
+    file("b.txt")
+
+    val result = listOk("path" -> tempDir.toString, "max_entries" -> 0)
+
+    result.entries.map(_.name) shouldBe Seq("a.txt")
+    result.truncated shouldBe true
+  }
+
+  it should "report a followed link as a link (#3056)" in {
+    val target = file("target.txt", bytes = 4)
+    val link   = symlink(tempDir.resolve("link.txt"), target)
+    val config = FileConfig(allowedPaths = Some(Seq(tempDir.toString)), blockedPaths = Seq.empty, followSymlinks = true)
+
+    val entry = listWith(config, "path" -> tempDir.toString).entries.find(_.name == "link.txt").get
+
+    entry.isSymlink shouldBe true
+    entry.isFile shouldBe true
+    entry.size shouldBe 4L
+    link.getFileName.toString shouldBe "link.txt"
+  }
+
+  it should "say why a linked directory is refused when links are not followed (#3056)" in {
+    val target = dir("real-dir")
+    val link   = symlink(tempDir.resolve("linked-dir"), target)
+
+    list("path" -> link.toString).left.getOrElse("") should include("symbolic link")
+  }
 }

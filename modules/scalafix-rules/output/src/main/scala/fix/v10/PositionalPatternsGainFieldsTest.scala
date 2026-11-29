@@ -6,6 +6,7 @@ import org.llm4s.llmconnect.config.OpenAIConfig
 import org.llm4s.model.ModelMetadata
 import org.llm4s.rag.RAGConfig
 import org.llm4s.security.Secret
+import org.llm4s.toolapi.builtin.core.DateTimeResult
 import org.llm4s.toolapi.builtin.filesystem.{ FileConfig, ReadFileResult, WriteConfig }
 import org.llm4s.types.ProviderModelTypes.ModelName
 
@@ -45,7 +46,12 @@ object PositionalPatternsGainFieldsTest {
   }
 
   def writableOf(config: WriteConfig): Seq[String] = config match {
-    case WriteConfig(paths, _, _, _, _) => paths
+    case WriteConfig(paths, _, _, _, _, _, _) => paths
+  }
+
+  // DateTimeResult gained `rfc3339` and `epochSeconds` (#3065)
+  def zoneOf(result: DateTimeResult): String = result match {
+    case DateTimeResult(_, zone, _, _, _, _, _) => zone
   }
 
   // ReadFileResult gained `nextOffset` (#3273)

@@ -55,13 +55,12 @@ object HTTPResult {
  * {{{{
  * import org.llm4s.toolapi.builtin.http._
  *
- * val httpTool = HTTPTool.create(HttpConfig(
- *   allowedDomains = Some(Seq("api.example.com")),
- *   allowedMethods = Seq("GET", "POST")
- * ))
- *
- * val tools = ToolRegistry.of(Seq(httpTool))
- * agent.run("Fetch data from https://api.example.com/data", tools)
+ * for {
+ *   httpTool <- HTTPTool.createSafe(
+ *     HttpConfig(allowedDomains = Some(Seq("api.example.com")), allowedMethods = Seq("GET", "POST"))
+ *   )
+ *   registry <- org.llm4s.toolapi.ToolRegistry.of(Seq(httpTool))
+ * } yield registry
  * }}}}
  */
 object HTTPTool {
