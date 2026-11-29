@@ -4,6 +4,7 @@ import java.nio.file.Path
 import java.time.Instant
 import org.llm4s.error.{ InvalidInputError, LLMError, ProcessingError }
 import org.llm4s.media.ImageMediaType
+import org.llm4s.llmconnect.model.TokenUsage
 import cats.data.Validated
 import cats.syntax.validated._
 
@@ -50,7 +51,7 @@ object ImageOperation {
   case object Grayscale extends ImageOperation
 
   /**
-   * Normalize image (0-255 pixel values).
+   * Normalize image: a linear contrast stretch, the darkest channel value to 0 and the brightest to 255.
    */
   case object Normalize extends ImageOperation
 }
@@ -130,24 +131,41 @@ case class ImageMetadata(
 
 /**
  * Result of image analysis operations.
+ *
+ * `description` is the model's reply (for the local processor, facts read from the file). The other fields are not
+ * structured output from a model: see the image processing guide.
+ *
+ * @param description the model's reply
+ * @param confidence a confidence the model reported; `None` from every built-in client, which has none to report
+ * @param tags words of the reply found, as whole words, in a fixed keyword list
+ * @param objects object names of a fixed list found, as whole words, in the reply
+ * @param emotions always empty from the built-in clients
+ * @param text the reply itself for `extractText`; `None` for `analyzeImage`
+ * @param metadata facts read from the local file
+ * @param usage the tokens the provider reported for the call, when it reported them
  */
 case class ImageAnalysisResult(
   description: String,
-  confidence: Double,
+  confidence: Option[Double],
   tags: List[String] = List.empty,
   objects: List[DetectedObject] = List.empty,
   emotions: List[DetectedEmotion] = List.empty,
   text: Option[String] = None, // OCR results
-  metadata: ImageMetadata
+  metadata: ImageMetadata,
+  usage: Option[TokenUsage] = None
 )
 
 /**
  * Represents a detected object in an image.
+ *
+ * @param label the object's name
+ * @param confidence a confidence the model reported; `None` when it reported none
+ * @param boundingBox where the model said the object is; `None` when it said nothing that was parsed
  */
 case class DetectedObject(
   label: String,
-  confidence: Double,
-  boundingBox: BoundingBox
+  confidence: Option[Double] = None,
+  boundingBox: Option[BoundingBox] = None
 )
 
 /**
@@ -166,38 +184,4 @@ case class BoundingBox(
   y: Int,
   width: Int,
   height: Int
-)
-
-/**
- * Image embeddings for similarity search and multimodal operations.
- */
-case class ImageEmbedding(
-  vector: Array[Float],
-  dimensions: Int,
-  model: String,
-  imagePath: String,
-  metadata: ImageMetadata
-) {
-
-  /**
-   * Calculate cosine similarity with another embedding.
-   */
-  def cosineSimilarity(other: ImageEmbedding): Double = {
-    require(this.dimensions == other.dimensions, "Embedding dimensions must match")
-
-    val dotProduct = vector.zip(other.vector).map { case (a, b) => a * b }.sum
-    val normA      = math.sqrt(vector.map(x => x * x).sum)
-    val normB      = math.sqrt(other.vector.map(x => x * x).sum)
-
-    dotProduct / (normA * normB)
-  }
-}
-
-/**
- * Options for image embedding generation.
- */
-case class ImageEmbeddingOptions(
-  model: String = "clip-vit-base-patch32",
-  normalize: Boolean = true,
-  batchSize: Int = 1
 )

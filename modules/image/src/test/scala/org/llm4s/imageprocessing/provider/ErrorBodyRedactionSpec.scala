@@ -30,6 +30,7 @@ import scala.util.{ Success, Try }
  * An error body that echoes the request's credentials back must not reach the caller's error or the log in the clear
  * (#1674): every image client redacts the body before it truncates it.
  */
+@scala.annotation.nowarn("cat=deprecation") // the bespoke vision clients are deprecated (#3155)
 class ErrorBodyRedactionSpec extends AnyFlatSpec with Matchers {
 
   private val BearerToken = "ya29.bearer-secret-token-value"
@@ -87,15 +88,22 @@ class ErrorBodyRedactionSpec extends AnyFlatSpec with Matchers {
   }
 
   private def openAI(baseUrl: String) =
-    new OpenAIVisionClient(OpenAIVisionConfig(apiKey = Secret("x"), baseUrl = baseUrl, requestTimeout = 10.seconds))
+    new OpenAIVisionClient(
+      OpenAIVisionConfig(model = "gpt-4o", apiKey = Secret("x"), baseUrl = baseUrl, requestTimeout = 10.seconds)
+    )
 
   private def anthropic(baseUrl: String) =
     new AnthropicVisionClient(
-      AnthropicVisionConfig(apiKey = Secret("x"), baseUrl = baseUrl, requestTimeout = 10.seconds)
+      AnthropicVisionConfig(
+        model = "claude-sonnet-4-5",
+        apiKey = Secret("x"),
+        baseUrl = baseUrl,
+        requestTimeout = 10.seconds
+      )
     )
 
   private def gemini(baseUrl: String) =
-    new GeminiVisionClient(GeminiVisionConfig(apiKey = Secret("x"), baseUrl = baseUrl, requestTimeoutSeconds = 10))
+    new GeminiVisionClient(GeminiVisionConfig(apiKey = Secret("x"), baseUrl = baseUrl, requestTimeout = 10.seconds))
 
   private val visionClients: Seq[(String, String => ImageProcessingClient)] =
     Seq("openai" -> openAI, "anthropic" -> anthropic, "gemini" -> gemini)

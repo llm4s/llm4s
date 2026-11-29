@@ -48,33 +48,29 @@ The package is `org.llm4s.imageprocessing`. For creating new images from a promp
 
 ## Choosing a client
 
-| Factory on `ImageProcessing` | API key | What `analyzeImage` does |
-|------------------------------|---------|--------------------------|
-| `localImageProcessor()` | None | Reports basic facts: dimensions, orientation, colour or greyscale, transparency |
-| `openAIVisionClient(apiKey, model)` | OpenAI | Sends the image and prompt to an OpenAI model |
-| `anthropicVisionClient(apiKey, model)` | Anthropic | Sends the image and prompt to a Claude model |
-| `geminiVisionClient(apiKey, model)` | Google | Sends the image and prompt to a Gemini model |
+| Factory on `ImageProcessing` | What `analyzeImage` does |
+|------------------------------|--------------------------|
+| `localImageProcessor()` | Reports basic facts read from the file: dimensions, orientation, colour or greyscale, transparency. No API key |
+| `visionClient(llmClient, options)` | Sends the image and prompt through any `LLMClient` whose model accepts images |
+| `openAIVisionClient`, `anthropicVisionClient`, `geminiVisionClient` | Deprecated since 1.1.0: use `visionClient` ([below](#the-deprecated-bespoke-clients)) |
 
 `preprocessImage`, `convertFormat` and `resizeImage` run locally on every client: the vision clients delegate them to
 the local processor, so they make no API call.
 
 ```scala
-import org.llm4s.imageprocessing.{ ImageProcessing, ImageProcessingClient }
+import org.llm4s.imageprocessing.{ ImageProcessing, ImageProcessingClient, LLMVisionClient }
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.model.CompletionOptions
 
 def localClient(): ImageProcessingClient =
   ImageProcessing.localImageProcessor()
 
-def openAIClient(apiKey: String, model: String): ImageProcessingClient =
-  ImageProcessing.openAIVisionClient(apiKey, model)
-
-def anthropicClient(apiKey: String, model: String): ImageProcessingClient =
-  ImageProcessing.anthropicVisionClient(apiKey, model)
-
-def geminiClient(apiKey: String, model: String): ImageProcessingClient =
-  ImageProcessing.geminiVisionClient(apiKey, model)
+def visionClient(llm: LLMClient): LLMVisionClient =
+  ImageProcessing.visionClient(llm, CompletionOptions().withMaxTokens(4096))
 ```
 
-The factories take the key as an argument, so read it from your application's configuration and pass it in.
+`visionClient` takes a client you already have, from `LLMConnect.getClient` and your configuration, so the call uses
+that provider's credentials, retries and tracing, and the result reports the token usage.
 
 ---
 
@@ -123,10 +119,13 @@ Both methods read the file at `inputPath`, so the resized image above is not mad
 
 Images are read and written with the JDK's `ImageIO`, which limits the formats:
 
-- A `convertFormat` to `MediaType.WebP` writes **PNG bytes**, although the result's `format` says `WebP`.
-- The JDK has no WebP reader, so without an `ImageIO` plugin for it a WebP input is an `InvalidInputError`.
-- The processor does not check whether `ImageIO` could write the image. Where it has no writer for it, for example
-  JPEG from an image with transparency, the result is a `Right` with empty `data`; check `sizeInBytes`.
+- A `convertFormat` to `MediaType.WebP` is an `InvalidInputError`: the JDK has no WebP writer.
+- The JDK has no WebP reader, so without an `ImageIO` plugin for it a WebP input to a local operation is an
+  `InvalidInputError`. The vision clients still send a WebP file, which every vendor accepts.
+- JPEG and BMP have no alpha channel: an image with transparency is flattened onto white before it is written.
+  A writer that writes nothing is a `ProcessingError`, never a `Right` with empty `data`.
+- A JPEG's EXIF orientation is applied when it is read, so a portrait phone photo is resized, cropped and saved
+  upright, and `analyzeImage` reports its width and height as shown.
 
 The local processor also implements `analyzeImage`. It does not call a model: the description is built from the
 image's properties, and a prompt you pass is only appended to that text.
@@ -148,43 +147,65 @@ def describeLocally(inputPath: String): Unit = {
 
 ## Analysing an image with a vision model
 
-You need an API key for the provider and a model that accepts image input. Pass the model explicitly. The factory
-methods have defaults (`gpt-4-vision-preview`, `claude-3-sonnet-20240229` and `gemini-3.6-flash`), but they are fixed
-strings in the library, not recommendations: check the provider's current model list. The OpenAI client sends the
-reply limit as `max_tokens`, so the OpenAI model must accept that parameter.
+Build an `LLMClient` for a provider and a model that accepts image input, then wrap it:
 
 ```scala
 import org.llm4s.error.LLMError
 import org.llm4s.imageprocessing.{ ImageAnalysisResult, ImageProcessing }
+import org.llm4s.llmconnect.LLMClient
 
-def askAboutImage(apiKey: String, model: String, imagePath: String): Either[LLMError, ImageAnalysisResult] = {
-  val client = ImageProcessing.openAIVisionClient(apiKey = apiKey, model = model)
-
-  client.analyzeImage(imagePath, Some("What is in this picture? Answer in two sentences."))
-}
+def askAboutImage(llm: LLMClient, imagePath: String): Either[LLMError, ImageAnalysisResult] =
+  ImageProcessing
+    .visionClient(llm)
+    .analyzeImage(imagePath, Some("What is in this picture? Answer in two sentences."))
 ```
 
-Swap in `anthropicVisionClient` or `geminiVisionClient` for the other providers. Without a prompt, the client asks for
-a detailed description with the objects, text and people it sees, and tags. The OpenAI and Anthropic clients limit the
-reply to 1000 tokens.
+Without a prompt, the client asks for a detailed description with the objects, text and people it sees, and tags.
 
-The file is sent as it is on disk, not resized, and its media type comes from the file extension (JPEG when the
-extension names no image type). To send a smaller image, preprocess it, save it and analyse the saved file.
-The client first decodes the file with `ImageIO`, so a file it cannot read (WebP without a plugin) is refused before
-any request.
+What is sent:
 
-Only `description` is the model's reply. The clients fill in the rest of `ImageAnalysisResult` with simple rules, so do
-not treat it as structured output from the model:
+- The file's media type is read from its bytes, not its name: a JPEG saved as `photo.png` is sent as JPEG. A file
+  that is not PNG, JPEG, GIF, WebP, BMP or TIFF is an `InvalidInputError` before any request.
+- PNG, JPEG, GIF and WebP are sent as they are on disk. BMP and TIFF, which the vendors refuse, are converted to PNG.
+- The image travels as a `ContentPart.Image`, at most 5 MiB (`ContentPart.MaxInlineBytes`): resize a larger one first,
+  save it and analyse the saved file.
+- `options` (a `CompletionOptions`) is sent with every call; `maxTokens` bounds the reply.
 
-| Field | What a vision client puts in it |
+What comes back:
+
+| Field | What `visionClient` puts in it |
 |-------|---------------------------------|
 | `description` | The text of the model's reply |
-| `confidence` | The constant `0.85` (the local processor uses `0.5`) |
-| `tags` | Words of the reply that appear in a fixed keyword list |
-| `objects` | A fixed set of keywords found anywhere in the reply, each with a placeholder bounding box |
+| `confidence` | `None`: the model reports none |
+| `tags` | Words of a fixed keyword list that the reply contains as whole words (or plurals): "street" is not "tree" |
+| `objects` | Object names of a fixed list the reply contains as whole words, each with `confidence` and `boundingBox` `None` |
 | `emotions` | Always empty |
-| `text` | A quotation after `text says`, `reads` or `contains the text` in the reply, lower-cased; otherwise `None` |
+| `text` | `None` from `analyzeImage`; the reply itself from `extractText` |
 | `metadata` | Facts read from the local file |
+| `usage` | The tokens the provider reported for the call |
+
+Only `description` (and `usage`) come from the model; do not treat the rest as structured output.
+
+`LLMVisionClient` has three helpers beside the `ImageProcessingClient` methods. Each makes one call with a prompt of
+its own:
+
+| Helper | Returns |
+|--------|---------|
+| `extractText(imagePath)` | The analysis, whose `description` and `text` are the model's transcription of the visible text, as it gave it |
+| `detectObjects(imagePath)` | The `objects` found in its reply: names only, from the fixed list (person, car, dog, cat, building, tree, table, chair) |
+| `generateTags(imagePath)` | The `tags` found in its reply, from the fixed keyword list |
+
+```scala
+import org.llm4s.error.LLMError
+import org.llm4s.imageprocessing.ImageProcessing
+import org.llm4s.llmconnect.LLMClient
+
+def readSign(llm: LLMClient, imagePath: String): Either[LLMError, String] =
+  ImageProcessing.visionClient(llm).extractText(imagePath).map(_.description)
+```
+
+`detectObjects` and `generateTags` cannot return an object or tag outside their lists, a position or a confidence;
+ask the model for structured output with `completeStructured` if you need those.
 
 `analyzeImageAsync` runs the same call in a `Future`:
 
@@ -199,27 +220,21 @@ def printDescriptionLater(client: ImageProcessingClient, imagePath: String): Fut
 }
 ```
 
-To change the endpoint or the timeouts, build the client from its config class (`OpenAIVisionConfig`,
-`AnthropicVisionConfig` or `GeminiVisionConfig`):
+### The deprecated bespoke clients
 
-```scala
-import org.llm4s.imageprocessing.ImageProcessingClient
-import org.llm4s.imageprocessing.config.OpenAIVisionConfig
-import org.llm4s.imageprocessing.provider.OpenAIVisionClient
-import org.llm4s.security.Secret
-import scala.concurrent.duration._
+`OpenAIVisionClient`, `AnthropicVisionClient` and `GeminiVisionClient`, and their factories, are deprecated since
+1.1.0. They call the vendor's HTTP API themselves, so they report no usage to `CostTracker` or tracing and take only
+the settings of their config class (`OpenAIVisionConfig`, `AnthropicVisionConfig`, `GeminiVisionConfig`). Until you
+move, they behave as `visionClient` does for the image sent and the fields returned, and:
 
-def clientForGateway(apiKey: String, model: String, baseUrl: String): ImageProcessingClient = {
-  val config = OpenAIVisionConfig(
-    apiKey = Secret(apiKey),
-    model = model,
-    baseUrl = baseUrl,
-    requestTimeout = 2.minutes
-  )
-
-  new OpenAIVisionClient(config)
-}
-```
+- The model has no default on the OpenAI and Anthropic configs and factories; pass a current one.
+- `maxOutputTokens` (default 4096) bounds the reply: OpenAI's `max_completion_tokens`, Anthropic's `max_tokens`,
+  Gemini's `generationConfig.maxOutputTokens`.
+- `GeminiVisionConfig` takes `connectTimeout` and `requestTimeout` as `FiniteDuration`s; the whole-second
+  `connectTimeoutSeconds` and `requestTimeoutSeconds` are deprecated.
+- The Gemini client sends the API key in the `x-goog-api-key` header, never in the URL, and refuses a model name that
+  is not a model id (letters, digits, `.`, `-`, `_`).
+- The upload limit is 20 MiB, not 5.
 
 ---
 
@@ -231,22 +246,22 @@ The cases of `ImageOperation`, as the local processor applies them:
 |-----------|--------|---------------------------------------|
 | `Resize(width, height, maintainAspectRatio = true)` | Fits the image inside `width` x `height` keeping its proportions (a side is at least 1 pixel); with `false`, uses exactly that size | `width` or `height` is 0 or less, or the result is over the pixel limit |
 | `Crop(x, y, width, height)` | Keeps the rectangle whose top-left corner is at `x`, `y` | The rectangle is empty or not wholly inside the image |
-| `Rotate(degrees)` | Rotates about the centre and resizes the canvas to the rotated bounds; uncovered corners are black | `degrees` is not finite, or the canvas is over the pixel limit |
+| `Rotate(degrees)` | Rotates about the centre and resizes the canvas to the rotated bounds; uncovered corners are black, or transparent for an image with transparency | `degrees` is not finite, or the canvas is over the pixel limit |
 | `Blur(radius)` | Box blur, in time proportional to the image's size whatever the radius; the window is at least 3 x 3, even for a radius of 0 | `radius` is below 0 or above 100 |
 | `Brightness(level)` | Adds `level` percent of 255 to each colour channel, clamped to 0 to 255 | `level` is outside -100 to 100 |
 | `Contrast(level)` | Scales each colour channel about 128 | `level` is outside -100 to 100 |
-| `Grayscale` | Converts to an 8-bit greyscale image | Never |
-| `Normalize` | Currently does nothing: the image is returned unchanged | Never |
+| `Grayscale` | Converts to an 8-bit greyscale image; an image with transparency stays ARGB, grey in each colour channel | Never |
+| `Normalize` | Stretches the contrast: the darkest colour channel value becomes 0 and the brightest 255, every channel scaled alike | Never |
 
-Every operation except `Normalize` drops transparency: `Grayscale` produces a greyscale image, the others an RGB one.
+Every operation keeps transparency: an image with an alpha channel gives one.
 
 ### Size limits
 
 `LocalImageProcessor` reads the width and height from the file's header and refuses, with `InvalidInputError`, a file
 over 50 MiB or an image over 50 million pixels before decoding it; an operation whose result would be over that pixel
 count is refused too. `analyzeImage` reads only the header, so it describes any size. Set other limits with
-`new LocalImageProcessor(maxPixels = ..., maxFileBytes = ...)`. The OpenAI, Anthropic and Gemini clients refuse to
-upload a file over 20 MiB. Any failure while decoding, processing or encoding, running out of memory included, is a
+`new LocalImageProcessor(maxPixels = ..., maxFileBytes = ...)`. `visionClient` refuses an image over 5 MiB, and the
+deprecated OpenAI, Anthropic and Gemini clients one over 20 MiB. Any failure while decoding, processing or encoding, running out of memory included, is a
 `Left`.
 
 ---
@@ -258,19 +273,18 @@ The client methods and `saveToFile` report failures as a `Left` holding an `LLME
 | Situation | Error |
 |-----------|-------|
 | The file does not exist or reading it fails | `ProcessingError` |
-| The file is not an image `ImageIO` can decode | `InvalidInputError` |
-| A file over the byte limit, an image over the pixel limit, or an operation with invalid values | `InvalidInputError` |
-| A blank API key (OpenAI and Gemini clients) or a blank model name (Gemini client) | `ConfigurationError` |
-| The provider answers with a status other than 200 | `ServiceError` |
+| The file is not an image `ImageIO` can decode (local operations), or not PNG, JPEG, GIF, WebP, BMP or TIFF (vision) | `InvalidInputError` |
+| A file over the byte limit, an image over the pixel limit, an operation with invalid values, or WebP output | `InvalidInputError` |
+| No `ImageIO` writer accepts the image | `ProcessingError` |
+| A blank API key or model name, or a Gemini model name that is not a model id (deprecated clients) | `ConfigurationError` |
+| The provider answers with a status other than 200 | `ServiceError` (from `visionClient`, the `LLMClient`'s own error) |
 | A timeout, connection failure or interruption during the request | `TimeoutError`, `NetworkError` or `CancelledError` |
-| A Gemini reply with status 200 and no text | `ServiceError` |
+| The reply was cut off at the output limit | `ProcessingError` naming the limit |
+| The provider refused, or its filter blocked the prompt or stopped the reply | `ContentFilteredError` |
+| A reply with status 200 and no text, or a body that is not the vendor's JSON | `ServiceError` with status 200 |
 | `saveToFile` is given a path that climbs out with `..` | `InvalidInputError` |
 | `saveToFile` is given an existing file without `overwrite = true` | `InvalidInputError` |
 | Writing the file fails, for example because the directory does not exist | `ProcessingError` |
-
-The OpenAI and Anthropic clients can return a `Right` for a status 200 reply they cannot read, with the description
-`Could not parse response from OpenAI Vision API` (or `Anthropic Vision API`). JSON without the expected `choices`
-(or `content`) field is a `ServiceError` with status 200.
 
 ```scala
 import org.llm4s.error.{ ConfigurationError, InvalidInputError, LLMError, ProcessingError, ServiceError }
@@ -309,6 +323,7 @@ included, is an `InvalidInputError` unless you pass `overwrite = true`.
 
 - API reference: {% include api.html t="org.llm4s.imageprocessing.ImageProcessingClient" %},
   {% include api.html t="org.llm4s.imageprocessing.ImageProcessing$" %},
+  {% include api.html t="org.llm4s.imageprocessing.LLMVisionClient" %},
   {% include api.html t="org.llm4s.imageprocessing.ImageOperation" %} and
   {% include api.html t="org.llm4s.imageprocessing.ProcessedImage" %}
 - [Image Generation](image-generation) - Create and edit images from a prompt

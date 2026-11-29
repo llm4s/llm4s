@@ -23,19 +23,22 @@ import java.util.concurrent.{ CountDownLatch, Executors, TimeUnit }
 import java.util.concurrent.atomic.AtomicInteger
 import javax.imageio.ImageIO
 import scala.collection.mutable.ListBuffer
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters._
 
 object GeminiVisionClientHttpSpec {
+  // The media type is the bytes' (#3149), whatever the name says.
   val mimeTable = Seq(
     ("png", ".png", "image/png"),
     ("jpg", ".jpg", "image/jpeg"),
     ("jpg", ".jpeg", "image/jpeg"),
     ("gif", ".gif", "image/gif"),
-    ("bmp", ".bmp", "image/bmp"),
     ("png", ".PNG", "image/png"),
     ("jpg", ".JPG", "image/jpeg"),
-    ("png", ".dat", "image/jpeg"), // unknown extension falls back to JPEG
-    ("png", "", "image/jpeg")      // no extension falls back to JPEG
+    ("jpg", ".png", "image/jpeg"), // a JPEG named .png is sent as JPEG
+    ("png", ".jpg", "image/png"),
+    ("png", ".dat", "image/png"),
+    ("png", "", "image/png")
   )
 
   val googleError = (code: Int, status: String) =>
@@ -59,6 +62,7 @@ object GeminiVisionClientHttpSpec {
  * so the request that goes on the wire, and every reply shape the client must survive, are
  * asserted without a network or an API key.
  */
+@scala.annotation.nowarn("cat=deprecation") // the bespoke vision clients are deprecated (#3155)
 class GeminiVisionClientHttpSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll with BeforeAndAfterEach {
 
   import GeminiVisionClientHttpSpec._
@@ -150,8 +154,8 @@ class GeminiVisionClientHttpSpec extends AnyFlatSpec with Matchers with BeforeAn
       apiKey = Secret(key),
       model = model,
       baseUrl = baseUrl,
-      connectTimeoutSeconds = 5,
-      requestTimeoutSeconds = request
+      connectTimeout = 5.seconds,
+      requestTimeout = request.seconds
     )
 
   private def image(suffix: String, format: String): Path = {
@@ -198,10 +202,57 @@ class GeminiVisionClientHttpSpec extends AnyFlatSpec with Matchers with BeforeAn
               )
             )
           )
-        )
+        ),
+        "generationConfig" -> ujson.Obj("maxOutputTokens" -> 4096)
       )
       ujson.read(req.body) shouldBe expected
     }
+
+  for ((format, suffix) <- Seq("bmp" -> ".bmp", "tiff" -> ".tiff"))
+    it should s"convert $format, which Gemini refuses, to PNG before sending (#3149)" in {
+      val p = image(suffix, format)
+      new GeminiVisionClient(cfg()).analyzeImage(p.toString).isRight shouldBe true
+      val inlineData = lastBody("contents")(0)("parts")(1)("inlineData")
+      inlineData("mimeType").str shouldBe "image/png"
+      val sent = Base64.getDecoder.decode(inlineData("data").str)
+      org.llm4s.imageprocessing.ImageSniffer.detect(sent) shouldBe Some(org.llm4s.media.MediaType.Png)
+      ImageIO.read(new java.io.ByteArrayInputStream(sent)).getWidth shouldBe 8
+    }
+
+  it should "send WebP as it is, though the JDK cannot decode it (#3149)" in {
+    // A minimal RIFF/WEBP header: enough to sniff, not a decodable image.
+    val bytes = "RIFF".getBytes("US-ASCII") ++ Array[Byte](26, 0, 0, 0) ++ "WEBPVP8 ".getBytes("US-ASCII") ++
+      Array.fill[Byte](18)(0)
+    val p = Files.createTempFile("gemini-http", ".webp")
+    tmp += p
+    Files.write(p, bytes)
+    new GeminiVisionClient(cfg()).analyzeImage(p.toString).isRight shouldBe true
+    val inlineData = lastBody("contents")(0)("parts")(1)("inlineData")
+    inlineData("mimeType").str shouldBe "image/webp"
+    Base64.getDecoder.decode(inlineData("data").str).toSeq shouldBe bytes.toSeq
+  }
+
+  it should "send the reply limit as generationConfig.maxOutputTokens (#3147)" in {
+    val p = image(".png", "png")
+    new GeminiVisionClient(cfg().copy(maxOutputTokens = 123)).analyzeImage(p.toString).isRight shouldBe true
+    lastBody("generationConfig")("maxOutputTokens").num shouldBe 123
+  }
+
+  it should "never put the API key in the URL: only the x-goog-api-key header carries it" in {
+    val p = image(".png", "png")
+    new GeminiVisionClient(cfg()).analyzeImage(p.toString).isRight shouldBe true
+    val req = seen.asScala.head
+    (req.rawPath should not).include("key=")
+    req.rawQuery shouldBe None
+    req.headers("x-goog-api-key") shouldBe Key
+  }
+
+  it should "refuse a model name that is not a model id, before any request (#3147)" in {
+    val p = image(".png", "png")
+    val r = new GeminiVisionClient(cfg(model = "../files?x=1")).analyzeImage(p.toString)
+    r.left.toOption.get shouldBe a[ConfigurationError]
+    arrived.get shouldBe 0
+  }
 
   it should "use the documented default prompt when none is given" in {
     val p = image(".png", "png")
@@ -370,8 +421,29 @@ class GeminiVisionClientHttpSpec extends AnyFlatSpec with Matchers with BeforeAn
     describe(json) shouldBe Right("AB")
   }
 
-  it should "return the partial text when finishReason is MAX_TOKENS" in {
-    describe(ujson.Obj("candidates" -> ujson.Arr(candidate("MAX_TOKENS", text("cut off"))))) shouldBe Right("cut off")
+  it should "fail, not report a cut-off reply as complete, when finishReason is MAX_TOKENS (#3147)" in {
+    val r = describe(ujson.Obj("candidates" -> ujson.Arr(candidate("MAX_TOKENS", text("cut off")))))
+    errString(r.left.toOption.get) should include("output limit")
+  }
+
+  it should "report a filter finish after some text as a ContentFilteredError (#3147)" in {
+    val r = describe(ujson.Obj("candidates" -> ujson.Arr(candidate("SAFETY", text("partial")))))
+    r.left.toOption.get shouldBe a[org.llm4s.error.ContentFilteredError]
+  }
+
+  it should "carry the usage Gemini reported (#3155)" in {
+    reply = Reply(
+      200,
+      ujson.write(
+        ujson.Obj(
+          "candidates"    -> ujson.Arr(candidate("STOP", text("ok"))),
+          "usageMetadata" -> ujson.Obj("promptTokenCount" -> 10, "candidatesTokenCount" -> 3, "totalTokenCount" -> 13)
+        )
+      )
+    )
+    val p = image(".png", "png")
+    val u = new GeminiVisionClient(cfg()).analyzeImage(p.toString).toOption.get.usage.get
+    (u.promptTokens, u.completionTokens, u.totalTokens) shouldBe ((10, 3, 13))
   }
 
   for (reason <- Seq("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER", "IMAGE_SAFETY"))
