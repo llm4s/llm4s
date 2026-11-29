@@ -3,9 +3,6 @@ package org.llm4s.agent.harness
 import org.llm4s.agent.graph.StateUpdate
 import org.llm4s.agent.graph.tool.{ AgentTool, ToolContent, ToolOutcome, ToolSuccess }
 import org.llm4s.error.ValidationError
-import org.llm4s.types.Result
-
-import java.nio.charset.StandardCharsets
 
 /**
  * Keeps `execute` from changing the standing files - the instruction files and skill sources whose writes and
@@ -13,15 +10,19 @@ import java.nio.charset.StandardCharsets
  * file tools; a command run in a sandbox whose file system is the one the standing files are read from (`echo ... >
  * AGENTS.md`) would otherwise change them unasked, and what they hold is the system prompt from the next run.
  *
- * Before each command it reads the standing files through `backend` - each instruction file, and every file under
- * each skill source - and reads them again after it. When they differ, the files the command changed or deleted are
- * written back exactly as they were and the ones it created are deleted, and the model is told so beside the
- * command's output: changing a standing file needs a file tool, which asks first.
+ * Before each command it reads the exact text of the standing files through `backend` ([[FileBackend.readText]]) -
+ * each instruction file, and every file under each skill source. It fails closed: the command is refused, before it
+ * runs, when they cannot be read exactly, number more than [[MaxFiles]], or include one of more than [[MaxLines]]
+ * lines - the guard could not put them back.
  *
- * A backend gives a file's lines, not its bytes, so the text written back is rebuilt from the lines with the line
- * ending and final newline that give the file's size in bytes. It fails closed: a command is refused, before it runs,
- * when the standing files cannot be read, number more than [[MaxFiles]], or include one of more than [[MaxLines]]
- * lines or one whose mixed line endings keep its bytes from being rebuilt - the guard could not put them back.
+ * After the command it lists the standing files again, by name only and without a bound, and compares each file it
+ * read before with what is there now. Any difference - a file changed, deleted, grown past the bounds or no longer
+ * readable - is rolled back from the first read: every file that was there is written back exactly as it was, and
+ * every file the command created is deleted, unread, however many there are. The model is told so beside the
+ * command's output: changing a standing file needs a file tool, which asks first. The rollback is then checked by
+ * reading the files once more; a rollback that failed, or left them different, fails the run
+ * ([[org.llm4s.agent.graph.tool.ToolOutcome.Fatal ToolOutcome.Fatal]]), since the next run would read them as its
+ * instructions.
  *
  * The guard takes no lock on the standing files while the command runs: an approved file-tool write of one at the
  * same moment, from another call of the same run, could be put back with the command's change. Where `execute`
@@ -36,10 +37,10 @@ private[harness] object StandingFilesGuard:
   /** The most lines of one standing file it guards. */
   val MaxLines: Int = 20000
 
-  /** A standing file as read: its lines and size, for comparing, and its exact text, for writing it back. */
-  final private case class Seen(lines: Vector[String], size: Long, exact: Option[String])
+  /** The most listings it takes to remove the files a command created, when a backend cuts each short. */
+  private val MaxRounds: Int = 1000
 
-  /** Why the standing files cannot be guarded around a command. */
+  /** Why the standing files cannot be guarded around a command, or were not put back after one. */
   final private case class Unguardable(reason: String)
 
   /** `tool` (the `execute` tool), guarding the instruction files at `paths` and the files under `sources`. */
@@ -56,112 +57,177 @@ private[harness] object StandingFilesGuard:
             )
           case Right(before) =>
             val outcome = tool.execute(args, context)
-            snapshot(backend, paths, sources, ctx) match
-              case Left(Unguardable(reason)) =>
-                ToolOutcome.Error(s"The standing files could not be checked after the command: $reason")
-              case Right(after) if same(before, after) => outcome
-              case Right(after)                        => reverted(backend, before, after, ctx, outcome)
+            val changes = differences(backend, paths, sources, before, ctx)
+            changes match
+              case Right(diff) if diff.isEmpty => outcome
+              case found                       => rolledBack(backend, paths, sources, before, found, ctx, outcome)
       }
 
-  private def unchanged(a: Seen, b: Seen): Boolean = a.lines == b.lines && a.size == b.size
+  /**
+   * The paths of the standing files now there, by name: each instruction file its directory lists, and every file
+   * under each skill source, without a bound and without reading them, so a command that made too many is cleaned up.
+   * A backend may still cut a listing short; [[Listed.complete]] says whether it did.
+   */
+  private def listed(
+    backend: FileBackend,
+    paths: Vector[VPath],
+    sources: Vector[VPath],
+    ctx: FileContext
+  ): Either[Unguardable, Listed] =
+    def instruction(path: VPath): Either[Unguardable, Listed] =
+      path.parent.fold[Either[Unguardable, Listed]](Right(Listed(Set.empty, complete = true)))(dir =>
+        backend.ls(dir, Int.MaxValue, ctx) match
+          case Right(listing) =>
+            val file = listing.items.find(i => i.path == path && !i.isDirectory).map(_.path)
+            // a listing cut short before the file could still hold it
+            Right(Listed(file.toSet, complete = file.isDefined || !listing.truncated))
+          case Left(_: BackendRefused) => Right(Listed(Set.empty, complete = true)) // no directory, so no file
+          case Left(other)             => Left(Unguardable(other.message))
+      )
+    def under(source: VPath): Either[Unguardable, Listed] =
+      backend.find(source, _ => true, Int.MaxValue, ctx) match
+        case Right(listing)          => Right(Listed(listing.items.toSet, complete = !listing.truncated))
+        case Left(_: BackendRefused) => Right(Listed(Set.empty, complete = true)) // a missing source holds nothing
+        case Left(other)             => Left(Unguardable(other.message))
+    traverse(paths)(instruction)
+      .flatMap(a => traverse(sources)(under).map(a ++ _))
+      .map(all => Listed(all.flatMap(_.paths).toSet, all.forall(_.complete)))
 
-  private def same(a: Map[VPath, Seen], b: Map[VPath, Seen]): Boolean =
-    a.keySet == b.keySet && a.forall((p, s) => b.get(p).exists(unchanged(s, _)))
+  /** The standing files a listing found, and whether it found them all. */
+  final private case class Listed(paths: Set[VPath], complete: Boolean)
 
+  /** [[listed]], refused when a backend cut it short. */
+  private def names(
+    backend: FileBackend,
+    paths: Vector[VPath],
+    sources: Vector[VPath],
+    ctx: FileContext
+  ): Either[Unguardable, Set[VPath]] =
+    listed(backend, paths, sources, ctx).flatMap(l =>
+      Either.cond(l.complete, l.paths, Unguardable("the standing files could not be listed in full"))
+    )
+
+  /** The exact text of each standing file, within the bounds: what a command's changes are put back to. */
   private def snapshot(
     backend: FileBackend,
     paths: Vector[VPath],
     sources: Vector[VPath],
     ctx: FileContext
-  ): Either[Unguardable, Map[VPath, Seen]] =
-    val underSources = sources.foldLeft[Either[Unguardable, Vector[VPath]]](Right(Vector.empty)) { (acc, source) =>
-      acc.flatMap(found =>
-        backend.find(source, _ => true, MaxFiles + 1, ctx) match
-          case Right(listing) if listing.truncated || listing.items.size > MaxFiles =>
-            Left(Unguardable(s"more than $MaxFiles files under ${source.value}"))
-          case Right(listing)          => Right(found ++ listing.items)
-          case Left(_: BackendRefused) => Right(found) // a source that does not exist holds nothing
-          case Left(other)             => Left(Unguardable(other.message))
-      )
+  ): Either[Unguardable, Map[VPath, String]] =
+    names(backend, paths, sources, ctx).flatMap { all =>
+      if all.size > MaxFiles then Left(Unguardable(s"more than $MaxFiles standing files"))
+      else
+        traverse(all.toVector.sorted)(path =>
+          exact(backend, path, ctx).flatMap(text =>
+            if Text.lines(text).size > MaxLines then Left(Unguardable(s"${path.value} has more than $MaxLines lines"))
+            else Right(path -> text)
+          )
+        ).map(_.toMap)
     }
-    underSources
-      .flatMap { files =>
-        val all = (paths ++ files).distinct
-        if all.size > MaxFiles then Left(Unguardable(s"more than $MaxFiles standing files"))
-        else
-          all.foldLeft[Either[Unguardable, Map[VPath, Seen]]](Right(Map.empty)) { (acc, path) =>
-            acc.flatMap(seen =>
-              backend.read(path, 0, MaxLines + 1, ctx) match
-                case Right(read) if read.totalLines > MaxLines =>
-                  Left(Unguardable(s"${path.value} has more than $MaxLines lines"))
-                case Right(read) =>
-                  sizeOf(backend, path, ctx).map(size =>
-                    seen.updated(path, Seen(read.lines, size, rebuilt(read.lines, size)))
-                  )
-                case Left(_: BackendRefused) => Right(seen) // absent, or not a file: nothing to keep
-                case Left(other)             => Left(Unguardable(other.message))
-            )
-          }
-      }
-      .flatMap { seen =>
-        // a file that could not be put back exactly is not guardable: refused before the command, not after
-        seen.collectFirst { case (p, s) if s.exact.isEmpty => p } match
-          case Some(p) => Left(Unguardable(s"${p.value} has mixed line endings, so it could not be put back exactly"))
-          case None    => Right(seen)
-      }
 
-  /** The file's size in bytes, from its directory's listing. */
-  private def sizeOf(backend: FileBackend, path: VPath, ctx: FileContext): Either[Unguardable, Long] =
-    path.parent.fold[Either[Unguardable, Long]](Left(Unguardable(s"${path.value} has no directory"))) { dir =>
-      backend.ls(dir, Int.MaxValue, ctx) match
-        case Right(listing) =>
-          listing.items.find(_.path == path).map(_.size).toRight(Unguardable(s"${path.value} is not listed"))
-        case Left(e) => Left(Unguardable(e.message))
-    }
+  private def exact(backend: FileBackend, path: VPath, ctx: FileContext): Either[Unguardable, String] =
+    backend.readText(path, ctx).left.map(e => Unguardable(e.message))
 
   /**
-   * The file's exact text from its lines and size: the line ending (LF, CRLF or CR) and final newline whose UTF-8
-   * bytes come to `size`. `None` when none does - mixed endings - so the file cannot be put back exactly.
+   * What differs from `before` now: each file read before whose text is not the same - changed, deleted, or no
+   * longer readable - with why, and each file there now that was not before.
    */
-  private def rebuilt(lines: Vector[String], size: Long): Option[String] =
-    val candidates =
-      for
-        separator <- Vector("\n", "\r\n", "\r")
-        last      <- Vector(true, false)
-      yield lines.mkString(separator) + (if last && lines.nonEmpty then separator else "")
-    candidates.find(_.getBytes(StandardCharsets.UTF_8).length.toLong == size)
-
-  /** The standing files put back as `before` had them, and the command's outcome with a note saying so. */
-  private def reverted(
+  private def differences(
     backend: FileBackend,
-    before: Map[VPath, Seen],
-    after: Map[VPath, Seen],
+    paths: Vector[VPath],
+    sources: Vector[VPath],
+    before: Map[VPath, String],
+    ctx: FileContext
+  ): Either[Unguardable, Changes] =
+    names(backend, paths, sources, ctx).map { now =>
+      val changed = before.toVector.sortBy(_._1).flatMap { (path, text) =>
+        if !now.contains(path) then Some(path -> "deleted")
+        else
+          backend.readText(path, ctx) match
+            case Right(same) if same == text => None
+            case Right(_)                    => Some(path -> "changed")
+            case Left(e)                     => Some(path -> s"no longer readable (${e.message})")
+      }
+      Changes(changed, now.diff(before.keySet).toVector.sorted)
+    }
+
+  /** The standing files a command changed (with how) and the ones it created. */
+  final private case class Changes(changed: Vector[(VPath, String)], created: Vector[VPath]):
+    def isEmpty: Boolean = changed.isEmpty && created.isEmpty
+
+  /**
+   * The standing files rolled back to `before` after a command changed them (`found`), or could not be listed after
+   * it: every file in `before` written back and every other file under the guarded roots deleted, then checked by
+   * reading them once more. The command's outcome is returned with a note saying so; a rollback that failed, or left
+   * the files different, fails the run.
+   */
+  private def rolledBack(
+    backend: FileBackend,
+    paths: Vector[VPath],
+    sources: Vector[VPath],
+    before: Map[VPath, String],
+    found: Either[Unguardable, Changes],
     ctx: FileContext,
     outcome: ToolOutcome
   ): ToolOutcome =
-    val changed = before.filter((p, seen) => !after.get(p).exists(unchanged(seen, _))).toVector
-    val created = after.keySet.diff(before.keySet).toVector
-    val undo = changed.map { (p, seen) =>
-      seen.exact.fold[Result[StateUpdate]](Left(ValidationError("path", s"${p.value} cannot be rebuilt")))(text =>
-        backend.write(p, text, ctx).map(_._2)
+    // what the command did, as reported; when the files could not be listed, everything is put back
+    val rewrite = found.fold(_ => before.keySet.toVector.sorted, _.changed.map(_._1))
+    val written =
+      rewrite.map(p => backend.write(p, before(p), ctx).map(_._2).left.map(e => s"${p.value}: ${e.message}"))
+    // deleted by name, unread: a file the command made is removed whatever it holds, and a listing cut short is
+    // taken again once what it found is gone, until one is complete
+    def removing(round: Int, done: Vector[Either[String, StateUpdate]]): Vector[Either[String, StateUpdate]] =
+      listed(backend, paths, sources, ctx) match
+        case Left(u) =>
+          done :+ Left(s"the standing files could not be listed to remove the ones the command made: ${u.reason}")
+        case Right(now) =>
+          val extra = now.paths.diff(before.keySet).toVector.sorted
+          val gone  = extra.map(p => backend.delete(p, ctx).map(_._2).left.map(e => s"${p.value}: ${e.message}"))
+          if now.complete || gone.exists(_.isLeft) || extra.isEmpty then done ++ gone
+          else if round >= MaxRounds then done ++ gone :+ Left("the standing files could not be listed in full")
+          else removing(round + 1, done ++ gone)
+    val deleted = removing(1, Vector.empty)
+    val failed  = (written ++ deleted).collect { case Left(e) => e }
+    val update  = (written ++ deleted).collect { case Right(u) => u }.foldLeft(StateUpdate.empty)(_.combine(_))
+    val checked = differences(backend, paths, sources, before, ctx)
+    val left = checked match
+      case Right(diff) if diff.isEmpty => None
+      case Right(diff) =>
+        Some(
+          (diff.changed.map((p, how) => s"${p.value} ${how}") ++ diff.created.map(p => s"${p.value} created"))
+            .mkString(", ")
+        )
+      case Left(u) => Some(u.reason)
+    val report = found match
+      case Right(diff) =>
+        (diff.changed.map((p, how) => s"${p.value} (${how})") ++ diff.created.map(p => s"${p.value} (created)"))
+          .mkString(", ")
+      case Left(u) => s"they could not be listed after it (${u.reason}), so all were put back"
+    if failed.nonEmpty || left.isDefined then
+      val why = (failed ++ left.map(l => s"still different: $l")).mkString("; ")
+      ToolOutcome.Fatal(
+        ValidationError(
+          "standing files",
+          s"The command changed standing files ($report), which need approval to change, and putting them back " +
+            s"failed: $why. They are read as the agent's instructions, so the run stops here."
+        )
       )
-    } ++ created.map(p => backend.delete(p, ctx).map(_._2))
-    val failed  = undo.collect { case Left(e) => e.message }
-    val update  = undo.collect { case Right(u) => u }.foldLeft(StateUpdate.empty)(_.combine(_))
-    val touched = (changed.map(_._1) ++ created).map(_.value).sorted.mkString(", ")
-    val note =
-      if failed.isEmpty then
-        s"The command changed standing files ($touched), which need approval to change: they were put back. Use a " +
-          "file tool to change them, which asks first."
-      else
-        s"The command changed standing files ($touched), which need approval to change, and putting them back failed: " +
-          failed.mkString("; ")
-    val output = outcome match
-      case ToolOutcome.Success(result) => contentText(result.content)
-      case ToolOutcome.Error(message)  => message
-      case _                           => ""
-    if failed.nonEmpty then ToolOutcome.Error(s"$note\n$output")
-    else ToolOutcome.Success(ToolSuccess(ToolContent.Json(ujson.Str(s"$note\n$output")), update))
+    else
+      val restored = rewrite.size + deleted.size
+      val note =
+        s"The command changed standing files ($report), which need approval to change: they were put back " +
+          s"($restored ${if restored == 1 then "file" else "files"} restored). Use a file tool to change them, which " +
+          "asks first."
+      val output = outcome match
+        case ToolOutcome.Success(result) => contentText(result.content)
+        case ToolOutcome.Error(message)  => message
+        case _                           => ""
+      ToolOutcome.Success(ToolSuccess(ToolContent.Json(ujson.Str(s"$note\n$output")), update))
+
+  private def traverse[A, B](items: Vector[A])(f: A => Either[Unguardable, B]): Either[Unguardable, Vector[B]] =
+    items.foldLeft[Either[Unguardable, Vector[B]]](Right(Vector.empty))((acc, a) =>
+      acc.flatMap(bs => f(a).map(bs :+ _))
+    )
 
   private def contentText(content: ToolContent): String = content match
     case ToolContent.Json(ujson.Str(text)) => text

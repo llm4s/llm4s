@@ -148,6 +148,20 @@ trait FileBackendContract extends AnyFlatSpecLike with Matchers with EitherValue
     results(7) should (startWith("error:").and(include("not found")))
   }
 
+  it should "give a file's exact text, line endings and final newline included, and refuse a missing one (#3327)" in {
+    val results = one(
+      newBackend(),
+      "write|/t/a.txt|one\r\ntwo",
+      "write|/t/b.txt|one\r\ntwo\nthree\r\n",
+      "text|/t/a.txt",
+      "text|/t/b.txt",
+      "text|/t/none.txt"
+    )
+    results(2) shouldBe "one\\r\\ntwo"
+    results(3) shouldBe "one\\r\\ntwo\\nthree\\r\\n"
+    results(4) should startWith("error: [NotFound]")
+  }
+
   it should "delete a file, and refuse a missing one or a read of it after" in {
     val results = one(newBackend(), "write|/d/a.txt|x", "delete|/d/a.txt", "delete|/d/a.txt", "read|/d/a.txt")
     results(1) should include("wasDirectory=false")
@@ -246,6 +260,8 @@ object FileBackendContract:
         case "editall" :: p :: old :: next :: Nil => mutated(backend.edit(path(p), old, next, replaceAll = true, ctx))
         case "delete" :: p :: Nil                 => mutated(backend.delete(path(p), ctx))
         case "read" :: p :: Nil                   => read(backend.read(path(p), 0, 1000, ctx))(_.lines.mkString("\n"))
+        // escaped, so a test sees each byte of the line endings
+        case "text" :: p :: Nil => read(backend.readText(path(p), ctx))(_.replace("\r", "\\r").replace("\n", "\\n"))
         case "ls" :: p :: Nil =>
           read(backend.ls(path(p), 1000, ctx))(
             _.items.map(i => i.path.value + (if i.isDirectory then "/" else "")).mkString("\n")

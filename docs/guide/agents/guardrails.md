@@ -80,7 +80,9 @@ guardrails over every successful tool result, and optionally over every call's a
 same allow, rewrite and refuse semantics as input guardrails:
 
 ```scala
+import org.llm4s.agent.Agent
 import org.llm4s.agent.graph.middleware.ToolGuardrailMiddleware
+import org.llm4s.agent.guardrails.builtin.{ PIIMasker, PromptInjectionDetector }
 
 val agent = Agent.builder("researcher", client)
   .withTools(tools)

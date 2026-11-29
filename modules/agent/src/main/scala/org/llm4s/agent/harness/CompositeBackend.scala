@@ -118,6 +118,9 @@ final class CompositeBackend private (default: FileBackend, routes: Vector[(VPat
   def read(path: VPath, offset: Int, limit: Int, ctx: FileContext): Result[FileLines] =
     asFile("read", path)(routed => routed.backend.read(routed.path, offset, limit, ctx))
 
+  override def readText(path: VPath, ctx: FileContext): Result[String] =
+    asFile("read", path)(routed => routed.backend.readText(routed.path, ctx))
+
   def write(path: VPath, content: String, ctx: FileContext): Result[(FileWritten, StateUpdate)] =
     asFile("write", path)(routed => routed.backend.write(routed.path, content, ctx))
 
@@ -237,6 +240,9 @@ final private[harness] class ResolvedFileBackend(
 
   def read(path: VPath, offset: Int, limit: Int, ctx: FileContext): Result[FileLines] =
     backend(ctx, path).flatMap(_.read(path, offset, limit, ctx))
+
+  override def readText(path: VPath, ctx: FileContext): Result[String] =
+    backend(ctx, path).flatMap(_.readText(path, ctx))
 
   def write(path: VPath, content: String, ctx: FileContext): Result[(FileWritten, StateUpdate)] =
     backend(ctx, path).flatMap(_.write(path, content, ctx))
