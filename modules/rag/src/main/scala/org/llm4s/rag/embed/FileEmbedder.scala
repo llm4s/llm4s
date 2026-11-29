@@ -163,23 +163,28 @@ object FileEmbedder {
     inputs: Seq[String]
   ): Result[Seq[EmbeddingVector]] = {
     val textModel = config.textModel
-    val req       = EmbeddingRequest(input = inputs, model = textModel)
-
-    client.embed(req).map { resp =>
-      resp.embeddings.zipWithIndex.map { case (vec, i) =>
-        EmbeddingVector(
-          id = s"${file.getName}#chunk_$i",
-          modality = Modality.Text,
-          model = textModel.name.asString,
-          values = l2(vec),
-          meta = Map(
-            "provider" -> resp.metadata.getOrElse("provider", "unknown"),
-            "mime"     -> mime,
-            "count"    -> resp.metadata.getOrElse("count", inputs.size.toString)
+    // in requests within the default bounds, as the pipeline sends them (#3001)
+    EmbeddingBatching.default
+      .embedAll(inputs) { batch =>
+        client
+          .embed(EmbeddingRequest(input = batch, model = textModel))
+          .map(resp => resp.embeddings.map(_ -> resp.metadata.getOrElse("provider", "unknown")))
+      }((error, _, _) => error)
+      .map { embeddings =>
+        embeddings.zipWithIndex.map { case ((vec, provider), i) =>
+          EmbeddingVector(
+            id = s"${file.getName}#chunk_$i",
+            modality = Modality.Text,
+            model = textModel.name.asString,
+            values = l2(vec),
+            meta = Map(
+              "provider" -> provider,
+              "mime"     -> mime,
+              "count"    -> inputs.size.toString
+            )
           )
-        )
+        }
       }
-    }
   }
 
   private def encodeMediaFile(

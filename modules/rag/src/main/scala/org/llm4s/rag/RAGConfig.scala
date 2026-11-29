@@ -97,7 +97,8 @@ final case class RAGConfig(
   // Builds the standalone question a chat follow-up is searched with
   questionCondenser: Option[QuestionCondenser] = None,
   // What a fused search does when its vector or keyword leg fails
-  legFailurePolicy: LegFailurePolicy = LegFailurePolicy.Degrade
+  legFailurePolicy: LegFailurePolicy = LegFailurePolicy.Degrade,
+  embeddingBatching: org.llm4s.rag.embed.EmbeddingBatching = org.llm4s.rag.embed.EmbeddingBatching.default
 ) {
 
   /**
@@ -108,6 +109,13 @@ final case class RAGConfig(
     copy(legFailurePolicy = policy)
 
   // ========== Embedding Configuration ==========
+
+  /**
+   * The most texts and characters one embedding request carries; ingest splits a document's chunks into requests
+   * within both (#3001). The default is 64 texts and 200,000 characters.
+   */
+  def withEmbeddingBatching(batching: org.llm4s.rag.embed.EmbeddingBatching): RAGConfig =
+    copy(embeddingBatching = batching)
 
   /**
    * Configure the embedding provider, taking its model from the provider config
