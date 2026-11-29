@@ -1848,14 +1848,32 @@ final class GraphRuntime(
    * does next is unchanged. Pruning a checkpoint also removes earlier events; `maxAge` and `maxEvents`
    * may remove more, including the latest checkpoint's. Removing events raises the replay floor
    * ([[GraphError.ReplayUnavailable]]). A thread of another tenant is [[GraphError.TenantMismatch]];
-   * an unknown thread is `Right(())`. It needs no claim, so it may run while a run executes.
+   * an unknown thread is `Right(())`.
+   *
+   * It holds the thread's claim for the check and the prune (#3322), so no commit - from this runtime or another
+   * on the same store - lands between them: the tenant it checked is the thread's when it prunes, and a thread
+   * deleted and created again by another tenant meanwhile is refused, not pruned. A thread a run holds is
+   * [[GraphError.ThreadBusy]]; that run prunes it to its own `RunConfig.retention` at admission. A claim that took
+   * over an expired one keeps the newest checkpoint of the run it replaced, as admission's prune does.
    */
   def prune(threadId: ThreadId, policy: RetentionPolicy, config: RunConfig = RunConfig()): Result[Unit] =
     admission(threadId) {
-      checkpointer
-        .latest(threadId)
-        .flatMap(_.fold[Result[Unit]](Right(()))(checkTenant(threadId, _, config)))
-        .flatMap(_ => checkpointer.prune(threadId, policy))
+      def checked: Result[Option[Unit]] =
+        checkpointer
+          .latest(threadId)
+          .flatMap(_.fold[Result[Option[Unit]]](Right(None))(s => checkTenant(threadId, s, config).map(Some(_))))
+      checked.flatMap {
+        // an unknown thread has nothing to prune, and taking a claim on it would create it
+        case None => Right(())
+        case Some(_) =>
+          holding(threadId, config)(checked.map(_ => ())) { held =>
+            // checked again under the claim: the thread may have been deleted or recreated meanwhile
+            checked.flatMap {
+              case None    => Right(())
+              case Some(_) => checkpointer.pruneKeeping(threadId, policy, held.claim.takenOverFrom.toSet)
+            }
+          }
+      }
     }
 
   /**

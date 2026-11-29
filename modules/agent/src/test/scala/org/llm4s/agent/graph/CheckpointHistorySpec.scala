@@ -492,6 +492,28 @@ class CheckpointHistorySpec extends AnyFlatSpec with TestTimeLimit with Matchers
     runtime.start(thread, n.graph, "c").awaited.value.completed._2.takeRight(2) shouldBe Vector("c", "after")
   }
 
+  it should "hold the thread's claim, so a run another runtime holds makes it ThreadBusy rather than race (#3322)" in {
+    val store   = InMemoryCheckpointer()
+    val runtime = GraphRuntime(store)
+    val n       = Notes()
+    runtime.start(thread, n.graph, "a").awaited.value.completed
+    runtime.start(thread, n.graph, "b").awaited.value.completed
+    val before = runtime.history(thread).value
+    // another instance holds the thread: its commits could land between this prune's read and its prune
+    val other = store.claim(thread, ClaimRequest(RunId("elsewhere"), None, 30.seconds)).value
+    runtime.prune(thread, RetentionPolicy().withMaxCheckpoints(1)).left.value shouldBe a[GraphError.ThreadBusy]
+    runtime.history(thread).value shouldBe before
+    store.release(thread, other.token).value
+    runtime.prune(thread, RetentionPolicy().withMaxCheckpoints(1)).value
+    runtime.history(thread).value.size shouldBe 1
+  }
+
+  it should "prune an unknown thread to nothing, without creating it (#3322)" in {
+    val store = InMemoryCheckpointer()
+    GraphRuntime(store).prune(ThreadId("nobody"), RetentionPolicy().withMaxCheckpoints(1)).value shouldBe (())
+    store.latest(ThreadId("nobody")).value shouldBe None
+  }
+
   it should "remove checkpoints and events older than maxAge by the store's clock, never the latest" in {
     val clock   = TestClock(Instant.parse("2026-10-10T00:00:00Z"))
     val store   = InMemoryCheckpointer(clock)
