@@ -138,6 +138,7 @@ in the Beta `llm4s-bedrock`, [web-identity, assume-role and SSO credentials load
 [Anthropic sends every system message, and no default one](#anthropic-sends-every-system-message-and-no-default-one-3125);
 [Vertex AI prefers the configured credential file, and retries a refused token](#vertex-ai-prefers-the-configured-credential-file-and-retries-a-refused-token-3126);
 [openai-compatible reads replies and builds requests more strictly](#openai-compatible-reads-replies-and-builds-requests-more-strictly-3130-3131);
+[Z.ai sends a JSON schema as json_object and an instruction](#zai-sends-a-json-schema-as-json_object-and-an-instruction-3066);
 [Gemini sends its key in a header, asks for thought summaries and answers a call with no result](#gemini-sends-its-key-in-a-header-asks-for-thought-summaries-and-answers-a-call-with-no-result-3134-3220);
 [provider errors map alike, and Anthropic and Bedrock requests change](#provider-errors-map-alike-and-anthropic-and-bedrock-requests-change-3132-3133-3128-3129);
 in the secret-store, speech, image and Jev modules,
@@ -353,6 +354,21 @@ dependency (such as `llm4s-rag`) brought `sts` in.
 | OpenRouter sent `xhigh` and `max` as written to an o-series model, and took any id containing `o1` for one | The nearest of `low`, `medium` and `high`, reported `Adjusted`; o-series is matched by name segment |
 | A config with an `apiKey` and an `Authorization` header (any case) sent both | It fails with a `ConfigurationError` naming `headers`; remove one |
 | A static key over plain `http` to a host that is not loopback was sent silently | It is still sent, with a warning logged when the client is built |
+
+## Z.ai sends a JSON schema as json_object and an instruction (#3066)
+
+`llm4s-openai-compatible` is frozen, and no signature changed. `OpenAICompatibleDialect` gains a concrete
+`addResponseFormat(body, model, format)`, which a dialect of your own need not override.
+
+| Before (1.0.0) | After |
+|---|---|
+| Z.ai was sent `ResponseFormat.JsonSchema` as `response_format` `json_schema`, which it ignores: the reply came back in prose, unreported | `json_object`, with the schema appended to the first system message (or a new one), reported `Adjusted` on `Completion.adjustments` |
+| A dialect whose `encodeResponseFormat` returned `None` dropped the format unreported | It is reported `Dropped` |
+| The catalog's `zai/` entries said nothing of effort and `glm-5.3` took `json_schema` | Every `zai/` entry has `supports_response_schema: false` and its family's reasoning levels and thinking-off |
+
+A Z.ai request with `ResponseFormat.JsonSchema` now carries one more system message, or a longer one: count it
+toward the prompt. Nothing on Z.ai's side enforces the schema, so keep validating the reply, as `completeStructured`
+does.
 
 ## Gemini sends its key in a header, asks for thought summaries and answers a call with no result (#3134, #3220)
 

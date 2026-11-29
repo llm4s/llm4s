@@ -7,7 +7,17 @@ import org.llm4s.it.Tier
 import org.llm4s.it.tags.Cloud
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.config.{ ContextWindowResolver, ZaiConfig }
-import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, Thinking, StreamedChunk, UserMessage }
+import org.llm4s.llmconnect.model.{
+  Completion,
+  CompletionOptions,
+  Conversation,
+  ReasoningEffort,
+  RequestOption,
+  ResponseFormat,
+  StreamedChunk,
+  Thinking,
+  UserMessage
+}
 import org.llm4s.llmconnect.provider.ZaiClient
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.types.Result
@@ -36,12 +46,17 @@ class ZaiSmokeSpec extends AnyFlatSpec with Matchers with EitherValues with Prov
 
   private val apiKey: Option[String] = Option(System.getenv("ZAI_API_KEY")).filter(_.nonEmpty)
 
-  private def config(key: String): ZaiConfig =
+  // api.z.ai's free flash model (listed in the model registry as `zai/glm-4.5-flash`).
+  // `GLM-4-Flash` is a bigmodel.cn name that api.z.ai does not serve.
+  private val DefaultModel = "glm-4.5-flash"
+
+  // a model that takes `reasoning_effort` (#3066): the default model takes only `thinking.type`
+  private val EffortModel = "glm-5.2"
+
+  private def config(key: String, model: String = DefaultModel): ZaiConfig =
     ZaiConfig
       .fromValues(
-        // api.z.ai's free flash model (listed in the model registry as `zai/glm-4.5-flash`).
-        // `GLM-4-Flash` is a bigmodel.cn name that api.z.ai does not serve.
-        modelName = ModelName("glm-4.5-flash"),
+        modelName = ModelName(model),
         apiKey = Secret(key),
         baseUrl = ZaiConfig.DEFAULT_BASE_URL
       )
@@ -109,14 +124,36 @@ class ZaiSmokeSpec extends AnyFlatSpec with Matchers with EitherValues with Prov
   override protected def contractKey: Option[String] = apiKey
   override protected def contractClient(key: String): Result[LLMClient] =
     ZaiClient(config(key)).map(client => new ThinkingOff(client))
-  // GLM-4.5 thinks by default and returns it as reasoning_content, which the client reads back as thinking.
+  // GLM-5.2 thinks by default, at the `reasoning_effort` a level sends, and returns it as reasoning_content, which
+  // the client reads back as thinking (#3066: the default model covers no `reasoning_effort` family)
   override protected def reasoningSetup: Option[String => Result[ReasoningSetup]] = Some { key =>
-    ZaiClient(config(key)).map { client =>
-      ReasoningSetup(client, CompletionOptions(maxTokens = Some(1024)), expectsThinkingText = true)
+    ZaiClient(config(key, EffortModel)).map { client =>
+      ReasoningSetup(
+        client,
+        CompletionOptions(maxTokens = Some(1024)).withReasoning(ReasoningEffort.Low),
+        expectsThinkingText = true
+      )
     }
   }
 
   registerCapabilityContract()
+
+  // ---- structured output on a reasoning_effort model (#3066) ----
+
+  "Zai on glm-5.2" should "return JSON fitting the schema, reporting the schema sent as an instruction" in {
+    Tier.require(apiKey.isDefined, "ZAI_API_KEY not set")
+    val client  = ZaiClient(config(apiKey.get, EffortModel)).value
+    val outcome = SmokeChecks.structuredOutput(new ThinkingOff(client))
+    val reported = client.complete(
+      Conversation(Seq(UserMessage("Report the colour blue and the count 3."))),
+      CompletionOptions(maxTokens = Some(64))
+        .withThinking(Thinking.Off)
+        .withResponseFormat(ResponseFormat.JsonSchema(ujson.Obj("type" -> "object")))
+    )
+    client.close()
+    outcome shouldBe Outcome.Held
+    reported.value.adjustments.map(_.option) should contain(RequestOption.ResponseFormat)
+  }
 
   // ---- validate() (#2855) ----
   override protected def validationUnsupported: Option[String] =

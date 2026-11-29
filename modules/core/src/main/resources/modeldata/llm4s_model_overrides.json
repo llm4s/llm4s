@@ -776,5 +776,152 @@
             "/v1/chat/completions",
             "/v1/responses"
         ]
+    },
+    "zai/glm-5.3": {
+        "llm4s_patch": true,
+        "supports_max_reasoning_effort": true,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": false,
+        "supports_response_schema": false
+    },
+    "zai/glm-5.3-flash": {
+        "llm4s_patch": true,
+        "supports_max_reasoning_effort": true,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": false,
+        "supports_response_schema": false
+    },
+    "zai/glm-5.2": {
+        "llm4s_patch": true,
+        "supports_max_reasoning_effort": true,
+        "supports_none_reasoning_effort": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-5.1": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-5": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-5-code": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-4.7": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-4.7-flash": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-4.6": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-4.5": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-4.5v": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-4.5-x": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-4.5-air": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-4.5-airx": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-4.5-flash": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_none_reasoning_effort": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-5v-turbo": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_response_schema": false
+    },
+    "zai/glm-4-32b-0414-128k": {
+        "llm4s_patch": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-latest": {
+        "llm4s_patch": true,
+        "supports_response_schema": false
+    },
+    "zai/glm-flash-latest": {
+        "llm4s_patch": true,
+        "supports_response_schema": false
     }
 }

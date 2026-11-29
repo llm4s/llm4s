@@ -588,14 +588,14 @@ class OpenAICompatibleClient private[provider] (
     options.presencePenalty.foreach(p => body("presence_penalty") = p)
     options.frequencyPenalty.foreach(p => body("frequency_penalty") = p)
     if (options.tools.nonEmpty) body("tools") = ToolFunction.toolDefinitions(options.tools, strict = true)
-    options.responseFormat.foreach { fmt =>
-      dialect.encodeResponseFormat(fmt).foreach(rf => body("response_format") = rf)
-    }
+    // after the messages: a dialect may add an instruction to them (#3066)
+    val formatAdjustments = options.responseFormat.toList.flatMap(dialect.addResponseFormat(body, settings.model, _))
     val adjustments =
-      samplingAdjustments ++ dialect.addReasoning(body, settings.model, options) ++ UnmappedOptions.promptCache(
-        settings.model.asString,
-        options
-      ) ++
+      samplingAdjustments ++ formatAdjustments ++ dialect.addReasoning(body, settings.model, options) ++ UnmappedOptions
+        .promptCache(
+          settings.model.asString,
+          options
+        ) ++
         UnmappedOptions.serviceTier(settings.displayName, options)
     (body, adjustments)
   }

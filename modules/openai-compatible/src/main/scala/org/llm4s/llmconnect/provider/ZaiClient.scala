@@ -12,6 +12,7 @@ import org.llm4s.llmconnect.model.{
   ReasoningEffort,
   RequestAdjustment,
   RequestOption,
+  ResponseFormat,
   Thinking,
   ThinkingBlock
 }
@@ -94,6 +95,7 @@ object ZaiClient {
  * request that replays it also sets `thinking.clear_thinking` to `false`: the standard endpoint
  * otherwise drops earlier turns' `reasoning_content`. `CompletionOptions.reasoning` goes out as
  * `thinking.type` or `reasoning_effort`, whichever the GLM model accepts (see [[addReasoning]]).
+ * `ResponseFormat.JsonSchema` goes out as `json_object` with the schema in a system message (see [[addResponseFormat]]).
  */
 private[llm4s] object ZaiDialect extends OpenAICompatibleDialect:
   override val headers: Seq[(String, String)] = Seq("User-Agent" -> "llm4s-coding-assistant/1.0")
@@ -117,6 +119,52 @@ private[llm4s] object ZaiDialect extends OpenAICompatibleDialect:
       val text = parts.iterator.flatMap(_.objOpt).flatMap(_.get("text")).flatMap(_.strOpt).mkString
       Option.when(text.nonEmpty)(text)
     })
+
+  /**
+   * `ResponseFormat.JsonSchema` as Z.ai's structured-output guide documents it: `response_format` `json_object`, and
+   * the schema in a system message (#3066). Z.ai's chat-completion reference documents only `text` and `json_object`,
+   * and every GLM model tried answered a `json_schema` request in prose, or with JSON that does not fit, with HTTP 200.
+   * The instruction is appended to the conversation's first message when that is a system message, else sent as a new
+   * first message. Reported `Adjusted`: the schema is an instruction to the model, which nothing on Z.ai's side
+   * enforces. `ResponseFormat.Json` is sent as `json_object`, as standard.
+   */
+  override def addResponseFormat(body: ujson.Obj, model: ModelName, format: ResponseFormat): Seq[RequestAdjustment] =
+    format match {
+      case schema: ResponseFormat.JsonSchema =>
+        body("response_format") = ujson.Obj("type" -> "json_object")
+        addSystemInstruction(body, ZaiDialect.schemaInstruction(schema))
+        List(
+          RequestAdjustment.Adjusted(
+            RequestOption.ResponseFormat,
+            "JsonSchema",
+            "json_object, with the schema in a system message",
+            "Z.ai documents no json_schema response format; nothing enforces the schema"
+          )
+        )
+      case other => super.addResponseFormat(body, model, other)
+    }
+
+  /** Appends `instruction` to the first message when it is a system message, else adds one before the rest. */
+  private def addSystemInstruction(body: ujson.Obj, instruction: String): Unit = {
+    val messages = body.value.get("messages").flatMap(_.arrOpt).getOrElse(ujson.Arr().value)
+    val existing = messages.headOption
+      .flatMap(_.objOpt)
+      .filter(_.get("role").flatMap(_.strOpt).contains(systemRole))
+      .map(first => first.get("content").flatMap(decodeContent).getOrElse(""))
+    val system = existing match {
+      case Some(text) if text.nonEmpty => s"$text\n\n$instruction"
+      case _                           => instruction
+    }
+    val message = ujson.Obj("role" -> systemRole, "content" -> encodeContent(system))
+    body("messages") =
+      if (existing.isDefined) ujson.Arr.from(message +: messages.drop(1))
+      else ujson.Arr.from(message +: messages)
+  }
+
+  /** The system-message text that asks for a reply fitting `format`'s schema. */
+  private[provider] def schemaInstruction(format: ResponseFormat.JsonSchema): String =
+    "Respond with a single JSON object that conforms to this JSON Schema, and nothing else: no prose, no markdown " +
+      s"code fence.\n${format.schema.render()}"
 
   override def thinking(obj: ujson.Value): Option[String] =
     OpenAICompatibleDialect.firstString(obj, "reasoning_content").filter(_.nonEmpty)
