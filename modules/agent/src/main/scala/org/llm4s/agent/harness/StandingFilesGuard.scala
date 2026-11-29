@@ -22,7 +22,9 @@ import org.llm4s.error.ValidationError
  * command's output: changing a standing file needs a file tool, which asks first. The command's own outcome is kept -
  * a command that failed still failed, and a fatal one still ends the run, its restore logged - so a restore never
  * makes a failure a success. A listing refused for any reason but absence fails closed: files it could not see could
- * not be put back. The rollback is then checked by
+ * not be put back. A command that throws - interrupted on cancellation or a tool timeout, or failing any other way -
+ * has its changes compared and put back too, with the interrupt flag cleared meanwhile and set again after, before
+ * the throwable goes on; a restore that cannot complete is `Fatal` in its place. The rollback is then checked by
  * reading the files once more; a rollback that failed, or left them different, fails the run
  * ([[org.llm4s.agent.graph.tool.ToolOutcome.Fatal ToolOutcome.Fatal]]), since the next run would read them as its
  * instructions.
@@ -61,12 +63,39 @@ private[harness] object StandingFilesGuard:
                 s"so a change to them could not be put back: $reason"
             )
           case Right(before) =>
-            val outcome = tool.execute(args, context)
-            val changes = differences(backend, paths, sources, before, ctx)
-            changes match
-              case Right(diff) if diff.isEmpty => outcome
-              case found                       => rolledBack(backend, paths, sources, before, found, ctx, outcome)
+            // compared and put back however the command ended, with the thread's interrupt flag cleared meanwhile, so
+            // the backend's own I/O is not cut short by the interrupt that ended the command
+            def checked(outcome: ToolOutcome): ToolOutcome = uninterrupted {
+              differences(backend, paths, sources, before, ctx) match
+                case Right(diff) if diff.isEmpty => outcome
+                case found                       => rolledBack(backend, paths, sources, before, found, ctx, outcome)
+            }
+            // a command that throws - an interrupt on cancellation or a tool timeout, or any other throwable - has its
+            // changes put back before the throwable goes on; a restore that fails is Fatal in its place
+            val outcome =
+              try Right(tool.execute(args, context))
+              catch case thrown: Throwable if !thrown.isInstanceOf[VirtualMachineError] => Left(thrown)
+            outcome match
+              case Right(done) => checked(done)
+              case Left(thrown) =>
+                val ended = ToolOutcome.Fatal(
+                  org.llm4s.error.ProcessingError("execute", s"the command ended with ${thrown.getClass.getName}")
+                )
+                // the same outcome back is a restore that needed nothing or succeeded: the throwable goes on
+                val after = checked(ended)
+                if after eq ended then throw thrown else after
       }
+
+  /**
+   * `body` run with the current thread's interrupt flag cleared, and set again after, however `body` ends: an
+   * interrupted command's rollback is not itself interrupted, and the interrupt still reaches the caller.
+   */
+  private def uninterrupted[A](body: => A): A =
+    val interrupted = Thread.interrupted()
+    // scalafix:off DisableSyntax.NoKeywordFinally
+    try body
+    finally if interrupted then Thread.currentThread().interrupt()
+    // scalafix:on DisableSyntax.NoKeywordFinally
 
   /**
    * The paths of the standing files now there, by name: each instruction file its directory lists, and every file
