@@ -47,25 +47,33 @@ private[provider] object GeminiWire {
     // the paired calls of the latest model turn, by id: the calls its results answer
     var turnCalls         = Map.empty[String, String]
     val turnIdsSentWithId = mutable.Set.empty[String]
-    // the latest model turn's calls with no result in the run after it, in call order: answered at the next flush
-    var unanswered = Seq.empty[(String, String)]
-    // the run of tool results being collected into one user content: native results first, then text
-    val pendingResults = mutable.ArrayBuffer.empty[ujson.Value]
+    // the latest model turn's calls, in call order, and whether each is answered at the next flush when it has no
+    // result (false for a turn that ends the conversation)
+    var turnOrder        = Seq.empty[(String, String)]
+    var answerUnanswered = false
+    // the run of tool results being collected into one user content: the paired results by call id, then text
+    val pendingResults = mutable.Map.empty[String, ujson.Value]
     val pendingTexts   = mutable.ArrayBuffer.empty[ujson.Value]
 
+    // The responses go in the order of the turn's calls, whatever order the results came in: Gemini matches a
+    // response without an id to its call by name and position (#3220).
     def flushResults(): Unit = {
-      unanswered.foreach { (id, name) =>
-        logger.warn(s"Gemini: the call to $name has no result in the turn after it; sending an error response")
-        val response = ujson.Obj("name" -> name, "response" -> ujson.Obj("error" -> UnansweredCall))
-        if (turnIdsSentWithId.contains(id)) response("id") = id
-        pendingResults += ujson.Obj("functionResponse" -> response)
+      val responses = turnOrder.flatMap { (id, name) =>
+        pendingResults
+          .get(id)
+          .orElse(Option.when(answerUnanswered) {
+            logger.warn(s"Gemini: the call to $name has no result in the turn after it; sending an error response")
+            val response = ujson.Obj("name" -> name, "response" -> ujson.Obj("error" -> UnansweredCall))
+            if (turnIdsSentWithId.contains(id)) response("id") = id
+            ujson.Obj("functionResponse" -> response)
+          })
       }
-      unanswered = Seq.empty
-      if (pendingResults.nonEmpty || pendingTexts.nonEmpty) {
-        contents += ujson.Obj("role" -> "user", "parts" -> ujson.Arr.from(pendingResults ++ pendingTexts))
-        pendingResults.clear()
-        pendingTexts.clear()
+      turnOrder = Seq.empty
+      if (responses.nonEmpty || pendingTexts.nonEmpty) {
+        contents += ujson.Obj("role" -> "user", "parts" -> ujson.Arr.from(responses ++ pendingTexts))
       }
+      pendingResults.clear()
+      pendingTexts.clear()
     }
 
     indexed.zipWithIndex.foreach {
@@ -90,10 +98,8 @@ private[provider] object GeminiWire {
         // valid); every call goes back unchanged, so no signature Gemini wants preserved is lost
         val parts = GeminiThoughtSignatures.parts(provider, am)
         // a call with no result is answered at the next flush, unless nothing follows the turn (#3220)
-        unanswered =
-          if (indexed.drop(index + 1).forall(_.isInstanceOf[SystemMessage])) Seq.empty
-          else
-            am.toolCalls.filterNot(tc => pairing.callPaired(index, tc.id)).map(tc => tc.id.asString -> tc.name)
+        turnOrder = am.toolCalls.map(tc => tc.id.asString -> tc.name).distinctBy(_._1)
+        answerUnanswered = !indexed.drop(index + 1).forall(_.isInstanceOf[SystemMessage])
         // a functionCall part sent with Gemini's own id needs that id echoed on its functionResponse; an empty
         // id is "no id", as GeminiThoughtSignatures.parse and matchesCall read it
         parts.foreach { p =>
@@ -113,7 +119,7 @@ private[provider] object GeminiWire {
         val response = ujson.Obj("name" -> turnCalls(id), "response" -> ujson.Obj("result" -> tm.content))
         // a populated functionCall.id must come back on the matching functionResponse
         if (turnIdsSentWithId.contains(id)) response("id") = id
-        pendingResults += ujson.Obj("functionResponse" -> response)
+        pendingResults(id) = ujson.Obj("functionResponse" -> response)
 
       case (tm: ToolMessage, _) =>
         // no call of the turn before it to answer (pruned, or not straight before it): sent as text, as the

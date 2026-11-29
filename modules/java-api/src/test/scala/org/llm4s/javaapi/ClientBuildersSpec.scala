@@ -69,9 +69,10 @@ class ClientBuildersSpec extends AnyFlatSpec with Matchers {
     (anthropic.headers("x-api-key"), anthropic.body("model").str) shouldBe
       (("sk-ant-java", "claude-sonnet-4-20250514"))
 
-    // Gemini names the model in the path and takes the key as a query parameter
+    // Gemini names the model in the path and takes the key in a header, never the URL (#3134)
     gemini.path shouldBe "/v1beta/models/gemini-2.0-flash:generateContent"
-    gemini.query should include("key=gemini-java-key")
+    gemini.headers("x-goog-api-key") shouldBe "gemini-java-key"
+    (Option(gemini.query).getOrElse("") should not).include("key=")
 
     (ollama.path, ollama.body("model").str) shouldBe (("/api/chat", "llama3.2"))
 

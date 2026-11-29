@@ -79,6 +79,27 @@ class GeminiWireSpec extends AnyWordSpec with Matchers {
         }
     }
 
+    "send the responses in call order, real and synthetic alike (#3220)" in {
+      // two id-less calls to one function, only the second answered: Gemini matches by name and position
+      val answeredSecond = encode(
+        UserMessage("Check."),
+        AssistantMessage(None, Seq(call("a", "lookup"), call("b", "lookup"))),
+        ToolMessage("second", ToolCallId("b")),
+        UserMessage("?")
+      )
+      answeredSecond.contents(2)("parts").arr.map(_("functionResponse")("response")).toList shouldBe
+        List(ujson.Obj("error" -> GeminiWire.UnansweredCall), ujson.Obj("result" -> "second"))
+
+      // results that arrive out of order go back in call order
+      val reversed = encode(
+        UserMessage("Check."),
+        AssistantMessage(None, Seq(call("a", "lookup"), call("b", "fetch"))),
+        ToolMessage("two", ToolCallId("b")),
+        ToolMessage("one", ToolCallId("a"))
+      )
+      reversed.contents(2)("parts").arr.map(_("functionResponse")("name").str).toList shouldBe List("lookup", "fetch")
+    }
+
     "send no error response for a call that ends the conversation" in {
       val encoded = encode(UserMessage("Check."), AssistantMessage(None, Seq(call("a", "lookup"))))
       encoded.contents.map(_("role").str) shouldBe Vector("user", "model")
