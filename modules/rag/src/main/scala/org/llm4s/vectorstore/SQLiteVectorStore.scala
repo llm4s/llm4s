@@ -20,8 +20,8 @@ import scala.util.{ Try, Using }
  *
  * Features:
  * - File-based or in-memory storage
- * - FTS5 full-text search fallback
- * - ACID transactions
+ * - ACID transactions: every operation runs alone on the store's one connection, so a batch is never
+ *   interleaved with another thread's write (#3007)
  * - No external dependencies beyond SQLite
  *
  * Limitations:
@@ -60,13 +60,9 @@ final class SQLiteVectorStore private (
       stmt.execute("CREATE INDEX IF NOT EXISTS idx_vectors_dim ON vectors(embedding_dim)")
       stmt.execute("CREATE INDEX IF NOT EXISTS idx_vectors_created ON vectors(created_at)")
 
-      // FTS5 for text search (optional content column)
-      stmt.execute(
-        """CREATE VIRTUAL TABLE IF NOT EXISTS vectors_fts USING fts5(
-          |  id UNINDEXED,
-          |  content
-          |)""".stripMargin
-      )
+      // Earlier versions kept a copy of each record's content in an FTS5 table that no query read; deleting from it
+      // scanned the table once per record (#3007). `SQLiteKeywordIndex` is the keyword search.
+      stmt.execute("DROP TABLE IF EXISTS vectors_fts")
 
       // Schema version tracking
       stmt.execute(
@@ -85,7 +81,7 @@ final class SQLiteVectorStore private (
       }
     }
 
-  override def upsert(record: VectorRecord): Result[Unit] =
+  override def upsert(record: VectorRecord): Result[Unit] = locked {
     Try {
       val sql =
         """INSERT OR REPLACE INTO vectors
@@ -105,12 +101,10 @@ final class SQLiteVectorStore private (
         stmt.executeUpdate()
         ()
       }
-
-      // Update FTS index if content present
-      record.content.foreach(content => updateFtsIndex(record.id, content))
     }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to upsert: ${e.getMessage}"))
+  }
 
-  override def upsertBatch(records: Seq[VectorRecord]): Result[Unit] =
+  override def upsertBatch(records: Seq[VectorRecord]): Result[Unit] = locked {
     if (records.isEmpty) Right(())
     else {
       val result = withTransaction {
@@ -135,78 +129,68 @@ final class SQLiteVectorStore private (
           }
           stmt.executeBatch()
         }
-
-        // Update FTS index for records with content
-        records.foreach(record => record.content.foreach(content => updateFtsIndex(record.id, content)))
       }
-      result.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to upsert batch: ${e.getMessage}"))
+      result.left
+        .map(e => ProcessingError("sqlite-vector-store", s"Failed to upsert batch: ${e.getMessage}"))
+        .map(_ => ())
     }
+  }
 
   override def search(
     queryVector: Array[Float],
     topK: Int,
     filter: Option[MetadataFilter]
-  ): Result[Seq[ScoredRecord]] = {
-    // Fail-fast: Check dimension compatibility before loading vectors
-    // O(1) query using indexed column (idx_vectors_dim)
-    val storedDimOpt = Try {
-      Using.resource(connection.createStatement()) { stmt =>
-        Using.resource(stmt.executeQuery("SELECT embedding_dim FROM vectors LIMIT 1")) { rs =>
-          if (rs.next()) Some(rs.getInt(1))
-          else None
+  ): Result[Seq[ScoredRecord]] = locked {
+    // Only rows of the query's dimension are scored: a store may hold several, and a row of another dimension is no
+    // match at all (#3007). A query whose dimension no row has, in a store that holds rows, is refused.
+    val dim = queryVector.length
+    Try {
+      val (whereClause, params) = filter.map(filterToSql).getOrElse(("1=1", Seq.empty))
+      val sql                   = s"SELECT * FROM vectors WHERE embedding_dim = ? AND ($whereClause)"
+
+      Using.resource(connection.prepareStatement(sql)) { stmt =>
+        stmt.setInt(1, dim)
+        params.zipWithIndex.foreach { case (param, idx) =>
+          setParameter(stmt, idx + 2, param)
+        }
+
+        Using.resource(stmt.executeQuery()) { rs =>
+          val candidates = ArrayBuffer.empty[VectorRecord]
+          while (rs.next()) candidates += rowToRecord(rs)
+          candidates
+            .map(record =>
+              ScoredRecord(record, VectorScores.fromCosine(cosineSimilarity(queryVector, record.embedding)))
+            )
+            // ties in id order, so which of two equal scores survives the cut is not arbitrary
+            .sortBy(r => (-r.score, r.record.id))
+            .take(topK)
+            .toSeq
         }
       }
-    }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to check dimensions: ${e.getMessage}"))
-
-    storedDimOpt match {
-      case Left(error) => Left(error)
-      case Right(Some(storedDim)) if storedDim != queryVector.length =>
-        Left(
-          ProcessingError(
-            "sqlite-vector-store",
-            s"Dimension mismatch: query vector has ${queryVector.length} dimensions, but stored vectors have $storedDim dimensions"
-          )
-        )
-      case Right(_) =>
-        // Empty store or matching dimensions - proceed with search
-        Try {
-          val (whereClause, params) = filter.map(filterToSql).getOrElse(("1=1", Seq.empty))
-          val sql                   = s"SELECT * FROM vectors WHERE $whereClause"
-
-          Using.resource(connection.prepareStatement(sql)) { stmt =>
-            params.zipWithIndex.foreach { case (param, idx) =>
-              setParameter(stmt, idx + 1, param)
-            }
-
-            Using.resource(stmt.executeQuery()) { rs =>
-              val candidates = ArrayBuffer.empty[(VectorRecord, Array[Float])]
-
-              while (rs.next()) {
-                val record    = rowToRecord(rs)
-                val embedding = record.embedding
-                if (embedding.nonEmpty) {
-                  candidates += ((record, embedding))
-                }
-              }
-
-              // Calculate cosine similarities and return top-K
-              candidates
-                .map { case (record, embedding) =>
-                  val similarity = cosineSimilarity(queryVector, embedding)
-                  // Normalize to 0-1 range (cosine similarity is -1 to 1)
-                  val normalizedScore = (similarity + 1) / 2
-                  ScoredRecord(record, normalizedScore)
-                }
-                .sortBy(-_.score)
-                .take(topK)
-                .toSeq
-            }
-          }
-        }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Search failed: ${e.getMessage}"))
-    }
+    }.toEither.left
+      .map(e => ProcessingError("sqlite-vector-store", s"Search failed: ${e.getMessage}"))
+      .flatMap(results => if (results.nonEmpty) Right(results) else dimensionMismatch(dim).toLeft(results))
   }
 
-  override def get(id: String): Result[Option[VectorRecord]] =
+  /** The error for a query of `dim` dimensions in a store that holds rows, none of that dimension. */
+  private def dimensionMismatch(dim: Int): Option[ProcessingError] =
+    Try {
+      Using.resource(
+        connection.prepareStatement(
+          "SELECT embedding_dim FROM vectors WHERE NOT EXISTS (SELECT 1 FROM vectors WHERE embedding_dim = ?) LIMIT 1"
+        )
+      ) { stmt =>
+        stmt.setInt(1, dim)
+        Using.resource(stmt.executeQuery())(rs => Option.when(rs.next())(rs.getInt(1)))
+      }
+    }.toOption.flatten.map(stored =>
+      ProcessingError(
+        "sqlite-vector-store",
+        s"Dimension mismatch: query vector has $dim dimensions, but stored vectors have $stored dimensions"
+      )
+    )
+
+  override def get(id: String): Result[Option[VectorRecord]] = locked {
     Try {
       Using.resource(connection.prepareStatement("SELECT * FROM vectors WHERE id = ?")) { stmt =>
         stmt.setString(1, id)
@@ -216,134 +200,72 @@ final class SQLiteVectorStore private (
         }
       }
     }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to get: ${e.getMessage}"))
+  }
 
-  override def getBatch(ids: Seq[String]): Result[Seq[VectorRecord]] =
+  override def getBatch(ids: Seq[String]): Result[Seq[VectorRecord]] = locked {
     if (ids.isEmpty) Right(Seq.empty)
     else {
       Try {
-        val placeholders = ids.map(_ => "?").mkString(",")
-        val sql          = s"SELECT * FROM vectors WHERE id IN ($placeholders)"
+        // in chunks below SQLite's bound-variable limit (#3007)
+        ids.grouped(SQLiteVectorStore.MaxIdsPerStatement).toSeq.flatMap { chunk =>
+          val placeholders = chunk.map(_ => "?").mkString(",")
+          val sql          = s"SELECT * FROM vectors WHERE id IN ($placeholders)"
 
-        Using.resource(connection.prepareStatement(sql)) { stmt =>
-          ids.zipWithIndex.foreach { case (id, idx) =>
-            stmt.setString(idx + 1, id)
-          }
-          Using.resource(stmt.executeQuery()) { rs =>
-            val records = ArrayBuffer.empty[VectorRecord]
-            while (rs.next())
-              records += rowToRecord(rs)
-            records.toSeq
+          Using.resource(connection.prepareStatement(sql)) { stmt =>
+            chunk.zipWithIndex.foreach { case (id, idx) =>
+              stmt.setString(idx + 1, id)
+            }
+            Using.resource(stmt.executeQuery()) { rs =>
+              val records = ArrayBuffer.empty[VectorRecord]
+              while (rs.next())
+                records += rowToRecord(rs)
+              records.toSeq
+            }
           }
         }
       }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to get batch: ${e.getMessage}"))
     }
+  }
 
-  override def delete(id: String): Result[Unit] =
+  override def delete(id: String): Result[Unit] = locked {
     Try {
-      // Delete from FTS
-      Using.resource(connection.prepareStatement("DELETE FROM vectors_fts WHERE id = ?")) { stmt =>
-        stmt.setString(1, id)
-        stmt.executeUpdate()
-      }
-
-      // Delete from main table
       Using.resource(connection.prepareStatement("DELETE FROM vectors WHERE id = ?")) { stmt =>
         stmt.setString(1, id)
         stmt.executeUpdate()
         ()
       }
     }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to delete: ${e.getMessage}"))
+  }
 
-  override def deleteBatch(ids: Seq[String]): Result[Unit] =
+  override def deleteBatch(ids: Seq[String]): Result[Unit] = locked {
     if (ids.isEmpty) Right(())
-    else {
-      Try {
-        val placeholders = ids.map(_ => "?").mkString(",")
-
-        // Delete from FTS
-        Using.resource(connection.prepareStatement(s"DELETE FROM vectors_fts WHERE id IN ($placeholders)")) { stmt =>
-          ids.zipWithIndex.foreach { case (id, idx) =>
-            stmt.setString(idx + 1, id)
+    else
+      withTransaction {
+        // in chunks below SQLite's bound-variable limit, in one transaction (#3007)
+        ids.grouped(SQLiteVectorStore.MaxIdsPerStatement).foreach { chunk =>
+          val placeholders = chunk.map(_ => "?").mkString(",")
+          Using.resource(connection.prepareStatement(s"DELETE FROM vectors WHERE id IN ($placeholders)")) { stmt =>
+            chunk.zipWithIndex.foreach { case (id, idx) => stmt.setString(idx + 1, id) }
+            stmt.executeUpdate()
           }
-          stmt.executeUpdate()
         }
+      }.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to delete batch: ${e.getMessage}"))
+  }
 
-        // Delete from main table
-        Using.resource(connection.prepareStatement(s"DELETE FROM vectors WHERE id IN ($placeholders)")) { stmt =>
-          ids.zipWithIndex.foreach { case (id, idx) =>
-            stmt.setString(idx + 1, id)
-          }
-          stmt.executeUpdate()
-          ()
-        }
-      }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to delete batch: ${e.getMessage}"))
-    }
-
-  override def deleteByPrefix(prefix: String): Result[Long] =
+  override def deleteByPrefix(prefix: String): Result[Long] = locked {
     Try {
-      // First get IDs to delete
-      val ids = Using.resource(
-        connection.prepareStatement("SELECT id FROM vectors WHERE id GLOB ?")
-      ) { stmt =>
+      // one statement, however many ids match (#3007)
+      Using.resource(connection.prepareStatement("DELETE FROM vectors WHERE id GLOB ?")) { stmt =>
         stmt.setString(1, SqlLikePattern.globPrefix(prefix))
-        Using.resource(stmt.executeQuery()) { rs =>
-          val buffer = ArrayBuffer.empty[String]
-          while (rs.next())
-            buffer += rs.getString("id")
-          buffer.toSeq
-        }
-      }
-
-      if (ids.isEmpty) {
-        0L
-      } else {
-        val placeholders = ids.map(_ => "?").mkString(",")
-
-        // Delete from FTS
-        Using.resource(connection.prepareStatement(s"DELETE FROM vectors_fts WHERE id IN ($placeholders)")) { stmt =>
-          ids.zipWithIndex.foreach { case (id, idx) =>
-            stmt.setString(idx + 1, id)
-          }
-          stmt.executeUpdate()
-        }
-
-        // Delete from main table
-        Using.resource(connection.prepareStatement(s"DELETE FROM vectors WHERE id IN ($placeholders)")) { stmt =>
-          ids.zipWithIndex.foreach { case (id, idx) =>
-            stmt.setString(idx + 1, id)
-          }
-          stmt.executeUpdate().toLong
-        }
+        stmt.executeUpdate().toLong
       }
     }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to delete by prefix: ${e.getMessage}"))
+  }
 
-  override def deleteByFilter(filter: MetadataFilter): Result[Long] =
+  override def deleteByFilter(filter: MetadataFilter): Result[Long] = locked {
     Try {
       val (whereClause, params) = filterToSql(filter)
-
-      // First get IDs to delete from FTS
-      val ids = Using.resource(connection.prepareStatement(s"SELECT id FROM vectors WHERE $whereClause")) { stmt =>
-        params.zipWithIndex.foreach { case (param, idx) =>
-          setParameter(stmt, idx + 1, param)
-        }
-        Using.resource(stmt.executeQuery()) { rs =>
-          val buffer = ArrayBuffer.empty[String]
-          while (rs.next())
-            buffer += rs.getString("id")
-          buffer.toSeq
-        }
-      }
-
-      // Delete from FTS
-      ids.foreach { id =>
-        Using.resource(connection.prepareStatement("DELETE FROM vectors_fts WHERE id = ?")) { stmt =>
-          stmt.setString(1, id)
-          stmt.executeUpdate()
-        }
-      }
-
-      // Delete from main table
-      val deleteSql = s"DELETE FROM vectors WHERE $whereClause"
+      val deleteSql             = s"DELETE FROM vectors WHERE $whereClause"
       Using.resource(connection.prepareStatement(deleteSql)) { stmt =>
         params.zipWithIndex.foreach { case (param, idx) =>
           setParameter(stmt, idx + 1, param)
@@ -351,8 +273,9 @@ final class SQLiteVectorStore private (
         stmt.executeUpdate().toLong
       }
     }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to delete by filter: ${e.getMessage}"))
+  }
 
-  override def count(filter: Option[MetadataFilter]): Result[Long] =
+  override def count(filter: Option[MetadataFilter]): Result[Long] = locked {
     Try {
       val (whereClause, params) = filter.map(filterToSql).getOrElse(("1=1", Seq.empty))
       val sql                   = s"SELECT COUNT(*) FROM vectors WHERE $whereClause"
@@ -367,8 +290,9 @@ final class SQLiteVectorStore private (
         }
       }
     }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to count: ${e.getMessage}"))
+  }
 
-  override def list(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] =
+  override def list(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] = locked {
     Try {
       val (whereClause, params) = filter.map(filterToSql).getOrElse(("1=1", Seq.empty))
       val sql                   = s"SELECT * FROM vectors WHERE $whereClause ORDER BY created_at DESC LIMIT ? OFFSET ?"
@@ -388,17 +312,18 @@ final class SQLiteVectorStore private (
         }
       }
     }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to list: ${e.getMessage}"))
+  }
 
-  override def clear(): Result[Unit] =
+  override def clear(): Result[Unit] = locked {
     Try {
       Using.resource(connection.createStatement()) { stmt =>
         stmt.execute("DELETE FROM vectors")
-        stmt.execute("DELETE FROM vectors_fts")
         () // Return Unit explicitly
       }
     }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to clear: ${e.getMessage}"))
+  }
 
-  override def stats(): Result[VectorStoreStats] =
+  override def stats(): Result[VectorStoreStats] = locked {
     Try {
       Using.resource(connection.createStatement()) { stmt =>
         val total = Using.resource(stmt.executeQuery("SELECT COUNT(*) FROM vectors")) { rs =>
@@ -433,47 +358,36 @@ final class SQLiteVectorStore private (
         )
       }
     }.toEither.left.map(e => ProcessingError("sqlite-vector-store", s"Failed to get stats: ${e.getMessage}"))
+  }
 
-  override def close(): Unit =
+  override def close(): Unit = locked {
     if (!connection.isClosed) {
       connection.close()
     }
+  }
 
   // ============================================================
   // Helper Methods
   // ============================================================
 
+  /** Runs `block` alone on the store's one connection: operations from several threads never interleave (#3007). */
+  private def locked[A](block: => A): A = connection.synchronized(block)
+
   /**
-   * Execute a block within a transaction, committing on success or rolling back on failure.
-   * Uses Try for clean error handling.
+   * Runs `block` in one transaction, committing on success and rolling back on failure, and restores autocommit
+   * whatever happens (#3007). A failed commit is a failure, not an exception out of a `Result` API. The store's lock
+   * is held throughout, so no other operation joins the transaction.
    */
-  private def withTransaction[A](block: => A): Either[Throwable, A] = {
-    connection.setAutoCommit(false)
-    val result = Try(block).toEither
-    result match {
-      case Right(_) =>
-        connection.commit()
-        connection.setAutoCommit(true)
-      case Left(_) =>
-        connection.rollback()
-        connection.setAutoCommit(true)
-    }
-    result
-  }
-
-  private def updateFtsIndex(id: String, content: String): Unit = {
-    // Delete existing entry if any
-    Using.resource(connection.prepareStatement("DELETE FROM vectors_fts WHERE id = ?")) { stmt =>
-      stmt.setString(1, id)
-      stmt.executeUpdate()
-    }
-
-    // Insert new entry
-    Using.resource(connection.prepareStatement("INSERT INTO vectors_fts (id, content) VALUES (?, ?)")) { stmt =>
-      stmt.setString(1, id)
-      stmt.setString(2, content)
-      stmt.executeUpdate()
-    }
+  private def withTransaction[A](block: => A): Either[Throwable, A] = connection.synchronized {
+    val outcome = Try(connection.setAutoCommit(false))
+      .flatMap(_ => Try(block))
+      .flatMap(a => Try(connection.commit()).map(_ => a))
+      .recoverWith { case failure =>
+        Try(connection.rollback())
+        scala.util.Failure(failure)
+      }
+    Try(connection.setAutoCommit(true))
+    outcome.toEither
   }
 
   private def rowToRecord(rs: ResultSet): VectorRecord = {
@@ -543,7 +457,7 @@ final class SQLiteVectorStore private (
   }
 
   private def cosineSimilarity(a: Array[Float], b: Array[Float]): Double = {
-    if (a.length != b.length || a.isEmpty) return 0.0
+    if (a.length != b.length || a.isEmpty) return Double.NaN
 
     var dotProduct = 0.0
     var normA      = 0.0
@@ -558,7 +472,8 @@ final class SQLiteVectorStore private (
     }
 
     val denominator = math.sqrt(normA) * math.sqrt(normB)
-    if (denominator == 0.0) 0.0 else dotProduct / denominator
+    // a zero vector has no direction: NaN, which VectorScores scores 0, as pgvector's NaN distance is (#3006)
+    if (denominator == 0.0) Double.NaN else dotProduct / denominator
   }
 }
 
@@ -598,11 +513,19 @@ object SQLiteVectorStore {
       ProcessingError("sqlite-vector-store", s"Failed to create in-memory store: ${e.getMessage}")
     )
 
-  private def openOn(dbPath: String, connection: Connection): SQLiteVectorStore = {
-    connection.setAutoCommit(true)
-    Function.create(connection, OldMetadataJson, oldMetadataJson, 1, Function.FLAG_DETERMINISTIC)
-    new SQLiteVectorStore(dbPath, connection)
-  }
+  /** The store on `connection`, or the connection closed and the failure thrown: a leaked one keeps the file locked. */
+  private def openOn(dbPath: String, connection: Connection): SQLiteVectorStore =
+    Try {
+      connection.setAutoCommit(true)
+      Function.create(connection, OldMetadataJson, oldMetadataJson, 1, Function.FLAG_DETERMINISTIC)
+      new SQLiteVectorStore(dbPath, connection)
+    }.recoverWith { case failure =>
+      Try(connection.close())
+      scala.util.Failure(failure)
+    }.get
+
+  /** The most ids one `IN (...)` statement binds: below SQLite's limit on bound variables (999 before 3.32). */
+  private[vectorstore] val MaxIdsPerStatement: Int = 500
 
   // ============================================================
   // Serialization Helpers
