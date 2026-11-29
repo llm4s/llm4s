@@ -188,9 +188,10 @@ final case class DirectoryLoader(
   /** The id `file`, listed under the root, is indexed under: see the class's "Document ids". */
   private def idOf(file: Path): String =
     relativeIdPrefix match {
-      case None => FileLoader.idOf(file)
+      case None         => FileLoader.idOf(file)
       case Some(prefix) =>
-        val relative = path.toAbsolutePath.normalize.relativize(file.toAbsolutePath.normalize)
+        // `file` is listed under `path`, so the part below the root is its own names, with no `..` to resolve
+        val relative = path.relativize(file)
         prefix + relative.iterator().asScala.map(_.toString).mkString("/")
     }
 

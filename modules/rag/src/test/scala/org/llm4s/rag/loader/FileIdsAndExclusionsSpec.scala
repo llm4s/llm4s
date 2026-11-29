@@ -31,13 +31,25 @@ class FileIdsAndExclusionsSpec extends AnyFlatSpec with Matchers {
   private def ids(loader: DocumentLoader): List[String] = loader.load().toList.flatMap(_.toOption).map(_.id)
 
   "A file's document id" should "be its absolute, normalised path however the file was named" in
-    withTree("docs/a.md") { root =>
-      val expected = root.resolve("docs/a.md").toAbsolutePath.normalize.toString
-      ids(FileLoader(root.resolve("docs/./a.md"))) shouldBe List(expected)
-      ids(FileLoader(root.resolve("docs/../docs/a.md"))) shouldBe List(expected)
-      ids(DirectoryLoader(root.resolve("docs/."))) shouldBe List(expected)
-      ids(DirectoryLoader(root.resolve("./docs"))) shouldBe List(expected)
+    withTree("notes/a.md") { root =>
+      val expected = root.resolve("notes/a.md").toAbsolutePath.normalize.toString
+      ids(FileLoader(root.resolve("notes/./a.md"))) shouldBe List(expected)
+      ids(FileLoader(root.resolve("notes/../notes/a.md"))) shouldBe List(expected)
+      ids(DirectoryLoader(root.resolve("notes/."))) shouldBe List(expected)
+      ids(DirectoryLoader(root.resolve("./notes"))) shouldBe List(expected)
     }
+
+  it should "name the file actually read when `..` follows a symbolic link" in withTree("notes/a.md", "archive/a.md") {
+    root =>
+      val linked = scala.util.Try(Files.createSymbolicLink(root.resolve("notes/link"), root.resolve("archive/sub")))
+      Files.createDirectories(root.resolve("archive/sub"))
+      assume(linked.isSuccess, "symbolic links cannot be created here")
+      // notes/link/../a.md is archive/a.md on disk, not notes/a.md: its id must say so
+      val viaLink = FileLoader(root.resolve("notes/link/../a.md")).load().toList.flatMap(_.toOption)
+      viaLink.map(_.id) shouldBe List(root.resolve("archive/a.md").toRealPath().toString)
+      viaLink.map(_.content.trim) shouldBe List("The contents of archive/a.md.")
+      ids(FileLoader(root.resolve("notes/a.md"))) should not be viaLink.map(_.id)
+  }
 
   it should "be the same in the path metadata" in withTree("a.md") { root =>
     FileLoader(root.resolve("./a.md")).load().toList.flatMap(_.toOption).map(_.metadata("path")) shouldBe
@@ -45,9 +57,9 @@ class FileIdsAndExclusionsSpec extends AnyFlatSpec with Matchers {
   }
 
   "DirectoryLoader.withRelativeIds" should "index each file by its /-separated path below the root, after a prefix" in
-    withTree("a.md", "guide/b.md") { root =>
-      ids(DirectoryLoader(root).withRelativeIds()) shouldBe List("a.md", "guide/b.md")
-      ids(DirectoryLoader(root.resolve(".")).withRelativeIds("docs/")) shouldBe List("docs/a.md", "docs/guide/b.md")
+    withTree("a.md", "chapter/b.md") { root =>
+      ids(DirectoryLoader(root).withRelativeIds()) shouldBe List("a.md", "chapter/b.md")
+      ids(DirectoryLoader(root.resolve(".")).withRelativeIds("notes/")) shouldBe List("notes/a.md", "notes/chapter/b.md")
     }
 
   "DirectoryLoader's extensions" should "match ignoring case on both sides, with or without a dot" in

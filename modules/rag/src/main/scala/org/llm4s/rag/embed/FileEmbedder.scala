@@ -283,11 +283,11 @@ object FileEmbedder {
     }.toEither.left.map(e => EmbeddingError(None, s"Failed to read media file: ${e.getMessage}", ProviderId("encoder")))
 
   /**
-   * The id of a file's vectors: its absolute, normalised path, as `FileLoader` gives a document's id, so two files of
+   * The id of a file's vectors: its absolute path as `FileLoader` gives a document's id (a `..` resolved on disk), so two files of
    * the same name in different directories never collide (#3027). Vector ids are this followed by `#chunk_<i>` for
    * text, `#<modality>_<i>` for media, and nothing for a stub.
    */
-  private def idOf(file: File): String = file.toPath.toAbsolutePath.normalize.toString
+  private def idOf(file: File): String = org.llm4s.rag.loader.FileLoader.idOf(file.toPath)
 
   private def l2(v: Seq[Double]): Seq[Double] = {
     val n = math.sqrt(v.foldLeft(0.0)((s, x) => s + x * x))

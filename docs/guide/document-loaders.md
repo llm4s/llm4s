@@ -140,7 +140,8 @@ val readme = FileLoader("./README.md", Map("project" -> "llm4s"))
 ```
 
 The document's id is the file's absolute, normalised path: `docs/a.md`, `./docs/a.md` and
-`docs/../docs/a.md` are one document. Its version is the content hash plus the file's
+`docs/../docs/a.md` are one document. A `..` after a symbolic link is resolved through the link, as the read
+is: with `docs/link -> archive/sub`, `docs/link/../a.md` is `archive/a.md` and gets that file's id. Its version is the content hash plus the file's
 last-modified time, and its metadata holds `source` (the file name), `path`, `extension`,
 `lastModified` and `size`, merged over yours. A missing path or a directory gives a `Failure` with
 no `documentId`; a file that exists but cannot be extracted gives a `Failure` naming it.

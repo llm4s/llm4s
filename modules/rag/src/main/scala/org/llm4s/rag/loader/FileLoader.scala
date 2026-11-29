@@ -6,6 +6,7 @@ import org.llm4s.extract.TikaDocumentExtractor
 import java.io.File
 import scala.util.Try
 import java.nio.file.Path
+import scala.jdk.CollectionConverters.*
 
 /**
  * Load a single file as a document.
@@ -19,7 +20,8 @@ import java.nio.file.Path
  * Includes version information (content hash + file timestamp) for sync operations.
  *
  * The document's id is the file's absolute, normalised path (`/cwd/docs/a.md` for `docs/a.md`, `./docs/a.md` and
- * `docs/../docs/a.md` alike), so one file is one document however it was named (#3027). The `path` metadata is the
+ * `docs/../docs/a.md` alike), so one file is one document however it was named (#3027). A `..` after a symbolic link
+ * is resolved through the link, as the read is, so the id always names the file that is read. The `path` metadata is the
  * same. The file is read by its exact name: one ending in whitespace is not trimmed.
  *
  * @param path Path to the file
@@ -140,8 +142,27 @@ final case class FileLoader(
 
 object FileLoader {
 
-  /** The id a file is indexed under: its absolute, normalised path (#3027). */
-  private[loader] def idOf(path: Path): String = path.toAbsolutePath.normalize.toString
+  /**
+   * The id a file is indexed under (#3027): its absolute path with `.` removed and each `..` resolved as the file system
+   * resolves it. A `..` after a symbolic link climbs out of the link's target, not out of the link's directory:
+   * `docs/link/../a.md` with `docs/link -> archive/sub` is `archive/a.md`, so the link is replaced by its real path
+   * before the `..` applies. Every other `..` is lexical (`docs/../docs/a.md` is `docs/a.md`), and a path with no `..`
+   * keeps its links, so a tree reached through a linked root keeps the ids it is named by.
+   */
+  private[rag] def idOf(path: Path): String = {
+    val absolute = path.toAbsolutePath
+    val root     = Option(absolute.getRoot)
+    val resolved = absolute.iterator().asScala.foldLeft(root.getOrElse(absolute.getFileSystem.getPath(""))) {
+      case (prefix, name) if name.toString == "." => prefix
+      case (prefix, name) if name.toString == ".." =>
+        val real =
+          if (java.nio.file.Files.isSymbolicLink(prefix)) scala.util.Try(prefix.toRealPath()).getOrElse(prefix)
+          else prefix
+        Option(real.getParent).getOrElse(real)
+      case (prefix, name) => prefix.resolve(name.toString)
+    }
+    resolved.toString
+  }
 
   def apply(path: String): FileLoader =
     FileLoader(new File(path).toPath)

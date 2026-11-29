@@ -382,4 +382,24 @@ class FileEmbedderSpec extends AnyFunSuite with Matchers {
       ids(b) shouldBe Right(Seq(s"${b.toAbsolutePath.normalize}#chunk_0"))
     } finally Seq(a, b, a.getParent, b.getParent, root).foreach(p => Files.deleteIfExists(p))
   }
+
+  test("a path with `..` after a symbolic link is id'd as the file it reads (#3027)") {
+    val root = Files.createTempDirectory("embed-link-")
+    Files.createDirectories(root.resolve("docs"))
+    Files.createDirectories(root.resolve("archive/sub"))
+    Files.writeString(root.resolve("docs/a.txt"), "Docs file.")
+    Files.writeString(root.resolve("archive/a.txt"), "Archive file.")
+    val linked = scala.util.Try(Files.createSymbolicLink(root.resolve("docs/link"), root.resolve("archive/sub")))
+    try {
+      assume(linked.isSuccess, "symbolic links cannot be created here")
+      val config = FileEmbeddingConfig(textModel = testTextModel, localModels = testLocalModels)
+      FileEmbedder.encodeFromPath(root.resolve("docs/link/../a.txt"), mockClient, config).map(_.map(_.id)) shouldBe
+        Right(Seq(s"${root.resolve("archive/a.txt").toRealPath()}#chunk_0"))
+    } finally {
+      Seq("docs/link", "docs/a.txt", "archive/a.txt", "archive/sub", "archive", "docs").foreach(p =>
+        Files.deleteIfExists(root.resolve(p))
+      )
+      Files.deleteIfExists(root)
+    }
+  }
 }
