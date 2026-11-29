@@ -9,7 +9,7 @@ import org.llm4s.rag.loader.{ DirectoryLoader, DocumentLoader, DocumentRegistry,
 import org.llm4s.rag.permissions.SearchIndex
 import org.llm4s.trace.Tracing
 import org.llm4s.types.ProviderModelTypes.ProviderId
-import org.llm4s.vectorstore.{ FusionStrategy, LegFailurePolicy }
+import org.llm4s.vectorstore.{ FusionStrategy, KeywordIndex, LegFailurePolicy, VectorStore }
 import org.llm4s.rag.transform.QueryTransformer
 import org.llm4s.security.Secret
 
@@ -50,6 +50,9 @@ import org.llm4s.security.Secret
  *                          `queryWithPermissionsAndAnswer`, each of which can override them per
  *                          call): temperature, max tokens, reasoning and the rest. The default is
  *                          [[RAGConfig.DefaultCompletionOptions]], temperature 0.0.
+ * @param vectorStore       a vector store the caller built and owns, used instead of one built from the storage
+ *                          settings; see [[withVectorStore]]
+ * @param keywordIndex      a keyword index the caller built and owns; see [[withKeywordIndex]]
  */
 final case class RAGConfig(
   // Embedding settings
@@ -100,7 +103,10 @@ final case class RAGConfig(
   legFailurePolicy: LegFailurePolicy = LegFailurePolicy.Degrade,
   embeddingBatching: org.llm4s.rag.embed.EmbeddingBatching = org.llm4s.rag.embed.EmbeddingBatching.default,
   // How the retrieved chunks become the answer's prompt: deduplication, token budget, formatting (#3024)
-  answerContext: RAGAnswerContext = RAGAnswerContext.default
+  answerContext: RAGAnswerContext = RAGAnswerContext.default,
+  // Stores the caller built and owns: Qdrant, Elasticsearch, OpenSearch, Redis or any other (#3023)
+  vectorStore: Option[VectorStore] = None,
+  keywordIndex: Option[KeywordIndex] = None
 ) {
 
   /**
@@ -214,12 +220,45 @@ final case class RAGConfig(
 
   // ========== Storage Configuration ==========
 
+  /**
+   * Use a vector store the caller built - `QdrantVectorStore`, `ElasticsearchVectorStore`, `OpenSearchVectorStore`,
+   * `RedisVectorStore` or any other [[org.llm4s.vectorstore.VectorStore VectorStore]] - for the pipeline's ingestion,
+   * sync, search, reranking and answers (#3023). It replaces the SQLite or pgvector vector store this config named
+   * (`withSQLite`, `withPgVector`, `withPgHybrid`); a later one of those replaces it in turn.
+   *
+   * The keyword index is [[withKeywordIndex]]'s, else a SQLite index at `keywordIndexPath`, else one in memory.
+   *
+   * '''Ownership.''' The caller owns the store: `RAG.close()` does not close it, so close it yourself after the
+   * pipeline, and the same store can back several pipelines. A store the pipeline built from its settings is the
+   * pipeline's, and `RAG.close()` closes it. `RAG.clear()` and the deletes a sync makes do act on a supplied store.
+   */
+  def withVectorStore(store: VectorStore): RAGConfig =
+    copy(
+      vectorStore = Some(store),
+      vectorStorePath = None,
+      pgVectorConnectionString = None,
+      // the Postgres keyword index is built only beside a pgvector store over the same pool
+      pgKeywordTableName = None
+    )
+
+  /**
+   * Use a keyword index the caller built, such as a `PgKeywordIndex` or one over Elasticsearch, OpenSearch or
+   * Redis's full-text search, for the pipeline's keyword leg (#3023). It replaces the SQLite or Postgres keyword
+   * index this config named; the vector store is [[withVectorStore]]'s or the one the storage settings name.
+   *
+   * As with [[withVectorStore]], the caller owns the index: `RAG.close()` does not close it.
+   */
+  def withKeywordIndex(index: KeywordIndex): RAGConfig =
+    copy(keywordIndex = Some(index), keywordIndexPath = None, pgKeywordTableName = None)
+
   /** Use SQLite for persistent storage */
   def withSQLite(dbPath: String): RAGConfig =
     copy(
       vectorStorePath = Some(dbPath),
       keywordIndexPath = Some(dbPath.replace(".db", "-fts.db")),
-      pgVectorConnectionString = None
+      pgVectorConnectionString = None,
+      vectorStore = None,
+      keywordIndex = None
     )
 
   /**
@@ -260,12 +299,20 @@ final case class RAGConfig(
       pgVectorConnectionString = Some(connectionString),
       pgVectorUser = Some(user),
       pgVectorPassword = Some(password),
-      pgVectorTableName = Some(tableName)
+      pgVectorTableName = Some(tableName),
+      vectorStore = None
     )
 
   /** Use in-memory storage (default) */
   def inMemory: RAGConfig =
-    copy(vectorStorePath = None, keywordIndexPath = None, pgVectorConnectionString = None, pgKeywordTableName = None)
+    copy(
+      vectorStorePath = None,
+      keywordIndexPath = None,
+      pgVectorConnectionString = None,
+      pgKeywordTableName = None,
+      vectorStore = None,
+      keywordIndex = None
+    )
 
   /**
    * Use PostgreSQL for both vector AND keyword search (full hybrid).
@@ -297,7 +344,9 @@ final case class RAGConfig(
       pgVectorUser = Some(user),
       pgVectorPassword = Some(password),
       pgVectorTableName = Some(vectorTableName),
-      pgKeywordTableName = Some(keywordTableName)
+      pgKeywordTableName = Some(keywordTableName),
+      vectorStore = None,
+      keywordIndex = None
     )
 
   /**

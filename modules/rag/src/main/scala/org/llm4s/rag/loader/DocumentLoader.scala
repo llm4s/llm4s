@@ -40,7 +40,7 @@ import org.llm4s.error.LLMError
  * val combined = DirectoryLoader("./docs") ++ UrlLoader(urls)
  * }}}
  */
-trait DocumentLoader {
+trait DocumentLoader extends AutoCloseable {
 
   /**
    * Load documents from this source.
@@ -52,6 +52,30 @@ trait DocumentLoader {
    * @return Iterator of load results (successes and failures)
    */
   def load(): Iterator[LoadResult]
+
+  /**
+   * [[load]] for a sync, which already holds a version of some documents (#3027): `isCurrent(id, version)` is true
+   * when the document indexed as `id` is at `version`. A loader that can tell a document's version without reading
+   * it - an S3 object's ETag, from the listing - reports each one that is current as [[LoadResult.Unchanged]] and
+   * never reads it; every other document is loaded as [[load]] loads it.
+   *
+   * The default is [[load]]: a loader that must read a document to know its version (a file's content hash) loses
+   * nothing. `RAG.sync` and `RAG.syncAsync` call this; `ingest` and `refresh` call [[load]].
+   *
+   * A wrapper that rewrites documents (`DocumentLoaders.map`, `filter`, `take`) keeps the default, since it cannot
+   * apply itself to a document that is never read; `DocumentLoaders.combine` and `defer` pass this through.
+   *
+   * @param isCurrent whether the document indexed as `id` is already at `version`
+   */
+  def loadChanged(@scala.annotation.unused isCurrent: (String, DocumentVersion) => Boolean): Iterator[LoadResult] =
+    load()
+
+  /**
+   * Releases what this loader holds, such as an S3 client (#3027). The default does nothing. The caller that built
+   * the loader closes it, after its last `ingest` or `sync`: the RAG pipeline never closes a loader it is given,
+   * including one passed to `RAGConfig.withDocuments`.
+   */
+  override def close(): Unit = ()
 
   /**
    * Estimated number of documents (if known).
@@ -152,6 +176,22 @@ object LoadResult {
   }
 
   /**
+   * A document a sync already holds at its current version, which [[DocumentLoader.loadChanged]] did not read
+   * (#3027). `RAG.sync` counts it unchanged and keeps it: it is listed, so not deleted. [[DocumentLoader.load]] never
+   * produces it. It counts as skipped (`isSkipped`).
+   *
+   * @param source Identifier for the document's source (path, key, URL)
+   * @param documentId The id the document is indexed under
+   */
+  final case class Unchanged(
+    source: String,
+    documentId: String
+  ) extends LoadResult {
+    def isSuccess: Boolean          = false
+    override def isSkipped: Boolean = true
+  }
+
+  /**
    * Document was intentionally skipped.
    *
    * @param source Identifier for the skipped source
@@ -226,7 +266,7 @@ object LoadStats {
       case LoadResult.ListingFailure(source, error) =>
         failed += 1
         errors += ((source, error))
-      case LoadResult.Skipped(_, _) =>
+      case LoadResult.Skipped(_, _) | LoadResult.Unchanged(_, _) =>
         skipped += 1
     }
 

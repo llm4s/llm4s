@@ -512,6 +512,44 @@ deployments. `deleteByPrefix` and `clear()` scan the keyspace. Without `tls` the
 text: keep that to a trusted network. `RedisVectorStoreSpec` and `ValkeyVectorStoreSpec` in `modules/it` (`@Docker`
 tier, `REDIS_TEST_URL` and `VALKEY_TEST_URL`) run every operation against real servers.
 
+### Any store in the RAG pipeline
+
+`RAGConfig` builds a pgvector, SQLite or in-memory store from its own settings. Any other `VectorStore` - Qdrant,
+Elasticsearch, OpenSearch, Redis, or one of your own - backs the whole pipeline (ingestion, `sync`, re-ingest,
+search, reranking, answers and tracing) through `withVectorStore`; `withKeywordIndex` does the same for the keyword
+leg:
+
+```scala
+import org.llm4s.rag.{ RAG, RAGConfig }
+import org.llm4s.types.Result
+import org.llm4s.vectorstore.{ KeywordIndex, VectorStoreFactory }
+
+def qdrantPipeline(build: RAGConfig => Result[RAG]): Result[Unit] =
+  for {
+    store    <- VectorStoreFactory.qdrant()     // the caller's: RAG.close() leaves it open
+    keywords <- KeywordIndex.inMemory()
+    rag      <- build(RAG.builder().withVectorStore(store).withKeywordIndex(keywords))
+    _        <- rag.ingestText("Qdrant keeps the vectors.", "doc-1")
+    _         = rag.close()                     // closes what the pipeline built
+    _         = store.close()                   // the stores are yours to close
+    _         = keywords.close()
+  } yield ()
+```
+
+- **Ownership.** A store you pass is yours: `RAG.close()` does not close it, so the same store can back several
+  pipelines, and you close it after the last. A store the pipeline built from its settings is the pipeline's, and
+  `RAG.close()` closes it. `RAG.clear()` and the deletes a sync makes act on your store like any other.
+- **The other leg.** With only `withVectorStore`, the keyword index is a SQLite one at `keywordIndexPath`, else in
+  memory; with only `withKeywordIndex`, the vector store is the pgvector, SQLite or in-memory one the settings name.
+- **Precedence.** `withVectorStore` replaces `withSQLite`, `withPgVector` and `withPgHybrid`, and each of those, set
+  later, replaces it; `withPgHybrid`'s Postgres keyword index is built only beside its own pgvector store, so to use
+  `PgKeywordIndex` with another vector store, pass it to `withKeywordIndex`.
+
+Replacing a re-ingested document's chunks needs `get`, `getBatch`, `count` with a filter and `deleteBatch` to behave
+as `VectorStoreContract` specifies; every store above passes it, and `RAGOverQdrantSpec`, `RAGOverElasticsearchSpec`,
+`RAGOverOpenSearchSpec` and `RAGOverRedisSpec` in `modules/it` (`@Docker` tier) run the pipeline over each. Valkey's
+`valkey-search` answers no filtered `count`, so the pipeline's counts and re-ingest do not work on it.
+
 ---
 
 ## Core Concepts

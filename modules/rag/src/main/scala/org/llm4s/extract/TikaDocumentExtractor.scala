@@ -107,8 +107,13 @@ object TikaDocumentExtractor extends DocumentExtractor {
         Left(ProcessingError("document-extraction", s"Failed to read input stream: ${ex.getMessage}", Some(ex)))
     }
 
-  override def extractFromPath(path: String): Result[ExtractedDocument] = {
-    val file = normalizePath(path)
+  override def extractFromPath(path: String): Result[ExtractedDocument] = extractFromFile(normalizePath(path))
+
+  /**
+   * [[extractFromPath]] for a file named exactly, with no trimming or unquoting: what the loaders and `FileEmbedder`
+   * read, since a file name may end in whitespace (#3027).
+   */
+  private[llm4s] def extractFromFile(file: File): Result[ExtractedDocument] =
     if (!file.exists() || !file.isFile)
       Left(
         ProcessingError(
@@ -133,7 +138,6 @@ object TikaDocumentExtractor extends DocumentExtractor {
             ProcessingError("document-extraction", s"Failed to read '${file.getPath}': ${ex.getMessage}", Some(ex))
           )
       }
-  }
 
   override def detectMimeType(content: Array[Byte], filename: String): String =
     tika.detect(content, filename)

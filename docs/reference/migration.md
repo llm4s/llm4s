@@ -926,6 +926,23 @@ changes, so answers change:
 
 Scores from earlier releases, including `docs/reference/rag-benchmark-results.md`, are not comparable with new ones.
 
+## Loaders: sync skips unchanged objects, file ids are normalised, and hidden directories are skipped (#3027, #3023)
+
+`llm4s-rag` is Beta. Loading and the pipeline's stores change:
+
+| Before (1.0.0) | After |
+|---|---|
+| A `FileLoader` or `DirectoryLoader` id was the path as written made absolute: `DirectoryLoader("./docs")` indexed `/cwd/./docs/a.md`, `FileLoader("docs/a.md")` `/cwd/docs/a.md` | The id (and the `path` metadata) is the absolute, *normalised* path. A loader built from a path holding `.` or `..` gives new ids: its next `sync` indexes every document under the new id and deletes the old one, re-embedding them once. `withRelativeIds(prefix)` gives root-relative ids that stay the same from any checkout |
+| `FileEmbedder` vector ids were `<file name>#chunk_<i>`, so `a/x.txt` and `b/x.txt` collided | They start with the file's absolute, normalised path: `/data/a/x.txt#chunk_0` (media `#image_0`, a stub the path alone). Vectors stored under the old ids are not replaced: delete and re-embed them |
+| `DirectoryLoader` read hidden entries (`.git`, `.env`) and dependency trees (`node_modules`, `target`) | They are skipped by default. `withHidden(true)` and `withExcludedDirectories(Set.empty)` read them again |
+| `DirectoryLoader` and `S3DocumentSource` matched `extensions` case-sensitively on the given side (`Set("PDF")` matched nothing); a file name ending in whitespace was "not found" | Matched ignoring case, with or without a dot; the file is read by its exact name |
+| `DirectoryLoader` had six fields | Nine: `includeHidden`, `excludedDirectories` and `relativeIdPrefix` are appended. A positional pattern takes three more `_` (`Llm4sMigrateFrom_1_0` adds them); `RAGConfig`'s takes two more, for `vectorStore` and `keywordIndex` |
+| `RAG.sync` read and extracted every S3 object, then compared versions | It calls `DocumentLoader.loadChanged`: an object listed at its indexed ETag is `LoadResult.Unchanged` and not downloaded. `LoadResult` gains that case: an exhaustive `match` on it needs one more `case` (`load()` never produces it) |
+| `DocumentLoader` had no `close`; `S3DocumentSource`'s client was never closed, and each copy built another | `DocumentLoader` extends `AutoCloseable` with a no-op `close()`; `SourceBackedLoader` closes an `AutoCloseable` source, and `S3DocumentSource.close()` closes its client, which `withPrefix`, `withExtensions` and `withMetadata` copies share. A loader subclass that already declares a `close()` of another type no longer compiles. The pipeline never closes a loader |
+| `Document.ensureVersion` threw on a `lastModified` that is not a number, such as `WebCrawlerLoader`'s HTTP date | An HTTP date is read; anything else is ignored |
+| `UrlLoader.retryCount` was never read | A connection or read failure, or a 429, 500, 502, 503 or 504, is retried up to `retryCount` (2) more times, with a 250 ms delay doubling to 4 s. `withRetries(0)` keeps one attempt. The Scaladoc no longer claims ETag-based fetching: every load downloads each URL |
+| A Qdrant, Elasticsearch, OpenSearch or Redis store could not back `RAG` | `RAGConfig.withVectorStore` and `withKeywordIndex` take any store. The caller owns it: `RAG.close()` closes only the stores the pipeline built ([Vector Store](../guide/vector-store#any-store-in-the-rag-pipeline)) |
+
 ## `SemanticMemoryMiddleware` bounds only what it wrote, and tenants never share storage (#3032, #3034)
 
 `llm4s-agent-memory` is Experimental, `llm4s-memory` and `llm4s-memory-postgres` Beta. `MemoryStore` gains

@@ -367,4 +367,43 @@ class FileEmbedderSpec extends AnyFunSuite with Matchers {
       result.left.toOption.get.message should include("exceeds maximum size")
     }
   }
+
+  test("two files of the same name in different directories get different vector ids (#3027)") {
+    val root = Files.createTempDirectory("embed-ids-")
+    val a    = Files.createDirectories(root.resolve("a")).resolve("same.txt")
+    val b    = Files.createDirectories(root.resolve("b")).resolve("same.txt")
+    try {
+      Files.writeString(a, "First file.")
+      Files.writeString(b, "Second file.")
+      val config = FileEmbeddingConfig(textModel = testTextModel, localModels = testLocalModels)
+      def ids(p: java.nio.file.Path) =
+        FileEmbedder.encodeFromPath(root.resolve("a/../" + root.relativize(p)), mockClient, config).map(_.map(_.id))
+      ids(a) shouldBe Right(Seq(s"${a.toAbsolutePath.normalize}#chunk_0"))
+      ids(b) shouldBe Right(Seq(s"${b.toAbsolutePath.normalize}#chunk_0"))
+    } finally Seq(a, b, a.getParent, b.getParent, root).foreach(p => Files.deleteIfExists(p))
+  }
+
+  test("a path with `..` after a symbolic link is id'd as the file it reads (#3027)") {
+    val root = Files.createTempDirectory("embed-link-")
+    Files.createDirectories(root.resolve("docs"))
+    Files.createDirectories(root.resolve("archive/sub"))
+    Files.writeString(root.resolve("docs/a.txt"), "Docs file.")
+    Files.writeString(root.resolve("archive/a.txt"), "Archive file.")
+    val linked = scala.util.Try(Files.createSymbolicLink(root.resolve("docs/link"), root.resolve("archive/sub")))
+    try {
+      assume(linked.isSuccess, "symbolic links cannot be created here")
+      val config = FileEmbeddingConfig(textModel = testTextModel, localModels = testLocalModels)
+      // POSIX follows the link before `..` (archive/a.txt); Windows collapses `..` first (docs/a.txt)
+      val read = if (System.getProperty("os.name", "").toLowerCase.contains("win")) "docs/a.txt" else "archive/a.txt"
+      val ids  = FileEmbedder.encodeFromPath(root.resolve("docs/link/../a.txt"), mockClient, config).map(_.map(_.id))
+      ids.map(_.map(id => java.nio.file.Path.of(id.stripSuffix("#chunk_0")).toRealPath())) shouldBe
+        Right(Seq(root.resolve(read).toRealPath()))
+      ids.map(_.map(_.endsWith("#chunk_0"))) shouldBe Right(Seq(true))
+    } finally {
+      Seq("docs/link", "docs/a.txt", "archive/a.txt", "archive/sub", "archive", "docs").foreach(p =>
+        Files.deleteIfExists(root.resolve(p))
+      )
+      Files.deleteIfExists(root)
+    }
+  }
 }

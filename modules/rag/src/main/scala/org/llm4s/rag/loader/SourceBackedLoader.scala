@@ -16,6 +16,12 @@ import org.llm4s.extract.{ TikaDocumentExtractor, DocumentExtractor, DocumentFor
  * 3. Extracts text using DocumentExtractor
  * 4. Creates Document objects with appropriate metadata and hints
  *
+ * In a sync (`loadChanged`), a document whose version is known before it is read - the listing's ETag, or a
+ * [[SyncableSource]]'s `getVersionInfo` - and is the version the sync already holds is not read at all, and is
+ * reported as [[LoadResult.Unchanged]] (#3027): a sync of 50,000 S3 objects of which three changed reads three.
+ *
+ * Closing the loader closes its source when the source is `AutoCloseable` (an `S3DocumentSource` and its client).
+ *
  * Usage:
  * {{{
  * // From S3
@@ -50,7 +56,38 @@ final case class SourceBackedLoader(
       }
     }
 
-  private def loadDocument(ref: DocumentRef): Iterator[LoadResult] =
+  override def loadChanged(isCurrent: (String, DocumentVersion) => Boolean): Iterator[LoadResult] =
+    source.listDocuments().flatMap {
+      case Right(ref) =>
+        knownVersion(ref) match {
+          case Some(version) if isCurrent(ref.id, version) => Iterator(LoadResult.Unchanged(ref.path, ref.id))
+          // the version read before the content is the one the document is registered at, so the next sync compares
+          // like with like
+          case known => loadDocument(ref, known)
+        }
+      case Left(err) => Iterator(LoadResult.listingFailure(source.description, err))
+    }
+
+  /**
+   * The document's version without reading it: a [[SyncableSource]]'s `getVersionInfo`, else the listing's ETag. A
+   * `getVersionInfo` that fails is not a failure of the document: it is read, and its version taken from that.
+   */
+  private def knownVersion(ref: DocumentRef): Option[DocumentVersion] =
+    source match {
+      case syncable: SyncableSource => syncable.getVersionInfo(ref).toOption.orElse(ref.toVersion)
+      case _                        => ref.toVersion
+    }
+
+  /** Closes the source when it is `AutoCloseable`, such as an `S3DocumentSource`'s client. */
+  override def close(): Unit =
+    source match {
+      case closeable: AutoCloseable => closeable.close()
+      case _                        => ()
+    }
+
+  private def loadDocument(ref: DocumentRef): Iterator[LoadResult] = loadDocument(ref, None)
+
+  private def loadDocument(ref: DocumentRef, knownVersion: Option[DocumentVersion]): Iterator[LoadResult] =
     source.readDocument(ref) match {
       case Right(raw) =>
         extractor.extract(raw.content, ref.filename) match {
@@ -59,7 +96,7 @@ final case class SourceBackedLoader(
               .map(detectedHints => defaultHints.map(_.merge(detectedHints)).getOrElse(detectedHints))
               .orElse(defaultHints)
 
-            val version = ref.toVersion.orElse {
+            val version = knownVersion.orElse(ref.toVersion).orElse {
               // If no ETag available, compute hash from content
               Some(DocumentVersion.fromContent(extracted.text, ref.lastModified))
             }

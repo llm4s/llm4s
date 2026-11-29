@@ -13,6 +13,12 @@ object DocumentLoaders {
   def combine(loaders: Seq[DocumentLoader]): DocumentLoader = new DocumentLoader {
     def load(): Iterator[LoadResult] = loaders.iterator.flatMap(_.load())
 
+    override def loadChanged(isCurrent: (String, DocumentVersion) => Boolean): Iterator[LoadResult] =
+      loaders.iterator.flatMap(_.loadChanged(isCurrent))
+
+    /** Closes every loader, each even when one before it throws; the first failure is rethrown. */
+    override def close(): Unit = closeAll(loaders)
+
     override def estimatedCount: Option[Int] = {
       val counts = loaders.flatMap(_.estimatedCount)
       if (counts.size == loaders.size) Some(counts.sum) else None
@@ -34,6 +40,8 @@ object DocumentLoaders {
       override def estimatedCount: Option[Int] = loader.estimatedCount
 
       def description: String = s"Mapped(${loader.description})"
+
+      override def close(): Unit = loader.close()
     }
 
   /**
@@ -47,6 +55,8 @@ object DocumentLoaders {
       }
 
       def description: String = s"Filtered(${loader.description})"
+
+      override def close(): Unit = loader.close()
     }
 
   /**
@@ -68,6 +78,8 @@ object DocumentLoaders {
       }
 
       def description: String = s"SuccessesOnly(${loader.description})"
+
+      override def close(): Unit = loader.close()
     }
 
   /**
@@ -102,10 +114,17 @@ object DocumentLoaders {
    * Create a loader that loads documents lazily.
    */
   def defer(loader: => DocumentLoader): DocumentLoader = new DocumentLoader {
-    private lazy val underlying              = loader
+    @volatile private var built              = false
+    private lazy val underlying              = { built = true; loader }
     def load(): Iterator[LoadResult]         = underlying.load()
     override def estimatedCount: Option[Int] = underlying.estimatedCount
     def description: String                  = s"Deferred"
+
+    override def loadChanged(isCurrent: (String, DocumentVersion) => Boolean): Iterator[LoadResult] =
+      underlying.loadChanged(isCurrent)
+
+    /** Closes the loader if it was ever built; never builds one only to close it. */
+    override def close(): Unit = if (built) underlying.close()
   }
 
   /**
@@ -128,6 +147,7 @@ object DocumentLoaders {
       def load(): Iterator[LoadResult]         = loader.load().take(n)
       override def estimatedCount: Option[Int] = loader.estimatedCount.map(c => math.min(c, n))
       def description: String                  = s"Take($n, ${loader.description})"
+      override def close(): Unit               = loader.close()
     }
 
   /**
@@ -150,5 +170,15 @@ object DocumentLoaders {
           .flatMap(_._2)
       override def estimatedCount: Option[Int] = loader.estimatedCount.map(c => math.max(0, c - n))
       def description: String                  = s"Drop($n, ${loader.description})"
+      override def close(): Unit               = loader.close()
     }
+
+  /** Closes each of `closeables`, each even when one before it throws; the first failure is rethrown, others added. */
+  private[loader] def closeAll(closeables: Seq[AutoCloseable]): Unit = {
+    val failures = closeables.flatMap(c => scala.util.Try(c.close()).failed.toOption)
+    failures.headOption.foreach { first =>
+      failures.tail.foreach(first.addSuppressed)
+      throw first
+    }
+  }
 }

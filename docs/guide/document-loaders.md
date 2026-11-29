@@ -84,6 +84,7 @@ A loaded document is a `Document`:
 | `LoadResult.Failure(source, error, recoverable, documentId)` | One document could not be read: a missing file, a failed extraction, an HTTP error. |
 | `LoadResult.Skipped(source, reason)` | The loader chose not to load it: blocked by robots.txt, a content type the crawler does not accept, a page with no text. |
 | `LoadResult.ListingFailure(source, error)` | The loader could not enumerate its documents, or all of them: a directory that does not exist or cannot be listed, an S3 listing with no credentials or a missing bucket. |
+| `LoadResult.Unchanged(source, documentId)` | Only in a sync (`loadChanged`): the document is already indexed at the version the listing gives, so it was not read. `sync` counts it unchanged. |
 
 **Why a failure names its document.** `source` is a path or a URL, not necessarily the `id` the
 document is indexed under, so a `Failure` can also carry `documentId`. `sync` uses it to tell
@@ -138,7 +139,10 @@ import org.llm4s.rag.loader.FileLoader
 val readme = FileLoader("./README.md", Map("project" -> "llm4s"))
 ```
 
-The document's id is the file's absolute path, its version is the content hash plus the file's
+The document's id is the file's absolute, normalised path: `docs/a.md`, `./docs/a.md` and
+`docs/../docs/a.md` are one document. A `..` after a symbolic link is resolved through the link, as the read
+is: with `docs/link -> archive/sub`, `docs/link/../a.md` is `archive/a.md` and gets that file's id. Windows
+collapses `..` before it follows a link, so there the same path reads, and is indexed as, `docs/a.md`. Its version is the content hash plus the file's
 last-modified time, and its metadata holds `source` (the file name), `path`, `extension`,
 `lastModified` and `size`, merged over yours. A missing path or a directory gives a `Failure` with
 no `documentId`; a file that exists but cannot be extracted gives a `Failure` naming it.
@@ -201,6 +205,23 @@ val markdownOnly = DirectoryLoader.markdown("./docs")
 | `maxDepth` | `10` (`0` is the directory itself only) |
 | `metadata` | empty; each document also gets `directory` (the directory's name) |
 | `confineToRoot` | `true`: a symbolic link whose real path is outside the directory is skipped (`withConfineToRoot(false)` follows it) |
+| `includeHidden` | `false`: a file or directory whose name starts with `.` (`.git`, `.env`, `.venv`) is skipped (`withHidden(true)` reads it) |
+| `excludedDirectories` | `DirectoryLoader.defaultExcludedDirectories`: `node_modules`, `target`, `__pycache__`, `bower_components`, at any depth below the root (`withExcludedDirectories`, `withExcludedDirectory`) |
+| `relativeIdPrefix` | `None`: ids are absolute paths. `withRelativeIds(prefix)` makes each id `prefix` plus the `/`-separated path below the root |
+
+Extensions are matched ignoring case, with or without a leading dot: `withExtensions(Set("PDF"))` reads
+`report.pdf`. A file is read by its exact name, so one ending in whitespace is read too. The root is always read,
+whatever its name.
+
+**Ids that survive a move.** An absolute-path id changes when the tree is synced from another checkout or machine,
+and a sync then re-indexes every document under its new id and deletes the old ones. For a tree synced from more
+than one place, use root-relative ids, with a prefix that keeps two trees in one index apart:
+
+```scala
+import org.llm4s.rag.loader.DirectoryLoader
+
+val handbook = DirectoryLoader("./docs").withRelativeIds("handbook/") // handbook/guide/intro.md
+```
 
 `DirectoryLoader.markdown`, `.code`, `.text`, `.pdf` and `.docx` preset the extensions. A
 directory that does not exist, or a path that is not a directory, is a `ListingFailure`. So is a directory under it
@@ -234,11 +255,12 @@ val privateDocs = UrlLoader.withAuth(Seq("https://docs.example.com/internal.md")
 | `headers` | none; `User-Agent` is `LLM4S-RAG/1.0` unless you set it (`UrlLoader.withUserAgent`) |
 | `timeout` | 30 seconds, for connecting and for reading |
 | `metadata` | empty; each document also gets `source`, `url`, `content_type`, and `etag` / `lastModified` when the server sends them |
-| `retryCount` | `2`; stored on the loader (`withRetries`), but `load()` does not currently retry - a failed URL is a `Failure` for that run |
+| `retryCount` | `2` (`withRetries`): a request whose connection or read failed, or that was answered 429, 500, 502, 503 or 504, is tried again up to this many more times, after 250 ms, 500 ms, ... up to 4 s. A refused URL, an unfollowable redirect or any other status is not retried |
 | `urlPolicy` | `UrlPolicy.default`: public addresses only; see [SSRF protection](#ssrf-protection) (`withUrlPolicy`) |
 
 The document's id is the URL. Its version is the content hash with the response's `ETag` and
-`Last-Modified`, when present. Up to 5 redirects are followed, each checked as described in
+`Last-Modified`, when present. Every load fetches each URL in full, a sync's included: no conditional request is
+sent, so `sync` saves re-embedding an unchanged page, not downloading it. Up to 5 redirects are followed, each checked as described in
 [SSRF protection](#ssrf-protection); any status other than 200 after redirects is a `Failure`.
 `toString` masks credential-named headers such as `Authorization`, so a loader can be logged.
 
@@ -335,7 +357,29 @@ import org.llm4s.rag.loader.s3.S3Loader
 val minio = SourceBackedLoader(S3Loader.source("my-bucket", "docs/").withEndpoint("http://minio:9000"))
 ```
 
-Each document's version carries the object's ETag alongside its content hash.
+Each document's version is the object's ETag, from the listing. `extensions` are matched ignoring case, and an
+empty set reads every object.
+
+**Sync reads only what changed.** `rag.sync(loader)` asks the loader for each object's version before reading it
+(`DocumentLoader.loadChanged`): an object listed with the ETag it was indexed at is reported `Unchanged` and never
+downloaded, so a nightly sync of 50,000 objects of which three changed reads three. A source without ETags in its
+listing that implements `SyncableSource.getVersionInfo` (an S3 `HEAD`) is checked the same way. `ingest` and
+`refresh` read every object.
+
+**Close the loader.** The S3 loader holds an `S3Client`, built on first use. Close the loader (or the
+`S3DocumentSource`) when you are done with it; `RAG` never closes a loader it is given. `withPrefix`,
+`withExtensions` and `withMetadata` copies of a source share its client.
+
+```scala
+import org.llm4s.rag.RAG
+import org.llm4s.rag.loader.SyncStats
+import org.llm4s.rag.loader.s3.S3Loader
+import org.llm4s.types.Result
+import scala.util.Using
+
+def nightly(rag: RAG): Result[SyncStats] =
+  Using.resource(S3Loader("my-bucket", prefix = "docs/"))(loader => rag.sync(loader, "s3://my-bucket/docs/"))
+```
 
 ---
 
