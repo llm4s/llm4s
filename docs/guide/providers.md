@@ -646,7 +646,9 @@ load, and a section that sets `organization` and no `location` fails, naming the
 ## Provider-specific keys
 
 Every named section shares the built-in fields - `provider`, `model`, `baseUrl`, `apiKey` and
-`headers` - and a provider may declare keys of its own. Its section of this guide lists them:
+`headers` - and a provider may declare keys of its own. `headers` are sent by the
+openai-compatible providers, Anthropic and Perplexity; the other providers, Gemini and Vertex AI
+among them, ignore the key. Each provider's section of this guide lists its own keys:
 
 | Provider | Its own keys |
 |---|---|

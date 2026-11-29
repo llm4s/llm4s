@@ -16,6 +16,7 @@ import com.anthropic.core.http.ProxyAuthenticator
 import com.anthropic.models.messages.{
   Base64ImageSource,
   Base64PdfSource,
+  ContentBlock,
   ContentBlockParam,
   DocumentBlockParam,
   ImageBlockParam,
@@ -312,10 +313,11 @@ final class AnthropicClient private[provider] (
         val requestBody = serializeRequestBody(messageParams)
 
         val messageService = client.messages()
-        // Make API call
-        val attempt = Try(
-          requestOptions.fold(messageService.create(messageParams))(messageService.create(messageParams, _))
-        ).toEither.left.map(failure(_, config.timeouts.request, "completion"))
+        // Make API call; a turn the service paused (a long web search) is resumed, its replies joined (#3133)
+        val attempt = AnthropicClient.throughPauses(messageParams) { params =>
+          Try(requestOptions.fold(messageService.create(params))(messageService.create(params, _))).toEither.left
+            .map(failure(_, config.timeouts.request, "completion"))
+        }
         // sealed thinking is bound to the request it answers, so it is replayed only while that holds
         val result = attempt
           .flatMap(convertFromAnthropicResponse)
@@ -428,9 +430,10 @@ curl https://api.anthropic.com/v1/messages \
         // the sources the streamed text blocks cite, each once, in order
         val citations                        = mutable.LinkedHashSet.empty[Citation]
         var currentMessageId: Option[String] = None
-        val blockIndexToToolId               = mutable.Map.empty[Long, String]
-        // thinking blocks by content-block index, so each keeps its own text and signature
-        val thinkingBlocks = mutable.TreeMap.empty[Long, AnthropicClient.StreamedThinking]
+        // keyed by the round (a paused turn resumed is a further round, #3133) and the content-block index in it
+        val blockIndexToToolId = mutable.Map.empty[(Int, Long), String]
+        // thinking blocks by round and content-block index, so each keeps its own text and signature
+        val thinkingBlocks = mutable.TreeMap.empty[(Int, Long), AnthropicClient.StreamedThinking]
         val rawStream      = StringBuilder()
         // the stop_reason `message_delta` reported, and the characters of answer text streamed
         var stopReason = Option.empty[String]
@@ -443,169 +446,227 @@ curl https://api.anthropic.com/v1/messages \
         var servedTier = Option.empty[ServiceTier]
         // the model `message_start` names, as `complete` reports the reply's (#3133)
         var servedModel = Option.empty[ModelName]
+        // A turn the service paused (`pause_turn`, a long web search) is resumed by a further request, a round,
+        // that sends the paused content back (#3133): the round, the content of the paused rounds, the usage they
+        // billed, and this round's output and 1-hour cache-write counts
+        var round          = 0
+        var pausedContent  = Vector.empty[ContentBlock]
+        var earlierUsage   = Option.empty[TokenUsage]
+        var roundOutput    = 0
+        var roundLongCache = Option.empty[Int]
+        // this round's usage in full, for the sum over rounds
+        def roundUsage: TokenUsage =
+          TokenUsage(
+            promptTokens = streamedInput.total,
+            completionTokens = roundOutput,
+            totalTokens = 0,
+            cachedTokens = Some(streamedInput.cacheRead).filter(_ > 0),
+            cacheCreationTokens = Some(streamedInput.cacheWrite).filter(_ > 0),
+            longCacheCreationTokens = roundLongCache
+          )
 
         // Process the stream
         val attempt = Try {
           val messageService = client.messages()
-          Using.resource(
-            messageService.createStreaming(messageParams, streamOptions)
-          ) { streamResponse =>
-            import scala.jdk.StreamConverters._
-            val stream: Iterator[RawMessageStreamEvent] = streamResponse.stream().toScala(Iterator)
-            stream.foreach { event =>
-              rawStream.append(serializeStreamEvent(event)).append('\n')
-              // Process different event types using the event's accessor methods
-              // Check for message start event
-              val messageStartOpt = event.messageStart()
-              if (messageStartOpt != null && messageStartOpt.isPresent) {
-                val msgStart = messageStartOpt.get()
-                currentMessageId = Some(msgStart.message().id())
-                servedTier = AnthropicServiceTier.served(msgStart.message().usage())
-                servedModel = Try(msgStart.message().model().asString()).toOption.filter(_.nonEmpty).map(ModelName(_))
-              }
+          var params         = messageParams
+          var resuming       = true
+          while (resuming) {
+            stopped = false
+            stopReason = None
+            streamedInput = AnthropicClient.StreamedInput()
+            roundOutput = 0
+            roundLongCache = None
+            // the round's reply as the SDK assembles it, whose content a paused round sends back
+            val roundMessage = com.anthropic.helpers.MessageAccumulator.create()
+            var assembled    = true
+            var pausedRound  = Option.empty[Message]
+            Using.resource(
+              messageService.createStreaming(params, streamOptions)
+            ) { streamResponse =>
+              import scala.jdk.StreamConverters._
+              val stream: Iterator[RawMessageStreamEvent] = streamResponse.stream().toScala(Iterator)
+              stream.foreach { event =>
+                rawStream.append(serializeStreamEvent(event)).append('\n')
+                if (assembled) assembled = Try(roundMessage.accumulate(event)).isSuccess
+                // Process different event types using the event's accessor methods
+                // Check for message start event
+                val messageStartOpt = event.messageStart()
+                if (messageStartOpt != null && messageStartOpt.isPresent) {
+                  val msgStart = messageStartOpt.get()
+                  currentMessageId = Some(msgStart.message().id())
+                  servedTier = AnthropicServiceTier.served(msgStart.message().usage())
+                  servedModel = Try(msgStart.message().model().asString()).toOption.filter(_.nonEmpty).map(ModelName(_))
+                }
 
-              // Check for content block delta event
-              val contentDeltaOpt = event.contentBlockDelta()
-              if (contentDeltaOpt != null && contentDeltaOpt.isPresent) {
-                val contentDelta = contentDeltaOpt.get()
-                val delta        = contentDelta.delta()
+                // Check for content block delta event
+                val contentDeltaOpt = event.contentBlockDelta()
+                if (contentDeltaOpt != null && contentDeltaOpt.isPresent) {
+                  val contentDelta = contentDeltaOpt.get()
+                  val delta        = contentDelta.delta()
 
-                // Handle text content delta
-                Try(delta.text()).foreach { textOpt =>
-                  if (textOpt != null && textOpt.isPresent) {
-                    val textDelta = textOpt.get()
-                    val text      = textDelta.text()
-                    if (text != null && text.nonEmpty) {
-                      textLength += text.length
-                      val chunk = StreamedChunk(
-                        id = currentMessageId.getOrElse(""),
-                        contentDelta = Some(text),
-                        toolCallDelta = None,
-                        finishReason = None
-                      )
-                      accumulator.addChunk(chunk)
-                      onChunk(chunk)
+                  // Handle text content delta
+                  Try(delta.text()).foreach { textOpt =>
+                    if (textOpt != null && textOpt.isPresent) {
+                      val textDelta = textOpt.get()
+                      val text      = textDelta.text()
+                      if (text != null && text.nonEmpty) {
+                        textLength += text.length
+                        val chunk = StreamedChunk(
+                          id = currentMessageId.getOrElse(""),
+                          contentDelta = Some(text),
+                          toolCallDelta = None,
+                          finishReason = None
+                        )
+                        accumulator.addChunk(chunk)
+                        onChunk(chunk)
+                      }
+                    }
+                  }
+
+                  // Handle thinking content delta
+                  Try(delta.thinking()).foreach { thinkingOpt =>
+                    if (thinkingOpt != null && thinkingOpt.isPresent) {
+                      val thinkingDelta = thinkingOpt.get()
+                      val thinkingText  = thinkingDelta.thinking()
+                      if (thinkingText != null && thinkingText.nonEmpty) {
+                        thinkingBlocks
+                          .getOrElseUpdate((round, contentDelta.index()), AnthropicClient.StreamedThinking())
+                          .text
+                          .append(thinkingText)
+                        val chunk = StreamedChunk(
+                          id = currentMessageId.getOrElse(""),
+                          contentDelta = None,
+                          toolCallDelta = None,
+                          finishReason = None,
+                          thinkingDelta = Some(thinkingText)
+                        )
+                        accumulator.addChunk(chunk)
+                        onChunk(chunk)
+                      }
+                    }
+                  }
+
+                  // The signature closes a thinking block; it is needed to send the block back
+                  Try(delta.signature()).foreach { signatureOpt =>
+                    if (signatureOpt != null && signatureOpt.isPresent) {
+                      val signature = signatureOpt.get().signature()
+                      if (signature != null && signature.nonEmpty)
+                        thinkingBlocks
+                          .getOrElseUpdate((round, contentDelta.index()), AnthropicClient.StreamedThinking())
+                          .signature = Some(signature)
+                    }
+                  }
+
+                  // A citation of the text block being streamed, from a web search the model ran
+                  Try(delta.citations()).foreach { citationsOpt =>
+                    if (citationsOpt != null && citationsOpt.isPresent) {
+                      val c = citationsOpt.get().citation()
+                      AnthropicWebSearch
+                        .citation(c.webSearchResultLocation(), c.searchResultLocation())
+                        .foreach(citations += _)
+                    }
+                  }
+
+                  // Handle input_json_delta for tool call arguments
+                  Try(delta.inputJson()).foreach { inputJsonOpt =>
+                    if (inputJsonOpt != null && inputJsonOpt.isPresent) {
+                      val fragment   = inputJsonOpt.get().partialJson()
+                      val toolCallId = blockIndexToToolId.getOrElse((round, contentDelta.index()), "")
+                      if (fragment != null && fragment.nonEmpty && toolCallId.nonEmpty) {
+                        val chunk = StreamedChunk(
+                          id = currentMessageId.getOrElse(""),
+                          contentDelta = None,
+                          toolCallDelta =
+                            Some(ToolCall(id = ToolCallId(toolCallId), name = "", arguments = ujson.Str(fragment))),
+                          finishReason = None
+                        )
+                        accumulator.addChunk(chunk)
+                        onChunk(chunk)
+                      }
                     }
                   }
                 }
 
-                // Handle thinking content delta
-                Try(delta.thinking()).foreach { thinkingOpt =>
-                  if (thinkingOpt != null && thinkingOpt.isPresent) {
-                    val thinkingDelta = thinkingOpt.get()
-                    val thinkingText  = thinkingDelta.thinking()
-                    if (thinkingText != null && thinkingText.nonEmpty) {
-                      thinkingBlocks
-                        .getOrElseUpdate(contentDelta.index(), AnthropicClient.StreamedThinking())
-                        .text
-                        .append(thinkingText)
-                      val chunk = StreamedChunk(
-                        id = currentMessageId.getOrElse(""),
-                        contentDelta = None,
-                        toolCallDelta = None,
-                        finishReason = None,
-                        thinkingDelta = Some(thinkingText)
-                      )
-                      accumulator.addChunk(chunk)
-                      onChunk(chunk)
-                    }
+                val contentStartOpt = event.contentBlockStart()
+                if (contentStartOpt != null && contentStartOpt.isPresent) {
+                  val contentStart = contentStartOpt.get()
+                  val block        = contentStart.contentBlock()
+                  if (block.isThinking) {
+                    thinkingBlocks.getOrElseUpdate((round, contentStart.index()), AnthropicClient.StreamedThinking())
+                  } else if (block.isRedactedThinking) {
+                    thinkingBlocks((round, contentStart.index())) =
+                      AnthropicClient.StreamedThinking(redacted = Some(block.asRedactedThinking().data()))
+                  }
+                  if (block.isToolUse) {
+                    val toolUse = block.asToolUse()
+                    blockIndexToToolId((round, contentStart.index())) = toolUse.id()
+                    val chunk = StreamedChunk(
+                      id = currentMessageId.getOrElse(""),
+                      contentDelta = None,
+                      toolCallDelta =
+                        Some(ToolCall(id = ToolCallId(toolUse.id()), name = toolUse.name(), arguments = ujson.Obj())),
+                      finishReason = None
+                    )
+                    accumulator.addChunk(chunk)
+                    onChunk(chunk)
                   }
                 }
 
-                // The signature closes a thinking block; it is needed to send the block back
-                Try(delta.signature()).foreach { signatureOpt =>
-                  if (signatureOpt != null && signatureOpt.isPresent) {
-                    val signature = signatureOpt.get().signature()
-                    if (signature != null && signature.nonEmpty)
-                      thinkingBlocks
-                        .getOrElseUpdate(contentDelta.index(), AnthropicClient.StreamedThinking())
-                        .signature = Some(signature)
-                  }
-                }
+                // `message_delta` carries the stop_reason; `message_stop` ends the message
+                event
+                  .messageDelta()
+                  .toScala
+                  .flatMap(d => AnthropicClient.rawStopReason(d.delta().stopReason()))
+                  .foreach(reason => stopReason = Some(reason))
 
-                // A citation of the text block being streamed, from a web search the model ran
-                Try(delta.citations()).foreach { citationsOpt =>
-                  if (citationsOpt != null && citationsOpt.isPresent) {
-                    val c = citationsOpt.get().citation()
-                    AnthropicWebSearch
-                      .citation(c.webSearchResultLocation(), c.searchResultLocation())
-                      .foreach(citations += _)
-                  }
+                val messageStopOpt = event.messageStop()
+                if (messageStopOpt != null && messageStopOpt.isPresent) {
+                  stopped = true
+                  // a paused turn is resumed while continuations remain and the SDK could assemble the round's content
+                  if (stopReason.contains(AnthropicClient.PauseTurn) && round < AnthropicClient.MaxPauseContinuations)
+                    pausedRound = Option.when(assembled)(Try(roundMessage.message()).toOption).flatten
                 }
-
-                // Handle input_json_delta for tool call arguments
-                Try(delta.inputJson()).foreach { inputJsonOpt =>
-                  if (inputJsonOpt != null && inputJsonOpt.isPresent) {
-                    val fragment   = inputJsonOpt.get().partialJson()
-                    val toolCallId = blockIndexToToolId.getOrElse(contentDelta.index(), "")
-                    if (fragment != null && fragment.nonEmpty && toolCallId.nonEmpty) {
-                      val chunk = StreamedChunk(
-                        id = currentMessageId.getOrElse(""),
-                        contentDelta = None,
-                        toolCallDelta =
-                          Some(ToolCall(id = ToolCallId(toolCallId), name = "", arguments = ujson.Str(fragment))),
-                        finishReason = None
-                      )
-                      accumulator.addChunk(chunk)
-                      onChunk(chunk)
-                    }
-                  }
-                }
-              }
-
-              val contentStartOpt = event.contentBlockStart()
-              if (contentStartOpt != null && contentStartOpt.isPresent) {
-                val contentStart = contentStartOpt.get()
-                val block        = contentStart.contentBlock()
-                if (block.isThinking) {
-                  thinkingBlocks.getOrElseUpdate(contentStart.index(), AnthropicClient.StreamedThinking())
-                } else if (block.isRedactedThinking) {
-                  thinkingBlocks(contentStart.index()) =
-                    AnthropicClient.StreamedThinking(redacted = Some(block.asRedactedThinking().data()))
-                }
-                if (block.isToolUse) {
-                  val toolUse = block.asToolUse()
-                  blockIndexToToolId(contentStart.index()) = toolUse.id()
+                // a refusal ends in an error, not a finish: no chunk says the reply finished; nor does a round resumed
+                if (
+                  messageStopOpt != null && messageStopOpt.isPresent && !stopReason.contains(AnthropicClient.Refusal) &&
+                  pausedRound.isEmpty
+                ) {
                   val chunk = StreamedChunk(
                     id = currentMessageId.getOrElse(""),
                     contentDelta = None,
-                    toolCallDelta =
-                      Some(ToolCall(id = ToolCallId(toolUse.id()), name = toolUse.name(), arguments = ujson.Obj())),
-                    finishReason = None
+                    toolCallDelta = None,
+                    finishReason = Some(stopReason.fold(FinishReason.Unknown)(AnthropicClient.finishReason))
                   )
                   accumulator.addChunk(chunk)
                   onChunk(chunk)
                 }
-              }
 
-              // `message_delta` carries the stop_reason; `message_stop` ends the message
-              event.messageDelta().toScala.flatMap(d => AnthropicClient.rawStopReason(d.delta().stopReason())).foreach {
-                reason => stopReason = Some(reason)
+                AnthropicClient.streamedUsage(event) match {
+                  case Success(usage) =>
+                    usage.foreach { u =>
+                      streamedInput = streamedInput.update(u)
+                      if (u.completionTokens > 0) roundOutput = u.completionTokens
+                      u.longCacheCreationTokens.foreach(c => roundLongCache = Some(c))
+                      earlierUsage match {
+                        case None => accumulator.updateUsage(u.withPromptTokens(streamedInput.total))
+                        // a resumed round: every round's usage so far, each continuation billing the input again
+                        case Some(earlier) => accumulator.updateUsage(AnthropicClient.plus(earlier, roundUsage))
+                      }
+                    }
+                  case Failure(e) =>
+                    logger.warn(
+                      s"Keeping the streamed usage counts so far: ${e.getClass.getSimpleName}: ${e.getMessage}"
+                    )
+                }
               }
-
-              val messageStopOpt = event.messageStop()
-              if (messageStopOpt != null && messageStopOpt.isPresent) stopped = true
-              // a refusal ends in an error, not a finish: no chunk says the reply finished
-              if (messageStopOpt != null && messageStopOpt.isPresent && !stopReason.contains(AnthropicClient.Refusal)) {
-                val chunk = StreamedChunk(
-                  id = currentMessageId.getOrElse(""),
-                  contentDelta = None,
-                  toolCallDelta = None,
-                  finishReason = Some(stopReason.fold(FinishReason.Unknown)(AnthropicClient.finishReason))
-                )
-                accumulator.addChunk(chunk)
-                onChunk(chunk)
-              }
-
-              AnthropicClient.streamedUsage(event) match {
-                case Success(usage) =>
-                  usage.foreach { u =>
-                    streamedInput = streamedInput.update(u)
-                    accumulator.updateUsage(u.withPromptTokens(streamedInput.total))
-                  }
-                case Failure(e) =>
-                  logger.warn(s"Keeping the streamed usage counts so far: ${e.getClass.getSimpleName}: ${e.getMessage}")
-              }
+            }
+            pausedRound match {
+              case Some(paused) if stopped =>
+                pausedContent = pausedContent ++ paused.content().asScala
+                earlierUsage = Some(earlierUsage.fold(roundUsage)(AnthropicClient.plus(_, roundUsage)))
+                params = AnthropicClient.resumed(messageParams, pausedContent)
+                round += 1
+              case _ => resuming = false
             }
           }
         }.toEither.left
@@ -1145,8 +1206,9 @@ object AnthropicClient {
   /**
    * Anthropic's `stop_reason` as a [[FinishReason]] (RFC 0009): `end_turn` and `stop_sequence` are `Stop`, `tool_use`
    * is `ToolCalls`, `max_tokens` and `model_context_window_exceeded` are `Length`, and so is `pause_turn`: the service
-   * paused a long server-tool turn (a web search) and the text so far is partial, so an agent reports the run
-   * truncated rather than complete (#3133). Any other is kept as `Other`. `refusal` never reaches a `Completion`:
+   * paused a long server-tool turn (a web search). The client resumes a paused turn itself ([[throughPauses]]), so a
+   * reply finishes `pause_turn` only when it was still paused after [[MaxPauseContinuations]] continuations; its text
+   * is partial, and an agent reports the run truncated rather than complete (#3133). Any other is kept as `Other`. `refusal` never reaches a `Completion`:
    * [[refused]] makes it an error.
    */
   private[provider] def finishReason(raw: String): FinishReason = raw match {
@@ -1160,6 +1222,121 @@ object AnthropicClient {
   /** The `stop_reason` as the service sent it, when it sent one. */
   private[provider] def rawStopReason(reason: java.util.Optional[StopReason]): Option[String] =
     Try(reason.toScala.map(_.asString())).toOption.flatten.filter(_.nonEmpty)
+
+  /** The `stop_reason` of a turn the service paused in its server-tool loop (a long web search). */
+  private[provider] val PauseTurn = "pause_turn"
+
+  /**
+   * How many times one call continues a paused turn before it gives up and returns the turn so far, finished `Length`.
+   * Anthropic's guidance is a small fixed limit (5), so a turn that keeps pausing cannot loop for ever.
+   */
+  private[provider] val MaxPauseContinuations = 5
+
+  /** Whether `message` is a turn the service paused (`stop_reason` `pause_turn`), which a further request resumes. */
+  private[provider] def paused(message: Message): Boolean = rawStopReason(message.stopReason()).contains(PauseTurn)
+
+  /**
+   * `params` with the paused turn's content so far sent back, unchanged and in order, as the assistant's: the service
+   * sees the trailing `server_tool_use` and resumes the turn where it paused. No user message is added.
+   */
+  private[provider] def resumed(params: MessageCreateParams, pausedContent: Seq[ContentBlock]): MessageCreateParams =
+    params.toBuilder
+      .addMessage(
+        MessageParam
+          .builder()
+          .role(MessageParam.Role.ASSISTANT)
+          .contentOfBlockParams(pausedContent.map(_.toParam()).asJava)
+          .build()
+      )
+      .build()
+
+  /**
+   * Calls `call` with `params`, then, while the reply is a paused turn and fewer than [[MaxPauseContinuations]]
+   * continuations were made, again with the paused content sent back ([[resumed]]); the replies [[joined]] into one.
+   * The first `Left` is returned as it is.
+   */
+  private[provider] def throughPauses[E](params: MessageCreateParams)(
+    call: MessageCreateParams => Either[E, Message]
+  ): Either[E, Message] = {
+    @scala.annotation.tailrec
+    def loop(rounds: Vector[Message], next: MessageCreateParams): Either[E, Message] =
+      call(next) match {
+        case Right(m) if paused(m) && rounds.size < MaxPauseContinuations =>
+          val all = rounds :+ m
+          loop(all, resumed(params, all.flatMap(_.content().asScala)))
+        case Right(m) => Right(joined(rounds :+ m))
+        case left     => left
+      }
+    loop(Vector.empty, params)
+  }
+
+  /**
+   * The replies of one turn, paused and resumed, as one reply: every reply's content in order, their usage summed
+   * (each continuation bills the whole input again), and the last reply's id, model and `stop_reason`.
+   */
+  private[provider] def joined(rounds: Seq[Message]): Message =
+    if (rounds.size == 1) rounds.head
+    else
+      rounds.last.toBuilder
+        .content(rounds.flatMap(_.content().asScala).asJava)
+        // a count the SDK cannot read (it throws on a missing one) leaves the last reply's usage as it is
+        .usage(Try(rounds.map(_.usage()).reduce(sumUsage)).getOrElse(rounds.last.usage()))
+        .build()
+
+  // two replies' usage added: tokens, prompt-cache reads and writes (and their 5-minute and 1-hour split), and the
+  // server-tool requests; the other fields are the later reply's
+  private def sumUsage(a: Usage, b: Usage): Usage = {
+    // a count the reply leaves out, which the SDK's accessor throws on, as none
+    def count(read: => Long): Long = Try(read).getOrElse(0L)
+    def opt(x: java.util.Optional[java.lang.Long], y: java.util.Optional[java.lang.Long]): Option[Long] =
+      (x.toScala, y.toScala) match {
+        case (None, None) => None
+        case (p, q)       => Some(p.fold(0L)(_.longValue) + q.fold(0L)(_.longValue))
+      }
+    val builder = b.toBuilder
+      .inputTokens(a.inputTokens() + b.inputTokens())
+      .outputTokens(a.outputTokens() + b.outputTokens())
+    opt(a.cacheReadInputTokens(), b.cacheReadInputTokens()).foreach(builder.cacheReadInputTokens(_))
+    opt(a.cacheCreationInputTokens(), b.cacheCreationInputTokens()).foreach(builder.cacheCreationInputTokens(_))
+    (Try(a.cacheCreation().toScala).toOption.flatten, Try(b.cacheCreation().toScala).toOption.flatten) match {
+      case (Some(x), Some(y)) =>
+        builder.cacheCreation(
+          y.toBuilder
+            .ephemeral1hInputTokens(count(x.ephemeral1hInputTokens()) + count(y.ephemeral1hInputTokens()))
+            .ephemeral5mInputTokens(count(x.ephemeral5mInputTokens()) + count(y.ephemeral5mInputTokens()))
+            .build()
+        )
+      case (Some(x), None) => builder.cacheCreation(x)
+      case _               =>
+    }
+    (Try(a.serverToolUse().toScala).toOption.flatten, Try(b.serverToolUse().toScala).toOption.flatten) match {
+      case (Some(x), Some(y)) =>
+        builder.serverToolUse(
+          y.toBuilder
+            .webSearchRequests(count(x.webSearchRequests()) + count(y.webSearchRequests()))
+            .webFetchRequests(count(x.webFetchRequests()) + count(y.webFetchRequests()))
+            .build()
+        )
+      case (Some(x), None) => builder.serverToolUse(x)
+      case _               =>
+    }
+    builder.build()
+  }
+
+  /** Two counts of one call added, for the rounds of a paused turn resumed; an absent optional count is none. */
+  private[provider] def plus(a: TokenUsage, b: TokenUsage): TokenUsage = {
+    def opt(x: Option[Int], y: Option[Int]): Option[Int] =
+      if (x.isEmpty && y.isEmpty) None else Some(x.getOrElse(0) + y.getOrElse(0))
+    TokenUsage(
+      promptTokens = a.promptTokens + b.promptTokens,
+      completionTokens = a.completionTokens + b.completionTokens,
+      totalTokens = a.totalTokens + b.totalTokens,
+      thinkingTokens = opt(a.thinkingTokens, b.thinkingTokens),
+      cachedTokens = opt(a.cachedTokens, b.cachedTokens),
+      cacheCreationTokens = opt(a.cacheCreationTokens, b.cacheCreationTokens),
+      longCacheCreationTokens = opt(a.longCacheCreationTokens, b.longCacheCreationTokens)
+    )
+  }
 
   /** The error for a reply Anthropic refused after `cutAfterChars` characters of text, with the usage it billed. */
   private[provider] def filtered(reason: String, cutAfterChars: Int, usage: Option[TokenUsage]): ContentFilteredError =

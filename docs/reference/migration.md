@@ -141,6 +141,7 @@ in the Beta `llm4s-bedrock`, [web-identity, assume-role and SSO credentials load
 [Z.ai sends a JSON schema as json_object and an instruction](#zai-sends-a-json-schema-as-json_object-and-an-instruction-3066);
 [Gemini sends its key in a header, asks for thought summaries and answers a call with no result](#gemini-sends-its-key-in-a-header-asks-for-thought-summaries-and-answers-a-call-with-no-result-3134-3220);
 [provider errors map alike, and Anthropic and Bedrock requests change](#provider-errors-map-alike-and-anthropic-and-bedrock-requests-change-3132-3133-3128-3129);
+in the Beta `llm4s-speech`, [speech clients fall back to the vendor's shared credentials](#speech-clients-fall-back-to-the-vendors-shared-credentials-3392);
 in the secret-store, speech, image and Jev modules,
 [rotating keys, stale-on-error and a Vault token function](#secret-stores-rotating-keys-stale-on-error-a-vault-token-function-speech-image-and-jev-keys-rotate-3103-3104-3105-3107-3108);
 and, in the Beta `llm4s-image`, [image generation reports what the provider made, prices it, and sends working defaults](#image-generation-reports-what-the-provider-made-prices-it-and-sends-working-defaults-3150-3151-3152);
@@ -384,6 +385,22 @@ does.
 | Vertex AI's endpoint was always the regional one | A section's `baseUrl` (`https`, or `http` to loopback) replaces it |
 | A function call with no result in the turn after it was sent with no response | It still goes back unchanged, signature and all, and the next user turn carries a `functionResponse` for it with `{"error": "no result was recorded for this call"}` (logged). A call that ends the conversation gets none |
 
+## Speech clients fall back to the vendor's shared credentials (#3392)
+
+`llm4s-speech` is Beta, and no signature changed. A speech block (`llm4s.speech.openai`, `.elevenlabs`, `.azure`)
+that sets no `apiKey` or `apiKeyFile` of its own now uses the vendor's shared key, as the chat sections, embeddings,
+the reranker and Jev do: `llm4s.credentials.openai`, `llm4s.credentials.elevenlabs` and, for Azure Speech,
+`llm4s.credentials.azure-speech`. Azure Speech does not use `llm4s.credentials.azure`, which is Azure OpenAI's key.
+
+| Before | After |
+|---|---|
+| `OPENAI_API_KEY`, `ELEVENLABS_API_KEY` and `AZURE_SPEECH_KEY` were bound to `llm4s.speech.<block>.apiKey` | They are bound to `llm4s.credentials.openai.apiKey`, `.elevenlabs.apiKey` and `.azure-speech.apiKey`; the variables still work unchanged |
+| A shared `llm4s.credentials.openai.apiKeyFile` did not reach the speech clients | It does, re-read when the file changes, so one mounted file serves every OpenAI client |
+| A missing key named `llm4s.speech.<block>.apiKey` and the variable | It names the variable and the block, as the other clients' errors do |
+
+If you set `llm4s.credentials.<id>.apiKeyFile` and also export the vendor's variable, the shared entry sets both
+and is refused, as it already was for chat: unset the variable. A block's own `apiKey` still wins.
+
 ## Provider errors map alike, and Anthropic and Bedrock requests change (#3132, #3133, #3128, #3129)
 
 `llm4s-anthropic` and `llm4s-gemini` are frozen, and no signature changed; `AnthropicConfig` gains `headers` and
@@ -406,7 +423,7 @@ Anthropic requests (#3133):
 | Before (1.0.0) | After |
 |---|---|
 | With no `timeouts.stream`, a stream was cut after the SDK's 10-minute call timeout | A stream has no overall limit unless `timeouts.stream` sets one; the SDK's 10-minute idle limit between two events still applies |
-| `pause_turn` (a long web-search turn the service paused) finished `Other("pause_turn")`, so an agent run ended `Completed` with partial text | It finishes `Length`, so the run ends `Truncated`. The paused turn is not continued |
+| `pause_turn` (a long web-search turn the service paused) finished `Other("pause_turn")`, so an agent run ended `Completed` with partial text | The client resumes the turn itself: it sends the paused content (text, `server_tool_use`, `web_search_tool_result`) back as the assistant's, up to 5 times, and returns the whole turn as one `Completion`, its usage summed over the requests. A turn still paused after 5 continuations finishes `Length`, so the run ends `Truncated` |
 | `ResponseFormat.JsonSchema` was only an instruction in the system prompt | To Opus 4.1+, Sonnet and Haiku 4.5+ and the Claude 5 models it goes as `output_config.format`, which Anthropic enforces, with `additionalProperties: false` on each object and the numeric, length and array bounds removed (reported `Adjusted`). Other models, and `ResponseFormat.Json`, keep the instruction, now reported `Adjusted` |
 | The section's `headers` were ignored | They are sent on every request; one named `x-api-key` or `Authorization` fails the config |
 | A stream's `Completion.model` was the configured model | It is the model `message_start` names, as `complete` reports the reply's |
