@@ -34,7 +34,7 @@ import org.llm4s.types.Result
  *                 sets it when it builds the client). `None` skips that lookup.
  * @param timeouts how long a request and a stream may take: the section's `timeouts` block. An absent
  *                 value keeps the client's own default ([[ProviderTimeouts]])
- * @param baseUrl  the endpoint in place of [[computedBaseUrl]]: a Private Service Connect endpoint, a proxy or a
+ * @param baseUrl  the endpoint in place of `computedBaseUrl`: a Private Service Connect endpoint, a proxy or a
  *                 test server, ending where `computedBaseUrl` ends (`.../v1`); the section's `baseUrl` (#3134). The
  *                 OAuth2 token goes there, so it must be `https` (plain `http` only to a loopback host).
  */
@@ -76,13 +76,13 @@ final case class VertexAIConfig private (
   /** Whether every request carries Vertex AI's `googleSearch` grounding tool; see `GeminiConfig.googleSearch`. */
   def withGoogleSearch(enabled: Boolean): VertexAIConfig = copy(googleSearch = enabled)
 
-  /** Requests go to `baseUrl` in place of [[computedBaseUrl]] (#3134). */
+  /** Requests go to `baseUrl` in place of `computedBaseUrl` (#3134). */
   def withBaseUrl(baseUrl: BaseUrl): VertexAIConfig = copy(baseUrl = Some(baseUrl))
 
-  /** Requests go to `baseUrl` when set, else to [[computedBaseUrl]]. */
+  /** Requests go to `baseUrl` when set, else to `computedBaseUrl`. */
   def withBaseUrl(baseUrl: Option[BaseUrl]): VertexAIConfig = copy(baseUrl = baseUrl)
 
-  /** Where requests go: [[baseUrl]] when set, else [[computedBaseUrl]], without a trailing `/`. */
+  /** Where requests go: `baseUrl` when set, else `computedBaseUrl`, without a trailing `/`. */
   def effectiveBaseUrl: String = baseUrl.fold(computedBaseUrl)(_.asUrl.stripSuffix("/"))
 
   /**
@@ -121,7 +121,7 @@ object VertexAIConfig:
   /**
    * Builds a config without validating it; [[fromValues]] validates. `timeouts` defaults to
    * [[ProviderTimeouts.default]], `wellKnownCredentialPath` to `None`, `googleSearch` to `false` and `baseUrl` to
-   * `None` ([[computedBaseUrl]]).
+   * `None` (`computedBaseUrl`).
    */
   def apply(
     projectId: String,
