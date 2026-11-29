@@ -53,6 +53,19 @@ class S3FilteredPageSpec extends AnyFlatSpec with Matchers {
   private val imagesThenReport =
     Seq(None -> page(Some("t2"))("img/1.png", "img/2.png"), Some("t2") -> page(None)("report.txt"))
 
+  "A listing's extensions" should "match ignoring case, with or without a dot (#3027)" in {
+    val pages = Seq(None -> page(None)("a.PDF", "b.pdf", "c.txt", "d.Md"))
+    def keys(extensions: Set[String]) =
+      S3DocumentSource("bucket")
+        .withExtensions(extensions)
+        .usingClient(new FakeS3(pages.toMap))
+        .listDocuments()
+        .toList
+        .map(_.fold(error => s"Left: ${error.message}", _.path))
+    keys(Set("PDF")) shouldBe List("a.PDF", "b.pdf")
+    keys(Set(".md")) shouldBe List("d.Md")
+  }
+
   "A listing" should "go on past a first page with no matching object" in {
     listed(source(imagesThenReport*)) shouldBe List("report.txt")
   }

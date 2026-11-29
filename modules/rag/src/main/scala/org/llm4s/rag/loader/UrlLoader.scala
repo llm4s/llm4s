@@ -13,13 +13,21 @@ import scala.concurrent.duration.*
  * Load documents from URLs.
  *
  * Supports HTTP/HTTPS URLs with configurable timeouts and headers.
- * Includes ETag-based version detection for efficient sync operations.
+ *
+ * '''Versions.''' A document's version is the hash of its text, with the response's `ETag` and `Last-Modified`
+ * recorded beside it (and in the `etag` and `lastModified` metadata). Every load, a sync's included, fetches every
+ * URL in full: no conditional request is sent, so a sync saves the re-embedding of an unchanged page, not its
+ * download (#3027).
+ *
+ * '''Retries.''' A request that fails in a way that may pass - the connection or read failed, or the server answered
+ * 429, 500, 502, 503 or 504 - is tried again up to `retryCount` more times, after 250 ms, then 500 ms, doubling up to
+ * 4 s. A URL the policy refuses, a redirect that cannot be followed, or any other status is not retried.
  *
  * @param urls URLs to load
  * @param headers HTTP headers to send with requests
  * @param timeout Connection and read timeout
  * @param metadata Additional metadata to attach
- * @param retryCount Number of retry attempts for failed requests
+ * @param retryCount How many more times a request that failed transiently is tried (0 = once only)
  * @param urlPolicy Which URLs may be fetched, checked for each URL and every redirect hop, and the addresses the
  *                  loader connects to (default: [[UrlPolicy.default]], public addresses only)
  */
@@ -45,7 +53,9 @@ final case class UrlLoader(
   def load(): Iterator[LoadResult] = urls.iterator.map(loadUrl)
 
   private def loadUrl(urlString: String): LoadResult =
-    PinnedHttpClient.get(urlString, requestHeaders, timeout, urlPolicy) match {
+    UrlLoader.withRetries(retryCount, UrlLoader.RetryDelay)(
+      PinnedHttpClient.get(urlString, requestHeaders, timeout, urlPolicy)
+    ) match {
       case Left(error) => LoadResult.failure(urlString, error, documentId = urlString)
       case Right(resp) if resp.status != 200 =>
         LoadResult.failure(
@@ -141,6 +151,44 @@ final case class UrlLoader(
 }
 
 object UrlLoader {
+
+  /** The first retry's delay; each later one doubles it, up to [[MaxRetryDelay]]. */
+  private[loader] val RetryDelay: FiniteDuration = 250.millis
+
+  private val MaxRetryDelay: FiniteDuration = 4.seconds
+
+  /** Statuses that may pass on a later try: rate limited, or the server or a gateway failing. */
+  private val RetryableStatuses: Set[Int] = Set(429, 500, 502, 503, 504)
+
+  /**
+   * `fetch`, tried again up to `retries` more times while it fails transiently (#3027): a failure caused by an I/O
+   * error (connect, read, timeout), or a retryable status. The last attempt's outcome is returned.
+   */
+  private[loader] def withRetries(retries: Int, delay: FiniteDuration)(
+    fetch: => Either[NetworkError, PinnedHttpClient.Response]
+  ): Either[NetworkError, PinnedHttpClient.Response] = {
+    @scala.annotation.tailrec
+    def attempt(left: Int, wait: FiniteDuration): Either[NetworkError, PinnedHttpClient.Response] = {
+      val outcome = fetch
+      if (left <= 0 || !transient(outcome)) outcome
+      else {
+        if (wait > Duration.Zero) Thread.sleep(wait.toMillis)
+        attempt(left - 1, (wait * 2).min(MaxRetryDelay))
+      }
+    }
+    attempt(retries, delay)
+  }
+
+  private def transient(outcome: Either[NetworkError, PinnedHttpClient.Response]): Boolean =
+    outcome match {
+      case Right(resp) => RetryableStatuses.contains(resp.status)
+      // a refused URL or an unfollowable redirect has no I/O cause, and fails the same way every time
+      // (as does a certificate the handshake rejects)
+      case Left(error) =>
+        error.cause.exists(e =>
+          e.isInstanceOf[java.io.IOException] && !e.isInstanceOf[javax.net.ssl.SSLHandshakeException]
+        )
+    }
 
   /**
    * The text of a response by its Content-Type (#3013): plain text and Markdown decoded in their charset, HTML as the

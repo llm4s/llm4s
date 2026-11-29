@@ -199,8 +199,14 @@ class S3ListingFailureSpec extends AnyFlatSpec with Matchers {
       val bodies = Map("docs/a.txt" -> "Alpha.", "docs/b.txt" -> "Beta.", "docs/c.txt" -> "Gamma.")
       rag.sync(loaderFor(new FakeS3Client(Seq(Right(page(bodies.keys.toSeq))), bodies))).map(_.added) shouldBe Right(3)
 
-      // b is still listed but GetObject fails (a transient read error); c is gone from the bucket.
-      val flaky = new FakeS3Client(Seq(Right(page(Seq("docs/a.txt", "docs/b.txt")))), bodies - "docs/b.txt")
+      // b is still listed, with a new ETag so it is read (#3027), but GetObject fails (a transient read error); c is
+      // gone from the bucket.
+      val changedB = ListObjectsV2Response
+        .builder()
+        .contents(obj("docs/a.txt"), S3Object.builder().key("docs/b.txt").eTag("\"etag-b-v2\"").size(10L).build())
+        .isTruncated(false)
+        .build()
+      val flaky = new FakeS3Client(Seq(Right(changedB)), bodies - "docs/b.txt")
       rag.sync(loaderFor(flaky)) shouldBe Right(SyncStats(added = 0, updated = 0, deleted = 1, unchanged = 1))
 
       // b survived the failed read: it comes back unchanged, not re-added

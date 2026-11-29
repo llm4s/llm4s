@@ -6,6 +6,7 @@ import org.llm4s.chunking.ChunkMetadata
 import org.llm4s.llmconnect.config.OpenAIConfig
 import org.llm4s.model.ModelMetadata
 import org.llm4s.rag.{ RAGAnswerResult, RAGConfig }
+import org.llm4s.rag.loader.DirectoryLoader
 import org.llm4s.rag.evaluation.EvalSummary
 import org.llm4s.security.Secret
 import org.llm4s.toolapi.builtin.core.DateTimeResult
@@ -38,9 +39,15 @@ object PositionalPatternsGainFieldsTest {
     case ConsolidationConfig(max, _, _) => max
   }
 
-  // RAGConfig gained `legFailurePolicy` (#2995), `embeddingBatching` (#3001) and `answerContext` (#3024)
+  // RAGConfig gained `legFailurePolicy` (#2995), `embeddingBatching` (#3001), `answerContext` (#3024), `vectorStore`
+  // and `keywordIndex` (#3023)
   def topK(config: RAGConfig): Int = config match {
-    case RAGConfig(_, _, _, _, _, _, topK, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => topK
+    case RAGConfig(_, _, _, _, _, _, topK, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => topK
+  }
+
+  // DirectoryLoader gained `includeHidden`, `excludedDirectories` and `relativeIdPrefix` (#3027)
+  def rootOf(loader: DirectoryLoader): java.nio.file.Path = loader match {
+    case DirectoryLoader(path, _, _, _, _, _, _, _, _) => path
   }
 
   // RAGAnswerResult gained `citations`, `droppedForBudget` and `droppedAsDuplicates` (#3024)

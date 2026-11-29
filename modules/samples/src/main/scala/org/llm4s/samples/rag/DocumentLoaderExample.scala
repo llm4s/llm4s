@@ -119,6 +119,7 @@ object DocumentLoaderExample extends App {
     case _: LoadResult.Failure        => "failure"
     case _: LoadResult.ListingFailure => "listing-failure"
     case _: LoadResult.Skipped        => "skipped"
+    case _: LoadResult.Unchanged      => "unchanged"
   }
 
   logger.info("   Results: {}", summary.map { case (k, v) => s"$k=${v.size}" }.mkString(", "))

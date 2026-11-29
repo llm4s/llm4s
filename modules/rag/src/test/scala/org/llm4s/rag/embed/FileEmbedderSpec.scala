@@ -367,4 +367,19 @@ class FileEmbedderSpec extends AnyFunSuite with Matchers {
       result.left.toOption.get.message should include("exceeds maximum size")
     }
   }
+
+  test("two files of the same name in different directories get different vector ids (#3027)") {
+    val root = Files.createTempDirectory("embed-ids-")
+    val a    = Files.createDirectories(root.resolve("a")).resolve("same.txt")
+    val b    = Files.createDirectories(root.resolve("b")).resolve("same.txt")
+    try {
+      Files.writeString(a, "First file.")
+      Files.writeString(b, "Second file.")
+      val config = FileEmbeddingConfig(textModel = testTextModel, localModels = testLocalModels)
+      def ids(p: java.nio.file.Path) =
+        FileEmbedder.encodeFromPath(root.resolve("a/../" + root.relativize(p)), mockClient, config).map(_.map(_.id))
+      ids(a) shouldBe Right(Seq(s"${a.toAbsolutePath.normalize}#chunk_0"))
+      ids(b) shouldBe Right(Seq(s"${b.toAbsolutePath.normalize}#chunk_0"))
+    } finally Seq(a, b, a.getParent, b.getParent, root).foreach(p => Files.deleteIfExists(p))
+  }
 }

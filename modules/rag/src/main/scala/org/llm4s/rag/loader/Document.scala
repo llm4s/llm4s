@@ -49,13 +49,32 @@ final case class Document(
   def withVersion(version: DocumentVersion): Document =
     copy(version = Some(version))
 
-  /** Compute version from content if not already set */
+  /**
+   * Compute version from content if not already set. The timestamp is the `lastModified` metadata as epoch
+   * milliseconds, or as an HTTP date (`Last-Modified`, what `WebCrawlerLoader` records); any other value is ignored,
+   * never thrown (#3027).
+   */
   def ensureVersion: Document =
     if (version.isDefined) this
-    else withVersion(DocumentVersion.fromContent(content, metadata.get("lastModified").map(_.toLong)))
+    else withVersion(DocumentVersion.fromContent(content, metadata.get("lastModified").flatMap(Document.epochMillis)))
 }
 
 object Document {
+
+  /** `value` as epoch milliseconds: a number, or an RFC 1123 HTTP date; `None` for anything else. */
+  private[loader] def epochMillis(value: String): Option[Long] = {
+    val trimmed = value.trim
+    trimmed.toLongOption.orElse(
+      scala.util
+        .Try(
+          java.time.ZonedDateTime
+            .parse(trimmed, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+            .toInstant
+            .toEpochMilli
+        )
+        .toOption
+    )
+  }
 
   /**
    * Create a document with auto-generated ID.

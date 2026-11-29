@@ -18,6 +18,10 @@ import java.nio.file.Path
  * Automatically detects appropriate chunking hints based on file extension.
  * Includes version information (content hash + file timestamp) for sync operations.
  *
+ * The document's id is the file's absolute, normalised path (`/cwd/docs/a.md` for `docs/a.md`, `./docs/a.md` and
+ * `docs/../docs/a.md` alike), so one file is one document however it was named (#3027). The `path` metadata is the
+ * same. The file is read by its exact name: one ending in whitespace is not trimmed.
+ *
  * @param path Path to the file
  * @param metadata Additional metadata to attach
  */
@@ -57,11 +61,14 @@ final case class FileLoader(
    * read goes to the checked target, and fails if `real` no longer resolves to itself (a component was replaced by
    * a link) or is no longer a regular file.
    */
-  private[loader] def loadFrom(real: Path): Iterator[LoadResult] =
+  private[loader] def loadFrom(real: Path): Iterator[LoadResult] = loadFrom(real, FileLoader.idOf(path))
+
+  /** [[loadFrom]], the document indexed as `docId` (a [[DirectoryLoader]]'s root-relative id). */
+  private[loader] def loadFrom(real: Path, docId: String): Iterator[LoadResult] =
     if (
       Try(real.toRealPath()).toOption.contains(real) &&
       java.nio.file.Files.isRegularFile(real, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-    ) Iterator(loadFile(path.toFile, real.toFile))
+    ) Iterator(loadFile(path.toFile, real.toFile, docId))
     else
       Iterator(
         LoadResult.failure(
@@ -70,16 +77,21 @@ final case class FileLoader(
         )
       )
 
-  private def loadFile(file: File): LoadResult = loadFile(file, file)
+  private def loadFile(file: File): LoadResult = loadFile(file, file, FileLoader.idOf(path))
 
-  /** `file` names the document; `content` is where its bytes, size and modification time are read. */
-  private def loadFile(file: File, content: File): LoadResult =
-    TikaDocumentExtractor.extractFromPath(content.getAbsolutePath) match {
+  /**
+   * `file` names the document; `content` is where its bytes, size and modification time are read; `docId` is the id
+   * it is indexed under.
+   */
+  private def loadFile(file: File, content: File, docId: String): LoadResult = {
+    val absolute = FileLoader.idOf(file.toPath)
+    // the exact file, never a trimmed or unquoted form of its name (#3027)
+    TikaDocumentExtractor.extractFromFile(content.getAbsoluteFile) match {
       case Left(error) =>
         LoadResult.failure(
-          file.getAbsolutePath,
+          absolute,
           ProcessingError("extract", error.message),
-          documentId = file.getAbsolutePath // the id loadFile gives the document on success
+          documentId = docId // the id loadFile gives the document on success
         )
 
       case Right(document) =>
@@ -90,11 +102,11 @@ final case class FileLoader(
         )
 
         val doc = Document(
-          id = file.getAbsolutePath, // Use absolute path as stable ID
+          id = docId,
           content = text,
           metadata = metadata ++ Map(
             "source"       -> file.getName,
-            "path"         -> file.getAbsolutePath,
+            "path"         -> absolute,
             "extension"    -> getExtension(file.getName),
             "lastModified" -> content.lastModified().toString,
             "size"         -> content.length().toString
@@ -104,6 +116,7 @@ final case class FileLoader(
         )
         LoadResult.success(doc)
     }
+  }
 
   private def detectHints(file: File): DocumentHints = {
     val ext = getExtension(file.getName).toLowerCase
@@ -126,6 +139,9 @@ final case class FileLoader(
 }
 
 object FileLoader {
+
+  /** The id a file is indexed under: its absolute, normalised path (#3027). */
+  private[loader] def idOf(path: Path): String = path.toAbsolutePath.normalize.toString
 
   def apply(path: String): FileLoader =
     FileLoader(new File(path).toPath)

@@ -50,10 +50,16 @@ import scala.util.{ Failure, Success, Try }
  * rag.sync(loader)
  * }}}
  *
+ * '''The client.''' The source builds its `S3Client` on first use and keeps it; `close()` releases it (#3027).
+ * `withPrefix`, `withExtensions` and `withMetadata` share their source's client rather than build another, so closing
+ * any of them closes it for all; `withEndpoint` (another endpoint) and the case class's own `copy` build their own.
+ * Closing a `SourceBackedLoader` over the source closes it too. A closed source builds no new client: listing or
+ * reading through it fails.
+ *
  * @param bucket S3 bucket name
  * @param prefix Key prefix to filter objects (e.g., "docs/", "reports/")
  * @param region AWS region (default: us-east-1)
- * @param extensions File extensions to include (empty = all files)
+ * @param extensions File extensions to include, matched ignoring case (empty = all files)
  * @param credentials Optional credentials provider (default: AWS credential chain)
  * @param metadata Additional metadata to attach to all documents
  * @param endpointOverride Optional endpoint override (for LocalStack, MinIO, etc.)
@@ -66,11 +72,24 @@ final case class S3DocumentSource(
   credentials: Option[AwsCredentialsProvider] = None,
   metadata: Map[String, String] = Map.empty,
   endpointOverride: Option[String] = None
-) extends SyncableSource {
+) extends SyncableSource
+    with AutoCloseable {
 
   private val logger = LoggerFactory.getLogger(getClass)
 
-  private lazy val client: S3Client = buildClient()
+  // Shared with the copies withPrefix, withExtensions and withMetadata make, which use the same client (#3027)
+  @volatile private var clientCell: S3DocumentSource.ClientCell = new S3DocumentSource.ClientCell(() => buildClient())
+
+  private def client: S3Client = clientCell.get()
+
+  /** Closes the S3 client, if one was built: this source's and the copies' that share it. */
+  override def close(): Unit = clientCell.close()
+
+  /** `other`, using this source's client rather than one of its own. */
+  private def sharingClient(other: S3DocumentSource): S3DocumentSource = {
+    other.clientCell = clientCell
+    other
+  }
 
   private def buildClient(): S3Client = {
     val builder = S3Client
@@ -86,13 +105,25 @@ final case class S3DocumentSource(
     builder.build()
   }
 
-  override def listDocuments(): Iterator[Result[DocumentRef]] = listDocumentsWith(client)
+  override def listDocuments(): Iterator[Result[DocumentRef]] =
+    // a client that cannot be built, or a closed source, is a listing failure, not an exception
+    withClient(_ => ()).fold(err => Iterator(Left(err)), _ => listDocumentsWith(client))
 
-  override def readDocument(ref: DocumentRef): Result[RawDocument] = readDocumentWith(client, ref)
+  override def readDocument(ref: DocumentRef): Result[RawDocument] = withClient(readDocumentWith(_, ref)).flatten
 
-  override def readDocumentStream(ref: DocumentRef): Result[InputStream] = readDocumentStreamWith(client, ref)
+  override def readDocumentStream(ref: DocumentRef): Result[InputStream] =
+    withClient(readDocumentStreamWith(_, ref)).flatten
 
-  override def getVersionInfo(ref: DocumentRef): Result[DocumentVersion] = getVersionInfoWith(client, ref)
+  override def getVersionInfo(ref: DocumentRef): Result[DocumentVersion] =
+    withClient(getVersionInfoWith(_, ref)).flatten
+
+  /** `f` over the client, or the reason there is none (the source is closed, or the client could not be built). */
+  private def withClient[A](f: S3Client => A): Result[A] =
+    Try(client) match {
+      case Success(s3) => Right(f(s3))
+      case Failure(ex) =>
+        Left(NetworkError(s"No S3 client for s3://$bucket/$prefix: ${ex.getMessage}", Some(ex), "s3"))
+    }
 
   /**
    * This source's behaviour against a caller-supplied client, so tests can exercise listing,
@@ -231,26 +262,50 @@ final case class S3DocumentSource(
   /**
    * Create a copy with different prefix.
    */
-  def withPrefix(newPrefix: String): S3DocumentSource = copy(prefix = newPrefix)
+  def withPrefix(newPrefix: String): S3DocumentSource = sharingClient(copy(prefix = newPrefix))
 
   /**
    * Create a copy with different extensions filter.
    */
-  def withExtensions(newExtensions: Set[String]): S3DocumentSource = copy(extensions = newExtensions)
+  def withExtensions(newExtensions: Set[String]): S3DocumentSource = sharingClient(copy(extensions = newExtensions))
 
   /**
    * Create a copy with additional metadata.
    */
   def withMetadata(additionalMetadata: Map[String, String]): S3DocumentSource =
-    copy(metadata = metadata ++ additionalMetadata)
+    sharingClient(copy(metadata = metadata ++ additionalMetadata))
 
   /**
-   * Create a copy with endpoint override (for LocalStack, MinIO).
+   * Create a copy with endpoint override (for LocalStack, MinIO). It builds a client of its own, for that endpoint.
    */
   def withEndpoint(endpoint: String): S3DocumentSource = copy(endpointOverride = Some(endpoint))
 }
 
 object S3DocumentSource {
+
+  /**
+   * An S3 client built on first use and closed at most once; after `close()` it builds none, so a closed source
+   * fails its calls rather than leak a new client.
+   */
+  final private class ClientCell(build: () => S3Client) {
+    private var client: Option[S3Client] = None
+    private var closed                   = false
+
+    def get(): S3Client = synchronized {
+      if (closed) throw new IllegalStateException("S3DocumentSource is closed")
+      client.getOrElse {
+        val built = build()
+        client = Some(built)
+        built
+      }
+    }
+
+    def close(): Unit = synchronized {
+      closed = true
+      client.foreach(_.close())
+      client = None
+    }
+  }
 
   /** The largest object read: the same 256 MiB as a local file (`TikaDocumentExtractor.MaxFileBytes`, #3012). */
   val MaxObjectBytes: Long = org.llm4s.extract.TikaDocumentExtractor.MaxFileBytes
@@ -401,7 +456,8 @@ private class S3ObjectIterator(
     val lastDot = key.lastIndexOf('.')
     if (lastDot < 0) return false
 
-    val ext = key.substring(lastDot + 1).toLowerCase
-    extensions.contains(ext)
+    // matched ignoring case on both sides: withExtensions(Set("PDF")) matches report.pdf (#3027)
+    val ext = key.substring(lastDot + 1).toLowerCase(java.util.Locale.ROOT)
+    extensions.exists(_.stripPrefix(".").toLowerCase(java.util.Locale.ROOT) == ext)
   }
 }

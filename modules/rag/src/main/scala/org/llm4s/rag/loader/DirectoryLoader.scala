@@ -29,12 +29,26 @@ import scala.util.{ Failure, Success, Try, Using }
  * the tree holds is unknown, so `RAG.sync` returns the error and deletes nothing, rather than treat its documents as
  * gone. An entry that no longer exists when it is resolved, such as a link to nothing, is skipped.
  *
+ * '''What is skipped''' (#3027). Extensions are matched ignoring case, with or without a leading dot. By default
+ * hidden entries - a file or directory whose name starts with `.`, such as `.git` or `.env` - are skipped, and so is
+ * every directory named in [[DirectoryLoader.defaultExcludedDirectories]] (`node_modules`, `target`, ...), at any
+ * depth below the root. `withHidden(true)` and `withExcludedDirectories` change both; the root itself is always read.
+ *
+ * '''Document ids.''' By default a document's id is its file's absolute, normalised path, as [[FileLoader]] gives it:
+ * `DirectoryLoader("./docs")` and `FileLoader("docs/a.md")` index `docs/a.md` once. `withRelativeIds(prefix)` makes
+ * it `prefix` followed by the path below the root, `/`-separated (`docs/guide/a.md` with prefix `docs/`), so the
+ * same tree synced from another checkout or machine keeps its ids.
+ *
  * @param path Path to the directory
- * @param extensions File extensions to include (without leading dot)
+ * @param extensions File extensions to include (without leading dot), matched ignoring case
  * @param recursive Whether to recurse into subdirectories
  * @param metadata Additional metadata to attach to all documents
  * @param maxDepth Maximum recursion depth (0 = current directory only)
  * @param confineToRoot Whether to skip a symbolic link whose real path is outside the root directory
+ * @param includeHidden Whether to read hidden entries, those whose name starts with `.` (default false)
+ * @param excludedDirectories Names of directories never entered, at any depth below the root
+ * @param relativeIdPrefix When set, ids are this prefix followed by the root-relative path; when `None`, the
+ *                         absolute path
  */
 final case class DirectoryLoader(
   path: Path,
@@ -42,7 +56,10 @@ final case class DirectoryLoader(
   recursive: Boolean = true,
   metadata: Map[String, String] = Map.empty,
   maxDepth: Int = 10,
-  confineToRoot: Boolean = true
+  confineToRoot: Boolean = true,
+  includeHidden: Boolean = false,
+  excludedDirectories: Set[String] = DirectoryLoader.defaultExcludedDirectories,
+  relativeIdPrefix: Option[String] = None
 ) extends DocumentLoader {
 
   def load(): Iterator[LoadResult] = {
@@ -70,7 +87,7 @@ final case class DirectoryLoader(
     val documents = listing.files.iterator.flatMap { case (file, real) =>
       val fileMetadata = metadata + ("directory" -> dir.getName)
       // Read from the real path checked when listing, never by following `file` again (#2724)
-      FileLoader(file, fileMetadata).loadFrom(real)
+      FileLoader(file, fileMetadata).loadFrom(real, idOf(file))
     }
     // After the documents that were listed: a part of the tree that could not be listed is not an empty part, so
     // RAG.sync must delete nothing for this source (#2998)
@@ -101,13 +118,15 @@ final case class DirectoryLoader(
               errors.getOrElseUpdate(dir, error)
               Vector.empty
             case Success(listed) =>
-              listed.flatMap { e =>
+              // a hidden entry is dropped by its name, before it is resolved: an unreadable `.cache` is no error
+              listed.filter(e => includeHidden || !isHidden(e)).flatMap { e =>
                 Try {
                   val real = e.toRealPath()
                   (e, real, Files.readAttributes(real, classOf[BasicFileAttributes]))
                 } match {
-                  case Success(resolved @ (_, real, _)) => Option.when(inside(real))(resolved)
-                  case Failure(_: NoSuchFileException)  => None // gone since the listing, or a link to nothing
+                  case Success(resolved @ (_, real, attrs)) =>
+                    Option.when(inside(real) && !(attrs.isDirectory && isExcludedDirectory(e)))(resolved)
+                  case Failure(_: NoSuchFileException) => None // gone since the listing, or a link to nothing
                   case Failure(error) =>
                     errors.getOrElseUpdate(e, error)
                     None
@@ -152,10 +171,28 @@ final case class DirectoryLoader(
         DirectoryLoader.Listing(files, DirectoryLoader.failure(path, errors.toSeq))
     }
 
+  // Both sides lower-cased: withExtensions(Set("PDF")) matches report.pdf and REPORT.PDF (#3027)
+  private lazy val lowerExtensions: Set[String] = extensions.map(_.stripPrefix(".").toLowerCase(Locale.ROOT))
+
   private def matchesExtension(file: Path): Boolean = {
     val name = file.getFileName.toString.toLowerCase(Locale.ROOT)
-    extensions.exists(ext => name.endsWith(s".$ext"))
+    lowerExtensions.exists(ext => name.endsWith(s".$ext"))
   }
+
+  private def isHidden(entry: Path): Boolean =
+    Option(entry.getFileName).exists(_.toString.startsWith("."))
+
+  private def isExcludedDirectory(entry: Path): Boolean =
+    Option(entry.getFileName).exists(name => excludedDirectories.contains(name.toString))
+
+  /** The id `file`, listed under the root, is indexed under: see the class's "Document ids". */
+  private def idOf(file: Path): String =
+    relativeIdPrefix match {
+      case None => FileLoader.idOf(file)
+      case Some(prefix) =>
+        val relative = path.toAbsolutePath.normalize.relativize(file.toAbsolutePath.normalize)
+        prefix + relative.iterator().asScala.map(_.toString).mkString("/")
+    }
 
   override def estimatedCount: Option[Int] = {
     val dir = path.toFile
@@ -193,6 +230,26 @@ final case class DirectoryLoader(
   /** Add metadata to all documents */
   def withMetadata(meta: Map[String, String]): DirectoryLoader =
     copy(metadata = metadata ++ meta)
+
+  /** Whether to read hidden files and directories, those whose name starts with `.` (default false) */
+  def withHidden(include: Boolean): DirectoryLoader =
+    copy(includeHidden = include)
+
+  /** Directory names never entered, at any depth below the root (replaces the existing set; empty enters every one) */
+  def withExcludedDirectories(names: Set[String]): DirectoryLoader =
+    copy(excludedDirectories = names)
+
+  /** Add a directory name never to enter */
+  def withExcludedDirectory(name: String): DirectoryLoader =
+    copy(excludedDirectories = excludedDirectories + name)
+
+  /**
+   * Index each file as `prefix` followed by its `/`-separated path below the root, instead of its absolute path, so
+   * the ids are the same from any checkout or machine. Changing a loader's ids makes its next sync re-index every
+   * document under the new ids and delete the old ones.
+   */
+  def withRelativeIds(prefix: String = ""): DirectoryLoader =
+    copy(relativeIdPrefix = Some(prefix))
 }
 
 object DirectoryLoader {
@@ -216,6 +273,17 @@ object DirectoryLoader {
         ProcessingError("list", s"Could not list ${errors.size} path(s) under $root: ${shown.mkString(", ")}$more")
       )
     }
+
+  /**
+   * Directories not entered by default, wherever they are below the root: dependency and build output trees
+   * (#3027). Hidden directories (`.git`, `.venv`, `.idea`) are skipped by `includeHidden = false` instead.
+   */
+  val defaultExcludedDirectories: Set[String] = Set(
+    "node_modules",
+    "target",
+    "__pycache__",
+    "bower_components"
+  )
 
   /** Default supported file extensions */
   val defaultExtensions: Set[String] = Set(

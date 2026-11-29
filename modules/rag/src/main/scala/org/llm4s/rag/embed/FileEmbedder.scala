@@ -110,7 +110,8 @@ object FileEmbedder {
    * @param multimodal Embeds image, audio and video files when `config.experimentalStubs` is `false`. No
    *               provider llm4s ships is one: implement
    *               [[org.llm4s.llmconnect.provider.MultimodalEmbeddingProvider]] over a multimodal endpoint.
-   * @return `Right(vectors)` — one vector per text chunk, or one vector per non-text file.
+   * @return `Right(vectors)` — one vector per text chunk, or one vector per non-text file. Each vector's id
+   *         starts with the file's absolute, normalised path (`/data/docs/a.txt#chunk_0`).
    *         `Left(EmbeddingError)` when the file does not exist, the MIME type is unsupported,
    *         the media file exceeds `config.maxMediaFileSize`, or a media file is given with neither a
    *         `multimodal` provider nor `config.experimentalStubs`; `Left(ValidationError)` when text chunking is
@@ -141,7 +142,8 @@ object FileEmbedder {
     client: EmbeddingClient,
     config: FileEmbeddingConfig
   ): Result[Seq[EmbeddingVector]] =
-    TikaDocumentExtractor.extractFromPath(file.getAbsolutePath) match {
+    // the exact file: a name ending in whitespace is not trimmed (#3027)
+    TikaDocumentExtractor.extractFromFile(file) match {
       case Left(e) => Left(EmbeddingError(None, e.message, ProviderId("extractor")))
       case Right(document) =>
         val chunking = config.chunking
@@ -173,7 +175,7 @@ object FileEmbedder {
       .map { embeddings =>
         embeddings.zipWithIndex.map { case ((vec, provider), i) =>
           EmbeddingVector(
-            id = s"${file.getName}#chunk_$i",
+            id = s"${idOf(file)}#chunk_$i",
             modality = Modality.Text,
             model = textModel.name.asString,
             values = l2(vec),
@@ -205,7 +207,7 @@ object FileEmbedder {
         val raw     = fillDeterministic(safeDim, seed)
         Seq(
           EmbeddingVector(
-            id = file.getName,
+            id = idOf(file),
             modality = modality,
             model = model.name.asString,
             values = l2(raw),
@@ -247,7 +249,7 @@ object FileEmbedder {
               val prefix = modality.toString.toLowerCase
               resp.embeddings.zipWithIndex.map { case (vec, i) =>
                 EmbeddingVector(
-                  id = s"${file.getName}#${prefix}_$i",
+                  id = s"${idOf(file)}#${prefix}_$i",
                   modality = modality,
                   model = model.name.asString,
                   values = l2(vec),
@@ -279,6 +281,13 @@ object FileEmbedder {
         out.toByteArray
       } finally is.close()
     }.toEither.left.map(e => EmbeddingError(None, s"Failed to read media file: ${e.getMessage}", ProviderId("encoder")))
+
+  /**
+   * The id of a file's vectors: its absolute, normalised path, as `FileLoader` gives a document's id, so two files of
+   * the same name in different directories never collide (#3027). Vector ids are this followed by `#chunk_<i>` for
+   * text, `#<modality>_<i>` for media, and nothing for a stub.
+   */
+  private def idOf(file: File): String = file.toPath.toAbsolutePath.normalize.toString
 
   private def l2(v: Seq[Double]): Seq[Double] = {
     val n = math.sqrt(v.foldLeft(0.0)((s, x) => s + x * x))

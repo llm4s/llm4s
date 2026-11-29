@@ -80,7 +80,9 @@ final class RAG private (
   private val llmClient: Option[LLMClient],
   private val tracer: Option[Tracing],
   private val registry: DocumentRegistry,
-  private val graphRAG: Option[GraphRAG]
+  private val graphRAG: Option[GraphRAG],
+  // closes the stores this pipeline built, never one the caller supplied (#3023)
+  private val closeOwnedStores: () => Unit
 ) extends Closeable {
 
   // Traced embedding client
@@ -165,7 +167,7 @@ final class RAG private (
             case LoadResult.Failure(source, error, _, _) =>
               RAG.logger.warn(s"ingest: skipping $source: ${error.message}")
               Right(count)
-            case LoadResult.Skipped(_, _) => Right(count)
+            case LoadResult.Skipped(_, _) | LoadResult.Unchanged(_, _) => Right(count)
           }
         loop(Right(0))
       }
@@ -370,7 +372,7 @@ final class RAG private (
             newState
           }
 
-        case LoadResult.Skipped(_, _) =>
+        case LoadResult.Skipped(_, _) | LoadResult.Unchanged(_, _) =>
           state.copy(totalAttempted = newTotal, skipped = state.skipped + 1)
 
         case LoadResult.ListingFailure(_, error) =>
@@ -428,6 +430,11 @@ final class RAG private (
    *
    * Read failures are logged at WARN.
    *
+   * '''What sync reads.''' Sync loads through [[org.llm4s.rag.loader.DocumentLoader.loadChanged DocumentLoader.loadChanged]],
+   * so a loader that knows a document's version before reading it skips each document already registered at that
+   * version (#3027): an S3 sync reads only the objects whose ETag changed. Other loaders read every document and
+   * sync compares content hashes. Sync never closes the loader: its caller does.
+   *
    * '''What sync remembers.''' Versions are kept in the pipeline's [[org.llm4s.rag.loader.DocumentRegistry DocumentRegistry]],
    * which is in memory unless `RAGConfig.withDocumentRegistry` names another. An in-memory registry starts empty in
    * every new `RAG`: its first sync treats every document as new and re-embeds it, and a document the source dropped
@@ -468,7 +475,7 @@ final class RAG private (
     val readFailures                   = Vector.newBuilder[LoadResult.Failure]
     val failures                       = Vector.newBuilder[SyncFailure]
     var listingError: Option[LLMError] = None
-    val results                        = loader.load()
+    val results                        = loader.loadChanged(isCurrent)
 
     // Process documents from the loader, stopping at a listing failure
     while (listingError.isEmpty && results.hasNext) results.next() match {
@@ -508,6 +515,11 @@ final class RAG private (
           }
         }
 
+      case LoadResult.Unchanged(_, documentId) =>
+        // Already at the version the loader listed, so not read (#3027): listed, so kept by the deletion pass
+        seenIds += documentId
+        unchanged += 1
+
       case failure: LoadResult.Failure =>
         // Listed but unreadable: not ingested, and not deleted by the deletion pass
         readFailures += failure
@@ -526,6 +538,17 @@ final class RAG private (
         Right(RAG.syncStats(added, updated, deleted, unchanged, failures.result() ++ deleteFailures))
     }
   }
+
+  /**
+   * What sync hands [[org.llm4s.rag.loader.DocumentLoader.loadChanged DocumentLoader.loadChanged]] (#3027): whether
+   * the document indexed as `id` is registered at `version`, the comparison sync itself makes after a read. A registry
+   * that cannot be read answers false, so the document is read and the error met, and reported, as before.
+   */
+  private def isCurrent(id: String, version: DocumentVersion): Boolean =
+    registry.getVersion(id) match {
+      case Right(Some(existing)) => existing.contentHash == version.contentHash
+      case _                     => false
+    }
 
   /**
    * The deletion pass shared by [[sync]] and [[syncAsync]]: remove each document registered to
@@ -754,7 +777,7 @@ final class RAG private (
             ("failed", Some((source, error)))
           case LoadResult.ListingFailure(source, error) => // ingestAsync returns these as the Left first
             ("failed", Some((source, error)))
-          case LoadResult.Skipped(_, _) =>
+          case LoadResult.Skipped(_, _) | LoadResult.Unchanged(_, _) =>
             ("skipped", None)
         }
       }.recover { case ex =>
@@ -824,14 +847,15 @@ final class RAG private (
     plainIngestAllowed("syncAsync") match {
       case Left(error) => Future.successful(Left(error))
       case Right(_) =>
-        val results = loader.load().toSeq
+        val results = loader.loadChanged(isCurrent).toSeq
         firstListingError(results) match {
           case Some(error) => Future.successful(Left(error))
           case None =>
             syncDocumentsAsync(
               sourceId,
               results.collect { case LoadResult.Success(d) => d },
-              results.collect { case failure: LoadResult.Failure => failure }
+              results.collect { case failure: LoadResult.Failure => failure },
+              results.collect { case LoadResult.Unchanged(_, id) => id }
             )
         }
     }
@@ -839,7 +863,8 @@ final class RAG private (
   private def syncDocumentsAsync(
     sourceId: String,
     docs: Seq[Document],
-    readFailures: Seq[LoadResult.Failure]
+    readFailures: Seq[LoadResult.Failure],
+    unchangedIds: Seq[String]
   )(implicit ec: ExecutionContext): Future[Result[SyncStats]] = {
     val batchSize = config.loadingConfig.batchSize
 
@@ -889,10 +914,11 @@ final class RAG private (
       }
       .map { changeResults =>
         // Apply changes sequentially to avoid conflicts
-        var added     = 0
-        var updated   = 0
-        var unchanged = 0
-        val seenIds   = scala.collection.mutable.Set[String]()
+        var added   = 0
+        var updated = 0
+        // the documents loadChanged did not read, being current (#3027)
+        var unchanged = unchangedIds.size
+        val seenIds   = scala.collection.mutable.Set[String]() ++= unchangedIds
         val failures  = Vector.newBuilder[SyncFailure]
 
         changeResults.foreach {
@@ -1833,10 +1859,12 @@ final class RAG private (
     } yield ()
 
   /**
-   * Close resources.
+   * Close resources: the stores this pipeline built from its storage settings, and the reranker's HTTP client. A store
+   * passed to `RAGConfig.withVectorStore` or `withKeywordIndex` is the caller's, and stays open (#3023); so does
+   * every loader, the caller's too.
    */
   override def close(): Unit = {
-    hybridSearcher.close()
+    closeOwnedStores()
     // the reranker holds an HTTP client too (#3008)
     reranker.foreach(r => scala.util.Try(r.close()))
   }
@@ -2365,11 +2393,12 @@ object RAG {
     existingSearcher: Option[HybridSearcher]
   ): Result[RAG] = {
     val chunker = createChunker(config, embeddingClient, embeddingModelConfig)
-    existingSearcher.fold(createHybridSearcher(config))(Right(_)).flatMap { hybridSearcher =>
-      // a later step that fails closes the searcher this build opened, rather than leaking its pool (#3003)
-      assembleWith(config, embeddingClient, embeddingModelConfig, resolveRerankerConfig, chunker, hybridSearcher).left
+    // a test's searcher is the pipeline's to close, as before
+    existingSearcher.fold(createBackend(config))(s => Right(Backend(s, () => s.close()))).flatMap { backend =>
+      // a later step that fails closes the stores this build opened, rather than leaking its pool (#3003)
+      assembleWith(config, embeddingClient, embeddingModelConfig, resolveRerankerConfig, chunker, backend).left
         .map { error =>
-          if (existingSearcher.isEmpty) scala.util.Try(hybridSearcher.close())
+          if (existingSearcher.isEmpty) scala.util.Try(backend.closeOwned())
           error
         }
     }
@@ -2381,7 +2410,7 @@ object RAG {
     embeddingModelConfig: EmbeddingModelConfig,
     resolveRerankerConfig: () => Result[Option[RerankProviderConfig]],
     chunker: DocumentChunker,
-    hybridSearcher: HybridSearcher
+    backend: Backend
   ): Result[RAG] =
     for {
       reranker <- createReranker(config, resolveRerankerConfig)
@@ -2392,12 +2421,13 @@ object RAG {
         embeddingClient = embeddingClient,
         embeddingModelConfig = embeddingModelConfig,
         chunker = chunker,
-        hybridSearcher = hybridSearcher,
+        hybridSearcher = backend.searcher,
         reranker = reranker,
         llmClient = config.llmClient,
         tracer = config.tracer,
         registry = registry,
-        graphRAG = graphRAG
+        graphRAG = graphRAG,
+        closeOwnedStores = backend.closeOwned
       )
       // Process any pre-configured document loaders
       _ <-
@@ -2555,7 +2585,83 @@ object RAG {
 
   /** The configured backends' searcher, under the configured `LegFailurePolicy` whichever backends they are. */
   private[rag] def createHybridSearcher(config: RAGConfig): Result[HybridSearcher] =
-    createBackendSearcher(config).map(_.withLegFailurePolicy(config.legFailurePolicy))
+    createBackend(config).map(_.searcher)
+
+  /** A pipeline's searcher, and how to close the stores the pipeline owns: those it built, not the caller's (#3023). */
+  final private case class Backend(searcher: HybridSearcher, closeOwned: () => Unit)
+
+  private def createBackend(config: RAGConfig): Result[Backend] =
+    (config.vectorStore, config.keywordIndex) match {
+      case (None, None) =>
+        createBackendSearcher(config).map { searcher =>
+          val policed = searcher.withLegFailurePolicy(config.legFailurePolicy)
+          Backend(policed, () => policed.close())
+        }
+      case (supplied, suppliedIndex) =>
+        createWithSupplied(config, supplied, suppliedIndex).map { case (searcher, close) =>
+          Backend(searcher.withLegFailurePolicy(config.legFailurePolicy), close)
+        }
+    }
+
+  /**
+   * The searcher over a caller's vector store or keyword index (#3023), with the other built from the storage settings
+   * as [[createBackendSearcher]] would build it; the close function closes only what was built here.
+   */
+  private def createWithSupplied(
+    config: RAGConfig,
+    suppliedStore: Option[VectorStore],
+    suppliedIndex: Option[KeywordIndex]
+  ): Result[(HybridSearcher, () => Unit)] =
+    if (config.pgKeywordTableName.isDefined)
+      // withVectorStore and withKeywordIndex clear it; only a copy(...) can leave it beside a supplied store
+      Left(
+        ConfigurationError(
+          "pgKeywordTableName (withPgHybrid) cannot be combined with a supplied vector store or keyword index: " +
+            "the Postgres keyword index is built only beside the pgvector store over the same pool. Supply a " +
+            "PgKeywordIndex with withKeywordIndex instead."
+        )
+      )
+    else
+      for {
+        vector <- suppliedStore.fold(builtVectorStore(config).map(v => (v, true)))(v => Right((v, false)))
+        (vectorStore, ownsVector) = vector
+        keyword <- suppliedIndex.fold(builtKeywordIndex(config).map(k => (k, true)))(k => Right((k, false))).left.map {
+          error =>
+            if (ownsVector) scala.util.Try(vectorStore.close())
+            error
+        }
+        (keywordIndex, ownsKeyword) = keyword
+      } yield {
+        val close = () => {
+          if (ownsVector) vectorStore.close()
+          if (ownsKeyword) keywordIndex.close()
+        }
+        (HybridSearcher(vectorStore, keywordIndex, config.fusionStrategy), close)
+      }
+
+  /** The vector store the storage settings name: pgvector, SQLite, or in memory. */
+  private def builtVectorStore(config: RAGConfig): Result[VectorStore] =
+    (config.pgVectorConnectionString, config.vectorStorePath) match {
+      case (Some(connStr), _) =>
+        PgVectorStore(
+          connStr,
+          config.pgVectorUser.getOrElse("postgres"),
+          config.pgVectorPassword.getOrElse(Secret("")),
+          config.pgVectorTableName.getOrElse("vectors")
+        )
+      case (None, Some(path)) => VectorStoreFactory.sqlite(path)
+      case (None, None)       => VectorStoreFactory.inMemory()
+    }
+
+  /** The keyword index the storage settings name: SQLite at `keywordIndexPath` (or beside a SQLite vector store), else in memory. */
+  private def builtKeywordIndex(config: RAGConfig): Result[KeywordIndex] =
+    config.keywordIndexPath
+      .orElse(
+        config.vectorStorePath.filter(_ => config.pgVectorConnectionString.isEmpty).map(RAG.keywordPathFor)
+      ) match {
+      case Some(path) => SQLiteKeywordIndex(path)
+      case None       => KeywordIndex.inMemory()
+    }
 
   private def createBackendSearcher(config: RAGConfig): Result[HybridSearcher] =
     config.pgVectorConnectionString match {

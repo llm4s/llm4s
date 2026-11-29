@@ -26,6 +26,9 @@ import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider
  *
  * // For LocalStack testing
  * val loader = S3Loader.forLocalStack("test-bucket")
+ *
+ * // The loader holds an S3 client: close it when done
+ * loader.close()
  * }}}
  */
 object S3Loader {
@@ -38,7 +41,8 @@ object S3Loader {
    * @param bucket S3 bucket name
    * @param prefix Key prefix to filter objects (e.g., "docs/")
    * @param region AWS region (default: us-east-1)
-   * @param extensions File extensions to include (empty = default set)
+   * @param extensions File extensions to include, matched ignoring case (default
+   *                   [[S3DocumentSource.defaultExtensions]]; an empty set includes every object)
    * @param credentials Optional credentials provider
    * @param metadata Additional metadata to attach to all documents
    */
