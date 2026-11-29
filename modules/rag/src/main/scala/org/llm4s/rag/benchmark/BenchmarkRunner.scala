@@ -3,6 +3,7 @@ package org.llm4s.rag.benchmark
 import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, EmbeddingProviderConfig }
 import org.llm4s.llmconnect.{ EmbeddingClient, LLMClient }
 import org.llm4s.model.ModelRegistryService
+import org.llm4s.rag.BoundedParallel
 import org.llm4s.rag.evaluation.*
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
@@ -72,27 +73,44 @@ class BenchmarkRunner(
 
     val startTime = java.time.Instant.now()
 
-    // Load dataset
-    val datasetResult = datasetManager.load(suite.datasetPath, suite.subsetSize, suite.seed)
+    // Load dataset, once the options are known to be usable
+    val datasetResult = for {
+      _ <- Either.cond(
+        options.maxConcurrentExperiments >= 1,
+        (),
+        org.llm4s.error.ValidationError(
+          "maxConcurrentExperiments",
+          s"must be at least 1, was ${options.maxConcurrentExperiments}"
+        )
+      )
+      dataset <- datasetManager.load(suite.datasetPath, suite.subsetSize, suite.seed)
+    } yield dataset
 
     datasetResult.flatMap { dataset =>
       logger.info(s"Loaded ${dataset.samples.size} samples from ${suite.datasetPath}")
       logVerbose(s"Dataset contains ${dataset.samples.flatMap(_.contexts).size} context passages")
 
-      // Run each experiment
-      val results = suite.experiments.map { config =>
+      // Run each experiment: one after another, or with parallelExperiments up to maxConcurrentExperiments at once,
+      // the results in the suite's order either way (#3019)
+      val concurrency = if (options.parallelExperiments) options.maxConcurrentExperiments else 1
+      val outcomes = BoundedParallel.map(suite.experiments, concurrency, "rag-benchmark") { config =>
         logger.info(s"Running experiment: ${config.name}")
         logVerbose(s"  Config: ${config.fullDescription}")
         val result = runExperiment(config, dataset) match {
           case Right(result) =>
-            logger.info(f"  RAGAS Score: ${result.ragasScore}%.3f")
+            logger.info(f"  ${config.name}: RAGAS Score ${result.ragasScore}%.3f")
             result
           case Left(error) =>
-            logger.warn(s"  Experiment failed: ${error.message}")
+            logger.warn(s"  ${config.name}: experiment failed: ${error.message}")
             ExperimentResult.failed(config, error.message)
         }
         if (options.saveIntermediateResults) saveIntermediate(suite, result)
-        result
+        Right(result)
+      }((config, e) =>
+        org.llm4s.error.ProcessingError("benchmark", s"experiment ${config.name} threw: ${e.getMessage}")
+      )
+      val results = suite.experiments.zip(outcomes).map { (config, outcome) =>
+        outcome.fold(e => ExperimentResult.failed(config, e.message), identity)
       }
 
       val endTime = java.time.Instant.now()
@@ -211,7 +229,7 @@ class BenchmarkRunner(
 
     // Judged with the runner's embedding client and model, the same for every experiment (#3019): judging each
     // with its own embedding model made embedding experiments incomparable
-    val evaluator = RAGASEvaluator(llmClient, embeddingClient, judgeModelConfig)
+    val evaluator = RAGASEvaluator(llmClient, embeddingClient, judgeModelConfig).withOptions(options.evaluatorOptions)
 
     val (evalResult, evalTiming) = TimingInfo.measure("evaluation", evalSamples.size) {
       evaluator.evaluateBatch(evalSamples)
@@ -316,15 +334,23 @@ class BenchmarkRunner(
  * Configuration options for the benchmark runner.
  *
  * @param verbose Enable verbose logging
- * @param parallelExperiments not read: experiments run one after another
+ * @param parallelExperiments Run a suite's experiments at the same time, at most `maxConcurrentExperiments` at once
+ *                            (#3019). Each experiment has its own pipeline and stores, and the results keep the
+ *                            suite's order. The clients and a caller's reranker are shared, so they must be safe to
+ *                            call from several threads, as llm4s's own are. Timings are wall-clock, so experiments
+ *                            that share a provider measure each other's load: leave this off to compare latencies
  * @param saveIntermediateResults Save results after each experiment
  * @param outputDir Directory for saving results
+ * @param maxConcurrentExperiments The most experiments run at once with `parallelExperiments`; at least 1
+ * @param evaluatorOptions The options every experiment is judged with: concurrency and the per-metric timeout (#3018)
  */
 final case class BenchmarkRunnerOptions(
   verbose: Boolean = false,
   parallelExperiments: Boolean = false,
   saveIntermediateResults: Boolean = false,
-  outputDir: String = "data/results"
+  outputDir: String = "data/results",
+  maxConcurrentExperiments: Int = 4,
+  evaluatorOptions: EvaluatorOptions = EvaluatorOptions()
 )
 
 object BenchmarkRunner {

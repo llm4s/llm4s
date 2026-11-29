@@ -318,4 +318,58 @@ class BenchmarkCorrectnessSpec extends AnyFlatSpec with Matchers {
     val docs = Seq("a" -> "A", "b" -> "B", "c" -> "C")
     new GroundTruthGenerator(llm).generateMultiHop(docs, count = 3).map(_.size) shouldBe Right(3)
   }
+
+  "BenchmarkRunner.runSuite" should "run experiments one after another by default (#3019)" in {
+    val (peak, results) = suiteRun(BenchmarkRunnerOptions(), gate = None)
+    peak shouldBe 1
+    results.results.map(_.config.name) shouldBe Seq("e1", "e2", "e3")
+  }
+
+  it should "run experiments concurrently with parallelExperiments, at most maxConcurrentExperiments at once" in {
+    // the first two experiments' first answers wait for each other: they pass only if two run at once
+    val (peak, results) =
+      suiteRun(BenchmarkRunnerOptions(parallelExperiments = true, maxConcurrentExperiments = 2), gate = Some(2))
+    peak shouldBe 2
+    results.results.map(_.config.name) shouldBe Seq("e1", "e2", "e3")
+    results.results.foreach(_.success shouldBe true)
+  }
+
+  it should "refuse a maxConcurrentExperiments below 1" in {
+    val r = runner(
+      new RecordingEmbeddings,
+      new JudgeLLM(() => Right("fine")),
+      options = BenchmarkRunnerOptions(parallelExperiments = true, maxConcurrentExperiments = 0)
+    )
+    r.runSuite(BenchmarkSuite("s", "d", Seq(RAGExperimentConfig("e")), "unused")).isLeft shouldBe true
+  }
+
+  /** The most answers in flight at once over a three-experiment suite, and its results. */
+  private def suiteRun(options: BenchmarkRunnerOptions, gate: Option[Int]): (Int, BenchmarkResults) = {
+    val running = new AtomicInteger(0)
+    val peak    = new AtomicInteger(0)
+    val latch   = gate.map(n => new java.util.concurrent.CountDownLatch(n))
+    val llm = new JudgeLLM(() => {
+      peak.accumulateAndGet(running.incrementAndGet(), math.max): Unit
+      latch.foreach { l =>
+        l.countDown()
+        l.await(10, java.util.concurrent.TimeUnit.SECONDS): Unit
+      }
+      running.decrementAndGet(): Unit
+      Right("An answer.")
+    })
+    val stub = new DatasetManager {
+      override def load(path: String, subsetSize: Option[Int], seed: Long): Result[TestDataset] = Right(dataset)
+    }
+    val r = new BenchmarkRunner(
+      llm,
+      EmbeddingClient(new RecordingEmbeddings),
+      _ => Left(org.llm4s.error.ValidationError("provider", "not used")),
+      stub,
+      options,
+      Some(voyage)
+    )
+    val suite   = BenchmarkSuite("s", "d", Seq("e1", "e2", "e3").map(RAGExperimentConfig(_)), "unused")
+    val results = r.runSuite(suite).toOption.get
+    (peak.get, results)
+  }
 }
