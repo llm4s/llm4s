@@ -87,13 +87,15 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     } finally rag.close()
   }
 
-  it should "answer from no context, with no sources, when nothing is indexed" in {
-    JRagCheck.empty(embeddings(), llm()).asScala shouldBe Seq(
-      s"answer:$NoContext",
+  it should "answer that nothing relevant was found, with no sources and no model call, when nothing is indexed" in {
+    val model = new EchoingLlm()
+    JRagCheck.empty(embeddings(), llm(model)).asScala shouldBe Seq(
+      s"answer:${org.llm4s.rag.RAGQueryOptions.DefaultNoContextAnswer}",
       "sources:0",
       "search:0",
       "documents:0 chunks:0"
     )
+    model.conversations shouldBe empty
   }
 
   it should "keep what it ingested in SQLite across pipelines over the same file" in withTempDir { dir =>
@@ -255,9 +257,9 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     JRag.sqlite(Path.of("a.db")) should not be JRag.sqlite(Path.of("b.db"))
     JRag.sqlite(Path.of("a.db")).toString shouldBe "JRagStore(sqlite a.db)"
     JRag.builder().toString shouldBe
-      "JRagBuilder(embeddings=null, llm=none, store=JRagStore(in memory), chunking=default, topK=default, systemPrompt=default, completionOptions=default, questionCondenser=none)"
+      "JRagBuilder(embeddings=null, llm=none, store=JRagStore(in memory), chunking=default, topK=default, systemPrompt=default, completionOptions=default, questionCondenser=none, fusion=default, reranker=none)"
     JRag.builder().llm(llm()).chunking(400, 50).topK(3).systemPrompt("Be brief.").toString should endWith(
-      "llm=set, store=JRagStore(in memory), chunking=400/50, topK=3, systemPrompt=set, completionOptions=default, questionCondenser=none)"
+      "llm=set, store=JRagStore(in memory), chunking=SENTENCE 400/50, topK=3, systemPrompt=set, completionOptions=default, questionCondenser=none, fusion=default, reranker=none)"
     )
   }
 
@@ -286,6 +288,8 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     val default = new EchoingLlm()
     val plain   = pipeline(JRag.builder().embeddings(embeddings()).llm(llm(default)).build())
     try {
+      // a question with no context found asks no model (#3022), so there is something to find
+      plain.ingestText("The cat sat on the mat.", "cats").get()
       plain.ask("Where did the cat sit?").get()
       default.options.map(_.temperature) shouldBe Seq(Some(0.0))
     } finally plain.close()
@@ -296,6 +300,7 @@ class JRagSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     builder.toString should include("completionOptions=JCompletionOptions(")
     val rag = pipeline(builder.build())
     try {
+      rag.ingestText("The cat sat on the mat.", "cats").get()
       rag.ask("Where did the cat sit?").get()
       model.options.map(o => (o.temperature, o.maxTokens)) shouldBe Seq((Some(0.4), Some(200)))
     } finally rag.close()

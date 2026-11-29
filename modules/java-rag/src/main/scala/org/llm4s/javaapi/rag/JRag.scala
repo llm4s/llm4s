@@ -3,8 +3,10 @@ package org.llm4s.javaapi.rag
 import org.llm4s.error.{ ConfigurationError, Safety, ValidationError }
 import org.llm4s.javaapi.{ FacadeInternals, JMessage, JMessageRole, LlmResult }
 import org.llm4s.llmconnect.model.{ AssistantMessage, Message, ToolCall, ToolCallId, ToolMessage, UserMessage }
-import org.llm4s.rag.{ RAG, RAGAnswerResult, RAGSearchResult }
+import org.llm4s.rag.{ RAG, RAGAnswerResult, RAGQueryOptions, RAGSearchResult }
+import org.llm4s.rag.loader.{ DirectoryLoader, DocumentLoader, FileLoader, SyncStats }
 import org.llm4s.types.Result
+import org.llm4s.vectorstore.MetadataFilter
 
 import java.nio.file.{ Files, Path }
 import scala.jdk.CollectionConverters.*
@@ -37,7 +39,8 @@ import scala.jdk.OptionConverters.*
  * at once is not supported. `close()` releases the store - the SQLite connections, or the memory of an in-memory store
  * - and not the clients it was built with, which stay the caller's to close.
  */
-final class JRag private[rag] (token: RagFacadeToken, rag: RAG) extends AutoCloseable {
+final class JRag private[rag] (token: RagFacadeToken, rag: RAG, resources: Option[AutoCloseable] = None)
+    extends AutoCloseable {
 
   RagFacadeToken.check(token, "JRag")
 
@@ -89,16 +92,31 @@ final class JRag private[rag] (token: RagFacadeToken, rag: RAG) extends AutoClos
 
   /**
    * Answers `question` from the chunks that match it best, at most the builder's `topK`: the question is embedded,
-   * the chunks found, and the model asked to answer from them alone. The answer lists those chunks as its sources;
-   * with nothing indexed it has none, and the model is still asked, so its answer says it cannot tell.
+   * the chunks found, and the model asked to answer from them alone. The answer lists those chunks as its sources.
+   * When no chunk is found - nothing is indexed - the model is not asked (#3022): the answer says nothing relevant was
+   * found, with no sources and no usage.
    *
    * A pipeline built without a chat client (`llm`) returns a failed result of kind `CONFIGURATION`; a `null` or blank
    * question one of kind `VALIDATION`. A failure of the embedding provider or the model has the kind of that failure.
    */
-  def ask(question: String): LlmResult[JRagAnswer] = asking(question, None, java.util.List.of())
+  def ask(question: String): LlmResult[JRagAnswer] =
+    asking(question, Right(RAGQueryOptions.default), java.util.List.of())
 
   /** Answers `question` as `ask(question)` does, from at most `topK` chunks, at least 1, instead of the builder's. */
-  def ask(question: String, topK: Int): LlmResult[JRagAnswer] = asking(question, Some(topK), java.util.List.of())
+  def ask(question: String, topK: Int): LlmResult[JRagAnswer] =
+    asking(question, JRag.topKOptions(topK), java.util.List.of())
+
+  /**
+   * Answers `question` as `ask(question)` does, from the chunks `options` lets through (#3022): those its filter
+   * matches and its minimum score admits, at most its `topK`. When none is left the model is not asked: the answer is
+   * `options`' no-context answer, with no sources. A `null` options is a failed result of kind `VALIDATION`.
+   */
+  def ask(question: String, options: JRagQueryOptions): LlmResult[JRagAnswer] =
+    asking(question, JRag.queryOptionsOf(options), java.util.List.of())
+
+  /** Answers `question`, a turn of a chat, as `ask(question, history)` does, with `options` as `ask(question, options)`. */
+  def ask(question: String, options: JRagQueryOptions, history: java.util.List[JMessage]): LlmResult[JRagAnswer] =
+    asking(question, JRag.queryOptionsOf(options), history)
 
   /**
    * Answers `question`, a turn of a chat, as `ask(question)` does, with `history` - the conversation so far, oldest
@@ -118,24 +136,24 @@ final class JRag private[rag] (token: RagFacadeToken, rag: RAG) extends AutoClos
    * failed result of kind `VALIDATION`, before any search or model call.
    */
   def ask(question: String, history: java.util.List[JMessage]): LlmResult[JRagAnswer] =
-    asking(question, None, history)
+    asking(question, Right(RAGQueryOptions.default), history)
 
   /** Answers `question` with `history` as `ask(question, history)` does, from at most `topK` chunks, at least 1. */
   def ask(question: String, topK: Int, history: java.util.List[JMessage]): LlmResult[JRagAnswer] =
-    asking(question, Some(topK), history)
+    asking(question, JRag.topKOptions(topK), history)
 
   private def asking(
     question: String,
-    topK: Option[Int],
+    options: => Result[RAGQueryOptions],
     history: java.util.List[JMessage]
   ): LlmResult[JRagAnswer] =
     RagBuilds.guarded("JRag.ask") {
       for {
         q      <- JRag.nonBlank("question", question)
-        k      <- JRag.topKOf(topK)
+        o      <- options
         h      <- JRag.historyOf(history)
         _      <- Either.cond(rag.config.llmClient.isDefined, (), JRag.NoChatClient)
-        answer <- rag.queryWithAnswer(q, k, history = h)
+        answer <- rag.queryWithAnswer(q, o, rag.config.completionOptions, h)
       } yield JRag.answer(answer)
     }
 
@@ -159,11 +177,32 @@ final class JRag private[rag] (token: RagFacadeToken, rag: RAG) extends AutoClos
    * started, of the embedding provider, the search or the model, reaches [[JRagStreamListener.onError]].
    */
   def askStream(question: String, listener: JRagStreamListener): LlmResult[JRagAnswerStream] =
-    askingStream(question, None, java.util.List.of(), listener)
+    askingStream(question, Right(RAGQueryOptions.default), java.util.List.of(), listener)
 
   /** Streams the answer to `question` as `askStream(question, listener)` does, from at most `topK` chunks, at least 1. */
   def askStream(question: String, topK: Int, listener: JRagStreamListener): LlmResult[JRagAnswerStream] =
-    askingStream(question, Some(topK), java.util.List.of(), listener)
+    askingStream(question, JRag.topKOptions(topK), java.util.List.of(), listener)
+
+  /**
+   * Streams the answer to `question` as `askStream(question, listener)` does, from the chunks `options` lets through
+   * (#3022). When none is left the model is not asked: the listener hears no sources, then the no-context answer as
+   * one chunk.
+   */
+  def askStream(
+    question: String,
+    options: JRagQueryOptions,
+    listener: JRagStreamListener
+  ): LlmResult[JRagAnswerStream] =
+    askingStream(question, JRag.queryOptionsOf(options), java.util.List.of(), listener)
+
+  /** Streams the answer to `question` with `history`, as `askStream(question, history, listener)`, with `options`. */
+  def askStream(
+    question: String,
+    options: JRagQueryOptions,
+    history: java.util.List[JMessage],
+    listener: JRagStreamListener
+  ): LlmResult[JRagAnswerStream] =
+    askingStream(question, JRag.queryOptionsOf(options), history, listener)
 
   /**
    * Streams the answer to `question`, a turn of a chat, as `askStream(question, listener)` does, with `history` sent
@@ -175,7 +214,7 @@ final class JRag private[rag] (token: RagFacadeToken, rag: RAG) extends AutoClos
     history: java.util.List[JMessage],
     listener: JRagStreamListener
   ): LlmResult[JRagAnswerStream] =
-    askingStream(question, None, history, listener)
+    askingStream(question, Right(RAGQueryOptions.default), history, listener)
 
   /** Streams the answer to `question` with `history`, as `askStream(question, history, listener)`, from `topK` chunks. */
   def askStream(
@@ -184,24 +223,24 @@ final class JRag private[rag] (token: RagFacadeToken, rag: RAG) extends AutoClos
     history: java.util.List[JMessage],
     listener: JRagStreamListener
   ): LlmResult[JRagAnswerStream] =
-    askingStream(question, Some(topK), history, listener)
+    askingStream(question, JRag.topKOptions(topK), history, listener)
 
   private def askingStream(
     question: String,
-    topK: Option[Int],
+    options: => Result[RAGQueryOptions],
     history: java.util.List[JMessage],
     listener: JRagStreamListener
   ): LlmResult[JRagAnswerStream] =
     RagBuilds.guarded("JRag.askStream") {
       for {
         q <- JRag.nonBlank("question", question)
-        k <- JRag.topKOf(topK)
+        o <- options
         h <- JRag.historyOf(history)
         l <- Option(listener).toRight(ValidationError.required("listener"))
         _ <- Either.cond(rag.config.llmClient.isDefined, (), JRag.NoChatClient)
       } yield new JRagAnswerStream(
         RagFacadeToken.INSTANCE,
-        (onSources, onChunk) => rag.queryWithAnswerStreaming(q, k, history = h)(onSources, onChunk),
+        (onSources, onChunk) => rag.queryWithAnswerStreaming(q, o, rag.config.completionOptions, h)(onSources, onChunk),
         l,
         JRagAnswerStream.CancelWaitMillis
       )
@@ -212,18 +251,64 @@ final class JRag private[rag] (token: RagFacadeToken, rag: RAG) extends AutoClos
    * would answer from. Works with or without a chat client. A `null` or blank query is a failed result of kind
    * `VALIDATION`. An unmodifiable list.
    */
-  def search(query: String): LlmResult[java.util.List[JRagSource]] = searching(query, None)
+  def search(query: String): LlmResult[java.util.List[JRagSource]] = searching(query, Right(RAGQueryOptions.default))
 
   /** The chunks that match `query` best, as `search(query)` returns them, at most `topK`, at least 1. */
-  def search(query: String, topK: Int): LlmResult[java.util.List[JRagSource]] = searching(query, Some(topK))
+  def search(query: String, topK: Int): LlmResult[java.util.List[JRagSource]] =
+    searching(query, JRag.topKOptions(topK))
 
-  private def searching(query: String, topK: Option[Int]): LlmResult[java.util.List[JRagSource]] =
+  /**
+   * The chunks that match `query` best, as `search(query)` returns them, that `options` lets through (#3022): those
+   * its filter matches and its minimum score admits, at most its `topK`; possibly none. A `null` options, or one out
+   * of range, is a failed result of kind `VALIDATION`.
+   */
+  def search(query: String, options: JRagQueryOptions): LlmResult[java.util.List[JRagSource]] =
+    searching(query, JRag.queryOptionsOf(options))
+
+  private def searching(query: String, options: => Result[RAGQueryOptions]): LlmResult[java.util.List[JRagSource]] =
     RagBuilds.guarded("JRag.search") {
       for {
         q       <- JRag.nonBlank("query", query)
-        k       <- JRag.topKOf(topK)
-        results <- rag.query(q, k)
+        o       <- options
+        results <- rag.query(q, o)
       } yield JRag.sources(results)
+    }
+
+  /**
+   * Brings the store up to date with a file, or every file of a directory and its subdirectories (#3021): a file
+   * not yet indexed is ingested, one whose content changed since it was last synced is ingested again, one unchanged
+   * is left as it is - not embedded again - and a document an earlier sync of the same path indexed that is no longer
+   * there is deleted. Ids are absolute paths, as for `ingest(path)`. Returns what it did; a file that could not be
+   * read is listed in its failures and keeps what was indexed before.
+   *
+   * A SQLite store remembers what each sync indexed in a third file beside its two (`docs-registry.db` for
+   * `docs.db`), so a sync after a restart changes only what changed. An in-memory store starts empty, so its first
+   * sync ingests everything. The same as `sync(path, "default")`: syncing two directories into one store needs a
+   * `sourceId` each, or each deletes what the other indexed. A `null` path or one that does not exist is a failed
+   * result of kind `VALIDATION`.
+   */
+  def sync(path: Path): LlmResult[JRagSyncStats] = syncing(path, None)
+
+  /**
+   * Syncs `path` as `sync(path)` does, as the source `sourceId` among several: it deletes only the documents an
+   * earlier sync of `sourceId` indexed, so syncing two directories into one store, each under its own `sourceId`,
+   * never deletes the other's. Use the same `sourceId` for the same source on every run. A `null` or blank
+   * `sourceId` is a failed result of kind `VALIDATION`.
+   */
+  def sync(path: Path, sourceId: String): LlmResult[JRagSyncStats] =
+    syncing(path, Some(sourceId))
+
+  private def syncing(path: Path, sourceId: Option[String]): LlmResult[JRagSyncStats] =
+    RagBuilds.guarded("JRag.sync") {
+      for {
+        file <- Option(path).toRight(ValidationError.required("path"))
+        _ <-
+          if (Files.exists(file)) Right(())
+          else Left(ValidationError.invalid("path", s"$file does not exist"))
+        source <- sourceId.fold[Result[Option[String]]](Right(None))(id => JRag.nonBlank("sourceId", id).map(Some(_)))
+        loader = JRag.loaderFor(file)
+        stats <- source.fold(rag.sync(loader))(id => rag.sync(loader, id))
+      } yield JRag.syncStats(stats)
     }
 
   /**
@@ -248,14 +333,15 @@ final class JRag private[rag] (token: RagFacadeToken, rag: RAG) extends AutoClos
     RagBuilds.guarded("JRag.storedChunkCount")(rag.stats.map(s => java.lang.Long.valueOf(s.vectorCount)))
 
   /**
-   * How many documents this pipeline has indexed since it was built: a document ingested twice counts once. A store
-   * reopened from a file starts at 0; [[storedChunkCount]] reads the store.
+   * How many documents the store holds, read from the store (#3022): a store reopened from a file counts what an
+   * earlier pipeline indexed, and a document ingested twice counts once. A store that cannot be read counts 0;
+   * [[storedChunkCount]] returns a failed result instead.
    */
   def documentCount: Int = rag.documentCount
 
   /**
-   * How many chunks this pipeline has indexed since it was built: a document ingested again replaces its chunks. A
-   * store reopened from a file starts at 0; [[storedChunkCount]] reads the store.
+   * How many chunks the store holds, read from the store (#3022): a document ingested again replaces its chunks. A
+   * store that cannot be read counts 0.
    */
   def chunkCount: Int = rag.chunkCount
 
@@ -263,7 +349,10 @@ final class JRag private[rag] (token: RagFacadeToken, rag: RAG) extends AutoClos
    * Releases the store. The embedding and chat clients the pipeline was built with are not closed. Never throws, as
    * every other call here does not (#3021): a store that fails to close is left as it is.
    */
-  override def close(): Unit = Safety.safely(rag.close()): Unit
+  override def close(): Unit = {
+    Safety.safely(rag.close()): Unit
+    resources.foreach(r => Safety.safely(r.close()): Unit)
+  }
 
   override def toString: String = s"JRag($documentCount documents, $chunkCount chunks)"
 }
@@ -294,11 +383,65 @@ object JRag {
     else if (value.trim.isEmpty) Left(ValidationError.invalid(field, "must not be blank"))
     else Right(value)
 
-  private def topKOf(topK: Option[Int]): Result[Option[Int]] =
-    topK match {
-      case Some(k) if k < 1 => Left(ValidationError.invalid("topK", s"must be at least 1, got $k"))
-      case other            => Right(other)
+  private def topKOf(topK: Int): Result[Int] =
+    if (topK < 1) Left(ValidationError.invalid("topK", s"must be at least 1, got $topK")) else Right(topK)
+
+  private def topKOptions(topK: Int): Result[RAGQueryOptions] =
+    topKOf(topK).map(k => RAGQueryOptions.default.withTopK(k))
+
+  /** `options` as `llm4s-rag`'s, its values checked here, so each failure names the Java option. */
+  private[rag] def queryOptionsOf(options: JRagQueryOptions): Result[RAGQueryOptions] =
+    for {
+      o      <- Option(options).toRight(ValidationError.required("options"))
+      k      <- Option(o.topK).fold[Result[Option[Int]]](Right(None))(k => topKOf(k.intValue).map(Some(_)))
+      filter <- Option(o.filter).fold[Result[Option[MetadataFilter]]](Right(None))(f => filterOf(f).map(Some(_)))
+    } yield {
+      val base = RAGQueryOptions.default
+        .withTopK(k)
+        .withFilter(filter)
+        .withMinScore(Option(o.minScore).map(_.doubleValue))
+      Option(o.noContextAnswer).fold(base)(base.withNoContextAnswer)
     }
+
+  private def filterOf(filter: JRagFilter): Result[MetadataFilter] = {
+    def key: Result[String] = Option(filter.key).toRight(ValidationError.invalid("filter", s"has a null key: $filter"))
+    def value: Result[String] =
+      Option(filter.value).toRight(ValidationError.invalid("filter", s"has a null value: $filter"))
+    def side(f: JRagFilter): Result[MetadataFilter] =
+      Option(f).toRight(ValidationError.invalid("filter", "combines a null filter")).flatMap(filterOf)
+    filter.kind match {
+      case JRagFilter.Kind.EQUALS   => key.flatMap(k => value.map(MetadataFilter.Equals(k, _)))
+      case JRagFilter.Kind.CONTAINS => key.flatMap(k => value.map(MetadataFilter.Contains(k, _)))
+      case JRagFilter.Kind.HAS_KEY  => key.map(MetadataFilter.HasKey(_))
+      case JRagFilter.Kind.IN =>
+        for {
+          k <- key
+          values <- Option(filter.values)
+            .filterNot(_.contains(null))
+            .toRight(ValidationError.invalid("filter", s"has null values: $filter"))
+        } yield MetadataFilter.In(k, values.asScala.toSet)
+      case JRagFilter.Kind.AND => side(filter.left).flatMap(l => side(filter.right).map(MetadataFilter.And(l, _)))
+      case JRagFilter.Kind.OR  => side(filter.left).flatMap(l => side(filter.right).map(MetadataFilter.Or(l, _)))
+      case JRagFilter.Kind.NOT => side(filter.left).map(MetadataFilter.Not(_))
+    }
+  }
+
+  /** A file is read with `FileLoader`, a directory recursively with `DirectoryLoader`, as `RAG.ingestPath` reads them. */
+  private def loaderFor(file: Path): DocumentLoader =
+    if (Files.isDirectory(file)) DirectoryLoader(file.toFile) else FileLoader(file.toFile.getPath, Map.empty)
+
+  private def syncStats(stats: SyncStats): JRagSyncStats =
+    new JRagSyncStats(
+      stats.added,
+      stats.updated,
+      stats.deleted,
+      stats.unchanged,
+      java.util.List.copyOf(
+        stats.failures
+          .map(f => new JRagSyncFailure(f.documentId.orNull, new org.llm4s.javaapi.LlmException(f.error)))
+          .asJava
+      )
+    )
 
   /**
    * `history` as llm4s messages, copied first so a list another thread changes cannot make the check and the call

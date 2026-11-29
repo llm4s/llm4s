@@ -3,11 +3,12 @@ package org.llm4s.javaapi.rag
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.javaapi.{ JEmbeddingClient, JEmbeddingPurpose }
 import org.llm4s.llmconnect.config.EmbeddingModelConfig
-import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse, InputPurpose }
+import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse, EmbeddingUsage, InputPurpose }
 import org.llm4s.llmconnect.provider.EmbeddingProvider
 import org.llm4s.types.Result
 
 import scala.jdk.CollectionConverters.*
+import scala.jdk.OptionConverters.*
 
 /**
  * Not part of the API: a caller's [[org.llm4s.javaapi.JEmbeddingClient JEmbeddingClient]] as the embedding provider of
@@ -33,7 +34,9 @@ final private[rag] class JEmbeddingProvider(client: JEmbeddingClient) extends Em
         EmbeddingResponse(
           embeddings = embeddings.vectors.asScala.toSeq.map(_.toSeq.map(_.toDouble)),
           metadata = Map("model" -> embeddings.model),
-          dim = Some(embeddings.dimensions)
+          dim = Some(embeddings.dimensions),
+          // the usage the client's provider reported, so the pipeline's tracing and metrics count it (#3021)
+          usage = embeddings.usage.toScala.map(u => EmbeddingUsage(u.promptTokens, u.totalTokens))
         )
       )
     }

@@ -115,7 +115,11 @@ class JRagHistorySpec extends AnyFlatSpec with TestTimeLimit with Matchers {
 
   "the builder's condensers" should "show in toString, and null clears them" in {
     JRagHistoryCheck.builders(embeddings(), llm()).asScala.map(_.split("questionCondenser=").last).toList shouldBe
-      List("set)", "none)", "none)")
+      List(
+        "set, fusion=default, reranker=none)",
+        "none, fusion=default, reranker=none)",
+        "none, fusion=default, reranker=none)"
+      )
   }
 
   "a history" should "be refused when null, holding null, or holding a SYSTEM message, before any call" in {
