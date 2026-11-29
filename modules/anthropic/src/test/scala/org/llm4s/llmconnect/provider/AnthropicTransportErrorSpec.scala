@@ -161,6 +161,13 @@ final class AnthropicTransportErrorSpec extends AnyFlatSpec with Matchers with E
     }
   }
 
+  it should "name the model the request asked for (#3132)" in {
+    refused(404, errorBody("not_found_error", "model: claude-nope")) match {
+      case e: ModelNotFoundError => e.model shouldBe Some("claude-3-5-haiku-latest")
+      case other                 => fail(s"expected a ModelNotFoundError, got $other")
+    }
+  }
+
   "A 404 that names no model" should "stay a ServiceError that is not retried" in {
     refused(404, errorBody("not_found_error", "no such endpoint")) match {
       case e: ServiceError =>
@@ -176,6 +183,16 @@ final class AnthropicTransportErrorSpec extends AnyFlatSpec with Matchers with E
       case e: AuthenticationError =>
         e.httpStatus shouldBe Some(401)
         e.requestId shouldBe Some("req_011")
+      case other => fail(s"expected an AuthenticationError, got $other")
+    }
+  }
+
+  "A 403" should "be an AuthenticationError, as a streamed permission_error is (#3132)" in {
+    refused(403, errorBody("permission_error", "not allowed")) match {
+      case e: AuthenticationError =>
+        e.httpStatus shouldBe Some(403)
+        e.requestId shouldBe Some("req_011")
+        retryable(e) shouldBe false
       case other => fail(s"expected an AuthenticationError, got $other")
     }
   }
