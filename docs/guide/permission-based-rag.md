@@ -340,6 +340,12 @@ collections.ensureExists(CollectionConfig.publicLeaf(
 // Creates: deep (parent), deep/nested (parent), deep/nested/collection (leaf)
 ```
 
+`ensureExists` returns an existing collection only when its `queryableBy` and leaf flag are the ones asked for; one
+that differs is a `ValidationError`, so ensuring a restricted collection never hands back a public one of the same
+path. Missing parents are created public. `restrictedLeaf` and `restrictedParent` refuse an empty principal set
+(`IllegalArgumentException`): an empty set means public, and a set built from a lookup that found nobody would
+otherwise make the collection public. Use `publicLeaf` or `publicParent` for a public collection.
+
 ### Permission Inheritance
 
 Permissions flow down the hierarchy:
@@ -837,6 +843,14 @@ object MultiTenantRAGExample extends App {
 4. **Document your structure**: Create a diagram of your collection hierarchy
 
 ### Permission Design
+
+**The write API is trusted.** Permissions apply to reads only: `ingestWithPermissions`, `deleteFromCollection`,
+`clearCollection`, `collections.create`, `updatePermissions` and `delete`, and `principals.delete` take no
+`UserAuthorization`, and `RAG.deleteDocument(docId)` deletes the id from every collection. Call them only from code
+that has already decided the caller may write, never with a value a user chose. `RAG.stats` is refused on a
+permissioned RAG, since the shared table's totals count every collection; use `searchIndex.stats(path)`. External
+ids are compared as written (`John@x.com` and `john@x.com` are two principals): normalise them before
+`getOrCreate`, and use either application-chosen or store-assigned ids, not both.
 
 1. **Prefer groups over users**: Easier to manage at scale
 2. **Use empty `queryableBy` for public**: More efficient than listing all users
