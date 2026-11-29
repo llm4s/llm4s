@@ -136,7 +136,8 @@ and, in the Experimental `llm4s-schema-derivation`,
 [an annotation that is not a constant string is a compile error](#an-annotation-that-is-not-a-constant-string-is-a-compile-error-2951);
 in the Beta `llm4s-bedrock`, [web-identity, assume-role and SSO credentials load](#bedrock-loads-web-identity-assume-role-and-sso-credentials-3127);
 [Anthropic sends every system message, and no default one](#anthropic-sends-every-system-message-and-no-default-one-3125);
-and [Vertex AI prefers the configured credential file, and retries a refused token](#vertex-ai-prefers-the-configured-credential-file-and-retries-a-refused-token-3126).
+[Vertex AI prefers the configured credential file, and retries a refused token](#vertex-ai-prefers-the-configured-credential-file-and-retries-a-refused-token-3126);
+and [openai-compatible reads replies and builds requests more strictly](#openai-compatible-reads-replies-and-builds-requests-more-strictly-3130-3131).
 
 ## An `openai` section on api.openai.com uses the Responses API (#2900)
 
@@ -283,6 +284,23 @@ dependency (such as `llm4s-rag`) brought `sts` in.
 | On EKS with IRSA (`AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_ROLE_ARN`) the default chain skipped web identity and could use the node's instance role | The pod's service-account role is used. Grant it `bedrock:InvokeModel` (and `InvokeModelWithResponseStream`) if the node role had it instead |
 | A `profile` with `role_arn` or SSO settings failed at the first call | It authenticates as that role or SSO user |
 | `close()` left the profile or default credentials provider open | `close()` closes it |
+
+## openai-compatible reads replies and builds requests more strictly (#3130, #3131)
+
+`llm4s-openai-compatible` is frozen, and no signature changed.
+
+| Before (1.0.0) | After |
+|---|---|
+| A reply that ended with `finish_reason: "error"` was a successful `Completion` from `complete` (a stream already failed) | A `ServiceError(502)`, retried, on both paths |
+| Mistral's `model_length` finished `Other("model_length")` | `Length`, so an agent run ends `Truncated` and a cut tool call is not run |
+| `cachedTokens` was never set, so `estimatedCost` billed cached prompt tokens at the full rate | It is read from `prompt_tokens_details.cached_tokens` (OpenRouter, xAI, Groq, vLLM) or DeepSeek's `prompt_cache_hit_tokens` |
+| A streamed tool call with no `id` was dropped, and the reply looked like an empty answer | It gets the id `call_<index>` |
+| A `usage` object without `prompt_tokens` or `completion_tokens` failed `complete` | The usage is dropped and the answer returned |
+| Z.ai kept only the first text part of an array `content` | Every text part, joined |
+| A `reasoning` OpenRouter (for a model that is neither Claude nor o-series), xAI or Z.ai did not send was not reported | It is reported `Dropped` on `Completion.adjustments` |
+| OpenRouter sent `xhigh` and `max` as written to an o-series model, and took any id containing `o1` for one | The nearest of `low`, `medium` and `high`, reported `Adjusted`; o-series is matched by name segment |
+| A config with an `apiKey` and an `Authorization` header (any case) sent both | It fails with a `ConfigurationError` naming `headers`; remove one |
+| A static key over plain `http` to a host that is not loopback was sent silently | It is still sent, with a warning logged when the client is built |
 
 ## GraphRAG is refused in every mode on a `RAG` with a `SearchIndex` (#2964)
 

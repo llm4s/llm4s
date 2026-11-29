@@ -239,8 +239,8 @@ private[provider] class OpenRouterModelDialect(modelMaxOutput: => Option[Int]) e
   override def addReasoning(body: ujson.Obj, model: ModelName, options: CompletionOptions): Seq[RequestAdjustment] = {
     val modelLower       = model.asString.toLowerCase
     val isAnthropicModel = modelLower.contains("claude") || modelLower.contains("anthropic")
-    val isOpenAIReasoningModel =
-      modelLower.contains("o1") || modelLower.contains("o3") || modelLower.contains("o4")
+    // an o-series id (`openai/o3-mini`), by its name segment: a substring test matched `sao10k/...` (#3131)
+    val isOpenAIReasoningModel = OpenRouterDialect.OSeries.findFirstIn(modelLower).isDefined
     // the limit a budget must stay below, and why
     val assumedLimit = options.maxTokens.isEmpty && maxOutput.isEmpty
     val (limit, limitReason) = options.maxTokens
@@ -296,9 +296,22 @@ private[provider] class OpenRouterModelDialect(modelMaxOutput: => Option[Int]) e
           )
       }
     } else {
-      if (isOpenAIReasoningModel) options.reasoning.foreach(effort => body("reasoning_effort") = effort.name)
-      // a reasoning effort this dialect does not send for some models is not reported yet: a follow-up under RFC 0008
-      options.thinking.toList.map(_ =>
+      // an o-series model takes low, medium and high: another level sends the nearest, reported (#3131)
+      val reasoningReport =
+        if (isOpenAIReasoningModel)
+          options.reasoning.toList.flatMap { effort =>
+            val sent = EffortMapping.nearest(effort, OpenRouterDialect.OSeriesLevels).name
+            body("reasoning_effort") = sent
+            EffortMapping.level(model.asString, effort, sent)
+          }
+        else
+          options.reasoning.toList.map(_ =>
+            RequestAdjustment.Dropped(
+              RequestOption.Reasoning,
+              s"OpenRouter sends a reasoning effort to Anthropic and OpenAI o-series models only, not $model"
+            )
+          )
+      reasoningReport ++ options.thinking.toList.map(_ =>
         RequestAdjustment.Dropped(
           RequestOption.Thinking,
           s"OpenRouter sends a thinking setting to Anthropic models only"
@@ -414,6 +427,13 @@ private[provider] object OpenRouterThinkingBudget:
  * does not know. The client itself uses an [[OpenRouterModelDialect]] that knows its model's maximum output.
  */
 private[llm4s] object OpenRouterDialect extends OpenRouterModelDialect(None):
+
+  /** An OpenAI o-series model id: `o1`, `o3` or `o4` as a whole name segment (`openai/o3-mini`, `o1`). */
+  private[provider] val OSeries: scala.util.matching.Regex = """(?:^|/)o[134](?:-|$)""".r
+
+  /** The `reasoning_effort` levels an o-series model takes through OpenRouter. */
+  private[provider] val OSeriesLevels: Set[ReasoningEffort] =
+    Set(ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High)
 
   /** The provider id on the [[org.llm4s.llmconnect.model.ThinkingBlock.Opaque ThinkingBlock.Opaque]] blocks that hold OpenRouter's `reasoning_details`. */
   val ProviderId: org.llm4s.types.ProviderModelTypes.ProviderId =
