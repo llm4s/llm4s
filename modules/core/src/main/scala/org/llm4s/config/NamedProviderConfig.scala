@@ -18,9 +18,10 @@ import java.nio.file.Path
  *  @param baseUrl      optional base URL override
  *  @param apiKey       provider-dependent credential: an API key for most providers,
  *                      or a path to a service-account credentials file for VertexAI
- *  @param headers      extra HTTP headers sent on every request; read by `openai-compatible`
- *                      and the OpenAI-format model listers, and ignored by the rest. Values are
- *                      redacted in `toString`.
+ *  @param headers      extra HTTP headers sent on every request; read by the `openai-compatible`
+ *                      providers, `anthropic`, `perplexity` and the OpenAI-format model listers, and
+ *                      ignored by the rest (Gemini and Vertex AI among them). Values are redacted in
+ *                      `toString`.
  *  @param extras       the provider-specific keys its descriptor declares in
  *                      `ProviderConfigSpec.extras`, as validation leaves them: required ones
  *                      present, defaults filled in and undeclared keys dropped. Values are redacted in `toString`,

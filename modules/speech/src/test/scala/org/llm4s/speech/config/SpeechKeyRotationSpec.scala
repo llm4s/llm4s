@@ -69,4 +69,57 @@ class SpeechKeyRotationSpec extends AnyFlatSpec with Matchers with EitherValues 
       .value
       .message should include("llm4s.speech.openai.apiKeyFile")
   }
+
+  // #3392: a speech block with no key of its own falls back to the vendor's shared credentials, as every client does
+  private def quoted(file: Path): String = "\"" + file.toString.replace("\\", "\\\\") + "\""
+
+  it should "fall back to llm4s.credentials.openai.apiKeyFile, for TTS and STT, re-reading it per request" in {
+    val path = quoted(keyFile("sk-shared-file-key-01\n"))
+    val conf = ConfigSource.string(s"llm4s.credentials.openai.apiKeyFile = $path")
+    val tts  = SpeechConfigLoader.tts("openai/tts-1", conf).value
+    tts.apiKey.reveal shouldBe "sk-shared-file-key-01"
+    tts.apiKeyProvider should not be empty
+    SpeechConfigLoader.stt("openai/whisper-1", conf).value.currentApiKey().value.reveal shouldBe
+      "sk-shared-file-key-01"
+  }
+
+  it should "fall back to the shared apiKey of OpenAI, ElevenLabs and Azure Speech" in {
+    val conf = ConfigSource.string(
+      """llm4s.credentials {
+        |  openai.apiKey = "sk-shared-openai-01"
+        |  elevenlabs.apiKey = "el-shared-01"
+        |  azure-speech.apiKey = "az-speech-shared-01"
+        |}
+        |llm4s.speech.azure.region = westeurope""".stripMargin
+    )
+    SpeechConfigLoader.tts("openai/tts-1", conf).value.apiKey.reveal shouldBe "sk-shared-openai-01"
+    SpeechConfigLoader.tts("elevenlabs/voice-1", conf).value.apiKey.reveal shouldBe "el-shared-01"
+    SpeechConfigLoader.tts("azure/en-US-JennyNeural", conf).value.apiKey.reveal shouldBe "az-speech-shared-01"
+    SpeechConfigLoader.stt("azure/en-US", conf).value.apiKey.reveal shouldBe "az-speech-shared-01"
+  }
+
+  it should "prefer the block's own key to the shared one" in {
+    val conf = ConfigSource.string(
+      """llm4s.credentials.openai.apiKey = "sk-shared-openai-01"
+        |llm4s.speech.openai.apiKey = "sk-speech-own-01"""".stripMargin
+    )
+    SpeechConfigLoader.tts("openai/tts-1", conf).value.apiKey.reveal shouldBe "sk-speech-own-01"
+  }
+
+  it should "never send Azure OpenAI's key (llm4s.credentials.azure) to Azure Speech" in {
+    val conf = ConfigSource.string(
+      """llm4s.credentials.azure.apiKey = "az-openai-key-01"
+        |llm4s.speech.azure.region = westeurope""".stripMargin
+    )
+    val missing = SpeechConfigLoader.tts("azure/en-US-JennyNeural", conf).left.value.message
+    missing should include("AZURE_SPEECH_KEY")
+    missing should include("llm4s.speech.azure")
+    (missing should not).include("az-openai-key-01")
+  }
+
+  it should "name the variable and the block when neither has a key" in {
+    val missing = SpeechConfigLoader.tts("openai/tts-1", ConfigSource.string("")).left.value.message
+    missing should include("OPENAI_API_KEY")
+    missing should include("llm4s.speech.openai")
+  }
 }
