@@ -10,8 +10,11 @@ import org.llm4s.media.{ ImageMediaType, MediaType }
  */
 private[llm4s] object ImageSniffer {
 
-  /** The number of leading bytes [[detect]] reads. */
-  val HeaderBytes: Int = 12
+  /**
+   * The number of leading bytes to read for [[detect]]: more than the longest prefix any format it checks needs (14
+   * for BMP's file header), so a reader of a file's head never cuts a format off.
+   */
+  val HeaderBytes: Int = 32
 
   /** The format `bytes` start with, if it is one of the image formats `MediaType` names. */
   def detect(bytes: Array[Byte]): Option[ImageMediaType] = {
