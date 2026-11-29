@@ -6,6 +6,7 @@ import org.llm4s.http.{ HttpResponse, Llm4sHttpClient }
 import org.llm4s.llmconnect.auth.{ ApiKeyProvider, SingleFlightCache }
 import org.llm4s.types.ProviderModelTypes.ApiKey
 import org.llm4s.types.ProviderModelTypes.ProviderId
+import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import org.llm4s.util.Redaction
 
@@ -20,8 +21,12 @@ import scala.util.Try
  * driver to write the key to a file (`apiKeyFile`).
  *
  * The key is read on the first `current()`, then reused for [[VaultSettings.refreshInterval]], then read again, so a
- * key rotated in Vault is sent from the first request after the interval. The last key is not served after its
- * interval, even when the read that would replace it fails, since a rotated-out key may already be revoked.
+ * key rotated in Vault is sent from the first request after the interval. By default the last key is not served after
+ * its interval, even when the read that would replace it fails, since a rotated-out key may already be revoked;
+ * [[VaultSettings.withStaleOnError]] serves it for a bounded time instead, and [[invalidate]] drops it at once, for a
+ * caller whose vendor has rejected it. The token is fixed, or asked of a function on each read
+ * ([[VaultSettings.withToken]]). Each key read is registered for redaction as a rotating token: a replaced key
+ * stays registered for an hour, then is forgotten.
  *
  * Concurrent callers share one read, and its failure: a read that fails is a `Left` for the callers waiting behind it
  * and for those arriving in the next second (a retryable error: network, timeout, 429, 5xx) or five seconds (anything
@@ -60,12 +65,29 @@ final class VaultApiKeyProvider private (
   // One read in flight, its key cached for the interval, its failure shared briefly, a cancellation never.
   private val keys = new SingleFlightCache[ApiKey](VaultApiKeyProvider.Operation, clock)
 
+  // Each key read registered as a rotating token, a replaced one kept for an hour (#3103).
+  private val rotating = new ApiKeyProvider.RotatingKeys(clock)
+
   override def current(): Result[ApiKey] =
-    keys.get { () =>
-      // Taken before the read: the interval counts from when Vault was asked, not from when it answered.
-      val readAt = clock.instant()
-      read().map(key => key -> readAt.plusNanos(settings.refreshInterval.toNanos))
-    }
+    keys.get(
+      () =>
+        // Taken before the read: the interval counts from when Vault was asked, not from when it answered.
+        val readAt = clock.instant()
+        read().map(key => key -> readAt.plusNanos(settings.refreshInterval.toNanos))
+      ,
+      settings.staleOnError,
+      error =>
+        VaultApiKeyProvider.logger.warn(
+          s"Reading ${settings.location} from Vault failed (${error.getClass.getSimpleName}); serving the last key " +
+            s"for up to ${settings.staleOnError} past its refresh interval"
+        )
+    )
+
+  /**
+   * Drops the cached key, and any failure being shared, so the next `current()` reads Vault again: for a caller whose
+   * vendor has just rejected the key (a 401), which need not wait for the refresh interval (#3105).
+   */
+  def invalidate(): Unit = keys.invalidate()
 
   private def url: String =
     val path  = settings.path.split('/').filter(_.nonEmpty).map(VaultApiKeyProvider.encode).mkString("/")
@@ -75,11 +97,26 @@ final class VaultApiKeyProvider private (
       case VaultSettings.KvVersion.V1 => s"${settings.address}/v1/$mount/$path"
 
   private def read(): Result[ApiKey] =
-    val headers = Map("X-Vault-Token" -> settings.token.reveal, "Accept" -> "application/json") ++
-      settings.namespace.map("X-Vault-Namespace" -> _)
-    http.get(url, headers = headers, timeout = settings.requestTimeout).flatMap(answer)
+    token().flatMap { token =>
+      val headers = Map("X-Vault-Token" -> token.reveal, "Accept" -> "application/json") ++
+        settings.namespace.map("X-Vault-Namespace" -> _)
+      http.get(url, headers = headers, timeout = settings.requestTimeout).flatMap(answer(_, token))
+    }
 
-  private def answer(response: HttpResponse): Result[ApiKey] =
+  /** The fixed token, or the one `withToken`'s function supplies for this read, checked (#3104). */
+  private def token(): Result[Secret] =
+    settings.tokenSource.fold[Result[Secret]](Right(settings.token)) { source =>
+      Try(source()).toEither.left
+        .map(e =>
+          ConfigurationError(
+            s"Vault token for ${settings.location} could not be obtained (${e.getClass.getSimpleName})"
+          )
+        )
+        .flatten
+        .flatMap(VaultSettings.checkedToken)
+    }
+
+  private def answer(response: HttpResponse, token: Secret): Result[ApiKey] =
     response.statusCode match
       case 200 =>
         Try(ujson.read(response.body)).toOption
@@ -91,15 +128,37 @@ final class VaultApiKeyProvider private (
           .flatMap { key =>
             ApiKeyProvider.keyFault(key) match
               case Some(reason) => Left(failure(s"field '${settings.field}' $reason"))
-              case None         => Right(ApiKey(key))
+              case None         => Right(rotating.key(key))
           }
       case 404 =>
-        Left(NotFoundError(s"Vault has no secret at ${settings.mount}/${settings.path}", settings.location))
+        Left(
+          NotFoundError(
+            s"Vault has no secret at ${settings.mount}/${settings.path}${messagesOf(response, token)}${notFoundHint(response)}",
+            settings.location
+          )
+        )
       case status @ (401 | 403) =>
         Left(
           AuthenticationError(
             VaultApiKeyProvider.Provider,
-            s"Vault refused the token reading ${settings.location} (HTTP $status)${errorsOf(response)}"
+            s"Vault refused the token reading ${settings.location} (HTTP $status)${messagesOf(response, token)}"
+          )
+        )
+      case status if status >= 300 && status < 400 =>
+        // The client follows no redirect, which is right for a request carrying X-Vault-Token; a standby node
+        // answers 307 to the active one. Only the target's host is named, never its path or query.
+        val target = response
+          .header("Location")
+          .flatMap(l => Try(java.net.URI.create(l)).toOption)
+          .flatMap(u => Option(u.getHost))
+          .fold("")(h => s" to $h")
+        Left(
+          ServiceError(
+            status,
+            VaultApiKeyProvider.Provider,
+            s"Vault redirected (HTTP $status$target) reading ${settings.location}; llm4s does not follow a redirect " +
+              "that would carry the token: set the address to the active node, or to a load balancer that forwards " +
+              "to it (a performance standby, or request forwarding, serves reads itself)"
           )
         )
       case status =>
@@ -107,7 +166,7 @@ final class VaultApiKeyProvider private (
           ServiceError(
             status,
             VaultApiKeyProvider.Provider,
-            s"Vault answered HTTP $status reading ${settings.location}${errorsOf(response)}"
+            s"Vault answered HTTP $status reading ${settings.location}${messagesOf(response, token)}"
           )
         )
 
@@ -119,14 +178,30 @@ final class VaultApiKeyProvider private (
     ConfigurationError(s"Vault secret ${settings.mount}/${settings.path} $reason")
 
   /**
-   * Vault's own `errors` array, such as `permission denied`, which names no secret value. Only an error reply's body
-   * is read here, never a secret's, and the token is removed should Vault ever echo it.
+   * Vault's own `errors` and `warnings`, such as `permission denied` or a KV version mismatch, which name no secret
+   * value. Only an error reply's body is read here, never a secret's, and the token is removed should Vault ever
+   * echo it.
    */
-  private def errorsOf(response: HttpResponse): String =
-    Try(ujson.read(response.body)("errors").arr.flatMap(_.strOpt).toSeq).toOption
-      .filter(_.nonEmpty)
-      .map(_.mkString(": ", "; ", "").replace(settings.token.reveal, "***"))
-      .getOrElse("")
+  private def messagesOf(response: HttpResponse, token: Secret): String =
+    def strings(key: String): Seq[String] =
+      Try(ujson.read(response.body)(key).arr.flatMap(_.strOpt).map(_.trim).filter(_.nonEmpty).toSeq).toOption
+        .getOrElse(Seq.empty)
+    val all = strings("errors") ++ strings("warnings")
+    if all.isEmpty then ""
+    else
+      val text = all.mkString(": ", "; ", "")
+      Option(token.reveal).filter(_.nonEmpty).fold(text)(t => text.replace(t, "***"))
+
+  /**
+   * What a 404 likely means beyond a missing secret: a KV version 2 mount read as `V1` (Vault warns of it), or an
+   * address that already ends in `/v1`, which llm4s adds itself.
+   */
+  private def notFoundHint(response: HttpResponse): String =
+    if settings.address.endsWith("/v1") then
+      "; the address ends in /v1, which llm4s adds itself: remove it from the address"
+    else if settings.kvVersion == VaultSettings.KvVersion.V1 && response.body.contains("versioned K/V") then
+      "; the mount is a KV version 2 engine: use withKvVersion(VaultSettings.KvVersion.V2)"
+    else ""
 
   /** Closes the HTTP client this provider created; one the caller passed in is left open. */
   override def close(): Unit = if ownsClient then http.close()
@@ -136,6 +211,8 @@ final class VaultApiKeyProvider private (
 
 @Experimental
 object VaultApiKeyProvider:
+
+  private val logger = org.slf4j.LoggerFactory.getLogger(classOf[VaultApiKeyProvider])
 
   private val Provider = ProviderId("vault")
 

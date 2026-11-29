@@ -114,7 +114,8 @@ class GeminiVisionClient(config: GeminiVisionConfig, httpClient: Llm4sHttpClient
   // ---- private helpers ----
 
   private def validateConfig(): Either[LLMError, Unit] =
-    if (config.apiKey.reveal.trim.isEmpty)
+    // A key from apiKeyProvider is checked when it is read, per request.
+    if (config.apiKeyProvider.isEmpty && config.apiKey.reveal.trim.isEmpty)
       Left(ConfigurationError("Gemini vision API key is blank", List("apiKey")))
     else if (config.model.trim.isEmpty)
       Left(ConfigurationError("Gemini vision model name is blank", List("model")))
@@ -124,12 +125,12 @@ class GeminiVisionClient(config: GeminiVisionConfig, httpClient: Llm4sHttpClient
     base64Image: String,
     prompt: String,
     mediaType: ImageMediaType
-  ): Either[LLMError, String] = {
+  ): Either[LLMError, String] = config.currentApiKey().flatMap { apiKey =>
     val requestBody = GeminiRequestBody.serialize(prompt, base64Image, mediaType)
     // The key goes in a header: a query-string key is echoed by URI parse errors and could be
     // captured by proxies and access logs.
     val url     = s"${config.baseUrl}/models/${config.model}:generateContent"
-    val headers = Map("Content-Type" -> "application/json", "x-goog-api-key" -> config.apiKey.reveal)
+    val headers = Map("Content-Type" -> "application/json", "x-goog-api-key" -> apiKey.reveal)
 
     logger.debug(s"[GeminiVisionClient] Sending request to $url")
 

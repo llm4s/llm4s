@@ -4,6 +4,7 @@ import org.llm4s.http.{ HttpResponse, MultipartPart }
 import org.llm4s.imagegeneration._
 import org.llm4s.llmconnect.config.ProviderConfig
 import org.llm4s.media.{ ImageMediaType, MediaType }
+import org.llm4s.security.Secret
 import org.slf4j.LoggerFactory
 import ujson._
 
@@ -43,11 +44,13 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
     logger.info(s"Generating $count image(s) with prompt: ${prompt.take(100)}...")
 
     for {
-      _           <- requireApiKey
+      // One key per operation: the one checked is the one sent.
+      apiKey      <- config.currentApiKey()
+      _           <- requireApiKey(apiKey)
       validPrompt <- validatePrompt(prompt)
       validCount  <- validateCount(count)
       _           <- validateGenerationOptions(options)
-      response    <- makeApiRequest(validPrompt, validCount, options)
+      response    <- makeApiRequest(validPrompt, validCount, options, apiKey)
       images <- parseResponse(
         response = response,
         prompt = validPrompt,
@@ -64,9 +67,9 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
     prompt: String,
     maskPath: Option[Path] = None,
     options: ImageEditOptions = ImageEditOptions()
-  ): Either[LLMError, Seq[GeneratedImage]] = {
+  ): Either[LLMError, Seq[GeneratedImage]] = config.currentApiKey().flatMap { apiKey =>
     val validated = for {
-      _             <- requireApiKey
+      _             <- requireApiKey(apiKey)
       _             <- validatePrompt(prompt)
       _             <- validateCount(options.n)
       openAIOptions <- extractOpenAIEditOptions(options)
@@ -98,7 +101,7 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
       httpClient
         .postMultipart(
           editUrl,
-          headers = Map("Authorization" -> s"Bearer ${config.apiKey.reveal}"),
+          headers = Map("Authorization" -> s"Bearer ${apiKey.reveal}"),
           data = parts.toSeq,
           timeout = config.timeout
         )
@@ -219,15 +222,15 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
       }
     }.recover { case ex => Left(ImageErrors.fromThrowable(ex, "openai-image.request")(ImageUnknownError.apply)) }
 
-  override def health(): Either[LLMError, ServiceStatus] = {
+  override def health(): Either[LLMError, ServiceStatus] = config.currentApiKey().flatMap { apiKey =>
     val healthUrl = s"${config.baseUrl.stripSuffix("/images/generations").stripSuffix("/v1")}/v1/models"
 
-    requireApiKey
+    requireApiKey(apiKey)
       .flatMap { _ =>
         httpClient
           .get(
             healthUrl,
-            headers = Map("Authorization" -> s"Bearer ${config.apiKey.reveal}"),
+            headers = Map("Authorization" -> s"Bearer ${apiKey.reveal}"),
             timeout = 5.seconds
           )
           .toEither
@@ -250,8 +253,8 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
   }
 
   /** A blank `apiKey` would be sent as `Authorization: Bearer `: refused before any request. */
-  private def requireApiKey: Either[LLMError, Unit] =
-    ProviderConfig.nonEmpty("OpenAI image", "apiKey", config.apiKey.reveal)
+  private def requireApiKey(key: Secret): Either[LLMError, Unit] =
+    ProviderConfig.nonEmpty("OpenAI image", "apiKey", key.reveal)
 
   private def validatePrompt(prompt: String): Either[LLMError, String] =
     if (prompt.trim.isEmpty) {
@@ -351,7 +354,8 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
   private def makeApiRequest(
     prompt: String,
     count: Int,
-    options: ImageGenerationOptions
+    options: ImageGenerationOptions,
+    apiKey: Secret
   ): Either[LLMError, HttpResponse] = {
     val requestBody = Obj(
       "model"  -> Str(config.model),
@@ -378,7 +382,7 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
       .post(
         url,
         headers = Map(
-          "Authorization" -> s"Bearer ${config.apiKey.reveal}",
+          "Authorization" -> s"Bearer ${apiKey.reveal}",
           "Content-Type"  -> "application/json"
         ),
         data = requestBody.toString,

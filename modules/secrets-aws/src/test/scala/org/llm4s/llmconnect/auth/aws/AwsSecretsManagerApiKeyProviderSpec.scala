@@ -7,6 +7,7 @@ import org.llm4s.error.{
   ConfigurationError,
   LLMError,
   NotFoundError,
+  RateLimitError,
   ServiceError
 }
 import org.llm4s.http.Llm4sHttpClient
@@ -538,7 +539,7 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
       ) -> "sessionToken holds a control character",
       (() => Right(credentials.withSessionToken(Secret(s"$SessionToken\r\nx")))) -> "sessionToken holds",
       (() => Left(ConfigurationError("no instance profile")))                    -> "no instance profile",
-      (() => throw new IllegalStateException(s"leaked $SecretAccessKey"))        -> "could not be obtained"
+      (() => throw new IllegalStateException(s"leaked $SecretAccessKey"))        -> "(IllegalStateException)"
     )
     cases.foreach { case (source, expected) =>
       val e = error(provider(settings("llm4s/creds").withCredentials(source)))
@@ -631,6 +632,21 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     AwsSecretsManagerSettings("cn-north-1", credentials, "id").endpointUrl shouldBe
       "https://secretsmanager.cn-north-1.amazonaws.com.cn"
     settings("id").withEndpoint(None).endpointUrl shouldBe "https://secretsmanager.eu-west-1.amazonaws.com"
+    // The partitions outside aws, aws-cn and aws-us-gov (#3108)
+    Seq(
+      "eusc-de-east-1"  -> "amazonaws.eu",
+      "us-iso-east-1"   -> "c2s.ic.gov",
+      "us-isob-east-1"  -> "sc2s.sgov.gov",
+      "us-isof-south-1" -> "csp.hci.ic.gov",
+      "eu-isoe-west-1"  -> "cloud.adc-e.uk",
+      "us-gov-west-1"   -> "amazonaws.com"
+    ).foreach { case (region, domain) =>
+      AwsSecretsManagerSettings(
+        region,
+        credentials,
+        "id"
+      ).endpointUrl shouldBe s"https://secretsmanager.$region.$domain"
+    }
     settings("id").withField(None).location shouldBe "id"
   }
 
@@ -663,5 +679,38 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     val owned = AwsSecretsManagerApiKeyProvider(settings("llm4s/closing")).fold(e => fail(e.formatted), identity)
     key(owned) shouldBe "sk-closing-key"
     owned.close()
+  }
+
+  it should "report throttling as a retryable RateLimitError, although AWS answers 400 (#3108)" in {
+    replies.put("llm4s/throttled", 400 -> """{"__type":"ThrottlingException","message":"Rate exceeded"}""")
+    val e = error(provider(settings("llm4s/throttled")))
+    e shouldBe a[RateLimitError]
+    e.isRetryable shouldBe true
+    e.message should include("Rate exceeded")
+    assertNoSecrets(e)
+  }
+
+  it should "serve the last key for staleOnError after a failed read, and read again after invalidate (#3105)" in {
+    val id    = "llm4s/stale"
+    val clock = new MutableClock(Start)
+    replies.put(id, 200 -> secretString("sk-aws-stale-key-0001"))
+    val p = provider(settings(id).withRefreshInterval(1.minute).withStaleOnError(5.minutes), clock)
+    key(p) shouldBe "sk-aws-stale-key-0001"
+    replies.put(id, 500 -> """{"__type":"InternalServiceError","message":"An error occurred on the server side."}""")
+    clock.advance(2.minutes)
+    key(p) shouldBe "sk-aws-stale-key-0001"
+    clock.advance(4.minutes + 1.second)
+    error(p) shouldBe a[ServiceError]
+
+    replies.put(id, 200 -> secretString("sk-aws-invalidate-01"))
+    val q = provider(settings(id), clock)
+    key(q) shouldBe "sk-aws-invalidate-01"
+    replies.put(id, 200 -> secretString("sk-aws-invalidate-02"))
+    key(q) shouldBe "sk-aws-invalidate-01"
+    q.invalidate()
+    key(q) shouldBe "sk-aws-invalidate-02"
+    AwsSecretsManagerApiKeyProvider(settings(id).withStaleOnError(-1.second), http).left.toOption.get.message should
+      include("staleOnError")
+    settings(id).withStaleOnError(2.minutes).toString should include("staleOnError=2 minutes")
   }
 }

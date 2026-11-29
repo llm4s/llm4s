@@ -33,6 +33,7 @@ final class AzureTTSClient(config: TTSConfig, httpClient: Llm4sHttpClient = Llm4
 
   override def synthesize(text: String, options: TTSOptions): Result[GeneratedAudio] =
     for {
+      apiKey <- config.currentApiKey()
       // Azure applies every option; their values are checked first, so SSML is never built from a NaN (#3146).
       _     <- OptionChecks.tts(options, name, language = true, speakingRate = true, pitch = true, volume = true)
       input <- CloudSpeechSupport.requireText(text)
@@ -41,7 +42,7 @@ final class AzureTTSClient(config: TTSConfig, httpClient: Llm4sHttpClient = Llm4
       response <- httpClient.postRaw(
         s"${config.baseUrl}/cognitiveservices/v1",
         Map(
-          "Ocp-Apim-Subscription-Key" -> config.apiKey.reveal,
+          "Ocp-Apim-Subscription-Key" -> apiKey.reveal,
           "Content-Type"              -> "application/ssml+xml",
           "X-Microsoft-OutputFormat"  -> AzureTTSClient.outputFormat(options.outputFormat),
           "User-Agent"                -> "llm4s"
@@ -49,7 +50,7 @@ final class AzureTTSClient(config: TTSConfig, httpClient: Llm4sHttpClient = Llm4
         AzureTTSClient.ssml(input, voice, options),
         60.seconds
       )
-      audio <- CloudSpeechSupport.rawBody(name, response, config.apiKey)
+      audio <- CloudSpeechSupport.rawBody(name, response, apiKey)
       _     <- Either.cond(audio.nonEmpty, (), TTSError.SynthesisFailed("Azure TTS returned an empty audio body"))
     } yield GeneratedAudio(audio, AzureTTSClient.metaFor(options.outputFormat), options.outputFormat)
 }

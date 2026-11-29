@@ -37,6 +37,7 @@ final class AzureSTTClient(config: STTConfig, httpClient: Llm4sHttpClient = Llm4
 
   override def transcribe(input: AudioInput, options: STTOptions): Result[Transcription] =
     for {
+      apiKey <- config.currentApiKey()
       // The simple-format short-audio endpoint returns no timestamps or confidence and takes no prompt (#3146).
       _     <- OptionChecks.stt(options, name, timestamps = false, prompt = false, confidence = false)
       audio <- AzureSTTClient.prepare(input)
@@ -46,14 +47,14 @@ final class AzureSTTClient(config: STTConfig, httpClient: Llm4sHttpClient = Llm4
         s"${config.baseUrl}/speech/recognition/conversation/cognitiveservices/v1" +
           s"?language=${URLEncoder.encode(language, StandardCharsets.UTF_8)}&format=simple",
         Map(
-          "Ocp-Apim-Subscription-Key" -> config.apiKey.reveal,
+          "Ocp-Apim-Subscription-Key" -> apiKey.reveal,
           "Content-Type"              -> s"audio/wav; codecs=audio/pcm; samplerate=$sampleRate",
           "Accept"                    -> "application/json"
         ),
         audio,
         120.seconds
       )
-      body          <- CloudSpeechSupport.textBody(name, response, config.apiKey)
+      body          <- CloudSpeechSupport.textBody(name, response, apiKey)
       transcription <- AzureSTTClient.parse(body, language)
     } yield transcription
 }

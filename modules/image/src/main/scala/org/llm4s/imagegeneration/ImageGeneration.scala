@@ -1,6 +1,8 @@
 package org.llm4s.imagegeneration
 
+import org.llm4s.llmconnect.auth.ApiKeyProvider
 import org.llm4s.security.Secret
+import org.llm4s.types.Result
 import java.time.Instant
 import scala.concurrent.duration.*
 import org.llm4s.media.{ ImageMediaType, MediaType }
@@ -290,8 +292,23 @@ case class StableDiffusionConfig(
   /** Model name (informational for Stable Diffusion web UI) */
   model: String = "stable-diffusion-v1-5",
   /** Request timeout */
-  override val timeout: FiniteDuration = 60.seconds
+  override val timeout: FiniteDuration = 60.seconds,
+  /** Asked for the key on every request in place of `apiKey`, when set (#3107). */
+  apiKeyProvider: Option[ApiKeyProvider] = None
 ) extends ImageGenerationConfig {
+
+  /**
+   * The client asks `provider` for the key on every request instead of sending `apiKey`, so a key rotated by a
+   * secret store or an `ApiKeyProvider.file` is used without rebuilding the client (#3107).
+   */
+  def withApiKeyProvider(provider: ApiKeyProvider): StableDiffusionConfig = copy(apiKeyProvider = Some(provider))
+
+  /** The key the next request sends: `apiKeyProvider`'s current one, else `apiKey`. */
+  def currentApiKey(): Result[Option[Secret]] =
+    apiKeyProvider.fold[Result[Option[Secret]]](Right(apiKey))(keys =>
+      ApiKeyProvider.currentSecret(Secret.unregistered(""), Some(keys)).map(Some(_))
+    )
+
   def provider: ImageGenerationProvider = ImageGenerationProvider.StableDiffusion
   override def toString: String =
     s"StableDiffusionConfig(baseUrl=$baseUrl, apiKey=$apiKey, timeout=$timeout)"
@@ -317,8 +334,21 @@ case class HuggingFaceConfig(
   /** Request timeout */
   override val timeout: FiniteDuration = 2.minutes,
   /** The hf-inference route on the router */
-  baseUrl: String = HuggingFaceConfig.DefaultBaseUrl
+  baseUrl: String = HuggingFaceConfig.DefaultBaseUrl,
+  /** Asked for the key on every request in place of `apiKey`, when set (#3107). */
+  apiKeyProvider: Option[ApiKeyProvider] = None
 ) extends ImageGenerationConfig {
+
+  /**
+   * The client asks `provider` for the key on every request instead of sending `apiKey`, so a key rotated by a
+   * secret store or an `ApiKeyProvider.file` is used without rebuilding the client (#3107).
+   */
+  def withApiKeyProvider(provider: ApiKeyProvider): HuggingFaceConfig = copy(apiKeyProvider = Some(provider))
+
+  /** The key the next request sends: `apiKeyProvider`'s current one, else `apiKey`. */
+  def currentApiKey(): Result[Secret] =
+    ApiKeyProvider.currentSecret(apiKey, apiKeyProvider)
+
   def provider: ImageGenerationProvider = ImageGenerationProvider.HuggingFace
   override def toString: String =
     s"HuggingFaceConfig(apiKey=$apiKey, model=$model, timeout=$timeout, baseUrl=$baseUrl)"
@@ -350,8 +380,21 @@ case class OpenAIConfig(
   /** Base URL for OpenAI API */
   baseUrl: String = "https://api.openai.com/v1",
   /** Request timeout */
-  override val timeout: FiniteDuration = 30.seconds
+  override val timeout: FiniteDuration = 30.seconds,
+  /** Asked for the key on every request in place of `apiKey`, when set (#3107). */
+  apiKeyProvider: Option[ApiKeyProvider] = None
 ) extends ImageGenerationConfig {
+
+  /**
+   * The client asks `provider` for the key on every request instead of sending `apiKey`, so a key rotated by a
+   * secret store or an `ApiKeyProvider.file` is used without rebuilding the client (#3107).
+   */
+  def withApiKeyProvider(provider: ApiKeyProvider): OpenAIConfig = copy(apiKeyProvider = Some(provider))
+
+  /** The key the next request sends: `apiKeyProvider`'s current one, else `apiKey`. */
+  def currentApiKey(): Result[Secret] =
+    ApiKeyProvider.currentSecret(apiKey, apiKeyProvider)
+
   def provider: ImageGenerationProvider = ImageGenerationProvider.DALLE
   override def toString: String = s"OpenAIConfig(apiKey=$apiKey, model=$model, baseUrl=$baseUrl, timeout=$timeout)"
 }
@@ -378,8 +421,21 @@ case class StabilityAIConfig(
   model: String = "stable-diffusion-xl-1024-v1-0",
   baseUrl: String = "https://api.stability.ai",
   /** Request timeout */
-  override val timeout: FiniteDuration = 2.minutes
+  override val timeout: FiniteDuration = 2.minutes,
+  /** Asked for the key on every request in place of `apiKey`, when set (#3107). */
+  apiKeyProvider: Option[ApiKeyProvider] = None
 ) extends ImageGenerationConfig {
+
+  /**
+   * The client asks `provider` for the key on every request instead of sending `apiKey`, so a key rotated by a
+   * secret store or an `ApiKeyProvider.file` is used without rebuilding the client (#3107).
+   */
+  def withApiKeyProvider(provider: ApiKeyProvider): StabilityAIConfig = copy(apiKeyProvider = Some(provider))
+
+  /** The key the next request sends: `apiKeyProvider`'s current one, else `apiKey`. */
+  def currentApiKey(): Result[Secret] =
+    ApiKeyProvider.currentSecret(apiKey, apiKeyProvider)
+
   def provider: ImageGenerationProvider = ImageGenerationProvider.StabilityAI
   override def toString: String = s"StabilityAIConfig(apiKey=$apiKey, model=$model, baseUrl=$baseUrl, timeout=$timeout)"
 }

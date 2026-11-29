@@ -9,7 +9,9 @@ import org.llm4s.security.Secret
  *
  * {{{
  * val longLived = AwsCredentials("AKIA...", Secret(secretAccessKey))
- * val temporary = AwsCredentials("ASIA...", Secret(secretAccessKey)).withSessionToken(Secret(sessionToken))
+ * // temporary credentials expire and are replaced: build them with Secret.token, which the redaction registry may
+ * // let go, not Secret(...), which keeps every value for the life of the process (#3103)
+ * val temporary = AwsCredentials("ASIA...", Secret.token(secretAccessKey)).withSessionToken(Secret.token(sessionToken))
  * }}}
  *
  * @param accessKeyId     the access key id, `AKIA...` or, for temporary credentials, `ASIA...`; not secret
@@ -23,7 +25,7 @@ final case class AwsCredentials private (
   sessionToken: Option[Secret]
 ):
 
-  /** The session token of temporary credentials. */
+  /** The session token of temporary credentials; create it with `Secret.token`, since it expires. */
   def withSessionToken(sessionToken: Secret): AwsCredentials = copy(sessionToken = Some(sessionToken))
 
   /** The session token of temporary credentials, or none for long-lived ones. */

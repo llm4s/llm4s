@@ -125,6 +125,8 @@ def vaultClient(vaultToken: String): Result[LLMClient] =
 | `withRefreshInterval(d)` | how long a key is used before it is read again | 5 minutes |
 | `withRequestTimeout(d)` | how long one read may take | 10 seconds |
 | `withCleartext(b)` | accepts an `http://` address whose host is not loopback; the token and the secret then cross the network unencrypted | off |
+| `withToken(() => Result[Secret])` | a function asked for the token on each read: an AppRole, Kubernetes or JWT login, or a token renewed elsewhere, lives in it; each token is checked as a fixed one is, and a `Left` or a thrown exception fails that read. `withToken(secret)` goes back to a fixed token, and `VaultSettings(address, () => ..., path, field)` starts with a function | the fixed `token` |
+| `withStaleOnError(d)` | after a failed read, serve the last key for at most `d` past its interval, with a WARN; see [When the key is read](#when-the-key-is-read) | off |
 
 Mount and path lose surrounding slashes, each path segment is URL-encoded, and the version read is always the latest.
 The module has no `reference.conf` and no config keys: you build `VaultSettings` in code, from wherever your
@@ -162,9 +164,12 @@ import org.llm4s.types.ProviderModelTypes.ProviderName
 
 import scala.concurrent.duration.*
 
-/** Your own lookup: IRSA, an instance profile, an assumed role. Called again for every read. */
+/**
+ * Your own lookup: IRSA, an instance profile, an assumed role. Called again for every read. Temporary credentials
+ * expire, so they are `Secret.token`s, which the redaction registry may let go; `Secret(...)` keeps every value.
+ */
 def currentCredentials(): Result[AwsCredentials] =
-  Right(AwsCredentials("ASIA...", Secret("secret-access-key")).withSessionToken(Secret("session-token")))
+  Right(AwsCredentials("ASIA...", Secret.token("secret-access-key")).withSessionToken(Secret.token("session-token")))
 
 def awsClient(): Result[LLMClient] =
   val settings = AwsSecretsManagerSettings("eu-west-1", AwsCredentials("AKIA...", Secret("unused")), "llm4s/openai")
@@ -193,10 +198,11 @@ long-lived credentials and add `.withSessionToken(Secret(token))` for temporary 
 | `secretId` | the secret's name or ARN | required |
 | `withField(f)` | the key of a JSON-object `SecretString` that holds the key; takes a `String` or an `Option` | none: the whole `SecretString` is the key, so a JSON-object secret is refused until you name its field |
 | `withVersionStage(s)` | the version stage read | `AWSCURRENT` (`DefaultVersionStage`) |
-| `withEndpoint(url)` | `http(s)://host[:port]` with no user info, path, query or fragment, for a VPC or FIPS endpoint; `http` only for a loopback host unless `withCleartext(true)`; takes a `String` or an `Option` | `https://secretsmanager.<region>.amazonaws.com`, `.amazonaws.com.cn` for a `cn-` region |
+| `withEndpoint(url)` | `http(s)://host[:port]` with no user info, path, query or fragment, for a VPC or FIPS endpoint; `http` only for a loopback host unless `withCleartext(true)`; takes a `String` or an `Option` | `https://secretsmanager.<region>.<partition domain>`: `amazonaws.com`, `amazonaws.com.cn` (`cn-`), `amazonaws.eu` (`eusc-`), and the isolated partitions' domains (`us-iso-`, `us-isob-`, `us-isof-`, `eu-isoe-`) |
 | `withRefreshInterval(d)` | how long a key is used before it is read again | 5 minutes |
 | `withRequestTimeout(d)` | how long one read may take | 10 seconds |
 | `withCleartext(b)` | accepts an `http://` endpoint whose host is not loopback; the signed request, including the session token header, and the secret then cross the network unencrypted | off |
+| `withStaleOnError(d)` | after a failed read, serve the last key for at most `d` past its interval, with a WARN; see [When the key is read](#when-the-key-is-read) | off |
 
 There is no `reference.conf` and there are no config keys. `AwsSecretsManagerApiKeyProvider(settings)` returns a
 `ConfigurationError` for an invalid region, a blank secret id, field or stage, an endpoint that is not an http(s) URL
@@ -206,22 +212,23 @@ until the first `current()`. As with Vault, `apply(settings, httpClient)` takes 
 
 ## When the key is read
 
-The two providers behave the same way (`VaultApiKeyProvider.scala:61-66`,
-`AwsSecretsManagerApiKeyProvider.scala:72-77`).
-Both sit on the single-flight cache that `CachingAccessTokenProvider` uses.
+The two providers behave the same way. Both sit on the single-flight cache that `CachingAccessTokenProvider` uses.
 
 - **Lazily.** The first `current()` reads the key, on the request path. Building the provider reads nothing.
 - **Cached for `refreshInterval`.** Later calls return the cached key without contacting the store. After the interval,
   the next `current()` reads again, so a rotated key is sent from the first request after the interval. There is no
-  background refresh and no early re-read: the provider has no invalidate method, and a request rejected as
-  unauthorized does not trigger one. If the old key is revoked at once on rotation, requests fail until the interval
-  ends, so choose an interval shorter than your rotation overlap.
+  background refresh. `invalidate()` drops the cached key, so the next `current()` reads again: call it when the
+  vendor rejects the key (a 401), since a rejected request does not trigger a re-read by itself. Otherwise, if the old
+  key is revoked at once on rotation, requests fail until the interval ends, so choose an interval shorter than your
+  rotation overlap.
 - **One read at a time.** Concurrent callers wait for a single read and share its result, a failure included. A caller
   can therefore wait up to `requestTimeout` for a read in progress, and no longer: when the store is down, the callers
   queued behind a read get its failure at once instead of each making an attempt in turn. No monitor is held across
   the read, so a virtual thread waiting on it is not pinned to its carrier.
-- **A failed read is a `Left`, shared for a moment.** The expired key is not served in its place, because a rotated-out
-  key may already be revoked. The failure is returned, without contacting the store, to calls in the next second when
+- **A failed read is a `Left`, shared for a moment.** By default the expired key is not served in its place, because a
+  rotated-out key may already be revoked. Where rotation keeps the old key valid for an overlap, `withStaleOnError(d)`
+  serves the last key for at most `d` past its interval while reads fail, logging a WARN with the location (never the
+  key) for each failed read. The failure is returned, without contacting the store, to calls in the next second when
   it is retryable (network, timeout, 429, 5xx) and in the next five seconds otherwise (a refused token or credentials,
   a missing secret, an unusable value); the first call after that reads again, so a store that comes back is used
   within that window. Nothing retries within one read.
@@ -230,7 +237,14 @@ Both sit on the single-flight cache that `CachingAccessTokenProvider` uses.
   carries on for the other callers, and the next caller makes its own.
 - **Credentials too.** For AWS, `credentials()` runs inside each read, not each request, so with the default interval a
   function is called at most once per `refreshInterval`. A function that throws or returns a `Left` fails that read
-  with a `ConfigurationError`; the credentials are checked for blank parts and line breaks before AWS is contacted.
+  with a `ConfigurationError` naming the exception's class; each credential part, and each token a Vault token
+  function (`withToken`) supplies, is checked as a key is (blank, a line break, a control character or one above
+  U+00FF) before the store is contacted. The token function is called the same way, once per read.
+- **Registered as rotating.** Each key read is registered for redaction as a token, not a configured secret: the key it
+  replaced stays registered for an hour (far longer than any request takes, so a reply to a request sent with it is
+  still scrubbed however often the key rotates meanwhile) and is then forgotten, so a provider that rotates for months does not grow
+  the registry. Build credentials that expire (an STS session token, a Vault login token) with `Secret.token`, for the
+  same reason.
 
 ## What failures look like
 
@@ -240,7 +254,9 @@ client call fails with it.
 | Condition | Vault | AWS Secrets Manager |
 |:----------|:------|:--------------------|
 | Store refuses the caller | `AuthenticationError` on 401 or 403, with Vault's `errors` text | `AuthenticationError` on 401, 403 or an auth error type such as `AccessDeniedException`, `ExpiredTokenException`, `InvalidSignatureException` |
-| No such secret | `NotFoundError` on 404 | `NotFoundError` on `ResourceNotFoundException` (also a missing version stage) |
+| No such secret | `NotFoundError` on 404, with Vault's `errors` and `warnings`, and a hint when the address ends in `/v1` or a KV version 2 mount is read as `V1` | `NotFoundError` on `ResourceNotFoundException` (also a missing version stage) |
+| Throttled | - | `RateLimitError` (retryable) on `ThrottlingException` and the other throttling types, although AWS answers HTTP 400 |
+| Redirected | `ServiceError` with the 3xx status, naming the target host: the token is never sent on to it, so set the address to the active node | - |
 | Secret has no usable key | `ConfigurationError`: field missing, not a string, blank, not JSON, more than one line, or a control character (not a tab) or a character above U+00FF | `ConfigurationError`: binary-only secret, no `SecretString`, field missing or blank, `SecretString` not JSON, a JSON-object `SecretString` with no `withField`, more than one line, or a control character (not a tab) or a character above U+00FF |
 | Any other answer | `ServiceError` with the status | `ServiceError` with the status |
 | Store unreachable or timed out | the HTTP client's own error | the HTTP client's own error |
@@ -253,8 +269,9 @@ naming the exception class.
 
 A token, a secret access key and a session token are `Secret`s: their `toString` is `***` and their value is read only
 with `reveal`. `VaultSettings`, `AwsSecretsManagerSettings`, `AwsCredentials` and both providers print the location
-(`mount/path#field`, `secretId#field`) and never the credential. A key read is an `ApiKey`, which registers it for
-redaction, so an error from a provider that echoes it is scrubbed. Neither module logs. Keep your own logging of settings
+(`mount/path#field`, `secretId#field`) and never the credential. A key read is registered for redaction (as a rotating
+token), so an error from a provider that echoes it is scrubbed. Neither module logs, except the WARN of
+`withStaleOnError`, which names the location and the error's class. Keep your own logging of settings
 to the same rule; see [Security best practices](patterns/security-best-practices).
 
 ## Closing
@@ -304,13 +321,15 @@ one, and a small class implementing `current()` can count calls or fail on deman
 
 ## Limits
 
-- **Vault authenticates with a token only.** There is no AppRole, Kubernetes, AWS or JWT login, and the token is not
-  renewed: pass a token that lives as long as the process, or run Vault Agent and use `apiKeyFile`. Only the KV engine,
+- **Vault authenticates with a token only.** There is no built-in AppRole, Kubernetes, AWS or JWT login, and llm4s
+  renews no token: do the login in a `withToken(() => ...)` function, pass a token that lives as long as the process,
+  or run Vault Agent and use `apiKeyFile`. Only the KV engine,
   version 1 or 2, is read; the latest version of a secret, never a named one, and no dynamic secrets or leases.
 - **AWS gets no credentials itself.** It does not read the default credential chain, environment variables, profiles,
   an instance profile or IRSA; your code supplies them, as a function if they expire. It reads `SecretString`, never
   `SecretBinary`, selected by a version stage, not a version id, and the key must be one line.
-- Neither sets a retry, backoff or circuit breaker around a read, and neither refreshes in the background.
+- Neither sets a retry, backoff or circuit breaker around a read, and neither refreshes in the background. No client
+  calls `invalidate()` on a 401 by itself.
 - One provider reads one key. For several providers, make one per secret.
 - Both are `@Experimental`: their signatures can still change in a 1.x minor release.
 

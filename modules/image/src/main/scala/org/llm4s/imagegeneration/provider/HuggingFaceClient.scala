@@ -215,8 +215,8 @@ class HuggingFaceClient(config: HuggingFaceConfig, httpClient: HttpClient) exten
    *
    * @return Either an error or the current service status
    */
-  override def health(): Either[LLMError, ServiceStatus] = {
-    val headers = Map("Authorization" -> s"Bearer ${config.apiKey.reveal}")
+  override def health(): Either[LLMError, ServiceStatus] = config.currentApiKey().flatMap { apiKey =>
+    val headers = Map("Authorization" -> s"Bearer ${apiKey.reveal}")
 
     httpClient
       .get(HuggingFaceClient.providerMappingUrl(config.model), headers, 10.seconds)
@@ -284,10 +284,10 @@ class HuggingFaceClient(config: HuggingFaceConfig, httpClient: HttpClient) exten
    * @param payload The JSON payload to send with the HTTP request.
    * @return Either an ImageGenerationError if the request fails, or the raw image bytes on success.
    */
-  def makeHttpRequest(payload: String): Either[LLMError, Array[Byte]] = {
+  def makeHttpRequest(payload: String): Either[LLMError, Array[Byte]] = config.currentApiKey().flatMap { apiKey =>
     val url = s"${config.baseUrl.stripSuffix("/")}/models/${config.model}"
     val headers = Map(
-      "Authorization" -> s"Bearer ${config.apiKey.reveal}",
+      "Authorization" -> s"Bearer ${apiKey.reveal}",
       "Content-Type"  -> "application/json"
     )
 

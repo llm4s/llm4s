@@ -139,7 +139,9 @@ in the Beta `llm4s-bedrock`, [web-identity, assume-role and SSO credentials load
 [Vertex AI prefers the configured credential file, and retries a refused token](#vertex-ai-prefers-the-configured-credential-file-and-retries-a-refused-token-3126);
 [openai-compatible reads replies and builds requests more strictly](#openai-compatible-reads-replies-and-builds-requests-more-strictly-3130-3131);
 [Gemini sends its key in a header, asks for thought summaries and answers a call with no result](#gemini-sends-its-key-in-a-header-asks-for-thought-summaries-and-answers-a-call-with-no-result-3134-3220);
-and [provider errors map alike, and Anthropic and Bedrock requests change](#provider-errors-map-alike-and-anthropic-and-bedrock-requests-change-3132-3133-3128-3129).
+[provider errors map alike, and Anthropic and Bedrock requests change](#provider-errors-map-alike-and-anthropic-and-bedrock-requests-change-3132-3133-3128-3129);
+and, in the secret-store, speech, image and Jev modules,
+[rotating keys, stale-on-error and a Vault token function](#secret-stores-rotating-keys-stale-on-error-a-vault-token-function-speech-image-and-jev-keys-rotate-3103-3104-3105-3107-3108).
 
 ## An `openai` section on api.openai.com uses the Responses API (#2900)
 
@@ -279,6 +281,26 @@ the `SchemaOf`, `PartialOf` or tool is derived, with a message naming the field.
 | A missing Whisper CLI or Vosk model was a `ProcessingError`; `isAvailable` was always `true` | `STTError.EngineNotAvailable`; `isAvailable` checks the CLI or the model directory |
 | Unsupported options were dropped | A `ValidationError` naming the option (see the speech guide's *Options by backend*); `STTOptions` are validated (a non-BCP 47 language is refused) |
 | A confidence threshold no word passed returned every word | No words: an empty transcription error. Vosk reports `language = None` |
+
+## Secret stores: rotating keys, stale-on-error, a Vault token function; speech, image and Jev keys rotate (#3103, #3104, #3105, #3107, #3108)
+
+`llm4s-secrets-vault` and `llm4s-secrets-aws` are Experimental, and `llm4s-speech`, `llm4s-image` and `llm4s-jev`
+are Beta. Each config gains a field, which breaks code that pattern-matches it positionally or calls its constructor
+by position past the old last parameter; code that uses named arguments and the `with*` setters is unaffected.
+
+| Before | After |
+|---|---|
+| `VaultSettings` and `AwsSecretsManagerSettings` had ten and nine fields | `VaultSettings` adds `tokenSource` (`withToken(() => Result[Secret])`) and `staleOnError`; `AwsSecretsManagerSettings` adds `staleOnError` (`withStaleOnError(maxAge)`, off by default) |
+| The secret-store providers had no way to drop a cached key | `invalidate()` on both; call it when the vendor rejects the key |
+| `TTSConfig`, `STTConfig`, the image generation and vision configs and `JevConfig` read `apiKey` once | Each adds `apiKeyProvider: Option[ApiKeyProvider] = None` (last), `withApiKeyProvider` and `currentApiKey()`; the clients ask it on every request. `llm4s.speech.<provider>.apiKeyFile` and `llm4s.jev.apiKeyFile` are read again when the file changes |
+| Each key a secret store, a key file or an `EmbeddingProviderConfig`'s provider read was registered for redaction for good | Each is registered as a rotating token: a replaced key stays registered for an hour, then is forgotten |
+| AWS throttling (`ThrottlingException`, HTTP 400) was a `ServiceError(400)` | A retryable `RateLimitError` |
+| A throwing AWS credentials function failed with "could not be obtained" | The message names the exception's class |
+| A Vault 404 said only "no secret"; a 3xx was a bare `ServiceError` | The 404 carries Vault's `errors` and `warnings` and a hint for a KV version mismatch or an address ending in `/v1`; the 3xx names the redirect's host |
+| A region outside `aws`, `aws-cn` and `aws-us-gov` got an `amazonaws.com` endpoint that does not exist | `eusc-`, `us-iso-`, `us-isob-`, `us-isof-` and `eu-isoe-` regions get their partition's domain |
+
+Build expiring credentials (an STS session token, a Vault login token) with `Secret.token`, not `Secret(...)`, which
+keeps every value registered for the life of the process.
 
 ## Anthropic sends every system message, and no default one (#3125)
 
