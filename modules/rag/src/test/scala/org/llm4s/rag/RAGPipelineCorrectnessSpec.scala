@@ -140,7 +140,8 @@ class RAGPipelineCorrectnessSpec extends AnyFlatSpec with Matchers with EitherVa
     given ExecutionContext = ExecutionContext.fromExecutor(pool)
     val docs               = (1 to 8).map(i => Document(s"d$i", s"document number $i"))
     val stats              = Await.result(pipeline.ingestAsync(loader(docs*)), 30.seconds).value
-    (stats.successful + stats.failed) shouldBe 8
+    // every one succeeds: the SQLite stores serialise their connection (#3348)
+    (stats.successful, stats.failed) shouldBe ((8, 0))
     // two embeddings run together at most: the documents of a group start only after the previous group ended
     peak.get should be <= 2
     pool.shutdown()
