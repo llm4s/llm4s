@@ -78,12 +78,18 @@ private[harness] object StandingFilesGuard:
             outcome match
               case Right(done) => checked(done)
               case Left(thrown) =>
-                val ended = ToolOutcome.Fatal(
+                val endedWith: org.llm4s.error.LLMError =
                   org.llm4s.error.ProcessingError("execute", s"the command ended with ${thrown.getClass.getName}")
-                )
-                // the same outcome back is a restore that needed nothing or succeeded: the throwable goes on
-                val after = checked(ended)
-                if after eq ended then throw thrown else after
+                val ended = ToolOutcome.Fatal(endedWith)
+                // only a restore that failed answers in place of the throwable; one that needed nothing, or put the
+                // files back (logged by `rolledBack`), lets it go on - an interrupt still reaches the caller as one,
+                // its flag set again, since a thrown InterruptedException arrives with it cleared
+                checked(ended) match
+                  case failed @ ToolOutcome.Fatal(error) if error != endedWith => failed
+                  case _ =>
+                    if thrown.isInstanceOf[InterruptedException] && !Thread.currentThread().isInterrupted then
+                      Thread.currentThread().interrupt()
+                    throw thrown
       }
 
   /**
