@@ -48,7 +48,7 @@ private object PgContractTables {
     Option(tables.remove(store)).foreach(own => url.foreach(u => PgSuiteCleanup.dropOwnTables(u, user, password, own)))
 }
 
-/** `PgVectorStore` against pgvector passes [[VectorStoreContract]] (#3000), but for the known failures below. */
+/** `PgVectorStore` against pgvector passes [[VectorStoreContract]] (#3000). */
 @Docker
 class PgVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
 
@@ -62,11 +62,6 @@ class PgVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
     PgContractTables.drop(store)
   }
 
-  override protected def knownFailures: Map[String, String] = Map(
-    "list returns records in insertion order" -> "llm4s/llm4s#3025: list is newest first",
-    "getBatch and deleteBatch take more ids than one statement's parameter limit" ->
-      "llm4s/llm4s#3025: one IN (?, ...) past 65,535 bind parameters"
-  )
 }
 
 /** `PgKeywordIndex` passes [[KeywordIndexContract]] (#3000), but for the known failures below. */

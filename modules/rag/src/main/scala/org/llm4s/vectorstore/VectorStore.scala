@@ -117,7 +117,8 @@ trait VectorStore {
    * @param limit Maximum records to return
    * @param offset Number of records to skip
    * @param filter Optional metadata filter
-   * @return Records in insertion order
+   * @return Records in insertion order, oldest first; a record written again counts from its latest write. Every
+   *         backend in llm4s keeps this order, breaking ties stably so pages neither repeat nor skip a record (#3025).
    */
   def list(
     limit: Int = 100,

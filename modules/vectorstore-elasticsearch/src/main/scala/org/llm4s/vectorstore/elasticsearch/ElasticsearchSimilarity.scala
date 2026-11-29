@@ -9,6 +9,14 @@ package org.llm4s.vectorstore.elasticsearch
  * [[ElasticsearchSimilarity.L2Norm]], in `(0, 1]`. [[ElasticsearchSimilarity.MaxInnerProduct]] can score above 1.
  * A [[org.llm4s.vectorstore.ScoredRecord]] score must lie in `[0, 1]`, so the store clamps it.
  *
+ * The store leaves the vector field's `index_options` to Elasticsearch, whose default since 8.14 is `int8_hnsw`:
+ * vectors are scalar-quantised to bytes, and the quantised score is never below `0.5` for cosine or dot product. So a
+ * vector pointing away from the query (cosine below 0) scores `0.5`, as an orthogonal one does, where the other
+ * stores score it `(1 + cos) / 2` down to `0` (checked against Elasticsearch 8.15, #3351). Scores from `0.5` up, and
+ * so the ranking of every record with a non-negative cosine, are as the other stores give them; text embeddings
+ * rarely point away from each other. An index created with `"index_options": {"type": "hnsw"}` keeps the full
+ * floats and scores `0` for an opposite vector, at four times the memory.
+ *
  * @param wireName the value of the mapping's `similarity` parameter
  */
 enum ElasticsearchSimilarity(val wireName: String) {

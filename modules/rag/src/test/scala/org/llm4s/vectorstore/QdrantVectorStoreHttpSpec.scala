@@ -43,6 +43,10 @@ class QdrantVectorStoreHttpSpec extends AnyFlatSpec with Matchers with MockFacto
   private def createStore(mockClient: StubbedHttpCalls): QdrantVectorStore = {
     // Mock the initial collection check in ensureCollection()
     (mockClient.onGet _).when(collectionsUrl, *, *, *).returns(Right(httpResponse(404, "Not found")))
+    // A new collection gets an integer index on the write sequence, which `list` orders by (#3025)
+    (mockClient.onPut _)
+      .when(s"$collectionsUrl/index?wait=true", *, *, *)
+      .returns(Right(httpResponse(200, """{"result": {"status": "completed"}}""")))
 
     QdrantVectorStore(testConfig, mockClient) match {
       case Right(store) => store
@@ -546,6 +550,37 @@ class QdrantVectorStoreHttpSpec extends AnyFlatSpec with Matchers with MockFacto
     val result = store.count()
     result.isLeft shouldBe true
     result.left.map(error => error.formatted should include("503"))
+  }
+
+  "A metadata filter" should "quote the key, so a key holding a dot is one key, not a nested path (#3167)" in {
+    val mockClient = createMockClient()
+    val store      = createStore(mockClient)
+    (mockClient.onPost _)
+      .when(s"$pointsUrl/count", *, *, *)
+      .returns(Right(httpResponse(200, """{"result":{"count":1}}""")))
+
+    store.count(Some(MetadataFilter.Equals("a.b", "x").and(MetadataFilter.HasKey("ns:k[0]")))) shouldBe Right(1L)
+
+    (mockClient.onPost _).verify(
+      where { (url: String, _: Map[String, String], body: String, _: scala.concurrent.duration.FiniteDuration) =>
+        url == s"$pointsUrl/count" && {
+          val must = ujson.read(body)("filter")("must").arr
+          must(0)("must")(0)("key").str == "\"meta_a.b\"" &&
+          must(1)("must_not")(0)("is_empty")("key").str == "\"meta_ns:k[0]\""
+        }
+      }
+    )
+  }
+
+  it should "be refused, without a request, on a key holding a quote or a backslash" in {
+    val mockClient = createMockClient()
+    val store      = createStore(mockClient)
+
+    store.count(Some(MetadataFilter.Equals("say \"hi\"", "x"))).left.toOption.get shouldBe
+      a[org.llm4s.error.ValidationError]
+    store.search(Array(1f), 5, Some(MetadataFilter.HasKey("C:\\path"))).isLeft shouldBe true
+    store.deleteByFilter(MetadataFilter.Not(MetadataFilter.In("a\\b", Set("x")))).isLeft shouldBe true
+    (mockClient.onPost _).verify(*, *, *, *).never()
   }
 
   "httpPost via getBatch method" should "handle successful response" in {

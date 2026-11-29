@@ -9,7 +9,7 @@ import org.scalatest.funsuite.AnyFunSuite
 import scala.util.Try
 
 /**
- * `QdrantVectorStore` against a real Qdrant passes [[VectorStoreContract]] (#3000), but for the known failures below.
+ * `QdrantVectorStore` against a real Qdrant passes [[VectorStoreContract]] (#3000).
  * Every case has a collection of its own, removed by `clear()` afterwards.
  *
  * To run:
@@ -36,11 +36,4 @@ class QdrantVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract
     Try(store.clear())
     store.close()
   }
-
-  override protected def knownFailures: Map[String, String] = Map(
-    "filters select by keys holding a dot, a space or a colon"   -> "llm4s/llm4s#3167: a key with '.' is a nested path",
-    "Equals matches metadata values exactly, whatever they hold" -> "llm4s/llm4s#3167: a key with '.' is a nested path",
-    "list returns records in insertion order"                    -> "llm4s/llm4s#3025: list is in point-id order",
-    "upsertBatch takes a batch larger than one request" -> "llm4s/llm4s#3025: the whole batch goes in one request"
-  )
 }

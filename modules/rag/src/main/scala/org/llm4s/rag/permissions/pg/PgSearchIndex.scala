@@ -469,6 +469,40 @@ final class PgSearchIndex private (
   }.toEither.left.map(e => ProcessingError("pg-search-index-clear", Redaction.scrubKnown(e.getMessage)))
 
   // a connection that cannot be had is a Left, not an exception out of a Result API (#3015)
+  /**
+   * Creates an HNSW index for faster permission searches: one per embedding dimension the table holds, each a partial
+   * index on `(embedding::vector(n))` for the rows of dimension `n`, the expression [[query]] orders by. The same
+   * indexes `PgVectorStore.createHnswIndex` builds on a table the two share (#3351). Call it after bulk loading; a
+   * dimension added later needs another call. An index is rebuilt under a new name before the old one is dropped, so a
+   * failed build leaves the old one in place.
+   *
+   * @param m maximum connections per layer (pgvector's default 16)
+   * @param efConstruction size of the candidate list while building (pgvector's default 64)
+   */
+  def createHnswIndex(m: Int = 16, efConstruction: Int = 64): Result[Unit] =
+    Try(
+      withConnection(conn => org.llm4s.vectorstore.PgHnswIndex.buildAll(conn, vectorTableName, m, efConstruction))
+    ).toEither.left
+      .map(e =>
+        ProcessingError("pg-search-index", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
+      )
+
+  /**
+   * Creates the HNSW index for the rows of dimension `dimensions` (see the other overload), whether or not the table
+   * holds any yet: 1 to 2,000 dimensions, pgvector's limit.
+   */
+  def createHnswIndex(dimensions: Int, m: Int, efConstruction: Int): Result[Unit] =
+    org.llm4s.vectorstore.PgHnswIndex.checkDimensions(dimensions, "pg-search-index").flatMap { _ =>
+      Try(
+        withConnection(conn =>
+          org.llm4s.vectorstore.PgHnswIndex.build(conn, vectorTableName, dimensions, m, efConstruction)
+        )
+      ).toEither.left
+        .map(e =>
+          ProcessingError("pg-search-index", s"Failed to create HNSW index: ${Redaction.scrubKnown(e.getMessage)}")
+        )
+    }
+
   override def initializeSchema(): Result[Unit] =
     Try {
       withConnection { conn =>

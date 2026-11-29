@@ -28,8 +28,8 @@ import scala.util.Random
  *  - '''Metadata''' read back exactly as written: `"`, `\`, newline, tab, unicode, `%`, `_`, and keys with `.`, a
  *    space or `:`.
  *  - '''Search.''' Results best first, cut at `topK`, the filter applied before the cut; scores of `(1 + cos) / 2`
- *    (identical `1`, orthogonal `0.5`, opposite `0`); a zero vector stored or queried never failing a search or
- *    giving a score outside `[0, 1]`; a query of another dimension refused.
+ *    (identical `1`, orthogonal `0.5`, opposite `0` or [[oppositeVectorScore]]); a zero vector stored or queried never
+ *    failing a search or giving a score outside `[0, 1]`; a query of another dimension refused.
  *  - '''Listing.''' `list` in insertion order, and pages that together hold every record once; `count` with and
  *    without a filter.
  *  - '''Batches''' larger than a statement's parameter limit or a server's request limit ([[largeIdBatch]],
@@ -48,6 +48,13 @@ trait VectorStoreContract extends StoreContractCases[VectorStore] {
    * the matrix cases leave out the filters that use it.
    */
   protected def supportsContains: Boolean = true
+
+  /**
+   * The lowest score the backend gives a vector pointing away from the query: `0`, as `(1 + cos) / 2` gives, unless
+   * its index quantises vectors in a way that loses negative similarity. Elasticsearch's default `int8_hnsw` index
+   * scores every cosine below 0 as `0.5` (#3351), so its spec sets `0.5`; scores above the floor are still checked.
+   */
+  protected def oppositeVectorScore: Double = 0.0
 
   /** How many ids the large `getBatch` and `deleteBatch` take: past Postgres's 65,535 bind parameters. */
   protected def largeIdBatch: Int = 70000
@@ -299,7 +306,7 @@ trait VectorStoreContract extends StoreContractCases[VectorStore] {
     scores("same") shouldBe 1.0 +- Tolerance
     scores("cos60") shouldBe 0.75 +- Tolerance
     scores("orth") shouldBe 0.5 +- Tolerance
-    scores("opp") shouldBe 0.0 +- Tolerance
+    scores("opp") shouldBe oppositeVectorScore +- Tolerance
   }
 
   contractCase("a stored zero vector is refused or never fails a search") { store =>
