@@ -106,6 +106,12 @@ final case class WebCrawlerLoader(
     // Track visited URLs (normalized)
     private val visited = mutable.Set[String]()
 
+    // The pages fetched, by the URL the server answered with: two links redirecting to one page index it once
+    private val visitedTargets = mutable.Set[String]()
+
+    // Domains a seed redirected to, crawled as the seeds' own (#3011)
+    private val extraDomains = mutable.Set[String]()
+
     // BFS queue: (fetch URL, canonical URL, depth)
     private val queue = mutable.Queue[(String, String, Int)]()
 
@@ -170,14 +176,36 @@ final case class WebCrawlerLoader(
           // skip its deletion pass, rather than delete those pages as gone.
           LoadResult.failure(fetchUrl, error)
 
-        case Right((html, contentType, headers)) =>
+        case Right((html, contentType, headers, finalUrl)) =>
           // Check content type
           if (!isAcceptableContentType(contentType)) {
             return LoadResult.skipped(fetchUrl, s"Content-Type not accepted: $contentType")
           }
 
-          // Extract content and links
-          val extraction = HtmlContentExtractor.extract(html, fetchUrl)
+          // A redirect's target is the page (#3011): its links resolve against it, it is the document's id, and it
+          // must pass the same domain, pattern and robots.txt checks a link to it would have
+          val finalNormalized = UrlNormalizer.normalize(finalUrl, config.includeQueryParams)
+          if (finalNormalized != canonicalUrl) {
+            // a seed's own redirect (www.example.com -> example.com) moves the crawl's domain with it
+            if (depth == 0) UrlNormalizer.extractDomain(finalNormalized).foreach(extraDomains += _)
+            if (!shouldCrawl(finalNormalized))
+              return LoadResult.skipped(fetchUrl, s"Redirected outside the crawl, to $finalNormalized")
+            if (visitedTargets.contains(finalNormalized) || (visited.contains(finalNormalized) && depth > 0))
+              return LoadResult.skipped(fetchUrl, s"Redirected to $finalNormalized, already crawled")
+            val targetAllowed =
+              !config.respectRobotsTxt ||
+                UrlNormalizer.extractDomain(finalNormalized) == UrlNormalizer.extractDomain(fetchUrl) ||
+                RobotsTxtParser
+                  .rulesFor(finalUrl, config.userAgent, config.timeout, config.urlPolicy)
+                  .exists(_.isAllowed(WebCrawlerLoader.robotsPath(finalUrl)))
+            if (!targetAllowed)
+              return LoadResult.skipped(fetchUrl, s"Redirect target $finalNormalized blocked by robots.txt")
+            visited += finalNormalized
+          }
+          visitedTargets += finalNormalized
+
+          // Extract content and links, relative to the page the server answered with
+          val extraction = HtmlContentExtractor.extract(html, finalUrl)
 
           // Queue new links if not at max depth
           if (depth < config.maxDepth) {
@@ -187,11 +215,11 @@ final case class WebCrawlerLoader(
           // Build document
           val version = DocumentVersion.fromContent(extraction.content)
           val doc = Document(
-            id = canonicalUrl,
+            id = finalNormalized,
             content = extraction.content,
             metadata = metadata ++ Map(
               "source"      -> "web-crawler",
-              "url"         -> fetchUrl,
+              "url"         -> finalUrl,
               "title"       -> extraction.title,
               "crawl_depth" -> depth.toString
             ) ++ extraction.description.map("description" -> _).toMap
@@ -213,13 +241,15 @@ final case class WebCrawlerLoader(
      * Fetch a page via HTTP. The URL and every redirect hop are checked by `config.urlPolicy`, and the request goes
      * only to an address it approved.
      */
-    private def fetchPage(url: String): Either[NetworkError, (String, String, Map[String, String])] =
+    private def fetchPage(url: String): Either[NetworkError, (String, String, Map[String, String], String)] =
       PinnedHttpClient
         .get(
           url,
           Seq("User-Agent" -> config.userAgent, "Accept" -> "text/html,application/xhtml+xml,*/*;q=0.8"),
           config.timeout,
-          config.urlPolicy
+          config.urlPolicy,
+          // a type the crawl does not take is skipped from its headers: a linked archive is never read (#3012)
+          acceptContentType = ct => ct.isEmpty || isAcceptableContentType(ct)
         )
         .flatMap { resp =>
           if (resp.status != 200) Left(NetworkError(s"HTTP ${resp.status}: ${resp.reason}", None, "http"))
@@ -228,7 +258,7 @@ final case class WebCrawlerLoader(
               "ETag"          -> resp.header("ETag"),
               "Last-Modified" -> resp.header("Last-Modified")
             ).collect { case (k, Some(v)) => k -> v }
-            Right((resp.body, resp.header("Content-Type").getOrElse("text/html"), headers))
+            Right((resp.body, resp.header("Content-Type").getOrElse("text/html"), headers, resp.url))
           }
         }
 
@@ -267,17 +297,17 @@ final case class WebCrawlerLoader(
       if (!UrlNormalizer.isValidHttpUrl(url)) return false
 
       // Check same-domain restriction
-      if (config.sameDomainOnly && !UrlNormalizer.isInDomains(url, seedDomains)) {
+      if (config.sameDomainOnly && !UrlNormalizer.isInDomains(url, seedDomains ++ extraDomains)) {
         return false
       }
 
       // Check follow patterns
       val matchesFollow = config.followPatterns.isEmpty ||
         config.followPatterns.contains("*") ||
-        GlobPatternMatcher.matchesAny(url, config.followPatterns)
+        GlobPatternMatcher.matchesAnyUrl(url, config.followPatterns)
 
       // Check exclude patterns
-      val matchesExclude = GlobPatternMatcher.matchesAny(url, config.excludePatterns)
+      val matchesExclude = GlobPatternMatcher.matchesAnyUrl(url, config.excludePatterns)
 
       matchesFollow && !matchesExclude
     }

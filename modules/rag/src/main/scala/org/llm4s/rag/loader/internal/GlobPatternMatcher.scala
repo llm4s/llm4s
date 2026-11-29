@@ -49,6 +49,17 @@ object GlobPatternMatcher {
   }
 
   /**
+   * Whether `url` matches any of `patterns` as the crawler reads them (#3011): a pattern with a scheme
+   * (`https://example.com/` then a double star) is matched against the whole URL, and one without (`docs.example.com/`
+   * then a double star, as the guide writes them) against the URL's host and path, so the scheme never stops it
+   * matching. A single star matches within one path segment and a double star across segments.
+   */
+  def matchesAnyUrl(url: String, patterns: Seq[String]): Boolean = {
+    val schemeless = url.replaceFirst("^[a-zA-Z][a-zA-Z0-9+.-]*://", "")
+    patterns.exists(p => if (p.contains("://")) matches(url, p) else matches(schemeless, p))
+  }
+
+  /**
    * Filter a list of URLs by patterns.
    *
    * @param urls URLs to filter

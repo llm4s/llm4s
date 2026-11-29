@@ -220,13 +220,19 @@ val crawler = WebCrawlerLoader(
   CrawlerConfig()
     .withMaxDepth(2)
     .withMaxPages(200)
-    .withFollowPatterns("docs.example.com/*")
-    .withExcludePatterns("*/archive/*")
+    .withFollowPatterns("docs.example.com/**")
+    .withExcludePatterns("**/archive/**")
     .withDelay(1.second)
 )
 
 val onePage = WebCrawlerLoader.singlePage("https://example.com/about")
 ```
+
+A follow or exclude pattern without a scheme is matched against a URL's host and path (`docs.example.com/guide`); one
+with a scheme (`https://docs.example.com/**`) against the whole URL. `*` matches within one path segment and `**`
+across segments, so `docs.example.com/*` covers `docs.example.com/guide` but not `docs.example.com/guide/install`.
+A redirect's target is the page: its links resolve against it, it is the document's id, and it must pass the same
+domain, pattern and robots.txt checks as a link to it; a seed that redirects to another host moves the crawl there.
 
 `CrawlerConfig` options:
 
