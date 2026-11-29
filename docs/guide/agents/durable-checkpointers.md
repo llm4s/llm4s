@@ -1084,6 +1084,14 @@ val droppable = scanFrom(None, KeyInventory.empty, 0).map((found, unread) => unr
     is a wait, not a migration.
   - Both need a store that can list its effect records and rewrite rows in place: `InMemoryCheckpointer`,
     `SqliteCheckpointer` and `PostgresCheckpointer` can; another store's threads come back in `failed`.
+  - **The long-term store** has its own: `EncryptingLongTermStore.scanKeys(ns)` counts a namespace's items by the key
+    that sealed them (and those in plain), and `rewrap(ns, maxItems)` re-seals up to `maxItems` of them under the
+    tenant's current key, answering how many are left; call it until it answers `0` (#3325). A store lists no
+    namespaces, so do it for each namespace your application uses. Each item is rewritten through `modify`, in the
+    store's transaction, so it is safe while runs write and safe to run again; a rewritten item's `updated` time is
+    the rewrap's. The outcomes the store records with each change are not counted or re-sealed: they keep the key
+    current when the change ran until the guard forgets the thread's applied keys, so drop a key only once no thread
+    that wrote with it can still be replayed.
 - **Switching it on over an existing store.** Rows written before are plaintext, and by default reading one is
   refused (`NotEncrypted`), so that nobody who can write to the database can swap a ciphertext for a plaintext. Pass
   `EncryptionSettings().withPlaintextReads(true)` to the wrappers while old rows remain - writes are encrypted

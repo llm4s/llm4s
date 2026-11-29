@@ -7,26 +7,29 @@ import org.llm4s.toolapi.builtin.filesystem.WriteConfig
 import java.util.Locale
 
 /**
- * The [[ToolHints]] of the built-in tools (#3273). Each factory registers the instance it builds with the hints its
+ * The [[ToolHints]] of the built-in tools (#3273). Each factory registers the tool it builds with the hints its
  * configuration gives it - `http_request` is read-only only when it allows no method but `GET`, `HEAD` and
  * `OPTIONS`, `write_file` destructive only when it may overwrite - and [[BuiltinTools.registry]] reports them for
- * exactly those instances, so a tool of your own that shares a name gets none.
+ * the tools that run that tool's handler, so a tool of your own that shares a name gets none.
  *
- * Instances are held weakly: a tool nothing else refers to is forgotten.
+ * The hints are kept by the tool's handler, the code they describe (#3326): a copy made with `withName`,
+ * `withDescription` or `withSchema` runs the same handler and keeps them, while one made with `withHandler` runs other
+ * code and gets `ToolHints.default`, as any tool of your own does. Handlers are held weakly: one nothing else refers to
+ * is forgotten.
  */
 private[builtin] object BuiltinToolHints {
 
   private val hintsOf =
-    java.util.Collections.synchronizedMap(new java.util.WeakHashMap[ToolFunction[_], ToolHints]())
+    java.util.Collections.synchronizedMap(new java.util.WeakHashMap[AnyRef, ToolHints]())
 
-  /** `tool`, with `hints` recorded for it. */
+  /** `tool`, with `hints` recorded for its handler. */
   def register[R](tool: ToolFunction[R], hints: ToolHints): ToolFunction[R] = {
-    hintsOf.put(tool, hints)
+    hintsOf.put(tool.handler, hints)
     tool
   }
 
-  /** The hints recorded for `tool`, when a built-in factory built it. */
-  def of(tool: ToolFunction[_]): Option[ToolHints] = Option(hintsOf.get(tool))
+  /** The hints recorded for `tool`'s handler, when a built-in factory built a tool with it. */
+  def of(tool: ToolFunction[_]): Option[ToolHints] = Option(hintsOf.get(tool.handler))
 
   /** Reads or computes, touching nothing outside the process: the core utilities. */
   val Pure: ToolHints = ToolHints(readOnly = true, destructive = false, idempotent = true, openWorld = false)

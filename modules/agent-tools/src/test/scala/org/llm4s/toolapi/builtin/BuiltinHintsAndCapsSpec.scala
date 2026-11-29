@@ -49,6 +49,14 @@ class BuiltinHintsAndCapsSpec extends AnyFlatSpec with Matchers {
     hintsOf(ok(BuiltinTools.registry(Seq(mine))), "read_file") shouldBe None
   }
 
+  it should "keep a built-in tool's hints on a copy that runs its handler, and drop them on one that does not (#3326)" in {
+    val read    = ok(ReadFileTool.createSafe(FileConfig()))
+    val renamed = read.withName("read_project_file").withDescription("Read a file of the project")
+    hintsOf(ok(BuiltinTools.registry(Seq(renamed))), "read_project_file").map(_.readOnly) shouldBe Some(true)
+    val replaced = read.withHandler(_ => Left(org.llm4s.toolapi.ToolHandlerError.failed("no")))
+    hintsOf(ok(BuiltinTools.registry(Seq(replaced))), "read_file") shouldBe None
+  }
+
   "read_file" should "hand the model at most maxResultChars characters, and say where the next page starts" in {
     val dir  = Files.createTempDirectory("cap")
     val file = Files.writeString(dir.resolve("big.txt"), ("x" * 99 + "\n") * 1000)
