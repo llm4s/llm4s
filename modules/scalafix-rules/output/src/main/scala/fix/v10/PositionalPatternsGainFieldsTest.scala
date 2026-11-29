@@ -2,6 +2,7 @@ package fix.v10
 
 import org.llm4s.agent.graph.{ Commit, FencingToken }
 import org.llm4s.agent.memory.{ ConsolidationConfig, MemoryBounds, PostgresMemoryStore }
+import org.llm4s.chunking.ChunkMetadata
 import org.llm4s.llmconnect.config.OpenAIConfig
 import org.llm4s.model.ModelMetadata
 import org.llm4s.rag.RAGConfig
@@ -40,6 +41,11 @@ object PositionalPatternsGainFieldsTest {
   // RAGConfig gained `legFailurePolicy` (#2995) and `embeddingBatching` (#3001)
   def topK(config: RAGConfig): Int = config match {
     case RAGConfig(_, _, _, _, _, _, topK, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => topK
+  }
+
+  // ChunkMetadata gained `sectionHeadings` (#3010)
+  def offsetOf(metadata: ChunkMetadata): (Option[Int], Seq[String]) = metadata match {
+    case ChunkMetadata(_, start, _, headings, _, _, _) => (start, headings)
   }
 
   // EvalSummary gained `failures` (#3017)

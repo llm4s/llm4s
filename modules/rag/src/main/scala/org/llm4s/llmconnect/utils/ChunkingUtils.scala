@@ -41,11 +41,15 @@ object ChunkingUtils {
    * @param overlap Number of overlapping characters between chunks (0 <= overlap < size).
    * @return        Sequence of text chunks.
    */
-  def chunkText(text: String, size: Int, overlap: Int): Seq[String] = {
+  def chunkText(text: String, size: Int, overlap: Int): Seq[String] =
+    chunkSpans(text, size, overlap).map { case (start, end) => text.substring(start, end) }
+
+  /** [[chunkText]]'s chunks as their spans `[start, end)` of `text` (#3010). */
+  private[llm4s] def chunkSpans(text: String, size: Int, overlap: Int): Seq[(Int, Int)] = {
     require(size > 0, "Chunk size must be greater than 0")
     require(overlap >= 0 && overlap < size, "Overlap must be non-negative and less than chunk size")
 
-    val chunks = ListBuffer[String]()
+    val chunks = ListBuffer[(Int, Int)]()
     val length = text.length
     var start  = 0
 
@@ -56,7 +60,7 @@ object ChunkingUtils {
         if (!CodePointBoundary.splitsPair(text, nominalEnd)) nominalEnd
         else if (nominalEnd - 1 > start) nominalEnd - 1 // move back: the chunk stays within `size`
         else nominalEnd + 1                             // size 1 at an astral character: take the whole character
-      chunks += text.substring(start, end)
+      chunks += (start -> end)
       // Next window starts after removing the overlap, shifted by however far this window's end moved.
       val nominalNext = math.min(start.toLong + size + (end - nominalEnd) - overlap, length.toLong).toInt
       // A window moved back can leave the overlap start on `start`: always make progress.

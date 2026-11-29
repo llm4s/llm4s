@@ -118,7 +118,7 @@ class DocumentExtractionInspectorSpec extends AnyFlatSpec with Matchers with Bef
     preview("x" * (PreviewLength + 10)) shouldBe ("x" * PreviewLength) + "..."
     preview(" \n\t ") shouldBe "(no text)"
     extractorFor("application/json") shouldBe "UTF-8 text"
-    extractorFor("application/msword") shouldBe "Apache Tika"
-    extractorFor("image/png") shouldBe "Apache Tika (fallback)"
+    extractorFor("application/msword") shouldBe "a Tika parser module, if on the classpath"
+    extractorFor("image/png") shouldBe "a Tika parser module, if on the classpath"
   }
 }

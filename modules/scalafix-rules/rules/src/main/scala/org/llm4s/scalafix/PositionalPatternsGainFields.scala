@@ -71,6 +71,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/harness/memory/MemoryRecall"         -> 4,
     "org/llm4s/agent/harness/memory/MemoryConsolidation"  -> 3,
     "org/llm4s/rag/RAGConfig"                             -> 30,
+    "org/llm4s/chunking/ChunkMetadata"                    -> 7,
     "org/llm4s/rag/evaluation/EvalResult"                 -> 5,
     "org/llm4s/rag/evaluation/EvalSummary"                -> 5,
     "org/llm4s/toolapi/builtin/filesystem/FileConfig"     -> 6,
@@ -136,7 +137,8 @@ object PositionalPatternsGainFields {
     Map(
       "org/llm4s/llmconnect/config/OpenAIConfig" -> 9,
       "org/llm4s/rag/RAGConfig"                  -> 25,
-      "org/llm4s/agent/graph/Commit"             -> 6
+      "org/llm4s/agent/graph/Commit"             -> 6,
+      "org/llm4s/chunking/ChunkMetadata"         -> 6
     )
   )
 
@@ -157,7 +159,7 @@ object PositionalPatternsGainFields {
    * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995) and `embeddingBatching` (#3001), `EvalResult` `failedMetrics` and
    * `EvalSummary` `failures` (#3017), `Commit` `id`
    * (#3262), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
-   * (#3065) and `HTTPResult` `binary` (#3057). 0.7.0 had the same arities, so
+   * (#3065), `HTTPResult` `binary` (#3057) and `ChunkMetadata` `sectionHeadings` (#3010). 0.7.0 had the same arities, so
    * [[Llm4sMigrateFrom_0_7]] and [[Llm4sMigrateFrom_1_0]] both run this map.
    */
   val arity10: Map[String, (Int, Int)] = toCurrent(
@@ -171,6 +173,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/agent/harness/memory/MemoryRecall"         -> 2,
       "org/llm4s/agent/harness/memory/MemoryConsolidation"  -> 2,
       "org/llm4s/rag/RAGConfig"                             -> 28,
+      "org/llm4s/chunking/ChunkMetadata"                    -> 6,
       "org/llm4s/rag/evaluation/EvalResult"                 -> 4,
       "org/llm4s/rag/evaluation/EvalSummary"                -> 4,
       "org/llm4s/toolapi/builtin/filesystem/FileConfig"     -> 4,

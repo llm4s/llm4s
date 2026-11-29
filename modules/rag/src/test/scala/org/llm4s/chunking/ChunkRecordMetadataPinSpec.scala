@@ -30,7 +30,8 @@ class ChunkRecordMetadataPinSpec extends AnyFlatSpec with Matchers {
         |## Usage
         |
         |Run it.""".stripMargin
-    val chunks = MarkdownChunker().chunk(text, ChunkingConfig(targetSize = 30, maxSize = 60, overlap = 0, minChunkSize = 0))
+    val chunks =
+      MarkdownChunker().chunk(text, ChunkingConfig(targetSize = 30, maxSize = 60, overlap = 0, minChunkSize = 0))
 
     chunks.map(_.content) shouldBe Seq(
       "# Guide\n\nIntro text for the guide.",
@@ -52,7 +53,10 @@ class ChunkRecordMetadataPinSpec extends AnyFlatSpec with Matchers {
   }
 
   "a sentence chunk" should "store no record metadata but its offsets" in {
-    val chunks = SentenceChunker().chunk("One sentence here. Another one there.", ChunkingConfig(targetSize = 20, maxSize = 40, overlap = 0, minChunkSize = 0))
+    val chunks = SentenceChunker().chunk(
+      "One sentence here. Another one there.",
+      ChunkingConfig(targetSize = 20, maxSize = 40, overlap = 0, minChunkSize = 0)
+    )
     chunks.map(_.content) shouldBe Seq("One sentence here.", "Another one there.")
     stored(chunks) shouldBe Seq(Map.empty, Map.empty)
   }

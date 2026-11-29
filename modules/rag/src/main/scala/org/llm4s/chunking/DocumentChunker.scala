@@ -3,12 +3,22 @@ package org.llm4s.chunking
 /**
  * Metadata about a chunk's origin and structure.
  *
+ * Every chunker sets `startOffset` and `endOffset` (#3010): the chunk was cut from `text.substring(startOffset,
+ * endOffset)` of the text given to `chunk`, its overlap with the chunk before included. The content is that span's
+ * text where a chunker keeps it as written (always for [[SimpleChunker]]); where it does not (a sentence or line
+ * force-split at whitespace, the sentence chunker's overlap, a Markdown code block fenced again) the span is still
+ * where it came from.
+ *
  * @param sourceFile Original file name
- * @param startOffset Character offset in source
- * @param endOffset End character offset
- * @param headings Heading hierarchy (e.g., Seq("Chapter 1", "Section 2"))
+ * @param startOffset Where the chunk starts in the chunked text (a UTF-16 index), its overlap included
+ * @param endOffset Where the chunk ends in the chunked text (exclusive)
+ * @param headings Heading hierarchy (e.g., Seq("Chapter 1", "Section 2")): for a chunk holding sections under
+ *                 different headings, the hierarchy common to all of them, which holds the whole chunk
  * @param isCodeBlock Whether chunk is from a code block
  * @param language Code language if applicable
+ * @param sectionHeadings The heading hierarchy of each section a chunk holds, in order, when they differ (a Markdown
+ *                        chunk that merged sections under `Install` and `Usage`); empty when the chunk has one
+ *                        hierarchy, `headings` (#3010). [[allHeadings]] reads either
  */
 final case class ChunkMetadata(
   sourceFile: Option[String] = None,
@@ -16,8 +26,32 @@ final case class ChunkMetadata(
   endOffset: Option[Int] = None,
   headings: Seq[String] = Seq.empty,
   isCodeBlock: Boolean = false,
-  language: Option[String] = None
+  language: Option[String] = None,
+  sectionHeadings: Seq[Seq[String]] = Seq.empty
 ) {
+
+  /**
+   * The heading hierarchy of every section the chunk holds: [[sectionHeadings]] when it is set, else `headings` alone
+   * (none when that is empty).
+   */
+  def allHeadings: Seq[Seq[String]] =
+    if (sectionHeadings.nonEmpty) sectionHeadings else if (headings.nonEmpty) Seq(headings) else Seq.empty
+
+  /**
+   * The chunk's sections' heading hierarchies, in order: `headings` becomes their common hierarchy, and
+   * [[sectionHeadings]] holds them when there is more than one.
+   */
+  def withSectionHeadings(paths: Seq[Seq[String]]): ChunkMetadata = {
+    val distinct =
+      paths.foldLeft(Vector.empty[Seq[String]])((acc, p) => if (acc.lastOption.contains(p)) acc else acc :+ p)
+    distinct match {
+      case Seq()     => copy(headings = Seq.empty, sectionHeadings = Seq.empty)
+      case Seq(only) => copy(headings = only, sectionHeadings = Seq.empty)
+      case many =>
+        val common = many.reduce((a, b) => a.zip(b).takeWhile { case (x, y) => x == y }.map(_._1))
+        copy(headings = common, sectionHeadings = many)
+    }
+  }
 
   /**
    * Add a heading to the hierarchy.
@@ -62,6 +96,13 @@ object ChunkMetadata {
    */
   val HeadingKeyPrefix: String = "chunk.heading."
 
+  /**
+   * The prefix of the record metadata keys of [[ChunkMetadata.sectionHeadings]], written only when a chunk holds
+   * sections under different headings (#3010): `chunk.section.0.heading.0` is the first section's outermost heading,
+   * `chunk.section.1.heading.0` the second's, and so on. A chunk of one hierarchy stores only `chunk.heading.*`.
+   */
+  val SectionHeadingKeyPrefix: String = "chunk.section."
+
   /** The record metadata key of [[ChunkMetadata.isCodeBlock]], present (as `"true"`) only for a code block. */
   val IsCodeBlockKey: String = "chunk.isCodeBlock"
 
@@ -81,7 +122,10 @@ object ChunkMetadata {
         s"$HeadingKeyPrefix$i" -> heading
       } ++
       (if (metadata.isCodeBlock) Map(IsCodeBlockKey -> "true") else Map.empty) ++
-      metadata.language.map(LanguageKey -> _)
+      metadata.language.map(LanguageKey -> _) ++
+      metadata.sectionHeadings.zipWithIndex.flatMap { case (path, s) =>
+        path.zipWithIndex.map { case (heading, i) => s"$SectionHeadingKeyPrefix$s.heading.$i" -> heading }
+      }
 
   /**
    * The chunk metadata [[toRecordMetadata]] stored in a record's metadata, for example a search result's. A key that
@@ -100,8 +144,24 @@ object ChunkMetadata {
         .sortBy(_._1)
         .map(_._2),
       isCodeBlock = metadata.get(IsCodeBlockKey).contains("true"),
-      language = metadata.get(LanguageKey)
+      language = metadata.get(LanguageKey),
+      sectionHeadings = readSectionHeadings(metadata)
     )
+
+  private val SectionHeadingKey = """chunk\.section\.(\d+)\.heading\.(\d+)""".r
+
+  private def readSectionHeadings(metadata: Map[String, String]): Seq[Seq[String]] =
+    metadata.toSeq
+      .flatMap { case (key, heading) =>
+        key match {
+          case SectionHeadingKey(s, i) => s.toIntOption.zip(i.toIntOption).map { case (si, hi) => (si, hi, heading) }
+          case _                       => None
+        }
+      }
+      .groupBy(_._1)
+      .toSeq
+      .sortBy(_._1)
+      .map(_._2.sortBy(_._2).map(_._3))
 }
 
 /**
