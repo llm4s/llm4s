@@ -12,9 +12,12 @@ private object SQLiteKnownFailures {
 
   val vectorStore: Map[String, String] = Map.empty
 
-  val keywordIndex: Map[String, String] = Map(
+  val keywordIndex: Map[String, String] = Map.empty
+
+  /** What the default `Unicode61` tokenizer cannot do by design; the `Trigram` specs run these cases (#3026). */
+  val unicode61Unsupported: Map[String, String] = Map(
     "unsegmented text is found by a word inside it" ->
-      "llm4s/llm4s#3026: unicode61 makes a run of CJK one token"
+      "unicode61 makes a run of CJK one token; SQLiteKeywordIndex.Tokenizer.Trigram finds a word inside it"
   )
 }
 
@@ -60,12 +63,32 @@ class InMemorySQLiteKeywordIndexContractSpec extends AnyFunSuite with KeywordInd
   protected def newStore(): KeywordIndex = SQLiteKeywordIndex.inMemory().fold(e => fail(e.formatted), identity)
   protected def releaseStore(index: KeywordIndex): Unit     = index.close()
   override protected def knownFailures: Map[String, String] = SQLiteKnownFailures.keywordIndex
+  override protected def unsupported: Map[String, String]   = SQLiteKnownFailures.unicode61Unsupported
 }
 
 /** `SQLiteKeywordIndex` over a file passes the contract. */
 class FileSQLiteKeywordIndexContractSpec extends AnyFunSuite with KeywordIndexContract {
   protected def newStore(): KeywordIndex =
     TempSQLiteFiles.create(path => SQLiteKeywordIndex(path).fold(e => fail(e.formatted), identity))
+  protected def releaseStore(index: KeywordIndex): Unit     = { index.close(); TempSQLiteFiles.delete(index) }
+  override protected def knownFailures: Map[String, String] = SQLiteKnownFailures.keywordIndex
+  override protected def unsupported: Map[String, String]   = SQLiteKnownFailures.unicode61Unsupported
+}
+
+/** `SQLiteKeywordIndex` with the `Trigram` tokenizer passes the whole contract, unsegmented text included (#3026). */
+class InMemoryTrigramSQLiteKeywordIndexContractSpec extends AnyFunSuite with KeywordIndexContract {
+  protected def newStore(): KeywordIndex =
+    SQLiteKeywordIndex.inMemory(tokenizer = SQLiteKeywordIndex.Tokenizer.Trigram).fold(e => fail(e.formatted), identity)
+  protected def releaseStore(index: KeywordIndex): Unit     = index.close()
+  override protected def knownFailures: Map[String, String] = SQLiteKnownFailures.keywordIndex
+}
+
+/** `SQLiteKeywordIndex` over a file with the `Trigram` tokenizer passes the whole contract (#3026). */
+class FileTrigramSQLiteKeywordIndexContractSpec extends AnyFunSuite with KeywordIndexContract {
+  protected def newStore(): KeywordIndex =
+    TempSQLiteFiles.create(path =>
+      SQLiteKeywordIndex(path, tokenizer = SQLiteKeywordIndex.Tokenizer.Trigram).fold(e => fail(e.formatted), identity)
+    )
   protected def releaseStore(index: KeywordIndex): Unit     = { index.close(); TempSQLiteFiles.delete(index) }
   override protected def knownFailures: Map[String, String] = SQLiteKnownFailures.keywordIndex
 }

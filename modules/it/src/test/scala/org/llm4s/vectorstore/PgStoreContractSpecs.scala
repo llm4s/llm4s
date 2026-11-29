@@ -64,7 +64,7 @@ class PgVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
 
 }
 
-/** `PgKeywordIndex` passes [[KeywordIndexContract]] (#3000), but for the known failures below. */
+/** `PgKeywordIndex` passes [[KeywordIndexContract]] (#3000), but for what its built-in configurations cannot do. */
 @Docker
 class PgKeywordIndexContractSpec extends AnyFunSuite with KeywordIndexContract {
 
@@ -79,8 +79,10 @@ class PgKeywordIndexContractSpec extends AnyFunSuite with KeywordIndexContract {
     PgContractTables.drop(index)
   }
 
-  override protected def knownFailures: Map[String, String] = Map(
+  // PostgreSQL's own parser makes a run of CJK one word, whatever the configuration; a custom one on a CJK parser
+  // (zhparser, an extension the test image does not have) is accepted as the language since #3026
+  override protected def unsupported: Map[String, String] = Map(
     "unsegmented text is found by a word inside it" ->
-      "llm4s/llm4s#3026: the text search parser makes a run of CJK one word"
+      "the built-in text search parser makes a run of CJK one word; it needs a CJK parser's configuration, such as zhparser's"
   )
 }

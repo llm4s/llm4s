@@ -837,6 +837,36 @@ hold all of them, and BM25 ranks those that hold more of them first, so a questi
 France" still finds a chunk about Paris. A balanced `"..."` is a phrase, a trailing `*` makes a word a prefix, and
 anything else (quotes left open, `NOT`, `:`, `^`, parentheses) is searched as text. A blank query finds nothing.
 
+#### Keyword search in other languages
+
+Both keyword indexes split text into words at spaces and punctuation by default, so a run of Chinese, Japanese or
+Thai text is one word and a query for a word inside it finds nothing. Choose how text is split when the index is
+created; it is fixed from then on, and opening the index with another choice is a `Left` naming both:
+
+- **SQLite**: `SQLiteKeywordIndex.Tokenizer.Trigram` finds any substring of three or more characters, in any script.
+  It has no stemming, a query word shorter than three characters matches nothing, and the index is about three
+  times the size of the text.
+- **PostgreSQL**: the `language` is a text search configuration. Besides the built-in ones (`english`, `german`,
+  `simple`, ...) it takes the name of a custom configuration, schema-qualified or not, such as one on the
+  [zhparser](https://github.com/amutu/zhparser) parser for Chinese. PostgreSQL's own parser does not segment CJK
+  text under any configuration.
+
+```scala
+import org.llm4s.security.Secret
+import org.llm4s.vectorstore._
+
+val cjk      = SQLiteKeywordIndex("keywords.db", tokenizer = SQLiteKeywordIndex.Tokenizer.Trigram)
+val chinese  = PgKeywordIndex(PgKeywordIndex.Config.local("documents").withLanguage("zhcfg"))
+val searcher = HybridSearcher.pgvectorShared(
+  "jdbc:postgresql://localhost:5432/rag",
+  password = Secret("secret"),
+  language = "german"
+)
+```
+
+PostgreSQL keeps only the first 63 bytes of a name, so an index name such as `idx_<table>_metadata` that would be
+longer is shortened, with a hash of the table name in it: a table of any valid name keeps all of its indexes.
+
 If one leg of an RRF or weighted search fails, the searcher answers from the other and logs a WARN.
 `HybridSearcher.withLegFailurePolicy(LegFailurePolicy.Fail)` (or `RAGConfig.withLegFailurePolicy`) fails the search
 instead.

@@ -14,7 +14,7 @@ import scala.util.Using
  * pgvector indexes only a column of a fixed dimension, and the table's `embedding` column takes any, so there is one
  * partial index per dimension: `idx_<table>_hnsw_<n>` on `(embedding::vector(n))` for the rows of dimension `n`, the
  * expression both searches order by. An index is built under a new name before the one it replaces is dropped, so a
- * failed build leaves the old index in place. The table name is interpolated into SQL, so callers have validated it.
+ * failed build leaves the old index in place. Names are fitted to Postgres's 63-byte limit by [[PgIdentifiers]]. The table name is interpolated into SQL, so callers have validated it.
  */
 private[llm4s] object PgHnswIndex {
 
@@ -39,7 +39,7 @@ private[llm4s] object PgHnswIndex {
         found.toSeq
       }
       dims.foreach(dim => build(stmt, tableName, dim, m, efConstruction))
-      stmt.execute(s"DROP INDEX IF EXISTS idx_${tableName}_hnsw")
+      stmt.execute(s"DROP INDEX IF EXISTS ${PgIdentifiers.index(tableName, "_hnsw")}")
       ()
     }
 
@@ -48,8 +48,8 @@ private[llm4s] object PgHnswIndex {
     Using.resource(conn.createStatement())(stmt => build(stmt, tableName, dim, m, efConstruction))
 
   private def build(stmt: java.sql.Statement, tableName: String, dim: Int, m: Int, efConstruction: Int): Unit = {
-    val name  = s"idx_${tableName}_hnsw_$dim"
-    val fresh = s"${name}_new"
+    val name  = PgIdentifiers.index(tableName, s"_hnsw_$dim")
+    val fresh = PgIdentifiers.index(tableName, s"_hnsw_${dim}_new")
     stmt.execute(s"DROP INDEX IF EXISTS $fresh")
     stmt.execute(
       s"CREATE INDEX $fresh ON $tableName USING hnsw ((embedding::vector($dim)) vector_cosine_ops) " +

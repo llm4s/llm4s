@@ -2,7 +2,7 @@ package org.llm4s.vectorstore
 
 import java.io.PrintWriter
 import java.lang.reflect.{ InvocationHandler, Method, Proxy }
-import java.sql.{ Connection, ResultSet, SQLException, SQLFeatureNotSupportedException, Statement }
+import java.sql.{ Connection, PreparedStatement, ResultSet, SQLException, SQLFeatureNotSupportedException, Statement }
 import java.util.logging.Logger
 import javax.sql.DataSource
 import scala.collection.mutable
@@ -39,11 +39,29 @@ class StubDataSource(failing: Boolean = false) extends DataSource {
     case _                    => null
   }
 
+  /** One row whose first column is `1`: the oid of a text search configuration that exists. */
+  private def oidResultSet: ResultSet = {
+    var read = false
+    proxy(classOf[ResultSet]) {
+      case ("next", _)    => val first = !read; read = true; java.lang.Boolean.valueOf(first)
+      case ("getLong", _) => java.lang.Long.valueOf(1L)
+      case _              => null
+    }
+  }
+
+  private def preparedStatement(sql: String): PreparedStatement = proxy(classOf[PreparedStatement]) {
+    case ("executeQuery", _)  => statements += sql; if (sql.contains("AS regconfig")) oidResultSet else emptyResultSet
+    case ("execute", _)       => statements += sql; java.lang.Boolean.FALSE
+    case ("executeUpdate", _) => statements += sql; Integer.valueOf(0)
+    case _                    => null
+  }
+
   private def connection: Connection = proxy(classOf[Connection]) {
-    case ("createStatement", _) => statement
-    case ("isClosed", _)        => java.lang.Boolean.FALSE
-    case ("getAutoCommit", _)   => java.lang.Boolean.TRUE
-    case _                      => null
+    case ("createStatement", _)  => statement
+    case ("prepareStatement", a) => preparedStatement(a(0).toString)
+    case ("isClosed", _)         => java.lang.Boolean.FALSE
+    case ("getAutoCommit", _)    => java.lang.Boolean.TRUE
+    case _                       => null
   }
 
   override def getConnection(): Connection =
