@@ -77,9 +77,12 @@ object RAGAnswerContext {
 enum ContextTokenBudget {
 
   /**
-   * The model's: the client's context window less the reply it must leave room for (the larger of the client's
-   * `reserveCompletion` and the call's `maxTokens`), less the standard 8% headroom (`HeadroomPercent.Standard`) for the tokenizer's approximation and the
-   * message framing. The client reads its window from the model registry, so a model the registry knows gets its own.
+   * The model's: the client's context window less the reply it must leave room for, less the standard 8% headroom
+   * (`HeadroomPercent.Standard`) for the tokenizer's approximation and the message framing. The reply is the call's
+   * `maxTokens` when it sets one; otherwise the client's `reserveCompletion`, capped at a quarter of the window, since
+   * the registry reports some models' whole window as their output limit (Ollama's `llama3`: 8192 of 8192). The
+   * budget is at least 1 token for a positive window. The client reads its window from the model registry, so a model
+   * the registry knows gets its own.
    */
   case FromModel
 
@@ -233,9 +236,23 @@ Answer:"""
         if (max >= 1) Right(Some(max))
         else Left(ValidationError("tokenBudget", s"ContextTokenBudget.Tokens must be at least 1, got $max"))
       case ContextTokenBudget.FromModel =>
-        val reply = math.max(client.reserveCompletion, options.maxTokens.getOrElse(0))
-        Right(Some(((client.contextWindow - reply) * (1.0 - HeadroomPercent.Standard.asRatio)).toInt))
+        val window = client.contextWindow
+        val reply  = options.maxTokens.getOrElse(defaultReply(window, client.reserveCompletion))
+        val budget = ((window - reply) * (1.0 - HeadroomPercent.Standard.asRatio)).toInt
+        Right(Some(if (window > 0) math.max(1, budget) else budget))
     }
+
+  /** The largest share of the window [[defaultReply]] holds back for the reply when the call sets no `maxTokens`. */
+  val MaxDefaultReplyShare: Double = 0.25
+
+  /**
+   * The reply room a call without `maxTokens` leaves: the client's `reserveCompletion`, at most a quarter of the
+   * window. The registry gives `reserveCompletion` a model's maximum output, which for some (Ollama's `llama3`: 8192
+   * of an 8192 window) is the whole window, a limit on the total rather than a reply the model will write; reserving
+   * it would leave the prompt no room at all.
+   */
+  def defaultReply(window: Int, reserveCompletion: Int): Int =
+    math.max(0, math.min(reserveCompletion, (window * MaxDefaultReplyShare).toInt))
 
   private def tokenizer(id: TokenizerId): Result[StringTokenizer] =
     Tokenizer.lookupStringTokenizer(id).toRight(TokenizerError.notAvailable(id.name))

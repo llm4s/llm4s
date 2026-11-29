@@ -156,8 +156,8 @@ Before an answer is generated, the retrieved passages are prepared in three step
   lists them as `droppedAsDuplicates`.
 - **The prompt fits a token budget.** The system prompt, the history, the question and the passages are counted with
   `org.llm4s.context` (the `cl100k_base` vocabulary by default), and the lowest-ranked passages are left out until they
-  fit: by default the model's context window less the reply (`reserveCompletion`, or `maxTokens` when larger) and 8%
-  headroom. The result lists them as `droppedForBudget`. When not even the best passage fits, the answer is a
+  fit: by default the model's context window less the reply (the call's `maxTokens`, or else the client's
+  `reserveCompletion` capped at a quarter of the window) and 8% headroom. The result lists them as `droppedForBudget`. When not even the best passage fits, the answer is a
   `ContextError` and the model is not called.
 - **Each passage is numbered and fenced.** It is written as `[n]`, then its `source:`, `title:` and `heading:` from
   its metadata, then its text, all inside `<context>` tags, with any such tag in the text neutralised. The system

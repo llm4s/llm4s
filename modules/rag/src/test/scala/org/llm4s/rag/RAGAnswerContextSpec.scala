@@ -207,7 +207,7 @@ class RAGAnswerContextSpec extends AnyFlatSpec with Matchers with EitherValues w
 
   it should "come from the model's context window less the reply by default" in {
     // a window too small for all three 120-token contexts
-    val client = new RecordingClient("ok", window = 1400, reserve = 1000)
+    val client = new RecordingClient("ok", window = 600, reserve = 100)
     val r      = rag(client)
     try {
       ingest(r, longDocs*)
@@ -217,16 +217,37 @@ class RAGAnswerContextSpec extends AnyFlatSpec with Matchers with EitherValues w
     } finally r.close()
   }
 
-  it should "leave room for a maxTokens larger than the client's reserve" in {
-    val settings = RAGAnswerContext.default
-    val client   = new RecordingClient("ok", window = 10000, reserve = 1000)
-    AnswerContexts.promptBudget(settings.tokenBudget, client, CompletionOptions()).value shouldBe Some(8280)
-    AnswerContexts
-      .promptBudget(settings.tokenBudget, client, CompletionOptions().withMaxTokens(5000))
-      .value shouldBe Some(4600)
+  it should "reserve exactly the call's maxTokens when it sets one" in {
+    val client = new RecordingClient("ok", window = 10000, reserve = 1000)
+    val tokens = ContextTokenBudget.FromModel
+    AnswerContexts.promptBudget(tokens, client, CompletionOptions()).value shouldBe Some(8280) // (10000 - 1000) * 0.92
+    AnswerContexts.promptBudget(tokens, client, CompletionOptions().withMaxTokens(5000)).value shouldBe Some(4600)
+    AnswerContexts.promptBudget(tokens, client, CompletionOptions().withMaxTokens(512)).value shouldBe Some(8728)
     AnswerContexts.promptBudget(ContextTokenBudget.Tokens(0), client, CompletionOptions()).left.value shouldBe a[
       ValidationError
     ]
+  }
+
+  it should "cap the default reserve at a quarter of the window when the output limit is the whole window" in {
+    // Ollama llama3 in the bundled registry: maxInputTokens = maxOutputTokens = 8192
+    val llama3 = new RecordingClient("ok", window = 8192, reserve = 8192)
+    AnswerContexts.promptBudget(ContextTokenBudget.FromModel, llama3, CompletionOptions()).value shouldBe
+      Some(((8192 - 2048) * 0.92).toInt)
+    AnswerContexts
+      .promptBudget(ContextTokenBudget.FromModel, llama3, CompletionOptions().withMaxTokens(512))
+      .value shouldBe Some(((8192 - 512) * 0.92).toInt)
+    // never zero or below while the window is positive
+    AnswerContexts
+      .promptBudget(ContextTokenBudget.FromModel, llama3, CompletionOptions().withMaxTokens(9000))
+      .value shouldBe Some(1)
+
+    val r = rag(llama3)
+    try {
+      ingest(r, ("small", "Refunds are paid within five days.", Map.empty))
+      val result = r.queryWithAnswer("refunds paid").value
+      result.contexts should have size 1
+      llama3.conversations should have size 1
+    } finally r.close()
   }
 
   it should "fail with a ContextError, without calling the model, when not even the top context fits" in {
