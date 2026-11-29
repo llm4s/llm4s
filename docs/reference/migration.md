@@ -763,6 +763,25 @@ must appear together in a phrase. Nothing is needed for stale full-text rows; op
 | A PDF's extracted text ended with PDFBox's line break | Derived text (PDF, DOCX, HTML, Tika) ends at its last character; a text, JSON or XML file is kept as written. A PDF's version changes once, so the next `sync` re-ingests it |
 | Formats other than PDF, DOCX, HTML, XML, JSON and text failed as "Tika extracted empty content" | The error names the supported formats and the Tika parser module to add |
 
+## Rerankers report failure, and RAG evaluation scores change (#3008, #3017, #3018, #3019, #3020)
+
+`llm4s-rag` is Beta. Reranking and evaluation results change:
+
+| Before (1.0.0) | After |
+|---|---|
+| `LLMReranker` gave a failed batch, or an unreadable score, 0.5 and returned `Right` even when every batch failed | Every batch failing, or an authentication error, is a `Left`. A failed batch's documents are unscored (0), below every scored one, in their prior order; `failed_batches` is in the metadata. `{"score": n}` and `"0.4"` are read |
+| `CohereReranker` called the API with no documents; every non-200 was a `RerankError` | No documents or `topK <= 0` is an empty response; a status maps to its core error (`AuthenticationError`, `RateLimitError`, `ServiceError`, ...); the timeout is a constructor argument; `Reranker.close()` exists and `RAG.close()` calls it |
+| Answer relevancy was `(1 + cos) / 2` (an unrelated answer about 0.5) | `max(0, cos)`, as RAGAS defines it |
+| Faithfulness was 1.0 for an answer with no claim, could exceed 1, and counted a failed verification batch as unsupported | No claim: the metric does not apply (`NOT_APPLICABLE`). The score is over verified claims, capped at 1, with `unverifiedClaims` in `details` |
+| A sample with no retrieved context skipped the context metrics | It is scored 0 by them |
+| A failed metric or sample was dropped without a record | `EvalResult.failedMetrics` and `EvalSummary.failures`; a throwing metric fails only itself |
+| `withMetrics` with an unknown name (or none matching) ran all four metrics | It throws `IllegalArgumentException`; `RAGASEvaluator.withMetricsOf` returns a `Left` |
+| A benchmark `useReranker` experiment did not rerank; each embedding experiment was judged with its own model; the default config sent `text-embedding-3-small` to any client; an experiment whose answers all failed scored 0.0 | It reranks (with `BenchmarkRunner`'s `reranker`, or an `LLMReranker` on its LLM client). Every experiment is judged with the runner's embedding client and `embeddingModelConfig`, which the default config also uses. An experiment with no answer fails, and partial failures are in `metadata("answer_failures")`. `search` and `generation` are timed separately |
+| `DatasetStore.importJsonl` gave every example a new id; schemas were not checked; stored values were shared with the caller | Ids are kept (a duplicate is skipped); `addExample` and `importJsonl` check `inputSchema`/`outputSchema`; values are copied in and out |
+| `DatasetManager` dropped bad records silently, and a wrong-format file loaded empty | Skipped records are logged and counted in `metadata("skipped")`; no readable record is a `Left`; a top-level array (and MultiHop-RAG's `query`/`evidence_list`) is read |
+
+Scores from earlier releases, including `docs/reference/rag-benchmark-results.md`, are not comparable with new ones.
+
 ## `SemanticMemoryMiddleware` bounds only what it wrote, and tenants never share storage (#3032, #3034)
 
 `llm4s-agent-memory` is Experimental, `llm4s-memory` and `llm4s-memory-postgres` Beta. `MemoryStore` gains

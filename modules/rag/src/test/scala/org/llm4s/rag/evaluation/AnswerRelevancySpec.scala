@@ -103,8 +103,8 @@ class AnswerRelevancySpec extends AnyFlatSpec with Matchers {
     val result = metric.evaluate(sample)
 
     result.isRight shouldBe true
-    // Orthogonal embeddings have cosine similarity 0, normalized to 0.5
-    result.toOption.get.score shouldBe 0.5
+    // Orthogonal embeddings have cosine similarity 0: RAGAS's max(0, cos), not (1 + cos) / 2 = 0.5 (#3018)
+    result.toOption.get.score shouldBe 0.0
   }
 
   it should "return score 0.0 for empty answer" in {

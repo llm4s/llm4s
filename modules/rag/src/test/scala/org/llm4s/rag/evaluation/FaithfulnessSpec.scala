@@ -118,7 +118,7 @@ class FaithfulnessSpec extends AnyFlatSpec with Matchers {
     result.toOption.get.details.get("reason") shouldBe Some("No context provided to verify claims against")
   }
 
-  it should "return score 1.0 when no claims extracted" in {
+  it should "not apply when no claims are extracted (#3018)" in {
     val claimsResponse = """[]"""
 
     val mockClient = new MockLLMClients.MultiResponseMock(Seq(claimsResponse))
@@ -132,8 +132,8 @@ class FaithfulnessSpec extends AnyFlatSpec with Matchers {
 
     val result = metric.evaluate(sample)
 
-    result.isRight shouldBe true
-    result.toOption.get.score shouldBe 1.0
+    // an answer with no claim is not faithful by default: the metric does not apply (#3018)
+    result.left.toOption.flatMap(_.code) shouldBe Some(EvaluationError.NotApplicable)
   }
 
   it should "handle JSON response wrapped in markdown code blocks" in {

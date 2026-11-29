@@ -6,6 +6,7 @@ search_title: "Evaluate RAG pipelines in Scala with RAGAS metrics"
 parent: RAG and Data
 nav_order: 305
 grand_parent: User Guide
+cites_issues: [3018]
 ---
 
 # RAG Evaluation & Benchmarking
@@ -61,6 +62,11 @@ Answer: "Scala was released in 2004."
 Faithfulness: 1.0 (fully grounded)
 ```
 
+It is the share of the claims the judge verified that it found supported. A claim in a verification batch that
+failed is reported under `unverifiedClaims` and left out, not counted as unsupported. An answer that makes no claim
+("I don't know") gets no faithfulness score: the metric does not apply (`EvaluationError.NotApplicable`), rather than
+scoring 1.0.
+
 ### Answer Relevancy (0.0 - 1.0)
 
 Measures how relevant the answer is to the question asked.
@@ -73,6 +79,11 @@ Question: "What is Scala?"
 Answer: "Scala is a programming language."
 Relevancy: ~0.85 (relevant but could be more complete)
 ```
+
+It is the mean cosine similarity between the question and questions generated from the answer, with a negative
+cosine counted as 0, as RAGAS defines it. An unrelated answer scores about 0. Before
+[#3018](https://github.com/llm4s/llm4s/issues/3018) the cosine was remapped to `(1 + cos) / 2`, which put an
+unrelated answer at about 0.5, so scores from earlier releases are not comparable.
 
 ### Context Precision (0.0 - 1.0)
 
@@ -96,7 +107,15 @@ Measures whether all information needed to answer was retrieved.
 
 The mean of the metrics that could be computed for a sample, providing a single quality score. This is what the benchmarking harness uses for ranking.
 
-A metric is computed only when the sample has the inputs it needs: Context Precision and Context Recall need a `groundTruth`, so a sample without one is scored on Faithfulness and Answer Relevancy alone.
+A metric is computed only when the sample has the inputs it needs: Context Precision and Context Recall need a `groundTruth`, so a sample without one is scored on Faithfulness and Answer Relevancy alone. A sample with no retrieved context is scored, not skipped: the context metrics give it 0.
+
+Failures are reported, not dropped. A metric that fails for a sample is listed in `EvalResult.failedMetrics`, and the
+RAGAS score is the mean of the others. A sample that fails entirely is in `EvalSummary.failures`. The judge's JSON is
+read field by field (`"supported": "true"`, `"index": "0"`, a one-based index list), and retrieved text is fenced in
+`<context>` tags that the judge is told to treat as data.
+
+`withMetrics` refuses an empty set or a name no metric has (`withMetricsOf` returns the error as a `Left`).
+Previously a misspelt `"faithfullness"` silently selected all four metrics.
 
 ---
 

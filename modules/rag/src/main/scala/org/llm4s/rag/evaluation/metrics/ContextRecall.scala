@@ -116,7 +116,7 @@ Respond with ONLY a JSON array of strings:"""
 
     val conversation = Conversation(
       Seq(
-        SystemMessage(systemPrompt),
+        SystemMessage(systemPrompt + "\n" + JudgeValues.FencedDataRule),
         UserMessage(userPrompt)
       )
     )
@@ -140,7 +140,7 @@ Respond with ONLY a JSON array of strings:"""
       Right(Seq.empty)
     } else {
       val combinedContext = contexts.zipWithIndex
-        .map { case (ctx, i) => s"[Context ${i + 1}]: $ctx" }
+        .map { case (ctx, i) => s"[Context ${i + 1}]:\n${JudgeValues.fence("context", ctx)}" }
         .mkString("\n\n")
 
       val factsFormatted = facts.zipWithIndex
@@ -170,7 +170,7 @@ For each fact, determine if it is covered by any of the contexts. Respond with O
 
       val conversation = Conversation(
         Seq(
-          SystemMessage(systemPrompt),
+          SystemMessage(systemPrompt + "\n" + JudgeValues.FencedDataRule),
           UserMessage(userPrompt)
         )
       )
@@ -200,10 +200,11 @@ For each fact, determine if it is covered by any of the contexts. Respond with O
       .flatMap { arr =>
         Try {
           arr.zipWithIndex.map { case (v, idx) =>
+            // read leniently, field by field (#3018): `"covered": "true"` or `"source": "2"` is no failed metric
             val obj     = v.obj
-            val fact    = obj.get("fact").map(_.str).getOrElse(originalFacts.lift(idx).getOrElse(""))
-            val covered = obj.get("covered").exists(_.bool)
-            val source  = obj.get("source").flatMap(s => if (s.isNull) None else Some(s.num.toInt))
+            val fact    = obj.get("fact").flatMap(_.strOpt).getOrElse(originalFacts.lift(idx).getOrElse(""))
+            val covered = obj.get("covered").exists(JudgeValues.bool)
+            val source  = obj.get("source").flatMap(JudgeValues.int)
             FactAttribution(fact, covered, source)
           }
         }.toResult

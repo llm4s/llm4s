@@ -68,18 +68,11 @@ class RAGASFactorySpec extends AnyFlatSpec with Matchers {
     metrics.map(_.name).toSet shouldBe Set("faithfulness", "context_recall")
   }
 
-  it should "fall back to defaults when unknown names given" in {
-    val evaluator = RAGASFactory.withMetrics(mockLLM, mockEmbeddingClient, embeddingConfig, Set("nonexistent_metric"))
-    // When no metrics match, the evaluator falls back to all 4 defaults since empty list triggers default
-    evaluator.getActiveMetrics should have size 4
-  }
-
-  it should "ignore unknown metric names alongside valid ones" in {
-    val evaluator =
+  it should "refuse an unknown name, alone or beside valid ones (#3018)" in {
+    an[IllegalArgumentException] should be thrownBy
+      RAGASFactory.withMetrics(mockLLM, mockEmbeddingClient, embeddingConfig, Set("nonexistent_metric"))
+    an[IllegalArgumentException] should be thrownBy
       RAGASFactory.withMetrics(mockLLM, mockEmbeddingClient, embeddingConfig, Set("faithfulness", "nonexistent"))
-    val metrics = evaluator.getActiveMetrics
-    metrics should have size 1
-    metrics.head.name shouldBe "faithfulness"
   }
 
   "RAGASFactory.basic" should "create evaluator with only faithfulness and answer_relevancy" in {

@@ -256,6 +256,18 @@ object BenchmarkReport {
       sb.append(s"- **Documents**: ${result.documentCount}\n")
       sb.append(s"- **Chunks**: ${result.chunkCount}\n")
       sb.append(f"- **Total Time**: ${result.totalTime.toMillis / 1000.0}%.2fs\n")
+      result.metadata.get("answer_failures").filter(_ != "0").foreach { n =>
+        sb.append(s"- **Failed answers**: $n of ${result.metadata.getOrElse("sample_count", "?")}\n")
+      }
+      sb.append("\n")
+    }
+
+    // a failed experiment is listed with its error, not left out (#3019)
+    if (results.failedResults.nonEmpty) {
+      sb.append("## Failed Experiments\n\n")
+      results.failedResults.foreach { result =>
+        sb.append(s"- **${result.config.name}**: ${result.error.getOrElse("no evaluation result")}\n")
+      }
       sb.append("\n")
     }
 

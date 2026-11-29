@@ -71,9 +71,14 @@ class Faithfulness(
     }
 
     for {
-      claims   <- extractClaims(sample.answer)
-      verified <- verifyClaims(claims, sample.contexts)
-      score = if (claims.isEmpty) 1.0 else verified.count(_.supported).toDouble / claims.size
+      claims <- extractClaims(sample.answer)
+      // an answer that makes no claim ("I don't know") is not faithful by default: the metric does not apply (#3018)
+      _ <- Either.cond(claims.nonEmpty, (), EvaluationError.notApplicable(name, "the answer makes no factual claim"))
+      checked <- verifyClaims(claims, sample.contexts)
+      (verified, unverified) = checked
+      // the share of the claims a judge verified that it found supported: a claim of a failed verification batch is
+      // not counted as unsupported, and a judge that splits a claim cannot push the score past 1 (#3017)
+      score = if (verified.isEmpty) 0.0 else math.min(1.0, verified.count(_.supported).toDouble / verified.size)
     } yield MetricResult(
       metricName = name,
       score = score,
@@ -81,6 +86,7 @@ class Faithfulness(
         "totalClaims"        -> claims.size,
         "supportedClaims"    -> verified.count(_.supported),
         "unsupportedClaims"  -> verified.filterNot(_.supported).map(_.claim),
+        "unverifiedClaims"   -> unverified,
         "claimVerifications" -> verified
       )
     )
@@ -113,7 +119,7 @@ Respond with ONLY a JSON array of strings:"""
 
     val conversation = Conversation(
       Seq(
-        SystemMessage(systemPrompt),
+        SystemMessage(systemPrompt + "\n" + JudgeValues.FencedDataRule),
         UserMessage(userPrompt)
       )
     )
@@ -129,9 +135,9 @@ Respond with ONLY a JSON array of strings:"""
   /**
    * Verify claims against the provided contexts.
    */
-  private def verifyClaims(claims: Seq[String], contexts: Seq[String]): Result[Seq[ClaimVerification]] =
+  private def verifyClaims(claims: Seq[String], contexts: Seq[String]): Result[(Seq[ClaimVerification], Int)] =
     if (claims.isEmpty) {
-      Right(Seq.empty)
+      Right((Seq.empty, 0))
     } else {
       // Verify in batches to manage token limits
       val batches = claims.grouped(batchSize).toSeq
@@ -140,14 +146,15 @@ Respond with ONLY a JSON array of strings:"""
         verifyClaimBatch(batch, contexts)
       }
 
-      // Combine results
+      // Combine results; the claims of a failed batch are counted as unverified, not as unsupported (#3017)
       val allVerifications = results.collect { case Right(v) => v }.flatten
       val errors           = results.collect { case Left(e) => e }
+      val unverified       = batches.zip(results).collect { case (batch, Left(_)) => batch.size }.sum
 
       if (errors.nonEmpty && allVerifications.isEmpty) {
         Left(errors.head)
       } else {
-        Right(allVerifications)
+        Right((allVerifications, unverified))
       }
     }
 
@@ -156,7 +163,7 @@ Respond with ONLY a JSON array of strings:"""
    */
   private def verifyClaimBatch(claims: Seq[String], contexts: Seq[String]): Result[Seq[ClaimVerification]] = {
     val combinedContext = contexts.zipWithIndex
-      .map { case (ctx, i) => s"[Context ${i + 1}]: $ctx" }
+      .map { case (ctx, i) => s"[Context ${i + 1}]:\n${JudgeValues.fence("context", ctx)}" }
       .mkString("\n\n")
 
     val claimsFormatted = claims.zipWithIndex
@@ -185,7 +192,7 @@ For each claim, determine if it is supported by the context. Respond with ONLY J
 
     val conversation = Conversation(
       Seq(
-        SystemMessage(systemPrompt),
+        SystemMessage(systemPrompt + "\n" + JudgeValues.FencedDataRule),
         UserMessage(userPrompt)
       )
     )
@@ -215,10 +222,11 @@ For each claim, determine if it is supported by the context. Respond with ONLY J
       .flatMap { arr =>
         Try {
           arr.zipWithIndex.map { case (v, idx) =>
-            val obj       = v.obj
-            val claim     = obj.get("claim").map(_.str).getOrElse(originalClaims.lift(idx).getOrElse(""))
-            val supported = obj.get("supported").exists(_.bool)
-            val evidence  = obj.get("evidence").flatMap(e => if (e.isNull) None else Some(e.str))
+            val obj   = v.obj
+            val claim = obj.get("claim").flatMap(_.strOpt).getOrElse(originalClaims.lift(idx).getOrElse(""))
+            // read leniently, field by field: `"supported": "true"` is a yes, not a failed metric (#3018)
+            val supported = obj.get("supported").exists(JudgeValues.bool)
+            val evidence  = obj.get("evidence").flatMap(e => e.strOpt.orElse(Option.when(!e.isNull)(e.toString)))
             ClaimVerification(claim, supported, evidence)
           }
         }.toResult

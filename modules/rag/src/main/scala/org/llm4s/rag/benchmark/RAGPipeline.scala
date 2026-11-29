@@ -32,7 +32,8 @@ final class RAGPipeline private (
   val embeddingModelConfig: EmbeddingModelConfig,
   val hybridSearcher: HybridSearcher,
   val chunker: DocumentChunker,
-  private val tracer: Option[Tracing]
+  private val tracer: Option[Tracing],
+  private val reranker: Option[org.llm4s.reranker.Reranker]
 ) {
 
   // Embedding client with tracing enabled if tracer is provided
@@ -73,7 +74,7 @@ final class RAGPipeline private (
     val result = documents.foldLeft[Result[Int]](Right(0)) { case (acc, (id, content, metadata)) =>
       acc.flatMap(totalSoFar => indexDocument(id, content, metadata).map(count => totalSoFar + count))
     }
-    result.foreach(_ => documentCount += documents.size)
+    // indexChunks counts each document it indexed: counting them here too doubled the count (#3019)
     result
   }
 
@@ -100,6 +101,16 @@ final class RAGPipeline private (
         response <- tracedEmbeddingClient.withOperation("indexing").embed(request)
         _          = { embeddingTokens = response.usage.map(_.totalTokens) }
         embeddings = response.embeddings
+        // fewer vectors than chunks would drop the rest of the document from the index without a word (#3019)
+        _ <- Either.cond(
+          embeddings.size == chunks.size,
+          (),
+          EmbeddingError(
+            None,
+            s"the provider returned ${embeddings.size} embeddings for $docId's ${chunks.size} chunks",
+            ProviderId(embeddingModelConfig.name.asString)
+          )
+        )
         _ <- {
           // Create vector records
           val vectorRecords = chunks.zip(embeddings).map { case (chunk, embedding) =>
@@ -173,13 +184,26 @@ final class RAGPipeline private (
         .map(_.map(_.toFloat).toArray)
       results <-
         if (config.useReranker) {
-          hybridSearcher.searchWithReranking(
-            queryEmbedding,
-            query,
-            k,
-            config.rerankTopK,
-            config.fusionStrategy
-          )
+          // with no reranker, searchWithReranking returns the first topK candidates: an experiment asking for one
+          // without it measured the plain search under a "reranked" label (#3019)
+          reranker match {
+            case Some(r) =>
+              hybridSearcher.searchWithReranking(
+                queryEmbedding,
+                query,
+                k,
+                config.rerankTopK,
+                config.fusionStrategy,
+                reranker = Some(r)
+              )
+            case None =>
+              Left(
+                org.llm4s.error.ValidationError(
+                  "useReranker",
+                  s"experiment ${config.name} asks for reranking, but its pipeline was built without a reranker"
+                )
+              )
+          }
         } else {
           hybridSearcher.search(
             queryEmbedding,
@@ -212,13 +236,21 @@ final class RAGPipeline private (
    * @param topK Number of chunks to retrieve (default from config)
    * @return The generated answer and retrieved contexts
    */
-  def answer(question: String, topK: Option[Int] = None): Result[RAGAnswer] = {
+  def answer(question: String, topK: Option[Int] = None): Result[RAGAnswer] =
+    answerTimed(question, topK).map(_.answer)
+
+  /**
+   * As [[answer]], with retrieval and generation timed apart (#3019): the benchmark's search timing wrapped both.
+   */
+  def answerTimed(question: String, topK: Option[Int] = None): Result[TimedAnswer] = {
     val startTime                        = System.nanoTime()
     var llmPromptTokens: Option[Int]     = None
     var llmCompletionTokens: Option[Int] = None
+    var searchNanos                      = 0L
 
     val result = for {
       searchResults <- search(question, topK)
+      _        = { searchNanos = System.nanoTime() - startTime }
       contexts = searchResults.map(_.content)
       answerWithUsage <- generateAnswerWithUsage(question, contexts)
     } yield {
@@ -227,11 +259,15 @@ final class RAGPipeline private (
         llmPromptTokens = Some(u.promptTokens)
         llmCompletionTokens = Some(u.totalOutputTokens) // output spent, thinking included
       }
-      RAGAnswer(
-        question = question,
-        answer = answerText,
-        contexts = contexts,
-        searchResults = searchResults
+      TimedAnswer(
+        RAGAnswer(
+          question = question,
+          answer = answerText,
+          contexts = contexts,
+          searchResults = searchResults
+        ),
+        scala.concurrent.duration.Duration.fromNanos(searchNanos),
+        scala.concurrent.duration.Duration.fromNanos(System.nanoTime() - startTime - searchNanos)
       )
     }
 
@@ -306,8 +342,24 @@ final class RAGPipeline private (
     }
 
   /** Close resources */
-  def close(): Unit = hybridSearcher.close()
+  def close(): Unit = {
+    hybridSearcher.close()
+    reranker.foreach(r => scala.util.Try(r.close()))
+  }
 }
+
+/**
+ * An answer with how long its retrieval and its generation took (#3019).
+ *
+ * @param answer the answer and its contexts
+ * @param retrieval embedding the question and searching
+ * @param generation the model call that wrote the answer
+ */
+final case class TimedAnswer(
+  answer: RAGAnswer,
+  retrieval: scala.concurrent.duration.FiniteDuration,
+  generation: scala.concurrent.duration.FiniteDuration
+)
 
 /**
  * Result from RAG pipeline answer generation.
@@ -340,11 +392,21 @@ object RAGPipeline {
     llmClient: LLMClient,
     embeddingClient: EmbeddingClient,
     tracer: Option[Tracing] = None
+  ): Result[RAGPipeline] =
+    fromConfigWith(config, llmClient, embeddingClient, modelConfigOf(config), None, tracer)
+
+  /**
+   * As [[fromConfig]], with the embedding model to send (the experiment's own may name another vendor's model than
+   * the client serves, #3019) and the reranker a `useReranker` experiment uses.
+   */
+  def fromConfigWith(
+    config: RAGExperimentConfig,
+    llmClient: LLMClient,
+    embeddingClient: EmbeddingClient,
+    embeddingModelConfig: EmbeddingModelConfig,
+    reranker: Option[org.llm4s.reranker.Reranker],
+    tracer: Option[Tracing] = None
   ): Result[RAGPipeline] = {
-    val embeddingModelConfig = EmbeddingModelConfig(
-      ModelName(config.embeddingConfig.model),
-      config.embeddingConfig.dimensions
-    )
 
     // Create chunker based on strategy (semantic requires embedding client)
     val chunker: DocumentChunker = config.chunkingStrategy match {
@@ -363,10 +425,15 @@ object RAGPipeline {
         embeddingModelConfig = embeddingModelConfig,
         hybridSearcher = searcher,
         chunker = chunker,
-        tracer = tracer
+        tracer = tracer,
+        reranker = reranker
       )
     }
   }
+
+  /** The embedding model an experiment's config names. */
+  private[benchmark] def modelConfigOf(config: RAGExperimentConfig): EmbeddingModelConfig =
+    EmbeddingModelConfig(ModelName(config.embeddingConfig.model), config.embeddingConfig.dimensions)
 
   /**
    * Create a RAG pipeline with custom stores.
@@ -408,7 +475,8 @@ object RAGPipeline {
       embeddingModelConfig = embeddingModelConfig,
       hybridSearcher = searcher,
       chunker = chunker,
-      tracer = tracer
+      tracer = tracer,
+      reranker = None
     )
   }
 

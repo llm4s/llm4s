@@ -37,7 +37,9 @@ trait DatasetStore[F[_]] {
   ): F[DatasetId]
 
   /**
-   * Appends a new [[Example]] to the given dataset and returns its [[ExampleId]].
+   * Appends a new [[Example]] to the given dataset and returns its [[ExampleId]]. The values are copied in, and
+   * checked against the dataset's `inputSchema` and `outputSchema`: one that does not match is refused with an
+   * `IllegalArgumentException`, as an unknown dataset is (#3020).
    *
    * @param datasetId       target dataset
    * @param input           model input value
@@ -88,8 +90,8 @@ trait DatasetStore[F[_]] {
   /**
    * Imports examples from a JSONL stream into the dataset.
    *
-   * Each line is decoded with [[JsonlCodec.decode]]; lines that fail to parse
-   * are silently skipped.
+   * Each line is decoded with [[JsonlCodec.decode]] and keeps its id (#3020). A line that fails to parse, an id the
+   * dataset already holds, and an example the dataset's schemas refuse are skipped and counted.
    *
    * @param datasetId target dataset
    * @param lines     iterator of raw JSONL strings (one JSON object per element)
@@ -163,17 +165,41 @@ class InMemoryDatasetStore extends DatasetStore[Id] {
     metadata: Map[String, String] = Map.empty
   ): ExampleId = synchronized {
     require(datasets.contains(datasetId), s"Dataset ${datasetId.value} does not exist")
-    val id = ExampleId.generate()
     val example = Example[ujson.Value, ujson.Value](
-      id = id,
+      id = ExampleId.generate(),
       input = input,
       referenceOutput = referenceOutput,
       tags = tags,
       metadata = metadata
     )
+    schemaErrors(datasetId, example).foreach(e => throw new IllegalArgumentException(e))
+    insert(datasetId, example)
+  }
+
+  /**
+   * The dataset's schemas checked against an example (#3020): they were stored and never read. `None` when it
+   * conforms.
+   */
+  private def schemaErrors(datasetId: DatasetId, example: Example[ujson.Value, ujson.Value]): Option[String] = {
+    val ds = datasets(datasetId)
+    val in = ds.inputSchema.flatMap(s => JsonSchemaValidator.validate(example.input, s).left.toOption.map("input" -> _))
+    val out = for {
+      schema <- ds.outputSchema
+      value  <- example.referenceOutput
+      errs   <- JsonSchemaValidator.validate(value, schema).left.toOption
+    } yield "referenceOutput" -> errs
+    val all = in.toList ++ out.toList
+    Option.when(all.nonEmpty)(
+      s"Example does not match dataset ${datasetId.value}'s schema: " +
+        all.map((field, errs) => s"$field: ${errs.mkString("; ")}").mkString("; ")
+    )
+  }
+
+  /** Stores a copy (#3020): the caller's mutable value would otherwise change what the store and its snapshots hold. */
+  private def insert(datasetId: DatasetId, example: Example[ujson.Value, ujson.Value]): ExampleId = {
     val existing = examples.getOrElse(datasetId, List.empty)
-    examples = examples + (datasetId -> (existing :+ example))
-    id
+    examples = examples + (datasetId -> (existing :+ InMemoryDatasetStore.copyOf(example)))
+    example.id
   }
 
   override def getExamples(
@@ -181,7 +207,7 @@ class InMemoryDatasetStore extends DatasetStore[Id] {
     selector: ExampleSelector
   ): List[Example[ujson.Value, ujson.Value]] = synchronized {
     val allExamples = examples.getOrElse(datasetId, List.empty)
-    selector match {
+    val selected = selector match {
       case ExampleSelector.All => allExamples
       case ExampleSelector.ByTags(filterTags) =>
         if (filterTags.isEmpty) List.empty
@@ -189,10 +215,13 @@ class InMemoryDatasetStore extends DatasetStore[Id] {
       case ExampleSelector.ByIds(ids) =>
         allExamples.filter(e => ids.contains(e.id))
     }
+    selected.map(InMemoryDatasetStore.copyOf)
   }
 
   override def getDataset(datasetId: DatasetId): Option[Dataset[ujson.Value, ujson.Value]] = synchronized {
-    datasets.get(datasetId).map(ds => ds.copy(examples = examples.getOrElse(datasetId, List.empty)))
+    datasets
+      .get(datasetId)
+      .map(ds => ds.copy(examples = examples.getOrElse(datasetId, List.empty).map(InMemoryDatasetStore.copyOf)))
   }
 
   override def createSnapshot(datasetId: DatasetId): SnapshotId = synchronized {
@@ -210,16 +239,21 @@ class InMemoryDatasetStore extends DatasetStore[Id] {
   }
 
   override def getSnapshot(snapshotId: SnapshotId): Option[DatasetSnapshot[ujson.Value, ujson.Value]] = synchronized {
-    snapshots.get(snapshotId)
+    snapshots.get(snapshotId).map(snap => snap.copy(examples = snap.examples.map(InMemoryDatasetStore.copyOf)))
   }
 
   override def importJsonl(datasetId: DatasetId, lines: Iterator[String]): (Int, Int) = synchronized {
+    require(datasets.contains(datasetId), s"Dataset ${datasetId.value} does not exist")
     lines.foldLeft((0, 0)) { case ((imported, skipped), line) =>
       JsonlCodec.decode(line) match {
-        case Some(example) =>
-          addExample(datasetId, example.input, example.referenceOutput, example.tags, example.metadata)
+        // the example keeps its id (#3020), so export then import keeps ByIds selectors working; an id the dataset
+        // already holds, or an example its schema refuses, is skipped
+        case Some(example)
+            if !examples.getOrElse(datasetId, Nil).exists(_.id == example.id) &&
+              schemaErrors(datasetId, example).isEmpty =>
+          insert(datasetId, example)
           (imported + 1, skipped)
-        case None =>
+        case _ =>
           (imported, skipped + 1)
       }
     }
@@ -241,10 +275,16 @@ class InMemoryDatasetStore extends DatasetStore[Id] {
   }
 
   override def listDatasets(): List[Dataset[ujson.Value, ujson.Value]] = synchronized {
-    datasets.values.map(ds => ds.copy(examples = examples.getOrElse(ds.id, List.empty))).toList
+    datasets.values
+      .map(ds => ds.copy(examples = examples.getOrElse(ds.id, List.empty).map(InMemoryDatasetStore.copyOf)))
+      .toList
   }
 }
 
 object InMemoryDatasetStore {
   def apply(): InMemoryDatasetStore = new InMemoryDatasetStore()
+
+  /** An example whose JSON values share nothing with the original (#3020). */
+  private[dataset] def copyOf(example: Example[ujson.Value, ujson.Value]): Example[ujson.Value, ujson.Value] =
+    example.copy(input = ujson.copy(example.input), referenceOutput = example.referenceOutput.map(ujson.copy))
 }
