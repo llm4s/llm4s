@@ -81,7 +81,7 @@ class WriteFilePolicySpec extends AnyFlatSpec with Matchers with EitherValues wi
   }
 
   it should "default the development bundle's writes to a private directory, not /tmp (#3055)" in {
-    val scratch = Paths.get(BuiltinTools.DevelopmentScratchDirectory)
+    val scratch = Paths.get(BuiltinTools.DevelopmentScratchDirectory.getOrElse(fail("no scratch directory")))
     Files.isDirectory(scratch) shouldBe true
     scratch.toRealPath() should not be Paths.get("/tmp").toAbsolutePath
     if (!isWindows)

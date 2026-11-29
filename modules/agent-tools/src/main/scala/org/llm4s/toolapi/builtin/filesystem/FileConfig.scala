@@ -428,14 +428,21 @@ object WriteConfig {
    * locations, without any entry that holds the JVM's temporary directory (`java.io.tmpdir`) - on macOS `/var` and
    * `/private/var` hold it - so a write to a temporary directory that `allowedPaths` names is not refused.
    */
-  lazy val DefaultBlockedPaths: Seq[String] = {
-    val temp = Option(System.getProperty("java.io.tmpdir"))
-      .flatMap(t => Try(Paths.get(t)).toOption)
-      .flatMap(t => PathPolicy.realPath(t).toOption)
+  lazy val DefaultBlockedPaths: Seq[String] =
+    // a JVM platform fact, read as FileConfig.DefaultBlockedPaths reads `user.home`; [[blockedPathsKeeping]] takes
+    // any other directory
+    blockedPathsKeeping(Option(System.getProperty("java.io.tmpdir")).flatMap(t => Try(Paths.get(t)).toOption).toSeq)
+
+  /**
+   * [[FileConfig.DefaultBlockedPaths]] without the entries that hold any of `writable` (compared by real path), for
+   * a write blocklist that must leave those directories writable.
+   */
+  def blockedPathsKeeping(writable: Seq[Path]): Seq[String] = {
+    val kept = writable.flatMap(w => PathPolicy.realPath(w).toOption)
     FileConfig.DefaultBlockedPaths.filterNot { entry =>
-      temp.exists { t =>
-        Try(Paths.get(entry)).toOption.flatMap(e => PathPolicy.realPath(e).toOption).exists(e => t.startsWith(e))
-      }
+      Try(Paths.get(entry)).toOption
+        .flatMap(e => PathPolicy.realPath(e).toOption)
+        .exists(e => kept.exists(_.startsWith(e)))
     }
   }
 

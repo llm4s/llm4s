@@ -294,7 +294,7 @@ sensitive file, so it is defence in depth: set `allowedPaths` to the directories
 
 `developmentSafe(workingDirectory, fileAllowedPaths)` reads only inside `workingDirectory` when you give one, and
 anywhere outside the blocklist when you do not. It writes inside `fileAllowedPaths` and the working directory, and it
-**does** allow overwriting. The default `fileAllowedPaths` is `BuiltinTools.DevelopmentScratchDirectory`, a new
+**does** allow overwriting. The default `fileAllowedPaths` is `BuiltinTools.DevelopmentScratchDirectory` (when it could be made), a new
 directory in `java.io.tmpdir` that only the user running the JVM can open, made once per JVM, rather than the shared
 `/tmp`.
 

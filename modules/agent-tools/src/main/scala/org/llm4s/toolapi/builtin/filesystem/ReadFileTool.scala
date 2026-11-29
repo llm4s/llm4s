@@ -312,14 +312,21 @@ object ReadFileTool {
       var cut                        = false // the character budget stopped the page inside a line
       var tooLarge                   = false
       var eof                        = false
+      var stop                       = false
       def wanted(line: Int): Boolean = line >= startLine && maxLines.forall(m => line < startLine + m)
       def pageFull: Boolean          = cut || maxLines.exists(m => content.size >= m)
+      // A stored line costs its characters and one for its terminator, so a file of empty lines is bounded by the
+      // same budget as any other: a line that would pass it is not stored, and the page is cut there.
       def endLine(): Unit = {
-        if (wanted(linesDone + 1)) { content += current.toString; current.setLength(0); stored += 1 }
-        linesDone += 1
-        inLine = false
+        if (wanted(linesDone + 1)) {
+          if (stored >= maxBytes) { cut = true; stop = true }
+          else { content += current.toString; current.setLength(0); stored += 1 }
+        }
+        if (!cut) {
+          linesDone += 1
+          inLine = false
+        }
       }
-      var stop = false
       while (!stop) {
         val n = reader.read(buffer)
         if (n < 0) { eof = true; stop = true }

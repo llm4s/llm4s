@@ -152,4 +152,12 @@ class ReadFileBoundsSpec extends AnyFlatSpec with Matchers with EitherValues wit
     info(config(), dir.resolve("missing")).value.exists shouldBe false
     info(config(), file.resolve("under")).value.exists shouldBe false
   }
+
+  "read_file with start_line" should "bound a file of empty lines by maxFileSize too (#3056)" in {
+    val file = Files.write(dir.resolve("newlines.txt"), Array.fill[Byte](200000)('\n'.toByte))
+    val page = read(config(maxFileSize = 1000), "path" -> file.toString, "start_line" -> 1).value
+    page.content.length should be <= 1000
+    page.lines should be < 2000
+    page.truncated shouldBe true
+  }
 }

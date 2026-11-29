@@ -136,7 +136,7 @@ object BuiltinTools {
    */
   def developmentSafe(
     workingDirectory: Option[String] = None,
-    fileAllowedPaths: Seq[String] = Seq(DevelopmentScratchDirectory)
+    fileAllowedPaths: Seq[String] = DevelopmentScratchDirectory.toSeq
   ): Result[Seq[ToolFunction[_]]] = {
     val fileConfig = FileConfig(
       allowedPaths = workingDirectory.map(Seq(_))
@@ -161,12 +161,11 @@ object BuiltinTools {
   /**
    * The default write directory of [[developmentSafe]] (#3055): a new directory in the JVM's temporary directory
    * (`java.io.tmpdir`), created when first used and owner-only where the file system has POSIX permissions, one per
-   * JVM. It is not removed when the JVM exits. Where it cannot be created, the temporary directory itself.
+   * JVM. It is not removed when the JVM exits. `None` where it cannot be created: [[developmentSafe]] then writes only
+   * inside its working directory.
    */
-  lazy val DevelopmentScratchDirectory: String =
-    scala.util
-      .Try(java.nio.file.Files.createTempDirectory("llm4s-dev-tools-").toString)
-      .getOrElse(System.getProperty("java.io.tmpdir"))
+  lazy val DevelopmentScratchDirectory: Option[String] =
+    scala.util.Try(java.nio.file.Files.createTempDirectory("llm4s-dev-tools-").toString).toOption
 
   /**
    * Custom tool set with full configuration control,
