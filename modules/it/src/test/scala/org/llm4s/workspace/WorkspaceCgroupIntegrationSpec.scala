@@ -63,8 +63,11 @@ class WorkspaceCgroupIntegrationSpec extends AnyFlatSpec with Matchers with Befo
     write("hang.sh", "sh daemon.sh \"$1\" || exit $?\nsleep 60\n")
   }
 
+  // sh runs other programs, so it is on the denylist: the config opts in to it as a trusted launcher (#3064), only to
+  // background a process from a script
   private val config = WorkspaceSandboxConfig.Permissive.copy(
-    allowedCommands = WorkspaceSandboxConfig.Permissive.allowedCommands + "sh"
+    allowedCommands = WorkspaceSandboxConfig.Permissive.allowedCommands + "sh",
+    trustedLaunchers = Set("sh")
   )
 
   private def start(dir: Path, port: Int, commandCgroups: Boolean): ContainerisedWorkspace = {
