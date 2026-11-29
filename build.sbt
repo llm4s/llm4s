@@ -1943,7 +1943,8 @@ lazy val workspaceClient = (project in file("modules/workspace/workspaceClient")
   )
 
 lazy val workspaceRunner = (project in file("modules/workspace/workspaceRunner"))
-  .dependsOn(workspaceShared)
+  // core: the program resolver and command tokenizer it shares with llm4s-agent-tools' shell tool (#3062)
+  .dependsOn(workspaceShared, core)
   .enablePlugins(JavaAppPackaging, DockerPlugin)
   .settings(
     name := "llm4s-workspace-runner",

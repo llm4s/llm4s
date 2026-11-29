@@ -94,7 +94,7 @@
     "voyage": {"base":"modules/providers/voyage","deps":[["core","compile->compile;test->test"],["providerTestkit","test"]],"borrowed":[],"fp":{"compile":"34aa0c5fcd2d241d","test":"b763cb43bb3e6144"}},
     "watsonx": {"base":"modules/providers/watsonx","deps":[["core","compile->compile;test->test"],["providerTestkit","test"]],"borrowed":[],"fp":{"compile":"8a50fbf2d51e43fd","test":"f50882e65313fb93"}},
     "workspaceClient": {"base":"modules/workspace/workspaceClient","deps":[["agent","compile->compile"],["agentTestkit","test"],["core","compile->compile"],["workspaceShared","compile->compile"]],"borrowed":[],"fp":{"compile":"834652bc3bfde2c2","test":"e287e64f972926f7"}},
-    "workspaceRunner": {"base":"modules/workspace/workspaceRunner","deps":[["workspaceShared","compile->compile"]],"borrowed":[],"fp":{"compile":"1860a09c9f7fd8b8","test":"c47d86a0ec367d6a"}},
+    "workspaceRunner": {"base":"modules/workspace/workspaceRunner","deps":[["core","compile->compile"],["workspaceShared","compile->compile"]],"borrowed":[],"fp":{"compile":"1860a09c9f7fd8b8","test":"c47d86a0ec367d6a"}},
     "workspaceSamples": {"base":"modules/workspace/workspaceSamples","deps":[["samples","compile->compile"],["workspaceClient","compile->compile"],["workspaceRunner","compile->compile"],["workspaceShared","compile->compile"]],"borrowed":[],"fp":{"compile":"6a00cdb5cd16a693","test":"c5e6f1fea45da86e"}},
     "workspaceShared": {"base":"modules/workspace/workspaceShared","deps":[],"borrowed":[],"fp":{"compile":"f09e73d7bfca1871","test":"e004532efa09326f"}}
   }

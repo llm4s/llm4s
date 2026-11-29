@@ -24,6 +24,8 @@ class ContainerisedWorkspaceDockerArgsSpec extends AnyFlatSpec with Matchers {
         "ws-test",
         "-p",
         "127.0.0.1:18080:8080",
+        "--security-opt",
+        "no-new-privileges",
         "--cap-add",
         "NET_ADMIN",
         "-e",
@@ -32,8 +34,8 @@ class ContainerisedWorkspaceDockerArgsSpec extends AnyFlatSpec with Matchers {
         "LLM4S_RUNNER_TOKEN",
         "-e",
         "LLM4S_RUNNER_IDLE_TIMEOUT_SECONDS=300",
-        "-v",
-        "/tmp/ws:/workspace",
+        "--mount",
+        s"type=bind,source=${new java.io.File("/tmp/ws").getAbsoluteFile.toPath.normalize()},target=/workspace",
         "llm4s/workspace-runner:dev"
       )
     )
@@ -70,6 +72,22 @@ class ContainerisedWorkspaceDockerArgsSpec extends AnyFlatSpec with Matchers {
     built.sliding(2).toSeq should contain(Seq("-e", "LLM4S_RUNNER_IDLE_TIMEOUT_SECONDS=2"))
   }
 
+  it should "bind-mount the workspace by its absolute path, never as a named volume (#3063)" in {
+    val built = ContainerisedWorkspace
+      .dockerRunArgs("ws-test", 18080, 8080, "workspace", "img", Set.empty, None)
+      .fold(fail(_), identity)
+    val absolute = new java.io.File("workspace").getAbsoluteFile.toPath.normalize()
+    built.sliding(2).toSeq should contain(Seq("--mount", s"type=bind,source=$absolute,target=/workspace"))
+    built should not contain "-v"
+    ContainerisedWorkspace
+      .dockerRunArgs("ws-test", 18080, 8080, "/tmp/a,b", "img", Set.empty, None)
+      .isLeft shouldBe true
+  }
+
+  it should "start the container with no-new-privileges (#3064)" in {
+    args(Set.empty).fold(fail(_), identity).sliding(2).toSeq should contain(Seq("--security-opt", "no-new-privileges"))
+  }
+
   "CodeGenExample" should "add sbt to the runner's allowlist and ask for one program per command" in {
     CodeGenExample.ExtraAllowedCommands shouldBe Set("sbt")
     args(CodeGenExample.ExtraAllowedCommands).fold(fail(_), identity) should contain("WORKSPACE_EXTRA_COMMANDS=sbt")
@@ -98,7 +116,7 @@ class ContainerisedWorkspaceDockerArgsSpec extends AnyFlatSpec with Matchers {
     val asked = ContainerisedWorkspace
       .dockerRunArgs("ws-test", 18080, 8080, "/tmp/ws", "img", Set.empty, None, commandCgroups = true)
       .fold(fail(_), identity)
-    asked.slice(9, 14) shouldBe Seq(
+    asked.slice(11, 16) shouldBe Seq(
       "--cgroupns=private",
       "--cap-add",
       "SYS_ADMIN",

@@ -531,6 +531,13 @@ object WorkspaceSandboxConfig {
       _ <- check(config.limits.maxOutputSize > 0, "limits.maxOutputSize must be positive")
       _ <- check(config.defaultCommandTimeout > Duration.Zero, "defaultCommandTimeout must be positive")
       _ <- check(config.defaultCommandTimeout <= 1.hour, "defaultCommandTimeout must be at most 1 hour")
+      // the allowlist of a JSON config is held to the checks WORKSPACE_EXTRA_COMMANDS gets (#3064): bare names, no
+      // batch files, nothing that runs other programs. The built-in profiles' own entries are exempt (`find` and
+      // `git` are allowed there under their per-program rules)
+      _ <- {
+        val builtIn = ReadWriteCommands
+        parseCommandNames(config.allowedCommands.filterNot(builtIn.contains).mkString(",")).map(_ => ())
+      }
     } yield ()
   }
 }

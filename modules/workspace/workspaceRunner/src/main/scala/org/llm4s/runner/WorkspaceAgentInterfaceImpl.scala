@@ -4,9 +4,8 @@ package org.llm4s.runner
 import scala.concurrent.duration.{ DurationLong, FiniteDuration }
 
 import org.llm4s.shared._
-import org.slf4j.LoggerFactory
 
-import java.nio.charset.{ Charset, StandardCharsets }
+import java.nio.charset.StandardCharsets
 import java.nio.file.{ Files, Path, Paths, StandardOpenOption }
 import java.time.Instant
 import java.time.format.DateTimeFormatter
@@ -54,8 +53,6 @@ class WorkspaceAgentInterfaceImpl(
   matchTimeLimit: FiniteDuration = WorkspaceAgentInterfaceImpl.MatchTimeLimit,
   killWait: FiniteDuration = ProcessRegistry.KillWait
 ) extends WorkspaceAgentInterface {
-
-  private val logger = LoggerFactory.getLogger(getClass)
 
   private val rootPath = Paths.get(workspaceRoot).toAbsolutePath.normalize()
 
@@ -140,9 +137,35 @@ class WorkspaceAgentInterfaceImpl(
    * a walk does not follow its starting link, while every other operation (a listing, a read) does. Each entry is
    * named beneath `dir` as written, so its path is the one the caller asked about, and [[withinPolicy]] judges it.
    */
-  private def walkFrom(dir: Path, depth: Int): java.util.stream.Stream[Path] = {
+  private def walkFrom(dir: Path, depth: Int, skip: Path => Boolean): java.util.stream.Stream[Path] = {
     val start = if (Files.isSymbolicLink(dir)) Try(dir.toRealPath()).getOrElse(dir) else dir
-    Files.walk(start, depth).map(p => dir.resolve(start.relativize(p)))
+    // walked with a visitor, not Files.walk (#3061): an excluded directory is never entered (its entries are not
+    // listed, checked or read), and a subdirectory that cannot be read is skipped rather than failing the call
+    val found                = new java.util.ArrayList[Path]()
+    def named(p: Path): Path = dir.resolve(start.relativize(p))
+    Files.walkFileTree(
+      start,
+      java.util.EnumSet.noneOf(classOf[java.nio.file.FileVisitOption]),
+      math.max(depth, 0),
+      new java.nio.file.SimpleFileVisitor[Path] {
+        override def preVisitDirectory(
+          d: Path,
+          attrs: java.nio.file.attribute.BasicFileAttributes
+        ): java.nio.file.FileVisitResult =
+          if (d != start && skip(named(d))) java.nio.file.FileVisitResult.SKIP_SUBTREE
+          else { found.add(named(d)): Unit; java.nio.file.FileVisitResult.CONTINUE }
+        override def visitFile(
+          f: Path,
+          attrs: java.nio.file.attribute.BasicFileAttributes
+        ): java.nio.file.FileVisitResult = {
+          if (!skip(named(f))) found.add(named(f)): Unit
+          java.nio.file.FileVisitResult.CONTINUE
+        }
+        override def visitFileFailed(f: Path, e: java.io.IOException): java.nio.file.FileVisitResult =
+          java.nio.file.FileVisitResult.CONTINUE
+      }
+    ): Unit
+    found.stream()
   }
 
   /** Whether an entry a walk produced passes the path policy, before anything follows it. */
@@ -305,29 +328,8 @@ class WorkspaceAgentInterfaceImpl(
    * @param excludePatterns Patterns to exclude
    * @return true if the path should be excluded
    */
-  private def isExcluded(path: String, excludePatterns: List[String]): Boolean = {
-    // Simple glob matching implementation
-    // In a real implementation, use a proper glob library
-    val normalizedPath = path.replace("\\", "/")
-    // a leading `**/` matches no directory as well as any, so `**/.git/**` excludes the root's `.git` too
-    excludePatterns
-      .flatMap { p =>
-        val n = p.replace("\\", "/")
-        if (n.startsWith("**/")) List(n, n.drop(3)) else List(n)
-      }
-      .exists { pattern =>
-        val normalizedPattern = pattern
-        // Use a placeholder to avoid corrupting ** when replacing *
-        val placeholder = "\u0000DOUBLESTAR\u0000"
-        val regex = normalizedPattern
-          .replace("**", placeholder) // protect ** first
-          .replace(".", "\\.")        // escape dots
-          .replace("*", "[^/]+")      // single * matches path segment chars
-          .replace(placeholder, ".*") // restore ** as .* to match any path
-
-        normalizedPath.matches(regex) || (normalizedPath + "/").matches(regex)
-      }
-  }
+  private def isExcluded(path: String, excludePatterns: List[String]): Boolean =
+    WorkspaceAgentInterfaceImpl.ExcludeGlobs.of(excludePatterns).excludes(path)
 
   /**
    * List files and directories in a specified path, optionally recursively.
@@ -339,11 +341,16 @@ class WorkspaceAgentInterfaceImpl(
     maxDepth: Option[Int] = None,
     returnMetadata: Option[Boolean] = None
   ): ExploreFilesResponse = mutating { // under the gate: no command swaps a link between the checks and the reads
-    val resolvedPath    = resolvePath(path)
-    val isRecursive     = recursive.getOrElse(false)
+    val resolvedPath = resolvePath(path)
+    val isRecursive  = recursive.getOrElse(false)
+    maxDepth.filter(_ < 0).foreach { d =>
+      throw new WorkspaceAgentException(s"maxDepth must not be negative, got $d", "INVALID_ARGUMENT", None)
+    }
     val depth           = maxDepth.getOrElse(if (isRecursive) 3 else 1)
     val includeMetadata = returnMetadata.getOrElse(false)
-    val patterns        = excludePatterns.getOrElse(defaultExclusions)
+    // a request's patterns add to the configured ones, never re-expose `.git` or `node_modules` (#3061)
+    val patterns = (defaultExclusions ++ excludePatterns.getOrElse(Nil)).distinct
+    WorkspaceAgentInterfaceImpl.ExcludeGlobs.validated(patterns)
 
     if (!Files.exists(resolvedPath)) {
       throw new WorkspaceAgentException(
@@ -361,7 +368,10 @@ class WorkspaceAgentInterfaceImpl(
       )
     }
 
-    val stream = if (isRecursive) walkFrom(resolvedPath, depth) else Files.list(resolvedPath)
+    val skipExcluded = (p: Path) => isExcluded(rootPath.relativize(p).toString, patterns)
+    val stream =
+      if (isRecursive) walkFrom(resolvedPath, depth, skipExcluded).filter(_ != resolvedPath)
+      else Files.list(resolvedPath)
     Using(stream) { s =>
       // Use lazy evaluation: filter and limit on the iterator before materializing to a list
       // This prevents loading the entire directory tree into memory for large repos
@@ -376,8 +386,11 @@ class WorkspaceAgentInterfaceImpl(
           val relativePath = rootPath.relativize(p).toString
           isExcluded(relativePath, patterns)
         }
-        .take(defaultLimits.maxDirectoryEntries + 1)
+        // sorted before it is cut, so a truncated listing is the first entries by path, not an arbitrary subset
+        // (#3061)
         .toList
+        .sortBy(p => rootPath.relativize(p).toString)
+        .take(defaultLimits.maxDirectoryEntries + 1)
 
       val isTruncated = filteredFiles.size > defaultLimits.maxDirectoryEntries
       val files = filteredFiles.take(defaultLimits.maxDirectoryEntries).map { p =>
@@ -450,22 +463,30 @@ class WorkspaceAgentInterfaceImpl(
       val lines      = Source.fromString(text).getLines().toList
       val totalLines = lines.size
 
-      val start = startLine.map(l => math.max(1, math.min(l, totalLines)) - 1).getOrElse(0)
-      val end   = endLine.map(l => math.max(start + 1, math.min(l, totalLines))).getOrElse(totalLines)
+      // a start past the end is an empty page, never the last line again, and an end before the start is refused
+      // (#3060); a start below 1 is the first line, an end past the file its last
+      (startLine, endLine) match {
+        case (Some(s), Some(e)) if e < s =>
+          throw new WorkspaceAgentException(s"endLine $e is before startLine $s", "INVALID_ARGUMENT", None)
+        case _ => ()
+      }
+      val start = startLine.map(l => math.max(1, l) - 1).getOrElse(0)
+      val end   = endLine.map(l => math.min(l, totalLines)).getOrElse(totalLines)
 
-      val selectedLines = lines.slice(start, end)
+      val selectedLines = if (start >= totalLines) Nil else lines.slice(start, end)
       val content       = selectedLines.mkString("\n")
 
       ReadFileResponse(
         commandId = "local",
         content = content,
         metadata = metadata,
-        isTruncated = false,
+        isTruncated = selectedLines.size < totalLines,
         totalLines = totalLines,
         returnedLines = selectedLines.size
       )
     } match {
-      case Success(response) => response
+      case Success(response)                   => response
+      case Failure(e: WorkspaceAgentException) => throw e
       case Failure(e) =>
         throw new WorkspaceAgentException(
           s"Failed to read file '$path': ${e.getMessage}",
@@ -977,9 +998,13 @@ class WorkspaceAgentInterfaceImpl(
     if (currentSize > maxFileSize) throw tooLarge(currentSize, "exceeds")
 
     // read once, strictly as UTF-8: the bytes edited are the bytes whose hash the commit compares with
-    val read = readBounded(target).getOrElse(throw tooLarge(Files.size(target), "exceeds"))
-    val lines = Try(StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(read)).toString)
-      .map(text => Source.fromString(text).getLines().toList) match {
+    val read    = readBounded(target).getOrElse(throw tooLarge(Files.size(target), "exceeds"))
+    val decoded = Try(StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(read)).toString)
+    // the file's own line ending and final newline, re-emitted as they were (#3060)
+    val layout = decoded
+      .map(WorkspaceAgentInterfaceImpl.LineLayout.of)
+      .getOrElse(WorkspaceAgentInterfaceImpl.LineLayout("\n", true))
+    val lines = decoded.map(text => Source.fromString(text).getLines().toList) match {
       case Success(fileLines) => fileLines
       case Failure(e) =>
         throw new WorkspaceAgentException(
@@ -1008,28 +1033,28 @@ class WorkspaceAgentInterfaceImpl(
         )
     )
     val modifiedLines = applyOperations(lines, operations, limits)
-    val separator     = System.lineSeparator().length.toLong
-    val resultingSize =
-      modifiedLines.iterator.map(l => l.getBytes(StandardCharsets.UTF_8).length.toLong + separator).sum
-    if (resultingSize > maxFileSize) throw tooLarge(resultingSize, "would exceed")
+    val edited        = layout.render(modifiedLines).getBytes(StandardCharsets.UTF_8)
+    if (edited.length > maxFileSize) throw tooLarge(edited.length.toLong, "would exceed")
 
-    // committed atomically and in time, as a write is, and only if the file is still what was read
-    val edited = modifiedLines.iterator.map(_ + System.lineSeparator()).mkString.getBytes(StandardCharsets.UTF_8)
-    Try(commitStaged(path, target, edited, Some(digestOf(read)))) match {
-      case Success(_) =>
-        ModifyFileResponse(
-          commandId = "local",
-          success = true,
-          path = path
-        )
-      case Failure(refused: WorkspaceAgentException) => throw refused
-      case Failure(e) =>
-        throw new WorkspaceAgentException(
-          s"Failed to write modified content to file '$path': ${e.getMessage}",
-          "WRITE_ERROR",
-          None
-        )
-    }
+    // committed atomically and in time, as a write is, and only if the file is still what was read; no change, no
+    // write (#3060)
+    if (java.util.Arrays.equals(edited, read)) ModifyFileResponse(commandId = "local", success = true, path = path)
+    else
+      Try(commitStaged(path, target, edited, Some(digestOf(read)))) match {
+        case Success(_) =>
+          ModifyFileResponse(
+            commandId = "local",
+            success = true,
+            path = path
+          )
+        case Failure(refused: WorkspaceAgentException) => throw refused
+        case Failure(e) =>
+          throw new WorkspaceAgentException(
+            s"Failed to write modified content to file '$path': ${e.getMessage}",
+            "WRITE_ERROR",
+            None
+          )
+      }
   }
 
   /**
@@ -1178,10 +1203,11 @@ class WorkspaceAgentInterfaceImpl(
     operations.foldLeft(lines) { (currentLines, operation) =>
       operation match {
         case ReplaceOperation(_, startLine, endLine, newContent) =>
-          val start = math.max(1, startLine) - 1
-          val end   = math.min(endLine, currentLines.size)
+          val start = startLine - 1
+          val end   = endLine
 
-          if (start >= currentLines.size || end < start) {
+          // strictly 1 <= start <= end <= the file's lines: never clamped, never an insert in disguise (#3060)
+          if (startLine < 1 || endLine < startLine || endLine > currentLines.size) {
             throw new WorkspaceAgentException(
               s"Invalid line range: $startLine-$endLine for file with ${currentLines.size} lines",
               "INVALID_ARGUMENT",
@@ -1189,13 +1215,12 @@ class WorkspaceAgentInterfaceImpl(
             )
           }
 
-          val newLines = newContent.split("\n").toList
-          currentLines.take(start) ++ newLines ++ currentLines.drop(end)
+          currentLines.take(start) ++ WorkspaceAgentInterfaceImpl.linesOf(newContent) ++ currentLines.drop(end)
 
         case InsertOperation(_, afterLine, newContent) =>
-          val pos = math.min(afterLine, currentLines.size)
+          val pos = afterLine
 
-          if (pos < 0) {
+          if (pos < 0 || pos > currentLines.size) {
             throw new WorkspaceAgentException(
               s"Invalid line position: $afterLine",
               "INVALID_ARGUMENT",
@@ -1203,14 +1228,13 @@ class WorkspaceAgentInterfaceImpl(
             )
           }
 
-          val newLines = newContent.split("\n").toList
-          currentLines.take(pos) ++ newLines ++ currentLines.drop(pos)
+          currentLines.take(pos) ++ WorkspaceAgentInterfaceImpl.linesOf(newContent) ++ currentLines.drop(pos)
 
         case DeleteOperation(_, startLine, endLine) =>
-          val start = math.max(1, startLine) - 1
-          val end   = math.min(endLine, currentLines.size)
+          val start = startLine - 1
+          val end   = endLine
 
-          if (start >= currentLines.size || end < start) {
+          if (startLine < 1 || endLine < startLine || endLine > currentLines.size) {
             throw new WorkspaceAgentException(
               s"Invalid line range: $startLine-$endLine for file with ${currentLines.size} lines",
               "INVALID_ARGUMENT",
@@ -1230,7 +1254,6 @@ class WorkspaceAgentInterfaceImpl(
             result
           }
 
-          val caseInsensitive = patternFlags.contains("i")
           val replaceGlobally = patternFlags.contains("g")
 
           // Every line's matching shares the request's deadline, and the replaced lines together stay within the
@@ -1244,21 +1267,17 @@ class WorkspaceAgentInterfaceImpl(
             line
           }
 
-          // Literal-replacement fallback used when a pattern is rejected up front
-          // or a per-line match aborts (e.g. exceeds the ReDoS step budget). This
-          // changes regex semantics to plain substring replacement, so it is
-          // logged (once) rather than applied silently.
-          def literalReplace(line: String): String =
-            WorkspaceRegexSafetyManager
-              .replaceLiteral(line, pattern, replacement, caseInsensitive, replaceGlobally, remaining) match {
-              case Right(result) => kept(result)
-              case Left(_)       => throw limits.tooLarge()
-            }
+          // A pattern refused, invalid or failing on a line is an error, never a silent literal replace (#3060)
+          def refused(why: String) =
+            new WorkspaceAgentException(
+              s"The pattern '$pattern' cannot be used: $why; nothing was changed",
+              "INVALID_ARGUMENT",
+              None
+            )
 
           WorkspaceRegexSafetyManager.safeCompile(pattern, regexFlags) match {
             case Right(regex) =>
-              var loggedRuntimeFallback = false
-              val deadline              = Some(limits.deadline)
+              val deadline = Some(limits.deadline)
               currentLines.map { line =>
                 limits.inTime()
                 val replaced =
@@ -1271,27 +1290,13 @@ class WorkspaceAgentInterfaceImpl(
                 replaced match {
                   case Right(result)                                        => kept(result)
                   case Left(WorkspaceRegexSafetyManager.OutputLimitReached) => throw limits.tooLarge()
+                  case Left(WorkspaceRegexSafetyManager.TimeLimitReached)   => throw limits.timeout()
                   case Left(err) =>
                     limits.inTime()
-                    if (!loggedRuntimeFallback) {
-                      logger.warn(
-                        s"Regex replace aborted at runtime ($err) for pattern '$pattern'; " +
-                          "falling back to literal replacement for affected lines."
-                      )
-                      loggedRuntimeFallback = true
-                    }
-                    literalReplace(line)
+                    throw refused(err)
                 }
               }
-            case Left(err) =>
-              logger.warn(
-                s"Rejected unsafe or invalid replace regex '$pattern' ($err); " +
-                  "falling back to literal replacement."
-              )
-              currentLines.map { line =>
-                limits.inTime()
-                literalReplace(line)
-              }
+            case Left(err) => throw refused(err)
           }
       }
     }
@@ -1315,14 +1320,16 @@ class WorkspaceAgentInterfaceImpl(
     val deadline    = System.nanoTime() + matchTimeLimit.toNanos
     val isRecursive = recursive.getOrElse(true)
     val context     = math.max(0, math.min(contextLines.getOrElse(2), MaxContextLines))
-    val patterns    = excludePatterns.getOrElse(defaultExclusions)
-    def inTime(): Unit =
-      if (System.nanoTime() - deadline > 0L)
-        throw new WorkspaceAgentException(
-          s"The search ran past its time limit ($matchTimeLimit); narrow its paths or simplify the query",
-          "TIMEOUT",
-          None
-        )
+    // a request's patterns add to the configured ones (#3061)
+    val patterns = (defaultExclusions ++ excludePatterns.getOrElse(Nil)).distinct
+    WorkspaceAgentInterfaceImpl.ExcludeGlobs.validated(patterns)
+    def timedOut() =
+      new WorkspaceAgentException(
+        s"The search ran past its time limit ($matchTimeLimit); narrow its paths or simplify the query",
+        "TIMEOUT",
+        None
+      )
+    def inTime(): Unit = if (System.nanoTime() - deadline > 0L) throw timedOut()
 
     if (!List("regex", "literal").contains(searchType)) {
       throw new WorkspaceAgentException(
@@ -1338,20 +1345,17 @@ class WorkspaceAgentInterfaceImpl(
     val pattern = if (searchType == "literal") {
       WorkspaceRegexSafetyManager.compileLiteral(query)
     } else {
+      // a refused or invalid regex is an error, never a literal search that finds nothing (#3060)
       WorkspaceRegexSafetyManager.safeCompile(query) match {
         case Right(p) => p
         case Left(err) =>
-          logger.warn(
-            s"Rejected unsafe or invalid search regex '$query' ($err); " +
-              "falling back to literal substring search."
+          throw new WorkspaceAgentException(
+            s"The search regex '$query' cannot be used: $err; use searchType 'literal' for a plain substring",
+            "INVALID_ARGUMENT",
+            None
           )
-          WorkspaceRegexSafetyManager.compileLiteral(query)
       }
     }
-    val literalFallbackPattern = WorkspaceRegexSafetyManager.compileLiteral(query)
-    // Set once if any per-line match aborts (e.g. exceeds the step budget) and we
-    // fall back to literal matching for that line.
-    var loggedRuntimeFallback = false
 
     // Collect all files to search
     val filesToSearch = paths.flatMap { path =>
@@ -1366,7 +1370,10 @@ class WorkspaceAgentInterfaceImpl(
       }
 
       if (Files.isDirectory(resolvedPath)) {
-        val stream = if (isRecursive) walkFrom(resolvedPath, Int.MaxValue) else Files.list(resolvedPath)
+        val stream =
+          if (isRecursive)
+            walkFrom(resolvedPath, Int.MaxValue, p => isExcluded(rootPath.relativize(p).toString, patterns))
+          else Files.list(resolvedPath)
         Using.resource(stream) { s =>
           s.iterator()
             .asScala
@@ -1385,10 +1392,11 @@ class WorkspaceAgentInterfaceImpl(
       }
     }
 
-    // Search in files
-    val matches      = ListBuffer.empty[SearchMatch]
-    var totalMatches = 0
-    var done         = false // used to break out once we've observed one match past the cap
+    // Search in files: each file once, however many of the paths cover it (#3060)
+    val distinctFiles = filesToSearch.distinct
+    val matches       = ListBuffer.empty[SearchMatch]
+    var totalMatches  = 0
+    var done          = false // used to break out once we've observed one match past the cap
 
     // stop scanning as soon as we've counted one result beyond the configured
     // max; that allows us to report `isTruncated` correctly while avoiding a
@@ -1397,7 +1405,7 @@ class WorkspaceAgentInterfaceImpl(
     // the matches' text, in the bytes it takes in the response, is kept within the workspace's output limit
     var responseBytes = 0L
 
-    for (file <- filesToSearch if !done) {
+    for (file <- distinctFiles if !done) {
       inTime()
       val relativePath = rootPath.relativize(file).toString
 
@@ -1414,18 +1422,15 @@ class WorkspaceAgentInterfaceImpl(
             // where the first match starts, if the line matches
             val matchStart =
               WorkspaceRegexSafetyManager.safeFindStart(pattern, line, deadline = Some(deadline)) match {
-                case Right(m) => m
+                case Right(m)                                           => m
+                case Left(WorkspaceRegexSafetyManager.TimeLimitReached) => throw timedOut()
                 case Left(err) =>
-                  inTime() // a match stopped at the deadline ends the search, never falls back
-                  if (!loggedRuntimeFallback) {
-                    logger.warn(
-                      s"Regex search aborted at runtime ($err) for query '$query'; " +
-                        "falling back to literal substring match for affected lines."
-                    )
-                    loggedRuntimeFallback = true
-                  }
-                  val literal = literalFallbackPattern.matcher(line)
-                  if (literal.find()) Some(literal.start()) else None
+                  inTime() // a match stopped at the deadline ends the search
+                  throw new WorkspaceAgentException(
+                    s"The search regex '$query' failed on '$relativePath' line ${lineIndex + 1}: $err",
+                    "INVALID_ARGUMENT",
+                    None
+                  )
               }
 
             matchStart.foreach { start =>
@@ -1508,61 +1513,6 @@ class WorkspaceAgentInterfaceImpl(
    *  - `%`                – cmd.exe environment variable expansion (e.g. `%PATH%`)
    */
   private val ForbiddenArgChars: Set[Char] = Set('&', '|', '<', '>', '^', ';', '`', '$', '%')
-
-  /**
-   * Tokenize a command string into an argument vector respecting single- and
-   * double-quoted spans.  Quoted whitespace is preserved; quotes are consumed.
-   *
-   * Unclosed quotes: if an opening `'` or `"` has no matching closing quote,
-   * the rest of the string is treated as part of that token (i.e. the missing
-   * closing quote is implicitly assumed at end-of-input).  This mirrors the
-   * behaviour of most Unix shells and avoids silently discarding content.
-   *
-   * This deliberately does NOT support shell variable expansion, globbing, or
-   * any other shell meta-syntax – that is the whole point of the fix.
-   */
-  private def tokenizeCommand(command: String): Seq[String] = {
-    val tokens  = Seq.newBuilder[String]
-    val current = new StringBuilder
-    var i       = 0
-
-    /**
-     * Advance i past the quoted span, appending characters to `current`.
-     *  Stops at the matching `closeChar` or at end-of-string, whichever
-     *  comes first (unclosed-quote policy: consume to end-of-input).
-     */
-    def consumeQuotedSpan(closeChar: Char): Unit = {
-      i += 1 // skip the opening quote character
-      while (i < command.length && command(i) != closeChar) {
-        current.append(command(i))
-        i += 1
-      }
-      // If we stopped on the closing quote, the outer loop's i += 1 will
-      // advance past it.  If we hit end-of-string (i == command.length),
-      // the outer loop condition will fail on the next iteration.
-    }
-
-    while (i < command.length) {
-      command(i) match {
-        case '"'                            => consumeQuotedSpan('"')
-        case '\''                           => consumeQuotedSpan('\'')
-        case '\\' if i + 1 < command.length =>
-          // Backslash outside quotes: consume the next character literally.
-          // e.g. `ls file\ name.txt` → Seq("ls", "file name.txt")
-          i += 1
-          current.append(command(i))
-        case ' ' | '\t' =>
-          if (current.nonEmpty) {
-            tokens += current.toString()
-            current.clear()
-          }
-        case c => current.append(c)
-      }
-      i += 1
-    }
-    if (current.nonEmpty) tokens += current.toString()
-    tokens.result()
-  }
 
   /**
    * Check a command and build the process that runs it, using direct argument-vector
@@ -1676,9 +1626,18 @@ class WorkspaceAgentInterfaceImpl(
 
     val env = environment.getOrElse(Map.empty)
 
+    // a timeout of zero or less would start the command only to kill it at once (#3062)
+    timeout.filter(_ <= scala.concurrent.duration.Duration.Zero).foreach { t =>
+      throw new WorkspaceAgentException(s"timeout must be positive, got $t", "INVALID_ARGUMENT", None)
+    }
+
     // --- Security fix (Issue #787): direct argument-vector execution ----------
     // Tokenize without involving any shell so metacharacters are inert.
-    val argv = tokenizeCommand(command)
+    // the tokenizer the shell tool uses too (#3062): any whitespace separates, `""` is an empty argument, and an
+    // unclosed quote is refused rather than read to the end
+    val argv = org.llm4s.util.process.CommandTokenizer
+      .tokenize(command, backslashEscapes = !isWindows)
+      .fold(reason => throw new WorkspaceAgentException(reason, "INVALID_ARGUMENT", None), identity)
 
     if (argv.isEmpty) {
       throw new WorkspaceAgentException(
@@ -1776,7 +1735,8 @@ class WorkspaceAgentInterfaceImpl(
           execLower
         ) ++ argv.tail
       else
-        resolved(ProgramResolver.resolve(execLower, programSearch, untrustedRoots)) +: argv.tail
+        // a suffix the command wrote (`tool.com`) is the file to run, never `tool.exe` beside it (#3059)
+        resolved(ProgramResolver.resolve(withSuffix(executable, execLower), programSearch, untrustedRoots)) +: argv.tail
     // --------------------------------------------------------------------------
 
     // Use java.lang.ProcessBuilder with the tokenized argv directly – no shell
@@ -1790,6 +1750,9 @@ class WorkspaceAgentInterfaceImpl(
     builder.redirectInput(java.lang.ProcessBuilder.Redirect.from(nullDevice))
     // the runner's token never reaches a command: with it, a command could drive the runner over loopback (#3046)
     builder.environment().remove(RunnerHandshake.TokenEnvVar): Unit
+    // only the variables a program needs to run are inherited (#3064): a secret passed to the runner's container
+    // (`docker run -e`) never reaches a command, whatever program the allowlist adds
+    builder.environment().keySet().removeIf(name => !WorkspaceAgentInterfaceImpl.inheritsVariable(name)): Unit
     env.foreach { case (k, v) => builder.environment().put(k, v) }
     // The program may start another by name (`#!/usr/bin/env x`, sbt starting java), searching PATH from the
     // workspace: give it only the PATH entries the runner itself would search (#1792). No entry left: the system
@@ -1865,7 +1828,13 @@ class WorkspaceAgentInterfaceImpl(
       builder.command((made.joinArgs(s.status) ++ builder.command().asScala).asJava): Unit
       made
     }
-    PreparedCommand(builder, timeout.getOrElse(config.defaultCommandTimeout), scratch, cgroup)
+    // at most an hour, as defaultCommandTimeout is (#3062): a larger request holds the gate no longer than that
+    PreparedCommand(
+      builder,
+      timeout.getOrElse(config.defaultCommandTimeout).min(WorkspaceAgentInterfaceImpl.MaxCommandTimeout),
+      scratch,
+      cgroup
+    )
   }
 
   /**
@@ -1918,6 +1887,29 @@ class WorkspaceAgentInterfaceImpl(
     outcome.get
   }
 
+  /** The name to look up: `key`, with the `.exe` or `.com` the command wrote kept on Windows. */
+  private def withSuffix(executable: String, key: String): String = {
+    val lower = executable.toLowerCase(java.util.Locale.ROOT)
+    if (isWindows && Seq(".exe", ".com").exists(ext => lower.length > ext.length && lower.endsWith(ext))) lower
+    else key
+  }
+
+  /**
+   * Waits up to `timeoutMs` for the command to exit; on an interrupt, kills it through the registry, sets the
+   * thread's interrupt flag again and fails the call (#3062).
+   */
+  private def waitOrKill(entry: RunningCommand, timeoutMs: Long): Boolean =
+    // scalafix:off DisableSyntax.NoKeywordCatch
+    try entry.process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+    catch {
+      case _: InterruptedException =>
+        Try(entry.process.descendants().toList.asScala).getOrElse(Nil).foreach(entry.tree.add(_): Unit)
+        processes.kill(entry, asCancellation = true): Unit
+        Thread.currentThread().interrupt()
+        throw new WorkspaceAgentException("The command was interrupted, and it was killed", "EXECUTION_FAILED", None)
+    }
+  // scalafix:on DisableSyntax.NoKeywordCatch
+
   /** [[executeCommand]] once prepared: started through the registry, its output collected. */
   private def run(prepared: PreparedCommand, maxOutputBytes: Option[Long]): ExecuteCommandResponse = {
     val builder   = prepared.builder
@@ -1938,14 +1930,15 @@ class WorkspaceAgentInterfaceImpl(
       truncated: java.util.concurrent.atomic.AtomicBoolean
     ): Thread =
       new Thread(() => {
-        val reader = new java.io.InputStreamReader(stream, Charset.defaultCharset())
+        // UTF-8, as the WebSocket path decodes (#3062)
+        val reader = new java.io.InputStreamReader(stream, StandardCharsets.UTF_8)
         try {
           val buffer   = new Array[Char](8192)
           var captured = 0L // in encoded bytes, as the WebSocket path bounds it
           var n        = reader.read(buffer)
           while (n != -1) {
             val (take, used) = WebSocketCommandExecutor.fitting(buffer, n, math.max(limit - captured, 0L))
-            into.appendAll(buffer, 0, take)
+            into.synchronized(into.appendAll(buffer, 0, take))
             captured += used
             if (take < n) truncated.set(true)
             n = reader.read(buffer)
@@ -1970,7 +1963,9 @@ class WorkspaceAgentInterfaceImpl(
         stdoutThread.start()
         stderrThread.start()
 
-        val completed = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        // An interrupt (the caller's thread cancelled) kills the command through the registry and keeps the flag
+        // (#3062): it is never left running, holding a gate permit with no timeout watching it.
+        val completed = waitOrKill(entry, timeoutMs)
 
         if (!completed) {
           // its descendants recorded first, while they can still be found: the kill below takes them even if the parent
@@ -1996,9 +1991,12 @@ class WorkspaceAgentInterfaceImpl(
           )
         }
 
-        // Wait for output threads to finish capturing
+        // Wait for output threads to finish capturing; one still reading (a survivor holds its pipe) means the output
+        // is incomplete, which the response says (#3062)
         stdoutThread.join(2000)
         stderrThread.join(2000)
+        if (stdoutThread.isAlive) stdoutTruncated.set(true)
+        if (stderrThread.isAlive) stderrTruncated.set(true)
 
         // complete only once the registry has released it: what it left running is killed and waited for first
         if (Try(entry.released.get(WebSocketCommandExecutor.ReleaseWait.toMillis, TimeUnit.MILLISECONDS)).isFailure)
@@ -2032,8 +2030,8 @@ class WorkspaceAgentInterfaceImpl(
 
     ExecuteCommandResponse(
       commandId = "local",
-      stdout = stdout.toString(),
-      stderr = stderr.toString(),
+      stdout = stdout.synchronized(stdout.toString()),
+      stderr = stderr.synchronized(stderr.toString()),
       exitCode = exitCode,
       isOutputTruncated = isStdoutTruncated || isStderrTruncated,
       duration = duration.millis
@@ -2079,6 +2077,158 @@ final private[runner] case class PreparedCommand(
 
 private[runner] object WorkspaceAgentInterfaceImpl {
 
+  /**
+   * Exclusion patterns as globs (#3061): `*` any run of characters within a component (none included), `**` any
+   * run of components, `?` one character, `[abc]` and `{a,b}` as in shells, everything else literal. A pattern with no
+   * `/` (`node_modules`, `*.log`) matches any component of a path, so it excludes that entry wherever it is and
+   * everything beneath it; one with a `/` matches the whole path or any leading part of it, and a leading `**`/ also
+   * matches nothing. A pattern that is not a glob (an unclosed `[` or `{`) is refused as `INVALID_ARGUMENT`.
+   */
+  final class ExcludeGlobs private (anyComponent: Seq[java.util.regex.Pattern], prefix: Seq[java.util.regex.Pattern]) {
+    def excludes(path: String): Boolean = {
+      val parts = path.replace('\\', '/').split('/').toSeq.filter(p => p.nonEmpty && p != ".")
+      parts.nonEmpty && (
+        parts.exists(c => anyComponent.exists(_.matcher(c).matches())) ||
+          (1 to parts.size).exists { n =>
+            val lead = parts.take(n).mkString("/")
+            prefix.exists(_.matcher(lead).matches())
+          }
+      )
+    }
+  }
+
+  object ExcludeGlobs {
+    private val cache = new java.util.concurrent.ConcurrentHashMap[List[String], ExcludeGlobs]()
+
+    def of(patterns: List[String]): ExcludeGlobs = cache.computeIfAbsent(patterns, compile(_))
+
+    /** Refuses a pattern that is not a glob, before anything is walked. */
+    def validated(patterns: List[String]): Unit = { val _ = of(patterns) }
+
+    private def compile(patterns: List[String]): ExcludeGlobs = {
+      if (cache.size > 64) cache.clear()
+      val normalised        = patterns.map(_.replace('\\', '/').stripSuffix("/")).filter(_.nonEmpty)
+      val (bare, withSlash) = normalised.partition(p => !p.contains('/'))
+      val prefixed = withSlash
+        .flatMap(p => if (p.startsWith("**/")) Seq(p, p.drop(3)) else Seq(p))
+        // `x/**` covers x itself and everything below it, which a leading-part match already gives
+        .map(p => if (p.endsWith("/**")) p.dropRight(3) else p)
+        .filter(_.nonEmpty)
+      new ExcludeGlobs(bare.map(regex), prefixed.map(regex))
+    }
+
+    private def regex(glob: String): java.util.regex.Pattern = {
+      val out   = new StringBuilder
+      var i     = 0
+      var depth = 0 // inside `{...}`
+      while (i < glob.length) {
+        val c = glob.charAt(i)
+        c match {
+          case '*' if i + 1 < glob.length && glob.charAt(i + 1) == '*' =>
+            out.append(".*"); i += 1
+          case '*' => out.append("[^/]*")
+          case '?' => out.append("[^/]")
+          case '[' =>
+            val end = glob.indexOf(']', i + 1)
+            if (end < 0) refuse(glob, "an unclosed [")
+            val body    = glob.substring(i + 1, end)
+            val negated = body.startsWith("!") || body.startsWith("^")
+            val chars   = (if (negated) body.drop(1) else body).replace("\\", "\\\\").replace("[", "\\[")
+            out.append(if (negated) s"[^/$chars]" else s"[$chars]")
+            i = end
+          case '{'              => depth += 1; out.append("(?:")
+          case '}' if depth > 0 => depth -= 1; out.append(")")
+          case ',' if depth > 0 => out.append("|")
+          case other            => out.append(java.util.regex.Pattern.quote(other.toString))
+        }
+        i += 1
+      }
+      if (depth > 0) refuse(glob, "an unclosed {")
+      scala.util
+        .Try(java.util.regex.Pattern.compile(out.toString))
+        .getOrElse(refuse(glob, "a character class the glob syntax does not take"))
+    }
+
+    private def refuse(glob: String, why: String): Nothing =
+      throw new WorkspaceAgentException(s"Exclude pattern '$glob' is not a glob: it has $why", "INVALID_ARGUMENT", None)
+  }
+
+  /**
+   * A file's line ending and whether it ends with one (#3060): CRLF when most of its line breaks are, else LF, or a
+   * lone CR when that is all it has; so an edit keeps the file's own endings, and a file without a final newline gets
+   * none.
+   */
+  final case class LineLayout(separator: String, finalNewline: Boolean) {
+    def render(lines: List[String]): String =
+      if (lines.isEmpty) "" else lines.mkString(separator) + (if (finalNewline) separator else "")
+  }
+
+  object LineLayout {
+    def of(text: String): LineLayout = {
+      val crlf = "\r\n".r.findAllMatchIn(text).size
+      val lf   = text.count(_ == '\n') - crlf
+      val cr   = text.count(_ == '\r') - crlf
+      val separator =
+        if (crlf > 0 && crlf >= lf && crlf >= cr) "\r\n" else if (lf == 0 && cr > 0) "\r" else "\n"
+      LineLayout(separator, text.endsWith("\n") || text.endsWith("\r"))
+    }
+  }
+
+  /**
+   * The lines of an operation's content (#3060): every line kept, a blank one included, and a final line break ending
+   * the last line rather than adding an empty one, so `"a\n\n"` is `a` and a blank line, and `"\n"` one blank line.
+   */
+  def linesOf(content: String): List[String] = {
+    val parts = content.split("\r\n|\n|\r", -1).toList
+    if (parts.size > 1 && parts.last.isEmpty) parts.init else parts
+  }
+
+  /**
+   * The runner's variables a command inherits (#3064), matched without regard to case: where programs, the user and
+   * temporary files are, the locale and the time zone, and on Windows the system's own. Everything else (the
+   * container's `-e` secrets, the runner's own settings) is dropped; a request's `environment` and the runner's
+   * adjustments (`PATH`, `TMPDIR`, git's) are set after.
+   */
+  val InheritedVariables: Set[String] = Set(
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "TERM",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "JAVA_HOME",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "SYSTEMDRIVE",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+    // Windows' own guard against running a program from the current directory, which the runner sets itself too
+    "NODEFAULTCURRENTDIRECTORYINEXEPATH"
+  )
+
+  /** Whether a command inherits the runner's variable `name`: one of [[InheritedVariables]] or a locale `LC_*`. */
+  def inheritsVariable(name: String): Boolean = {
+    val upper = name.toUpperCase(java.util.Locale.ROOT)
+    InheritedVariables.contains(upper) || upper.startsWith("LC_")
+  }
+
+  /** The longest a command runs, whatever its request asks: the bound `defaultCommandTimeout` has (#3062). */
+  val MaxCommandTimeout: FiniteDuration = scala.concurrent.duration.Duration(1, TimeUnit.HOURS)
+
   /** How long a file mutation waits for running commands to end before it is refused as `WORKSPACE_BUSY`. */
   val GateWait: FiniteDuration = WorkspaceSandboxConfig.CommandGateWait
 
@@ -2112,6 +2262,7 @@ private[runner] object WorkspaceAgentInterfaceImpl {
     oversized: () => WorkspaceAgentException
   ) {
     def inTime(): Unit                      = if (System.nanoTime() - deadline > 0L) throw timedOut()
+    def timeout(): WorkspaceAgentException  = timedOut()
     def tooLarge(): WorkspaceAgentException = oversized()
   }
 

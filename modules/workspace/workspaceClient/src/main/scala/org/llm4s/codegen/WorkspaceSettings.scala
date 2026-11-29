@@ -23,8 +23,14 @@ final case class WorkspaceSettings(
  */
 object WorkspaceSettings {
 
-  /** Default Docker image for the workspace container */
-  private[codegen] val DefaultImage = "docker.io/library/workspace-runner:0.1.0-SNAPSHOT"
+  /**
+   * Default Docker image for the workspace container: the one the release publishes for this library's version
+   * (#3063), `ghcr.io/llm4s/workspace-runner:<version>`, the version read from this jar's manifest (`latest` when run
+   * from classes, as in a build).
+   */
+  private[codegen] val DefaultImage: String =
+    "ghcr.io/llm4s/workspace-runner:" +
+      Option(classOf[WorkspaceSettings].getPackage).flatMap(p => Option(p.getImplementationVersion)).getOrElse("latest")
 
   /** Default host port for workspace communication */
   private[codegen] val DefaultPort = 8080

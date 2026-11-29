@@ -23,7 +23,7 @@ class CodegenTypesSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "have default image name" in {
-    WorkspaceSettings.DefaultImage shouldBe "docker.io/library/workspace-runner:0.1.0-SNAPSHOT"
+    WorkspaceSettings.DefaultImage should startWith("ghcr.io/llm4s/workspace-runner:")
   }
 
   it should "have default port" in {
