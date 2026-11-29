@@ -27,7 +27,7 @@ A comprehensive speech recognition and text-to-speech synthesis module for the L
 - **Tacotron2**: Neural speech synthesis via CLI integration
 - **Cloud**: `OpenAITTSClient`, `ElevenLabsTTSClient` and `AzureTTSClient`, see [Cloud providers](#cloud-providers)
 - **Voice Customization**: language, speaking rate, pitch and volume, where the backend supports them (see [Options by backend](#options-by-backend)); an option a backend cannot apply is refused, never dropped
-- **Output Formats**: WAV and raw PCM16 audio support
+- **Output Formats**: raw 16-bit PCM by default (written as WAV with `WavFileGenerator.saveAsWav`), or MP3 from the cloud clients (see [Cloud providers](#cloud-providers))
 - **Cross-platform**: Works on Windows, Linux, and macOS
 
 ---
