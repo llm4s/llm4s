@@ -303,8 +303,8 @@ the store's `Checkpointer.deleteIdle`, which llm4s's own stores and wrappers (`E
 `MeteredCheckpointer`) implement. A checkpointer written outside llm4s, or a delegating wrapper of your own, overrides
 `deleteIdle`, `pruneKeeping`, `effectRecords` and `rewrite` (public, experimental, #3324) or forwards them to the store
 it wraps. Without them the defaults are safe rather than complete: the sweep deletes no idle thread (`deleteIdle`
-answers `false`), a prune that must keep a run's checkpoint is skipped until the next one, and a key rotation's rewrap
-refuses the store. A thread waiting on an approval (`Suspended`) or for
+answers `false`), a run's admission prune (`pruneKeeping`, fenced by the run's claim) prunes nothing, and a key
+rotation's rewrap refuses the store. A thread waiting on an approval (`Suspended`) or for
 `recover` is kept. To find old
 threads yourself, `checkpointer.threads(ThreadQuery(tenant).withUpdatedBefore(cutoff).withOldestFirst(true))` lists a
 tenant's oldest first.

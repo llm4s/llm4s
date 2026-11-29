@@ -468,9 +468,15 @@ final class SqliteCheckpointer private (
   override def pruneKeeping(
     threadId: ThreadId,
     policy: RetentionPolicy,
-    keep: Set[RunId]
+    keep: Set[RunId],
+    token: FencingToken
   ): Result[Unit] =
-    writing("prune")(c => pruneStep(c, threadId, policy, keep, None, Int.MaxValue).map(_ => ()))
+    writing("prune") { c =>
+      // fenced by the claim in the write transaction, as a commit is (#3324)
+      readRow(c, threadId) match
+        case current @ Some(row) if !row.claim.exists(_.token == token.value) => Left(stale(threadId, current, token))
+        case _ => pruneStep(c, threadId, policy, keep, None, Int.MaxValue).map(_ => ())
+    }
 
   /**
    * One step of [[prune]] inside the caller's write transaction, also keeping the newest checkpoint each of

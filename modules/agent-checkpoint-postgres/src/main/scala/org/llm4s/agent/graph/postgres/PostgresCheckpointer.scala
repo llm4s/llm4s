@@ -459,11 +459,17 @@ final class PostgresCheckpointer private (
   override def pruneKeeping(
     threadId: ThreadId,
     policy: RetentionPolicy,
-    keep: Set[RunId]
+    keep: Set[RunId],
+    token: FencingToken
   ): Result[Unit] =
     writing("prune") { c =>
-      lockRow(c, threadId).foreach(pruneStep(c, threadId, _, policy, keep, None, Int.MaxValue))
-      Right(())
+      // fenced by the claim in the row lock's transaction, as a commit is (#3324)
+      lockRow(c, threadId) match
+        case Some(current) if !current.claim.exists(_.token == token.value) =>
+          Left(stale(threadId, Some(current), token))
+        case row =>
+          row.foreach(pruneStep(c, threadId, _, policy, keep, None, Int.MaxValue))
+          Right(())
     }
 
   /**

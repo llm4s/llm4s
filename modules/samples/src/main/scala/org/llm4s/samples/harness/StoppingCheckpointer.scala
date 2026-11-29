@@ -74,8 +74,12 @@ final class StoppingCheckpointer(underlying: Checkpointer, at: Commit => Option[
   def prune(threadId: ThreadId, policy: RetentionPolicy): Result[Unit] = alive(underlying.prune(threadId, policy))
   // the store SPI's members are forwarded too (#3324): without them this wrapper would get the defaults, which leave
   // idle threads in place, skip a prune that must keep a run's checkpoint, and refuse a key rotation's rewrap
-  override def pruneKeeping(threadId: ThreadId, policy: RetentionPolicy, keep: Set[org.llm4s.agent.graph.RunId]) =
-    alive(underlying.pruneKeeping(threadId, policy, keep))
+  override def pruneKeeping(
+    threadId: ThreadId,
+    policy: RetentionPolicy,
+    keep: Set[org.llm4s.agent.graph.RunId],
+    token: FencingToken
+  ) = alive(underlying.pruneKeeping(threadId, policy, keep, token))
   override def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
     alive(underlying.deleteIdle(threadId, token))
   override def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =

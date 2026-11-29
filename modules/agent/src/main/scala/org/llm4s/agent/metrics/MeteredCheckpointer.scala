@@ -161,9 +161,10 @@ final class MeteredCheckpointer private (val inner: Checkpointer, metrics: Metri
   override def pruneKeeping(
     threadId: ThreadId,
     policy: RetentionPolicy,
-    keep: Set[RunId]
+    keep: Set[RunId],
+    token: FencingToken
   ): Result[Unit] =
-    inner.pruneKeeping(threadId, policy, keep)
+    inner.pruneKeeping(threadId, policy, keep, token)
   override def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
     inner.effectRecords(threadId)
   override def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =

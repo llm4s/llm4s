@@ -508,6 +508,45 @@ class CheckpointHistorySpec extends AnyFlatSpec with TestTimeLimit with Matchers
     runtime.history(thread).value.size shouldBe 1
   }
 
+  it should "prune nothing of a thread deleted while it waited for the claim (#3322)" in {
+    val store = InMemoryCheckpointer()
+    val n     = Notes()
+    GraphRuntime(store).start(thread, n.graph, "a").awaited.value.completed
+    GraphRuntime(store).start(thread, n.graph, "b").awaited.value.completed
+    val before  = GraphRuntime(store).history(thread).value
+    val claimed = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val pruned  = new java.util.concurrent.atomic.AtomicInteger(0)
+    // once the prune holds the claim, the thread reads as gone: it was deleted between the first read and the claim
+    val gone = new ForwardingCheckpointer(store) {
+      override def claim(threadId: ThreadId, request: ClaimRequest) =
+        super.claim(threadId, request).map { c =>
+          claimed.set(true); c
+        }
+      override def latest(threadId: ThreadId) = if claimed.get then Right(None) else super.latest(threadId)
+      override def pruneKeeping(threadId: ThreadId, policy: RetentionPolicy, keep: Set[RunId], token: FencingToken) =
+        pruned.incrementAndGet()
+        store.pruneKeeping(threadId, policy, keep, token)
+    }
+    GraphRuntime(gone).prune(thread, RetentionPolicy().withMaxCheckpoints(1)).value shouldBe (())
+    pruned.get shouldBe 0
+    GraphRuntime(store).history(thread).value shouldBe before
+  }
+
+  "A Checkpointer that keeps the store SPI's defaults" should "delete, prune, list and rewrite nothing (#3324)" in {
+    val store = InMemoryCheckpointer()
+    val n     = Notes()
+    GraphRuntime(store).start(thread, n.graph, "a").awaited.value.completed
+    GraphRuntime(store).start(thread, n.graph, "b").awaited.value.completed
+    val before   = GraphRuntime(store).history(thread).value
+    val defaults = new ForwardingCheckpointer(store)
+    val token    = store.claim(thread, ClaimRequest(RunId("spi"), None, 30.seconds)).value.token
+    defaults.deleteIdle(thread, token).value shouldBe false
+    defaults.pruneKeeping(thread, RetentionPolicy().withMaxCheckpoints(1), Set.empty, token).value shouldBe (())
+    defaults.effectRecords(thread).left.value.message should include("effect records")
+    defaults.rewrite(thread, token, StoredRewrite()).left.value.message should include("rewrite")
+    GraphRuntime(store).history(thread).value shouldBe before
+  }
+
   it should "prune an unknown thread to nothing, without creating it (#3322)" in {
     val store = InMemoryCheckpointer()
     GraphRuntime(store).prune(ThreadId("nobody"), RetentionPolicy().withMaxCheckpoints(1)).value shouldBe (())

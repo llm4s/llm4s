@@ -1868,9 +1868,14 @@ final class GraphRuntime(
         case Some(_) =>
           holding(threadId, config)(checked.map(_ => ())) { held =>
             // checked again under the claim: the thread may have been deleted or recreated meanwhile
+            // through the loss gate, as a commit is, and fenced by the claim at the store (#3322): a claim found lost
+            // while the check ran is never written under, and one the store has since replaced is refused there
             checked.flatMap {
-              case None    => Right(())
-              case Some(_) => checkpointer.pruneKeeping(threadId, policy, held.claim.takenOverFrom.toSet)
+              case None => Right(())
+              case Some(_) =>
+                held.committing(Commit(held.claim.token))(
+                  checkpointer.pruneKeeping(threadId, policy, held.claim.takenOverFrom.toSet, held.claim.token)
+                )
             }
           }
       }
@@ -3246,7 +3251,7 @@ final class GraphRuntime(
                         config.retention.foreach { p =>
                           // the age cutoff of a prune before the commit, plus a millisecond for the stores' rounding
                           val since = FiniteDuration(System.nanoTime() - committing + 1000000L, TimeUnit.NANOSECONDS)
-                          retain(if child then p else GraphRuntime.besideClaim(p, since), previous)
+                          retain(if child then p else GraphRuntime.besideClaim(p, since), previous, granted.token)
                         }
                         run
                     }
@@ -3351,9 +3356,10 @@ final class GraphRuntime(
      * from the terminal events this removes, so a crash before it removes nothing unfolded; the claim's own checkpoint
      * and event count against its limits, and `maxEvents` is at least 1 ([[GraphRuntime.childConfig]], design 4.42).
      */
-    private def retain(policy: RetentionPolicy, keep: Set[RunId]): Unit =
+    private def retain(policy: RetentionPolicy, keep: Set[RunId], token: FencingToken): Unit =
       if policy != RetentionPolicy.keepAll then
-        Try(checkpointer.pruneKeeping(threadId, policy, keep)).toResult.flatten.left.foreach(error =>
+        // fenced by the run's claim at the store (#3322): a claim lost meanwhile prunes nothing
+        Try(checkpointer.pruneKeeping(threadId, policy, keep, token)).toResult.flatten.left.foreach(error =>
           GraphRuntime.logger.warn(
             s"Pruning ${threadId.value} to its retention as run ${runId.value} was admitted failed: ${error.message}"
           )

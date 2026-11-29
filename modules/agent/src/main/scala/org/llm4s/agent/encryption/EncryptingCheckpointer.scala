@@ -182,9 +182,10 @@ final class EncryptingCheckpointer private (
   override def pruneKeeping(
     threadId: ThreadId,
     policy: RetentionPolicy,
-    keep: Set[RunId]
+    keep: Set[RunId],
+    token: FencingToken
   ): Result[Unit] =
-    inner.pruneKeeping(threadId, policy, keep)
+    inner.pruneKeeping(threadId, policy, keep, token)
   def children(parent: ThreadId, after: Option[ThreadId], limit: Int): Result[Vector[ChildThread]] =
     inner.children(parent, after, limit)
   def threads(query: ThreadQuery): Result[ThreadPage] = inner.threads(query)

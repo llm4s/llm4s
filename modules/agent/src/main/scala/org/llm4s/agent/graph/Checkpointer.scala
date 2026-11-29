@@ -247,13 +247,23 @@ trait Checkpointer:
   /**
    * [[prune]], also keeping the newest checkpoint each of `keep` committed, as a sweep's guard keeps them: what a run's
    * admission prunes with once its claim commit has landed, keeping the thread's checkpoint from before the claim -
-   * the latest a prune before the commit always kept (#3254). Part of the store SPI (#3324): every llm4s store and
-   * wrapper overrides it, and `CheckpointerContract` checks it. The default is a plain [[prune]] when `keep` is empty,
-   * and otherwise prunes nothing - it cannot keep those checkpoints, so it leaves the thread to the next prune with no
-   * runs to keep rather than remove one. A wrapper forwards it to the store it wraps.
+   * the latest a prune before the commit always kept (#3254).
+   *
+   * Fenced by `token` (#3324): `GraphError.StaleClaim`, with nothing removed, unless `token` is the thread's current
+   * claim, checked atomically with the delete - under the lock or in the transaction - as [[commit]] checks it. So a
+   * caller that lost its claim while it waited (another runtime took the thread over, deleted it, created it again)
+   * never prunes the new thread's history. An unknown thread is `Right(())`.
+   *
+   * Part of the store SPI: every llm4s store and wrapper overrides it, and `CheckpointerContract` checks it. The
+   * default prunes nothing - it cannot fence the delete - so a store that does not override it is pruned only by
+   * [[prune]] and the sweep. A wrapper forwards it to the store it wraps.
    */
-  def pruneKeeping(threadId: ThreadId, policy: RetentionPolicy, keep: Set[RunId]): Result[Unit] =
-    if keep.isEmpty then prune(threadId, policy) else Right(())
+  def pruneKeeping(
+    @scala.annotation.unused threadId: ThreadId,
+    @scala.annotation.unused policy: RetentionPolicy,
+    @scala.annotation.unused keep: Set[RunId],
+    @scala.annotation.unused token: FencingToken
+  ): Result[Unit] = Right(())
 
   /**
    * Every effect record the thread holds, in key order (#3242): what a key rotation's rewrap re-seals, which
@@ -893,8 +903,13 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
   override def pruneKeeping(
     threadId: ThreadId,
     policy: RetentionPolicy,
-    keep: Set[RunId]
-  ): Result[Unit] = withLock(lock)(pruned(threadId, policy, keep))
+    keep: Set[RunId],
+    token: FencingToken
+  ): Result[Unit] = withLock(lock) {
+    threads.get(threadId.value) match
+      case Some(current) if !current.claim.exists(_.token == token.value) => Left(stale(threadId, current, token))
+      case _                                                              => pruned(threadId, policy, keep)
+  }
 
   /** [[prune]], also keeping the newest checkpoint each of `protectedRuns` committed; under `lock`. */
   private def pruned(threadId: ThreadId, policy: RetentionPolicy, protectedRuns: Set[RunId]): Result[Unit] =
