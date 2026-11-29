@@ -29,11 +29,31 @@ import scala.util.{ Failure, Success, Try, Using }
 private[loader] object PinnedHttpClient {
 
   /** A response: the status, the reason phrase, headers by lower-case name (first value wins) and the body (empty unless `2xx`). */
-  final case class Response(status: Int, reason: String, headers: Map[String, String], body: String, url: String) {
+  final case class Response(
+    status: Int,
+    reason: String,
+    headers: Map[String, String],
+    body: String,
+    url: String,
+    bodyBytes: Array[Byte] = Array.emptyByteArray
+  ) {
     def header(name: String): Option[String] = headers.get(name.toLowerCase(Locale.ROOT))
   }
 
   val DefaultMaxRedirects: Int = 5
+
+  /** The largest body read by default: 20 MiB. A larger one fails the request before it is read whole (#3012). */
+  val DefaultMaxResponseBytes: Long = 20L * 1024 * 1024
+
+  /** The most header lines one response may have (#3012). */
+  private val MaxHeaderLines: Int = 256
+
+  /**
+   * How long a whole request may take, from the connection to the last byte of the body, by default: four times the
+   * per-read `timeout`, so a server sending a byte just inside each read timeout cannot hold the loader forever
+   * (#3012).
+   */
+  def defaultDeadline(timeout: FiniteDuration): FiniteDuration = timeout * 4
 
   /**
    * `GET url`, following up to `maxRedirects` redirects, each checked by `policy` before it is requested.
@@ -45,8 +65,12 @@ private[loader] object PinnedHttpClient {
     headers: Seq[(String, String)],
     timeout: FiniteDuration,
     policy: UrlPolicy,
-    maxRedirects: Int = DefaultMaxRedirects
+    maxRedirects: Int = DefaultMaxRedirects,
+    maxResponseBytes: Long = DefaultMaxResponseBytes,
+    acceptContentType: String => Boolean = _ => true
   ): Either[NetworkError, Response] = {
+    // one deadline for the whole chain of redirects, not one per hop
+    val deadline = System.nanoTime() + defaultDeadline(timeout).toNanos
 
     val hasCredentials = headers.exists { case (k, _) => isCredentialHeader(k) }
 
@@ -64,7 +88,7 @@ private[loader] object PinnedHttpClient {
         case Left(err) =>
           Left(NetworkError(s"Redirect blocked by SSRF protection: ${err.message}", None, "ssrf-protection"))
         case Right(addresses) =>
-          request(current, addresses, hopHeaders, timeout) match {
+          request(current, addresses, hopHeaders, timeout, deadline, maxResponseBytes, acceptContentType) match {
             case Left(err) => Left(err)
             case Right(resp) if resp.status >= 300 && resp.status < 400 =>
               resp.header("Location") match {
@@ -134,7 +158,10 @@ private[loader] object PinnedHttpClient {
     uri: URI,
     addresses: Seq[InetAddress],
     headers: Seq[(String, String)],
-    timeout: FiniteDuration
+    timeout: FiniteDuration,
+    deadline: Long,
+    maxBytes: Long,
+    acceptContentType: String => Boolean
   ): Either[NetworkError, Response] = {
     val scheme = uri.getScheme.toLowerCase(Locale.ROOT)
     val host   = uri.getHost.stripPrefix("[").stripSuffix("]")
@@ -146,7 +173,7 @@ private[loader] object PinnedHttpClient {
       socket <- connect(addresses, port, millis)
       resp <- Using(socket) { plain =>
         val s = if (scheme == "https") startTls(plain, host, port) else plain
-        exchange(s, requestBytes(uri, host, port, scheme, headers), uri.toString)
+        exchange(s, requestBytes(uri, host, port, scheme, headers), uri.toString, deadline, maxBytes, acceptContentType)
       }.flatten.toEither.left.map(e => http(Option(e.getMessage).getOrElse(e.toString), Some(e)))
     } yield resp
   }
@@ -221,26 +248,70 @@ private[loader] object PinnedHttpClient {
     lines.mkString("", "\r\n", "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1)
   }
 
-  private def exchange(socket: Socket, request: Array[Byte], url: String): Try[Response] = Try {
+  private def exchange(
+    socket: Socket,
+    request: Array[Byte],
+    url: String,
+    deadline: Long,
+    maxBytes: Long,
+    acceptContentType: String => Boolean
+  ): Try[Response] = Try {
     val out = socket.getOutputStream
     out.write(request)
     out.flush()
-    readResponse(new BufferedInputStream(socket.getInputStream), url)
+    val in = new BoundedInputStream(new BufferedInputStream(socket.getInputStream), deadline, maxBytes)
+    readResponse(in, url, maxBytes, acceptContentType)
   }
 
-  private def readResponse(in: InputStream, url: String): Response = {
+  private def readResponse(
+    in: InputStream,
+    url: String,
+    maxBytes: Long,
+    acceptContentType: String => Boolean
+  ): Response = {
     val (status, reason, headers) = readHead(in)
+    val contentType               = headers.getOrElse("content-type", "")
     val bodyBytes =
       // Only a 2xx body is used (a redirect is followed, an error status refused): any other closes the connection
-      // after its headers, so a slow or endless body cannot stall the caller
-      if (status < 200 || status >= 300) Array.emptyByteArray
+      // after its headers, so a slow or endless body cannot stall the caller. A Content-Type the caller does not take
+      // is not read either, nor a declared length over `maxBytes` (#3012).
+      if (status < 200 || status >= 300 || !acceptContentType(contentType)) Array.emptyByteArray
       else if (headers.get("transfer-encoding").exists(_.toLowerCase(Locale.ROOT).contains("chunked"))) readChunked(in)
       else
         headers.get("content-length").flatMap(_.trim.toLongOption) match {
+          case Some(n) if n > maxBytes =>
+            throw new java.io.IOException(s"Response body too large: $n bytes, the limit is $maxBytes")
           case Some(n) => readExactly(in, n)
           case None    => in.readAllBytes()
         }
-    Response(status, reason, headers, new String(bodyBytes, StandardCharsets.UTF_8), url)
+    Response(status, reason, headers, TextDecoding.decode(bodyBytes, contentType), url, bodyBytes)
+  }
+
+  /**
+   * Reads from `in`, failing once more than `maxBytes` have been read or `deadline` (a `System.nanoTime` value) has
+   * passed (#3012): the per-read socket timeout alone let a slow server, or an endless body, hold the caller.
+   */
+  final private class BoundedInputStream(in: InputStream, deadline: Long, maxBytes: Long) extends InputStream {
+    private var count = 0L
+    private def check(read: Int): Int = {
+      if (System.nanoTime() > deadline) throw new java.net.SocketTimeoutException("The response took too long")
+      if (read > 0) count += read
+      // the head counts too: headers and body together stay within the limit, plus room for the head itself
+      if (count > maxBytes + MaxLineLength * 4L)
+        throw new java.io.IOException(s"Response too large: more than $maxBytes bytes")
+      read
+    }
+    override def read(): Int = {
+      val b = in.read()
+      check(if (b >= 0) 1 else 0)
+      b
+    }
+    override def read(b: Array[Byte], off: Int, len: Int): Int = {
+      val n = in.read(b, off, len)
+      check(math.max(0, n))
+      n
+    }
+    override def close(): Unit = in.close()
   }
 
   /** The status line and headers, skipping any interim `1xx` response. */
@@ -255,6 +326,11 @@ private[loader] object PinnedHttpClient {
     val headers = Iterator
       .continually(readLine(in))
       .takeWhile(_.nonEmpty)
+      .zipWithIndex
+      .map { (line, i) =>
+        if (i >= MaxHeaderLines) throw new java.io.IOException(s"More than $MaxHeaderLines header lines")
+        line
+      }
       .flatMap { line =>
         line.indexOf(':') match {
           case -1 => None

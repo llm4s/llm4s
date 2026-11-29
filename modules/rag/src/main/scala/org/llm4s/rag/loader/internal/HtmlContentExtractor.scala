@@ -38,10 +38,13 @@ object HtmlContentExtractor {
     "style",
     "noscript",
     "nav",
-    "header",
     "footer",
     "aside",
-    "form",
+    // a form's controls, not the form: some pages put their whole body inside one (#3013)
+    "input",
+    "select",
+    "button",
+    "textarea",
     "iframe",
     "svg",
     "canvas",
@@ -79,6 +82,12 @@ object HtmlContentExtractor {
 
     // Remove non-content elements
     elementsToRemove.foreach(selector => Try(doc.select(selector).remove()).fold(_ => (), _ => ()))
+    // a page's own header, never an article's: an <article><header> holds the article's title (#3013)
+    doc
+      .select("header")
+      .asScala
+      .filterNot(h => h.parents().asScala.exists(p => p.tagName == "article" || p.tagName == "main"))
+      .foreach(_.remove())
 
     // Extract clean text content
     val content = extractContent(doc)
@@ -154,16 +163,24 @@ object HtmlContentExtractor {
     // Try to find main content area
     val mainContent = findMainContent(doc)
 
-    // Get text, preserving some structure
+    // Get text, preserving its structure
     val text = Option(mainContent).map(formatElement).getOrElse(formatElement(doc.body()))
 
-    // Clean up whitespace
-    text
-      .replaceAll("\\s+", " ")      // Collapse whitespace
-      .replaceAll(" ?\n ?", "\n")   // Clean around newlines
-      .replaceAll("\n{3,}", "\n\n") // Max 2 consecutive newlines
-      .trim
+    // Only spaces and tabs are collapsed, within a line: the newlines the formatter wrote are the structure the
+    // chunkers split on (#3013). `<pre>` text is marked off and kept as it is.
+    val (kept, out) = (scala.collection.mutable.ArrayBuffer.empty[String], new StringBuilder)
+    var inPre       = false
+    text.split("\n", -1).foreach { line =>
+      if (line == PreMark) inPre = !inPre
+      else if (inPre) kept += line
+      else kept += line.replaceAll("[ \t\u00a0]+", " ").trim
+    }
+    out.append(kept.mkString("\n"))
+    out.toString.replaceAll("\n{3,}", "\n\n").trim
   }
+
+  /** Marks the lines of a `<pre>` block, which [[extractContent]] leaves as they are. */
+  private val PreMark = "\u0000pre\u0000"
 
   /**
    * Find the main content area of a page.
@@ -189,85 +206,90 @@ object HtmlContentExtractor {
       .orNull
   }
 
+  private val BlockTags = Set(
+    "p",
+    "div",
+    "section",
+    "article",
+    "main",
+    "header",
+    "form",
+    "fieldset",
+    "figure",
+    "figcaption",
+    "details",
+    "summary",
+    "dl",
+    "dt",
+    "dd",
+    "address",
+    "center"
+  )
+
   /**
-   * Format an element's content with some structure preservation.
+   * An element's text with its structure (#3013): a heading, paragraph, list item and table row on lines of their
+   * own, blocks separated by a blank line, `<pre>` kept whole, and every container formatted recursively, not only
+   * the main element's direct children.
    */
   private def formatElement(element: Element): String = {
     if (element == null) return ""
-
     val sb = new StringBuilder
+    format(element, sb)
+    sb.toString
+  }
 
+  private def format(element: Element, sb: StringBuilder): Unit =
     element.childNodes().asScala.foreach {
       case textNode: TextNode =>
-        val text = textNode.text().trim
-        if (text.nonEmpty) {
-          sb.append(text)
-          sb.append(" ")
-        }
+        val text = textNode.text()
+        if (text.trim.nonEmpty) sb.append(text)
 
       case child: Element =>
-        val tagName = child.tagName().toLowerCase
-
-        tagName match {
+        child.tagName().toLowerCase match {
           case "h1" | "h2" | "h3" | "h4" | "h5" | "h6" =>
-            sb.append("\n\n")
-            sb.append(child.text())
-            sb.append("\n\n")
-
-          case "p" | "div" | "section" =>
-            val text = child.text().trim
-            if (text.nonEmpty) {
-              sb.append(text)
-              sb.append("\n\n")
-            }
+            sb.append("\n\n").append(child.text().trim).append("\n\n")
 
           case "ul" | "ol" =>
-            child.select("li").asScala.foreach { li =>
-              sb.append("• ")
-              sb.append(li.text())
-              sb.append("\n")
+            sb.append("\n")
+            child.children().asScala.filter(_.tagName == "li").foreach { li =>
+              val item = new StringBuilder
+              format(li, item)
+              sb.append("• ").append(item.toString.trim.replaceAll("\n+", " ")).append("\n")
             }
             sb.append("\n")
 
           case "br" =>
             sb.append("\n")
 
-          case "pre" | "code" =>
-            sb.append("\n```\n")
-            sb.append(child.text())
-            sb.append("\n```\n")
+          case "pre" =>
+            sb.append("\n").append(PreMark).append("\n```\n")
+            sb.append(child.wholeText().stripTrailing())
+            sb.append("\n```\n").append(PreMark).append("\n")
 
           case "blockquote" =>
-            sb.append("\n> ")
-            sb.append(child.text().replaceAll("\n", "\n> "))
+            val quoted = new StringBuilder
+            format(child, quoted)
             sb.append("\n\n")
+            quoted.toString.trim.split("\n").foreach(line => sb.append("> ").append(line).append("\n"))
+            sb.append("\n")
 
           case "table" =>
-            // Simple table representation
+            sb.append("\n\n")
             child.select("tr").asScala.foreach { tr =>
-              val cells = tr.select("td, th").asScala.map(_.text())
-              sb.append(cells.mkString(" | "))
-              sb.append("\n")
+              sb.append(tr.select("td, th").asScala.map(_.text().trim).mkString(" | ")).append("\n")
             }
             sb.append("\n")
 
+          case tag if BlockTags.contains(tag) =>
+            sb.append("\n\n")
+            format(child, sb)
+            sb.append("\n\n")
+
           case _ =>
-            // For other elements, just get text
-            val text = child.text().trim
-            if (text.nonEmpty) {
-              sb.append(text)
-              sb.append(" ")
-            }
+            // inline: its text in the flow of the line
+            format(child, sb)
         }
 
       case _ => // Ignore other node types
     }
-
-    // If no children, just get the text
-    if (sb.isEmpty) {
-      sb.append(element.text())
-    }
-
-    sb.toString()
-  }
 }
