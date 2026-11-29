@@ -197,9 +197,18 @@ private[llm4s] object ProgramResolver {
     }
   }
 
-  /** The file names `program` may have: on Windows `<name>.exe` then `<name>.com`, elsewhere `<name>`. */
+  /**
+   * The file names `program` may have: on Windows a name that already ends in `.exe` or `.com` (in any case) is that
+   * file exactly, never another one beside it (`tool.com` is never `tool.exe`), and a bare one is `<name>.exe` then
+   * `<name>.com`; elsewhere `<name>`.
+   */
   private def fileNames(program: String, windows: Boolean): Seq[String] =
-    if (windows) Seq(program + ".exe", program + ".com") else Seq(program)
+    if (!windows) Seq(program)
+    else {
+      val lower = program.toLowerCase(java.util.Locale.ROOT)
+      if (Seq(".exe", ".com").exists(ext => lower.length > ext.length && lower.endsWith(ext))) Seq(program)
+      else Seq(program + ".exe", program + ".com")
+    }
 
   /**
    * Each path as written (absolute, normalized) and as its real path: where it does not exist, its nearest existing

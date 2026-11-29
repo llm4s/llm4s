@@ -146,7 +146,7 @@ object ShellTool {
       tokens.headOption match {
         case None =>
           Left("Command cannot be empty")
-        case Some(baseCommand) if !config.isCommandAllowed(baseCommand) =>
+        case Some(baseCommand) if !allowed(config, baseCommand, OnWindows) =>
           Left(s"Command '$baseCommand' is not allowed. Allowed: ${config.allowedCommands.mkString(", ")}")
         case Some(baseCommand) =>
           refusal(baseCommand.trim, tokens.drop(1), config, _ => (), OnWindows, WindowsBestFit.hostAnsiCodePage) match {
@@ -158,6 +158,14 @@ object ShellTool {
           }
       }
     }
+
+  /**
+   * Whether the allowlist names `command` as given: exactly, or on Windows, where file names are not case-sensitive,
+   * without regard to case. The suffix is part of the name (`tool.com` is not `tool`), so what runs is what was allowed.
+   */
+  private def allowed(config: ShellConfig, command: String, windows: Boolean): Boolean =
+    config.isCommandAllowed(command) ||
+      (windows && config.allowedCommands.exists(_.equalsIgnoreCase(command.trim)))
 
   /** Commands whose arguments are not file names, so the path policy does not look at them. */
   private val NoFileArguments = Set("echo", "pwd", "date", "whoami", "which")
@@ -273,9 +281,9 @@ object ShellTool {
   ): (Option[String], PathCheckCost) = {
     var cost = PathCheckCost(0, 0, 0)
     val verdict = CommandTokenizer.tokenize(command, backslashEscapes = !windows) match {
-      case Left(reason)                                           => Some(reason)
-      case Right(tokens) if tokens.isEmpty                        => Some("Command cannot be empty")
-      case Right(tokens) if !config.isCommandAllowed(tokens.head) => Some(s"Command '${tokens.head}' is not allowed")
+      case Left(reason)                                            => Some(reason)
+      case Right(tokens) if tokens.isEmpty                         => Some("Command cannot be empty")
+      case Right(tokens) if !allowed(config, tokens.head, windows) => Some(s"Command '${tokens.head}' is not allowed")
       case Right(tokens) =>
         refusal(tokens.head.trim, tokens.drop(1), config, spent => cost = spent, windows, ansiCodePage)
     }
@@ -616,7 +624,8 @@ object ShellTool {
     if (name.exists(c => c == '/' || c == '\\')) Right(name)
     else {
       val search = ProgramSearchLoader.host()
-      val key    = if (search.windows) programName(name) else name
+      // as given: a suffix the caller wrote (`tool.com`) is the file to run, never one beside it (`tool.exe`)
+      val key = name
       ProgramResolver
         .resolve(key, search, untrustedRoots(config), ownerName = "the shell tool")
         .left

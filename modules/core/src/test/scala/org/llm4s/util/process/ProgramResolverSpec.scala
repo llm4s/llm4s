@@ -56,6 +56,16 @@ class ProgramResolverSpec extends AnyFlatSpec with Matchers with EitherValues {
     ProgramResolver.resolve("only", search(Seq(path), windows = true), Nil).value shouldBe com
   }
 
+  it should "run exactly the suffix it was given on Windows, never another file beside it" in {
+    val path = dir()
+    program(path, "tool.exe")
+    val search = ProgramSearch(windows = true, Nil, Some(path.toString), None, None)
+    ProgramResolver.resolve("tool.com", search, Nil).isLeft shouldBe true
+    val com = program(path, "tool.com")
+    ProgramResolver.resolve("tool.com", search, Nil).value shouldBe com
+    ProgramResolver.resolve("tool", search, Nil).value shouldBe path.resolve("tool.exe")
+  }
+
   it should "report a program found nowhere as not found" in {
     ProgramResolver.resolve("no-such-program", search(Seq(dir())), Nil).left.value.code shouldBe
       ProgramResolver.ExecutableNotFound
