@@ -41,7 +41,10 @@ private[shell] object ShellProcess {
 
   /** The null device, `NUL` on Windows and `/dev/null` elsewhere. */
   private val NullDevice: File =
-    new File(if (System.getProperty("os.name", "").toLowerCase.startsWith("windows")) "NUL" else "/dev/null")
+    new File(
+      if (System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows")) "NUL"
+      else "/dev/null"
+    )
 
   /** Starts `builder` with stdin from the null device and runs it to completion, timeout or interrupt. */
   def run(builder: ProcessBuilder, timeout: FiniteDuration, maxOutputSize: Int): Outcome =

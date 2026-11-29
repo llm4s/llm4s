@@ -84,16 +84,11 @@ case class DuckDuckGoSearchConfig(
  * // Load configuration at the application edge
  * val toolConfigResult = ToolsConfigLoader.loadDuckDuckGoSearchTool()
  *
- * toolConfigResult match {
- *   case Right(toolConfig) =>
- *     // Create the tool with loaded configuration
- *     val searchTool = DuckDuckGoSearchTool.create(toolConfig)
- *     val tools = ToolRegistry.of(Seq(searchTool))
- *     agent.run("What is Scala programming language?", tools)
- *
- *   case Left(error) =>
- *     println(s"Failed to load DuckDuckGo config: $$error")
- * }
+ * for {
+ *   toolConfig <- toolConfigResult
+ *   searchTool <- DuckDuckGoSearchTool.create(toolConfig)
+ *   registry   <- org.llm4s.toolapi.ToolRegistry.of(Seq(searchTool))
+ * } yield registry
  * }}}
  *
  * For testing, you can create a config directly:

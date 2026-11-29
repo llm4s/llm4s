@@ -93,15 +93,12 @@ object ShellResult {
  * import org.llm4s.toolapi.builtin.shell._
  *
  * // Read-only shell (safe commands)
- * val readOnlyShell = ShellTool.create(ShellConfig.readOnly())
+ * val readOnlyShell = ShellTool.createSafe(ShellConfig.readOnly())
  *
  * // Development shell (common dev tools)
- * val devShell = ShellTool.create(ShellConfig.development(
- *   workingDirectory = Some("/home/user/project")
- * ))
+ * val devShell = ShellTool.createSafe(ShellConfig.development(workingDirectory = Some("/home/user/project")))
  *
- * val tools = ToolRegistry.of(Seq(devShell))
- * agent.run("List files in the current directory", tools)
+ * val tools = devShell.flatMap(shell => org.llm4s.toolapi.ToolRegistry.of(Seq(shell)))
  * }}}}
  */
 object ShellTool {

@@ -11,13 +11,22 @@ import scala.util.Try
 
 /**
  * Result from date/time operations.
+ *
+ * @param timezone the zone the time is given in, as `ZoneId` names it (`Europe/Berlin` for `europe/berlin`)
+ * @param timestamp the instant in milliseconds since the Unix epoch (see `epochSeconds` for seconds)
+ * @param iso8601 the time with its offset and, in brackets, its zone (`2026-11-26T10:00:00+01:00[Europe/Berlin]`),
+ *                as `DateTimeFormatter.ISO_ZONED_DATE_TIME` writes it; an RFC 3339 parser refuses the bracket
+ * @param rfc3339 the time with its offset only (`2026-11-26T10:00:00+01:00`), which RFC 3339 parsers read (#3065)
+ * @param epochSeconds the instant in whole seconds since the Unix epoch, a Unix timestamp (#3065)
  */
 case class DateTimeResult(
   datetime: String,
   timezone: String,
   timestamp: Long,
   iso8601: String,
-  components: DateTimeComponents
+  components: DateTimeComponents,
+  rfc3339: String = "",
+  epochSeconds: Long = 0L
 )
 
 case class DateTimeComponents(
@@ -41,15 +50,17 @@ object DateTimeResult {
  * Features:
  * - Current date/time in any timezone
  * - Multiple output formats (ISO, human-readable)
- * - Timestamp conversion
  * - Date component extraction
  *
  * @example
  * {{{
+ * import org.llm4s.toolapi.ToolRegistry
  * import org.llm4s.toolapi.builtin.core.DateTimeTool
  *
- * val tools = ToolRegistry.of(Seq(DateTimeTool.tool))
- * agent.run("What is the current time in Tokyo?", tools)
+ * for {
+ *   dateTime <- DateTimeTool.toolSafe
+ *   registry <- ToolRegistry.of(Seq(dateTime))
+ * } yield registry
  * }}}
  */
 object DateTimeTool {
@@ -117,20 +128,46 @@ object DateTimeTool {
     ToolBuilder[DateTimeResult](
       name = "get_current_datetime",
       description = "Get the current date and time, optionally in a specific timezone. " +
-        "Returns the datetime in ISO-8601 format, Unix timestamp, and broken down components.",
+        "Returns the datetime in ISO-8601 format (iso8601 with the zone in brackets, rfc3339 with the offset only), " +
+        "the instant as epochSeconds (a Unix timestamp) and timestamp (milliseconds), and broken down components.",
       schema = schema
     ).withHandler { extractor =>
       for {
         timezoneParam <- extractor.getOptionalString("timezone")
         formatParam   <- extractor.getOptionalString("format")
-        timezone = timezoneParam.getOrElse("UTC")
+        timezone = timezoneParam.map(_.trim).getOrElse("UTC")
         format <- parseFormat(formatParam.getOrElse("iso")).left.map(ToolHandlerError.failed)
-        zoneId <- Try(ZoneId.of(timezone)).toEither.left.map(e =>
-          ToolHandlerError.failed(s"Invalid timezone '$timezone': ${e.getMessage}")
-        )
-      } yield describe(ZonedDateTime.ofInstant(clock.instant(), zoneId), timezone, format)
+        zoneId <- zoneOf(timezone).left.map { e =>
+          // the value as sent, so the model sees which one was refused
+          ToolHandlerError.failed(s"Invalid timezone '${timezoneParam.getOrElse(timezone)}': $e")
+        }
+      } yield describe(
+        ZonedDateTime.ofInstant(clock.instant(), zoneId),
+        // the zone's own spelling of a name given in another case, otherwise the name as given
+        if (zoneId.getId.equalsIgnoreCase(timezone)) zoneId.getId else timezone,
+        format
+      )
     }.build()
       .map(org.llm4s.toolapi.builtin.BuiltinToolHints.register(_, org.llm4s.toolapi.builtin.BuiltinToolHints.Pure))
+
+  /**
+   * The zone `name` names, trimmed and without regard to case (#3065): `europe/berlin` is `Europe/Berlin`, as a
+   * region id is unique whatever its case. An offset (`+01:00`, `UTC+1`) is read as `ZoneId.of` reads it.
+   */
+  private def zoneOf(name: String): Either[String, ZoneId] =
+    Try(ZoneId.of(name)).toEither.left.flatMap { e =>
+      RegionIds
+        .get(name.toLowerCase(Locale.ROOT))
+        .flatMap(id => Try(ZoneId.of(id)).toOption)
+        .toRight(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
+    }
+
+  private lazy val RegionIds: Map[String, String] =
+    scala.jdk.CollectionConverters
+      .SetHasAsScala(ZoneId.getAvailableZoneIds)
+      .asScala
+      .map(id => id.toLowerCase(Locale.ROOT) -> id)
+      .toMap ++ Map("utc" -> "UTC", "gmt" -> "GMT", "z" -> "Z")
 
   private def describe(now: ZonedDateTime, timezone: String, format: Format): DateTimeResult = {
     val iso = now.format(DateTimeFormatter.ISO_ZONED_DATE_TIME)
@@ -150,7 +187,9 @@ object DateTimeTool {
         minute = now.getMinute,
         second = now.getSecond,
         dayOfWeek = now.getDayOfWeek.toString
-      )
+      ),
+      rfc3339 = now.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+      epochSeconds = now.toInstant.getEpochSecond
     )
   }
 

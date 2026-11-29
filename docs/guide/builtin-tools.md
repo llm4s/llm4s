@@ -119,13 +119,13 @@ a call without it comes back as a `Left` naming it. The others have defaults.
 
 | Tool | Bundle | Parameters | What it returns |
 |------|--------|------------|-----------------|
-| `get_current_datetime` | core | `timezone` (default UTC), `format` (`iso` or `human`: English text; anything else is an error) | `datetime`, `timezone`, `timestamp`, `iso8601`, `components` |
-| `calculator` | core | **`operation`** (`add`, `subtract`, `multiply`, `divide`, `power`, `sqrt`, `percentage`, `abs`, `min`, `max`, `modulo`), **`a`**, `b` (needed by the two-operand operations) | `expression`, `result`, `formatted` |
+| `get_current_datetime` | core | `timezone` (default UTC; any case, so `europe/berlin` is `Europe/Berlin`), `format` (`iso` or `human`: English text; anything else is an error) | `datetime`, `timezone`, `timestamp` (milliseconds), `epochSeconds`, `iso8601` (with the zone in brackets), `rfc3339` (offset only), `components` |
+| `calculator` | core | **`operation`** (`add`, `subtract`, `multiply`, `divide`, `power`, `sqrt`, `percentage`, `abs`, `min`, `max`, `modulo`: the remainder, with the sign of `a`), **`a`**, `b` (needed by the two-operand operations) | `expression`, `result`, `formatted` (written out in full, never rounded) |
 | `generate_uuid` | core | `count` (1 to 10, default 1), `format` (`standard` or `compact`) | `uuids`: each with `uuid`, `version`, `variant` |
-| `json_tool` | core | **`operation`** (`parse`, `format`, `query`, `validate`), **`json`**, `path` (for `query`) | `success`, `result`, `formatted` |
+| `json_tool` | core | **`operation`** (`parse`, `format`, `query`, `validate`), **`json`**, `path` (for `query`: `a.b[0]`, `["a.b"]` for a key holding `.` or brackets, a leading `$` for the document) | `success`, `result`, `formatted` (numbers exactly as written) |
 | `http_request` | http | **`url`**, `method`, `headers`, `body`, `content_type` | `statusCode`, `headers`, `body`, `contentType`, `truncated`, and more |
-| `read_file` | files | **`path`**, `max_lines`, `offset`, `encoding` | `path`, `content`, `size`, `lines`, `truncated`, `nextOffset` |
-| `list_directory` | files | **`path`**, `max_entries` (at most 100), `include_hidden` | `entries`, `totalFiles`, `totalDirectories`, `truncated` |
+| `read_file` | files | **`path`**, `start_line`, `max_lines`, `offset`, `encoding` | `path`, `content`, `size`, `lines`, `truncated`, `nextOffset` |
+| `list_directory` | files | **`path`**, `max_entries` (1 to 100), `include_hidden` | `entries`, `totalFiles` and `totalDirectories` (of the entries returned), `truncated` |
 | `file_info` | files | **`path`** | `exists`, `size`, `sizeHuman`, timestamps, permissions, `isSymlink`, `extension` |
 | `write_file` | development | **`path`**, **`content`**, `append`, `encoding` | `path`, `bytesWritten`, `created`, `appended` |
 | `shell_command` | development | **`command`** | `exitCode`, `stdout`, `stderr`, `truncated`, `timedOut` |
@@ -211,7 +211,8 @@ keeps `ToolHints.default`.
 | Setting | `FileConfig` (read tools) | `WriteConfig` (`write_file`) |
 |---------|---------------------------|------------------------------|
 | `allowedPaths` | `None`: any path outside `blockedPaths` | **required**: no default |
-| `blockedPaths` | `FileConfig.DefaultBlockedPaths`: the platform's system and credential locations (wins over `allowedPaths`; see below) | not a setting |
+| `blockedPaths` | `FileConfig.DefaultBlockedPaths`: the platform's system and credential locations (wins over `allowedPaths`; see below) | `WriteConfig.DefaultBlockedPaths`: the same, without the entries that hold `java.io.tmpdir` (`/var` and `/private/var` on macOS) |
+| `blockedNames` | `.env`, `.envrc` | `.git`: no write into a repository's `.git` directory or over a worktree's `.git` file |
 | `maxFileSize` | 1 MB | 10 MB |
 | `followSymlinks` | `false` | not a setting |
 | `allowOverwrite` | not a setting | `false` |
@@ -226,6 +227,13 @@ val tools = BuiltinTools.customSafe(
   writeConfig = Some(WriteConfig(allowedPaths = Seq("/srv/agent-data/out")))
 )
 ```
+
+`write_file` refuses a path under `blockedPaths` or with a component in `blockedNames`, as the read tools do, so with
+`developmentSafe(workingDirectory = Some(home))` it cannot write `~/.ssh/authorized_keys`, `~/.npmrc` or a repository's
+`.git/hooks/pre-commit`. A path the agent may read but not change goes in `WriteConfig.blockedPaths`. An allowed
+directory must exist: `write_file` creates missing parent directories one at a time below an existing directory
+inside it, removes them again when the write fails, and never creates the allowed directory itself or its ancestors.
+It refuses a target that exists and is not a regular file (a directory, a FIFO, a device).
 
 `write_file` replaces an existing file atomically: it writes a temporary file beside it and renames that over the
 original, so a failed or interrupted write leaves the original whole. The replacement keeps the original's owner,
@@ -285,8 +293,19 @@ in `FileConfig(blockedPaths = FileConfig.DefaultBlockedPaths :+ "D:\\Windows")`.
 sensitive file, so it is defence in depth: set `allowedPaths` to the directories the agent needs.
 
 `developmentSafe(workingDirectory, fileAllowedPaths)` reads only inside `workingDirectory` when you give one, and
-anywhere outside the blocklist when you do not. It writes inside `fileAllowedPaths` (default `/tmp`) and the working
-directory, and it **does** allow overwriting.
+anywhere outside the blocklist when you do not. It writes inside `fileAllowedPaths` and the working directory, and it
+**does** allow overwriting. The default `fileAllowedPaths` is `BuiltinTools.DevelopmentScratchDirectory`, a new
+directory in `java.io.tmpdir` that only the user running the JVM can open, made once per JVM, rather than the shared
+`/tmp`.
+
+`read_file` reads at most `maxFileSize` bytes of a file, however large it reported itself when it was opened, from the
+file it checked (a link swapped in for it is not followed). With `start_line` (1-based) or `max_lines` it reads those
+lines one at a time, so a page of a file larger than `maxFileSize` can be read; the page holds at most `maxFileSize`
+characters. `max_lines` and `start_line` below 1 are refused. `list_directory` leaves out a child the policy refuses
+(a blocked `.ssh` in a listed home directory is not described), reads the directory once, keeping only the first
+`max_entries` names, and skips an entry removed while it is listed. `file_info` describes the location it checked:
+with `followSymlinks = false` a link is described as itself (no permissions of its own), and `isSymlink` is right
+either way.
 
 The default blocklist includes `/var`, which on macOS is where the system temporary directory lives
 (`/var/folders/...`): a file there is refused even if you put its directory in `allowedPaths`.

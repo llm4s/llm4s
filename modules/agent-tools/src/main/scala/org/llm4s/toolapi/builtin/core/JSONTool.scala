@@ -5,6 +5,8 @@ import org.llm4s.types.Result
 import org.llm4s.util.BoundedJson
 import upickle.default._
 
+import upickle.core.BufferedValue
+
 import scala.annotation.tailrec
 import scala.util.Try
 
@@ -31,6 +33,12 @@ object JSONResult {
  * - query: Extract value using path (e.g., "data.users[0].name")
  * - validate: Check if string is valid JSON
  *
+ * Numbers keep their spelling in `formatted` (#3065): `9007199254740993` stays `9007199254740993` and `1.0` stays
+ * `1.0`. `result` is a `ujson.Value`, which holds a number as a `Double`, so a number there is the nearest `Double`.
+ * A key holding `.`, `[` or `]` is written in brackets and quotes, `["a.b"]` or `['a.b']` (a `\` escapes the quote
+ * or itself), and a leading `$` is the document itself, as in JSONPath (`$.a` is the key `a`; a key named `$` is
+ * `["$"]`).
+ *
  * Limits and errors: a document nested more than 512 levels deep (arrays and objects counted together) is
  * refused by every operation with an error instead of being read or written, because pretty-printing recurses
  * once per level. A query path must be read completely: an empty segment (`a..b`, `a.`), an index that is not a
@@ -39,10 +47,13 @@ object JSONResult {
  *
  * @example
  * {{{
+ * import org.llm4s.toolapi.ToolRegistry
  * import org.llm4s.toolapi.builtin.core.JSONTool
  *
- * val tools = ToolRegistry.of(Seq(JSONTool.tool))
- * agent.run("Parse this JSON and extract the user's email", tools)
+ * for {
+ *   json     <- JSONTool.toolSafe
+ *   registry <- ToolRegistry.of(Seq(json))
+ * } yield registry
  * }}}
  */
 object JSONTool {
@@ -68,7 +79,7 @@ object JSONTool {
         "path",
         Schema.string(
           "JSON path for query operation (e.g., 'data.users[0].name'). " +
-            "Use dot notation for objects, brackets for arrays."
+            "Use dot notation for objects, brackets for arrays, and [\"a.b\"] for a key holding '.', '[' or ']'."
         )
       )
     )
@@ -100,32 +111,10 @@ object JSONTool {
     jsonStr: String,
     pathOpt: Option[String]
   ): Either[String, JSONResult] =
-    operation.toLowerCase match {
-      case "parse" =>
+    operation.toLowerCase(java.util.Locale.ROOT) match {
+      case "parse" | "format" =>
         withinDepthLimit(jsonStr).flatMap { _ =>
-          Try(ujson.read(jsonStr)).toEither.left
-            .map(e => s"Invalid JSON: ${e.getMessage}")
-            .map { parsed =>
-              JSONResult(
-                success = true,
-                result = parsed,
-                formatted = ujson.write(parsed, indent = 2)
-              )
-            }
-        }
-
-      case "format" =>
-        withinDepthLimit(jsonStr).flatMap { _ =>
-          Try(ujson.read(jsonStr)).toEither.left
-            .map(e => s"Invalid JSON: ${e.getMessage}")
-            .map { parsed =>
-              val formatted = ujson.write(parsed, indent = 2)
-              JSONResult(
-                success = true,
-                result = parsed,
-                formatted = formatted
-              )
-            }
+          read(jsonStr).map(parsed => JSONResult(success = true, result = toValue(parsed), formatted = render(parsed)))
         }
 
       case "query" =>
@@ -134,17 +123,16 @@ object JSONTool {
             Left("Query operation requires a 'path' parameter")
           case Some(path) =>
             for {
-              _     <- withinDepthLimit(jsonStr)
-              parts <- parsePathParts(path)
-              parsed <- Try(ujson.read(jsonStr)).toEither.left
-                .map(e => s"Invalid JSON: ${e.getMessage}")
-              value <- queryPath(parsed, parts)
+              _      <- withinDepthLimit(jsonStr)
+              parts  <- parsePathParts(path)
+              parsed <- read(jsonStr)
+              value  <- queryPath(parsed, parts)
             } yield JSONResult(
               success = true,
-              result = value,
+              result = toValue(value),
               formatted = value match {
-                case s: ujson.Str => s.value
-                case other        => ujson.write(other, indent = 2)
+                case s: BufferedValue.Str => s.value0.toString
+                case other                => render(other)
               }
             )
         }
@@ -182,20 +170,36 @@ object JSONTool {
     else Right(())
 
   /**
-   * Query a JSON value using path notation.
-   * Supports: object.field, array[0], nested paths like data.users[0].name
+   * The document as a tree that keeps each number as it is written (#3065): `ujson.Value` holds a number as a
+   * `Double`, so `9007199254740993` would become `...992` and `1.0` would become `1`.
    */
-  private def queryPath(json: ujson.Value, pathParts: Seq[PathPart]): Either[String, ujson.Value] =
-    pathParts.foldLeft[Either[String, ujson.Value]](Right(json)) { case (current, part) =>
-      current.flatMap { value =>
-        part match {
-          case ArrayIndex(idx) =>
-            Try(value.arr(idx)).toEither.left
-              .map(_ => s"Array index $idx out of bounds or not an array")
+  private def read(jsonStr: String): Either[String, BufferedValue] =
+    Try(ujson.transform(jsonStr, BufferedValue.Builder)).toEither.left.map(e => s"Invalid JSON: ${e.getMessage}")
 
-          case ObjectKey(key) =>
-            Try(value.obj(key)).toEither.left
-              .map(_ => s"Key '$key' not found or not an object")
+  /** The tree pretty-printed, each number exactly as the input wrote it. */
+  private def render(value: BufferedValue): String =
+    BufferedValue.transform(value, ujson.StringRenderer(indent = 2)).toString
+
+  /** The tree as a `ujson.Value`, for `result` (where a number is a `Double`; `formatted` keeps its digits). */
+  private def toValue(value: BufferedValue): ujson.Value = BufferedValue.transform(value, ujson.Value)
+
+  /**
+   * Query a JSON value using path notation.
+   * Supports: object.field, array[0], ["key.with.dots"], a leading `$`, nested paths like data.users[0].name
+   */
+  private def queryPath(json: BufferedValue, pathParts: Seq[PathPart]): Either[String, BufferedValue] =
+    pathParts.foldLeft[Either[String, BufferedValue]](Right(json)) { case (current, part) =>
+      current.flatMap { value =>
+        (part, value) match {
+          case (ArrayIndex(idx), BufferedValue.Arr(items, _)) =>
+            items.lift(idx).toRight(s"Array index $idx out of bounds or not an array")
+          case (ArrayIndex(idx), _) => Left(s"Array index $idx out of bounds or not an array")
+          case (ObjectKey(key), BufferedValue.Obj(fields, _, _)) =>
+            // the last occurrence of a repeated key, as ujson.Value keeps it
+            fields.reverseIterator
+              .collectFirst { case (BufferedValue.Str(k, _), v) if k.toString == key => v }
+              .toRight(s"Key '$key' not found or not an object")
+          case (ObjectKey(key), _) => Left(s"Key '$key' not found or not an object")
         }
       }
     }
@@ -204,8 +208,10 @@ object JSONTool {
   private case class ArrayIndex(index: Int) extends PathPart
   private case class ObjectKey(key: String) extends PathPart
 
-  private val ArrayPattern = """(?s)^\[(\d+)\](.*)""".r
-  private val KeyPattern   = """(?s)^\.?([^\.\[\]]+)(.*)""".r
+  private val ArrayPattern  = """(?s)^\[(\d+)\](.*)""".r
+  private val QuotedPattern = """(?s)^\.?\[(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')\](.*)""".r
+  private val KeyPattern    = """(?s)^\.?([^\.\[\]]+)(.*)""".r
+  private val EscapePattern = """\\(.)""".r
 
   /**
    * Read the whole path, or say where it stops making sense.
@@ -224,12 +230,25 @@ object JSONTool {
               case Some(i) => loop(rest, acc :+ ArrayIndex(i))
               case None    => Left(s"Array index $idx is too large")
             }
+          case QuotedPattern(doubleQuoted, singleQuoted, rest) =>
+            val raw = Option(doubleQuoted).getOrElse(singleQuoted)
+            loop(
+              rest,
+              acc :+ ObjectKey(
+                EscapePattern.replaceAllIn(raw, m => scala.util.matching.Regex.quoteReplacement(m.group(1)))
+              )
+            )
           case KeyPattern(key, rest) =>
             loop(rest, acc :+ ObjectKey(key))
           case _ =>
             Left(s"Invalid path: cannot read '$remaining' (use key.key[0] notation)")
         }
 
-    loop(path, Vector.empty)
+    // `$` is the document itself, as in JSONPath: `$.a` is the key `a`, and `$` alone the whole document
+    val withoutRoot =
+      if (path == "$") ""
+      else if (path.startsWith("$.") || path.startsWith("$[")) path.drop(1)
+      else path
+    loop(withoutRoot, Vector.empty)
   }
 }

@@ -249,8 +249,9 @@ class CalculatorToolEdgeCasesSpec extends AnyFlatSpec with Matchers {
     ok("multiply", 1e11, Some(1e11)).formatted shouldBe "10000000000000000000000"
   }
 
-  it should "render a value below the rounding precision as zero and negative zero as zero" in {
-    ok("add", 1e-7, Some(0.0)).formatted shouldBe "0"
+  it should "keep six significant digits of a value below the rounding precision, and render negative zero as zero (#3065)" in {
+    ok("add", 1e-7, Some(0.0)).formatted shouldBe "0.0000001"
+    ok("divide", 1.0, Some(3e7)).formatted shouldBe "0.0000000333333"
     ok("multiply", -1.0, Some(0.0)).formatted shouldBe "0"
   }
 

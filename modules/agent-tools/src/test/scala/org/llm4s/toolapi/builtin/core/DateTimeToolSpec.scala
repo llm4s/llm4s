@@ -91,7 +91,6 @@ class DateTimeToolSpec extends AnyFlatSpec with Matchers with OptionValues {
   private val invalidTimezones = Seq(
     "Invalid/Timezone",
     "Europe/Atlantis",
-    "utc", // zone ids are case-sensitive
     "EST", // the short ids (EST, PST, ...) are not accepted
     "",
     "   ",
@@ -105,7 +104,15 @@ class DateTimeToolSpec extends AnyFlatSpec with Matchers with OptionValues {
   "DateTimeTool" should "return exactly the documented JSON fields, typed as documented" in {
     val json = tool.execute(ujson.Obj("timezone" -> "Europe/Berlin")).fold(e => fail(s"Expected Right: $e"), identity)
 
-    json.obj.keySet shouldBe Set("datetime", "timezone", "timestamp", "iso8601", "components")
+    json.obj.keySet shouldBe Set(
+      "datetime",
+      "timezone",
+      "timestamp",
+      "iso8601",
+      "components",
+      "rfc3339",
+      "epochSeconds"
+    )
     json("timezone").str shouldBe "Europe/Berlin"
     json("datetime").str.nonEmpty shouldBe true
     json("iso8601").str.nonEmpty shouldBe true

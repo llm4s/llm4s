@@ -5,9 +5,16 @@ import org.llm4s.types.Result
 import upickle.default._
 
 /**
- * Weather tool implementation
+ * A demonstration weather tool for examples and tests: it calls no weather service and returns fixed values for
+ * any location (22.5 degrees Celsius or 72.5 Fahrenheit, "sunny"), and its description tells the model so (#3065).
  */
 object WeatherTool {
+
+  /** The tool's description: what it does, and that its answer is a fixed example, not a forecast. */
+  val Description: String =
+    "Retrieves current weather for the given location. A demonstration tool: it returns fixed example values " +
+      "for any location, not real weather."
+
   // Define result type
   case class WeatherResult(
     location: String,
@@ -59,7 +66,7 @@ object WeatherTool {
    */
   val toolSafe: Result[ToolFunction[WeatherResult]] = ToolBuilder[WeatherResult](
     "get_weather",
-    "Retrieves current weather for the given location.",
+    WeatherTool.Description,
     weatherParamsSchema
   ).withHandler(weatherHandler).build()
 
