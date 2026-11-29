@@ -74,6 +74,15 @@ class SQLiteKeywordTokenizerSpec extends AnyFlatSpec with Matchers with EitherVa
     Using.resource(SQLiteKeywordIndex(plain).value)(_.count().value shouldBe 0L)
   }
 
+  it should "check the tokenizer of the table a differently cased name opens" in withDir { dir =>
+    val path = dir.resolve("cased.db").toString
+    Using.resource(SQLiteKeywordIndex(path, "documents").value)(_.indexBatch(docs).value)
+    SQLiteKeywordIndex(path, "DOCUMENTS", Tokenizer.Trigram).left.value.message should include(
+      "unicode61 tokenizer, not trigram"
+    )
+    Using.resource(SQLiteKeywordIndex(path, "Documents").value)(_.count().value shouldBe 3L)
+  }
+
   it should "open an index made before the option, with no tokenize clause, as Unicode61" in withDir { dir =>
     val path = dir.resolve("legacy.db").toString
     Using.resource(DriverManager.getConnection(s"jdbc:sqlite:$path")) { conn =>

@@ -417,10 +417,12 @@ object SQLiteKeywordIndex {
   /** A `Left` when the FTS5 table of `tableName` exists with a tokenizer other than `tokenizer`. */
   private def checkTokenizer(connection: Connection, tableName: String, tokenizer: Tokenizer): Result[Unit] =
     Try {
-      Using.resource(connection.prepareStatement("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")) {
-        stmt =>
-          stmt.setString(1, s"${tableName}_fts")
-          Using.resource(stmt.executeQuery())(rs => if (rs.next()) Option(rs.getString(1)) else None)
+      // SQLite resolves table names ignoring ASCII case, so `DOCUMENTS` opens the table `documents` made
+      Using.resource(
+        connection.prepareStatement("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE")
+      ) { stmt =>
+        stmt.setString(1, s"${tableName}_fts")
+        Using.resource(stmt.executeQuery())(rs => if (rs.next()) Option(rs.getString(1)) else None)
       }
     }.toEither.left
       .map(e => ProcessingError("keyword-index", s"Failed to read the index's tokenizer: ${e.getMessage}"))

@@ -126,6 +126,26 @@ class PgLongTableNameSpec extends AnyFlatSpec with Matchers with EitherValues {
     outcome.get
   }
 
+  it should "open the same tables for a 63-character base name however it is cased" in {
+    Tier.require(url.isDefined, "PGVECTOR_TEST_URL not set")
+    val table   = longName("c")
+    val keyword = PgIdentifiers.derived("", table, "_keyword")
+    val lower   = PgKeywordIndex(url.get, user, password, table).fold(e => fail(e.formatted), identity)
+    val outcome = Try {
+      lower.index(KeywordDocument("d", "folded names")).value
+      val upper = PgKeywordIndex(url.get, user, password, table.toUpperCase).fold(e => fail(e.formatted), identity)
+      Try(upper.get("d").value.map(_.content) shouldBe Some("folded names"))
+        .fold(e => { upper.close(); throw e }, _ => upper.close())
+      PgKeywordIndex(
+        PgKeywordIndex.Config.fromJdbc(url.get, user, password, table.toUpperCase).withLanguage("german")
+      ).isLeft shouldBe true
+      indexes(keyword).size shouldBe 4 // the primary key and the three, not a second set
+    }
+    lower.close()
+    drop(keyword)
+    outcome.get
+  }
+
   it should "move a keyword table Postgres truncated before #3374 to the fitted name, keeping its documents" in {
     Tier.require(url.isDefined, "PGVECTOR_TEST_URL not set")
     val table  = longName("m").take(58)

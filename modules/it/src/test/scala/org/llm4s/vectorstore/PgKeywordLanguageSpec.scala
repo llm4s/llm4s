@@ -73,6 +73,20 @@ class PgKeywordLanguageSpec extends AnyFlatSpec with Matchers with EitherValues 
     }
   }
 
+  it should "check a differently cased table name against the table Postgres folds it to" in {
+    val base = name("cased")
+    withTables(base) {
+      open(base, "english").value.close()
+      val upper   = base.toUpperCase
+      val refused = open(upper, "german").left.value
+      refused should include("'english'")
+      val same = open(upper, "english").value
+      same.index(KeywordDocument("d", "cased names")).value
+      same.close()
+      open(base, "english").value.get("d").value.map(_.content) shouldBe Some("cased names")
+    }
+  }
+
   it should "refuse a language the database has no configuration for, naming it" in {
     val base = name("unknown")
     withTables(base) {
