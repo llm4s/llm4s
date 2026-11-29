@@ -658,7 +658,7 @@ curl https://api.anthropic.com/v1/messages \
    */
   override def validate(): Result[Unit] = validateNotClosed.flatMap { _ =>
     Try(client.models().retrieve(config.model.asString, AnthropicClient.ValidationOptions)).toEither.left
-      .map(failure)
+      .map(failure(_))
       .map(_ => ())
   }
 
