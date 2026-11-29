@@ -96,7 +96,8 @@ final class AnthropicTransportErrorSpec extends AnyFlatSpec with Matchers with E
         .complete(hello, CompletionOptions())
         .left
         .value
-      error should (be(a[TimeoutError]).or(be(a[NetworkError])))
+      error shouldBe a[TimeoutError]
+      error.asInstanceOf[TimeoutError].timeoutDuration shouldBe 300.millis
       retryable(error) shouldBe true
     }
   }

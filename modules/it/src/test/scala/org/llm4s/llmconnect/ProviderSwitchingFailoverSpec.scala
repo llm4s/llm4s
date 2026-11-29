@@ -332,8 +332,7 @@ final class ProviderSwitchingFailoverSpec extends AnyWordSpec with Matchers with
           val error = p.client.complete(hello).left.value
           withClue(s"${p.id}: $error") {
             retryable(error) shouldBe true
-            // The OpenAI and Anthropic SDKs report their timeout as an I/O failure, mapped to NetworkError (#3309).
-            error should (be(a[TimeoutError]).or(be(a[NetworkError])))
+            error shouldBe a[TimeoutError]
             p.server.requests should have size 1 // one attempt, bounded by timeouts.request (#3210)
           }
         }

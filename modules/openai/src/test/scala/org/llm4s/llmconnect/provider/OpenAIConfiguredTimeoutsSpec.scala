@@ -1,5 +1,6 @@
 package org.llm4s.llmconnect.provider
 
+import org.llm4s.error.TimeoutError
 import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderId, ProviderName }
 
 import org.llm4s.security.Secret
@@ -86,7 +87,9 @@ final class OpenAIConfiguredTimeoutsSpec extends AnyFlatSpec with Matchers with 
         val result  = client.complete(hello, CompletionOptions())
         val elapsed = (System.nanoTime() - started).nanos
 
-        result.isLeft shouldBe true
+        result.left.value shouldBe a[TimeoutError]
+        result.left.value.asInstanceOf[TimeoutError].timeoutDuration shouldBe 300.millis
+        result.left.value.asInstanceOf[TimeoutError].operation shouldBe "completion"
         // The SDK's own default is ten minutes: the configured 300ms must be what ended the call (one
         // attempt: the SDK's retries are off, #3210).
         elapsed should be < 30.seconds
@@ -113,7 +116,9 @@ final class OpenAIConfiguredTimeoutsSpec extends AnyFlatSpec with Matchers with 
         val result  = client.streamComplete(hello, CompletionOptions())(_ => ())
         val elapsed = (System.nanoTime() - started).nanos
 
-        result.isLeft shouldBe true
+        result.left.value shouldBe a[TimeoutError]
+        result.left.value.asInstanceOf[TimeoutError].timeoutDuration shouldBe 500.millis
+        result.left.value.asInstanceOf[TimeoutError].operation shouldBe "stream"
         elapsed should be < 30.seconds
       } finally client.close()
     }
@@ -150,7 +155,9 @@ final class OpenAIConfiguredTimeoutsSpec extends AnyFlatSpec with Matchers with 
         val result  = client.streamComplete(hello, CompletionOptions())(_ => ())
         val elapsed = (System.nanoTime() - started).nanos
 
-        result.isLeft shouldBe true
+        result.left.value shouldBe a[TimeoutError]
+        result.left.value.asInstanceOf[TimeoutError].timeoutDuration shouldBe 500.millis
+        result.left.value.asInstanceOf[TimeoutError].operation shouldBe "stream"
         // the 20s request timeout would end it later than the stream's 500ms
         elapsed should be < 15.seconds
       } finally client.close()

@@ -5,6 +5,7 @@ import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.util.Redaction
 
 import java.util.regex.Pattern
+import scala.concurrent.duration.FiniteDuration
 
 /**
  * Maps an exception thrown by a vendor SDK (openai-java, anthropic-java, the AWS SDK, a Spring AI model), which
@@ -33,6 +34,31 @@ import java.util.regex.Pattern
  * pattern runs in linear time, so mapping an exception that carries a large response body is cheap.
  */
 private[llm4s] object SdkErrorMapper {
+
+  /** A configured SDK call timeout, distinguished from an ordinary I/O failure. */
+  def timeout(t: Throwable, duration: Option[FiniteDuration], operation: String): Option[TimeoutError] =
+    Option
+      .when(!CancelledError.isCancellation(t))(duration)
+      .flatten
+      .filter(_ => hasInterruptedIo(t))
+      .map(timeout =>
+        TimeoutError(
+          s"$operation timed out after $timeout",
+          timeout,
+          operation,
+          Some(t)
+        )
+      )
+
+  private def hasInterruptedIo(t: Throwable): Boolean = {
+    val seen    = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap[Throwable, java.lang.Boolean]())
+    var current = t
+    while (current != null && seen.add(current)) {
+      if (current.isInstanceOf[java.io.InterruptedIOException]) return true
+      current = current.getCause
+    }
+    false
+  }
 
   private val Unauthorized    = 401
   private val TooManyRequests = 429
