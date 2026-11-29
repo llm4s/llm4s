@@ -104,6 +104,59 @@ class AgentMiddlewareQuestionSpec extends AnyFlatSpec with Matchers {
     agent.resume(parked.threadId, Map(parked.reply(id, Info("eu")))).value.answer shouldBe Some("ok")
   }
 
+  "A handoff target's beforeAgent question" should "suspend with the handoff stored, and go on into the target once answered (#3312)" in {
+    val root   = ScriptedLLMClient.of(calling(call("h1", "handoff_to_expert")))
+    val expert = ScriptedLLMClient.of(CompletionFixture.simple("deployed to eu"))
+    val region = new Region
+    val agent = built(
+      Agent
+        .builder("assistant", root)
+        .withHandoffs(Handoff.to("expert", Agent.builder("expert", expert).withMiddleware(region)))
+    )
+    val parked        = agent.run("deploy").value
+    val (id, request) = askedOf(parked).head
+    request.hook shouldBe MiddlewareHook.BeforeAgent
+    request.agent shouldBe AgentId.unsafe("expert")
+    // the hooks run again on the stored query, not on an input
+    request.input shouldBe None
+    parked.activeAgent shouldBe AgentId.unsafe("expert")
+    parked.messages.collect { case u: UserMessage => u.content } shouldBe Seq("deploy")
+    parked.messages.count(_.isInstanceOf[ToolMessage]) shouldBe 1
+    expert.callCount shouldBe 0
+
+    val done = agent.resume(parked.threadId, Map(parked.reply(id, Info("eu")))).value
+    done.answer shouldBe Some("deployed to eu")
+    done.activeAgent shouldBe AgentId.unsafe("expert")
+    expert.sent.head.collect { case u: UserMessage => u.content } shouldBe Vector("deploy (region eu)")
+    done.messages.collect { case u: UserMessage => u.content } shouldBe Seq("deploy (region eu)")
+    region.asks.get shouldBe 1
+    root.callCount shouldBe 1
+  }
+
+  it should "retract the turn, the stored handoff included, when the answered hook blocks (#3312)" in {
+    val root   = ScriptedLLMClient.of(calling(call("h1", "handoff_to_expert")))
+    val expert = ScriptedLLMClient.of(CompletionFixture.simple("never sent"))
+    val strict = new AgentMiddleware.Asking[Need, Info] {
+      val id: MiddlewareId = MiddlewareId("strict")
+      override def beforeAgent(input: String, context: ModelContext): Result[BoundaryResult] =
+        answered(context) match {
+          case Some(resumed) => Left(GuardrailBlocked("Strict", Some(resumed.answer.value)))
+          case None          => ask(Need("confirm"))
+        }
+    }
+    val agent = built(
+      Agent
+        .builder("assistant", root)
+        .withHandoffs(Handoff.to("expert", Agent.builder("expert", expert).withMiddleware(strict)))
+    )
+    val parked = agent.run("deploy").value
+    val done   = agent.resume(parked.threadId, Map(parked.reply(askedOf(parked).head._1, Info("no")))).value
+    done.status.asInstanceOf[AgentStatus.Blocked].guardrail shouldBe "Strict"
+    done.messages shouldBe empty
+    done.activeAgent shouldBe AgentId.unsafe("assistant")
+    expert.callCount shouldBe 0
+  }
+
   "An afterAgent question" should "hold the stored answer for review, and let the reviewer keep or edit it" in {
     val client = ScriptedLLMClient.of(CompletionFixture.simple("draft"), CompletionFixture.simple("second draft"))
     val agent  = built(Agent.builder("assistant", client).withMiddleware(new Review))

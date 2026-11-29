@@ -264,9 +264,23 @@ turn that hands off to it, its admission stages - its input guardrails, and any 
 that turn's query at the handoff, before its model sees it (#3245): a refusal ends the turn `Blocked` and
 removes it, the handoff included, and a rewrite (a `PIIMasker`) replaces the stored query. When the handoff's model
 call used up the run's `maxTokens`, an LLM-judge guardrail that needs a call of its own cannot run, and the turn ends
-`TokenLimitReached`, not `Blocked`. Its `beforeAgent`
-hooks, which may ask a question or write state, first run on its next turn; put a hook that must see every
-query on the root. A block from either ends the turn `Blocked`; an output block removes the whole turn, a handoff made in it
+`TokenLimitReached`, not `Blocked`. Its `beforeAgent` hooks then run at the handoff too (#3312), on the stored query
+as its admission left it and before its model's first step, so they see every query it answers:
+
+- **Order.** Admission first, then the hooks, as at the start of a turn: a query a guardrail refuses never reaches a
+  hook, and a hook sees the query only as the guardrails rewrote it.
+- **State.** What the hooks write commits with the handoff, in the same step, so the target's first model call reads
+  it; an output block that retracts the turn restores it, as it does every key the turn wrote.
+- **A question.** A hook that asks (`AgentMiddleware.Asking`) suspends the run with the handoff stored: the source's
+  answer and the transfer are kept, and the thread is with the target, whose question's
+  `MiddlewareQuestionRequest.input` is `None`. The answer runs the target's hooks again, with it, and goes on into
+  the target; it does not retract the handoff, so the source's model call is not repeated and the answer reaches the
+  middleware that asked. A block after the answer retracts the turn, the stored handoff included.
+- **A block or a rewrite** is as for its admission: a block (or a blank query) retracts the turn with its handoff,
+  and a rewrite replaces the stored query.
+
+The hooks run at every handoff to an agent other than the root and the agent the turn started with, whose hooks the
+turn's input already ran. A block from either ends the turn `Blocked`; an output block removes the whole turn, a handoff made in it
 included, so the next turn starts with the agent that was active before it. Model and tool wrappers (`wrapModelCall`, `wrapToolCall`, such as
 `ContextWindowMiddleware` and `ApprovalMiddleware`) are per agent: give them to each agent that
 needs them. Do not give the root's guardrails to its specialists too: they would run twice.

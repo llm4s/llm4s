@@ -237,7 +237,8 @@ object GivenAnswer:
  * `hook`. Read it as the middleware's type with [[ToolLoop.middlewareQuestion]]; answer it with the
  * middleware's answer type.
  *
- * The rest is what the hook runs again with once answered: the turn's `input` (`BeforeAgent`); the tool
+ * The rest is what the hook runs again with once answered: the turn's `input` (`BeforeAgent`; `None` for a handoff
+ * target's hook asked at the handoff, #3312, which runs again on the stored query and goes on into the target); the tool
  * `call` and whether it was `approved` (`WrapToolCall`); and the answers other questions of the same
  * hook run were `answered` with.
  */
@@ -444,7 +445,9 @@ object ModelStep:
  *    `wrapModelCall`, and `finish` runs every `afterAgent` (in reverse) on the final answer,
  *    replacing the stored answer's content when it changes. The root's boundary hooks guard the
  *    whole family: `input` runs the root's `beforeAgent` stack, then the active agent's, and
- *    `<id>/finish` of a handoff target runs its own `afterAgent` stack, then the root's. A `Left`
+ *    `<id>/finish` of a handoff target runs its own `afterAgent` stack, then the root's. At a handoff the
+ *    source's model step runs the target's admission and then its `beforeAgent` stack on the stored query
+ *    (#3245, #3312), unless the target is the root or the agent the turn started with. A `Left`
  *    from either hook, a blank query from `beforeAgent` and a blank answer from `afterAgent`
  *    *block* the run (design 4.13): it ends as a finished failure, `RunResult.Failed`, carrying
  *    that error, and the thread stays usable; a cancellation is not a Block, nor a guardrail that
@@ -471,8 +474,9 @@ object ModelStep:
  *    that tool's `ask/<name>` node, which runs the tool's `resume` with the decoded answer inside the
  *    same chain, with the approval the call asked with.
  *  - A middleware extending `AgentMiddleware.Asking` asks a typed question (#1704): from `beforeAgent` (the
- *    `input` node), `wrapModelCall` (`<id>/model`), `afterAgent` (`<id>/finish`) or `wrapToolCall` (each call).
- *    The asking task suspends, storing nothing but the usage of model calls a wrapper made before asking, at
+ *    `input` node, or a handoff target's at the handoff), `wrapModelCall` (`<id>/model`), `afterAgent` (`<id>/finish`)
+ *    or `wrapToolCall` (each call). The asking task suspends, storing nothing but the usage of model calls a wrapper
+ *    made before asking - and, for a target's hook at a handoff, the handoff itself (#3312) - at
  *    `<id>/asked/<middleware>/<hook>` with a [[MiddlewareQuestionRequest]]; once answered, it runs again with
  *    every answer given so far, so the hook's stack runs again from the outermost middleware and the asking one
  *    continues ([[GivenAnswer]]).
@@ -1071,6 +1075,7 @@ object ToolLoop:
   final private class AgentSteps(
     val model: (ThreadState, RunContext, Vector[GivenAnswer]) => NodeResult,
     val finish: (ThreadState, RunContext, Vector[GivenAnswer]) => NodeResult,
+    val arrived: (ThreadState, RunContext, Vector[GivenAnswer]) => NodeResult,
     val pipeline: Pipeline
   )
 
@@ -1448,7 +1453,8 @@ object ToolLoop:
     /** A middleware question's resume node: the asking task's step again, with every answer given so far. */
     def implementAsked[A](owner: AgentNodes, hook: MiddlewareHook, asked: AskedRef[A]): Unit =
       val writes = hook match
-        case MiddlewareHook.BeforeAgent   => inputWrites ++ family.writes
+        // a handoff target's hooks asked at the handoff retract the turn from here, the transfer included (#3312)
+        case MiddlewareHook.BeforeAgent   => inputWrites ++ family.writes + LoopKeys.transfer
         case MiddlewareHook.WrapModelCall =>
           // the model step again: with a response format, it may retract the turn, as the finish does
           owner.modelWrites ++
@@ -1462,7 +1468,11 @@ object ToolLoop:
         def missing(what: String) =
           NodeResult.Fail(ValidationError("middleware question", s"the question holds no $what to run again"))
         hook match
-          case MiddlewareHook.BeforeAgent => request.input.fold(missing("input"))(inputStep(_, state, context, answers))
+          // no input: a handoff target's hooks asked at the handoff (#3312), which run again on the stored query
+          case MiddlewareHook.BeforeAgent =>
+            request.input.fold(steps(owner.agent.id).arrived(state, context, answers))(
+              inputStep(_, state, context, answers)
+            )
           case MiddlewareHook.WrapModelCall => steps(owner.agent.id).model(state, context, answers)
           case MiddlewareHook.WrapToolCall =>
             request.call.fold(missing("tool call")) { task =>
@@ -1642,8 +1652,12 @@ object ToolLoop:
       val assistant = completion.message
       val taskId    = context.position.taskId.value
       val stored    = StoredMessage(s"$taskId/assistant", assistant)
-      def appended(batch: Set[StateKey[?, ?]]) =
-        val prior = written(remembered(turn.priorValues, keysOf(update) ++ batch, state), keysOf(update), after)
+      def appended(
+        batch: Set[StateKey[?, ?]],
+        hooked: Map[String, PriorValue] => Map[String, PriorValue] = identity
+      ) =
+        val prior =
+          hooked(written(remembered(turn.priorValues, keysOf(update) ++ batch, state), keysOf(update), after))
         Command(update.combine(usageOf(context)), Nil)
           .update(messages, MessageUpdate.Append(stored))
           .update(
@@ -1676,47 +1690,63 @@ object ToolLoop:
             }
         case Vector(transfer) if calls.size == 1 =>
           val target = handoffs(transfer.name)
-          // built once the target's admission has run, so the usage it commits counts the admission's model calls
-          // (a judge's), and the target's model step is checked against the budget with them
-          def handedOff = appended(Set.empty)
+          // built once the target's admission and beforeAgent hooks have run, so the usage it commits counts their
+          // model calls (a judge's), and the target's model step is checked against the budget with them; `hooked`
+          // adds the keys the target's hooks wrote to what the turn records for an output Block to restore
+          def handedOff(hooked: Map[String, PriorValue] => Map[String, PriorValue]) = appended(Set.empty, hooked)
             .update(messages, toolMessage(transfer, HandoffTools.transferred(target.agent.id)))
             .update(LoopKeys.activeAgent, target.agent.id)
             .update(LoopKeys.transfer, Some(Transfer(agent.id, target.agent.id, stored.id)))
             .goto(target.model)
+          // a judge's call refused at the token budget: the guardrail never ran, so the turn ends at its limit,
+          // as a model call refused there does, not Blocked (#3245)
+          def atLimit = NodeResult.Continue(
+            Command(usageOf(context), Nil).update(
+              LoopKeys.turn,
+              turn.withOutcome(Some(TurnOutcome.TokenLimitReached)).withPriorValues(Map.empty)
+            )
+          )
+          def refused(error: LLMError) =
+            state
+              .get(messages)
+              .flatMap(retraction(_, turn, state, context))
+              .fold(NodeResult.Fail(_), boundary(error, _, context, GuardrailPhase.Input))
+          def handed() = AgentEvents.HandedOff.emit(context, events.HandedOff(agent.id.value, target.agent.id.value))
           // the target's admission stages run on the turn's query before its model sees it (#3245)
           targetAdmission(target, turn, state, context) match
-            // a judge's call refused at the token budget: the guardrail never ran, so the turn ends at its limit,
-            // as a model call refused there does, not Blocked (#3245)
-            case Left(_) if context.usage.refused =>
-              NodeResult.Continue(
-                Command(usageOf(context), Nil).update(
-                  LoopKeys.turn,
-                  turn.withOutcome(Some(TurnOutcome.TokenLimitReached)).withPriorValues(Map.empty)
-                )
-              )
-            case Left(error) =>
-              state
-                .get(messages)
-                .flatMap(retraction(_, turn, state, context))
-                .fold(NodeResult.Fail(_), boundary(error, _, context, GuardrailPhase.Input))
-            case Right(rewritten) =>
-              AgentEvents.HandedOff.emit(context, events.HandedOff(agent.id.value, target.agent.id.value))
-              val command = handedOff
-              NodeResult.Continue(
-                rewritten.fold(command) { case (id, text) =>
-                  // the target's rewrite replaces the text only: the turn's images and documents stay, in order
-                  val media = state
-                    .get(messages)
-                    .toOption
-                    .flatMap(_.find(_.id == id))
-                    .collect { case StoredMessage(_, um: UserMessage) => um.parts.filter(ContentPart.isMedia).toVector }
-                    .getOrElse(Vector.empty)
-                  command.update(
-                    messages,
-                    MessageUpdate.Replace(id, StoredMessage(id, UserMessage(ContentPart.Text(text) +: media)))
-                  )
-                }
-              )
+            case Left(_) if context.usage.refused => atLimit
+            case Left(error)                      => refused(error)
+            case Right(rewritten)                 =>
+              // the handoff, with the query as the target's admission left it, or as its hooks then rewrote it
+              def admitted(
+                hooked: Map[String, PriorValue] => Map[String, PriorValue],
+                hooks: StateUpdate,
+                query: Option[(String, String)]
+              ) =
+                val command = handedOff(hooked)
+                val all     = command.withUpdate(command.update.combine(hooks))
+                query.orElse(rewritten).fold(all)((id, text) => requeried(all, id, text, state))
+              if !arrives(target.agent.id, turn) then
+                handed()
+                NodeResult.Continue(admitted(identity, StateUpdate.empty, None))
+              else
+                // then its beforeAgent hooks, on the thread as the handoff leaves it (#3312)
+                state.applyUpdate(admitted(identity, StateUpdate.empty, None).update) match
+                  case Left(failed) => NodeResult.Fail(failed)
+                  case Right(handoffState) =>
+                    arrival(target, handoffState, context, Vector.empty)(
+                      // a question commits the handoff: the answer runs the target's hooks again, then its model
+                      asked = (owner, question) =>
+                        handed()
+                        val handoff = admitted(identity, StateUpdate.empty, None).update
+                        askedSuspend(owner, question, MiddlewareHook.BeforeAgent, Vector.empty, None, handoff)
+                      ,
+                      atLimit = atLimit,
+                      refused = refused,
+                      passed = (hooks, hooked, query) =>
+                        handed()
+                        NodeResult.Continue(admitted(hooked, hooks, query))
+                    )
         case _ =>
           // a handoff with other calls, or several: nothing runs, every call gets the rule as its error
           // cut, for a tool that bounds its errors (the task tools, design 4.44), as every recorded error is
@@ -1736,8 +1766,8 @@ object ToolLoop:
      * the root and the agent the turn started with only, so a target's input guardrails would otherwise first see a
      * query on the next turn. `Right(None)` when they pass it unchanged, or the target already admitted it (the root,
      * or the agent the turn started with); `Right(Some((id, text)))` when they rewrite it, the stored user message to
-     * replace; a `Left` refuses it, and the handoff then retracts the turn as an output Block does. Only `admit` runs
-     * here: a target's `beforeAgent` hooks, which may ask a question or write state, first run on its next turn.
+     * replace; a `Left` refuses it, and the handoff then retracts the turn as an output Block does. The target's
+     * `beforeAgent` hooks run after it ([[arrival]], #3312), as at the start of a turn.
      */
     def targetAdmission(
       target: AgentNodes,
@@ -1745,7 +1775,7 @@ object ToolLoop:
       state: ThreadState,
       context: RunContext
     ): Result[Option[(String, String)]] =
-      if target.agent.id == root || turn.startAgent.contains(target.agent.id) then Right(None)
+      if !arrives(target.agent.id, turn) then Right(None)
       else
         state.get(messages).flatMap { history =>
           history.reverseIterator
@@ -1758,6 +1788,98 @@ object ToolLoop:
               }
             }
         }
+
+    /**
+     * Whether a handoff to `target` runs its admission and `beforeAgent` hooks on the turn's query: not when it is the
+     * root or the agent the turn started with, whose stacks the input step already ran on it.
+     */
+    def arrives(target: AgentId, turn: TurnState): Boolean =
+      target != root && !turn.startAgent.contains(target)
+
+    /** `command` with the stored user message `id` given `text`: its images and documents stay, in order. */
+    def requeried(command: Command, id: String, text: String, state: ThreadState): Command =
+      val media = state
+        .get(messages)
+        .toOption
+        .flatMap(_.find(_.id == id))
+        .collect { case StoredMessage(_, um: UserMessage) => um.parts.filter(ContentPart.isMedia).toVector }
+        .getOrElse(Vector.empty)
+      command.update(
+        messages,
+        MessageUpdate.Replace(id, StoredMessage(id, UserMessage(ContentPart.Text(text) +: media)))
+      )
+
+    /**
+     * A handoff target's `beforeAgent` hooks on the turn's stored query, at the handoff (#3312): after its admission
+     * stages, as at the start of a turn, and before its model's first step. `handed` is the thread as the handoff
+     * leaves it - the source's answer and the transfer stored, the target active - which is what the hooks read.
+     *
+     * A question (`asked`) suspends the turn with the handoff committed: once answered, the target's hooks run again,
+     * with the answers, from the question's resume node, and then its model. A `Left` or a blank query is `refused`,
+     * retracting the turn, the handoff included, as the target's admission refusing it does; one from a hook's own
+     * model call refused at the token budget ends the turn at its limit (`atLimit`). Otherwise `passed` gets the
+     * hooks' update, what to add to the turn's prior values for an output Block to restore their keys, and the
+     * stored message to rewrite when the hooks changed its text.
+     */
+    def arrival(target: AgentNodes, handed: ThreadState, context: RunContext, answers: Vector[GivenAnswer])(
+      asked: (AgentNodes, MiddlewareAsked) => NodeResult,
+      atLimit: => NodeResult,
+      refused: LLMError => NodeResult,
+      passed: (StateUpdate, Map[String, PriorValue] => Map[String, PriorValue], Option[(String, String)]) => NodeResult
+    ): NodeResult =
+      handed.get(messages) match
+        case Left(failed) => NodeResult.Fail(failed)
+        case Right(history) =>
+          history.reverseIterator.collectFirst { case StoredMessage(id, user: UserMessage) => id -> user.content } match
+            case None => passed(StateUpdate.empty, identity, None)
+            case Some((id, query)) =>
+              threaded(Vector(target), query, context, answers, handed)(_.beforeAgent(_, _, _)) match
+                case Left(undeclared)                                => NodeResult.Fail(undeclared)
+                case Right(Left((owner, question: MiddlewareAsked))) => asked(owner, question)
+                case Right(Left(_)) if context.usage.refused         => atLimit
+                case Right(Left((_, error)))                         => refused(error)
+                case Right(Right((text, _))) if text.trim.isEmpty =>
+                  refused(ValidationError("query", "beforeAgent returned a blank query"))
+                case Right(Right((text, hooks))) =>
+                  handed.applyUpdate(hooks) match
+                    case Left(failed) => NodeResult.Fail(failed)
+                    case Right(after) =>
+                      val keys = keysOf(hooks)
+                      passed(
+                        hooks,
+                        prior => written(remembered(prior, keys, handed), keys, after),
+                        Option.when(text != query)(id -> text)
+                      )
+
+    /**
+     * The target's hooks again once a question they asked at the handoff is answered (#3312): the handoff is
+     * stored, so a refusal retracts the turn from the thread as it now is, and a pass goes on to the target's model.
+     */
+    def arrived(state: ThreadState, context: RunContext, answers: Vector[GivenAnswer]): NodeResult =
+      state.get(LoopKeys.turn) match
+        case Left(failed) => NodeResult.Fail(failed)
+        case Right(turn) =>
+          def refused(error: LLMError) =
+            state
+              .get(messages)
+              .flatMap(retraction(_, turn, state, context))
+              .fold(NodeResult.Fail(_), boundary(error, _, context, GuardrailPhase.Input))
+          arrival(nodes, state, context, answers)(
+            asked = (owner, question) =>
+              askedSuspend(owner, question, MiddlewareHook.BeforeAgent, answers, None, usageOf(context)),
+            atLimit = NodeResult.Continue(
+              Command(usageOf(context), Nil).update(
+                LoopKeys.turn,
+                turn.withOutcome(Some(TurnOutcome.TokenLimitReached)).withPriorValues(Map.empty)
+              )
+            ),
+            refused = refused,
+            passed = (hooks, hooked, query) =>
+              val command = Command(hooks.combine(usageOf(context)), Nil)
+                .update(LoopKeys.turn, turn.withPriorValues(hooked(turn.priorValues)))
+                .goto(nodes.model)
+              NodeResult.Continue(query.fold(command)((id, text) => requeried(command, id, text, state)))
+          )
 
     /**
      * What a Block that ends the turn commits: every key the turn wrote back to its value before the turn
@@ -2058,7 +2180,7 @@ object ToolLoop:
         )
     }
 
-    AgentSteps(modelStep, finishStep, pipeline)
+    AgentSteps(modelStep, finishStep, arrived, pipeline)
 
   /**
    * What `agent`'s model is sent of `history`, computed at each call and never stored. All of it,
