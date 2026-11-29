@@ -48,8 +48,9 @@ class WorkspaceSearchBoundsSpec extends AnyFlatSpec with TestTimeLimit with Matc
   it should "refuse a pattern that exhausts the step budget at once, however many lines there are (#3060)" in {
     write("slow.txt", Seq.fill(200)("a" * 40))
     val started = System.nanoTime()
-    refusal(workspace(300.millis).searchFiles(List("slow.txt"), "(.*a){25}b", "regex")).code should
-      (equal("INVALID_ARGUMENT").or(equal("TIMEOUT")))
+    // the step budget and the time limit bound the same work: whichever trips first, the refusal is a TIMEOUT
+    refusal(workspace(300.millis).searchFiles(List("slow.txt"), "(.*a){25}b", "regex")).code shouldBe "TIMEOUT"
+    refusal(workspace(1.hour).searchFiles(List("slow.txt"), "(.*a){25}b", "regex")).code shouldBe "TIMEOUT"
     (System.nanoTime() - started).nanos should be < 10.seconds
   }
 
@@ -97,6 +98,15 @@ class WorkspaceSearchBoundsSpec extends AnyFlatSpec with TestTimeLimit with Matc
     val op     = RegexReplaceOperation(pattern = "(.*a){25}b", replacement = "X", flags = Some("g"))
     refusal(workspace(300.millis).modifyFile("slow-replace.txt", List(op))).code shouldBe "TIMEOUT"
     Files.readAllBytes(root.resolve("slow-replace.txt")) shouldBe before
+  }
+
+  it should "stop at its step budget as at its time limit, a TIMEOUT and not an invalid pattern, the file unchanged" in {
+    // a time limit no line can reach: only the step budget stops the match, as it can first on a fast machine
+    write("budget-replace.txt", Seq.fill(5)("a" * 40))
+    val before = Files.readAllBytes(root.resolve("budget-replace.txt"))
+    val op     = RegexReplaceOperation(pattern = "(.*a){25}b", replacement = "X", flags = Some("g"))
+    refusal(workspace(1.hour).modifyFile("budget-replace.txt", List(op))).code shouldBe "TIMEOUT"
+    Files.readAllBytes(root.resolve("budget-replace.txt")) shouldBe before
   }
 
   it should "refuse a replacement that would grow the file past maxFileSize, leaving it unchanged" in {

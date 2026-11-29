@@ -52,6 +52,13 @@ object WorkspaceRegexSafetyManager {
   val TimeLimitReached = "Regex operation aborted: the request's time limit was reached"
 
   /** The `Left` of a replacement stopped because its result outgrew `maxOutputChars`. */
+  /**
+   * A match stopped by its step budget: it needed more work than one call is allowed. A bound on the work a match may
+   * do, as [[TimeLimitReached]] is on its time - which of the two trips first depends on the machine's speed - so a
+   * caller reports the two alike, never as an invalid pattern.
+   */
+  val WorkLimitReached = "Regex operation aborted: exceeded complexity budget (possible ReDoS)"
+
   val OutputLimitReached = "Regex replacement aborted: the result is larger than the limit"
 
   /** Raised when an operation exceeds its step budget (likely catastrophic backtracking). */
@@ -188,7 +195,7 @@ object WorkspaceRegexSafetyManager {
   private def guard[A](op: => A): Either[String, A] =
     try Right(op)
     catch {
-      case _: RegexComplexityException => Left("Regex operation aborted: exceeded complexity budget (possible ReDoS)")
+      case _: RegexComplexityException => Left(WorkLimitReached)
       case _: DeadlineException        => Left(TimeLimitReached)
       case _: OutputTooLargeException  => Left(OutputLimitReached)
       case _: StackOverflowError =>

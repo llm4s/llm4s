@@ -1291,6 +1291,8 @@ class WorkspaceAgentInterfaceImpl(
                   case Right(result)                                        => kept(result)
                   case Left(WorkspaceRegexSafetyManager.OutputLimitReached) => throw limits.tooLarge()
                   case Left(WorkspaceRegexSafetyManager.TimeLimitReached)   => throw limits.timeout()
+                  // the step budget and the deadline both bound the matching: whichever trips first is the same refusal
+                  case Left(WorkspaceRegexSafetyManager.WorkLimitReached) => throw limits.timeout()
                   case Left(err) =>
                     limits.inTime()
                     throw refused(err)
@@ -1424,6 +1426,7 @@ class WorkspaceAgentInterfaceImpl(
               WorkspaceRegexSafetyManager.safeFindStart(pattern, line, deadline = Some(deadline)) match {
                 case Right(m)                                           => m
                 case Left(WorkspaceRegexSafetyManager.TimeLimitReached) => throw timedOut()
+                case Left(WorkspaceRegexSafetyManager.WorkLimitReached) => throw timedOut()
                 case Left(err) =>
                   inTime() // a match stopped at the deadline ends the search
                   throw new WorkspaceAgentException(

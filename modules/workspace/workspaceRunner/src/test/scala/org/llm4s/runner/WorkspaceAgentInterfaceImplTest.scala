@@ -192,7 +192,8 @@ class WorkspaceAgentInterfaceImplTest
           recursive = Some(false)
         )
     }
-    e.code shouldBe "INVALID_ARGUMENT"
+    // a bound on the match's work, reported as its time limit is: whichever trips first, never INVALID_ARGUMENT
+    e.code shouldBe "TIMEOUT"
   }
 
   it should "bound regexReplace for catastrophic patterns the blocklist misses, and refuse them (#3060)" in {
@@ -201,7 +202,7 @@ class WorkspaceAgentInterfaceImplTest
     val e = withinBackstop("catastrophic regexReplace") {
       the[WorkspaceAgentException] thrownBy interface.modifyFile("redos-brace-replace.txt", List(op))
     }
-    e.code shouldBe "INVALID_ARGUMENT"
+    e.code shouldBe "TIMEOUT"
     interface.readFile("redos-brace-replace.txt").content shouldBe "a" * 40 + " (.*a){25}b"
   }
 
