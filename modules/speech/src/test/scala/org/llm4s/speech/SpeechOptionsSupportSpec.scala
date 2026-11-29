@@ -108,4 +108,29 @@ class SpeechOptionsSupportSpec extends AnyFlatSpec with Matchers with EitherValu
     // A recognizer word at sample n of this stream is at n / 16000 s of the input: the first loud sample is at 2 s.
     (pcm.indexWhere(_ != 0) / 2).toDouble / 16000 shouldBe 2.0 +- 0.001
   }
+
+  "Every TTS backend" should "refuse a NaN or infinite rate, pitch or volume with a ValidationError, never an exception" in {
+    val http     = new StubHttpClient(body = Array[Byte](1, 2))
+    val azureCfg = tts.copy(provider = "azure", voice = "en-US-JennyNeural")
+    val engines = Seq(
+      new AzureTTSClient(azureCfg, http),
+      new OpenAITTSClient(tts, http),
+      new ElevenLabsTTSClient(tts, http),
+      new org.llm4s.speech.tts.Tacotron2TextToSpeech(Seq("llm4s-no-such-tts-cli"))
+    )
+    for {
+      engine <- engines
+      bad    <- Seq(Double.NaN, Double.PositiveInfinity, Double.NegativeInfinity)
+      (name, options) <- Seq(
+        "speakingRate"   -> TTSOptions(speakingRate = Some(bad)),
+        "pitchSemitones" -> TTSOptions(pitchSemitones = Some(bad)),
+        "volumeGainDb"   -> TTSOptions(volumeGainDb = Some(bad))
+      )
+    } withClue(s"${engine.name} $name=$bad")(refused(engine.synthesize("hi", options), name))
+    refused(
+      new AzureTTSClient(azureCfg, http).synthesize("hi", TTSOptions(volumeGainDb = Some(1000.0))),
+      "volumeGainDb"
+    )
+    http.requests shouldBe empty
+  }
 }

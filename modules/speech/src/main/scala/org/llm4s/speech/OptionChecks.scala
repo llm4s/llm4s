@@ -44,7 +44,30 @@ private[speech] object OptionChecks {
         ).flatten.headOption.map(unsupported(_, backend)).toLeft(valid)
       }
 
-  /** Refuses any option of `options` that `backend` cannot apply. */
+  /** The pitch shift accepted, in semitones: two octaves either way. */
+  val MaxPitchSemitones: Double = 24.0
+
+  /** The volume change accepted, in dB. */
+  val MaxVolumeGainDb: Double = 40.0
+
+  /**
+   * The numeric options are finite and in range, for every backend alike: a NaN or infinite value is a
+   * `ValidationError`, never sent nor turned into an exception.
+   */
+  def ttsValues(options: TTSOptions): Result[Unit] = {
+    def check(name: String, value: Option[Double], max: Option[Double]): Option[ValidationError] =
+      value.flatMap { v =>
+        if (v.isNaN || v.isInfinite) Some(ValidationError(name, s"must be a finite number, got $v"))
+        else max.filter(m => math.abs(v) > m).map(m => ValidationError(name, s"must be between -$m and $m, got $v"))
+      }
+    Seq(
+      check("speakingRate", options.speakingRate, None),
+      check("pitchSemitones", options.pitchSemitones, Some(MaxPitchSemitones)),
+      check("volumeGainDb", options.volumeGainDb, Some(MaxVolumeGainDb))
+    ).flatten.headOption.toLeft(())
+  }
+
+  /** Refuses a non-finite or out-of-range value ([[ttsValues]]), then any option `backend` cannot apply. */
   def tts(
     options: TTSOptions,
     backend: String,
@@ -53,10 +76,12 @@ private[speech] object OptionChecks {
     pitch: Boolean,
     volume: Boolean
   ): Result[Unit] =
-    Seq(
-      Option.when(options.language.isDefined && !language)("language"),
-      Option.when(options.speakingRate.isDefined && !speakingRate)("speakingRate"),
-      Option.when(options.pitchSemitones.isDefined && !pitch)("pitchSemitones"),
-      Option.when(options.volumeGainDb.isDefined && !volume)("volumeGainDb")
-    ).flatten.headOption.map(unsupported(_, backend)).toLeft(())
+    ttsValues(options).flatMap(_ =>
+      Seq(
+        Option.when(options.language.isDefined && !language)("language"),
+        Option.when(options.speakingRate.isDefined && !speakingRate)("speakingRate"),
+        Option.when(options.pitchSemitones.isDefined && !pitch)("pitchSemitones"),
+        Option.when(options.volumeGainDb.isDefined && !volume)("volumeGainDb")
+      ).flatten.headOption.map(unsupported(_, backend)).toLeft(())
+    )
 }

@@ -3,7 +3,7 @@ package org.llm4s.speech.tts
 import org.llm4s.error.{ CancelledError, ProcessingError, ValidationError }
 import org.llm4s.speech.util.CommandRuns
 import org.llm4s.types.Result
-import org.llm4s.speech.{ AudioFormat, GeneratedAudio }
+import org.llm4s.speech.{ AudioFormat, GeneratedAudio, OptionChecks }
 import org.llm4s.speech.io.WavFileGenerator
 
 import scala.concurrent.duration._
@@ -31,6 +31,7 @@ final class Tacotron2TextToSpeech(
         ValidationError("outputFormat", "Tacotron2 produces PCM; MP3 output is only offered by the cloud TTS clients")
       )
       _     <- Either.cond(text.trim.nonEmpty, (), ValidationError("text", "must not be empty"))
+      _     <- OptionChecks.ttsValues(options)
       audio <- WavFileGenerator.managedTempWavFile("llm4s-tts-").use(tmpOut => run(text, options, tmpOut))
     } yield audio.copy(format = options.outputFormat)
 

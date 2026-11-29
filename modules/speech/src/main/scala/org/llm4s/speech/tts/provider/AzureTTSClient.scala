@@ -2,7 +2,7 @@ package org.llm4s.speech.tts.provider
 
 import org.llm4s.error.ValidationError
 import org.llm4s.http.Llm4sHttpClient
-import org.llm4s.speech.{ AudioFormat, AudioMeta, CloudSpeechSupport, GeneratedAudio }
+import org.llm4s.speech.{ AudioFormat, AudioMeta, CloudSpeechSupport, GeneratedAudio, OptionChecks }
 import org.llm4s.speech.config.TTSConfig
 import org.llm4s.speech.tts.{ TTSError, TTSOptions, TextToSpeech }
 import org.llm4s.types.Result
@@ -33,6 +33,8 @@ final class AzureTTSClient(config: TTSConfig, httpClient: Llm4sHttpClient = Llm4
 
   override def synthesize(text: String, options: TTSOptions): Result[GeneratedAudio] =
     for {
+      // Azure applies every option; their values are checked first, so SSML is never built from a NaN (#3146).
+      _     <- OptionChecks.tts(options, name, language = true, speakingRate = true, pitch = true, volume = true)
       input <- CloudSpeechSupport.requireText(text)
       _     <- AzureTTSClient.requireRate(options.speakingRate)
       voice = options.voice.getOrElse(config.voice)
