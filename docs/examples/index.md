@@ -66,7 +66,7 @@ and is run in CI:
 | [Model Examples](#model-examples) | Model metadata and capabilities |
 | [Effect Systems](#effect-systems) | Agents from cats-effect, ZIO and Pekko Streams |
 | [Reliability and Caching](#reliability-and-caching) | Retries, circuit breakers, semantic and embedding caches |
-| [Other Examples](#other-examples) | Speech, actions, metrics, image generation, Jev, a terminal chat client |
+| [Other Examples](#other-examples) | Speech, actions, metrics, image generation and processing, Jev, a terminal chat client |
 
 ---
 
@@ -1897,6 +1897,20 @@ Image generation with Stable Diffusion: one image, several, custom size and seed
 
 ```bash
 sbt "samples/runMain org.llm4s.samples.imagegeneration.ImageGenerationExample"
+```
+
+---
+
+### LocalImageProcessingExample {#local-image-processing}
+
+**File:** [`LocalImageProcessingExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/imageprocessing/LocalImageProcessingExample.scala)
+
+`llm4s-image`'s local processor on a test image the sample draws itself: `analyzeImage`, `resizeImage` keeping the aspect ratio, `preprocessImage` with a crop, a rotation and grayscale, `convertFormat` to JPEG, and an out-of-bounds crop returned as a `Left`. The outputs are saved to a temporary directory so you can open them.
+
+**Needs:** nothing: no API key and no network.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.imageprocessing.LocalImageProcessingExample"
 ```
 
 ---
