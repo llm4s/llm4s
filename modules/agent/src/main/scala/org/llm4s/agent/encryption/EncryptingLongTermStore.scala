@@ -189,14 +189,20 @@ final class EncryptingLongTermStore private (
       current <- keys.current(ns.tenant)
       listing <- inner.list(ns, "", Int.MaxValue)
       stale = listing.items.filterNot(e => PayloadCipher.sealedUnder(e.item.value).contains(Right(current.id)))
-      _ <- traverse(stale.take(maxItems))(entry => resealed(ns, entry.key))
+      call  = java.util.UUID.randomUUID().toString
+      _ <- traverse(stale.take(maxItems))(entry => resealed(ns, entry.key, call))
     yield math.max(0, stale.size - maxItems)
 
-  /** The item at `key` written again as it is, so [[modify]] seals it under the current key. */
-  private def resealed(ns: Namespace, key: String): Result[Unit] =
-    val scope  = s"llm4s-rewrap-${java.util.UUID.randomUUID()}"
-    val effect = org.llm4s.agent.graph.EffectKey.stored(scope, "llm4s.encryption.rewrap", scope)
-    val token  = FencingToken(1L)
+  /**
+   * The item at `key` written again as it is, so [[modify]] seals it under the current key. Every rewrap shares one
+   * fencing scope, [[EncryptingLongTermStore.RewrapScope]], at one token that every call passes, so a store keeps one
+   * fence for all of them however many items are rewritten; each item's effect key, named by the call and the key,
+   * is forgotten once its write is done. A rewrap is idempotent, so two at once need no fence between them.
+   */
+  private def resealed(ns: Namespace, key: String, call: String): Result[Unit] =
+    val scope  = EncryptingLongTermStore.RewrapScope
+    val effect = org.llm4s.agent.graph.EffectKey.stored(s"$scope/$call/$key", "llm4s.encryption.rewrap", scope)
+    val token  = EncryptingLongTermStore.RewrapToken
     for
       _ <- modify[Boolean](ns, key, effect, token) { view =>
         Right(
@@ -221,6 +227,12 @@ final class EncryptingLongTermStore private (
 
 @Experimental
 object EncryptingLongTermStore:
+
+  /** The one fencing scope of every [[EncryptingLongTermStore.rewrap]], belonging to no thread. */
+  private val RewrapScope: String = "llm4s-encryption-rewrap-v1"
+
+  /** The token every rewrap writes at: the same for each, so none is ever stale against another. */
+  private val RewrapToken: FencingToken = FencingToken(1L)
 
   /**
    * `inner`, storing its items' values encrypted with `keys`. Throws `IllegalArgumentException` if `inner`'s limits
