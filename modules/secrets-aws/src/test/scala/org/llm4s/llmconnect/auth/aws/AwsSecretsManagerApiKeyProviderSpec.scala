@@ -175,6 +175,15 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     lastBody("VersionStage").str shouldBe "AWSPENDING"
   }
 
+  it should "drop a leading byte-order mark from each credential part and sign with the clean value (#3115)" in {
+    replies.put("llm4s/bom-creds", 200 -> secretString("sk-bom-creds-key-0001"))
+    val bom = AwsCredentials("\uFEFF" + AccessKeyId, Secret("\uFEFF" + SecretAccessKey))
+      .withSessionToken(Secret(" \uFEFF" + SessionToken))
+    key(provider(settings("llm4s/bom-creds").withCredentials(bom))) shouldBe "sk-bom-creds-key-0001"
+    signatureValid shouldBe true
+    lastHeaders.get("x-amz-security-token") shouldBe Some(SessionToken)
+  }
+
   it should "ask for the credentials on every read, so expiring ones are renewed" in {
     replies.put("llm4s/renewed", 200 -> secretString("sk-renewed-key"))
     val clock = new MutableClock(Start)
