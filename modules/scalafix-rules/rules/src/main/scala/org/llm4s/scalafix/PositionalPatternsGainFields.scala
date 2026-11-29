@@ -66,6 +66,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/llmconnect/config/OpenAIConfig"            -> 14,
     "org/llm4s/model/ModelMetadata"                       -> 9,
     "org/llm4s/agent/graph/Commit"                        -> 9,
+    "org/llm4s/agent/graph/ClaimRequest"                  -> 4,
     "org/llm4s/agent/memory/MemoryBounds"                 -> 3,
     "org/llm4s/agent/memory/PostgresMemoryStore.Config"   -> 9,
     "org/llm4s/agent/memory/ConsolidationConfig"          -> 3,
@@ -140,6 +141,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/llmconnect/config/OpenAIConfig" -> 9,
       "org/llm4s/rag/RAGConfig"                  -> 25,
       "org/llm4s/agent/graph/Commit"             -> 6,
+      "org/llm4s/agent/graph/ClaimRequest"       -> 3,
       "org/llm4s/chunking/ChunkMetadata"         -> 6
     )
   )
@@ -161,7 +163,7 @@ object PositionalPatternsGainFields {
    * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995), `embeddingBatching` (#3001) and `answerContext` (#3024), `RAGAnswerResult`
    * `citations`, `droppedForBudget` and `droppedAsDuplicates` (#3024), `EvalResult` `failedMetrics` and
    * `EvalSummary` `failures` (#3017), `Commit` `id`
-   * (#3262), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
+   * (#3262), `ClaimRequest` `id` (#3338), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
    * (#3065), `HTTPResult` `binary` (#3057) and `ChunkMetadata` `sectionHeadings` (#3010). 0.7.0 had the same arities, so
    * [[Llm4sMigrateFrom_0_7]] and [[Llm4sMigrateFrom_1_0]] both run this map.
    */
@@ -170,6 +172,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/llmconnect/config/OpenAIConfig"            -> 11,
       "org/llm4s/model/ModelMetadata"                       -> 8,
       "org/llm4s/agent/graph/Commit"                        -> 8,
+      "org/llm4s/agent/graph/ClaimRequest"                  -> 3,
       "org/llm4s/agent/memory/MemoryBounds"                 -> 2,
       "org/llm4s/agent/memory/PostgresMemoryStore.Config"   -> 7,
       "org/llm4s/agent/memory/ConsolidationConfig"          -> 2,

@@ -11,7 +11,7 @@ private[postgres] object Sql:
 
   private val rowColumns =
     "checkpoint_id, next_seq, earliest_seq, first_seq, claim_holder, claim_token, claim_expires_at, claim_tenant, " +
-      "parent_thread_id"
+      "parent_thread_id, claim_request_id, claim_taken_over_from"
 
   /** A thread's row, read without a lock (by a read-only snapshot). */
   def row(t: Tables): String = s"SELECT $rowColumns FROM ${t.threads} WHERE thread_id = ?"
@@ -75,7 +75,8 @@ private[postgres] object Sql:
 
   def setClaim(t: Tables): String =
     s"""UPDATE ${t.threads}
-       |SET claim_holder = ?, claim_token = ?, claim_expires_at = ?, claim_tenant = ?
+       |SET claim_holder = ?, claim_token = ?, claim_expires_at = ?, claim_tenant = ?, claim_request_id = ?,
+       |    claim_taken_over_from = ?
        |WHERE thread_id = ?""".stripMargin
 
   def nextToken(t: Tables): String = s"SELECT nextval('${t.tokens}')"
@@ -100,6 +101,7 @@ private[postgres] object Sql:
        |    next_seq = $moved, first_seq = $moved, earliest_seq = $moved,
        |    deleted_at = CASE WHEN next_seq <> first_seq OR deleted_at IS NOT NULL THEN ? ELSE NULL END,
        |    claim_holder = NULL, claim_token = NULL, claim_expires_at = NULL, claim_tenant = NULL,
+       |    claim_request_id = NULL, claim_taken_over_from = NULL,
        |    tenant_id = NULL, graph_id = NULL, thread_status = NULL, updated_at = NULL, metadata = NULL
        |WHERE thread_id = ?""".stripMargin
 

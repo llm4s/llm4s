@@ -27,11 +27,11 @@ private[llm4s] object StorableText:
   def refusal(fields: (String, String)*): Option[ValidationError] =
     fields.iterator.flatMap((name, text) => problem(text).map(p => ValidationError(name, s"$name $p"))).nextOption()
 
-  /** [[refusal]] for a claim's ids: the thread, the run and the tenant. */
+  /** [[refusal]] for a claim's ids: the thread, the run, the tenant and the request's id. */
   def ofClaim(threadId: ThreadId, request: ClaimRequest): Option[ValidationError] =
     refusal(
       Vector("threadId" -> threadId.value, "runId" -> request.holder.value) ++
-        request.tenantId.map(t => "tenantId" -> t.value)*
+        request.tenantId.map(t => "tenantId" -> t.value) ++ request.id.map(i => "claimRequestId" -> i.value)*
     )
 
   /**

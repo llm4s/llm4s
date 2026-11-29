@@ -47,6 +47,8 @@ import scala.util.{ Try, Using }
  *    [[addRetryAccounting]]).
  *  - from version 15, the checkpoint each event names (`checkpoint_id` on `llm4s_checkpoint_events`,
  *    [[addEventCheckpoints]]), for `prune` (#3088).
+ *  - from version 16, the request id and named takeover of each thread's claim (`claim_request_id`,
+ *    `claim_taken_over_from`, [[addClaimRequests]]), for a claim sent again (#3338).
  *  - from version 14, each thread's last applied commit (`last_commit_id`, `last_commit_token`,
  *    `last_commit_first_seq`, `last_commit_events`, [[addLastCommit]]), for a commit sent again (#3262).
  *  - from version 12, the meta table's `last_child`: the highest place a child thread has taken, so a new child's
@@ -60,7 +62,7 @@ private[sqlite] object SqliteSchema:
   private val logger = LoggerFactory.getLogger(getClass)
 
   /** The schema version this build writes. */
-  val Current: Int = 15
+  val Current: Int = 16
 
   /** A migration from the version it is keyed by to the next. */
   type Step = Connection => Unit
@@ -84,9 +86,24 @@ private[sqlite] object SqliteSchema:
     12 -> addRetryAccounting,
     // reads only the threads table (#3262)
     13 -> addLastCommit,
-    // the newest step, keyed off Current so it renumbers with it; it reads only the events table (#3088)
-    (Current - 1) -> addEventCheckpoints
+    // reads only the events table (#3088)
+    14 -> addEventCheckpoints,
+    // the newest step, keyed off Current so it renumbers with it; it reads only the threads table (#3338)
+    (Current - 1) -> addClaimRequests
   )
+
+  /**
+   * Version 16: claims sent again (#3338). Each thread's row gains its claim's request id and the holder its grant
+   * named as taken over from (`claim_request_id`, `claim_taken_over_from`), so a claim sent again with its request's
+   * id - its outcome unknown to its caller - is renewed and answered with the claim it was granted rather than
+   * refused as busy. A claim a version-15 file holds has neither: a claim sent again after the upgrade is a new one.
+   */
+  private def addClaimRequests(connection: Connection): Unit =
+    statements(
+      connection,
+      "ALTER TABLE llm4s_checkpoint_threads ADD COLUMN claim_request_id TEXT",
+      "ALTER TABLE llm4s_checkpoint_threads ADD COLUMN claim_taken_over_from TEXT"
+    )
 
   /**
    * Version 15: each event row names the checkpoint its record does (`checkpoint_id`, #3088), indexed by

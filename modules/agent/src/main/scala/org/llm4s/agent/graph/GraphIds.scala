@@ -210,3 +210,20 @@ object CommitId:
   def apply(value: String): CommitId         = value
   def random(): CommitId                     = java.util.UUID.randomUUID().toString
   extension (id: CommitId) def value: String = id
+
+/**
+ * Names one [[org.llm4s.agent.graph.ClaimRequest ClaimRequest]] (#3338), so that a store can tell a claim sent again
+ * from a new one. A caller that does not know whether a claim was granted - it failed with
+ * [[GraphError.CommitOutcomeUnknown]], or its connection broke - sends the same request, with the same id, again: if the
+ * first attempt was granted and is still the thread's claim, the store renews it to the request's `ttl` from now and
+ * answers with it, rather than refusing the caller's own claim as [[GraphError.ThreadBusy]]. An id names one request
+ * only: give every claim a fresh one with `ClaimRequestId.random()`, as a
+ * [[org.llm4s.agent.graph.GraphRuntime GraphRuntime]] does for every claim it sends.
+ */
+opaque type ClaimRequestId = String
+
+@Experimental
+object ClaimRequestId:
+  def apply(value: String): ClaimRequestId         = value
+  def random(): ClaimRequestId                     = java.util.UUID.randomUUID().toString
+  extension (id: ClaimRequestId) def value: String = id

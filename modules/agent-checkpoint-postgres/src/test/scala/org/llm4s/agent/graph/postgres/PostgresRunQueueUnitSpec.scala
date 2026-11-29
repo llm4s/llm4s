@@ -32,7 +32,7 @@ class PostgresRunQueueUnitSpec extends AnyFlatSpec with Matchers with EitherValu
   private def lockName(name: String) = s"""llm4s.agent.queue:"llm4s":$name"""
 
   /** A thread row in `Sql.row`'s columns, claimed with token 9 and no checkpoint. */
-  private val claimed: Vector[Any] = Vector(null, 1L, 1L, 1L, "holder", 9L, later, null, null)
+  private val claimed: Vector[Any] = Vector(null, 1L, 1L, 1L, "holder", 9L, later, null, null, null, null)
 
   /** An entry row in `PostgresRunQueue.Columns`' order. */
   private def entry(

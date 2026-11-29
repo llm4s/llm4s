@@ -65,16 +65,38 @@ object RunClaim:
  * [[RunConfig.tenantId]]; `None` and `Some` differ, as for a thread), and for how long it lasts from the
  * moment the store grants it, by the store's clock. The store records the tenant with the claim, and
  * names the claim's holder to a later request - in a refusal, or as [[RunClaim.takenOverFrom]] - only
- * when that request is of the same tenant. `apply` and the `with*` setters throw
- * `IllegalArgumentException` for a non-positive `ttl`; [[ClaimRequest.of]] returns it as a
- * `ValidationError`.
+ * when that request is of the same tenant.
+ *
+ * `id`, if present, names the request ([[ClaimRequestId]], #3338), so that sending it again is a replay, not a second
+ * claim: when the thread's current claim was granted to a request with this id, this holder and this tenant, the store
+ * renews it to `ttl` from now and returns it - its token, and its [[RunClaim.takenOverFrom]] as first granted - instead
+ * of refusing it as [[GraphError.ThreadBusy]]. Send a claim whose outcome is unknown
+ * ([[GraphError.CommitOutcomeUnknown]]) again with its id. `None`, the default, makes every send a new request. The
+ * `with*` setters keep the id.
+ *
+ * `apply` and the `with*` setters throw `IllegalArgumentException` for a non-positive `ttl`; [[ClaimRequest.of]]
+ * returns it as a `ValidationError`.
  */
 @Experimental
-final case class ClaimRequest private (holder: RunId, tenantId: Option[TenantId], ttl: FiniteDuration):
-  def withHolder(h: RunId): ClaimRequest              = ClaimRequest(h, tenantId, ttl)
-  def withTenantId(t: TenantId): ClaimRequest         = ClaimRequest(holder, Some(t), ttl)
-  def withTenantId(t: Option[TenantId]): ClaimRequest = ClaimRequest(holder, t, ttl)
-  def withTtl(t: FiniteDuration): ClaimRequest        = ClaimRequest(holder, tenantId, t)
+final case class ClaimRequest private (
+  holder: RunId,
+  tenantId: Option[TenantId],
+  ttl: FiniteDuration,
+  id: Option[ClaimRequestId]
+):
+  def withHolder(h: RunId): ClaimRequest              = ClaimRequest(h, tenantId, ttl, id)
+  def withTenantId(t: TenantId): ClaimRequest         = ClaimRequest(holder, Some(t), ttl, id)
+  def withTenantId(t: Option[TenantId]): ClaimRequest = ClaimRequest(holder, t, ttl, id)
+  def withTtl(t: FiniteDuration): ClaimRequest        = ClaimRequest(holder, tenantId, t, id)
+  def withId(i: ClaimRequestId): ClaimRequest         = ClaimRequest(holder, tenantId, ttl, Some(i))
+  def withId(i: Option[ClaimRequestId]): ClaimRequest = ClaimRequest(holder, tenantId, ttl, i)
+
+  /**
+   * Whether this request is the one a stored claim was granted to, sent again (#3338): it has an id, and the claim was
+   * granted to a request with that id, for this holder and this tenant. For a store's [[Checkpointer.claim]].
+   */
+  private[llm4s] def resends(requestId: Option[String], claimHolder: String, claimTenant: Option[String]): Boolean =
+    id.exists(i => requestId.contains(i.value)) && claimHolder == holder.value && claimTenant == tenantId.map(_.value)
 
 @Experimental
 object ClaimRequest:
@@ -82,15 +104,28 @@ object ClaimRequest:
     Option.when(ttl.length <= 0)(s"ttl must be positive, was $ttl").toList
 
   /** Throws `IllegalArgumentException` for a non-positive `ttl`; use [[of]] for untrusted input. */
-  def apply(holder: RunId, tenantId: Option[TenantId], ttl: FiniteDuration): ClaimRequest =
+  def apply(holder: RunId, tenantId: Option[TenantId], ttl: FiniteDuration, id: Option[ClaimRequestId]): ClaimRequest =
     val found = problems(ttl)
     require(found.isEmpty, found.mkString("; "))
-    new ClaimRequest(holder, tenantId, ttl)
+    new ClaimRequest(holder, tenantId, ttl, id)
 
-  def of(holder: RunId, tenantId: Option[TenantId], ttl: FiniteDuration): Result[ClaimRequest] =
+  /** 1.0's `apply`, before `id` (#3338): a request with no id. */
+  def apply(holder: RunId, tenantId: Option[TenantId], ttl: FiniteDuration): ClaimRequest =
+    apply(holder, tenantId, ttl, None)
+
+  def of(
+    holder: RunId,
+    tenantId: Option[TenantId],
+    ttl: FiniteDuration,
+    id: Option[ClaimRequestId]
+  ): Result[ClaimRequest] =
     problems(ttl) match
-      case Nil   => Right(new ClaimRequest(holder, tenantId, ttl))
+      case Nil   => Right(new ClaimRequest(holder, tenantId, ttl, id))
       case found => Left(ValidationError("claim", found))
+
+  /** 1.0's `of`, before `id` (#3338): a request with no id. */
+  def of(holder: RunId, tenantId: Option[TenantId], ttl: FiniteDuration): Result[ClaimRequest] =
+    of(holder, tenantId, ttl, None)
 
 /**
  * How a [[GraphRuntime]] holds its runs' claims: each claim lasts `ttl` from when the store grants or

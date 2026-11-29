@@ -39,7 +39,7 @@ class PostgresSweepUnitSpec extends AnyFlatSpec with Matchers with EitherValues 
 
   /** A row of `Sql.row`'s columns: no checkpoint, no claim, no parent. */
   private def threadRow(nextSeq: Long, firstSeq: Long): Vector[Any] =
-    Vector(null, nextSeq, firstSeq, firstSeq, null, null, null, null, null)
+    Vector(null, nextSeq, firstSeq, firstSeq, null, null, null, null, null, null, null)
 
   // a: a tombstone that numbered to 6; b: a live thread with events 1 to 9
   private def rowOf(id: Any): Vector[Any] = if id == "a" then threadRow(7L, 7L) else threadRow(10L, 1L)
@@ -228,7 +228,7 @@ class PostgresSweepUnitSpec extends AnyFlatSpec with Matchers with EitherValues 
         case (sql, _) if sql.startsWith(s"SELECT thread_id FROM ${t.threads} ORDER BY") => Vector(Vector("b"))
         case (sql, _) if sql == Sql.lockedRow(t) =>
           val floor = s.madeWith(Sql.setFloor(t)).lastOption.fold(1L)(_.head.asInstanceOf[Long])
-          Vector(Vector(null, 3001L, floor, 1L, null, null, null, null, null))
+          Vector(Vector(null, 3001L, floor, 1L, null, null, null, null, null, null, null))
         case (sql, _) if sql == Sql.historyAges(t) =>
           val gone = s.madeWith(Sql.deleteHistoryAtAny(t)).flatMap(_(1).asInstanceOf[Vector[Any]]).toSet
           (1L to 1501L).filterNot(p => gone(java.lang.Long.valueOf(p))).toVector.map(p => Vector(p, s"h$p", now, "r"))
@@ -253,7 +253,8 @@ class PostgresSweepUnitSpec extends AnyFlatSpec with Matchers with EitherValues 
       now,
       {
         case (sql, _) if sql.startsWith(s"SELECT thread_id FROM ${t.threads} ORDER BY") => Vector(Vector("b"))
-        case (sql, _) if sql == Sql.lockedRow(t) => Vector(Vector(null, 3L, 2L, 1L, null, null, null, null, null))
+        case (sql, _) if sql == Sql.lockedRow(t) =>
+          Vector(Vector(null, 3L, 2L, 1L, null, null, null, null, null, null, null))
         case (sql, _) if sql == Sql.historyAges(t) =>
           val gone = s.madeWith(Sql.deleteHistoryAtAny(t)).flatMap(_(1).asInstanceOf[Vector[Any]]).toSet
           (1L to 10001L).filterNot(p => gone(java.lang.Long.valueOf(p))).toVector.map(p => Vector(p, s"h$p", now, "r"))

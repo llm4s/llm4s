@@ -123,6 +123,11 @@ final class PostgresCheckpointer private (
     val current = lockOrCreate(c, threadId)
     val now     = clockNow(c)
     current.claim.filter(live => now.isBefore(live.expiresAt)) match
+      // the request sent again (#3338): its claim, renewed to `ttl` from now, as first granted
+      case Some(held) if request.resends(held.requestId, held.holder, held.tenant) =>
+        val renewed = held.copy(expiresAt = micros(now.plusNanos(request.ttl.toNanos)))
+        setClaim(c, threadId, Some(renewed))
+        Right(granted(threadId, renewed).withTakenOverFrom(renewed.takenOverFrom.map(RunId(_))))
       case Some(live) =>
         // another tenant's holder is never named
         val holder =
@@ -136,9 +141,14 @@ final class PostgresCheckpointer private (
           nextToken(c),
           micros(now.plusNanos(request.ttl.toNanos))
         )
-        setClaim(c, threadId, Some(claim))
         // a claim still held here has expired: this one takes it over
-        Right(granted(threadId, claim, current.claim))
+        val grant = granted(threadId, claim, current.claim)
+        setClaim(
+          c,
+          threadId,
+          Some(claim.copy(requestId = request.id.map(_.value), takenOverFrom = grant.takenOverFrom.map(_.value)))
+        )
+        Right(grant)
   }
 
   def renew(threadId: ThreadId, token: FencingToken, ttl: FiniteDuration): Result[RunClaim] = writing("renew") { c =>
@@ -1148,7 +1158,14 @@ final class PostgresCheckpointer private (
     query(c, sql, threadId.value) { rows =>
       val token = rows.getLong(6)
       val claim = Option.when(!rows.wasNull()) {
-        Claim(rows.getString(5), Option(rows.getString(8)), token, instant(rows, 7))
+        Claim(
+          rows.getString(5),
+          Option(rows.getString(8)),
+          token,
+          instant(rows, 7),
+          Option(rows.getString(10)),
+          Option(rows.getString(11))
+        )
       }
       Row(
         Option(rows.getString(1)),
@@ -1194,6 +1211,8 @@ final class PostgresCheckpointer private (
       claim.map(_.token),
       claim.map(_.expiresAt),
       claim.flatMap(_.tenant),
+      claim.flatMap(_.requestId),
+      claim.flatMap(_.takenOverFrom),
       threadId.value
     )
 
@@ -1336,8 +1355,18 @@ object PostgresCheckpointer:
 
   // ---- rows ----
 
-  /** A stored claim; `tenant` is the tenant it was requested for, `None` for a claim of no tenant. */
-  final private case class Claim(holder: String, tenant: Option[String], token: Long, expiresAt: Instant)
+  /**
+   * A stored claim; `tenant` is the tenant it was requested for, `None` for a claim of no tenant. `requestId` is the id
+   * of the request granted it and `takenOverFrom` the holder its grant named (schema 10, #3338), for a claim sent again.
+   */
+  final private case class Claim(
+    holder: String,
+    tenant: Option[String],
+    token: Long,
+    expiresAt: Instant,
+    requestId: Option[String] = None,
+    takenOverFrom: Option[String] = None
+  )
 
   final private case class Row(
     checkpointId: Option[String],

@@ -1,6 +1,6 @@
 package fix.v10
 
-import org.llm4s.agent.graph.{ Commit, FencingToken }
+import org.llm4s.agent.graph.{ ClaimRequest, Commit, FencingToken, RunId }
 import org.llm4s.agent.memory.{ ConsolidationConfig, MemoryBounds, PostgresMemoryStore }
 import org.llm4s.chunking.ChunkMetadata
 import org.llm4s.llmconnect.config.OpenAIConfig
@@ -85,6 +85,11 @@ object PositionalPatternsGainFieldsTest {
   // Commit gained `id` (#3262)
   def tokenOf(commit: Commit): FencingToken = commit match {
     case Commit(token, _, _, _, _, _, _, _, _) => token
+  }
+
+  // ClaimRequest gained `id` (#3338)
+  def holderOf(request: ClaimRequest): RunId = request match {
+    case ClaimRequest(holder, _, _, _) => holder
   }
 
   // Not positional patterns: left as they are.

@@ -102,6 +102,11 @@ final class SqliteCheckpointer private (
     val current = readRow(c, threadId)
     val now     = clock.instant()
     current.flatMap(_.claim).filter(live => now.isBefore(live.expiresAt)) match
+      // the request sent again (#3338): its claim, renewed to `ttl` from now, as first granted
+      case Some(held) if held.tenant.exists(request.resends(held.requestId, held.holder, _)) =>
+        val renewed = held.copy(expiresAt = now.plusNanos(request.ttl.toNanos))
+        setClaim(c, threadId, Some(renewed))
+        Right(granted(threadId, renewed).withTakenOverFrom(renewed.takenOverFrom.map(RunId(_))))
       case Some(live) =>
         // another tenant's holder, or one whose tenant is not recorded, is never named
         val holder =
@@ -115,10 +120,15 @@ final class SqliteCheckpointer private (
           nextToken(c),
           now.plusNanos(request.ttl.toNanos)
         )
-        ensureRow(c, threadId)
-        setClaim(c, threadId, Some(claim))
         // a claim still held here has expired: this one takes it over
-        Right(granted(threadId, claim, current.flatMap(_.claim)))
+        val grant = granted(threadId, claim, current.flatMap(_.claim))
+        ensureRow(c, threadId)
+        setClaim(
+          c,
+          threadId,
+          Some(claim.copy(requestId = request.id.map(_.value), takenOverFrom = grant.takenOverFrom.map(_.value)))
+        )
+        Right(grant)
   }
 
   def renew(threadId: ThreadId, token: FencingToken, ttl: FiniteDuration): Result[RunClaim] = writing("renew") { c =>
@@ -981,7 +991,7 @@ final class SqliteCheckpointer private (
             |    earliest_seq = CASE WHEN next_seq <> first_seq THEN next_seq + 1 ELSE next_seq END,
             |    deleted_nanos = CASE WHEN next_seq <> first_seq OR deleted_nanos IS NOT NULL THEN ? ELSE NULL END,
             |    claim_holder = NULL, claim_token = NULL, claim_expires_second = NULL, claim_expires_nano = NULL,
-            |    claim_tenant = NULL, claim_tenant_token = NULL,
+            |    claim_tenant = NULL, claim_tenant_token = NULL, claim_request_id = NULL, claim_taken_over_from = NULL,
             |    tenant_id = NULL, graph_id = NULL, thread_status = NULL, updated_nanos = NULL, metadata_json = NULL
             |WHERE thread_id = ?""".stripMargin,
           epochNanos(clock.instant()),
@@ -1287,9 +1297,17 @@ object SqliteCheckpointer:
   /**
    * A stored claim. `tenant` is the tenant it was requested for, or `None` when the row does not record it: a claim
    * a version-4 file held when it was migrated (see [[SqliteSchema]]). Such a claim is of no tenant: its holder is
-   * never named.
+   * never named. `requestId` is the id of the request granted it and `takenOverFrom` the holder its grant named
+   * (schema 16, #3338), for a claim sent again.
    */
-  final private case class Claim(holder: String, tenant: Option[Option[String]], token: Long, expiresAt: Instant):
+  final private case class Claim(
+    holder: String,
+    tenant: Option[Option[String]],
+    token: Long,
+    expiresAt: Instant,
+    requestId: Option[String] = None,
+    takenOverFrom: Option[String] = None
+  ):
     def of(tenantId: Option[TenantId]): Boolean = tenant.contains(tenantId.map(_.value))
 
   final private case class Row(
@@ -1343,7 +1361,8 @@ object SqliteCheckpointer:
     query(
       c,
       """SELECT checkpoint_id, next_seq, earliest_seq, first_seq, claim_holder, claim_token, claim_expires_second,
-        |claim_expires_nano, claim_tenant, claim_tenant_token FROM llm4s_checkpoint_threads WHERE thread_id = ?""".stripMargin,
+        |claim_expires_nano, claim_tenant, claim_tenant_token, claim_request_id, claim_taken_over_from
+        |FROM llm4s_checkpoint_threads WHERE thread_id = ?""".stripMargin,
       threadId.value
     ) { rows =>
       val token = rows.getLong(6)
@@ -1353,7 +1372,14 @@ object SqliteCheckpointer:
         // the tenant is the claim's only if it was recorded with this claim's token: a row migrated from version 4
         // has none, and a build without the column that claimed since would have left another claim's behind
         val recorded = Option.when(!rows.wasNull() && tenantToken == token)(tenant)
-        Claim(rows.getString(5), recorded, token, Instant.ofEpochSecond(rows.getLong(7), rows.getLong(8)))
+        Claim(
+          rows.getString(5),
+          recorded,
+          token,
+          Instant.ofEpochSecond(rows.getLong(7), rows.getLong(8)),
+          Option(rows.getString(11)),
+          Option(rows.getString(12))
+        )
       }
       Row(Option(rows.getString(1)), rows.getLong(2), rows.getLong(3), rows.getLong(4), claim)
     }.headOption
@@ -1377,7 +1403,7 @@ object SqliteCheckpointer:
       c,
       """UPDATE llm4s_checkpoint_threads
         |SET claim_holder = ?, claim_token = ?, claim_expires_second = ?, claim_expires_nano = ?,
-        |    claim_tenant = ?, claim_tenant_token = ?
+        |    claim_tenant = ?, claim_tenant_token = ?, claim_request_id = ?, claim_taken_over_from = ?
         |WHERE thread_id = ?""".stripMargin,
       claim.map(_.holder),
       claim.map(_.token),
@@ -1385,6 +1411,8 @@ object SqliteCheckpointer:
       claim.map(_.expiresAt.getNano.toLong),
       claim.flatMap(_.tenant).flatten,
       claim.filter(_.tenant.isDefined).map(_.token),
+      claim.flatMap(_.requestId),
+      claim.flatMap(_.takenOverFrom),
       threadId.value
     )
 
