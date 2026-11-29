@@ -235,6 +235,8 @@ move, they behave as `visionClient` does for the image sent and the fields retur
 - The Gemini client sends the API key in the `x-goog-api-key` header, never in the URL, and refuses a model name that
   is not a model id (letters, digits, `.`, `-`, `_`).
 - The upload limit is 20 MiB, not 5.
+- Their `extractText` returns the reply's text as a `String`, `detectObjects` a `List[DetectedObject]` and
+  `generateTags` a `List[String]`, each found in the reply as above: object names only, with `confidence` and `boundingBox` `None`.
 
 ---
 

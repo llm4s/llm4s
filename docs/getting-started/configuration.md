@@ -227,19 +227,25 @@ it does. A provider that takes no API key (`ollama`, `bedrock`, `vertexai`) refu
 `ConfigurationError`. On a POSIX file system, a key file readable by its group or by others is
 logged once as a WARN naming the path; mount it with mode `0400`.
 
-`apiKeyFile` is accepted wherever `apiKey` is: in an embeddings block (`llm4s.embeddings.<id>`), in
-the reranker's block (`llm4s.rerank.cohere`), in a speech provider's block (`llm4s.speech.openai`,
-`.elevenlabs`, `.azure`), in `llm4s.jev`, and in the vendor's shared credentials
-(`llm4s.credentials.<id>`), which every client of the vendor falls back to. The image generation and
-vision configs are built in code: their `withApiKeyProvider` takes an `ApiKeyProvider.file` or a
-secret store's provider, and the speech and Jev configs have the same setter. The precedence is the
-same as for `apiKey`: the client's own key or key file, then the shared key or key file, then an
-error naming both. So one mounted file can serve a vendor's chat sections, its embeddings and the
-reranker:
+`apiKeyFile` is accepted in every config block that takes an `apiKey`: an embeddings block
+(`llm4s.embeddings.<id>`), the reranker's block (`llm4s.rerank.cohere`), a speech provider's block
+(`llm4s.speech.openai`, `.elevenlabs`, `.azure`), `llm4s.jev`, and the vendor's shared credentials
+(`llm4s.credentials.<id>`). For the chat sections, the embeddings blocks, the reranker and Jev the
+precedence is the same as for `apiKey`: the client's own key or key file, then the shared key or key
+file, then an error naming both. So one mounted file can serve a vendor's chat sections, its
+embeddings and the reranker.
+
+The speech clients do not fall back to the shared credentials: a speech block's key is its own
+`apiKey` (bound to `OPENAI_API_KEY`, `ELEVENLABS_API_KEY` or `AZURE_SPEECH_KEY`) or its own
+`apiKeyFile`, and a block that sets both is refused (so with `apiKeyFile`, leave that variable unset). A shared `llm4s.credentials.openai.apiKeyFile` does
+not reach OpenAI's speech clients; set `llm4s.speech.openai.apiKeyFile` too. Image generation and vision
+have no config block: their configs are built in code, and `withApiKeyProvider` takes an
+`ApiKeyProvider.file` or a secret store's provider, as the speech and Jev configs' setter does.
 
 ```hocon
 llm4s {
-  credentials.openai.apiKeyFile = "/var/run/secrets/llm4s/openai-api-key"   # every OpenAI client
+  credentials.openai.apiKeyFile = "/var/run/secrets/llm4s/openai-api-key"   # OpenAI chat and embeddings
+  speech.openai.apiKeyFile      = "/var/run/secrets/llm4s/openai-api-key"   # OpenAI speech: its own key only
   embeddings.voyage.apiKeyFile  = "/var/run/secrets/llm4s/voyage-api-key"   # Voyage embeddings only
   rerank.cohere.apiKeyFile      = "/var/run/secrets/llm4s/cohere-api-key"   # the Cohere reranker only
 }
