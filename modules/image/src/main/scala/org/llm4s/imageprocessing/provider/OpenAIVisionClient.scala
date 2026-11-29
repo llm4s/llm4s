@@ -7,6 +7,7 @@ import org.llm4s.error.{ CancelledError, LLMError, ProcessingError, ServiceError
 import org.llm4s.http.{ HttpClientOptions, Llm4sHttpClient }
 import org.llm4s.llmconnect.config.ProviderConfig
 import org.llm4s.types.ProviderModelTypes.ProviderId
+import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import ujson.read
 
@@ -168,14 +169,17 @@ class OpenAIVisionClient(config: OpenAIVisionConfig) extends org.llm4s.imageproc
 
   private def callOpenAIVisionAPI(base64Image: String, prompt: String, mediaType: ImageMediaType): Result[String] =
     // A blank key would be sent as `Authorization: Bearer `: refused before any request.
-    ProviderConfig
-      .nonEmpty("OpenAI vision", "apiKey", config.apiKey.reveal)
-      .flatMap(_ => callOpenAIVisionAPIWithKey(base64Image, prompt, mediaType))
+    config.currentApiKey().flatMap { key =>
+      ProviderConfig
+        .nonEmpty("OpenAI vision", "apiKey", key.reveal)
+        .flatMap(_ => callOpenAIVisionAPIWithKey(base64Image, prompt, mediaType, key))
+    }
 
   private def callOpenAIVisionAPIWithKey(
     base64Image: String,
     prompt: String,
-    mediaType: ImageMediaType
+    mediaType: ImageMediaType,
+    apiKey: Secret
   ): Result[String] =
     // Serializing is the only step that can throw; the HTTP client returns failures as a Left
     Try(
@@ -191,7 +195,7 @@ class OpenAIVisionClient(config: OpenAIVisionConfig) extends org.llm4s.imageproc
         ProcessingError("vision-request", s"OpenAI Vision API request could not be built: ${e.getMessage}", Some(e))
       )
       .flatMap { requestBody =>
-        val headers = Map("Content-Type" -> "application/json", "Authorization" -> s"Bearer ${config.apiKey.reveal}")
+        val headers = Map("Content-Type" -> "application/json", "Authorization" -> s"Bearer ${apiKey.reveal}")
         httpClient.post(s"${config.baseUrl}/chat/completions", headers, requestBody, config.requestTimeout) match {
           // A failure of the call itself (cancelled, timed out, not connected) is the HTTP client's error, as it is.
           case Left(error)     => Left(error)

@@ -29,6 +29,7 @@ final class ElevenLabsTTSClient(config: TTSConfig, httpClient: Llm4sHttpClient =
 
   override def synthesize(text: String, options: TTSOptions): Result[GeneratedAudio] =
     for {
+      apiKey <- config.currentApiKey()
       // `speed` and `language_code` are sent; there is no pitch or volume (#3146).
       _     <- OptionChecks.tts(options, name, language = true, speakingRate = true, pitch = false, volume = false)
       _     <- ElevenLabsTTSClient.requireSpeed(options.speakingRate)
@@ -36,11 +37,11 @@ final class ElevenLabsTTSClient(config: TTSConfig, httpClient: Llm4sHttpClient =
       voiceId = URLEncoder.encode(options.voice.getOrElse(config.voice), StandardCharsets.UTF_8).replace("+", "%20")
       response <- httpClient.postRaw(
         s"${config.baseUrl}/v1/text-to-speech/$voiceId?output_format=${ElevenLabsTTSClient.outputFormat(options.outputFormat)}",
-        Map("xi-api-key" -> config.apiKey.reveal, "Content-Type" -> "application/json"),
+        Map("xi-api-key" -> apiKey.reveal, "Content-Type" -> "application/json"),
         ujson.write(ElevenLabsTTSClient.body(input, config.model, options)),
         60.seconds
       )
-      audio <- CloudSpeechSupport.rawBody(name, response, config.apiKey)
+      audio <- CloudSpeechSupport.rawBody(name, response, apiKey)
       _     <- Either.cond(audio.nonEmpty, (), TTSError.SynthesisFailed("ElevenLabs returned an empty audio body"))
     } yield GeneratedAudio(audio, ElevenLabsTTSClient.metaFor(options.outputFormat), options.outputFormat)
 }

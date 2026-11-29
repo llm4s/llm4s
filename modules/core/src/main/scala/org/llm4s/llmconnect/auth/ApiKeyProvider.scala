@@ -2,7 +2,8 @@ package org.llm4s.llmconnect.auth
 
 import org.llm4s.annotation.Stable
 import org.llm4s.error.ConfigurationError
-import org.llm4s.types.ProviderModelTypes.ApiKey
+import org.llm4s.security.{ KnownSecrets, Secret }
+import org.llm4s.types.ProviderModelTypes.{ asKey, ApiKey }
 import org.llm4s.types.Result
 
 import java.nio.charset.StandardCharsets
@@ -10,7 +11,9 @@ import org.slf4j.LoggerFactory
 
 import java.nio.file.attribute.{ BasicFileAttributes, FileTime, PosixFilePermission }
 import java.nio.file.{ Files, Path }
+import java.time.{ Clock, Instant }
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicReference }
+import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.{ Try, Using }
 
@@ -86,6 +89,56 @@ object ApiKeyProvider:
         s"holds $kind at position ${at + 1} of the trimmed key, which no HTTP header can carry"
       }
 
+  /**
+   * The key a client sends with its next request: `keys`' current one when set, else `fixed` (#3107). The key comes
+   * back as a `Secret` that is not registered again: `keys` registered it when it read it, and registering each
+   * rotated key as a configured secret would keep every one for the life of the process (#3103). A provider that
+   * throws is an `AuthenticationError` naming the exception's class.
+   */
+  private[llm4s] def currentSecret(fixed: Secret, keys: Option[ApiKeyProvider]): Result[Secret] =
+    keys.fold[Result[Secret]](Right(fixed))(k =>
+      CachingAccessTokenProvider.guarded(k.current()).map(key => Secret.unregistered(key.asKey))
+    )
+
+  /**
+   * The keys one rotating key source reads, each registered for redaction as a token rather than a configured
+   * secret, so a source that reads a new key on every rotation does not grow the registry for good (#3103).
+   *
+   * A replaced key stays registered for [[RotatingKeys.Grace]] after it was replaced, however many rotations follow,
+   * and is forgotten at the first rotation after that: a request sent with it, and the handling of its reply (whose
+   * error body may echo it), finishes well inside that window, since no llm4s client waits that long for a reply. A key
+   * also registered as configured elsewhere is never forgotten.
+   */
+  final private[llm4s] class RotatingKeys(clock: Clock = Clock.systemUTC(), grace: FiniteDuration = RotatingKeys.Grace):
+    private var current: Option[String]            = None
+    private var retired: Vector[(String, Instant)] = Vector.empty
+
+    /** `value` as the key now in use. */
+    def key(value: String): ApiKey =
+      synchronized {
+        if !current.contains(value) then
+          val now = clock.instant()
+          // A retired key that comes back is current again, and keeps the registration it has.
+          if retired.exists(_._1 == value) then retired = retired.filterNot(_._1 == value)
+          // Pinned: forgotten when its grace ends, never evicted by the registry's cap while it is held.
+          else KnownSecrets.register(value, KnownSecrets.Kind.Pinned)
+          current.foreach(old => retired = retired :+ (old -> now))
+          current = Some(value)
+          val cutoff          = now.minusNanos(grace.toNanos)
+          val (expired, kept) = retired.partition(_._2.isBefore(cutoff))
+          expired.foreach((old, _) => KnownSecrets.forget(old))
+          retired = kept
+      }
+      ApiKey.unregistered(value)
+
+  private[llm4s] object RotatingKeys:
+
+    /**
+     * One hour: how long a replaced key stays registered. Far longer than any client's request timeout (minutes), so
+     * a request still in flight when its key is rotated out, any number of times, has its reply scrubbed of it.
+     */
+    val Grace: FiniteDuration = 1.hour
+
   private val logger = LoggerFactory.getLogger(getClass)
 
   private val SharedRead = Set(PosixFilePermission.GROUP_READ, PosixFilePermission.OTHERS_READ)
@@ -112,6 +165,7 @@ object ApiKeyProvider:
   final private class KeyFile(path: Path) extends ApiKeyProvider:
     private val last         = new AtomicReference[Option[Read]](None)
     private val warnedAccess = new AtomicBoolean(false)
+    private val rotating     = new RotatingKeys
 
     private def failure(reason: String): ConfigurationError =
       ConfigurationError(s"API key file $path $reason")
@@ -148,6 +202,9 @@ object ApiKeyProvider:
                 case None =>
                   warnIfShared()
                   Right(ApiKey(key))
+
+              warnIfShared()
+              Right(rotating.key(key))
           }
 
     /**

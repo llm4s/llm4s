@@ -198,11 +198,12 @@ class AnthropicVisionClient(config: AnthropicVisionConfig) extends org.llm4s.ima
       .map(e =>
         ProcessingError("vision-request", s"Anthropic Vision API request could not be built: ${e.getMessage}", Some(e))
       )
-      .flatMap { requestBody =>
+      .flatMap(requestBody => config.currentApiKey().map(key => (requestBody, key)))
+      .flatMap { (requestBody, apiKey) =>
         val headers =
           Map(
             "Content-Type"      -> "application/json",
-            "x-api-key"         -> config.apiKey.reveal,
+            "x-api-key"         -> apiKey.reveal,
             "anthropic-version" -> "2023-06-01"
           )
         httpClient.post(s"${config.baseUrl}/v1/messages", headers, requestBody, config.requestTimeout) match {

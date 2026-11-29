@@ -1,11 +1,16 @@
 // scalafix:off DisableSyntax.NoPureConfigDefault
 package org.llm4s.speech.config
 
+import org.llm4s.llmconnect.auth.ApiKeyProvider
 import org.llm4s.security.Secret
 import org.llm4s.error.ConfigurationError
 import org.llm4s.speech.SpeechProviderSelector
+import org.llm4s.types.ProviderModelTypes.asKey
 import org.llm4s.types.Result
 import pureconfig.ConfigSource
+
+import java.nio.file.Path
+import scala.util.Try
 
 /**
  * Loads [[TTSConfig]] and [[STTConfig]] from the `llm4s.speech` block of the application
@@ -46,6 +51,34 @@ object SpeechConfigLoader {
     )
 
   private def stripSlash(url: String): String = url.trim.stripSuffix("/")
+
+  /**
+   * The provider's key: its `apiKeyFile` when set - read now, so a missing or bad file fails the load, and handed to
+   * the client as an `ApiKeyProvider.file` that re-reads it when it changes (#3107) - else its `apiKey`.
+   */
+  private def apiKeyOf(section: Section, path: String, envVar: String): Result[(Secret, Option[ApiKeyProvider])] =
+    nonBlank(section, "apiKeyFile") match {
+      case Some(_) if nonBlank(section, "apiKey").isDefined =>
+        Left(
+          ConfigurationError(
+            s"llm4s.speech.$path sets both apiKey and apiKeyFile; a client reads its key one way - remove one " +
+              s"(apiKey is usually the environment variable $envVar)",
+            List(s"$path.apiKeyFile")
+          )
+        )
+      case Some(file) =>
+        val configPath = s"llm4s.speech.$path.apiKeyFile"
+        for {
+          absolute <- Try(Path.of(file).toAbsolutePath.normalize).toEither.left
+            .map(e => ConfigurationError(s"$configPath is not a valid path: ${e.getClass.getSimpleName}"))
+          keys = ApiKeyProvider.file(absolute)
+          key <- keys
+            .current()
+            .left
+            .map(e => ConfigurationError(s"$configPath: ${e.message}", List(s"$path.apiKeyFile")))
+        } yield (Secret(key.asKey), Some(keys))
+      case None => required(section, path, "apiKey", envVar).map(key => (Secret(key), None))
+    }
 
   private def azureBase(section: Section, overrideKey: String, hostPart: String, region: String): String =
     nonBlank(section, overrideKey).map(stripSlash).getOrElse(s"https://$region.$hostPart.speech.microsoft.com")
@@ -90,39 +123,39 @@ object SpeechConfigLoader {
       cfg <- provider match {
         case "openai" =>
           val section = root.getOrElse("openai", Map.empty[String, String])
-          required(section, "openai", "apiKey", "OPENAI_API_KEY").map(key =>
+          apiKeyOf(section, "openai", "OPENAI_API_KEY").map((key, keys) =>
             TTSConfig(
               provider,
               model = id,
               voice = voice.getOrElse(TTSConfig.DEFAULT_OPENAI_VOICE),
-              apiKey = Secret(key),
+              apiKey = key,
               baseUrl = stripSlash(section.getOrElse("baseUrl", TTSConfig.DEFAULT_OPENAI_BASE_URL))
-            )
+            ).withApiKeyProvider(keys)
           )
         case "elevenlabs" =>
           val section = root.getOrElse("elevenlabs", Map.empty[String, String])
-          required(section, "elevenlabs", "apiKey", "ELEVENLABS_API_KEY").map(key =>
+          apiKeyOf(section, "elevenlabs", "ELEVENLABS_API_KEY").map((key, keys) =>
             TTSConfig(
               provider,
               model = nonBlank(section, "modelId").getOrElse(TTSConfig.DEFAULT_ELEVENLABS_MODEL_ID),
               voice = voice.getOrElse(id),
-              apiKey = Secret(key),
+              apiKey = key,
               baseUrl = stripSlash(section.getOrElse("baseUrl", TTSConfig.DEFAULT_ELEVENLABS_BASE_URL))
-            )
+            ).withApiKeyProvider(keys)
           )
         case "azure" =>
           val section = root.getOrElse("azure", Map.empty[String, String])
           for {
-            key    <- required(section, "azure", "apiKey", "AZURE_SPEECH_KEY")
+            keyed  <- apiKeyOf(section, "azure", "AZURE_SPEECH_KEY")
             region <- required(section, "azure", "region", "AZURE_SPEECH_REGION")
           } yield TTSConfig(
             provider,
             model = id,
             voice = voice.getOrElse(id),
-            apiKey = Secret(key),
+            apiKey = keyed._1,
             baseUrl = azureBase(section, "ttsBaseUrl", "tts", region),
             region = Some(region)
-          )
+          ).withApiKeyProvider(keyed._2)
         case other => Left(unknownProvider("TTS", "tts.model", other, "openai, elevenlabs, azure"))
       }
     } yield cfg
@@ -156,26 +189,26 @@ object SpeechConfigLoader {
       cfg <- provider match {
         case "openai" =>
           val section = root.getOrElse("openai", Map.empty[String, String])
-          required(section, "openai", "apiKey", "OPENAI_API_KEY").map(key =>
+          apiKeyOf(section, "openai", "OPENAI_API_KEY").map((key, keys) =>
             STTConfig(
               provider,
               model = id,
-              apiKey = Secret(key),
+              apiKey = key,
               baseUrl = stripSlash(section.getOrElse("baseUrl", STTConfig.DEFAULT_OPENAI_BASE_URL))
-            )
+            ).withApiKeyProvider(keys)
           )
         case "azure" =>
           val section = root.getOrElse("azure", Map.empty[String, String])
           for {
-            key    <- required(section, "azure", "apiKey", "AZURE_SPEECH_KEY")
+            keyed  <- apiKeyOf(section, "azure", "AZURE_SPEECH_KEY")
             region <- required(section, "azure", "region", "AZURE_SPEECH_REGION")
           } yield STTConfig(
             provider,
             model = id,
-            apiKey = Secret(key),
+            apiKey = keyed._1,
             baseUrl = azureBase(section, "sttBaseUrl", "stt", region),
             region = Some(region)
-          )
+          ).withApiKeyProvider(keyed._2)
         case other => Left(unknownProvider("STT", "stt.model", other, "openai, azure"))
       }
     } yield cfg

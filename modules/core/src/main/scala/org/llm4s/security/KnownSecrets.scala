@@ -13,7 +13,21 @@ import java.util.concurrent.atomic.{ AtomicBoolean, AtomicLong, AtomicReference 
  * one immutable snapshot, so it takes no lock and is linear in the text.
  */
 private[llm4s] object KnownSecrets {
-  enum Kind { case Configured, Token, Identifier }
+
+  /**
+   * `Pinned` is a rotating key a key source holds (current, or within its grace window): like a token it is
+   * forgotten when released, but it is never dropped by the [[Cap]] eviction, which would leave a key in use
+   * unscrubbed (#3103).
+   */
+  enum Kind { case Configured, Token, Identifier, Pinned }
+
+  /** How kinds rank when one value is registered as two: the higher kind is kept. */
+  private def rank(kind: Kind): Int = kind match {
+    case Kind.Configured => 3
+    case Kind.Identifier => 2
+    case Kind.Pinned     => 1
+    case Kind.Token      => 0
+  }
 
   val MinLength = 8
   val Cap       = 4096
@@ -76,7 +90,7 @@ private[llm4s] object KnownSecrets {
           // evicted or forgotten. A token registered again is in use again, so it moves to the most recent end and
           // is the last to be evicted. The forms are unchanged, so the matcher is kept.
           val e       = s.entries(i)
-          val kept    = if (e.kind == Kind.Configured || kind == Kind.Token) e.kind else kind
+          val kept    = if (rank(e.kind) >= rank(kind)) e.kind else kind
           val updated = e.copy(kind = kept, holds = e.holds + 1)
           val entries =
             if (updated.kind == Kind.Token) s.entries.patch(i, Nil, 1) :+ updated
@@ -122,7 +136,7 @@ private[llm4s] object KnownSecrets {
         case -1 => s
         case i =>
           val e = s.entries(i)
-          if (e.kind != Kind.Token) s
+          if (e.kind != Kind.Token && e.kind != Kind.Pinned) s
           else if (e.holds > 1) s.copy(entries = s.entries.updated(i, e.copy(holds = e.holds - 1)))
           else rebuild(s.entries.patch(i, Nil, 1), s.refusals, s.overCapWarned)
       }

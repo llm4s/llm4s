@@ -217,6 +217,9 @@ Behaviour worth knowing:
 - **Errors map like the chat providers**: HTTP 401/403 is `AuthenticationError`, 429 is
   `RateLimitError` (with `Retry-After`), 400 is `ValidationError`, other statuses are `ServiceError`,
   and a timeout or refused connection is `TimeoutError` / `NetworkError`.
+- **A rotated key is picked up.** `llm4s.speech.<provider>.apiKeyFile` (in place of `apiKey`) names a file that
+  the client re-reads whenever it changes, and `TTSConfig` / `STTConfig.withApiKeyProvider` takes any
+  `ApiKeyProvider` (Vault, AWS Secrets Manager); either is asked for the key on every request.
 - The clients take an `Llm4sHttpClient`, so tests inject a stub and never touch the network.
 
 ### Options by backend

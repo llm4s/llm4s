@@ -75,14 +75,15 @@ final class OpenAISTTClient(config: STTConfig, httpClient: Llm4sHttpClient = Llm
          else Seq.empty)
 
     for {
-      _ <- CloudSpeechSupport.requireApiKey("OpenAI STT", config.apiKey)
+      apiKey <- config.currentApiKey()
+      _      <- CloudSpeechSupport.requireApiKey("OpenAI STT", apiKey)
       response <- httpClient.postMultipart(
         s"${config.baseUrl}/v1/audio/transcriptions",
-        Map("Authorization" -> s"Bearer ${config.apiKey.reveal}"),
+        Map("Authorization" -> s"Bearer ${apiKey.reveal}"),
         fields,
         120.seconds
       )
-      body          <- CloudSpeechSupport.textBody(name, response, config.apiKey)
+      body          <- CloudSpeechSupport.textBody(name, response, apiKey)
       transcription <- OpenAISTTClient.parse(body, options)
     } yield transcription
   }

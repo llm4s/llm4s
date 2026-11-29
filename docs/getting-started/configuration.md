@@ -228,8 +228,11 @@ it does. A provider that takes no API key (`ollama`, `bedrock`, `vertexai`) refu
 logged once as a WARN naming the path; mount it with mode `0400`.
 
 `apiKeyFile` is accepted wherever `apiKey` is: in an embeddings block (`llm4s.embeddings.<id>`), in
-the reranker's block (`llm4s.rerank.cohere`) and in the vendor's shared credentials
-(`llm4s.credentials.<id>`), which every client of the vendor falls back to. The precedence is the
+the reranker's block (`llm4s.rerank.cohere`), in a speech provider's block (`llm4s.speech.openai`,
+`.elevenlabs`, `.azure`), in `llm4s.jev`, and in the vendor's shared credentials
+(`llm4s.credentials.<id>`), which every client of the vendor falls back to. The image generation and
+vision configs are built in code: their `withApiKeyProvider` takes an `ApiKeyProvider.file` or a
+secret store's provider, and the speech and Jev configs have the same setter. The precedence is the
 same as for `apiKey`: the client's own key or key file, then the shared key or key file, then an
 error naming both. So one mounted file can serve a vendor's chat sections, its embeddings and the
 reranker:

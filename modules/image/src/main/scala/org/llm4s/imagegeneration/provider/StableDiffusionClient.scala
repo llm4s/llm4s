@@ -203,11 +203,11 @@ class StableDiffusionClient(config: StableDiffusionConfig, httpClient: HttpClien
 
   private def makeImg2ImgRequest(
     payload: StableDiffusionImg2ImgPayload
-  ): Either[LLMError, HttpResponse] = {
+  ): Either[LLMError, HttpResponse] = config.currentApiKey().flatMap { apiKey =>
     val url = s"${config.baseUrl}/sdapi/v1/img2img"
     val headers = Map(
       "Content-Type" -> "application/json"
-    ) ++ config.apiKey.map(key => "Authorization" -> s"Bearer ${key.reveal}").toMap
+    ) ++ apiKey.map(key => "Authorization" -> s"Bearer ${key.reveal}").toMap
 
     logger.debug(s"Making img2img request to: $url")
     // logger.debug(s"Payload: ${write(payload, indent = 2)}") // Too large to log with base64 images
@@ -262,26 +262,27 @@ class StableDiffusionClient(config: StableDiffusionConfig, httpClient: HttpClien
     writeJs(payload)
   }
 
-  private def makeHttpRequest(payload: ujson.Value): Either[LLMError, HttpResponse] = {
-    val url = s"${config.baseUrl}/sdapi/v1/txt2img"
-    val headers = Map(
-      "Content-Type" -> "application/json"
-    ) ++ config.apiKey.map(key => "Authorization" -> s"Bearer ${key.reveal}").toMap
+  private def makeHttpRequest(payload: ujson.Value): Either[LLMError, HttpResponse] =
+    config.currentApiKey().flatMap { apiKey =>
+      val url = s"${config.baseUrl}/sdapi/v1/txt2img"
+      val headers = Map(
+        "Content-Type" -> "application/json"
+      ) ++ apiKey.map(key => "Authorization" -> s"Bearer ${key.reveal}").toMap
 
-    logger.debug(s"Making request to: $url")
-    logger.debug(s"Payload: ${write(payload, indent = 2)}")
+      logger.debug(s"Making request to: $url")
+      logger.debug(s"Payload: ${write(payload, indent = 2)}")
 
-    httpClient
-      .post(
-        url = url,
-        headers = headers,
-        data = write(payload),
-        timeout = config.timeout
-      )
-      .toEither
-      .left
-      .map(e => ImageErrors.fromThrowable(e, "stable-diffusion.request")(ImageUnknownError.apply))
-  }
+      httpClient
+        .post(
+          url = url,
+          headers = headers,
+          data = write(payload),
+          timeout = config.timeout
+        )
+        .toEither
+        .left
+        .map(e => ImageErrors.fromThrowable(e, "stable-diffusion.request")(ImageUnknownError.apply))
+    }
 
   private def parseResponse(
     response: HttpResponse,

@@ -2,6 +2,7 @@ package org.llm4s.jev
 
 import org.llm4s.error.{ LLMError, ProcessingError }
 import org.llm4s.http.{ HttpHeaders, Llm4sHttpClient }
+import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 
@@ -53,20 +54,21 @@ final class JevClient private (
    */
   def evaluate(request: JevRequest): Result[JevResponse] =
     for {
-      _ <- request.validate
+      _   <- request.validate
+      key <- config.currentApiKey()
       body    = ujson.write(request.toJson(config.model))
-      headers = requestHeaders(request)
+      headers = requestHeaders(request, key)
       _ = logger.debug(
         "Jev evaluate: {} question(s), model {}",
         request.questions.size,
         request.model.getOrElse(config.model)
       )
-      response <- retry.run(left => attempt(headers, body, request, config.timeout.min(left)))
+      response <- retry.run(left => attempt(headers, body, request, config.timeout.min(left), key))
     } yield response
 
-  private def requestHeaders(request: JevRequest): Map[String, String] =
+  private def requestHeaders(request: JevRequest, key: Secret): Map[String, String] =
     JevHeaders.merge(config.headers, request.headers) ++ Map(
-      "Authorization" -> s"Bearer ${config.apiKey.reveal}",
+      "Authorization" -> s"Bearer ${key.reveal}",
       "Content-Type"  -> "application/json",
       "Accept"        -> "application/json"
     )
@@ -79,7 +81,8 @@ final class JevClient private (
     headers: Map[String, String],
     body: String,
     request: JevRequest,
-    timeout: FiniteDuration
+    timeout: FiniteDuration,
+    key: Secret
   ): Result[JevResponse] =
     http.post(config.evaluateUrl, headers, body, timeout).flatMap { response =>
       if (response.statusCode >= 200 && response.statusCode < 300) {
@@ -95,8 +98,8 @@ final class JevClient private (
             .parse(response.body, HttpHeaders.first(response.headers, JevClient.RequestIdHeader))
             .flatMap(checkAnswers(_, request))
             .left
-            .map(redacted)
-      } else Left(JevErrors.fromResponse(response, config.apiKey))
+            .map(redacted(_, key))
+      } else Left(JevErrors.fromResponse(response, key))
     }
 
   /**
@@ -135,13 +138,13 @@ final class JevClient private (
    * `error` with the API key masked. A 2xx response's errors quote values the server chose (an answer's type, a
    * choice, a question id), so a server that echoed the key into one would otherwise carry it into the error.
    */
-  private def redacted(error: LLMError): LLMError = error match {
-    case processing: ProcessingError if JevErrors.reveals(processing.message, config.apiKey) =>
+  private def redacted(error: LLMError, key: Secret): LLMError = error match {
+    case processing: ProcessingError if JevErrors.reveals(processing.message, key) =>
       ProcessingError(
         processing.operation,
         JevErrors.mask(
           processing.message.stripPrefix(s"Processing failed during ${processing.operation}: "),
-          config.apiKey
+          key
         ),
         processing.cause
       )

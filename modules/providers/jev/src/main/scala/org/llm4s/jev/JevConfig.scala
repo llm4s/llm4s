@@ -1,6 +1,7 @@
 package org.llm4s.jev
 
 import org.llm4s.error.ConfigurationError
+import org.llm4s.llmconnect.auth.ApiKeyProvider
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
 
@@ -34,6 +35,7 @@ import scala.util.Try
  * @param retry   how a transient failure is retried
  * @param headers extra HTTP headers for every request (a request can add its own); the client sets the credentials,
  *                content type and `Accept` header itself and refuses to have them replaced
+ * @param apiKeyProvider asked for the key on every request in place of `apiKey`, when set; see `withApiKeyProvider`
  */
 final case class JevConfig private (
   apiKey: Secret,
@@ -41,8 +43,22 @@ final case class JevConfig private (
   model: String,
   timeout: FiniteDuration,
   retry: JevRetryPolicy,
-  headers: Map[String, String]
+  headers: Map[String, String],
+  apiKeyProvider: Option[ApiKeyProvider]
 ) {
+
+  /**
+   * The client asks `provider` for the key on every request instead of sending `apiKey`, so a key rotated by a
+   * secret store or an `apiKeyFile` rewrite is used without rebuilding the client (#3107).
+   */
+  def withApiKeyProvider(provider: ApiKeyProvider): JevConfig = copy(apiKeyProvider = Some(provider))
+
+  /** As the other `withApiKeyProvider`, or `None` to send `apiKey`. */
+  def withApiKeyProvider(provider: Option[ApiKeyProvider]): JevConfig = copy(apiKeyProvider = provider)
+
+  /** The key the next request sends: `apiKeyProvider`'s current one, else `apiKey`. */
+  def currentApiKey(): Result[Secret] =
+    ApiKeyProvider.currentSecret(apiKey, apiKeyProvider).flatMap(key => JevConfig.checkApiKey(key.reveal).map(_ => key))
 
   def withApiKey(apiKey: Secret): JevConfig                = copy(apiKey = apiKey)
   def withBaseUrl(baseUrl: String): JevConfig              = copy(baseUrl = baseUrl)
@@ -54,7 +70,8 @@ final case class JevConfig private (
   // The key is a credential: only the rest is shown, and the values of extra headers (which can carry one) are not.
   override def toString: String =
     s"JevConfig(apiKey=***, baseUrl=$baseUrl, model=$model, timeout=$timeout, retry=$retry, " +
-      s"headers=${headers.keys.toSeq.sorted.mkString("[", ", ", "]")})"
+      s"headers=${headers.keys.toSeq.sorted.mkString("[", ", ", "]")}" +
+      apiKeyProvider.fold("")(p => s", apiKeyProvider=$p") + ")"
 
   /** The URL a request is POSTed to. */
   private[jev] def evaluateUrl: String = baseUrl.stripSuffix("/") + JevConfig.EvaluatePath
@@ -62,7 +79,8 @@ final case class JevConfig private (
   /** Checks the config; the first problem is reported, naming the setting. */
   def validate: Result[JevConfig] =
     for {
-      _ <- JevConfig.checkApiKey(apiKey.reveal)
+      // With a provider the fixed key is not sent: each key the provider supplies is checked on the request path.
+      _ <- if (apiKeyProvider.isDefined) Right(()) else JevConfig.checkApiKey(apiKey.reveal)
       _ <- JevConfig.checkBaseUrl(baseUrl)
       _ <-
         if (model.trim.nonEmpty && !model.exists(_.isControl)) Right(())
@@ -97,13 +115,13 @@ object JevConfig {
     timeout: FiniteDuration = DefaultTimeout,
     retry: JevRetryPolicy = JevRetryPolicy.default,
     headers: Map[String, String] = Map.empty
-  ): JevConfig = new JevConfig(apiKey, baseUrl, model, timeout, retry, headers)
+  ): JevConfig = new JevConfig(apiKey, baseUrl, model, timeout, retry, headers, None)
 
   /**
    * TypeSafe's SDKs reject an empty key, whitespace inside it, control characters and non-ASCII; a key that
    * breaks one of those cannot be a key, and one with a line break would corrupt the `Authorization` header.
    */
-  private def checkApiKey(key: String): Result[Unit] =
+  private[jev] def checkApiKey(key: String): Result[Unit] =
     if (key.trim.isEmpty) Left(ConfigurationError("The Jev API key is blank"))
     else if (key.exists(c => c.isWhitespace || c.isControl || c > '~'))
       Left(ConfigurationError("The Jev API key contains whitespace, a control character or a non-ASCII character"))

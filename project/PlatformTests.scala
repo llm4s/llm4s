@@ -113,6 +113,7 @@ object PlatformTests {
       "org.llm4s.llmconnect.provider.GeminiApiKeyFileSpec"
     ),
     "watsonx" -> Seq("org.llm4s.llmconnect.provider.WatsonXApiKeyFileSpec"),
+    "jev"     -> Seq("org.llm4s.config.JevApiKeyFileSpec"),
     // The default model directory under the user's home, and a `~` in a section's modelDir (#2284).
     "jlama" -> Seq(
       "org.llm4s.llmconnect.provider.JlamaConfigSpec",

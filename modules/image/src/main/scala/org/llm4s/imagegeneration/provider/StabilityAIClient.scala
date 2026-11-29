@@ -142,13 +142,13 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
    * Note: Stability AI doesn't provide a dedicated health endpoint,
    * so we use a minimal user account request as a health check.
    */
-  override def health(): Either[LLMError, ServiceStatus] = {
+  override def health(): Either[LLMError, ServiceStatus] = config.currentApiKey().flatMap { apiKey =>
     val healthUrl = s"${config.baseUrl}/v1/user/account"
 
     httpClient
       .get(
         healthUrl,
-        headers = Map("Authorization" -> s"Bearer ${config.apiKey.reveal}"),
+        headers = Map("Authorization" -> s"Bearer ${apiKey.reveal}"),
         timeout = 5.seconds
       )
       .toEither
@@ -228,7 +228,7 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
     prompt: String,
     count: Int,
     options: ImageGenerationOptions
-  ): Either[LLMError, Seq[GeneratedImage]] = {
+  ): Either[LLMError, Seq[GeneratedImage]] = config.currentApiKey().flatMap { apiKey =>
     val (width, height) = sizeToApiFormat(options.size)
 
     // Immutable build - no ArrayBuffer needed
@@ -254,7 +254,7 @@ class StabilityAIClient(config: StabilityAIConfig, httpClient: HttpClient) exten
       .post(
         url,
         headers = Map(
-          "Authorization" -> s"Bearer ${config.apiKey.reveal}",
+          "Authorization" -> s"Bearer ${apiKey.reveal}",
           "Content-Type"  -> "application/json",
           "Accept"        -> "application/json" // Request JSON response with base64 images
         ),

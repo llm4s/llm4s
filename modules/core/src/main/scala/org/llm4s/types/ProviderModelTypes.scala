@@ -48,6 +48,12 @@ object ProviderModelTypes:
     /** Wraps a raw string as an [[ApiKey]], registering it for redaction. */
     def apply(value: String): ApiKey = org.llm4s.security.Secret(value)
 
+    /**
+     * Wraps a raw string as an [[ApiKey]] without registering it: for a key source that registers each key it
+     * reads as a rotating token itself ([[org.llm4s.llmconnect.auth.ApiKeyProvider.RotatingKeys]], #3103).
+     */
+    private[llm4s] def unregistered(value: String): ApiKey = org.llm4s.security.Secret.unregistered(value)
+
   /** Companion for the [[ProviderName]] opaque type. */
   object ProviderName:
     /** Wraps a raw string as a [[ProviderName]]. */

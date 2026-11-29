@@ -34,6 +34,8 @@ import scala.util.Try
  * @param allowCleartext  accepts an `http://` address whose host is not loopback. Off by default: with it on, the
  *                        Vault token and the secret in the reply cross the network unencrypted, readable and
  *                        alterable by anything on the path. Loopback (`localhost`, 127.0.0.0/8, `::1`) needs no opt-in
+ * @param tokenSource     a function asked for the token on each read, set with `withToken`; `token` is used when none
+ * @param staleOnError    how long past its interval the last key is served after a failed read; zero (off) by default
  */
 @Experimental
 final case class VaultSettings private (
@@ -46,8 +48,34 @@ final case class VaultSettings private (
   namespace: Option[String],
   refreshInterval: FiniteDuration,
   requestTimeout: FiniteDuration,
-  allowCleartext: Boolean
+  allowCleartext: Boolean,
+  tokenSource: Option[() => Result[Secret]],
+  staleOnError: FiniteDuration
 ):
+
+  /**
+   * A fixed Vault token, replacing a token function set with the other `withToken`. Valid for as long as the token
+   * lives: once it expires every read is an `AuthenticationError`.
+   */
+  def withToken(token: Secret): VaultSettings = copy(token = token, tokenSource = None)
+
+  /**
+   * A Vault token obtained by `token`, called once per read of the key (#3104), as the AWS provider calls its
+   * credentials function: an AppRole, Kubernetes or JWT login, or a token renewed elsewhere, lives in the function,
+   * which caches as it sees fit. Each token is checked as a fixed one is (blank, a line break, a control character
+   * or one above U+00FF), and a `Left` or a thrown exception fails that read with a `ConfigurationError` naming the
+   * exception's class, never its message. Create an expiring token with `Secret.token`, so the redaction registry
+   * can let it go.
+   */
+  def withToken(token: () => Result[Secret]): VaultSettings = copy(tokenSource = Some(token))
+
+  /**
+   * After a failed read, keeps serving the last key for at most `maxAge` past its refresh interval, with a WARN
+   * naming the location (#3105). Off (zero) by default, since a rotated-out key may already be revoked; use it where
+   * rotation keeps the old key valid for an overlap, so a brief Vault outage at the interval boundary does not fail
+   * every request.
+   */
+  def withStaleOnError(maxAge: FiniteDuration): VaultSettings = copy(staleOnError = maxAge)
 
   /** The KV secrets engine's mount path. */
   def withMount(mount: String): VaultSettings = copy(mount = mount)
@@ -77,8 +105,10 @@ final case class VaultSettings private (
   def location: String = s"$mount/$path#$field"
 
   override def toString: String =
-    s"VaultSettings(${Redaction.url(Option(address).getOrElse(""))}, token=***, $location, $kvVersion, " +
+    s"VaultSettings(${Redaction.url(Option(address).getOrElse(""))}, " +
+      s"token=${if tokenSource.isDefined then "<function>" else "***"}, $location, $kvVersion, " +
       s"namespace=${namespace.getOrElse("-")}, refreshInterval=$refreshInterval, requestTimeout=$requestTimeout" +
+      (if staleOnError > Duration.Zero then s", staleOnError=$staleOnError" else "") +
       (if allowCleartext then ", cleartext=allowed)" else ")")
 
 object VaultSettings:
@@ -112,8 +142,17 @@ object VaultSettings:
       None,
       DefaultRefreshInterval,
       DefaultRequestTimeout,
-      false
+      false,
+      None,
+      Duration.Zero
     )
+
+  /**
+   * The field `field` of the KV v2 secret at `path` under `secret/`, read again every five minutes with a token that
+   * `token` supplies for each read: see `withToken` (#3104).
+   */
+  def apply(address: String, token: () => Result[Secret], path: String, field: String): VaultSettings =
+    apply(address, Secret.unregistered(""), path, field).withToken(token)
 
   /**
    * Whether `host`, as `URI.getHost` returns it, is a loopback literal: `localhost` (any case), an IPv4 address in
@@ -130,6 +169,24 @@ object VaultSettings:
   private val Ipv4 = """(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})""".r
 
   /**
+   * Why `token` (already passed through `ApiKeyProvider.keyText`) cannot be sent as `X-Vault-Token`, or `None`: blank,
+   * or what the shared key check refuses (a line break, a control character other than a tab, a character above
+   * U+00FF; #3115).
+   */
+  private def tokenFault(token: String): Option[String] =
+    if token.isEmpty then Some("is blank") else ApiKeyProvider.keyFault(token)
+
+  /**
+   * The token a `withToken` function supplied, checked as a fixed token is; a changed (trimmed) token is rewrapped as
+   * an evictable `Secret.token`. The error names the setting, never the token.
+   */
+  private[vault] def checkedToken(token: Secret): Result[Secret] =
+    val text = Option(token).map(t => ApiKeyProvider.keyText(t.reveal)).getOrElse("")
+    tokenFault(text) match
+      case Some(reason) => Left(ConfigurationError(s"Vault settings: token $reason"))
+      case None         => Right(if Option(token).exists(_.reveal == text) then token else Secret.token(text))
+
+  /**
    * `settings` with blank parts refused and the mount and path stripped of surrounding slashes. A failure is a
    * `ConfigurationError` that names the bad setting and never holds the token.
    */
@@ -140,7 +197,6 @@ object VaultSettings:
     val address                        = Option(settings.address).getOrElse("").trim.stripSuffix("/")
     val uri                            = Try(new URI(address)).toOption
     val token                          = Option(settings.token).map(t => ApiKeyProvider.keyText(t.reveal)).getOrElse("")
-    lazy val tokenFault                = ApiKeyProvider.keyFault(token)
     def invalid(what: String)          = Left(ConfigurationError(s"Vault settings: $what"))
     val shown                          = Redaction.url(address)
     if !uri.exists(u => Set("http", "https").contains(Option(u.getScheme).getOrElse("")) && u.getHost != null) then
@@ -153,8 +209,8 @@ object VaultSettings:
         s"address '$shown' is http to a host that is not loopback, so the token and the secret would travel " +
           "unencrypted: use https, or withCleartext(true) on a network you trust"
       )
-    else if token.isEmpty then invalid("token is blank")
-    else if tokenFault.nonEmpty then invalid(s"token ${tokenFault.mkString}")
+    else if settings.tokenSource.isEmpty && tokenFault(token).nonEmpty then
+      invalid(s"token ${tokenFault(token).mkString}")
     else if mount.isEmpty then invalid("mount is blank")
     else if path.isEmpty then invalid("path is blank")
     else if Option(settings.field).forall(_.trim.isEmpty) then invalid("field is blank")
@@ -163,11 +219,13 @@ object VaultSettings:
       invalid(s"refreshInterval must be positive, got ${settings.refreshInterval}")
     else if settings.requestTimeout <= Duration.Zero then
       invalid(s"requestTimeout must be positive, got ${settings.requestTimeout}")
+    else if settings.staleOnError < Duration.Zero then
+      invalid(s"staleOnError must not be negative, got ${settings.staleOnError}")
     else
       Right(
         settings.copy(
           address = address,
-          token = Secret(token),
+          token = if settings.tokenSource.isEmpty then Secret(token) else settings.token,
           mount = mount,
           path = path,
           field = settings.field.trim,
