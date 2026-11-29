@@ -43,19 +43,18 @@ class MarkdownChunker extends DocumentChunker {
     // Parse markdown into sections
     val sections = parseMarkdownSections(text)
 
-    // Group sections into chunks
-    val chunks = groupSectionsIntoChunks(sections, config)
+    // Group sections into chunks, merge one under minChunkSize, then add the overlap (#3010)
+    val chunks = withOverlap(text, mergeSmallLast(groupSectionsIntoChunks(sections, config), config), config)
 
     // Filter empty chunks and assign indices
-    chunks.zipWithIndex
-      .filter(_._1.content.trim.nonEmpty)
-      .map { case (chunk, idx) =>
-        chunk.copy(index = idx)
-      }
+    chunks
+      .filter(_.content.trim.nonEmpty)
+      .zipWithIndex
+      .map { case (chunk, idx) => chunk.toDocumentChunk(idx) }
   }
 
   /**
-   * Parse markdown text into structural sections.
+   * Parse markdown text into structural sections, each with its span of `text`.
    */
   private def parseMarkdownSections(text: String): Seq[MarkdownSection] = {
     val lines    = text.split("\n", -1)
@@ -66,12 +65,33 @@ class MarkdownChunker extends DocumentChunker {
     var openHeadings: Seq[(Int, String)]  = Seq.empty
     def currentHeadings: Seq[String]      = openHeadings.map(_._2)
     var currentContent                    = new StringBuilder()
+    var contentStart                      = 0
     var inCodeBlock                       = false
     var fence                             = ""
     var codeBlockLanguage: Option[String] = None
     var codeBlockContent                  = new StringBuilder()
+    var codeStart                         = 0
+    var codeContentStart                  = 0
+    var lineStart                         = 0
 
-    for (line <- lines)
+    // the prose so far as a section, trimmed, with the span of `text` it holds; the builder is always a slice of
+    // `text` from `contentStart`, so it starts again empty whether or not it held anything but whitespace
+    def flushProse(): Unit = {
+      val raw     = currentContent.toString
+      val trimmed = raw.trim
+      if (trimmed.nonEmpty) {
+        val start = contentStart + raw.indexWhere(_ > ' ')
+        sections += MarkdownSection(trimmed, currentHeadings, isCodeBlock = false, None, start, start + trimmed.length)
+      }
+      currentContent = new StringBuilder()
+    }
+    def appendProse(line: String): Unit = {
+      if (currentContent.isEmpty) contentStart = lineStart
+      else currentContent.append("\n")
+      currentContent.append(line)
+    }
+
+    for (line <- lines) {
       if (inCodeBlock) {
         // Check for code block end: the opening fence's character, at least as many, nothing after but spaces
         val trimmed = line.dropWhile(_ == ' ')
@@ -79,18 +99,22 @@ class MarkdownChunker extends DocumentChunker {
           line.length - trimmed.length <= 3 && trimmed.trim.nonEmpty && trimmed.trim.forall(_ == fence.head) &&
             trimmed.trim.length >= fence.length
         if (closes) {
-          // End code block
+          // End code block: its span runs from the opening fence to the closing one
           sections += MarkdownSection(
             content = codeBlockContent.toString,
             headings = currentHeadings,
             isCodeBlock = true,
-            language = codeBlockLanguage
+            language = codeBlockLanguage,
+            start = codeStart,
+            end = lineStart + line.length,
+            contentStart = if (codeBlockContent.isEmpty) lineStart else codeContentStart
           )
           codeBlockContent = new StringBuilder()
           inCodeBlock = false
           codeBlockLanguage = None
         } else {
           if (codeBlockContent.nonEmpty) codeBlockContent.append("\n")
+          else codeContentStart = lineStart
           codeBlockContent.append(line)
         }
       } else {
@@ -98,33 +122,18 @@ class MarkdownChunker extends DocumentChunker {
         codeBlockStart.findFirstMatchIn(line) match {
           case Some(m) =>
             // Save any accumulated content before code block
-            if (currentContent.toString.trim.nonEmpty) {
-              sections += MarkdownSection(
-                content = currentContent.toString.trim,
-                headings = currentHeadings,
-                isCodeBlock = false,
-                language = None
-              )
-              currentContent = new StringBuilder()
-            }
+            flushProse()
             inCodeBlock = true
             fence = m.group(1)
             codeBlockLanguage = Option(m.group(2)).filter(_.nonEmpty)
+            codeStart = lineStart
 
           case None =>
             // Check for heading
             headingPattern.findFirstMatchIn(line) match {
               case Some(m) =>
                 // Save any accumulated content before heading
-                if (currentContent.toString.trim.nonEmpty) {
-                  sections += MarkdownSection(
-                    content = currentContent.toString.trim,
-                    headings = currentHeadings,
-                    isCodeBlock = false,
-                    language = None
-                  )
-                  currentContent = new StringBuilder()
-                }
+                flushProse()
 
                 // Update heading hierarchy
                 val level       = m.group(1).length
@@ -133,15 +142,16 @@ class MarkdownChunker extends DocumentChunker {
                 openHeadings = openHeadings.filter(_._1 < level) :+ (level -> headingText)
 
                 // Add heading as its own section (will be merged with following content)
-                currentContent.append(line)
+                appendProse(line)
 
               case None =>
                 // Regular content line
-                if (currentContent.nonEmpty) currentContent.append("\n")
-                currentContent.append(line)
+                appendProse(line)
             }
         }
       }
+      lineStart += line.length + 1
+    }
 
     // Handle any remaining content
     if (inCodeBlock && codeBlockContent.toString.trim.nonEmpty) {
@@ -150,36 +160,36 @@ class MarkdownChunker extends DocumentChunker {
         content = codeBlockContent.toString,
         headings = currentHeadings,
         isCodeBlock = true,
-        language = codeBlockLanguage
+        language = codeBlockLanguage,
+        start = codeStart,
+        end = codeContentStart + codeBlockContent.length,
+        contentStart = codeContentStart
       )
-    } else if (currentContent.toString.trim.nonEmpty) {
-      sections += MarkdownSection(
-        content = currentContent.toString.trim,
-        headings = currentHeadings,
-        isCodeBlock = false,
-        language = None
-      )
-    }
+    } else flushProse()
 
     sections.toSeq
   }
 
   /**
-   * Group sections into chunks respecting size limits.
+   * Group sections into chunks respecting size limits. A chunk under `minChunkSize` takes the next section while the
+   * two fit in `maxSize`, as [[SentenceChunker]]'s does, and a heading or paragraph under it goes into the code block
+   * after it rather than stand alone (#3010).
    */
   private def groupSectionsIntoChunks(
     sections: Seq[MarkdownSection],
     config: ChunkingConfig
-  ): Seq[DocumentChunk] = {
+  ): Seq[MarkdownChunk] = {
     if (sections.isEmpty) {
       return Seq.empty
     }
 
-    val chunks                          = new scala.collection.mutable.ArrayBuffer[DocumentChunk]()
-    var currentContent                  = new StringBuilder()
-    var currentHeadings: Seq[String]    = Seq.empty
-    var currentIsCodeBlock              = false
-    var currentLanguage: Option[String] = None
+    val chunks                         = new scala.collection.mutable.ArrayBuffer[MarkdownChunk]()
+    var current: Option[MarkdownChunk] = None
+    def currentLength: Int             = current.fold(0)(_.content.length)
+    def flush(): Unit = {
+      current.foreach(chunks += _)
+      current = None
+    }
 
     for (section <- sections) {
       val sectionText = if (section.isCodeBlock) {
@@ -187,133 +197,192 @@ class MarkdownChunker extends DocumentChunker {
       } else {
         section.content
       }
-
-      val separator   = if (currentContent.isEmpty) "" else "\n\n"
-      val wouldBeSize = currentContent.length + separator.length + sectionText.length
+      val whole       = MarkdownChunk.of(section, sectionText)
+      val separator   = if (current.isEmpty) "" else "\n\n"
+      val wouldBeSize = currentLength + separator.length + sectionText.length
+      val isSmall     = current.nonEmpty && currentLength < config.minChunkSize && wouldBeSize <= config.maxSize
 
       // Check if this section should be kept intact (code blocks when configured)
       val keepIntact = section.isCodeBlock && config.preserveCodeBlocks
 
       if (keepIntact && sectionText.length <= config.maxSize) {
-        // Save current content if any
-        if (currentContent.toString.trim.nonEmpty) {
-          chunks += createChunk(currentContent.toString.trim, currentHeadings, currentIsCodeBlock, currentLanguage)
-          currentContent = new StringBuilder()
+        // the code block is its own chunk, with the prose before it when that is too small to stand alone
+        if (isSmall) current = current.map(_.append(whole))
+        else {
+          flush()
+          current = Some(whole)
         }
-
-        // Add code block as its own chunk
-        chunks += createChunk(
-          sectionText,
-          section.headings,
-          isCodeBlock = true,
-          section.language
-        )
-        currentHeadings = section.headings
-        currentIsCodeBlock = false
-        currentLanguage = None
-      } else if (wouldBeSize <= config.targetSize) {
-        // Fits in current chunk
-        currentContent.append(separator).append(sectionText)
-        if (section.headings.nonEmpty) {
-          currentHeadings = section.headings
-        }
-        if (section.isCodeBlock) {
-          currentIsCodeBlock = true
-          currentLanguage = section.language
-        }
-      } else if (currentContent.isEmpty) {
-        // Single section exceeds target - force split if needed
-        if (sectionText.length <= config.maxSize) {
-          currentContent.append(sectionText)
-          currentHeadings = section.headings
-          currentIsCodeBlock = section.isCodeBlock
-          currentLanguage = section.language
-        } else {
-          // Force split large section
-          val forceSplit = splitSection(section, sectionText, config.maxSize)
-          forceSplit.foreach { part =>
-            chunks += createChunk(part, section.headings, section.isCodeBlock, section.language)
-          }
-        }
+        flush()
+      } else if (wouldBeSize <= config.targetSize || isSmall) {
+        // Fits in current chunk, or the current chunk is too small to stand alone
+        current = Some(current.fold(whole)(_.append(whole)))
+        if (currentLength >= config.targetSize) flush()
       } else {
-        // Current chunk is full, start new one
-        if (currentContent.toString.trim.nonEmpty) {
-          chunks += createChunk(currentContent.toString.trim, currentHeadings, currentIsCodeBlock, currentLanguage)
-        }
-        if (sectionText.length <= config.maxSize) {
-          currentContent = new StringBuilder(sectionText)
-          currentHeadings = section.headings
-          currentIsCodeBlock = section.isCodeBlock
-          currentLanguage = section.language
-        } else {
-          // a section over maxSize is force-split wherever it comes, not only first (#3009)
-          currentContent = new StringBuilder()
-          splitSection(section, sectionText, config.maxSize).foreach { part =>
-            chunks += createChunk(part, section.headings, section.isCodeBlock, section.language)
-          }
-        }
+        // Current chunk is full (or empty): start a new one; a section over maxSize is force-split wherever it comes
+        // (#3009)
+        flush()
+        if (sectionText.length <= config.maxSize) current = Some(whole)
+        else chunks ++= splitSection(section, sectionText, config.maxSize)
       }
     }
 
     // Add remaining content
-    if (currentContent.toString.trim.nonEmpty) {
-      chunks += createChunk(currentContent.toString.trim, currentHeadings, currentIsCodeBlock, currentLanguage)
-    }
+    flush()
 
     chunks.toSeq
   }
 
+  /** The last chunk merged into the one before when it is under `minChunkSize`, neither is code, and both fit. */
+  private def mergeSmallLast(chunks: Seq[MarkdownChunk], config: ChunkingConfig): Seq[MarkdownChunk] =
+    chunks match {
+      case init :+ prev :+ last
+          if last.content.length < config.minChunkSize && !prev.isCodeBlock && !last.isCodeBlock &&
+            prev.content.length + 2 + last.content.length <= config.maxSize =>
+        init :+ prev.append(last)
+      case _ => chunks
+    }
+
   /**
-   * Create a DocumentChunk with metadata.
+   * Each chunk after the first starts with the end of the one before, as a slice of `text` from a word's start (#3010):
+   * at most `overlap` characters, the blank line between them included, and never more than leaves the chunk within
+   * `maxSize`. It stops at the first word that does not fit, never takes the whole chunk before, and is not added
+   * to or from a code block, whose fences it would break.
    */
-  private def createChunk(
-    content: String,
-    headings: Seq[String],
-    isCodeBlock: Boolean,
-    language: Option[String]
-  ): DocumentChunk = {
-    val metadata = ChunkMetadata(
-      headings = headings,
-      isCodeBlock = isCodeBlock,
-      language = language
-    )
-    DocumentChunk(content = content, index = 0, metadata = metadata)
-  }
+  private def withOverlap(text: String, chunks: Seq[MarkdownChunk], config: ChunkingConfig): Seq[MarkdownChunk] =
+    if (config.overlap <= 0 || chunks.length <= 1) chunks
+    else
+      chunks.head +: chunks.sliding(2).toSeq.map {
+        case Seq(prev, chunk)
+            if !prev.isCodeBlock && !chunk.isCodeBlock && prev.end <= chunk.start &&
+              text.substring(prev.end, chunk.start).isBlank =>
+          val budget = math.min(config.overlap, config.maxSize - chunk.content.length)
+          // the first word start after the previous chunk's start from which the overlap fits
+          val from = ((prev.start + 1) until prev.end).find { p =>
+            chunk.start - p <= budget && !Character.isWhitespace(text.charAt(p)) &&
+            Character.isWhitespace(text.charAt(p - 1))
+          }
+          // the overlap's text comes from the sections of the chunk before whose text ends after it starts: their
+          // hierarchies go first, so the chunk's headings cover all of its span
+          from.fold(chunk) { p =>
+            chunk.copy(
+              content = text.substring(p, chunk.start) + chunk.content,
+              start = p,
+              headingPaths = prev.headingPaths.filter(_._2 > p) ++ chunk.headingPaths
+            )
+          }
+        case Seq(_, chunk) => chunk
+        case _             => chunks.last
+      }
 
   /**
    * Force split text into chunks at word/line boundaries.
    */
-  private def forceChunkText(text: String, maxSize: Int): Seq[String] =
-    ForceSplit(text, maxSize, byLine = true)
+  private def forceChunkText(text: String, maxSize: Int): Seq[ForceSplit.Part] =
+    ForceSplit.parts(text, maxSize, byLine = true)
 
   /**
    * A section over `maxSize` in parts: a code block's content split by line and each part fenced again, so every part
-   * is a code block a reader (or a model) can tell apart (#3010); any other section split as text.
+   * is a code block a reader (or a model) can tell apart (#3010); any other section split as text. Each part's span
+   * is the slice of the section it holds.
    */
-  private def splitSection(section: MarkdownSection, sectionText: String, maxSize: Int): Seq[String] =
-    if (!section.isCodeBlock) forceChunkText(sectionText, maxSize)
+  private def splitSection(section: MarkdownSection, sectionText: String, maxSize: Int): Seq[MarkdownChunk] = {
+    def chunkOf(part: ForceSplit.Part, from: Int, wrap: String => String) =
+      MarkdownChunk(
+        wrap(part.text),
+        from + part.start,
+        from + part.end,
+        Vector(section.headings -> (from + part.end)),
+        section.isCodeBlock,
+        section.language
+      )
+    if (!section.isCodeBlock) forceChunkText(sectionText, maxSize).map(chunkOf(_, section.start, identity))
     else {
       // the fence with its language, else a bare fence, else none: a fence that leaves no room for content would
       // push every part past maxSize (#3009)
       val close  = "\n```"
       val fences = section.language.map(l => s"```$l\n").toSeq :+ "```\n"
       fences.find(open => maxSize - open.length - close.length >= 1) match {
-        case Some(open) => forceChunkText(section.content, maxSize - open.length - close.length).map(open + _ + close)
-        case None       => forceChunkText(section.content, maxSize)
+        case Some(open) =>
+          forceChunkText(section.content, maxSize - open.length - close.length)
+            .map(chunkOf(_, section.contentStart, open + _ + close))
+        case None => forceChunkText(section.content, maxSize).map(chunkOf(_, section.contentStart, identity))
       }
     }
+  }
 
 }
 
 /**
- * Internal representation of a markdown section.
+ * Internal representation of a markdown section, and the span `[start, end)` of the text it was cut from (a code
+ * block's from its opening fence to its closing one); `contentStart` is where a code block's content starts.
  */
 private case class MarkdownSection(
   content: String,
   headings: Seq[String],
   isCodeBlock: Boolean,
-  language: Option[String]
+  language: Option[String],
+  start: Int,
+  end: Int,
+  contentStart: Int
 )
+
+private object MarkdownSection {
+  def apply(
+    content: String,
+    headings: Seq[String],
+    isCodeBlock: Boolean,
+    language: Option[String],
+    start: Int,
+    end: Int
+  ): MarkdownSection = MarkdownSection(content, headings, isCodeBlock, language, start, end, start)
+}
+
+/**
+ * A chunk being built: its text, its span of the input, and the heading hierarchy of each section it holds, with
+ * where that section's text in the chunk ends.
+ */
+private case class MarkdownChunk(
+  content: String,
+  start: Int,
+  end: Int,
+  headingPaths: Vector[(Seq[String], Int)],
+  isCodeBlock: Boolean,
+  language: Option[String]
+) {
+
+  /** This chunk then `next`, a blank line between: code if either is, with the later language. */
+  def append(next: MarkdownChunk): MarkdownChunk =
+    MarkdownChunk(
+      content + "\n\n" + next.content,
+      start,
+      next.end,
+      headingPaths ++ next.headingPaths,
+      isCodeBlock || next.isCodeBlock,
+      if (next.isCodeBlock) next.language else language
+    )
+
+  // a section under no heading adds no hierarchy
+  def toDocumentChunk(index: Int): DocumentChunk =
+    DocumentChunk(
+      content,
+      index,
+      ChunkMetadata(isCodeBlock = isCodeBlock, language = language)
+        .withSectionHeadings(headingPaths.map(_._1).filter(_.nonEmpty))
+        .withOffsets(start, end)
+    )
+}
+
+private object MarkdownChunk {
+  def of(section: MarkdownSection, text: String): MarkdownChunk =
+    MarkdownChunk(
+      text,
+      section.start,
+      section.end,
+      Vector(section.headings -> section.end),
+      section.isCodeBlock,
+      section.language
+    )
+}
 
 object MarkdownChunker {
 

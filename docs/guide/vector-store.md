@@ -1275,7 +1275,7 @@ val chunker = ChunkerFactory.sentence()
 // Chunk a document
 val chunks = chunker.chunk(documentText, ChunkingConfig(
   targetSize = 800,   // Target chunk size in characters
-  maxSize = 1200,     // Longer sentences are split at whitespace; a single longer word stays whole
+  maxSize = 1200,     // Longer sentences are split at whitespace, a longer word is cut; overlap counts inside it
   overlap = 150       // Overlap between consecutive chunks
 ))
 
@@ -1354,6 +1354,32 @@ chunks.foreach { chunk =>
   println(s"Content: ${chunk.content.take(50)}...")
 }
 ```
+
+### Chunk Metadata
+
+Every chunker sets `startOffset` and `endOffset` on a chunk's `metadata`: the chunk was cut from
+`text.substring(startOffset, endOffset)` of the text it was given, its overlap included. Where a chunker keeps the
+text as written (the simple chunker, sentences joined in the sentence chunker, Markdown prose) the content is that
+span; where it does not (a long sentence split at whitespace, a Markdown code block fenced again) the span is still
+where it came from.
+
+The Markdown chunker records the heading hierarchy in `headings`. A chunk that holds sections under different headings
+has their common hierarchy in `headings` and each section's in `sectionHeadings`; `allHeadings` reads either:
+
+```scala
+import org.llm4s.chunking._
+
+val markdownText = "# Guide\n\n## Install\n\nGet it.\n\n## Usage\n\nRun it."
+val merged = ChunkerFactory.markdown().chunk(markdownText, ChunkingConfig.default).head.metadata
+
+merged.headings        // Seq("Guide")
+merged.allHeadings     // Seq(Seq("Guide"), Seq("Guide", "Install"), Seq("Guide", "Usage"))
+merged.startOffset     // Some(0)
+```
+
+The Markdown chunker honours `overlap` (a chunk starts with the end of the prose chunk before it, from a word, within
+`overlap` and `maxSize`; never into or out of a code block) and `minChunkSize` (a chunk under it takes the next section
+while both fit in `maxSize`, so a lone heading goes in with the code block after it).
 
 ### Invalid Chunking Settings
 

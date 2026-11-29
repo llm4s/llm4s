@@ -1,5 +1,6 @@
 package org.llm4s.chunking
 
+import org.llm4s.chunking.ForceSplit.Part
 import org.llm4s.llmconnect.utils.CodePointBoundary
 
 import scala.util.matching.Regex
@@ -98,14 +99,18 @@ class SentenceChunker extends DocumentChunker {
     val chunks = groupSentencesIntoChunks(sentences, config)
 
     // Apply overlap
-    val withOverlap = applyOverlap(chunks, config.overlap, config.maxSize)
+    val withOverlap = applyOverlap(text, chunks, config.overlap, config.maxSize)
 
-    // Filter out empty/small chunks and add indices
+    // Filter out empty/small chunks and add indices; each chunk carries the span of `text` it was cut from (#3010)
     withOverlap
-      .filter(_.nonEmpty)
+      .filter(_.text.nonEmpty)
       .zipWithIndex
-      .map { case (content, idx) =>
-        DocumentChunk(content = content.trim, index = idx)
+      .map { case (part, idx) =>
+        DocumentChunk(
+          content = part.text.trim,
+          index = idx,
+          metadata = ChunkMetadata.empty.withOffsets(part.start, part.end)
+        )
       }
   }
 
@@ -139,7 +144,11 @@ class SentenceChunker extends DocumentChunker {
       val content = slice.stripTrailing()
       val lead    = content.length - content.stripLeading().length
       if (content.nonEmpty) {
-        sentences += SentenceChunker.Sentence(text.substring(sepStart, start + lead), content.substring(lead))
+        sentences += SentenceChunker.Sentence(
+          text.substring(sepStart, start + lead),
+          content.substring(lead),
+          start + lead
+        )
       }
     }
     sentenceBoundary.findAllMatchIn(masked).foreach { m =>
@@ -152,36 +161,50 @@ class SentenceChunker extends DocumentChunker {
   }
 
   /**
-   * Group sentences into chunks respecting target size.
+   * Group sentences into chunks respecting target size, each with the span of the input it holds.
    */
   private def groupSentencesIntoChunks(
     sentences: Seq[SentenceChunker.Sentence],
     config: ChunkingConfig
-  ): Seq[String] = {
+  ): Seq[Part] = {
     if (sentences.isEmpty) {
       return Seq.empty
     }
 
-    val chunks       = new scala.collection.mutable.ArrayBuffer[String]()
+    val chunks       = new scala.collection.mutable.ArrayBuffer[Part]()
     var currentChunk = new StringBuilder()
+    var start        = 0
+    var end          = 0
+    def emit(): Unit = {
+      chunks += Part(currentChunk.toString, start, end)
+      currentChunk = new StringBuilder()
+    }
+    def begin(sentence: SentenceChunker.Sentence): Unit = {
+      currentChunk = new StringBuilder(sentence.text)
+      start = sentence.start
+      end = sentence.end
+    }
+    // a sentence over maxSize in parts, each with its span of the input
+    def split(sentence: SentenceChunker.Sentence): Seq[Part] =
+      forceChunk(sentence.text, config.maxSize).map(_.shift(sentence.start))
 
-    for (SentenceChunker.Sentence(separator, sentence) <- sentences) {
+    for (sentence <- sentences) {
       // Sentences within a chunk keep the whitespace that separated them in the input
-      val sentenceWithSpace = if (currentChunk.isEmpty) sentence else separator + sentence
+      val sentenceWithSpace = if (currentChunk.isEmpty) sentence.text else sentence.separator + sentence.text
 
       if (currentChunk.length + sentenceWithSpace.length <= config.targetSize) {
         // Fits in current chunk
+        if (currentChunk.isEmpty) start = sentence.start
         currentChunk.append(sentenceWithSpace)
+        end = sentence.end
       } else if (currentChunk.isEmpty) {
         // Single sentence exceeds target - check if it exceeds max
-        if (sentence.length <= config.maxSize) {
-          currentChunk.append(sentence)
-          chunks += currentChunk.toString
-          currentChunk = new StringBuilder()
+        if (sentence.text.length <= config.maxSize) {
+          begin(sentence)
+          emit()
         } else {
           // Force split the long sentence
-          val forceSplit = forceChunk(sentence, config.maxSize)
-          chunks ++= forceSplit
+          chunks ++= split(sentence)
         }
       } else if (
         currentChunk.length < config.minChunkSize &&
@@ -189,26 +212,24 @@ class SentenceChunker extends DocumentChunker {
       ) {
         // Current chunk is too small: add more, within maxSize
         currentChunk.append(sentenceWithSpace)
-        if (currentChunk.length >= config.targetSize) {
-          chunks += currentChunk.toString
-          currentChunk = new StringBuilder()
-        }
+        end = sentence.end
+        if (currentChunk.length >= config.targetSize) emit()
       } else {
         // Current chunk is full, start new one; a sentence over maxSize is force-split wherever it comes (#3009)
-        chunks += currentChunk.toString
-        if (sentence.length <= config.maxSize) currentChunk = new StringBuilder(sentence)
+        emit()
+        if (sentence.text.length <= config.maxSize) begin(sentence)
         else {
-          val parts = forceChunk(sentence, config.maxSize)
+          val parts = split(sentence)
           chunks ++= parts.init
-          currentChunk = new StringBuilder(parts.last)
+          currentChunk = new StringBuilder(parts.last.text)
+          start = parts.last.start
+          end = parts.last.end
         }
       }
     }
 
     // Add remaining content
-    if (currentChunk.nonEmpty) {
-      chunks += currentChunk.toString
-    }
+    if (currentChunk.nonEmpty) emit()
 
     chunks.toSeq
   }
@@ -216,13 +237,13 @@ class SentenceChunker extends DocumentChunker {
   /**
    * Force split a long text into chunks at word boundaries.
    */
-  private def forceChunk(text: String, maxSize: Int): Seq[String] =
-    ForceSplit(text, maxSize)
+  private def forceChunk(text: String, maxSize: Int): Seq[Part] =
+    ForceSplit.parts(text, maxSize)
 
   /**
-   * Apply overlap between consecutive chunks.
+   * Apply overlap between consecutive chunks: a chunk's overlap starts where its words start in `text` (#3010).
    */
-  private def applyOverlap(chunks: Seq[String], overlapSize: Int, maxSize: Int): Seq[String] = {
+  private def applyOverlap(text: String, chunks: Seq[Part], overlapSize: Int, maxSize: Int): Seq[Part] = {
     if (overlapSize <= 0 || chunks.length <= 1) {
       return chunks
     }
@@ -233,11 +254,15 @@ class SentenceChunker extends DocumentChunker {
       } else {
         // Prepend overlap from previous chunk
         // the overlap is budgeted inside maxSize: a chunk with its overlap never exceeds it (#3010)
-        val prevChunk   = chunks(idx - 1)
-        val budget      = math.min(overlapSize, maxSize - chunk.length - 1)
-        val overlapText = if (budget <= 0) "" else getOverlapFromEnd(prevChunk, budget)
-        if (overlapText.nonEmpty) {
-          overlapText + " " + chunk
+        val prev   = chunks(idx - 1)
+        val budget = math.min(overlapSize, maxSize - chunk.text.length - 1)
+        val words  = if (budget <= 0) Vector.empty else getOverlapFromEnd(prev.text, budget)
+        if (words.nonEmpty) {
+          // the previous chunk holds the same words as its span of the input, so the overlap's first word is the
+          // span's `words.size`-th word from the end
+          val spanWords = SentenceChunker.Word.findAllMatchIn(text.substring(prev.start, prev.end)).toVector
+          val start     = prev.start + spanWords(spanWords.size - words.size).start
+          Part(words.mkString(" ") + " " + chunk.text, start, chunk.end)
         } else {
           chunk
         }
@@ -246,33 +271,31 @@ class SentenceChunker extends DocumentChunker {
   }
 
   /**
-   * Extract overlap text from the end of a string, trying to break at word boundaries.
+   * The words at the end of a string that fit in `targetSize`, joined by single spaces, in order; none when the
+   * whole string fits (an overlap is never the whole chunk before).
    */
-  private def getOverlapFromEnd(text: String, targetSize: Int): String = {
+  private def getOverlapFromEnd(text: String, targetSize: Int): Vector[String] = {
     if (text.length <= targetSize) {
-      return ""
+      return Vector.empty
     }
 
     // Get approximately targetSize characters from the end, never starting on the low half of a surrogate pair
     val approxStart = CodePointBoundary.floor(text, Math.max(0, text.length - targetSize - 50))
     val endPortion  = text.substring(approxStart)
 
-    // Find word boundary near the target size from the end
-    val words  = endPortion.split("""\s+""")
-    var result = new StringBuilder()
+    // the words of the end portion; the first is dropped when the portion starts inside it, as it is not a whole word
+    val cut   = approxStart > 0 && !Character.isWhitespace(text.charAt(approxStart - 1))
+    val words = SentenceChunker.Word.findAllIn(endPortion).toVector.drop(if (cut) 1 else 0)
 
     // Build from the end, stopping at the first word that does not fit: skipping it and taking an earlier, shorter
     // one would prepend text that never stood together in the input (#3010)
-    val taken = words.reverseIterator
-      .filter(_.nonEmpty)
+    words.reverseIterator
       .scanLeft(Vector.empty[String])(_ :+ _)
       .takeWhile(ws => ws.map(_.length).sum + math.max(0, ws.size - 1) <= targetSize)
       .toSeq
       .lastOption
       .getOrElse(Vector.empty)
-    result = new StringBuilder(taken.reverse.mkString(" "))
-
-    result.toString
+      .reverse
   }
 }
 
@@ -283,6 +306,11 @@ object SentenceChunker {
    */
   def apply(): SentenceChunker = new SentenceChunker()
 
-  /** A sentence cut from the input, and the whitespace that preceded it there. */
-  final private[chunking] case class Sentence(separator: String, text: String)
+  /** A sentence cut from the input at `start`, and the whitespace that preceded it there. */
+  final private[chunking] case class Sentence(separator: String, text: String, start: Int) {
+    def end: Int = start + text.length
+  }
+
+  /** A word: what overlap is counted in. */
+  private[chunking] val Word: Regex = """\S+""".r
 }

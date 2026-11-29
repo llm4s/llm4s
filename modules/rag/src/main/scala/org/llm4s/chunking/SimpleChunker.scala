@@ -32,13 +32,12 @@ class SimpleChunker extends DocumentChunker {
       return Seq.empty
     }
 
-    val rawChunks = ChunkingUtils.chunkText(text, config.targetSize, config.overlap)
-
-    rawChunks.zipWithIndex.map { case (content, idx) =>
+    // each chunk is the span of `text` its offsets name (#3010)
+    ChunkingUtils.chunkSpans(text, config.targetSize, config.overlap).zipWithIndex.map { case ((start, end), idx) =>
       DocumentChunk(
-        content = content,
+        content = text.substring(start, end),
         index = idx,
-        metadata = ChunkMetadata.empty
+        metadata = ChunkMetadata.empty.withOffsets(start, end)
       )
     }
   }

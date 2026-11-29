@@ -256,7 +256,9 @@ object S3DocumentSource {
   val MaxObjectBytes: Long = org.llm4s.extract.TikaDocumentExtractor.MaxFileBytes
 
   /**
-   * Default file extensions to include.
+   * Default file extensions to include: the formats `llm4s-rag` reads with no Tika parser module (#3013). For `.doc`,
+   * `.pptx`, `.odt` and the like, add the parser module to your build and the extension to `extensions`
+   * (`TikaDocumentExtractor`).
    */
   val defaultExtensions: Set[String] = Set(
     "txt",
@@ -264,7 +266,6 @@ object S3DocumentSource {
     "markdown",
     "pdf",
     "docx",
-    "doc",
     "json",
     "xml",
     "html",

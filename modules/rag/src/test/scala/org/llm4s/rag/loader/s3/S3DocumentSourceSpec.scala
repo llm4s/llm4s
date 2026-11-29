@@ -160,7 +160,8 @@ class S3DocumentSourceSpec extends AnyFlatSpec with Matchers {
     exts should contain("markdown")
     exts should contain("pdf")
     exts should contain("docx")
-    exts should contain("doc")
+    // no format that needs a Tika parser module llm4s-rag does not ship (#3013)
+    exts should not contain "doc"
     exts should contain("json")
     exts should contain("xml")
     exts should contain("html")

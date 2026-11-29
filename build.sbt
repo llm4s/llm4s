@@ -1120,7 +1120,8 @@ lazy val rag = (project in file("modules/rag"))
       Deps.sqlite,
       Deps.hikariCP,
       Deps.scalatest % Test,
-      Deps.scalamock % Test
+      Deps.scalamock % Test,
+      Deps.tikaMiscOfficeTest
     )
   )
 

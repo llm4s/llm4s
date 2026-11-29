@@ -126,10 +126,9 @@ object DocumentExtractionInspection {
   def extractorFor(mimeType: String): String = mimeType.toLowerCase match {
     case "application/pdf"                                                         => "Apache PDFBox"
     case "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "Apache POI (XWPF)"
-    case "application/msword"                                                      => "Apache Tika"
     case mt if mt.startsWith("text/")                                              => "UTF-8 text"
     case "application/json" | "application/xml"                                    => "UTF-8 text"
-    case _                                                                         => "Apache Tika (fallback)"
+    case _ => "a Tika parser module, if on the classpath"
   }
 
   /** Render reports as console text, one block per file, then a one-line summary. */

@@ -4,6 +4,9 @@ import org.apache.pdfbox.Loader
 import org.apache.pdfbox.text.PDFTextStripper
 import org.apache.poi.xwpf.usermodel.XWPFDocument
 import org.apache.tika.Tika
+import org.apache.tika.config.TikaConfig
+import org.apache.tika.mime.MediaType
+import org.apache.tika.parser.{ CompositeParser, ParseContext, Parser }
 import org.llm4s.error.ProcessingError
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
@@ -15,12 +18,19 @@ import scala.util.{ Failure, Success, Try, Using }
 /**
  * The [[DocumentExtractor]] implementation, backed by Apache Tika, PDFBox and POI.
  *
- * Supports:
+ * Reads, with no further dependency:
  *   - PDF documents via Apache PDFBox
  *   - Word documents (.docx) via Apache POI
- *   - Plain text files with UTF-8 encoding
- *   - HTML, XML, JSON via Apache Tika
- *   - Other formats via Tika fallback
+ *   - Text files, in the charset their byte-order mark or Content-Type names, else UTF-8
+ *   - HTML (as its text), XML and JSON
+ *
+ * `llm4s-rag` depends on `tika-core` alone, which detects formats but parses none (#3013). Any other format, such as
+ * `.doc`, `.rtf`, `.pptx`, `.xlsx`, `.odt` or `.epub`, is read only when the application adds the Apache Tika parser
+ * module for it to its own build (`org.apache.tika:tika-parser-microsoft-module` for the Microsoft formats,
+ * `tika-parser-miscoffice-module` for OpenDocument and EPUB, or `tika-parsers-standard-package` for all of them, at
+ * the `tika-core` version `llm4s-rag` uses): Tika finds a parser module on the classpath. Without one, such a format
+ * is a `ProcessingError` whose `operation` is `unsupported-format` and whose message names the format and the module
+ * to add. Text over 50 million characters is an error (`extracted-text-too-long`), never silently truncated.
  *
  * This object is the single Tika/PDFBox/POI entry point in the library. It replaces both
  * `org.llm4s.extract.TikaDocumentExtractor` and
@@ -30,11 +40,29 @@ import scala.util.{ Failure, Success, Try, Using }
 object TikaDocumentExtractor extends DocumentExtractor {
 
   private val logger = LoggerFactory.getLogger(getClass)
-  // no 100,000-character cap on what the fallback returns (#3013)
-  private val tika = { val t = new Tika(); t.setMaxStringLength(MaxExtractedChars); t }
 
-  /** The most characters one extraction returns. */
-  private val MaxExtractedChars: Int = 50 * 1000 * 1000
+  /** The most characters a Tika parser's extraction returns; a longer text is an error, not cut short (#3013). */
+  val MaxExtractedChars: Int = 50 * 1000 * 1000
+
+  // one character over the limit, so a text cut at it is told from one that fits (#3013)
+  private val tika = { val t = new Tika(); t.setMaxStringLength(MaxExtractedChars + 1); t }
+
+  // the parsers Tika found on the classpath, by media type: none when only tika-core is there
+  private lazy val tikaParsers: java.util.Map[MediaType, Parser] = tika.getParser match {
+    case composite: CompositeParser => composite.getParsers(new ParseContext())
+    case _                          => java.util.Collections.emptyMap()
+  }
+  private lazy val mediaTypes = TikaConfig.getDefaultConfig.getMediaTypeRegistry
+
+  /**
+   * Whether a Tika parser on the classpath reads `mimeType` itself, as one does once the application adds the Tika
+   * parser module for it to its build. `tika-core` alone has none. A parser of a type it is a kind of does not count:
+   * Tika's text parser would read an RTF file (a kind of `text/plain`) as its markup.
+   */
+  def hasTikaParser(mimeType: String): Boolean =
+    Option(MediaType.parse(mimeType)).exists(parsed =>
+      tikaParsers.containsKey(mediaTypes.normalize(parsed.getBaseType))
+    )
 
   /** The largest file `extractFromPath` reads: 256 MiB. A larger one is refused before it is read (#3012). */
   val MaxFileBytes: Long = 256L * 1024 * 1024
@@ -42,7 +70,6 @@ object TikaDocumentExtractor extends DocumentExtractor {
   // MIME type constants -- the single source of truth for format dispatch.
   private val PdfMime  = "application/pdf"
   private val DocxMime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-  private val DocMime  = "application/msword"
 
   override def extract(
     content: Array[Byte],
@@ -115,14 +142,18 @@ object TikaDocumentExtractor extends DocumentExtractor {
   def detectMimeType(file: File): String =
     Try(tika.detect(file)).getOrElse("application/octet-stream")
 
+  /**
+   * PDF, DOCX, text, HTML, XML and JSON, and any document format a Tika parser module on the classpath reads (#3013).
+   * Images, audio and video are not documents here, whatever parser is present: they are media (`MediaExtractor`).
+   */
   override def canExtract(mimeType: String): Boolean = {
     val mime = mimeType.toLowerCase
     mime == PdfMime ||
     mime == DocxMime ||
-    mime == DocMime ||
     mime.startsWith("text/") ||
     mime == "application/json" ||
-    mime == "application/xml"
+    mime == "application/xml" ||
+    (!isMedia(mime) && hasTikaParser(mime))
   }
 
   /**
@@ -148,10 +179,6 @@ object TikaDocumentExtractor extends DocumentExtractor {
       case DocxMime =>
         extractDocx(content, filename)
 
-      case DocMime =>
-        // Legacy .doc format - try Tika
-        extractWithTika(content, filename)
-
       case mt if mt.startsWith("text/html") || mt == "application/xhtml+xml" =>
         // the text of the page, not its markup, scripts and styles (#3013)
         extractPlainText(content, filename, mt).map(html =>
@@ -166,8 +193,8 @@ object TikaDocumentExtractor extends DocumentExtractor {
         extractPlainText(content, filename, mimeType)
 
       case _ =>
-        // Try Tika as fallback
-        extractWithTika(content, filename)
+        // a parser module the application added, if it has one for this format
+        extractWithTika(content, filename, mimeType)
     }).map(text => if (isDerived(mimeType)) text.stripTrailing else text)
 
   /**
@@ -233,27 +260,61 @@ object TikaDocumentExtractor extends DocumentExtractor {
         Left(ProcessingError("text-extraction", s"Failed to read text from '$filename': ${ex.getMessage}", Some(ex)))
     }
 
-  private def extractWithTika(content: Array[Byte], filename: String): Result[String] =
-    Try {
-      Using.resource(new ByteArrayInputStream(content))(bis => tika.parseToString(bis))
-    } match {
-      case Success(text) if text.trim.nonEmpty =>
-        logger.debug(s"Tika extraction successful for $filename: ${text.length} characters")
-        Right(text)
-      case Success(_) =>
-        // llm4s-rag ships tika-core alone, with no parser modules: a format other than PDF, DOCX, HTML and text has
-        // nothing to read it, so this says so rather than leave the reason to guess (#3013)
-        logger.warn(s"No text extracted from $filename")
-        Left(
-          ProcessingError(
-            "tika-extraction",
-            s"No text extracted from '$filename': llm4s-rag reads PDF, DOCX, HTML, XML, JSON and text; for " +
-              "another format add a Tika parser module (tika-parsers-standard-package) to the classpath",
-            None
+  private def isMedia(mime: String): Boolean =
+    mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/")
+
+  private def extractWithTika(content: Array[Byte], filename: String, mimeType: String): Result[String] =
+    if (!hasTikaParser(mimeType)) Left(unsupportedFormat(filename, mimeType))
+    else
+      Try {
+        Using.resource(new ByteArrayInputStream(content))(bis => tika.parseToString(bis))
+      } match {
+        case Success(text) if text.trim.nonEmpty =>
+          logger.debug(s"Tika extraction successful for $filename: ${text.length} characters")
+          withinLimit(text, filename, MaxExtractedChars)
+        case Success(_) =>
+          logger.warn(s"No text extracted from $filename")
+          Left(ProcessingError("tika-extraction", s"No text extracted from '$filename' ($mimeType)", None))
+        case Failure(ex) =>
+          logger.error(s"Tika extraction failed for $filename: ${ex.getMessage}", ex)
+          Left(
+            ProcessingError("tika-extraction", s"Failed to extract text from '$filename': ${ex.getMessage}", Some(ex))
           )
+      }
+
+  /**
+   * `text`, or an error when it is over `limit` characters: Tika stops one character past the limit, so a document
+   * cut short is reported rather than indexed as if whole (#3013).
+   */
+  private[extract] def withinLimit(text: String, filename: String, limit: Int): Result[String] =
+    if (text.length <= limit) Right(text)
+    else
+      Left(
+        ProcessingError(
+          "extracted-text-too-long",
+          s"'$filename' has over $limit characters of text: not extracted, as it would be cut short",
+          None
         )
-      case Failure(ex) =>
-        logger.error(s"Tika extraction failed for $filename: ${ex.getMessage}", ex)
-        Left(ProcessingError("tika-extraction", s"Failed to extract text from '$filename': ${ex.getMessage}", Some(ex)))
+      )
+
+  /**
+   * The error for a format no extractor here reads and no Tika parser on the classpath reads either (#3013): it
+   * names the format and the parser module that adds it.
+   */
+  private def unsupportedFormat(filename: String, mimeType: String): ProcessingError = {
+    val ext = filename.lastIndexOf('.') match {
+      case -1 => ""
+      case i  => s" (.${filename.substring(i + 1).toLowerCase})"
     }
+    ProcessingError(
+      "unsupported-format",
+      s"'$filename' is $mimeType$ext, which llm4s-rag does not read: it reads PDF, DOCX, HTML, XML, JSON and text. " +
+        s"To read this format add an Apache Tika parser module for it to your build, at tika-core's version " +
+        s"(${tikaVersion}): org.apache.tika:tika-parser-microsoft-module for .doc, .rtf, .ppt(x) and .xls(x), " +
+        "tika-parser-miscoffice-module for .odt and .epub, or tika-parsers-standard-package for all of them",
+      None
+    )
+  }
+
+  private lazy val tikaVersion: String = Option(classOf[Tika].getPackage.getImplementationVersion).getOrElse("3.x")
 }
