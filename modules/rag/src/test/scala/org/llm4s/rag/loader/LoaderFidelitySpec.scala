@@ -167,6 +167,28 @@ class LoaderFidelitySpec extends AnyFlatSpec with Matchers with EitherValues {
     TextDecoding.decode(page, "text/html") should endWith("café")
   }
 
+  it should "read a meta charset only in HTML, so a UTF-8 Markdown file that mentions one stays UTF-8" in {
+    val md = """Set `<meta charset="windows-1252">` in the page head. Then café.""".getBytes(StandardCharsets.UTF_8)
+    TextDecoding.decode(md, "text/markdown") should endWith("café.")
+    TextDecoding.decode(md, "text/plain") should endWith("café.")
+    val page = """<html><head><meta charset="windows-1252"></head><body>caf""".getBytes(StandardCharsets.ISO_8859_1) ++
+      Array(0xe9.toByte)
+    TextDecoding.decode(page, "text/html; q=1") should endWith("café")
+    TextDecoding.decode(page, "") should endWith("café") // no Content-Type, but an HTML document
+  }
+
+  "HTML extraction" should "keep a pre inside a list item or a quote whole, with no marker in the output" in {
+    def lines(html: String) = HtmlContentExtractor.extract(html, "https://example.com/").content
+    val inList              = lines("<ul><li>Run:<pre>first\n    second</pre></li></ul>")
+    val inQuote             = lines("<blockquote><p>Run:</p><pre>first\n    second</pre></blockquote>")
+    Seq(inList, inQuote).foreach { text =>
+      (text should not).include("\u0000")
+      (text.linesIterator.toList should contain).allOf("first", "    second")
+    }
+    inList should include("• Run:")
+    (lines("<p>a\u0000pre0\u0000b</p><pre>x</pre>") should not).include("\u0000")
+  }
+
   "TikaDocumentExtractor" should "read a DOCX table's text, and an HTML file's text rather than its markup" in {
     val out = new ByteArrayOutputStream()
     scala.util.Using.resource(new org.apache.poi.xwpf.usermodel.XWPFDocument()) { doc =>

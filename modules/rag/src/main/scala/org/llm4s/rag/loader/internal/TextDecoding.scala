@@ -5,8 +5,8 @@ import scala.util.Try
 
 /**
  * Bytes as text, in the charset they say they are in (#3013): a byte-order mark first (UTF-8, UTF-16 BE or LE, which
- * is then dropped), else the `charset` of a Content-Type, else a `<meta charset>` in the first bytes of an HTML
- * document, else UTF-8. Before, every body was read as UTF-8, so a page served as ISO-8859-1 or Shift_JIS was indexed
+ * is then dropped), else the `charset` of a Content-Type, else a `<meta charset>` in the first bytes of a document whose
+ * Content-Type is HTML or XHTML, else UTF-8. Before, every body was read as UTF-8, so a page served as ISO-8859-1 or Shift_JIS was indexed
  * as replacement characters, and a UTF-8 byte-order mark started the first chunk.
  */
 private[llm4s] object TextDecoding {
@@ -22,10 +22,20 @@ private[llm4s] object TextDecoding {
     else if (startsWith(0xfe, 0xff)) new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16BE)
     else if (startsWith(0xff, 0xfe)) new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16LE)
     else {
-      val declared = charsetOf(contentType).orElse(metaCharset(bytes))
+      // a `<meta charset>` is HTML's declaration: a Markdown or text file that mentions one is still UTF-8
+      val declared = charsetOf(contentType).orElse(if (isHtml(contentType, bytes)) metaCharset(bytes) else None)
       new String(bytes, declared.getOrElse(StandardCharsets.UTF_8))
     }
   }
+
+  /** An HTML or XHTML Content-Type, or none at all over a body that starts as an HTML document does. */
+  private def isHtml(contentType: String, bytes: Array[Byte]): Boolean =
+    Option(contentType).map(_.trim.toLowerCase).filter(_.nonEmpty) match {
+      case Some(ct) => ct.startsWith("text/html") || ct.startsWith("application/xhtml+xml")
+      case None =>
+        val head = new String(bytes, 0, math.min(bytes.length, 256), StandardCharsets.ISO_8859_1).trim.toLowerCase
+        head.startsWith("<!doctype html") || head.startsWith("<html")
+    }
 
   /** The charset a Content-Type names, if it names one this JVM knows. */
   def charsetOf(contentType: String): Option[Charset] =

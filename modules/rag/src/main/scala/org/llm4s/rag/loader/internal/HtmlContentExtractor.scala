@@ -73,7 +73,7 @@ object HtmlContentExtractor {
    * @return ExtractionResult with title, content, and links
    */
   def extract(html: String, baseUrl: String): ExtractionResult = {
-    val doc = Jsoup.parse(html, baseUrl)
+    val doc = Jsoup.parse(html.replace("\uE000", ""), baseUrl)
 
     // Extract metadata before removing elements
     val title       = extractTitle(doc)
@@ -108,7 +108,7 @@ object HtmlContentExtractor {
    * @return Sequence of absolute URLs
    */
   def extractLinksOnly(html: String, baseUrl: String): Seq[String] = {
-    val doc = Jsoup.parse(html, baseUrl)
+    val doc = Jsoup.parse(html.replace("\uE000", ""), baseUrl)
     extractLinks(doc, baseUrl)
   }
 
@@ -164,23 +164,39 @@ object HtmlContentExtractor {
     val mainContent = findMainContent(doc)
 
     // Get text, preserving its structure
-    val text = Option(mainContent).map(formatElement).getOrElse(formatElement(doc.body()))
+    val pres = scala.collection.mutable.ArrayBuffer.empty[String]
+    val text = formatElement(Option(mainContent).getOrElse(doc.body()), pres)
 
     // Only spaces and tabs are collapsed, within a line: the newlines the formatter wrote are the structure the
-    // chunkers split on (#3013). `<pre>` text is marked off and kept as it is.
-    val (kept, out) = (scala.collection.mutable.ArrayBuffer.empty[String], new StringBuilder)
-    var inPre       = false
-    text.split("\n", -1).foreach { line =>
-      if (line == PreMark) inPre = !inPre
-      else if (inPre) kept += line
-      else kept += line.replaceAll("[ \t\u00a0]+", " ").trim
-    }
-    out.append(kept.mkString("\n"))
-    out.toString.replaceAll("\n{3,}", "\n\n").trim
+    // chunkers split on (#3013). Each `<pre>` is a placeholder token while the text is formatted and normalised, so a
+    // list's or a quote's rewriting never reaches it, and its text is put back, as it was, only at the end: a token
+    // inside a line (`• <token>`, `> <token>`) becomes that line's text, then the fenced block on lines of its own.
+    val normalised = text
+      .split("\n", -1)
+      .map(_.replaceAll("[ \t\u00a0]+", " ").trim)
+      .mkString("\n")
+      .replaceAll("\n{3,}", "\n\n")
+      .trim
+    // the text before a token on its line, the block, then the rest of the line, itself expanded; a token is never
+    // output (U+E000, a private-use character that String.trim leaves alone; the page's own were removed before parsing, so
+    // every token is one of ours)
+    def expand(line: String): Seq[String] =
+      PreToken.findFirstMatchIn(line) match {
+        case None => Seq(line).filter(_.nonEmpty)
+        case Some(m) =>
+          Seq(line.substring(0, m.start).trim).filter(_.nonEmpty) ++
+            Seq("```", pres.lift(m.group(1).toInt).getOrElse(""), "```") ++ expand(line.substring(m.end).trim)
+      }
+    normalised
+      .split("\n", -1)
+      .flatMap(line => if (PreToken.findFirstIn(line).isDefined) expand(line) else Seq(line))
+      .mkString("\n")
+      .trim
   }
 
-  /** Marks the lines of a `<pre>` block, which [[extractContent]] leaves as they are. */
-  private val PreMark = "\u0000pre\u0000"
+  /** A `<pre>` block's place while the text is formatted; [[extractContent]] puts its text back (#3013). */
+  private def preToken(index: Int): String = s"\uE000pre$index\uE000"
+  private val PreToken                     = "\uE000pre(\\d+)\uE000".r
 
   /**
    * Find the main content area of a page.
@@ -231,14 +247,14 @@ object HtmlContentExtractor {
    * own, blocks separated by a blank line, `<pre>` kept whole, and every container formatted recursively, not only
    * the main element's direct children.
    */
-  private def formatElement(element: Element): String = {
+  private def formatElement(element: Element, pres: scala.collection.mutable.ArrayBuffer[String]): String = {
     if (element == null) return ""
     val sb = new StringBuilder
-    format(element, sb)
+    format(element, sb, pres)
     sb.toString
   }
 
-  private def format(element: Element, sb: StringBuilder): Unit =
+  private def format(element: Element, sb: StringBuilder, pres: scala.collection.mutable.ArrayBuffer[String]): Unit =
     element.childNodes().asScala.foreach {
       case textNode: TextNode =>
         // whitespace between inline elements is a word break (`<b>Hello</b> <i>world</i>`): kept as one space, which
@@ -255,7 +271,7 @@ object HtmlContentExtractor {
             sb.append("\n")
             child.children().asScala.filter(_.tagName == "li").foreach { li =>
               val item = new StringBuilder
-              format(li, item)
+              format(li, item, pres)
               sb.append("• ").append(item.toString.trim.replaceAll("\n+", " ")).append("\n")
             }
             sb.append("\n")
@@ -264,13 +280,12 @@ object HtmlContentExtractor {
             sb.append("\n")
 
           case "pre" =>
-            sb.append("\n").append(PreMark).append("\n```\n")
-            sb.append(child.wholeText().stripTrailing())
-            sb.append("\n```\n").append(PreMark).append("\n")
+            pres += child.wholeText().stripTrailing()
+            sb.append("\n").append(preToken(pres.size - 1)).append("\n")
 
           case "blockquote" =>
             val quoted = new StringBuilder
-            format(child, quoted)
+            format(child, quoted, pres)
             sb.append("\n\n")
             quoted.toString.trim.split("\n").foreach(line => sb.append("> ").append(line).append("\n"))
             sb.append("\n")
@@ -284,12 +299,12 @@ object HtmlContentExtractor {
 
           case tag if BlockTags.contains(tag) =>
             sb.append("\n\n")
-            format(child, sb)
+            format(child, sb, pres)
             sb.append("\n\n")
 
           case _ =>
             // inline: its text in the flow of the line
-            format(child, sb)
+            format(child, sb, pres)
         }
 
       case _ => // Ignore other node types
