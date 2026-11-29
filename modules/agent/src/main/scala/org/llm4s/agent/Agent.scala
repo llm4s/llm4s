@@ -7,7 +7,7 @@ import org.llm4s.agent.graph.middleware.GuardrailBlocked
 import org.llm4s.agent.graph.toolloop.{ AgentInput, LoopKeys, SettledTurn, ToolLoop, TurnOutput }
 import org.llm4s.error.{ CancelledError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
-import org.llm4s.llmconnect.model.{ Message, SystemMessage }
+import org.llm4s.llmconnect.model.{ Message, SystemMessage, UserMessage }
 import org.llm4s.trace.Tracing
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
@@ -135,6 +135,23 @@ final class Agent private[agent] (
 
   /** One turn on `threadId`, new, completed or blocked, with the default config. */
   def run(threadId: ThreadId, query: String): Result[AgentResult] = run(threadId, query, RunConfig(), Nil)
+
+  /**
+   * One turn on `threadId`, new, completed or blocked, whose user message is `message`: an image or a document from
+   * the user on an existing thread (#3153). It must hold some text, which is what admission and the guardrails judge. Its text parts, joined by newlines, are the query
+   * that admission and the input guardrails see; its other parts are stored after that text in the turn's user
+   * message, and are bounded with the thread's other inline media as a tool's are. Otherwise as `run(threadId, query,
+   * config)`.
+   */
+  def run(threadId: ThreadId, message: UserMessage, config: RunConfig): Result[AgentResult] =
+    blocking(start(threadId, message, config))
+
+  /** [[run]] with `message` and the default config. */
+  def run(threadId: ThreadId, message: UserMessage): Result[AgentResult] = run(threadId, message, RunConfig())
+
+  /** The next turn on `previous`'s thread with `message` as its user message; see `run(threadId, message, config)`. */
+  def continueConversation(previous: AgentResult, message: UserMessage, config: RunConfig): Result[AgentResult] =
+    run(previous.threadId, message, config)
 
   /** The next turn on `previous`'s thread: only its `threadId` is read. */
   def continueConversation(previous: AgentResult, query: String, config: RunConfig = RunConfig()): Result[AgentResult] =
@@ -358,6 +375,17 @@ final class Agent private[agent] (
   ): Result[AgentRun] =
     startWith(threadId, query, config, history, None)
 
+  /** [[start]] with `message` as the turn's user message; see `run(threadId, message, config)` (#3153). */
+  def start(threadId: ThreadId, message: UserMessage, config: RunConfig): Result[AgentRun] =
+    startMessage(threadId, message, config, Nil, None)
+
+  /** [[stream]] with `message` as the turn's user message; see `run(threadId, message, config)` (#3153). */
+  @Experimental
+  def stream(threadId: ThreadId, message: UserMessage, config: RunConfig, nested: Boolean)(
+    listener: StreamEvent => Unit
+  ): Result[AgentRun] =
+    startMessage(threadId, message, config, Nil, Some(Listening(listener, NoEnd, drain = true, nested)))
+
   /**
    * [[start]], with `listener` subscribed before the turn begins, so it receives every event of the
    * turn - live text deltas included - until the turn's terminal event, or a `Disconnected` if it
@@ -492,6 +520,19 @@ final class Agent private[agent] (
     if query.trim.isEmpty then Left(ValidationError("query", "the query is blank"))
     else startInput(threadId, AgentInput(query, history.toVector), config, listening)
 
+  // the text is what admission and the input guardrails judge, so a message needs some beside its media
+  private def startMessage(
+    threadId: ThreadId,
+    message: UserMessage,
+    config: RunConfig,
+    history: Seq[Message],
+    listening: Option[Listening]
+  ): Result[AgentRun] =
+    val input = AgentInput.fromMessage(message, history.toVector)
+    if input.query.trim.isEmpty then
+      Left(ValidationError("message", "the message has no text: send a question or instruction with the media"))
+    else startInput(threadId, input, config, listening)
+
   /**
    * Starts a turn with `input`, admitting its query first (#2854): nothing of the turn is stored before every `admit`
    * stage has run, a rewritten query is the only one stored, and a refused one starts a turn that holds no query and
@@ -510,9 +551,11 @@ final class Agent private[agent] (
   ): Result[AgentRun] =
     // an input a submitter refused holds no query, and imports nothing it did not admit (#3235)
     val history = if input.refusedBy.isDefined then Vector.empty else input.history
+    // a refused input stores nothing it carried: neither the history it would import nor its media
+    val withoutRefused = if input.refusedBy.isDefined then input.withMedia(Vector.empty) else input
     for
       _        <- if history.isEmpty then Right(()) else importable(history)
-      admitted <- admitting(threadId, input.withHistory(history), config)
+      admitted <- admitting(threadId, withoutRefused.withHistory(history), config)
       watching = listening.map(observed(config, _))
       observer = watching.map(_._1)
       run <-

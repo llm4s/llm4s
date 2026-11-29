@@ -56,22 +56,44 @@ object Messages:
    * The most inline media bytes a thread's messages hold, in total: 20 MiB, four inline parts at
    * `ContentPart.MaxInlineBytes`. Each part and each tool result is bounded on its own, but a thread
    * gains messages turn after turn and every checkpoint copies them all, so the history is bounded
-   * too. A message appended (or replaced) past the bound is kept with its own inline media parts
-   * replaced, first to last, by a text part naming what was removed, until the history fits: a total
-   * update, so no run fails for it, whatever wrote the media - a tool, a caller's imported history, a
-   * batch of results that each fit on their own. Only the incoming message is changed, never the
-   * history before it, so an output Block's `RemoveTurn` retracts a turn without having to restore
-   * anything it evicted.
+   * too. When a message appended (or replaced) would take the history past the bound, the **oldest** inline media
+   * in the history is replaced first, message by message, by a text part naming what was removed, and the incoming
+   * message's own media only if that is not enough (#3142): a screenshot or vision loop keeps the image it is looking
+   * at, not the first ones it saw. A total update, so no run fails for it, whatever wrote the media - a tool, a
+   * caller's imported history, a batch of results that each fit on their own. Each eviction is logged at WARN with
+   * the message ids and the bytes freed. Evicted media is gone for good: an output Block's `RemoveTurn` that later
+   * retracts the turn does not restore it.
    */
   val MaxInlineBytes: Long = 4L * ContentPart.MaxInlineBytes
 
-  /** `incoming`, with its inline media evicted as far as `history` plus it would be over [[MaxInlineBytes]]. */
-  private[toolloop] def admitted(history: Vector[StoredMessage], incoming: StoredMessage): StoredMessage =
+  private val logger = org.slf4j.LoggerFactory.getLogger("org.llm4s.agent.graph.toolloop.Messages")
+
+  /**
+   * `history` and `incoming`, with inline media evicted - oldest message first, `incoming` last - as far as they
+   * would together be over [[MaxInlineBytes]].
+   */
+  private[toolloop] def admitted(
+    history: Vector[StoredMessage],
+    incoming: StoredMessage
+  ): (Vector[StoredMessage], StoredMessage) =
     val excess = (history :+ incoming).map(m => inlineBytes(m.message)).sum - MaxInlineBytes
-    if excess <= 0 then incoming
+    if excess <= 0 then (history, incoming)
     else
-      val (parts, freed) = InlineMediaEviction.evict(partsOf(incoming.message), excess, MaxInlineBytes)
-      if freed == 0 then incoming else incoming.copy(message = withParts(incoming.message, parts))
+      val (evicted, freed, changed) =
+        (history :+ incoming).foldLeft((Vector.empty[StoredMessage], 0L, Vector.empty[String])) {
+          case ((done, freed, changed), m) =>
+            if freed >= excess then (done :+ m, freed, changed)
+            else
+              val (parts, got) = InlineMediaEviction.evict(partsOf(m.message), excess - freed, MaxInlineBytes)
+              if got == 0 then (done :+ m, freed, changed)
+              else (done :+ m.copy(message = withParts(m.message, parts)), freed + got, changed :+ m.id)
+        }
+      if changed.nonEmpty then
+        logger.warn(
+          s"Thread inline media over $MaxInlineBytes bytes: evicted $freed bytes from message(s) " +
+            s"${changed.mkString(", ")}, oldest first"
+        )
+      (evicted.init, evicted.last)
 
   private def partsOf(message: Message): Vector[ContentPart] = message match
     case u: UserMessage => u.parts.toVector
@@ -92,9 +114,14 @@ object Messages:
       case MessageUpdate.Append(message) =>
         if history.exists(_.id == message.id) then
           Left(ValidationError("messages", s"message '${message.id}' already exists"))
-        else Right(history :+ admitted(history, message))
+        else
+          val (kept, appended) = admitted(history, message)
+          Right(kept :+ appended)
       case MessageUpdate.Replace(id, message) =>
-        indexOf(id).map(i => history.updated(i, admitted(history.patch(i, Nil, 1), message)))
+        indexOf(id).map { i =>
+          val (others, replaced) = admitted(history.patch(i, Nil, 1), message)
+          others.patch(i, Vector(replaced), 0)
+        }
       case MessageUpdate.RemoveThrough(id) =>
         indexOf(id).map(i => history.drop(i + 1))
       case MessageUpdate.RemoveTurn(id) =>

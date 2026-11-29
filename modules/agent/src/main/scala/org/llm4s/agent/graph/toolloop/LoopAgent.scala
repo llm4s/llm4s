@@ -6,7 +6,7 @@ import org.llm4s.agent.events.ModelCallCompleted
 import org.llm4s.agent.graph.VersionedJson
 import org.llm4s.agent.graph.middleware.AgentMiddleware
 import org.llm4s.agent.graph.tool.ToolSet
-import org.llm4s.llmconnect.model.{ Message, UsageSummary }
+import org.llm4s.llmconnect.model.{ ContentPart, Message, UsageSummary, UserMessage }
 import upickle.default.ReadWriter
 
 /**
@@ -134,8 +134,16 @@ object Admission:
 final case class AgentInput private (
   query: String,
   history: Vector[Message] = Vector.empty,
-  admission: Option[Admission] = None
+  admission: Option[Admission] = None,
+  media: Vector[ContentPart] = Vector.empty
 ) derives ReadWriter:
+
+  /**
+   * The images and documents the user sent with the query (#3153), stored after its text in the turn's user message.
+   * The query's text is what admission and the input guardrails see; the media goes through the thread's inline-media
+   * bound as tool media does. Empty, and absent from the stored JSON, for a text-only turn.
+   */
+  def withMedia(value: Vector[ContentPart]): AgentInput   = copy(media = value)
   def withQuery(value: String): AgentInput                = copy(query = value)
   def withHistory(value: Vector[Message]): AgentInput     = copy(history = value)
   def withAdmission(value: Admission): AgentInput         = copy(admission = Some(value))
@@ -153,7 +161,37 @@ object AgentInput:
     query: String,
     history: Vector[Message] = Vector.empty,
     admission: Option[Admission] = None
-  ): AgentInput = new AgentInput(query, history, admission)
+  ): AgentInput = new AgentInput(query, history, admission, Vector.empty)
+
+  // replaces the case class's own four-argument apply, whose defaults would clash with the overload above's
+  private[agent] def apply(
+    query: String,
+    history: Vector[Message],
+    admission: Option[Admission],
+    media: Vector[ContentPart]
+  ): AgentInput = new AgentInput(query, history, admission, media)
+
+  /**
+   * The input of a turn whose user message is `message` (#3153): its text parts, joined by newlines, are the query;
+   * its other parts are the media sent with it, in order.
+   */
+  /**
+   * Whether `input`'s `media` holds a text part: refused wherever an input is admitted or run, since admission and
+   * the input guardrails see the query alone, so text in `media` would reach the model unchecked (#3153).
+   */
+  private[agent] def textInMedia(input: AgentInput): Boolean =
+    Option(input.media).exists(_.exists(p => p == null || p.isInstanceOf[ContentPart.Text]))
+
+  private[agent] def textInMediaError: org.llm4s.error.ValidationError =
+    org.llm4s.error.ValidationError(
+      "media",
+      "an input's media holds images and documents only; its text belongs in the query, where the guardrails see it"
+    )
+
+  def fromMessage(message: UserMessage, history: Vector[Message] = Vector.empty): AgentInput =
+    val parts = Option(message.parts).getOrElse(Nil).toVector
+    val text  = parts.collect { case ContentPart.Text(t) => t }.mkString("\n")
+    new AgentInput(text, history, None, parts.filterNot(_.isInstanceOf[ContentPart.Text]))
 
 /** How a turn ended. */
 @Experimental
