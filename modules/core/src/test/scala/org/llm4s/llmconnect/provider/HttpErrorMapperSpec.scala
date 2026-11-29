@@ -335,4 +335,58 @@ class HttpErrorMapperSpec extends AnyFlatSpec with Matchers {
       .message should not)
       .include("abcdefghijklmnopqrstuvwxyz0123456789")
   }
+
+  // ── Google RetryInfo and ErrorInfo (#3132) ───────────────────────
+
+  import HttpErrorMapperSpec.*
+
+  "HttpErrorMapper on a Google-shaped 429" should "take the delay from the body's RetryInfo when no Retry-After is sent" in {
+    val error = HttpErrorMapper.toError(429, googleBody(retryInfo36s), ProviderId("gemini"), Map.empty)
+    error shouldBe a[RateLimitError]
+    error.asInstanceOf[RateLimitError].retryAfter shouldBe Some(36.seconds)
+  }
+
+  it should "prefer the Retry-After header to the body's RetryInfo" in {
+    val error =
+      HttpErrorMapper.toError(429, googleBody(retryInfo36s), ProviderId("gemini"), Map("Retry-After" -> Seq("5")))
+    error.asInstanceOf[RateLimitError].retryAfter shouldBe Some(5.seconds)
+  }
+
+  "HttpErrorMapper.googleRetryDelay" should "read a fractional protobuf Duration, and ignore other forms" in {
+    HttpErrorMapper.googleRetryDelay(
+      googleBody("""{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"1.5s"}""")
+    ) shouldBe Some(1500.millis)
+    HttpErrorMapper.googleRetryDelay(
+      googleBody("""{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"soon"}""")
+    ) shouldBe None
+    HttpErrorMapper.googleRetryDelay(googleBody("""{"@type":"x.ErrorInfo","retryDelay":"3s"}""")) shouldBe None
+    HttpErrorMapper.googleRetryDelay("not json") shouldBe None
+  }
+
+  "HttpErrorMapper.googleErrorReasons" should "list the reasons of the body's ErrorInfo entries" in {
+    HttpErrorMapper.googleErrorReasons(
+      googleBody(
+        retryInfo36s,
+        """{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}"""
+      )
+    ) shouldBe Set("API_KEY_INVALID")
+    HttpErrorMapper.googleErrorReasons("{}") shouldBe empty
+  }
+
+  "HttpErrorMapper.typed" should "read Bedrock's invalid model identifier as a ModelNotFoundError" in {
+    HttpErrorMapper
+      .typed(400, Set.empty, "The provided model identifier is invalid.", ProviderId("bedrock"))
+      .map(
+        _.getClass
+      ) shouldBe Some(classOf[ModelNotFoundError])
+  }
+}
+
+object HttpErrorMapperSpec {
+
+  def googleBody(details: String*): String =
+    s"""{"error":{"code":429,"message":"Resource exhausted","status":"RESOURCE_EXHAUSTED","details":[${details
+        .mkString(",")}]}}"""
+
+  val retryInfo36s = """{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"36s"}"""
 }

@@ -37,6 +37,9 @@ import org.llm4s.types.Result
  * @param apiKeyProvider asked for the key on every request instead of sending `apiKey`, so a rotated key is
  *                 used without rebuilding the client (#2313): a section's `apiKeyFile` sets one. Never set
  *                 together with `workloadIdentity`.
+ * @param headers  extra HTTP headers sent on every request: the section's `headers` key, for a gateway's routing or
+ *                 auth header (#3133). A header that carries the credential (`x-api-key`, `Authorization`) is refused
+ *                 by [[AnthropicConfig.validate]]; values are hidden in `toString`.
  */
 @Stable
 final case class AnthropicConfig private (
@@ -49,7 +52,8 @@ final case class AnthropicConfig private (
   override val timeouts: ProviderTimeouts,
   webSearch: Boolean,
   override val network: HttpNetworkSettings,
-  override val apiKeyProvider: Option[ApiKeyProvider]
+  override val apiKeyProvider: Option[ApiKeyProvider],
+  headers: Map[String, String]
 ) extends ProviderConfig:
   override val providerId: ProviderId                                     = ProviderId("anthropic")
   override def endpointUrl: Option[BaseUrl]                               = Some(baseUrl)
@@ -70,10 +74,14 @@ final case class AnthropicConfig private (
   def withWorkloadIdentity(workloadIdentity: Option[AnthropicWorkloadIdentity]): AnthropicConfig =
     copy(workloadIdentity = workloadIdentity)
   def withWebSearch(enabled: Boolean): AnthropicConfig = copy(webSearch = enabled)
+
+  /** `headers` sent on every request, in place of any set before. */
+  def withHeaders(headers: Map[String, String]): AnthropicConfig = copy(headers = headers)
   override def toString: String =
     s"AnthropicConfig(apiKey=$apiKey, model=$model, baseUrl=$baseUrl, contextWindow=$contextWindow, " +
       s"reserveCompletion=$reserveCompletion, workloadIdentity=$workloadIdentity, webSearch=$webSearch" +
-      s"${apiKeyProvider.fold("")(p => s", apiKeyProvider=$p")})"
+      s"${apiKeyProvider.fold("")(p => s", apiKeyProvider=$p")}" +
+      s"${if (headers.isEmpty) "" else headers.keys.map(k => s"$k -> ***").mkString(", headers=Map(", ", ", ")")})"
 
 object AnthropicConfig {
 
@@ -110,7 +118,8 @@ object AnthropicConfig {
       ProviderTimeouts.default,
       webSearch = false,
       network = HttpNetworkSettings.default,
-      apiKeyProvider = None
+      apiKeyProvider = None,
+      headers = Map.empty
     )
 
   /**
@@ -153,6 +162,24 @@ object AnthropicConfig {
    * it gets back with every request.
    */
   private[llm4s] def validate(config: AnthropicConfig): Result[AnthropicConfig] =
+    validHeaders(config).flatMap(validCredential)
+
+  /** The headers that carry the credential, which a section's `headers` must not set: the client sends them. */
+  private[llm4s] val CredentialHeaders: Set[String] = Set("x-api-key", "authorization")
+
+  private def validHeaders(config: AnthropicConfig): Result[AnthropicConfig] =
+    config.headers.keys.find(name => CredentialHeaders.contains(name.trim.toLowerCase(java.util.Locale.ROOT))) match
+      case Some(name) =>
+        Left(
+          ConfigurationError(
+            s"Anthropic config sets the header $name, which carries the credential: set apiKey (or apiKeyFile, or " +
+              "an auth block) instead",
+            List("headers")
+          )
+        )
+      case None => Right(config)
+
+  private def validCredential(config: AnthropicConfig): Result[AnthropicConfig] =
     config.workloadIdentity match
       // Without workload identity the key is the only credential: a blank one would authenticate as nobody.
       // With an API key provider, the provider's key is sent instead.

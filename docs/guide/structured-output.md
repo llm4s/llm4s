@@ -263,15 +263,15 @@ taken from its code:
 | Cohere (through its OpenAI-compatibility API) | `response_format` of type `json_object` carrying the `schema`; `name` and `strict` are not sent | Cohere's own mechanism |
 | Gemini, Vertex AI | `responseMimeType: application/json` and `responseSchema` set to the schema | Yes, by Gemini |
 | Ollama | The schema as the top-level `format` field of `/api/chat` | Yes, on Ollama 0.5 or later; an older server rejects or ignores it. `name` and `strict` are ignored |
-| Anthropic | **Nothing is enforced.** The schema is appended to the system prompt as an instruction to answer with JSON only | **No**: best effort. Expect section 7 errors more often |
+| Anthropic | To Opus 4.1 and later, Sonnet and Haiku 4.5 and later and the Claude 5 models: `output_config.format` of type `json_schema`, with `additionalProperties: false` on each object and the numeric, length and array bounds (`minimum`, `maxLength`, `uniqueItems`, ...) removed, reported `Adjusted`. To older models: the schema appended to the system prompt as an instruction, reported `Adjusted` | Yes on the newer models, apart from the removed bounds; **no** on the older ones |
 | watsonx (Beta) | `response_format` of type `json_schema`, with your `name` and `strict` (`ResponseFormat.Json` as `json_object`) | Depends on the model; `llm4s-watsonx` ships unverified against the live service (see [watsonx.ai](providers#ibm-watsonxai)) |
 | Perplexity | `response_format` of type `json_schema`, with your `name` and `strict`; `ResponseFormat.Json` is refused with a `ValidationError` | The routed model decides |
 | Jlama | **Nothing.** `responseFormat` is reported `Dropped` in `Completion.adjustments` | **No** |
-| AWS Bedrock | **Nothing.** This client does not read `responseFormat` | **No**: the model sees only your conversation |
+| AWS Bedrock | The schema appended to the system prompt as an instruction to answer with JSON only, reported `Adjusted` | **No**: best effort |
 
-For Jlama and Bedrock, `completeStructured` still parses whatever comes back, so a model that happens to answer
+For Jlama, `completeStructured` still parses whatever comes back, so a model that happens to answer
 in JSON works and one that does not gives a `ValidationError`. Ask for JSON in the prompt yourself when you
-use them.
+use it.
 
 ## 9. Limits and gotchas
 

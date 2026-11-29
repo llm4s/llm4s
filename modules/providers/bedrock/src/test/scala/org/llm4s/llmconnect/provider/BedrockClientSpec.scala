@@ -223,8 +223,10 @@ class BedrockClientSpec extends AnyWordSpec with Matchers {
       failWith(429, "ThrottlingException") shouldBe a[RateLimitError]
     }
 
-    "map ServiceQuotaExceededException (400) to RateLimitError" in {
-      failWith(400, "ServiceQuotaExceededException") shouldBe a[RateLimitError]
+    "map ServiceQuotaExceededException (400) to a ServiceError that is not retried (#3132)" in {
+      val error = failWith(400, "ServiceQuotaExceededException")
+      error shouldBe a[org.llm4s.error.ServiceError]
+      error.isRetryable shouldBe false
     }
 
     "map ValidationException (400) to ValidationError" in {

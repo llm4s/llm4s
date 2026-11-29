@@ -417,6 +417,7 @@ llm4s {
       model    = "claude-opus-4-6"
       # apiKey = ${?ANTHROPIC_TEAM_API_KEY}   # optional; default: ANTHROPIC_API_KEY
       # baseUrl = "https://my-proxy.example.com"  # optional; default https://api.anthropic.com
+      # headers { "X-Gateway-Route" = "eu-1" }    # optional; sent on every request (not x-api-key or Authorization)
     }
   }
 }
@@ -891,17 +892,26 @@ Behaviour to know about:
 - **Streaming and tools.** `complete` uses Converse and `streamComplete` ConverseStream, both with tool calling.
   `onChunk` runs on the calling thread, in order; interrupting that thread cancels the request and returns
   `Left(CancelledError)`.
-- **Structured output is not enforced.** The client does not read `CompletionOptions.responseFormat`, so the model
-  sees only your conversation: put the format in the prompt ([Structured Output](structured-output#8-what-each-provider-does-with-the-schema)).
-- **Reasoning.** `CompletionOptions`' reasoning and thinking settings are not sent, and the completion reports
-  them as dropped ([Cost Controls](cost-controls)). Reasoning blocks a model returns are kept, and signed and
+- **Structured output is not enforced.** `CompletionOptions.responseFormat` goes as an instruction at the end of
+  the system prompt, reported `Adjusted` on `Completion.adjustments`
+  ([Structured Output](structured-output#8-what-each-provider-does-with-the-schema)).
+- **Sampling on Claude.** A `topP` set beside a `temperature` is not sent to a Claude model, which refuses the
+  pair, and is reported `Dropped`, as `llm4s-anthropic` does.
+- **Tool history without tools.** A call that sends no tools over a conversation with tool calls (a summary, a
+  judge) sends those calls and their results as text: Converse refuses tool blocks without a `toolConfig`.
+- **Reasoning.** On a Claude model that thinks (Claude 3.7 Sonnet and later), `thinking` and `reasoning` are sent
+  in `additionalModelRequestFields` by `llm4s-anthropic`'s rules: a budget fitted below `maxTokens` (set for you
+  when you set none), or adaptive thinking with `output_config.effort` on the models that take only that, and no
+  `temperature` or `topP` in a request that thinks. On any other model they are not sent and are reported
+  dropped ([Cost Controls](cost-controls)). Reasoning blocks a model returns are kept, and signed and
   redacted ones go back unchanged on the next turn ([Thinking in conversation history](#thinking-in-conversation-history)).
 - **Prompt caching and service tiers** are sent, as `cachePoint` blocks and `serviceTier`
   ([Cost Controls](cost-controls)).
 - **Images and documents** go inline or as an `s3://` URL ([Multimodal content](multimodal)).
-- **Errors.** `ThrottlingException` and `ServiceQuotaExceededException` become `RateLimitError`,
+- **Errors.** `ThrottlingException` becomes a `RateLimitError`, `ServiceQuotaExceededException` a `ServiceError`
+  that is not retried, `ResourceNotFoundException` and an invalid model id a `ModelNotFoundError`,
   `ValidationException` a `ValidationError`, `AccessDeniedException` (and any 401 or 403) an
-  `AuthenticationError`, a timeout a `TimeoutError`.
+  `AuthenticationError`, a timeout (`ModelTimeoutException` included) a `TimeoutError`. Each carries the request id.
 - **Tests.** `sbt bedrock/test` runs the unit tests with no AWS account. The `@Cloud` suite `BedrockSmokeSpec`
   runs the client against the service and needs AWS credentials.
 

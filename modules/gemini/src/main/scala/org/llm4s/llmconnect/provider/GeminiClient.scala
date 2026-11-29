@@ -535,7 +535,7 @@ final class GeminiClient private[provider] (
   ): Result[Nothing] = {
     logger.error(s"[Gemini] Error response: $statusCode")
     val details = HttpErrorMapper.extractErrorDetails(body, statusCode, provider)
-    if statusCode == 400 && isInvalidApiKey(details) then
+    if statusCode == 400 && isInvalidApiKey(body, details) then
       Left(TroubleshootingLinks.annotate(AuthenticationError(provider, details).withHttpStatus(statusCode)))
     else
       Left(
@@ -543,8 +543,13 @@ final class GeminiClient private[provider] (
       )
   }
 
-  private def isInvalidApiKey(details: String): Boolean = {
+  /**
+   * Whether a 400 refuses the API key: its `google.rpc.ErrorInfo` reason is `API_KEY_INVALID` (what an expired key
+   * gets too, with "API key expired" as the message, #3132), or, for a body without details, its message says so.
+   */
+  private def isInvalidApiKey(body: String, details: String): Boolean = {
     val normalized = details.toLowerCase
+    HttpErrorMapper.googleErrorReasons(body).contains("API_KEY_INVALID") ||
     normalized.contains("api key not valid") ||
     normalized.contains("invalid api key")
   }

@@ -85,15 +85,15 @@ class BedrockErrorsAndSecretsSpec extends AnyWordSpec with Matchers with BeforeA
     // (status, __type, expected class, expected status when a ServiceError)
     val table: Seq[(Int, String, String)] = Seq(
       (429, "ThrottlingException", "RateLimitError"),
-      (400, "ServiceQuotaExceededException", "RateLimitError"),
+      (400, "ServiceQuotaExceededException", "ServiceError"),
       (400, "ValidationException", "ValidationError"),
       (403, "AccessDeniedException", "AuthenticationError"),
       (403, "UnrecognizedClientException", "AuthenticationError"),
       (401, "SomethingUnauthorized", "AuthenticationError"),
       (429, "ModelNotReadyException", "ServiceError"),
-      (408, "ModelTimeoutException", "ServiceError"),
+      (408, "ModelTimeoutException", "TimeoutError"),
       (424, "ModelErrorException", "ServiceError"),
-      (404, "ResourceNotFoundException", "ServiceError"),
+      (404, "ResourceNotFoundException", "ModelNotFoundError"),
       (500, "InternalServerException", "ServiceError"),
       (503, "ServiceUnavailableException", "ServiceError")
     )
@@ -116,6 +116,35 @@ class BedrockErrorsAndSecretsSpec extends AnyWordSpec with Matchers with BeforeA
       failWith(503, "ServiceUnavailableException", stream = false).isRetryable shouldBe true
       failWith(400, "ValidationException", stream = false).isRetryable shouldBe false
       failWith(403, "AccessDeniedException", stream = false).isRetryable shouldBe false
+      // a hard account quota is not lifted by waiting (#3132)
+      failWith(400, "ServiceQuotaExceededException", stream = false).isRetryable shouldBe false
+    }
+
+    "name the model a ResourceNotFoundException or an invalid model identifier is about (#3132)" in {
+      failWith(404, "ResourceNotFoundException", stream = false) match {
+        case e: ModelNotFoundError => e.model shouldBe Some(Model)
+        case other                 => fail(s"expected a ModelNotFoundError, got $other")
+      }
+    }
+
+    "carry the status, the service's message and the request id of a throttled call (#3132)" in {
+      withServer("/") { exchange =>
+        exchange.getResponseHeaders.add("x-amzn-RequestId", "req-bedrock-1")
+        sendJsonResponse(exchange, 429, errorBody("ThrottlingException", "Too many tokens, please wait"))
+      } { url =>
+        val client = new BedrockClient(config(url))
+        for (stream <- Seq(false, true)) {
+          val result =
+            if (stream) client.streamComplete(conv, CompletionOptions())(_ => ())
+            else client.complete(conv, CompletionOptions())
+          val error = result.left.toOption.value
+          error shouldBe a[RateLimitError]
+          error.httpStatus shouldBe Some(429)
+          error.requestId shouldBe Some("req-bedrock-1")
+          error.message should include("Too many tokens")
+        }
+        client.close()
+      }
     }
 
     "map a refused connection to NetworkError, on both paths" in {
