@@ -82,7 +82,7 @@ Run the full sample from the repository root.
 sbt "samples/runMain org.llm4s.samples.knowledge.InMemoryKnowledgeGraphExample"
 ```
 
-Use `InMemoryGraphStore` for a graph that lives in the current process. Use `JsonGraphStore` to keep a graph in a local file. For the round trip above, pass a path in an existing directory. Loading a missing file creates an empty graph file, while loading an existing empty file fails because it contains no JSON.
+Use `InMemoryGraphStore` for a graph that lives in the current process. Use `JsonGraphStore` to keep a graph in a local file. For the round trip above, pass a path in an existing directory. Loading a missing file returns an empty graph without creating the file. An existing empty file fails to parse because it contains no JSON.
 
 Use `Neo4jGraphStore` when the graph should live in a Neo4j database that multiple application instances can access. Open it with `Neo4jGraphStore(config)` and close the store when finished. `Neo4jKnowledgeGraphExample` shows connection setup and querying with a running Neo4j instance.
 
@@ -90,14 +90,14 @@ Use `Neo4jGraphStore` when the graph should live in a Neo4j database that multip
 
 The extraction and question-answering examples take a configured `LLMClient`. Follow the [provider guide](providers) to create one.
 
-`KnowledgeGraphGenerator.extract` asks the model for nodes and edges, writes the parsed graph into the supplied store and returns the extracted graph. Optional `entityTypes` and `relationTypes` focus the prompt.
+`KnowledgeGraphGenerator.extract` asks the model for nodes and edges, namespaces their IDs with the source ID as `<sourceId>__<id>`, then writes the graph to the supplied store. Optional `entityTypes` and `relationTypes` focus the prompt. Use `FreeFormExtractor` when you need the graph without storing it.
 
-`SchemaGuidedExtractor.extract` includes the `ExtractionSchema` in the prompt and returns a parsed graph. Use `SchemaValidator` to check the extracted graph against the schema. Set `allowOutOfSchema = false` to have validation drop unknown types.
+`SchemaGuidedExtractor.extract` includes the `ExtractionSchema` in the prompt and returns a parsed graph. Use `SchemaValidator` to check the extracted graph against the schema. Set `allowOutOfSchema = false` to keep only graph content that conforms to the schema, including required properties and relationship endpoint types.
 
 ```scala
 import org.llm4s.knowledgegraph.Graph
 import org.llm4s.knowledgegraph.extraction.{
-  DocumentSource, ExtractionConfig, ExtractionSchema, KnowledgeGraphGenerator,
+  DocumentSource, ExtractionConfig, ExtractionSchema, FreeFormExtractor, KnowledgeGraphGenerator,
   MultiDocumentGraphBuilder, SchemaGuidedExtractor, SchemaValidator, SourceTrackedGraph
 }
 import org.llm4s.knowledgegraph.storage.GraphStore
@@ -110,8 +110,11 @@ val companySchema = ExtractionSchema.simple(
   allowOutOfSchema = false
 )
 
-def extractFreeForm(client: LLMClient, store: GraphStore, text: String): Result[Graph] =
-  new KnowledgeGraphGenerator(client, store).extract(text)
+def extractFreeForm(client: LLMClient, store: GraphStore, text: String, source: DocumentSource): Result[Graph] =
+  new KnowledgeGraphGenerator(client, store).extract(text, source)
+
+def extractWithoutStore(client: LLMClient, text: String): Result[Graph] =
+  new FreeFormExtractor(client).extract(text)
 
 def extractWithSchema(client: LLMClient, text: String): Result[Graph] =
   new SchemaGuidedExtractor(client)
@@ -129,7 +132,7 @@ def extractCompanyDocuments(client: LLMClient): Result[SourceTrackedGraph] = {
 
 ### Combine documents and retain their sources
 
-`MultiDocumentGraphBuilder` extracts each document in order, validates it when a schema is configured, then combines the graphs. Give each document a stable, distinct `DocumentSource` ID. Pass an `existingGraph` to `extractDocuments` to add documents without extracting the earlier ones again.
+`MultiDocumentGraphBuilder` extracts each document in order, validates it when a schema is configured, then combines the graphs. Each `DocumentSource` ID namespaces that document's node IDs. Before extraction, `extractDocuments` returns `Left` if a source ID is blank, repeated in the input, or already belongs to `existingGraph`. Pass an `existingGraph` to `extractDocuments` to add documents without extracting the earlier ones again.
 
 | `ExtractionConfig` field | Default | Effect |
 | --- | --- | --- |
@@ -138,7 +141,7 @@ def extractCompanyDocuments(client: LLMClient): Result[SourceTrackedGraph] = {
 | `enableEntityLinking` | `true` | Runs `EntityLinker` after merging the document graphs to consolidate matching entities. |
 | `llmDisambiguation` | `false` | Enables model-assisted disambiguation during entity linking. Requires entity linking to be enabled. |
 
-Read the merged graph from `SourceTrackedGraph.graph`. Call `getNodeSources(nodeId)` or `getEdgeSources(sourceId, targetId, relationship)` with IDs from the merged graph to retrieve contributing documents. Deterministic entity linking remaps provenance to the merged IDs. Store the provenance separately if you save only the plain `Graph` to JSON.
+Read the merged graph from `SourceTrackedGraph.graph`. Call `getNodeSources(nodeId)` or `getEdgeSources(sourceId, targetId, relationship)` with IDs from the merged graph to retrieve contributing documents. Entity linking remaps provenance to the merged IDs. Store the provenance separately if you save only the plain `Graph` to JSON.
 
 ## Answer questions from the graph
 
@@ -176,6 +179,6 @@ Graph store operations, extraction and question answering return `Result[A]`. Co
 
 - An in-memory edge upsert with a missing endpoint fails. An in-memory traversal from an unknown start ID returns an empty sequence.
 - Malformed model JSON, missing required fields and dangling edges fail graph extraction. A dangling edge produces a `ProcessingError` with operation `graph_integrity_violation`. Loading a JSON file also validates edge endpoints.
-- Free-form extraction propagates store write errors. Earlier successful writes can remain in the store after a failure.
-- Multi-document extraction stops on the first document error. Schema validation can instead return a filtered graph and report violations through logging.
+- Free-form extraction propagates store write errors. It writes every node before writing any edge, so a node write failure leaves earlier successful writes in the store and writes no edges.
+- Multi-document extraction stops on the first document error. Schema validation can return a filtered graph and report violations. Use `extractDocumentsWithValidation` to receive each document's validation result alongside the tracked graph.
 - Graph QA treats malformed entity-identification replies as an empty list of mentions. A malformed query-translation reply, such as invalid JSON, an unknown query type or a missing required `node_id`, fails `ask` with a `ProcessingError` whose operation is `query_parse`. Model call failures during identification, query translation or answer generation also return `Left`. The agent tool maps a pipeline failure to a tool handler error.
