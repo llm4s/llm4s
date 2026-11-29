@@ -1,4 +1,4 @@
-// scalafix:off DisableSyntax.NoPureConfigDefault
+// scalafix:off DisableSyntax.NoPureConfigDefault, DisableSyntax.NoSystemGetenv
 package org.llm4s.config
 
 import com.typesafe.config.Config
@@ -6,6 +6,7 @@ import org.llm4s.util.process.ProgramSearch
 import pureconfig.ConfigSource
 
 import java.nio.file.{ Path, Paths }
+import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
 /**
@@ -40,7 +41,56 @@ private[llm4s] object ProgramSearchLoader {
     )
   }
 
-  /** The search of the host this JVM runs on: system properties, `application.conf` and every `reference.conf`. */
-  def host(): ProgramSearch =
-    ConfigSource.default.config().toOption.fold(ProgramSearch(false, Nil, None, None, None))(fromConfig)
+  private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
+
+  /**
+   * The search of the host this JVM runs on: system properties, `application.conf` and every `reference.conf`.
+   *
+   * A configuration that does not load is logged, never read as a host with no `PATH` that is not Windows - the JVM's
+   * own system properties still say which it is. And where `llm4s.process` binds no `PATH`, the host's environment is
+   * read directly, ignoring case (#3349): Windows names the variable `Path`, and a Typesafe Config substitution that
+   * missed it would leave every program unresolved. This is the one place the environment is read, at the edge, as
+   * the runner and the shell tool read it before #3345.
+   */
+  def host(): ProgramSearch = {
+    val loaded = ConfigSource.default.config() match {
+      case Right(config) => Some(config)
+      case Left(failures) =>
+        logger.warn(
+          s"Configuration did not load, so the program search uses system properties only: ${failures.prettyPrint()}"
+        )
+        None
+    }
+    // without a configuration, the JVM's own properties: whether this is Windows, its directory, java's
+    def property(name: String): Option[String] = Option(System.getProperty(name)).map(_.trim).filter(_.nonEmpty)
+    def bound(path: String): Boolean           = loaded.exists(_.hasPath(path))
+    val search = loaded.fold {
+      val windows = property("os.name").exists(_.startsWith("Windows"))
+      ProgramSearch(
+        windows = windows,
+        systemDirectories =
+          if (windows) Seq(Paths.get("C:\\Windows").resolve("System32"), Paths.get("C:\\Windows")) else Nil,
+        path = None,
+        workingDirectory = property("user.dir").flatMap(d => Try(Paths.get(d)).toOption),
+        javaDirectory = property("java.home").flatMap(d => Try(Paths.get(d).resolve("bin")).toOption)
+      )
+    }(fromConfig)
+    def env(name: String): Option[String] =
+      Try(System.getenv()).toOption
+        .flatMap(all =>
+          Option(all.get(name)).orElse(all.asScala.collectFirst { case (k, v) if k.equalsIgnoreCase(name) => v })
+        )
+        .map(_.trim)
+        .filter(_.nonEmpty)
+    val systemDirectories =
+      if (!search.windows || bound("llm4s.process.systemRoot") || bound("llm4s.process.windir"))
+        search.systemDirectories
+      else
+        env("SystemRoot")
+          .orElse(env("windir"))
+          .flatMap(d => Try(Paths.get(d)).toOption)
+          .filter(_.isAbsolute)
+          .fold(search.systemDirectories)(dir => Seq(dir.resolve("System32"), dir))
+    search.copy(path = search.path.orElse(env("PATH")), systemDirectories = systemDirectories)
+  }
 }

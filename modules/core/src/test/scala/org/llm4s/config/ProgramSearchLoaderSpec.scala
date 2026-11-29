@@ -34,9 +34,25 @@ class ProgramSearchLoaderSpec extends AnyFlatSpec with Matchers {
     windows.path shouldBe None
   }
 
-  "The reference configuration" should "bind llm4s.process.path to the host's PATH when it has one" in {
+  "The host's program search" should "find the host's PATH, in whatever case its environment names it (#3349)" in {
+    // scalafix:off DisableSyntax.NoSystemGetenv
+    val named =
+      scala.jdk.CollectionConverters.MapHasAsScala(System.getenv()).asScala.filter(_._1.equalsIgnoreCase("path"))
+    // scalafix:on DisableSyntax.NoSystemGetenv
     val host = ProgramSearchLoader.host()
-    host.path.isDefined shouldBe ConfigFactory.load().hasPath("llm4s.process.path")
+    // the next CI log shows the cause, if any: the variable's own names, what configuration bound, what the search has
+    val loaded = pureconfig.ConfigSource.default.config()
+    withClue(
+      s"environment: ${named.keys.mkString(", ")}; " +
+        s"config: ${loaded
+            .map(c => if (c.hasPath("llm4s.process")) c.getConfig("llm4s.process").root.render() else "no llm4s.process")
+            .left
+            .map(_.prettyPrint())}; " +
+        s"search: $host"
+    ) {
+      host.windows shouldBe System.getProperty("os.name").startsWith("Windows")
+      host.path.isDefined shouldBe named.values.exists(_.trim.nonEmpty)
+    }
   }
 
   it should "bind the Windows spellings Path and SystemRoot, which Typesafe Config's copy of the environment keeps" in {
