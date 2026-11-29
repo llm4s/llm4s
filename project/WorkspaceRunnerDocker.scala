@@ -106,8 +106,8 @@ object WorkspaceRunnerDocker {
     dockerBaseImage      := "eclipse-temurin:21-jdk",
     // the runner runs as the workspace owner's uid, whatever it is (#3064): the app must be readable by any user, not
     // only by the packager's own (1001) and group 0
-    dockerChmodType := DockerChmodType.Custom("u=rX,g=rX,o=rX"),
-    Docker / version     := version.value.replace('+', '-'),
+    dockerChmodType  := DockerChmodType.Custom("u=rX,g=rX,o=rX"),
+    Docker / version := version.value.replace('+', '-'),
     Docker / mappings += (baseDirectory.value / "src" / "main" / "c" / "llm4s-confine.c") -> "/opt/docker/confine/llm4s-confine.c",
     // The entry point (design §4.39, #2008): makes the container's cgroup writable when it was started for a cgroup per
     // command, then drops CAP_SYS_ADMIN and starts the runner

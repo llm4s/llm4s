@@ -64,6 +64,31 @@ class WorkspaceOperatorSettingsSpec extends AnyFlatSpec with TestTimeLimit with 
     eventually(registry.all.isEmpty) shouldBe true
   }
 
+  it should "give a slot back when its command is interrupted waiting at the gate, so the next one still runs" in {
+    val registry = new ProcessRegistry(10.seconds, _ => new HeldProcess, 200.millis, maxConcurrent = Some(1))
+    val owner    = new Object
+    // a file operation holds the whole gate, so a command takes the slot and then waits for a gate permit
+    val holding = new java.util.concurrent.CountDownLatch(1)
+    val release = new java.util.concurrent.CountDownLatch(1)
+    val fileOp  = new Thread(() => registry.exclusive(10.seconds.toNanos) { holding.countDown(); release.await() })
+    fileOp.start()
+    holding.await(10, TimeUnit.SECONDS) shouldBe true
+    // its interrupt escapes spawn, as before the cap: the thread ends with it
+    val waiter = new Thread(() => registry.spawn(owner, "w", new java.lang.ProcessBuilder("true")): Unit)
+    waiter.setUncaughtExceptionHandler((_, _) => ())
+    waiter.start()
+    eventually(waiter.getState == Thread.State.TIMED_WAITING) shouldBe true
+    waiter.interrupt()
+    waiter.join(10000)
+    waiter.isAlive shouldBe false
+    release.countDown()
+    fileOp.join(10000)
+    // the interrupted waiter's slot came back: the cap of 1 admits the next command
+    val next = registry.spawn(owner, "next", new java.lang.ProcessBuilder("true"))
+    withClue(next.toString)(next.isRight shouldBe true)
+    registry.killAll()
+  }
+
   it should "be no cap when unset" in {
     val registry = new ProcessRegistry(200.millis, _ => new HeldProcess, 200.millis)
     val owner    = new Object

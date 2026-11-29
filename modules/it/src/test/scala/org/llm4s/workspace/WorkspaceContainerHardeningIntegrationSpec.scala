@@ -1,5 +1,6 @@
 package org.llm4s.workspace
 
+import org.llm4s.it.Tier
 import org.llm4s.it.tags.Workspace
 import org.llm4s.shared.{ WorkspaceProtocol, WorkspaceSandboxConfig }
 import org.scalatest.BeforeAndAfterAll
@@ -107,7 +108,7 @@ class WorkspaceContainerHardeningIntegrationSpec extends AnyFlatSpec with Matche
   }
 
   "A started workspace" should "run on the port Docker chose, and speak this client's protocol (#3063)" in {
-    assume(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
+    Tier.require(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
     val port = workspace.port.getOrElse(fail("no port read back"))
     port should be > 0
     inspect("{{(index (index .NetworkSettings.Ports \"8080/tcp\") 0).HostPort}}") shouldBe port.toString
@@ -116,7 +117,7 @@ class WorkspaceContainerHardeningIntegrationSpec extends AnyFlatSpec with Matche
   }
 
   it should "start the container with every capability dropped bar the entry point's, and the limits asked for (#3064)" in {
-    assume(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
+    Tier.require(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
     inspect("{{.HostConfig.CapDrop}}") should include("ALL")
     inspect("{{.HostConfig.CapAdd}}")
       .stripPrefix("[")
@@ -134,7 +135,7 @@ class WorkspaceContainerHardeningIntegrationSpec extends AnyFlatSpec with Matche
   }
 
   it should "run the runner as a non-root user with no capability at all (#3064)" in {
-    assume(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
+    Tier.require(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
     workspace.getWorkspaceInfo(): Unit
     val runners = statusOf("/opt/java/openjdk/bin/java")
     runners should have size 1
@@ -148,7 +149,7 @@ class WorkspaceContainerHardeningIntegrationSpec extends AnyFlatSpec with Matche
   }
 
   it should "run a command as that user too, unable to gain a capability (#3064)" in {
-    assume(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
+    Tier.require(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
     val held = new AtomicReference[Option[Int]](None)
     val command =
       new Thread(() => held.set(Some(workspace.executeCommand("sleep 5", timeout = Some(30.seconds)).exitCode)))
@@ -168,7 +169,7 @@ class WorkspaceContainerHardeningIntegrationSpec extends AnyFlatSpec with Matche
   }
 
   it should "give a command the variables inheritedVariables names, from this process's environment (#3064)" in {
-    assume(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
+    Tier.require(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
     assume(passed.isDefined, "this JVM has no variable outside the fixed list to pass")
     val (name, value) = passed.get
     val result        = workspace.executeCommand(s"printenv $name")
@@ -179,7 +180,7 @@ class WorkspaceContainerHardeningIntegrationSpec extends AnyFlatSpec with Matche
   }
 
   it should "cancel a running command by its id (#3063)" in {
-    assume(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
+    Tier.require(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
     val result = new AtomicReference[Option[Int]](None)
     val t = new Thread(() =>
       result.set(
@@ -203,7 +204,7 @@ class WorkspaceContainerHardeningIntegrationSpec extends AnyFlatSpec with Matche
   }
 
   "start()" should "say why, typed, when the config is one the runner would refuse, and never run docker" in {
-    assume(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
+    Tier.require(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
     val bad = new ContainerisedWorkspace(
       dir.toString,
       ContainerisedWorkspaceTest.image,
@@ -216,7 +217,7 @@ class WorkspaceContainerHardeningIntegrationSpec extends AnyFlatSpec with Matche
   }
 
   it should "carry docker's error when the image does not exist" in {
-    assume(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
+    Tier.require(isDockerAvailable, s"Docker is not available or $EnableDockerEnvVar is not true")
     val missing = new ContainerisedWorkspace(dir.toString, "llm4s/no-such-image:never", 0)
     val err     = missing.start().fold(identity, _ => fail("started"))
     err.message should include("docker run failed")

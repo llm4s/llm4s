@@ -83,11 +83,26 @@ final private[runner] class ProcessRegistry(
           None
         )
       )
-    else if (!gate.tryAcquire(math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
+    else if (!gateOrReleaseSlot(math.max(0L, deadline - System.nanoTime()))) {
       slots.foreach(_.release())
       Left(busy("A file change"))
     } else Right(())
   }
+
+  /**
+   * A gate permit within `nanos`. The slot already taken is given back however the wait ends without the permit: a
+   * timeout (the caller's `false`), or an interrupt or any other throw (here, before it propagates). A slot lost that
+   * way would never come back, since no process holds it.
+   */
+  private def gateOrReleaseSlot(nanos: Long): Boolean =
+    // scalafix:off DisableSyntax.NoKeywordCatch
+    try gate.tryAcquire(nanos, TimeUnit.NANOSECONDS)
+    catch {
+      case t: Throwable =>
+        slots.foreach(_.release())
+        throw t
+    }
+    // scalafix:on DisableSyntax.NoKeywordCatch
   private val running = new ConcurrentHashMap[(AnyRef, String), RunningCommand]()
 
   // set by killAll, under the registry's lock: from then on nothing is started, so no process outlives the runner
@@ -131,7 +146,8 @@ final private[runner] class ProcessRegistry(
       val started = synchronized(ProcessRegistry.ledger.synchronized {
         // one process per id and owner: a second would hide the first from cancellation
         (if (closed) scala.util.Failure(new IllegalStateException("The runner is shutting down"))
-         else if (closedOwners.contains(owner) || !proceed()) scala.util.Failure(NotStarted)
+         // a `proceed` that throws starts nothing, and gives its permit and slot back below
+         else if (closedOwners.contains(owner) || !Try(proceed()).getOrElse(false)) scala.util.Failure(NotStarted)
          else if (running.containsKey((owner, commandId)))
            scala.util.Failure(new IllegalStateException(s"Command $commandId is already running"))
          else Try(ProcessRegistry.started(start(ProcessRegistry.inOwnGroup(builder)), ProcessRegistry.commands)))
