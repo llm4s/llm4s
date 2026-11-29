@@ -75,7 +75,8 @@ object PlatformTests {
     // SQLite files: the file-backed stores' contract suites (#3000)
     "ragTestkit" -> Seq(
       "org.llm4s.vectorstore.testkit.FileSQLiteVectorStoreContractSpec",
-      "org.llm4s.vectorstore.testkit.FileSQLiteKeywordIndexContractSpec"
+      "org.llm4s.vectorstore.testkit.FileSQLiteKeywordIndexContractSpec",
+      "org.llm4s.vectorstore.testkit.FileTrigramSQLiteKeywordIndexContractSpec"
     ),
     "knowledgegraph" -> Seq(
       "org.llm4s.knowledgegraph.storage.JsonGraphStoreSpec",

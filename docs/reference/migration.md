@@ -776,6 +776,26 @@ index of more than 10,000 records (`index.max_result_window`) needs that setting
 `_reindex` whose script adds `metadata_keys` and `metadata_entries` (each entry is the key's length, `:`, the key,
 then the value) into an index created by this release.
 
+## Postgres index names fit, `fromJdbc` keeps the URL, and keyword search takes CJK and custom configurations (#3374, #3026)
+
+`llm4s-rag` is Beta. `SQLiteKeywordIndex.Config` and `PgKeywordIndex.Config` each have a new last field (`tokenizer`,
+`url`), so a positional pattern on either needs one more `_`.
+
+| Before (1.0.0) | After |
+|---|---|
+| A table name of 59 or more characters made the stores' index names collide once Postgres truncated them to 63 bytes, so only the first index was created; a 63-character base name made `PgKeywordIndex`'s `<table>_keyword` the base table itself | A derived name that would not fit is shortened, with a hash of the table name: every index is created. Names that fit are unchanged. A keyword table Postgres had truncated (base names of 56 to 62 characters) is renamed to its new name when the index opens |
+| `PgKeywordIndex.Config.fromJdbc` connected to `localhost:5432/postgres` for a URL its pattern did not read (failover hosts, IPv6, `jdbc:postgresql:///db`) | The URL is kept whole (`Config.url`) and handed to the pool as it is; `host`, `port` and `database` are filled in only for a plain URL. `withHost`, `withPort` and `withDatabase` clear `url` |
+| `PgKeywordIndex` took only the built-in text search configurations | It also takes a custom configuration's name, an identifier optionally schema-qualified; one the database lacks is a `Left` when the index opens |
+| A keyword table reopened with another `language` searched with it, silently mismatched | The open is a `Left` naming the configuration the table was created with |
+| `SQLiteKeywordIndex` always used FTS5's `unicode61` tokenizer, so a word inside CJK text was never found | `tokenizer = SQLiteKeywordIndex.Tokenizer.Trigram` finds it; the tokenizer is fixed at creation, and opening with another is a `Left` |
+| `HybridSearcher.pgvectorShared` opened the keyword index in `english` | It takes a `language` (default `english`); the `DataSource` overload has a five-argument form |
+
+A long table's indexes from before are left in place under their old, truncated names, beside the new ones; drop
+them when you like (`\di idx_<first characters of the table>*` in `psql` lists them). If an open now fails on the
+language, open the index with the configuration the error names, or drop the keyword table and index the documents
+again under the new one. A caller that changed `host`, `port` or `database` with `copy` on a `fromJdbc` config also
+needs `url = None`, or the `with` setters.
+
 ## RAG ingest batches embeddings, sync reports failures, and path ingest uses the loaders (#3001, #3002, #3003, #3014, #3021)
 
 `llm4s-rag` and `llm4s-java-rag` are Beta. Several behaviours change:

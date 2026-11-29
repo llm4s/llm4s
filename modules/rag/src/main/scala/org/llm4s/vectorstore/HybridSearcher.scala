@@ -390,6 +390,8 @@ object HybridSearcher {
    * @param vectorTableName Table name for vectors (default: "vectors")
    * @param keywordTableName Base table name for keywords (creates {tableName}_keyword table, default: "documents")
    * @param defaultStrategy Default fusion strategy (default: RRF with k=60)
+   * @param language The keyword index's text search configuration (default: "english"), built-in or custom; it must
+   *                 be the one the keyword table was created with (#3026)
    * @return Hybrid searcher or error
    */
   def pgvectorShared(
@@ -398,7 +400,8 @@ object HybridSearcher {
     password: Secret = Secret(""),
     vectorTableName: String = "vectors",
     keywordTableName: String = "documents",
-    defaultStrategy: FusionStrategy = FusionStrategy.default
+    defaultStrategy: FusionStrategy = FusionStrategy.default,
+    language: String = "english"
   ): Result[HybridSearcher] =
     JdbcUrlCredentials.register(connectionString)
     Try {
@@ -425,7 +428,7 @@ object HybridSearcher {
             dataSource.close()
             Left(error)
           case Right(vectorStore) =>
-            PgKeywordIndex(dataSource, keywordTableName) match {
+            PgKeywordIndex(dataSource, keywordTableName, language) match {
               case Left(error) =>
                 vectorStore.close()
                 Left(error)
@@ -445,18 +448,33 @@ object HybridSearcher {
    * @param vectorTableName Table name for vectors
    * @param keywordTableName Base table name for keywords (creates {tableName}_keyword table)
    * @param defaultStrategy Default fusion strategy
+   * @param language The keyword index's text search configuration, built-in or custom; it must be the one the
+   *                 keyword table was created with (#3026)
    * @return Hybrid searcher or error
    */
   def pgvectorShared(
     dataSource: DataSource,
     vectorTableName: String,
     keywordTableName: String,
-    defaultStrategy: FusionStrategy
+    defaultStrategy: FusionStrategy,
+    language: String
   ): Result[HybridSearcher] =
     for {
-      vectorStore  <- PgVectorStore(dataSource, vectorTableName)
-      keywordIndex <- PgKeywordIndex(dataSource, keywordTableName)
+      vectorStore <- PgVectorStore(dataSource, vectorTableName)
+      keywordIndex <- PgKeywordIndex(dataSource, keywordTableName, language).left.map { e =>
+        vectorStore.close()
+        e
+      }
     } yield new HybridSearcher(vectorStore, keywordIndex, defaultStrategy)
+
+  /** The five-argument `pgvectorShared` over a caller-owned `DataSource`, with the `english` configuration. */
+  def pgvectorShared(
+    dataSource: DataSource,
+    vectorTableName: String,
+    keywordTableName: String,
+    defaultStrategy: FusionStrategy
+  ): Result[HybridSearcher] =
+    pgvectorShared(dataSource, vectorTableName, keywordTableName, defaultStrategy, "english")
 
   /**
    * The four-argument `pgvectorShared` over a caller-owned `DataSource`,

@@ -63,6 +63,10 @@ final class ScriptedDb(
       if (fails(sql)) throw new java.sql.SQLException(s"scripted failure: $sql")
     }
     proxy(classOf[PreparedStatement]) {
+      // PgKeywordIndex's open-time checks of its text search configuration (#3026): a configuration that exists, and
+      // a table with none recorded yet, whatever the script answers other queries with
+      case ("executeQuery", _) if sql.contains("AS regconfig")    => resultSet(Seq(Map("oid" -> Long.box(1L))))
+      case ("executeQuery", _) if sql.contains("pg_depend")       => resultSet(Seq.empty)
       case (name, Array(i: Integer, v)) if name.startsWith("set") => params(i.intValue) = v
       case ("addBatch", _)                                        => record()
       case ("executeBatch", _)                                    => Array(1)

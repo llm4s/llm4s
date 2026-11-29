@@ -4,7 +4,7 @@ import org.llm4s.error.ProcessingError
 import org.llm4s.rag.permissions.CollectionPath
 import org.llm4s.types.Result
 import org.llm4s.util.{ SqlIdentifier, Redaction }
-import org.llm4s.vectorstore.PgVectorTableSchema
+import org.llm4s.vectorstore.{ PgIdentifiers, PgVectorTableSchema }
 
 import java.sql.Connection
 import scala.util.{ Try, Using }
@@ -129,6 +129,9 @@ object PgSchemaManager {
       .flatMap(_ => serialized(conn, "pg-schema-extend")(extendValidatedVectorsTable(conn, tableName)))
 
   private def extendValidatedVectorsTable(conn: Connection, tableName: String): Result[Unit] = Try {
+    // fitted to Postgres's 63-byte identifiers, so a long table name keeps every one distinct, and matched against the
+    // catalog in the lower case Postgres folds the unquoted name to (#3374)
+    val foreignKey = PgIdentifiers.derived("fk_", tableName, "_collection")
     Using.resource(conn.createStatement()) { stmt =>
       PgVectorTableSchema.statements(tableName).foreach(sql => stmt.execute(sql))
 
@@ -143,10 +146,10 @@ object PgSchemaManager {
         DO $$$$
         BEGIN
           IF NOT EXISTS (
-            SELECT 1 FROM pg_constraint WHERE conname = 'fk_${tableName}_collection'
+            SELECT 1 FROM pg_constraint WHERE conname = '${foreignKey.toLowerCase(java.util.Locale.ROOT)}'
               AND conrelid = '$tableName'::regclass
           ) THEN
-            ALTER TABLE $tableName ADD CONSTRAINT fk_${tableName}_collection
+            ALTER TABLE $tableName ADD CONSTRAINT $foreignKey
               FOREIGN KEY (collection_id) REFERENCES llm4s_collections(id) ON DELETE RESTRICT NOT VALID;
           END IF;
         END $$$$
@@ -154,18 +157,18 @@ object PgSchemaManager {
 
       // Create indexes
       stmt.execute(s"""
-        CREATE INDEX IF NOT EXISTS idx_${tableName}_collection
+        CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_collection")}
         ON $tableName(collection_id)
       """)
 
       stmt.execute(s"""
-        CREATE INDEX IF NOT EXISTS idx_${tableName}_readable_by
+        CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_readable_by")}
         ON $tableName USING GIN(readable_by)
       """)
 
       // Full-text index for PgSearchIndex.keywordQuery, on exactly the expression it matches
       stmt.execute(s"""
-        CREATE INDEX IF NOT EXISTS idx_${tableName}_content_fts
+        CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_content_fts")}
         ON $tableName USING GIN(${PgSearchIndex.ContentTsVector})
       """)
 
@@ -405,7 +408,10 @@ object PgSchemaManager {
                   conn,
                   s"ALTER TABLE ${table.sql} DROP COLUMN IF EXISTS collection_id, DROP COLUMN IF EXISTS readable_by"
                 )
-              execute(conn, s"DROP INDEX IF EXISTS ${quoted(table.schema)}.${quoted(s"idx_${table.name}_content_fts")}")
+              execute(
+                conn,
+                s"DROP INDEX IF EXISTS ${quoted(table.schema)}.${quoted(PgIdentifiers.index(table.name, "_content_fts"))}"
+              )
               collections.foreach(c => execute(conn, s"DROP TABLE IF EXISTS ${c.sql} CASCADE"))
               relations.get(PrincipalsTable).foreach(p => execute(conn, s"DROP TABLE IF EXISTS ${p.sql} CASCADE"))
               relations.get(GroupSequence).foreach(s => execute(conn, s"DROP SEQUENCE IF EXISTS ${s.sql}"))

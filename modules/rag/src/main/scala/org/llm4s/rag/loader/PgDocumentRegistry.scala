@@ -6,7 +6,7 @@ import org.llm4s.error.ProcessingError
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import org.llm4s.util.{ Redaction, SqlIdentifier }
-import org.llm4s.vectorstore.{ HikariDefaults, JdbcUrlCredentials, PgDataSources }
+import org.llm4s.vectorstore.{ HikariDefaults, JdbcUrlCredentials, PgDataSources, PgIdentifiers }
 
 import java.sql.{ Connection, ResultSet, Types }
 import java.util.concurrent.atomic.AtomicBoolean
@@ -199,7 +199,9 @@ object PgDocumentRegistry {
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
               )
             """)
-            stmt.execute(s"CREATE INDEX IF NOT EXISTS idx_${tableName}_source ON $tableName (source_id)")
+            stmt.execute(
+              s"CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_source")} ON $tableName (source_id)"
+            )
           }
         }
       }
