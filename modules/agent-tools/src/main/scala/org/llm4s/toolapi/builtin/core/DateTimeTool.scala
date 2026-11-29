@@ -153,15 +153,23 @@ object DateTimeTool {
 
   /**
    * The zone `name` names, trimmed and without regard to case (#3065): `europe/berlin` is `Europe/Berlin`, as a
-   * region id is unique whatever its case. An offset (`+01:00`, `UTC+1`) is read as `ZoneId.of` reads it.
+   * region id is unique whatever its case. An offset (`+01:00`, `UTC+1`) is read as `ZoneId.of` reads it, with its
+   * `UTC`, `GMT` or `UT` prefix in any case (`utc+1`).
    */
   private def zoneOf(name: String): Either[String, ZoneId] =
     Try(ZoneId.of(name)).toEither.left.flatMap { e =>
-      RegionIds
-        .get(name.toLowerCase(Locale.ROOT))
+      val lower = name.toLowerCase(Locale.ROOT)
+      val canonical = lower match {
+        case PrefixedOffset(prefix, offset) => Some(prefix.toUpperCase(Locale.ROOT) + offset)
+        case _                              => RegionIds.get(lower)
+      }
+      canonical
         .flatMap(id => Try(ZoneId.of(id)).toOption)
         .toRight(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
     }
+
+  /** An offset after a `UTC`, `GMT` or `UT` prefix, lower-cased: `utc+1`, `gmt-05:00`. */
+  private val PrefixedOffset = "^(utc|gmt|ut)([+-].*)$".r
 
   private lazy val RegionIds: Map[String, String] =
     scala.jdk.CollectionConverters

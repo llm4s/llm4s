@@ -53,7 +53,7 @@ object HTTPResult {
  *   name set in the call's `headers` is kept instead
  *
  * @example
- * {{{{
+ * {{{
  * import org.llm4s.toolapi.builtin.http._
  *
  * for {
@@ -62,7 +62,7 @@ object HTTPResult {
  *   )
  *   registry <- org.llm4s.toolapi.ToolRegistry.of(Seq(httpTool))
  * } yield registry
- * }}}}
+ * }}}
  */
 object HTTPTool {
 

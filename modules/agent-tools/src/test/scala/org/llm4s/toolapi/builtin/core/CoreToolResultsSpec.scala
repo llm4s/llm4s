@@ -65,6 +65,15 @@ class CoreToolResultsSpec extends AnyFlatSpec with Matchers with EitherValues {
     json("operation" -> "query", "json" -> doc, "path" -> """["$"]""").value.formatted shouldBe "3"
   }
 
+  it should "tell the model that formatted keeps exact numbers and result does not" in {
+    val description = JSONTool.toolSafe.fold(e => fail(e.formatted), _.description)
+    description should include("'formatted' keeps every number exactly as written")
+    description should include("'result' holds numbers as 64-bit floats")
+    json("operation" -> "parse", "json" -> """{"id": 9007199254740993}""").value.formatted should include(
+      "9007199254740993"
+    )
+  }
+
   it should "read its operation whatever the default locale" in {
     withLocale(Locale.forLanguageTag("tr-TR")) {
       json("operation" -> "VALIDATE", "json" -> "{}").value.success shouldBe true
@@ -102,6 +111,13 @@ class CoreToolResultsSpec extends AnyFlatSpec with Matchers with EitherValues {
     result.rfc3339 should endWith("+01:00")
     dateTime("timezone" -> "utc").value.timezone shouldBe "UTC"
     dateTime("timezone" -> "Nowhere/Atlantis").isLeft shouldBe true
+  }
+
+  it should "read an offset after a UTC, GMT or UT prefix in any case" in {
+    dateTime("timezone" -> "utc+1").value.rfc3339 shouldBe "2026-11-26T10:00:00.25+01:00"
+    dateTime("timezone" -> " gmt-05:00 ").value.rfc3339 shouldBe "2026-11-26T04:00:00.25-05:00"
+    dateTime("timezone" -> "Ut+02:00").value.rfc3339 shouldBe "2026-11-26T11:00:00.25+02:00"
+    dateTime("timezone" -> "utc+99").isLeft shouldBe true
   }
 
   it should "give rfc3339 in UTC when the offset has seconds, which RFC 3339 cannot write" in {

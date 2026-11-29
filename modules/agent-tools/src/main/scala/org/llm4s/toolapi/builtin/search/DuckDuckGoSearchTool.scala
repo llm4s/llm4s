@@ -94,6 +94,7 @@ case class DuckDuckGoSearchConfig(
  * For testing, you can create a config directly:
  * {{{
  * import org.llm4s.config.DuckDuckGoSearchToolConfig
+ * import org.llm4s.toolapi.builtin.search.DuckDuckGoSearchTool
  *
  * val testConfig = DuckDuckGoSearchToolConfig(apiUrl = "https://api.duckduckgo.com")
  * val searchTool = DuckDuckGoSearchTool.create(testConfig)
@@ -122,20 +123,18 @@ object DuckDuckGoSearchTool {
    *
    * @example
    * {{{
-   * // Load config at application edge
-   * val toolConfig = ToolsConfigLoader.loadDuckDuckGoSearchTool().getOrElse(
-   *   throw new RuntimeException("Failed to load DuckDuckGo config")
-   * )
+   * import scala.concurrent.duration._
+   * import org.llm4s.config.ToolsConfigLoader
+   * import org.llm4s.toolapi.builtin.search._
    *
-   * // Create tool with custom runtime settings
-   * val searchTool = DuckDuckGoSearchTool.create(
-   *   toolConfig = toolConfig,
-   *   config = DuckDuckGoSearchConfig(
-   *     timeout = 5.seconds,
-   *     maxResults = 5,
-   *     safeSearch = true
+   * // Load config at the application edge, then create the tool with custom runtime settings
+   * for {
+   *   toolConfig <- ToolsConfigLoader.loadDuckDuckGoSearchTool()
+   *   searchTool <- DuckDuckGoSearchTool.create(
+   *     toolConfig = toolConfig,
+   *     config = DuckDuckGoSearchConfig(timeout = 5.seconds, maxResults = 5, safeSearch = true)
    *   )
-   * )
+   * } yield searchTool
    * }}}
    */
   def create(

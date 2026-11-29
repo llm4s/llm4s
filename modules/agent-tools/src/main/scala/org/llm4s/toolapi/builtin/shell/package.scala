@@ -21,6 +21,7 @@ package org.llm4s.toolapi.builtin
  *
  * @example
  * {{{
+ * import scala.concurrent.duration._
  * import org.llm4s.toolapi.builtin.shell._
  * import org.llm4s.toolapi.ToolRegistry
  *

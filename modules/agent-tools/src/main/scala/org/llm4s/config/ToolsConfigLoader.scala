@@ -105,7 +105,7 @@ object ExaSearchToolConfig {
    * Validate search type is one of Exa's allowed values.
    */
   def validateSearchType(s: String): Result[String] = {
-    val normalized = s.trim.toLowerCase
+    val normalized = s.trim.toLowerCase(java.util.Locale.ROOT)
     if (ValidSearchTypes.contains(normalized))
       Right(normalized)
     else
@@ -145,6 +145,9 @@ object ExaSearchToolConfig {
  * configuration.
  *
  * {{{
+ * import org.llm4s.config.ToolsConfigLoader
+ * import org.llm4s.toolapi.builtin.search.BraveSearchTool
+ *
  * for
  *   config <- ToolsConfigLoader.loadBraveSearchTool()
  *   tool   <- BraveSearchTool.create(config)
