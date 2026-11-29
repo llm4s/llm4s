@@ -273,4 +273,4 @@ replies, the 504 of the scripted timeout and the prompt the fake recorded (`FAKE
 
 - [Java](java): conversations, completion options, structured output and failures from Java.
 - [Java threading and cancellation](java-threading-and-cancellation): which calls block and how to cancel them.
-- [Micronaut](micronaut) and [Quarkus](quarkus): the same client in the other JVM frameworks.
+- [Micronaut](micronaut), [Quarkus](quarkus) and [Jakarta EE](jakarta-ee): the same client in the other JVM frameworks.
