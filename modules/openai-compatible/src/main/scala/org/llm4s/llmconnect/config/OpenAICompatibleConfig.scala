@@ -94,7 +94,8 @@ final case class OpenAICompatibleConfig private (
   def withTokenExchange(tokenExchange: Option[TokenExchangeConfig]): OpenAICompatibleConfig =
     copy(tokenExchange = tokenExchange)
   override def toString: String =
-    s"OpenAICompatibleConfig(model=$model, baseUrl=$baseUrl, apiKey=$apiKey, " +
+    s"OpenAICompatibleConfig(model=$model, baseUrl=${org.llm4s.http.HttpFailures.safeEndpoint(baseUrl.asUrl)}, " +
+      s"apiKey=$apiKey, " +
       s"contextWindow=$contextWindow, reserveCompletion=$reserveCompletion, " +
       s"headers=${headers.keys.map(k => s"$k -> ***").mkString("{", ", ", "}")}, streamUsage=$streamUsage, " +
       s"tokenExchange=$tokenExchange${apiKeyProvider.fold("")(p => s", apiKeyProvider=$p")})"
@@ -174,7 +175,23 @@ object OpenAICompatibleConfig {
    * `tokenUrl` and `baseUrl` must belong to the same trusted service - check both when configuring.
    */
   private[llm4s] def validate(config: OpenAICompatibleConfig): Result[OpenAICompatibleConfig] =
-    validateApiKeyProvider(config).flatMap(validateTokenExchange)
+    validateApiKeyProvider(config).flatMap(validateTokenExchange).flatMap(validateKeyHeader)
+
+  /**
+   * An `apiKey` is the request's bearer: an `Authorization` header (in any case) beside it would send a second
+   * value, so the two are refused together (#3131).
+   */
+  private def validateKeyHeader(config: OpenAICompatibleConfig): Result[OpenAICompatibleConfig] =
+    if config.apiKey.exists(_.reveal.trim.nonEmpty) && config.headers.keys.exists(_.equalsIgnoreCase("Authorization"))
+    then
+      Left(
+        ConfigurationError(
+          "an Authorization header cannot be set with an apiKey: the request's Authorization is the key - remove " +
+            "one of them",
+          List("headers")
+        )
+      )
+    else Right(config)
 
   /**
    * An `apiKeyProvider` is the request's bearer: an exchanged token or a configured `Authorization` header would
