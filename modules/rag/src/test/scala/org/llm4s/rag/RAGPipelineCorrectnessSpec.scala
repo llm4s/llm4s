@@ -98,6 +98,28 @@ class RAGPipelineCorrectnessSpec extends AnyFlatSpec with Matchers with EitherVa
     pipeline.close()
   }
 
+  it should "report a registry read error in syncAsync as sync does, keeping the document (#3002)" in {
+    val provider    = new RecordingProvider
+    val failingRead = new AtomicBoolean(false)
+    val registry = new InMemoryDocumentRegistry() {
+      override def getVersion(docId: String): Result[Option[DocumentVersion]] =
+        if (failingRead.get && docId == "b") Left(ValidationError("registry", "cannot read"))
+        else super.getVersion(docId)
+    }
+    val pipeline = rag(provider, RAGConfig.default.copy(documentRegistry = Some(registry)))
+    pipeline.sync(loader(Document("a", "alpha text"), Document("b", "beta text"))).value.added shouldBe 2
+    failingRead.set(true)
+    given ExecutionContext = ExecutionContext.global
+    val stats = Await
+      .result(pipeline.syncAsync(loader(Document("a", "alpha text"), Document("b", "beta text"))), 30.seconds)
+      .value
+    (stats.unchanged, stats.deleted, stats.failed) shouldBe ((1, 0, 1))
+    stats.failures.flatMap(_.documentId) shouldBe Seq("b")
+    stats.hasFailures shouldBe true
+    registry.getVersion("a").value shouldBe defined
+    pipeline.close()
+  }
+
   "A query" should "refuse a topK below 1 (#3003)" in {
     val pipeline = rag(new RecordingProvider)
     pipeline.query("anything", topK = Some(0)).left.value shouldBe a[ValidationError]

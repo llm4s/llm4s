@@ -834,7 +834,8 @@ final class RAG private (
     case object NewDoc       extends ChangeType
     case object UpdatedDoc   extends ChangeType
     case object UnchangedDoc extends ChangeType
-    case object KeptDoc      extends ChangeType // listed, but its version could not be checked
+    // listed, but its version could not be checked: kept, and the error reported as sync reports it (#3002)
+    case class KeptDoc(error: org.llm4s.error.LLMError) extends ChangeType
     case class ProcessDoc(doc: Document, change: ChangeType)
 
     // Parallel change detection using Futures
@@ -851,15 +852,14 @@ final class RAG private (
               Some(ProcessDoc(doc, UpdatedDoc))
             case Right(Some(_)) =>
               Some(ProcessDoc(doc, UnchangedDoc))
-            case Left(_) =>
+            case Left(error) =>
               // Registry error: as in sync, the document was listed, so it is not deleted
-              Some(ProcessDoc(doc, KeptDoc))
+              Some(ProcessDoc(doc, KeptDoc(error)))
           }
         }
-      }.recover { case _ =>
-        // On error, treat as unchanged so the document stays in seenIds
-        // and is not incorrectly deleted during the deletion step.
-        Some(ProcessDoc(doc, UnchangedDoc))
+      }.recover { case ex =>
+        // A throw is kept and reported the same way: the document stays in seenIds, so the deletion step leaves it
+        Some(ProcessDoc(doc, KeptDoc(org.llm4s.error.Safety.fromThrowable(ex))))
       }
     }
 
@@ -903,8 +903,9 @@ final class RAG private (
             seenIds += doc.id
             unchanged += 1
 
-          case ProcessDoc(doc, KeptDoc) =>
+          case ProcessDoc(doc, KeptDoc(error)) =>
             seenIds += doc.id
+            failures += RAG.syncFailure("syncAsync", Some(doc.id), error)
         }
 
         val (deleted, deleteFailures) = deleteUnlisted(sourceId, seenIds.toSet, readFailures, "syncAsync")
