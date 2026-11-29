@@ -671,7 +671,7 @@ must appear together in a phrase. Nothing is needed for stale full-text rows; op
 
 | Before (1.0.0) | After |
 |---|---|
-| All of a document's chunks went in one embedding request | Requests carry at most 64 texts and 200,000 characters (`RAGConfig.withEmbeddingBatching`); a refused request of one text names its chunk |
+| All of a document's chunks went in one embedding request | Requests carry at most 64 texts and 200,000 characters (`RAGConfig.withEmbeddingBatching`); a refused request of one text names its chunk. `RAGConfig` gains the field `embeddingBatching`, so a positional pattern on it takes one more `_` (`Llm4sMigrateFrom_1_0` adds it) |
 | `sync` skipped a failed ingest or registry read silently, and unregistered a document whose chunk delete failed | `SyncStats` gains `failed` and `failures` (each logged at WARN); a document is unregistered only once its chunks are deleted |
 | `ingest(path)` used the bare file name as the id, read one directory level, and stopped at the first bad file | It reads through `FileLoader` / `DirectoryLoader`: the id is the absolute path, directories are recursed, and a bad file is skipped (WARN) unless `failFast`. Re-ingest files ingested before under their name, or delete the old ids |
 | `withCohereReranking(model)` used the resolved config's model | It uses `model` |
