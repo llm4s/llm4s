@@ -1219,6 +1219,14 @@ retention are experimental.
 | `GraphRuntime.prune` read the thread and its tenant, then pruned, with no claim: a commit from another runtime could land between the two (#3322) | It holds the thread's claim for the check and the prune. A thread a run holds is `ThreadBusy`; that run prunes to its own `RunConfig.retention` at admission. Retry, or prune when the thread is idle. An unknown thread is still `Right(())` and is not created |
 | `deleteIdle`, `pruneKeeping`, `effectRecords` and `rewrite` were `private[agent]`: a store or wrapper written outside llm4s got an unchecked `deleteThread`, a plain `prune`, and refusals (#3324) | All four are public members of the experimental store SPI, and `StoredRewrite` is public (`StoredRewrite(...)` and `with*`; its `copy` is private). Override them in a store, or forward them in a wrapper. `pruneKeeping` now takes the caller's `FencingToken` and is `GraphError.StaleClaim`, removing nothing, unless it is the thread's current claim (checked atomically with the delete); `GraphRuntime` passes its claim's. Without an override, `deleteIdle` deletes nothing and answers `false`, and `pruneKeeping` prunes nothing, since it cannot fence the delete. `CheckpointerContract` checks both, and cancels the case for a store that keeps the defaults |
 
+## Harness: `execute` cannot change standing files unasked (#3327)
+
+`HarnessProfile` is experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| With `HarnessProfile.deepAgents` and a sandbox whose file system is the one the standing files are read from, `execute` could write `/AGENTS.md` or `/skills/**` without the approval the preset's rules ask of the file tools | While the profile's rules include `HarnessProfile.standingFileRules` for its instruction paths and skill sources (the preset's, or kept in front of your own), `execute` reads the standing files before and after each command, puts back byte for byte any it changed, deletes any it created, and tells the model to use a file tool. A command is refused, unrun, when the standing files cannot be guarded: more than 500 of them, one of more than 20,000 lines, or one whose mixed line endings keep it from being put back exactly. A profile whose rules do not guard the standing files is unchanged |
+
 ## Checkpointer stores: typed errors, one interrupt rule, unknown commit outcomes (#3261, #3262, #3263, #3264, #3269)
 
 `Checkpointer`, `GraphError`, the SQLite and PostgreSQL stores, `LongTermStore` and `StoreFileBackend` are
