@@ -262,6 +262,22 @@ the `SchemaOf`, `PartialOf` or tool is derived, with a message naming the field.
 | An `authorized_user` file's `quota_project_id` was ignored | It is sent as `x-goog-user-project` |
 | `location = "global"` called `global-aiplatform.googleapis.com`, which does not exist | It calls `aiplatform.googleapis.com` |
 
+## Speech: one input decoder, 16-bit preprocessing, CLI exit codes and timeouts, refused options (#3143, #3144, #3145, #3146)
+
+`llm4s-speech` is Beta. No signature is removed; behaviour changes:
+
+| Before | After |
+|---|---|
+| Vosk fed a `FileAudio` raw, header included; Whisper, OpenAI and Azure sent `BytesAudio` as if it were WAV | Every engine decodes input the same way: RIFF bytes are WAV, other bytes raw 16-bit PCM at the declared format. Vosk and Azure get 16 kHz mono; Azure is sent `samplerate=16000` always, and refuses a non-WAV file and audio over 60 s |
+| `AudioInputExtractors` reported every file as 44.1 kHz stereo, header bytes included | The header is parsed; a file that is not WAV is a `Left` |
+| `readWavFile` assumed a 44-byte integer header | Chunks are walked; float and 8/24/32-bit data is converted to 16-bit (`meta.bitDepth` is 16) |
+| `toMono` and `trimSilence` misread or threw on non-16-bit audio | A `ValidationError` |
+| Tacotron2 ignored the exit code, kept its temp file and took text as `--text <text>` | A non-zero exit is an error; the temp file is deleted; values are `--flag=value`. Your Tacotron2 wrapper must accept that form (argparse does). Whisper's `--language` and `--initial_prompt` are passed the same way |
+| CLI runs had no timeout | `Tacotron2TextToSpeech(command, timeout)` (10 min) and `WhisperSpeechToText(..., timeout)` (30 min) |
+| A missing Whisper CLI or Vosk model was a `ProcessingError`; `isAvailable` was always `true` | `STTError.EngineNotAvailable`; `isAvailable` checks the CLI or the model directory |
+| Unsupported options were dropped | A `ValidationError` naming the option (see the speech guide's *Options by backend*); `STTOptions` are validated (a non-BCP 47 language is refused) |
+| A confidence threshold no word passed returned every word | No words: an empty transcription error. Vosk reports `language = None` |
+
 ## Anthropic sends every system message, and no default one (#3125)
 
 `llm4s-anthropic` is frozen, and no signature changed. The request it builds changes in four ways:

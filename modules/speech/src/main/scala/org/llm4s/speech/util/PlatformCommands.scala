@@ -65,7 +65,7 @@ object PlatformCommands {
     val script =
       """import sys, struct
         |args = sys.argv[1:]
-        |path = next((args[i+1] for i, a in enumerate(args) if a == '--out'), None)
+        |path = next((a[6:] for a in args if a.startswith('--out=')), None) or next((args[i+1] for i, a in enumerate(args) if a == '--out'), None)
         |if path:
         |    with open(path, 'wb') as f:
         |        f.write(b'RIFF' + struct.pack('<I', 36) + b'WAVEfmt ' +

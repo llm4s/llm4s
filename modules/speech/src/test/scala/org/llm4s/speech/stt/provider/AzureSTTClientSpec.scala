@@ -38,23 +38,25 @@ class AzureSTTClientSpec extends AnyFlatSpec with Matchers {
     request.body shouldBe audio
   }
 
-  it should "take the sample rate from the WAV header, not a hard-coded 16 kHz" in {
+  it should "convert any WAV, at the rate its header gives, to the 16 kHz mono WAV the endpoint documents (#3143)" in {
     val http = recognised("hi")
 
     new AzureSTTClient(cfg, http).transcribe(AudioInput.BytesAudio(wavAt(44100), 8000))
 
-    http.only.headers("Content-Type") shouldBe "audio/wav; codecs=audio/pcm; samplerate=44100"
+    http.only.headers("Content-Type") shouldBe "audio/wav; codecs=audio/pcm; samplerate=16000"
+    val sent = org.llm4s.speech.io.AudioDecoding.parseWav(http.only.body).get.toOption.get
+    sent.meta shouldBe org.llm4s.speech.AudioMeta(16000, 1, 16)
   }
 
-  it should "fall back to the declared sample rate for data without a WAV header, then to 16 kHz" in {
+  it should "read data without a WAV header as PCM at its declared rate, and send it as 16 kHz WAV" in {
     val http = recognised("hi")
     val raw  = Array.fill[Byte](100)(1)
 
     new AzureSTTClient(cfg, http).transcribe(AudioInput.BytesAudio(raw, 8000))
     new AzureSTTClient(cfg, http).transcribe(AudioInput.StreamAudio(new java.io.ByteArrayInputStream(raw), 22050))
 
-    http.requests(0).headers("Content-Type") should endWith("samplerate=8000")
-    http.requests(1).headers("Content-Type") should endWith("samplerate=22050")
+    http.requests.map(_.headers("Content-Type")).foreach(_ should endWith("samplerate=16000"))
+    http.requests.foreach(r => org.llm4s.speech.io.AudioDecoding.isWav(r.body) shouldBe true)
   }
 
   it should "read file input and use the language from STTOptions" in {
@@ -67,7 +69,7 @@ class AzureSTTClientSpec extends AnyFlatSpec with Matchers {
       new AzureSTTClient(cfg, http).transcribe(AudioInput.FileAudio(file), STTOptions(language = Some("fr-FR")))
 
       http.only.url should include("language=fr-FR")
-      http.only.body shouldBe audio
+      org.llm4s.speech.io.AudioDecoding.isWav(http.only.body) shouldBe true
       http.only.headers("Content-Type") should endWith("samplerate=16000")
     } finally Files.deleteIfExists(file)
   }

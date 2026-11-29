@@ -32,7 +32,9 @@ class WhisperCliOutputSpec extends AnyFlatSpec with Matchers {
     Files.readAllLines(record, StandardCharsets.UTF_8).asScala.toList
 
   private def flag(args: List[String], name: String): Option[String] =
-    args.sliding(2).collectFirst { case List(`name`, value) => value }
+    args
+      .collectFirst { case a if a.startsWith(s"$name=") => a.stripPrefix(s"$name=") }
+      .orElse(args.sliding(2).collectFirst { case List(`name`, value) => value })
 
   private val bytes = AudioInput.BytesAudio(Array.fill[Byte](64)(1), 16000, 1)
 

@@ -64,14 +64,14 @@ class CloudSpeechFixesSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  "AzureSTTClient" should "declare the rate of a WAV that has a LIST chunk before fmt" in {
+  "AzureSTTClient" should "read a WAV that has a LIST chunk before fmt, and send it at 16 kHz" in {
     val wav  = riff(chunk("LIST", ascii("INFOISFT") ++ le32(4) ++ ascii("lav ")), fmt(44100), data)
     val http = StubHttpClient.json(200, """{"RecognitionStatus":"Success","DisplayText":"hi"}""")
     val cfg  = STTConfig("azure", "en-US", Secret("k"), "https://eastus.stt.speech.microsoft.com", Some("eastus"))
 
     new AzureSTTClient(cfg, http).transcribe(AudioInput.BytesAudio(wav, 16000))
 
-    http.only.headers("Content-Type") shouldBe "audio/wav; codecs=audio/pcm; samplerate=44100"
+    http.only.headers("Content-Type") shouldBe "audio/wav; codecs=audio/pcm; samplerate=16000"
   }
 
   // ------------------------------------------------------------ language tags

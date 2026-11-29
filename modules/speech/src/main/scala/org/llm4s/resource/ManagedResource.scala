@@ -21,12 +21,18 @@ trait ManagedResource[R] {
   def release(resource: R): Result[Unit]
 
   /**
-   * Use the resource with automatic cleanup
+   * Use the resource with automatic cleanup. The resource is released however `f` ends - with a value, a `Left`, an
+   * exception, or an `InterruptedException` or other fatal throwable, which `Try` does not catch and which is
+   * rethrown after the release (#3145), so a temporary file is not left behind by a cancelled call.
    */
   def use[A](f: R => Result[A]): Result[A] =
     acquire().flatMap { resource =>
-      val result: Result[A] = Try(f(resource)).toResult.flatMap(identity)
-      release(resource).flatMap(_ => result)
+      var released: Result[Unit] = Right(())
+      val result: Result[A] =
+        scala.util.Using.resource(new AutoCloseable { def close(): Unit = released = release(resource) })(_ =>
+          Try(f(resource)).toResult.flatMap(identity)
+        )
+      released.flatMap(_ => result)
     }
 }
 

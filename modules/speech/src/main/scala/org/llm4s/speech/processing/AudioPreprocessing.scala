@@ -192,7 +192,7 @@ object AudioPreprocessing {
     else Right(out)
   }
 
-  /** Convert to mono by averaging channels (PCM16 little-endian). */
+  /** Convert to mono by averaging channels (16-bit PCM, little-endian; other widths are a `ValidationError`). */
   def toMono(bytes: Array[Byte], meta: AudioMeta): Result[(Array[Byte], AudioMeta)] =
     if (meta.numChannels <= 1) Right((bytes, meta))
     else
@@ -204,8 +204,20 @@ object AudioPreprocessing {
                 "(compressed audio such as MP3 has no sample width)"
             )
           )
-        case Some(frameSize) => Right(downmix(bytes, meta, frameSize))
+        case Some(_) if meta.bitDepth != 16 => Left(not16Bit("convert to mono", meta))
+        case Some(frameSize)                => Right(downmix(bytes, meta, frameSize))
       }
+
+  /**
+   * The samples are read and written as 16-bit: other widths are refused rather than misread (#3144). Decode a WAV
+   * with `AudioDecoding`, which converts 8-, 24- and 32-bit and float data to 16-bit, first.
+   */
+  private def not16Bit(operation: String, meta: AudioMeta) =
+    ValidationError(
+      "bitDepth",
+      s"cannot $operation ${meta.bitDepth}-bit audio: only 16-bit PCM is supported; decode it to 16-bit with " +
+        "AudioDecoding first"
+    )
 
   private def downmix(bytes: Array[Byte], meta: AudioMeta, frameSize: Int): (Array[Byte], AudioMeta) = {
     val numFrames     = bytes.length / frameSize
@@ -231,7 +243,7 @@ object AudioPreprocessing {
     out -> meta.copy(numChannels = 1)
   }
 
-  /** Trim leading and trailing silence using a simple amplitude threshold on PCM16. */
+  /** Trim leading and trailing silence using a simple amplitude threshold (16-bit PCM only, as [[toMono]]). */
   def trimSilence(bytes: Array[Byte], meta: AudioMeta, threshold: Int = 512): Result[(Array[Byte], AudioMeta)] =
     if (AudioValidations.pcmFrameSize(meta).isEmpty)
       Left(
@@ -240,6 +252,7 @@ object AudioPreprocessing {
             "(compressed audio such as MP3 has no sample width)"
         )
       )
+    else if (meta.bitDepth != 16) Left(not16Bit("trim silence in", meta))
     else trimPcmSilence(bytes, meta, threshold)
 
   private def trimPcmSilence(bytes: Array[Byte], meta: AudioMeta, threshold: Int): Result[(Array[Byte], AudioMeta)] = {

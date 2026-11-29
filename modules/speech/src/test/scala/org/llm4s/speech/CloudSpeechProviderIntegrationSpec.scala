@@ -98,7 +98,8 @@ class CloudSpeechProviderIntegrationSpec extends AnyFlatSpec with Matchers with 
       .transcribe(AudioInput.BytesAudio(wav, SampleRate))
       .value
       .text shouldBe "Hello world."
-    azure.only.body shouldBe wav
-    azure.only.headers("Content-Type") shouldBe "audio/wav; codecs=audio/pcm; samplerate=24000"
+    // Azure is sent the 16 kHz mono PCM its short-audio endpoint documents (#3143).
+    org.llm4s.speech.io.AudioDecoding.isWav(azure.only.body) shouldBe true
+    azure.only.headers("Content-Type") shouldBe "audio/wav; codecs=audio/pcm; samplerate=16000"
   }
 }
