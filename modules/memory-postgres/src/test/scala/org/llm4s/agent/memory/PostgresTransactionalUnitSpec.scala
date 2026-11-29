@@ -246,11 +246,16 @@ class PostgresTransactionalUnitSpec extends AnyFlatSpec with Matchers with Eithe
     db.locks.toVector shouldBe Vector("mem/") // and one per tenant: the table, then the tenant ('' for none)
   }
 
-  "PostgresMemoryStore.Config" should "accept a table name only while every name derived from it fits 63 bytes" in {
-    (PostgresMemoryStore.Config(tableName = "t" * 55).tableName should have).length(55)
-    an[IllegalArgumentException] should be thrownBy PostgresMemoryStore.Config(tableName = "t" * 56)
-    // `<table>_applied`, the longest derived name, fits PostgreSQL's limit untruncated
-    (("t" * 55) + "_applied").length should be <= 63
+  "PostgresMemoryStore.Config" should "accept a table name of up to 63 characters, PostgreSQL's limit (#3382)" in {
+    (PostgresMemoryStore.Config(tableName = "t" * 63).tableName should have).length(63)
+    an[IllegalArgumentException] should be thrownBy PostgresMemoryStore.Config(tableName = "t" * 64)
+    // every name derived from it is fitted: `<table>_applied` keeps its suffix and fits
+    val store = new PostgresMemoryStore(new FakeDataSource(new FakePostgres("t" * 63)), "t" * 63, None)
+    store.close()
+    org.llm4s.vectorstore.PgIdentifiers
+      .derived("", "t" * 63, "_applied") should (endWith("_applied").and(have).length(63))
+    // a name that fitted before is unchanged
+    org.llm4s.vectorstore.PgIdentifiers.derived("", "t" * 55, "_applied") shouldBe ("t" * 55) + "_applied"
   }
 
   it should "hold the password as a Secret that its toString masks" in KnownSecrets.isolated {

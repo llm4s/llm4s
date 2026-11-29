@@ -911,6 +911,13 @@ reads the cluster's system identifier with `pg_control_system()`, which PostgreS
 server revoked it, the middleware refuses the turn until you
 `GRANT EXECUTE ON FUNCTION pg_control_system() TO <role>`.
 
+## `PostgresMemoryStore` table names of up to 63 characters (#3382)
+
+Nothing to change. `PostgresMemoryStore` accepts a table name of up to 63 characters again (it was 55), and fits the
+names it derives from it to PostgreSQL's identifier limit, as `llm4s-rag`'s Postgres stores do (#3374). A derived name
+that fits is unchanged. For a table of 47 to 55 characters, whose index names PostgreSQL used to truncate, opening the
+store renames those indexes once to their fitted names (`ALTER INDEX ... RENAME`, a brief lock on each index).
+
 ## Memory eviction ranks and deletes inside the store (#3328)
 
 `llm4s-memory` and `llm4s-memory-postgres` are Beta. No signature changes; three behaviours do.

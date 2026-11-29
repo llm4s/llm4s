@@ -70,4 +70,14 @@ class PgVectorTableSchemaSpec extends AnyFlatSpec with Matchers {
       "idx_my_vectors_metadata"
     )
   }
+
+  // #3374: the names come from core's PgIdentifiers
+  "PgVectorTableSchema.statements" should "create three distinct indexes for a 63-character table" in {
+    val created = PgVectorTableSchema
+      .statements("t" * 63)
+      .collect { case s if s.startsWith("CREATE INDEX IF NOT EXISTS ") => s.split(' ')(5) }
+    created should have size 3
+    created.distinct should have size 3
+    all(created.map(_.length)) should be <= 63
+  }
 }

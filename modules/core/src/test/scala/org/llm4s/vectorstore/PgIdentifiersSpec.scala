@@ -3,7 +3,7 @@ package org.llm4s.vectorstore
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-/** The names derived from a Postgres table name fit in 63 bytes and stay distinct (#3374). */
+/** The names derived from a Postgres table name fit in 63 bytes and stay distinct (#3374, #3382). */
 class PgIdentifiersSpec extends AnyFlatSpec with Matchers {
 
   private val longest = "t" * 63
@@ -27,7 +27,13 @@ class PgIdentifiersSpec extends AnyFlatSpec with Matchers {
       keyword,
       PgIdentifiers.index(keyword, "_tsv"),
       PgIdentifiers.index(keyword, "_metadata"),
-      PgIdentifiers.index(keyword, "_created")
+      PgIdentifiers.index(keyword, "_created"),
+      // `PostgresMemoryStore` (#3382)
+      PgIdentifiers.index(table, "_type"),
+      PgIdentifiers.index(table, "_conversation"),
+      PgIdentifiers.index(table, "_embedding"),
+      PgIdentifiers.derived("", table, "_applied"),
+      PgIdentifiers.derived("", table, "_fences")
     )
   }
 
@@ -80,14 +86,5 @@ class PgIdentifiersSpec extends AnyFlatSpec with Matchers {
   it should "be stable across releases: the hash is the first 8 hex digits of the table name's SHA-256" in {
     // pinned: a change here would leave every long table's indexes behind under their old names
     PgIdentifiers.index(longest, "_dim") shouldBe "idx_" + "t" * 46 + "_fe60147e_dim"
-  }
-
-  "PgVectorTableSchema.statements" should "create three distinct indexes for a 63-character table" in {
-    val created = PgVectorTableSchema
-      .statements(longest)
-      .collect { case s if s.startsWith("CREATE INDEX IF NOT EXISTS ") => s.split(' ')(5) }
-    created should have size 3
-    created.distinct should have size 3
-    all(created.map(_.length)) should be <= 63
   }
 }

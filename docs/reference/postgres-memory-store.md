@@ -140,11 +140,13 @@ cluster; grant it to the store's role with `GRANT EXECUTE ON FUNCTION pg_control
 
 Table names are validated eagerly using the following pattern:
 ```
-^[a-zA-Z_][a-zA-Z0-9_]{0,54}$
+^[a-zA-Z_][a-zA-Z0-9_]{0,62}$
 ```
 
-At most 55 characters, so the names derived from it (`<table>_applied`, `<table>_fences` and the
-`idx_<table>_...` indexes) stay distinct within PostgreSQL's 63-byte identifier limit.
+At most 63 characters, PostgreSQL's identifier limit. The names derived from it (`<table>_applied`, `<table>_fences`
+and the `idx_<table>_...` indexes) are kept as they are when they fit in 63 bytes; a longer one keeps its prefix and
+suffix, shortens the table name and adds 8 hex characters of a hash of it, so every derived name stays distinct. An
+index an older release created under a name PostgreSQL truncated is renamed to its fitted name when the store opens.
 
 
 This prevents SQL injection via identifier interpolation and ensures failures occur during configuration rather than at query time.

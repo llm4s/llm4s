@@ -4,7 +4,7 @@ import org.llm4s.util.Redaction
 import org.llm4s.types.Result
 import org.llm4s.error.{ LLMError, NotFoundError, OptimisticLockFailure, ProcessingError, ValidationError }
 import org.llm4s.security.Secret
-import org.llm4s.vectorstore.{ PostgresVectorHelpers, SearchScores }
+import org.llm4s.vectorstore.{ PgIdentifiers, PostgresVectorHelpers, SearchScores }
 import com.zaxxer.hikari.{ HikariConfig, HikariDataSource }
 import ujson.{ Obj, Str, read, write }
 
@@ -44,8 +44,10 @@ final class PostgresMemoryStore private[memory] (
 
   import PostgresMemoryStore.SqlParam
 
-  private val appliedTable = s"${tableName}_applied"
-  private val fencesTable  = s"${tableName}_fences"
+  // Derived names that fit in PostgreSQL's 63-byte identifiers and stay distinct (#3382): a name that already fit is
+  // kept as it was, a longer one shortens the table name and adds a hash of it (`PgIdentifiers`)
+  private val appliedTable = PgIdentifiers.derived("", tableName, "_applied")
+  private val fencesTable  = PgIdentifiers.derived("", tableName, "_fences")
 
   /** The `tenant` column's value for this store's rows: the tenant, or `''` for a store without one. */
   private val tenantKey: String = tenant.getOrElse("")
@@ -137,12 +139,15 @@ final class PostgresMemoryStore private[memory] (
         """)
 
         // 3. Indexes for common access patterns
-        stmt.execute(s"CREATE INDEX IF NOT EXISTS idx_${tableName}_type ON $tableName(memory_type)")
-        stmt.execute(s"CREATE INDEX IF NOT EXISTS idx_${tableName}_created ON $tableName(created_at)")
-        stmt.execute(s"CREATE INDEX IF NOT EXISTS idx_${tableName}_metadata ON $tableName USING GIN(metadata)")
-        stmt.execute(
-          s"CREATE INDEX IF NOT EXISTS idx_${tableName}_conversation ON $tableName ((metadata->>'conversation_id'))"
-        )
+        Seq(
+          "_type"         -> "(memory_type)",
+          "_created"      -> "(created_at)",
+          "_metadata"     -> " USING GIN(metadata)",
+          "_conversation" -> " ((metadata->>'conversation_id'))"
+        ).foreach { case (suffix, definition) =>
+          stmt.execute(PostgresMemoryStore.renameTruncatedIndex(tableName, suffix))
+          stmt.execute(s"CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, suffix)} ON $tableName$definition")
+        }
 
         // 4. The applied writes of `TransactionalMemoryStore`, and the newest fencing token per scope
         stmt.execute(
@@ -164,11 +169,13 @@ final class PostgresMemoryStore private[memory] (
         //    indexes it for cosine distance (#3037)
         embeddingDimensions.foreach { n =>
           stmt.execute(PostgresMemoryStore.declareDimension(tableName, n))
-          if (n <= PostgresMemoryStore.MaxIndexedDimensions)
+          if (n <= PostgresMemoryStore.MaxIndexedDimensions) {
+            stmt.execute(PostgresMemoryStore.renameTruncatedIndex(tableName, "_embedding"))
             stmt.execute(
-              s"CREATE INDEX IF NOT EXISTS idx_${tableName}_embedding ON $tableName " +
+              s"CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_embedding")} ON $tableName " +
                 "USING hnsw (embedding vector_cosine_ops)"
             )
+          }
         }
       }
       ()
@@ -1172,10 +1179,11 @@ object PostgresMemoryStore {
     }
 
   /**
-   * At most 55 characters, so every name the store derives from it - `<table>_applied`, `<table>_fences` and the
-   * `idx_<table>_...` indexes - stays distinct within PostgreSQL's 63-byte identifier limit, which truncates silently.
+   * At most 63 characters, PostgreSQL's identifier limit. Every name the store derives from it - `<table>_applied`,
+   * `<table>_fences` and the `idx_<table>_...` indexes - is fitted to the limit by `PgIdentifiers` and stays distinct
+   * (#3382); a name that fitted before is unchanged.
    */
-  private val ValidIdentifierPattern = "^[a-zA-Z_][a-zA-Z0-9_]{0,54}$".r
+  private val ValidIdentifierPattern = "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$".r
 
   final case class Config(
     host: String = "localhost",
@@ -1190,7 +1198,7 @@ object PostgresMemoryStore {
   ) {
     require(
       ValidIdentifierPattern.matches(tableName),
-      s"Invalid table name '$tableName': must match pattern [a-zA-Z_][a-zA-Z0-9_]{0,54}"
+      s"Invalid table name '$tableName': must match pattern [a-zA-Z_][a-zA-Z0-9_]{0,62}"
     )
     require(!tenant.exists(_.isEmpty), TenantMessage)
     require(embeddingDimensions.forall(_ > 0), DimensionsMessage)
@@ -1255,7 +1263,7 @@ object PostgresMemoryStore {
    * pool (`IO.blocking`, `Sync[F].blocking`) from effectful code.
    *
    * @param dataSource a `javax.sql.DataSource` the caller owns and closes
-   * @param tableName the memory table; at most 55 characters matching `[a-zA-Z_][a-zA-Z0-9_]*`
+   * @param tableName the memory table; at most 63 characters matching `[a-zA-Z_][a-zA-Z0-9_]*`
    * @param embeddingService the service embedding memories, if any
    * @param tenant the tenant whose memories this store reads and writes: many tenants share one table, each seeing,
    *               counting, evicting and clearing only its own rows. `None` is the rows of no tenant, which is every
@@ -1281,7 +1289,7 @@ object PostgresMemoryStore {
       Left(
         ProcessingError(
           "postgres-memory-store",
-          s"Invalid table name '$tableName': must match pattern [a-zA-Z_][a-zA-Z0-9_]{0,54}"
+          s"Invalid table name '$tableName': must match pattern [a-zA-Z_][a-zA-Z0-9_]{0,62}"
         )
       )
     else
@@ -1295,6 +1303,28 @@ object PostgresMemoryStore {
           embeddingDimensions
         )
       )
+
+  /**
+   * One statement giving `table`'s index `idx_<table><suffix>` its fitted name (`PgIdentifiers.index`), if the store
+   * created it before names were fitted (#3382): PostgreSQL then truncated the plain name to 63 bytes. Only an index of
+   * `table` is renamed, and only when the two names differ and the fitted one is free, so it is a no-op on every open
+   * but the first. `table` is a validated identifier.
+   */
+  private[memory] def renameTruncatedIndex(table: String, suffix: String): String = {
+    val fitted = PgIdentifiers.index(table, suffix)
+    val legacy = PgIdentifiers.truncated(s"idx_$table$suffix")
+    if (fitted == legacy) "SELECT 1"
+    else
+      s"""DO $$$$
+         |DECLARE old regclass;
+         |BEGIN
+         |  SELECT i.indexrelid::regclass INTO old FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+         |  WHERE i.indrelid = '$table'::regclass AND c.relname = '${legacy.toLowerCase(java.util.Locale.ROOT)}';
+         |  IF old IS NOT NULL AND to_regclass('${fitted.toLowerCase(java.util.Locale.ROOT)}') IS NULL THEN
+         |    EXECUTE format('ALTER INDEX %s RENAME TO %I', old, '${fitted.toLowerCase(java.util.Locale.ROOT)}');
+         |  END IF;
+         |END $$$$""".stripMargin
+  }
 
   /**
    * One statement making `(tenant, key)` the primary key of `table`, adding the `tenant` column first, if it is not
