@@ -8,7 +8,7 @@ import org.llm4s.llmconnect.provider.EmbeddingProvider
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.evaluation.{ EvalSample, TestDataset }
 import org.llm4s.reranker.{ RerankRequest, RerankResponse, RerankResult, Reranker }
-import org.llm4s.types.ProviderModelTypes.ModelName
+import org.llm4s.types.ProviderModelTypes.{ ModelName, ProviderId }
 import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -177,6 +177,57 @@ class BenchmarkCorrectnessSpec extends AnyFlatSpec with Matchers {
     Files.list(dir).iterator().asScala.map(_.getFileName.toString).toSet shouldBe Set("s-ok.json", "s-blank-run.json")
     BenchmarkReport.markdown(results) should include("## Failed Experiments")
     BenchmarkReport.markdown(results) should include("blank-run")
+  }
+
+  it should "save what an experiment's score left out: answer failures, sample count and a partial flag" in {
+    val dir     = Files.createTempDirectory("llm4s-bench-partial")
+    val ten     = TestDataset("ten", (1 to 10).map(i => EvalSample(s"Question $i?", "x", Seq(s"Fact $i."), Some("A."))))
+    val answers = new AtomicInteger(0)
+    val llm = new JudgeLLM(() =>
+      if (answers.getAndIncrement() < 9) Left(org.llm4s.error.ServiceError(500, ProviderId("llm"), "down"))
+      else Right("fine")
+    )
+    val stub = new DatasetManager {
+      override def load(path: String, subsetSize: Option[Int], seed: Long): Result[TestDataset] = Right(ten)
+    }
+    val r = new BenchmarkRunner(
+      llm,
+      EmbeddingClient(new RecordingEmbeddings),
+      _ => Left(org.llm4s.error.ValidationError("provider", "not used")),
+      stub,
+      BenchmarkRunnerOptions(saveIntermediateResults = true, outputDir = dir.toString),
+      Some(voyage)
+    )
+    r.runSuite(BenchmarkSuite("p", "d", Seq(RAGExperimentConfig("nine-failed")), "unused")).isRight shouldBe true
+    val saved = ujson.read(Files.readString(dir.resolve("p-nine-failed.json")))("experiments")(0)
+    saved("success").bool shouldBe true
+    saved("queryCount").num shouldBe 1
+    saved("metadata")("answer_failures").str shouldBe "9"
+    saved("metadata")("sample_count").str shouldBe "10"
+    saved("partial").bool shouldBe true
+    saved("evaluationFailures").arr shouldBe empty
+  }
+
+  "BenchmarkReport.json" should "list the samples and metrics an evaluation could not score" in {
+    import org.llm4s.rag.evaluation.{ EvalResult, EvalSummary, EvaluationError, MetricResult }
+    val good = EvalSample("Q1?", "a", Seq("c"), metadata = Map("sourceIndex" -> "1"))
+    val bad  = EvalSample("Q2?", "a", Seq("c"))
+    val result = EvalResult(
+      good,
+      Seq(MetricResult("m", 0.5)),
+      0.5,
+      failedMetrics = Map("faithfulness" -> EvaluationError("judge down"))
+    )
+    val summary = EvalSummary(Seq(result), Map("m" -> 0.5), 0.5, 1, failures = Seq(bad -> EvaluationError("no metric")))
+    val exp     = ExperimentResult.success(RAGExperimentConfig("e"), summary)
+    val json =
+      ujson.read(BenchmarkReport.json(BenchmarkResults(BenchmarkSuite("s", "d", Seq(exp.config), "x"), Seq(exp))))
+    val e = json("experiments")(0)
+    e("partial").bool shouldBe true
+    e("evaluationFailures")(0)("sample").str shouldBe "Q2?"
+    e("evaluationFailures")(0)("error").str should include("no metric")
+    e("failedMetrics")(0)("sample").str shouldBe "#1 Q1?"
+    e("failedMetrics")(0)("metric").str shouldBe "faithfulness"
   }
 
   "RAGPipeline" should "count each document once, and refuse a reply with fewer vectors than chunks (#3019)" in {

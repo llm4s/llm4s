@@ -171,7 +171,19 @@ object BenchmarkReport {
         "chunkCount"    -> result.chunkCount,
         "queryCount"    -> result.queryCount,
         "success"       -> result.success,
-        "error"         -> result.error.map(ujson.Str(_)).getOrElse(ujson.Null)
+        "error"         -> result.error.map(ujson.Str(_)).getOrElse(ujson.Null),
+        // what the score left out (#3017, #3019): the runner's counts (`answer_failures`, `sample_count`), the samples
+        // the evaluation could not score and the metrics that failed per sample; `partial` when any of them is non-empty
+        "metadata" -> ujson.Obj.from(result.metadata.map((k, v) => k -> ujson.Str(v))),
+        "partial"  -> BenchmarkReport.isPartial(result),
+        "evaluationFailures" -> ujson.Arr.from(result.evalSummary.toSeq.flatMap(_.failures).map { (sample, error) =>
+          ujson.Obj("sample" -> BenchmarkReport.sampleId(sample), "error" -> error.message)
+        }),
+        "failedMetrics" -> ujson.Arr.from(result.evalSummary.toSeq.flatMap(_.results).flatMap { r =>
+          r.failedMetrics.toSeq.sortBy(_._1).map { (metric, error) =>
+            ujson.Obj("sample" -> BenchmarkReport.sampleId(r.sample), "metric" -> metric, "error" -> error.message)
+          }
+        })
       )
     }
 
@@ -196,6 +208,18 @@ object BenchmarkReport {
 
     if (pretty) ujson.write(root, indent = 2) else ujson.write(root)
   }
+
+  /**
+   * Whether an experiment's score covers less than it was given (#3017, #3019): answers that failed, samples the
+   * evaluation could not score, or metrics that failed for a sample.
+   */
+  def isPartial(result: ExperimentResult): Boolean =
+    result.metadata.get("answer_failures").flatMap(_.toIntOption).exists(_ > 0) ||
+      result.evalSummary.exists(s => s.failures.nonEmpty || s.results.exists(_.failedMetrics.nonEmpty))
+
+  /** A sample's dataset index when it has one, else its question. */
+  private def sampleId(sample: org.llm4s.rag.evaluation.EvalSample): String =
+    sample.metadata.get("sourceIndex").fold(sample.question)(i => s"#$i ${sample.question}")
 
   /**
    * Generate Markdown report.
