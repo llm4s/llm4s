@@ -552,7 +552,9 @@ final class ToolLoop private (
     config: RunConfig
   ): Result[ToolLoop.Admitted] =
     val owners = (root +: active.filter(_ != root).toVector).filter(id => stacks.contains(id) && !input.admittedBy(id))
-    if input.refusedBy.isDefined || owners.isEmpty then Right(ToolLoop.Admitted(input, None))
+    // text hidden in `media` would reach the model without passing admission or the guardrails, which see the query
+    if AgentInput.textInMedia(input) then Left(AgentInput.textInMediaError)
+    else if input.refusedBy.isDefined || owners.isEmpty then Right(ToolLoop.Admitted(input, None))
     else
       val ledger = new AdmissionContext.Collected
       // the query, then every imported user message's text, through each stack in turn (#3235): history a new thread
@@ -576,7 +578,11 @@ final class ToolLoop private (
         case Left(blocked: GuardrailBlocked) =>
           // nothing of the query or the history goes on: the turn it starts holds who refused it, and what the
           // stages counted
-          val refused = input.withQuery("").withHistory(Vector.empty).withAdmission(record(Some(blocked.guardrail)))
+          val refused = input
+            .withQuery("")
+            .withHistory(Vector.empty)
+            .withMedia(Vector.empty)
+            .withAdmission(record(Some(blocked.guardrail)))
           Right(ToolLoop.Admitted(refused, Some(blocked)))
         case Left(error) => Left(error)
 
@@ -1367,7 +1373,11 @@ object ToolLoop:
                 owner.stack.admit(text, AdmissionContext.within(hook, owner.agent.id))
               }
           }
-        in.refusedBy.map(GuardrailBlocked(_, None)).toLeft(()).flatMap(_ => admitted) match
+        // a stored or queued input is checked here too: every text that reaches the model is one the stages saw
+        Either
+          .cond(!AgentInput.textInMedia(in), (), AgentInput.textInMediaError)
+          .flatMap(_ => in.refusedBy.map(GuardrailBlocked(_, None)).toLeft(()))
+          .flatMap(_ => admitted) match
           case Left(error) => blocked(error)
           case Right(query) if query.trim.isEmpty =>
             blocked(ValidationError("query", "admit returned a blank query"))

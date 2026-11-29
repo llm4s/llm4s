@@ -551,9 +551,11 @@ final class Agent private[agent] (
   ): Result[AgentRun] =
     // an input a submitter refused holds no query, and imports nothing it did not admit (#3235)
     val history = if input.refusedBy.isDefined then Vector.empty else input.history
+    // a refused input stores nothing it carried: neither the history it would import nor its media
+    val withoutRefused = if input.refusedBy.isDefined then input.withMedia(Vector.empty) else input
     for
       _        <- if history.isEmpty then Right(()) else importable(history)
-      admitted <- admitting(threadId, input.withHistory(history), config)
+      admitted <- admitting(threadId, withoutRefused.withHistory(history), config)
       watching = listening.map(observed(config, _))
       observer = watching.map(_._1)
       run <-

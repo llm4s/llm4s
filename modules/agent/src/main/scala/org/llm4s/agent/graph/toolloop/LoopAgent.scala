@@ -175,6 +175,19 @@ object AgentInput:
    * The input of a turn whose user message is `message` (#3153): its text parts, joined by newlines, are the query;
    * its other parts are the media sent with it, in order.
    */
+  /**
+   * Whether `input`'s `media` holds a text part: refused wherever an input is admitted or run, since admission and
+   * the input guardrails see the query alone, so text in `media` would reach the model unchecked (#3153).
+   */
+  private[agent] def textInMedia(input: AgentInput): Boolean =
+    Option(input.media).exists(_.exists(p => p == null || p.isInstanceOf[ContentPart.Text]))
+
+  private[agent] def textInMediaError: org.llm4s.error.ValidationError =
+    org.llm4s.error.ValidationError(
+      "media",
+      "an input's media holds images and documents only; its text belongs in the query, where the guardrails see it"
+    )
+
   def fromMessage(message: UserMessage, history: Vector[Message] = Vector.empty): AgentInput =
     val parts = Option(message.parts).getOrElse(Nil).toVector
     val text  = parts.collect { case ContentPart.Text(t) => t }.mkString("\n")
