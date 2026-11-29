@@ -744,6 +744,25 @@ must appear together in a phrase. Nothing is needed for stale full-text rows; op
 | `RAG.stats` on a permissioned RAG counted every collection | It is refused; use `searchIndex.stats(path)` |
 | `JRag` could not delete or clear, its stream callbacks pinned virtual threads | `delete(documentId)`, `clear()` and `storedChunkCount()`; callbacks run under a `ReentrantLock` |
 
+## Chunks stay within `maxSize`, crawl patterns match, and extraction keeps structure (#3009, #3010, #3011, #3012, #3013)
+
+`llm4s-rag` is Beta. What is indexed changes:
+
+| Before (1.0.0) | After |
+|---|---|
+| A section or sentence over `maxSize` after the first became one oversize chunk, and a word over `maxSize` was kept whole | No sentence, Markdown or semantic chunk exceeds `maxSize`; a word too long is cut at it, never inside a surrogate pair |
+| The sentence chunker added overlap after sizing, skipping a word that did not fit and taking an earlier one | Overlap is budgeted inside `maxSize` and stops at the first word that does not fit |
+| Sentences split only before an ASCII capital; CJK text was one chunk; `no.`, `co.`, `st.`, `ed.` never ended a sentence | Any capital or a digit starts a sentence; CJK `。！？` and blank lines end one; `No.` stays an abbreviation only before a number |
+| Markdown: sibling headings after a skipped level nested; only column-0 backtick fences were code | Headings nest by level; `~~~`, indented and longer fences are code, and each part of a split code block is fenced |
+| Source code was hinted to the Markdown chunker (`#` comments became headings) | It is hinted to the simple chunker |
+| The semantic chunker silently packed greedily when embedding failed | It logs a WARN and chunks by size |
+| A crawl pattern without a scheme (`docs.example.com/*`, as the guide showed) never matched | It matches the URL's host and path; use `/**` for nested pages. A redirect's target is the page's id and link base, and is checked against domain, patterns and robots.txt |
+| Responses, files and S3 objects were read whole, with no overall deadline | Responses are capped at 20 MiB and a whole request at four times the read timeout; a crawled page's body is not read when its Content-Type is refused; files and objects over 256 MiB are refused |
+| HTML from `DirectoryLoader`, S3 and `UrlLoader` was indexed as markup; the crawler's text was one line | HTML is extracted to text everywhere, keeping headings, paragraphs, list items, table rows and `<pre>` on their own lines; `UrlLoader` extracts PDFs and DOCX by Content-Type |
+| DOCX tables, headers and footers were dropped; text was always read as UTF-8; a scanned PDF was an empty document | DOCX is read with `XWPFWordExtractor`; the byte-order mark, the Content-Type charset and `<meta charset>` are honoured; a PDF with no text layer is a failure, so `sync` keeps its indexed version |
+| A PDF's extracted text ended with PDFBox's line break | Derived text (PDF, DOCX, HTML, Tika) ends at its last character; a text, JSON or XML file is kept as written. A PDF's version changes once, so the next `sync` re-ingests it |
+| Formats other than PDF, DOCX, HTML, XML, JSON and text failed as "Tika extracted empty content" | The error names the supported formats and the Tika parser module to add |
+
 ## `SemanticMemoryMiddleware` bounds only what it wrote, and tenants never share storage (#3032, #3034)
 
 `llm4s-agent-memory` is Experimental, `llm4s-memory` and `llm4s-memory-postgres` Beta. `MemoryStore` gains

@@ -30,9 +30,10 @@ class MarkdownChunker extends DocumentChunker {
   // Pattern to detect markdown headings
   private val headingPattern: Regex = """^(#{1,6})\s+(.+)$""".r
 
-  // Pattern to detect code block start/end
-  private val codeBlockStart: Regex = """^```(\w*).*$""".r
-  private val codeBlockEnd: Regex   = """^```\s*$""".r
+  // A fenced code block as CommonMark has it (#3010): up to three spaces of indent, then three or more backticks or
+  // tildes and an optional info string; it closes on a fence of the same character, at least as long, with nothing
+  // after it but spaces.
+  private val codeBlockStart: Regex = """^ {0,3}(`{3,}|~{3,})\s*([^`\s]*).*$""".r
 
   override def chunk(text: String, config: ChunkingConfig): Seq[DocumentChunk] = {
     if (text.isEmpty) {
@@ -60,16 +61,24 @@ class MarkdownChunker extends DocumentChunker {
     val lines    = text.split("\n", -1)
     val sections = new scala.collection.mutable.ArrayBuffer[MarkdownSection]()
 
-    var currentHeadings: Seq[String]      = Seq.empty
+    // the open headings as (level, text): a new heading closes every open one at its level or deeper (#3010), so
+    // `## Install` then `## Usage` are siblings, whatever levels came before
+    var openHeadings: Seq[(Int, String)]  = Seq.empty
+    def currentHeadings: Seq[String]      = openHeadings.map(_._2)
     var currentContent                    = new StringBuilder()
     var inCodeBlock                       = false
+    var fence                             = ""
     var codeBlockLanguage: Option[String] = None
     var codeBlockContent                  = new StringBuilder()
 
     for (line <- lines)
       if (inCodeBlock) {
-        // Check for code block end
-        if (codeBlockEnd.findFirstIn(line).isDefined) {
+        // Check for code block end: the opening fence's character, at least as many, nothing after but spaces
+        val trimmed = line.dropWhile(_ == ' ')
+        val closes =
+          line.length - trimmed.length <= 3 && trimmed.trim.nonEmpty && trimmed.trim.forall(_ == fence.head) &&
+            trimmed.trim.length >= fence.length
+        if (closes) {
           // End code block
           sections += MarkdownSection(
             content = codeBlockContent.toString,
@@ -99,7 +108,8 @@ class MarkdownChunker extends DocumentChunker {
               currentContent = new StringBuilder()
             }
             inCodeBlock = true
-            codeBlockLanguage = Option(m.group(1)).filter(_.nonEmpty)
+            fence = m.group(1)
+            codeBlockLanguage = Option(m.group(2)).filter(_.nonEmpty)
 
           case None =>
             // Check for heading
@@ -120,8 +130,7 @@ class MarkdownChunker extends DocumentChunker {
                 val level       = m.group(1).length
                 val headingText = m.group(2).trim
 
-                // Truncate heading hierarchy to current level and add new heading
-                currentHeadings = currentHeadings.take(level - 1) :+ headingText
+                openHeadings = openHeadings.filter(_._1 < level) :+ (level -> headingText)
 
                 // Add heading as its own section (will be merged with following content)
                 currentContent.append(line)
@@ -221,7 +230,7 @@ class MarkdownChunker extends DocumentChunker {
           currentLanguage = section.language
         } else {
           // Force split large section
-          val forceSplit = forceChunkText(sectionText, config.maxSize)
+          val forceSplit = splitSection(section, sectionText, config.maxSize)
           forceSplit.foreach { part =>
             chunks += createChunk(part, section.headings, section.isCodeBlock, section.language)
           }
@@ -231,10 +240,18 @@ class MarkdownChunker extends DocumentChunker {
         if (currentContent.toString.trim.nonEmpty) {
           chunks += createChunk(currentContent.toString.trim, currentHeadings, currentIsCodeBlock, currentLanguage)
         }
-        currentContent = new StringBuilder(sectionText)
-        currentHeadings = section.headings
-        currentIsCodeBlock = section.isCodeBlock
-        currentLanguage = section.language
+        if (sectionText.length <= config.maxSize) {
+          currentContent = new StringBuilder(sectionText)
+          currentHeadings = section.headings
+          currentIsCodeBlock = section.isCodeBlock
+          currentLanguage = section.language
+        } else {
+          // a section over maxSize is force-split wherever it comes, not only first (#3009)
+          currentContent = new StringBuilder()
+          splitSection(section, sectionText, config.maxSize).foreach { part =>
+            chunks += createChunk(part, section.headings, section.isCodeBlock, section.language)
+          }
+        }
       }
     }
 
@@ -266,43 +283,26 @@ class MarkdownChunker extends DocumentChunker {
   /**
    * Force split text into chunks at word/line boundaries.
    */
-  private def forceChunkText(text: String, maxSize: Int): Seq[String] = {
-    val lines   = text.split("\n")
-    val chunks  = new scala.collection.mutable.ArrayBuffer[String]()
-    var current = new StringBuilder()
+  private def forceChunkText(text: String, maxSize: Int): Seq[String] =
+    ForceSplit(text, maxSize, byLine = true)
 
-    for (line <- lines) {
-      val lineWithNewline = if (current.isEmpty) line else "\n" + line
-
-      if (current.length + lineWithNewline.length <= maxSize) {
-        current.append(lineWithNewline)
-      } else if (current.isEmpty) {
-        // Single line exceeds max - split by words
-        val words = line.split("\\s+")
-        for (word <- words) {
-          val wordWithSpace = if (current.isEmpty) word else " " + word
-          if (current.length + wordWithSpace.length <= maxSize) {
-            current.append(wordWithSpace)
-          } else if (current.isEmpty) {
-            // Single word exceeds max - kept whole, never cut inside (so never inside a surrogate pair, #1711)
-            chunks += word
-          } else {
-            chunks += current.toString
-            current = new StringBuilder(word)
-          }
-        }
-      } else {
-        chunks += current.toString
-        current = new StringBuilder(line)
+  /**
+   * A section over `maxSize` in parts: a code block's content split by line and each part fenced again, so every part
+   * is a code block a reader (or a model) can tell apart (#3010); any other section split as text.
+   */
+  private def splitSection(section: MarkdownSection, sectionText: String, maxSize: Int): Seq[String] =
+    if (!section.isCodeBlock) forceChunkText(sectionText, maxSize)
+    else {
+      // the fence with its language, else a bare fence, else none: a fence that leaves no room for content would
+      // push every part past maxSize (#3009)
+      val close  = "\n```"
+      val fences = section.language.map(l => s"```$l\n").toSeq :+ "```\n"
+      fences.find(open => maxSize - open.length - close.length >= 1) match {
+        case Some(open) => forceChunkText(section.content, maxSize - open.length - close.length).map(open + _ + close)
+        case None       => forceChunkText(section.content, maxSize)
       }
     }
 
-    if (current.nonEmpty) {
-      chunks += current.toString
-    }
-
-    chunks.toSeq
-  }
 }
 
 /**

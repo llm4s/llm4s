@@ -22,12 +22,11 @@ import scala.util.matching.Regex
  * whitespace that separated them in the input, so with no overlap and no sentence
  * longer than `maxSize`, every chunk is a slice of the input.
  *
- * A sentence longer than `maxSize` is split at whitespace. A single word (a run
- * without whitespace) longer than `maxSize` is kept whole as its own chunk, so such
- * a chunk can exceed `maxSize`: the chunker never cuts inside a word, and so never
- * between the two halves of a surrogate pair (#1711). For text that may contain
- * long unbroken runs, such as URLs, base64 or CJK without spaces, use
- * [[SimpleChunker]], which cuts at a fixed size.
+ * A sentence longer than `maxSize` is split at whitespace, and a single word (a run
+ * without whitespace) longer than `maxSize` is cut at it, never between the two halves
+ * of a surrogate pair (#1711, #3010). No chunk, overlap included, exceeds `maxSize`.
+ * A sentence ends at `.`, `!` or `?` before whitespace and a capital (any script) or
+ * a digit, at a CJK full stop, exclamation or question mark, and at a blank line.
  *
  * Usage:
  * {{{
@@ -60,26 +59,32 @@ class SentenceChunker extends DocumentChunker {
     "Inc.",
     "Ltd.",
     "Corp.",
-    "Co.",
-    "St.",
     "Ave.",
     "Fig.",
-    "No.",
     "Vol.",
     "Rev.",
-    "Ed.",
     "Ph.D.",
     "U.S.",
     "U.K.",
     "U.N."
   ).map(_.toLowerCase)
 
+  // `No.` is an abbreviation only before a number ("No. 5"); `no.`, `co.`, `st.` and `ed.` otherwise end real
+  // sentences ("I said no. Then ..."), which the fixed list used to hide (#3010)
+  private val numberAbbreviation: Regex = """(?i)\b(no)\.(?=\s*\d)""".r
+
   // Sentence boundary: the whitespace after sentence-ending punctuation (optionally followed by
   // closing quotes or brackets) when the next sentence starts with an uppercase letter (optionally
   // after opening quotes or brackets). Lookarounds keep the punctuation and the next sentence's first
   // letter out of the match, so only the whitespace is consumed (#1718).
+  //
+  // The next sentence may start with any uppercase or titlecase letter (accented and Cyrillic capitals too) or a digit,
+  // a CJK full stop, exclamation or question mark ends a sentence with or without whitespace after it, and a blank line
+  // always does (#3010): a Chinese or Japanese text was one unbounded sentence.
   private val sentenceBoundary: Regex =
-    """(?<=[.!?]["'\u201D\u2019)\]]{0,3})\s+(?=["'\u201C\u2018(\[]{0,3}[A-Z])""".r
+    ("""(?<=[.!?]["'\u201D\u2019)\]]{0,3})\s+(?=["'\u201C\u2018(\[]{0,3}[\p{Lu}\p{Lt}\p{Nd}])""" +
+      """|(?<=[\u3002\uFF01\uFF1F]["'\u201D\u2019\u300D\u300F)\]]{0,3})\s*(?=\S)""" +
+      """|\n[ \t]*\n\s*""").r
 
   override def chunk(text: String, config: ChunkingConfig): Seq[DocumentChunk] = {
     if (text.isEmpty) {
@@ -93,7 +98,7 @@ class SentenceChunker extends DocumentChunker {
     val chunks = groupSentencesIntoChunks(sentences, config)
 
     // Apply overlap
-    val withOverlap = applyOverlap(chunks, config.overlap)
+    val withOverlap = applyOverlap(chunks, config.overlap, config.maxSize)
 
     // Filter out empty/small chunks and add indices
     withOverlap
@@ -123,6 +128,7 @@ class SentenceChunker extends DocumentChunker {
       val pattern = new Regex(s"(?i)\\b(${Regex.quote(abbr.dropRight(1))})(\\.)")
       masked = pattern.replaceAllIn(masked, m => Regex.quoteReplacement(m.group(1)) + "\u0000")
     }
+    masked = numberAbbreviation.replaceAllIn(masked, m => Regex.quoteReplacement(m.group(1)) + "\u0000")
     masked = masked.replaceAll("""(\d)\.(\d)""", "$1\u0000$2")
 
     val sentences = scala.collection.mutable.ArrayBuffer[SentenceChunker.Sentence]()
@@ -177,18 +183,24 @@ class SentenceChunker extends DocumentChunker {
           val forceSplit = forceChunk(sentence, config.maxSize)
           chunks ++= forceSplit
         }
-      } else {
-        // Current chunk is full, start new one
-        if (currentChunk.length >= config.minChunkSize) {
+      } else if (
+        currentChunk.length < config.minChunkSize &&
+        currentChunk.length + sentenceWithSpace.length <= config.maxSize
+      ) {
+        // Current chunk is too small: add more, within maxSize
+        currentChunk.append(sentenceWithSpace)
+        if (currentChunk.length >= config.targetSize) {
           chunks += currentChunk.toString
-          currentChunk = new StringBuilder(sentence)
-        } else {
-          // Current chunk is too small, try to add more
-          currentChunk.append(sentenceWithSpace)
-          if (currentChunk.length >= config.targetSize) {
-            chunks += currentChunk.toString
-            currentChunk = new StringBuilder()
-          }
+          currentChunk = new StringBuilder()
+        }
+      } else {
+        // Current chunk is full, start new one; a sentence over maxSize is force-split wherever it comes (#3009)
+        chunks += currentChunk.toString
+        if (sentence.length <= config.maxSize) currentChunk = new StringBuilder(sentence)
+        else {
+          val parts = forceChunk(sentence, config.maxSize)
+          chunks ++= parts.init
+          currentChunk = new StringBuilder(parts.last)
         }
       }
     }
@@ -204,36 +216,13 @@ class SentenceChunker extends DocumentChunker {
   /**
    * Force split a long text into chunks at word boundaries.
    */
-  private def forceChunk(text: String, maxSize: Int): Seq[String] = {
-    val words   = text.split("""\s+""")
-    val chunks  = new scala.collection.mutable.ArrayBuffer[String]()
-    var current = new StringBuilder()
-
-    for (word <- words) {
-      val wordWithSpace = if (current.isEmpty) word else " " + word
-
-      if (current.length + wordWithSpace.length <= maxSize) {
-        current.append(wordWithSpace)
-      } else if (current.isEmpty) {
-        // Single word exceeds max - kept whole, never cut inside (see the class Scaladoc)
-        chunks += word
-      } else {
-        chunks += current.toString
-        current = new StringBuilder(word)
-      }
-    }
-
-    if (current.nonEmpty) {
-      chunks += current.toString
-    }
-
-    chunks.toSeq
-  }
+  private def forceChunk(text: String, maxSize: Int): Seq[String] =
+    ForceSplit(text, maxSize)
 
   /**
    * Apply overlap between consecutive chunks.
    */
-  private def applyOverlap(chunks: Seq[String], overlapSize: Int): Seq[String] = {
+  private def applyOverlap(chunks: Seq[String], overlapSize: Int, maxSize: Int): Seq[String] = {
     if (overlapSize <= 0 || chunks.length <= 1) {
       return chunks
     }
@@ -243,8 +232,10 @@ class SentenceChunker extends DocumentChunker {
         chunk
       } else {
         // Prepend overlap from previous chunk
+        // the overlap is budgeted inside maxSize: a chunk with its overlap never exceeds it (#3010)
         val prevChunk   = chunks(idx - 1)
-        val overlapText = getOverlapFromEnd(prevChunk, overlapSize)
+        val budget      = math.min(overlapSize, maxSize - chunk.length - 1)
+        val overlapText = if (budget <= 0) "" else getOverlapFromEnd(prevChunk, budget)
         if (overlapText.nonEmpty) {
           overlapText + " " + chunk
         } else {
@@ -270,15 +261,16 @@ class SentenceChunker extends DocumentChunker {
     val words  = endPortion.split("""\s+""")
     var result = new StringBuilder()
 
-    // Build from the end
-    for (word <- words.reverse)
-      if (result.length + word.length + 1 <= targetSize) {
-        if (result.isEmpty) {
-          result = new StringBuilder(word)
-        } else {
-          result = new StringBuilder(word + " " + result.toString)
-        }
-      }
+    // Build from the end, stopping at the first word that does not fit: skipping it and taking an earlier, shorter
+    // one would prepend text that never stood together in the input (#3010)
+    val taken = words.reverseIterator
+      .filter(_.nonEmpty)
+      .scanLeft(Vector.empty[String])(_ :+ _)
+      .takeWhile(ws => ws.map(_.length).sum + math.max(0, ws.size - 1) <= targetSize)
+      .toSeq
+      .lastOption
+      .getOrElse(Vector.empty)
+    result = new StringBuilder(taken.reverse.mkString(" "))
 
     result.toString
   }
