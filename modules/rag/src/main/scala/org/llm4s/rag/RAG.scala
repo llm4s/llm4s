@@ -25,7 +25,6 @@ import org.slf4j.LoggerFactory
 
 import java.io.{ Closeable, File }
 import java.nio.file.Path
-import scala.collection.concurrent.TrieMap
 import scala.concurrent.{ ExecutionContext, Future }
 
 /**
@@ -83,10 +82,6 @@ final class RAG private (
   private val registry: DocumentRegistry,
   private val graphRAG: Option[GraphRAG]
 ) extends Closeable {
-
-  // Statistics tracking: the chunk count of each document this instance has indexed. Keyed by
-  // document so that re-ingesting one replaces its count rather than adding to it.
-  private val indexedChunkCounts = TrieMap.empty[String, Int]
 
   // Traced embedding client
   private lazy val tracedEmbeddingClient: EmbeddingClient = tracer match {
@@ -987,10 +982,7 @@ final class RAG private (
     for {
       _ <- hybridSearcher.vectorStore.deleteByPrefix(s"$docId-chunk-")
       _ <- hybridSearcher.keywordIndex.deleteByPrefix(s"$docId-chunk-")
-    } yield {
-      indexedChunkCounts.remove(docId)
-      ()
-    }
+    } yield ()
 
   private def chunkId(docId: String, index: Int): String = s"$docId-chunk-$index"
 
@@ -1010,11 +1002,22 @@ final class RAG private (
    * @param topK Override default topK (optional)
    * @return Ranked search results
    */
-  def query(query: String, topK: Option[Int] = None): Result[Seq[RAGSearchResult]] = {
+  def query(query: String, topK: Option[Int] = None): Result[Seq[RAGSearchResult]] =
+    this.query(query, RAGQueryOptions(topK = topK))
+
+  /**
+   * Search for relevant chunks, as `query(query, topK)` does, with `options`' metadata filter, minimum vector score
+   * and `topK` (#3022). A minimum score can leave fewer than `topK` results, or none.
+   *
+   * @param query   the search query
+   * @param options the filter, minimum score and `topK` of this search
+   * @return ranked search results
+   */
+  def query(query: String, options: RAGQueryOptions): Result[Seq[RAGSearchResult]] = {
     val meter = new QueryMeter
     for {
       _       <- plainQueryAllowed("query", "queryWithPermissions")
-      results <- retrieve(query, topK, meter)
+      results <- retrieve(query, options, meter)
     } yield {
       RAGTracing.emit(tracer, meter.metrics(results.size).toTraceEvent("query"))
       results
@@ -1022,12 +1025,13 @@ final class RAG private (
   }
 
   /** [[query]]'s search, timed by `meter`, emitting nothing. */
-  private def retrieve(query: String, topK: Option[Int], meter: QueryMeter): Result[Seq[RAGSearchResult]] =
+  private def retrieve(query: String, options: RAGQueryOptions, meter: QueryMeter): Result[Seq[RAGSearchResult]] =
     for {
-      k                <- RAG.validTopK(topK.getOrElse(config.topK))
+      k                <- RAG.validTopK(options.topK.getOrElse(config.topK))
+      minScore         <- RAGQueryOptions.validMinScore(options, config.fusionStrategy)
       transformedQuery <- applyQueryTransforms(query, meter)
       queryEmbedding   <- embedQuery(transformedQuery, meter)
-      results          <- searchWithStrategy(queryEmbedding, transformedQuery, k, meter)
+      results          <- searchWithStrategy(queryEmbedding, transformedQuery, k, options.filter, minScore, meter)
     } yield results.map(toSearchResult)
 
   /**
@@ -1055,12 +1059,31 @@ final class RAG private (
     options: CompletionOptions = config.completionOptions,
     history: Seq[Message] = Seq.empty
   ): Result[RAGAnswerResult] =
+    queryWithAnswer(question, RAGQueryOptions(topK = topK), options, history)
+
+  /**
+   * `queryWithAnswer` with `queryOptions`' filter, minimum score and `topK` (#3022), the config's completion options
+   * and no history.
+   */
+  def queryWithAnswer(question: String, queryOptions: RAGQueryOptions): Result[RAGAnswerResult] =
+    queryWithAnswer(question, queryOptions, config.completionOptions, Seq.empty)
+
+  /**
+   * Search with `queryOptions`' filter, minimum score and `topK` (#3022), and generate an answer from what is found,
+   * as `queryWithAnswer(question, topK, options, history)` does.
+   */
+  def queryWithAnswer(
+    question: String,
+    queryOptions: RAGQueryOptions,
+    options: CompletionOptions,
+    history: Seq[Message]
+  ): Result[RAGAnswerResult] =
     plainQueryAllowed("queryWithAnswer", "queryWithPermissionsAndAnswer")
-      .flatMap(_ => answerFromQuery(question, topK, options, history))
+      .flatMap(_ => answerFromQuery(question, queryOptions, options, history))
 
   private def answerFromQuery(
     question: String,
-    topK: Option[Int],
+    queryOptions: RAGQueryOptions,
     options: CompletionOptions,
     history: Seq[Message]
   ): Result[RAGAnswerResult] =
@@ -1075,8 +1098,8 @@ final class RAG private (
         val meter = new QueryMeter
         for {
           searchQuestion <- searchQuestion(question, history)
-          searchResults  <- retrieve(searchQuestion, topK, meter)
-          answer         <- generateAnswer(client, question, history, searchResults, options, meter)
+          searchResults  <- retrieve(searchQuestion, queryOptions, meter)
+          answer         <- generateAnswer(client, question, history, searchResults, options, queryOptions, meter)
         } yield answer
     }
 
@@ -1114,13 +1137,36 @@ final class RAG private (
     options: CompletionOptions = config.completionOptions,
     history: Seq[Message] = Seq.empty
   )(onContexts: Seq[RAGSearchResult] => Unit, onChunk: StreamedChunk => Unit): Result[RAGAnswerResult] =
+    queryWithAnswerStreaming(question, RAGQueryOptions(topK = topK), options, history)(onContexts, onChunk)
+
+  /**
+   * `queryWithAnswerStreaming` with `queryOptions`' filter, minimum score and `topK` (#3022), the config's completion
+   * options and no history.
+   */
+  def queryWithAnswerStreaming(question: String, queryOptions: RAGQueryOptions)(
+    onContexts: Seq[RAGSearchResult] => Unit,
+    onChunk: StreamedChunk => Unit
+  ): Result[RAGAnswerResult] =
+    queryWithAnswerStreaming(question, queryOptions, config.completionOptions, Seq.empty)(onContexts, onChunk)
+
+  /**
+   * `queryWithAnswerStreaming` with `queryOptions`' filter, minimum score and `topK` (#3022). When nothing is
+   * retrieved the model is not called: `onContexts` gets no contexts, `onChunk` the whole of
+   * `queryOptions.noContextAnswer` as one chunk, and the result has no usage.
+   */
+  def queryWithAnswerStreaming(
+    question: String,
+    queryOptions: RAGQueryOptions,
+    options: CompletionOptions,
+    history: Seq[Message]
+  )(onContexts: Seq[RAGSearchResult] => Unit, onChunk: StreamedChunk => Unit): Result[RAGAnswerResult] =
     plainQueryAllowed("queryWithAnswerStreaming", "queryWithPermissionsAndAnswerStreaming").flatMap { _ =>
-      streamAnswerFromQuery(question, topK, options, history, onContexts, onChunk)
+      streamAnswerFromQuery(question, queryOptions, options, history, onContexts, onChunk)
     }
 
   private def streamAnswerFromQuery(
     question: String,
-    topK: Option[Int],
+    queryOptions: RAGQueryOptions,
     options: CompletionOptions,
     history: Seq[Message],
     onContexts: Seq[RAGSearchResult] => Unit,
@@ -1137,8 +1183,9 @@ final class RAG private (
         val meter = new QueryMeter
         for {
           searchQuestion <- searchQuestion(question, history)
-          searchResults  <- retrieve(searchQuestion, topK, meter)
-          answer         <- streamAnswer(client, question, history, searchResults, options, onContexts, onChunk, meter)
+          searchResults  <- retrieve(searchQuestion, queryOptions, meter)
+          answer <-
+            streamAnswer(client, question, history, searchResults, options, queryOptions, onContexts, onChunk, meter)
         } yield answer
     }
 
@@ -1216,11 +1263,15 @@ final class RAG private (
           )
         }
       case GraphRAGMode.Hybrid =>
+        // The vector half searches as `query` does, with the configured query transformers applied (#3022); the
+        // graph half and the answer get the question as asked
+        val meter = new QueryMeter
         for {
-          k              <- RAG.validTopK(topK.getOrElse(config.topK))
-          queryEmbedding <- embedQuery(question, new QueryMeter)
-          vectorResults  <- searchWithStrategy(queryEmbedding, question, k, new QueryMeter)
-          hybrid         <- engine.hybridSearch(question, vectorResults, config.graphRAGConfig.localTraversalDepth)
+          k                <- RAG.validTopK(topK.getOrElse(config.topK))
+          transformedQuery <- applyQueryTransforms(question, meter)
+          queryEmbedding   <- embedQuery(transformedQuery, meter)
+          vectorResults    <- searchWithStrategy(queryEmbedding, transformedQuery, k, None, None, meter)
+          hybrid           <- engine.hybridSearch(question, vectorResults, config.graphRAGConfig.localTraversalDepth)
         } yield GraphRAGAnswer(
           query = question,
           mode = GraphRAGMode.Hybrid,
@@ -1266,9 +1317,22 @@ final class RAG private (
     collectionPattern: CollectionPattern,
     queryText: String,
     topK: Option[Int] = None
+  ): Result[Seq[RAGSearchResult]] =
+    queryWithPermissions(auth, collectionPattern, queryText, RAGQueryOptions(topK = topK))
+
+  /**
+   * Search with permission filtering, as `queryWithPermissions(auth, collectionPattern, queryText, topK)` does, with
+   * `options`' metadata filter (passed to the index as `additionalFilter`, on top of the permission filter), minimum
+   * vector score and `topK` (#3022).
+   */
+  def queryWithPermissions(
+    auth: UserAuthorization,
+    collectionPattern: CollectionPattern,
+    queryText: String,
+    options: RAGQueryOptions
   ): Result[Seq[RAGSearchResult]] = {
     val meter = new QueryMeter
-    retrieveWithPermissions(auth, collectionPattern, queryText, topK, meter).map { results =>
+    retrieveWithPermissions(auth, collectionPattern, queryText, options, meter).map { results =>
       RAGTracing.emit(tracer, meter.metrics(results.size).toTraceEvent("query"))
       results
     }
@@ -1279,7 +1343,7 @@ final class RAG private (
     auth: UserAuthorization,
     collectionPattern: CollectionPattern,
     queryText: String,
-    topK: Option[Int],
+    options: RAGQueryOptions,
     meter: QueryMeter
   ): Result[Seq[RAGSearchResult]] =
     config.searchIndex match {
@@ -1293,29 +1357,37 @@ final class RAG private (
         // As HybridSearcher.searchWithReranking: with a reranker, at least rerankTopK candidates for it to order,
         // and never fewer than topK (#3003)
         for {
-          k <- RAG.validTopK(topK.getOrElse(config.topK))
+          k        <- RAG.validTopK(options.topK.getOrElse(config.topK))
+          minScore <- RAGQueryOptions.validMinScore(options, config.fusionStrategy)
           candidates = if (reranker.isDefined) math.max(config.rerankTopK, k) else k
           transformedQuery <- applyQueryTransforms(queryText, meter)
-          fused   <- meter.search(permissionSearch(index, auth, collectionPattern, transformedQuery, candidates, meter))
-          results <- rerankOrTake(transformedQuery, fused, k, meter)
+          fused <- meter.search(
+            permissionSearch(index, auth, collectionPattern, transformedQuery, candidates, options.filter, meter)
+          )
+          results <- rerankOrTake(transformedQuery, fused, k, minScore, meter)
         } yield results.map(toSearchResult)
     }
 
-  /** The candidates reranked to `k`, or the first `k` of them without a reranker. */
+  /**
+   * The candidates at or above `minScore` (#3022), reranked to `k`, or the first `k` of them without a reranker. With
+   * none left the reranker is not called.
+   */
   private def rerankOrTake(
     queryText: String,
-    candidates: Seq[HybridSearchResult],
+    fused: Seq[HybridSearchResult],
     k: Int,
+    minScore: Option[Double],
     meter: QueryMeter
   ): Result[Seq[HybridSearchResult]] = {
-    meter.retrieved(candidates.size)
+    meter.retrieved(fused.size)
+    val candidates = RAGQueryOptions.aboveMinimum(fused, minScore)(_.vectorScore)
     reranker match {
-      case Some(r) =>
+      case Some(r) if candidates.nonEmpty =>
         meter.rerank(
           r.rerank(RerankRequest(queryText, candidates.map(_.content), Some(k)))
             .flatMap(response => RerankMapping.applyRerank(candidates, response.results))
         )
-      case None => Right(candidates.take(k))
+      case _ => Right(candidates.take(k))
     }
   }
 
@@ -1329,12 +1401,13 @@ final class RAG private (
     collectionPattern: CollectionPattern,
     queryText: String,
     topK: Int,
+    filter: Option[MetadataFilter],
     meter: QueryMeter
   ): Result[Seq[HybridSearchResult]] = {
     def vector(n: Int): Result[Seq[ScoredRecord]] =
-      embedQuery(queryText, meter).flatMap(embedding => index.query(auth, collectionPattern, embedding, n, None))
+      embedQuery(queryText, meter).flatMap(embedding => index.query(auth, collectionPattern, embedding, n, filter))
     def keyword(n: Int): Result[Seq[KeywordSearchResult]] =
-      index.keywordQuery(auth, collectionPattern, queryText, n, None)
+      index.keywordQuery(auth, collectionPattern, queryText, n, filter)
 
     config.fusionStrategy match {
       case FusionStrategy.VectorOnly =>
@@ -1419,6 +1492,32 @@ final class RAG private (
     options: CompletionOptions = config.completionOptions,
     history: Seq[Message] = Seq.empty
   ): Result[RAGAnswerResult] =
+    queryWithPermissionsAndAnswer(auth, collectionPattern, question, RAGQueryOptions(topK = topK), options, history)
+
+  /**
+   * `queryWithPermissionsAndAnswer` with `queryOptions`' filter, minimum score and `topK` (#3022), the config's
+   * completion options and no history.
+   */
+  def queryWithPermissionsAndAnswer(
+    auth: UserAuthorization,
+    collectionPattern: CollectionPattern,
+    question: String,
+    queryOptions: RAGQueryOptions
+  ): Result[RAGAnswerResult] =
+    queryWithPermissionsAndAnswer(auth, collectionPattern, question, queryOptions, config.completionOptions, Seq.empty)
+
+  /**
+   * Search with permissions and `queryOptions`' filter, minimum score and `topK` (#3022), and generate an answer, as
+   * `queryWithPermissionsAndAnswer(auth, collectionPattern, question, topK, options, history)` does.
+   */
+  def queryWithPermissionsAndAnswer(
+    auth: UserAuthorization,
+    collectionPattern: CollectionPattern,
+    question: String,
+    queryOptions: RAGQueryOptions,
+    options: CompletionOptions,
+    history: Seq[Message]
+  ): Result[RAGAnswerResult] =
     answerClient match {
       case None =>
         Left(
@@ -1430,8 +1529,8 @@ final class RAG private (
         val meter = new QueryMeter
         for {
           searchQuestion <- searchQuestion(question, history)
-          searchResults  <- retrieveWithPermissions(auth, collectionPattern, searchQuestion, topK, meter)
-          answer         <- generateAnswer(client, question, history, searchResults, options, meter)
+          searchResults  <- retrieveWithPermissions(auth, collectionPattern, searchQuestion, queryOptions, meter)
+          answer         <- generateAnswer(client, question, history, searchResults, options, queryOptions, meter)
         } yield answer
     }
 
@@ -1458,6 +1557,46 @@ final class RAG private (
     options: CompletionOptions = config.completionOptions,
     history: Seq[Message] = Seq.empty
   )(onContexts: Seq[RAGSearchResult] => Unit, onChunk: StreamedChunk => Unit): Result[RAGAnswerResult] =
+    queryWithPermissionsAndAnswerStreaming(
+      auth,
+      collectionPattern,
+      question,
+      RAGQueryOptions(topK = topK),
+      options,
+      history
+    )(onContexts, onChunk)
+
+  /**
+   * `queryWithPermissionsAndAnswerStreaming` with `queryOptions`' filter, minimum score and `topK` (#3022), the
+   * config's completion options and no history.
+   */
+  def queryWithPermissionsAndAnswerStreaming(
+    auth: UserAuthorization,
+    collectionPattern: CollectionPattern,
+    question: String,
+    queryOptions: RAGQueryOptions
+  )(onContexts: Seq[RAGSearchResult] => Unit, onChunk: StreamedChunk => Unit): Result[RAGAnswerResult] =
+    queryWithPermissionsAndAnswerStreaming(
+      auth,
+      collectionPattern,
+      question,
+      queryOptions,
+      config.completionOptions,
+      Seq.empty
+    )(onContexts, onChunk)
+
+  /**
+   * `queryWithPermissionsAndAnswerStreaming` with `queryOptions`' filter, minimum score and `topK` (#3022); with
+   * nothing retrieved, the model is not called, as for `queryWithAnswerStreaming`.
+   */
+  def queryWithPermissionsAndAnswerStreaming(
+    auth: UserAuthorization,
+    collectionPattern: CollectionPattern,
+    question: String,
+    queryOptions: RAGQueryOptions,
+    options: CompletionOptions,
+    history: Seq[Message]
+  )(onContexts: Seq[RAGSearchResult] => Unit, onChunk: StreamedChunk => Unit): Result[RAGAnswerResult] =
     answerClient match {
       case None =>
         Left(
@@ -1469,8 +1608,9 @@ final class RAG private (
         val meter = new QueryMeter
         for {
           searchQuestion <- searchQuestion(question, history)
-          searchResults  <- retrieveWithPermissions(auth, collectionPattern, searchQuestion, topK, meter)
-          answer         <- streamAnswer(client, question, history, searchResults, options, onContexts, onChunk, meter)
+          searchResults  <- retrieveWithPermissions(auth, collectionPattern, searchQuestion, queryOptions, meter)
+          answer <-
+            streamAnswer(client, question, history, searchResults, options, queryOptions, onContexts, onChunk, meter)
         } yield answer
     }
 
@@ -1609,15 +1749,37 @@ final class RAG private (
   // ========== Statistics API ==========
 
   /**
-   * Number of documents this instance has indexed and not since deleted. A re-ingested document
-   * counts once; one that was re-ingested with no chunks does not count.
+   * Number of documents the store holds, read from the store (#3022): what an earlier run of a persistent store
+   * indexed counts too. A document counts once, however many chunks it has; one re-ingested with no chunks does not
+   * count. A store that cannot be read counts 0, logged at WARN: [[stats]] returns the error instead. On a RAG with a
+   * [[org.llm4s.rag.permissions.SearchIndex SearchIndex]] it is 0, as [[stats]] is refused there (#3014): use
+   * `searchIndex.stats(collectionPath)`.
    */
-  def documentCount: Int = indexedChunkCounts.size
+  def documentCount: Int = countOrZero("documentCount")(_.documentCount)
 
-  /** Number of chunks this instance has indexed and not since deleted: a re-ingest replaces a document's count. */
-  def chunkCount: Int = indexedChunkCounts.values.sum
+  /**
+   * Number of chunks the store holds, read from the store (#3022): a re-ingest replaces a document's chunks. As
+   * [[documentCount]], 0 for a store that cannot be read (logged at WARN) and on a RAG with a `SearchIndex`.
+   */
+  def chunkCount: Int = countOrZero("chunkCount")(_.chunkCount)
 
-  /** Get store statistics */
+  private def countOrZero(name: String)(count: RAGStats => Int): Int =
+    if (config.searchIndex.isDefined) 0
+    else
+      stats.fold(
+        { error =>
+          RAG.logger.warn(s"RAG.$name: the store could not be read, counting 0: ${error.message}")
+          0
+        },
+        count
+      )
+
+  /**
+   * The store's statistics, read from the store (#3022), so they count what an earlier run of a persistent store
+   * indexed: `documentCount`, the documents this pipeline indexed (each one's chunk 0); `chunkCount`, their chunks;
+   * `vectorCount`, every record in the vector store, including any written there other than through this pipeline.
+   * On a RAG with a [[org.llm4s.rag.permissions.SearchIndex SearchIndex]] it is a `ConfigurationError` (#3014).
+   */
   def stats: Result[RAGStats] =
     for {
       // on a permissioned RAG the shared table's totals would count every collection's chunks for any caller (#3014)
@@ -1629,10 +1791,13 @@ final class RAG private (
           )
         )
       )
-      vectorCount <- hybridSearcher.vectorStore.count()
+      store = hybridSearcher.vectorStore
+      chunks      <- store.count(Some(RAG.ChunkRecords))
+      documents   <- store.count(Some(RAG.FirstChunkRecords))
+      vectorCount <- store.count()
     } yield RAGStats(
-      documentCount = documentCount,
-      chunkCount = chunkCount,
+      documentCount = RAG.clampToInt(documents),
+      chunkCount = RAG.clampToInt(chunks),
       vectorCount = vectorCount
     )
 
@@ -1665,7 +1830,7 @@ final class RAG private (
     for {
       _ <- hybridSearcher.vectorStore.clear()
       _ <- hybridSearcher.keywordIndex.clear()
-    } yield indexedChunkCounts.clear()
+    } yield ()
 
   /**
    * Close resources.
@@ -1719,10 +1884,7 @@ final class RAG private (
         KeywordDocument(id = chunkId(docId, chunk.index), content = chunk.content, metadata = meta)
       }
       _ <- replaceVersion(docId, previous, vectorRecords, keywordDocs, newIds)
-    } yield {
-      if (chunks.isEmpty) indexedChunkCounts.remove(docId) else indexedChunkCounts.update(docId, chunks.size)
-      chunks.zip(newIds).map { case (chunk, id) => IndexedChunk(id, chunk.index, chunk.content) }
-    }
+    } yield chunks.zip(newIds).map { case (chunk, id) => IndexedChunk(id, chunk.index, chunk.content) }
   }
 
   /**
@@ -1891,28 +2053,33 @@ final class RAG private (
     queryEmbedding: Array[Float],
     queryText: String,
     topK: Int,
+    filter: Option[MetadataFilter],
+    minScore: Option[Double],
     meter: QueryMeter
   ): Result[Seq[HybridSearchResult]] =
     // Every public caller checks first, with its own message; this keeps a new caller from searching unfiltered
     plainQueryAllowed("search", "queryWithPermissions").flatMap(_ =>
-      plainSearch(queryEmbedding, queryText, topK, meter)
+      plainSearch(queryEmbedding, queryText, topK, filter, minScore, meter)
     )
 
   /**
    * As `HybridSearcher.searchWithReranking`, in two timed steps: with a reranker, `rerankTopK` candidates, reranked
-   * to `topK`; without one, `topK` results.
+   * to `topK`; without one, `topK` results. `filter` is applied inside both channels' searches, `minScore` to the
+   * fused candidates before the reranker (#3022).
    */
   private def plainSearch(
     queryEmbedding: Array[Float],
     queryText: String,
     topK: Int,
+    filter: Option[MetadataFilter],
+    minScore: Option[Double],
     meter: QueryMeter
   ): Result[Seq[HybridSearchResult]] = {
     // never fewer candidates than the caller asked for: a topK above rerankTopK returned at most rerankTopK (#3003)
     val candidates = if (reranker.isDefined) math.max(config.rerankTopK, topK) else topK
     meter
-      .search(hybridSearcher.search(queryEmbedding, queryText, candidates, config.fusionStrategy))
-      .flatMap(rerankOrTake(queryText, _, topK, meter))
+      .search(hybridSearcher.search(queryEmbedding, queryText, candidates, config.fusionStrategy, filter))
+      .flatMap(rerankOrTake(queryText, _, topK, minScore, meter))
   }
 
   private def toSearchResult(hsr: HybridSearchResult): RAGSearchResult =
@@ -1925,35 +2092,67 @@ final class RAG private (
       keywordScore = hsr.keywordScore
     )
 
+  /**
+   * The answer from `contexts`; with none, `queryOptions.noContextAnswer` without calling the model (#3022), rather
+   * than ask it to answer from an empty context.
+   */
   private def generateAnswer(
     client: LLMClient,
     question: String,
     history: Seq[Message],
     contexts: Seq[RAGSearchResult],
     options: CompletionOptions,
+    queryOptions: RAGQueryOptions,
     meter: QueryMeter
   ): Result[RAGAnswerResult] =
-    meter
-      .answering(client.complete(answerConversation(question, history, contexts), options))
-      .map(answerResult(question, contexts, meter))
+    if (contexts.isEmpty) Right(noContextResult(question, queryOptions, meter))
+    else
+      meter
+        .answering(client.complete(answerConversation(question, history, contexts), options))
+        .map(answerResult(question, contexts, meter))
 
-  /** The contexts to `onContexts`, then the answer streamed to `onChunk`, then the whole answer. */
+  /**
+   * The contexts to `onContexts`, then the answer streamed to `onChunk`, then the whole answer. With no contexts,
+   * `queryOptions.noContextAnswer` is the one chunk, and the model is not called (#3022).
+   */
   private def streamAnswer(
     client: LLMClient,
     question: String,
     history: Seq[Message],
     contexts: Seq[RAGSearchResult],
     options: CompletionOptions,
+    queryOptions: RAGQueryOptions,
     onContexts: Seq[RAGSearchResult] => Unit,
     onChunk: StreamedChunk => Unit,
     meter: QueryMeter
   ): Result[RAGAnswerResult] =
-    for {
-      _ <- Safety.safely(onContexts(contexts))
-      completion <- meter.answering(
-        client.streamComplete(answerConversation(question, history, contexts), options)(onChunk)
-      )
-    } yield answerResult(question, contexts, meter)(completion)
+    if (contexts.isEmpty)
+      for {
+        _ <- Safety.safely(onContexts(contexts))
+        _ <- Safety.safely(
+          onChunk(StreamedChunk("rag-no-context", Some(queryOptions.noContextAnswer), None, Some(FinishReason.Stop)))
+        )
+      } yield noContextResult(question, queryOptions, meter)
+    else
+      for {
+        _ <- Safety.safely(onContexts(contexts))
+        completion <- meter.answering(
+          client.streamComplete(answerConversation(question, history, contexts), options)(onChunk)
+        )
+      } yield answerResult(question, contexts, meter)(completion)
+
+  /** The answer given when nothing was retrieved: no contexts, no usage, no model call. */
+  private def noContextResult(question: String, queryOptions: RAGQueryOptions, meter: QueryMeter): RAGAnswerResult = {
+    val metrics = meter.metrics(0)
+    RAGTracing.emit(tracer, metrics.toTraceEvent("answer"))
+    RAGAnswerResult(
+      answer = queryOptions.noContextAnswer,
+      question = question,
+      contexts = Seq.empty,
+      usage = None,
+      metrics = Some(metrics)
+    )
+  }
 
   /** The answer with its metrics, which a traced RAG also emits as one `RAGOperationCompleted` (`answer`). */
   private def answerResult(question: String, contexts: Seq[RAGSearchResult], meter: QueryMeter)(
@@ -2031,6 +2230,14 @@ object RAG {
   }
 
   /** `topK`, or a `ValidationError` for one below 1, which used to reach the stores (#3003). */
+  // What this pipeline writes on every chunk record (indexChunks): a document's id, and the chunk's index in it.
+  // A document is stored exactly when its chunk 0 is, so counting chunk 0s counts documents on any backend.
+  private val ChunkRecords: MetadataFilter = MetadataFilter.HasKey("docId")
+  private val FirstChunkRecords: MetadataFilter =
+    MetadataFilter.And(ChunkRecords, MetadataFilter.Equals("chunkIndex", "0"))
+
+  private def clampToInt(n: Long): Int = math.min(n, Int.MaxValue.toLong).toInt
+
   private[rag] def validTopK(topK: Int): Result[Int] =
     if (topK >= 1) Right(topK) else Left(ValidationError("topK", s"topK must be at least 1, got $topK"))
 
@@ -2145,7 +2352,16 @@ object RAG {
     embeddingClient: EmbeddingClient,
     embeddingModel: EmbeddingModelConfig
   ): Result[RAG] =
-    assemble(config, embeddingClient, embeddingModel, () => Right(None), None)
+    buildWithEmbeddings(config, embeddingClient, embeddingModel, () => Right(None))
+
+  /** Not part of the API: [[buildWithEmbeddings]] with the reranker's config, for a Cohere reranker (#3021). */
+  private[llm4s] def buildWithEmbeddings(
+    config: RAGConfig,
+    embeddingClient: EmbeddingClient,
+    embeddingModel: EmbeddingModelConfig,
+    resolveRerankerConfig: () => Result[Option[RerankProviderConfig]]
+  ): Result[RAG] =
+    assemble(config, embeddingClient, embeddingModel, resolveRerankerConfig, None)
 
   private def assemble(
     config: RAGConfig,
