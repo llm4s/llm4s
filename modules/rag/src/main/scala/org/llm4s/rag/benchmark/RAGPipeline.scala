@@ -341,11 +341,11 @@ final class RAGPipeline private (
       chunkCount = 0
     }
 
-  /** Close resources */
-  def close(): Unit = {
-    hybridSearcher.close()
-    reranker.foreach(r => scala.util.Try(r.close()))
-  }
+  /**
+   * Closes the stores the pipeline built. The reranker is borrowed, never closed here: whoever passed it in owns it,
+   * and one reranker serves every experiment of a benchmark (#3008).
+   */
+  def close(): Unit = hybridSearcher.close()
 }
 
 /**
@@ -397,7 +397,8 @@ object RAGPipeline {
 
   /**
    * As [[fromConfig]], with the embedding model to send (the experiment's own may name another vendor's model than
-   * the client serves, #3019) and the reranker a `useReranker` experiment uses.
+   * the client serves, #3019) and the reranker a `useReranker` experiment uses. The reranker is borrowed: the
+   * pipeline's `close()` leaves it open, for its owner to close.
    */
   def fromConfigWith(
     config: RAGExperimentConfig,

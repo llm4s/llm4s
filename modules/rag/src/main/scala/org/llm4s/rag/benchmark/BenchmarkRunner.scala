@@ -29,7 +29,8 @@ import scala.concurrent.duration.Duration
  * @param embeddingModelConfig the model `embeddingClient` serves (#3019): what an experiment with the default
  *                             embedding config sends, and what every experiment is judged with. `None` keeps the
  *                             default config's model name, which suits only an OpenAI client.
- * @param reranker the reranker a `useReranker` experiment uses; `None` builds an [[org.llm4s.reranker.LLMReranker]] on
+ * @param reranker the reranker a `useReranker` experiment uses, borrowed: the runner never closes it, so its owner
+ *                 closes it after the suite. `None` builds an [[org.llm4s.reranker.LLMReranker]] on
  *                 `llmClient` (#3019), since without one a "reranked" experiment ran the plain search
  *
  * @example
@@ -129,14 +130,17 @@ class BenchmarkRunner(
         .createEmbeddingClient(config.embeddingConfig, resolveEmbeddingProvider)
         .map(_ -> RAGPipeline.modelConfigOf(config))
     }
-    val experimentReranker =
-      if (config.useReranker) Some(reranker.getOrElse(org.llm4s.reranker.LLMReranker(llmClient))) else None
+    // the caller's reranker is the caller's to close, and serves every experiment; one the runner builds is closed
+    // when its experiment ends
+    val builtReranker = Option.when(config.useReranker && reranker.isEmpty)(org.llm4s.reranker.LLMReranker(llmClient))
+    val experimentReranker = if (config.useReranker) reranker.orElse(builtReranker) else None
 
     experimentEmbeddings.flatMap { case (embedClient, modelConfig) =>
       RAGPipeline.fromConfigWith(config, llmClient, embedClient, modelConfig, experimentReranker).flatMap { pipeline =>
         // closed whatever happens, a throw included (#3017): it holds the in-memory stores
         val result = scala.util.Try(runExperimentWithPipeline(config, dataset, pipeline, timings))
         pipeline.close()
+        builtReranker.foreach(r => scala.util.Try(r.close()))
         result.toEither.left
           .map(e => org.llm4s.error.ProcessingError("benchmark", s"experiment ${config.name} threw: ${e.getMessage}"))
           .flatten

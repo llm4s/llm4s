@@ -110,6 +110,30 @@ class BenchmarkCorrectnessSpec extends AnyFlatSpec with Matchers {
     result.getTiming("generation").map(_.itemCount) shouldBe Some(2)
   }
 
+  it should "leave a caller's reranker open across experiments, for its owner to close (#3008)" in {
+
+    /** Refuses to rerank once closed, as a CohereReranker with a closed HTTP client would fail. */
+    final class ClosingReranker extends Reranker {
+      val calls  = new AtomicInteger(0)
+      val closes = new AtomicInteger(0)
+      override def rerank(request: RerankRequest): Result[RerankResponse] =
+        if (closes.get > 0) Left(org.llm4s.error.ValidationError("reranker", "closed"))
+        else {
+          calls.incrementAndGet()
+          Right(RerankResponse(request.documents.indices.map(i => RerankResult(i, 1.0 / (i + 1), ""))))
+        }
+      override def close(): Unit = closes.incrementAndGet()
+    }
+    val reranker = new ClosingReranker
+    val r        = runner(new RecordingEmbeddings, new JudgeLLM(() => Right("An answer.")), Some(reranker))
+    val configs  = Seq("first", "second").map(n => RAGExperimentConfig(n, useReranker = true, topK = 1, rerankTopK = 2))
+    configs.map(c => r.runExperiment(c, dataset).map(_.success)) shouldBe Seq(Right(true), Right(true))
+    reranker.calls.get shouldBe 2 * dataset.samples.size
+    reranker.closes.get shouldBe 0 // borrowed: the runner never closes it
+    reranker.close()
+    reranker.closes.get shouldBe 1
+  }
+
   it should "fail an experiment whose every answer failed, and count partial failures (#3017)" in {
     val failing = runner(new RecordingEmbeddings, new JudgeLLM(() => Right("")))
       .runExperiment(RAGExperimentConfig("blank"), dataset)
