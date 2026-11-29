@@ -3,7 +3,8 @@ package org.llm4s.speech.processing
 import org.llm4s.speech.{ AudioMeta, AudioInput }
 import org.llm4s.types.Result
 import org.llm4s.error.ProcessingError
-import java.nio.file.{ Files, Path }
+import org.llm4s.speech.io.AudioDecoding
+import java.nio.file.Path
 import java.io.InputStream
 
 /**
@@ -35,58 +36,29 @@ trait AudioConsumer[-A] {
 object AudioInputExtractors {
 
   /**
-   * Extract raw bytes and metadata from AudioInput
+   * Extract 16-bit PCM and its metadata from AudioInput, through the shared decoder (`AudioDecoding.decode`, #3143):
+   * a WAV file's or WAV bytes' header is parsed, never assumed or returned as audio; other bytes and streams are raw
+   * 16-bit PCM at their declared rate and channels. A file that is not WAV is a `Left`.
    */
   object BytesExtractor extends AudioProcessor[(Array[Byte], AudioMeta)] {
-    def process(input: AudioInput): Result[(Array[Byte], AudioMeta)] = input match {
-      case AudioInput.FileAudio(path) =>
-        scala.util
-          .Try {
-            val bytes = Files.readAllBytes(path)
-            val meta  = AudioMeta(sampleRate = 44100, numChannels = 2, bitDepth = 16)
-            (bytes, meta)
-          }
-          .toEither
-          .left
-          .map {
-            case ex: java.io.IOException =>
-              ProcessingError.audioValidation(s"Failed to read audio file: $path", Some(ex))
-            case ex: Exception => ProcessingError.audioValidation(s"Error processing audio file: $path", Some(ex))
-          }
-
-      case AudioInput.BytesAudio(bytes, sampleRate, numChannels) =>
-        val meta = AudioMeta(sampleRate = sampleRate, numChannels = numChannels, bitDepth = 16)
-        Right((bytes, meta))
-
-      case AudioInput.StreamAudio(stream, sampleRate, numChannels) =>
-        scala.util
-          .Try {
-            val bytes = stream.readAllBytes()
-            val meta  = AudioMeta(sampleRate = sampleRate, numChannels = numChannels, bitDepth = 16)
-            (bytes, meta)
-          }
-          .toEither
-          .left
-          .map {
-            case ex: java.io.IOException => ProcessingError.audioValidation("Failed to read audio stream", Some(ex))
-            case ex: Exception           => ProcessingError.audioValidation("Error processing audio stream", Some(ex))
-          }
-    }
+    def process(input: AudioInput): Result[(Array[Byte], AudioMeta)] =
+      AudioDecoding.decode(input).map(pcm => (pcm.data, pcm.meta))
 
     def name: String = "bytes-extractor"
   }
 
   /**
-   * Extract metadata only from AudioInput
+   * Extract metadata only from AudioInput: read from a WAV file's or WAV bytes' header, else the declared rate and
+   * channels at 16 bits. A stream is not read, so its declared format is reported.
    */
   object MetadataExtractor extends AudioProcessor[AudioMeta] {
     def process(input: AudioInput): Result[AudioMeta] = input match {
-      case AudioInput.FileAudio(_) =>
-        // In a real implementation, this would parse file headers
-        Right(AudioMeta(sampleRate = 44100, numChannels = 2, bitDepth = 16))
-
-      case AudioInput.BytesAudio(_, sampleRate, numChannels) =>
-        Right(AudioMeta(sampleRate = sampleRate, numChannels = numChannels, bitDepth = 16))
+      case AudioInput.FileAudio(_) => AudioDecoding.decode(input).map(_.meta)
+      case AudioInput.BytesAudio(bytes, sampleRate, numChannels) =>
+        AudioDecoding.parseWav(bytes) match {
+          case Some(parsed) => parsed.map(_.meta)
+          case None         => Right(AudioMeta(sampleRate = sampleRate, numChannels = numChannels, bitDepth = 16))
+        }
       case AudioInput.StreamAudio(_, sampleRate, numChannels) =>
         Right(AudioMeta(sampleRate = sampleRate, numChannels = numChannels, bitDepth = 16))
     }

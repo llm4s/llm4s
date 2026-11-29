@@ -1,7 +1,7 @@
 package org.llm4s.speech.tts.provider
 
 import org.llm4s.http.Llm4sHttpClient
-import org.llm4s.speech.{ AudioFormat, AudioMeta, CloudSpeechSupport, GeneratedAudio }
+import org.llm4s.speech.{ AudioFormat, AudioMeta, CloudSpeechSupport, GeneratedAudio, OptionChecks }
 import org.llm4s.speech.config.TTSConfig
 import org.llm4s.speech.tts.{ TTSError, TTSOptions, TextToSpeech }
 import org.llm4s.types.Result
@@ -29,12 +29,15 @@ final class ElevenLabsTTSClient(config: TTSConfig, httpClient: Llm4sHttpClient =
 
   override def synthesize(text: String, options: TTSOptions): Result[GeneratedAudio] =
     for {
+      // `speed` and `language_code` are sent; there is no pitch or volume (#3146).
+      _     <- OptionChecks.tts(options, name, language = true, speakingRate = true, pitch = false, volume = false)
+      _     <- ElevenLabsTTSClient.requireSpeed(options.speakingRate)
       input <- CloudSpeechSupport.requireText(text)
       voiceId = URLEncoder.encode(options.voice.getOrElse(config.voice), StandardCharsets.UTF_8).replace("+", "%20")
       response <- httpClient.postRaw(
         s"${config.baseUrl}/v1/text-to-speech/$voiceId?output_format=${ElevenLabsTTSClient.outputFormat(options.outputFormat)}",
         Map("xi-api-key" -> config.apiKey.reveal, "Content-Type" -> "application/json"),
-        ujson.write(ujson.Obj("text" -> input, "model_id" -> config.model)),
+        ujson.write(ElevenLabsTTSClient.body(input, config.model, options)),
         60.seconds
       )
       audio <- CloudSpeechSupport.rawBody(name, response, config.apiKey)
@@ -43,6 +46,30 @@ final class ElevenLabsTTSClient(config: TTSConfig, httpClient: Llm4sHttpClient =
 }
 
 object ElevenLabsTTSClient {
+
+  /** ElevenLabs documents `voice_settings.speed` from 0.7 to 1.2. */
+  private[tts] val MinSpeed: Double = 0.7
+  private[tts] val MaxSpeed: Double = 1.2
+
+  private[tts] def requireSpeed(rate: Option[Double]): Result[Unit] =
+    rate match {
+      case Some(r) if !(r >= MinSpeed && r <= MaxSpeed) =>
+        Left(
+          org.llm4s.error.ValidationError(
+            "speakingRate",
+            s"must be between $MinSpeed and $MaxSpeed for ElevenLabs, got $r"
+          )
+        )
+      case _ => Right(())
+    }
+
+  /** The request body: the text, the model and, when set, `voice_settings.speed` and `language_code`. */
+  private[tts] def body(text: String, model: String, options: TTSOptions): ujson.Obj = {
+    val json = ujson.Obj("text" -> text, "model_id" -> model)
+    options.speakingRate.foreach(rate => json("voice_settings") = ujson.Obj("speed" -> rate))
+    options.language.foreach(l => json("language_code") = CloudSpeechSupport.primaryLanguage(l))
+    json
+  }
 
   /** ElevenLabs' `pcm_24000` output: 24 kHz, 16-bit, mono. */
   val PcmMeta: AudioMeta = AudioMeta(sampleRate = 24000, numChannels = 1, bitDepth = 16)

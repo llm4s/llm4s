@@ -2,9 +2,9 @@ package org.llm4s.speech.stt.provider
 
 import org.llm4s.error.ValidationError
 import org.llm4s.http.{ Llm4sHttpClient, MultipartPart }
-import org.llm4s.speech.{ AudioInput, CloudSpeechSupport }
+import org.llm4s.speech.{ AudioInput, CloudSpeechSupport, OptionChecks }
 import org.llm4s.speech.config.STTConfig
-import org.llm4s.speech.io.WavFileGenerator
+import org.llm4s.speech.io.{ AudioDecoding, WavFileGenerator }
 import org.llm4s.speech.stt.{ STTError, STTOptions, SpeechToText, Transcription, WordTimestamp }
 import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
@@ -35,17 +35,28 @@ final class OpenAISTTClient(config: STTConfig, httpClient: Llm4sHttpClient = Llm
     List("audio/wav", "audio/mpeg", "audio/mp4", "audio/m4a", "audio/ogg", "audio/webm", "audio/flac")
 
   override def transcribe(input: AudioInput, options: STTOptions): Result[Transcription] =
-    OpenAISTTClient.requireTimestampModel(config.model, options).flatMap(_ => transcribeChecked(input, options))
+    // OpenAI returns no confidence, so a threshold could not be applied (#3146).
+    OptionChecks
+      .stt(options, name, timestamps = true, prompt = true, confidence = false)
+      .flatMap(_ => OpenAISTTClient.requireTimestampModel(config.model, options))
+      .flatMap(_ => transcribeChecked(input, options))
 
   private def transcribeChecked(input: AudioInput, options: STTOptions): Result[Transcription] =
     input match {
-      case AudioInput.FileAudio(path) => upload(path, options)
+      case AudioInput.FileAudio(path) =>
+        if (!Files.isRegularFile(path)) Left(ValidationError("audio", s"$path is not a readable file"))
+        else
+          Try(Files.size(path)).toResult.flatMap(OpenAISTTClient.requireUploadSize).flatMap(_ => upload(path, options))
       case other =>
-        CloudSpeechSupport.readAudio(other).flatMap { bytes =>
-          WavFileGenerator.managedTempWavFile("llm4s-openai-stt-").use { tmp =>
-            Try(Files.write(tmp, bytes)).toResult.flatMap(_ => upload(tmp, options))
+        // Raw PCM (what the TTS clients return) gets a WAV header; a WAV is rewritten as one (#3143).
+        AudioDecoding
+          .uploadBytes(other)
+          .flatMap(b => OpenAISTTClient.requireUploadSize(b.length.toLong).map(_ => b))
+          .flatMap { bytes =>
+            WavFileGenerator.managedTempWavFile("llm4s-openai-stt-").use { tmp =>
+              Try(Files.write(tmp, bytes)).toResult.flatMap(_ => upload(tmp, options))
+            }
           }
-        }
     }
 
   private def upload(path: Path, options: STTOptions): Result[Transcription] = {
@@ -78,6 +89,20 @@ final class OpenAISTTClient(config: STTConfig, httpClient: Llm4sHttpClient = Llm
 }
 
 object OpenAISTTClient {
+
+  /** OpenAI's documented upload limit for `/v1/audio/transcriptions`: 25 MB. */
+  private[provider] val MaxUploadBytes: Long = 25L * 1024 * 1024
+
+  /** The upload when it is within [[MaxUploadBytes]], else a `ValidationError` before anything is sent (#3143). */
+  private[provider] def requireUploadSize(bytes: Long): Result[Unit] =
+    if (bytes <= MaxUploadBytes) Right(())
+    else
+      Left(
+        ValidationError(
+          "audio",
+          s"is $bytes bytes, over OpenAI's ${MaxUploadBytes / (1024 * 1024)} MB transcription upload limit; split it"
+        )
+      )
 
   /** OpenAI: "the `timestamp_granularities[]` parameter is only supported for `whisper-1`". */
   private[provider] val TimestampModel = "whisper-1"

@@ -80,12 +80,13 @@ class STTProviderFeatureWiringSpec extends AnyFlatSpec with Matchers {
     )
 
     transcription.text shouldBe "hello world"
-    transcription.language shouldBe Some("en-US")
+    // Vosk's model decides the language: the requested one is not used, so it is not reported (#3146).
+    transcription.language shouldBe None
     transcription.timestamps.map(_.word) shouldBe List("hello", "world")
     transcription.confidence shouldBe Some(0.7)
   }
 
-  it should "fall back to segment text when filtering removes all words" in {
+  it should "leave no text when filtering removes all words, rather than fall back to everything (#3146)" in {
     val segments = Seq(
       VoskSpeechToText.ParsedSegment(
         "segment text",
@@ -93,14 +94,12 @@ class STTProviderFeatureWiringSpec extends AnyFlatSpec with Matchers {
       )
     )
 
-    val transcription = VoskSpeechToText.buildTranscription(
-      segments,
-      STTOptions(enableTimestamps = false, confidenceThreshold = 0.5)
-    )
-
-    transcription.text shouldBe "segment text"
-    transcription.timestamps shouldBe Nil
-    transcription.confidence shouldBe Some(0.2)
+    // An empty transcription is refused, so the engine reports the run as failed.
+    scala.util
+      .Try(
+        VoskSpeechToText.buildTranscription(segments, STTOptions(enableTimestamps = false, confidenceThreshold = 0.5))
+      )
+      .isFailure shouldBe true
   }
 
   it should "decide when Vosk should request word metadata" in {
@@ -172,9 +171,9 @@ class STTProviderFeatureWiringSpec extends AnyFlatSpec with Matchers {
       STTOptions(enableTimestamps = true, confidenceThreshold = 0.5)
     )
 
-    parsed.text shouldBe "segment text"
-    parsed.timestamps.map(_.word) shouldBe List("drop")
-    parsed.confidence shouldBe Some(0.2)
+    // No word passes: nothing is left, not every word (#3146).
+    parsed.text shouldBe ""
+    parsed.timestamps shouldBe empty
   }
 
   it should "fall back to plain text output when stdout is not json" in {
@@ -239,10 +238,9 @@ class STTProviderFeatureWiringSpec extends AnyFlatSpec with Matchers {
         outputDir.toString,
         "--verbose",
         "False",
-        "--language",
-        "en",
-        "--initial_prompt",
-        "hello",
+        // `--flag=value`, so a value starting with `-` is never read as an option (#3145).
+        "--language=en",
+        "--initial_prompt=hello",
         "--word_timestamps",
         "True"
       )

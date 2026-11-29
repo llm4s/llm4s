@@ -29,6 +29,7 @@ object FakeWhisper {
       |      String a = args[i];
       |      if (a.startsWith("--fake-mode=")) mode = a.substring(12);
       |      else if (a.startsWith("--fake-record=")) record = a.substring(14);
+      |      else if (a.startsWith("--") && a.contains("=")) flags.put(a.substring(0, a.indexOf('=')), a.substring(a.indexOf('=') + 1));
       |      else if (a.startsWith("--") && i + 1 < args.length) { flags.put(a, args[i + 1]); i++; }
       |      else if (input == null) input = a;
       |    }

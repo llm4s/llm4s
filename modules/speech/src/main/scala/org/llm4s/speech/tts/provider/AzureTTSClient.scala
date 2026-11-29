@@ -84,13 +84,24 @@ object AzureTTSClient {
       case _ => Right(())
     }
 
-  private[tts] def ssml(text: String, voice: String, options: TTSOptions): String = {
+  private[speech] def ssml(text: String, voice: String, options: TTSOptions): String = {
     val lang = options.language.getOrElse(localeOf(voice))
-    val body = options.speakingRate match {
-      case Some(rate) => s"<prosody rate='$rate'>${escapeXml(text)}</prosody>"
-      case None       => escapeXml(text)
-    }
+    // Rate, pitch (in semitones) and volume (dB, as a relative percentage) all go into SSML `prosody` (#3146).
+    val attributes = List(
+      options.speakingRate.map(rate => s"rate='$rate'"),
+      options.pitchSemitones.map(p => s"pitch='${signed(p)}st'"),
+      options.volumeGainDb.map(db => s"volume='${signed((math.pow(10, db / 20) - 1) * 100)}%'")
+    ).flatten
+    val body =
+      if (attributes.isEmpty) escapeXml(text)
+      else s"<prosody ${attributes.mkString(" ")}>${escapeXml(text)}</prosody>"
     s"<speak version='1.0' xml:lang='${escapeXml(lang)}'><voice name='${escapeXml(voice)}'>$body</voice></speak>"
+  }
+
+  /** `v` with an explicit sign and at most two decimals, as SSML's relative values are written: `+2`, `-3.5`. */
+  private def signed(v: Double): String = {
+    val rounded = BigDecimal(v).setScale(2, BigDecimal.RoundingMode.HALF_UP).bigDecimal.stripTrailingZeros.toPlainString
+    if (v >= 0) s"+$rounded" else rounded
   }
 
   /** `en-US-JennyNeural` is `en-US`; anything without a locale prefix defaults to `en-US`. */

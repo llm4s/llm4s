@@ -197,15 +197,16 @@ object WordTimestamp {
       errors += "Word must not be empty"
     }
 
-    if (startSec < 0) {
+    // Written so that NaN fails each check, rather than passing all of them (#3146).
+    if (!(startSec >= 0)) {
       errors += s"Start time must be >= 0, got $startSec"
     }
 
-    if (endSec < startSec) {
+    if (!(endSec >= startSec)) {
       errors += s"End time ($endSec) must be >= start time ($startSec)"
     }
 
-    if (confidence.isDefined && (confidence.get < 0.0 || confidence.get > 1.0)) {
+    if (confidence.exists(c => !(c >= 0.0 && c <= 1.0))) {
       errors += s"Confidence must be in [0.0, 1.0], got ${confidence.get}"
     }
 

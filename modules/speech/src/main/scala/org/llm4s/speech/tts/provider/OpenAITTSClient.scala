@@ -2,7 +2,7 @@ package org.llm4s.speech.tts.provider
 
 import org.llm4s.error.ValidationError
 import org.llm4s.http.Llm4sHttpClient
-import org.llm4s.speech.{ AudioFormat, AudioMeta, CloudSpeechSupport, GeneratedAudio }
+import org.llm4s.speech.{ AudioFormat, AudioMeta, CloudSpeechSupport, GeneratedAudio, OptionChecks }
 import org.llm4s.speech.config.TTSConfig
 import org.llm4s.speech.tts.{ TTSError, TTSOptions, TextToSpeech }
 import org.llm4s.types.Result
@@ -33,7 +33,9 @@ final class OpenAITTSClient(config: TTSConfig, httpClient: Llm4sHttpClient = Llm
 
   override def synthesize(text: String, options: TTSOptions): Result[GeneratedAudio] =
     for {
-      _     <- CloudSpeechSupport.requireApiKey("OpenAI TTS", config.apiKey)
+      _ <- CloudSpeechSupport.requireApiKey("OpenAI TTS", config.apiKey)
+      // The speech endpoint has `speed` only: no language, pitch or volume (#3146).
+      _     <- OptionChecks.tts(options, name, language = false, speakingRate = true, pitch = false, volume = false)
       input <- CloudSpeechSupport.requireText(text).flatMap(OpenAITTSClient.requireWithinLimit)
       _     <- OpenAITTSClient.requireSpeed(options.speakingRate)
       payload = ujson.Obj(
