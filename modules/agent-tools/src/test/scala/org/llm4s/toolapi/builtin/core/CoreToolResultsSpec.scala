@@ -103,4 +103,11 @@ class CoreToolResultsSpec extends AnyFlatSpec with Matchers with EitherValues {
     dateTime("timezone" -> "utc").value.timezone shouldBe "UTC"
     dateTime("timezone" -> "Nowhere/Atlantis").isLeft shouldBe true
   }
+
+  it should "give rfc3339 in UTC when the offset has seconds, which RFC 3339 cannot write" in {
+    val result = dateTime("timezone" -> "+01:00:30").value
+    result.rfc3339 shouldBe "2026-11-26T09:00:00.25Z"
+    result.iso8601 should include("+01:00:30")
+    OffsetDateTime.parse(result.rfc3339).toInstant shouldBe Instant1
+  }
 }

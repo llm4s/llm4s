@@ -16,7 +16,8 @@ import scala.util.Try
  * @param timestamp the instant in milliseconds since the Unix epoch (see `epochSeconds` for seconds)
  * @param iso8601 the time with its offset and, in brackets, its zone (`2026-11-26T10:00:00+01:00[Europe/Berlin]`),
  *                as `DateTimeFormatter.ISO_ZONED_DATE_TIME` writes it; an RFC 3339 parser refuses the bracket
- * @param rfc3339 the time with its offset only (`2026-11-26T10:00:00+01:00`), which RFC 3339 parsers read (#3065)
+ * @param rfc3339 the time with its offset only (`2026-11-26T10:00:00+01:00`), which RFC 3339 parsers read (#3065);
+ *                in UTC (`Z`) when the zone's offset has seconds, which RFC 3339 cannot write
  * @param epochSeconds the instant in whole seconds since the Unix epoch, a Unix timestamp (#3065)
  */
 case class DateTimeResult(
@@ -188,7 +189,9 @@ object DateTimeTool {
         second = now.getSecond,
         dayOfWeek = now.getDayOfWeek.toString
       ),
-      rfc3339 = now.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+      // RFC 3339 allows only `Z` or `±HH:MM`: an offset with seconds (`+01:00:30`) is given as the same instant in UTC
+      rfc3339 = (if (now.getOffset.getTotalSeconds % 60 == 0) now else now.withZoneSameInstant(ZoneOffset.UTC))
+        .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
       epochSeconds = now.toInstant.getEpochSecond
     )
   }
