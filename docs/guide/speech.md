@@ -165,10 +165,12 @@ string, and built through `SpeechProviderSelector`:
 | `ELEVENLABS_API_KEY` | ElevenLabs TTS (optional `ELEVENLABS_MODEL_ID`, default `eleven_multilingual_v2`) |
 | `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION` | Azure TTS and STT |
 
-Only the selected provider's credentials are needed. The same keys exist as HOCON under
-`llm4s.speech.*` (see this module's `reference.conf`); `OPENAI_SPEECH_BASE_URL`,
-`ELEVENLABS_BASE_URL`, `AZURE_SPEECH_TTS_BASE_URL` and `AZURE_SPEECH_STT_BASE_URL` override the
-endpoints.
+Only the selected provider's credentials are needed. The keys are the vendor's shared ones,
+`llm4s.credentials.openai`, `.elevenlabs` and `.azure-speech` (`apiKey` or `apiKeyFile`), which every
+client of the vendor uses; a block under `llm4s.speech.*` may set its own `apiKey` or `apiKeyFile`,
+which wins (see this module's `reference.conf`). The other settings are HOCON under
+`llm4s.speech.*`; `OPENAI_SPEECH_BASE_URL`, `ELEVENLABS_BASE_URL`, `AZURE_SPEECH_TTS_BASE_URL` and
+`AZURE_SPEECH_STT_BASE_URL` override the endpoints.
 
 ```scala
 import org.llm4s.speech.SpeechProviderSelector
