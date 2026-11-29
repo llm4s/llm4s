@@ -34,7 +34,7 @@ final class OpenAITTSClient(config: TTSConfig, httpClient: Llm4sHttpClient = Llm
   override def synthesize(text: String, options: TTSOptions): Result[GeneratedAudio] =
     for {
       apiKey <- config.currentApiKey()
-      _ <- CloudSpeechSupport.requireApiKey("OpenAI TTS", apiKey)
+      _      <- CloudSpeechSupport.requireApiKey("OpenAI TTS", apiKey)
       // The speech endpoint has `speed` only: no language, pitch or volume (#3146).
       _     <- OptionChecks.tts(options, name, language = false, speakingRate = true, pitch = false, volume = false)
       input <- CloudSpeechSupport.requireText(text).flatMap(OpenAITTSClient.requireWithinLimit)

@@ -201,10 +201,7 @@ object ApiKeyProvider:
                 case Some(reason) => Left(failure(reason))
                 case None =>
                   warnIfShared()
-                  Right(ApiKey(key))
-
-              warnIfShared()
-              Right(rotating.key(key))
+                  Right(rotating.key(key))
           }
 
     /**

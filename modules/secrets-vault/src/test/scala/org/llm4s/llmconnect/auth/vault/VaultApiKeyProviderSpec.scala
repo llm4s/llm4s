@@ -482,6 +482,14 @@ class VaultApiKeyProviderSpec extends AnyFlatSpec with Matchers with BeforeAndAf
 
     val blank = provider(VaultSettings(address, () => Right(Secret.token("  ")), "token-fn", "apiKey"))
     blank.current().left.toOption.get.message should include("token is blank")
+    // Each token a function supplies goes through the shared key check, as a fixed token does (#3115).
+    val control =
+      provider(VaultSettings(address, () => Right(Secret.token("hvs.a\u0001b-token-x")), "token-fn", "apiKey"))
+    control.current().left.toOption.get.message should include("token holds a control character")
+    val bom =
+      provider(VaultSettings(address, () => Right(Secret.token("\uFEFFhvs.bom-token-0001")), "token-fn", "apiKey"))
+    key(bom) shouldBe "sk-token-fn-key"
+    lastHeaders.get("X-Vault-Token") shouldBe Some("hvs.bom-token-0001")
     val thrown = provider(
       VaultSettings(address, () => throw new IllegalStateException(s"leaked $VaultToken"), "token-fn", "apiKey")
     )
