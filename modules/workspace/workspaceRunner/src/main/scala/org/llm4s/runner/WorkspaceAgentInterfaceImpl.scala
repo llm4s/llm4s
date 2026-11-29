@@ -137,11 +137,11 @@ class WorkspaceAgentInterfaceImpl(
    * a walk does not follow its starting link, while every other operation (a listing, a read) does. Each entry is
    * named beneath `dir` as written, so its path is the one the caller asked about, and [[withinPolicy]] judges it.
    */
-  private def walkFrom(dir: Path, depth: Int, skip: Path => Boolean): java.util.stream.Stream[Path] = {
+  private def walkFrom(dir: Path, depth: Int, skip: Path => Boolean)(visit: Path => Unit): Unit = {
     val start = if (Files.isSymbolicLink(dir)) Try(dir.toRealPath()).getOrElse(dir) else dir
     // walked with a visitor, not Files.walk (#3061): an excluded directory is never entered (its entries are not
-    // listed, checked or read), and a subdirectory that cannot be read is skipped rather than failing the call
-    val found                = new java.util.ArrayList[Path]()
+    // listed, checked or read), and a subdirectory that cannot be read is skipped rather than failing the call. Each
+    // entry goes to `visit` as it is found, never buffered, so a walk's memory does not grow with the tree
     def named(p: Path): Path = dir.resolve(start.relativize(p))
     Files.walkFileTree(
       start,
@@ -153,20 +153,24 @@ class WorkspaceAgentInterfaceImpl(
           attrs: java.nio.file.attribute.BasicFileAttributes
         ): java.nio.file.FileVisitResult =
           if (d != start && skip(named(d))) java.nio.file.FileVisitResult.SKIP_SUBTREE
-          else { found.add(named(d)): Unit; java.nio.file.FileVisitResult.CONTINUE }
+          else { visit(named(d)); java.nio.file.FileVisitResult.CONTINUE }
         override def visitFile(
           f: Path,
           attrs: java.nio.file.attribute.BasicFileAttributes
         ): java.nio.file.FileVisitResult = {
-          if (!skip(named(f))) found.add(named(f)): Unit
+          if (!skip(named(f))) visit(named(f))
           java.nio.file.FileVisitResult.CONTINUE
         }
         override def visitFileFailed(f: Path, e: java.io.IOException): java.nio.file.FileVisitResult =
           java.nio.file.FileVisitResult.CONTINUE
       }
     ): Unit
-    found.stream()
   }
+
+  /** Each entry of `dir` - beneath it to `depth` when `recursive`, else directly in it - to `visit`, unbuffered. */
+  private def eachEntry(dir: Path, recursive: Boolean, depth: Int, skip: Path => Boolean)(visit: Path => Unit): Unit =
+    if (recursive) walkFrom(dir, depth, skip)(p => if (p != dir) visit(p))
+    else Using.resource(Files.list(dir))(_.iterator().asScala.foreach(visit))
 
   /** Whether an entry a walk produced passes the path policy, before anything follows it. */
   private def withinPolicy(entry: Path): Boolean =
@@ -369,28 +373,23 @@ class WorkspaceAgentInterfaceImpl(
     }
 
     val skipExcluded = (p: Path) => isExcluded(rootPath.relativize(p).toString, patterns)
-    val stream =
-      if (isRecursive) walkFrom(resolvedPath, depth, skipExcluded).filter(_ != resolvedPath)
-      else Files.list(resolvedPath)
-    Using(stream) { s =>
-      // Use lazy evaluation: filter and limit on the iterator before materializing to a list
-      // This prevents loading the entire directory tree into memory for large repos
-      val filteredFiles = s
-        .iterator()
-        .asScala
-        .filter(withinPolicy) // before anything follows a link it lists
-        // the workspace's files and directories (and links to nothing, which a delete removes); a FIFO, socket or
-        // device is no file any operation reads or writes, so a listing never offers it as one
-        .filter(p => Files.isDirectory(p) || Files.isRegularFile(p) || (Files.isSymbolicLink(p) && !Files.exists(p)))
-        .filterNot { p =>
-          val relativePath = rootPath.relativize(p).toString
-          isExcluded(relativePath, patterns)
-        }
-        // sorted before it is cut, so a truncated listing is the first entries by path, not an arbitrary subset
-        // (#3061)
-        .toList
-        .sortBy(p => rootPath.relativize(p).toString)
-        .take(defaultLimits.maxDirectoryEntries + 1)
+    Try {
+      // the first maxDirectoryEntries + 1 entries by path, kept as the entries stream past, so a truncated listing is
+      // the first entries in order, not an arbitrary subset (#3061), and memory is bounded by the limit, not the tree
+      val first = new WorkspaceAgentInterfaceImpl.FirstInOrder[Path](
+        defaultLimits.maxDirectoryEntries + 1,
+        p => rootPath.relativize(p).toString
+      )
+      eachEntry(resolvedPath, isRecursive, depth, skipExcluded) { p =>
+        if (
+          withinPolicy(p) && // before anything follows a link it lists
+          // the workspace's files and directories (and links to nothing, which a delete removes); a FIFO, socket or
+          // device is no file any operation reads or writes, so a listing never offers it as one
+          (Files.isDirectory(p) || Files.isRegularFile(p) || (Files.isSymbolicLink(p) && !Files.exists(p))) &&
+          !isExcluded(rootPath.relativize(p).toString, patterns)
+        ) first.offer(p)
+      }
+      val filteredFiles = first.sorted
 
       val isTruncated = filteredFiles.size > defaultLimits.maxDirectoryEntries
       val files = filteredFiles.take(defaultLimits.maxDirectoryEntries).map { p =>
@@ -1372,21 +1371,16 @@ class WorkspaceAgentInterfaceImpl(
       }
 
       if (Files.isDirectory(resolvedPath)) {
-        val stream =
-          if (isRecursive)
-            walkFrom(resolvedPath, Int.MaxValue, p => isExcluded(rootPath.relativize(p).toString, patterns))
-          else Files.list(resolvedPath)
-        Using.resource(stream) { s =>
-          s.iterator()
-            .asScala
-            .filter(withinPolicy) // before anything follows a link it lists
-            .filter(p => Files.isRegularFile(p))
-            .filterNot { p =>
-              val relativePath = rootPath.relativize(p).toString
-              isExcluded(relativePath, patterns)
-            }
-            .toList
+        val found = ListBuffer.empty[Path]
+        eachEntry(resolvedPath, isRecursive, Int.MaxValue, p => isExcluded(rootPath.relativize(p).toString, patterns)) {
+          p =>
+            if (
+              withinPolicy(p) && // before anything follows a link it lists
+              Files.isRegularFile(p) &&
+              !isExcluded(rootPath.relativize(p).toString, patterns)
+            ) found += p
         }
+        found.toList
       } else {
         // a path named outright is held to the same rule as a walked one: a FIFO or socket is refused, never opened
         refuseSpecial(path, resolvedPath)
@@ -2100,16 +2094,50 @@ private[runner] object WorkspaceAgentInterfaceImpl {
     }
   }
 
-  object ExcludeGlobs {
-    private val cache = new java.util.concurrent.ConcurrentHashMap[List[String], ExcludeGlobs]()
+  /**
+   * The first `n` items offered, in the order of `key`, kept in a heap of at most `n`: an item after them is dropped
+   * at once, so memory is bounded by `n` however many are offered. Keys are distinct (a listing's paths).
+   */
+  final class FirstInOrder[A](n: Int, key: A => String) {
+    private val heap = new java.util.PriorityQueue[(String, A)](
+      math.max(n, 1),
+      Ordering.by[(String, A), String](_._1).reverse
+    )
 
-    def of(patterns: List[String]): ExcludeGlobs = cache.computeIfAbsent(patterns, compile(_))
+    def offer(item: A): Unit =
+      if (n > 0) {
+        val k = key(item)
+        if (heap.size < n) heap.add(k -> item): Unit
+        else if (k < heap.peek._1) { heap.poll(); heap.add(k -> item): Unit }
+      }
+
+    /** What is kept, in order. */
+    def sorted: List[A] = heap.asScala.toList.sortBy(_._1).map(_._2)
+  }
+
+  object ExcludeGlobs {
+    private val CacheSize = 64
+
+    // a small LRU under one lock: compiled outside it, so no compile - nor an eviction - ever runs while a map's lock
+    // is held (a ConcurrentHashMap cleared from inside computeIfAbsent could deadlock two concurrent misses)
+    private val cache = new java.util.LinkedHashMap[List[String], ExcludeGlobs](16, 0.75f, true) {
+      override def removeEldestEntry(eldest: java.util.Map.Entry[List[String], ExcludeGlobs]): Boolean =
+        size() > CacheSize
+    }
+
+    def of(patterns: List[String]): ExcludeGlobs =
+      cache.synchronized(Option(cache.get(patterns))).getOrElse {
+        val compiled = compile(patterns)
+        cache.synchronized(Option(cache.putIfAbsent(patterns, compiled)).getOrElse(compiled))
+      }
+
+    /** How many compiled pattern lists the cache holds: at most 64. */
+    private[runner] def cached: Int = cache.synchronized(cache.size())
 
     /** Refuses a pattern that is not a glob, before anything is walked. */
     def validated(patterns: List[String]): Unit = { val _ = of(patterns) }
 
     private def compile(patterns: List[String]): ExcludeGlobs = {
-      if (cache.size > 64) cache.clear()
       val normalised        = patterns.map(_.replace('\\', '/').stripSuffix("/")).filter(_.nonEmpty)
       val (bare, withSlash) = normalised.partition(p => !p.contains('/'))
       val prefixed = withSlash

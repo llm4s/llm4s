@@ -62,4 +62,40 @@ class ExcludeGlobsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll 
     found should not contain ""
     (the[WorkspaceAgentException] thrownBy ws.exploreFiles(".", maxDepth = Some(-1))).code shouldBe "INVALID_ARGUMENT"
   }
+
+  "ExcludeGlobs.of" should "compile past its cache bound from many threads at once, never deadlocking" in {
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(16)
+    val all = (1 to 2000).map { i =>
+      pool.submit(() => WorkspaceAgentInterfaceImpl.ExcludeGlobs.of(List(s"dir-${i % 400}", s"*.ext${i % 7}")))
+    }
+    pool.shutdown()
+    pool.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+    all.zipWithIndex.foreach((f, n) => f.get().excludes(s"dir-${(n + 1) % 400}") shouldBe true)
+    WorkspaceAgentInterfaceImpl.ExcludeGlobs.cached should be <= 64
+  }
+
+  "FirstInOrder" should "keep the first n items in key order however they are offered, and no more" in {
+    val keep  = new WorkspaceAgentInterfaceImpl.FirstInOrder[String](5, identity)
+    val items = scala.util.Random(7).shuffle((1 to 1000).map(i => f"f$i%04d").toList)
+    items.foreach(keep.offer)
+    keep.sorted shouldBe List("f0001", "f0002", "f0003", "f0004", "f0005")
+    val none = new WorkspaceAgentInterfaceImpl.FirstInOrder[String](0, identity)
+    items.foreach(none.offer)
+    none.sorted shouldBe Nil
+  }
+
+  "exploreFiles" should "list the first entries by path of a directory larger than its limit, marked truncated" in {
+    val big = root.resolve("big")
+    Files.createDirectories(big)
+    // made in reverse, so the directory's own order is no help
+    (1200 to 1 by -1).foreach(i => Files.writeString(big.resolve(f"f$i%04d.txt"), "x"))
+    val ws       = new WorkspaceAgentInterfaceImpl(root.toString, System.getProperty("os.name").startsWith("Windows"))
+    val listing  = ws.exploreFiles("big", recursive = Some(false))
+    val expected = (1 to 500).map(i => f"f$i%04d.txt").toList
+    listing.files.map(f => Path.of(f.path).getFileName.toString) shouldBe expected
+    listing.isTruncated shouldBe true
+    val walked = ws.exploreFiles("big", recursive = Some(true))
+    walked.files.map(f => Path.of(f.path).getFileName.toString) shouldBe expected
+    walked.isTruncated shouldBe true
+  }
 }
