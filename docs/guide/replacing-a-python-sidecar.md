@@ -6,7 +6,7 @@ search_title: "Replace a Python LLM sidecar with LLM4S in Scala"
 parent: Coming from Another Library
 nav_order: 605
 grand_parent: User Guide
-cites_open_issues: [695, 1442]
+cites_open_issues: [695]
 cites_closed_issues: [2284]
 ---
 
@@ -341,4 +341,3 @@ Some sidecars exist only to run a model locally. Before keeping one, check wheth
 - **gRPC bridges** to an existing Python service: MCP over stdio needs no service and no generated stubs, so this page
   does not cover them.
 - **Python in the JVM process** (Jep, GraalPy) could remove the subprocess; it is not supported today.
-- **A user guide for the MCP client and server** is [#1442](https://github.com/llm4s/llm4s/issues/1442).
