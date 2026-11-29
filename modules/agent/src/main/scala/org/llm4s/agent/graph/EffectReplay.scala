@@ -487,6 +487,13 @@ object ReplayGuard:
    * Performs an effect nothing can check. A completed effect replays its stored outcome; one that began
    * and recorded no outcome may have run, so its replay is [[GraphError.EffectReplayRefused]] - unless
    * `idempotent` (the tool's `ToolHints.idempotent`), when it runs again.
+   *
+   * A stop of the run (a cancel or a timeout, #3253) is looked for before the intent is written and again before the
+   * effect runs (#3323). One seen first leaves no record, and `recover` runs the effect. One seen second - it landed
+   * between the intent write and the effect - leaves the effect unrun and its intent begun; `recover` cannot tell that
+   * from a stop during the effect, which may have run, so it treats both alike: refused, for the model (and through
+   * it the user) to decide on, or run again when idempotent. A stop during the effect itself is not looked for: an
+   * effect that returns has its outcome recorded, and one an interrupt makes throw leaves its intent begun, as above.
    */
   def unverifiable[A: ReadWriter](
     context: RunContext,
