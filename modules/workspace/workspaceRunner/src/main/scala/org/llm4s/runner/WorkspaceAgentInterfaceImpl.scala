@@ -79,7 +79,12 @@ class WorkspaceAgentInterfaceImpl(
   private[runner] def deleteScratch(): Unit =
     if (scratchParentMade) scratchParent.foreach(CommandScratch(_).delete())
 
-  private val home: Path             = Paths.get(System.getProperty("user.home")).toAbsolutePath
+  private val home: Path = Paths.get(System.getProperty("user.home")).toAbsolutePath
+  // the runner's own directories, which no operator grant may reach (#3064): its JVM's temporary directory and the
+  // base the commands' scratch is made in
+  private lazy val runnerPrivate: List[Path] =
+    (Option(System.getProperty("java.io.tmpdir")).map(Paths.get(_)).toList :+ Confiner.ScratchBase)
+      .flatMap(p => Try(p.toRealPath()).toOption)
   private val javaHome: Option[Path] = Option(System.getProperty("java.home")).map(Paths.get(_))
 
   private val config        = sandboxConfig.getOrElse(WorkspaceSandboxConfig.Permissive)
@@ -188,7 +193,12 @@ class WorkspaceAgentInterfaceImpl(
    */
   // each start, inside the registry's locked start step, first re-checks where the command runs
   private[runner] val processes =
-    new ProcessRegistry(gateWait, b => { checkWorkingDirectory(b); startProcess(b) }, killWait)
+    new ProcessRegistry(
+      gateWait,
+      b => { checkWorkingDirectory(b); startProcess(b) },
+      killWait,
+      config.maxConcurrentCommands
+    )
 
   /** The owner of the processes the direct [[executeCommand]] starts. */
   private val DirectOwner = new Object
@@ -1762,8 +1772,11 @@ class WorkspaceAgentInterfaceImpl(
     // the runner's token never reaches a command: with it, a command could drive the runner over loopback (#3046)
     builder.environment().remove(RunnerHandshake.TokenEnvVar): Unit
     // only the variables a program needs to run are inherited (#3064): a secret passed to the runner's container
-    // (`docker run -e`) never reaches a command, whatever program the allowlist adds
-    builder.environment().keySet().removeIf(name => !WorkspaceAgentInterfaceImpl.inheritsVariable(name)): Unit
+    // (`docker run -e`) never reaches a command, whatever program the allowlist adds. An operator's
+    // `inheritedVariables` add to the list; validation keeps loader variables and the runner's own out of it
+    builder.environment().keySet().removeIf { name =>
+      !WorkspaceAgentInterfaceImpl.inheritsVariable(name) && !config.inheritedVariables.contains(name)
+    }: Unit
     env.foreach { case (k, v) => builder.environment().put(k, v) }
     // The program may start another by name (`#!/usr/bin/env x`, sbt starting java), searching PATH from the
     // workspace: give it only the PATH entries the runner itself would search (#1792). No entry left: the system
@@ -1805,6 +1818,7 @@ class WorkspaceAgentInterfaceImpl(
         Files.createDirectories(s.tmp)
         val confinedRoot = effective(rootPath) // real: every link resolved, as the grants must be
         val rules = CommandConfinement.systemRules(home, javaHome, confinedRoot, c.sharedTmp) ++
+          CommandConfinement.readExecRules(config.readExecPaths, confinedRoot, runnerPrivate) ++
           CommandConfinement.workspaceRules(config, confinedRoot) :+
           CommandConfinement.Rule(CommandConfinement.Grant.ReadWrite, s.tmp.toRealPath())
         builder.command(
@@ -2057,7 +2071,10 @@ class WorkspaceAgentInterfaceImpl(
       commandId = "local",
       root = rootPath.toString,
       defaultExclusions = defaultExclusions,
-      limits = defaultLimits.copy(maxFileSize = maxFileSize)
+      limits = defaultLimits.copy(maxFileSize = maxFileSize),
+      // what ContainerisedWorkspace checks when it starts (#3063)
+      protocolVersion = WorkspaceProtocol.Version,
+      runnerVersion = WorkspaceAgentInterfaceImpl.RunnerVersion
     )
 }
 
@@ -2310,6 +2327,10 @@ private[runner] object WorkspaceAgentInterfaceImpl {
     val upper = name.toUpperCase(java.util.Locale.ROOT)
     InheritedVariables.contains(upper) || upper.startsWith("LC_")
   }
+
+  /** This runner's llm4s version, from its jar's manifest; `None` when run from classes. */
+  val RunnerVersion: Option[String] =
+    Option(classOf[WorkspaceAgentInterfaceImpl].getPackage).flatMap(p => Option(p.getImplementationVersion))
 
   /** The longest a command runs, whatever its request asks: the bound `defaultCommandTimeout` has (#3062). */
   val MaxCommandTimeout: FiniteDuration = scala.concurrent.duration.Duration(1, TimeUnit.HOURS)

@@ -33,6 +33,19 @@ import scala.concurrent.duration.*
  *                             operator's explicit opt-in, as for a workspace that must run `java`. Naming one makes the
  *                             allowlist no bound on what commands run; confinement (paths, network) still applies.
  *                             Empty by default; never read from `WORKSPACE_EXTRA_COMMANDS`.
+ * @param readExecPaths        Absolute directories outside the workspace that a confined command may also read and
+ *                             execute from, besides the system ones (`/usr`, `/opt`, ...): a toolchain under `/nix` or
+ *                             `/snap`, which a `PATH` entry resolves but Landlock would refuse (exit 126) (#3064).
+ *                             Never `/`, nor a path holding `..`; a grant over the workspace, or over the runner's own
+ *                             temporary directories, is dropped by the runner. Read and execute only: nothing there
+ *                             becomes writable
+ * @param inheritedVariables   Names of the runner's environment variables a command also inherits, besides the fixed
+ *                             list (`PATH`, `HOME`, the locale, ...) (#3064): `SBT_OPTS`, `COURSIER_CACHE`.
+ *                             `ContainerisedWorkspace` passes each into the container (`docker run -e NAME`) from its
+ *                             own process's environment. Never a `LD_` or `DYLD_` loader variable, nor an `LLM4S_`
+ *                             one (the runner's own, its token among them)
+ * @param maxConcurrentCommands The most commands that run at once (#3064); one more waits at the command gate, then is
+ *                             refused `WORKSPACE_BUSY`. `None`, the default, is no cap
  */
 final case class WorkspaceSandboxConfig(
   limits: WorkspaceLimits = WorkspaceSandboxConfig.DefaultLimits,
@@ -44,7 +57,10 @@ final case class WorkspaceSandboxConfig(
   allowedPaths: List[String] = Nil,
   networkAllowed: Boolean = false,
   allowedCommands: Set[String] = WorkspaceSandboxConfig.ReadOnlyCommands,
-  trustedLaunchers: Set[String] = Set.empty
+  trustedLaunchers: Set[String] = Set.empty,
+  readExecPaths: List[String] = Nil,
+  inheritedVariables: Set[String] = Set.empty,
+  maxConcurrentCommands: Option[Int] = None
 ) {
 
   /**
@@ -563,6 +579,32 @@ object WorkspaceSandboxConfig {
           .flatMap(_ => bareNames(config.trustedLaunchers))
           .map(_ => ())
       }
+      _ <- config.readExecPaths
+        .collectFirst {
+          case p if !p.startsWith("/")             => s"readExecPaths: '$p' is not an absolute path"
+          case p if p.split('/').exists(_ == "..") => s"readExecPaths: '$p' holds '..'"
+          case p if p.split('/').forall(_.isEmpty) => "readExecPaths: '/' would grant every file"
+          case p if p.exists(_.isControl)          => s"readExecPaths: '$p' holds a control character"
+        }
+        .toLeft(())
+      _ <- config.inheritedVariables.toSeq.sorted
+        .collectFirst {
+          case n if !VariableName.matches(n) => s"inheritedVariables: '$n' is not a variable name"
+          case n if ForbiddenVariablePrefixes.exists(n.toUpperCase(java.util.Locale.ROOT).startsWith) =>
+            s"inheritedVariables: '$n' cannot be passed to commands (a loader variable, or one of the runner's own)"
+        }
+        .toLeft(())
+      _ <- check(config.maxConcurrentCommands.forall(_ > 0), "maxConcurrentCommands must be positive")
     } yield ()
   }
+
+  /** What makes an environment variable's name in [[WorkspaceSandboxConfig.inheritedVariables]]. */
+  private val VariableName = "[A-Za-z_][A-Za-z0-9_]*".r
+
+  /**
+   * Variables never inherited, whatever `inheritedVariables` says: the dynamic loader's (which would load code into
+   * every program a command starts) and the runner's own (`LLM4S_RUNNER_TOKEN`, with which a command could drive the
+   * runner).
+   */
+  private val ForbiddenVariablePrefixes: Seq[String] = Seq("LD_", "DYLD_", "LLM4S_")
 }

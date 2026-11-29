@@ -26,8 +26,8 @@ class CodegenTypesSpec extends AnyFlatSpec with Matchers {
     WorkspaceSettings.DefaultImage should startWith("ghcr.io/llm4s/workspace-runner:")
   }
 
-  it should "have default port" in {
-    WorkspaceSettings.DefaultPort shouldBe 8080
+  it should "let Docker choose the port by default (#3063)" in {
+    WorkspaceSettings.DefaultPort shouldBe 0
   }
 
   it should "support equality" in {

@@ -25,7 +25,7 @@ import scala.util.{ Success, Try }
 class ContainerisedWorkspaceLifecycleSpec extends AnyFlatSpec with Matchers {
 
   /** Records every docker call; `run` answers `runResult`, `rm -f` answers `rmResult`, and `stop` succeeds. */
-  final private class FakeDocker(runResult: Try[(Int, String, String)], rmResult: Try[(Int, String, String)])
+  private class FakeDocker(runResult: Try[(Int, String, String)], rmResult: Try[(Int, String, String)])
       extends ContainerisedWorkspace.DockerCli {
     val calls = new ConcurrentLinkedQueue[(Seq[String], Map[String, String])]()
     def run(args: Seq[String], environment: Map[String, String]): Try[(Int, String, String)] = {
@@ -55,6 +55,13 @@ class ContainerisedWorkspaceLifecycleSpec extends AnyFlatSpec with Matchers {
     val started = new CountDownLatch(1)
     val current = new AtomicReference[WebSocket]()
     val writes  = new AtomicInteger(0)
+    // the protocol version GetWorkspaceInfo answers with; and whether a command is answered with JSON this client
+    // cannot parse (a newer runner's response)
+    val protocol = new AtomicInteger(WorkspaceProtocol.Version)
+    val garble   = new AtomicBoolean(false)
+    val cancels  = new ConcurrentLinkedQueue[String]()
+    // counted down when an execute command arrives: the runner has it, and holds it until it is cancelled
+    val executing = new CountDownLatch(1)
     setReuseAddr(true)
 
     override def onWebsocketHandshakeReceivedAsServer(
@@ -90,9 +97,26 @@ class ContainerisedWorkspaceLifecycleSpec extends AnyFlatSpec with Matchers {
           // the connection drops with the write in flight: whether it committed is unknown to the client
           writes.incrementAndGet()
           conn.close(CloseFrame.GOING_AWAY, "dropped")
+        case CommandMessage(cmd: GetWorkspaceInfoCommand) if garble.get() =>
+          conn.send(
+            s"""{"$$type":"org.llm4s.shared.ResponseMessage","response":{"$$type":"NewResponse","commandId":"${cmd.commandId}"}}"""
+          )
         case CommandMessage(cmd: GetWorkspaceInfoCommand) =>
-          val info = GetWorkspaceInfoResponse(cmd.commandId, "/workspace", Nil, WorkspaceLimits(1L, 1, 1, 1L))
+          val info = GetWorkspaceInfoResponse(
+            cmd.commandId,
+            "/workspace",
+            Nil,
+            WorkspaceLimits(1L, 1, 1, 1L),
+            protocolVersion = protocol.get(),
+            runnerVersion = Some("9.9.9")
+          )
           conn.send(write[WebSocketMessage](ResponseMessage(info)))
+        case CommandMessage(_: ExecuteCommandCommand) =>
+          executing.countDown()
+        case CancelCommandMessage(id) =>
+          // what the runner does: the command is killed, and its response is exit 143
+          cancels.add(id)
+          conn.send(write[WebSocketMessage](ResponseMessage(ExecuteCommandResponse(id, "", "", 143, false, 0.millis))))
         case _ => ()
       }
 
@@ -154,6 +178,11 @@ class ContainerisedWorkspaceLifecycleSpec extends AnyFlatSpec with Matchers {
       token.length should be >= RunnerHandshake.MinTokenLength
       fake.commands.flatten.exists(_.contains(token)) shouldBe false
       runner.origins.get() shouldBe 0
+      ws.getWorkspaceInfo().root shouldBe "/workspace"
+      // a second start is refused, and leaves the running container alone
+      ws.start().isLeft shouldBe true
+      fake.commands.count(_.take(2) == Seq("docker", "run")) shouldBe 1
+      fake.commands.exists(_.take(2) == Seq("docker", "rm")) shouldBe false
       ws.getWorkspaceInfo().root shouldBe "/workspace"
       // read only after a reply on the connection (#3171): the server queues its handshake response before it calls
       // onOpen, so the client can be open before `opened` counts it; a message is handled on the connection's own
@@ -243,6 +272,151 @@ class ContainerisedWorkspaceLifecycleSpec extends AnyFlatSpec with Matchers {
       intercept[WorkspaceAgentException](ws.writeFile("f.txt", "x")).code shouldBe "CONNECTION_CLOSED"
       runner.writes.get() shouldBe 1
       ws.getWorkspaceInfo().root shouldBe "/workspace"
+    } finally {
+      ws.close()
+      runner.stop(1000)
+    }
+  }
+
+  "start()" should "say why docker run failed, with its exit code and standard error (#3063)" in {
+    val fake = new FakeDocker(Success((125, "", "Unable to find image 'img:latest' locally")), Success((0, "", "")))
+    val ws   = new TestWorkspace(freePort(), fake, tempDir())
+    val err  = ws.start().fold(identity, _ => fail("started"))
+    err.message should include("exit 125")
+    err.message should include("Unable to find image")
+    fake.commands.last shouldBe Seq("docker", "rm", "-f", ws.containerName)
+  }
+
+  it should "refuse a config Docker or the runner would refuse, before running docker at all" in {
+    val fake = new FakeDocker(Success((0, "id", "")), Success((0, "", "")))
+    val ws = new ContainerisedWorkspace(
+      tempDir(),
+      "img",
+      freePort(),
+      options = ContainerOptions().withPidsLimit(0)
+    ) {
+      override private[workspace] def docker: ContainerisedWorkspace.DockerCli = fake
+    }
+    ws.start().fold(identity, _ => fail("started")).message should include("pidsLimit")
+    fake.commands.exists(_.take(2) == Seq("docker", "run")) shouldBe false
+  }
+
+  it should "refuse a runner of another protocol version, naming both, and remove its container (#3063)" in {
+    val port   = freePort()
+    val fake   = new FakeDocker(Success((0, "id", "")), Success((0, "", "")))
+    val runner = new FakeRunner(port, () => fake.token)
+    runner.protocol.set(0) // a runner from before the version
+    runner.startAndWait()
+    val ws = new TestWorkspace(port, fake, tempDir())
+    try {
+      val err = ws.start().fold(identity, _ => fail("started"))
+      err shouldBe a[org.llm4s.error.ConfigurationError]
+      err.message should include("protocol 0")
+      err.message should include(s"protocol ${WorkspaceProtocol.Version}")
+      err.message should include("llm4s 9.9.9")
+      fake.commands.last shouldBe Seq("docker", "rm", "-f", ws.containerName)
+      intercept[WorkspaceAgentException](ws.getWorkspaceInfo()).code shouldBe "WORKSPACE_NOT_RUNNING"
+    } finally runner.stop(1000)
+  }
+
+  it should "fail a command at once, not at its timeout, when the runner's response cannot be read (#3063)" in {
+    val port   = freePort()
+    val fake   = new FakeDocker(Success((0, "id", "")), Success((0, "", "")))
+    val runner = new FakeRunner(port, () => fake.token)
+    runner.startAndWait()
+    val ws = new TestWorkspace(port, fake, tempDir())
+    try {
+      ws.start() shouldBe Right(())
+      runner.garble.set(true)
+      val began = System.nanoTime()
+      intercept[WorkspaceAgentException](ws.getWorkspaceInfo()).code shouldBe "PARSE_ERROR"
+      (System.nanoTime() - began).nanos should be < 5.seconds
+    } finally {
+      ws.close()
+      runner.stop(1000)
+    }
+  }
+
+  it should "read back the port Docker chose when hostPort is 0 (#3063)" in {
+    val port = freePort()
+    val fake = new FakeDocker(Success((0, "id", "")), Success((0, "", ""))) {
+      override def run(args: Seq[String], environment: Map[String, String]): Try[(Int, String, String)] =
+        if (args.take(2) == Seq("docker", "port")) {
+          calls.add(args -> environment); Success((0, s"127.0.0.1:$port\n", ""))
+        } else super.run(args, environment)
+    }
+    val runner = new FakeRunner(port, () => fake.token)
+    runner.startAndWait()
+    val ws = new TestWorkspace(0, fake, tempDir())
+    try {
+      ws.port shouldBe None
+      ws.start() shouldBe Right(())
+      ws.port shouldBe Some(port)
+      fake.commands should contain(Seq("docker", "port", ws.containerName, "8080/tcp"))
+      fake.commands.collectFirst { case a if a(1) == "run" => a }.get.sliding(2).toSeq should contain(
+        Seq("-p", "127.0.0.1::8080")
+      )
+    } finally {
+      ws.close()
+      runner.stop(1000)
+    }
+  }
+
+  it should "give up after the startup timeout, saying so, and stop early when the container has exited (#3063)" in {
+    val port = freePort() // nothing listens
+    val fake = new FakeDocker(Success((0, "id", "")), Success((0, "", "")))
+    val ws = new ContainerisedWorkspace(
+      tempDir(),
+      "img",
+      port,
+      options = ContainerOptions().withStartupTimeout(1.second)
+    ) {
+      override private[workspace] def docker: ContainerisedWorkspace.DockerCli = fake
+    }
+    val began = System.nanoTime()
+    val err   = ws.start().fold(identity, _ => fail("started"))
+    err.message should include("within 1 second")
+    (System.nanoTime() - began).nanos should be < 10.seconds
+
+    val exited = new FakeDocker(Success((0, "id", "")), Success((0, "", ""))) {
+      override def run(args: Seq[String], environment: Map[String, String]): Try[(Int, String, String)] =
+        args.take(2) match {
+          case Seq("docker", "inspect") => Success((1, "", "Error: No such object: x"))
+          case Seq("docker", "logs")    => Success((0, "", "llm4s-entrypoint: refused"))
+          case _                        => super.run(args, environment)
+        }
+    }
+    val gone = new ContainerisedWorkspace(tempDir(), "img", port) {
+      override private[workspace] def docker: ContainerisedWorkspace.DockerCli = exited
+    }
+    val began2 = System.nanoTime()
+    val why    = gone.start().fold(identity, _ => fail("started"))
+    why.message should include("exited while starting")
+    why.message should include("llm4s-entrypoint: refused")
+    (System.nanoTime() - began2).nanos should be < 15.seconds
+  }
+
+  "cancelCommand" should "cancel a running command by its id, which then returns the runner's answer (#3063)" in {
+    val port   = freePort()
+    val fake   = new FakeDocker(Success((0, "id", "")), Success((0, "", "")))
+    val runner = new FakeRunner(port, () => fake.token)
+    runner.startAndWait()
+    val ws = new TestWorkspace(port, fake, tempDir())
+    try {
+      ws.start() shouldBe Right(())
+      ws.cancelCommand("nothing-running") shouldBe false
+      val result = new AtomicReference[Option[ExecuteCommandResponse]](None)
+      val t = new Thread(() =>
+        result.set(Some(ws.executeCommandWithStreaming("sleep 600", timeout = Some(10.minutes), commandId = "c-1")))
+      )
+      t.setDaemon(true)
+      t.start()
+      // once the runner holds the command (not a poll: cancelCommand is no condition to retry, it sends a cancel)
+      withClue("the runner received the command")(runner.executing.await(10, TimeUnit.SECONDS) shouldBe true)
+      ws.cancelCommand("c-1") shouldBe true
+      t.join(10000)
+      result.get().map(_.exitCode) shouldBe Some(143)
+      runner.cancels.asScala.toSeq should contain("c-1")
     } finally {
       ws.close()
       runner.stop(1000)

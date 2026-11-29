@@ -11,6 +11,40 @@ import upickle.default._
  */
 class WorkspaceAgentProtocolSpec extends AnyFlatSpec with Matchers {
 
+  // ============ The protocol version (#3063) ============
+
+  "GetWorkspaceInfoResponse" should "read a runner's answer from before the protocol version as version 0" in {
+    // an llm4s 1.0 runner's JSON, which has neither key
+    val old =
+      """{"$type":"org.llm4s.shared.GetWorkspaceInfoResponse","commandId":"i","root":"/workspace",""" +
+        """"defaultExclusions":[],"limits":{"maxFileSize":1,"maxDirectoryEntries":1,"maxSearchResults":1,""" +
+        """"maxOutputSize":1}}"""
+    val info = read[WorkspaceAgentResponse](old).asInstanceOf[GetWorkspaceInfoResponse]
+    info.protocolVersion shouldBe 0
+    info.runnerVersion shouldBe None
+  }
+
+  it should "carry the version and the runner's llm4s version both ways" in {
+    val info =
+      GetWorkspaceInfoResponse("i", "/w", Nil, WorkspaceLimits(1L, 1, 1, 1L), WorkspaceProtocol.Version, Some("1.1.0"))
+    val json = write[WorkspaceAgentResponse](info)
+    json should include(s""""protocolVersion":${WorkspaceProtocol.Version}""")
+    read[WorkspaceAgentResponse](json) shouldBe info
+  }
+
+  "WorkspaceProtocol.commandIdOf" should "find the command id of a message this side cannot parse" in {
+    WorkspaceProtocol.commandIdOf(
+      """{"$type":"org.llm4s.shared.CommandMessage","command":{"$type":"NewCommand","commandId":"c-1"}}"""
+    ) shouldBe Some("c-1")
+    WorkspaceProtocol.commandIdOf("""{"$type":"x.ResponseMessage","response":{"commandId":"r-1","new":1}}""") shouldBe
+      Some("r-1")
+    WorkspaceProtocol.commandIdOf("""{"$type":"x.NewCancel","commandId":"k-1"}""") shouldBe Some("k-1")
+    WorkspaceProtocol.commandIdOf("""{"command":{"commandId":""}}""") shouldBe None
+    WorkspaceProtocol.commandIdOf("""{"command":{"commandId":3}}""") shouldBe None
+    WorkspaceProtocol.commandIdOf("not json") shouldBe None
+    WorkspaceProtocol.commandIdOf("[1,2]") shouldBe None
+  }
+
   // ============ FileMetadata ============
 
   "FileMetadata" should "serialize to JSON" in {
