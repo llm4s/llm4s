@@ -301,19 +301,20 @@ object ReadFileTool {
         .newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT)
         .onUnmappableCharacter(CodingErrorAction.REPORT)
-      val reader                     = new InputStreamReader(counted, decoder)
-      val buffer                     = new Array[Char](8192)
-      val content                    = scala.collection.mutable.ArrayBuffer.empty[String]
-      val current                    = new java.lang.StringBuilder
-      var linesDone                  = 0     // lines ended so far
-      var inLine                     = false
-      var afterCR                    = false
-      var stored                     = 0L
-      var cut                        = false // the character budget stopped the page inside a line
-      var tooLarge                   = false
-      var eof                        = false
-      var stop                       = false
-      def wanted(line: Int): Boolean = line >= startLine && maxLines.forall(m => line < startLine + m)
+      val reader    = new InputStreamReader(counted, decoder)
+      val buffer    = new Array[Char](8192)
+      val content   = scala.collection.mutable.ArrayBuffer.empty[String]
+      val current   = new java.lang.StringBuilder
+      var linesDone = 0     // lines ended so far
+      var inLine    = false
+      var afterCR   = false
+      var stored    = 0L
+      var cut       = false // the character budget stopped the page inside a line
+      var tooLarge  = false
+      var eof       = false
+      var stop      = false
+      // in Long: `startLine + max_lines` overflows an Int at max_lines = Int.MaxValue (#3056)
+      def wanted(line: Int): Boolean = line >= startLine && maxLines.forall(m => line.toLong < startLine.toLong + m)
       def pageFull: Boolean          = cut || maxLines.exists(m => content.size >= m)
       // A stored line costs its characters and one for its terminator, so a file of empty lines is bounded by the
       // same budget as any other: a line that would pass it is not stored, and the page is cut there.
@@ -366,7 +367,7 @@ object ReadFileTool {
         content += current.toString
       } else if (eof && inLine) endLine(terminated = false)
       val lines   = if (inLine && !eof) linesDone + 1 else linesDone
-      val pageEnd = startLine - 1 + content.size
+      val pageEnd = startLine.toLong - 1 + content.size
       Result(
         content = content.toSeq,
         lines = lines,

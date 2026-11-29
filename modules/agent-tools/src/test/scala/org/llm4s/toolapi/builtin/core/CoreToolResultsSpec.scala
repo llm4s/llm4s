@@ -52,6 +52,13 @@ class CoreToolResultsSpec extends AnyFlatSpec with Matchers with EitherValues {
     json("operation" -> "query", "json" -> """{"q\"k": 1}""", "path" -> """["q\"k"]""").value.formatted shouldBe "1"
   }
 
+  it should "read a very long quoted key without overflowing the stack" in {
+    val key = "k" * 100000
+    val doc = ujson.write(ujson.Obj(key -> "found"))
+    json("operation" -> "query", "json" -> doc, "path" -> s"""["$key"]""").value.formatted shouldBe "found"
+    json("operation" -> "query", "json" -> doc, "path" -> s"""["$key""").isLeft shouldBe true
+  }
+
   it should "read a leading $ as the document itself" in {
     val doc = """{"a": {"b": 2}, "$": 3}"""
     json("operation" -> "query", "json" -> doc, "path" -> "$.a.b").value.formatted shouldBe "2"

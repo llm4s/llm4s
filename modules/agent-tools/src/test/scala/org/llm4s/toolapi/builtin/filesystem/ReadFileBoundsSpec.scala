@@ -183,4 +183,11 @@ class ReadFileBoundsSpec extends AnyFlatSpec with Matchers with EitherValues wit
     page.content.exists(Character.isSurrogate) shouldBe true
     Character.isHighSurrogate(page.content.last) shouldBe false
   }
+
+  it should "read with max_lines = Int.MaxValue, whatever start_line (#3056)" in {
+    val file = Files.writeString(dir.resolve("small.txt"), lines(3))
+    read(config(), "path" -> file.toString, "max_lines" -> Int.MaxValue).value.content shouldBe lines(3)
+    read(config(), "path" -> file.toString, "start_line" -> 2, "max_lines" -> Int.MaxValue).value.content shouldBe
+      "line 2\nline 3"
+  }
 }

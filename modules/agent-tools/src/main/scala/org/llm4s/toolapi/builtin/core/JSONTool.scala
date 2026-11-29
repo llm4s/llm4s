@@ -208,10 +208,37 @@ object JSONTool {
   private case class ArrayIndex(index: Int) extends PathPart
   private case class ObjectKey(key: String) extends PathPart
 
-  private val ArrayPattern  = """(?s)^\[(\d+)\](.*)""".r
-  private val QuotedPattern = """(?s)^\.?\[(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')\](.*)""".r
-  private val KeyPattern    = """(?s)^\.?([^\.\[\]]+)(.*)""".r
-  private val EscapePattern = """\\(.)""".r
+  private val ArrayPattern = """(?s)^\[(\d+)\](.*)""".r
+  private val KeyPattern   = """(?s)^\.?([^\.\[\]]+)(.*)""".r
+
+  /** Where the quote of a `["key"]` or `['key']` segment (optionally after a `.`) is, or -1 when it is not one. */
+  private def quotedStart(text: String): Int = {
+    val at = if (text.startsWith(".")) 1 else 0
+    if (text.length > at + 1 && text.charAt(at) == '[' && (text.charAt(at + 1) == '"' || text.charAt(at + 1) == '\''))
+      at + 1
+    else -1
+  }
+
+  /**
+   * The key of the quoted segment whose quote is at `quote`, and the text after its `]` (#3065). Read one character at
+   * a time - a regex with a repeated alternation would use stack per character and overflow on a long key - with
+   * `\` escaping the next character.
+   */
+  private def quotedKey(text: String, quote: Int): Either[String, (String, String)] = {
+    val delimiter = text.charAt(quote)
+    val key       = new java.lang.StringBuilder
+    var i         = quote + 1
+    var closed    = -1
+    while (closed < 0 && i < text.length) {
+      val c = text.charAt(i)
+      if (c == '\\' && i + 1 < text.length) { key.append(text.charAt(i + 1)); i += 2 }
+      else if (c == delimiter) closed = i
+      else { key.append(c); i += 1 }
+    }
+    if (closed < 0 || closed + 1 >= text.length || text.charAt(closed + 1) != ']')
+      Left(s"Invalid path: unclosed quoted key in '${text.take(80)}' (write [\"key\"])")
+    else Right((key.toString, text.substring(closed + 2)))
+  }
 
   /**
    * Read the whole path, or say where it stops making sense.
@@ -230,14 +257,11 @@ object JSONTool {
               case Some(i) => loop(rest, acc :+ ArrayIndex(i))
               case None    => Left(s"Array index $idx is too large")
             }
-          case QuotedPattern(doubleQuoted, singleQuoted, rest) =>
-            val raw = Option(doubleQuoted).getOrElse(singleQuoted)
-            loop(
-              rest,
-              acc :+ ObjectKey(
-                EscapePattern.replaceAllIn(raw, m => scala.util.matching.Regex.quoteReplacement(m.group(1)))
-              )
-            )
+          case quoted if quotedStart(quoted) >= 0 =>
+            quotedKey(quoted, quotedStart(quoted)) match {
+              case Right((key, rest)) => loop(rest, acc :+ ObjectKey(key))
+              case Left(error)        => Left(error)
+            }
           case KeyPattern(key, rest) =>
             loop(rest, acc :+ ObjectKey(key))
           case _ =>
