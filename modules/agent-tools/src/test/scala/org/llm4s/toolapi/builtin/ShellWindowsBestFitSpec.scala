@@ -57,7 +57,11 @@ class ShellWindowsBestFitSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "refuse an argument holding a double quote, which the program would split into options (#3271)" in {
-    val config = ShellConfig.readOnly().copy(allowedCommands = ShellConfig.readOnly().allowedCommands :+ "sort")
+    // no path policy (readOnly() refuses /proc, /sys and /dev since #3059): the double-quote rule alone answers, and
+    // on a Windows host the path check would refuse the quote-holding text as no valid path
+    val config = ShellConfig
+      .readOnly()
+      .copy(allowedCommands = ShellConfig.readOnly().allowedCommands :+ "sort", pathPolicy = None)
     // one token to the checks, `sort "x" /O "C:\out.txt"` to sort.exe, which then writes the file
     val why = withClue("no path policy")(verdict(config, """sort 'x" /O "C:\out.txt'""").getOrElse(fail("not refused")))
     why should include("double quote")

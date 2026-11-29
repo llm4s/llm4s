@@ -8,6 +8,7 @@ import org.llm4s.rag.RAGConfig
 import org.llm4s.security.Secret
 import org.llm4s.toolapi.builtin.core.DateTimeResult
 import org.llm4s.toolapi.builtin.filesystem.{ FileConfig, ReadFileResult, WriteConfig }
+import org.llm4s.toolapi.builtin.http.HTTPResult
 import org.llm4s.types.ProviderModelTypes.ModelName
 
 // OpenAIConfig gained `api`, `reasoningSummary` and `keepReasoning`, ModelMetadata `supportedEndpoints`: a positional
@@ -52,6 +53,11 @@ object PositionalPatternsGainFieldsTest {
   // DateTimeResult gained `rfc3339` and `epochSeconds` (#3065)
   def zoneOf(result: DateTimeResult): String = result match {
     case DateTimeResult(_, zone, _, _, _, _, _) => zone
+  }
+
+  // HTTPResult gained `binary` (#3057)
+  def statusOf(result: HTTPResult): Int = result match {
+    case HTTPResult(_, _, status, _, _, _, _, _, _, _, _) => status
   }
 
   // ReadFileResult gained `nextOffset` (#3273)

@@ -1,4 +1,4 @@
-package org.llm4s.toolapi.builtin.shell
+package org.llm4s.util.process
 
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -88,5 +88,12 @@ class CommandTokenizerSpec extends AnyFlatSpec with Matchers {
     CommandTokenizer.tokenize("echo hi && rm /tmp/foo") shouldBe Right(
       Seq("echo", "hi", "&&", "rm", "/tmp/foo")
     )
+  }
+
+  "CommandTokenizer without backslash escapes" should "keep a Windows path's backslashes (#3065)" in {
+    CommandTokenizer.tokenize("""type C:\dir\f.txt""", backslashEscapes = false) shouldBe Right(
+      Seq("type", """C:\dir\f.txt""")
+    )
+    CommandTokenizer.tokenize("""echo "a\"b"""", backslashEscapes = false) shouldBe Right(Seq("echo", "a\"b"))
   }
 }
