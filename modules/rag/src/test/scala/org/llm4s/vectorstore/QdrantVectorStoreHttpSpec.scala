@@ -470,7 +470,8 @@ class QdrantVectorStoreHttpSpec extends AnyFlatSpec with Matchers with MockFacto
       case Right(scored) =>
         scored should have size 1
         scored.headOption match {
-          case Some(r) => r.score shouldBe 0.95
+          // Qdrant's cosine 0.95 is (1 + 0.95) / 2 on the shared scale (#3006)
+          case Some(r) => r.score shouldBe 0.975 +- 1e-9
           case None    => fail("Expected at least one result but got empty list")
         }
       case Left(err) => fail(s"Expected Right but got Left: ${err.formatted}")
@@ -752,15 +753,13 @@ class QdrantVectorStoreHttpSpec extends AnyFlatSpec with Matchers with MockFacto
     result.left.map(error => error.formatted should include("403"))
   }
 
-  it should "handle 404 Not Found error" in {
+  it should "treat a 404 as a collection already gone (#3004)" in {
     val mockClient = createMockClient()
     val store      = createStore(mockClient)
 
     (mockClient.onDelete _).when(collectionsUrl, *, *).returns(Right(httpResponse(404, "Collection not found")))
 
-    val result = store.clear()
-    result.isLeft shouldBe true
-    result.left.map(error => error.formatted should include("404"))
+    store.clear() shouldBe Right(())
   }
 
   it should "handle 500 Internal Server Error" in {

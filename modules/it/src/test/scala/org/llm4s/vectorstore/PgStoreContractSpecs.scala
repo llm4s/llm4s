@@ -63,10 +63,6 @@ class PgVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
   }
 
   override protected def knownFailures: Map[String, String] = Map(
-    "search scores are (1 + cos) / 2: identical 1, orthogonal 0.5, opposite 0" ->
-      "llm4s/llm4s#3006: pgvector scores are cos clamped at 0",
-    "a stored zero vector is refused or never fails a search" ->
-      "llm4s/llm4s#3006: a zero vector's cosine distance is NaN, and ScoredRecord throws",
     "list returns records in insertion order" -> "llm4s/llm4s#3025: list is newest first",
     "getBatch and deleteBatch take more ids than one statement's parameter limit" ->
       "llm4s/llm4s#3025: one IN (?, ...) past 65,535 bind parameters"

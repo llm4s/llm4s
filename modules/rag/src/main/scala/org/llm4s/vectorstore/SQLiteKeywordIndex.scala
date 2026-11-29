@@ -5,7 +5,7 @@ import org.llm4s.util.PrivateSqliteFile
 import org.llm4s.error.ProcessingError
 
 import java.sql.{ Connection, DriverManager, ResultSet }
-import scala.util.Try
+import scala.util.{ Try, Using }
 import upickle.default._
 
 /**
@@ -100,10 +100,11 @@ final class SQLiteKeywordIndex private (
     outcome.get
   }
 
-  override def index(doc: KeywordDocument): Result[Unit] =
+  override def index(doc: KeywordDocument): Result[Unit] = locked {
     indexBatch(Seq(doc))
+  }
 
-  override def indexBatch(docs: Seq[KeywordDocument]): Result[Unit] =
+  override def indexBatch(docs: Seq[KeywordDocument]): Result[Unit] = locked {
     if (docs.isEmpty) Right(())
     else
       withTransaction {
@@ -125,14 +126,16 @@ final class SQLiteKeywordIndex private (
         stmt.executeBatch()
         stmt.close()
       }
+  }
 
   override def search(
     query: String,
     topK: Int,
     filter: Option[MetadataFilter]
-  ): Result[Seq[KeywordSearchResult]] =
+  ): Result[Seq[KeywordSearchResult]] = locked {
     // bm25() returns negative values (more negative = more relevant), so it is negated
     runSearch(query, topK, filter, s"-bm25($ftsTableName) as score", includeHighlights = false, "Search failed")
+  }
 
   /**
    * Runs one FTS5 match: `query` made a safe match expression ([[SQLiteKeywordIndex.matchExpression]]), the filter
@@ -145,7 +148,7 @@ final class SQLiteKeywordIndex private (
     columns: String,
     includeHighlights: Boolean,
     failure: String
-  ): Result[Seq[KeywordSearchResult]] =
+  ): Result[Seq[KeywordSearchResult]] = locked {
     SQLiteKeywordIndex.matchExpression(query) match {
       case None => Right(Seq.empty)
       case Some(expression) =>
@@ -170,13 +173,14 @@ final class SQLiteKeywordIndex private (
           results
         }.toEither.left.map(e => ProcessingError("keyword-index", s"$failure: ${e.getMessage}"))
     }
+  }
 
   override def searchWithHighlights(
     query: String,
     topK: Int,
     snippetLength: Int,
     filter: Option[MetadataFilter]
-  ): Result[Seq[KeywordSearchResult]] =
+  ): Result[Seq[KeywordSearchResult]] = locked {
     runSearch(
       query,
       topK,
@@ -185,8 +189,9 @@ final class SQLiteKeywordIndex private (
       includeHighlights = true,
       "Search with highlights failed"
     )
+  }
 
-  override def get(id: String): Result[Option[KeywordDocument]] =
+  override def get(id: String): Result[Option[KeywordDocument]] = locked {
     Try {
       val sql  = s"SELECT id, content, metadata FROM $tableName WHERE id = ?"
       val stmt = connection.prepareStatement(sql)
@@ -207,27 +212,28 @@ final class SQLiteKeywordIndex private (
       stmt.close()
       result
     }.toEither.left.map(e => ProcessingError("keyword-index", s"Get failed: ${e.getMessage}"))
+  }
 
-  override def delete(id: String): Result[Unit] =
+  override def delete(id: String): Result[Unit] = locked {
     deleteBatch(Seq(id))
+  }
 
-  override def deleteBatch(ids: Seq[String]): Result[Unit] =
+  override def deleteBatch(ids: Seq[String]): Result[Unit] = locked {
     if (ids.isEmpty) Right(())
     else
       withTransaction {
-        val placeholders = ids.map(_ => "?").mkString(",")
-        val sql          = s"DELETE FROM $tableName WHERE id IN ($placeholders)"
-        val stmt         = connection.prepareStatement(sql)
-
-        ids.zipWithIndex.foreach { case (id, i) =>
-          stmt.setString(i + 1, id)
+        // in chunks below SQLite's bound-variable limit (#3007)
+        ids.grouped(SQLiteVectorStore.MaxIdsPerStatement).foreach { chunk =>
+          val placeholders = chunk.map(_ => "?").mkString(",")
+          Using.resource(connection.prepareStatement(s"DELETE FROM $tableName WHERE id IN ($placeholders)")) { stmt =>
+            chunk.zipWithIndex.foreach { case (id, i) => stmt.setString(i + 1, id) }
+            stmt.executeUpdate()
+          }
         }
-
-        stmt.executeUpdate()
-        stmt.close()
       }
+  }
 
-  override def deleteByPrefix(prefix: String): Result[Long] =
+  override def deleteByPrefix(prefix: String): Result[Long] = locked {
     Try {
       val stmt = connection.prepareStatement(s"DELETE FROM $tableName WHERE id GLOB ?")
       stmt.setString(1, SqlLikePattern.globPrefix(prefix))
@@ -235,8 +241,9 @@ final class SQLiteKeywordIndex private (
       stmt.close()
       deleted
     }.toEither.left.map(e => ProcessingError("keyword-index", s"Delete by prefix failed: ${e.getMessage}"))
+  }
 
-  override def count(): Result[Long] =
+  override def count(): Result[Long] = locked {
     Try {
       val stmt = connection.createStatement()
       val rs   = stmt.executeQuery(s"SELECT COUNT(*) FROM $tableName")
@@ -245,20 +252,23 @@ final class SQLiteKeywordIndex private (
       stmt.close()
       count
     }.toEither.left.map(e => ProcessingError("keyword-index", s"Count failed: ${e.getMessage}"))
+  }
 
-  override def clear(): Result[Unit] =
+  override def clear(): Result[Unit] = locked {
     withTransaction {
       val stmt = connection.createStatement()
       stmt.executeUpdate(s"DELETE FROM $tableName")
       stmt.close()
     }
+  }
 
-  override def close(): Unit =
+  override def close(): Unit = locked {
     if (!connection.isClosed) {
       connection.close()
     }
+  }
 
-  override def stats(): Result[KeywordIndexStats] =
+  override def stats(): Result[KeywordIndexStats] = locked {
     Try {
       val stmt = connection.createStatement()
 
@@ -285,20 +295,29 @@ final class SQLiteKeywordIndex private (
         avgDocumentLength = avgLength
       )
     }.toEither.left.map(e => ProcessingError("keyword-index", s"Stats failed: ${e.getMessage}"))
+  }
 
   // Helper methods
 
-  private def withTransaction[T](f: => T): Result[Unit] =
-    Try {
-      val autoCommit = connection.getAutoCommit
-      connection.setAutoCommit(false)
-      f
-      connection.commit()
-      connection.setAutoCommit(autoCommit)
-    }.toEither.left.map { e =>
-      connection.rollback()
-      ProcessingError("keyword-index", s"Transaction failed: ${e.getMessage}")
-    }
+  /**
+   * Runs `f` in one transaction on the index's one connection, with the lock held so no other operation joins it
+   * (#3007): commit and rollback inside the `Try`, and autocommit restored whatever happens, so a later write is never
+   * left uncommitted.
+   */
+  private def withTransaction[T](f: => T): Result[Unit] = connection.synchronized {
+    val outcome = Try(connection.setAutoCommit(false))
+      .flatMap(_ => Try(f))
+      .flatMap(_ => Try(connection.commit()))
+      .recoverWith { case failure =>
+        Try(connection.rollback())
+        scala.util.Failure(failure)
+      }
+    Try(connection.setAutoCommit(true))
+    outcome.toEither.left.map(e => ProcessingError("keyword-index", s"Transaction failed: ${e.getMessage}"))
+  }
+
+  /** Runs `block` alone on the index's one connection: operations from several threads never interleave (#3007). */
+  private def locked[A](block: => A): A = connection.synchronized(block)
 
   private def collectResults(rs: ResultSet, includeHighlights: Boolean): Seq[KeywordSearchResult] = {
     val builder = Seq.newBuilder[KeywordSearchResult]
@@ -430,7 +449,11 @@ object SQLiteKeywordIndex {
         Class.forName("org.sqlite.JDBC")
         PrivateSqliteFile.prepare(path, SQLiteVectorStore.JdbcPragmas)
         val connection = DriverManager.getConnection(s"jdbc:sqlite:$path")
-        new SQLiteKeywordIndex(connection, validatedTableName)
+        // a failed initialisation closes the connection: a leaked one keeps the file locked (#3007)
+        Try(new SQLiteKeywordIndex(connection, validatedTableName)).recoverWith { case failure =>
+          Try(connection.close())
+          scala.util.Failure(failure)
+        }.get
       }.toEither.left.map(e => ProcessingError("keyword-index", s"Failed to create index: ${e.getMessage}"))
     }
 
@@ -445,7 +468,11 @@ object SQLiteKeywordIndex {
       Try {
         Class.forName("org.sqlite.JDBC")
         val connection = DriverManager.getConnection("jdbc:sqlite::memory:")
-        new SQLiteKeywordIndex(connection, validatedTableName)
+        // a failed initialisation closes the connection: a leaked one keeps the file locked (#3007)
+        Try(new SQLiteKeywordIndex(connection, validatedTableName)).recoverWith { case failure =>
+          Try(connection.close())
+          scala.util.Failure(failure)
+        }.get
       }.toEither.left.map(e => ProcessingError("keyword-index", s"Failed to create in-memory index: ${e.getMessage}"))
     }
 

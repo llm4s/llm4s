@@ -37,8 +37,12 @@ final class QdrantVectorStore private (
   val baseUrl: String,
   val collectionName: String,
   private val apiKey: Option[Secret],
-  private val httpClient: Llm4sHttpClient
+  suppliedClient: Llm4sHttpClient
 ) extends VectorStore {
+
+  // the caller's client, or one this store builds and so closes (#3004)
+  private val httpClient: Llm4sHttpClient =
+    Llm4sHttpClient.resolve(suppliedClient, org.llm4s.http.HttpNetworkSettings.default)
 
   /** Whether this store sends an `api-key` header: lets the factory's tests check the key reached the store offline. */
   private[vectorstore] def hasApiKey: Boolean = apiKey.isDefined
@@ -162,8 +166,8 @@ final class QdrantVectorStore private (
           val content  = payload.get("content").flatMap(v => if (v.isNull) None else Some(v.str))
           val metadata = payloadToMetadata(payload)
 
-          // Qdrant cosine similarity is already 0-1 for normalized vectors
-          val normalizedScore = math.max(0.0, math.min(1.0, score))
+          // Qdrant's cosine score is in [-1, 1]: mapped to [0, 1] as every store maps it (#3006)
+          val normalizedScore = VectorScores.fromCosine(score)
 
           ScoredRecord(
             VectorRecord(id, vector, content, metadata),
@@ -194,7 +198,9 @@ final class QdrantVectorStore private (
           "with_vector"  -> true
         )
 
-        httpPost(s"$pointsUrl", body).map(response => response("result").arr.map(pointToRecord).toSeq)
+        // no collection yet (a new store, or after clear()) holds no records (#3004)
+        httpPostOptional(s"$pointsUrl", body)
+          .map(_.map(response => response("result").arr.map(pointToRecord).toSeq).getOrElse(Seq.empty))
       }.toEither.left
         .map(e => ProcessingError("qdrant-store", s"Failed to get batch: ${Redaction.scrubKnown(e.getMessage)}"))
         .flatMap(identity)
@@ -209,64 +215,79 @@ final class QdrantVectorStore private (
         val body = ujson.Obj(
           "points" -> ujson.Arr(ids.map(id => ujson.Str(pointId(id))): _*)
         )
-        httpPost(s"$pointsUrl/delete?wait=true", body).map(_ => ())
+        // no collection: nothing to delete (#3004)
+        httpPostOptional(s"$pointsUrl/delete?wait=true", body).map(_ => ())
       }.toEither.left
         .map(e => ProcessingError("qdrant-store", s"Failed to delete: ${Redaction.scrubKnown(e.getMessage)}"))
         .flatMap(identity)
 
   override def deleteByPrefix(prefix: String): Result[Long] =
-    // Qdrant doesn't support prefix-based deletion directly
-    // We need to scroll through all records and filter by ID prefix
-    Try {
-      var deleted                = 0L
-      var offset: Option[String] = None
-      var hasMore                = true
-
-      while (hasMore) {
-        // Payloads are needed here even though the vectors are not: the prefix belongs to the
-        // record ID, and the point ID is a UUID derived from it.
-        val body = ujson.Obj("limit" -> 100, "with_payload" -> true, "with_vector" -> false)
-        offset.foreach(o => body("offset") = o)
-
-        val result = httpPost(s"$pointsUrl/scroll", body)
-        result match {
-          case Right(response) =>
-            val points = response("result")("points").arr
-            if (points.isEmpty) {
-              hasMore = false
-            } else {
-              // Carry the ID as the JSON value Qdrant gave us: a point written by another
-              // tool may have an integer ID, and re-sending it as a string is not the same ID.
-              val matchingIds = points.flatMap { p =>
-                if (recordId(p).startsWith(prefix)) Some(p("id")) else None
-              }.toSeq
-
-              if (matchingIds.nonEmpty) {
-                val deleteBody = ujson.Obj("points" -> ujson.Arr(matchingIds: _*))
-                httpPost(s"$pointsUrl/delete?wait=true", deleteBody)
-                deleted += matchingIds.size
+    // Qdrant has no prefix match on a payload value without a text index: the points are scrolled, reading only the
+    // record id (the point id is a UUID derived from it), and each page's matches deleted. A failed scroll or delete
+    // fails the call; a missing collection holds nothing (#3004).
+    if (prefix.isEmpty) count(None).flatMap(n => clear().map(_ => n))
+    else
+      Try {
+        @annotation.tailrec
+        def loop(offset: Option[ujson.Value], deleted: Long): Result[Long] =
+          scrollPage(offset, 256, ujson.Arr(ujson.Str(QdrantVectorStore.IdKey)), withVector = false, None) match {
+            case Left(error)                 => Left(error)
+            case Right(None)                 => Right(deleted)
+            case Right(Some((points, next))) =>
+              // the id as the JSON value Qdrant gave: a point another tool wrote may have an integer id
+              val matching = points.filter(recordId(_).startsWith(prefix)).map(_("id"))
+              val removed =
+                if (matching.isEmpty) Right(())
+                else
+                  httpPostOptional(s"$pointsUrl/delete?wait=true", ujson.Obj("points" -> ujson.Arr(matching*))).map(_ =>
+                    ()
+                  )
+              removed match {
+                case Left(error) => Left(error)
+                case Right(_) =>
+                  next match {
+                    case None    => Right(deleted + matching.size)
+                    case Some(n) => loop(Some(n), deleted + matching.size)
+                  }
               }
+          }
+        loop(None, 0L)
+      }.toEither.left
+        .map(e => ProcessingError("qdrant-store", s"Failed to delete by prefix: ${Redaction.scrubKnown(e.getMessage)}"))
+        .flatMap(identity)
 
-              offset = response("result").obj.get("next_page_offset").map(_.str)
-              hasMore = offset.isDefined
-            }
-          case Left(_) =>
-            hasMore = false
-        }
-      }
-      deleted
-    }.toEither.left
-      .map(e => ProcessingError("qdrant-store", s"Failed to delete by prefix: ${Redaction.scrubKnown(e.getMessage)}"))
+  /**
+   * One scroll page from `offset` (a point id as Qdrant gave it, passed back unchanged): its points and the next
+   * page's offset, `None` on the last page (`next_page_offset` is `null`). `Right(None)` when the collection does
+   * not exist.
+   */
+  private def scrollPage(
+    offset: Option[ujson.Value],
+    limit: Int,
+    withPayload: ujson.Value,
+    withVector: Boolean,
+    filter: Option[MetadataFilter]
+  ): Result[Option[(Seq[ujson.Value], Option[ujson.Value])]] = {
+    val body = ujson.Obj("limit" -> limit, "with_payload" -> withPayload, "with_vector" -> withVector)
+    offset.foreach(o => body("offset") = o)
+    filter.foreach(f => body("filter") = filterToQdrant(f))
+    httpPostOptional(s"$pointsUrl/scroll", body).map(_.map { response =>
+      val result = response("result")
+      val next   = result.obj.get("next_page_offset").filterNot(_.isNull)
+      (result("points").arr.toSeq, next)
+    })
+  }
 
   override def deleteByFilter(filter: MetadataFilter): Result[Long] =
     Try {
-      // First count matching records
-      val countBefore = count(Some(filter)).getOrElse(0L)
-
-      val body = ujson.Obj(
-        "filter" -> filterToQdrant(filter)
-      )
-      httpPost(s"$pointsUrl/delete?wait=true", body).map(_ => countBefore)
+      // the count first: a failed count fails the call rather than reporting 0 deleted (#3004); a missing
+      // collection counts 0 and has nothing to delete
+      count(Some(filter)).flatMap { countBefore =>
+        if (countBefore == 0L) Right(0L)
+        else
+          httpPostOptional(s"$pointsUrl/delete?wait=true", ujson.Obj("filter" -> filterToQdrant(filter)))
+            .map(_ => countBefore)
+      }
     }.toEither.left
       .map(e => ProcessingError("qdrant-store", s"Failed to delete by filter: ${Redaction.scrubKnown(e.getMessage)}"))
       .flatMap(identity)
@@ -283,24 +304,38 @@ final class QdrantVectorStore private (
       .flatMap(identity)
 
   override def list(limit: Int, offset: Int, filter: Option[MetadataFilter]): Result[Seq[VectorRecord]] =
-    Try {
-      val body = ujson.Obj(
-        "limit"        -> limit,
-        "offset"       -> offset,
-        "with_payload" -> true,
-        "with_vector"  -> true
-      )
-      filter.foreach(f => body("filter") = filterToQdrant(f))
-
-      httpPostOptional(s"$pointsUrl/scroll", body)
-        .map(_.map(_("result")("points").arr.map(pointToRecord).toSeq).getOrElse(Seq.empty))
-    }.toEither.left
-      .map(e => ProcessingError("qdrant-store", s"Failed to list: ${Redaction.scrubKnown(e.getMessage)}"))
-      .flatMap(identity)
+    // Qdrant's scroll offset is a point id, not a row count: the pages are followed by `next_page_offset`, the first
+    // `offset` records skipped (#3004). Records come in point-id order.
+    if (limit <= 0) Right(Seq.empty)
+    else
+      Try {
+        val pageSize = math.min(math.max(limit, 64), 1024)
+        @annotation.tailrec
+        def loop(next: Option[ujson.Value], skip: Int, taken: Vector[VectorRecord]): Result[Seq[VectorRecord]] =
+          scrollPage(next, pageSize, ujson.True, withVector = true, filter) match {
+            case Left(error) => Left(error)
+            case Right(None) => Right(taken)
+            case Right(Some((points, following))) =>
+              val (skipped, rest) = (math.min(skip, points.size), points.drop(skip))
+              val collected       = taken ++ rest.take(limit - taken.size).map(pointToRecord)
+              if (collected.size >= limit || following.isEmpty) Right(collected)
+              else loop(following, skip - skipped, collected)
+          }
+        loop(None, math.max(0, offset), Vector.empty)
+      }.toEither.left
+        .map(e => ProcessingError("qdrant-store", s"Failed to list: ${Redaction.scrubKnown(e.getMessage)}"))
+        .flatMap(identity)
 
   override def clear(): Result[Unit] =
-    // Delete collection - it will be recreated on next upsert
-    httpDelete(collectionsUrl)
+    // Delete collection - it will be recreated on next upsert; one that does not exist is already clear
+    httpClient
+      .delete(collectionsUrl, headers = authHeaders)
+      .left
+      .map(e => ProcessingError("qdrant-store", s"HTTP DELETE failed: ${e.message}"))
+      .flatMap { response =>
+        if ((response.statusCode >= 200 && response.statusCode < 300) || response.statusCode == 404) Right(())
+        else Left(ProcessingError("qdrant-store", s"HTTP DELETE failed: ${response.statusCode}"))
+      }
 
   override def stats(): Result[VectorStoreStats] =
     Try {
@@ -325,9 +360,8 @@ final class QdrantVectorStore private (
       .map(e => ProcessingError("qdrant-store", s"Failed to get stats: ${Redaction.scrubKnown(e.getMessage)}"))
       .flatMap(identity)
 
-  override def close(): Unit = {
-    // No persistent connection to close for REST API
-  }
+  /** Closes the HTTP client when this store built it; a client the caller supplied stays the caller's (#3004). */
+  override def close(): Unit = Llm4sHttpClient.closeIfOwned(suppliedClient, httpClient)
 
   // ============================================================
   // HTTP Helpers
@@ -373,17 +407,6 @@ final class QdrantVectorStore private (
       .map(e => ProcessingError("qdrant-store", s"HTTP GET failed: ${e.message}"))
       .flatMap(handleResponse)
 
-  private def httpPost(url: String, body: ujson.Value): Result[ujson.Value] =
-    httpClient
-      .post(
-        url,
-        headers = authHeaders ++ Map("Content-Type" -> "application/json"),
-        body = ujson.write(body)
-      )
-      .left
-      .map(e => ProcessingError("qdrant-store", s"HTTP POST failed: ${e.message}"))
-      .flatMap(handleResponse)
-
   private def httpPut(url: String, body: ujson.Value): Result[Unit] =
     httpClient
       .put(
@@ -402,16 +425,6 @@ final class QdrantVectorStore private (
               s"HTTP PUT failed: ${response.statusCode} - ${Redaction.safeBody(response.body)}"
             )
           )
-      }
-
-  private def httpDelete(url: String): Result[Unit] =
-    httpClient
-      .delete(url, headers = authHeaders)
-      .left
-      .map(e => ProcessingError("qdrant-store", s"HTTP DELETE failed: ${e.message}"))
-      .flatMap { response =>
-        if (response.statusCode >= 200 && response.statusCode < 300) Right(())
-        else Left(ProcessingError("qdrant-store", s"HTTP DELETE failed: ${response.statusCode}"))
       }
 
   private def handleResponse(response: org.llm4s.http.HttpResponse): Result[ujson.Value] =
@@ -486,16 +499,9 @@ final class QdrantVectorStore private (
       )
 
     case MetadataFilter.HasKey(key) =>
-      ujson.Obj(
-        "must" -> ujson.Arr(
-          ujson.Obj(
-            "is_null" -> ujson.Obj(
-              "key"     -> s"meta_$key",
-              "is_null" -> false
-            )
-          )
-        )
-      )
+      // a key that is present: `is_empty` matches a missing, null or empty field, so its negation is presence; the
+      // `is_null` condition matched only an explicit null, so HasKey matched nothing (#3004)
+      ujson.Obj("must_not" -> ujson.Arr(ujson.Obj("is_empty" -> ujson.Obj("key" -> s"meta_$key"))))
 
     case MetadataFilter.In(key, values) =>
       ujson.Obj(
@@ -594,7 +600,7 @@ object QdrantVectorStore {
 
   /** Create a QdrantVectorStore from configuration with the default JDK HTTP client. */
   def apply(config: Config): Result[QdrantVectorStore] =
-    apply(config, Llm4sHttpClient.create())
+    apply(config, Llm4sHttpClient.FromConfig)
 
   /**
    * Create a QdrantVectorStore from base URL.
@@ -609,7 +615,7 @@ object QdrantVectorStore {
     baseUrl: String,
     collectionName: String = "vectors",
     apiKey: Option[Secret] = None,
-    httpClient: Llm4sHttpClient = Llm4sHttpClient.create()
+    httpClient: Llm4sHttpClient = Llm4sHttpClient.FromConfig
   ): Result[QdrantVectorStore] =
     Try {
       new QdrantVectorStore(baseUrl, collectionName, apiKey, httpClient)
@@ -628,7 +634,7 @@ object QdrantVectorStore {
    */
   def local(
     collectionName: String = "vectors",
-    httpClient: Llm4sHttpClient = Llm4sHttpClient.create()
+    httpClient: Llm4sHttpClient = Llm4sHttpClient.FromConfig
   ): Result[QdrantVectorStore] =
     apply(Config(collectionName = collectionName), httpClient)
 
@@ -645,7 +651,7 @@ object QdrantVectorStore {
     cloudUrl: String,
     apiKey: Secret,
     collectionName: String = "vectors",
-    httpClient: Llm4sHttpClient = Llm4sHttpClient.create()
+    httpClient: Llm4sHttpClient = Llm4sHttpClient.FromConfig
   ): Result[QdrantVectorStore] =
     apply(cloudUrl, collectionName, Some(apiKey), httpClient)
 }

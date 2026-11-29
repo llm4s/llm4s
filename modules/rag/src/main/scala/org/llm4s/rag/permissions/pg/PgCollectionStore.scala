@@ -23,6 +23,12 @@ final class PgCollectionStore(
   vectorTableName: String = "vectors"
 ) extends CollectionStore {
 
+  // the table name is interpolated into SQL: one that is no identifier is refused here, as in PgSchemaManager (#3015)
+  org.llm4s.util.SqlIdentifier
+    .validate(vectorTableName, "pg-collection-store")
+    .left
+    .foreach(error => throw new IllegalArgumentException(error.message))
+
   /**
    * Creates the collection, making its parent a non-leaf if it was a leaf, in one transaction (#2991).
    *
@@ -301,33 +307,36 @@ final class PgCollectionStore(
     .map(e => ProcessingError("pg-collection-update-metadata", Redaction.scrubKnown(e.getMessage)))
     .flatMap(identity)
 
-  override def delete(path: CollectionPath): Result[Unit] =
-    for {
-      // Check no children
-      children <- listChildren(path)
-      _ <-
-        if (children.nonEmpty) Left(ValidationError("collection", s"Collection has ${children.size} children"))
-        else Right(())
-      // Check no documents
-      docCount <- countDocuments(path)
-      _ <- if (docCount > 0) Left(ValidationError("collection", s"Collection has $docCount documents")) else Right(())
-      // Delete
-      _ <- doDelete(path)
-    } yield ()
-
-  private def doDelete(path: CollectionPath): Result[Unit] = Try {
-    withConnection { conn =>
-      Using.resource(
-        conn.prepareStatement(
-          "DELETE FROM llm4s_collections WHERE path = ?"
-        )
-      ) { stmt =>
-        stmt.setString(1, path.value)
-        stmt.executeUpdate()
-        ()
+  /**
+   * Deletes a collection with no children and no documents, in one transaction holding the collection's row lock:
+   * the checks and the delete see the same state, and an ingest into it that started meanwhile waits on the lock and
+   * then fails the foreign key, rather than writing chunks under a deleted collection (#3015).
+   */
+  override def delete(path: CollectionPath): Result[Unit] = Try {
+    withTransaction { conn =>
+      lockForUpdate(conn, path) match {
+        case None => Right(())
+        case Some(collection) =>
+          val children = Using.resource(
+            conn.prepareStatement("SELECT COUNT(*) FROM llm4s_collections WHERE parent_path = ?")
+          ) { stmt =>
+            stmt.setString(1, path.value)
+            Using.resource(stmt.executeQuery())(rs => if (rs.next()) rs.getLong(1) else 0L)
+          }
+          if (children > 0) Left(ValidationError("collection", s"Collection has $children children"))
+          else if (holdsChunks(conn, collection.id))
+            Left(ValidationError("collection", s"Collection ${path.value} has documents"))
+          else
+            Using.resource(conn.prepareStatement("DELETE FROM llm4s_collections WHERE id = ?")) { stmt =>
+              stmt.setInt(1, collection.id)
+              stmt.executeUpdate()
+              Right(())
+            }
       }
     }
-  }.toEither.left.map(e => ProcessingError("pg-collection-delete", Redaction.scrubKnown(e.getMessage)))
+  }.toEither.left
+    .map(e => ProcessingError("pg-collection-delete", Redaction.scrubKnown(e.getMessage)))
+    .flatMap(identity)
 
   /** The collection and its ancestors in one query, root first. */
   override def effectiveAccess(path: CollectionPath): Result[EffectiveAccess] = {
@@ -449,10 +458,21 @@ final class PgCollectionStore(
           case Some(parent) =>
             for {
               _    <- ensureExists(CollectionConfig.publicParent(parent))
-              coll <- create(config)
+              coll <- createOrFind(config)
             } yield coll
           case None =>
-            create(config)
+            createOrFind(config)
+        }
+    }
+
+  /** `create`, or the collection a concurrent caller created first, rather than its unique violation (#3015). */
+  private def createOrFind(config: CollectionConfig): Result[Collection] =
+    create(config) match {
+      case created @ Right(_) => created
+      case failed @ Left(_) =>
+        get(config.path) match {
+          case Right(Some(existing)) => Right(existing)
+          case _                     => failed
         }
     }
 

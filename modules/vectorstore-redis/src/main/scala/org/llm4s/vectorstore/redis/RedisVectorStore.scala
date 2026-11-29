@@ -138,7 +138,15 @@ final class RedisVectorStore private (
             parse("search") {
               docs
                 .map { case (k, fields) =>
-                  val distance = fields.get(ScoreField).flatMap(textOf).map(_.toDouble).getOrElse(Double.MaxValue)
+                  // Redis answers a zero vector's distance as `nan`, which `toDouble` refuses: it scores 0 (#3006)
+                  val distance = fields
+                    .get(ScoreField)
+                    .flatMap(textOf)
+                    .map { t =>
+                      val lower = t.trim.toLowerCase(java.util.Locale.ROOT)
+                      if (lower == "nan" || lower == "-nan") Double.NaN else t.toDouble
+                    }
+                    .getOrElse(Double.MaxValue)
                   ScoredRecord(toRecord(k, fields), score(distance))
                 }
                 .sortBy(-_.score)
@@ -341,7 +349,7 @@ final class RedisVectorStore private (
       case RedisDistanceMetric.L2 => 1.0 / (1.0 + math.max(0.0, distance))
       case _                      => 1.0 - distance / 2.0
     }
-    math.max(0.0, math.min(1.0, s))
+    org.llm4s.vectorstore.VectorScores.clamp(s)
   }
 
   // ============================================================
