@@ -235,7 +235,16 @@ object RunnerMain extends cask.MainRoutes {
       case Success(msg) => handleMessage(channel, msg)
       case Failure(ex) =>
         logger.error(s"Failed to parse WebSocket message: ${ex.getMessage}", ex)
-        sendError(channel, "Invalid message format", "PARSE_ERROR")
+        // the command it was, when its JSON names one, is answered at once (#3063): a client newer than this runner
+        // would otherwise wait out its timeout, and for a file change not know whether it ran (it did not)
+        sendError(
+          channel,
+          s"The workspace runner (protocol ${WorkspaceProtocol.Version}" +
+            s"${WorkspaceAgentInterfaceImpl.RunnerVersion.fold("")(v => s", llm4s $v")}) could not read this " +
+            s"message, so did nothing with it: ${Option(ex.getMessage).getOrElse(ex.getClass.getSimpleName)}",
+          "PARSE_ERROR",
+          WorkspaceProtocol.commandIdOf(message)
+        )
     }
   }
 
@@ -375,7 +384,9 @@ object RunnerMain extends cask.MainRoutes {
   private def toErrorResponse(commandId: String)(e: Throwable): WorkspaceAgentErrorResponse =
     e match {
       case ex: WorkspaceAgentException => WorkspaceAgentErrorResponse(commandId, ex.error, ex.code, ex.details)
-      case ex: Exception =>
+      // any other failure `Try` caught, an `Error` such as a StackOverflowError among them: the command still gets
+      // its response (#3063), never a silence the client waits out
+      case ex =>
         WorkspaceAgentErrorResponse(
           commandId,
           Option(ex.getMessage).getOrElse("Execution failed"),

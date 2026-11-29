@@ -47,15 +47,47 @@ final private[runner] case class RunningCommand(
  * @param start    starts a process; the platform's, bar in tests
  * @param killWait how long a kill waits for the process to exit before it reports that it did not;
  *                 [[ProcessRegistry.KillWait]] bar in tests
+ * @param maxConcurrent the most commands that run at once (the sandbox config's `maxConcurrentCommands`, #3064);
+ *                 one more waits for a slot within `gateWait`, the same wait the gate's, then is refused
+ *                 `WORKSPACE_BUSY`. A slot is held exactly as long as the command's gate permit. `None` is no cap
  */
 final private[runner] class ProcessRegistry(
   gateWait: FiniteDuration,
   start: java.lang.ProcessBuilder => Process = _.start(),
-  killWait: FiniteDuration = ProcessRegistry.KillWait
+  killWait: FiniteDuration = ProcessRegistry.KillWait,
+  maxConcurrent: Option[Int] = None
 ) {
   private val logger = LoggerFactory.getLogger(getClass)
 
-  private val gate    = new Semaphore(ProcessRegistry.GatePermits, true)
+  private val gate  = new Semaphore(ProcessRegistry.GatePermits, true)
+  private val slots = maxConcurrent.map(n => new Semaphore(n, true))
+
+  /** A command's gate permit and its slot, given back together. */
+  private def releaseCommand(): Unit = {
+    gate.release()
+    slots.foreach(_.release())
+  }
+
+  /**
+   * A slot, then a gate permit, within one `gateWait` in all: the client's wait for a command allows the gate's wait
+   * once. `Left` when either is not had in time, with nothing held.
+   */
+  private def admit(): Either[WorkspaceAgentException, Unit] = {
+    val deadline = System.nanoTime() + gateWait.toNanos
+    if (!slots.forall(_.tryAcquire(gateWait.toNanos, TimeUnit.NANOSECONDS)))
+      Left(
+        new WorkspaceAgentException(
+          s"${maxConcurrent.getOrElse(0)} commands are already running, the most the sandbox runs at once " +
+            s"(maxConcurrentCommands); nothing was started (waited $gateWait)",
+          "WORKSPACE_BUSY",
+          None
+        )
+      )
+    else if (!gate.tryAcquire(math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
+      slots.foreach(_.release())
+      Left(busy("A file change"))
+    } else Right(())
+  }
   private val running = new ConcurrentHashMap[(AnyRef, String), RunningCommand]()
 
   // set by killAll, under the registry's lock: from then on nothing is started, so no process outlives the runner
@@ -93,8 +125,7 @@ final private[runner] class ProcessRegistry(
     proceed: () => Boolean = () => true,
     cgroup: Option[CommandCgroup] = None
   ): Either[WorkspaceAgentException, RunningCommand] =
-    if (!gate.tryAcquire(gateWait.toMillis, TimeUnit.MILLISECONDS)) Left(busy("A file change"))
-    else {
+    admit().flatMap { _ =>
       // asked, started and registered in one step under the registry's lock: killAll and killOwner never miss a
       // process between the two, and a command cancelled (or whose client left) while it waited never starts
       val started = synchronized(ProcessRegistry.ledger.synchronized {
@@ -120,14 +151,14 @@ final private[runner] class ProcessRegistry(
       })
       started.toEither match {
         case Left(NotStarted) =>
-          gate.release()
+          releaseCommand()
           Left(new WorkspaceAgentException("Cancelled before it started", ProcessRegistry.NotStarted, None))
         case Left(refused: WorkspaceAgentException) =>
           // a check the start step made (where it would run) refused it: nothing started, its own code kept
-          gate.release()
+          releaseCommand()
           Left(refused)
         case Left(e) =>
-          gate.release()
+          releaseCommand()
           Left(
             new WorkspaceAgentException(
               Option(e.getMessage).getOrElse("Failed to start process"),
@@ -150,7 +181,7 @@ final private[runner] class ProcessRegistry(
                 .filterNot(_.remove())
                 .foreach(cg => logger.warn(s"Command $commandId: could not remove ${cg.dir}"))
               running.remove((owner, commandId), entry)
-              gate.release()
+              releaseCommand()
               entry.released.complete(()): Unit
             }
             // settled only when a look at its process group, made after everything found so far has exited, finds

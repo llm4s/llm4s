@@ -55,6 +55,20 @@ private[runner] object CommandConfinement {
   }
 
   /**
+   * An operator's `readExecPaths` (#3064), read and execute, as they exist on this machine, by real path. A path that
+   * does not exist is dropped, as is one that contains the workspace or lies inside it (it would void the workspace's
+   * own rules, as for [[systemRules]]), or that contains or lies inside one of the runner's `privateDirs` (its JVM's
+   * temporary directory, the commands' scratch base), which no command may read.
+   */
+  def readExecRules(paths: List[String], realRoot: Path, privateDirs: List[Path]): List[Rule] =
+    paths
+      .flatMap(p => Try(Paths.get(p).toRealPath()).toOption)
+      .distinct
+      .filterNot(p => realRoot.startsWith(p) || p.startsWith(realRoot))
+      .filterNot(p => privateDirs.exists(d => d.startsWith(p) || p.startsWith(d)))
+      .map(Rule(Grant.ReadExec, _))
+
+  /**
    * The paths `rules` let a command write (or create entries in), by real path. The runner's own files, such as the
    * empty directory git runs with and the commands' scratch, must lie outside every one.
    */

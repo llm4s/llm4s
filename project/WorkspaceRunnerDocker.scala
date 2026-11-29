@@ -11,6 +11,9 @@ import com.typesafe.sbt.packager.Keys.{ packageName, maintainer }
  */
 object WorkspaceRunnerDocker {
 
+  /** Where sdkman and the Scala it installs live: readable by any user, as the runner is not root (#3064). */
+  val SdkmanDir: String = "/opt/sdkman"
+
   /**
    * GNU coreutils, which the runner's command policy models (#1774). Ubuntu 26.04, the base of `eclipse-temurin:21-jdk`,
    * ships `coreutils-from-uutils`: `sort`, `ln`, `ls`, `cat` and most others are uutils (rust-coreutils 0.10.0), and
@@ -52,6 +55,9 @@ object WorkspaceRunnerDocker {
       "echo 'deb [signed-by=/usr/share/keyrings/scalasbt-keyring.gpg] https://repo.scala-sbt.org/scalasbt/debian all main' | tee /etc/apt/sources.list.d/sbt.list"
     ),
     Cmd("RUN", "apt-get update && apt-get install -y sbt"),
+    // sdkman under /opt, not root's home: the runner and its commands run as a non-root user (#3064), and /opt is
+    // granted to every confined command read and execute
+    Cmd("ENV", s"SDKMAN_DIR=$SdkmanDir"),
     Cmd("RUN", "curl -s 'https://get.sdkman.io' | bash"),
     Cmd(
       "RUN",
@@ -65,16 +71,17 @@ object WorkspaceRunnerDocker {
       // a growing pause. Success is judged by the candidate directory existing, not by
       // `sdk install`'s exit status, so a failure that survives every retry still fails the
       // build instead of producing an image without Scala.
-      "bash -c 'source /root/.sdkman/bin/sdkman-init.sh && " +
+      s"bash -c 'source $SdkmanDir/bin/sdkman-init.sh && " +
         "for v in 3.3.3; do " +
         "for i in 1 2 3 4 5; do " +
-        "[ -d /root/.sdkman/candidates/scala/$v ] && break; " +
+        s"[ -d $SdkmanDir/candidates/scala/$$v ] && break; " +
         "sdk install scala $v || sleep $((i * 5)); " +
         "done; " +
-        "[ -d /root/.sdkman/candidates/scala/$v ] || { echo \"scala $v was not installed after 5 attempts\" >&2; exit 1; }; " +
-        "done'"
+        s"[ -d $SdkmanDir/candidates/scala/$$v ] || " +
+        "{ echo \"scala $v was not installed after 5 attempts\" >&2; exit 1; }; " +
+        "done' && chmod -R a+rX " + SdkmanDir
     ),
-    Cmd("ENV", "PATH=/root/.sdkman/candidates/scala/current/bin:$PATH"),
+    Cmd("ENV", s"PATH=$SdkmanDir/candidates/scala/current/bin:$$PATH"),
     // llm4s-confine (design §4.39): every execute command runs under it. Static, so it needs nothing from the image at
     // run time; the compiler is removed in the same layer.
     Cmd(
@@ -97,6 +104,9 @@ object WorkspaceRunnerDocker {
     Docker / packageName := "llm4s/workspace-runner",
     dockerExposedPorts   := Seq(8080),
     dockerBaseImage      := "eclipse-temurin:21-jdk",
+    // the runner runs as the workspace owner's uid, whatever it is (#3064): the app must be readable by any user, not
+    // only by the packager's own (1001) and group 0
+    dockerChmodType := DockerChmodType.Custom("u=rX,g=rX,o=rX"),
     Docker / version     := version.value.replace('+', '-'),
     Docker / mappings += (baseDirectory.value / "src" / "main" / "c" / "llm4s-confine.c") -> "/opt/docker/confine/llm4s-confine.c",
     // The entry point (design §4.39, #2008): makes the container's cgroup writable when it was started for a cgroup per

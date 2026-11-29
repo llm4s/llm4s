@@ -8,7 +8,7 @@ package org.llm4s.codegen
  *
  * @param workspaceDir directory path containing the codebase to work with
  * @param imageName Docker image name for the workspace container
- * @param hostPort host port for workspace communication
+ * @param hostPort host port for workspace communication; `0`, the default, lets Docker choose a free one (#3063)
  *
  * @see [[WorkspaceConfigSupport]] for loading settings from configuration
  */
@@ -32,6 +32,6 @@ object WorkspaceSettings {
     "ghcr.io/llm4s/workspace-runner:" +
       Option(classOf[WorkspaceSettings].getPackage).flatMap(p => Option(p.getImplementationVersion)).getOrElse("latest")
 
-  /** Default host port for workspace communication */
-  private[codegen] val DefaultPort = 8080
+  /** Default host port for workspace communication: `0`, Docker chooses a free one (#3063) */
+  private[codegen] val DefaultPort = 0
 }
