@@ -410,6 +410,44 @@ The store embeds what it keeps as a *document* and the text you search with as a
 then searched correctly. `embedQuery` delegates to `embed` unless a service overrides it, so a
 custom `EmbeddingService` written before it existed keeps working unchanged.
 
+### Testing a store with the contract suites
+
+`llm4s-memory-testkit` (Experimental) holds the behaviour the `MemoryStore` and `TransactionalMemoryStore` traits
+promise, as ScalaTest suites: `MemoryStoreContract` and `TransactionalMemoryStoreContract`. Every store in this
+repository runs them: the in-memory, SQLite and vector stores in the testkit's own tests, `PostgresMemoryStore` in
+`modules/it`. A store of your own proves itself the same way:
+
+```scala
+// libraryDependencies += "org.llm4s" %% "llm4s-memory-testkit" % llm4sVersion % Test
+import org.llm4s.agent.memory._
+import org.llm4s.agent.memory.testkit.{ MemoryContractCases, MemoryStoreContract }
+
+class MyMemoryStoreContractSpec extends MemoryStoreContract {
+  protected def storeName: String = "SQLiteMemoryStore"
+  protected def semantic: Boolean = false
+  protected def withStore[A](embeddings: EmbeddingService)(body: MemoryStore => A): A = {
+    val store = SQLiteMemoryStore.inMemory().fold(e => fail(e.formatted), identity)
+    MemoryContractCases.after(store.close())(body(store))
+  }
+}
+```
+
+`withStore` runs each case on a fresh, empty store and releases it afterwards; a store that searches by embedding
+(`semantic = true`) is built with the embedding service it is handed. A durable store sets `expectDurable` and
+implements `withReopened`, which closes the store and opens the same storage again.
+
+`MemoryStoreContract` covers writes over an existing id, updates, `replace`, `delete`, `clear` and `stats`; every
+filter of `MemoryFilterMatrix`, and random trees of them, in `recall`, `count`, `search` and `deleteMatching`; recall
+order and `MemoryFilter.Preceding` paging as consolidation pages, a replacement between pages neither repeating nor
+skipping a memory; durability; limits and blank queries; and, for a semantic store, scores of `(1 + cos) / 2`, zero
+vectors and a wrong dimension. `TransactionalMemoryStoreContract` covers applied writes, fencing by token, eviction
+under `MemoryBounds`, and eviction racing a write through a second handle on the same storage
+(`withSecondHandle`; a store held only as a value, such as `InMemoryStore`, has none, and those cases are cancelled).
+
+A store that fails a case because of a known defect names it in `knownFailures`, with its issue: the case still runs,
+is reported pending while it fails, and fails once it passes, so the fix removes the entry. A store that cannot run a
+case at all names it in `unsupported`, with the reason, and it is cancelled.
+
 ---
 
 ## Memory with Agents

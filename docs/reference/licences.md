@@ -34,7 +34,7 @@ included, one row per library:
 | `via` | One shortest path from the module to the library, for example `llm4s-rag -> software.amazon.awssdk:s3 -> software.amazon.awssdk:netty-nio-client -> io.netty:netty-buffer` |
 
 Test frameworks are not runtime dependencies and are not listed, except in `llm4s-provider-testkit`,
-`llm4s-agent-testkit` and `llm4s-rag-testkit`, whose published APIs are built on ScalaTest. Other llm4s modules a module depends on are MIT
+`llm4s-agent-testkit`, `llm4s-rag-testkit` and `llm4s-memory-testkit`, whose published APIs are built on ScalaTest. Other llm4s modules a module depends on are MIT
 and are left out of its report; each has a report of its own. `llm4s-kotlin-api` is built by Gradle and has no report
 yet: its dependencies are `llm4s-java-api_3` (reported), `kotlinx-coroutines-core` and the Kotlin standard library,
 all Apache-2.0.

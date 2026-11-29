@@ -911,6 +911,13 @@ reads the cluster's system identifier with `pg_control_system()`, which PostgreS
 server revoked it, the middleware refuses the turn until you
 `GRANT EXECUTE ON FUNCTION pg_control_system() TO <role>`.
 
+## `llm4s-memory-testkit`, a new module (#3329)
+
+Nothing to change: `llm4s-memory-testkit` is a new, experimental test library over `llm4s-memory`, and no published
+module depends on it. To test a `MemoryStore` or `TransactionalMemoryStore` of your own against the behaviour the
+in-repo stores pass, add it in test scope and extend `MemoryStoreContract` or `TransactionalMemoryStoreContract`; see
+[Memory System](../guide/agents/memory#testing-a-store-with-the-contract-suites).
+
 ## `llm4s-rag-testkit`, a new module (#3000)
 
 Nothing to change: `llm4s-rag-testkit` is a new, experimental test library over `llm4s-rag`, and no published module

@@ -132,6 +132,7 @@ map_file_to_project() {
     modules/providers/voyage/*)           echo "voyage" ;;
     modules/gradle-demo/*)                echo "gradleDemo" ;;
     modules/memory-postgres/*)            echo "memoryPostgres" ;;
+    modules/memory-testkit/*)             echo "memoryTestkit" ;;
     modules/knowledgegraph/*)             echo "knowledgegraph" ;;
     modules/doctor/*)                     echo "doctor" ;;
     modules/repl/*)                       echo "repl" ;;
@@ -241,6 +242,9 @@ propagate_downstream() {
     ragTestkit)
       set_add DOWNSTREAM_COMPILE it
       ;;
+    memoryTestkit)
+      set_add DOWNSTREAM_COMPILE it
+      ;;
     javaRag)
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples
@@ -295,6 +299,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE memory
       set_add DOWNSTREAM_COMPILE memoryPostgres
+      set_add DOWNSTREAM_COMPILE memoryTestkit
       set_add DOWNSTREAM_COMPILE mcp
       set_add DOWNSTREAM_COMPILE speech
       set_add DOWNSTREAM_COMPILE image
@@ -380,6 +385,7 @@ propagate_downstream() {
       ;;
     memory)
       set_add DOWNSTREAM_COMPILE memoryPostgres
+      set_add DOWNSTREAM_COMPILE memoryTestkit
       set_add DOWNSTREAM_COMPILE agentMemory
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples

@@ -817,6 +817,17 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload memory-testkit coverage to Codecov
+        if: contains(matrix.reports, 'memoryTestkit')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: modules/memory-testkit/target/scala-3.7.1/scoverage-report/scoverage.xml
+          flags: memory-testkit
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload schema-derivation coverage to Codecov
         if: contains(matrix.reports, 'schemaDerivation')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1

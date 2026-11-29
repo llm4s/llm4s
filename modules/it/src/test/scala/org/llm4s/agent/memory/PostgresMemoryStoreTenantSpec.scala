@@ -1,5 +1,6 @@
 package org.llm4s.agent.memory
 
+import org.llm4s.agent.memory.testkit.MemoryContractCases
 import org.llm4s.it.Tier
 import org.llm4s.it.tags.Docker
 import org.llm4s.security.Secret
@@ -49,10 +50,10 @@ class PostgresMemoryStoreTenantSpec extends AnyFlatSpec with Matchers with Eithe
   private def withTable[A](body: String => A): A = {
     Tier.require(isEnabled, "POSTGRES_TEST_ENABLED=true not set")
     val table = freshTable()
-    TransactionalMemoryStoreContract.after {
+    MemoryContractCases.after {
       Try {
         val conn = connect(table)
-        TransactionalMemoryStoreContract.after(conn.close()) {
+        MemoryContractCases.after(conn.close()) {
           val st = conn.createStatement()
           Seq("", "_applied", "_fences").foreach(suffix => st.execute(s"DROP TABLE IF EXISTS $table$suffix"))
           st.close()
@@ -68,7 +69,7 @@ class PostgresMemoryStoreTenantSpec extends AnyFlatSpec with Matchers with Eithe
     table =>
       val alice = open(table, Some("alice"))
       val bob   = open(table, Some("bob"))
-      TransactionalMemoryStoreContract.after { alice.close(); bob.close() } {
+      MemoryContractCases.after { alice.close(); bob.close() } {
         val shared = MemoryId("same-id")
         alice.storeAll(Seq(Memory(shared, "alice's fact", MemoryType.UserFact), Memory.userFact("alice two"))).value
         bob.storeAll(Seq(Memory(shared, "bob's fact", MemoryType.UserFact))).value
@@ -107,7 +108,7 @@ class PostgresMemoryStoreTenantSpec extends AnyFlatSpec with Matchers with Eithe
     val a2 = open(table, Some("alice"))
     val b  = open(table, Some("bob"))
     val n  = open(table, None)
-    TransactionalMemoryStoreContract.after { a1.close(); a2.close(); b.close(); n.close() } {
+    MemoryContractCases.after { a1.close(); a2.close(); b.close(); n.close() } {
       val alice = a1.storageIdentity.value
       alice shouldBe defined
       a2.storageIdentity.value shouldBe alice
@@ -121,7 +122,7 @@ class PostgresMemoryStoreTenantSpec extends AnyFlatSpec with Matchers with Eithe
         val byAddress =
           PostgresMemoryStore(config(table, Some("alice")).copy(host = "127.0.0.1"))
             .fold(e => fail(e.message), identity)
-        TransactionalMemoryStoreContract.after(byAddress.close())(byAddress.storageIdentity.value shouldBe alice)
+        MemoryContractCases.after(byAddress.close())(byAddress.storageIdentity.value shouldBe alice)
       }
     }
   }
@@ -130,7 +131,7 @@ class PostgresMemoryStoreTenantSpec extends AnyFlatSpec with Matchers with Eithe
   "Opening a store over a migrated table" should "take no lock that waits for a reader" in withTable { table =>
     open(table, Some("alice")).close()
     val reader = connect(table)
-    TransactionalMemoryStoreContract.after(reader.close()) {
+    MemoryContractCases.after(reader.close()) {
       reader.setAutoCommit(false)
       val st = reader.createStatement()
       st.execute(s"LOCK TABLE $table IN ACCESS SHARE MODE") // a long read, holding its lock until it ends
@@ -146,7 +147,7 @@ class PostgresMemoryStoreTenantSpec extends AnyFlatSpec with Matchers with Eithe
 
   "A table created before tenants" should "be migrated on open, its rows the rows of no tenant" in withTable { table =>
     val conn = connect(table)
-    TransactionalMemoryStoreContract.after(conn.close()) {
+    MemoryContractCases.after(conn.close()) {
       val st = conn.createStatement()
       st.execute("CREATE EXTENSION IF NOT EXISTS vector")
       st.execute(s"""CREATE TABLE $table (
@@ -162,7 +163,7 @@ class PostgresMemoryStoreTenantSpec extends AnyFlatSpec with Matchers with Eithe
     }
     val legacy = open(table, None)
     val alice  = open(table, Some("alice"))
-    TransactionalMemoryStoreContract.after { legacy.close(); alice.close() } {
+    MemoryContractCases.after { legacy.close(); alice.close() } {
       contents(legacy) shouldBe Vector("an old memory")
       contents(alice) shouldBe empty
       // the key is per tenant now: alice may hold the id the old row has

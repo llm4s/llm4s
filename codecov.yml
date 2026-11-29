@@ -64,6 +64,10 @@ flags:
     paths:
       - modules/memory-postgres/src/main/scala
     carryforward: true
+  memory-testkit:
+    paths:
+      - modules/memory-testkit/src/main/scala
+    carryforward: true
   mcp:
     paths:
       - modules/mcp/src/main/scala

@@ -51,7 +51,7 @@ class MemoryFileFormatSpec extends AnyFlatSpec with Matchers with EitherValues {
     val dir  = Files.createTempDirectory("llm4s-format")
     val file = dir.resolve(name)
     Files.copy(getClass.getResourceAsStream(s"/fixtures/memory-1.0.0/$name"), file, StandardCopyOption.REPLACE_EXISTING)
-    MemoryStoreContract
+    TestCleanup
       .after { Files.list(dir).forEach((p: Path) => Files.delete(p)); Files.delete(dir) }(body(file.toString))
   }
 
@@ -59,7 +59,7 @@ class MemoryFileFormatSpec extends AnyFlatSpec with Matchers with EitherValues {
     copied("vector-1.0.0.db") { path =>
       val service = MockEmbeddingService(dimensions = 3)
       val store   = VectorMemoryStore(path, service).value
-      MemoryStoreContract.after(store.close()) {
+      TestCleanup.after(store.close()) {
         val read = store.recall(MemoryFilter.All, 10).value.sortBy(_.timestamp)
         read.map(fields) shouldBe written.map(fields)
         read.foreach(m => m.embedding.map(_.toSeq) shouldBe Some(service.embed(m.content).value.toSeq))
@@ -69,7 +69,7 @@ class MemoryFileFormatSpec extends AnyFlatSpec with Matchers with EitherValues {
       }
       // and then as a SQLiteMemoryStore, which is the same schema now
       val sqlite = SQLiteMemoryStore(path).value
-      MemoryStoreContract.after(sqlite.close()) {
+      TestCleanup.after(sqlite.close()) {
         sqlite.recall(MemoryFilter.All, 10).value.sortBy(_.timestamp).map(fields) shouldBe written.map(fields)
         sqlite.search("quarterly", 5, MemoryFilter.All).value.map(_.memory.id.value) shouldBe Seq("report")
       }
@@ -78,11 +78,11 @@ class MemoryFileFormatSpec extends AnyFlatSpec with Matchers with EitherValues {
   "A SQLiteMemoryStore file written by 1.0.0" should "open with either store and read back unchanged" in
     copied("sqlite-1.0.0.db") { path =>
       val sqlite = SQLiteMemoryStore(path).value
-      MemoryStoreContract.after(sqlite.close()) {
+      TestCleanup.after(sqlite.close()) {
         sqlite.recall(MemoryFilter.All, 10).value.sortBy(_.timestamp).map(fields) shouldBe written.map(fields)
       }
       val vector = VectorMemoryStore(path, MockEmbeddingService(dimensions = 3)).value
-      MemoryStoreContract.after(vector.close()) {
+      TestCleanup.after(vector.close()) {
         vector.recall(MemoryFilter.All, 10).value.sortBy(_.timestamp).map(fields) shouldBe written.map(fields)
         vector.get(MemoryId("fact")).value.flatMap(_.embedding).map(_.toSeq) shouldBe Some(Seq(1f, 0f, 0f))
       }

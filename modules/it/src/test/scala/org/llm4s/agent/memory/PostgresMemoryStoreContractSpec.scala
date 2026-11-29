@@ -1,5 +1,6 @@
 package org.llm4s.agent.memory
 
+import org.llm4s.agent.memory.testkit.{ MemoryContractCases, MemoryStoreContract }
 import org.llm4s.error.{ ConfigurationError, OptimisticLockFailure }
 import org.llm4s.it.Tier
 import org.llm4s.it.tags.Docker
@@ -32,7 +33,7 @@ private object PostgresContractDb {
   def execute(table: String, sql: String*): Unit = {
     val c    = config(table)
     val conn = java.sql.DriverManager.getConnection(c.jdbcUrl, c.user, c.password.reveal)
-    MemoryStoreContract.after(conn.close()) {
+    MemoryContractCases.after(conn.close()) {
       val st = conn.createStatement()
       sql.foreach(st.execute)
       st.close()
@@ -43,7 +44,7 @@ private object PostgresContractDb {
   def query(table: String, sql: String): Option[String] = {
     val c    = config(table)
     val conn = java.sql.DriverManager.getConnection(c.jdbcUrl, c.user, c.password.reveal)
-    MemoryStoreContract.after(conn.close()) {
+    MemoryContractCases.after(conn.close()) {
       val rs = conn.createStatement().executeQuery(sql)
       if (rs.next()) Option(rs.getString(1)) else None
     }
@@ -54,7 +55,9 @@ private object PostgresContractDb {
 }
 
 /**
- * `MemoryStoreContract` (#3038) over [[PostgresMemoryStore]] without an embedding service: a keyword store.
+ * `MemoryStoreContract` (#3038, `llm4s-memory-testkit`) over [[PostgresMemoryStore]] without an embedding service: a
+ * keyword store. With the contract's filter matrix it is also what SQL the store's filter translation selects on a real
+ * database (#3031).
  *
  * Tier 2 (`@Docker`), run by CI's `Integration Tests` job against its pgvector service. Locally it is cancelled unless
  * `POSTGRES_TEST_ENABLED=true`; see `PostgresMemoryStoreSpec` for the docker command and the connection variables.
@@ -68,8 +71,17 @@ class PostgresKeywordMemoryStoreContractSpec extends MemoryStoreContract {
     Tier.require(PostgresContractDb.isEnabled, "POSTGRES_TEST_ENABLED=true not set")
     val table = PostgresContractDb.freshTable()
     val store = PostgresMemoryStore(PostgresContractDb.config(table)).fold(e => fail(e.message), identity)
-    MemoryStoreContract.after { store.close(); PostgresContractDb.drop(table) }(body(store))
+    MemoryContractCases.after { store.close(); PostgresContractDb.drop(table) }(body(store))
   }
+
+  override protected def withReopened[A](store: MemoryStore, embeddings: EmbeddingService)(body: MemoryStore => A): A =
+    store match {
+      case s: PostgresMemoryStore =>
+        s.close()
+        val again = PostgresMemoryStore(PostgresContractDb.config(s.tableName)).fold(e => fail(e.message), identity)
+        MemoryContractCases.after(again.close())(body(again))
+      case other => fail(s"not a PostgresMemoryStore: $other")
+    }
 }
 
 /** `MemoryStoreContract` over [[PostgresMemoryStore]] with an embedding service: pgvector search. `@Docker`. */
@@ -83,8 +95,18 @@ class PostgresSemanticMemoryStoreContractSpec extends MemoryStoreContract {
     val table = PostgresContractDb.freshTable()
     val store =
       PostgresMemoryStore(PostgresContractDb.config(table), Some(embeddings)).fold(e => fail(e.message), identity)
-    MemoryStoreContract.after { store.close(); PostgresContractDb.drop(table) }(body(store))
+    MemoryContractCases.after { store.close(); PostgresContractDb.drop(table) }(body(store))
   }
+
+  override protected def withReopened[A](store: MemoryStore, embeddings: EmbeddingService)(body: MemoryStore => A): A =
+    store match {
+      case s: PostgresMemoryStore =>
+        s.close()
+        val again = PostgresMemoryStore(PostgresContractDb.config(s.tableName), Some(embeddings))
+          .fold(e => fail(e.message), identity)
+        MemoryContractCases.after(again.close())(body(again))
+      case other => fail(s"not a PostgresMemoryStore: $other")
+    }
 }
 
 /**
@@ -100,7 +122,7 @@ class PostgresMemoryStoreVectorSpec extends AnyFlatSpec with Matchers with Eithe
   private def withTable[A](body: String => A): A = {
     Tier.require(isEnabled, "POSTGRES_TEST_ENABLED=true not set")
     val table = freshTable()
-    MemoryStoreContract.after(drop(table))(body(table))
+    MemoryContractCases.after(drop(table))(body(table))
   }
 
   private def open(table: String, dims: Option[Int], service: Option[EmbeddingService] = None) =
@@ -110,7 +132,7 @@ class PostgresMemoryStoreVectorSpec extends AnyFlatSpec with Matchers with Eithe
     body: PostgresMemoryStore => A
   ): A = {
     val store = open(table, dims, service).fold(e => fail(e.message), identity)
-    MemoryStoreContract.after(store.close())(body(store))
+    MemoryContractCases.after(store.close())(body(store))
   }
 
   private def mem(id: String, vector: Array[Float]) =

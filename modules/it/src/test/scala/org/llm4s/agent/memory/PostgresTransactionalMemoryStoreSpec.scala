@@ -1,5 +1,6 @@
 package org.llm4s.agent.memory
 
+import org.llm4s.agent.memory.testkit.{ MemoryContractCases, TransactionalMemoryStoreContract }
 import org.llm4s.it.Tier
 import org.llm4s.it.tags.Docker
 import org.llm4s.security.Secret
@@ -18,6 +19,13 @@ import scala.util.Try
  */
 @Docker
 class PostgresTransactionalMemoryStoreSpec extends TransactionalMemoryStoreContract {
+
+  override protected def knownFailures: Map[String, String] = Map(
+    "evict memories of one importance and time by id, smallest UTF-8 bytes first" ->
+      "#3328: MemoryBounds.overflow breaks ties by UTF-16 code units, not by recall's UTF-8 byte order",
+    "never evict a memory that a concurrent update made important" ->
+      "#3328: eviction ranks what it read, then deletes by id, so it deletes a memory updated in between"
+  )
 
   private def isEnabled = sys.env.get("POSTGRES_TEST_ENABLED").exists(_.toBoolean)
 
@@ -44,7 +52,7 @@ class PostgresTransactionalMemoryStoreSpec extends TransactionalMemoryStoreContr
         config(store.tableName).user,
         config(store.tableName).password.reveal
       )
-      TransactionalMemoryStoreContract.after(conn.close()) {
+      MemoryContractCases.after(conn.close()) {
         val st = conn.createStatement()
         Seq("", "_applied", "_fences").foreach(suffix => st.execute(s"DROP TABLE IF EXISTS ${store.tableName}$suffix"))
         st.close()
@@ -60,7 +68,15 @@ class PostgresTransactionalMemoryStoreSpec extends TransactionalMemoryStoreContr
   override protected def withStore[A](body: TransactionalMemoryStore => A): A = {
     Tier.require(isEnabled, "POSTGRES_TEST_ENABLED=true not set")
     val store = open(freshTable())
-    TransactionalMemoryStoreContract.after(dropped(store))(body(store))
+    MemoryContractCases.after(dropped(store))(body(store))
+  }
+
+  /** A second store on the same table, as a second process would open it. */
+  override protected def withSecondHandle[A](store: TransactionalMemoryStore)(
+    body: TransactionalMemoryStore => A
+  ): A = {
+    val second = open(store.asInstanceOf[PostgresMemoryStore].tableName)
+    MemoryContractCases.after(second.close())(body(second))
   }
 
   "Two PostgresMemoryStores on one table" should "keep one bound while both write at once" in {
@@ -68,7 +84,7 @@ class PostgresTransactionalMemoryStoreSpec extends TransactionalMemoryStoreContr
     val table  = freshTable()
     val first  = open(table)
     val second = open(table)
-    TransactionalMemoryStoreContract.after { second.close(); dropped(first) } {
+    MemoryContractCases.after { second.close(); dropped(first) } {
       val bounds = MemoryBounds(maxMemories = 5)
       val pool   = Executors.newFixedThreadPool(8)
       val writes = (1 to 40).map { i =>

@@ -861,7 +861,7 @@ class VectorMemoryStoreEmbedAllSpec extends AnyFlatSpec with Matchers {
 
   private def withStore[A](service: EmbeddingService)(body: VectorMemoryStore => A): A = {
     val store = VectorMemoryStore.inMemory(service).getOrElse(fail("Failed to create store"))
-    MemoryStoreContract.after(store.close())(body(store))
+    TestCleanup.after(store.close())(body(store))
   }
 
   "VectorMemoryStore's re-embedding" should "fail, not loop, when the service answers with fewer vectors than texts" in {
