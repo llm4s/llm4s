@@ -338,11 +338,22 @@ object WorkspaceLimits {
   implicit val rw: ReadWriter[WorkspaceLimits] = macroRW
 }
 
+/**
+ * The runner's description of its workspace, and of itself.
+ *
+ * @param protocolVersion the [[WorkspaceProtocol.Version]] the runner speaks; `0` from a runner that predates the
+ *                        version (llm4s 1.0), whose JSON has no such key. `ContainerisedWorkspace` checks it when it
+ *                        starts, and refuses a runner that speaks another (#3063)
+ * @param runnerVersion   the runner's llm4s version, from its jar's manifest; `None` when it is not known (a runner
+ *                        run from classes, or one that predates the field)
+ */
 case class GetWorkspaceInfoResponse(
   commandId: String,
   root: String,
   defaultExclusions: List[String],
-  limits: WorkspaceLimits
+  limits: WorkspaceLimits,
+  protocolVersion: Int = 0,
+  runnerVersion: Option[String] = None
 ) extends WorkspaceAgentResponse
 
 object GetWorkspaceInfoResponse {
@@ -446,6 +457,40 @@ case class DeleteFileResponse(
 
 object DeleteFileResponse {
   implicit val rw: ReadWriter[DeleteFileResponse] = macroRW
+}
+
+/**
+ * The version of the protocol between `ContainerisedWorkspace` and the workspace runner (#3063).
+ *
+ * Bumped whenever a message, a command or a response changes in a way the other side cannot read, or would read
+ * wrongly. The client asks the runner for its version (`GetWorkspaceInfoResponse.protocolVersion`) as soon as it has
+ * connected, and stops a runner that speaks another one, so a mismatched image fails at once, naming both versions,
+ * rather than on the first command the older side cannot parse.
+ */
+object WorkspaceProtocol {
+
+  /**
+   * This build's protocol version. `0` is a runner that predates the version (llm4s 1.0); `1` adds the version
+   * itself, the runner's answer to a message it cannot parse naming the command it was, and the sandbox config's
+   * `readExecPaths`, `inheritedVariables` and `maxConcurrentCommands`.
+   */
+  val Version: Int = 1
+
+  /**
+   * The command id a message holds, read from its JSON alone, for a message that does not parse as any message this
+   * side knows (a newer peer's): a command's (`{"command": {"commandId": ...}}`), a response's
+   * (`{"response": {"commandId": ...}}`) or the message's own (`{"commandId": ...}`). The side that cannot parse it
+   * then answers, or fails, that command at once instead of leaving it to time out. `None` when the text is not a
+   * JSON object or names no id.
+   */
+  private[llm4s] def commandIdOf(json: String): Option[String] =
+    scala.util.Try(ujson.read(json)).toOption.flatMap { value =>
+      def idIn(v: ujson.Value): Option[String] =
+        v.objOpt.flatMap(_.get("commandId")).flatMap(_.strOpt).filter(_.nonEmpty)
+      value.objOpt.flatMap { obj =>
+        obj.get("command").flatMap(idIn).orElse(obj.get("response").flatMap(idIn)).orElse(idIn(value))
+      }
+    }
 }
 
 // WebSocket Protocol Messages

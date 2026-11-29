@@ -6,10 +6,10 @@ import org.llm4s.agent.graph.tool.ToolSet
 import org.llm4s.agent.harness.{ ExecuteTool, FileTools }
 import org.llm4s.agent.harness.workspace.{ WorkspaceFileBackend, WorkspaceSandboxBackend }
 import org.llm4s.shared.WorkspaceSandboxConfig
-import org.llm4s.workspace.ContainerisedWorkspace
+import org.llm4s.workspace.{ ContainerOptions, ContainerisedWorkspace }
 import org.slf4j.LoggerFactory
 import org.llm4s.types.Result
-import org.llm4s.error.ValidationError
+import org.llm4s.error.{ ExecutionError, ValidationError }
 
 /**
  * A worker for code generation and manipulation tasks.
@@ -25,6 +25,7 @@ import org.llm4s.error.ValidationError
  * @param client               The LLM that drives the agent
  * @param extraAllowedCommands Programs the runner may run besides its default allowlist, for example `Set("sbt")`
  * @param sandboxConfig        The runner's whole sandbox config, or `None` for its profile
+ * @param containerOptions     How the container is started: its startup wait, resource limits and user (#3063, #3064)
  */
 class CodeWorker(
   sourceDirectory: String,
@@ -32,11 +33,19 @@ class CodeWorker(
   hostPort: Int,
   client: LLMClient,
   extraAllowedCommands: Set[String] = Set.empty,
-  sandboxConfig: Option[WorkspaceSandboxConfig] = None
+  sandboxConfig: Option[WorkspaceSandboxConfig] = None,
+  containerOptions: ContainerOptions = ContainerOptions()
 ) extends AutoCloseable {
   private val logger = LoggerFactory.getLogger(getClass)
   private val workspace =
-    new ContainerisedWorkspace(sourceDirectory, imageName, hostPort, extraAllowedCommands, sandboxConfig)
+    new ContainerisedWorkspace(
+      sourceDirectory,
+      imageName,
+      hostPort,
+      extraAllowedCommands,
+      sandboxConfig,
+      options = containerOptions
+    )
 
   /**
    * The harness's file tools over the workspace's files, and `execute` over its sandbox (design §4.33): every
@@ -57,6 +66,12 @@ class CodeWorker(
     workspace.startContainer()
   }
 
+  /** Initializes the workspace as [[initialize]] does, or says why it could not start (#3063). */
+  def start(): Result[Unit] = {
+    logger.info(s"Initializing CodeWorker for directory: $sourceDirectory")
+    workspace.start()
+  }
+
   /**
    * Execute a code task and return the result
    * @param task The description of the code task to perform
@@ -67,14 +82,20 @@ class CodeWorker(
     task: String,
     maxSteps: Option[Int] = None
   ): Result[AgentResult] = {
-    val infoResponse = workspace.getWorkspaceInfo()
-    if (infoResponse.root.isEmpty) {
-      return Left(ValidationError("workspace", "Workspace is not initialized"))
-    }
-
-    logger.info(s"Executing code task: $task")
+    // a workspace that is not running fails here as a `Left`, never a throw out of a method typed `Result` (#3063)
+    val ready: Result[Unit] =
+      scala.util
+        .Try(workspace.getWorkspaceInfo())
+        .toEither
+        .left
+        .map(e => ExecutionError(s"The workspace is not usable: ${e.getMessage}", "workspace-info", cause = Some(e)))
+        .flatMap { info =>
+          if (info.root.isEmpty) Left(ValidationError("workspace", "Workspace is not initialized")) else Right(())
+        }
 
     val result = for {
+      _ <- ready
+      _ = logger.info(s"Executing code task: $task")
       toolSet <- toolSetResult
       builder = Agent.builder("codegen", client).withToolSet(toolSet)
       agent   <- maxSteps.fold(builder)(builder.withMaxSteps).build()

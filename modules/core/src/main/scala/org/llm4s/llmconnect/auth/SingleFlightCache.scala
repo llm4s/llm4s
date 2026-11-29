@@ -17,8 +17,8 @@ import scala.util.Using
  * each making their own attempt in turn, which during an outage would hold the last of N callers for N times the
  * load's timeout. A failure that is not `isRetryable` is shared for [[SingleFlightCache.FailureTtl]], one that is for
  * [[SingleFlightCache.TransientFailureTtl]]. After the window the next call loads again; a success, or
- * [[invalidateIf]] dropping the cached value, ends it sooner. A value past its instant is never returned in place of
- * a failure.
+ * [[invalidateIf]] or [[invalidate]] dropping the cached value, ends it sooner. A value past its instant is returned in
+ * place of a failure only by the `get` that takes a `staleFor`, and only for that long past its instant.
  *
  * A cancellation is never shared. A load whose thread is interrupted - it returns `CancelledError`, throws
  * `InterruptedException`, or fails while the flag is set - returns `CancelledError` to that caller alone, with its
@@ -52,7 +52,17 @@ final private[llm4s] class SingleFlightCache[A](operation: String, clock: Clock)
    * The cached value while it is fresh, else what `load` returns: the value and the instant until which it is served
    * without loading again. An exception `load` throws propagates, caching nothing.
    */
-  def get(load: () => Result[(A, Instant)]): Result[A] =
+  def get(load: () => Result[(A, Instant)]): Result[A] = get(load, Duration.Zero, _ => ())
+
+  /**
+   * As [[get]], but when the load fails - or a failure is being shared - a value that expired less than `staleFor`
+   * ago is returned in its place, and `onStale` is told the failure of the load that could not replace it (once per
+   * failed load, not per caller served from it). A cancellation is never answered with a stale value. With
+   * `staleFor` zero this is [[get]].
+   */
+  def get(load: () => Result[(A, Instant)], staleFor: FiniteDuration, onStale: LLMError => Unit): Result[A] =
+    def staleOr(error: LLMError): Result[A] =
+      stale(staleFor).toRight(error)
     fresh() match
       case Some(value) => Right(value)
       case None =>
@@ -62,7 +72,7 @@ final private[llm4s] class SingleFlightCache[A](operation: String, clock: Clock)
             case Some(value) => Right(value)
             case None =>
               recentFailure() match
-                case Some(error) => Left(error)
+                case Some(error) => staleOr(error)
                 case None =>
                   CancelledError.attempt(operation)(load()) match
                     case Right((value, freshUntil)) =>
@@ -76,7 +86,9 @@ final private[llm4s] class SingleFlightCache[A](operation: String, clock: Clock)
                       Left(cancelled)
                     case Left(error) =>
                       failed = Some(Failed(error, clock.instant().plusMillis(SingleFlightCache.ttlOf(error).toMillis)))
-                      Left(error)
+                      val answer = staleOr(error)
+                      if answer.isRight then onStale(error)
+                      answer
         }
 
   /**
@@ -89,6 +101,23 @@ final private[llm4s] class SingleFlightCache[A](operation: String, clock: Clock)
         cached = None
         failed = None
     }
+
+  /**
+   * Drops the cached value and any shared failure, so the next [[get]] loads again. Interrupted while waiting for
+   * the lock, it returns without dropping anything, the flag set again.
+   */
+  def invalidate(): Unit =
+    locked(()) {
+      cached = None
+      failed = None
+    }
+
+  private def stale(staleFor: FiniteDuration): Option[A] =
+    if staleFor <= Duration.Zero then None
+    else
+      cached.collect {
+        case Cached(value, until) if clock.instant().isBefore(until.plusNanos(staleFor.toNanos)) => value
+      }
 
   private def recentFailure(): Option[LLMError] =
     failed.collect { case Failed(error, until) if clock.instant().isBefore(until) => error }

@@ -101,6 +101,16 @@ final class StoreFileBackend private (val store: LongTermStore, val path: Vector
       case None => under("read", file, ctx).flatMap(FileTree.read(_, file, offset, limit))
     }
 
+  override def readText(file: VPath, ctx: FileContext): Result[String] =
+    store
+      .get(namespace(ctx), file.value)
+      .flatMap {
+        case Some(item) =>
+          filesOf("read", Vector(StoreEntry(file.value, item)), more = false).flatMap(FileTree.fileOf("read", _, file))
+        case None => under("read", file, ctx).flatMap(FileTree.fileOf("read", _, file))
+      }
+      .map(_.content)
+
   def find(under: VPath, accept: VPath => Boolean, limit: Int, ctx: FileContext): Result[Listing[VPath]] =
     this.under("glob", under, ctx).flatMap(FileTree.find(_, under, accept, limit))
 

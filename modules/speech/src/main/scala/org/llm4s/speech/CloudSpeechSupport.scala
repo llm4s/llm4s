@@ -6,12 +6,9 @@ import org.llm4s.error.ValidationError
 import org.llm4s.http.{ HttpRawResponse, HttpResponse }
 import org.llm4s.llmconnect.config.ProviderConfig
 import org.llm4s.llmconnect.provider.HttpErrorMapper
-import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
 
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import scala.util.Try
 
 /**
  * Behaviour the cloud TTS and STT clients share: HTTP status mapping and reading audio input.
@@ -66,14 +63,6 @@ private[speech] object CloudSpeechSupport {
 
   def requireText(text: String): Result[String] =
     if (text.trim.isEmpty) Left(ValidationError("text", "must not be empty")) else Right(text)
-
-  /** The audio of `input` as bytes. `BytesAudio` and `StreamAudio` are WAV data, as for the other STT engines. */
-  def readAudio(input: AudioInput): Result[Array[Byte]] =
-    input match {
-      case AudioInput.FileAudio(path)           => Try(Files.readAllBytes(path)).toResult
-      case AudioInput.BytesAudio(bytes, _, _)   => Right(bytes)
-      case AudioInput.StreamAudio(stream, _, _) => Try(stream.readAllBytes()).toResult
-    }
 
   private def ascii(bytes: Array[Byte], offset: Int, length: Int): String =
     new String(bytes, offset, length, StandardCharsets.US_ASCII)

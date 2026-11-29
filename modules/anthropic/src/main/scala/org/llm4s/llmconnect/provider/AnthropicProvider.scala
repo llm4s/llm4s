@@ -72,7 +72,12 @@ object AnthropicProvider extends ProviderDescriptor:
         .fromValues(section.model, apiKey, baseUrl, workloadIdentity)
         .left
         .map(ProviderConfig.inSection(context.providerName, AuthSectionKeys))
-    yield config.withWebSearch(search)
+      // the section's `headers` go on every request; one that carries the credential is refused (#3133)
+      withHeaders <- AnthropicConfig
+        .validate(config.withWebSearch(search).withHeaders(section.headers))
+        .left
+        .map(ProviderConfig.inSection(context.providerName, Map.empty))
+    yield withHeaders
 
   private def workloadIdentityOf(
     providerName: String,

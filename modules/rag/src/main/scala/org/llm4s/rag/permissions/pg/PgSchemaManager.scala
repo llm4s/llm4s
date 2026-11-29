@@ -4,7 +4,7 @@ import org.llm4s.error.ProcessingError
 import org.llm4s.rag.permissions.CollectionPath
 import org.llm4s.types.Result
 import org.llm4s.util.{ SqlIdentifier, Redaction }
-import org.llm4s.vectorstore.PgVectorTableSchema
+import org.llm4s.vectorstore.{ PgIdentifiers, PgVectorTableSchema }
 
 import java.sql.Connection
 import scala.util.{ Try, Using }
@@ -31,7 +31,26 @@ object PgSchemaManager {
    * @param conn Database connection
    * @return Success or error
    */
-  def initializeSchema(conn: Connection): Result[Unit] = Try {
+  def initializeSchema(conn: Connection): Result[Unit] =
+    serialized(conn, "pg-schema-init")(initializeSchemaStatements(conn))
+
+  /**
+   * Runs `body` in one transaction holding an advisory lock, so two replicas initialising together run one after the
+   * other instead of both passing a check-then-create and one failing (#3015).
+   */
+  private def serialized[A](conn: Connection, operation: String)(body: => Result[A]): Result[A] =
+    inTransaction(conn, operation) {
+      Try(
+        Using.resource(conn.createStatement())(_.execute(s"SELECT pg_advisory_xact_lock($InitLockKey)"))
+      ).toEither.left
+        .map(e => ProcessingError(operation, Redaction.scrubKnown(e.getMessage)))
+        .flatMap(_ => body)
+    }
+
+  /** The advisory lock initialisation holds: one fixed key for every llm4s permission schema. */
+  private val InitLockKey: Long = 0x6c6c6d3473L // "llm4s"
+
+  private def initializeSchemaStatements(conn: Connection): Result[Unit] = Try {
     Using.resource(conn.createStatement()) { stmt =>
       // Enable pgvector extension if available (required for vector type)
       stmt.execute("CREATE EXTENSION IF NOT EXISTS vector")
@@ -46,15 +65,8 @@ object PgSchemaManager {
         )
       """)
 
-      // Create sequence for negative group IDs
-      stmt.execute("""
-        DO $$
-        BEGIN
-          IF NOT EXISTS (SELECT 1 FROM pg_sequences WHERE schemaname = 'public' AND sequencename = 'llm4s_group_id_seq') THEN
-            CREATE SEQUENCE llm4s_group_id_seq START -1 INCREMENT -1;
-          END IF;
-        END $$
-      """)
+      // Create sequence for negative group IDs: in the current schema, whichever it is (#3015)
+      stmt.execute("CREATE SEQUENCE IF NOT EXISTS llm4s_group_id_seq START -1 INCREMENT -1")
 
       // Create collections table
       stmt.execute("""
@@ -112,52 +124,51 @@ object PgSchemaManager {
    * @return Success or error
    */
   def extendVectorsTable(conn: Connection, tableName: String): Result[Unit] =
-    SqlIdentifier.validate(tableName, "pg-schema-extend").flatMap(_ => extendValidatedVectorsTable(conn, tableName))
+    SqlIdentifier
+      .validate(tableName, "pg-schema-extend")
+      .flatMap(_ => serialized(conn, "pg-schema-extend")(extendValidatedVectorsTable(conn, tableName)))
 
   private def extendValidatedVectorsTable(conn: Connection, tableName: String): Result[Unit] = Try {
+    // fitted to Postgres's 63-byte identifiers, so a long table name keeps every one distinct, and matched against the
+    // catalog in the lower case Postgres folds the unquoted name to (#3374)
+    val foreignKey = PgIdentifiers.derived("fk_", tableName, "_collection")
     Using.resource(conn.createStatement()) { stmt =>
       PgVectorTableSchema.statements(tableName).foreach(sql => stmt.execute(sql))
 
-      // Add collection_id column if not exists
-      stmt.execute(s"""
-        DO $$$$
-        BEGIN
-          IF NOT EXISTS (
-            SELECT 1 FROM information_schema.columns
-            WHERE table_name = '$tableName' AND column_name = 'collection_id'
-          ) THEN
-            ALTER TABLE $tableName ADD COLUMN collection_id INTEGER;
-          END IF;
-        END $$$$
-      """)
+      // The permission columns, whatever schema the table is in and however its name is cased (#3015)
+      stmt.execute(s"ALTER TABLE $tableName ADD COLUMN IF NOT EXISTS collection_id INTEGER")
+      stmt.execute(s"ALTER TABLE $tableName ADD COLUMN IF NOT EXISTS readable_by INTEGER[] DEFAULT '{}'")
 
-      // Add readable_by column if not exists
+      // collection_id is a real foreign key: a collection holding chunks cannot be deleted, so no chunk is left
+      // pointing at none (#3015). NOT VALID leaves the rows already there unchecked, so a table with old orphans
+      // still upgrades; every new row is checked.
       stmt.execute(s"""
         DO $$$$
         BEGIN
           IF NOT EXISTS (
-            SELECT 1 FROM information_schema.columns
-            WHERE table_name = '$tableName' AND column_name = 'readable_by'
+            SELECT 1 FROM pg_constraint WHERE conname = '${foreignKey.toLowerCase(java.util.Locale.ROOT)}'
+              AND conrelid = '$tableName'::regclass
           ) THEN
-            ALTER TABLE $tableName ADD COLUMN readable_by INTEGER[] DEFAULT '{}';
+            ALTER TABLE $tableName ADD CONSTRAINT $foreignKey
+              FOREIGN KEY (collection_id) REFERENCES llm4s_collections(id) ON DELETE RESTRICT NOT VALID;
           END IF;
         END $$$$
       """)
 
       // Create indexes
       stmt.execute(s"""
-        CREATE INDEX IF NOT EXISTS idx_${tableName}_collection
+        CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_collection")}
         ON $tableName(collection_id)
       """)
 
       stmt.execute(s"""
-        CREATE INDEX IF NOT EXISTS idx_${tableName}_readable_by
+        CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_readable_by")}
         ON $tableName USING GIN(readable_by)
       """)
 
       // Full-text index for PgSearchIndex.keywordQuery, on exactly the expression it matches
       stmt.execute(s"""
-        CREATE INDEX IF NOT EXISTS idx_${tableName}_content_fts
+        CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_content_fts")}
         ON $tableName USING GIN(${PgSearchIndex.ContentTsVector})
       """)
 
@@ -397,7 +408,10 @@ object PgSchemaManager {
                   conn,
                   s"ALTER TABLE ${table.sql} DROP COLUMN IF EXISTS collection_id, DROP COLUMN IF EXISTS readable_by"
                 )
-              execute(conn, s"DROP INDEX IF EXISTS ${quoted(table.schema)}.${quoted(s"idx_${table.name}_content_fts")}")
+              execute(
+                conn,
+                s"DROP INDEX IF EXISTS ${quoted(table.schema)}.${quoted(PgIdentifiers.index(table.name, "_content_fts"))}"
+              )
               collections.foreach(c => execute(conn, s"DROP TABLE IF EXISTS ${c.sql} CASCADE"))
               relations.get(PrincipalsTable).foreach(p => execute(conn, s"DROP TABLE IF EXISTS ${p.sql} CASCADE"))
               relations.get(GroupSequence).foreach(s => execute(conn, s"DROP SEQUENCE IF EXISTS ${s.sql}"))

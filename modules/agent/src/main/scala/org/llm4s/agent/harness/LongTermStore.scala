@@ -394,6 +394,9 @@ final class InMemoryLongTermStore private (val limits: StoreLimits, clock: Clock
         newest = newest.updated(key.scope, token)
         body
 
+  /** How many fencing scopes the store keeps a newest token for. */
+  private[agent] def fenceScopes: Int = synchronized(newest.size)
+
   /** How many applied keys the store holds: C4's guard forgets each once its outcome is recorded. */
   def appliedKeys: Int = synchronized(applied.size)
 

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The Open Liberty server the sample runs on: Jakarta REST, CDI, MicroProfile Config and Health, nothing else. -->
+<server description="llm4s Jakarta EE sample">
+    <featureManager>
+        <feature>restfulWS-3.1</feature>
+        <feature>cdi-4.0</feature>
+        <feature>mpConfig-3.1</feature>
+        <feature>mpHealth-4.0</feature>
+    </featureManager>
+
+    <variable name="http.port" defaultValue="9080"/>
+    <httpEndpoint id="defaultHttpEndpoint" host="*" httpPort="${http.port}" httpsPort="-1"/>
+
+    <!-- The application at the root, so the resource is /api/chat. The health checks are always at the server's /health. -->
+    <webApplication location="llm4s-jakarta-ee-sample.war" contextRoot="/"/>
+</server>

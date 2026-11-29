@@ -44,6 +44,7 @@ object PlatformTests {
     "agentTools",
     "agentCheckpointSqlite",
     "memory",
+    "memoryTestkit",
     "speech",
     "image",
     "rag"
@@ -51,6 +52,9 @@ object PlatformTests {
 
   val suites: Seq[(String, Seq[String])] = Seq(
     "core" -> Seq(
+      "org.llm4s.util.process.ProgramResolverSpec",
+      "org.llm4s.config.ProgramSearchLoaderSpec",
+      "org.llm4s.util.process.CommandTokenizerSpec",
       "org.llm4s.llmconnect.ProviderExchangeSinkSpec",
       "org.llm4s.llmconnect.provider.ProviderExchangeRecorderSpec",
       "org.llm4s.config.ProviderExchangeLoggingGuideCoreSpec",
@@ -72,7 +76,8 @@ object PlatformTests {
     // SQLite files: the file-backed stores' contract suites (#3000)
     "ragTestkit" -> Seq(
       "org.llm4s.vectorstore.testkit.FileSQLiteVectorStoreContractSpec",
-      "org.llm4s.vectorstore.testkit.FileSQLiteKeywordIndexContractSpec"
+      "org.llm4s.vectorstore.testkit.FileSQLiteKeywordIndexContractSpec",
+      "org.llm4s.vectorstore.testkit.FileTrigramSQLiteKeywordIndexContractSpec"
     ),
     "knowledgegraph" -> Seq(
       "org.llm4s.knowledgegraph.storage.JsonGraphStoreSpec",
@@ -110,6 +115,7 @@ object PlatformTests {
       "org.llm4s.llmconnect.provider.GeminiApiKeyFileSpec"
     ),
     "watsonx" -> Seq("org.llm4s.llmconnect.provider.WatsonXApiKeyFileSpec"),
+    "jev"     -> Seq("org.llm4s.config.JevApiKeyFileSpec"),
     // The default model directory under the user's home, and a `~` in a section's modelDir (#2284).
     "jlama" -> Seq(
       "org.llm4s.llmconnect.provider.JlamaConfigSpec",

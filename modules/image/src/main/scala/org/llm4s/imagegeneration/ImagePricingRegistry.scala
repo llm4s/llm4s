@@ -6,8 +6,16 @@ package org.llm4s.imagegeneration
  * Provides per-image cost lookup for supported image generation models.
  * Costs are in USD per image and vary by model, size, and quality.
  *
+ * Two kinds of price:
+ *  - per token, for the GPT Image models OpenAI prices by token (`gpt-image-2` on, `gpt-image-1.5`,
+ *    `gpt-image-1-mini`, `chatgpt-image-latest`): applied to the `usage` OpenAI reports ([[tokenCost]]);
+ *  - per image, by model, quality and size ([[costPerImage]]), for a response without `usage`.
+ *
+ * [[imageCost]] prices one [[GeneratedImage]] by what the provider reports it used (its usage, quality and size),
+ * which is what the instrumented client records.
+ *
  * Pricing sources:
- *  - OpenAI: https://openai.com/api/pricing/
+ *  - OpenAI: https://developers.openai.com/api/docs/pricing and the image generation guide's cost table
  *  - Stability AI: https://platform.stability.ai/pricing
  *
  * @see [[org.llm4s.model.ModelPricing]] for LLM token-based pricing
@@ -35,13 +43,31 @@ object ImagePricingRegistry {
    * Prices are approximate and may change. For the most accurate pricing,
    * consult the provider's pricing page.
    *
-   * Note: Cost estimation uses the requested size, not the actual provider-billed
-   * dimensions. For models like dall-e-3 that normalize non-standard sizes to
-   * their nearest supported size, actual billing may differ.
+   * A size of `*` prices every size of that model and quality.
    *
-   * Last verified: July 2025
+   * Last verified: November 2026 (gpt-image-1.5 and gpt-image-1-mini from OpenAI's image generation guide)
    */
   private val pricingTable: Map[(String, String, String), Double] = Map(
+    // gpt-image-1.5
+    ("gpt-image-1.5", "low", "1024x1024")    -> 0.009,
+    ("gpt-image-1.5", "low", "1024x1536")    -> 0.013,
+    ("gpt-image-1.5", "low", "1536x1024")    -> 0.013,
+    ("gpt-image-1.5", "medium", "1024x1024") -> 0.034,
+    ("gpt-image-1.5", "medium", "1024x1536") -> 0.050,
+    ("gpt-image-1.5", "medium", "1536x1024") -> 0.050,
+    ("gpt-image-1.5", "high", "1024x1024")   -> 0.133,
+    ("gpt-image-1.5", "high", "1024x1536")   -> 0.200,
+    ("gpt-image-1.5", "high", "1536x1024")   -> 0.200,
+    // gpt-image-1-mini
+    ("gpt-image-1-mini", "low", "1024x1024")    -> 0.005,
+    ("gpt-image-1-mini", "low", "1024x1536")    -> 0.006,
+    ("gpt-image-1-mini", "low", "1536x1024")    -> 0.006,
+    ("gpt-image-1-mini", "medium", "1024x1024") -> 0.011,
+    ("gpt-image-1-mini", "medium", "1024x1536") -> 0.015,
+    ("gpt-image-1-mini", "medium", "1536x1024") -> 0.015,
+    ("gpt-image-1-mini", "high", "1024x1024")   -> 0.036,
+    ("gpt-image-1-mini", "high", "1024x1536")   -> 0.052,
+    ("gpt-image-1-mini", "high", "1536x1024")   -> 0.052,
     // gpt-image-1
     ("gpt-image-1", "low", "1024x1024")    -> 0.011,
     ("gpt-image-1", "low", "1536x1024")    -> 0.016,
@@ -66,9 +92,64 @@ object ImagePricingRegistry {
     ("dall-e-2", "standard", "1024x1024") -> 0.020,
     ("dall-e-2", "standard", "512x512")   -> 0.018,
     ("dall-e-2", "standard", "256x256")   -> 0.016,
-    // stability-ai defaults
-    ("stable-diffusion-xl-1024-v1-0", "standard", "1024x1024") -> 0.002
+    // stability-ai defaults: SDXL is priced per image whatever its size
+    ("stable-diffusion-xl-1024-v1-0", "standard", "*") -> 0.002
   )
+
+  /**
+   * USD per million tokens: text input, image input, image output and text output (`None` where OpenAI lists no
+   * text output price). From OpenAI's pricing page, November 2026.
+   */
+  final private case class TokenRates(textIn: Double, imageIn: Double, imageOut: Double, textOut: Option[Double])
+
+  private val tokenRates: Map[String, TokenRates] = {
+    val gen2  = TokenRates(5.0, 8.0, 30.0, None)
+    val gen15 = TokenRates(5.0, 8.0, 32.0, Some(10.0))
+    val mini  = TokenRates(2.0, 2.5, 8.0, None)
+    val gen2Id = Seq(
+      "gpt-image-2",
+      "gpt-image-2.5-sunburst",
+      "gpt-image-2.5-flare",
+      "gpt-image-2.6-sunburst",
+      "gpt-image-2.6-flare"
+    )
+    gen2Id.map(_ -> gen2).toMap ++ Map(
+      "gpt-image-1.5"        -> gen15,
+      "chatgpt-image-latest" -> gen15,
+      "gpt-image-1-mini"     -> mini
+    )
+  }
+
+  private val SnapshotSuffix = "-\\d{4}-\\d{2}-\\d{2}$".r
+
+  /** `model` without a dated snapshot suffix: `gpt-image-2-2026-04-21` is priced as `gpt-image-2`. */
+  private def baseModel(model: String): String = SnapshotSuffix.replaceFirstIn(model, "")
+
+  /**
+   * The cost of `usage` on `model`, for a model priced by token; `None` for another model, or when `usage` has text
+   * output tokens and the model lists no price for them.
+   */
+  def tokenCost(model: String, usage: ImageTokenUsage): Option[Double] =
+    tokenRates.get(baseModel(model)).flatMap { r =>
+      val textOut =
+        if (usage.outputTextTokens == 0) Some(0.0) else r.textOut.map(_ * usage.outputTextTokens)
+      textOut.map { out =>
+        (usage.inputTextTokens * r.textIn + usage.inputImageTokens * r.imageIn +
+          usage.outputImageTokens * r.imageOut + out) / 1e6
+      }
+    }
+
+  /**
+   * The cost of one generated image on `model`: from its token usage when the provider reported one and the model
+   * is priced by token, else per image by the quality it reports (else `requestedQuality`, else `standard`) and the
+   * size it reports. `None` when neither prices it.
+   */
+  def imageCost(model: String, image: GeneratedImage, requestedQuality: Option[String]): Option[Double] =
+    image.usage
+      .flatMap(tokenCost(model, _))
+      .orElse(
+        costPerImageWithDefaults(model, image.quality.filter(_.nonEmpty).orElse(requestedQuality), image.size)
+      )
 
   /**
    * Look up the cost per image for a given model, quality, and size.
@@ -78,8 +159,10 @@ object ImagePricingRegistry {
    * @param size Image size as "WxH" string (e.g., "1024x1024")
    * @return Cost in USD per image, or None if pricing is unknown
    */
-  def costPerImage(model: String, quality: String, size: String): Option[Double] =
-    pricingTable.get((model, quality, size))
+  def costPerImage(model: String, quality: String, size: String): Option[Double] = {
+    val m = baseModel(model)
+    pricingTable.get((m, quality, size)).orElse(pricingTable.get((m, quality, "*")))
+  }
 
   /**
    * Look up the cost per image with automatic quality defaulting.
@@ -122,7 +205,7 @@ object ImagePricingRegistry {
    * List all known models in the pricing registry.
    */
   def knownModels: Set[String] =
-    pricingTable.keys.map(_._1).toSet
+    pricingTable.keys.map(_._1).toSet ++ tokenRates.keySet
 
   private def sizeToString(size: ImageSize): String = size match {
     case ImageSize.Auto         => "auto"

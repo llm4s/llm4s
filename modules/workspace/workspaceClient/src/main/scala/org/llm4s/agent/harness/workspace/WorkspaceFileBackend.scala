@@ -92,6 +92,9 @@ final class WorkspaceFileBackend private (val id: String, workspace: WorkspaceAg
       val lines = Text.lines(text)
       FileLines(Text.page(lines, offset, limit), offset, lines.size)
 
+  override def readText(path: VPath, ctx: FileContext): Result[String] =
+    snapshot("read", path, content = true).flatMap(textOf("read", path, _))
+
   /** The text of the file `snapshot` read, or the refusal of what it is instead. */
   private def textOf(operation: String, path: VPath, snapshot: FileSnapshotResponse): Result[String] =
     snapshot.kind match

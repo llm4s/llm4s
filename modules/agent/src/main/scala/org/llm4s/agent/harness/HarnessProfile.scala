@@ -266,8 +266,21 @@ final case class HarnessProfile private (
       files      <- filesBackend
       middleware <- middlewareOver(files)
     yield
-      val chosen = (FileTools(files) ++ sandbox.map(ExecuteTool(_))).filter(t => selected(t.spec.name))
+      val chosen = (FileTools(files) ++ sandbox.map(s => guardedExecute(ExecuteTool(s), files)))
+        .filter(t => selected(t.spec.name))
       Harness(chosen.map(bounded), middleware, prompt, retention)
+
+  /**
+   * `execute`, kept from changing the standing files unasked when this profile's rules ask approval for their writes
+   * (`StandingFilesGuard`, #3327): with the preset's rules - or [[HarnessProfile.standingFileRules]] kept in front of
+   * your own - a command that changes them has them put back. Rules that do not guard them leave `execute` as it is.
+   */
+  private def guardedExecute[A](execute: org.llm4s.agent.graph.tool.AgentTool[A], files: FileBackend) =
+    val paths   = instructions.toVector.flatMap(_.paths)
+    val sources = skills.toVector.flatMap(_.sources)
+    val guarded = HarnessProfile.standingFileRules(paths, sources)
+    if guarded.nonEmpty && guarded.forall(permissions.contains) then StandingFilesGuard(execute, files, paths, sources)
+    else execute
 
   /**
    * The checks [[assembled]] makes, for a profile whose sandbox is set later in code: `execute` selected without one is
@@ -437,6 +450,12 @@ object HarnessProfile:
    * run - a prompt injection in a tool result could otherwise make itself a standing instruction (#3268) - and every
    * other call is allowed. `withPermissions` replaces them; keep [[standingFileRules]] in front of your own rules, or
    * serve the instructions and skills from a read-only `StaticFileBackend`.
+   *
+   * The rules see the file tools; `execute` is guarded apart (#3327). With a sandbox (`withSandbox`), a command whose
+   * file system is the one the standing files are read from (a backend over the sandbox's directory) could change
+   * them without asking (`echo ... > AGENTS.md`), so the harness reads them before and after each command and puts
+   * back any it changed, telling the model to use a file tool (`StandingFilesGuard`). The guard holds while these
+   * rules (or [[standingFileRules]] kept in front of your own) are the profile's.
    */
   def deepAgents: HarnessProfile =
     val skills       = SkillsConfig()

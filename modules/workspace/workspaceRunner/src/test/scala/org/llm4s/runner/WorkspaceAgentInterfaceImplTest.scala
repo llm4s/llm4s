@@ -114,34 +114,20 @@ class WorkspaceAgentInterfaceImplTest
     new String(Files.readAllBytes(tempDir.resolve("new-file.txt")), StandardCharsets.UTF_8) shouldBe "New content"
   }
 
-  it should "modify file content" in {
-    // First create a file to modify
+  it should "modify file content, keeping its line endings and final newline (#3060)" in {
     interface.writeFile("modify-test.txt", "Line 1\nLine 2\nOld Line 3\nLine 4\nLine 5")
+    val replaceOp = ReplaceOperation(startLine = 2, endLine = 4, newContent = "Modified Line 2\nModified Line 3")
+    interface.modifyFile("modify-test.txt", List(replaceOp)).success shouldBe true
+    // LF in, LF out, and no final newline added, whatever the runner's platform
+    new String(Files.readAllBytes(tempDir.resolve("modify-test.txt")), StandardCharsets.UTF_8) shouldBe
+      "Line 1\nModified Line 2\nModified Line 3\nLine 5"
 
-    // Test replace operation
-    val replaceOp = ReplaceOperation(
-      startLine = 2,
-      endLine = 4,
-      newContent = "Modified Line 2\nModified Line 3"
-    )
-
-    val response = interface.modifyFile("modify-test.txt", List(replaceOp))
-    response.success shouldBe true
-
-    // Verify modification
-    val content = new String(Files.readAllBytes(tempDir.resolve("modify-test.txt")), StandardCharsets.UTF_8)
-
-    content should include("Modified Line 2")
-    content should include("Modified Line 3")
-
-    val lineSep = System.lineSeparator()
-    val expectedContent = Seq(
-      "Line 1",
-      "Modified Line 2",
-      "Modified Line 3",
-      "Line 5"
-    ).mkString(lineSep) + lineSep
-    content shouldBe expectedContent
+    interface.writeFile("crlf.txt", "a\r\nb\r\nc\r\n")
+    interface
+      .modifyFile("crlf.txt", List(ReplaceOperation(startLine = 2, endLine = 2, newContent = "B")))
+      .success shouldBe
+      true
+    new String(Files.readAllBytes(tempDir.resolve("crlf.txt")), StandardCharsets.UTF_8) shouldBe "a\r\nB\r\nc\r\n"
   }
 
   it should "search files for content" in {
@@ -159,97 +145,73 @@ class WorkspaceAgentInterfaceImplTest
     response.isTruncated shouldBe false
   }
 
-  it should "fallback to literal matching for unsafe regex in searchFiles" in {
+  it should "refuse a regex the shape check rejects in searchFiles, rather than search it as a literal (#3060)" in {
     interface.writeFile("redos-search.txt", "payload ((a+)+)+b marker")
-
-    val response = interface.searchFiles(
-      paths = List("."),
-      query = "((a+)+)+b",
-      searchType = "regex",
-      recursive = Some(true)
-    )
-
-    response.matches.exists(_.path == "redos-search.txt") shouldBe true
+    val e = the[WorkspaceAgentException] thrownBy
+      interface.searchFiles(paths = List("."), query = "((a+)+)+b", searchType = "regex", recursive = Some(true))
+    e.code shouldBe "INVALID_ARGUMENT"
+    interface
+      .searchFiles(paths = List("."), query = "((a+)+)+b", searchType = "literal", recursive = Some(true))
+      .matches
+      .exists(_.path == "redos-search.txt") shouldBe true
   }
 
-  it should "fallback to literal matching for overlapping alternation regex" in {
+  it should "refuse an overlapping alternation regex in searchFiles (#3060)" in {
     interface.writeFile("redos-alt-search.txt", "token (a|aa)+X token")
-
-    val response = interface.searchFiles(
-      paths = List("."),
-      query = "(a|aa)+X",
-      searchType = "regex",
-      recursive = Some(true)
-    )
-
-    response.matches.exists(_.path == "redos-alt-search.txt") shouldBe true
+    val e = the[WorkspaceAgentException] thrownBy
+      interface.searchFiles(paths = List("."), query = "(a|aa)+X", searchType = "regex", recursive = Some(true))
+    e.code shouldBe "INVALID_ARGUMENT"
   }
 
-  it should "search a blocklisted regex as a literal, never running the regex" in {
-    // ((a+)+)+b is rejected by the shape blocklist, so the search degrades to a literal substring match and never
-    // runs the dangerous regex. Line 1 tells the two paths apart: the regex matches "aaab", the literal does not.
-    // Line 2 is what would make the regex hang without the step budget. Only line 3 holds the literal text.
+  it should "refuse a blocklisted regex without running it (#3060)" in {
     WorkspaceRegexSafetyManager.safeCompile("((a+)+)+b").isLeft shouldBe true
     interface.writeFile("redos-time.txt", Seq("aaab", "a" * 28 + "X", "literal ((a+)+)+b here").mkString("\n"))
-
-    val response = withinBackstop("blocklisted regex search") {
-      interface.searchFiles(
-        paths = List("redos-time.txt"),
-        query = "((a+)+)+b",
-        searchType = "regex",
-        recursive = Some(false)
-      )
+    val e = withinBackstop("blocklisted regex search") {
+      the[WorkspaceAgentException] thrownBy
+        interface.searchFiles(
+          paths = List("redos-time.txt"),
+          query = "((a+)+)+b",
+          searchType = "regex",
+          recursive = Some(false)
+        )
     }
-    response.matches.map(_.line) shouldBe List(3)
+    e.code shouldBe "INVALID_ARGUMENT"
   }
 
-  it should "bound regex search for catastrophic patterns the blocklist misses" in {
-    // (.*a){25}b is genuinely catastrophic in the JDK engine but slips past the shape blocklist (the group is
-    // quantified with {25}, not +/*), so it compiles as a real regex. The per-line step budget must abort the match
-    // and fall back to a literal match for that line. The regex never matches this line (no 'a' is followed by 'b'),
-    // the literal does, so a match proves the budget aborted it; without the budget the search never returns.
+  it should "bound regex search for catastrophic patterns the blocklist misses, and refuse them (#3060)" in {
+    // (.*a){25}b slips past the shape blocklist; the per-line step budget aborts the match, and the search is
+    // refused rather than silently falling back to a literal
     WorkspaceRegexSafetyManager.safeCompile("(.*a){25}b").isRight shouldBe true
     interface.writeFile("redos-brace-search.txt", "a" * 40 + " (.*a){25}b")
-
-    val response = withinBackstop("catastrophic regex search") {
-      interface.searchFiles(
-        paths = List("redos-brace-search.txt"),
-        query = "(.*a){25}b",
-        searchType = "regex",
-        recursive = Some(false)
-      )
+    val e = withinBackstop("catastrophic regex search") {
+      the[WorkspaceAgentException] thrownBy
+        interface.searchFiles(
+          paths = List("redos-brace-search.txt"),
+          query = "(.*a){25}b",
+          searchType = "regex",
+          recursive = Some(false)
+        )
     }
-    response.matches.map(_.line) shouldBe List(1)
+    // a bound on the match's work, reported as its time limit is: whichever trips first, never INVALID_ARGUMENT
+    e.code shouldBe "TIMEOUT"
   }
 
-  it should "bound regexReplace for catastrophic patterns the blocklist misses" in {
-    // As above: the regex never matches this line, so a replacement proves the step budget aborted it and the
-    // literal fallback ran.
+  it should "bound regexReplace for catastrophic patterns the blocklist misses, and refuse them (#3060)" in {
     interface.writeFile("redos-brace-replace.txt", "a" * 40 + " (.*a){25}b")
-
-    val op = RegexReplaceOperation(
-      pattern = "(.*a){25}b",
-      replacement = "SAFE",
-      flags = Some("g")
-    )
-
-    val result = withinBackstop("catastrophic regexReplace")(interface.modifyFile("redos-brace-replace.txt", List(op)))
-    result.success shouldBe true
-    interface.readFile("redos-brace-replace.txt").content.trim shouldBe "a" * 40 + " SAFE"
+    val op = RegexReplaceOperation(pattern = "(.*a){25}b", replacement = "SAFE", flags = Some("g"))
+    val e = withinBackstop("catastrophic regexReplace") {
+      the[WorkspaceAgentException] thrownBy interface.modifyFile("redos-brace-replace.txt", List(op))
+    }
+    e.code shouldBe "TIMEOUT"
+    interface.readFile("redos-brace-replace.txt").content shouldBe "a" * 40 + " (.*a){25}b"
   }
 
-  it should "fallback to literal replacement for unsafe regexReplace operations" in {
+  it should "refuse an unsafe regexReplace rather than replace it as a literal (#3060)" in {
     interface.writeFile("redos-replace.txt", "prefix ((a+)+)+b suffix ((a+)+)+b")
-
-    val op = RegexReplaceOperation(
-      pattern = "((a+)+)+b",
-      replacement = "SAFE",
-      flags = Some("g")
-    )
-
-    interface.modifyFile("redos-replace.txt", List(op)).success shouldBe true
-    val content = interface.readFile("redos-replace.txt").content
-    content should include("prefix SAFE suffix SAFE")
+    val op = RegexReplaceOperation(pattern = "((a+)+)+b", replacement = "SAFE", flags = Some("g"))
+    (the[WorkspaceAgentException] thrownBy interface.modifyFile("redos-replace.txt", List(op))).code shouldBe
+      "INVALID_ARGUMENT"
+    interface.readFile("redos-replace.txt").content shouldBe "prefix ((a+)+)+b suffix ((a+)+)+b"
   }
 
   it should "set isTruncated when result cap is reached" in {
@@ -349,20 +311,12 @@ class WorkspaceAgentInterfaceImplTest
     ex.error should include("/usr/bin/ls")
   }
 
-  it should "treat an unclosed double-quote as consuming the rest of the string into the token" in {
-    // "git --version" with an unclosed leading quote on the flag:
-    // tokenizeCommand("git \"--version") => Seq("git", "--version")
-    // git receives "--version" as a literal arg and succeeds normally.
-    val response = interface.executeCommand("git \"--version")
-    response.exitCode shouldBe 0
-    response.stdout should include("git")
+  it should "refuse an unclosed double quote, as the shell tool's tokenizer does (#3062)" in {
+    (the[WorkspaceAgentException] thrownBy interface.executeCommand("git \"--version")).code shouldBe "INVALID_ARGUMENT"
   }
 
-  it should "treat an unclosed single-quote as consuming the rest of the string into the token" in {
-    // tokenizeCommand("git '--version") => Seq("git", "--version")
-    val response = interface.executeCommand("git '--version")
-    response.exitCode shouldBe 0
-    response.stdout should include("git")
+  it should "refuse an unclosed single quote (#3062)" in {
+    (the[WorkspaceAgentException] thrownBy interface.executeCommand("git '--version")).code shouldBe "INVALID_ARGUMENT"
   }
 
   it should "block echo hello & whoami due to forbidden character '&'" in {

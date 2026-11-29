@@ -440,6 +440,7 @@ lazy val llm4s = (project in file("."))
     knowledgegraph,
     memory,
     memoryPostgres,
+    memoryTestkit,
     mcp,
     image,
     speech,
@@ -1119,7 +1120,8 @@ lazy val rag = (project in file("modules/rag"))
       Deps.sqlite,
       Deps.hikariCP,
       Deps.scalatest % Test,
-      Deps.scalamock % Test
+      Deps.scalamock % Test,
+      Deps.tikaMiscOfficeTest
     )
   )
 
@@ -1247,6 +1249,29 @@ lazy val memoryPostgres = (project in file("modules/memory-postgres"))
       Deps.ujson,
       Deps.scalatest % Test,
       Deps.scalamock % Test
+    )
+  )
+
+// `llm4s-memory-testkit` (#3329) is what a `MemoryStore`'s spec is written with: `MemoryStoreContract` and
+// `TransactionalMemoryStoreContract`, the behaviour both traits promise as ScalaTest suites, and `MemoryFilterMatrix`,
+// the filters every store answers alike. Published so that a store outside this repository proves itself the way the
+// in-repo ones do, as `llm4s-rag-testkit` is for vector stores. A test library, so ScalaTest is a compile dependency.
+// `llm4s-memory`'s own tests cannot use it - that would be a project cycle - so the in-memory, SQLite and vector
+// stores pass it here, in the testkit's own tests; `PostgresMemoryStore` passes it in `modules/it` (@Docker).
+lazy val memoryTestkit = (project in file("modules/memory-testkit"))
+  .dependsOn(memory)
+  .settings(
+    name := "llm4s-memory-testkit",
+    commonSettings,
+    // Measured 98.97% statement coverage (`sbt coverage memoryTestkit/test memoryTestkit/coverageReport`) on its
+    // first version: the suites run themselves against the in-memory, SQLite and vector stores. Floor is the measured
+    // value rounded down to the nearest 5. Never lower it.
+    coverageFloor(95),
+    Test / fork                     := true,
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.scalatest
     )
   )
 
@@ -1943,7 +1968,8 @@ lazy val workspaceClient = (project in file("modules/workspace/workspaceClient")
   )
 
 lazy val workspaceRunner = (project in file("modules/workspace/workspaceRunner"))
-  .dependsOn(workspaceShared)
+  // core: the program resolver and command tokenizer it shares with llm4s-agent-tools' shell tool (#3062)
+  .dependsOn(workspaceShared, core)
   .enablePlugins(JavaAppPackaging, DockerPlugin)
   .settings(
     name := "llm4s-workspace-runner",
@@ -2711,9 +2737,10 @@ lazy val it = (project in file("modules/it"))
     // the VectorStoreContract and KeywordIndexContract suites of the Postgres, Qdrant, search-engine and Redis stores (#3000)
     ragTestkit % Test,
     knowledgegraph,
-    // memory's two contract files are compiled into this project's tests (`Test / unmanagedSources` below, #3217)
     memory,
     memoryPostgres,
+    // the MemoryStoreContract and TransactionalMemoryStoreContract suites of PostgresMemoryStore (#3329)
+    memoryTestkit % Test,
     mcp,
     image,
     speech,
@@ -2783,17 +2810,6 @@ lazy val it = (project in file("modules/it"))
       val dir = (samples / baseDirectory).value / "src" / "main" / "scala" / "org" / "llm4s" / "samples" / "kafka"
       Seq(dir / "Tickets.scala", dir / "TicketPipeline.scala")
     },
-    // The memory contracts the Postgres suites pass (#3217, #3038): files compiled here instead of depending on
-    // memory's tests, which compiled memory's and core's test sources for them and put core's fixture providers and
-    // test application.conf on this classpath. Each file uses only main classes and ScalaTest.
-    Test / unmanagedSources ++= {
-      val dir = (memory / baseDirectory).value / "src" / "test" / "scala" / "org" / "llm4s" / "agent" / "memory"
-      Seq(
-        dir / "MemoryStoreFilterFixtures.scala",
-        dir / "TransactionalMemoryStoreContract.scala",
-        dir / "MemoryStoreContract.scala"
-      )
-    },
     // The GraphStore contract Neo4jGraphStoreContractSpec passes (#2970), compiled here the same way
     Test / unmanagedSources +=
       (knowledgegraph / baseDirectory).value / "src" / "test" / "scala" / "org" / "llm4s" / "knowledgegraph" /
@@ -2839,6 +2855,7 @@ lazy val docs = (project in file("modules/docs"))
     knowledgegraph,
     memory,
     memoryPostgres,
+    memoryTestkit,
     mcp,
     image,
     speech,
@@ -2916,6 +2933,7 @@ lazy val docs = (project in file("modules/docs"))
       (knowledgegraph / Compile / sources).value,
       (memory / Compile / sources).value,
       (memoryPostgres / Compile / sources).value,
+      (memoryTestkit / Compile / sources).value,
       (mcp / Compile / sources).value,
       (image / Compile / sources).value,
       (speech / Compile / sources).value,

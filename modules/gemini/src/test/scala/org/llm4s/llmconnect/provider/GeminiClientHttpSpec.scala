@@ -306,6 +306,31 @@ class GeminiClientHttpSpec extends AnyFlatSpec with Matchers with MockFactory {
     result.left.toOption.get shouldBe a[org.llm4s.error.AuthenticationError]
   }
 
+  it should "return AuthenticationError for an expired key, by its API_KEY_INVALID reason (#3132)" in {
+    val expiredKeyBody =
+      """{"error":{"code":400,"message":"API key expired. Please renew the API key.","status":"INVALID_ARGUMENT",""" +
+        """"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID",""" +
+        """"domain":"googleapis.com"}]}}"""
+    val mockHttp = stub[StubbedHttpCalls]
+    (mockHttp.onPost _).when(*, *, *, *).returns(Right(HttpResponse(400, expiredKeyBody, Map.empty)))
+
+    val result = mkClient(mockHttp).complete(conversation("Hi"), CompletionOptions())
+
+    result.left.toOption.get shouldBe a[org.llm4s.error.AuthenticationError]
+  }
+
+  it should "take a 429's retry delay from the body's RetryInfo (#3132)" in {
+    val exhaustedBody =
+      """{"error":{"code":429,"message":"Resource has been exhausted","status":"RESOURCE_EXHAUSTED",""" +
+        """"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"36s"}]}}"""
+    val mockHttp = stub[StubbedHttpCalls]
+    (mockHttp.onPost _).when(*, *, *, *).returns(Right(HttpResponse(429, exhaustedBody, Map.empty)))
+
+    val result = mkClient(mockHttp).complete(conversation("Hi"), CompletionOptions())
+
+    result.left.toOption.get.retryAfter shouldBe Some(scala.concurrent.duration.DurationInt(36).seconds)
+  }
+
   it should "keep non-auth Gemini HTTP 400 responses as ValidationError" in {
     val invalidRequestBody =
       """{"error":{"code":400,"message":"Invalid value at 'contents[0].parts[0].text'","status":"INVALID_ARGUMENT"}}"""
@@ -482,7 +507,7 @@ class GeminiClientHttpSpec extends AnyFlatSpec with Matchers with MockFactory {
       CompletionOptions().withReasoning(ReasoningEffort.High)
     )(
       "generationConfig"
-    )("thinkingConfig") shouldBe ujson.Obj("thinkingLevel" -> "HIGH")
+    )("thinkingConfig") shouldBe ujson.Obj("thinkingLevel" -> "HIGH", "includeThoughts" -> true)
     requestBody(testConfig, CompletionOptions().withReasoning(ReasoningEffort.High))(
       "generationConfig"
     ).obj.keySet should

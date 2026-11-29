@@ -128,11 +128,27 @@ val store2 = VectorStoreFactory.pgvector(
   tableName = "embeddings"
 )
 
-// Create HNSW index for faster search (optional)
+// Create HNSW indexes for faster search (optional): one per dimension the table holds; or
+// createHnswIndex(dimensions = 1536, m = 16, efConstruction = 64) for one the table will hold
 store.asInstanceOf[PgVectorStore].createHnswIndex()
 
 store.close()
 ```
+
+The `embedding` column takes vectors of any dimension, which pgvector cannot index as a whole, so `createHnswIndex`
+builds a partial index on `(embedding::vector(n))` for each dimension `n`, and a search orders by that expression,
+over the rows of its query's dimension only. A rebuild builds the new index before dropping the old one. A search
+sets `hnsw.ef_search` to at least `topK` (pgvector's default, 40, would cap an indexed search at 40 rows).
+
+Every store scores a search hit `(1 + cos) / 2`: identical vectors 1, orthogonal 0.5, opposite 0. A zero vector has
+no direction and scores 0. On Elasticsearch's default quantised index an opposite vector scores 0.5 (see
+[Elasticsearch](#elasticsearch)).
+
+Every store's `list` returns records in insertion order, oldest first (a record written again counts from its latest
+write), and pages that together hold every record once. `getBatch` and `deleteBatch` take any number of ids, and
+`upsertBatch` any number of records: pgvector binds the ids as one array, and the HTTP stores send a large batch in
+chunks (500 records, or 1,000 ids, per request). A permission index (`PgSearchIndex`) on a pgvector table builds the
+same HNSW indexes with its own `createHnswIndex()`.
 
 **Setup:** Requires PostgreSQL with pgvector extension:
 ```sql
@@ -224,6 +240,11 @@ val cloudStore = VectorStoreFactory.qdrantCloud(
 store.close()
 ```
 
+Metadata is one payload field per key (`meta_<key>`), and filters quote the key, so a key holding `.` is one key, not
+a nested path. Qdrant's path syntax cannot quote a key holding `"` or `\`: a filter on such a key is refused with a
+`ValidationError`. `list` scrolls by a write sequence (`llm4s_seq`) that a collection the store creates indexes; a
+collection created before that index existed is listed in point-id order.
+
 ### Elasticsearch
 
 `ElasticsearchVectorStore` keeps the vectors in one index of an Elasticsearch cluster, through the REST API and
@@ -279,25 +300,34 @@ val store = for {
 How it maps onto Elasticsearch:
 
 - **Index**: created on the first upsert when it does not exist, with a `dense_vector` field (`embedding`, indexed
-  for kNN with the configured similarity and size), `content` as `text`, `id` as `keyword`, and every metadata value
-  as a `keyword` under `metadata` (a dynamic template). `clear()` deletes the index; the next upsert creates it again.
-  Reads of an index that does not exist yet answer as an empty store.
-- **Writes**: `upsert` and `upsertBatch` are one `_bulk` request, and the document `_id` is the record ID, so an
-  upsert replaces. A record whose size differs from the configured `dimensions` is refused before anything is sent;
-  a record Elasticsearch rejects is reported with its ID and reason. `deleteByPrefix` and `deleteByFilter` are
-  `_delete_by_query` and return the number deleted.
+  for kNN with the configured similarity and size), `content` as `text`, `id` as `keyword`, and `metadata` kept in
+  `_source` as written but not indexed, beside two `keyword` arrays the filters use: `metadata_keys` and
+  `metadata_entries` (each entry the key's length, `:`, the key and the value). So no metadata key is a field path,
+  and a key may hold `.`. `clear()` deletes the index; the next upsert creates it again. Whether the index exists is
+  asked on every write, so an index another process deleted is created again with the right mapping. Reads of an
+  index that does not exist yet answer as an empty store. An index an earlier release created mapped metadata keys as
+  fields: the store refuses it on a write or a filtered read, and it must be
+  [reindexed](../reference/migration#vector-stores-agree-on-dotted-keys-list-order-and-large-batches-3167-3351-3025).
+- **Writes**: `upsertBatch` sends `_bulk` requests of 500 records (`deleteBatch` and `getBatch` 1,000 ids), only
+  the last waiting for a refresh, and the document `_id` is the record ID, so an upsert replaces. A failed request
+  fails the call and leaves the ones before it written. A record whose size differs from the configured `dimensions`
+  is refused before anything is sent; a record Elasticsearch rejects is reported with its ID and reason.
+  `deleteByPrefix` and `deleteByFilter` are `_delete_by_query` and return the number deleted.
 - **Search**: an approximate kNN search with the metadata filter inside the `knn` clause, so `topK` results come back
   when that many records match. Elasticsearch's `_score` is clamped to `[0, 1]`: it already lies there for `cosine`
-  and `l2_norm` (and for `dot_product` over unit vectors), while `max_inner_product` can score above 1.
-- **Filters**: `Equals` is a `term` query, `In` a `terms` query, `HasKey` an `exists` query, `Contains` a `wildcard`
-  query (`*substring*`, matched literally), and `And`, `Or` and `Not` are `bool` queries.
+  and `l2_norm` (and for `dot_product` over unit vectors), while `max_inner_product` can score above 1. The store
+  leaves `index_options` to Elasticsearch, whose default since 8.14, `int8_hnsw`, quantises vectors: a vector pointing
+  away from the query (cosine below 0) then scores 0.5, as an orthogonal one does, rather than down to 0. Hits with a
+  non-negative cosine score and rank as on the other stores.
+- **Filters**: `Equals` and `In` are `term` and `terms` queries on `metadata_entries`, `HasKey` a `term` query on
+  `metadata_keys`, `Contains` a `wildcard` query behind the literal key (the substring matched literally), and
+  `And`, `Or` and `Not` are `bool` queries.
 - **Errors**: a 401 or 403 is an `AuthenticationError`, a 429 a `RateLimitError`, any other failing status a
   `ServiceError` with the status and the redacted body; configured credentials are masked wherever a body echoes them.
 
 Limits to know: `list` pages with `from` and `size`, so `offset + limit` cannot exceed the index's
-`max_result_window` (10,000 by default); `Contains` is a leading-wildcard query, which a cluster with
-`search.allow_expensive_queries: false` refuses; a metadata key containing a dot is mapped as a nested object path,
-so keys `a` and `a.b` cannot both be used. The base URL must be `https` when credentials are configured, unless the
+`max_result_window` (10,000 by default); `Contains` is a `wildcard` query, which a cluster with
+`search.allow_expensive_queries: false` refuses. The base URL must be `https` when credentials are configured, unless the
 host is loopback. `ElasticsearchVectorStoreSpec` in `modules/it` (`@Docker` tier, `ELASTICSEARCH_TEST_URL`) runs every
 operation against a real cluster.
 
@@ -807,19 +837,50 @@ hold all of them, and BM25 ranks those that hold more of them first, so a questi
 France" still finds a chunk about Paris. A balanced `"..."` is a phrase, a trailing `*` makes a word a prefix, and
 anything else (quotes left open, `NOT`, `:`, `^`, parentheses) is searched as text. A blank query finds nothing.
 
+#### Keyword search in other languages
+
+Both keyword indexes split text into words at spaces and punctuation by default, so a run of Chinese, Japanese or
+Thai text is one word and a query for a word inside it finds nothing. Choose how text is split when the index is
+created; it is fixed from then on, and opening the index with another choice is a `Left` naming both:
+
+- **SQLite**: `SQLiteKeywordIndex.Tokenizer.Trigram` finds any substring of three or more characters, in any script.
+  It has no stemming, a query word shorter than three characters matches nothing, and the index is about three
+  times the size of the text.
+- **PostgreSQL**: the `language` is a text search configuration. Besides the built-in ones (`english`, `german`,
+  `simple`, ...) it takes the name of a custom configuration, schema-qualified or not, such as one on the
+  [zhparser](https://github.com/amutu/zhparser) parser for Chinese. PostgreSQL's own parser does not segment CJK
+  text under any configuration.
+
+```scala
+import org.llm4s.security.Secret
+import org.llm4s.vectorstore._
+
+val cjk      = SQLiteKeywordIndex("keywords.db", tokenizer = SQLiteKeywordIndex.Tokenizer.Trigram)
+val chinese  = PgKeywordIndex(PgKeywordIndex.Config.local("documents").withLanguage("zhcfg"))
+val searcher = HybridSearcher.pgvectorShared(
+  "jdbc:postgresql://localhost:5432/rag",
+  password = Secret("secret"),
+  language = "german"
+)
+```
+
+PostgreSQL keeps only the first 63 bytes of a name, so an index name such as `idx_<table>_metadata` that would be
+longer is shortened, with a hash of the table name in it: a table of any valid name keeps all of its indexes.
+
 If one leg of an RRF or weighted search fails, the searcher answers from the other and logs a WARN.
 `HybridSearcher.withLegFailurePolicy(LegFailurePolicy.Fail)` (or `RAGConfig.withLegFailurePolicy`) fails the search
 instead.
 
 #### How WeightedScore combines the two channels
 
-Vector similarity and BM25 scores live on different scales, so each channel is first rescaled on its own: its best
-hit becomes `1.0`, its weakest hit becomes `0.1`, and everything between is spread linearly. A chunk the channel did
-not return at all scores `0.0` for that channel. The final score is the weighted average of the two channel scores,
-so it lies in `[0, 1]`. If a channel returned a single hit, or all its hits tie, each of them scores `1.0`.
-
-The `0.1` floor is deliberate. With plain min-max the weakest hit would map to `0.0`, the same as a miss, so a
-relevant chunk that happened to rank last in one channel would contribute nothing from it.
+Vector similarity and keyword scores live on different scales, so each channel is brought to `[0, 1]` on its own. A
+vector score is already on one scale on every store, `(1 + cos) / 2`, and is kept as it is: a weak match stays weak.
+A keyword score (BM25 on SQLite, `ts_rank` on Postgres) has no fixed scale, so it is saturated against the channel's
+median hit, `s / (s + median)`: a hit at the median scores `0.5`, better ones approach `1.0`. A channel's only hit, or
+hits that all tie, score `0.5`, so one marginal keyword hit does not count as much as a perfect match. A chunk the
+channel did not return at all scores `0.0` for that channel, and any genuine hit scores above it. The final score is
+the weighted average of the two channel scores, so it lies in `[0, 1]`. Equal scores are ordered by the best rank the
+chunk had in either channel, then by id.
 
 ```scala
 import org.llm4s.vectorstore._
@@ -837,7 +898,7 @@ val hits = for {
     strategy = FusionStrategy.WeightedScore(vectorWeight = 1.0, keywordWeight = 0.0)
   )
 } yield found.map(hit => hit.id -> hit.score)
-// Right(Seq("strong" -> 1.0, "weak" -> 0.1)): the weak hit is not 0.0
+// Right(Seq("strong" -> 1.0, "weak" -> 0.8)): cosine 0.6 is (1 + 0.6) / 2 on every store
 ```
 
 #### Invalid weights
@@ -1214,7 +1275,7 @@ val chunker = ChunkerFactory.sentence()
 // Chunk a document
 val chunks = chunker.chunk(documentText, ChunkingConfig(
   targetSize = 800,   // Target chunk size in characters
-  maxSize = 1200,     // Longer sentences are split at whitespace; a single longer word stays whole
+  maxSize = 1200,     // Longer sentences are split at whitespace, a longer word is cut; overlap counts inside it
   overlap = 150       // Overlap between consecutive chunks
 ))
 
@@ -1293,6 +1354,32 @@ chunks.foreach { chunk =>
   println(s"Content: ${chunk.content.take(50)}...")
 }
 ```
+
+### Chunk Metadata
+
+Every chunker sets `startOffset` and `endOffset` on a chunk's `metadata`: the chunk was cut from
+`text.substring(startOffset, endOffset)` of the text it was given, its overlap included. Where a chunker keeps the
+text as written (the simple chunker, sentences joined in the sentence chunker, Markdown prose) the content is that
+span; where it does not (a long sentence split at whitespace, a Markdown code block fenced again) the span is still
+where it came from.
+
+The Markdown chunker records the heading hierarchy in `headings`. A chunk that holds sections under different headings
+has their common hierarchy in `headings` and each section's in `sectionHeadings`; `allHeadings` reads either:
+
+```scala
+import org.llm4s.chunking._
+
+val markdownText = "# Guide\n\n## Install\n\nGet it.\n\n## Usage\n\nRun it."
+val merged = ChunkerFactory.markdown().chunk(markdownText, ChunkingConfig.default).head.metadata
+
+merged.headings        // Seq("Guide")
+merged.allHeadings     // Seq(Seq("Guide"), Seq("Guide", "Install"), Seq("Guide", "Usage"))
+merged.startOffset     // Some(0)
+```
+
+The Markdown chunker honours `overlap` (a chunk starts with the end of the prose chunk before it, from a word, within
+`overlap` and `maxSize`; never into or out of a code block) and `minChunkSize` (a chunk under it takes the next section
+while both fit in `maxSize`, so a lone heading goes in with the code block after it).
 
 ### Invalid Chunking Settings
 

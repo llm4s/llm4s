@@ -84,16 +84,11 @@ case class DuckDuckGoSearchConfig(
  * // Load configuration at the application edge
  * val toolConfigResult = ToolsConfigLoader.loadDuckDuckGoSearchTool()
  *
- * toolConfigResult match {
- *   case Right(toolConfig) =>
- *     // Create the tool with loaded configuration
- *     val searchTool = DuckDuckGoSearchTool.create(toolConfig)
- *     val tools = ToolRegistry.of(Seq(searchTool))
- *     agent.run("What is Scala programming language?", tools)
- *
- *   case Left(error) =>
- *     println(s"Failed to load DuckDuckGo config: $$error")
- * }
+ * for {
+ *   toolConfig <- toolConfigResult
+ *   searchTool <- DuckDuckGoSearchTool.create(toolConfig)
+ *   registry   <- org.llm4s.toolapi.ToolRegistry.of(Seq(searchTool))
+ * } yield registry
  * }}}
  *
  * For testing, you can create a config directly:
@@ -149,6 +144,19 @@ object DuckDuckGoSearchTool {
     httpClient: Llm4sHttpClient = Llm4sHttpClient.create(),
     restoreInterrupt: () => Unit = () => Thread.currentThread().interrupt()
   ): Result[ToolFunction[DuckDuckGoSearchResult]] =
+    for {
+      // checked when the tool is built, as Brave's and Exa's are (#3058)
+      apiUrl <- SearchHttp.https(toolConfig.apiUrl)
+      _      <- SearchHttp.positiveTimeout(config.timeout)
+      tool   <- build(apiUrl, config, httpClient, restoreInterrupt)
+    } yield tool
+
+  private def build(
+    apiUrl: String,
+    config: DuckDuckGoSearchConfig,
+    httpClient: Llm4sHttpClient,
+    restoreInterrupt: () => Unit
+  ): Result[ToolFunction[DuckDuckGoSearchResult]] =
     ToolBuilder[DuckDuckGoSearchResult](
       name = "duckduckgo_search",
       description = "Search the web for definitions, facts, and quick answers using DuckDuckGo. " +
@@ -158,7 +166,7 @@ object DuckDuckGoSearchTool {
       for {
         searchQuery <- extractor.getString("search_query")
         _ <- if (searchQuery.trim.isEmpty) Left(ToolHandlerError.failed("search_query cannot be empty")) else Right(())
-        result <- search(toolConfig.apiUrl, searchQuery, config, httpClient, restoreInterrupt).left.map(
+        result <- search(apiUrl, searchQuery.trim, config, httpClient, restoreInterrupt).left.map(
           ToolHandlerError.failed
         )
       } yield result
@@ -190,8 +198,9 @@ object DuckDuckGoSearchTool {
 
     // The client reports a transport failure as a Left; turn it into a user-facing message.
     val responseEither: Either[String, HttpResponse] =
-      httpClient
+      SearchHttp
         .get(
+          httpClient,
           url = apiUrl,
           headers = Map(
             "User-Agent" -> "llm4s-duckduckgo-search/1.0"
@@ -246,31 +255,36 @@ object DuckDuckGoSearchTool {
     json: ujson.Value,
     config: DuckDuckGoSearchConfig
   ): DuckDuckGoSearchResult = {
-    val relatedTopics = json.obj
-      .get("RelatedTopics")
-      .flatMap(_.arrOpt)
-      .map { topics =>
-        topics
-          .take(config.maxResults)
-          .flatMap { topic =>
-            topic.obj.get("Text").flatMap(_.strOpt).map { text =>
-              RelatedTopic(
-                text = text,
-                url = topic.obj.get("FirstURL").flatMap(_.strOpt)
-              )
-            }
-          }
-          .toSeq
+    val fields: Map[String, ujson.Value] = json.objOpt.map(_.toMap).getOrElse(Map.empty)
+    def text(name: String): String       = fields.get(name).flatMap(_.strOpt).getOrElse("")
+
+    // A grouped topic (`{"Name": ..., "Topics": [...]}`) is flattened into its topics; entries without `Text` are
+    // dropped; and only then is the list cut to maxResults, so a page of groups still fills it (#3058).
+    def flatten(topics: Iterable[ujson.Value]): Iterator[ujson.Value] =
+      topics.iterator.flatMap { topic =>
+        topic.objOpt.flatMap(_.get("Topics")).flatMap(_.arrOpt) match {
+          case Some(group) => flatten(group)
+          case None        => Iterator.single(topic)
+        }
       }
-      .getOrElse(Seq.empty)
+    val relatedTopics = flatten(fields.get("RelatedTopics").flatMap(_.arrOpt).getOrElse(Nil))
+      .flatMap { topic =>
+        topic.objOpt.flatMap { t =>
+          t.get("Text").flatMap(_.strOpt).filter(_.nonEmpty).map { text =>
+            RelatedTopic(text = text, url = t.get("FirstURL").flatMap(_.strOpt))
+          }
+        }
+      }
+      .take(math.max(config.maxResults, 0))
+      .toSeq
 
     DuckDuckGoSearchResult(
       query = query,
-      abstract_ = json.obj.get("Abstract").flatMap(_.strOpt).getOrElse(""),
-      abstractSource = json.obj.get("AbstractSource").flatMap(_.strOpt).getOrElse(""),
-      abstractUrl = json.obj.get("AbstractURL").flatMap(_.strOpt).getOrElse(""),
-      answer = json.obj.get("Answer").flatMap(_.strOpt).getOrElse(""),
-      answerType = json.obj.get("AnswerType").flatMap(_.strOpt).getOrElse(""),
+      abstract_ = text("Abstract"),
+      abstractSource = text("AbstractSource"),
+      abstractUrl = text("AbstractURL"),
+      answer = text("Answer"),
+      answerType = text("AnswerType"),
       relatedTopics = relatedTopics,
     )
   }

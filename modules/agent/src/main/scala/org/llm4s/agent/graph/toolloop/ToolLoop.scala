@@ -392,15 +392,23 @@ object ModelStep:
 
     def next(messages: Vector[Message], tools: ToolSet, call: ModelCall): Result[Completion] =
       val withTools = options.withTools(tools.toolFunctions).withResponseFormat(responseFormat(tools))
-      if !streaming then client.complete(Conversation(messages), withTools)
-      else
-        client.streamComplete(
-          Conversation(messages),
-          withTools
-        )(chunk =>
-          chunk.thinkingDelta.filter(_.nonEmpty).foreach(call.thinkingDelta)
-          chunk.contentDelta.filter(_.nonEmpty).foreach(call.textDelta)
-        )
+      def send(conversation: Vector[Message]): Result[Completion] =
+        if !streaming then client.complete(Conversation(conversation), withTools)
+        else
+          client.streamComplete(
+            Conversation(conversation),
+            withTools
+          )(chunk =>
+            chunk.thinkingDelta.filter(_.nonEmpty).foreach(call.thinkingDelta)
+            chunk.contentDelta.filter(_.nonEmpty).foreach(call.textDelta)
+          )
+      // A provider whose tool results take text only refuses tool media before sending anything (#3141): send it
+      // again with that media in a user turn, so the thread - and `recover` - is never wedged by it.
+      send(messages) match
+        case Left(error) if ToolMedia.refusesToolMedia(error) =>
+          val lifted = ToolMedia.asUserTurns(messages)
+          if lifted == messages then Left(error) else send(lifted)
+        case other => other
 
 /**
  * The model/tool loop of an agent family as one graph - the Stage 0 proof of runtime-owned tool
@@ -544,7 +552,9 @@ final class ToolLoop private (
     config: RunConfig
   ): Result[ToolLoop.Admitted] =
     val owners = (root +: active.filter(_ != root).toVector).filter(id => stacks.contains(id) && !input.admittedBy(id))
-    if input.refusedBy.isDefined || owners.isEmpty then Right(ToolLoop.Admitted(input, None))
+    // text hidden in `media` would reach the model without passing admission or the guardrails, which see the query
+    if AgentInput.textInMedia(input) then Left(AgentInput.textInMediaError)
+    else if input.refusedBy.isDefined || owners.isEmpty then Right(ToolLoop.Admitted(input, None))
     else
       val ledger = new AdmissionContext.Collected
       // the query, then every imported user message's text, through each stack in turn (#3235): history a new thread
@@ -568,7 +578,11 @@ final class ToolLoop private (
         case Left(blocked: GuardrailBlocked) =>
           // nothing of the query or the history goes on: the turn it starts holds who refused it, and what the
           // stages counted
-          val refused = input.withQuery("").withHistory(Vector.empty).withAdmission(record(Some(blocked.guardrail)))
+          val refused = input
+            .withQuery("")
+            .withHistory(Vector.empty)
+            .withMedia(Vector.empty)
+            .withAdmission(record(Some(blocked.guardrail)))
           Right(ToolLoop.Admitted(refused, Some(blocked)))
         case Left(error) => Left(error)
 
@@ -1359,7 +1373,11 @@ object ToolLoop:
                 owner.stack.admit(text, AdmissionContext.within(hook, owner.agent.id))
               }
           }
-        in.refusedBy.map(GuardrailBlocked(_, None)).toLeft(()).flatMap(_ => admitted) match
+        // a stored or queued input is checked here too: every text that reaches the model is one the stages saw
+        Either
+          .cond(!AgentInput.textInMedia(in), (), AgentInput.textInMediaError)
+          .flatMap(_ => in.refusedBy.map(GuardrailBlocked(_, None)).toLeft(()))
+          .flatMap(_ => admitted) match
           case Left(error) => blocked(error)
           case Right(query) if query.trim.isEmpty =>
             blocked(ValidationError("query", "admit returned a blank query"))
@@ -1411,10 +1429,17 @@ object ToolLoop:
                 Command(seeded.update.combine(hooks).combine(usageOf(context)), seeded.routes)
                   // a new turn: no child of it has been counted yet
                   .update(DelegationKeys.counted, CountedUpdate.Reset)
-                  .update(messages, MessageUpdate.Append(StoredMessage(s"$taskId/user", UserMessage(transformed))))
+                  .update(
+                    messages,
+                    MessageUpdate.Append(StoredMessage(s"$taskId/user", UserMessage(userParts(transformed, in.media))))
+                  )
                   .update(LoopKeys.turn, TurnState(0, None, Some(agentId), transfer, prior))
                   .goto(nodes.model)
               )
+
+    // the query's text, then the media sent with it (#3153); an all-media turn has no text part
+    def userParts(text: String, media: Vector[ContentPart]): Vector[ContentPart] =
+      (if text.trim.isEmpty then Vector.empty else Vector(ContentPart.Text(text))) ++ media
 
     val input = b.node[AgentInput]("input", writes = inputWrites ++ family.writes) { (in, state, context) =>
       inputStep(in, state, context, Vector.empty)
@@ -1679,7 +1704,17 @@ object ToolLoop:
               val command = handedOff
               NodeResult.Continue(
                 rewritten.fold(command) { case (id, text) =>
-                  command.update(messages, MessageUpdate.Replace(id, StoredMessage(id, UserMessage(text))))
+                  // the target's rewrite replaces the text only: the turn's images and documents stay, in order
+                  val media = state
+                    .get(messages)
+                    .toOption
+                    .flatMap(_.find(_.id == id))
+                    .collect { case StoredMessage(_, um: UserMessage) => um.parts.filter(ContentPart.isMedia).toVector }
+                    .getOrElse(Vector.empty)
+                  command.update(
+                    messages,
+                    MessageUpdate.Replace(id, StoredMessage(id, UserMessage(ContentPart.Text(text) +: media)))
+                  )
                 }
               )
         case _ =>

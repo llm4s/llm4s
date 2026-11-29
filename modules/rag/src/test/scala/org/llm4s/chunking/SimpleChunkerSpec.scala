@@ -67,7 +67,7 @@ class SimpleChunkerSpec extends AnyFlatSpec with Matchers {
     val chunks = chunker.chunk(text, config)
 
     chunks.foreach { chunk =>
-      chunk.metadata shouldBe ChunkMetadata.empty
+      chunk.metadata shouldBe ChunkMetadata.empty.withOffsets(0, text.length)
       chunk.metadata.sourceFile shouldBe None
       chunk.metadata.isCodeBlock shouldBe false
     }

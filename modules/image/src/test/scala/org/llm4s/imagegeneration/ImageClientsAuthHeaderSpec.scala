@@ -59,4 +59,44 @@ class ImageClientsAuthHeaderSpec extends AnyFlatSpec with Matchers {
       withClue(client.getClass.getSimpleName + ": ")(auth should contain(s"Bearer $apiKeyValue"))
     }
   }
+
+  they should "send an ApiKeyProvider's current key, asked on every request (#3107)" in KnownSecrets.isolated {
+    val rotated = "img-rotated-key-000001"
+    val keys = new org.llm4s.llmconnect.auth.ApiKeyProvider {
+      def current(): org.llm4s.types.Result[org.llm4s.types.ProviderModelTypes.ApiKey] =
+        Right(org.llm4s.types.ProviderModelTypes.ApiKey(rotated))
+    }
+    val placeholder = Secret("")
+    Seq[ImageGenerationClient](
+      new OpenAIImageClient(OpenAIConfig(apiKey = placeholder).withApiKeyProvider(keys), Recording),
+      new StabilityAIClient(StabilityAIConfig(apiKey = placeholder).withApiKeyProvider(keys), Recording),
+      new HuggingFaceClient(HuggingFaceConfig(apiKey = placeholder).withApiKeyProvider(keys), Recording),
+      new StableDiffusionClient(StableDiffusionConfig().withApiKeyProvider(keys), Recording)
+    ).foreach { client =>
+      Recording.seen.clear()
+      client.generateImage("a cat"): Unit
+      val auth = Recording.seen.asScala.flatMap(_.get("Authorization")).toSeq
+      withClue(client.getClass.getSimpleName + ": ")(auth should contain(s"Bearer $rotated"))
+    }
+  }
+
+  "OpenAIImageClient" should "check and send the same key, resolving it once per operation" in KnownSecrets.isolated {
+    val calls = new java.util.concurrent.atomic.AtomicInteger()
+    val keys = new org.llm4s.llmconnect.auth.ApiKeyProvider {
+      def current(): org.llm4s.types.Result[org.llm4s.types.ProviderModelTypes.ApiKey] = {
+        // Blank on every other call: a client that checks one key and sends another would send a blank one.
+        val n = calls.incrementAndGet()
+        Right(org.llm4s.types.ProviderModelTypes.ApiKey(if (n % 2 == 0) "" else s"img-per-call-key-0000$n"))
+      }
+    }
+    val client = new OpenAIImageClient(OpenAIConfig(apiKey = Secret("")).withApiKeyProvider(keys), Recording)
+    Recording.seen.clear()
+    client.generateImage("a cat"): Unit
+    calls.get shouldBe 1
+    Recording.seen.asScala.flatMap(_.get("Authorization")).toSeq shouldBe Seq("Bearer img-per-call-key-00001")
+    Recording.seen.clear()
+    client.health(): Unit
+    calls.get shouldBe 2
+    Recording.seen.asScala shouldBe empty
+  }
 }

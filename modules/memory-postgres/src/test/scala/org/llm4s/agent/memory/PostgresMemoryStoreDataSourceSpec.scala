@@ -82,7 +82,7 @@ class PostgresMemoryStoreDataSourceSpec extends AnyFlatSpec with Matchers with E
     val ds = new StubDataSource()
     PostgresMemoryStore.fromDataSource(ds, "bad name").left.value.message should include("Invalid table name")
     PostgresMemoryStore.fromDataSource(ds, null).isLeft shouldBe true
-    PostgresMemoryStore.fromDataSource(ds, "t" * 56).isLeft shouldBe true
+    PostgresMemoryStore.fromDataSource(ds, "t" * 64).isLeft shouldBe true
     PostgresMemoryStore.fromDataSource(ds, tenant = Some("")).left.value.message should include("tenant")
     an[IllegalArgumentException] should be thrownBy PostgresMemoryStore.Config(tenant = Some(""))
     ds.connectionsOpened shouldBe 0

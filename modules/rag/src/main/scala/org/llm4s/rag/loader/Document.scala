@@ -166,10 +166,13 @@ object DocumentHints {
     chunkingStrategy = Some(ChunkerFactory.Strategy.Sentence)
   )
 
-  /** Hint for code-heavy documents */
+  /**
+   * Hint for source code: the simple size-based chunker, since the Markdown chunker read every `#` comment of a
+   * Python or shell file as a heading (#3010).
+   */
   def code: DocumentHints = DocumentHints(
-    chunkingStrategy = Some(ChunkerFactory.Strategy.Markdown),
-    chunkingConfig = Some(ChunkingConfig.large.copy(preserveCodeBlocks = true))
+    chunkingStrategy = Some(ChunkerFactory.Strategy.Simple),
+    chunkingConfig = Some(ChunkingConfig.large)
   )
 
   /** Hint to skip this document */

@@ -31,16 +31,27 @@ private[config] object NamedProviderLoader:
     ContextWindowResolver,
     ProviderRegistry
   ): Result[ProviderConfig] =
+    select(sections, name, None)
+
+  /**
+   * As [[select]], the section's key coming from `keys` when one is given, which is then set on the built config
+   * with `withApiKeyProvider`: a provider that cannot take one fails with the error that returns (#3106).
+   */
+  def select(sections: ProviderSections, name: ProviderName, keys: Option[ApiKeyProvider])(using
+    ContextWindowResolver,
+    ProviderRegistry
+  ): Result[ProviderConfig] =
     val trimmed = ProviderName(name.asName.trim)
     if trimmed.asName.isEmpty then
       Left(ConfigurationError("Named provider selection requires a non-empty provider name"))
     else
       for
-        normalized <- sections.validated(trimmed)
+        normalized <- sections.validated(trimmed, keys)
         network    <- sections.network(trimmed)
         config     <- buildConfigFromNamedConfig(trimmed, normalized)
         routed     <- withNetwork(trimmed, normalized, sections.hasOwnHttp(trimmed), network, config)
-      yield routed
+        keyed      <- keys.fold[Result[ProviderConfig]](Right(routed))(routed.withApiKeyProvider)
+      yield keyed
 
   /**
    * The provider config of every section of an already-read providers block, each built on its own.

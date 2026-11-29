@@ -91,14 +91,20 @@ case class ShellConfig(
 
 object ShellConfig {
 
+  /**
+   * What [[readOnly]] refuses as an argument: the kernel's views of processes (`/proc/<pid>/environ` holds a process's
+   * environment, API keys included), devices and system state.
+   */
+  val ReadOnlyBlockedPaths: Seq[String] = Seq("/proc", "/sys", "/dev")
+
   /** The process variables a command receives unless `inheritedEnvironment` says otherwise. */
-  val DefaultInheritedEnvironment: Seq[String] = Seq("PATH", "LANG", "LC_ALL", "TERM", "SystemRoot")
+  val DefaultInheritedEnvironment: Seq[String] = Seq("PATH", "LANG", "LC_ALL", "TERM", "TZ", "SystemRoot")
 
   /**
    * Like [[readOnly]], with the file-like arguments of every command held to `policy` (its `isPathAllowed`, with
    * a `..` after a link read both as POSIX and as Windows applies it; see [[ShellConfig]]). This is the
-   * configuration to give a model that can read untrusted content: with plain [[readOnly]], `cat` reads any file the
-   * process can read.
+   * configuration to give a model that can read untrusted content: plain [[readOnly]] holds arguments only to the
+   * paths [[ReadOnlyBlockedPaths]] (`/proc`, `/sys`, `/dev`), so `cat` reads any other file the process can read.
    */
   def readOnlyWithin(policy: FileConfig, workingDirectory: Option[String] = None): ShellConfig =
     readOnly(workingDirectory).copy(pathPolicy = Some(policy))
@@ -125,7 +131,10 @@ object ShellConfig {
   def readOnly(workingDirectory: Option[String] = None): ShellConfig =
     ShellConfig(
       allowedCommands = Seq("ls", "cat", "head", "tail", "pwd", "echo", "wc", "date", "whoami", "which", "file"),
-      workingDirectory = workingDirectory
+      workingDirectory = workingDirectory,
+      // `/proc`, `/sys` and `/dev` refused, so `cat /proc/<ppid>/environ` cannot read the JVM's environment (#3059);
+      // readOnlyWithin holds the arguments to a whole policy
+      pathPolicy = Some(FileConfig(blockedPaths = ShellConfig.ReadOnlyBlockedPaths, blockedNames = Seq.empty))
     )
 
   /**

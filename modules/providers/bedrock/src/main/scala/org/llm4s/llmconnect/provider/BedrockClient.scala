@@ -7,6 +7,7 @@ import org.llm4s.error.{
   CancelledError,
   ContentFilteredError,
   LLMError,
+  ModelNotFoundError,
   NetworkError,
   ProcessingError,
   RateLimitError,
@@ -21,7 +22,14 @@ import org.llm4s.llmconnect.model.*
 import org.llm4s.media.{ DocumentMediaType, ImageMediaType, MediaSource, MediaType }
 import org.llm4s.llmconnect.provider.ProviderResultOps.*
 import org.llm4s.llmconnect.streaming.StreamingAccumulator
-import org.llm4s.model.{ AdjustmentLog, ModelRegistryService, PromptCacheReport, TransformationResult, UnmappedOptions }
+import org.llm4s.model.{
+  AdjustmentLog,
+  ModelCapabilities,
+  ModelRegistryService,
+  PromptCacheReport,
+  TransformationResult,
+  UnmappedOptions
+}
 import org.llm4s.toolapi.ToolFunction
 import org.llm4s.types.Result
 import org.llm4s.util.{ BoundedJson, Redaction }
@@ -62,8 +70,10 @@ import software.amazon.awssdk.services.bedrockruntime.model.{
   ConverseStreamResponseHandler,
   InferenceConfiguration,
   Message => BedrockMessage,
+  ModelTimeoutException,
   ReasoningContentBlock,
   ReasoningTextBlock,
+  ResourceNotFoundException,
   ServiceQuotaExceededException,
   ServiceTierType,
   SystemContentBlock,
@@ -120,10 +130,12 @@ import scala.util.Try
  *
  * == Errors ==
  *
- * `ThrottlingException` and `ServiceQuotaExceededException` become `RateLimitError`,
- * `ValidationException` `ValidationError`, `AccessDeniedException` (and any 401/403)
+ * `ThrottlingException` becomes a `RateLimitError`, `ServiceQuotaExceededException` (a hard quota) a
+ * `ServiceError` that is not retried, `ResourceNotFoundException` and an invalid model identifier a
+ * `ModelNotFoundError`, `ModelTimeoutException` a `TimeoutError`, `ValidationException` a `ValidationError`
+ * (or a `ContextLengthError` for an input that does not fit), `AccessDeniedException` (and any 401/403)
  * `AuthenticationError`, other service errors `ServiceError`, and a failure to reach Bedrock at all
- * `NetworkError`.
+ * `NetworkError`. Each carries the service's HTTP status and request id where its type holds them.
  *
  * @param config          region, model, credentials and endpoint.
  * @param metrics         receives per-call latency and token-usage events.
@@ -211,10 +223,10 @@ final class BedrockClient private[provider] (
     conversation: Conversation,
     options: CompletionOptions
   ): Result[Completion] = completeWithMetrics {
-    transformed(conversation, options).flatMap { (conv, opts, adjustments) =>
+    transformed(conversation, options, streaming = false).flatMap { (conv, opts, adjustments, thinking) =>
       val startedAt   = Instant.now()
-      val requestJson = serializeRequestForLogging(conv, opts)
-      buildConverseRequest(conv, opts).flatMap { request =>
+      val requestJson = serializeRequestForLogging(conv, opts, thinking)
+      buildConverseRequest(conv, opts, thinking).flatMap { request =>
         adjustmentLog.record(
           config.model.asString,
           adjustments
@@ -241,11 +253,11 @@ final class BedrockClient private[provider] (
   override def streamComplete(conversation: Conversation, options: CompletionOptions = CompletionOptions())(
     onChunk: StreamedChunk => Unit
   ): Result[Completion] = completeWithMetrics {
-    transformed(conversation, options).flatMap { (conv, opts, adjustments) =>
+    transformed(conversation, options, streaming = true).flatMap { (conv, opts, adjustments, thinking) =>
       val startedAt   = Instant.now()
-      val requestJson = serializeRequestForLogging(conv, opts)
+      val requestJson = serializeRequestForLogging(conv, opts, thinking)
       val raw         = new StringBuilder()
-      buildConverseStreamRequest(conv, opts)
+      buildConverseStreamRequest(conv, opts, thinking)
         .flatMap { request =>
           adjustmentLog.record(
             config.model.asString,
@@ -276,10 +288,16 @@ final class BedrockClient private[provider] (
     }
   }
 
+  /**
+   * The conversation and options as this model takes them, what was not sent as asked, and the thinking plan of a
+   * Claude model that thinks (#3129). For one, `maxTokens` is set (the budget must fit below it) and `temperature` and
+   * `topP` are dropped, as `llm4s-anthropic` drops them for a request that thinks.
+   */
   private def transformed(
     conversation: Conversation,
-    options: CompletionOptions
-  ): Result[(Conversation, CompletionOptions, Seq[RequestAdjustment])] =
+    options: CompletionOptions,
+    streaming: Boolean
+  ): Result[(Conversation, CompletionOptions, Seq[RequestAdjustment], Option[ClaudeThinking.Plan])] =
     TransformationResult
       .transform(
         config.model,
@@ -289,13 +307,58 @@ final class BedrockClient private[provider] (
         BedrockClaudeRules.transformer(registryService),
         dropUnsupported = true
       )
-      .map { t =>
-        val adjustments = t.adjustments ++ UnmappedOptions.reasoningAndThinking(config.model.asString, t.options) ++
-          cachePlan(t.options).adjustments ++ BedrockClient.serviceTier(t.options)._2 ++
-          // Converse's inferenceConfig is maxTokens, temperature, topP and stopSequences: it has no penalty
-          UnmappedOptions.penalties("the Bedrock Converse API's inferenceConfig has no penalty parameters", t.options)
-        (conversation.withMessages(t.messages), t.options, adjustments)
+      .flatMap { t =>
+        claudeThinking(t.options, streaming).map { thinking =>
+          val (opts, thinkingAdjustments) = thinking match {
+            case Some((plan, maxTokens)) =>
+              val sampling =
+                if (plan.thinks) BedrockClient.droppedWhenThinking(config.model.asString, t.options)
+                else Nil
+              val sent =
+                if (plan.thinks) t.options.withTemperature(None).withTopP(None).withMaxTokens(maxTokens)
+                else t.options.withMaxTokens(maxTokens)
+              (sent, plan.adjustments ++ sampling)
+            case None => (t.options, UnmappedOptions.reasoningAndThinking(config.model.asString, t.options))
+          }
+          val (sampled, samplingAdjustments) = BedrockClaudeRules.sampling(config.model.asString, opts)
+          val adjustments = t.adjustments ++ thinkingAdjustments ++ samplingAdjustments ++
+            cachePlan(sampled).adjustments ++ BedrockClient.serviceTier(sampled)._2 ++
+            BedrockClient.responseFormatReport(sampled) ++
+            // Converse's inferenceConfig is maxTokens, temperature, topP and stopSequences: it has no penalty
+            UnmappedOptions.penalties("the Bedrock Converse API's inferenceConfig has no penalty parameters", sampled)
+          (conversation.withMessages(t.messages), sampled, adjustments, thinking.map(_._1))
+        }
       }
+
+  /** The registry's maximum output tokens for this client's model; `None` for a model it does not know. */
+  private lazy val modelMaxOutput: Option[Int] =
+    registryService.lookup(config.model).toOption.flatMap(_.maxOutputTokens)
+
+  /**
+   * For a Claude model that thinks, and a request that sets `thinking` or `reasoning`, the plan
+   * `ClaudeThinking` makes and the `maxTokens` it is made for: the caller's, else the model's maximum output
+   * (capped at 16,000 for a call that is not streamed, as `llm4s-anthropic` caps it). `None` for any other request.
+   */
+  private def claudeThinking(
+    options: CompletionOptions,
+    streaming: Boolean
+  ): Result[Option[(ClaudeThinking.Plan, Int)]] =
+    if (
+      (options.thinking.isEmpty && options.reasoning.isEmpty) ||
+      !BedrockClaudeRules.takesThinking(config.model.asString, capabilities)
+    ) Right(None)
+    else {
+      val modelMax  = modelMaxOutput.filter(_ > 0).getOrElse(BedrockClient.UnknownModelMaxTokens)
+      val maxTokens = options.maxTokens.getOrElse(if (streaming) modelMax else math.min(modelMax, 16000))
+      // what the name says fills in where the registry is silent, or does not know the id
+      val caps =
+        if (BedrockClaudeRules.rejectsSampling(config.model.asString))
+          Some(BedrockClaudeRules.adjust(config.model.asString, capabilities.getOrElse(ModelCapabilities())))
+        else capabilities
+      ClaudeThinking
+        .belowMaxTokens(ClaudeThinking.plan(config.model.asString, options, maxTokens, caps), maxTokens)
+        .map(plan => Some((plan, maxTokens)))
+    }
 
   // ---- streaming ----
 
@@ -441,7 +504,7 @@ final class BedrockClient private[provider] (
             case StreamSignal.Tier(tier) =>
               servedTier = Some(tier)
               drain()
-            case StreamSignal.Finished(Some(error))      => Left(mapException(error))
+            case StreamSignal.Finished(Some(error))      => Left(mapException(error, streaming = true))
             case StreamSignal.Finished(None) if !stopped =>
               // The connection ended cleanly but the model never said it was done: what was
               // delivered is a truncated answer, and a truncated tool call is worse.
@@ -460,7 +523,11 @@ final class BedrockClient private[provider] (
           }
       }
 
-    drain()
+    // a listener that throws cancels the request, so the model stops generating, and fails the call (#3128)
+    Try(drain()).toEither.left.map { error =>
+      future.cancel(true)
+      SdkErrorMapper(error, BedrockProvider.id)
+    }.flatten
   }
 
   // ---- request building ----
@@ -469,13 +536,18 @@ final class BedrockClient private[provider] (
     conversation: Conversation,
     options: CompletionOptions
   ): Result[(Seq[String], Seq[BedrockMessage])] = {
-    val systemTexts = conversation.messages.collect { case SystemMessage(content) => content }
+    // a structured-output request's instruction goes last: Converse has no format field every model takes (#3128)
+    val systemTexts =
+      conversation.messages.collect { case SystemMessage(content) => content } ++
+        BedrockClient.jsonInstruction(options)
     // sealed thinking goes back only while the history before it is the one it was produced after;
     // any other is unsealed here, before the system messages are lifted out (see ThinkingReplay)
     val replayable = ThinkingReplay.replayable(replayOrigin, conversation.messages, options)
     // a part Converse cannot take fails the request here, before anything is sent
     BedrockClient.checkParts(provider, replayable).flatMap { _ =>
-      val messages = mergeAdjacentRoles(convertMessages(replayable.filterNot(_.isInstanceOf[SystemMessage])))
+      val messages = mergeAdjacentRoles(
+        convertMessages(replayable.filterNot(_.isInstanceOf[SystemMessage]), nativeTools = options.tools.nonEmpty)
+      )
       if (messages.isEmpty)
         Left(
           ValidationError(
@@ -523,7 +595,11 @@ final class BedrockClient private[provider] (
         messages.init :+ last.toBuilder.content(content.asJava).build()
       }
 
-  private def buildConverseRequest(conversation: Conversation, options: CompletionOptions): Result[ConverseRequest] =
+  private def buildConverseRequest(
+    conversation: Conversation,
+    options: CompletionOptions,
+    thinking: Option[ClaudeThinking.Plan]
+  ): Result[ConverseRequest] =
     partitionMessages(conversation, options).map { (systemTexts, messages) =>
       val cache = cachePlan(options)
       val builder =
@@ -535,12 +611,14 @@ final class BedrockClient private[provider] (
       builder.inferenceConfig(inferenceConfig(options))
       toolConfig(options, cache).foreach(builder.toolConfig)
       BedrockClient.serviceTier(options)._1.foreach(builder.serviceTier)
+      thinking.flatMap(BedrockClient.thinkingFields).map(ujsonToDocument).foreach(builder.additionalModelRequestFields)
       builder.build()
     }
 
   private def buildConverseStreamRequest(
     conversation: Conversation,
-    options: CompletionOptions
+    options: CompletionOptions,
+    thinking: Option[ClaudeThinking.Plan]
   ): Result[ConverseStreamRequest] =
     partitionMessages(conversation, options).map { (systemTexts, messages) =>
       val cache = cachePlan(options)
@@ -553,6 +631,7 @@ final class BedrockClient private[provider] (
       builder.inferenceConfig(inferenceConfig(options))
       toolConfig(options, cache).foreach(builder.toolConfig)
       BedrockClient.serviceTier(options)._1.foreach(builder.serviceTier)
+      thinking.flatMap(BedrockClient.thinkingFields).map(ujsonToDocument).foreach(builder.additionalModelRequestFields)
       builder.build()
     }
 
@@ -583,8 +662,10 @@ final class BedrockClient private[provider] (
    * that result as a native tool result; Converse rejects a call without its result and a result not
    * right after its call. Any other tool result goes as user text (see [[ToolResultPairing]]).
    */
-  private def convertMessages(messages: Seq[Message]): Seq[BedrockMessage] = {
-    val pairing = ToolResultPairing.of(messages)
+  private def convertMessages(messages: Seq[Message], nativeTools: Boolean): Seq[BedrockMessage] = {
+    // Converse rejects toolUse and toolResult blocks in a request without a toolConfig, so a request that sends no
+    // tools (a summary of an agent's history, a judge) pairs nothing: each call and result goes as text (#3128)
+    val pairing = if (nativeTools) ToolResultPairing.of(messages) else ToolResultPairing(Map.empty, Set.empty)
     // each document needs a name unique in the request: numbered in conversation order, so stable
     var documents          = 0
     def nextName(): String = { documents += 1; s"document-$documents" }
@@ -611,7 +692,11 @@ final class BedrockClient private[provider] (
               ReasoningContentBlock.builder().redactedContent(BedrockClient.decodeRedacted(data)).build()
             )
         }
-        val textBlocks = msg.text.filter(_.nonEmpty).map(ContentBlock.fromText).toSeq
+        // without tools in the request, the calls go as text beside the answer
+        val callTexts =
+          if (nativeTools) Seq.empty
+          else original.toolCalls.map(tc => s"[Tool call ${tc.id} to ${tc.name}]: ${tc.arguments.render()}")
+        val textBlocks = (msg.text.filter(_.nonEmpty).toSeq ++ callTexts).map(ContentBlock.fromText)
         val toolBlocks = msg.toolCalls.map { tc =>
           ContentBlock.fromToolUse(
             ToolUseBlock.builder().toolUseId(tc.id.asString).name(tc.name).input(ujsonToDocument(tc.arguments)).build()
@@ -737,22 +822,43 @@ final class BedrockClient private[provider] (
    */
   private def safeMessage(e: Throwable): String = Option(e.getMessage).fold("")(Redaction.safeBody(_))
 
-  private def mapException(throwable: Throwable): LLMError =
+  private def mapException(throwable: Throwable): LLMError = mapException(throwable, streaming = false)
+
+  /**
+   * An AWS failure as an [[org.llm4s.error.LLMError]], with the service's HTTP status and request id wherever the
+   * error type holds them (#3132): `ThrottlingException` a retryable `RateLimitError`, `ServiceQuotaExceededException`
+   * (a hard account quota) a `ServiceError` that is not retried, `ResourceNotFoundException` and an invalid model
+   * identifier a `ModelNotFoundError` naming the model, and `ModelTimeoutException` a `TimeoutError`.
+   */
+  private def mapException(throwable: Throwable, streaming: Boolean): LLMError = {
+    val operation = if (streaming) "bedrock.streamComplete" else "bedrock.complete"
+    val timeout   = (if (streaming) streamTimeout else requestTimeout).getOrElse(FiniteDuration(0, TimeUnit.SECONDS))
     unwrap(throwable) match {
-      case _: ThrottlingException           => RateLimitError(BedrockProvider.id)
-      case _: ServiceQuotaExceededException => RateLimitError(BedrockProvider.id)
-      case e: ValidationException           =>
-        // "Input is too long for requested model" is the typed context-length error
-        HttpErrorMapper
-          .typed(400, Set.empty, safeMessage(e), BedrockProvider.id)
-          .getOrElse(ValidationError("request", safeMessage(e)).withHttpStatus(400))
-      case e: AccessDeniedException => AuthenticationError(BedrockProvider.id, safeMessage(e))
+      case e: BedrockRuntimeException =>
+        val status  = e.statusCode()
+        val message = safeMessage(e)
+        val mapped: LLMError = e match {
+          case _: ThrottlingException => RateLimitError(BedrockProvider.id).withDetail(message).withHttpStatus(status)
+          case _: ServiceQuotaExceededException => ServiceError(status, BedrockProvider.id, message)
+          case _: ResourceNotFoundException => ModelNotFoundError(BedrockProvider.id, message).withHttpStatus(status)
+          case _: ModelTimeoutException =>
+            TimeoutError(message, timeout, operation, Some(e)).withContext("endpoint", endpointLabel)
+          case _: ValidationException =>
+            // "Input is too long for requested model" is the typed context-length error, "The provided model
+            // identifier is invalid" the model-not-found one
+            HttpErrorMapper
+              .typed(400, Set.empty, message, BedrockProvider.id)
+              .getOrElse(ValidationError("request", message).withHttpStatus(400))
+          case _: AccessDeniedException            => AuthenticationError(BedrockProvider.id, message, status.toString)
+          case _ if status == 401 || status == 403 => AuthenticationError(BedrockProvider.id, message, status.toString)
+          case _                                   => ServiceError(status, BedrockProvider.id, message)
+        }
+        HttpErrorMapper.naming(
+          HttpErrorMapper.withRequestId(mapped, Option(e.requestId()).filter(_.nonEmpty)),
+          config.model.asString
+        )
       case e: ApiCallTimeoutException =>
-        val timeout = requestTimeout.getOrElse(FiniteDuration(0, TimeUnit.SECONDS))
-        TimeoutError(safeMessage(e), timeout, "bedrock.complete", Some(e)).withContext("endpoint", endpointLabel)
-      case e: BedrockRuntimeException if e.statusCode() == 401 || e.statusCode() == 403 =>
-        AuthenticationError(BedrockProvider.id, safeMessage(e))
-      case e: BedrockRuntimeException => ServiceError(e.statusCode(), BedrockProvider.id, safeMessage(e))
+        TimeoutError(safeMessage(e), timeout, operation, Some(e)).withContext("endpoint", endpointLabel)
       // The SDK reports "no credentials" as a client exception; retrying cannot fix it.
       case e: SdkClientException if Option(e.getMessage).exists(_.toLowerCase.contains("credentials")) =>
         AuthenticationError(BedrockProvider.id, safeMessage(e))
@@ -760,6 +866,7 @@ final class BedrockClient private[provider] (
         NetworkError(safeMessage(e), Some(e), endpointLabel)
       case e => SdkErrorMapper(e, BedrockProvider.id)
     }
+  }
 
   /** The async client reports failures wrapped in `CompletionException`. */
   private def unwrap(t: Throwable): Throwable =
@@ -770,17 +877,34 @@ final class BedrockClient private[provider] (
 
   // ---- exchange logging ----
 
-  private def serializeRequestForLogging(conversation: Conversation, options: CompletionOptions): String = {
+  private def serializeRequestForLogging(
+    conversation: Conversation,
+    options: CompletionOptions,
+    thinking: Option[ClaudeThinking.Plan]
+  ): String = {
     val msgs = conversation.messages.map {
       case SystemMessage(content) => ujson.Obj("role" -> "system", "content" -> content)
       // the text, each media part named by its kind (null-safe): the log never carries the bytes
-      case msg: UserMessage      => ujson.Obj("role" -> "user", "content" -> Message.textWithMedia(msg))
-      case msg: AssistantMessage => ujson.Obj("role" -> "assistant", "content" -> msg.content)
+      case msg: UserMessage => ujson.Obj("role" -> "user", "content" -> Message.textWithMedia(msg))
+      case msg: AssistantMessage =>
+        val logged = ujson.Obj("role" -> "assistant", "content" -> msg.content)
+        if (msg.toolCalls.nonEmpty)
+          logged("toolCalls") =
+            ujson.Arr(msg.toolCalls.map(tc => ujson.Obj("id" -> tc.id.asString, "name" -> tc.name))*)
+        logged
       case msg: ToolMessage =>
         ujson.Obj("role" -> "tool", "toolCallId" -> msg.toolCallId.asString, "content" -> Message.textWithMedia(msg))
     }
     val logged = ujson.Obj("modelId" -> config.model.asString, "region" -> config.region)
+    // the same fields on both paths (#3128): everything the request was built from, the content as above
     options.temperature.foreach(t => logged("temperature") = t)
+    options.topP.foreach(p => logged("topP") = p)
+    options.maxTokens.foreach(m => logged("maxTokens") = m)
+    if (options.tools.nonEmpty) logged("tools") = ujson.Arr(options.tools.map(t => ujson.Str(t.name))*)
+    options.responseFormat.foreach(f => logged("responseFormat") = f.getClass.getSimpleName.stripSuffix("$"))
+    options.promptCache.foreach(c => logged("promptCache") = c.scope.map(_.toString).mkString(","))
+    options.serviceTier.foreach(t => logged("serviceTier") = t.toString)
+    thinking.flatMap(BedrockClient.thinkingFields).foreach(f => logged("additionalModelRequestFields") = f)
     logged("messages") = ujson.Arr(msgs*)
     logged.render()
   }
@@ -794,7 +918,21 @@ final class BedrockClient private[provider] (
       .filter(_.`type`() == ContentBlock.Type.TEXT)
       .flatMap(b => Option(b.text()))
       .mkString
-    ujson.Obj("stopReason" -> response.stopReasonAsString(), "content" -> text).render()
+    val blocks = response.output().message().content().asScala.toSeq
+    val logged = ujson.Obj("stopReason" -> response.stopReasonAsString(), "content" -> text)
+    val calls  = blocks.flatMap(b => Option(b.toolUse()))
+    if (calls.nonEmpty)
+      logged("toolCalls") = ujson.Arr(calls.map(tu => ujson.Obj("id" -> tu.toolUseId(), "name" -> tu.name()))*)
+    val reasoning = blocks.flatMap(b => Option(b.reasoningContent())).flatMap(r => Option(r.reasoningText()))
+    if (reasoning.nonEmpty) logged("reasoning") = reasoning.flatMap(r => Option(r.text())).mkString
+    Option(response.usage()).foreach { u =>
+      logged("usage") = ujson.Obj(
+        "inputTokens"  -> Option(u.inputTokens()).fold(0)(_.intValue),
+        "outputTokens" -> Option(u.outputTokens()).fold(0)(_.intValue)
+      )
+    }
+    BedrockClient.servedTier(response.serviceTier()).foreach(t => logged("serviceTier") = t.toString)
+    logged.render()
   }
 
   private def recordExchange(
@@ -817,6 +955,62 @@ final class BedrockClient private[provider] (
 }
 
 object BedrockClient {
+
+  /** The `maxTokens` a thinking request to a model whose maximum output the registry does not state gets. */
+  private[provider] val UnknownModelMaxTokens: Int = 8192
+
+  /** What a Claude request that thinks drops, as `llm4s-anthropic` does: no sampling parameter goes with thinking. */
+  private[provider] def droppedWhenThinking(model: String, options: CompletionOptions): List[RequestAdjustment] =
+    options.temperature.toList.map(_ =>
+      RequestAdjustment.Dropped(RequestOption.Temperature, s"$model takes no temperature in a request that thinks")
+    ) ++ options.topP.toList.map(_ =>
+      RequestAdjustment.Dropped(RequestOption.TopP, s"$model takes no top_p in a request that thinks")
+    )
+
+  /**
+   * A thinking plan as Converse's `additionalModelRequestFields` for Claude (#3129): `thinking` as the Messages API
+   * takes it (`{"type": "enabled", "budget_tokens": n}`, `{"type": "adaptive"}` or `{"type": "disabled"}`) and the
+   * effort as `output_config.effort`. `None` when the plan sends neither.
+   */
+  private[provider] def thinkingFields(plan: ClaudeThinking.Plan): Option[ujson.Obj] = {
+    val fields = ujson.Obj()
+    plan.thinking.foreach {
+      case ClaudeThinking.Mode.Disabled => fields("thinking") = ujson.Obj("type" -> "disabled")
+      case ClaudeThinking.Mode.Adaptive => fields("thinking") = ujson.Obj("type" -> "adaptive")
+      case ClaudeThinking.Mode.Enabled(budget) =>
+        fields("thinking") = ujson.Obj("type" -> "enabled", "budget_tokens" -> budget)
+    }
+    plan.effort.foreach(effort => fields("output_config") = ujson.Obj("effort" -> effort))
+    Option.when(fields.value.nonEmpty)(fields)
+  }
+
+  /**
+   * The system-prompt instruction a structured-output request adds, as `llm4s-anthropic` adds it to a model without
+   * `output_config.format`: Converse has no format field every model takes (#3128).
+   */
+  private[provider] def jsonInstruction(options: CompletionOptions): Option[String] =
+    options.responseFormat.map {
+      case ResponseFormat.Json =>
+        "You MUST respond with valid JSON only. No prose, no markdown, no explanation — only the raw JSON object."
+      case js: ResponseFormat.JsonSchema =>
+        s"You MUST respond with valid JSON only, conforming exactly to this schema:\n${js.schema.render()}\n" +
+          "No prose, no markdown, no explanation — only the raw JSON object."
+    }
+
+  /** The report of a structured-output request: sent as an instruction, which nothing enforces (RFC 0008). */
+  private[provider] def responseFormatReport(options: CompletionOptions): List[RequestAdjustment] =
+    options.responseFormat.toList.map { format =>
+      val requested = format match {
+        case ResponseFormat.Json          => "Json"
+        case _: ResponseFormat.JsonSchema => "JsonSchema"
+      }
+      RequestAdjustment.Adjusted(
+        RequestOption.ResponseFormat,
+        requested,
+        "a system-prompt instruction",
+        "Converse has no response format every model takes; nothing enforces the format"
+      )
+    }
 
   // ---- service tier ----
 

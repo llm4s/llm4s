@@ -177,14 +177,15 @@ final class EncryptingCheckpointer private (
     inner.renew(threadId, token, ttl)
   override def owner(threadId: ThreadId): Result[Option[ThreadOwner]]  = inner.owner(threadId)
   def prune(threadId: ThreadId, policy: RetentionPolicy): Result[Unit] = inner.prune(threadId, policy)
-  override private[agent] def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
+  override def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
     inner.deleteIdle(threadId, token)
-  override private[agent] def pruneKeeping(
+  override def pruneKeeping(
     threadId: ThreadId,
     policy: RetentionPolicy,
-    keep: Set[RunId]
+    keep: Set[RunId],
+    token: FencingToken
   ): Result[Unit] =
-    inner.pruneKeeping(threadId, policy, keep)
+    inner.pruneKeeping(threadId, policy, keep, token)
   def children(parent: ThreadId, after: Option[ThreadId], limit: Int): Result[Vector[ChildThread]] =
     inner.children(parent, after, limit)
   def threads(query: ThreadQuery): Result[ThreadPage] = inner.threads(query)
@@ -196,14 +197,14 @@ final class EncryptingCheckpointer private (
 
   // ---- the store's rewrite capability, through the encryption (#3242) ----
 
-  override private[agent] def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
+  override def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
     inner.effectRecords(threadId).flatMap { found =>
       val open = cipher(threadId).open
       traverse(found)(effected(open, _))
     }
 
   /** `rewrite`'s values sealed as a commit seals them - a checkpoint with its tenant's key, the rest with the thread's. */
-  override private[agent] def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
+  override def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
     val thread = cipher(threadId)
     def sealer(tenant: Option[String]): Result[Codec] =
       keys.current(tenant.map(TenantId(_))).map(key => (place, value) => thread.seal(key, place, value))

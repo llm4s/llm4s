@@ -35,6 +35,7 @@ class VaultApiKeyProviderSpec extends AnyFlatSpec with Matchers with BeforeAndAf
   private val requests                                   = new ConcurrentHashMap[String, AtomicInteger]()
   @volatile private var lastHeaders: Map[String, String] = Map.empty
   @volatile private var delayMillis: Long                = 0L
+  private val replyHeaders                               = new ConcurrentHashMap[String, (String, String)]()
 
   /** A request counts `arrived` down, then waits for `gate` before it is answered. */
   @volatile private var arrived: CountDownLatch      = new CountDownLatch(0)
@@ -56,6 +57,7 @@ class VaultApiKeyProviderSpec extends AnyFlatSpec with Matchers with BeforeAndAf
       val (status, body) = Option(replies.get(path)).getOrElse(404 -> """{"errors":[]}""")
       val bytes          = body.getBytes(StandardCharsets.UTF_8)
       exchange.getResponseHeaders.add("Content-Type", "application/json")
+      Option(replyHeaders.get(path)).foreach((name, value) => exchange.getResponseHeaders.add(name, value))
       exchange.sendResponseHeaders(status, bytes.length.toLong)
       exchange.getResponseBody.write(bytes)
       exchange.close()
@@ -320,6 +322,30 @@ class VaultApiKeyProviderSpec extends AnyFlatSpec with Matchers with BeforeAndAf
     }
   }
 
+  it should "drop a leading byte-order mark from the key (#3109)" in {
+    replies.put("/v1/secret/data/bom", 200 -> kv2("apiKey" -> "\uFEFFsk-vault-bom-key"))
+    key(provider(settings("bom"))) shouldBe "sk-vault-bom-key"
+  }
+
+  it should "refuse a key holding a control character or one above U+00FF, naming the kind, without the key (#3109)" in {
+    val cases = Seq(
+      "esc"      -> "sk-esc\u001bsecret-value" -> "a control character at position 7",
+      "nul"      -> "sk-nul\u0000secret-value" -> "a control character at position 7",
+      "nonascii" -> "sk-caf\u017esecret-value" -> "a character above U+00FF at position 7"
+    )
+    cases.foreach { case ((name, value), reason) =>
+      replies.put(s"/v1/secret/data/chars-$name", 200 -> kv2("apiKey" -> value))
+      val error = provider(settings(s"chars-$name")).current().left.toOption.get
+      withClue(name) {
+        error shouldBe a[ConfigurationError]
+        error.message should include(s"secret/chars-$name")
+        error.message should include("field 'apiKey'")
+        error.message should include(reason)
+        assertNoSecrets(error, "secret-value")
+      }
+    }
+  }
+
   it should "report an unreachable Vault as the HTTP client's error, without the token" in {
     val closed = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
     val port   = closed.getAddress.getPort
@@ -336,16 +362,18 @@ class VaultApiKeyProviderSpec extends AnyFlatSpec with Matchers with BeforeAndAf
   it should "refuse invalid settings with a ConfigurationError naming the setting, not the token" in {
     val good = settings("llm4s/openai")
     val cases = Seq(
-      VaultSettings("vault:8200", Secret(VaultToken), "p", "f")      -> "address",
-      VaultSettings("ftp://vault", Secret(VaultToken), "p", "f")     -> "address",
-      VaultSettings(address, Secret("  "), "p", "f")                 -> "token is blank",
-      VaultSettings(address, Secret("hvs.a\nb-c-d-e-f-g"), "p", "f") -> "more than one line",
-      VaultSettings(address, Secret(VaultToken), " / ", "f")         -> "path is blank",
-      VaultSettings(address, Secret(VaultToken), "p", " ")           -> "field is blank",
-      good.withMount("/")                                            -> "mount is blank",
-      good.withNamespace(" ")                                        -> "namespace is blank",
-      good.withRefreshInterval(Duration.Zero)                        -> "refreshInterval",
-      good.withRequestTimeout(-1.second)                             -> "requestTimeout"
+      VaultSettings("vault:8200", Secret(VaultToken), "p", "f")          -> "address",
+      VaultSettings("ftp://vault", Secret(VaultToken), "p", "f")         -> "address",
+      VaultSettings(address, Secret("  "), "p", "f")                     -> "token is blank",
+      VaultSettings(address, Secret("hvs.a\nb-c-d-e-f-g"), "p", "f")     -> "more than one line",
+      VaultSettings(address, Secret("hvs.a\u0000b-c-d-e-f-g"), "p", "f") -> "token holds a control character",
+      VaultSettings(address, Secret("hvs.a\u2028b-c-d-e-f-g"), "p", "f") -> "token holds a character above U+00FF",
+      VaultSettings(address, Secret(VaultToken), " / ", "f")             -> "path is blank",
+      VaultSettings(address, Secret(VaultToken), "p", " ")               -> "field is blank",
+      good.withMount("/")                                                -> "mount is blank",
+      good.withNamespace(" ")                                            -> "namespace is blank",
+      good.withRefreshInterval(Duration.Zero)                            -> "refreshInterval",
+      good.withRequestTimeout(-1.second)                                 -> "requestTimeout"
     )
     cases.foreach { case (s, expected) =>
       val error = VaultApiKeyProvider(s).left.toOption.get
@@ -355,6 +383,16 @@ class VaultApiKeyProviderSpec extends AnyFlatSpec with Matchers with BeforeAndAf
         assertNoSecrets(error)
       }
     }
+  }
+
+  it should "drop a leading byte-order mark from the token before it is sent (#3115)" in {
+    VaultApiKeyProvider(VaultSettings(address, Secret("\uFEFF" + VaultToken), "p", "f"))
+      .map(_.close())
+      .isRight shouldBe true
+    VaultSettings
+      .validated(VaultSettings(address, Secret(" \uFEFF" + VaultToken + "\n"), "p", "f"))
+      .map(_.token.reveal) shouldBe
+      Right(VaultToken)
   }
 
   private def vaultAt(a: String): VaultSettings = VaultSettings(a, Secret(VaultToken), "p", "f")
@@ -417,5 +455,146 @@ class VaultApiKeyProviderSpec extends AnyFlatSpec with Matchers with BeforeAndAf
     val owned = VaultApiKeyProvider(settings("closing")).fold(e => fail(e.formatted), identity)
     key(owned) shouldBe "sk-closing-key"
     owned.close()
+  }
+
+  it should "ask a token function on each read, checking each token and naming a thrown exception's class (#3104)" in {
+    val path   = "/v1/secret/data/token-fn"
+    val clock  = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"))
+    val calls  = new AtomicInteger()
+    val tokens = Iterator("hvs.first-token-000001", "hvs.second-token-00002")
+    replies.put(path, 200 -> kv2("apiKey" -> "sk-token-fn-key"))
+    val p = provider(
+      VaultSettings(
+        address,
+        () => { calls.incrementAndGet(); Right(Secret.token(tokens.next())) },
+        "token-fn",
+        "apiKey"
+      )
+        .withRefreshInterval(1.minute),
+      clock
+    )
+    key(p) shouldBe "sk-token-fn-key"
+    lastHeaders.get("X-Vault-Token") shouldBe Some("hvs.first-token-000001")
+    clock.advance(61.seconds)
+    key(p) shouldBe "sk-token-fn-key"
+    lastHeaders.get("X-Vault-Token") shouldBe Some("hvs.second-token-00002")
+    calls.get shouldBe 2
+
+    val blank = provider(VaultSettings(address, () => Right(Secret.token("  ")), "token-fn", "apiKey"))
+    blank.current().left.toOption.get.message should include("token is blank")
+    // Each token a function supplies goes through the shared key check, as a fixed token does (#3115).
+    val control =
+      provider(VaultSettings(address, () => Right(Secret.token("hvs.a\u0001b-token-x")), "token-fn", "apiKey"))
+    control.current().left.toOption.get.message should include("token holds a control character")
+    val bom =
+      provider(VaultSettings(address, () => Right(Secret.token("\uFEFFhvs.bom-token-0001")), "token-fn", "apiKey"))
+    key(bom) shouldBe "sk-token-fn-key"
+    lastHeaders.get("X-Vault-Token") shouldBe Some("hvs.bom-token-0001")
+    val thrown = provider(
+      VaultSettings(address, () => throw new IllegalStateException(s"leaked $VaultToken"), "token-fn", "apiKey")
+    )
+    val e = thrown.current().left.toOption.get
+    e shouldBe a[ConfigurationError]
+    e.message should include("IllegalStateException")
+    assertNoSecrets(e)
+    VaultSettings(address, () => Right(Secret.token(VaultToken)), "p", "f").toString should include("token=<function>")
+  }
+
+  it should "serve the last key for staleOnError after a failed read, and not past it (#3105)" in {
+    val path  = "/v1/secret/data/stale"
+    val clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"))
+    replies.put(path, 200 -> kv2("apiKey" -> "sk-stale-key-000001"))
+    val p = provider(settings("stale").withRefreshInterval(1.minute).withStaleOnError(5.minutes), clock)
+    key(p) shouldBe "sk-stale-key-000001"
+    replies.put(path, 503 -> """{"errors":["Vault is sealed"]}""")
+    clock.advance(2.minutes)
+    key(p) shouldBe "sk-stale-key-000001"
+    clock.advance(4.minutes + 1.second)
+    p.current().left.toOption.get shouldBe a[ServiceError]
+
+    val strict = provider(settings("stale").withRefreshInterval(1.minute), clock)
+    replies.put(path, 200 -> kv2("apiKey" -> "sk-stale-key-000001"))
+    key(strict)
+    replies.put(path, 503 -> """{"errors":["Vault is sealed"]}""")
+    clock.advance(61.seconds)
+    strict.current().isLeft shouldBe true
+    VaultApiKeyProvider(settings("stale").withStaleOnError(-1.second), http).left.toOption.get.message should
+      include("staleOnError")
+  }
+
+  it should "read again after invalidate, without waiting for the interval (#3105)" in {
+    val path = "/v1/secret/data/invalidate"
+    replies.put(path, 200 -> kv2("apiKey" -> "sk-before-invalidate"))
+    val p = provider(settings("invalidate"))
+    key(p) shouldBe "sk-before-invalidate"
+    replies.put(path, 200 -> kv2("apiKey" -> "sk-after-invalidate1"))
+    key(p) shouldBe "sk-before-invalidate"
+    p.invalidate()
+    key(p) shouldBe "sk-after-invalidate1"
+  }
+
+  it should "keep a replaced key registered through any rotations within the grace window, then forget it (#3103)" in {
+    val path                = "/v1/secret/data/registry"
+    val clock               = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"))
+    val p                   = provider(settings("registry").withRefreshInterval(1.minute), clock)
+    def scrubbed(k: String) = !org.llm4s.util.Redaction.scrubKnown(s"x $k y").contains(k)
+    // A request sent with generation one is still in flight while the key rotates twice: its reply must be scrubbed.
+    Seq("sk-generation-one-0001", "sk-generation-two-0002", "sk-generation-three-03").foreach { k =>
+      replies.put(path, 200 -> kv2("apiKey" -> k))
+      key(p) shouldBe k
+      clock.advance(61.seconds)
+    }
+    scrubbed("sk-generation-one-0001") shouldBe true
+    scrubbed("sk-generation-two-0002") shouldBe true
+    // Past the grace window, the next rotation forgets the keys replaced before it; the current one stays.
+    clock.advance(org.llm4s.llmconnect.auth.ApiKeyProvider.RotatingKeys.Grace)
+    replies.put(path, 200 -> kv2("apiKey" -> "sk-generation-four-004"))
+    key(p) shouldBe "sk-generation-four-004"
+    scrubbed("sk-generation-one-0001") shouldBe false
+    scrubbed("sk-generation-four-004") shouldBe true
+  }
+
+  it should "include Vault's errors and warnings in a 404, with a hint for a KV version mismatch (#3108)" in {
+    replies.put(
+      "/v1/secret/v1-on-v2",
+      404 -> """{"errors":[],"warnings":["Invalid path for a versioned K/V secrets engine. See the API docs."]}"""
+    )
+    val e = provider(settings("v1-on-v2").withKvVersion(VaultSettings.KvVersion.V1)).current().left.toOption.get
+    e shouldBe a[NotFoundError]
+    e.message should include("Invalid path for a versioned K/V secrets engine")
+    e.message should include("withKvVersion(VaultSettings.KvVersion.V2)")
+    val v1 =
+      provider(VaultSettings(s"$address/v1", Secret(VaultToken), "missing", "apiKey")).current().left.toOption.get
+    v1.message should include("ends in /v1")
+  }
+
+  it should "report a redirect as its own error, naming only the target host (#3108)" in {
+    replies.put("/v1/secret/data/standby", 307 -> "")
+    replyHeaders.put(
+      "/v1/secret/data/standby",
+      "Location" -> "https://active.vault.internal:8200/v1/secret/data/standby?x=1"
+    )
+    val e = provider(settings("standby")).current().left.toOption.get
+    e shouldBe a[ServiceError]
+    e.message should include("redirected (HTTP 307 to active.vault.internal)")
+    (e.message should not).include("?x=1")
+    assertNoSecrets(e)
+  }
+
+  it should "trim a function's token, go back to a fixed token with withToken(secret), and show staleOnError" in {
+    val path = "/v1/secret/data/token-trim"
+    replies.put(path, 200 -> kv2("apiKey" -> "sk-token-trim-key"))
+    key(provider(VaultSettings(address, () => Right(Secret.token(s" $VaultToken\n")), "token-trim", "apiKey"))) shouldBe
+      "sk-token-trim-key"
+    lastHeaders.get("X-Vault-Token") shouldBe Some(VaultToken)
+
+    val fixed = VaultSettings(address, () => Right(Secret.token("hvs.unused-function-token")), "token-trim", "apiKey")
+      .withToken(Secret(VaultToken))
+    fixed.tokenSource shouldBe None
+    key(provider(fixed)) shouldBe "sk-token-trim-key"
+    lastHeaders.get("X-Vault-Token") shouldBe Some(VaultToken)
+
+    settings("token-trim").withStaleOnError(2.minutes).toString should include("staleOnError=2 minutes")
+    (settings("token-trim").toString should not).include("staleOnError")
   }
 }

@@ -1,6 +1,6 @@
 package org.llm4s.llmconnect.provider
 
-import org.llm4s.error.ContentFilteredError
+import org.llm4s.error.{ ContentFilteredError, ServiceError }
 import org.llm4s.llmconnect.model.{ FinishReason, TokenUsage }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 
@@ -15,14 +15,19 @@ private[llm4s] object ChatCompletionsFinishReason {
   /** The `finish_reason` of a reply a content filter stopped. */
   val ContentFilter = "content_filter"
 
+  /** The `finish_reason` of a reply the server failed partway (Mistral, vLLM): an error, not a finish (RFC 0009). */
+  val Error = "error"
+
   /**
-   * `stop`, `tool_calls` (or the older `function_call`) and `length` mapped; anything else kept as `Other`.
-   * `content_filter` maps to `Other("content_filter")` here: the client turns it into an error with [[filtered]].
+   * `stop`, `tool_calls` (or the older `function_call`) and `length` mapped, and Mistral's `model_length` (the
+   * context window was reached) as `Length` too (#3130); anything else kept as `Other`. `content_filter` maps to
+   * `Other("content_filter")` here: the client turns it into an error with [[filtered]], and `error` into a
+   * `ServiceError` with [[failed]].
    */
   def apply(raw: String): FinishReason = raw match {
     case "stop"                         => FinishReason.Stop
     case "tool_calls" | "function_call" => FinishReason.ToolCalls
-    case "length"                       => FinishReason.Length
+    case "length" | "model_length"      => FinishReason.Length
     case ""                             => FinishReason.Unknown
     case other                          => FinishReason.Other(other)
   }
@@ -30,6 +35,15 @@ private[llm4s] object ChatCompletionsFinishReason {
   /** The reason in a choice's `finish_reason`: `None` when absent, `null` or blank. */
   def of(choice: ujson.Value): Option[FinishReason] =
     choice.obj.get("finish_reason").flatMap(_.strOpt).filter(r => r.nonEmpty && r != "null").map(apply)
+
+  /**
+   * The error for a reply whose `finish_reason` is `error`, on `complete` as on a stream (#3130): a retryable
+   * `ServiceError(502)`. `None` for any other reason.
+   */
+  def failed(provider: ProviderId, reason: Option[FinishReason]): Option[ServiceError] =
+    reason
+      .filter(_ == FinishReason.Other(Error))
+      .map(_ => ServiceError(502, provider, s"the reply ended with finish_reason '$Error'"))
 
   /** Whether `reason` is the content filter's. */
   def isFiltered(reason: FinishReason): Boolean = reason == FinishReason.Other(ContentFilter)

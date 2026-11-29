@@ -7,6 +7,7 @@ import org.llm4s.error.{
   ConfigurationError,
   LLMError,
   NotFoundError,
+  RateLimitError,
   ServiceError
 }
 import org.llm4s.http.Llm4sHttpClient
@@ -173,6 +174,15 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     lastHeaders.get("x-amz-security-token") shouldBe Some(SessionToken)
     lastHeaders("authorization") should include("x-amz-security-token")
     lastBody("VersionStage").str shouldBe "AWSPENDING"
+  }
+
+  it should "drop a leading byte-order mark from each credential part and sign with the clean value (#3115)" in {
+    replies.put("llm4s/bom-creds", 200 -> secretString("sk-bom-creds-key-0001"))
+    val bom = AwsCredentials("\uFEFF" + AccessKeyId, Secret("\uFEFF" + SecretAccessKey))
+      .withSessionToken(Secret(" \uFEFF" + SessionToken))
+    key(provider(settings("llm4s/bom-creds").withCredentials(bom))) shouldBe "sk-bom-creds-key-0001"
+    signatureValid shouldBe true
+    lastHeaders.get("x-amz-security-token") shouldBe Some(SessionToken)
   }
 
   it should "ask for the credentials on every read, so expiring ones are renewed" in {
@@ -470,6 +480,42 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     }
   }
 
+  it should "drop a leading byte-order mark from the key (#3109)" in {
+    replies.put("llm4s/bom", 200 -> secretString("\uFEFFsk-aws-bom-key"))
+    key(provider(settings("llm4s/bom"))) shouldBe "sk-aws-bom-key"
+  }
+
+  it should "read a BOM-prefixed JSON SecretString as JSON: refused without a field, its field used with one" in {
+    val json = "\uFEFF" + """{"apiKey":"sk-bom-json-key-value","dbPassword":"db-pass-value"}"""
+    replies.put("llm4s/bomjson", 200 -> secretString(json))
+    val e = error(provider(settings("llm4s/bomjson")))
+    e shouldBe a[ConfigurationError]
+    e.message should include("withField")
+    assertNoSecrets(e, "sk-bom-json-key-value", "db-pass-value")
+    key(provider(settings("llm4s/bomjson").withField("apiKey"))) shouldBe "sk-bom-json-key-value"
+  }
+
+  it should "refuse a key holding a control character or one above U+00FF, naming the kind, without the key (#3109)" in {
+    val cases = Seq(
+      "esc"      -> secretString("sk-esc\u001bsecret-value") -> "a control character at position 7",
+      "nul"      -> secretString("sk-nul\u0000secret-value") -> "a control character at position 7",
+      "nonascii" -> secretString("sk-caf\u017esecret-value") -> "a character above U+00FF at position 7",
+      "field" -> secretString("{\"apiKey\":\"sk-esc\\u001bsecret-value\"}") -> "a control character at position 7"
+    )
+    cases.foreach { case ((name, body), reason) =>
+      replies.put(s"llm4s/chars-$name", 200 -> body)
+      val s =
+        if name == "field" then settings(s"llm4s/chars-$name").withField("apiKey") else settings(s"llm4s/chars-$name")
+      val e = error(provider(s))
+      withClue(name) {
+        e shouldBe a[ConfigurationError]
+        e.message should include(s.location)
+        e.message should include(reason)
+        assertNoSecrets(e, "secret-value")
+      }
+    }
+  }
+
   it should "refuse unusable credentials before contacting AWS, naming the part, not its value" in {
     replies.put("llm4s/creds", 200 -> secretString("sk-never-read"))
     val cases = Seq[(() => org.llm4s.types.Result[AwsCredentials], String)](
@@ -481,9 +527,19 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
       (() => Right(AwsCredentials(AccessKeyId, null)))                           -> "secretAccessKey is blank",
       (() => Right(AwsCredentials(AccessKeyId, Secret(s"$SecretAccessKey\nx")))) -> "more than one line",
       (() => Right(credentials.withSessionToken(Secret(" "))))                   -> "sessionToken is blank",
+      (() => Right(AwsCredentials("AKIA\u0000X", Secret(SecretAccessKey)))) -> "accessKeyId holds a control character",
+      (
+        () => Right(AwsCredentials(AccessKeyId, Secret(s"ab\u0001$SecretAccessKey")))
+      ) -> "secretAccessKey holds a control character",
+      (
+        () => Right(AwsCredentials(AccessKeyId, Secret(s"$SecretAccessKey\u2028")))
+      ) -> "secretAccessKey holds a character above U+00FF",
+      (
+        () => Right(credentials.withSessionToken(Secret("tok\u0000en-value")))
+      ) -> "sessionToken holds a control character",
       (() => Right(credentials.withSessionToken(Secret(s"$SessionToken\r\nx")))) -> "sessionToken holds",
       (() => Left(ConfigurationError("no instance profile")))                    -> "no instance profile",
-      (() => throw new IllegalStateException(s"leaked $SecretAccessKey"))        -> "could not be obtained"
+      (() => throw new IllegalStateException(s"leaked $SecretAccessKey"))        -> "(IllegalStateException)"
     )
     cases.foreach { case (source, expected) =>
       val e = error(provider(settings("llm4s/creds").withCredentials(source)))
@@ -576,6 +632,21 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     AwsSecretsManagerSettings("cn-north-1", credentials, "id").endpointUrl shouldBe
       "https://secretsmanager.cn-north-1.amazonaws.com.cn"
     settings("id").withEndpoint(None).endpointUrl shouldBe "https://secretsmanager.eu-west-1.amazonaws.com"
+    // The partitions outside aws, aws-cn and aws-us-gov (#3108)
+    Seq(
+      "eusc-de-east-1"  -> "amazonaws.eu",
+      "us-iso-east-1"   -> "c2s.ic.gov",
+      "us-isob-east-1"  -> "sc2s.sgov.gov",
+      "us-isof-south-1" -> "csp.hci.ic.gov",
+      "eu-isoe-west-1"  -> "cloud.adc-e.uk",
+      "us-gov-west-1"   -> "amazonaws.com"
+    ).foreach { case (region, domain) =>
+      AwsSecretsManagerSettings(
+        region,
+        credentials,
+        "id"
+      ).endpointUrl shouldBe s"https://secretsmanager.$region.$domain"
+    }
     settings("id").withField(None).location shouldBe "id"
   }
 
@@ -608,5 +679,38 @@ class AwsSecretsManagerApiKeyProviderSpec extends AnyFlatSpec with Matchers with
     val owned = AwsSecretsManagerApiKeyProvider(settings("llm4s/closing")).fold(e => fail(e.formatted), identity)
     key(owned) shouldBe "sk-closing-key"
     owned.close()
+  }
+
+  it should "report throttling as a retryable RateLimitError, although AWS answers 400 (#3108)" in {
+    replies.put("llm4s/throttled", 400 -> """{"__type":"ThrottlingException","message":"Rate exceeded"}""")
+    val e = error(provider(settings("llm4s/throttled")))
+    e shouldBe a[RateLimitError]
+    e.isRetryable shouldBe true
+    e.message should include("Rate exceeded")
+    assertNoSecrets(e)
+  }
+
+  it should "serve the last key for staleOnError after a failed read, and read again after invalidate (#3105)" in {
+    val id    = "llm4s/stale"
+    val clock = new MutableClock(Start)
+    replies.put(id, 200 -> secretString("sk-aws-stale-key-0001"))
+    val p = provider(settings(id).withRefreshInterval(1.minute).withStaleOnError(5.minutes), clock)
+    key(p) shouldBe "sk-aws-stale-key-0001"
+    replies.put(id, 500 -> """{"__type":"InternalServiceError","message":"An error occurred on the server side."}""")
+    clock.advance(2.minutes)
+    key(p) shouldBe "sk-aws-stale-key-0001"
+    clock.advance(4.minutes + 1.second)
+    error(p) shouldBe a[ServiceError]
+
+    replies.put(id, 200 -> secretString("sk-aws-invalidate-01"))
+    val q = provider(settings(id), clock)
+    key(q) shouldBe "sk-aws-invalidate-01"
+    replies.put(id, 200 -> secretString("sk-aws-invalidate-02"))
+    key(q) shouldBe "sk-aws-invalidate-01"
+    q.invalidate()
+    key(q) shouldBe "sk-aws-invalidate-02"
+    AwsSecretsManagerApiKeyProvider(settings(id).withStaleOnError(-1.second), http).left.toOption.get.message should
+      include("staleOnError")
+    settings(id).withStaleOnError(2.minutes).toString should include("staleOnError=2 minutes")
   }
 }

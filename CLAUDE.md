@@ -89,6 +89,7 @@ llm4s/
 │   ├── knowledgegraph/        # Knowledge graph model, storage, query (published)
 │   ├── memory/                # Agent memory: managers, in-memory + SQLite stores (published)
 │   ├── memory-postgres/       # Agent memory: Postgres/pgvector store (published)
+│   ├── memory-testkit/        # MemoryStoreContract, TransactionalMemoryStoreContract: the suites every store must pass (published)
 │   ├── mcp/                   # Model Context Protocol client, server, transports (published)
 │   ├── media/                 # Shared media vocabulary: MediaType, MediaCategory (published)
 │   ├── image/                 # Image generation and vision/processing clients (published)

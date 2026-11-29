@@ -88,7 +88,9 @@ final case class EmbeddingProviderConfig private (
    */
   def currentApiKey(): Result[Option[Secret]] =
     apiKeyProvider.fold[Result[Option[Secret]]](Right(apiKey))(keys =>
-      CachingAccessTokenProvider.guarded(keys.current()).map(key => Some(Secret(key.asKey)))
+      // Not Secret(...): the provider registered the key as it read it, and a configured registration of each
+      // rotated key would never be evicted (#3103).
+      CachingAccessTokenProvider.guarded(keys.current()).map(key => Some(Secret.unregistered(key.asKey)))
     )
 
   override def toString: String =

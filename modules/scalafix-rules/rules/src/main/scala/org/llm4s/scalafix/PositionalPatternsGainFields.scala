@@ -19,14 +19,15 @@ import scalafix.v1._
  * `longCacheCreationTokens` and `ModelPricing`'s fifteen `cacheCreationInputTokenCostAbove1hr` (#2115),
  * `CompletionOptions`'s nine gain `promptCache` (#2115) and `serviceTier` (#2726; its eighth, `budgetTokens`, is now
  * `thinking`, which `ThinkingReplacesBudgetTokens` reports), `TurnState` gains `cut` (#2613) and `RAGConfig`
- * `completionOptions` (#2715), `documentRegistry` (#2714), `questionCondenser` (#2733) and `legFailurePolicy` (#2995). `AgentResult`'s six, the same in
+ * `completionOptions` (#2715), `documentRegistry` (#2714), `questionCondenser` (#2733), `legFailurePolicy` (#2995) and `embeddingBatching` (#3001). `AgentResult`'s six, the same in
  * 0.5.1 and 0.6.0, gain `runUsage` (#2922). A pattern with any other number of arguments is left
  * alone.
  *
  * [[Llm4sMigrateFrom_1_0]] runs it with [[PositionalPatternsGainFields.arity10]]: since 1.0.0, `OpenAIConfig` gained
  * `api`, `reasoningSummary` and `keepReasoning` and `ModelMetadata` `supportedEndpoints` (#2900), `MemoryBounds`
  * `owner`, `PostgresMemoryStore.Config` `tenant` and `embeddingDimensions` (#3032, #3034, #3037) and `RAGConfig`
- * `legFailurePolicy` (#2995).
+ * `legFailurePolicy` (#2995) and `embeddingBatching` (#3001), and `EvalResult` and `EvalSummary` `failedMetrics` and
+ * `failures` (#3017).
  */
 class PositionalPatternsGainFields(maps: List[Map[String, (Int, Int)]])
     extends SemanticRule("PositionalPatternsGainFields") {
@@ -63,15 +64,21 @@ object PositionalPatternsGainFields {
   private val current: Map[String, Int] = Map(
     "org/llm4s/llmconnect/config/OpenAIConfig"            -> 14,
     "org/llm4s/model/ModelMetadata"                       -> 9,
+    "org/llm4s/agent/graph/Commit"                        -> 9,
     "org/llm4s/agent/memory/MemoryBounds"                 -> 3,
     "org/llm4s/agent/memory/PostgresMemoryStore.Config"   -> 9,
     "org/llm4s/agent/memory/ConsolidationConfig"          -> 3,
     "org/llm4s/agent/harness/memory/MemoryRecall"         -> 4,
     "org/llm4s/agent/harness/memory/MemoryConsolidation"  -> 3,
-    "org/llm4s/rag/RAGConfig"                             -> 29,
+    "org/llm4s/rag/RAGConfig"                             -> 30,
+    "org/llm4s/chunking/ChunkMetadata"                    -> 7,
+    "org/llm4s/rag/evaluation/EvalResult"                 -> 5,
+    "org/llm4s/rag/evaluation/EvalSummary"                -> 5,
     "org/llm4s/toolapi/builtin/filesystem/FileConfig"     -> 6,
-    "org/llm4s/toolapi/builtin/filesystem/WriteConfig"    -> 5,
-    "org/llm4s/toolapi/builtin/filesystem/ReadFileResult" -> 6
+    "org/llm4s/toolapi/builtin/filesystem/WriteConfig"    -> 7,
+    "org/llm4s/toolapi/builtin/filesystem/ReadFileResult" -> 6,
+    "org/llm4s/toolapi/builtin/core/DateTimeResult"       -> 7,
+    "org/llm4s/toolapi/builtin/http/HTTPResult"           -> 11
   )
 
   /** `old` (a type's arity in some release) as `(old, current)` pairs. */
@@ -92,7 +99,6 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/events/ModelCallCompleted"                     -> (6  -> 11),
     "org/llm4s/agent/events/ToolExecuted"                           -> (5  -> 6),
     "org/llm4s/agent/graph/Checkpoint"                              -> (10 -> 11),
-    "org/llm4s/agent/graph/Commit"                                  -> (6  -> 8),
     "org/llm4s/agent/graph/Observer"                                -> (2  -> 3),
     "org/llm4s/agent/graph/RunBudgets"                              -> (3  -> 4),
     "org/llm4s/agent/graph/RunConfig"                               -> (8  -> 10),
@@ -127,7 +133,14 @@ object PositionalPatternsGainFields {
     "org/llm4s/trace/TraceEvent.EmbeddingUsageRecorded"             -> (5  -> 7),
     "org/llm4s/trace/TraceEvent.TokenUsageRecorded"                 -> (4  -> 5),
     "org/llm4s/vectorstore/VectorStoreFactory.Config"               -> (4  -> 5)
-  ) ++ toCurrent(Map("org/llm4s/llmconnect/config/OpenAIConfig" -> 9, "org/llm4s/rag/RAGConfig" -> 25))
+  ) ++ toCurrent(
+    Map(
+      "org/llm4s/llmconnect/config/OpenAIConfig" -> 9,
+      "org/llm4s/rag/RAGConfig"                  -> 25,
+      "org/llm4s/agent/graph/Commit"             -> 6,
+      "org/llm4s/chunking/ChunkMetadata"         -> 6
+    )
+  )
 
   /**
    * Each type's extractor arity in 0.6.0 and on main, where 0.6.0's differs from 0.5.1's: a pattern written against
@@ -136,29 +149,38 @@ object PositionalPatternsGainFields {
   val arity06: Map[String, (Int, Int)] = Map(
     "org/llm4s/agent/events/ModelCallCompleted"     -> (8  -> 11),
     "org/llm4s/trace/TraceEvent.CompletionReceived" -> (14 -> 15)
-  ) ++ toCurrent(Map("org/llm4s/llmconnect/config/OpenAIConfig" -> 11))
+  ) ++ toCurrent(Map("org/llm4s/llmconnect/config/OpenAIConfig" -> 11, "org/llm4s/agent/graph/Commit" -> 8))
 
   /**
    * Each type's extractor arity in 1.0.0 and on main, for the types that gained fields in 1.x, by their 1.0.0 symbol:
    * `OpenAIConfig` gained `api`, `reasoningSummary` and `keepReasoning`, `ModelMetadata` `supportedEndpoints` (#2900),
    * `MemoryBounds` `owner`, `PostgresMemoryStore.Config` `tenant` and `embeddingDimensions` (#3032, #3034, #3037),
    * `ConsolidationConfig` `maxMemoriesScanned`, `MemoryRecall` `excludeCurrentThread` and `scope`, `MemoryConsolidation`
-   * `interval` (#3040) and `RAGConfig` `legFailurePolicy` (#2995). 0.7.0 had the same arities, so
+   * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995) and `embeddingBatching` (#3001), `EvalResult` `failedMetrics` and
+   * `EvalSummary` `failures` (#3017), `Commit` `id`
+   * (#3262), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
+   * (#3065), `HTTPResult` `binary` (#3057) and `ChunkMetadata` `sectionHeadings` (#3010). 0.7.0 had the same arities, so
    * [[Llm4sMigrateFrom_0_7]] and [[Llm4sMigrateFrom_1_0]] both run this map.
    */
   val arity10: Map[String, (Int, Int)] = toCurrent(
     Map(
       "org/llm4s/llmconnect/config/OpenAIConfig"            -> 11,
       "org/llm4s/model/ModelMetadata"                       -> 8,
+      "org/llm4s/agent/graph/Commit"                        -> 8,
       "org/llm4s/agent/memory/MemoryBounds"                 -> 2,
       "org/llm4s/agent/memory/PostgresMemoryStore.Config"   -> 7,
       "org/llm4s/agent/memory/ConsolidationConfig"          -> 2,
       "org/llm4s/agent/harness/memory/MemoryRecall"         -> 2,
       "org/llm4s/agent/harness/memory/MemoryConsolidation"  -> 2,
       "org/llm4s/rag/RAGConfig"                             -> 28,
+      "org/llm4s/chunking/ChunkMetadata"                    -> 6,
+      "org/llm4s/rag/evaluation/EvalResult"                 -> 4,
+      "org/llm4s/rag/evaluation/EvalSummary"                -> 4,
       "org/llm4s/toolapi/builtin/filesystem/FileConfig"     -> 4,
       "org/llm4s/toolapi/builtin/filesystem/WriteConfig"    -> 4,
-      "org/llm4s/toolapi/builtin/filesystem/ReadFileResult" -> 5
+      "org/llm4s/toolapi/builtin/filesystem/ReadFileResult" -> 5,
+      "org/llm4s/toolapi/builtin/core/DateTimeResult"       -> 5,
+      "org/llm4s/toolapi/builtin/http/HTTPResult"           -> 10
     )
   )
 

@@ -50,8 +50,17 @@ final case class AwsSecretsManagerSettings private (
   endpoint: Option[String],
   refreshInterval: FiniteDuration,
   requestTimeout: FiniteDuration,
-  allowCleartext: Boolean
+  allowCleartext: Boolean,
+  staleOnError: FiniteDuration
 ):
+
+  /**
+   * After a failed read, keeps serving the last key for at most `maxAge` past its refresh interval, with a WARN
+   * naming the location (#3105). Off (zero) by default, since a rotated-out key may already be revoked; use it where
+   * rotation keeps the old key valid for an overlap (Secrets Manager's `AWSPREVIOUS`), so a brief outage at the
+   * interval boundary does not fail every request.
+   */
+  def withStaleOnError(maxAge: FiniteDuration): AwsSecretsManagerSettings = copy(staleOnError = maxAge)
 
   /** Fixed credentials, used for every read. */
   def withCredentials(credentials: AwsCredentials): AwsSecretsManagerSettings =
@@ -90,11 +99,12 @@ final case class AwsSecretsManagerSettings private (
    */
   def withCleartext(allowed: Boolean): AwsSecretsManagerSettings = copy(allowCleartext = allowed)
 
-  /** The endpoint requests go to: [[endpoint]], else the region's public one. */
-  def endpointUrl: String = endpoint.getOrElse {
-    val domain = if region.startsWith("cn-") then "amazonaws.com.cn" else "amazonaws.com"
-    s"https://secretsmanager.$region.$domain"
-  }
+  /**
+   * The endpoint requests go to: [[endpoint]], else the region's public one, in its partition's domain (`aws`,
+   * `aws-cn`, `aws-us-gov`, the European Sovereign Cloud and the isolated partitions, #3108).
+   */
+  def endpointUrl: String =
+    endpoint.getOrElse(s"https://secretsmanager.$region.${AwsSecretsManagerSettings.domainOf(region)}")
 
   /** The secret's location, as `secretId[#field]`; holds nothing secret. */
   def location: String = secretId + field.fold("")("#" + _)
@@ -102,6 +112,7 @@ final case class AwsSecretsManagerSettings private (
   override def toString: String =
     s"AwsSecretsManagerSettings($region, credentials=***, $location, versionStage=$versionStage, " +
       s"endpoint=${Redaction.url(endpointUrl)}, refreshInterval=$refreshInterval, requestTimeout=$requestTimeout" +
+      (if staleOnError > Duration.Zero then s", staleOnError=$staleOnError" else "") +
       (if allowCleartext then ", cleartext=allowed)" else ")")
 
 object AwsSecretsManagerSettings:
@@ -126,8 +137,28 @@ object AwsSecretsManagerSettings:
       None,
       DefaultRefreshInterval,
       DefaultRequestTimeout,
-      false
+      false,
+      Duration.Zero
     )
+
+  /**
+   * The DNS suffix of `region`'s partition: `amazonaws.com` for `aws` and `aws-us-gov`, and for a region of none of
+   * the prefixes below, whose endpoint `withEndpoint` sets.
+   */
+  private[aws] def domainOf(region: String): String =
+    PartitionDomains
+      .collectFirst { case (prefix, domain) if region.startsWith(prefix) => domain }
+      .getOrElse("amazonaws.com")
+
+  /** Region prefix to partition domain; a longer prefix before one it starts with. */
+  private val PartitionDomains = Seq(
+    "cn-"      -> "amazonaws.com.cn",
+    "eusc-"    -> "amazonaws.eu",
+    "us-isob-" -> "sc2s.sgov.gov",
+    "us-isof-" -> "csp.hci.ic.gov",
+    "us-iso-"  -> "c2s.ic.gov",
+    "eu-isoe-" -> "cloud.adc-e.uk"
+  )
 
   /**
    * Whether `host`, as `URI.getHost` returns it, is a loopback literal: `localhost` (any case), an IPv4 address in
@@ -181,6 +212,8 @@ object AwsSecretsManagerSettings:
       invalid(s"refreshInterval must be positive, got ${settings.refreshInterval}")
     else if settings.requestTimeout <= Duration.Zero then
       invalid(s"requestTimeout must be positive, got ${settings.requestTimeout}")
+    else if settings.staleOnError < Duration.Zero then
+      invalid(s"staleOnError must not be negative, got ${settings.staleOnError}")
     else
       Right(
         settings.copy(

@@ -12,9 +12,12 @@ import org.llm4s.types.Result
  *
  * Provides pre-configured tool sets for common use cases:
  *
- * - `safe()`: Core utilities, web search, and read-only HTTP (no file or shell access)
- * - `withFiles()`: Safe tools plus read-only file system access
- * - `development()`: All tools including shell with common dev commands
+ * - `coreSafe`: the core utilities (date and time, calculator, UUID, JSON)
+ * - `withHttpSafe()`: the core utilities and read-only HTTP (no file or shell access, and no web search, which is
+ *   configured at the application edge)
+ * - `withFilesSafe()`: the above plus read-only file system access
+ * - `developmentSafe()`: all of these plus `write_file` and a shell with common dev commands
+ * - `customSafe(...)`: the tools whose configuration is given
  *
  * @example
  * {{{
@@ -119,7 +122,7 @@ object BuiltinTools {
    *
    * Includes:
    * - All core utilities
-   * - Full HTTP access
+   * - Read-only HTTP (`GET` and `HEAD`, with the SSRF guard: `HTTPTool.toolSafe`)
    * - File system read/write
    * - Shell with common dev commands
    *
@@ -127,11 +130,13 @@ object BuiltinTools {
    * Use only in trusted development environments.
    *
    * @param workingDirectory Optional working directory for file/shell operations
-   * @param fileAllowedPaths Allowed paths for file write operations
+   * @param fileAllowedPaths Allowed paths for file write operations. The default is
+   *                         [[DevelopmentScratchDirectory]], a directory only this user can open, rather than a shared,
+   *                         world-writable `/tmp` (which on Windows is not even the temporary directory) (#3055)
    */
   def developmentSafe(
     workingDirectory: Option[String] = None,
-    fileAllowedPaths: Seq[String] = Seq("/tmp")
+    fileAllowedPaths: Seq[String] = DevelopmentScratchDirectory.toSeq
   ): Result[Seq[ToolFunction[_]]] = {
     val fileConfig = FileConfig(
       allowedPaths = workingDirectory.map(Seq(_))
@@ -152,6 +157,15 @@ object BuiltinTools {
       shell     <- ShellTool.createSafe(shellConfig)
     } yield coreTools ++ Seq(httpTool, readFile, listDir, fileInfo, writeFile, shell)
   }
+
+  /**
+   * The default write directory of [[developmentSafe]] (#3055): a new directory in the JVM's temporary directory
+   * (`java.io.tmpdir`), created when first used and owner-only where the file system has POSIX permissions, one per
+   * JVM. It is not removed when the JVM exits. `None` where it cannot be created: [[developmentSafe]] then writes only
+   * inside its working directory.
+   */
+  lazy val DevelopmentScratchDirectory: Option[String] =
+    scala.util.Try(java.nio.file.Files.createTempDirectory("llm4s-dev-tools-").toString).toOption
 
   /**
    * Custom tool set with full configuration control,

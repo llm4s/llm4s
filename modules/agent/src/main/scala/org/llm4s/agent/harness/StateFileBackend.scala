@@ -92,6 +92,9 @@ final class StateFileBackend private (
   def read(path: VPath, offset: Int, limit: Int, ctx: FileContext): Result[FileLines] =
     valid("read", ctx).flatMap(FileTree.read(_, path, offset, limit))
 
+  override def readText(path: VPath, ctx: FileContext): Result[String] =
+    valid("read", ctx).flatMap(FileTree.fileOf("read", _, path)).map(_.content)
+
   // what each checkpoint stores: the path, and the content as a JSON string, escapes included
   private def entryBytes(path: VPath, content: String): Long = Text.jsonBytes(path.value) + Text.jsonBytes(content)
 

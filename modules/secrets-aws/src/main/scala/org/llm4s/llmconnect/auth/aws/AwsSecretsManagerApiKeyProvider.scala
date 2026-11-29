@@ -1,7 +1,7 @@
 package org.llm4s.llmconnect.auth.aws
 
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.{ AuthenticationError, ConfigurationError, NotFoundError, ServiceError }
+import org.llm4s.error.{ AuthenticationError, ConfigurationError, NotFoundError, RateLimitError, ServiceError }
 import org.llm4s.http.{ HttpResponse, Llm4sHttpClient }
 import org.llm4s.llmconnect.auth.{ ApiKeyProvider, SingleFlightCache }
 import org.llm4s.security.Secret
@@ -21,9 +21,11 @@ import scala.util.Try
  * Secrets Operator to write the key to a file (`apiKeyFile`).
  *
  * The key is read on the first `current()`, then reused for [[AwsSecretsManagerSettings.refreshInterval]], then read
- * again, so a key rotated in Secrets Manager is sent from the first request after the interval. The last key is not
- * served after its interval, even when the read that would replace it fails, since a rotated-out key may already be
- * revoked.
+ * again, so a key rotated in Secrets Manager is sent from the first request after the interval. By default the last
+ * key is not served after its interval, even when the read that would replace it fails, since a rotated-out key may
+ * already be revoked; [[AwsSecretsManagerSettings.withStaleOnError]] serves it for a bounded time instead, and
+ * [[invalidate]] drops it at once, for a caller whose vendor has rejected it. Each key read is registered for
+ * redaction as a rotating token: a replaced key stays registered for an hour, then is forgotten.
  *
  * Concurrent callers share one read, and its failure: a read that fails is a `Left` for the callers waiting behind it
  * and for those arriving in the next second (a retryable error: network, timeout, 429, 5xx) or five seconds (anything
@@ -39,15 +41,18 @@ import scala.util.Try
  *               AwsSecretsManagerSettings("eu-west-1", AwsCredentials(accessKeyId, Secret(secretAccessKey)), "llm4s/openai")
  *                 .withField("apiKey")
  *             )
- *   config <- Llm4sConfig.provider(ProviderName("openai-main")).flatMap(_.withApiKeyProvider(keys))
+ *   config <- Llm4sConfig.provider(ProviderName("openai-main"), keys)
  *   client <- LLMConnect.getClient(config)
  * yield client
  * }}}
  *
  * Errors never hold the key or a credential: an `AuthenticationError` when AWS refuses the credentials or denies
  * access, a `NotFoundError` when there is no such secret or version stage, a `ConfigurationError` when the secret has
- * no usable string (binary only, a missing or blank field, a JSON object read without `withField`, more than one line), a `ServiceError` for any other
- * answer, and the HTTP client's own error when Secrets Manager cannot be reached.
+ * no usable string (binary only, a missing or blank field, a JSON object read without `withField`, more than one
+ * line, a control character other than a tab or a character above U+00FF) or the credentials function fails (named
+ * by its exception's class), a `RateLimitError` when AWS throttles the read, a `ServiceError` for any other answer,
+ * and the HTTP client's own error when Secrets Manager cannot be reached. The key is trimmed and a leading byte-order
+ * mark dropped before use.
  *
  * It depends on no AWS SDK: one `POST` with llm4s's own HTTP client, signed with Signature Version 4. Getting the
  * credentials - from an instance profile, IRSA or an assumed role - stays the caller's job. Close the provider to
@@ -69,17 +74,38 @@ final class AwsSecretsManagerApiKeyProvider private (
   private val keys = new SingleFlightCache[ApiKey](Operation, clock)
   private val uri  = URI.create(settings.endpointUrl + "/")
 
+  // Each key read registered as a rotating token, a replaced one kept for an hour (#3103).
+  private val rotating = new ApiKeyProvider.RotatingKeys(clock)
+
   override def current(): Result[ApiKey] =
-    keys.get { () =>
-      // Taken before the read: it dates the signature, and the interval counts from when AWS was asked.
-      val readAt = clock.instant()
-      read(readAt).map(key => key -> readAt.plusNanos(settings.refreshInterval.toNanos))
-    }
+    keys.get(
+      () =>
+        // Taken before the read: it dates the signature, and the interval counts from when AWS was asked.
+        val readAt = clock.instant()
+        read(readAt).map(key => key -> readAt.plusNanos(settings.refreshInterval.toNanos))
+      ,
+      settings.staleOnError,
+      error =>
+        logger.warn(
+          s"Reading ${settings.location} from AWS Secrets Manager failed (${error.getClass.getSimpleName}); " +
+            s"serving the last key for up to ${settings.staleOnError} past its refresh interval"
+        )
+    )
+
+  /**
+   * Drops the cached key, and any failure being shared, so the next `current()` reads Secrets Manager again: for a
+   * caller whose vendor has just rejected the key (a 401), which need not wait for the refresh interval (#3105).
+   */
+  def invalidate(): Unit = keys.invalidate()
 
   private def read(at: Instant): Result[ApiKey] =
     for
       credentials <- Try(settings.credentials()).toEither.left
-        .map(_ => ConfigurationError(s"AWS credentials for ${settings.location} could not be obtained"))
+        .map(e =>
+          ConfigurationError(
+            s"AWS credentials for ${settings.location} could not be obtained (${e.getClass.getSimpleName})"
+          )
+        )
         .flatten
       valid    <- validCredentials(credentials)
       response <- send(valid, at)
@@ -103,6 +129,9 @@ final class AwsSecretsManagerApiKeyProvider private (
       kind match
         case Some("ResourceNotFoundException") =>
           Left(NotFoundError(s"AWS Secrets Manager has no secret ${settings.location}$detail", settings.location))
+        case Some(k) if Throttled.contains(k) =>
+          // Answered as HTTP 400, which retry logic reads as a bad request: it is a rate limit (#3108).
+          Left(RateLimitError(Provider).withHttpStatus(status).withDetail(s"AWS Secrets Manager throttled $what"))
         case Some(k) if AuthFailures.contains(k) =>
           Left(AuthenticationError(Provider, s"AWS refused the credentials $what"))
         case _ if status == 401 || status == 403 =>
@@ -121,11 +150,14 @@ final class AwsSecretsManagerApiKeyProvider private (
         // Without a field the whole string is sent as the key: a JSON object (the console's key/value secret) would
         // leak its sibling fields to the vendor. Only the key names are reported, never a value.
         val objectKeys =
-          if settings.field.isEmpty then Try(ujson.read(secret.trim)).toOption.flatMap(_.objOpt).map(_.value.keys.toSeq)
+          if settings.field.isEmpty then
+            Try(ujson.read(ApiKeyProvider.keyText(secret))).toOption.flatMap(_.objOpt).map(_.value.keys.toSeq)
           else None
         settings.field
-          .fold(Option(secret))(field => Try(ujson.read(secret)(field)).toOption.flatMap(_.strOpt))
-          .map(_.trim)
+          .fold(Option(secret))(field =>
+            Try(ujson.read(ApiKeyProvider.keyText(secret))(field)).toOption.flatMap(_.strOpt)
+          )
+          .map(ApiKeyProvider.keyText)
           .filter(_.nonEmpty)
           .toRight(failure(settings.field.fold("has a blank SecretString")(f => s"has no non-blank string field '$f'")))
           .flatMap { key =>
@@ -139,9 +171,9 @@ final class AwsSecretsManagerApiKeyProvider private (
             }
           }
           .flatMap { key =>
-            // A line break in a header value would be refused by the HTTP client, or split the header.
-            if key.exists(c => c == '\n' || c == '\r') then Left(failure("holds more than one line"))
-            else Right(ApiKey(key))
+            ApiKeyProvider.keyFault(key) match
+              case Some(reason) => Left(failure(reason))
+              case None         => Right(rotating.key(key))
           }
 
   private def failure(reason: String): ConfigurationError =
@@ -178,6 +210,11 @@ object AwsSecretsManagerApiKeyProvider:
   private val Service     = "secretsmanager"
   private val Target      = "secretsmanager.GetSecretValue"
   private val ContentType = "application/x-amz-json-1.1"
+
+  /** The error types AWS answers when it throttles the caller: retryable, after a pause. */
+  private val Throttled = Set("ThrottlingException", "TooManyRequestsException", "RequestLimitExceeded", "Throttling")
+
+  private val logger = org.slf4j.LoggerFactory.getLogger(classOf[AwsSecretsManagerApiKeyProvider])
 
   /** The error types AWS answers when it does not accept the credentials or the signature, or denies the read. */
   private val AuthFailures = Set(
@@ -222,19 +259,30 @@ object AwsSecretsManagerApiKeyProvider:
       .validated(settings)
       .map(valid => new AwsSecretsManagerApiKeyProvider(valid, httpClient, ownsClient = false, clock))
 
-  /** Refuses credentials with a blank part or a line break, naming the part but never its value. */
+  /**
+   * Refuses credentials with a blank part, a line break, a control character other than a tab or a character above
+   * U+00FF, naming the part but never its value, and drops a leading byte-order mark from each part (#3115). A part
+   * that changes is rewrapped as a [[Secret.token]], so a rotated credential is not kept registered for good.
+   */
   private def validCredentials(credentials: AwsCredentials): Result[AwsCredentials] =
-    def blank(s: Secret)      = Option(s).forall(_.reveal.trim.isEmpty)
-    def multiLine(s: Secret)  = s.reveal.exists(c => c == '\n' || c == '\r')
     def invalid(what: String) = Left(ConfigurationError(s"AWS credentials: $what"))
+    def part(name: String, s: Secret): Result[Secret] =
+      val text = ApiKeyProvider.keyText(Option(s).map(_.reveal).getOrElse(""))
+      if text.isEmpty then invalid(s"$name is blank")
+      else
+        ApiKeyProvider.keyFault(text) match
+          case Some(reason)             => invalid(s"$name $reason")
+          case None if text == s.reveal => Right(s)
+          case None                     => Right(Secret.token(text))
     Option(credentials) match
       case None => invalid("none were given")
       case Some(c) =>
-        val id = Option(c.accessKeyId).getOrElse("").trim
+        val id = ApiKeyProvider.keyText(Option(c.accessKeyId).getOrElse(""))
         if id.isEmpty then invalid("accessKeyId is blank")
         else if id.exists(_.isWhitespace) then invalid("accessKeyId holds whitespace")
-        else if blank(c.secretAccessKey) then invalid("secretAccessKey is blank")
-        else if multiLine(c.secretAccessKey) then invalid("secretAccessKey holds more than one line")
-        else if c.sessionToken.exists(blank) then invalid("sessionToken is blank")
-        else if c.sessionToken.exists(multiLine) then invalid("sessionToken holds more than one line")
-        else Right(AwsCredentials(id, c.secretAccessKey).withSessionToken(c.sessionToken))
+        else
+          for
+            _      <- ApiKeyProvider.keyFault(id).fold[Result[Unit]](Right(()))(r => invalid(s"accessKeyId $r"))
+            secret <- part("secretAccessKey", c.secretAccessKey)
+            token <- c.sessionToken.fold[Result[Option[Secret]]](Right(None))(t => part("sessionToken", t).map(Some(_)))
+          yield AwsCredentials(id, secret).withSessionToken(token)

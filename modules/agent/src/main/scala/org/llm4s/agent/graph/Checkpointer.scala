@@ -31,6 +31,11 @@ import scala.util.Try
  *    one whose token is the highest it has seen, records nothing after another run took over - and
  *    fence [[deleteThread]] by its token in the same way, atomically with the delete; a commit's
  *    [[Commit.fence]] and a delete's `fence` are another thread's claim, checked in that same atomic step;
+ *  - recognise a commit sent again (#3262): one whose [[org.llm4s.agent.graph.Commit.id Commit.id]] is that of the thread's last applied commit, under
+ *    that commit's token, while the token is still the thread's current claim, applies nothing and returns the event
+ *    records the commit stored (those still in the log), checked right after the token and before every other
+ *    refusal; a commit with no id, or any other id, is a new commit. The store keeps the id, token and event range of
+ *    the last applied commit per thread, durably, and nothing older;
  *  - accept a new checkpoint only when its `parent` is the thread's latest checkpoint id - the
  *    thread version the writer expects ([[org.llm4s.agent.graph.GraphError.CheckpointConflict GraphError.CheckpointConflict]] otherwise) - and its id is
  *    not already in the thread's history, and only pending writes naming the resulting latest
@@ -101,7 +106,9 @@ import scala.util.Try
  * storage is doing - waiting for a lock, for another connection's or process's write, for the store's own earlier
  * calls, or for a network - and a call that reaches the bound fails, changing nothing, except a write whose bound
  * passes while its commit is in flight on a networked store, such as PostgreSQL: that call fails
- * [[GraphError.CommitOutcomeUnknown]], since the commit may have landed (#3262). [[awaitEventsAfter]] returns
+ * [[GraphError.CommitOutcomeUnknown]], since the commit may have landed (#3262). A `commit` with an id can be sent
+ * again as it is, with the same id, before any other commit on the thread: if the first attempt landed, the answer is
+ * the records it stored; if not, it is applied now. [[awaitEventsAfter]] returns
  * within its `timeout` plus that bound. A store that cannot bound some call - a disk that stalls inside a write, say,
  * which no driver can time out - documents which call, and why. Keep the bound well inside `ClaimPolicy.ttl -
  * ClaimPolicy.renewEvery`: a renewal must land within that, and a store that serialises its calls queues a renewal
@@ -170,7 +177,9 @@ trait Checkpointer:
    * Applies `commit` atomically, fenced by its token, and returns its events with their sequence numbers,
    * each recording that token. A `Commit.fence` of `(other, otherToken)` fences it by `other`'s claim too, checked
    * in the same transaction or under the same lock as the write, after the thread's own claim: otherwise
-   * `Left(GraphError.StaleClaim(other, otherToken, otherCurrent))` with nothing written.
+   * `Left(GraphError.StaleClaim(other, otherToken, otherCurrent))` with nothing written. A commit sent again with the
+   * [[org.llm4s.agent.graph.Commit.id Commit.id]] of the thread's last applied commit, under its token while that is still the thread's claim, applies
+   * nothing and returns the records that commit stored (#3262).
    */
   def commit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]]
 
@@ -223,36 +232,46 @@ trait Checkpointer:
    * transaction a submission to that queue also takes, so an entry enqueued after the sweep's guard ran keeps the
    * thread. Whether it deleted.
    *
-   * Only llm4s's own stores (in-memory, SQLite, PostgreSQL) and wrappers (`EncryptingCheckpointer`,
-   * `MeteredCheckpointer`) make that check atomic. Being `private[agent]`, this cannot be overridden by a checkpointer
-   * written outside llm4s, or by a wrapper of your own that delegates to one of the llm4s stores: such a store gets
-   * this default, an unchecked [[deleteThread]], and the sweep relies on its own earlier snapshot of the queue (the
-   * guard's `openRuns`), so an entry enqueued between that read and the delete can find its thread deleted.
+   * Part of the store SPI (#3324): a store, or a wrapper that delegates to one, overrides it - llm4s's own (in-memory,
+   * SQLite, PostgreSQL, `EncryptingCheckpointer`, `MeteredCheckpointer`) all do, and `CheckpointerContract` checks it.
+   * The default deletes nothing and answers `false`, so a sweep over a store that does not override it leaves idle
+   * threads in place rather than delete one an entry enqueued since its guard ran still needs. A wrapper forwards it
+   * to the store it wraps.
    */
-  private[agent] def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
-    deleteThread(threadId, token, None).map(_ => true)
+  def deleteIdle(
+    @scala.annotation.unused threadId: ThreadId,
+    @scala.annotation.unused token: FencingToken
+  ): Result[Boolean] =
+    Right(false)
 
   /**
    * [[prune]], also keeping the newest checkpoint each of `keep` committed, as a sweep's guard keeps them: what a run's
    * admission prunes with once its claim commit has landed, keeping the thread's checkpoint from before the claim -
-   * the latest a prune before the commit always kept (#3254). Every llm4s store and wrapper keeps them; a checkpointer
-   * or delegating wrapper written outside llm4s cannot override this `private[agent]` member, so it gets this
-   * default, a plain [[prune]], and a `maxAge` retention may then remove the previous run's latest checkpoint.
+   * the latest a prune before the commit always kept (#3254).
+   *
+   * Fenced by `token` (#3324): `GraphError.StaleClaim`, with nothing removed, unless `token` is the thread's current
+   * claim, checked atomically with the delete - under the lock or in the transaction - as [[commit]] checks it. So a
+   * caller that lost its claim while it waited (another runtime took the thread over, deleted it, created it again)
+   * never prunes the new thread's history. An unknown thread is `Right(())`.
+   *
+   * Part of the store SPI: every llm4s store and wrapper overrides it, and `CheckpointerContract` checks it. The
+   * default prunes nothing - it cannot fence the delete - so a store that does not override it is pruned only by
+   * [[prune]] and the sweep. A wrapper forwards it to the store it wraps.
    */
-  private[agent] def pruneKeeping(
-    threadId: ThreadId,
-    policy: RetentionPolicy,
-    @scala.annotation.unused keep: Set[RunId]
-  ): Result[Unit] =
-    prune(threadId, policy)
+  def pruneKeeping(
+    @scala.annotation.unused threadId: ThreadId,
+    @scala.annotation.unused policy: RetentionPolicy,
+    @scala.annotation.unused keep: Set[RunId],
+    @scala.annotation.unused token: FencingToken
+  ): Result[Unit] = Right(())
 
   /**
    * Every effect record the thread holds, in key order (#3242): what a key rotation's rewrap re-seals, which
    * [[effect]] cannot list. Needs no claim; an unknown thread has none. The default refuses - a store that cannot list
    * them cannot be rewrapped, and a scan of it fails rather than miss what they were sealed with - and every llm4s
-   * store lists them.
+   * store lists them. Part of the store SPI (#3324): a store, or a wrapper forwarding to one, overrides it.
    */
-  private[agent] def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
+  def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
     Left(Checkpointer.unsupported(threadId, "list its effect records"))
 
   /**
@@ -270,9 +289,9 @@ trait Checkpointer:
    *
    * Nothing else changes: no id, sequence number, position, commit time, claim or registry entry. It is how a rewrap
    * re-seals a thread under the current key without changing what a replay sees. The default refuses, as
-   * [[effectRecords]]'s does; every llm4s store rewrites.
+   * [[effectRecords]]'s does; every llm4s store rewrites. Part of the store SPI (#3324), as [[effectRecords]] is.
    */
-  private[agent] def rewrite(
+  def rewrite(
     threadId: ThreadId,
     @scala.annotation.unused token: FencingToken,
     @scala.annotation.unused rewrite: StoredRewrite
@@ -490,18 +509,27 @@ object Checkpointer:
 
 /**
  * What [[Checkpointer.rewrite]] replaces in place (#3242): checkpoints by id, the latest checkpoint's pending writes one
- * for one, effect records by key, and events by sequence number. For a key rotation's rewrap, not callers.
+ * for one, effect records by key, and events by sequence number. For a key rotation's rewrap, not callers; public so a
+ * store written outside llm4s can implement [[Checkpointer.rewrite]] (#3324). Built with the companion's `apply` and
+ * the `with*` setters.
  */
-final private[agent] case class StoredRewrite(
-  checkpoints: Vector[Checkpoint] = Vector.empty,
-  pendingWrites: Option[Vector[PendingWrite]] = None,
-  effects: Vector[EffectRecord] = Vector.empty,
-  events: Vector[EventRecord] = Vector.empty
+@Experimental
+final case class StoredRewrite private (
+  checkpoints: Vector[Checkpoint],
+  pendingWrites: Option[Vector[PendingWrite]],
+  effects: Vector[EffectRecord],
+  events: Vector[EventRecord]
 ):
+  def withCheckpoints(value: Vector[Checkpoint]): StoredRewrite             = copy(checkpoints = value)
+  def withPendingWrites(value: Vector[PendingWrite]): StoredRewrite         = copy(pendingWrites = Some(value))
+  def withPendingWrites(value: Option[Vector[PendingWrite]]): StoredRewrite = copy(pendingWrites = value)
+  def withEffects(value: Vector[EffectRecord]): StoredRewrite               = copy(effects = value)
+  def withEvents(value: Vector[EventRecord]): StoredRewrite                 = copy(events = value)
+
   def isEmpty: Boolean = checkpoints.isEmpty && pendingWrites.isEmpty && effects.isEmpty && events.isEmpty
 
   /** Problems with the pending writes against those stored: they must name the same checkpoints and tasks, in order. */
-  def misfits(threadId: ThreadId, stored: Vector[PendingWrite]): Option[GraphError] =
+  private[agent] def misfits(threadId: ThreadId, stored: Vector[PendingWrite]): Option[GraphError] =
     pendingWrites.flatMap { writes =>
       val same = writes.size == stored.size && writes.zip(stored).forall { (w, s) =>
         w.checkpointId == s.checkpointId && w.taskId == s.taskId && w.nodeId == s.nodeId
@@ -513,6 +541,15 @@ final private[agent] case class StoredRewrite(
         )
       )
     }
+
+@Experimental
+object StoredRewrite:
+  def apply(
+    checkpoints: Vector[Checkpoint] = Vector.empty,
+    pendingWrites: Option[Vector[PendingWrite]] = None,
+    effects: Vector[EffectRecord] = Vector.empty,
+    events: Vector[EventRecord] = Vector.empty
+  ): StoredRewrite = new StoredRewrite(checkpoints, pendingWrites, effects, events)
 
 /**
  * A [[org.llm4s.agent.graph.Checkpointer Checkpointer]] in memory. Checkpoints and pending writes are stored as JSON and decoded on
@@ -570,7 +607,9 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
     /** The newest checkpoint of each run in `history`: the run-id lookup's index (design 4.55). */
     runs: Map[String, Stored] = Map.empty,
     /** When the store last deleted a thread of the id, by its clock: the tombstone's age (design 4.53). */
-    deletedAt: Option[Instant] = None
+    deletedAt: Option[Instant] = None,
+    /** The last commit applied to the thread, if it carried an id: what a commit sent again is answered with (#3262). */
+    lastCommit: Option[LastCommit] = None
   ):
     def latestId: Option[String] = history.lastOption.map(_.id)
 
@@ -587,6 +626,9 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
         metadata.isEmpty && deletedAt.exists(_.isBefore(cutoff)) && claim.forall(_.expiresAt.isBefore(cutoff))
 
   final private case class StoredEffect(taskId: TaskId, lineage: String, json: ujson.Value)
+
+  /** A commit's id and token, and the events it stored: `count` from `firstSeq` (#3262). */
+  final private case class LastCommit(id: String, token: Long, firstSeq: Long, count: Int)
 
   // ordered by id, so a sweep pages through it
   private val threads   = mutable.TreeMap.empty[String, ThreadRecord]
@@ -725,7 +767,19 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
     StorableText.ofCommit(threadId, commit).toLeft(()).flatMap(_ => commitStorable(threadId, commit))
 
   private def commitStorable(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] = withLock(lock) {
-    val current                 = record(threadId)
+    val current = record(threadId)
+    // a commit sent again under the current claim: the records it stored, nothing applied again (#3262)
+    val replayed = for
+      id   <- commit.id
+      last <- current.lastCommit
+      if last.id == id.value && last.token == commit.token.value && current.claim.exists(_.token == last.token)
+    yield current.events
+      .filter((seq, _, _) => seq >= last.firstSeq && seq < last.firstSeq + last.count)
+      .map((_, json, _) => upickle.default.read[EventRecord](json))
+    replayed.fold(applied(threadId, current, commit))(Right(_))
+  }
+
+  private def applied(threadId: ThreadId, current: ThreadRecord, commit: Commit): Result[Vector[EventRecord]] = {
     val latestId                = current.latestId
     def invalid(reason: String) = GraphError.InvalidCommit(threadId.value, reason)
     // the thread's own claim first, then the fence's, both under the one lock the commit is made under
@@ -791,7 +845,8 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
             child = commit.checkpoint.fold(current.child)(placed(threadId, current, _)),
             metadata = commit.metadata.getOrElse(current.metadata),
             updatedAt =
-              if commit.checkpoint.isDefined || commit.metadata.isDefined then committedAt else current.updatedAt
+              if commit.checkpoint.isDefined || commit.metadata.isDefined then committedAt else current.updatedAt,
+            lastCommit = commit.id.map(id => LastCommit(id.value, commit.token.value, current.nextSeq, stored.size))
           )
         )
         // an open queue entry whose attempt this is was admitted, whatever a later retraction removes (design 4.55)
@@ -845,11 +900,16 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
     pruned(threadId, policy, Set.empty)
   }
 
-  override private[agent] def pruneKeeping(
+  override def pruneKeeping(
     threadId: ThreadId,
     policy: RetentionPolicy,
-    keep: Set[RunId]
-  ): Result[Unit] = withLock(lock)(pruned(threadId, policy, keep))
+    keep: Set[RunId],
+    token: FencingToken
+  ): Result[Unit] = withLock(lock) {
+    threads.get(threadId.value) match
+      case Some(current) if !current.claim.exists(_.token == token.value) => Left(stale(threadId, current, token))
+      case _                                                              => pruned(threadId, policy, keep)
+  }
 
   /** [[prune]], also keeping the newest checkpoint each of `protectedRuns` committed; under `lock`. */
   private def pruned(threadId: ThreadId, policy: RetentionPolicy, protectedRuns: Set[RunId]): Result[Unit] =
@@ -975,15 +1035,15 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
   }
 
   // under the lock the run queue's submissions take: an entry is enqueued before this, or after the delete (#3260)
-  override private[agent] def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] = withLock(lock) {
+  override def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] = withLock(lock) {
     if runQueue.hasOpen(threadId) then Right(false) else deleteThread(threadId, token, None).map(_ => true)
   }
 
-  override private[agent] def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] = withLock(lock) {
+  override def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] = withLock(lock) {
     sequence(record(threadId).effects.toVector.sortBy(_._1).map((_, e) => EffectRecord.fromJson(e.json)))
   }
 
-  override private[agent] def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
+  override def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
     withLock(lock) {
       val current = record(threadId)
       val misfit =

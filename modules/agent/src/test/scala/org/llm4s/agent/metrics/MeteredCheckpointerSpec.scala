@@ -352,4 +352,18 @@ class MeteredCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValue
     MeteredCheckpointer.taskStatus("blocked:pii") shouldBe "blocked"
     MeteredCheckpointer.taskStatus("completed") shouldBe "completed"
   }
+
+  it should "forward the store SPI's deleteIdle, pruneKeeping, effectRecords and rewrite to the store it wraps (#3324)" in {
+    val f     = new Fixture
+    val t     = thread()
+    val token = f.metered.claim(t, ClaimRequest(RunId("spi"), None, 30.seconds)).value.token
+    f.metered.effectRecords(t).value shouldBe f.store.effectRecords(t).value
+    f.metered.rewrite(t, token, StoredRewrite()).value shouldBe (())
+    f.metered.pruneKeeping(t, RetentionPolicy().withMaxCheckpoints(1), Set.empty, token).value shouldBe (())
+    f.metered
+      .pruneKeeping(t, RetentionPolicy().withMaxCheckpoints(1), Set.empty, FencingToken(token.value + 1))
+      .left
+      .value shouldBe a[GraphError.StaleClaim]
+    f.metered.deleteIdle(t, token).value shouldBe true
+  }
 }

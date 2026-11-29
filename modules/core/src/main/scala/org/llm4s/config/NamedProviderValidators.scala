@@ -244,9 +244,40 @@ private[llm4s] object NamedProviderConfigValidator:
     section: RawNamedProviderSection,
     credentials: SharedCredentials = SharedCredentials.empty
   )(using registry: ProviderRegistry): Result[NamedProviderConfig] =
+    validate(providerName, section, credentials, None)
+
+  /**
+   * As the other `validate`, for a section whose key comes from `keys`, an [[ApiKeyProvider]] the caller sets on
+   * the built config (#3106). The section's key is not resolved from the section or from `llm4s.credentials`:
+   * `keys` is asked for it once now, as a section's `apiKeyFile` is read once, so the section validates and a store
+   * that cannot supply a key fails the load. A section that sets `apiKey`, `apiKeyFile`, `auth` or a keyless
+   * authentication of its own is refused: it authenticates one way. For a provider that requires no key, `keys`
+   * is not asked; setting it on the config then decides whether the provider takes one.
+   */
+  def validate(
+    providerName: ProviderName,
+    section: RawNamedProviderSection,
+    credentials: SharedCredentials,
+    keys: Option[ApiKeyProvider]
+  )(using registry: ProviderRegistry): Result[NamedProviderConfig] =
     val sectionPath = s"llm4s.providers.${providerName.asName}"
     for
       normalized <- NamedProviderConfigNormalizer.normalize(providerName, section)
+      _ <- keys.fold[Result[Unit]](Right(())) { _ =>
+        val own = Seq(
+          normalized.apiKey.map(_ => "apiKey"),
+          normalized.apiKeyFile.map(_ => "apiKeyFile"),
+          normalized.auth.map(_ => "auth")
+        ).flatten
+        Either.cond(
+          own.isEmpty,
+          (),
+          ConfigurationError(
+            s"$sectionPath sets ${own.mkString(" and ")}, and an ApiKeyProvider was given for it; a section " +
+              s"authenticates one way - remove ${if own.size == 1 then "it" else "them"} from $sectionPath"
+          )
+        )
+      }
       _ <- Either.cond(
         normalized.auth.isEmpty || normalized.apiKey.isEmpty,
         (),
@@ -287,9 +318,20 @@ private[llm4s] object NamedProviderConfigValidator:
       // `gemini` - so an aliased section finds its vendor's shared key. A section that authenticates
       // with workload identity, or keylessly, uses no key at all, so the shared one is not consulted:
       // exporting OPENAI_API_KEY must not turn a section that uses `auth` into an error.
+      _ <- Either.cond(
+        keys.isEmpty || !keyless,
+        (),
+        ConfigurationError(
+          s"$sectionPath sets ${keylessSetting(descriptor)}, and an ApiKeyProvider was given for it; a section " +
+            "authenticates one way - remove one"
+        )
+      )
       noKey = normalized.auth.isDefined || keyless
       resolved <-
         if noKey then Right(None)
+        else if keys.isDefined then
+          if !descriptor.configSpec.requiresApiKey then Right(None)
+          else keys.fold[Result[Option[SharedCredentials.Resolved]]](Right(None))(keyFromProvider(sectionPath, _))
         else
           normalized.apiKeyFile match
             // Read once now, so a missing or empty file fails the load; the client reads it again when it changes.
@@ -315,6 +357,22 @@ private[llm4s] object NamedProviderConfigValidator:
         case Some(file) if normalized.apiKeyFile.isEmpty && descriptor.configSpec.requiresApiKey =>
           validated.withApiKeyFile(file)
         case _ => validated
+
+  /**
+   * The key `keys` supplies now, logged as coming from an `ApiKeyProvider`, never by value. Its error is returned as
+   * it is, so a store's `AuthenticationError` or `NotFoundError` keeps its type; a thrown exception is named by class.
+   */
+  private def keyFromProvider(
+    sectionPath: String,
+    keys: ApiKeyProvider
+  ): Result[Option[SharedCredentials.Resolved]] =
+    scala.util
+      .Try(keys.current())
+      .toEither
+      .left
+      .map(e => ConfigurationError(s"$sectionPath: the ApiKeyProvider failed (${e.getClass.getSimpleName})"))
+      .flatten
+      .map(key => Some(SharedCredentials.Resolved(Secret(key.asKey), s"the ApiKeyProvider given for $sectionPath")))
 
   /** The key `file` holds now, logged as coming from the file; an unreadable or empty file names its path. */
   private def keyFromFile(sectionPath: String, file: java.nio.file.Path): Result[SharedCredentials.Resolved] =

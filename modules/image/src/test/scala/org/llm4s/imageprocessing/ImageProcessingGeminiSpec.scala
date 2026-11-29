@@ -4,7 +4,9 @@ import org.llm4s.security.Secret
 import org.llm4s.imageprocessing.config.GeminiVisionConfig
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import scala.concurrent.duration.*
 
+@scala.annotation.nowarn("cat=deprecation") // the bespoke vision clients are deprecated (#3155)
 class ImageProcessingGeminiSpec extends AnyFlatSpec with Matchers {
 
   "GeminiVisionConfig" should "use default values" in {
@@ -22,14 +24,23 @@ class ImageProcessingGeminiSpec extends AnyFlatSpec with Matchers {
     )
     shutDown should not contain cfg.model
     cfg.baseUrl should include("googleapis")
-    cfg.connectTimeoutSeconds shouldBe 30
-    cfg.requestTimeoutSeconds shouldBe 60
+    cfg.connectTimeout shouldBe 30.seconds
+    cfg.requestTimeout shouldBe 60.seconds
+    cfg.maxOutputTokens shouldBe 4096
   }
 
   it should "accept custom values" in {
-    val cfg = GeminiVisionConfig(Secret("key"), "gemini-1.0", "https://custom.url", 5, 10)
+    val cfg = GeminiVisionConfig(Secret("key"), "gemini-1.0", "https://custom.url", 5.seconds, 10.seconds)
     cfg.model shouldBe "gemini-1.0"
     cfg.baseUrl shouldBe "https://custom.url"
+    cfg.connectTimeout shouldBe 5.seconds
+    cfg.requestTimeout shouldBe 10.seconds
+  }
+
+  it should "still build from the deprecated whole-second timeouts (#3147)" in {
+    val cfg = GeminiVisionConfig(Secret("key"), "gemini-1.0", "https://custom.url", 5, 10)
+    cfg.connectTimeout shouldBe 5.seconds
+    cfg.requestTimeout shouldBe 10.seconds
     cfg.connectTimeoutSeconds shouldBe 5
     cfg.requestTimeoutSeconds shouldBe 10
   }

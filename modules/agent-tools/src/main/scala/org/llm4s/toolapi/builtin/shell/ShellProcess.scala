@@ -2,7 +2,8 @@ package org.llm4s.toolapi.builtin.shell
 
 import org.llm4s.util.DurationRounding
 
-import java.io.{ File, InputStream }
+import java.io.{ File, InputStream, InputStreamReader }
+import java.nio.charset.StandardCharsets
 import java.lang.ProcessBuilder.Redirect
 import java.util.concurrent.TimeUnit
 import scala.concurrent.duration.FiniteDuration
@@ -41,7 +42,10 @@ private[shell] object ShellProcess {
 
   /** The null device, `NUL` on Windows and `/dev/null` elsewhere. */
   private val NullDevice: File =
-    new File(if (System.getProperty("os.name", "").toLowerCase.startsWith("windows")) "NUL" else "/dev/null")
+    new File(
+      if (System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows")) "NUL"
+      else "/dev/null"
+    )
 
   /** Starts `builder` with stdin from the null device and runs it to completion, timeout or interrupt. */
   def run(builder: ProcessBuilder, timeout: FiniteDuration, maxOutputSize: Int): Outcome =
@@ -131,21 +135,26 @@ private[shell] object ShellProcess {
       if (cut) captured + "\n... (truncated)" else captured
     }
 
-    // An IOException ends the read: the stream is closed when the process is killed or the call ends.
+    // An IOException ends the read: the stream is closed when the process is killed or the call ends. The bytes are
+    // decoded as one UTF-8 stream (#3059), so a character split across two reads is not turned into U+FFFD, and the
+    // limit counts characters, as the result reports them. A malformed byte becomes U+FFFD.
     private def read(): Unit = {
       val _ = Try {
-        val chunk = new Array[Byte](1024)
-        var n     = stream.read(chunk)
+        val reader = new InputStreamReader(stream, StandardCharsets.UTF_8)
+        val chunk  = new Array[Char](1024)
+        var n      = reader.read(chunk)
         while (n != -1) {
           buffer.synchronized {
             val room = maxSize - buffer.length
             if (room > 0) {
-              val kept = Math.min(n, room)
-              buffer.append(new String(chunk, 0, kept))
+              // never end inside a surrogate pair
+              val fit  = Math.min(n, room)
+              val kept = if (fit < n && fit > 0 && Character.isHighSurrogate(chunk(fit - 1))) fit - 1 else fit
+              buffer.append(chunk, 0, kept)
               if (kept < n) cut = true
-            } else cut = true
+            } else if (n > 0) cut = true
           }
-          n = stream.read(chunk)
+          n = reader.read(chunk)
         }
       }
     }

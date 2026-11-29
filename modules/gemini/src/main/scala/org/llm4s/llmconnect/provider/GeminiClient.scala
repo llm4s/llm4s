@@ -56,7 +56,7 @@ import scala.util.{ Try, Using }
  *
  * == Authentication ==
  *
- * The API key is appended as a `?key=` query parameter on every request
+ * The API key is sent in the `x-goog-api-key` header on every request, never in the URL (#3134)
  * (Google's API requires this; it is not sent as a header). The full URL
  * is not logged; only the base URL and model are emitted at DEBUG level.
  *
@@ -101,6 +101,9 @@ final class GeminiClient private[provider] (
 
   /** How long a streamed call may take: the section's `timeouts.stream`, else GeminiClient.DefaultStreamTimeout. */
   private[provider] def streamTimeout: FiniteDuration = config.timeouts.streamOr(GeminiClient.DefaultStreamTimeout)
+
+  // the model's path segment: a `models/` prefix is dropped, or the URL would read `models/models/...` (#3134)
+  private val modelPath: String = config.model.asString.stripPrefix("models/")
 
   protected def clientDescription: String = s"Gemini client for model ${config.model}"
   protected def provider: ProviderId      = ProviderId("gemini")
@@ -150,14 +153,13 @@ final class GeminiClient private[provider] (
         val transformedConversation = conversation.withMessages(transformed.messages)
         val requestBody = buildRequestBody(transformedConversation, transformed.options, thinkingPlan.thinkingConfig)
         val requestText = requestBody.render()
-        val url         = s"${config.baseUrl}/models/${config.model}:generateContent?key=$key"
+        val url         = s"${config.baseUrl}/models/$modelPath:generateContent"
 
-        // Note: URL contains API key as query param - do not log full URL
-        logger.debug(s"[Gemini] Sending request to ${config.baseUrl}/models/${config.model}:generateContent")
+        logger.debug(s"[Gemini] Sending request to $url")
         // a plain slf4j logger builds the message first: redact only for a line that is logged (#2631)
         if (logger.isDebugEnabled) logger.debug(s"[Gemini] Request body: ${Redaction.redactForLogging(requestText)}")
 
-        val headers = Map("Content-Type" -> "application/json")
+        val headers = Map("Content-Type" -> "application/json", GeminiClient.ApiKeyHeader -> key)
 
         http.post(url, headers, requestText, timeout = requestTimeout) match {
           case Left(error) =>
@@ -208,12 +210,11 @@ final class GeminiClient private[provider] (
         val transformedConversation = conversation.withMessages(transformed.messages)
         val requestBody = buildRequestBody(transformedConversation, transformed.options, thinkingPlan.thinkingConfig)
         val requestText = requestBody.render()
-        val url         = s"${config.baseUrl}/models/${config.model}:streamGenerateContent?key=$key&alt=sse"
+        val url         = s"${config.baseUrl}/models/$modelPath:streamGenerateContent?alt=sse"
 
-        // Note: URL contains API key as query param - do not log full URL
-        logger.debug(s"[Gemini] Starting stream to ${config.baseUrl}/models/${config.model}:streamGenerateContent")
+        logger.debug(s"[Gemini] Starting stream to $url")
 
-        val headers = Map("Content-Type" -> "application/json")
+        val headers = Map("Content-Type" -> "application/json", GeminiClient.ApiKeyHeader -> key)
 
         http.postStream(url, headers, requestText, timeout = streamTimeout) match {
           case Left(error) =>
@@ -307,7 +308,7 @@ final class GeminiClient private[provider] (
                 // a stream whose candidate never stated a finishReason was cut off (RFC 0009, rule 1)
                 .filterOrElse(
                   _ => finish.isDefined,
-                  GeminiStreamEnd.unfinished(s"${config.baseUrl}/models/${config.model}:streamGenerateContent")
+                  GeminiStreamEnd.unfinished(s"${config.baseUrl}/models/$modelPath:streamGenerateContent")
                 )
                 .flatMap(_ =>
                   accumulator.toCompletion.map { c =>
@@ -345,10 +346,11 @@ final class GeminiClient private[provider] (
    */
   override def validate(): Result[Unit] = validateNotClosed.flatMap { _ =>
     requestKey().flatMap { key =>
-      // the URL carries the key as a query parameter, as a completion's does: it is not logged
+      // the key goes in its header, as a completion's does
       http
         .get(
-          s"${config.baseUrl}/models/${config.model}?key=$key",
+          s"${config.baseUrl}/models/$modelPath",
+          headers = Map(GeminiClient.ApiKeyHeader -> key),
           timeout = requestTimeout.min(GeminiClient.ValidationTimeout)
         )
         .flatMap { response =>
@@ -533,7 +535,7 @@ final class GeminiClient private[provider] (
   ): Result[Nothing] = {
     logger.error(s"[Gemini] Error response: $statusCode")
     val details = HttpErrorMapper.extractErrorDetails(body, statusCode, provider)
-    if statusCode == 400 && isInvalidApiKey(details) then
+    if statusCode == 400 && isInvalidApiKey(body, details) then
       Left(TroubleshootingLinks.annotate(AuthenticationError(provider, details).withHttpStatus(statusCode)))
     else
       Left(
@@ -541,8 +543,13 @@ final class GeminiClient private[provider] (
       )
   }
 
-  private def isInvalidApiKey(details: String): Boolean = {
+  /**
+   * Whether a 400 refuses the API key: its `google.rpc.ErrorInfo` reason is `API_KEY_INVALID` (what an expired key
+   * gets too, with "API key expired" as the message, #3132), or, for a body without details, its message says so.
+   */
+  private def isInvalidApiKey(body: String, details: String): Boolean = {
     val normalized = details.toLowerCase
+    HttpErrorMapper.googleErrorReasons(body).contains("API_KEY_INVALID") ||
     normalized.contains("api key not valid") ||
     normalized.contains("invalid api key")
   }
@@ -598,6 +605,9 @@ final class GeminiClient private[provider] (
 }
 
 object GeminiClient {
+
+  /** The header the API key goes in, as Google's SDKs and `GeminiModelLister` send it: never the URL (#3134). */
+  private[provider] val ApiKeyHeader: String = "x-goog-api-key"
 
   /** The timeout of a non-streaming call when the section sets no `timeouts.request`: two minutes. */
   val DefaultRequestTimeout: FiniteDuration = 120.seconds

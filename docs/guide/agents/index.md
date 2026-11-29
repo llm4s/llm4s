@@ -1109,7 +1109,16 @@ for {
   written there becomes part of the system prompt from the next run, so a prompt injection in a tool
   result could otherwise make itself a standing instruction. `withPermissions` replaces the rules; keep
   `HarnessProfile.standingFileRules(paths, sources)` in front of your own, or serve instructions and
-  skills from a read-only `StaticFileBackend`. `HarnessProfile()` is the file tools alone. Change either with the `with*` setters: `withBackend`, `withSandbox` (adds `execute`),
+  skills from a read-only `StaticFileBackend`. With a sandbox, `execute` is guarded too: a command whose
+  file system is the one the standing files are read from (`echo ... > AGENTS.md`) would not match those
+  rules, so the harness reads the standing files before and after each command and puts back any it
+  changed, telling the model to use a file tool, which asks. The guard holds while the preset's rules (or
+  `standingFileRules` kept in front of your own) are the profile's, including a harness loaded by
+  `HarnessConfigLoader`. A file is put back byte for byte: its line ending and final newline are kept.
+  It fails closed: a command is refused, unrun, when the standing files are more than 500, one has more
+  than 20,000 lines, or one mixes line endings so that it could not be put back exactly. It holds no lock
+  on them while the command runs, so an approved file-tool write of one in that moment, from another call
+  of the same run, could be put back too. `HarnessProfile()` is the file tools alone. Change either with the `with*` setters: `withBackend`, `withSandbox` (adds `execute`),
   `withTools(ToolSelection.Only(...))`, `withTodos(None)`, `withToolTimeout`, `withRetention`, ...
 - **Subagents.** `deepAgents` also offers the general-purpose subagent through the `task` tool;
   `HarnessProfile()` offers none. See [Subagents in a harness](delegation#subagents-in-a-harness).

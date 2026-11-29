@@ -1,7 +1,8 @@
 package org.llm4s.agent.graph.postgres
 
 import org.llm4s.agent.encryption.{ EncryptingLongTermStore, EncryptionKey, KeyId, StaticKeySource }
-import org.llm4s.agent.harness.{ LongTermStore, StoreLimits }
+import org.llm4s.agent.graph.{ FencingToken, RunContext, ThreadId }
+import org.llm4s.agent.harness.{ LongTermStore, Namespace, StoreChange, StoreLimits }
 import org.llm4s.agent.testkit.LongTermStoreContract
 import org.llm4s.it.tags.Docker
 import org.scalatest.BeforeAndAfterAll
@@ -31,6 +32,28 @@ class EncryptedPostgresLongTermStoreContractSpec extends AnyFlatSpec with Before
   protected def appliedKeys(store: LongTermStore): Int = stores.appliedKeys(under(store))
   override protected def sibling(store: LongTermStore): LongTermStore =
     EncryptingLongTermStore(stores.sibling(under(store)), keys)
+
+  "A rewrap over PostgreSQL" should "keep one fence row for every rewrap, however many items it rewrites (#3325)" in {
+    PgCheckpointerDb.require()
+    val raw = stores.fresh(EncryptingLongTermStore.storageLimits(StoreLimits.default))
+    val ns  = Namespace(None, Vector("notes"))
+    val k1  = EncryptionKey.generate(KeyId("k1"))
+    val old = EncryptingLongTermStore(raw, StaticKeySource(k1))
+    val written = (1 to 40).map { i =>
+      val effect = RunContext.outsideRuntime(ThreadId("rewrap-writer")).effectKey("spec", s"item-$i")
+      old.modify[Unit](ns, s"item-$i", effect, FencingToken(0))(_ => Right(StoreChange.Put(ujson.Str("secret"), ())))
+    }
+    written.forall(_.isRight) shouldBe true
+    def fences(): Int =
+      PgCheckpointerDb.scalar(s"""SELECT COUNT(*) FROM "${stores.schemaOf(raw)}".checkpoint_store_fences""")(
+        _.getInt(1)
+      )
+    val before  = fences()
+    val rotated = EncryptingLongTermStore(raw, StaticKeySource(EncryptionKey.generate(KeyId("k2"))).withRetiredKey(k1))
+    rotated.rewrap(ns, maxItems = 15) shouldBe Right(25)
+    rotated.rewrap(ns, maxItems = 100) shouldBe Right(0)
+    fences() should be <= before + 1
+  }
 
   override def afterAll(): Unit = {
     stores.close()

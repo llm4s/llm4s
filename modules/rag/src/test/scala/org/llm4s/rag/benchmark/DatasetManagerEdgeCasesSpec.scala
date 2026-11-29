@@ -58,12 +58,11 @@ class DatasetManagerEdgeCasesSpec extends AnyFlatSpec with Matchers with BeforeA
     result.isLeft shouldBe true
   }
 
-  it should "return Left for top-level array without data wrapper or multihop filename" in {
-    // Top-level arrays without "data" key or multihop filename are treated as unknown format
-    val json   = """[{"question": "Q?", "answer": "A."}]"""
+  it should "read a top-level array as MultiHop-RAG, the upstream file's shape (#3020)" in {
+    val json   = """[{"query": "Q?", "answer": "A.", "evidence_list": [{"fact": "F1"}, {"fact": "F2"}]}]"""
     val path   = writeFile("array.json", json)
     val result = manager.load(path)
-    result.isLeft shouldBe true
+    result.toOption.get.samples.map(s => (s.question, s.contexts)) shouldBe Seq(("Q?", Seq("F1", "F2")))
   }
 
   it should "not apply subset when subsetSize equals dataset size" in {
@@ -102,26 +101,25 @@ class DatasetManagerEdgeCasesSpec extends AnyFlatSpec with Matchers with BeforeA
   it should "handle lines with empty question gracefully" in {
     val line = """{"question":"","response":"A","documents":["ctx"]}"""
     val path = writeFile("empty-q.jsonl", line)
-    val ds   = manager.loadRAGBench(path).toOption.get
-    ds.samples shouldBe empty
+    // every record skipped: a wrong-format file, not an empty dataset (#3020)
+    manager.loadRAGBench(path).isLeft shouldBe true
   }
 
   it should "handle lines with empty documents array" in {
     val line = """{"question":"Q?","response":"A","documents":[]}"""
     val path = writeFile("empty-docs.jsonl", line)
-    val ds   = manager.loadRAGBench(path).toOption.get
-    ds.samples shouldBe empty
+    manager.loadRAGBench(path).isLeft shouldBe true
   }
 
-  it should "skip lines with missing response field (empty answer fails EvalSample validation)" in {
+  it should "keep a line with no response, since the benchmark writes its own answers (#3020)" in {
     val lines = Seq(
       """{"question":"Q?","documents":["ctx"]}""",
       """{"question":"Q2?","response":"Valid answer","documents":["ctx2"]}"""
     ).mkString("\n")
     val path = writeFile("no-response.jsonl", lines)
     val ds   = manager.loadRAGBench(path).toOption.get
-    ds.samples should have size 1
-    ds.samples.head.question shouldBe "Q2?"
+    ds.samples.map(_.question) shouldBe Seq("Q?", "Q2?")
+    ds.metadata("skipped") shouldBe "0"
   }
 
   it should "prefer 'answer' over 'ground_truth' for groundTruth" in {
@@ -156,8 +154,7 @@ class DatasetManagerEdgeCasesSpec extends AnyFlatSpec with Matchers with BeforeA
   it should "handle empty data array" in {
     val json = """{"data":[]}"""
     val path = writeFile("empty-data.json", json)
-    val ds   = manager.loadMultiHopRAG(path).toOption.get
-    ds.samples shouldBe empty
+    manager.loadMultiHopRAG(path).isLeft shouldBe true
   }
 
   it should "handle items without supporting_facts or context" in {

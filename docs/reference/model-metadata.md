@@ -88,6 +88,13 @@ LiteLLM: `gpt-4o`, `gpt-4o-mini` and their snapshots `gpt-4o-2024-08-06`, `gpt-4
 `gpt-4o-mini-2024-07-18` gain `/v1/responses`, and the `gpt-audio` models lose it
 ([Endpoints and the OpenAI API](#endpoints-and-the-openai-api)).
 
+Patches give every `zai/` model what the Z.ai client does with it: `supports_response_schema: false`, since
+Z.ai documents no `json_schema` and the client sends `json_object` with the schema as an instruction; and the
+reasoning levels and thinking-off of the model's family: GLM-5.3 and its Flash variant `low`, `high` and `max` with
+thinking always on, GLM-5.2 `low` to `high` and `max` with thinking off, and GLM-4.5 to GLM-5.1 no level but
+thinking off. The client decides by model name, so it is the source of truth; `ZaiCatalogAgreementSpec` fails
+when a `zai/` entry disagrees with it, or a refreshed snapshot adds one without its patch.
+
 An override can also carry a whole entry for a current model the snapshot predates, copied from LiteLLM's upstream
 file and checked against the vendor's pricing page; the next refresh of the snapshot makes it redundant. Two whole
 entries remain because upstream no longer lists those ids at all: `gemini/gemini-1.5-flash` and

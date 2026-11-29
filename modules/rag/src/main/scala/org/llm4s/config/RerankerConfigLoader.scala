@@ -73,6 +73,14 @@ object RerankerConfigLoader {
   def default(): Result[Option[RerankProviderConfig]] =
     load(ConfigSource.default)
 
+  /**
+   * Not part of the API: the Cohere reranker's settings from the current environment, whatever
+   * `llm4s.rerank.provider` says, for a caller that chose Cohere in code (`llm4s-java-rag`'s
+   * `JRagReranker.cohere()`, #3021). A missing key is the same `ConfigurationError` as [[load]]'s.
+   */
+  private[llm4s] def cohereFromDefaultConfig(): Result[RerankProviderConfig] =
+    loadCohere(ConfigSource.default)
+
   private def readProvider(source: ConfigSource): Result[Option[RerankerFactory.Backend]] = {
     val at = source.at("llm4s.rerank.provider")
     if (at.value().isLeft) Right(None)

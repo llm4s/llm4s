@@ -427,4 +427,53 @@ class EncryptingLongTermStoreSpec extends AnyFlatSpec with Matchers with EitherV
     // the same files, read without the keys, are refused rather than shown as ciphertext
     StoreFileBackend(raw, Vector("memories")).value.read(path, 0, 10, call()).isLeft shouldBe true
   }
+
+  it should "scan a namespace's keys, and rewrap it under the current key until a retired key seals nothing (#3325)" in {
+    val raw = InMemoryLongTermStore()
+    val k1  = key("k1")
+    val k2  = key("k2")
+    val old = EncryptingLongTermStore(raw, StaticKeySource(k1))
+    Seq("a", "b", "c").foreach(at => put(old, at, secret).value)
+    put(raw, "plain", ujson.Obj("note" -> "x")).value
+
+    val rotated = EncryptingLongTermStore(
+      raw,
+      StaticKeySource(k2).withRetiredKey(k1),
+      EncryptionSettings().withPlaintextReads(true)
+    )
+    rotated.scanKeys(ns).value shouldBe KeyInventory(Map(KeyId("k1") -> 3L), 1L)
+    val appliedBefore = raw.appliedKeys
+    rotated.rewrap(ns, maxItems = 2).value shouldBe 2
+    rotated.rewrap(ns, maxItems = 2).value shouldBe 0
+    val after = rotated.scanKeys(ns).value
+    after shouldBe KeyInventory(Map(KeyId("k2") -> 4L), 0L)
+    after.onlyUnder(Set(KeyId("k2"))) shouldBe true
+    // nothing lost, no applied key left behind, and k1 can now go
+    val k2Only = EncryptingLongTermStore(raw, StaticKeySource(k2))
+    Seq("a", "b", "c").foreach(at => k2Only.get(ns, at).value.value.value shouldBe secret)
+    raw.appliedKeys shouldBe appliedBefore
+    rotated.rewrap(ns).value shouldBe 0
+  }
+
+  it should "keep one fence for every rewrap, however many items it rewrites (#3325)" in {
+    val raw          = InMemoryLongTermStore()
+    val (k1, k2, k3) = (key("k1"), key("k2"), key("k3"))
+    val old          = EncryptingLongTermStore(raw, StaticKeySource(k1))
+    (1 to 50).foreach(i => put(old, s"item-$i", secret).value)
+    val fencesBefore = raw.fenceScopes
+    val rotated      = EncryptingLongTermStore(raw, StaticKeySource(k2).withRetiredKey(k1))
+    rotated.rewrap(ns, maxItems = 20).value shouldBe 30
+    rotated.rewrap(ns, maxItems = 100).value shouldBe 0
+    raw.fenceScopes shouldBe fencesBefore + 1
+    // a rotation after it reuses the same fence
+    val again = EncryptingLongTermStore(raw, StaticKeySource(k3).withRetiredKey(k2))
+    again.rewrap(ns, maxItems = 100).value shouldBe 0
+    raw.fenceScopes shouldBe fencesBefore + 1
+  }
+
+  it should "fail a scan on an envelope it cannot read, rather than miss its key (#3325)" in {
+    val raw = InMemoryLongTermStore()
+    put(raw, "bad", ujson.Obj(PayloadCipher.Marker -> "9.k1.garbage")).value
+    EncryptingLongTermStore(raw, StaticKeySource(key("k1"))).scanKeys(ns).isLeft shouldBe true
+  }
 }

@@ -144,7 +144,49 @@ final class SqliteCheckpointer private (
     StorableText.ofCommit(threadId, commit).toLeft(()).flatMap(_ => commitStorable(threadId, commit))
 
   private def commitStorable(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] = writing("commit") { c =>
-    val current  = readRow(c, threadId)
+    val current = readRow(c, threadId)
+    resent(c, threadId, current.flatMap(_.claim).map(_.token), commit).getOrElse(applied(c, threadId, current, commit))
+  }
+
+  /**
+   * What a commit sent again stored (#3262): the records of the thread's last applied commit, if it had `commit`'s id
+   * and token and that token is still the thread's claim (`claimToken`); `None` for a commit to apply.
+   */
+  private def resent(
+    c: Connection,
+    threadId: ThreadId,
+    claimToken: Option[Long],
+    commit: Commit
+  ): Option[Result[Vector[EventRecord]]] =
+    commit.id
+      .filter(_ => claimToken.contains(commit.token.value))
+      .flatMap { id =>
+        query(
+          c,
+          """SELECT last_commit_first_seq, last_commit_events FROM llm4s_checkpoint_threads
+          |WHERE thread_id = ? AND last_commit_id = ? AND last_commit_token = ?""".stripMargin,
+          threadId.value,
+          id.value,
+          commit.token.value
+        )(rows => (rows.getLong(1), rows.getLong(2))).headOption
+      }
+      .map { (first, count) =>
+        val rows = query(
+          c,
+          "SELECT record_json FROM llm4s_checkpoint_events WHERE thread_id = ? AND seq >= ? AND seq < ? ORDER BY seq",
+          threadId.value,
+          first,
+          first + count
+        )(_.getString(1))
+        decoding("commit", "event")(rows.map(upickle.default.read[EventRecord](_)))
+      }
+
+  private def applied(
+    c: Connection,
+    threadId: ThreadId,
+    current: Option[Row],
+    commit: Commit
+  ): Result[Vector[EventRecord]] = {
     val latestId = current.flatMap(_.checkpointId)
     // the thread's own claim first, then the fence's, both in the transaction the commit is made in
     val fenced = Option
@@ -279,17 +321,22 @@ final class SqliteCheckpointer private (
         }
         val stored = commit.events.zipWithIndex.map { (draft, i) =>
           val seq = nextSeq + i
-          seq -> upickle.default
-            .write(EventRecord.committed(threadId.value, seq, commit.token, draft), escapeUnicode = true)
+          (
+            seq,
+            upickle.default
+              .write(EventRecord.committed(threadId.value, seq, commit.token, draft), escapeUnicode = true),
+            draft.checkpointId
+          )
         }
         Using.resource(
           c.prepareStatement(
-            """INSERT INTO llm4s_checkpoint_events (thread_id, seq, record_json, committed_second, committed_nano)
-            |VALUES (?, ?, ?, ?, ?)""".stripMargin
+            """INSERT INTO llm4s_checkpoint_events
+            |  (thread_id, seq, record_json, committed_second, committed_nano, checkpoint_id)
+            |VALUES (?, ?, ?, ?, ?, ?)""".stripMargin
           )
         ) { insert =>
-          stored.foreach { (seq, json) =>
-            bind(insert, threadId.value, seq, json, committedAt.getEpochSecond, committedAt.getNano.toLong)
+          stored.foreach { (seq, json, checkpoint) =>
+            bind(insert, threadId.value, seq, json, committedAt.getEpochSecond, committedAt.getNano.toLong, checkpoint)
             insert.executeUpdate(): Unit
           }
         }
@@ -300,8 +347,20 @@ final class SqliteCheckpointer private (
             nextSeq + stored.size,
             threadId.value
           )
+        // the last applied commit, for a commit sent again (schema 14, #3262); a commit with no id clears it
+        update(
+          c,
+          """UPDATE llm4s_checkpoint_threads
+          |SET last_commit_id = ?, last_commit_token = ?, last_commit_first_seq = ?, last_commit_events = ?
+          |WHERE thread_id = ?""".stripMargin,
+          commit.id.map(_.value),
+          commit.id.map(_ => commit.token.value),
+          commit.id.map(_ => nextSeq),
+          commit.id.map(_ => stored.size.toLong),
+          threadId.value
+        )
         // handed back decoded from what was stored, as a later read would see them
-        stored.map((_, json) => upickle.default.read[EventRecord](json))
+        stored.map((_, json, _) => upickle.default.read[EventRecord](json))
     }
   }
 
@@ -406,12 +465,18 @@ final class SqliteCheckpointer private (
     pruneStep(c, threadId, policy, Set.empty, None, Int.MaxValue).map(_ => ())
   }
 
-  override private[agent] def pruneKeeping(
+  override def pruneKeeping(
     threadId: ThreadId,
     policy: RetentionPolicy,
-    keep: Set[RunId]
+    keep: Set[RunId],
+    token: FencingToken
   ): Result[Unit] =
-    writing("prune")(c => pruneStep(c, threadId, policy, keep, None, Int.MaxValue).map(_ => ()))
+    writing("prune") { c =>
+      // fenced by the claim in the write transaction, as a commit is (#3324)
+      readRow(c, threadId) match
+        case current @ Some(row) if !row.claim.exists(_.token == token.value) => Left(stale(threadId, current, token))
+        case _ => pruneStep(c, threadId, policy, keep, None, Int.MaxValue).map(_ => ())
+    }
 
   /**
    * One step of [[prune]] inside the caller's write transaction, also keeping the newest checkpoint each of
@@ -524,33 +589,50 @@ final class SqliteCheckpointer private (
     val keptPositions = (kept ++ evidence).map(_._1).toSet ++ queued
     val dropped       = history.filterNot(h => keptPositions(h._1)).map(_._1)
     val keptIds       = kept.map(_._2).toSet
-    decoding("prune", "event") {
-      query(
+    // Worked out in SQL from the events' `checkpoint_id` and commit-time columns, as the PostgreSQL store does (#3088):
+    // no event is read whole or decoded, so the cost is index probes, not the thread's log, and an event that does not
+    // decode cannot stop the thread pruning. Only a row from before schema 7, with no commit time, is decoded, for its
+    // producer's timestamp; one of those that does not decode sets no floor.
+    // events are kept while their checkpoints are: from the oldest kept checkpoint's first event on
+    val byCheckpoint =
+      if kept.size == history.size then None
+      else
+        keptIds.toVector
+          .grouped(500)
+          .flatMap { ids =>
+            query(
+              c,
+              s"""SELECT MIN(seq) FROM llm4s_checkpoint_events
+                 |WHERE thread_id = ? AND checkpoint_id IN (${ids.map(_ => "?").mkString(", ")})""".stripMargin,
+              (threadId.value +: ids)*
+            )(rows => Option(rows.getObject(1)).map(_ => rows.getLong(1))).flatten
+          }
+          .minOption
+    val byAge = cutoff.map { cut =>
+      val committed = query(
         c,
-        """SELECT seq, record_json, committed_second, committed_nano FROM llm4s_checkpoint_events
-            |WHERE thread_id = ? ORDER BY seq""".stripMargin,
+        """SELECT MIN(seq) FROM llm4s_checkpoint_events
+          |WHERE thread_id = ? AND committed_second IS NOT NULL
+          |  AND (committed_second > ? OR (committed_second = ? AND committed_nano >= ?))""".stripMargin,
+        threadId.value,
+        cut.getEpochSecond,
+        cut.getEpochSecond,
+        cut.getNano.toLong
+      )(rows => Option(rows.getObject(1)).map(_ => rows.getLong(1))).flatten.headOption
+      val legacy = query(
+        c,
+        """SELECT seq, record_json FROM llm4s_checkpoint_events
+          |WHERE thread_id = ? AND committed_second IS NULL ORDER BY seq""".stripMargin,
         threadId.value
-      ) { rows =>
-        val seq    = rows.getLong(1)
-        val json   = rows.getString(2)
-        val second = rows.getLong(3)
-        (seq, json, Option.when(!rows.wasNull())(Instant.ofEpochSecond(second, rows.getLong(4))))
-      }.map { (seq, json, committed) =>
-        val event = upickle.default.read[EventRecord](json)
-        // a row from before schema 7 has its producer's timestamp in place of its commit time
-        (seq, event, committed.getOrElse(event.timestamp))
+      )(rows => rows.getLong(1) -> rows.getString(2)).collectFirst {
+        case (seq, json)
+            if Try(upickle.default.read[EventRecord](json)).toOption.exists(e => !e.timestamp.isBefore(cut)) =>
+          seq
       }
-    }.map { events =>
-      // events are kept while their checkpoints are: from the oldest kept checkpoint's first event on
-      val byCheckpoint =
-        if kept.size == history.size then None
-        else events.collectFirst { case (seq, e, _) if e.checkpointId.exists(keptIds) => seq }
-      val byAge = cutoff.map { cut =>
-        events.collectFirst { case (seq, _, at) if !at.isBefore(cut) => seq }.getOrElse(current.nextSeq)
-      }
-      val bySize = policy.maxEvents.map(n => current.nextSeq - n)
-      (dropped, (Vector(current.earliestSeq) ++ byCheckpoint ++ byAge ++ bySize).max.min(current.nextSeq))
+      (committed.toSeq ++ legacy).minOption.getOrElse(current.nextSeq)
     }
+    val bySize = policy.maxEvents.map(n => current.nextSeq - n)
+    Right((dropped, (Vector(current.earliestSeq) ++ byCheckpoint ++ byAge ++ bySize).max.min(current.nextSeq)))
 
   /**
    * One page of the sweep (design 4.53): the page's thread ids read in one read transaction by the primary key, the
@@ -759,7 +841,7 @@ final class SqliteCheckpointer private (
   ): Result[Unit] = writing("deleteThread")(c => deleting(c, threadId, token, fence))
 
   // in the write transaction a submission also takes: an entry is enqueued before this, or after the delete (#3260)
-  override private[agent] def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
+  override def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
     writing("deleteThread") { c =>
       val queued = query(
         c,
@@ -769,7 +851,7 @@ final class SqliteCheckpointer private (
       if queued then Right(false) else deleting(c, threadId, token, None).map(_ => true)
     }
 
-  override private[agent] def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
+  override def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
     reading("effectRecords") { c =>
       Right(
         query(
@@ -787,7 +869,7 @@ final class SqliteCheckpointer private (
     }
 
   /** In one write transaction, fenced by the claim as a commit is: only the JSON of rows still stored changes (#3242). */
-  override private[agent] def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
+  override def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
     writing("rewrite") { c =>
       val current = readRow(c, threadId)
       val stored = query(

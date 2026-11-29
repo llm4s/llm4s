@@ -65,6 +65,13 @@ package org.llm4s.toolapi.builtin
 package object filesystem {
 
   /**
+   * Why `e` failed, for a tool's error message: the exception's class and its message, so a failure whose message is
+   * only a path (`NoSuchFileException: /x`) still says what went wrong (#3056).
+   */
+  private[filesystem] def reason(e: Throwable): String =
+    Option(e.getMessage).filter(_.nonEmpty).fold(e.getClass.getSimpleName)(m => s"${e.getClass.getSimpleName}: $m")
+
+  /**
    * All file system tools with default configuration (read-only, excludes write),
    * returning a Result for safe error handling.
    */

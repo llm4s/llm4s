@@ -1,5 +1,6 @@
 package org.llm4s.llmconnect.provider
 
+import org.llm4s.llmconnect.model.{ CompletionOptions, RequestAdjustment, RequestOption }
 import org.llm4s.model.{ ModelCapabilities, ModelRegistryService, RequestTransformer }
 
 /**
@@ -28,11 +29,50 @@ private[llm4s] object BedrockClaudeRules {
   def transformer(service: ModelRegistryService): RequestTransformer =
     RequestTransformer.adjusted(service)((modelId, capabilities) => adjust(modelId.asString, capabilities))
 
-  /** Rules the sampling parameters out for a model that rejects them, unless the registry already says. */
+  /**
+   * Rules the sampling parameters out for a model that rejects them, unless the registry already says; such a model
+   * also takes only adaptive thinking, with the level as `output_config.effort`, as `AnthropicModelRules` says for
+   * the Messages API (#3129).
+   */
   def adjust(modelId: String, capabilities: ModelCapabilities): ModelCapabilities =
     if (rejectsSampling(modelId))
-      capabilities.withSupportsSamplingParams(capabilities.supportsSamplingParams.orElse(Some(false)))
+      capabilities
+        .withSupportsSamplingParams(capabilities.supportsSamplingParams.orElse(Some(false)))
+        .withSupportsBudgetThinking(capabilities.supportsBudgetThinking.orElse(Some(false)))
+        .withSupportsAdaptiveThinking(capabilities.supportsAdaptiveThinking.orElse(Some(true)))
+        .withSupportsOutputConfig(capabilities.supportsOutputConfig.orElse(Some(true)))
     else capabilities
+
+  /** Whether `modelId` names an Anthropic Claude model, in any of the forms Bedrock ids take. */
+  def isClaude(modelId: String): Boolean = modelId.toLowerCase.contains("claude")
+
+  /**
+   * Whether `modelId` names a Claude model that takes extended thinking through `additionalModelRequestFields`
+   * (#3129): one the registry says reasons (Claude 3.7 Sonnet and later), or, for an id it does not describe, one
+   * named family first (`claude-sonnet-4-5`, Claude 4 and later). Claude 3.5 and earlier do not think.
+   */
+  def takesThinking(modelId: String, capabilities: Option[ModelCapabilities]): Boolean =
+    isClaude(modelId) && capabilities
+      .flatMap(_.supportsReasoning)
+      .fold(Claude.findFirstIn(modelId.toLowerCase).isDefined)(identity)
+
+  /**
+   * `options` as a Claude model on Converse takes them, and what was dropped: Claude since 4.5 refuses `temperature`
+   * and `top_p` together, and `llm4s-anthropic` sends no `top_p` beside a temperature, so a `topP` set beside a
+   * `temperature` is dropped for every Claude id (#3128).
+   */
+  def sampling(modelId: String, options: CompletionOptions): (CompletionOptions, List[RequestAdjustment]) =
+    if (isClaude(modelId) && options.temperature.isDefined && options.topP.isDefined)
+      (
+        options.withTopP(None),
+        List(
+          RequestAdjustment.Dropped(
+            RequestOption.TopP,
+            s"$modelId takes temperature and top_p not together; temperature is its sampling control"
+          )
+        )
+      )
+    else (options, Nil)
 
   /** `claude-<family>`, then a one or two digit major and minor version, `-` or `.` between them. */
   private val Claude = """claude-(opus|sonnet|haiku|fable|mythos)(?:-(\d{1,2})(?!\d)(?:[-.](\d{1,2})(?!\d))?)?""".r

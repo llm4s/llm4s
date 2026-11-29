@@ -169,6 +169,7 @@ expect 'the Spring starter'    'code consumers spring other'             "touchp
 expect 'boot4: Spring and other, not the consumers job' 'code spring other' \
   "touchp modules/spring-boot-starter/boot4/src/main/scala/B.scala"
 expect 'a Gradle sample'       'code consumers other'                    "touchp modules/samples/micronaut-java/build.gradle"
+expect 'a Maven sample'        'code consumers other'                    "touchp modules/samples/jakarta-ee-java/pom.xml"
 expect 'the Kafka sample modules/it borrows' 'code integration other'     "touchp modules/samples/src/main/scala/org/llm4s/samples/kafka/TicketPipeline.scala"
 expect 'a Scala sample'        'code other'                              "touchp modules/samples/src/main/scala/S.scala"
 expect 'kotlin-api'            'code consumers'                          "touchp modules/kotlin-api/build.gradle.kts"

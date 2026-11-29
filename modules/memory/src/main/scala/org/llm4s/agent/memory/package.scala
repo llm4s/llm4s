@@ -71,7 +71,8 @@ package org.llm4s.agent
  *
  * == Storage Backends ==
  *
- * Every backend passes one contract (`MemoryStoreContract`) and accepts every [[memory.MemoryFilter]]:
+ * Every backend passes one contract (`MemoryStoreContract`, in `llm4s-memory-testkit`, which a store of your own can
+ * run too) and accepts every [[memory.MemoryFilter]]:
  *
  *  - [[memory.InMemoryStore]] - in this process, keyword search; `withEmbeddingService` searches by meaning
  *  - [[memory.SQLiteMemoryStore]] - a SQLite file, full-text search; `withEmbeddingService` also by meaning

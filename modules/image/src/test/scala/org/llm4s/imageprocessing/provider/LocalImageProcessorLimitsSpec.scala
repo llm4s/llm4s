@@ -19,6 +19,7 @@ import javax.imageio.ImageIO
  * The local processor's limits (#3139): a small PNG declaring huge dimensions is refused from its header,
  * an operation that would allocate too much or nothing is a `Left`, and blur and contrast ranges are checked.
  */
+@scala.annotation.nowarn("cat=deprecation") // the bespoke vision clients are deprecated (#3155)
 class LocalImageProcessorLimitsSpec extends AnyFlatSpec with Matchers {
 
   private val processor = new LocalImageProcessor()
@@ -118,12 +119,34 @@ class LocalImageProcessorLimitsSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "blur premultiplied by alpha, so opaque white next to transparent black stays white" in {
+    val image = new BufferedImage(4, 1, BufferedImage.TYPE_INT_ARGB)
+    image.setRGB(0, 0, 0xffffffff)
+    image.setRGB(1, 0, 0xffffffff)
+    image.setRGB(2, 0, 0x00000000)
+    image.setRGB(3, 0, 0x00000000)
+    val out = new ByteArrayOutputStream()
+    ImageIO.write(image, "png", out)
+    withFile(out.toByteArray) { path =>
+      val blurred = processor.preprocessImage(path, List(ImageOperation.Blur(1))).toOption.get
+      val decoded = ImageIO.read(new java.io.ByteArrayInputStream(blurred.data))
+      // where white meets transparent, alpha falls but the colour stays white: no dark halo
+      (0 to 2).foreach { x =>
+        val p = decoded.getRGB(x, 0)
+        withClue(s"x=$x alpha=${(p >>> 24) & 0xff}")((p & 0xffffff) shouldBe 0xffffff)
+      }
+      ((decoded.getRGB(2, 0) >>> 24) & 0xff) should ((be > 0).and(be < 255))
+    }
+  }
+
   "The vision clients" should "refuse to upload a file over the upload limit" in {
     val big = Files.createTempFile("llm4s-limits-big-", ".png")
     try {
       Files.write(big, new Array[Byte]((BoundedImageIO.MaxUploadBytes + 1).toInt))
-      new OpenAIVisionClient(OpenAIVisionConfig(Secret("k"))).encodeImageToBase64(big.toString).isFailure shouldBe true
-      new anthropicclient.AnthropicVisionClient(AnthropicVisionConfig(Secret("k")))
+      new OpenAIVisionClient(OpenAIVisionConfig(Secret("k"), "gpt-4o"))
+        .encodeImageToBase64(big.toString)
+        .isFailure shouldBe true
+      new anthropicclient.AnthropicVisionClient(AnthropicVisionConfig(Secret("k"), "claude-sonnet-4-5"))
         .encodeImageToBase64(big.toString)
         .isFailure shouldBe true
     } finally Files.deleteIfExists(big): Unit

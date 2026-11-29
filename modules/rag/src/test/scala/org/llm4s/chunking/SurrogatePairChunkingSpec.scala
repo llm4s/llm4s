@@ -182,7 +182,9 @@ class SurrogatePairChunkingSpec extends AnyFlatSpec with Matchers {
       first + " " + second,
       ChunkingConfig(targetSize = 62, maxSize = 62, overlap = 5, minChunkSize = 0)
     )
-    chunks.map(_.content) shouldBe Seq(first, "\uD83D\uDE00 " + second)
+    // the last word (53 y's) does not fit the 5-unit overlap, so there is none: taking the emoji before it would
+    // prepend text that never stood beside the next sentence (#3010); either way no lone surrogate is emitted
+    chunks.map(_.content) shouldBe Seq(first, second)
   }
 
   it should "never start an overlap inside a pair when it force-splits long runs of astral text" in {
@@ -204,14 +206,16 @@ class SurrogatePairChunkingSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "keep a single word longer than maxSize whole, cutting no surrogate pair (documented)" in {
-    // #1711 asked whether this is intended: it is. The chunker never cuts inside a word, so such a chunk exceeds
-    // maxSize; SimpleChunker is the one that cuts at a fixed size.
+  it should "cut a single word longer than maxSize at maxSize, never inside a surrogate pair (#3010)" in {
+    // a chunk over maxSize failed or was truncated by the embedding provider, so a word too long for one is cut,
+    // on code-point boundaries (#1711's concern)
     val word   = "xxxxx" + "\uD83D\uDE00" * 5
     val chunks = SentenceChunker().chunk(word, ChunkingConfig(targetSize = 6, maxSize = 6, overlap = 0))
-    chunks.map(_.content) shouldBe Seq(word)
-    chunks.head.content.length shouldBe 15
-    wellFormed(chunks.head.content) shouldBe true
+    chunks.map(_.content).mkString shouldBe word
+    chunks.foreach { c =>
+      c.content.length should be <= 6
+      wellFormed(c.content) shouldBe true
+    }
   }
 }
 

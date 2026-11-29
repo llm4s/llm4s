@@ -147,12 +147,16 @@ class RedisVectorStoreSpec extends AnyFlatSpec with Matchers with EitherValues {
     second("seq").toLong should be > fields("seq").toLong
   }
 
-  it should "check the index only once" in {
-    val (fake, store) = fresh()
+  it should "ask for the index on every write, and create it again once another process has dropped it (#3025)" in {
+    // FT.INFO: missing, then present, then missing again (dropped elsewhere)
+    val missing = RedisReply.Error("Unknown index name")
+    val fake    = new FakeRedis().enqueue("FT.INFO", missing, FakeRedis.info(3), missing)
+    val store   = storeWith(fake)
     store.upsert(rec1) shouldBe Right(())
     store.upsert(rec2) shouldBe Right(())
-    fake.named("FT.INFO") should have size 1
-    fake.named("FT.CREATE") should have size 1
+    store.upsert(rec1) shouldBe Right(())
+    fake.named("FT.INFO") should have size 3
+    fake.named("FT.CREATE") should have size 2
   }
 
   it should "send nothing for an empty batch" in {

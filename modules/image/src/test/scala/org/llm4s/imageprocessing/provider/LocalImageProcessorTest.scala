@@ -57,8 +57,7 @@ class LocalImageProcessorTest extends AnyFlatSpec with Matchers with ScalaFuture
       result.foreach { analysis =>
         analysis.description should include("100x100")
         analysis.description should include("color")
-        analysis.confidence should be > 0.0
-        analysis.confidence should be <= 1.0
+        analysis.confidence shouldBe None
         analysis.tags should not be empty
         analysis.metadata.originalPath shouldBe Some(path)
       }
@@ -71,7 +70,7 @@ class LocalImageProcessorTest extends AnyFlatSpec with Matchers with ScalaFuture
 
         result.foreach { analysis =>
           analysis.description should include("100x100")
-          analysis.confidence should be > 0.0
+          analysis.confidence shouldBe None
           analysis.tags should not be empty
         }
       }
@@ -279,11 +278,10 @@ class LocalImageProcessorTest extends AnyFlatSpec with Matchers with ScalaFuture
       result.isLeft shouldBe true
     }
 
-  it should "handle WEBP format with fallback" in
+  it should "refuse WebP output rather than label PNG bytes WebP (#3149)" in
     withTempImage() { path =>
       val result = processor.convertFormat(path, MediaType.WebP)
 
-      result.isRight shouldBe true
-      result.foreach(_.format shouldBe MediaType.WebP)
+      result.left.toOption.get shouldBe a[org.llm4s.error.InvalidInputError]
     }
 }

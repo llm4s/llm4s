@@ -24,7 +24,7 @@ package org.llm4s.vectorstore
  * same time: both can see `created_at` missing before either takes the lock. So the `ALTER` is
  * itself idempotent - `ADD COLUMN IF NOT EXISTS` is re-checked once the lock is held, and the loser
  * of the race skips with a notice - and `DROP NOT NULL` on a nullable column is a no-op. The table name is interpolated into SQL, so callers must validate it
- * with `SqlIdentifier.validate` first.
+ * with `SqlIdentifier.validate` first. Index names are fitted to Postgres's 63-byte limit by [[PgIdentifiers]].
  */
 private[llm4s] object PgVectorTableSchema {
 
@@ -35,9 +35,9 @@ private[llm4s] object PgVectorTableSchema {
       createTable(tableName),
       addCreatedAt(tableName),
       dropContentNotNull(tableName),
-      s"CREATE INDEX IF NOT EXISTS idx_${tableName}_dim ON $tableName(embedding_dim)",
-      s"CREATE INDEX IF NOT EXISTS idx_${tableName}_created ON $tableName(created_at)",
-      s"CREATE INDEX IF NOT EXISTS idx_${tableName}_metadata ON $tableName USING GIN(metadata)"
+      s"CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_dim")} ON $tableName(embedding_dim)",
+      s"CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_created")} ON $tableName(created_at)",
+      s"CREATE INDEX IF NOT EXISTS ${PgIdentifiers.index(tableName, "_metadata")} ON $tableName USING GIN(metadata)"
     )
 
   private[vectorstore] def createTable(tableName: String): String =

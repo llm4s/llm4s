@@ -44,7 +44,7 @@ object SearchType {
    * @param value Case-insensitive string (e.g. `"auto"`, `"neural"`)
    * @return `Some(SearchType)` if recognised, `None` otherwise
    */
-  def fromString(value: String): Option[SearchType] = value.trim.toLowerCase match {
+  def fromString(value: String): Option[SearchType] = value.trim.toLowerCase(java.util.Locale.ROOT) match {
     case "auto"   => Some(Auto)
     case "neural" => Some(Neural)
     case "fast"   => Some(Fast)
@@ -82,7 +82,7 @@ object Category {
    * @param value Case-insensitive string matching one of the category values
    * @return `Some(Category)` if recognised, `None` otherwise
    */
-  def fromString(value: String): Option[Category] = value.trim.toLowerCase match {
+  def fromString(value: String): Option[Category] = value.trim.toLowerCase(java.util.Locale.ROOT) match {
     case "company"          => Some(Company)
     case "research paper"   => Some(ResearchPaper)
     case "news"             => Some(News)
@@ -429,8 +429,9 @@ object ExaSearchTool {
 
     // The client reports a transport failure as a Left; turn it into a user-facing message.
     val responseEither: Either[String, HttpResponse] =
-      httpClient
+      SearchHttp
         .post(
+          httpClient,
           url = url,
           headers = Map(
             "Content-Type" -> "application/json",

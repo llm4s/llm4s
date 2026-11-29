@@ -17,6 +17,7 @@ modules/agent/src/main/scala/org/llm4s/agent/harness/HostFileBackend.scala      
 modules/agent/src/main/scala/org/llm4s/assistant/SessionManager.scala                              agent:org.llm4s.assistant.*
 modules/anthropic/src/main/scala/org/llm4s/llmconnect/config/AnthropicWorkloadIdentity.scala       anthropic:org.llm4s.llmconnect.provider.AnthropicWorkloadIdentitySpec
 modules/core/src/main/scala/org/llm4s/config/NamedProviderConfigNormalizer.scala                   core:org.llm4s.config.ProviderAuthConfigSpec
+modules/core/src/main/scala/org/llm4s/config/ProgramSearchLoader.scala                             core:org.llm4s.config.ProgramSearchLoaderSpec
 modules/core/src/main/scala/org/llm4s/config/ProviderExchangeLoggingConfigLoader.scala             core:org.llm4s.config.ProviderExchangeLoggingConfigLoaderSpec
 modules/core/src/main/scala/org/llm4s/http/Llm4sHttpClient.scala                                   core:org.llm4s.http.Llm4sHttpClientSpec
 modules/core/src/main/scala/org/llm4s/llmconnect/ProviderExchangeSink.scala                        core:org.llm4s.llmconnect.ProviderExchangeSinkSpec
@@ -24,6 +25,8 @@ modules/core/src/main/scala/org/llm4s/llmconnect/auth/ApiKeyProvider.scala      
 modules/core/src/main/scala/org/llm4s/llmconnect/auth/IdentityTokenProvider.scala                  core:org.llm4s.llmconnect.auth.IdentityTokenProviderSpec
 modules/core/src/main/scala/org/llm4s/model/ModelRegistryService.scala                             core:org.llm4s.model.ModelRegistryServiceSpec
 modules/core/src/main/scala/org/llm4s/util/PrivateSqliteFile.scala                                 core:org.llm4s.util.PrivateSqliteFileSpec
+modules/core/src/main/scala/org/llm4s/util/process/CommandTokenizer.scala                          core:org.llm4s.util.process.CommandTokenizerSpec
+modules/core/src/main/scala/org/llm4s/util/process/ProgramResolver.scala                           core:org.llm4s.util.process.ProgramResolverSpec
 modules/doctor/src/main/scala/org/llm4s/doctor/Doctor.scala                                        doctor:org.llm4s.doctor.DoctorSpec
 modules/gemini/src/main/scala/org/llm4s/llmconnect/provider/GcloudAdcLocation.scala                  gemini:org.llm4s.llmconnect.provider.GcloudAdcLocationSpec
 modules/gemini/src/main/scala/org/llm4s/config/VertexAIAdcConfigLoader.scala                         gemini:org.llm4s.llmconnect.provider.GcloudAdcLocationSpec

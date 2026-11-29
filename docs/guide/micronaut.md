@@ -268,4 +268,4 @@ the scripted failure and the prompt the fake recorded (`fake.prompts()`).
 
 - [Java](java): conversations, completion options, structured output and failures from Java.
 - [Java threading and cancellation](java-threading-and-cancellation): which calls block and how to cancel them.
-- [Helidon](helidon) and [Quarkus](quarkus): the same client in the other JVM frameworks.
+- [Helidon](helidon), [Quarkus](quarkus) and [Jakarta EE](jakarta-ee): the same client in the other JVM frameworks.

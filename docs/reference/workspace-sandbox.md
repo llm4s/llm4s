@@ -6,7 +6,7 @@ search_title: "LLM4S workspace sandbox configuration"
 parent: Reference
 nav_order: 17
 cites_closed_issues: [870, 1721, 1728, 1730, 1738, 1756, 1761, 1763, 1766, 1774, 1776, 1790, 1792, 1805, 1807, 1845, 1906, 1983, 2008, 2009, 2014]
-cites_issues: [3046, 3047, 3051, 3052, 3053]
+cites_issues: [3046, 3047, 3051, 3052, 3053, 3063, 3064, 3379]
 ---
 
 # Workspace Sandbox Configuration
@@ -36,6 +36,7 @@ When running the workspace runner (e.g. in Docker):
 | `WORKSPACE_SANDBOX_CONFIG` | The whole `WorkspaceSandboxConfig` as JSON, used in place of the profile; setting it with `WORKSPACE_SANDBOX_PROFILE`, or an invalid one, stops the runner. `ContainerisedWorkspace(..., sandboxConfig = Some(...))` sets it | none |
 | `LLM4S_RUNNER_TOKEN` | The token every WebSocket handshake must carry as `Authorization: Bearer <token>`, at least 32 characters; unset or shorter, the runner does not start. `ContainerisedWorkspace` makes a random one per container. Never passed to a command | none (required) |
 | `LLM4S_RUNNER_IDLE_TIMEOUT_SECONDS` | How long the runner waits with no client connected before it exits, in whole seconds; `0` never exits. `ContainerisedWorkspace(..., idleTimeout = ...)` sets it | `300` |
+| `LLM4S_RUNNER_UID`, `LLM4S_RUNNER_GID` | The uid and gid the image's entry point runs the runner as, never root unless the uid says `0` ([The runner's user](#the-runners-user-capabilities-and-limits)). `ContainerOptions.runAsUser` / `runAsGroup` set them | the owner of `/workspace`, else 1001 |
 | `WORKSPACE_EXTRA_COMMANDS` | Programs added to the profile's `allowedCommands`, separated by commas or whitespace (for example `sbt`); a name that is not a bare program name, is a `.bat` / `.cmd` batch file, or is a shell, interpreter, launcher, loader or other program that runs another (in any case, with or without `.exe` / `.com` or a version), stops the runner, as does any name with the `locked` profile, which runs no command | none |
 
 These variables are the only things that decide what the runner enforces.
@@ -142,6 +143,10 @@ use `WorkspaceSandboxConfig.fromProfileName`.
 | `allowedPaths` | List[String] | If non-empty, only these paths accessible; bind commands too on Linux ([Command confinement](#command-confinement)) |
 | `networkAllowed` | Boolean | Whether commands may open network sockets (default false). Enforced on Linux by the runner's seccomp filter, and for the whole container by its firewall ([Container egress](#container-egress)) |
 | `allowedCommands` | Set[String] | Executable names `executeCommand` may run; field default `ReadOnlyCommands`; the permissive profile (the default profile) uses `ReadWriteCommands`, which adds write-capable ones (`cp`, `mv`, `rm`, `mkdir`, …). Arguments are checked too: see [Command policy](#command-policy) |
+| `trustedLaunchers` | Set[String] | Interpreters and launchers (on `NeverAllowedCommands`, such as `java`) that `allowedCommands` may name anyway; empty by default. An explicit opt-in: each runs any code it is given, so naming one means the allowlist no longer bounds what a command runs, though paths and network stay confined. Each is still a bare program name and no batch file; `WORKSPACE_EXTRA_COMMANDS` never adds one |
+| `readExecPaths` | List[String] | Absolute directories outside the workspace a confined command may also read and execute from, such as `/nix` or `/snap` ([Command confinement](#command-confinement)); empty by default. Never `/` or a path holding `..`; a grant over the workspace or the runner's own temporary directories is dropped ([#3064](https://github.com/llm4s/llm4s/issues/3064)) |
+| `inheritedVariables` | Set[String] | Names of the runner's environment variables a command also inherits, besides the fixed list (`PATH`, `HOME`, the locale, …): `SBT_OPTS`, `COURSIER_CACHE`. `ContainerisedWorkspace` passes each into the container by name (`-e NAME`), its value from the client's own environment. Never an `LD_`, `DYLD_` or `LLM4S_` variable ([#3064](https://github.com/llm4s/llm4s/issues/3064)) |
+| `maxConcurrentCommands` | Option[Int] | The most commands that run at once; one more waits at the command gate, then is refused `WORKSPACE_BUSY`. `None` (the default) is no cap ([#3064](https://github.com/llm4s/llm4s/issues/3064)) |
 
 ## Search and regex replacement bounds
 
@@ -710,8 +715,8 @@ So every `git` the runner starts has:
   blanked. A listing that fails, takes more than ten seconds or is over 1 MB refuses it too (`EXECUTION_FAILED`).
 
 **Ownership** ([#2014](https://github.com/llm4s/llm4s/issues/2014)). git refuses a repository owned by another user
-than its own (`detected dubious ownership`), and a workspace bind-mounted from a Linux host keeps the host user's uid
-while the runner's container runs as root. git's `safe.directory` check exists to stop a repository's configuration
+than its own (`detected dubious ownership`), and a workspace bind-mounted from a Linux host keeps the host user's uid,
+which need not be the runner's (a `runAsUser` set, or a Docker Desktop mount). git's `safe.directory` check exists to stop a repository's configuration
 running a program as a user who does not own it, which the layers above already prevent, so the runner names the
 workspace root - exactly, and with the `/*` suffix that git 2.46 and later reads as a prefix, for a repository in a
 subdirectory - and never `*`: a repository outside the workspace is still refused (git's repository discovery stops
@@ -744,7 +749,11 @@ What a command is granted:
 
 - read and execute on `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/etc`, `/opt` and the JDK;
 - read only on `/proc`, `/sys`, `/dev/urandom`, `/dev/random` and `/dev/zero`; read and write on `/dev/null`;
-- read, write and execute on the runner user's home (`/root` in the image), where build tools keep their caches;
+- read, write and execute on the runner user's home (`/home/llm4s-runner` in the image), where build tools keep their
+  caches;
+- read and execute on each of the sandbox's `readExecPaths` that exists (a toolchain under `/nix` or `/snap`, which a
+  `PATH` entry resolves but no other grant covers, so its programs would fail with exit status 126), unless it
+  contains the workspace, lies inside it, or contains or lies inside the runner's own temporary directories;
 - read and write on its own temporary directory (`TMPDIR`), removed when it ends;
 - read and write on `/tmp`, shared by every command, only when the runner's JVM runs with both
   `-XX:+DisableAttachMechanism` and `-XX:+PerfDisableSharedMem` (the image's does). The JVM attach socket lives in
@@ -791,11 +800,56 @@ docker run --cgroupns=private --cap-add SYS_ADMIN --security-opt apparmor=unconf
 ```
 
 which `ContainerisedWorkspace(..., commandCgroups = true)` does. The image's entry point uses `SYS_ADMIN` only to remount
-the container's own cgroup (its private namespace) read-write, and drops it from the bounding set before the runner
-starts, so neither the runner nor a command holds it; AppArmor's `docker-default` profile is off because it refuses
+the container's own cgroup (its private namespace) read-write and hand it to the runner's user (cgroup v2 delegation),
+and drops it, with every other capability, before the runner starts, so neither the runner nor a command holds it; AppArmor's `docker-default` profile is off because it refuses
 every mount. The runner logs at startup whether commands get cgroups and, if not, why; without them it behaves as
 before. Off by default. A program that calls `clone3` with `CLONE_INTO_CGROUP` itself can still start a process in
 another cgroup of the container; no allowlisted program does.
+
+## The runner's user, capabilities and limits
+
+The runner never runs as root ([#3064](https://github.com/llm4s/llm4s/issues/3064)). `ContainerisedWorkspace` starts
+the container with
+
+```
+docker run --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add SETPCAP \
+  --security-opt no-new-privileges ...
+```
+
+(plus `NET_ADMIN` for [no egress](#container-egress) and `SYS_ADMIN` for [a cgroup per command](#command-confinement)),
+and the image's entry point, which starts as root, uses those only to set the container up: `CHOWN` to hand the runner
+its home (`/home/llm4s-runner`) and its private temporary directory, `SETUID` and `SETGID` to switch to the runner's
+user, and `SETPCAP` to empty the bounding set as it does. The runner then holds no capability in any set, nor does any
+command it starts, and `no-new-privileges` keeps either from gaining one through a setuid or file-capability program.
+Without the capabilities, the entry point exits with status 78 and says which it lacked. Only the container's init
+(`docker-init`, PID 1) keeps them; it runs nothing but the entry point.
+
+The user is, in order:
+
+- `ContainerOptions.runAsUser` / `runAsGroup` (`LLM4S_RUNNER_UID` / `LLM4S_RUNNER_GID` for a `docker run` by hand);
+- else the owner of the mounted `/workspace`: on a Linux host, the files a command makes are the host user's, not
+  root's;
+- else, when `/workspace` is root's (Docker Desktop shows every bind-mounted file as root's, and lets any user write
+  it), uid and gid 1001.
+
+uid 0 is used only when `runAsUser = Some(0)` says so, which only rootless Docker needs, where the container's root is
+the host user; it still holds no capability. The image's files are readable by any uid, and sdkman's Scala is under
+`/opt/sdkman`.
+
+**Limits.** `ContainerOptions` sets the container's resources, for the runner and every command together:
+`memoryBytes` (`--memory`, with `--memory-swap` the same, so no swap beyond it), `pidsLimit` (`--pids-limit`, which
+counts threads, the runner's JVM's among them: allow a few hundred) and `cpus` (`--cpus`). None is set by default. A
+command added through `extraAllowedCommands`, such as a build tool, can otherwise exhaust the host's memory or pids.
+`WorkspaceSandboxConfig.maxConcurrentCommands` caps how many commands run at once. There is no per-command memory, pids
+or CPU limit yet: a command's own cgroup is used only to kill it whole
+([#3379](https://github.com/llm4s/llm4s/issues/3379)).
+
+```scala
+val workspace = new ContainerisedWorkspace(
+  dir, image, 0,
+  options = ContainerOptions().withMemoryBytes(4L << 30).withPidsLimit(2048).withCpus(2.0)
+)
+```
 
 ## Who can reach the runner
 
@@ -804,7 +858,13 @@ and every allowlisted command. Rewriting `build.sbt` there runs code on the host
 client that started the container may open it ([#3046](https://github.com/llm4s/llm4s/issues/3046)):
 
 - **Loopback only.** `ContainerisedWorkspace` publishes the port as `-p 127.0.0.1:<hostPort>:8080`, so no other
-  machine can reach it. Inside the container the runner listens on `0.0.0.0`, for Docker to forward to.
+  machine can reach it. Inside the container the runner listens on `0.0.0.0`, for Docker to forward to. With
+  `hostPort = 0` (`WorkspaceSettings`' default) Docker chooses a free port, which the client reads back with
+  `docker port` (`workspace.port`), so two workspaces never contend for one
+  ([#3063](https://github.com/llm4s/llm4s/issues/3063)). For a remote `DOCKER_HOST`, or a client in another container,
+  `ContainerOptions.publishAddress` publishes on another of the Docker host's addresses and `connectHost` names the host
+  the client connects to. The token still guards every handshake, but the connection is plain `ws://`: use a network
+  you trust.
 - **A token per container.** The client makes 32 random bytes, passes them as `LLM4S_RUNNER_TOKEN` in the `docker`
   CLI's environment (`-e LLM4S_RUNNER_TOKEN`, no value on the command line), and sends
   `Authorization: Bearer <token>` on every handshake. The runner compares it in constant time and refuses a
@@ -818,6 +878,27 @@ The runner's `GET /` answers without a token: it returns a fixed banner and noth
 
 What the token does not cover: anyone who can run `docker` on the host can read it with `docker inspect`, or
 `docker exec` into the container. Docker access is root on the host anyway.
+
+### Starting, and the protocol version
+
+`start()` returns `Result[Unit]` ([#3063](https://github.com/llm4s/llm4s/issues/3063)); `startContainer()` is the same,
+as a `Boolean`, with the reason logged. A start fails, and removes whatever container it left, when:
+
+- the sandbox config, `extraAllowedCommands` or `ContainerOptions` is one the runner or Docker would refuse
+  (`ConfigurationError`, and `docker` is never run);
+- `docker run` fails (a missing image, a busy port), with its exit code and standard error (`ExecutionError`);
+- the container exits while starting, or accepts no connection within `ContainerOptions.startupTimeout` (30 seconds by
+  default), with its last log lines where Docker still has them (`ExecutionError`);
+- the runner speaks another protocol version (`ConfigurationError`). As soon as it has connected, the client asks the
+  runner for its `GetWorkspaceInfoResponse.protocolVersion` and refuses one other than its own
+  `WorkspaceProtocol.Version`, naming both versions and the image to use, so an image older or newer than the client
+  fails at once rather than on the first command one side cannot read. A runner from before the version (llm4s 1.0)
+  reads as version 0.
+
+A message the runner cannot parse is answered `PARSE_ERROR` with the command id its JSON names, and a response the
+client cannot parse fails its command the same way, so neither waits out its timeout. `cancelCommand(commandId)`
+cancels a running command, by the id `executeCommandWithStreaming(..., commandId = ...)` sent it with: the runner kills
+it, and the waiting call returns its answer (exit 143).
 
 ### Container lifetime
 
@@ -855,7 +936,7 @@ docker run --cap-add NET_ADMIN -e LLM4S_NO_EGRESS=1 ...
 
 and the image's entry point sets the container's firewall (IPv4 and, where the container has it, IPv6): only
 loopback and the replies to connections the container accepted (the runner's published port) may leave. It then
-drops `NET_ADMIN`, as it drops `SYS_ADMIN`, before the runner starts, so neither the runner nor a command can undo
+drops `NET_ADMIN`, with every other capability, before the runner starts, so neither the runner nor a command can undo
 the firewall. When the firewall cannot be set, the entry point exits (status 78) and the container does not start:
 the sandbox asked for no network. A runner started without `LLM4S_NO_EGRESS=1` (a `docker run` by hand) logs at
 startup that only its commands are kept off the network. With `networkAllowed = true` none of this applies.
@@ -877,7 +958,8 @@ val workspace = new ContainerisedWorkspace(
 | Explicit config | ✓ WorkspaceSandboxConfig | |
 | Validation at startup | ✓ | |
 | Shell allow/block | ✓ shellAllowed | |
-| Resource limits | ✓ limits configurable | |
+| Resource limits | ✓ limits configurable | Container memory, pids and CPU limits, and a cap on concurrent commands ([The runner's user, capabilities and limits](#the-runners-user-capabilities-and-limits)) |
+| Privileges | | The runner and its commands run as a non-root user with no capability ([The runner's user, capabilities and limits](#the-runners-user-capabilities-and-limits)) |
 | Read-only areas | Config present | Enforced (file operations; commands on Linux, Landlock) |
 | Allowed/blocked paths | Config present | Enforced (file operations; commands on Linux, Landlock) |
 | Network restrictions | Documentation only | Enforced on Linux (seccomp), and the container's egress blocked ([Container egress](#container-egress)) |
@@ -901,7 +983,7 @@ Run the containerized runner with locked sandbox:
 2. Run the container (replace `TAG` and the host path to your workspace):
    ```bash
    export LLM4S_RUNNER_TOKEN="$(openssl rand -base64 32)"
-   docker run --rm --init -e LLM4S_RUNNER_TOKEN -e WORKSPACE_SANDBOX_PROFILE=locked --cap-add NET_ADMIN -e LLM4S_NO_EGRESS=1 -v /path/to/workspace:/workspace -p 127.0.0.1:8080:8080 llm4s/workspace-runner:TAG
+   docker run --rm --init -e LLM4S_RUNNER_TOKEN -e WORKSPACE_SANDBOX_PROFILE=locked --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add SETPCAP --cap-add NET_ADMIN -e LLM4S_NO_EGRESS=1 --mount type=bind,source=/path/to/workspace,target=/workspace -p 127.0.0.1:8080:8080 llm4s/workspace-runner:TAG
    ```
    The port is published on the loopback only, and a client must send `Authorization: Bearer $LLM4S_RUNNER_TOKEN`
    on its handshake ([Who can reach the runner](#who-can-reach-the-runner)).

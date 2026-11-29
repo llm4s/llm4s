@@ -165,7 +165,40 @@ final class PostgresCheckpointer private (
     StorableText.ofCommit(threadId, commit).toLeft(()).flatMap(_ => commitStorable(threadId, commit))
 
   private def commitStorable(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] = writing("commit") { c =>
-    val rows     = lockRows(c, threadId +: commit.fence.map(_._1).toVector)
+    val rows    = lockRows(c, threadId +: commit.fence.map(_._1).toVector)
+    val current = rows.get(threadId)
+    resent(c, threadId, current.flatMap(_.claim).map(_.token), commit).getOrElse(applied(c, threadId, rows, commit))
+  }
+
+  /**
+   * What a commit sent again stored (#3262): the records of the thread's last applied commit, if it had `commit`'s id
+   * and token and that token is still the thread's claim (`claimToken`, read under the row's lock); `None` for a
+   * commit to apply.
+   */
+  private def resent(
+    c: Connection,
+    threadId: ThreadId,
+    claimToken: Option[Long],
+    commit: Commit
+  ): Option[Result[Vector[EventRecord]]] =
+    commit.id
+      .filter(_ => claimToken.contains(commit.token.value))
+      .flatMap { id =>
+        query(c, Sql.lastCommit(t), threadId.value, id.value, commit.token.value)(rows =>
+          (rows.getLong(1), rows.getLong(2))
+        ).headOption
+      }
+      .map { (first, count) =>
+        val stored = query(c, Sql.eventsBetween(t), threadId.value, first, first + count)(_.getString(1))
+        decoding("commit", "event")(stored.map(upickle.default.read[EventRecord](_)))
+      }
+
+  private def applied(
+    c: Connection,
+    threadId: ThreadId,
+    rows: Map[ThreadId, Row],
+    commit: Commit
+  ): Result[Vector[EventRecord]] = {
     val current  = rows.get(threadId)
     val latestId = current.flatMap(_.checkpointId)
     // the thread's own claim first, then the fence's, both under the locks the commit is made under
@@ -261,6 +294,16 @@ final class PostgresCheckpointer private (
           }
           update(c, Sql.setNextSeq(t), row.nextSeq + stored.size, threadId.value)
           notifyCommit(c, threadId)
+        // the last applied commit, for a commit sent again (schema 9, #3262); a commit with no id clears it
+        update(
+          c,
+          Sql.setLastCommit(t),
+          commit.id.map(_.value),
+          commit.id.map(_ => commit.token.value),
+          commit.id.map(_ => row.nextSeq),
+          commit.id.map(_ => stored.size.toLong),
+          threadId.value
+        )
         // handed back decoded from what was stored, as a later read would see them
         stored.map((_, _, json) => upickle.default.read[EventRecord](json))
     }
@@ -413,14 +456,20 @@ final class PostgresCheckpointer private (
     Right(())
   }
 
-  override private[agent] def pruneKeeping(
+  override def pruneKeeping(
     threadId: ThreadId,
     policy: RetentionPolicy,
-    keep: Set[RunId]
+    keep: Set[RunId],
+    token: FencingToken
   ): Result[Unit] =
     writing("prune") { c =>
-      lockRow(c, threadId).foreach(pruneStep(c, threadId, _, policy, keep, None, Int.MaxValue))
-      Right(())
+      // fenced by the claim in the row lock's transaction, as a commit is (#3324)
+      lockRow(c, threadId) match
+        case Some(current) if !current.claim.exists(_.token == token.value) =>
+          Left(stale(threadId, Some(current), token))
+        case row =>
+          row.foreach(pruneStep(c, threadId, _, policy, keep, None, Int.MaxValue))
+          Right(())
     }
 
   /**
@@ -826,7 +875,7 @@ final class PostgresCheckpointer private (
 
   // under the thread's lock a submission to the run queue also takes: an entry is enqueued before this, or after the
   // delete (#3260)
-  override private[agent] def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
+  override def deleteIdle(threadId: ThreadId, token: FencingToken): Result[Boolean] =
     writing("deleteThread") { c =>
       query(
         c,
@@ -840,7 +889,7 @@ final class PostgresCheckpointer private (
       if queued then Right(false) else deleting(c, threadId, token, None).map(_ => true)
     }
 
-  override private[agent] def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
+  override def effectRecords(threadId: ThreadId): Result[Vector[EffectRecord]] =
     reading("effectRecords") { c =>
       Right(
         query(c, s"SELECT record_json FROM ${t.effects} WHERE thread_id = ? ORDER BY effect_key", threadId.value)(
@@ -856,7 +905,7 @@ final class PostgresCheckpointer private (
     }
 
   /** In one transaction, under the thread's row lock and fenced by its claim: only the JSON of rows still stored changes (#3242). */
-  override private[agent] def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
+  override def rewrite(threadId: ThreadId, token: FencingToken, rewrite: StoredRewrite): Result[Unit] =
     writing("rewrite") { c =>
       val current = lockRow(c, threadId)
       val misfit =

@@ -31,7 +31,7 @@ them (`ingest`), update only what changed (`sync`), or rebuild the index (`refre
 | Loader | Reads | Package |
 |--------|-------|---------|
 | `TextLoader` | Strings or `Document`s you already hold | `org.llm4s.rag.loader` |
-| `FileLoader` | One file, extracted with Tika (text, Markdown, HTML, PDF, DOCX, ...) | `org.llm4s.rag.loader` |
+| `FileLoader` | One file: text, Markdown, HTML, JSON, XML, PDF and DOCX ([other formats](#file-formats)) | `org.llm4s.rag.loader` |
 | `DirectoryLoader` | Every matching file under a directory | `org.llm4s.rag.loader` |
 | `UrlLoader` | A list of HTTP(S) URLs | `org.llm4s.rag.loader` |
 | `WebCrawlerLoader` | Pages reached by following links from seed URLs | `org.llm4s.rag.loader` |
@@ -129,8 +129,8 @@ Use stable ids if you intend to `sync`: a random id makes every run look like ne
 
 ### FileLoader
 
-One file, extracted with Apache Tika, so it reads plain text, Markdown, HTML, JSON, XML, PDF and
-Word documents.
+One file, extracted by `TikaDocumentExtractor`, so it reads plain text, Markdown, HTML, JSON, XML, PDF
+and Word (`.docx`) documents. Other formats need a Tika parser module: see [File formats](#file-formats).
 
 ```scala
 import org.llm4s.rag.loader.FileLoader
@@ -142,6 +142,41 @@ The document's id is the file's absolute path, its version is the content hash p
 last-modified time, and its metadata holds `source` (the file name), `path`, `extension`,
 `lastModified` and `size`, merged over yours. A missing path or a directory gives a `Failure` with
 no `documentId`; a file that exists but cannot be extracted gives a `Failure` naming it.
+
+### File formats
+
+Every loader extracts a file's text with `TikaDocumentExtractor`, which reads these formats with no
+further dependency:
+
+| Format | Read by |
+|---|---|
+| PDF | Apache PDFBox (a PDF with no text layer, such as a scan, is a failure: it needs OCR) |
+| Word `.docx` | Apache POI, tables, headers and footers included |
+| HTML | its text, keeping headings, paragraphs, list items, table rows and `<pre>` on their own lines |
+| Text, Markdown, JSON, XML, CSV | as written, in the charset its byte-order mark or Content-Type names, else UTF-8 |
+
+`llm4s-rag` depends on `tika-core` alone, which detects formats but parses none. A file in any other
+format, such as `.doc`, `.rtf`, `.pptx`, `.xlsx`, `.odt` or `.epub`, fails with a `ProcessingError`
+whose `operation` is `unsupported-format`; its message names the format and the module to add. The
+default extension lists leave these formats out.
+
+To read them, add the Apache Tika parser module for the format to your own build, at the
+`tika-core` version `llm4s-rag` resolves, and add the extensions to the loader's `extensions`. Tika
+finds a parser module on the classpath, so nothing else changes:
+
+```sbt
+// build.sbt: Tika's parser modules are large, so add only the ones you need
+libraryDependencies ++= Seq(
+  "org.apache.tika" % "tika-parser-microsoft-module"  % "3.3.1", // .doc, .rtf, .ppt(x), .xls(x)
+  "org.apache.tika" % "tika-parser-miscoffice-module" % "3.3.1"  // .odt and the other OpenDocument formats, .epub
+)
+// or "org.apache.tika" % "tika-parsers-standard-package" % "3.3.1" for every format Tika reads
+```
+
+`TikaDocumentExtractor.canExtract(mimeType)` and `hasTikaParser(mimeType)` say whether a format is
+read with the classpath you have. A document whose text runs past 50 million characters
+(`TikaDocumentExtractor.MaxExtractedChars`) fails with `extracted-text-too-long` rather than being
+cut short.
 
 ### DirectoryLoader
 
@@ -220,13 +255,19 @@ val crawler = WebCrawlerLoader(
   CrawlerConfig()
     .withMaxDepth(2)
     .withMaxPages(200)
-    .withFollowPatterns("docs.example.com/*")
-    .withExcludePatterns("*/archive/*")
+    .withFollowPatterns("docs.example.com/**")
+    .withExcludePatterns("**/archive/**")
     .withDelay(1.second)
 )
 
 val onePage = WebCrawlerLoader.singlePage("https://example.com/about")
 ```
+
+A follow or exclude pattern without a scheme is matched against a URL's host and path (`docs.example.com/guide`); one
+with a scheme (`https://docs.example.com/**`) against the whole URL. `*` matches within one path segment and `**`
+across segments, so `docs.example.com/*` covers `docs.example.com/guide` but not `docs.example.com/guide/install`.
+A redirect's target is the page: its links resolve against it, it is the document's id, and it must pass the same
+domain, pattern and robots.txt checks as a link to it; a seed that redirects to another host moves the crawl there.
 
 `CrawlerConfig` options:
 
@@ -284,7 +325,7 @@ container role. If none of them yields credentials, or the bucket does not exist
 the loader reports a `ListingFailure`, so `sync` deletes nothing.
 
 `region` defaults to `us-east-1`. `extensions` defaults to `S3DocumentSource.defaultExtensions`
-(`txt`, `md`, `markdown`, `pdf`, `docx`, `doc`, `json`, `xml`, `html`, `htm`, `csv`, `rst`). For
+(`txt`, `md`, `markdown`, `pdf`, `docx`, `json`, `xml`, `html`, `htm`, `csv`, `rst`). For
 another endpoint, such as MinIO, configure the source and wrap it:
 
 ```scala

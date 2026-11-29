@@ -7,7 +7,7 @@ nav_order: 6
 parent: Agents
 grand_parent: User Guide
 cites_closed_issues: [1739, 1919]
-cites_issues: [3087, 3242, 3262, 3264, 3269]
+cites_issues: [3087, 3242, 3262, 3264, 3269, 3338]
 ---
 
 # Durable Checkpointers
@@ -286,8 +286,18 @@ plus the time its own SQL takes (see [The SQLite store](#the-sqlite-store)); `In
 anything but its own brief lock. A store's bound should be well inside `ttl - renewEvery`, the time a renewal has
 to land, so that a slow call never costs a run its claim. One exception: a PostgreSQL write whose bound passes, or
 whose connection breaks, while its commit is in flight may have landed, so it fails `GraphError.CommitOutcomeUnknown`
-rather than claim it changed nothing. Read the thread before writing it again: a blind retry could add its events
-twice, or be refused as conflicting with itself ([#3262](https://github.com/llm4s/llm4s/issues/3262)).
+rather than claim it changed nothing ([#3262](https://github.com/llm4s/llm4s/issues/3262)).
+
+A commit with an id (`Commit.withId(CommitId.random())`) can be sent again as it is. If the thread's last applied
+commit had that id and token, and the token is still the thread's claim, the store applies nothing and returns the
+event records that commit stored: the answer the first attempt would have had, not duplicate events or a
+`CheckpointConflict` against its own checkpoint. If the first attempt did not land, the second is applied. Every
+store keeps only the last applied commit per thread (its id, token and event range, durably), so send it again
+before any other commit on the thread; a commit with no id is always a new one. A `GraphRuntime` gives every commit
+an id and sends a commit whose outcome is unknown again, up to twice, under the thread's commit lock, before the run
+fails with `CommitOutcomeUnknown`. A `claim` has no such id yet: one that landed although it failed leaves the
+thread `ThreadBusy` until its `ttl` passes, so read the thread before claiming it again
+([#3338](https://github.com/llm4s/llm4s/issues/3338)).
 
 Every store fails in kind ([#3264](https://github.com/llm4s/llm4s/issues/3264)): `GraphError.StoreUnavailable` for a
 call it could not answer now and that changed nothing (busy for its bound, a timeout, the database unreachable;
@@ -1074,6 +1084,14 @@ val droppable = scanFrom(None, KeyInventory.empty, 0).map((found, unread) => unr
     is a wait, not a migration.
   - Both need a store that can list its effect records and rewrite rows in place: `InMemoryCheckpointer`,
     `SqliteCheckpointer` and `PostgresCheckpointer` can; another store's threads come back in `failed`.
+  - **The long-term store** has its own: `EncryptingLongTermStore.scanKeys(ns)` counts a namespace's items by the key
+    that sealed them (and those in plain), and `rewrap(ns, maxItems)` re-seals up to `maxItems` of them under the
+    tenant's current key, answering how many are left; call it until it answers `0` (#3325). A store lists no
+    namespaces, so do it for each namespace your application uses. Each item is rewritten through `modify`, in the
+    store's transaction, so it is safe while runs write and safe to run again; a rewritten item's `updated` time is
+    the rewrap's. The outcomes the store records with each change are not counted or re-sealed: they keep the key
+    current when the change ran until the guard forgets the thread's applied keys, so drop a key only once no thread
+    that wrote with it can still be replayed.
 - **Switching it on over an existing store.** Rows written before are plaintext, and by default reading one is
   refused (`NotEncrypted`), so that nobody who can write to the database can swap a ciphertext for a plaintext. Pass
   `EncryptionSettings().withPlaintextReads(true)` to the wrappers while old rows remain - writes are encrypted
@@ -1190,7 +1208,10 @@ the contract. In short:
   does not decode is `GraphError.StoreCorrupt`, a closed store `GraphError.StoreClosed`; a call made with the
   caller's interrupt flag set behaves as without it. Say which calls, if
   any, you cannot bound, and why. Keep the bound well inside `ttl - renewEvery` (see
-  [When the store hangs](#when-the-store-hangs)).
+  [When the store hangs](#when-the-store-hangs));
+- recognise a commit sent again: one with the `Commit.id` and token of the thread's last applied commit, while that
+  token is still the claim, applies nothing and returns the records that commit stored, checked right after the
+  token. Keep the last applied commit's id, token and event range per thread, durably, and nothing older.
 
 ### Testing it with the contract suite
 

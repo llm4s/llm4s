@@ -10,8 +10,8 @@ import org.scalatest.funsuite.AnyFunSuite
 import scala.util.Try
 
 /**
- * `ElasticsearchVectorStore` against a real Elasticsearch passes [[VectorStoreContract]] (#3000), but for the known
- * failures below. Every case has an index of its own, removed by `clear()` afterwards.
+ * `ElasticsearchVectorStore` against a real Elasticsearch passes [[VectorStoreContract]] (#3000), an opposite vector
+ * scoring `0.5` on its default quantised index. Every case has an index of its own, removed by `clear()` afterwards.
  *
  * To run (see [[ElasticsearchVectorStoreSpec]] for the container):
  * {{{
@@ -40,12 +40,6 @@ class ElasticsearchVectorStoreContractSpec extends AnyFunSuite with VectorStoreC
     store.close()
   }
 
-  override protected def knownFailures: Map[String, String] = Map(
-    "filters select by keys holding a dot, a space or a colon" ->
-      "llm4s/llm4s#3167: a key with '.' maps metadata as an object, and a plain key beside it is refused",
-    "search scores are (1 + cos) / 2: identical 1, orthogonal 0.5, opposite 0" ->
-      "llm4s/llm4s#3006: an opposite vector scores 0.5, not 0",
-    "upsertBatch takes a batch larger than one request" ->
-      "llm4s/llm4s#3025: the whole batch goes in one _bulk request (HTTP 413)"
-  )
+  // The default int8_hnsw index quantises vectors, and its score never falls below 0.5 (#3351, ElasticsearchSimilarity).
+  override protected def oppositeVectorScore: Double = 0.5
 }

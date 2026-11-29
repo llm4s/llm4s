@@ -3,11 +3,7 @@ package org.llm4s.rag.evaluation.metrics
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model._
 import org.llm4s.rag.evaluation._
-import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
-import org.llm4s.util.BoundedJson
-
-import scala.util.Try
 
 /**
  * Context Precision metric: measures if relevant contexts are ranked at the top.
@@ -114,7 +110,7 @@ class ContextPrecision(llmClient: LLMClient) extends RAGASMetric {
         |Example: [{"index": 0, "relevant": true}, {"index": 1, "relevant": false}]""".stripMargin
 
     val contextsFormatted = contexts.zipWithIndex
-      .map { case (ctx, i) => s"[Context $i]: $ctx" }
+      .map { case (ctx, i) => s"[Context $i]:\n${JudgeValues.fence("context", ctx)}" }
       .mkString("\n\n")
 
     val userPrompt = s"""Question: $question
@@ -129,7 +125,7 @@ Respond with ONLY a JSON array:"""
 
     val conversation = Conversation(
       Seq(
-        SystemMessage(systemPrompt),
+        SystemMessage(systemPrompt + "\n" + JudgeValues.FencedDataRule),
         UserMessage(userPrompt)
       )
     )
@@ -137,7 +133,7 @@ Respond with ONLY a JSON array:"""
     val options = CompletionOptions(temperature = Some(0.0), maxTokens = Some(1000))
 
     for {
-      completion <- llmClient.complete(conversation, options)
+      completion <- Judge.complete(llmClient, conversation, options, ContextPrecision.RelevancesShape)
       relevances <- parseRelevances(completion.content, contexts.size)
     } yield relevances
   }
@@ -171,65 +167,43 @@ Respond with ONLY a JSON array:"""
    * Parse relevance assessments from LLM response.
    */
   private def parseRelevances(response: String, expectedCount: Int): Result[Seq[Double]] =
-    readArray(response)
+    Judge
+      .readArray(response, "relevances")
       .flatMap { arr =>
-        Try {
-          // Build a map of index -> relevance
-          val relevanceMap = arr.map { v =>
-            val obj      = v.obj
-            val index    = obj("index").num.toInt
-            val relevant = obj("relevant").bool
-            index -> (if (relevant) 1.0 else 0.0)
-          }.toMap
-
-          // Return relevances in order, defaulting to 0.0 for missing indices
-          (0 until expectedCount).map(i => relevanceMap.getOrElse(i, 0.0))
-        }.toResult
+        // each field read leniently (#3018): `"index": "0"` and `"relevant": "true"` are what they say; an element
+        // with no index takes its position
+        val read = arr.zipWithIndex.map { case (v, pos) =>
+          val obj = v.objOpt.getOrElse(collection.mutable.LinkedHashMap.empty[String, ujson.Value])
+          obj.get("index").flatMap(JudgeValues.int).getOrElse(pos) -> obj.get("relevant").exists(JudgeValues.bool)
+        }
+        val indices = read.map(_._1)
+        // shifted only on unambiguous one-based evidence: no 0, every index in 1..n, and n itself, which a zero-based
+        // reply cannot hold. A zero-based reply that leaves out context 0 is read as it is, the missing one falling back
+        // to not relevant. Anything else out of range is a parse failure, not a silently wrong ranking
+        val shift =
+          if (
+            indices.nonEmpty && !indices.contains(0) && indices.contains(expectedCount) &&
+            indices.forall(i => i >= 1 && i <= expectedCount)
+          ) 1
+          else 0
+        val shifted = read.map((i, r) => (i - shift, r))
+        shifted.find((i, _) => i < 0 || i >= expectedCount) match {
+          case Some((i, _)) =>
+            Left(EvaluationError.parseError(s"relevance index ${i + shift} is outside 0..${expectedCount - 1}"))
+          case None =>
+            val relevanceMap = shifted.map((i, r) => i -> (if (r) 1.0 else 0.0)).toMap
+            // Return relevances in order, defaulting to 0.0 for missing indices
+            Right((0 until expectedCount).map(i => relevanceMap.getOrElse(i, 0.0)))
+        }
       }
       .left
       .map(e => EvaluationError.parseError(s"Failed to parse relevance assessments: ${e.message}"))
 
-  /**
-   * The JSON array in a reply. The text is the model's: a document nested more than 512 levels deep is
-   * refused before it is parsed, since a value that deep overflows the stack of whatever renders it,
-   * an `InvalidData` message included (#1562).
-   */
-  private def readArray(response: String): Result[Seq[ujson.Value]] =
-    Try(extractJsonArray(response)).toResult
-      .flatMap(jsonStr => BoundedJson.read(jsonStr))
-      .flatMap(json => Try(json.arr.toSeq).toResult)
-
-  /**
-   * Extract JSON array from potentially markdown-wrapped response.
-   */
-  private def extractJsonArray(response: String): String = {
-    val trimmed = response.trim
-
-    val withoutCodeBlock = if (trimmed.startsWith("```")) {
-      val lines = trimmed.split("\n")
-      val start = 1
-      val end   = lines.lastIndexWhere(_.trim == "```")
-      if (end > start) {
-        lines.slice(start, end).mkString("\n")
-      } else {
-        trimmed.stripPrefix("```json").stripPrefix("```").stripSuffix("```")
-      }
-    } else {
-      trimmed
-    }
-
-    val startIdx = withoutCodeBlock.indexOf('[')
-    val endIdx   = withoutCodeBlock.lastIndexOf(']')
-
-    if (startIdx >= 0 && endIdx > startIdx) {
-      withoutCodeBlock.substring(startIdx, endIdx + 1)
-    } else {
-      withoutCodeBlock
-    }
-  }
 }
 
 object ContextPrecision {
+
+  private[metrics] val RelevancesShape = Judge.objects("relevances", "index" -> "integer", "relevant" -> "boolean")
 
   /**
    * Create a new ContextPrecision metric.

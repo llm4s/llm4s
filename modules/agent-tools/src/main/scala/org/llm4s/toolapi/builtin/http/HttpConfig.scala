@@ -105,11 +105,22 @@ case class HttpConfig(
    * @param domain The domain to validate
    * @return true if the domain is safe to access
    */
-  def validateDomainWithSSRF(domain: String): Boolean =
-    // First check hostname-based rules
-    if (!isDomainAllowed(domain)) false
-    else if (blockInternalIPs) NetworkSecurity.validateHostname(domain).isRight
-    else true
+  def validateDomainWithSSRF(domain: String): Boolean = checkDomain(domain).isRight
+
+  /**
+   * [[validateDomainWithSSRF]] with the reason (#3057): `SSRF_BLOCKED` for a domain or address the policy refuses,
+   * `DNS_FAILURE` for a name the resolver could not answer for, which is not a refusal and may work when retried.
+   */
+  def checkDomain(domain: String): Either[String, Unit] =
+    if (!isDomainAllowed(domain)) Left(s"SSRF_BLOCKED: domain '$domain' is not allowed")
+    else if (!blockInternalIPs) Right(())
+    else
+      NetworkSecurity.validateHostname(domain) match {
+        case Right(_) => Right(())
+        case Left(_: org.llm4s.error.NetworkError) =>
+          Left(s"DNS_FAILURE: the name '$domain' could not be resolved; check its spelling, or retry later")
+        case Left(_) => Left(s"SSRF_BLOCKED: domain '$domain' is not allowed")
+      }
 
   /**
    * Check if a method is allowed.
@@ -124,7 +135,7 @@ case class HttpConfig(
    * Only use this when you trust the LLM's judgment and have appropriate safeguards.
    */
   def withAllMethods: HttpConfig =
-    copy(allowedMethods = Seq("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"))
+    copy(allowedMethods = Seq("GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS"))
 
   /**
    * Create a copy with internal IP blocking disabled.
@@ -218,7 +229,7 @@ object HttpConfig {
     HttpConfig(
       allowedDomains = allowedDomains,
       blockedDomains = blockedDomains,
-      allowedMethods = Seq("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
+      allowedMethods = Seq("GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS")
     )
 
   /**
@@ -231,6 +242,6 @@ object HttpConfig {
     HttpConfig(
       blockedDomains = Seq.empty,
       blockInternalIPs = false,
-      allowedMethods = Seq("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
+      allowedMethods = Seq("GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS")
     )
 }

@@ -177,7 +177,7 @@ INTEGRATION=(
   '^deploy/'
   '^config/'
   '^modules/(media|core|rag|rag-testkit|vectorstore-elasticsearch|vectorstore-redis|knowledgegraph|knowledgegraph-neo4j)/'
-  '^modules/(memory|memory-postgres|observability|openai|openai-compatible|testkit|provider-testkit)/'
+  '^modules/(memory|memory-postgres|memory-testkit|observability|openai|openai-compatible|testkit|provider-testkit)/'
   '^modules/(agent|agent-testkit|agent-checkpoint-sqlite|agent-checkpoint-postgres|deploy-service)/'
   '^modules/(secrets-vault|secrets-aws)/'
   # sources modules/it compiles into its own tests (`Test / unmanagedSources`): the Kafka pipeline sample
@@ -194,15 +194,16 @@ MCP_REFERENCE=(
   '^modules/it/mcp-reference-server/'
   '^modules/it/src/test/scala/org/llm4s/mcp/MCPReference'
 )
-# The consumers job builds the Java, Maven, Gradle, Quarkus, Micronaut and Helidon consumers of llm4s-java-api, the BOM,
-# the doctor and the REPL against the published library: a change it can see is one an affected project of
-# CONSUMER_ROOTS reaches (their dependencies, by the graph), or one of the files outside the sbt build it reads.
+# The consumers job builds the Java, Maven, Gradle, Quarkus, Micronaut, Helidon and Jakarta EE consumers of
+# llm4s-java-api, the BOM, the doctor and the REPL against the published library: a change it can see is one an
+# affected project of CONSUMER_ROOTS reaches (their dependencies, by the graph), or one of the files outside the sbt
+# build it reads.
 CONSUMER_ROOTS='javaApi javaRag reactor springBootStarter springAi bom doctor repl'
 CONSUMER_PATHS=(
   '^modules/(kotlin-api|quarkus)/'
-  '^modules/samples/(gradle-java|maven-java|quarkus-java|micronaut-java|helidon-java)/'
+  '^modules/samples/(gradle-java|maven-java|quarkus-java|micronaut-java|helidon-java|jakarta-ee-java)/'
   '^examples/repl/'
-  '^docs/guide/(quarkus|micronaut|helidon|spring-boot|spring-ai)\.md$'
+  '^docs/guide/(quarkus|micronaut|helidon|jakarta-ee|spring-boot|spring-ai)\.md$'
   '^docs/getting-started/maven\.md$'
   '^docs/reference/doctor\.md$'
   '^scripts/check-(kotlin-publication|bom-consumers|doctor-launch|repl-scripts|quarkus-guide-snippets|framework-guide-snippets)\.sh$'

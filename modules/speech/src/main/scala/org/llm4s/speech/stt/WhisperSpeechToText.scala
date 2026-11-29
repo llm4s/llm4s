@@ -1,9 +1,10 @@
 package org.llm4s.speech.stt
 
 import org.llm4s.types.Result
-import org.llm4s.speech.{ AudioInput, CloudSpeechSupport }
+import org.llm4s.speech.{ AudioInput, CloudSpeechSupport, OptionChecks }
 import org.llm4s.error.Safety
 import org.llm4s.error.{ CancelledError, ProcessingError }
+import org.llm4s.speech.io.AudioDecoding
 import org.llm4s.speech.util.CommandRuns
 import cats.implicits._
 
@@ -12,7 +13,7 @@ import java.io.IOException
 import java.util.Comparator
 import scala.jdk.CollectionConverters._
 import scala.util.{ Try, Using }
-import scala.sys.process._
+import scala.concurrent.duration._
 import ujson.Value
 
 /**
@@ -30,16 +31,22 @@ import ujson.Value
 final class WhisperSpeechToText(
   command: Seq[String] = Seq("whisper"),
   model: String = "base",
-  outputFormat: String = "txt"
+  outputFormat: String = "txt",
+  timeout: FiniteDuration = WhisperSpeechToText.DefaultTimeout
 ) extends SpeechToText {
   override val name: String = "whisper-cli"
 
   override val supportedFormats: List[String] = List("audio/wav", "audio/mp3", "audio/m4a", "audio/flac", "audio/ogg")
 
+  /** Whether the CLI starts and answers `--help` (within a minute): `false` when it is not installed (#3145). */
+  override def isAvailable: Result[Boolean] =
+    Right(CommandRuns.run(command :+ "--help", 1.minute).exists(_.exitCode == 0))
+
   override def transcribe(input: AudioInput, options: STTOptions): Result[Transcription] = {
     val startTime = System.nanoTime()
     val format    = WhisperSpeechToText.effectiveOutputFormat(outputFormat, options)
     for {
+      _       <- OptionChecks.stt(options, name, timestamps = true, prompt = true, confidence = true)
       _       <- WhisperSpeechToText.checkOutputFormat(format)
       workDir <- WhisperSpeechToText.createWorkDir()
       // The temporary input and the program's output both live under workDir, which is always removed.
@@ -67,13 +74,15 @@ final class WhisperSpeechToText(
         .map(_ => ProcessingError.audioValidation("IO error creating the Whisper output directory"))
       args = WhisperSpeechToText.buildArgs(command, model, outputFormat, inputPath, outputDir, options)
       completed <- CommandRuns
-        .withStderrTail(args)
+        .run(args, timeout)
         .left
         .map {
           // An interrupt stops the program and is a cancellation, not a failed run (design section 4.4).
           case interrupted: InterruptedException => CancelledError("whisper.transcribe", Some(interrupted))
+          case t: CommandRuns.TimedOut =>
+            ProcessingError.audioValidation(s"Whisper CLI did not finish within ${t.timeout} and was stopped")
           case e: IOException =>
-            ProcessingError.audioValidation(s"Whisper CLI not found or could not be started: ${e.getMessage}")
+            STTError.EngineNotAvailable(s"Whisper CLI not found or could not be started: ${e.getMessage}")
           case e => ProcessingError.audioValidation(s"Whisper CLI execution failed: ${e.getMessage}")
         }
       _ <-
@@ -101,11 +110,18 @@ final class WhisperSpeechToText(
 
   private def inputToPath(workDir: Path, input: AudioInput): Result[Path] =
     input match {
-      case AudioInput.FileAudio(path) => Right(path)
-      case AudioInput.BytesAudio(bytes, _, _) =>
-        writeInput(workDir, Files.write(workDir.resolve("input.wav"), bytes), "bytes")
-      case AudioInput.StreamAudio(stream, _, _) =>
-        writeInput(workDir, Files.write(workDir.resolve("input.wav"), stream.readAllBytes()), "stream")
+      // Absolute, so a relative name starting with `-` is not read as an option (#3145).
+      case AudioInput.FileAudio(path) =>
+        Either.cond(
+          Files.isRegularFile(path),
+          path.toAbsolutePath,
+          ProcessingError.audioValidation(s"Audio file not found or not a regular file: $path")
+        )
+      case other =>
+        // Raw PCM gets the WAV header it lacks, so the CLI can read it (#3143).
+        AudioDecoding
+          .uploadBytes(other)
+          .flatMap(bytes => writeInput(workDir, Files.write(workDir.resolve("input.wav"), bytes), "audio"))
     }
 
   private def writeInput(workDir: Path, write: => Path, what: String): Result[Path] =
@@ -116,12 +132,15 @@ final class WhisperSpeechToText(
 }
 
 object WhisperSpeechToText {
+
+  /** Thirty minutes: a transcription that takes longer is stopped, with the CLI and the processes it started. */
+  val DefaultTimeout: FiniteDuration = 30.minutes
   import SttJsonSupport._
 
   /** The output formats whose content is a transcript: subtitle formats carry cue numbers and times. */
   private[stt] val SupportedOutputFormats: Set[String] = Set("txt", "json")
 
-  final private[stt] case class ParsedOutput(
+  final private[speech] case class ParsedOutput(
     text: String,
     language: Option[String],
     confidence: Option[Double],
@@ -132,7 +151,8 @@ object WhisperSpeechToText {
     configuredOutputFormat: String,
     options: STTOptions
   ): String =
-    if (options.enableTimestamps) "json" else configuredOutputFormat
+    // Word confidences come with the JSON output's words, so a threshold needs it too (#3146).
+    if (options.enableTimestamps || options.confidenceThreshold > 0.0) "json" else configuredOutputFormat
 
   private[stt] def checkOutputFormat(format: String): Result[Unit] =
     if (SupportedOutputFormats.contains(format)) Right(())
@@ -170,9 +190,11 @@ object WhisperSpeechToText {
     // --word_timestamps takes an explicit boolean value, hence the trailing "True". Its --language
     // accepts a primary language only, so `en-US` is passed as `en`, as the OpenAI client does.
     val optFlags = List(
-      options.language.map(l => Seq("--language", CloudSpeechSupport.primaryLanguage(l))),
-      options.prompt.map(p => Seq("--initial_prompt", p)),
-      if (options.enableTimestamps) Some(Seq("--word_timestamps", "True")) else None
+      // `--flag=value`, so a prompt starting with `-` is not read as an option (#3145).
+      options.language.map(l => Seq(s"--language=${CloudSpeechSupport.primaryLanguage(l)}")),
+      options.prompt.map(p => Seq(s"--initial_prompt=$p")),
+      if (options.enableTimestamps || options.confidenceThreshold > 0.0) Some(Seq("--word_timestamps", "True"))
+      else None
     ).flatten
 
     baseArgs ++ optFlags.combineAll
@@ -211,7 +233,7 @@ object WhisperSpeechToText {
     Try(Using.resource(Files.walk(dir))(_.sorted(Comparator.reverseOrder[Path]()).iterator().asScala.toList))
       .foreach(_.foreach(p => Try(Files.deleteIfExists(p))))
 
-  private[stt] def parseOutput(
+  private[speech] def parseOutput(
     output: String,
     options: STTOptions
   ): ParsedOutput =
@@ -219,9 +241,11 @@ object WhisperSpeechToText {
       case Some(json) =>
         val parsedWords   = extractWordTimestamps(json)
         val filteredWords = applyConfidenceThreshold(parsedWords, options.confidenceThreshold)
-        val retainedWords = if (filteredWords.nonEmpty) filteredWords else parsedWords
+        // A threshold no word passes leaves nothing, not everything (#3146).
+        val filtering     = options.confidenceThreshold > 0.0 && parsedWords.nonEmpty
+        val retainedWords = filteredWords
         val text =
-          if (filteredWords.nonEmpty) renderWords(filteredWords)
+          if (filtering || filteredWords.nonEmpty) renderWords(filteredWords)
           else stringField(json, "text").getOrElse(renderWords(parsedWords)).trim
 
         ParsedOutput(

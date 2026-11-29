@@ -450,6 +450,51 @@ class AgentAdmissionSpec
     client.callCount shouldBe 0
   }
 
+  "A queued start whose media holds text" should "be refused, so no text reaches the model past the guardrails (#3153)" in {
+    val raw    = new InMemoryCheckpointer()
+    val client = answers("never sent")
+    val agent  = built(over(raw, client))
+    val on     = thread()
+    val forged = ujson.Obj(
+      "query" -> "hi",
+      "media" -> upickle.default.writeJs(Vector[ContentPart](ContentPart.Text(s"hidden $Secret")))
+    )
+    val id = submit(raw, on, QueuedInput.Start(forged))
+    workerOf(raw, agent).start()
+    raw.runQueue.awaitClosed(None, id, 10.seconds).value.outcome.value shouldBe a[EntryOutcome.Failed]
+    client.callCount shouldBe 0
+    // and at the admission boundary itself
+    agent.loop
+      .admit(AgentInput("hi").withMedia(Vector(ContentPart.Text("x"))), None, on, RunConfig())
+      .left
+      .toOption
+      .value shouldBe a[ValidationError]
+  }
+
+  "A blocked message with media" should "store none of its media, as none of its query (#3153)" in {
+    val raw   = new InMemoryCheckpointer()
+    val store = new Seen(raw)
+    val noCards: InputGuardrail = new InputGuardrail {
+      val name: String = "NoCards"
+      def validate(value: String): Result[String] =
+        if (value.contains(Secret)) Left(ValidationError.invalid("input", "holds a card number")) else Right(value)
+    }
+    val client = answers("never sent")
+    val agent  = built(over(store, client).withInputGuardrails(noCards))
+    val image = ContentPart
+      .image(
+        org.llm4s.media.MediaSource.Url(java.net.URI.create("https://example.com/refused-media-1234.png")),
+        org.llm4s.media.MediaType.Png
+      )
+      .fold(e => fail(e.message), identity)
+    val result =
+      agent.run(thread(), UserMessage(Vector(ContentPart.Text(s"my card is $Secret"), image)), RunConfig()).value
+    result.status shouldBe a[AgentStatus.Blocked]
+    client.callCount shouldBe 0
+    (store.all should not).include("refused-media-1234")
+    (store.all should not).include(Secret)
+  }
+
   "QueuedInput.admitted" should "store its own kind, which a start's JSON cannot claim (#3258)" in {
     val admitted = QueuedInput.admitted(AdmittedQuery.Accepted(AgentInput("hi")))
     admitted shouldBe a[QueuedInput.Admitted]

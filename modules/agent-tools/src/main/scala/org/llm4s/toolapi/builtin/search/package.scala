@@ -13,7 +13,7 @@ package org.llm4s.toolapi.builtin
  * - [[DuckDuckGoSearchTool]]: Search using DuckDuckGo Instant Answer API
  *   - Best for definitions, facts, quick lookups
  *   - No API key required
- *   - Returns abstracts, related topics, and infobox data
+ *   - Returns the abstract (with its source), the answer and related topics
  *   - Configuration: API URL
  *
  * - [[BraveSearchTool]]: Search using Brave Search API
@@ -27,7 +27,7 @@ package org.llm4s.toolapi.builtin
  *   - Requires API key (paid service)
  *   - Supports multiple search types: auto, neural, fast, deep
  *   - Returns rich content with text, highlights, summaries, and metadata
- *   - Configuration: API key, URL, result count, search type, max characters, max age
+ *   - Configuration: API key, URL, result count, search type, max characters
  *
  * == Usage Pattern ==
  *

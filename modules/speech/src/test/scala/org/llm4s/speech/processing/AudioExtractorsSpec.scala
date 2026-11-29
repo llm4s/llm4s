@@ -37,19 +37,29 @@ class AudioExtractorsSpec extends AnyFlatSpec with Matchers {
     meta.numChannels shouldBe 2
   }
 
-  it should "extract bytes from FileAudio" in {
-    val tempFile = Files.createTempFile("audio-test-", ".raw")
+  it should "extract a WAV file's samples, and the format its header gives (#3143)" in {
+    val tempFile = Files.createTempFile("audio-test-", ".wav")
     try {
       val data = Array[Byte](0, 1, 2, 3, 4, 5)
-      Files.write(tempFile, data)
+      Files.write(
+        tempFile,
+        org.llm4s.speech.io.WavFileGenerator.createWavHeader(6, AudioMeta(16000, 1, 16)).toOption.get ++ data
+      )
       val input = AudioInput.FileAudio(tempFile)
 
       val result = AudioInputExtractors.BytesExtractor.process(input)
       result.isRight shouldBe true
       val (bytes, meta) = result.toOption.get
       bytes shouldBe data
-      meta.sampleRate shouldBe 44100
-      meta.numChannels shouldBe 2
+      meta shouldBe AudioMeta(16000, 1, 16)
+    } finally Files.deleteIfExists(tempFile)
+  }
+
+  it should "refuse a file that is not WAV instead of guessing its format" in {
+    val tempFile = Files.createTempFile("audio-test-", ".raw")
+    try {
+      Files.write(tempFile, Array[Byte](0, 1, 2, 3, 4, 5))
+      AudioInputExtractors.BytesExtractor.process(AudioInput.FileAudio(tempFile)).isLeft shouldBe true
     } finally Files.deleteIfExists(tempFile)
   }
 
@@ -57,7 +67,7 @@ class AudioExtractorsSpec extends AnyFlatSpec with Matchers {
     val input  = AudioInput.FileAudio(Path.of("/nonexistent/audio.wav"))
     val result = AudioInputExtractors.BytesExtractor.process(input)
     result.isLeft shouldBe true
-    result.left.toOption.get.message should include("Failed to read audio file")
+    result.left.toOption.get.message should include("Failed to read the audio file")
   }
 
   it should "have correct name" in {
@@ -79,10 +89,8 @@ class AudioExtractorsSpec extends AnyFlatSpec with Matchers {
     result shouldBe Right(AudioMeta(8000, 1, 16))
   }
 
-  it should "extract default metadata from FileAudio" in {
-    val input  = AudioInput.FileAudio(Path.of("/any/path.wav"))
-    val result = AudioInputExtractors.MetadataExtractor.process(input)
-    result shouldBe Right(AudioMeta(44100, 2, 16))
+  it should "read FileAudio metadata from the file's header, and fail for a missing file" in {
+    AudioInputExtractors.MetadataExtractor.process(AudioInput.FileAudio(Path.of("/any/path.wav"))).isLeft shouldBe true
   }
 
   it should "have correct name" in {

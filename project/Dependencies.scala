@@ -213,10 +213,13 @@ object Deps {
   val ujson         = "com.lihaoyi"       %% "ujson"          % Versions.ujson
   val pdfbox        = "org.apache.pdfbox"  % "pdfbox"         % Versions.pdfbox
   val tika          = "org.apache.tika"    % "tika-core"      % Versions.tika
-  val poi           = "org.apache.poi"     % "poi-ooxml"      % Versions.poi
-  val jsoup         = "org.jsoup"          % "jsoup"          % Versions.jsoup
-  val jna           = "net.java.dev.jna"   % "jna"            % Versions.jna
-  val vosk          = "com.alphacephei"    % "vosk"           % Versions.vosk
+  // Test-only (llm4s-rag): one small Tika parser module (OpenDocument, EPUB), to prove a parser module an application
+  // adds is picked up from the classpath; llm4s-rag itself ships tika-core alone (#3013)
+  val tikaMiscOfficeTest = "org.apache.tika"  % "tika-parser-miscoffice-module" % Versions.tika % Test
+  val poi                = "org.apache.poi"   % "poi-ooxml"                     % Versions.poi
+  val jsoup              = "org.jsoup"        % "jsoup"                         % Versions.jsoup
+  val jna                = "net.java.dev.jna" % "jna"                           % Versions.jna
+  val vosk               = "com.alphacephei"  % "vosk"                          % Versions.vosk
 
   val cask = "com.lihaoyi" %% "cask" % Versions.cask
 

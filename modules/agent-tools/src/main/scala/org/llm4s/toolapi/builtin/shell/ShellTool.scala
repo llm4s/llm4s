@@ -3,6 +3,8 @@ package org.llm4s.toolapi.builtin.shell
 import org.llm4s.toolapi._
 import org.llm4s.toolapi.builtin.filesystem.{ FileConfig, PathPolicy }
 import org.llm4s.types.Result
+import org.llm4s.config.ProgramSearchLoader
+import org.llm4s.util.process.{ CommandTokenizer, ProgramResolver }
 import upickle.default._
 
 import java.io.File
@@ -39,7 +41,7 @@ object ShellResult {
  *
  * == Execution model ==
  *
- * Commands are tokenized with shell-style quoting (see [[CommandTokenizer]]) and
+ * Commands are tokenized with shell-style quoting (see `org.llm4s.util.process.CommandTokenizer`) and
  * executed directly via `ProcessBuilder` '''without invoking a shell'''. As a
  * consequence:
  *
@@ -93,15 +95,12 @@ object ShellResult {
  * import org.llm4s.toolapi.builtin.shell._
  *
  * // Read-only shell (safe commands)
- * val readOnlyShell = ShellTool.create(ShellConfig.readOnly())
+ * val readOnlyShell = ShellTool.createSafe(ShellConfig.readOnly())
  *
  * // Development shell (common dev tools)
- * val devShell = ShellTool.create(ShellConfig.development(
- *   workingDirectory = Some("/home/user/project")
- * ))
+ * val devShell = ShellTool.createSafe(ShellConfig.development(workingDirectory = Some("/home/user/project")))
  *
- * val tools = ToolRegistry.of(Seq(devShell))
- * agent.run("List files in the current directory", tools)
+ * val tools = devShell.flatMap(shell => org.llm4s.toolapi.ToolRegistry.of(Seq(shell)))
  * }}}}
  */
 object ShellTool {
@@ -142,19 +141,31 @@ object ShellTool {
     command: String,
     config: ShellConfig
   ): Either[String, ShellResult] =
-    CommandTokenizer.tokenize(command).flatMap { tokens =>
+    // on Windows `\` separates path components, so outside quotes it is kept rather than read as an escape (#3065)
+    CommandTokenizer.tokenize(command, backslashEscapes = !OnWindows).flatMap { tokens =>
       tokens.headOption match {
         case None =>
           Left("Command cannot be empty")
-        case Some(baseCommand) if !config.isCommandAllowed(baseCommand) =>
+        case Some(baseCommand) if !allowed(config, baseCommand, OnWindows) =>
           Left(s"Command '$baseCommand' is not allowed. Allowed: ${config.allowedCommands.mkString(", ")}")
         case Some(baseCommand) =>
           refusal(baseCommand.trim, tokens.drop(1), config, _ => (), OnWindows, WindowsBestFit.hostAnsiCodePage) match {
             case Some(reason) => Left(reason)
-            case None         => runProcess(tokens, command, config)
+            case None         =>
+              // the trimmed name the allowlist matched is what runs (#3059), from the path the resolver finds
+              resolveProgram(baseCommand.trim, config)
+                .flatMap(program => runProcess(program +: tokens.drop(1), command, config))
           }
       }
     }
+
+  /**
+   * Whether the allowlist names `command` as given: exactly, or on Windows, where file names are not case-sensitive,
+   * without regard to case. The suffix is part of the name (`tool.com` is not `tool`), so what runs is what was allowed.
+   */
+  private def allowed(config: ShellConfig, command: String, windows: Boolean): Boolean =
+    config.isCommandAllowed(command) ||
+      (windows && config.allowedCommands.exists(_.equalsIgnoreCase(command.trim)))
 
   /** Commands whose arguments are not file names, so the path policy does not look at them. */
   private val NoFileArguments = Set("echo", "pwd", "date", "whoami", "which")
@@ -185,8 +196,24 @@ object ShellTool {
    * argument (`sort -t /`), because an option before `-t` may have taken `-t` as its value and left the next
    * argument an operand (`sort --random-source -t /etc/passwd` reads `/etc/passwd`).
    */
-  private val TextShortFlags = if (OnWindows) Map.empty[String, Set[Char]] else Map("sort" -> Set('t'))
-  private val TextLongFlags  = Map("sort" -> Set("--field-separator"))
+  private val TextShortFlags =
+    // date's -d and -I take text (`-d "-3 hours"`, `-Ihours`), never a file: not read as more flags (#3059)
+    (if (OnWindows) Map.empty[String, Set[Char]] else Map("sort" -> Set('t'))) + ("date" -> Set('d', 'I'))
+  private val TextLongFlags =
+    Map("sort" -> Set("--field-separator"), "date" -> Set("--date", "--iso-8601", "--rfc-3339"))
+
+  /** Options whose value is the next argument and is text, so that argument is not read as a flag (`date -d "-3 hours"`). */
+  private val TextValueOptions = Map("date" -> Set("-d", "--date"))
+
+  /** `args` without the text values of [[TextValueOptions]]. */
+  private def withoutTextValues(program: String, args: Seq[String]): Seq[String] = {
+    val options = TextValueOptions.getOrElse(program, Set.empty[String])
+    if (options.isEmpty) args
+    else
+      args.indices
+        .filterNot(i => i > 0 && options.contains(args(i - 1)))
+        .map(args)
+  }
 
   /**
    * On Windows, `sort` may be Windows' own `sort.exe`, which writes its output with `/O[UTPUT] file` and its
@@ -253,10 +280,10 @@ object ShellTool {
     ansiCodePage: Option[Charset] = WindowsBestFit.hostAnsiCodePage
   ): (Option[String], PathCheckCost) = {
     var cost = PathCheckCost(0, 0, 0)
-    val verdict = CommandTokenizer.tokenize(command) match {
-      case Left(reason)                                           => Some(reason)
-      case Right(tokens) if tokens.isEmpty                        => Some("Command cannot be empty")
-      case Right(tokens) if !config.isCommandAllowed(tokens.head) => Some(s"Command '${tokens.head}' is not allowed")
+    val verdict = CommandTokenizer.tokenize(command, backslashEscapes = !windows) match {
+      case Left(reason)                                            => Some(reason)
+      case Right(tokens) if tokens.isEmpty                         => Some("Command cannot be empty")
+      case Right(tokens) if !allowed(config, tokens.head, windows) => Some(s"Command '${tokens.head}' is not allowed")
       case Right(tokens) =>
         refusal(tokens.head.trim, tokens.drop(1), config, spent => cost = spent, windows, ansiCodePage)
     }
@@ -280,7 +307,7 @@ object ShellTool {
     val program    = programName(command)
     (if (windows) bestFitRefusal(args, config, ansiCodePage) else None)
       .orElse(
-        deniedFlag(program, args)
+        deniedFlag(program, withoutTextValues(program, args))
           .orElse(windowsSwitch(program, args))
           .map(flag => s"Flag '$flag' is not allowed for '$command'")
       )
@@ -567,8 +594,11 @@ object ShellTool {
    * modelling each program's options.
    */
   private def attachedValues(program: String, arg: String): Iterator[Int] =
-    if (!isFlag(arg)) Iterator.empty
-    else if (arg.startsWith("--")) {
+    // a `key=path` operand (`dd if=/etc/passwd`): the text after its first `=` is checked as a path too (#3059)
+    if (!isFlag(arg)) {
+      val at = arg.indexOf('=')
+      if (at > 0 && at < arg.length - 1) Iterator.single(at + 1) else Iterator.empty
+    } else if (arg.startsWith("--")) {
       val part = optionPart(program, arg)
       val at   = part.indexOf('=')
       if (at < 0 || at == arg.length - 1) Iterator.empty else Iterator.single(at + 1)
@@ -584,6 +614,28 @@ object ShellTool {
     else if (command == "ls" && !flag.startsWith("--") && flag.drop(1).exists(c => c == 'L' || c == 'H'))
       Some(s"Flag '$flag' follows links, which the path policy does not allow")
     else None
+
+  /**
+   * The absolute path to start for `name` (#3059): an allowlist entry spelled as a path is started as written;
+   * a bare name is looked up by `org.llm4s.util.process.ProgramResolver`, never in the working directory, the JVM's
+   * own directory or a relative `PATH` entry, so a program planted there is not run in its place.
+   */
+  private def resolveProgram(name: String, config: ShellConfig): Either[String, String] =
+    if (name.exists(c => c == '/' || c == '\\')) Right(name)
+    else {
+      val search = ProgramSearchLoader.host()
+      // as given: a suffix the caller wrote (`tool.com`) is the file to run, never one beside it (`tool.exe`)
+      val key = name
+      ProgramResolver
+        .resolve(key, search, untrustedRoots(config), ownerName = "the shell tool")
+        .left
+        .map(refusal => s"${refusal.code}: ${refusal.message}")
+        .map(_.toString)
+    }
+
+  /** Directories nothing inside of is run: the command's working directory, which the agent may write. */
+  private def untrustedRoots(config: ShellConfig): Seq[Path] =
+    config.workingDirectory.flatMap(dir => Try(Paths.get(dir).toAbsolutePath).toOption).toSeq
 
   private def runProcess(
     tokens: Seq[String],
@@ -604,6 +656,15 @@ object ShellTool {
         val kept = names.flatMap(name => Option(environment.get(name)).map(name -> _))
         environment.clear()
         kept.foreach { case (k, v) => environment.put(k, v) }
+      }
+      // An inherited PATH keeps only the entries the program itself was looked up in, so a program that looks up
+      // another by name never finds one in the working directory (#3059)
+      if (environment.containsKey("PATH") && !config.environment.contains("PATH")) {
+        val search = ProgramSearchLoader.host().copy(path = Option(environment.get("PATH")))
+        ProgramResolver.childPath(search, untrustedRoots(config)) match {
+          case Some(path) => environment.put("PATH", path)
+          case None       => environment.remove("PATH")
+        }
       }
       config.environment.foreach { case (k, v) => environment.put(k, v) }
 

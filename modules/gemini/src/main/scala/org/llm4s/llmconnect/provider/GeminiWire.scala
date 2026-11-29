@@ -17,9 +17,16 @@ import scala.util.Try
  *  - Every [[SystemMessage]] is sent, in order, as its own `systemInstruction.parts` entry.
  *  - A run of [[ToolMessage]]s is one `user` content: one `functionResponse` per result paired with a call of the
  *    model turn straight before it ([[ToolResultPairing]]), named for that call, then each unpaired result as text.
+ *  - A model turn's function call with no result in the run after it is answered with a synthetic
+ *    `functionResponse` (`{"error": "no result was recorded for this call"}`), since Gemini wants a response for
+ *    every `functionCall` of the turn before it (#3220). The call itself goes back unchanged: a signed part must be
+ *    returned exactly as received, so no call is dropped and no signature moved. A turn that ends the conversation
+ *    gets none. Each synthetic response is logged.
  *  - A stream chunk that cannot be read is an error, as the same reply is on `complete`.
  */
 private[provider] object GeminiWire {
+
+  private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
 
   /** A request's `systemInstruction`, when it has one, and its `contents`. */
   final case class Encoded(systemInstruction: Option[ujson.Obj], contents: Vector[ujson.Value])
@@ -40,16 +47,34 @@ private[provider] object GeminiWire {
     // the paired calls of the latest model turn, by id: the calls its results answer
     var turnCalls         = Map.empty[String, String]
     val turnIdsSentWithId = mutable.Set.empty[String]
-    // the run of tool results being collected into one user content: native results first, then text
-    val pendingResults = mutable.ArrayBuffer.empty[ujson.Value]
+    // the latest model turn's calls, in call order, and whether each is answered at the next flush when it has no
+    // result (false for a turn that ends the conversation)
+    var turnOrder        = Seq.empty[(String, String)]
+    var answerUnanswered = false
+    // the run of tool results being collected into one user content: the paired results by call id, then text
+    val pendingResults = mutable.Map.empty[String, ujson.Value]
     val pendingTexts   = mutable.ArrayBuffer.empty[ujson.Value]
 
-    def flushResults(): Unit =
-      if (pendingResults.nonEmpty || pendingTexts.nonEmpty) {
-        contents += ujson.Obj("role" -> "user", "parts" -> ujson.Arr.from(pendingResults ++ pendingTexts))
-        pendingResults.clear()
-        pendingTexts.clear()
+    // The responses go in the order of the turn's calls, whatever order the results came in: Gemini matches a
+    // response without an id to its call by name and position (#3220).
+    def flushResults(): Unit = {
+      val responses = turnOrder.flatMap { (id, name) =>
+        pendingResults
+          .get(id)
+          .orElse(Option.when(answerUnanswered) {
+            logger.warn(s"Gemini: the call to $name has no result in the turn after it; sending an error response")
+            val response = ujson.Obj("name" -> name, "response" -> ujson.Obj("error" -> UnansweredCall))
+            if (turnIdsSentWithId.contains(id)) response("id") = id
+            ujson.Obj("functionResponse" -> response)
+          })
       }
+      turnOrder = Seq.empty
+      if (responses.nonEmpty || pendingTexts.nonEmpty) {
+        contents += ujson.Obj("role" -> "user", "parts" -> ujson.Arr.from(responses ++ pendingTexts))
+      }
+      pendingResults.clear()
+      pendingTexts.clear()
+    }
 
     indexed.zipWithIndex.foreach {
       case (SystemMessage(content), _) =>
@@ -70,8 +95,11 @@ private[provider] object GeminiWire {
           am.toolCalls.filter(tc => pairing.callPaired(index, tc.id)).map(tc => tc.id.asString -> tc.name).toMap
         turnIdsSentWithId.clear()
         // text, then function calls, each part carrying the thought signature Gemini gave it (if it is still
-        // valid); every call goes back, so no signature Gemini wants preserved is lost
+        // valid); every call goes back unchanged, so no signature Gemini wants preserved is lost
         val parts = GeminiThoughtSignatures.parts(provider, am)
+        // a call with no result is answered at the next flush, unless nothing follows the turn (#3220)
+        turnOrder = am.toolCalls.map(tc => tc.id.asString -> tc.name).distinctBy(_._1)
+        answerUnanswered = !indexed.drop(index + 1).forall(_.isInstanceOf[SystemMessage])
         // a functionCall part sent with Gemini's own id needs that id echoed on its functionResponse; an empty
         // id is "no id", as GeminiThoughtSignatures.parse and matchesCall read it
         parts.foreach { p =>
@@ -91,7 +119,7 @@ private[provider] object GeminiWire {
         val response = ujson.Obj("name" -> turnCalls(id), "response" -> ujson.Obj("result" -> tm.content))
         // a populated functionCall.id must come back on the matching functionResponse
         if (turnIdsSentWithId.contains(id)) response("id") = id
-        pendingResults += ujson.Obj("functionResponse" -> response)
+        pendingResults(id) = ujson.Obj("functionResponse" -> response)
 
       case (tm: ToolMessage, _) =>
         // no call of the turn before it to answer (pruned, or not straight before it): sent as text, as the
@@ -105,6 +133,9 @@ private[provider] object GeminiWire {
     )
     Encoded(systemInstruction, contents.toVector)
   }
+
+  /** The `error` a synthetic `functionResponse` carries for a call with no result (#3220). */
+  private[provider] val UnansweredCall = "no result was recorded for this call"
 
   /**
    * The error for the first `functionCall` part of `parts` without a `name` string, which no call can be made of.

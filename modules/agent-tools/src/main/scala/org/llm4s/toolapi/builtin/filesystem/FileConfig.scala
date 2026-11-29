@@ -359,26 +359,43 @@ object FileConfig {
  * link is a directory on the way to the file or the file itself; a link that leads to another place inside the
  * allowed directory is written through. The tool writes to the resolved path.
  *
- * @param allowedPaths Paths where writing is allowed (required for safety)
+ * @param allowedPaths Paths where writing is allowed (required for safety). An allowed directory must exist: a write
+ *                     below one that does not is refused rather than creating it and its ancestors, and a write to
+ *                     the allowed path itself is refused (#3056).
  * @param maxFileSize Maximum file size to write in bytes: the size of the file after the write, so an append is
  *                    refused when the existing file plus the new content would exceed it
  * @param allowOverwrite Whether to allow overwriting existing files (an overwrite replaces the file atomically)
- * @param createDirectories Whether to create parent directories if they don't exist
+ * @param createDirectories Whether to create parent directories if they don't exist. They are created one at a time
+ *                          below an existing directory inside an allowed path, and removed again when the write fails.
  * @param allowHardLinks Whether an append may write to a regular file that other hard links also name (default:
  *                       false): an append writes in place, so through a hard link planted in an allowed directory it
  *                       would change a file elsewhere. A replace writes a new file, so it never does. Where the file
  *                       system reports no link count (Windows) a file is taken to have one.
+ * @param blockedPaths Paths no write may reach, even inside `allowedPaths`, matched as [[FileConfig.blockedPaths]]
+ *                     is (#3055). A path that must stay read-only for the agent belongs here. The default is
+ *                     [[WriteConfig.DefaultBlockedPaths]]: the read tools' default blocklist without the entries that
+ *                     hold the JVM's temporary directory.
+ * @param blockedNames File names no write may reach wherever they are, matched as [[FileConfig.blockedNames]] is. The
+ *                     default is [[WriteConfig.DefaultBlockedNames]], `.git`, so a write into a repository's `.git`
+ *                     directory (its hooks, its config) or over a worktree's `.git` file is refused; `Seq.empty`
+ *                     turns it off.
  */
 case class WriteConfig(
   allowedPaths: Seq[String],
   maxFileSize: Long = 10 * 1024 * 1024,
   allowOverwrite: Boolean = false,
   createDirectories: Boolean = true,
-  allowHardLinks: Boolean = false
+  allowHardLinks: Boolean = false,
+  blockedPaths: Seq[String] = WriteConfig.DefaultBlockedPaths,
+  blockedNames: Seq[String] = WriteConfig.DefaultBlockedNames
 ) {
 
   /** The allowed paths for a tool description, with the user's home directory written `~`. */
   private[builtin] def describedAllowedPaths: String = FileConfig.describe(allowedPaths, FileConfig.userHome)
+
+  /** The blocked paths and names for a tool description, written as [[FileConfig]] writes them. */
+  private[builtin] def describedBlockedPaths: String =
+    (FileConfig.describe(blockedPaths, FileConfig.userHome) +: blockedNames).filter(_.nonEmpty).mkString(", ")
 
   /**
    * Check if a path is allowed for writing, by its real location (see the class documentation).
@@ -387,5 +404,48 @@ case class WriteConfig(
 
   /** The real path to write when `path` is allowed. The tool writes this, not the path it was given. */
   private[builtin] def resolve(path: Path): Option[Path] =
-    PathPolicy.resolve(path, Some(allowedPaths), Seq.empty)
+    PathPolicy.resolve(path, PathPolicy.prepare(Some(allowedPaths), blockedPaths, blockedNames))
+
+  /** The allowed paths as they really are (links resolved), for placing the directories a write creates. */
+  private[builtin] def allowedRoots: Seq[Path] =
+    allowedPaths.flatMap(p => Try(Paths.get(p)).toOption).flatMap(p => PathPolicy.realPath(p).toOption)
+}
+
+object WriteConfig {
+
+  /** The configuration before #3055 added `blockedPaths` and `blockedNames`, with their defaults. */
+  def apply(
+    allowedPaths: Seq[String],
+    maxFileSize: Long,
+    allowOverwrite: Boolean,
+    createDirectories: Boolean,
+    allowHardLinks: Boolean
+  ): WriteConfig =
+    new WriteConfig(allowedPaths, maxFileSize, allowOverwrite, createDirectories, allowHardLinks)
+
+  /**
+   * The default [[WriteConfig.blockedPaths]] (#3055): [[FileConfig.DefaultBlockedPaths]], the system and credential
+   * locations, without any entry that holds the JVM's temporary directory (`java.io.tmpdir`) - on macOS `/var` and
+   * `/private/var` hold it - so a write to a temporary directory that `allowedPaths` names is not refused.
+   */
+  lazy val DefaultBlockedPaths: Seq[String] =
+    // a JVM platform fact, read as FileConfig.DefaultBlockedPaths reads `user.home`; [[blockedPathsKeeping]] takes
+    // any other directory
+    blockedPathsKeeping(Option(System.getProperty("java.io.tmpdir")).flatMap(t => Try(Paths.get(t)).toOption).toSeq)
+
+  /**
+   * [[FileConfig.DefaultBlockedPaths]] without the entries that hold any of `writable` (compared by real path), for
+   * a write blocklist that must leave those directories writable.
+   */
+  def blockedPathsKeeping(writable: Seq[Path]): Seq[String] = {
+    val kept = writable.flatMap(w => PathPolicy.realPath(w).toOption)
+    FileConfig.DefaultBlockedPaths.filterNot { entry =>
+      Try(Paths.get(entry)).toOption
+        .flatMap(e => PathPolicy.realPath(e).toOption)
+        .exists(e => kept.exists(_.startsWith(e)))
+    }
+  }
+
+  /** The default [[WriteConfig.blockedNames]]: `.git`, a repository's metadata, hooks and config (#3055). */
+  val DefaultBlockedNames: Seq[String] = Seq(".git")
 }

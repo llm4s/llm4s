@@ -131,31 +131,27 @@ object WavFileGenerator {
     } yield savedPath
 
   /**
-   * Read a WAV file and return [[org.llm4s.speech.GeneratedAudio GeneratedAudio]], parsing actual RIFF/WAV header fields.
+   * Read a WAV file and return [[org.llm4s.speech.GeneratedAudio GeneratedAudio]] holding its samples as 16-bit PCM.
    *
-   * The parsed metadata is validated via [[validateMetadata]] so that a malformed or
-   * non-PCM file is rejected with a descriptive error rather than yielding garbage metadata.
-   *
-   * WAV header layout (little-endian):
-   *   Offset 22: NumChannels (Short)
-   *   Offset 24: SampleRate (Int)
-   *   Offset 34: BitsPerSample (Short)
-   *   Offset 44+: audio data
+   * The RIFF chunks are walked ([[AudioDecoding.parseWav]]), so a `LIST`, `fact` or extensible `fmt ` chunk is not
+   * returned as audio, and the format is read from `fmt `: 8-, 24- and 32-bit integer and 32-bit float data (as
+   * torch and soundfile write) is converted to 16-bit, so the samples keep their amplitude (#3144). A file that is not
+   * WAV, or holds another format, is a `WavGenerationFailed` naming the path and why.
    */
   def readWavFile(path: Path): Result[GeneratedAudio] =
-    Try {
-      val bytes = Files.readAllBytes(path)
-      import BinaryReader._
-      val (numChannels, _)   = bytes.read[Short](22)
-      val (sampleRate, _)    = bytes.read[Int](24)
-      val (bitsPerSample, _) = bytes.read[Short](34)
-      val meta               = AudioMeta(sampleRate = sampleRate, numChannels = numChannels, bitDepth = bitsPerSample)
-      (bytes.drop(44), meta)
-    }.toResult.left
+    Try(Files.readAllBytes(path)).toResult.left
       .map(_ => WavGenerationFailed(s"Failed to read WAV file: $path"))
-      .flatMap { case (audioData, meta) =>
-        validateMetadata(meta).map(GeneratedAudio(audioData, _, AudioFormat.WavPcm16))
+      .flatMap { bytes =>
+        AudioDecoding
+          .parseWav(bytes)
+          .getOrElse(Left(WavGenerationFailed(s"$path is not a WAV (RIFF/WAVE) file")))
+          .left
+          .map {
+            case e: WavGenerationFailed => e
+            case e                      => WavGenerationFailed(s"Failed to read WAV file $path: ${e.message}")
+          }
       }
+      .flatMap(pcm => validateMetadata(pcm.meta).map(GeneratedAudio(pcm.data, _, AudioFormat.WavPcm16)))
 
   /**
    * Utility for creating WAV headers manually (advanced usage).

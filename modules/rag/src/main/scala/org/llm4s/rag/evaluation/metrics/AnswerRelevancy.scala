@@ -8,7 +8,6 @@ import org.llm4s.llmconnect.utils.SimilarityUtils
 import org.llm4s.rag.evaluation._
 import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
-import org.llm4s.util.BoundedJson
 
 import scala.util.Try
 
@@ -83,8 +82,9 @@ class AnswerRelevancy(
       originalEmbedding   <- embedText(sample.question)
       generatedEmbeddings <- embedTexts(generatedQuestions)
       similarities = generatedEmbeddings.map(ge => SimilarityUtils.cosineSimilarity(originalEmbedding, ge))
-      // Normalize similarities to 0-1 range (cosine can be -1 to 1)
-      normalizedSimilarities = similarities.map(s => (s + 1.0) / 2.0)
+      // RAGAS's definition: the mean cosine, a negative one counted as 0 (#3018). `(1 + cos) / 2` gave an
+      // unrelated answer about 0.5; a zero embedding's NaN counts as 0 rather than failing the batch (#3017)
+      normalizedSimilarities = similarities.map(s => if (s.isNaN || s.isInfinite) 0.0 else math.max(0.0, s))
       score = if (normalizedSimilarities.isEmpty) 0.0 else normalizedSimilarities.sum / normalizedSimilarities.size
     } yield MetricResult(
       metricName = name,
@@ -131,7 +131,7 @@ Respond with ONLY a JSON array of strings:"""
     val options = CompletionOptions(temperature = Some(0.3), maxTokens = Some(500))
 
     for {
-      completion <- llmClient.complete(conversation, options)
+      completion <- Judge.complete(llmClient, conversation, options, AnswerRelevancy.QuestionsShape)
       questions  <- parseQuestions(completion.content)
     } yield questions
   }
@@ -164,52 +164,17 @@ Respond with ONLY a JSON array of strings:"""
    * Parse generated questions from LLM response.
    */
   private def parseQuestions(response: String): Result[Seq[String]] =
-    readArray(response)
+    Judge
+      .readArray(response, "questions")
       .flatMap(arr => Try(arr.map(_.str)).toResult)
       .left
       .map(e => EvaluationError.parseError(s"Failed to parse generated questions: ${e.message}"))
 
-  /**
-   * The JSON array in a reply. The text is the model's: a document nested more than 512 levels deep is
-   * refused before it is parsed, since a value that deep overflows the stack of whatever renders it,
-   * an `InvalidData` message included (#1562).
-   */
-  private def readArray(response: String): Result[Seq[ujson.Value]] =
-    Try(extractJsonArray(response)).toResult
-      .flatMap(jsonStr => BoundedJson.read(jsonStr))
-      .flatMap(json => Try(json.arr.toSeq).toResult)
-
-  /**
-   * Extract JSON array from potentially markdown-wrapped response.
-   */
-  private def extractJsonArray(response: String): String = {
-    val trimmed = response.trim
-
-    val withoutCodeBlock = if (trimmed.startsWith("```")) {
-      val lines = trimmed.split("\n")
-      val start = 1
-      val end   = lines.lastIndexWhere(_.trim == "```")
-      if (end > start) {
-        lines.slice(start, end).mkString("\n")
-      } else {
-        trimmed.stripPrefix("```json").stripPrefix("```").stripSuffix("```")
-      }
-    } else {
-      trimmed
-    }
-
-    val startIdx = withoutCodeBlock.indexOf('[')
-    val endIdx   = withoutCodeBlock.lastIndexOf(']')
-
-    if (startIdx >= 0 && endIdx > startIdx) {
-      withoutCodeBlock.substring(startIdx, endIdx + 1)
-    } else {
-      withoutCodeBlock
-    }
-  }
 }
 
 object AnswerRelevancy {
+
+  private[metrics] val QuestionsShape = Judge.strings("questions", "a question the answer addresses")
 
   /**
    * Default number of questions to generate.

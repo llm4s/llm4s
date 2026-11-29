@@ -210,9 +210,9 @@ llm4s.providers.openai-main {
 }
 ```
 
-The file holds the key alone (surrounding whitespace is trimmed). It is read when the section is
-loaded - a missing, unreadable or empty file fails the load with a `ConfigurationError` naming the
-path - and the client checks it again before every request (one `stat`), re-reading it whenever its
+The file holds the key alone (surrounding whitespace and a leading byte-order mark are dropped). It
+is read when the section is loaded - a missing, unreadable, empty or UTF-16 file, or a key with a
+control character other than a tab or a character above U+00FF, fails the load with a `ConfigurationError` naming the path - and the client checks it again before every request (one `stat`), re-reading it whenever its
 modification time, size or identity changes. A key rewritten in place, or swapped in through a
 symbolic link as Kubernetes does, is sent from the next request on, without rebuilding the client or
 restarting the application. The INFO line names the file, never the key.
@@ -228,8 +228,11 @@ it does. A provider that takes no API key (`ollama`, `bedrock`, `vertexai`) refu
 logged once as a WARN naming the path; mount it with mode `0400`.
 
 `apiKeyFile` is accepted wherever `apiKey` is: in an embeddings block (`llm4s.embeddings.<id>`), in
-the reranker's block (`llm4s.rerank.cohere`) and in the vendor's shared credentials
-(`llm4s.credentials.<id>`), which every client of the vendor falls back to. The precedence is the
+the reranker's block (`llm4s.rerank.cohere`), in a speech provider's block (`llm4s.speech.openai`,
+`.elevenlabs`, `.azure`), in `llm4s.jev`, and in the vendor's shared credentials
+(`llm4s.credentials.<id>`), which every client of the vendor falls back to. The image generation and
+vision configs are built in code: their `withApiKeyProvider` takes an `ApiKeyProvider.file` or a
+secret store's provider, and the speech and Jev configs have the same setter. The precedence is the
 same as for `apiKey`: the client's own key or key file, then the shared key or key file, then an
 error naming both. So one mounted file can serve a vendor's chat sections, its embeddings and the
 reranker:
@@ -293,6 +296,10 @@ val rotating: Result[LLMClient] = for {
   client <- LLMConnect.getClient(config)
 } yield client
 ```
+
+Applied this way, the section must still resolve a key of its own when it loads. To take the key
+from the provider alone, with no `apiKey` or vendor variable set, load the section with
+`Llm4sConfig.provider(ProviderName("openai-main"), keys)` instead ([Secrets](../guide/secrets#how-a-provider-is-attached)).
 
 `ApiKeyProvider.file(path)` is the provider `apiKeyFile` sets, and `ApiKeyProvider.static(key)` one
 that never changes. A key created as an `ApiKey` is registered for redaction, so an error that echoes

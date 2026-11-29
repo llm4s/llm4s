@@ -19,6 +19,6 @@ Each page here puts LLM4S into a runtime your application already has.
 - **[Direct Style and Ox](direct-style)** - Plain `Result` code on virtual threads, and `llm4s-ox` for streamed completions as an Ox `Flow`, fan-out, races and retries
 - **[Jupyter Notebooks](notebooks)** - Run LLM4S in Jupyter with the Almond Scala kernel
 
-Elsewhere: Spring Boot, Quarkus, Micronaut and Helidon are under [Java and Kotlin](java-and-kotlin); Spark, Flink and
+Elsewhere: Spring Boot, Quarkus, Micronaut, Helidon and Jakarta EE are under [Java and Kotlin](java-and-kotlin); Spark, Flink and
 Kafka are under [RAG and Data](rag); http4s, ZIO HTTP, Tapir and Play servers are in
 [Serving an Agent over HTTP](http-reference-apps).

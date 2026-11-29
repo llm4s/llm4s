@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Fails when a code snippet of the Micronaut or Helidon guide is not in its sample (#2281).
+# Fails when a code snippet of the Micronaut, Helidon or Jakarta EE guide is not in its sample (#2281).
 #
-# docs/guide/micronaut.md and docs/guide/helidon.md show excerpts of modules/samples/micronaut-java and
-# modules/samples/helidon-java, which CI builds and tests; this keeps them excerpts. A java, yaml or kotlin snippet
+# docs/guide/micronaut.md, docs/guide/helidon.md and docs/guide/jakarta-ee.md show excerpts of
+# modules/samples/micronaut-java, modules/samples/helidon-java and modules/samples/jakarta-ee-java, which CI builds
+# and tests; this keeps them excerpts. A java, yaml, kotlin, xml or properties snippet
 # passes when its lines, each with leading and trailing whitespace removed, appear as consecutive lines (compared the
 # same way) of one file of its sample, so a snippet may be re-indented but not edited. Shell snippets (`bash`) are
 # commands, not sample code, and are not checked. No network and no JDK needed.
@@ -18,9 +19,10 @@ import pathlib, re, sys
 pairs = [
     ("docs/guide/micronaut.md", "modules/samples/micronaut-java"),
     ("docs/guide/helidon.md", "modules/samples/helidon-java"),
+    ("docs/guide/jakarta-ee.md", "modules/samples/jakarta-ee-java"),
 ]
-checked = ("java", "yaml", "kotlin")
-suffixes = (".java", ".yml", ".yaml", ".kts")
+checked = ("java", "yaml", "kotlin", "xml", "properties")
+suffixes = (".java", ".yml", ".yaml", ".kts", ".xml", ".properties")
 
 def contains(haystack, needle):
     n = len(needle)
@@ -31,7 +33,7 @@ for guide_path, sample_path in pairs:
     guide, sample = pathlib.Path(guide_path), pathlib.Path(sample_path)
     files = {}
     for p in sorted(sample.rglob("*")):
-        if p.is_file() and "build" not in p.parts and ".gradle" not in p.parts and p.suffix in suffixes:
+        if p.is_file() and not {"build", ".gradle", "target"} & set(p.parts) and p.suffix in suffixes:
             files[p.as_posix()] = [line.strip() for line in p.read_text(encoding="utf-8").splitlines()]
     count, before = 0, len(bad)
     lines = guide.read_text(encoding="utf-8").splitlines()

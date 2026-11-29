@@ -1,6 +1,6 @@
 package org.llm4s.agent.memory
 
-import org.llm4s.error.{ ConfigurationError, NotFoundError, ProcessingError, ValidationError }
+import org.llm4s.error.{ ConfigurationError, NotFoundError, OptimisticLockFailure, ProcessingError, ValidationError }
 import org.llm4s.types.Result
 import org.llm4s.util.PrivateSqliteFile
 import org.llm4s.vectorstore.SearchScores
@@ -112,9 +112,7 @@ final class SQLiteMemoryStore private (
             val removed = remove.distinct.filterNot(addIds.contains).toVector
             deleteIds(removed.map(_.value))
             writeAll(adds)
-            val evicted = bounds.overflow(entries(bounds))
-            deleteIds(evicted.map(_.value))
-            AppliedWrite(adds.map(_.id), removed, evicted.size)
+            AppliedWrite(adds.map(_.id), removed, evictOverflow(bounds))
           }
         bindAndUpdate(
           "INSERT INTO memory_applied_writes (key, scope, outcome) VALUES (?, ?, ?)",
@@ -194,31 +192,40 @@ final class SQLiteMemoryStore private (
     }
 
   /**
-   * Every stored memory `bounds` counts, as [[MemoryBounds.overflow]] ranks it, without its embedding. A bound with an
-   * owner reads only the owner's rows (#3040), never the whole table.
+   * Evicts what `bounds` does not allow, ranked and deleted inside the database, in the write transaction that holds
+   * SQLite's write lock (#3328): the memories `bounds` counts, ranked as [[MemoryBounds.overflow]] ranks them - lowest
+   * importance (none counts as 0.5), oldest, smallest id - and deleted from the front of that order while the rest
+   * are over either bound. Nothing is read into the JVM; returns how many memories it deleted.
    */
-  private def entries(bounds: MemoryBounds): Vector[MemoryBounds.Entry] = {
-    val owner = bounds.owner.flatMap(o => FilterSupport.jsonPath(o.key).map(_ -> o.value))
-    val sql = "SELECT id, importance, timestamp, content, metadata_json FROM memories" +
-      owner.fold("")(_ => " WHERE json_valid(metadata_json) AND json_extract(metadata_json, ?) = ?")
-    Using.resource(connection.prepareStatement(sql)) { stmt =>
-      owner.foreach { case (path, value) => stmt.setString(1, path); stmt.setString(2, value) }
+  private def evictOverflow(bounds: MemoryBounds): Int = {
+    normaliseMetadata()
+    val (sql, params) = SQLiteMemoryStore.overflowSelect(bounds)
+    Seq(s"DELETE FROM memories_fts WHERE id IN ($sql)", s"DELETE FROM memories WHERE id IN ($sql)")
+      .map(delete => bindAndUpdate(delete, params))
+      .last
+  }
+
+  /**
+   * Rewrites, in this store's encoding, the metadata of every row that is not a JSON object of strings: a row an older
+   * encoder wrote with a raw control character (not valid JSON), or one another writer stored. Each is written as
+   * [[jsonToMetadata]] reads it, so a read returns the same metadata after as before, and eviction's SQL then sizes
+   * and matches it exactly as [[MemoryBounds.sizeOf]] and [[MemoryBounds.counts]] see the decoded metadata (#3328).
+   * Runs in the caller's transaction.
+   */
+  private def normaliseMetadata(): Unit = {
+    val irregular =
+      "SELECT id, metadata_json FROM memories WHERE metadata_json IS NOT NULL AND CASE WHEN NOT json_valid(metadata_json) " +
+        "THEN 1 WHEN json_type(metadata_json) <> 'object' THEN 1 " +
+        "WHEN EXISTS (SELECT 1 FROM json_each(memories.metadata_json) WHERE type <> 'text') THEN 1 ELSE 0 END = 1"
+    val rows = Using.resource(connection.prepareStatement(irregular)) { stmt =>
       Using.resource(stmt.executeQuery()) { rs =>
-        val out = Vector.newBuilder[MemoryBounds.Entry]
-        while (rs.next()) {
-          val importance = rs.getDouble(2)
-          val known      = !rs.wasNull()
-          val metadata   = jsonToMetadata(rs.getString(5))
-          if (bounds.counts(metadata))
-            out += MemoryBounds.Entry(
-              MemoryId(rs.getString(1)),
-              if (known) Some(importance) else None,
-              Instant.ofEpochMilli(rs.getLong(3)),
-              MemoryBounds.sizeOf(rs.getString(4), metadata)
-            )
-        }
+        val out = Vector.newBuilder[(String, String)]
+        while (rs.next()) out += rs.getString(1) -> metadataToJson(jsonToMetadata(rs.getString(2)))
         out.result()
       }
+    }
+    rows.foreach { case (id, json) =>
+      bindAndUpdate("UPDATE memories SET metadata_json = ? WHERE id = ?", Seq(json, id)): Unit
     }
   }
 
@@ -305,16 +312,19 @@ final class SQLiteMemoryStore private (
   }
 
   override def get(id: MemoryId): Result[Option[Memory]] =
-    Try {
-      val sql = "SELECT * FROM memories WHERE id = ?"
-      Using.resource(connection.prepareStatement(sql)) { stmt =>
-        stmt.setString(1, id.value)
-        Using.resource(stmt.executeQuery()) { rs =>
-          if (rs.next()) Some(rowToMemory(rs))
-          else None
-        }
-      }
-    }.toEither.left.map(e => ProcessingError("sqlite-get", s"Failed to get memory: ${e.getMessage}"))
+    Try(readRow(id)).toEither.left.map(e => ProcessingError("sqlite-get", s"Failed to get memory: ${e.getMessage}"))
+
+  /** The memory stored under `id`, read on this store's connection (inside its transaction, if one is open). */
+  private def readRow(id: MemoryId): Option[Memory] =
+    Using.resource(connection.prepareStatement("SELECT * FROM memories WHERE id = ?")) { stmt =>
+      stmt.setString(1, id.value)
+      Using.resource(stmt.executeQuery())(rs => if (rs.next()) Some(rowToMemory(rs)) else None)
+    }
+
+  /** The same stored memory: every field, the embedding compared element by element. */
+  private def sameMemory(a: Memory, b: Memory): Boolean =
+    a.copy(embedding = None) == b.copy(embedding = None) &&
+      a.embedding.map(_.toSeq) == b.embedding.map(_.toSeq)
 
   override def recall(
     filter: MemoryFilter = MemoryFilter.All,
@@ -584,9 +594,21 @@ final class SQLiteMemoryStore private (
       )
       embedded <- embedMissing(Seq(updated))
       result <- Try {
-        inTransaction(writeAll(embedded))
-        this: MemoryStore
-      }.toEither.left.map(e => ProcessingError("sqlite-update", s"Failed to update memory: ${e.getMessage}"))
+        // Written only if the memory is still the one `updateFn` saw, checked under the write lock: an update never
+        // puts back a memory deleted or evicted meanwhile, nor overwrites another writer's change (#3328)
+        inTransaction {
+          readRow(id) match {
+            case None => Left(NotFoundError(s"Memory not found: ${id.value}", id.value))
+            case Some(current) if !sameMemory(current, memory) =>
+              Left(OptimisticLockFailure(s"Concurrent modification detected for memory: ${id.value}", id.value, 0L))
+            case Some(_) =>
+              writeAll(embedded)
+              Right(this: MemoryStore)
+          }
+        }
+      }.toEither.left
+        .map(e => ProcessingError("sqlite-update", s"Failed to update memory: ${e.getMessage}"))
+        .flatten
     } yield result
 
   override def count(filter: MemoryFilter = MemoryFilter.All): Result[Long] =
@@ -853,6 +875,29 @@ final class SQLiteMemoryStore private (
 object SQLiteMemoryStore {
 
   /** sqlite-jdbc's pragma names: the URL parameters it takes out of a file name (#3087). */
+  /**
+   * The ids eviction deletes under `bounds`, as one `SELECT` and its parameters: the memories `bounds` counts (with an
+   * owner, those whose metadata has the owner's key set to its value), ranked lowest importance, then oldest, then by
+   * id (`BINARY`: its UTF-8 bytes), each sized as [[MemoryBounds.sizeOf]] sizes it - the UTF-8 bytes of the content
+   * and of each metadata key and value. A row is evicted while the rows from it onwards are more than `maxMemories`
+   * or more than `maxBytes`, exactly the prefix [[MemoryBounds.overflow]] takes.
+   */
+  private[memory] def overflowSelect(bounds: MemoryBounds): (String, Seq[Any]) = {
+    val metadata = "json_each(CASE WHEN json_valid(m.metadata_json) THEN m.metadata_json ELSE '{}' END)"
+    val owned =
+      bounds.owner.fold("")(_ =>
+        s" WHERE EXISTS (SELECT 1 FROM $metadata WHERE type = 'text' AND key = ? AND value = ?)"
+      )
+    val sql =
+      "SELECT id FROM (SELECT id, size, ROW_NUMBER() OVER w AS rn, SUM(size) OVER w AS cum, COUNT(*) OVER () AS n, " +
+        "SUM(size) OVER () AS total FROM (SELECT m.id AS id, COALESCE(m.importance, 0.5) AS imp, m.timestamp AS ts, " +
+        s"length(CAST(m.content AS BLOB)) + COALESCE((SELECT SUM(length(CAST(key AS BLOB)) + length(CAST(value AS BLOB))) FROM $metadata WHERE type = 'text'), 0) AS size " +
+        s"FROM memories m$owned) WINDOW w AS (ORDER BY imp, ts, id ROWS UNBOUNDED PRECEDING)) " +
+        "WHERE n - rn + 1 > ? OR total - (cum - size) > ?"
+    val ownerParams: Seq[Any] = bounds.owner.toSeq.flatMap(o => Seq(o.key, o.value))
+    (sql, ownerParams ++ Seq(bounds.maxMemories.toLong, bounds.maxBytes))
+  }
+
   private[memory] val JdbcPragmas: Set[String] =
     org.sqlite.SQLiteConfig.Pragma.values.iterator.map(_.pragmaName).toSet
 

@@ -124,6 +124,9 @@ Many tenants share one table: a store belongs to the `tenant` it is built with (
 `fromDataSource(..., tenant = Some("alice"))`), and every statement it runs - `recall`, `search`, `count`, `delete`,
 `deleteMatching`, `clear()`, bounds eviction and applied writes - touches only that tenant's rows. `None` is the rows
 of no tenant, among them every row written before the store had tenants; a tenant is never the empty string.
+Bounds eviction ranks and deletes inside the database, in the applied write's transaction (#3328). It deletes a ranked
+row only if it is still the version it ranked, so a memory another writer changed meanwhile - with `store` or `update`,
+which do not wait for the tenant's lock - is not evicted on its old ranking; eviction ranks again, seeing the change.
 Two stores over one table and tenant report the same `storageIdentity`, so `SemanticMemoryMiddleware` refuses a
 resolver that gives two tenants the same rows. The identity names the cluster by its `system_identifier`
 (`pg_control_system()`), not by the address a connection used, then the database, the schema-qualified table and the
@@ -137,11 +140,13 @@ cluster; grant it to the store's role with `GRANT EXECUTE ON FUNCTION pg_control
 
 Table names are validated eagerly using the following pattern:
 ```
-^[a-zA-Z_][a-zA-Z0-9_]{0,54}$
+^[a-zA-Z_][a-zA-Z0-9_]{0,62}$
 ```
 
-At most 55 characters, so the names derived from it (`<table>_applied`, `<table>_fences` and the
-`idx_<table>_...` indexes) stay distinct within PostgreSQL's 63-byte identifier limit.
+At most 63 characters, PostgreSQL's identifier limit. The names derived from it (`<table>_applied`, `<table>_fences`
+and the `idx_<table>_...` indexes) are kept as they are when they fit in 63 bytes; a longer one keeps its prefix and
+suffix, shortens the table name and adds 8 hex characters of a hash of it, so every derived name stays distinct. An
+index an older release created under a name PostgreSQL truncated is renamed to its fitted name when the store opens.
 
 
 This prevents SQL injection via identifier interpolation and ensures failures occur during configuration rather than at query time.

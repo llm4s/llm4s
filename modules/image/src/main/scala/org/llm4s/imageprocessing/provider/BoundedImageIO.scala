@@ -3,10 +3,11 @@ package org.llm4s.imageprocessing.provider
 import org.llm4s.error.{ InvalidInputError, LLMError, ProcessingError }
 
 import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.nio.file.{ Files, Path, Paths }
 import javax.imageio.{ ImageIO, ImageReader }
 import javax.imageio.stream.ImageInputStream
-import scala.util.{ Failure, Try }
+import scala.util.{ Failure, Try, Using }
 import scala.util.control.Exception.catching
 
 /**
@@ -22,11 +23,15 @@ private[imageprocessing] object BoundedImageIO {
   /** What the header says about an image, read without decoding its pixels. */
   final case class Header(width: Int, height: Int, hasAlpha: Boolean, numComponents: Int)
 
-  /** The header of the image at `imagePath`, refusing a file over `maxBytes`. Nothing is decoded. */
+  /**
+   * The header of the image at `imagePath`, refusing a file over `maxBytes`. Nothing is decoded. The width and
+   * height are the image's as shown: a JPEG whose EXIF orientation turns it a quarter has them swapped.
+   */
   def header(imagePath: String, operation: String, maxBytes: Long): Either[LLMError, Header] =
     withReader(imagePath, operation, maxBytes) { reader =>
-      val width  = reader.getWidth(0)
-      val height = reader.getHeight(0)
+      val turned = ExifOrientation.swapsSides(orientation(reader, imagePath))
+      val width  = if (turned) reader.getHeight(0) else reader.getWidth(0)
+      val height = if (turned) reader.getWidth(0) else reader.getHeight(0)
       val colour = Option(reader.getRawImageType(0))
         .orElse {
           val types = reader.getImageTypes(0)
@@ -36,13 +41,51 @@ private[imageprocessing] object BoundedImageIO {
       Right(Header(width, height, colour.exists(_.hasAlpha), colour.map(_.getNumComponents).getOrElse(3)))
     }
 
-  /** Decodes the image at `imagePath`, refusing a file over `maxBytes` or an image over `maxPixels`. */
+  /**
+   * Decodes the image at `imagePath`, refusing a file over `maxBytes` or an image over `maxPixels`. A JPEG is
+   * turned upright for its EXIF orientation, as a viewer shows it.
+   */
   def read(imagePath: String, operation: String, maxBytes: Long, maxPixels: Long): Either[LLMError, BufferedImage] =
     withReader(imagePath, operation, maxBytes) { reader =>
       checkPixels(operation, reader.getWidth(0), reader.getHeight(0), maxPixels).flatMap { _ =>
-        guarded(operation)(reader.read(0))
+        guarded(operation)(reader.read(0)).flatMap { decoded =>
+          guarded(operation) {
+            ExifOrientation.upright(decoded, orientation(reader, imagePath)) { (w, h, imageType) =>
+              allocate(operation, w, h, imageType, maxPixels)
+            }
+          }.flatten
+        }
       }
     }
+
+  /**
+   * `image` encoded by the `ImageIO` writer named `formatName`. No writer for the format, or a writer that refuses
+   * the image (JDK 21's JPEG and BMP writers refuse one with an alpha channel), is a `Left`, never empty bytes.
+   */
+  def encode(image: BufferedImage, formatName: String, operation: String): Either[LLMError, Array[Byte]] =
+    guarded(operation) {
+      val out     = new ByteArrayOutputStream()
+      val written = ImageIO.write(image, formatName, out)
+      (written, out.toByteArray)
+    }.flatMap {
+      case (true, bytes) if bytes.nonEmpty => Right(bytes)
+      case _ =>
+        Left(
+          ProcessingError(
+            operation,
+            s"no ImageIO writer for $formatName accepts this image (${image.getWidth}x${image.getHeight}, " +
+              s"alpha=${image.getColorModel.hasAlpha})"
+          )
+        )
+    }
+
+  /** The EXIF orientation of the JPEG `reader` reads; 1 for any other format, or when the file cannot be read. */
+  private def orientation(reader: ImageReader, imagePath: String): Int =
+    if (!Try(reader.getFormatName).toOption.exists(_.equalsIgnoreCase("jpeg"))) 1
+    else
+      Using(Files.newInputStream(Paths.get(imagePath)))(_.readNBytes(ExifOrientation.ScanBytes)).toOption
+        .map(ExifOrientation.read)
+        .getOrElse(1)
 
   /** Reads at most `maxBytes` of the file at `imagePath`, refusing a larger one. */
   def readBytes(imagePath: String, maxBytes: Long): Try[Array[Byte]] =

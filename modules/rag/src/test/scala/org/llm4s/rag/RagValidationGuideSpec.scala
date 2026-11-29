@@ -47,12 +47,11 @@ class RagValidationGuideSpec extends AnyWordSpec with Matchers with EitherValues
   }
 
   "WeightedScore fusion" should {
-    "give a channel's best hit 1.0 and its weakest genuine hit 0.1, not 0.0" in {
+    "keep vector scores on their shared (1 + cos) / 2 scale (#3006)" in {
       val scores = snippetWeakestHit().value.toMap
-      scores("strong") shouldBe 1.0 +- 1e-9
-      // 0.1 is the floor (`ScoreNormalisationSpec` pins the constant); a chunk the channel missed would score 0.0.
-      scores("weak") shouldBe 0.1 +- 1e-9
-      scores("weak") should be > 0.0
+      scores("strong") shouldBe 1.0 +- 1e-6
+      // cosine 0.6; a chunk the channel missed would score 0.0
+      scores("weak") shouldBe 0.8 +- 1e-6
     }
 
     "return the best hit first" in {

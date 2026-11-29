@@ -417,6 +417,7 @@ llm4s {
       model    = "claude-opus-4-6"
       # apiKey = ${?ANTHROPIC_TEAM_API_KEY}   # optional; default: ANTHROPIC_API_KEY
       # baseUrl = "https://my-proxy.example.com"  # optional; default https://api.anthropic.com
+      # headers { "X-Gateway-Route" = "eu-1" }    # optional; sent on every request (not x-api-key or Authorization)
     }
   }
 }
@@ -629,6 +630,7 @@ llm4s {
 | `project` | yes | The GCP project ID that owns your Vertex AI resources |
 | `location` | no | The GCP region; requests go to `https://<location>-aiplatform.googleapis.com/v1`, or `https://aiplatform.googleapis.com/v1` for `global`. Default `us-central1` |
 | `apiKey` | no | A path to a service-account credential file - not an API key |
+| `baseUrl` | no | Replaces the regional endpoint, for a Private Service Connect endpoint, a proxy or a test server: everything before `/projects/...`, such as `https://vertex.example.internal/v1`. It receives the OAuth2 token, so it must be `https` (plain `http` only to a loopback host) |
 
 Because Vertex AI has no API key, it has no shared `llm4s.credentials` key: nothing is bound for
 it, and `GOOGLE_API_KEY` / `GEMINI_API_KEY` apply to the Gemini API provider only.
@@ -890,17 +892,26 @@ Behaviour to know about:
 - **Streaming and tools.** `complete` uses Converse and `streamComplete` ConverseStream, both with tool calling.
   `onChunk` runs on the calling thread, in order; interrupting that thread cancels the request and returns
   `Left(CancelledError)`.
-- **Structured output is not enforced.** The client does not read `CompletionOptions.responseFormat`, so the model
-  sees only your conversation: put the format in the prompt ([Structured Output](structured-output#8-what-each-provider-does-with-the-schema)).
-- **Reasoning.** `CompletionOptions`' reasoning and thinking settings are not sent, and the completion reports
-  them as dropped ([Cost Controls](cost-controls)). Reasoning blocks a model returns are kept, and signed and
+- **Structured output is not enforced.** `CompletionOptions.responseFormat` goes as an instruction at the end of
+  the system prompt, reported `Adjusted` on `Completion.adjustments`
+  ([Structured Output](structured-output#8-what-each-provider-does-with-the-schema)).
+- **Sampling on Claude.** A `topP` set beside a `temperature` is not sent to a Claude model, which refuses the
+  pair, and is reported `Dropped`, as `llm4s-anthropic` does.
+- **Tool history without tools.** A call that sends no tools over a conversation with tool calls (a summary, a
+  judge) sends those calls and their results as text: Converse refuses tool blocks without a `toolConfig`.
+- **Reasoning.** On a Claude model that thinks (Claude 3.7 Sonnet and later), `thinking` and `reasoning` are sent
+  in `additionalModelRequestFields` by `llm4s-anthropic`'s rules: a budget fitted below `maxTokens` (set for you
+  when you set none), or adaptive thinking with `output_config.effort` on the models that take only that, and no
+  `temperature` or `topP` in a request that thinks. On any other model they are not sent and are reported
+  dropped ([Cost Controls](cost-controls)). Reasoning blocks a model returns are kept, and signed and
   redacted ones go back unchanged on the next turn ([Thinking in conversation history](#thinking-in-conversation-history)).
 - **Prompt caching and service tiers** are sent, as `cachePoint` blocks and `serviceTier`
   ([Cost Controls](cost-controls)).
 - **Images and documents** go inline or as an `s3://` URL ([Multimodal content](multimodal)).
-- **Errors.** `ThrottlingException` and `ServiceQuotaExceededException` become `RateLimitError`,
+- **Errors.** `ThrottlingException` becomes a `RateLimitError`, `ServiceQuotaExceededException` a `ServiceError`
+  that is not retried, `ResourceNotFoundException` and an invalid model id a `ModelNotFoundError`,
   `ValidationException` a `ValidationError`, `AccessDeniedException` (and any 401 or 403) an
-  `AuthenticationError`, a timeout a `TimeoutError`.
+  `AuthenticationError`, a timeout (`ModelTimeoutException` included) a `TimeoutError`. Each carries the request id.
 - **Tests.** `sbt bedrock/test` runs the unit tests with no AWS account. The `@Cloud` suite `BedrockSmokeSpec`
   runs the client against the service and needs AWS credentials.
 
@@ -1108,9 +1119,15 @@ as an `Adjusted` adjustment naming the model. `Thinking.Off` wins over a `reason
 and `XHigh` have no Z.ai level of their own and are reported as adjusted. GLM-5.3 accepts only `low`, `high` and `max`. GLM-5.2
 accepts `none`, `low`, `medium`, `high` and `max`, but Z.ai currently runs `low` and `medium` as
 `high` on it; llm4s still sends the level requested. The GLM-4.x and earlier GLM-5 models document
-no `reasoning_effort`. With `reasoning` unset, neither field is sent. A GLM thinking
+no `reasoning_effort`, so a level set for one is reported `Dropped`. With `reasoning` unset, neither field is sent. A GLM thinking
 model's `reasoning_content` on Z.ai, and a model's `reasoning` and `reasoning_details` on OpenRouter,
 are returned on the message and sent back (see [Thinking in conversation history](#thinking-in-conversation-history)).
+
+Z.ai documents only `text` and `json_object` for `response_format`, and its models answer a `json_schema`
+request in prose. So `ResponseFormat.JsonSchema` goes to Z.ai as `json_object`, with the schema added to the
+system message (a new first message if the conversation has none), the route Z.ai's structured-output guide
+documents. The completion reports it as an `Adjusted` adjustment: the schema is an instruction to the model,
+and nothing on Z.ai's side enforces it.
 
 ---
 
@@ -1135,11 +1152,11 @@ Each named section is one endpoint, so several can sit side by side. The
 |-----|----------|---------|
 | `baseUrl` | yes | Requests go to `<baseUrl>/chat/completions`, and model listing to `<baseUrl>/models`. A trailing `/` is dropped |
 | `model` | yes | Sent as-is in every request |
-| `apiKey` | no | Sent as `Authorization: Bearer <key>`; with none, no `Authorization` header is sent |
+| `apiKey` | no | Sent as `Authorization: Bearer <key>`; with none, no `Authorization` header is sent. A key to a plain-`http` `baseUrl` that is not loopback is sent, with a warning logged |
 | `contextWindow` | no | The model's context window; overrides the model registry. With none, the registry's window for `model` when it has one of at least 8192 (see [where the context window comes from](#where-the-context-window-comes-from)), else 8192, which is deliberately small |
 | `reserveCompletion` | no | Tokens held back for the reply. Default 2048, or a quarter of a smaller window |
 | `registryProvider` | no | The [model registry](../reference/model-metadata) provider whose entry for `model` gives the context window when `contextWindow` is not set: `groq`, `together_ai`, `fireworks_ai`, `xai`, `perplexity`, ... Inferred from the `baseUrl` host for those five hosted APIs; naming one here switches the inference off |
-| `headers` | no | Extra headers sent on every request; values are redacted when the config is printed |
+| `headers` | no | Extra headers sent on every request; values are redacted when the config is printed. An `Authorization` header (any case) together with an `apiKey` fails the config |
 | `streamUsage` | no | Whether a streaming request asks for token usage with `stream_options.include_usage`. Default `true`; set `false` for an endpoint that rejects the field (see [streamed token usage](#what-the-generic-path-does-and-does-not-do)) |
 
 `baseUrl` is everything before `/chat/completions` in the vendor's endpoint URL. For most vendors

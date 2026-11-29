@@ -15,7 +15,12 @@ class GeminiThinkingSpec extends AnyFlatSpec with Matchers {
   private def caps(model: String): Option[ModelCapabilities] =
     registry.lookup(ModelName(model)).toOption.map(_.capabilities)
 
-  private def plan(model: String, options: CompletionOptions): Plan = GeminiThinking.plan(model, options, caps(model))
+  // the mapping under test; `includeThoughts` (#3134) is checked on its own below
+  private def plan(model: String, options: CompletionOptions): Plan = {
+    val planned = GeminiThinking.plan(model, options, caps(model))
+    val config  = planned.thinkingConfig.map(c => ujson.Obj.from(c.value.filterNot(_._1 == "includeThoughts")))
+    planned.copy(thinkingConfig = config.filter(_.value.nonEmpty))
+  }
 
   private def budget(tokens: Int) = Some(ujson.Obj("thinkingBudget" -> tokens))
   private def level(name: String) = Some(ujson.Obj("thinkingLevel" -> name))
@@ -182,5 +187,18 @@ class GeminiThinkingSpec extends AnyFlatSpec with Matchers {
   "Every model" should "be sent nothing when neither is set" in {
     for (model <- List("gemini-2.5-pro", "gemini-3-pro-preview", "gemini-2.0-flash"))
       withClue(model)(plan(model, CompletionOptions()) shouldBe Plan(None, Nil))
+  }
+
+  "GeminiThinking.plan" should "ask for thought summaries when the request thinks, and not when it turns thinking off (#3134)" in {
+    def includes(model: String, options: CompletionOptions): Boolean =
+      GeminiThinking
+        .plan(model, options, caps(model))
+        .thinkingConfig
+        .exists(_.value.get("includeThoughts").contains(ujson.True))
+    includes("gemini-2.5-flash", budgeted(2048)) shouldBe true
+    includes("gemini-3-pro-preview", CompletionOptions().withReasoning(ReasoningEffort.High)) shouldBe true
+    includes("gemini-3-pro-preview", adaptive) shouldBe true
+    includes("gemini-2.5-flash", off) shouldBe false
+    includes("gemini-2.5-flash", CompletionOptions()) shouldBe false
   }
 }

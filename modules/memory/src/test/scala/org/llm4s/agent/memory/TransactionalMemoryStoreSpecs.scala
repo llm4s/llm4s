@@ -3,22 +3,7 @@ package org.llm4s.agent.memory
 import org.scalatest.EitherValues
 import org.scalatest.matchers.should.Matchers
 
-// `TransactionalMemoryStoreContract` over this module's stores. The contract has a file of its own because `modules/it`
-// compiles that one file into its own tests for `PostgresMemoryStore` (#3217).
-
-/** The contract over [[InMemoryStore]]. */
-class InMemoryTransactionalMemoryStoreSpec extends TransactionalMemoryStoreContract {
-  protected def storeName: String                    = "InMemoryStore"
-  protected def newStore(): TransactionalMemoryStore = InMemoryStore.empty
-
-  "An InMemoryStore" should "leave the store it was applied to unchanged" in {
-    val s0      = InMemoryStore.empty
-    val (s1, _) = s0.applyAtomically(AppliedWriteKey("s", "k"), 1, Seq(Memory.userFact("x")), Nil, MemoryBounds()).value
-    s0.size shouldBe 0
-    s0.appliedWriteCount.value shouldBe 0
-    s1.appliedWriteCount.value shouldBe 1
-  }
-}
+// `TransactionalMemoryStoreContract` runs over this module's stores in `llm4s-memory-testkit`'s tests (#3329).
 
 /** The applied-write vocabulary on its own. */
 class AppliedWriteSpec extends org.scalatest.flatspec.AnyFlatSpec with Matchers with EitherValues {
@@ -43,26 +28,18 @@ class AppliedWriteSpec extends org.scalatest.flatspec.AnyFlatSpec with Matchers 
   }
 }
 
-/** The contract over [[SQLiteMemoryStore]], one in-memory database per case. */
-class SqliteTransactionalMemoryStoreSpec extends TransactionalMemoryStoreContract {
-  protected def storeName: String = "SQLiteMemoryStore"
-  protected def newStore(): TransactionalMemoryStore =
-    SQLiteMemoryStore.inMemory().fold(e => fail(e.message), identity)
-
-  override protected def withStore[A](body: TransactionalMemoryStore => A): A = {
-    val store = SQLiteMemoryStore.inMemory().fold(e => fail(e.message), identity)
-    TransactionalMemoryStoreContract.after(store.close())(body(store))
-  }
+/** What only a SQLite file keeps: applied writes across a reopen, and an older file's upgrade. */
+class SqliteTransactionalFileSpec extends org.scalatest.flatspec.AnyFlatSpec with Matchers with EitherValues {
 
   "A SQLiteMemoryStore file" should "keep its applied writes and tokens across a reopen" in {
     val file = java.nio.file.Files.createTempFile("llm4s-applied", ".db")
-    TransactionalMemoryStoreContract.after(java.nio.file.Files.deleteIfExists(file): Unit) {
+    TestCleanup.after(java.nio.file.Files.deleteIfExists(file): Unit) {
       val first = SQLiteMemoryStore(file.toString).value
       val k     = AppliedWriteKey("s", "k")
       val out   = first.applyAtomically(k, 5, Seq(Memory.userFact("x")), Nil, MemoryBounds()).value._2
       first.close()
       val second = SQLiteMemoryStore(file.toString).value
-      TransactionalMemoryStoreContract.after(second.close()) {
+      TestCleanup.after(second.close()) {
         second.appliedWrite(k, 5).value._2 shouldBe Some(out)
         second.forgetApplied(k, 4).isLeft shouldBe true
       }
@@ -71,9 +48,9 @@ class SqliteTransactionalMemoryStoreSpec extends TransactionalMemoryStoreContrac
 
   it should "open a version-1 file, without the applied-write tables, and gain them" in {
     val file = java.nio.file.Files.createTempFile("llm4s-v1", ".db")
-    TransactionalMemoryStoreContract.after(java.nio.file.Files.deleteIfExists(file): Unit) {
+    TestCleanup.after(java.nio.file.Files.deleteIfExists(file): Unit) {
       val conn = java.sql.DriverManager.getConnection(s"jdbc:sqlite:${file.toString}")
-      TransactionalMemoryStoreContract.after(conn.close()) {
+      TestCleanup.after(conn.close()) {
         val st = conn.createStatement()
         st.executeUpdate(
           "CREATE TABLE memories (id TEXT PRIMARY KEY, content TEXT NOT NULL, memory_type TEXT NOT NULL, " +
@@ -89,7 +66,7 @@ class SqliteTransactionalMemoryStoreSpec extends TransactionalMemoryStoreContrac
         st.close()
       }
       val store = SQLiteMemoryStore(file.toString).value
-      TransactionalMemoryStoreContract.after(store.close()) {
+      TestCleanup.after(store.close()) {
         store.get(MemoryId("old")).value.map(_.content) shouldBe Some("kept")
         store
           .applyAtomically(AppliedWriteKey("s", "k"), 1, Seq(Memory.userFact("x")), Nil, MemoryBounds())
@@ -100,14 +77,14 @@ class SqliteTransactionalMemoryStoreSpec extends TransactionalMemoryStoreContrac
   }
 }
 
-/** The contract over [[VectorMemoryStore]], transactional since it is a `SQLiteMemoryStore` (#3039). */
-class VectorTransactionalMemoryStoreSpec extends TransactionalMemoryStoreContract {
-  protected def storeName: String = "VectorMemoryStore"
-  protected def newStore(): TransactionalMemoryStore =
-    VectorMemoryStore.inMemory(MockEmbeddingService(8)).fold(e => fail(e.message), identity)
+/** What only `InMemoryStore`, a value, promises. */
+class InMemoryAppliedWriteSpec extends org.scalatest.flatspec.AnyFlatSpec with Matchers with EitherValues {
 
-  override protected def withStore[A](body: TransactionalMemoryStore => A): A = {
-    val store = VectorMemoryStore.inMemory(MockEmbeddingService(8)).fold(e => fail(e.message), identity)
-    TransactionalMemoryStoreContract.after(store.close())(body(store))
+  "An InMemoryStore" should "leave the store it was applied to unchanged" in {
+    val s0      = InMemoryStore.empty
+    val (s1, _) = s0.applyAtomically(AppliedWriteKey("s", "k"), 1, Seq(Memory.userFact("x")), Nil, MemoryBounds()).value
+    s0.size shouldBe 0
+    s0.appliedWriteCount.value shouldBe 0
+    s1.appliedWriteCount.value shouldBe 1
   }
 }

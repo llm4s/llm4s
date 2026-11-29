@@ -38,6 +38,8 @@ class GroundTruthGenerator(
   options: GeneratorOptions = GeneratorOptions()
 ) {
 
+  private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
+
   /**
    * Generate a test dataset from documents.
    *
@@ -55,12 +57,15 @@ class GroundTruthGenerator(
       return Left(EvaluationError("No documents provided"))
     }
 
-    val allSamples = documents.flatMap { case (docId, content) =>
-      generateFromDocument(docId, content, questionsPerDoc) match {
-        case Right(samples) => samples
-        case Left(_)        => Seq.empty // Skip failed documents
+    // a document whose generation failed is logged and counted (#3020)
+    val generated = documents.map { case (docId, content) =>
+      generateFromDocument(docId, content, questionsPerDoc).left.map { e =>
+        logger.warn(s"GroundTruthGenerator: document $docId failed: ${e.message}")
+        e
       }
     }
+    val allSamples = generated.collect { case Right(samples) => samples }.flatten
+    val failedDocs = generated.count(_.isLeft)
 
     if (allSamples.isEmpty) {
       Left(EvaluationError("Failed to generate any samples"))
@@ -73,6 +78,7 @@ class GroundTruthGenerator(
             "generated"       -> "true",
             "generator"       -> "GroundTruthGenerator",
             "documentCount"   -> documents.size.toString,
+            "failedDocuments" -> failedDocs.toString,
             "questionsPerDoc" -> questionsPerDoc.toString
           )
         )
@@ -134,17 +140,22 @@ class GroundTruthGenerator(
     for {
       completion <- llmClient.complete(conversation, completionOptions)
       qaPairs    <- parseQAPairs(completion.content)
-    } yield qaPairs.map { case (question, answer) =>
-      EvalSample(
-        question = question,
-        answer = answer,
-        contexts = Seq(content),
-        groundTruth = Some(answer),
-        metadata = Map(
-          "sourceDocId" -> docId,
-          "generated"   -> "true"
+    } yield qaPairs.flatMap { case (question, answer) =>
+      // a blank question or answer is skipped, not thrown (#3017)
+      EvalSample
+        .of(
+          question = question,
+          answer = answer,
+          contexts = Seq(content),
+          groundTruth = Some(answer),
+          metadata = Map(
+            "sourceDocId" -> docId,
+            "generated"   -> "true"
+          )
         )
-      )
+        .left
+        .map(e => logger.warn(s"GroundTruthGenerator: document $docId: skipped a pair: ${e.message}"))
+        .toOption
     }
   }
 
@@ -163,15 +174,17 @@ class GroundTruthGenerator(
       return Left(EvaluationError("Need at least 2 documents for multi-hop questions"))
     }
 
-    // Take pairs of documents
-    val docPairs = documents.sliding(2).take(count).toSeq
+    // Neighbouring pairs first, then the others: sliding(2) alone gave at most documents.size - 1 (#3020)
+    val n         = documents.size
+    val neighbour = (0 until n - 1).map(i => (i, i + 1))
+    val others    = (0 until n).iterator.flatMap(i => (i + 2 until n).iterator.map(j => (i, j)))
+    val docPairs  = (neighbour.iterator ++ others).take(count).toSeq
 
-    val samples = docPairs.flatMap { pair =>
-      if (pair.size >= 2) {
-        generateMultiHopFromPair(pair(0), pair(1))
-      } else {
-        None
-      }
+    val samples = docPairs.flatMap { case (i, j) =>
+      val sample = generateMultiHopFromPair(documents(i), documents(j))
+      if (sample.isEmpty)
+        logger.warn(s"GroundTruthGenerator: no multi-hop question from ${documents(i)._1} and ${documents(j)._1}")
+      sample
     }
 
     Right(samples)
@@ -217,19 +230,21 @@ class GroundTruthGenerator(
     )
 
     llmClient.complete(conversation, completionOptions).toOption.flatMap { completion =>
-      parseSingleQA(completion.content).map { case (question, answer) =>
-        EvalSample(
-          question = question,
-          answer = answer,
-          contexts = Seq(doc1._2, doc2._2),
-          groundTruth = Some(answer),
-          metadata = Map(
-            "multiHop"   -> "true",
-            "sourceDoc1" -> doc1._1,
-            "sourceDoc2" -> doc2._1,
-            "generated"  -> "true"
+      parseSingleQA(completion.content).flatMap { case (question, answer) =>
+        EvalSample
+          .of(
+            question = question,
+            answer = answer,
+            contexts = Seq(doc1._2, doc2._2),
+            groundTruth = Some(answer),
+            metadata = Map(
+              "multiHop"   -> "true",
+              "sourceDoc1" -> doc1._1,
+              "sourceDoc2" -> doc2._1,
+              "generated"  -> "true"
+            )
           )
-        )
+          .toOption
       }
     }
   }

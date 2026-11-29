@@ -36,7 +36,8 @@ class OpenSearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Eithe
     respond: PartialFunction[(String, String), Result[HttpResponse]],
     cfg: OpenSearchConfig = config
   ): (OpenSearchVectorStore, FakeElasticsearch) = {
-    val fake = new FakeElasticsearch(respond)
+    // a filtered read first checks the index's layout (#3167): an index the test does not describe exists, current
+    val fake = new FakeElasticsearch(respond.orElse { case ("GET", IndexUrl) => ok("{}") })
     (OpenSearchVectorStore(cfg, fake).value, fake)
   }
 
@@ -83,7 +84,8 @@ class OpenSearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Eithe
     )
     mapping("properties")("id")("type").str shouldBe "keyword"
     mapping("properties")("content")("type").str shouldBe "text"
-    mapping("dynamic_templates")(0)("llm4s_metadata_keywords")("mapping")("type").str shouldBe "keyword"
+    mapping("properties")("metadata") shouldBe ujson.Obj("type" -> "object", "enabled" -> false)
+    mapping("properties")("metadata_entries")("type").str shouldBe "keyword"
 
     val bulk = fake.sent("POST", BulkUrl).head
     bulk.headers("Content-Type") shouldBe "application/x-ndjson"
@@ -174,7 +176,7 @@ class OpenSearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Eithe
 
     os.search(Array(1f, 0f), topK = 3) shouldBe Right(Seq.empty)
 
-    fake.requests.head.json shouldBe ujson.Obj(
+    fake.requests.filter(_.method == "POST").head.json shouldBe ujson.Obj(
       "size"  -> 3,
       "query" -> ujson.Obj("knn" -> ujson.Obj("embedding" -> ujson.Obj("vector" -> ujson.Arr(1.0, 0.0), "k" -> 3)))
     )
@@ -183,31 +185,35 @@ class OpenSearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Eithe
   it should "put every kind of metadata filter inside the knn query on Lucene and Faiss (efficient filtering)" in {
     import MetadataFilter.*
     val filters: Seq[(MetadataFilter, ujson.Value)] = Seq(
-      All                     -> ujson.Obj("match_all" -> ujson.Obj()),
-      Equals("lang", "en")    -> ujson.Obj("term" -> ujson.Obj("metadata.lang" -> "en")),
-      Contains("path", "a*b") -> ujson.Obj("wildcard" -> ujson.Obj("metadata.path" -> ujson.Obj("value" -> "*a\\*b*"))),
-      HasKey("draft")         -> ujson.Obj("exists" -> ujson.Obj("field" -> "metadata.draft")),
-      In("lang", Set("fr", "de")) -> ujson.Obj("terms" -> ujson.Obj("metadata.lang" -> ujson.Arr("de", "fr"))),
-      In("lang", Set.empty)       -> ujson.Obj("match_none" -> ujson.Obj()),
+      All                  -> ujson.Obj("match_all" -> ujson.Obj()),
+      Equals("lang", "en") -> ujson.Obj("term" -> ujson.Obj("metadata_entries" -> "4:langen")),
+      Contains("path", "a*b") -> ujson.Obj(
+        "wildcard" -> ujson.Obj("metadata_entries" -> ujson.Obj("value" -> "4:path*a\\*b*"))
+      ),
+      HasKey("draft") -> ujson.Obj("term" -> ujson.Obj("metadata_keys" -> "draft")),
+      In("lang", Set("fr", "de")) -> ujson.Obj(
+        "terms" -> ujson.Obj("metadata_entries" -> ujson.Arr("4:langde", "4:langfr"))
+      ),
+      In("lang", Set.empty) -> ujson.Obj("match_none" -> ujson.Obj()),
       Equals("a", "1").and(HasKey("b")) -> ujson.Obj(
         "bool" -> ujson.Obj(
           "filter" -> ujson.Arr(
-            ujson.Obj("term"   -> ujson.Obj("metadata.a" -> "1")),
-            ujson.Obj("exists" -> ujson.Obj("field" -> "metadata.b"))
+            ujson.Obj("term" -> ujson.Obj("metadata_entries" -> "1:a1")),
+            ujson.Obj("term" -> ujson.Obj("metadata_keys" -> "b"))
           )
         )
       ),
       Equals("a", "1").or(Equals("a", "2")) -> ujson.Obj(
         "bool" -> ujson.Obj(
           "should" -> ujson.Arr(
-            ujson.Obj("term" -> ujson.Obj("metadata.a" -> "1")),
-            ujson.Obj("term" -> ujson.Obj("metadata.a" -> "2"))
+            ujson.Obj("term" -> ujson.Obj("metadata_entries" -> "1:a1")),
+            ujson.Obj("term" -> ujson.Obj("metadata_entries" -> "1:a2"))
           ),
           "minimum_should_match" -> 1
         )
       ),
       !HasKey("draft") -> ujson.Obj(
-        "bool" -> ujson.Obj("must_not" -> ujson.Arr(ujson.Obj("exists" -> ujson.Obj("field" -> "metadata.draft"))))
+        "bool" -> ujson.Obj("must_not" -> ujson.Arr(ujson.Obj("term" -> ujson.Obj("metadata_keys" -> "draft"))))
       )
     )
 
@@ -218,7 +224,7 @@ class OpenSearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Eithe
       val (os, fake) = searchStore(config.withEngine(engine))
       os.search(Array(1f), topK = 5, filter = Some(filter)) shouldBe Right(Seq.empty)
 
-      val body = fake.requests.head.json
+      val body = fake.requests.filter(_.method == "POST").head.json
       body("size").num shouldBe 5
       val knn = body("query")("knn")("embedding")
       knn("k").num shouldBe 5
@@ -231,14 +237,14 @@ class OpenSearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Eithe
 
     os.search(Array(1f), topK = 5, filter = Some(MetadataFilter.Equals("lang", "en"))) shouldBe Right(Seq.empty)
 
-    val body = fake.requests.head.json
+    val body = fake.requests.filter(_.method == "POST").head.json
     body("size").num shouldBe 5
     body("query") shouldBe ujson.Obj(
       "bool" -> ujson.Obj(
         "must" -> ujson.Arr(
           ujson.Obj("knn" -> ujson.Obj("embedding" -> ujson.Obj("vector" -> ujson.Arr(1.0), "k" -> 100)))
         ),
-        "filter" -> ujson.Arr(ujson.Obj("term" -> ujson.Obj("metadata.lang" -> "en")))
+        "filter" -> ujson.Arr(ujson.Obj("term" -> ujson.Obj("metadata_entries" -> "4:langen")))
       )
     )
   }
@@ -248,7 +254,7 @@ class OpenSearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Eithe
 
     os.search(Array(1f), topK = 7)
 
-    fake.requests.head.json("query")("knn")("embedding")("k").num shouldBe 7
+    fake.requests.filter(_.method == "POST").head.json("query")("knn")("embedding")("k").num shouldBe 7
   }
 
   it should "use the configured k, but never less than topK nor more than 10,000" in {
@@ -259,7 +265,11 @@ class OpenSearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Eithe
 
     val (nmslib, nmslibFake) = searchStore(config.withEngine(OpenSearchEngine.Nmslib))
     nmslib.search(Array(1f), topK = 5000, filter = Some(MetadataFilter.HasKey("x")))
-    nmslibFake.requests.head.json("query")("bool")("must")(0)("knn")("embedding")("k").num shouldBe 10000
+    nmslibFake.requests
+      .filter(_.method == "POST")
+      .head
+      .json("query")("bool")("must")(0)("knn")("embedding")("k")
+      .num shouldBe 10000
   }
 
   it should "return nothing for a topK below 1 without a request, and refuse one above 10,000" in {
@@ -364,7 +374,7 @@ class OpenSearchVectorStoreHttpSpec extends AnyFlatSpec with Matchers with Eithe
     os.clear() shouldBe Right(())
 
     fake.sent("POST", s"$IndexUrl/_count").head.json shouldBe
-      ujson.Obj("query" -> ujson.Obj("term" -> ujson.Obj("metadata.lang" -> "en")))
+      ujson.Obj("query" -> ujson.Obj("term" -> ujson.Obj("metadata_entries" -> "4:langen")))
     val listBody = fake.sent("POST", s"$IndexUrl/_search").head.json
     listBody("from").num shouldBe 1
     listBody("size").num shouldBe 2

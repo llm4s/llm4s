@@ -18,7 +18,7 @@ object OpenAIMessage {
 private[provider] case class OpenAIRequestBody(
   model: String,
   messages: List[OpenAIMessage],
-  max_tokens: Int
+  max_completion_tokens: Int
 )
 
 object OpenAIRequestBody {
@@ -27,8 +27,8 @@ object OpenAIRequestBody {
   /**
    * Creates a request body for OpenAI Vision API calls with a single image and prompt.
    *
-   * @param model The OpenAI model to use (e.g., "gpt-4-vision-preview")
-   * @param maxTokens Maximum tokens in the response
+   * @param model The OpenAI model to use (e.g., "gpt-4o")
+   * @param maxTokens Maximum tokens in the response, sent as `max_completion_tokens` (reasoning models refuse `max_tokens`)
    * @param prompt The text prompt for image analysis
    * @param base64Image The base64-encoded image data
    * @param mediaType The media type of the image
@@ -62,7 +62,7 @@ object OpenAIRequestBody {
           content = ujson.Arr(textContent, imageContent)
         )
       ),
-      max_tokens = maxTokens
+      max_completion_tokens = maxTokens
     )
 
     write(requestBody)

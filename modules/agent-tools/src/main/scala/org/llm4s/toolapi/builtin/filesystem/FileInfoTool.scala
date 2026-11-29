@@ -8,7 +8,7 @@ import java.nio.file.{ Files, LinkOption, Paths }
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.Locale
 import scala.annotation.tailrec
-import scala.util.Try
+import scala.util.{ Failure, Success, Try }
 
 /**
  * Detailed information about a file.
@@ -48,12 +48,10 @@ object FileInfoResult {
  * {{{
  * import org.llm4s.toolapi.builtin.filesystem._
  *
- * val infoTool = FileInfoTool.create(FileConfig(
- *   allowedPaths = Some(Seq("/tmp"))
- * ))
- *
- * val tools = ToolRegistry.of(Seq(infoTool))
- * agent.run("Get info about /tmp/data.txt", tools)
+ * for {
+ *   infoTool <- FileInfoTool.createSafe(FileConfig(allowedPaths = Some(Seq("/srv/agent-data"))))
+ *   registry <- org.llm4s.toolapi.ToolRegistry.of(Seq(infoTool))
+ * } yield registry
  * }}}
  */
 object FileInfoTool {
@@ -101,59 +99,64 @@ object FileInfoTool {
       Try(Paths.get(pathStr).toAbsolutePath.normalize()).toEither.left.map(e => s"Invalid path: ${e.getMessage}")
 
     path.flatMap { p =>
-      // Security check: the policy judges the real location
-      if (config.resolve(p).isEmpty) {
-        Left(s"Access denied: path '$pathStr' is not allowed")
-      } else {
-        // The filesystem root "/" or a drive such as C:\ has no file name: name it by its path (#2670)
-        val name   = Option(p.getFileName).fold(p.toString)(_.toString)
-        val exists = Files.exists(p)
-
-        if (!exists) {
-          Right(
-            FileInfoResult(
-              path = p.toString,
-              name = name,
-              exists = false,
-              isFile = false,
-              isDirectory = false,
-              isSymlink = false,
-              size = 0,
-              sizeHuman = "0 B",
-              createdAt = 0,
-              lastModified = 0,
-              lastAccessed = 0,
-              isReadable = false,
-              isWritable = false,
-              isExecutable = false,
-              extension = extractExtension(name)
-            )
-          )
-        } else {
-          Try {
-            val linkOptions = if (config.followSymlinks) Array.empty[LinkOption] else Array(LinkOption.NOFOLLOW_LINKS)
-            val attrs       = Files.readAttributes(p, classOf[BasicFileAttributes], linkOptions: _*)
-            val size        = if (attrs.isRegularFile) attrs.size() else 0L
-
-            FileInfoResult(
-              path = p.toString,
-              name = name,
-              exists = true,
-              isFile = attrs.isRegularFile,
-              isDirectory = attrs.isDirectory,
-              isSymlink = attrs.isSymbolicLink,
-              size = size,
-              sizeHuman = humanReadableSize(size),
-              createdAt = attrs.creationTime().toMillis,
-              lastModified = attrs.lastModifiedTime().toMillis,
-              lastAccessed = attrs.lastAccessTime().toMillis,
-              isReadable = Files.isReadable(p),
-              isWritable = Files.isWritable(p),
-              isExecutable = Files.isExecutable(p),
-              extension = extractExtension(name)
-            )
-          }.toEither.left.map(e => s"Failed to get file info: ${e.getMessage}")
-        }
+      // Security check: the policy judges the real location, and that location is what is described (#3056)
+      config.resolve(p) match {
+        case None       => Left(s"Access denied: path '$pathStr' is not allowed")
+        case Some(real) =>
+          // The filesystem root "/" or a drive such as C:\ has no file name: name it by its path (#2670)
+          val name = Option(p.getFileName).fold(p.toString)(_.toString)
+          PathPolicy.unfollowedRealPath(p).left.map(e => s"Failed to get file info: $e").flatMap { unfollowed =>
+            // the link itself unless links are followed; the resolved target when they are
+            val described = if (config.followSymlinks) real else unfollowed
+            Try(Files.readAttributes(described, classOf[BasicFileAttributes], LinkOption.NOFOLLOW_LINKS)) match {
+              // nothing there, or a parent that is not a directory: what Files.exists answered before
+              case Failure(_) if !Files.exists(described, LinkOption.NOFOLLOW_LINKS) =>
+                Right(
+                  FileInfoResult(
+                    path = p.toString,
+                    name = name,
+                    exists = false,
+                    isFile = false,
+                    isDirectory = false,
+                    isSymlink = false,
+                    size = 0,
+                    sizeHuman = "0 B",
+                    createdAt = 0,
+                    lastModified = 0,
+                    lastAccessed = 0,
+                    isReadable = false,
+                    isWritable = false,
+                    isExecutable = false,
+                    extension = extractExtension(name)
+                  )
+                )
+              case Failure(e) => Left(s"Failed to get file info: ${reason(e)}")
+              case Success(attrs) =>
+                val size = if (attrs.isRegularFile) attrs.size() else 0L
+                // a link described as itself has no permissions of its own: they would be its target's
+                val permitted = !attrs.isSymbolicLink
+                Right(
+                  FileInfoResult(
+                    path = p.toString,
+                    name = name,
+                    exists = true,
+                    isFile = attrs.isRegularFile,
+                    isDirectory = attrs.isDirectory,
+                    // read apart from the attributes, which describe the target when the link is followed
+                    isSymlink = Files.isSymbolicLink(unfollowed),
+                    size = size,
+                    sizeHuman = humanReadableSize(size),
+                    createdAt = attrs.creationTime().toMillis,
+                    lastModified = attrs.lastModifiedTime().toMillis,
+                    lastAccessed = attrs.lastAccessTime().toMillis,
+                    isReadable = permitted && Files.isReadable(described),
+                    isWritable = permitted && Files.isWritable(described),
+                    isExecutable = permitted && Files.isExecutable(described),
+                    extension = extractExtension(name)
+                  )
+                )
+            }
+          }
       }
     }
   }

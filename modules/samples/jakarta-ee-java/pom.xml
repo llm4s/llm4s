@@ -1,0 +1,215 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A Jakarta EE 10 web application on Open Liberty that calls llm4s from Java through llm4s-java-api: the JLlmClient
+  produced by CDI from MicroProfile Config and closed when the application stops, a JAX-RS resource at /api/chat and
+  /api/chat/stream, and an llm4s readiness check at /health/ready. See README.md and docs/guide/jakarta-ee.md.
+
+  `mvn liberty:dev` downloads Open Liberty and runs the application on it, redeploying on every change. `mvn verify`
+  runs the unit tests (a FakeLlmClient, no server). `mvn verify -Pit` also starts Open Liberty with the application
+  and runs the integration tests against it, with the client calling a stub Ollama server the tests start: no model
+  and no key. The integration tests are a profile so that their stub settings never reach `liberty:dev`.
+
+  Build against a release with `-Dllm4s.version=1.0.0` (or later). The default is the locally built snapshot that
+  `sbt publishM2` puts in your local Maven repository; CI builds and tests the sample against it, so the sample cannot
+  drift from the API on main.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>org.llm4s.samples</groupId>
+  <artifactId>llm4s-jakarta-ee-sample</artifactId>
+  <version>1.0.0-SNAPSHOT</version>
+  <packaging>war</packaging>
+
+  <properties>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!-- llm4s-java-api is JDK 21 bytecode, so the sample compiles for 21 whatever JDK runs Maven. -->
+    <maven.compiler.release>21</maven.compiler.release>
+    <llm4s.version>0.1.0-SNAPSHOT</llm4s.version>
+    <openliberty.version>26.0.0.11</openliberty.version>
+    <junit.version>6.1.3</junit.version>
+    <!-- The ports the integration tests use: Liberty's HTTP port, and the stub Ollama server's. -->
+    <http.port>9080</http.port>
+    <stub.port>18434</stub.port>
+  </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.junit</groupId>
+        <artifactId>junit-bom</artifactId>
+        <version>${junit.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <dependencies>
+    <!-- The APIs Open Liberty provides: Jakarta EE 10 Web Profile, MicroProfile Config and Health. -->
+    <dependency>
+      <groupId>jakarta.platform</groupId>
+      <artifactId>jakarta.jakartaee-web-api</artifactId>
+      <version>10.0.0</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.eclipse.microprofile.config</groupId>
+      <artifactId>microprofile-config-api</artifactId>
+      <version>3.1</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.eclipse.microprofile.health</groupId>
+      <artifactId>microprofile-health-api</artifactId>
+      <version>4.0.1</version>
+      <scope>provided</scope>
+    </dependency>
+
+    <!-- Packaged in WEB-INF/lib. Scala 3 only, and the _3 suffix is part of the name. The POM brings llm4s-core,
+         llm4s-agent and the Scala library; llm4s-java-api brings no provider, so declare the ones Llm4sSettings
+         builds clients for. -->
+    <dependency>
+      <groupId>org.llm4s</groupId>
+      <artifactId>llm4s-java-api_3</artifactId>
+      <version>${llm4s.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.llm4s</groupId>
+      <artifactId>llm4s-ollama_3</artifactId>
+      <version>${llm4s.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.llm4s</groupId>
+      <artifactId>llm4s-openai-compatible_3</artifactId>
+      <version>${llm4s.version}</version>
+    </dependency>
+    <!-- llm4s logs through SLF4J; Open Liberty logs through java.util.logging. This sends llm4s's logs to the
+         server's messages.log. -->
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-jdk14</artifactId>
+      <version>2.0.17</version>
+      <scope>runtime</scope>
+    </dependency>
+
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <finalName>llm4s-jakarta-ee-sample</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.16.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-resources-plugin</artifactId>
+        <version>3.5.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-war-plugin</artifactId>
+        <version>3.5.1</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.6.1</version>
+      </plugin>
+
+      <!-- Downloads Open Liberty and installs the features server.xml names. `mvn liberty:dev` runs the application on
+           it for development; the `it` profile below starts it for the integration tests. -->
+      <plugin>
+        <groupId>io.openliberty.tools</groupId>
+        <artifactId>liberty-maven-plugin</artifactId>
+        <version>3.12.5</version>
+        <configuration>
+          <runtimeArtifact>
+            <groupId>io.openliberty</groupId>
+            <artifactId>openliberty-kernel</artifactId>
+            <version>${openliberty.version}</version>
+            <type>zip</type>
+          </runtimeArtifact>
+          <bootstrapProperties>
+            <http.port>${http.port}</http.port>
+          </bootstrapProperties>
+          <!-- Wait for the application, not only the server, before the tests run: a CI runner can be slow. -->
+          <serverStartTimeout>120</serverStartTimeout>
+          <verifyAppStartTimeout>60</verifyAppStartTimeout>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+
+  <profiles>
+    <!-- `mvn verify -Pit`: deploys the application on Open Liberty, starts it before the integration tests and stops it
+         after. CI runs this. -->
+    <profile>
+      <id>it</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>io.openliberty.tools</groupId>
+            <artifactId>liberty-maven-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>start-liberty</id>
+                <phase>pre-integration-test</phase>
+                <goals>
+                  <goal>create</goal>
+                  <goal>install-feature</goal>
+                  <goal>deploy</goal>
+                  <goal>start</goal>
+                </goals>
+                <configuration>
+                  <!-- The integration tests' client calls the stub Ollama server they start. A system property is a
+                       MicroProfile Config source, so it overrides microprofile-config.properties. -->
+                  <jvmOptions>
+                    <param>-Dllm4s.base-url=http://127.0.0.1:${stub.port}</param>
+                    <param>-Dllm4s.model=stub-model</param>
+                  </jvmOptions>
+                </configuration>
+              </execution>
+              <execution>
+                <id>stop-liberty</id>
+                <phase>post-integration-test</phase>
+                <goals>
+                  <goal>stop</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-failsafe-plugin</artifactId>
+            <version>3.6.1</version>
+            <configuration>
+              <systemPropertyVariables>
+                <http.port>${http.port}</http.port>
+                <stub.port>${stub.port}</stub.port>
+              </systemPropertyVariables>
+            </configuration>
+            <executions>
+              <execution>
+                <goals>
+                  <goal>integration-test</goal>
+                  <goal>verify</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
+</project>

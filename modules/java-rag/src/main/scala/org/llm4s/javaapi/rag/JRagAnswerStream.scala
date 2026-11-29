@@ -37,7 +37,9 @@ final class JRagAnswerStream private[rag] (
   private val failure   = new AtomicReference[Option[LLMError]](None)
   private val delivered = new CountDownLatch(1)
   private val outcome   = new AtomicReference[Option[Result[JRagAnswer]]](None)
-  private val lock      = new Object
+  // a ReentrantLock, not `synchronized`: a listener blocked inside a monitor pins a virtual thread's carrier on JDK
+  // 21, so a few slow listeners would stall every other virtual thread (#3021)
+  private val lock = new java.util.concurrent.locks.ReentrantLock()
   // set just before the thread starts, so nothing the thread runs reads a field still being initialised
   private val worker = new AtomicReference[Thread]()
 
@@ -64,7 +66,7 @@ final class JRagAnswerStream private[rag] (
    * Whether this thread is the stream's own: the worker, or a provider's callback thread inside the listener (which
    * holds `lock`). Waiting there for the listener to return would wait on itself.
    */
-  private def inListener: Boolean = (Thread.currentThread() eq worker.get) || Thread.holdsLock(lock)
+  private def inListener: Boolean = (Thread.currentThread() eq worker.get) || lock.isHeldByCurrentThread
 
   /** Cancels the call; see [[cancel]]. */
   override def close(): Unit = cancel()
@@ -109,7 +111,7 @@ final class JRagAnswerStream private[rag] (
       val result = ended.map(JRag.answer)
       outcome.set(Some(result))
       Thread.interrupted(): Unit
-      val terminal = Safety.safely(lock.synchronized {
+      val terminal = Safety.safely(holding {
         result.fold(e => listener.onError(new LlmException(e)), listener.onComplete)
       })
       terminal.left.foreach(e =>
@@ -130,8 +132,15 @@ final class JRagAnswerStream private[rag] (
   private def deliverChunk(text: String): Unit =
     if (text.nonEmpty && !stopped.get) listening(listener.onChunk(text))
 
+  /** Runs `callback` holding `lock`, released however it ends. */
+  private def holding[A](callback: => A): A = {
+    lock.lock()
+    // Using releases on any throwable, fatal ones (an interrupt) included, as a monitor did
+    scala.util.Using.resource(new AutoCloseable { override def close(): Unit = lock.unlock() })(_ => callback)
+  }
+
   private def listening(callback: => Unit): Unit =
-    Safety.safely(lock.synchronized(callback)).left.foreach { error =>
+    Safety.safely(holding(callback)).left.foreach { error =>
       failure.compareAndSet(None, Some(error)): Unit
       stop()
     }

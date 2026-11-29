@@ -264,8 +264,9 @@ class LLMRerankerSpec extends AnyFlatSpec with Matchers {
     response.isRight shouldBe true
     val results = response.toOption.get.results
     results should have size 3
-    // Missing scores should be 0.5 (neutral)
-    results.count(_.score == 0.5) shouldBe 2
+    // the documents with no score are unscored (0), below the scored one, in their prior order (#3008)
+    results.map(_.index) shouldBe Seq(0, 1, 2)
+    results.count(_.score == 0.0) shouldBe 2
   }
 
   it should "handle LLM errors gracefully" in {
@@ -279,10 +280,8 @@ class LLMRerankerSpec extends AnyFlatSpec with Matchers {
 
     val response = reranker.rerank(request)
 
-    // Should return results with neutral scores on error
-    response.isRight shouldBe true
-    val results = response.toOption.get.results
-    results.foreach(_.score shouldBe 0.5)
+    // every batch failing is the call's error, not a ranking in the original order (#3008)
+    response.isLeft shouldBe true
   }
 
   it should "send correct messages to LLM" in {
@@ -339,13 +338,14 @@ class LLMRerankerSpec extends AnyFlatSpec with Matchers {
     client.calls shouldBe 2 // the first batch answered, the second was cancelled, the third never sent
   }
 
-  it should "still give a batch that fails for another reason neutral scores" in {
+  it should "leave a batch that fails for another reason unscored, below the scored ones (#3008)" in {
     val client   = new FailingAfterLLMClient(ok = 1, failure = RerankError(Some("500"), "boom", "mock"))
     val reranker = new LLMReranker(client, batchSize = 1)
 
     val result = reranker.rerank(threeBatchRequest)
 
-    result.map(_.results.map(r => r.index -> r.score).toMap) shouldBe Right(Map(0 -> 0.9, 1 -> 0.5, 2 -> 0.5))
+    result.map(_.results.map(r => r.index -> r.score)) shouldBe Right(Seq(0 -> 0.9, 1 -> 0.0, 2 -> 0.0))
+    result.map(_.metadata.get("failed_batches")) shouldBe Right(Some("2"))
     client.calls shouldBe 3 // an ordinary failure does not stop the later batches
   }
 

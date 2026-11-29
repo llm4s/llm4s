@@ -105,6 +105,16 @@ trait FileBackend:
   /** At most `limit` lines of the file `path`, from the 0-based line `offset`. */
   def read(path: VPath, offset: Int, limit: Int, ctx: FileContext): Result[FileLines]
 
+  /**
+   * The whole text of the file `path` exactly as it is stored, line endings and final newline included, for a caller
+   * that must write it back byte for byte: the harness puts back the standing files a sandboxed command changed with
+   * it (#3327). A missing file, or a directory, is a [[BackendRefused]], as [[read]] refuses it. The default is a
+   * `Left` that is not a refusal - the backend cannot give the exact text - so the harness refuses to run a command
+   * whose changes to the standing files it could not put back; every llm4s backend overrides it.
+   */
+  def readText(path: VPath, @scala.annotation.unused ctx: FileContext): Result[String] =
+    Left(org.llm4s.error.ValidationError("readText", s"this backend cannot give the exact text of ${path.value}"))
+
   /** Writes the file `path`, creating it or replacing it. */
   def write(path: VPath, content: String, ctx: FileContext): Result[(FileWritten, StateUpdate)]
 

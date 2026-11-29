@@ -4,6 +4,7 @@ import org.llm4s.http.{ HttpResponse, MultipartPart }
 import org.llm4s.imagegeneration._
 import org.llm4s.llmconnect.config.ProviderConfig
 import org.llm4s.media.{ ImageMediaType, MediaType }
+import org.llm4s.security.Secret
 import org.slf4j.LoggerFactory
 import ujson._
 
@@ -43,18 +44,20 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
     logger.info(s"Generating $count image(s) with prompt: ${prompt.take(100)}...")
 
     for {
-      _           <- requireApiKey
+      // One key per operation: the one checked is the one sent.
+      apiKey      <- config.currentApiKey()
+      _           <- requireApiKey(apiKey)
       validPrompt <- validatePrompt(prompt)
       validCount  <- validateCount(count)
       _           <- validateGenerationOptions(options)
-      response    <- makeApiRequest(validPrompt, validCount, options)
+      response    <- makeApiRequest(validPrompt, validCount, options, apiKey)
       images <- parseResponse(
         response = response,
         prompt = validPrompt,
-        size = options.size,
+        sentSize = sizeToApiFormat(options.size),
+        sentQuality = generationQuality(options),
         fallbackFormat = options.format,
-        requestedOutputFormat = options.outputFormat,
-        seed = options.seed
+        requestedOutputFormat = options.outputFormat
       )
     } yield images
   }
@@ -64,9 +67,9 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
     prompt: String,
     maskPath: Option[Path] = None,
     options: ImageEditOptions = ImageEditOptions()
-  ): Either[LLMError, Seq[GeneratedImage]] = {
+  ): Either[LLMError, Seq[GeneratedImage]] = config.currentApiKey().flatMap { apiKey =>
     val validated = for {
-      _             <- requireApiKey
+      _             <- requireApiKey(apiKey)
       _             <- validatePrompt(prompt)
       _             <- validateCount(options.n)
       openAIOptions <- extractOpenAIEditOptions(options)
@@ -98,7 +101,7 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
       httpClient
         .postMultipart(
           editUrl,
-          headers = Map("Authorization" -> s"Bearer ${config.apiKey.reveal}"),
+          headers = Map("Authorization" -> s"Bearer ${apiKey.reveal}"),
           data = parts.toSeq,
           timeout = config.timeout
         )
@@ -110,10 +113,10 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
             parseResponse(
               response = response,
               prompt = prompt,
-              size = requestedSize,
+              sentSize = sizeToApiFormat(requestedSize),
+              sentQuality = openAIOptions.quality,
               fallbackFormat = MediaType.Png,
-              requestedOutputFormat = None,
-              seed = None
+              requestedOutputFormat = None
             ).flatMap(images =>
               Either
                 .cond(
@@ -219,15 +222,15 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
       }
     }.recover { case ex => Left(ImageErrors.fromThrowable(ex, "openai-image.request")(ImageUnknownError.apply)) }
 
-  override def health(): Either[LLMError, ServiceStatus] = {
+  override def health(): Either[LLMError, ServiceStatus] = config.currentApiKey().flatMap { apiKey =>
     val healthUrl = s"${config.baseUrl.stripSuffix("/images/generations").stripSuffix("/v1")}/v1/models"
 
-    requireApiKey
+    requireApiKey(apiKey)
       .flatMap { _ =>
         httpClient
           .get(
             healthUrl,
-            headers = Map("Authorization" -> s"Bearer ${config.apiKey.reveal}"),
+            headers = Map("Authorization" -> s"Bearer ${apiKey.reveal}"),
             timeout = 5.seconds
           )
           .toEither
@@ -250,8 +253,8 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
   }
 
   /** A blank `apiKey` would be sent as `Authorization: Bearer `: refused before any request. */
-  private def requireApiKey: Either[LLMError, Unit] =
-    ProviderConfig.nonEmpty("OpenAI image", "apiKey", config.apiKey.reveal)
+  private def requireApiKey(key: Secret): Either[LLMError, Unit] =
+    ProviderConfig.nonEmpty("OpenAI image", "apiKey", key.reveal)
 
   private def validatePrompt(prompt: String): Either[LLMError, String] =
     if (prompt.trim.isEmpty) {
@@ -315,6 +318,10 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
       Right(())
     }
 
+  /** The quality a generation request sends: the one asked for, else `medium` (GPT Image) or `standard` (DALL·E 3). */
+  private def generationQuality(options: ImageGenerationOptions): Option[String] =
+    options.quality.orElse(OpenAIImageClient.defaultQuality(config.model))
+
   private def isDallE2Model: Boolean   = config.model == "dall-e-2"
   private def isDallE3Model: Boolean   = config.model == "dall-e-3"
   private def isGptImageModel: Boolean = config.model.startsWith("gpt-image")
@@ -351,7 +358,8 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
   private def makeApiRequest(
     prompt: String,
     count: Int,
-    options: ImageGenerationOptions
+    options: ImageGenerationOptions,
+    apiKey: Secret
   ): Either[LLMError, HttpResponse] = {
     val requestBody = Obj(
       "model"  -> Str(config.model),
@@ -362,15 +370,12 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
 
     // GPT Image models always return base64 and reject response_format
     if (!isGptImageModel) options.responseFormat.foreach(v => requestBody("response_format") = Str(v))
-    options.quality.foreach(v => requestBody("quality") = Str(v))
+    generationQuality(options).foreach(v => requestBody("quality") = Str(v))
     options.style.foreach(v => requestBody("style") = Str(v))
     options.background.foreach(v => requestBody("background") = Str(v))
     options.outputFormat.foreach(v => requestBody("output_format") = Str(v))
     options.outputCompression.foreach(v => requestBody("output_compression") = Num(v.toDouble))
     options.user.foreach(v => requestBody("user") = Str(v))
-
-    if (isDallE3Model && !requestBody.obj.contains("quality")) requestBody("quality") = "standard"
-    if (isGptImageModel && !requestBody.obj.contains("quality")) requestBody("quality") = "medium"
 
     val url = s"${config.baseUrl}/images/generations"
 
@@ -378,7 +383,7 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
       .post(
         url,
         headers = Map(
-          "Authorization" -> s"Bearer ${config.apiKey.reveal}",
+          "Authorization" -> s"Bearer ${apiKey.reveal}",
           "Content-Type"  -> "application/json"
         ),
         data = requestBody.toString,
@@ -412,39 +417,53 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
     }
   }
 
+  /**
+   * The response's images, each described by what OpenAI returned: the format and size read from the image's bytes,
+   * else the response's `output_format` and `size`, else what was sent; the quality the response reports, else the
+   * one sent; each image's share of the response's `usage`. The seed is `None`: the Images API takes none.
+   */
   private def parseResponse(
     response: HttpResponse,
     prompt: String,
-    size: ImageSize,
+    sentSize: String,
+    sentQuality: Option[String],
     fallbackFormat: ImageMediaType,
-    requestedOutputFormat: Option[String],
-    seed: Option[Long]
+    requestedOutputFormat: Option[String]
   ): Either[LLMError, Seq[GeneratedImage]] =
     Try {
       val json       = read(response.body)
       val imagesData = json("data").arr
-      // GPT Image models report the format they wrote at the top level
-      val outputFormat = requestedOutputFormat.orElse(json.obj.get("output_format").collect { case Str(v) => v })
+      // GPT Image models report the format they wrote, the size and the quality at the top level
+      val outputFormat    = json.obj.get("output_format").collect { case Str(v) => v }.orElse(requestedOutputFormat)
+      val reportedSize    = json.obj.get("size").collect { case Str(v) => v }.flatMap(ImageBytes.parseSize)
+      val reportedQuality = json.obj.get("quality").collect { case Str(v) => v }
+      val usages          = OpenAIImageClient.usageShares(json.obj.get("usage"), imagesData.size)
+      val fallbackSize    = reportedSize.orElse(ImageBytes.parseSize(sentSize)).getOrElse(ImageSize.Auto)
 
-      val images = imagesData.map { imageData =>
+      val images = imagesData.zipWithIndex.map { case (imageData, i) =>
         val maybeBase64Data = imageData.obj.get("b64_json").collect { case Str(value) => value }
         val maybeUrl        = imageData.obj.get("url").collect { case Str(value) => value }
-        val resolvedFormat = resolveImageFormat(
-          maybeBase64Data = maybeBase64Data,
-          maybeUrl = maybeUrl,
-          requestedOutputFormat = outputFormat,
-          fallbackFormat = fallbackFormat
+        val sniffed         = maybeBase64Data.fold(ImageBytes.Unknown)(ImageBytes.sniffBase64)
+        val resolvedFormat = sniffed.format.getOrElse(
+          resolveImageFormat(
+            maybeBase64Data = maybeBase64Data,
+            maybeUrl = maybeUrl,
+            requestedOutputFormat = outputFormat,
+            fallbackFormat = fallbackFormat
+          )
         )
 
         GeneratedImage(
           data = maybeBase64Data.getOrElse(""),
           format = resolvedFormat,
-          size = size,
+          size = sniffed.size.getOrElse(fallbackSize),
           createdAt = Instant.now(),
           prompt = prompt,
-          seed = seed,
+          seed = None,
           filePath = None,
-          url = maybeUrl
+          url = maybeUrl,
+          quality = reportedQuality.orElse(sentQuality),
+          usage = usages.lift(i)
         )
       }.toSeq
 
@@ -476,6 +495,39 @@ class OpenAIImageClient(config: OpenAIConfig, httpClient: HttpClient) extends Im
 }
 
 object OpenAIImageClient {
+
+  /** The quality sent when none is asked for: `medium` on GPT Image models, `standard` on DALL·E 3. */
+  def defaultQuality(model: String): Option[String] =
+    if (model.startsWith("gpt-image")) Some("medium")
+    else if (model == "dall-e-3") Some("standard")
+    else None
+
+  /**
+   * The response's `usage` split over its `count` images, so the shares add up to it: each image gets `1/count` of
+   * every token count, the first also the remainder. Empty when the response has no `usage`. Without
+   * `input_tokens_details` all input tokens count as text; without `output_tokens_details` all output as image.
+   */
+  private[provider] def usageShares(usage: Option[ujson.Value], count: Int): Seq[ImageTokenUsage] =
+    usage.flatMap(_.objOpt).filter(_ => count > 0).toSeq.flatMap { u =>
+      def long(v: Option[ujson.Value]): Long = v.flatMap(_.numOpt).map(_.toLong).getOrElse(0L)
+      def field(obj: Option[ujson.Value], key: String): Option[ujson.Value] = obj.flatMap(_.objOpt).flatMap(_.get(key))
+      val input                                                             = long(u.get("input_tokens"))
+      val output                                                            = long(u.get("output_tokens"))
+      val inputDetails                                                      = u.get("input_tokens_details")
+      val outputDetails                                                     = u.get("output_tokens_details")
+      val (inText, inImage) =
+        if (inputDetails.flatMap(_.objOpt).isDefined)
+          (long(field(inputDetails, "text_tokens")), long(field(inputDetails, "image_tokens")))
+        else (input, 0L)
+      val (outText, outImage) =
+        if (outputDetails.flatMap(_.objOpt).isDefined)
+          (long(field(outputDetails, "text_tokens")), long(field(outputDetails, "image_tokens")))
+        else (0L, output)
+      def share(total: Long, i: Int): Long = total / count + (if (i == 0) total % count else 0L)
+      (0 until count)
+        .map(i => ImageTokenUsage(share(inText, i), share(inImage, i), share(outImage, i), share(outText, i)))
+    }
+
   private val DeprecationsUrl = "https://developers.openai.com/api/docs/deprecations"
 
   /**

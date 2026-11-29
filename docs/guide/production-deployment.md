@@ -316,7 +316,7 @@ for
               .withNamespace("admin")              // Vault Enterprise / HCP only
               .withRefreshInterval(1.minute)
           )
-  config <- Llm4sConfig.provider(ProviderName("openai-main")).flatMap(_.withApiKeyProvider(keys))
+  config <- Llm4sConfig.provider(ProviderName("openai-main"), keys)
   client <- LLMConnect.getClient(config)
 yield client
 ```
@@ -343,7 +343,7 @@ for
               .withField("apiKey")                 // a key/value secret; omit for a plain SecretString
               .withRefreshInterval(1.minute)
           )
-  config <- Llm4sConfig.provider(ProviderName("openai-main")).flatMap(_.withApiKeyProvider(keys))
+  config <- Llm4sConfig.provider(ProviderName("openai-main"), keys)
   client <- LLMConnect.getClient(config)
 yield client
 ```
@@ -543,14 +543,22 @@ For workspace-based execution (containerized command execution), `ContainerisedW
 
 ```scala
 import scala.util.Using
-import org.llm4s.workspace.ContainerisedWorkspace
+import org.llm4s.workspace.{ ContainerOptions, ContainerisedWorkspace }
 
-Using.resource(new ContainerisedWorkspace("/app/workspace", "llm4s-runner:latest", 8090)) { workspace =>
-  if (workspace.startContainer())
+// port 0: Docker chooses a free one; the limits bound the runner and every command together
+val options = ContainerOptions().withMemoryBytes(4L << 30).withPidsLimit(2048).withCpus(2.0)
+
+Using.resource(new ContainerisedWorkspace("/app/workspace", "ghcr.io/llm4s/workspace-runner:<version>", 0, options = options)) { workspace =>
+  workspace.start() match {
     // Run an allowlisted program inside the isolated container: a program and its arguments, not shell text
-    workspace.executeCommand("ls -la src")
+    case Right(())   => workspace.executeCommand("ls -la src")
+    case Left(error) => println(s"The workspace did not start: ${error.message}")
+  }
 }
 ```
+
+The runner runs as a non-root user with no capability, and refuses an image of another protocol version than the
+client's ([Workspace sandbox](../reference/workspace-sandbox#the-runners-user-capabilities-and-limits)).
 
 The container's port is published on `127.0.0.1` only, and the runner opens a WebSocket only for the token the client
 made for that container, so nothing else on the host can drive it. A container never outlives its client for long: it

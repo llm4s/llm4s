@@ -48,7 +48,7 @@ private object PgContractTables {
     Option(tables.remove(store)).foreach(own => url.foreach(u => PgSuiteCleanup.dropOwnTables(u, user, password, own)))
 }
 
-/** `PgVectorStore` against pgvector passes [[VectorStoreContract]] (#3000), but for the known failures below. */
+/** `PgVectorStore` against pgvector passes [[VectorStoreContract]] (#3000). */
 @Docker
 class PgVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
 
@@ -62,18 +62,9 @@ class PgVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
     PgContractTables.drop(store)
   }
 
-  override protected def knownFailures: Map[String, String] = Map(
-    "search scores are (1 + cos) / 2: identical 1, orthogonal 0.5, opposite 0" ->
-      "llm4s/llm4s#3006: pgvector scores are cos clamped at 0",
-    "a stored zero vector is refused or never fails a search" ->
-      "llm4s/llm4s#3006: a zero vector's cosine distance is NaN, and ScoredRecord throws",
-    "list returns records in insertion order" -> "llm4s/llm4s#3025: list is newest first",
-    "getBatch and deleteBatch take more ids than one statement's parameter limit" ->
-      "llm4s/llm4s#3025: one IN (?, ...) past 65,535 bind parameters"
-  )
 }
 
-/** `PgKeywordIndex` passes [[KeywordIndexContract]] (#3000), but for the known failures below. */
+/** `PgKeywordIndex` passes [[KeywordIndexContract]] (#3000), but for what its built-in configurations cannot do. */
 @Docker
 class PgKeywordIndexContractSpec extends AnyFunSuite with KeywordIndexContract {
 
@@ -88,8 +79,10 @@ class PgKeywordIndexContractSpec extends AnyFunSuite with KeywordIndexContract {
     PgContractTables.drop(index)
   }
 
-  override protected def knownFailures: Map[String, String] = Map(
+  // PostgreSQL's own parser makes a run of CJK one word, whatever the configuration; a custom one on a CJK parser
+  // (zhparser, an extension the test image does not have) is accepted as the language since #3026
+  override protected def unsupported: Map[String, String] = Map(
     "unsegmented text is found by a word inside it" ->
-      "llm4s/llm4s#3026: the text search parser makes a run of CJK one word"
+      "the built-in text search parser makes a run of CJK one word; it needs a CJK parser's configuration, such as zhparser's"
   )
 }

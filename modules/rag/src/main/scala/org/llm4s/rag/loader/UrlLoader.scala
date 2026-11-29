@@ -54,32 +54,45 @@ final case class UrlLoader(
           documentId = urlString
         )
       case Right(resp) =>
-        val content     = resp.body
         val contentType = resp.header("Content-Type").getOrElse("text/plain")
-        val etag        = resp.header("ETag")
-        val lastMod     = resp.header("Last-Modified").flatMap(parseHttpDate)
-
-        val version = DocumentVersion(
-          contentHash = DocumentVersion.fromContent(content).contentHash,
-          timestamp = lastMod,
-          etag = etag
-        )
-
-        LoadResult.success(
-          Document(
-            id = urlString,
-            content = content,
-            metadata = metadata ++ Map(
-              "source"       -> urlString,
-              "url"          -> urlString,
-              "content_type" -> contentType
-            ) ++ etag.map("etag" -> _).toMap
-              ++ lastMod.map(m => "lastModified" -> m.toString).toMap,
-            hints = Some(detectHints(urlString, contentType)),
-            version = Some(version)
-          )
-        )
+        // the body's text by its Content-Type, through the extractor every other loader uses (#3013): an HTML page's
+        // text, not its markup; a PDF's text, not its bytes decoded as UTF-8
+        UrlLoader.textOf(resp, contentType) match {
+          case Left(error)    => LoadResult.failure(urlString, error, documentId = urlString)
+          case Right(content) => loaded(urlString, resp, content, contentType)
+        }
     }
+
+  private def loaded(
+    urlString: String,
+    resp: org.llm4s.rag.loader.internal.PinnedHttpClient.Response,
+    content: String,
+    contentType: String
+  ): LoadResult = {
+    val etag    = resp.header("ETag")
+    val lastMod = resp.header("Last-Modified").flatMap(parseHttpDate)
+
+    val version = DocumentVersion(
+      contentHash = DocumentVersion.fromContent(content).contentHash,
+      timestamp = lastMod,
+      etag = etag
+    )
+
+    LoadResult.success(
+      Document(
+        id = urlString,
+        content = content,
+        metadata = metadata ++ Map(
+          "source"       -> urlString,
+          "url"          -> urlString,
+          "content_type" -> contentType
+        ) ++ etag.map("etag" -> _).toMap
+          ++ lastMod.map(m => "lastModified" -> m.toString).toMap,
+        hints = Some(detectHints(urlString, contentType)),
+        version = Some(version)
+      )
+    )
+  }
 
   /** The caller's headers, with the default `User-Agent` unless they set one. */
   private def requestHeaders: Seq[(String, String)] =
@@ -128,6 +141,27 @@ final case class UrlLoader(
 }
 
 object UrlLoader {
+
+  /**
+   * The text of a response by its Content-Type (#3013): plain text and Markdown decoded in their charset, HTML as the
+   * crawler extracts it, and anything else (a PDF, a DOCX) through `TikaDocumentExtractor`.
+   */
+  private[loader] def textOf(
+    resp: PinnedHttpClient.Response,
+    contentType: String
+  ): org.llm4s.types.Result[String] = {
+    val mime = contentType.toLowerCase(java.util.Locale.ROOT).split(";").head.trim
+    // text, JSON, XML and every structured `+json` / `+xml` type (ld+json, rss+xml, atom+xml) is decoded and returned
+    // as it is; only a binary format goes to the extractor, whose parser-less fallback cannot read these
+    val isText = mime.isEmpty || mime.startsWith("text/") || mime == "application/json" || mime == "application/xml" ||
+      mime.endsWith("+json") || mime.endsWith("+xml")
+    if (mime.contains("html")) Right(internal.HtmlContentExtractor.extract(resp.body, resp.url).content)
+    else if (isText) Right(resp.body)
+    else {
+      val name = Option(new java.net.URI(resp.url).getPath).map(_.split('/').lastOption.getOrElse("")).getOrElse("")
+      org.llm4s.extract.TikaDocumentExtractor.extract(resp.bodyBytes, name, Some(mime)).map(_.text)
+    }
+  }
 
   def apply(url: String): UrlLoader =
     UrlLoader(Seq(url))

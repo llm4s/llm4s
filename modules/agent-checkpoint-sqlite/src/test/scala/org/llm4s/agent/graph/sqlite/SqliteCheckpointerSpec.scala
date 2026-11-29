@@ -46,8 +46,28 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       "UPDATE llm4s_checkpoint_schema SET version = 1"
     )
 
+  /** The file as a version-14 build left it: no checkpoint id on event rows (#3088). */
+  private def asVersionFourteen(path: Path): Unit =
+    exec(
+      path,
+      "DROP INDEX llm4s_checkpoint_events_checkpoint",
+      "ALTER TABLE llm4s_checkpoint_events DROP COLUMN checkpoint_id",
+      "UPDATE llm4s_checkpoint_schema SET version = 14"
+    )
+
+  /** The file as a version-13 build left it: no last applied commit on thread rows (#3262). */
+  private def asVersionThirteen(path: Path): Unit =
+    asVersionFourteen(path)
+    exec(
+      path,
+      (Vector("last_commit_id", "last_commit_token", "last_commit_first_seq", "last_commit_events").map(column =>
+        s"ALTER TABLE llm4s_checkpoint_threads DROP COLUMN $column"
+      ) :+ "UPDATE llm4s_checkpoint_schema SET version = 13")*
+    )
+
   /** The file as a version-10 build left it: no stop requests on queue entries (design 4.57). */
   private def asVersionTen(path: Path): Unit =
+    asVersionThirteen(path)
     exec(
       path,
       "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN stop_json",
@@ -59,6 +79,7 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
 
   /** The file as a version-12 build left it: no retry accounting on queue entries (#3257). */
   private def asVersionTwelve(path: Path): Unit =
+    asVersionThirteen(path)
     exec(
       path,
       "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN not_before_nanos",
@@ -69,6 +90,7 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
 
   /** The file as a version-9 build left it: no run queue and no run ids on history rows (design 4.55). */
   private def asVersionNine(path: Path): Unit =
+    asVersionThirteen(path)
     exec(
       path,
       "DROP TABLE llm4s_checkpoint_queue_attempts",
@@ -258,6 +280,7 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
   it should "place new children from the file's counter, carrying the previous version's places on (#3101)" in {
     val db = SqliteFiles.fresh()
     SqliteCheckpointer.open(db).value.close()
+    asVersionThirteen(db)
     // a file at the version before the counter's, whose children took places up to 41
     exec(
       db,
@@ -1390,6 +1413,24 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
     }
   }
 
+  "A version-13 file" should "open at the current version, a commit sent again after the upgrade a new one (#3262)" in {
+    val db     = SqliteFiles.fresh()
+    val thread = ThreadId("v13-thread")
+    val first  = SqliteCheckpointer.open(db).value
+    val token  = first.claim(thread, ClaimRequest(RunId("r"), None, 30.seconds)).value.token
+    val sent   = Commit(token, events = Vector(event("a")), id = Some(CommitId("sent")))
+    first.commit(thread, sent).value.map(_.seq) shouldBe Vector(1L)
+    first.close()
+    asVersionThirteen(db)
+
+    val reopened = SqliteCheckpointer.open(db).value
+    scalar(db, "SELECT version FROM llm4s_checkpoint_schema")(_.getInt(1)) shouldBe SqliteSchema.Current
+    // the version-13 file kept no last commit: the commit is applied again, and recognised from then on
+    reopened.commit(thread, sent).value.map(_.seq) shouldBe Vector(2L)
+    reopened.commit(thread, sent).value.map(_.seq) shouldBe Vector(2L)
+    reopened.close()
+  }
+
   "A version-12 file" should "open at the current version, its open entry takeable with no retry time (#3257)" in {
     val db     = SqliteFiles.fresh()
     val thread = ThreadId("v12-thread")
@@ -1441,5 +1482,54 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       .entries
       .map(_.stopRequest) shouldBe Vector(Some(org.llm4s.agent.service.StopRequest.Cancel(reason)))
     reopened.close()
+  }
+
+  "SqliteCheckpointer.prune (#3088)" should "prune a thread whose log holds an event that does not decode" in {
+    val db     = SqliteFiles.fresh()
+    val thread = ThreadId("garbled-event")
+    val store  = SqliteCheckpointer.open(db).value
+    val token  = store.claim(thread, ClaimRequest(RunId("run"), None, ttl)).value.token
+    (1 to 4).foreach { i =>
+      val parent = Option.when(i > 1)(s"c${i - 1}")
+      store
+        .commit(
+          thread,
+          Commit(
+            token,
+            Some(checkpoint(thread, s"c$i", parent, token)),
+            events = Vector(event(s"e$i").withCheckpointId(s"c$i"))
+          )
+        )
+        .value: Unit
+    }
+    exec(
+      db,
+      "UPDATE llm4s_checkpoint_events SET record_json = '{not json' WHERE thread_id = 'garbled-event' AND seq = 1"
+    )
+    store.prune(thread, RetentionPolicy().withMaxCheckpoints(1)).value
+    store.history(thread, None, 10).value.map(_.id) shouldBe Vector("c4")
+    scalar(db, "SELECT COUNT(*) FROM llm4s_checkpoint_events WHERE thread_id = 'garbled-event'")(_.getInt(1)) shouldBe 1
+    store.close()
+  }
+
+  it should "backfill the events' checkpoint ids when it upgrades a version-14 file" in {
+    val db     = SqliteFiles.fresh()
+    val thread = ThreadId("backfill")
+    val store  = SqliteCheckpointer.open(db).value
+    val token  = store.claim(thread, ClaimRequest(RunId("run"), None, ttl)).value.token
+    store
+      .commit(
+        thread,
+        Commit(token, Some(checkpoint(thread, "c1", None, token)), events = Vector(event("e1").withCheckpointId("c1")))
+      )
+      .value: Unit
+    store.close()
+    asVersionFourteen(db)
+    SqliteCheckpointer.open(db).value.close()
+    scalar(db, "SELECT version FROM llm4s_checkpoint_schema")(_.getInt(1)) shouldBe SqliteSchema.Current
+    scalar(db, "SELECT checkpoint_id FROM llm4s_checkpoint_events WHERE thread_id = 'backfill'")(
+      _.getString(1)
+    ) shouldBe
+      "c1"
   }
 }

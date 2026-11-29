@@ -53,6 +53,12 @@ object GraphRuntime:
   private val ChildPage: Int = 256
 
   /**
+   * How many times a commit whose outcome is unknown ([[GraphError.CommitOutcomeUnknown]]) is sent again, with its id,
+   * before the run fails with it (#3262): each attempt is bounded by the store's own bound.
+   */
+  private[agent] val UnknownCommitRetries: Int = 2
+
+  /**
    * `config` for a run of a child thread (design 4.42): a child keeps at least its newest event, so the terminal
    * event of an attempt that committed nothing survives until the next `recoverChild` folds its usage - its
    * retention's `maxEvents` is at least 1. Otherwise its retention is the one it was given. That floor does not hold
@@ -1293,7 +1299,7 @@ final class GraphRuntime(
           .withDeleting(true)
         val commit = Commit(held.claim.token, Some(marker))
         held
-          .committing(commit)(checkpointer.commit(threadId, commit))
+          .committing(commit)(identifiedCommit(threadId, commit))
           .left
           .map(changeRefused(threadId, config))
           .map(_ => ())
@@ -1842,14 +1848,37 @@ final class GraphRuntime(
    * does next is unchanged. Pruning a checkpoint also removes earlier events; `maxAge` and `maxEvents`
    * may remove more, including the latest checkpoint's. Removing events raises the replay floor
    * ([[GraphError.ReplayUnavailable]]). A thread of another tenant is [[GraphError.TenantMismatch]];
-   * an unknown thread is `Right(())`. It needs no claim, so it may run while a run executes.
+   * an unknown thread is `Right(())`.
+   *
+   * It holds the thread's claim for the check and the prune (#3322), so no commit - from this runtime or another
+   * on the same store - lands between them: the tenant it checked is the thread's when it prunes, and a thread
+   * deleted and created again by another tenant meanwhile is refused, not pruned. A thread a run holds is
+   * [[GraphError.ThreadBusy]]; that run prunes it to its own `RunConfig.retention` at admission. A claim that took
+   * over an expired one keeps the newest checkpoint of the run it replaced, as admission's prune does.
    */
   def prune(threadId: ThreadId, policy: RetentionPolicy, config: RunConfig = RunConfig()): Result[Unit] =
     admission(threadId) {
-      checkpointer
-        .latest(threadId)
-        .flatMap(_.fold[Result[Unit]](Right(()))(checkTenant(threadId, _, config)))
-        .flatMap(_ => checkpointer.prune(threadId, policy))
+      def checked: Result[Option[Unit]] =
+        checkpointer
+          .latest(threadId)
+          .flatMap(_.fold[Result[Option[Unit]]](Right(None))(s => checkTenant(threadId, s, config).map(Some(_))))
+      checked.flatMap {
+        // an unknown thread has nothing to prune, and taking a claim on it would create it
+        case None => Right(())
+        case Some(_) =>
+          holding(threadId, config)(checked.map(_ => ())) { held =>
+            // checked again under the claim: the thread may have been deleted or recreated meanwhile
+            // through the loss gate, as a commit is, and fenced by the claim at the store (#3322): a claim found lost
+            // while the check ran is never written under, and one the store has since replaced is refused there
+            checked.flatMap {
+              case None => Right(())
+              case Some(_) =>
+                held.committing(Commit(held.claim.token))(
+                  checkpointer.pruneKeeping(threadId, policy, held.claim.takenOverFrom.toSet, held.claim.token)
+                )
+            }
+          }
+      }
     }
 
   /**
@@ -2571,11 +2600,33 @@ final class GraphRuntime(
    */
   private def commitAndDeliver(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] =
     commitLocks.withThreadLock(threadId) {
-      Try(checkpointer.commit(threadId, commit)).toResult.flatten.map { records =>
+      identifiedCommit(threadId, commit).map { records =>
         hub.durable(threadId, records)
         records
       }
     }
+
+  /**
+   * Commits `commit` under an id of its own (`CommitId`; a fresh one if it has none), sending it again, as it is,
+   * when its outcome is unknown (#3262): the store answers a commit that landed with the records it stored, and applies
+   * one that did not. Called under the thread's commit lock, so no other commit of this runtime lands on the thread in
+   * between. At most `GraphRuntime.UnknownCommitRetries` more attempts; an attempt the store could not answer
+   * ([[GraphError.StoreUnavailable]]) after an unknown one leaves the outcome unknown.
+   */
+  private def identifiedCommit(threadId: ThreadId, commit: Commit): Result[Vector[EventRecord]] =
+    val identified                          = if commit.id.isDefined then commit else commit.withId(CommitId.random())
+    def send(): Result[Vector[EventRecord]] = Try(checkpointer.commit(threadId, identified)).toResult.flatten
+    @tailrec
+    def again(unknown: GraphError.CommitOutcomeUnknown, left: Int): Result[Vector[EventRecord]] =
+      if left <= 0 then Left(unknown)
+      else
+        send() match
+          case Left(next: GraphError.CommitOutcomeUnknown) => again(next, left - 1)
+          case Left(_: GraphError.StoreUnavailable)        => again(unknown, left - 1)
+          case other                                       => other
+    send() match
+      case Left(unknown: GraphError.CommitOutcomeUnknown) => again(unknown, GraphRuntime.UnknownCommitRetries)
+      case other                                          => other
 
   abstract private class Committer(threadId: ThreadId):
     def submit(commit: Commit): Unit
@@ -3200,7 +3251,7 @@ final class GraphRuntime(
                         config.retention.foreach { p =>
                           // the age cutoff of a prune before the commit, plus a millisecond for the stores' rounding
                           val since = FiniteDuration(System.nanoTime() - committing + 1000000L, TimeUnit.NANOSECONDS)
-                          retain(if child then p else GraphRuntime.besideClaim(p, since), previous)
+                          retain(if child then p else GraphRuntime.besideClaim(p, since), previous, granted.token)
                         }
                         run
                     }
@@ -3305,9 +3356,10 @@ final class GraphRuntime(
      * from the terminal events this removes, so a crash before it removes nothing unfolded; the claim's own checkpoint
      * and event count against its limits, and `maxEvents` is at least 1 ([[GraphRuntime.childConfig]], design 4.42).
      */
-    private def retain(policy: RetentionPolicy, keep: Set[RunId]): Unit =
+    private def retain(policy: RetentionPolicy, keep: Set[RunId], token: FencingToken): Unit =
       if policy != RetentionPolicy.keepAll then
-        Try(checkpointer.pruneKeeping(threadId, policy, keep)).toResult.flatten.left.foreach(error =>
+        // fenced by the run's claim at the store (#3322): a claim lost meanwhile prunes nothing
+        Try(checkpointer.pruneKeeping(threadId, policy, keep, token)).toResult.flatten.left.foreach(error =>
           GraphRuntime.logger.warn(
             s"Pruning ${threadId.value} to its retention as run ${runId.value} was admitted failed: ${error.message}"
           )

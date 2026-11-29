@@ -34,7 +34,7 @@ public final class JRagSource {
   }
 
   /**
-   * The id of the document the chunk came from: the id {@code ingestText} was given, or the file name for a file
+   * The id of the document the chunk came from: the id {@code ingestText} was given, or the absolute path of a file
    * {@code ingest} read.
    */
   public String documentId() {
