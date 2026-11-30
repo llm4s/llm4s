@@ -39,6 +39,11 @@ import scala.concurrent.duration.*
  *    `Interrupt` entries first, then the rest, each by id; only a thread's first entry in that order - its head - is
  *    ever taken, and only while no other entry of the thread holds a live lease; an entry's position
  *    ([[QueueEntry.position]], [[Ticket.position]]) counts only its own tenant's entries ahead of it (rule 9);
+ *  - '''choose''' among the takeable heads (#3370), when a take sets no `after`: the highest
+ *    [[QueueEntry.priority]] first; among equal priorities, the head whose agent and tenant were least recently handed
+ *    a lease - a tenant none of whose entries for the agent the store holds a take of goes first - so the tenants with
+ *    takeable heads of an agent take turns, and one tenant's burst never holds another's runs back behind it; then the
+ *    lowest id. A take that sets `after` pages through the heads in id order alone ([[TakeRequest.after]]);
  *  - '''lease''' like a claim: [[take]] leases a head whose lease is absent or expired, by the store's clock, with a
  *    new [[LeaseToken]] greater than every one issued for the entry, and ends the expired lease of every other entry of
  *    the thread (a head an `Interrupt` entry displaced), so two workers never hold an actionable lease on one thread;
@@ -126,7 +131,8 @@ trait RunQueue:
   def openEntries(tenantId: Option[TenantId], threadId: ThreadId): Result[Vector[QueueEntry]]
 
   /**
-   * Leases the oldest takeable head - see the class doc - whose agent is one of `request.agents`, to
+   * Leases the first takeable head - by priority, then tenants in turn, then id; see the class doc (#3370) - whose
+   * agent is one of `request.agents`, to
    * `request.holder` for `request.ttl` from now, by the store's clock; `None` if there is none. The answer's
    * [[LeasedEntry.expiredLease]] says whether the head still held a lease, expired, that this take replaced.
    */
@@ -220,8 +226,8 @@ trait RunQueue:
 
   /**
    * Re-drives a dead letter (#3257): submits entry `entryId`'s input again, as a new entry of the same thread, agent,
-   * tenant and trace context, queued behind the thread's open entries (`Enqueue`) with `maxAttempts` attempts of its
-   * own. The closed entry is left as it is. Only a `failed` entry is re-driven; an open entry, or one closed otherwise,
+   * tenant, trace context and priority, queued behind the thread's open entries (`Enqueue`) with `maxAttempts`
+   * attempts of its own. The closed entry is left as it is. Only a `failed` entry is re-driven; an open entry, or one closed otherwise,
    * is a `ValidationError`, and so is one whose stored input cannot be read. A resume re-driven onto a thread that is no
    * longer waiting fails as a resume would.
    */
@@ -250,7 +256,8 @@ trait RunQueue:
               BusyThreadPolicy.Enqueue,
               None,
               maxAttempts,
-              closed.trace
+              closed.trace,
+              priority = closed.priority
             )
             .flatMap(submit)
     }

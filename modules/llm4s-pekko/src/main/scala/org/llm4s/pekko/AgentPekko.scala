@@ -33,7 +33,8 @@ import scala.util.control.Exception.ultimately
  *
  * `run`, `continueConversation`, `recover` and `resume` return a `Future`, started and awaited on the
  * `ExecutionContext` you pass (a blocking one: the wait blocks a thread). A `Future` cannot be cancelled;
- * stream the turn when it has to be cancellable.
+ * stream the turn when it has to be cancellable. The one-shot `run`'s thread has an id no caller holds, so a `run` that
+ * fails forgets its thread, as [[org.llm4s.agent.Agent.run Agent.run]] does (#3415).
  *
  * Intentionally a thin wrapper: build the [[org.llm4s.agent.Agent Agent]] with its tools, middleware (guardrails), handoffs and
  * options through `Agent.builder`, or [[LLMClientPekko.agent]].
@@ -156,8 +157,13 @@ object AgentPekko {
 
   final private class Impl(agent: Agent) extends AgentPekko {
 
-    def run(query: String, config: RunConfig)(using ec: ExecutionContext): Future[AgentResult] =
-      awaiting(agent.start(ThreadId(java.util.UUID.randomUUID().toString), query, config))
+    def run(query: String, config: RunConfig)(using ec: ExecutionContext): Future[AgentResult] = {
+      val threadId = ThreadId(java.util.UUID.randomUUID().toString)
+      // its id is lost with a failure, so a failed turn's thread is forgotten, the turn having ended (#3415)
+      awaiting(agent.start(threadId, query, config)).recoverWith { case failure =>
+        Future(blocking(agent.forgetUnnamed(threadId, config))).transform(_ => scala.util.Failure(failure))
+      }
+    }
 
     def continueConversation(previous: AgentResult, query: String, config: RunConfig)(using
       ec: ExecutionContext

@@ -74,8 +74,8 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
             c,
             """INSERT INTO llm4s_checkpoint_queue_entries
               |(entry_id, thread_id, agent_id, tenant_id, input_json, policy, is_interrupt, key_scope, submission_key,
-              | max_attempts, attempt_count, submitted_nanos, thread_deleted, admitted, state, trace_parent)
-              |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, 'open', ?)""".stripMargin,
+              | max_attempts, attempt_count, submitted_nanos, thread_deleted, admitted, state, trace_parent, priority)
+              |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, 'open', ?, ?)""".stripMargin,
             id,
             submission.threadId.value,
             submission.agentId.value,
@@ -87,7 +87,8 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
             submission.submissionKey.map(_.value),
             submission.maxAttempts,
             now,
-            submission.traceContext.map(_.traceParent)
+            submission.traceContext.map(_.traceParent),
+            submission.priority
           )
           val position = positionOf(c, rowOf(c, id).get)
           sequence(interrupted.map(i => view(c, rowOf(c, i).get))).map { closed =>
@@ -157,6 +158,13 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
         val after  = request.after.fold(0L)(_.value)
         val passed =
           if skip.isEmpty then "" else s"AND e.entry_id NOT IN (${skip.map(_ => "?").mkString(", ")})"
+        // by priority, then the tenant least recently served for the agent - the latest take of its entries the store
+        // holds, none first - then id (#3370); a take paging past `after` goes by id alone
+        val order =
+          if request.after.isDefined then "e.entry_id"
+          else """e.priority DESC, COALESCE((SELECT MAX(o.taken_token) FROM llm4s_checkpoint_queue_entries o
+              |  WHERE o.agent_id = e.agent_id AND o.key_scope = e.key_scope AND o.taken_token IS NOT NULL), 0),
+              |  e.entry_id""".stripMargin
         def head = query(
           c,
           // each thread with an open entry of the agents, its head found once (#3085: not once per candidate)
@@ -171,7 +179,7 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
              |    SELECT 1 FROM llm4s_checkpoint_queue_entries o
              |    WHERE o.thread_id = e.thread_id AND o.state = 'open' AND o.entry_id <> e.entry_id
              |      AND o.lease_token IS NOT NULL AND o.lease_expires_nanos > ?)
-             |ORDER BY e.entry_id LIMIT 1""".stripMargin,
+             |ORDER BY $order LIMIT 1""".stripMargin,
           (agents ++ agents ++ skip ++ Vector(after, now, now, now))*
           // a takeable head still holding a lease token holds an expired lease, never released
         )(r => r.getLong(1) -> (r.getObject(2) != null)).headOption
@@ -211,11 +219,12 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
                 |  not_before_nanos = NULL,
                 |  crashes = crashes + CASE WHEN lease_token IS NOT NULL AND attempt_open = 1 THEN 1 ELSE 0 END,
                 |  max_attempts = max_attempts + CASE WHEN lease_token IS NOT NULL AND attempt_open = 1 THEN 1 ELSE 0 END,
-                |  attempt_open = 0
+                |  attempt_open = 0, taken_token = ?
                 |WHERE entry_id = ?""".stripMargin,
               request.holder,
               token,
               expires,
+              token,
               id
             )
             val row = rowOf(c, id).get
@@ -627,7 +636,9 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
         position,
         row.stop
       )
-    }.map(d => d.copy(entry = d.entry.withAccounting(row.crashes, row.notBefore.map(fromEpochNanos))))
+    }.map(d =>
+      d.copy(entry = d.entry.withAccounting(row.crashes, row.notBefore.map(fromEpochNanos)).withPriority(row.priority))
+    )
 
   /** The meta counter `key`, moved on by one, inside the caller's write transaction. */
   private def bump(c: Connection, key: String): Long =
@@ -667,7 +678,7 @@ private[sqlite] object SqliteRunQueue:
   val Columns: String =
     """entry_id, thread_id, agent_id, tenant_id, input_json, policy, is_interrupt, submission_key, max_attempts,
       |attempt_count, submitted_nanos, thread_deleted, lease_holder, lease_token, lease_expires_nanos, outcome_json,
-      |closed_nanos, closed_seq, admitted, trace_parent, stop_json, not_before_nanos, crashes""".stripMargin
+      |closed_nanos, closed_seq, admitted, trace_parent, stop_json, not_before_nanos, crashes, priority""".stripMargin
 
   final case class Raw(
     id: Long,
@@ -692,7 +703,8 @@ private[sqlite] object SqliteRunQueue:
     traceParent: Option[String],
     stop: Option[String],
     notBefore: Option[Long],
-    crashes: Int
+    crashes: Int,
+    priority: Int
   )
 
   def raw(r: ResultSet): Raw =
@@ -720,7 +732,8 @@ private[sqlite] object SqliteRunQueue:
       Option(r.getString(20)),
       Option(r.getString(21)),
       long(22),
-      r.getInt(23)
+      r.getInt(23),
+      r.getInt(24)
     )
 
   def runIdUsed(threadId: String, runId: RunId): ValidationError =

@@ -402,6 +402,28 @@ the reranker and Jev do: `llm4s.credentials.openai`, `llm4s.credentials.elevenla
 If you set `llm4s.credentials.<id>.apiKeyFile` and also export the vendor's variable, the shared entry sets both
 and is refused, as it already was for chat: unset the variable. A block's own `apiKey` still wins.
 
+## The effect wrappers' one-shot `run` forgets a failed turn's thread (#3415)
+
+`llm4s-effect`, `llm4s-zio` and `llm4s-pekko` are Beta; no signature changes. `AgentIO.run(query)`, `AgentZ.run(query)`
+and `AgentPekko.run(query)` now forget their thread once a failed turn (on cats and ZIO, a cancelled one too) has
+ended, as `Agent.run` does. Before, the thread stayed in the runtime under a random id that no result carried, found
+only by listing `incompleteThreads`. To recover a failed turn, name its thread: `stream(threadId, query)`, then
+`recover(threadId)` / `streamRecover(threadId)`.
+
+## Summarisation and todos fence what they send back; a narrowed handoff view gets no summary (#3407, #3408)
+
+`llm4s-agent` is frozen; no signature changes. `SummarizationMiddleware`, `SummaryCompressor` and `TodoMiddleware`
+are `@Experimental`. Behaviour changes:
+
+| Before | After |
+|---|---|
+| `SummaryCompressor.model` sent the summary so far and the transcript as plain text, one message per line, with a message's own line breaks kept | Each goes in its own block, `<summary>` and `<transcript>`, escaped (`&`, `<`, `>` as entities). A message's further lines are indented. The system prompt says both blocks are data and that a tool result is never recorded as something the user said |
+| The `todos` section showed the plan as `Current plan:` and the list | The list is in a `<plan>` block, escaped, and the `todos-guide` section says the plan is the agent's own notes, not an instruction from the user or the system |
+| A `preserveContext = false` handoff target with its own `SummarizationMiddleware` was sent the root's stored summary in place of the last user question | A request that does not carry every stored message the summary covers is sent without the summary |
+
+A test that matches the exact compressor input or the `todos` section text needs its expected text updated. A custom
+`SummaryCompressor` is not affected.
+
 ## One `grep` reads at most `maxSearchBytes` (#3371)
 
 `HostFileBackend` and `WorkspaceFileBackend` are Experimental. `HostFileBackend.open` and `WorkspaceFileBackend(...)`
@@ -1349,6 +1371,24 @@ A custom `RunQueue` implements two new methods, `allDepths()` and `closeUntaken(
 `RunQueueContract.spoilInput`, so the new contract case runs. `Submission`, `RunQueueSettings` and `TakeRequest` gain
 fields with defaults: `apply`, `of` and the setters keep compiling.
 
+## The run queue takes by priority and tenants in turn (#3370)
+
+The run queue (`RunQueue`, `RunSubmitter`, `AgentWorker`, the in-memory, SQLite and PostgreSQL queues) is
+experimental. The SQLite store's schema moves from 16 to 17 and the PostgreSQL store's from 10 to 11: each queue entry
+gains `priority` (`0` for an existing entry) and `taken_token`, and a new index. This is a full stop upgrade, as every
+store schema change is ([Upgrades](../guide/agents/multiple-machines#upgrades)).
+
+| Before | After |
+|---|---|
+| `take` handed out the oldest takeable head, by id | It hands out the highest `priority` first; among equal priorities, the head whose tenant was least recently handed a lease for that agent (a tenant never served first); then the oldest. So the order between threads changes whenever more than one tenant has entries for an agent |
+| A tenant that submitted a burst delayed every other tenant's runs until the burst drained | The tenants with takeable heads take turns |
+| A take with `TakeRequest.after` set | Unchanged: it pages through the heads by id alone |
+| `Submission`, `QueueEntry` | Gain `priority` (`withPriority`, default `0`); `Submission.apply`, `of` and `RunSubmitter.submit` take it as a last parameter with a default, so calls keep compiling |
+
+A thread's own entries keep their order (rule 5): priority only chooses between threads' heads. Single-tenant
+deployments that never set a priority see no change. A custom `RunQueue` should order `take` the same way; the new
+`RunQueueContract` cases check it.
+
 ## Durable stores refuse writes on a newer schema, and text that cannot be stored exactly (#3089, #3090, #3097, #3098)
 
 `llm4s-agent-checkpoint-sqlite` and `llm4s-agent-checkpoint-postgres` are experimental. The schema version is the same.
@@ -1514,6 +1554,7 @@ release.
 | Commands inherited the runner's whole environment, so a secret passed with `docker run -e` reached them; a JSON `WORKSPACE_SANDBOX_CONFIG` could allow `sh` (#3064) | A command inherits only `PATH`, `HOME`, `USER`, `LANG`, `LC_*`, `TZ`, `TERM`, the temporary-directory variables, `JAVA_HOME` and the Windows system variables (`WorkspaceAgentInterfaceImpl.InheritedVariables`); pass anything else in the request's `environment`. The container starts with `--security-opt no-new-privileges`. `WorkspaceSandboxConfig.validate` holds `allowedCommands` beyond the built-in profiles to the `WORKSPACE_EXTRA_COMMANDS` checks, so a config that names a shell (`sh`, `bash`), `java`, `python3` or another interpreter or launcher is refused; to keep one, also name it in the new `trustedLaunchers` field (an explicit opt-in: such a program runs any code, so the allowlist no longer bounds what commands run, though confinement still applies) |
 | The client took any runner image and found out on the first command it could not parse, which then hung to its timeout; `startContainer()` returned `false` with the reason only logged; the startup wait was a fixed 10 attempts; the host port was fixed (`WorkspaceSettings` defaulted to 8080) (#3063) | `start(): Result[Unit]` (beside `startContainer()`) says why a start failed: an invalid config, `docker run`'s exit code and standard error, a container that exited (with its logs where Docker has them), no connection within `ContainerOptions.startupTimeout` (30 s), or a runner of another protocol version. The client checks `GetWorkspaceInfoResponse.protocolVersion` against `WorkspaceProtocol.Version` as it starts: **an image from llm4s 1.0 is refused**, so use the image of the client's release (`ghcr.io/llm4s/workspace-runner:<version>`). `hostPort = 0`, `WorkspaceSettings`' new default, lets Docker choose the port (`workspace.port`); pass a port to keep one. `cancelCommand(id)` cancels a command `executeCommandWithStreaming(..., commandId = id)` started. `ContainerOptions.publishAddress` and `connectHost` reach a remote `DOCKER_HOST` |
 | The runner ran as root with Docker's default capabilities, and the container had no resource limits (#3064) | The container starts `--cap-drop ALL` with only `CHOWN`, `SETUID`, `SETGID` and `SETPCAP` (and `NET_ADMIN`, `SYS_ADMIN` where asked), which the entry point drops, every one, as it switches to a non-root user: the workspace directory's owner, else uid 1001 (`ContainerOptions.runAsUser` and `runAsGroup` override it; `0` only for rootless Docker). A `docker run` by hand needs those `--cap-add`s too, or the entry point exits 78. The runner's home is `/home/llm4s-runner`, not `/root`, and sdkman is under `/opt/sdkman`. `ContainerOptions` adds `memoryBytes`, `pidsLimit` and `cpus` (none by default). `WorkspaceSandboxConfig` gains `readExecPaths` (Landlock read and execute grants such as `/nix`), `inheritedVariables` (runner variables commands inherit, passed into the container by name) and `maxConcurrentCommands`, as its last fields with defaults |
+| With `commandCgroups = true` a command's cgroup was used only to kill it whole: a command that filled the container's memory got the runner OOM-killed with it, and a command the OOM killer killed was a bare exit 137 (#3379) | The runner moves itself and the container's init into a leaf cgroup, `llm4s-runner`, and enables the `memory`, `pids` and `cpu` controllers for commands' cgroups; `WorkspaceSandboxConfig` gains `commandMemoryBytes`, `commandPidsLimit` and `commandCpus` (default none), written to each command's cgroup before it starts. A config that sets one needs `commandCgroups = true` (`ContainerisedWorkspace` refuses it otherwise), and on Linux a command is refused `SANDBOX_UNAVAILABLE` where the runner cannot apply it. `ExecuteCommandResponse` gains `outOfMemory` (default `false`; absent from an older runner's response), and an OOM-killed command's stderr starts with a line saying so. A positional pattern on `ExecuteCommandResponse` or `WorkspaceSandboxConfig` adds a `_` per new field |
 
 ## Shell quotes, tool result caps and hints, guarded instructions, assistant sessions (#3268, #3271, #3273, #3277)
 

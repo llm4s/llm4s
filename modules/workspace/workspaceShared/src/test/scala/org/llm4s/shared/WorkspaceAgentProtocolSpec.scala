@@ -286,6 +286,20 @@ class WorkspaceAgentProtocolSpec extends AnyFlatSpec with Matchers {
     ujson.read(json)("durationMs").num shouldBe 150
   }
 
+  it should "say whether the command ran out of memory, and read an older runner's response as not (#3379)" in {
+    val plain = ExecuteCommandResponse("exec-1", "", "", 0, isOutputTruncated = false, duration = 1.millis)
+    plain.outOfMemory shouldBe false
+    // not written when false: an older client reads the response unchanged
+    (write(plain) should not).include("outOfMemory")
+    val oom = plain.copy(exitCode = 137, outOfMemory = true)
+    read[ExecuteCommandResponse](write(oom)) shouldBe oom
+    // an older runner's response, without the key
+    val older = ujson.read(write(oom))
+    older.obj.remove("outOfMemory")
+    val read137 = read[ExecuteCommandResponse](older)
+    (read137.exitCode, read137.outOfMemory) shouldBe ((137, false))
+  }
+
   "CommandCompletedMessage" should "carry its duration as durationMs, in milliseconds" in {
     val json = write(CommandCompletedMessage("cmd-1", 0, 2500.millis))
     ujson.read(json)("durationMs").num shouldBe 2500

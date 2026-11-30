@@ -36,6 +36,14 @@ final private[runner] class WebSocketCommandExecutor(
   private val logger = LoggerFactory.getLogger(getClass)
 
   /**
+   * The commands started and not yet answered, by owner and id (#3412): from its start until its response is sent. A
+   * command's registry entry goes when its process exits, but its response follows only once its output has drained,
+   * so a cancellation in between finds it here and is a no-op, never an `UNKNOWN_COMMAND_ID` that the client would take
+   * for the command's result.
+   */
+  private val answering = java.util.concurrent.ConcurrentHashMap.newKeySet[(AnyRef, String)]()
+
+  /**
    * Check, start and stream one command.
    *
    * @param cmd       the command from the client
@@ -96,6 +104,7 @@ final private[runner] class WebSocketCommandExecutor(
               discard()
               fail(refused.error, refused.code, refused.details)
             case Right(running) =>
+              answering.add((owner, cmd.commandId)): Unit
               // tracked: a cancellation from now on finds it. One that came while it waited or started is in
               // `cancelledEarly`, and a closed connection's handler has already run: either kills it here
               if (cancelledEarly.remove(cmd.commandId) || !connected()) registry.kill(running): Unit
@@ -107,6 +116,7 @@ final private[runner] class WebSocketCommandExecutor(
                   logger.warn(s"Could not announce command ${cmd.commandId}; stopping it: ${ex.getMessage}")
                   registry.kill(running): Unit
                   discard()
+                  answering.remove((owner, cmd.commandId)): Unit
               }
           }
     }
@@ -133,9 +143,17 @@ final private[runner] class WebSocketCommandExecutor(
     // looked up, or recorded as an early cancellation, under the registry's lock: a command waiting at the gate either
     // is registered and found here, or sees the cancellation as its spawn decides whether to start
     registry.atomically(
-      registry.find(owner, commandId).toRight(cancelledEarly.forall(_.add(commandId)))
+      registry.find(owner, commandId) match {
+        case Some(running) => Right(Some(running))
+        // exited, its response still to be sent (#3412): nothing left to cancel, and nothing to say
+        case None if answering.contains((owner, commandId)) => Right(None)
+        case None                                           => Left(cancelledEarly.forall(_.add(commandId)))
+      }
     ) match {
-      case Right(running) =>
+      case Right(None) =>
+        logger.info(s"Cancellation of command $commandId after it exited; its response follows")
+
+      case Right(Some(running)) =>
         // killed through the registry, which keeps it tracked until it has exited
         val gone = registry.kill(running) // the parent and every descendant found
         logger.info(s"Command $commandId cancelled by client")
@@ -299,58 +317,67 @@ final private[runner] class WebSocketCommandExecutor(
         }
         bounded.future
       }
-      .onComplete {
-        case Success(_) if survivedKill.get() =>
-          prepared.discard() // reported when the kill failed
-        case Success(rawExitCode) =>
-          val unconfinable = prepared.scratch.flatMap(_.unavailable(rawExitCode))
-          prepared.discard()
-          unconfinable match {
-            case Some(reason) =>
-              // the helper could not confine it (status 125 and its status file): the program never ran
-              if (running.completionSent.compareAndSet(false, true))
-                fail(s"The command could not be confined, so it was not run: $reason", "SANDBOX_UNAVAILABLE", None)
-            case None =>
-              val durationMs = System.currentTimeMillis() - startTime
-              val effectiveExitCode =
-                if (running.cancelled.get()) 143
-                else if (commandTimedOut.get()) -1
-                else rawExitCode
-              val marker =
-                if (commandTimedOut.get()) s"[timed out after ${prepared.timeout.toSeconds}s and was killed]\n" else ""
-              val fullStderr = marker + stderrAccumulator.synchronized(stderrAccumulator.result())
-              // cut by its encoded bytes, as it was captured: the marker counts against the same bound
-              val stderrWithMarker = WebSocketCommandExecutor.cutEncoded(fullStderr, limit)
-              val isOutputTruncated =
-                stdoutTruncated.get() || stderrTruncated.get() || stderrWithMarker.length < fullStderr.length
+      .onComplete { outcome =>
+        // answered on every path; only then can a cancellation no longer find it (#3412)
+        val answered = Try(outcome match {
+          case Success(_) if survivedKill.get() =>
+            prepared.discard() // reported when the kill failed
+          case Success(rawExitCode) =>
+            val unconfinable = prepared.scratch.flatMap(_.unavailable(rawExitCode))
+            // read before the cgroup goes (#3379); the cgroup keeps the answer if the registry removed it first
+            val (outOfMemory, oomMarker) = workspace.outOfMemoryOf(prepared)
+            prepared.discard()
+            unconfinable match {
+              case Some(reason) =>
+                // the helper could not confine it (status 125 and its status file): the program never ran
+                if (running.completionSent.compareAndSet(false, true))
+                  fail(s"The command could not be confined, so it was not run: $reason", "SANDBOX_UNAVAILABLE", None)
+              case None =>
+                val durationMs = System.currentTimeMillis() - startTime
+                val effectiveExitCode =
+                  if (running.cancelled.get()) 143
+                  else if (commandTimedOut.get()) -1
+                  else rawExitCode
+                val marker =
+                  (if (commandTimedOut.get()) s"[timed out after ${prepared.timeout.toSeconds}s and was killed]\n"
+                   else "") + oomMarker
+                val fullStderr = marker + stderrAccumulator.synchronized(stderrAccumulator.result())
+                // cut by its encoded bytes, as it was captured: the marker counts against the same bound
+                val stderrWithMarker = WebSocketCommandExecutor.cutEncoded(fullStderr, limit)
+                val isOutputTruncated =
+                  stdoutTruncated.get() || stderrTruncated.get() || stderrWithMarker.length < fullStderr.length
 
-              send(
-                ResponseMessage(
-                  ExecuteCommandResponse(
-                    commandId = cmd.commandId,
-                    stdout = stdoutAccumulator.synchronized(stdoutAccumulator.result()),
-                    // a command its timeout killed says so, as the direct path's TIMEOUT does: exit -1 alone is ambiguous.
-                    // First, so a bound that cuts stderr's end keeps it
-                    // Within the stream's bound like any output: a marker that does not fit is cut, and says so.
-                    stderr = stderrWithMarker,
-                    exitCode = effectiveExitCode,
-                    isOutputTruncated = isOutputTruncated,
-                    duration = durationMs.millis
+                send(
+                  ResponseMessage(
+                    ExecuteCommandResponse(
+                      commandId = cmd.commandId,
+                      stdout = stdoutAccumulator.synchronized(stdoutAccumulator.result()),
+                      // a command its timeout killed says so, as the direct path's TIMEOUT does: exit -1 alone is ambiguous.
+                      // First, so a bound that cuts stderr's end keeps it
+                      // Within the stream's bound like any output: a marker that does not fit is cut, and says so.
+                      stderr = stderrWithMarker,
+                      exitCode = effectiveExitCode,
+                      isOutputTruncated = isOutputTruncated,
+                      duration = durationMs.millis,
+                      outOfMemory = outOfMemory
+                    )
                   )
                 )
-              )
-              if (running.completionSent.compareAndSet(false, true)) {
-                send(CommandCompletedMessage(cmd.commandId, effectiveExitCode, durationMs.millis))
-              }
-          }
-        case Failure(ex) =>
-          prepared.discard()
-          fail(
-            Option(ex.getMessage).getOrElse("Command execution failed"),
-            "EXECUTION_FAILED",
-            // no stack trace on the wire: it reaches the model (#3061)
-            None
-          )
+                if (running.completionSent.compareAndSet(false, true)) {
+                  send(CommandCompletedMessage(cmd.commandId, effectiveExitCode, durationMs.millis))
+                }
+            }
+          case Failure(ex) =>
+            prepared.discard()
+            fail(
+              Option(ex.getMessage).getOrElse("Command execution failed"),
+              "EXECUTION_FAILED",
+              // no stack trace on the wire: it reaches the model (#3061)
+              None
+            )
+        })
+        answering.remove((running.owner, cmd.commandId))
+        answered.get
       }
   }
 }

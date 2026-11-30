@@ -326,7 +326,8 @@ class PostgresCheckpointerSpec
   private def asVersionFour(config: PostgresCheckpointerConfig): Unit = {
     val q = s""""${config.schema}""""
     PgCheckpointerDb.execute(
-      s"""DROP TABLE $q.checkpoint_store_items, $q.checkpoint_store_applied, $q.checkpoint_store_fences;
+      s"""ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
+         |DROP TABLE $q.checkpoint_store_items, $q.checkpoint_store_applied, $q.checkpoint_store_fences;
          |ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN stop_json;
          |ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN not_before, DROP COLUMN crashes, DROP COLUMN attempt_open;
          |DROP INDEX IF EXISTS $q.checkpoint_store_items_tenant;
@@ -335,6 +336,44 @@ class PostgresCheckpointerSpec
          |ALTER TABLE $q.checkpoint_threads DROP COLUMN claim_request_id, DROP COLUMN claim_taken_over_from;
          |UPDATE $q.checkpoint_schema SET version = 4""".stripMargin
     )
+  }
+
+  "A version-10 schema" should "open at the current version, its entries at priority 0 and a leased one served (#3370)" in {
+    val config = fresh()
+    val store  = PgCheckpointerDb.store(config)
+    val agent  = org.llm4s.agent.AgentId.unsafe("upgraded-v10")
+    val busy   = org.llm4s.agent.graph.TenantId("busy")
+    val idle   = org.llm4s.agent.graph.TenantId("idle")
+    def submit(thread: String, tenant: org.llm4s.agent.graph.TenantId) =
+      store.runQueue
+        .submit(
+          org.llm4s.agent.service
+            .Submission(ThreadId(thread), agent, org.llm4s.agent.service.QueuedInput.query("q"), Some(tenant))
+        )
+        .value
+        .entryId
+    val leased = submit("v10-a", busy)
+    val next   = submit("v10-b", busy)
+    val theirs = submit("v10-c", idle)
+    store.runQueue.take(org.llm4s.agent.service.TakeRequest("w", Set(agent), 30.seconds)).value.value.entry.id shouldBe
+      leased
+    store.close()
+    val q = s""""${config.schema}""""
+    PgCheckpointerDb.execute(
+      s"""ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
+         |UPDATE $q.checkpoint_schema SET version = 10""".stripMargin
+    )
+    val reopened = PgCheckpointerDb.store(config)
+    PgCheckpointerDb.scalar(s"SELECT version FROM $q.checkpoint_schema")(_.getInt(1)) shouldBe PostgresSchema.Current
+    reopened.runQueue.entry(Some(busy), next).value.priority shouldBe 0
+    // the lease the version-10 schema held counts as `busy`'s turn: `idle`'s head, submitted later, goes first
+    reopened.runQueue
+      .take(org.llm4s.agent.service.TakeRequest("w", Set(agent), 30.seconds))
+      .value
+      .value
+      .entry
+      .id shouldBe theirs
+    reopened.close()
   }
 
   "A version-9 schema" should "open at the current version, a claim it held not answered as one sent again (#3338)" in {
@@ -346,7 +385,8 @@ class PostgresCheckpointerSpec
     store.close()
     val q = s""""${config.schema}""""
     PgCheckpointerDb.execute(
-      s"""ALTER TABLE $q.checkpoint_threads DROP COLUMN claim_request_id, DROP COLUMN claim_taken_over_from;
+      s"""ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
+         |ALTER TABLE $q.checkpoint_threads DROP COLUMN claim_request_id, DROP COLUMN claim_taken_over_from;
          |UPDATE $q.checkpoint_schema SET version = 9""".stripMargin
     )
     val reopened = PgCheckpointerDb.store(config)
@@ -369,7 +409,8 @@ class PostgresCheckpointerSpec
     store.close()
     val q = s""""${config.schema}""""
     PgCheckpointerDb.execute(
-      s"""ALTER TABLE $q.checkpoint_threads DROP COLUMN last_commit_id, DROP COLUMN last_commit_token,
+      s"""ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
+         |ALTER TABLE $q.checkpoint_threads DROP COLUMN last_commit_id, DROP COLUMN last_commit_token,
          |  DROP COLUMN last_commit_first_seq, DROP COLUMN last_commit_events;
          |ALTER TABLE $q.checkpoint_threads DROP COLUMN claim_request_id, DROP COLUMN claim_taken_over_from;
          |UPDATE $q.checkpoint_schema SET version = 8""".stripMargin
@@ -393,7 +434,8 @@ class PostgresCheckpointerSpec
     store.close()
     val q = s""""${config.schema}""""
     PgCheckpointerDb.execute(
-      s"""ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN not_before, DROP COLUMN crashes, DROP COLUMN attempt_open;
+      s"""ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
+         |ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN not_before, DROP COLUMN crashes, DROP COLUMN attempt_open;
          |DROP INDEX IF EXISTS $q.checkpoint_store_items_tenant;
          |ALTER TABLE $q.checkpoint_threads DROP COLUMN last_commit_id, DROP COLUMN last_commit_token,
          |  DROP COLUMN last_commit_first_seq, DROP COLUMN last_commit_events;

@@ -188,13 +188,22 @@ final class Agent private[agent] (
   ): Result[AgentResult] =
     turns match
       case failed @ Left(_) =>
-        AgentRun.uninterrupted(forget(threadId, config)).left.foreach { e =>
-          Agent.logger.warn(
-            s"The thread ${threadId.value} of a failed turn its caller cannot name was not forgotten: ${e.message}"
-          )
-        }
+        forgetUnnamed(threadId, config)
         failed
       case done => done
+
+  /**
+   * Forgets `threadId`, the thread of a turn that failed or was cancelled and that its caller cannot name: the one-shot
+   * `run`s of [[run]] and of the effect wrappers (`AgentIO`, `AgentZ`, `AgentPekko`, #3415) call it once the turn has
+   * ended. Run with the interrupt flag cleared, so a cancelled caller's flag does not refuse it; a failure to forget
+   * (a turn that ignored its interrupt and still holds the thread, `ThreadBusy`) is logged at WARN, never raised.
+   */
+  private[llm4s] def forgetUnnamed(threadId: ThreadId, config: RunConfig): Unit =
+    AgentRun.uninterrupted(forget(threadId, config)).left.foreach { e =>
+      Agent.logger.warn(
+        s"The thread ${threadId.value} of a failed turn its caller cannot name was not forgotten: ${e.message}"
+      )
+    }
 
   /**
    * Removes `threadId` - its history, usage and event log - from the agent's runtime, so that its id

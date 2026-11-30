@@ -39,6 +39,8 @@ import scala.util.chaining._
  *                      (`TIMEOUT`); [[WorkspaceAgentInterfaceImpl.MatchTimeLimit]] bar in tests
  * @param killWait      how long a kill waits for the process to exit before it reports that it did not;
  *                      [[ProcessRegistry.KillWait]] bar in tests
+ * @param durability    how a committed write reaches storage (#3414): the staged file forced before its move, the
+ *                      directory after; the platform's, bar in tests
  */
 class WorkspaceAgentInterfaceImpl(
   workspaceRoot: String,
@@ -51,7 +53,8 @@ class WorkspaceAgentInterfaceImpl(
   confiner: Option[Confiner] = Confiner.platform(),
   cgroups: => Either[String, CommandCgroups] = CommandCgroups.platform,
   matchTimeLimit: FiniteDuration = WorkspaceAgentInterfaceImpl.MatchTimeLimit,
-  killWait: FiniteDuration = ProcessRegistry.KillWait
+  killWait: FiniteDuration = ProcessRegistry.KillWait,
+  durability: WorkspaceAgentInterfaceImpl.Durability = WorkspaceAgentInterfaceImpl.Durability.Platform
 ) extends WorkspaceAgentInterface {
 
   private val rootPath = Paths.get(workspaceRoot).toAbsolutePath.normalize()
@@ -76,6 +79,15 @@ class WorkspaceAgentInterfaceImpl(
   @volatile private var scratchParentMade = false
 
   /** Removes the scratch parent, if it was made, with whatever is left in it; at the runner's shutdown. */
+  /**
+   * Whether the OOM killer killed a process of the command (its cgroup's `memory.events`, #3379), and the line its
+   * stderr then starts with; read once it has exited, before or after its cgroup is removed.
+   */
+  private[runner] def outOfMemoryOf(prepared: PreparedCommand): (Boolean, String) = {
+    val oom = prepared.cgroup.exists(_.oomKilled)
+    (oom, WorkspaceAgentInterfaceImpl.oomMarker(oom, config))
+  }
+
   private[runner] def deleteScratch(): Unit =
     if (scratchParentMade) scratchParent.foreach(CommandScratch(_).delete())
 
@@ -383,6 +395,8 @@ class WorkspaceAgentInterfaceImpl(
     }
 
     val skipExcluded = (p: Path) => isExcluded(rootPath.relativize(p).toString, patterns)
+    // the walk holds the file lock and the command gate: bounded in time as a search is (#3411)
+    val deadline = System.nanoTime() + matchTimeLimit.toNanos
     Try {
       // the first maxDirectoryEntries + 1 entries by path, kept as the entries stream past, so a truncated listing is
       // the first entries in order, not an arbitrary subset (#3061), and memory is bounded by the limit, not the tree
@@ -391,6 +405,12 @@ class WorkspaceAgentInterfaceImpl(
         p => rootPath.relativize(p).toString
       )
       eachEntry(resolvedPath, isRecursive, depth, skipExcluded) { p =>
+        if (System.nanoTime() - deadline > 0L)
+          throw new WorkspaceAgentException(
+            s"The listing of '$path' ran past its time limit ($matchTimeLimit); list a smaller tree or a lower maxDepth",
+            "TIMEOUT",
+            None
+          )
         if (
           withinPolicy(p) && // before anything follows a link it lists
           // the workspace's files and directories (and links to nothing, which a delete removes); a FIFO, socket or
@@ -613,7 +633,9 @@ class WorkspaceAgentInterfaceImpl(
   /**
    * Commits `bytes` as the content of `target`, where `path` really leads, atomically and in time: every file change
    * (a write in any mode, a line edit) is staged in a temporary file beside it and moved into place, so a reader, a
-   * crash or a client that gave up sees the old content or the new, never part of either. Immediately before the move,
+   * crash or a client that gave up sees the old content or the new, never part of either. The staged file is forced
+   * to storage before the move, and the directory after it (#3414), so a write reported done survives a crash (where
+   * the platform can force a directory; Windows cannot open one). Immediately before the move,
    * the path must still lead to `target` through the same links and pass the path policy, `target` must still be
    * `expected` when that is given (and the path itself `expectedAtPath`), and the change must be within its deadline ([[ensureInTime]]). File operations and
    * this runner's commands cannot change it meanwhile (the mutation lock and the command gate); these checks catch a
@@ -669,11 +691,23 @@ class WorkspaceAgentInterfaceImpl(
             Using.resource(s.newByteChannel(tempName, options)) { channel =>
               val buffer = java.nio.ByteBuffer.wrap(bytes)
               while (buffer.hasRemaining) channel.write(buffer): Unit
+              // forced before it is moved into place (#3414): a crash after the move must not find it empty
+              channel match {
+                case fc: java.nio.channels.FileChannel => durability.forceFile(fc, temp)
+                case _ =>
+                  Using.resource(java.nio.channels.FileChannel.open(temp, StandardOpenOption.WRITE))(
+                    durability.forceFile(_, temp)
+                  )
+              }
             }
           case None =>
-            Using.resource(Files.newOutputStream(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))(
-              _.write(bytes)
-            )
+            Using.resource(
+              java.nio.channels.FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+            ) { channel =>
+              val buffer = java.nio.ByteBuffer.wrap(bytes)
+              while (buffer.hasRemaining) channel.write(buffer): Unit
+              durability.forceFile(channel, temp)
+            }
         }
         stillPinned()
         // the replacement keeps the file's permissions (an executable script stays executable); a new file keeps the
@@ -746,6 +780,8 @@ class WorkspaceAgentInterfaceImpl(
               java.nio.file.StandardCopyOption.REPLACE_EXISTING
             ): Unit
         }
+        // the rename itself made durable (#3414); a sync that fails is the write's failure, never a reported success
+        syncDirectory(path, parent)
       }.recover { case e =>
         secure match {
           case Some(s) => Try(s.deleteFile(tempName)): Unit
@@ -755,6 +791,20 @@ class WorkspaceAgentInterfaceImpl(
       }.get
     }
   }
+
+  /**
+   * Forces `dir`'s entries to storage for the change at `path` (#3414); refused `WRITE_ERROR` when that fails, so a
+   * write is never reported done that a crash could undo. The change itself has landed by then.
+   */
+  private def syncDirectory(path: String, dir: Path): Unit =
+    Try(durability.forceDirectory(dir)).failed.foreach { e =>
+      throw new WorkspaceAgentException(
+        s"'$path' was written, but it could not be made durable: syncing ${rootPath.relativize(dir)} failed " +
+          s"(${Option(e.getMessage).getOrElse(e.toString)})",
+        "WRITE_ERROR",
+        None
+      )
+    }
 
   /**
    * Write content to a file, creating the file if it doesn't exist.
@@ -946,6 +996,9 @@ class WorkspaceAgentInterfaceImpl(
         case e: WorkspaceAgentException if writeMode == "create" && e.code == "HASH_MISMATCH" =>
           throw new WorkspaceAgentException(s"File '$path' already exists and mode is 'create'", "FILE_EXISTS", None)
       }.get
+      // each directory this request made is an entry in its own parent: those forced too, deepest first, up to the
+      // first directory that already existed, so a crash cannot lose the new directories with the file (#3414)
+      createdDirs.map(_._1.getParent).distinct.foreach(syncDirectory(path, _))
 
       WriteFileResponse(
         commandId = "local",
@@ -1382,8 +1435,8 @@ class WorkspaceAgentInterfaceImpl(
       }
     }
 
-    // Collect all files to search
-    val filesToSearch = paths.flatMap { path =>
+    // Every path checked first, as before: one that does not exist refuses the whole search, having searched nothing
+    val roots = paths.map { path =>
       val resolvedPath = resolvePath(path)
 
       if (!Files.exists(resolvedPath)) {
@@ -1394,29 +1447,15 @@ class WorkspaceAgentInterfaceImpl(
         )
       }
 
-      if (Files.isDirectory(resolvedPath)) {
-        val found = ListBuffer.empty[Path]
-        eachEntry(resolvedPath, isRecursive, Int.MaxValue, p => isExcluded(rootPath.relativize(p).toString, patterns)) {
-          p =>
-            if (
-              withinPolicy(p) && // before anything follows a link it lists
-              Files.isRegularFile(p) &&
-              !isExcluded(rootPath.relativize(p).toString, patterns)
-            ) found += p
-        }
-        found.toList
-      } else {
-        // a path named outright is held to the same rule as a walked one: a FIFO or socket is refused, never opened
-        refuseSpecial(path, resolvedPath)
-        List(resolvedPath)
-      }
+      val isDir = Files.isDirectory(resolvedPath)
+      // a path named outright is held to the same rule as a walked one: a FIFO or socket is refused, never opened
+      if (!isDir) refuseSpecial(path, resolvedPath)
+      (resolvedPath.normalize(), isDir)
     }
 
-    // Search in files: each file once, however many of the paths cover it (#3060)
-    val distinctFiles = filesToSearch.distinct
-    val matches       = ListBuffer.empty[SearchMatch]
-    var totalMatches  = 0
-    var done          = false // used to break out once we've observed one match past the cap
+    val matches      = ListBuffer.empty[SearchMatch]
+    var totalMatches = 0
+    var done         = false // used to break out once we've observed one match past the cap
 
     // stop scanning as soon as we've counted one result beyond the configured
     // max; that allows us to report `isTruncated` correctly while avoiding a
@@ -1425,7 +1464,10 @@ class WorkspaceAgentInterfaceImpl(
     // the matches' text, in the bytes it takes in the response, is kept within the workspace's output limit
     var responseBytes = 0L
 
-    for (file <- distinctFiles if !done) {
+    // Each file once, however many of the paths cover it (#3060): a path named twice, or inside a directory another
+    // path walks, is not walked again (#3411). Files are searched as the walk finds them, never collected first, and
+    // the walk shares the request's deadline: it holds the file lock and the command gate as the matching does
+    def search(file: Path): Unit = {
       inTime()
       val relativePath = rootPath.relativize(file).toString
 
@@ -1486,6 +1528,27 @@ class WorkspaceAgentInterfaceImpl(
           }
         }
     }
+
+    WorkspaceAgentInterfaceImpl
+      .uncoveredRoots(roots, isRecursive, p => isExcluded(rootPath.relativize(p).toString, patterns))
+      .foreach { case (root, isDir) =>
+        if (!done) {
+          if (!isDir) search(root)
+          else
+            WorkspaceAgentInterfaceImpl.stoppable {
+              eachEntry(root, isRecursive, Int.MaxValue, p => isExcluded(rootPath.relativize(p).toString, patterns)) {
+                p =>
+                  inTime()
+                  if (done) throw WorkspaceAgentInterfaceImpl.StopWalk
+                  if (
+                    withinPolicy(p) && // before anything follows a link it lists
+                    Files.isRegularFile(p) &&
+                    !isExcluded(rootPath.relativize(p).toString, patterns)
+                  ) search(p)
+              }
+            }
+        }
+      }
 
     SearchFilesResponse(
       commandId = "local",
@@ -1832,12 +1895,28 @@ class WorkspaceAgentInterfaceImpl(
     // #2008: where the container's cgroup v2 hierarchy is writable, the confined command joins a cgroup of its own
     // before anything of it runs, and the registry kills that cgroup whole (cgroup.kill) when it ends, times out or is
     // cancelled: a daemon (`setsid`) leaves the process group, never the cgroup. Elsewhere, as before.
+    // #3379: the sandbox's per-command limits are written to that cgroup before the command joins it. Where they are
+    // set and cannot be applied, the command is refused, never run without them
+    val limits = CommandLimits.of(config)
+    scratch.foreach { s =>
+      if (!limits.isEmpty)
+        cgroups.fold(Some(_), _.refusal(limits)).foreach { why =>
+          s.delete()
+          throw new WorkspaceAgentException(
+            s"This sandbox gives each command limits of its own (${limits.describe}), and $why; the command was not " +
+              "run. Start the container with commandCgroups = true, or remove commandMemoryBytes, commandPidsLimit " +
+              "and commandCpus (#3379)",
+            "SANDBOX_UNAVAILABLE",
+            None
+          )
+        }
+    }
     val cgroup = for {
       s  <- scratch
       cg <- cgroups.toOption
     } yield {
       val made = cg
-        .create()
+        .create(limits)
         .fold(
           e => {
             s.delete()
@@ -2053,13 +2132,18 @@ class WorkspaceAgentInterfaceImpl(
     val isStdoutTruncated = stdoutTruncated.get()
     val isStderrTruncated = stderrTruncated.get()
 
+    // a command the OOM killer killed says so (#3379), as a timeout does: exit 137 alone is ambiguous
+    val (outOfMemory, oomMarker) = outOfMemoryOf(prepared)
+    val fullStderr               = oomMarker + stderr.synchronized(stderr.toString())
+
     ExecuteCommandResponse(
       commandId = "local",
       stdout = stdout.synchronized(stdout.toString()),
-      stderr = stderr.synchronized(stderr.toString()),
+      stderr = fullStderr,
       exitCode = exitCode,
       isOutputTruncated = isStdoutTruncated || isStderrTruncated,
-      duration = duration.millis
+      duration = duration.millis,
+      outOfMemory = outOfMemory
     )
   }
 
@@ -2106,6 +2190,17 @@ final private[runner] case class PreparedCommand(
 private[runner] object WorkspaceAgentInterfaceImpl {
 
   /**
+   * The line a command's stderr starts with when the OOM killer killed a process of it (#3379), naming the sandbox's
+   * per-command memory limit where it has one; empty otherwise.
+   */
+  def oomMarker(outOfMemory: Boolean, config: WorkspaceSandboxConfig): String =
+    if (!outOfMemory) ""
+    else
+      config.commandMemoryBytes.fold("[killed: out of memory]\n")(b =>
+        s"[killed: out of memory, over the command's memory limit of $b bytes (commandMemoryBytes)]\n"
+      )
+
+  /**
    * Exclusion patterns as globs (#3061): `*` any run of characters within a component (none included), `**` any
    * run of components, `?` one character, `[abc]` and `{a,b}` as in shells, everything else literal. A pattern with no
    * `/` (`node_modules`, `*.log`) matches any component of a path, so it excludes that entry wherever it is and
@@ -2129,6 +2224,80 @@ private[runner] object WorkspaceAgentInterfaceImpl {
    * The first `n` items offered, in the order of `key`, kept in a heap of at most `n`: an item after them is dropped
    * at once, so memory is bounded by `n` however many are offered. Keys are distinct (a listing's paths).
    */
+  /**
+   * How a committed write reaches storage (#3414): its staged file is forced before it is moved over the target, and
+   * its directory after, so the rename is durable too.
+   */
+  trait Durability {
+    def forceFile(channel: java.nio.channels.FileChannel, staged: Path): Unit
+    def forceDirectory(dir: Path): Unit
+  }
+
+  object Durability {
+
+    /**
+     * The platform's: `fsync` of the file, then of the directory. Windows cannot open a directory as a channel (the JDK
+     * refuses it, `AccessDeniedException`) and makes a rename durable itself, so there the directory is not synced; and
+     * a file system that cannot sync a directory says so ([[unsupported]]). Any other failure is the caller's.
+     */
+    val Platform: Durability = new Durability {
+      private val windows = System.getProperty("os.name", "").startsWith("Windows")
+      def forceFile(channel: java.nio.channels.FileChannel, staged: Path): Unit = channel.force(true)
+      def forceDirectory(dir: Path): Unit =
+        if (!windows)
+          Try(
+            Using.resource(java.nio.channels.FileChannel.open(dir, java.nio.file.StandardOpenOption.READ))(
+              _.force(true)
+            )
+          ).failed.toOption.filterNot(unsupported).foreach(e => throw e)
+    }
+
+    /**
+     * Whether `e` says the file system cannot sync a directory at all, rather than that syncing failed: `EINVAL`
+     * from `fsync` ("Invalid argument", as some FUSE and network file systems answer), or an unsupported operation.
+     */
+    def unsupported(e: Throwable): Boolean = e match {
+      case _: UnsupportedOperationException => true
+      case io: java.io.IOException          => Option(io.getMessage).exists(_.contains("Invalid argument"))
+      case _                                => false
+    }
+  }
+
+  /** Ends a walk early, from inside its visitor: caught by [[stoppable]], never seen by a caller. */
+  object StopWalk extends RuntimeException("the walk was stopped") with scala.util.control.NoStackTrace
+
+  /** Runs `walk`, which may end early by throwing [[StopWalk]]; any other failure propagates. */
+  def stoppable(walk: => Unit): Unit =
+    Try(walk).failed.toOption.filterNot(_ eq StopWalk).foreach(e => throw e)
+
+  /**
+   * The roots of a search that no other root covers, in order (#3411): a path named again, or inside a directory
+   * another path walks (beneath it when the search is recursive, directly in it when not), is dropped, so no tree is
+   * walked twice. Each root is `(path, isDirectory)`, normalized.
+   */
+  def uncoveredRoots(
+    roots: List[(Path, Boolean)],
+    recursive: Boolean,
+    excluded: Path => Boolean = _ => false
+  ): List[(Path, Boolean)] = {
+    // the walk from `dir` really visits `root`: nothing on the way, nor `root`, is excluded (the walk skips an
+    // excluded directory's whole tree, and an excluded file), and no directory on the way is a link (a walk does not
+    // follow one). A root it would not visit is searched in its own right
+    // A root that is itself a link to a directory is not reached either: the walk lists the link but never enters it.
+    // A link to a file is reached: the walk searches what it leads to
+    def reached(dir: Path, root: (Path, Boolean)): Boolean = {
+      val steps  = Iterator.iterate(root._1)(_.getParent).takeWhile(p => p != null && p != dir).toList
+      val walked = if (root._2) steps else steps.drop(1)
+      steps.forall(p => !excluded(p)) && walked.forall(p => !Files.isSymbolicLink(p))
+    }
+    def covers(dir: (Path, Boolean), root: (Path, Boolean)): Boolean =
+      dir._2 && dir._1 != root._1 &&
+        (if (recursive) root._1.startsWith(dir._1) else !root._2 && root._1.getParent == dir._1) &&
+        reached(dir._1, root)
+    val distinct = roots.distinctBy(_._1)
+    distinct.filterNot(r => distinct.exists(covers(_, r)))
+  }
+
   final class FirstInOrder[A](n: Int, key: A => String) {
     private val heap = new java.util.PriorityQueue[(String, A)](
       math.max(n, 1),

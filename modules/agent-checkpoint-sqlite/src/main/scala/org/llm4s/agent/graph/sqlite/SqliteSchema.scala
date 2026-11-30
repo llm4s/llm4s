@@ -51,6 +51,8 @@ import scala.util.{ Try, Using }
  *    `claim_taken_over_from`, [[addClaimRequests]]), for a claim sent again (#3338).
  *  - from version 14, each thread's last applied commit (`last_commit_id`, `last_commit_token`,
  *    `last_commit_first_seq`, `last_commit_events`, [[addLastCommit]]), for a commit sent again (#3262).
+ *  - from version 17, a queue entry's priority and latest take (`priority`, `taken_token`, [[addTakeOrder]]), which
+ *    order a take's heads (#3370).
  *  - from version 12, the meta table's `last_child`: the highest place a child thread has taken, so a new child's
  *    place is drawn from it rather than from a scan of every thread (#3101).
  *
@@ -62,7 +64,7 @@ private[sqlite] object SqliteSchema:
   private val logger = LoggerFactory.getLogger(getClass)
 
   /** The schema version this build writes. */
-  val Current: Int = 16
+  val Current: Int = 17
 
   /** A migration from the version it is keyed by to the next. */
   type Step = Connection => Unit
@@ -88,9 +90,30 @@ private[sqlite] object SqliteSchema:
     13 -> addLastCommit,
     // reads only the events table (#3088)
     14 -> addEventCheckpoints,
-    // the newest step, keyed off Current so it renumbers with it; it reads only the threads table (#3338)
-    (Current - 1) -> addClaimRequests
+    // reads only the threads table (#3338)
+    15 -> addClaimRequests,
+    // the newest step, keyed off Current so it renumbers with it; it reads only version 10's queue table (#3370)
+    (Current - 1) -> addTakeOrder
   )
+
+  /**
+   * Version 17: the take order (#3370). Each queue entry gains its submission's `priority` (`0` for an entry of a
+   * version-16 file, so every such entry keeps its place) and `taken_token`, the lease token of its latest take, kept
+   * when the lease ends: the greatest of an agent's and tenant's is when the tenant was last served for the agent,
+   * which orders a take's heads between tenants. An entry a version-16 file holds a lease on counts as taken under it;
+   * one it holds none on, as never taken. Indexed by `(agent_id, key_scope, taken_token)`, so the take finds each
+   * tenant's last turn by the index. Needs only version 10's queue table.
+   */
+  private def addTakeOrder(connection: Connection): Unit =
+    statements(
+      connection,
+      "ALTER TABLE llm4s_checkpoint_queue_entries ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE llm4s_checkpoint_queue_entries ADD COLUMN taken_token INTEGER",
+      "UPDATE llm4s_checkpoint_queue_entries SET taken_token = lease_token WHERE lease_token IS NOT NULL",
+      """CREATE INDEX llm4s_checkpoint_queue_entries_turn
+        |ON llm4s_checkpoint_queue_entries (agent_id, key_scope, taken_token)
+        |WHERE taken_token IS NOT NULL""".stripMargin
+    )
 
   /**
    * Version 16: claims sent again (#3338). Each thread's row gains its claim's request id and the holder its grant

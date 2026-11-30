@@ -51,7 +51,9 @@ final class InMemoryRunQueue private[agent] (
     stop: Option[StopRequest] = None,
     retryAt: Option[Instant] = None,
     crashes: Int = 0,
-    attemptOpen: Boolean = false
+    attemptOpen: Boolean = false,
+    priority: Int = Submission.DefaultPriority,
+    taken: Option[Long] = None
   ):
     def open: Boolean = outcome.isEmpty
 
@@ -72,6 +74,30 @@ final class InMemoryRunQueue private[agent] (
    * their entry is reclaimed, whether or not it is still open ([[orphaned]]).
    */
   private val deletedRuns = mutable.Map.empty[ThreadId, mutable.Set[RunId]]
+
+  /**
+   * For each agent and tenant, the lease token of the latest take of each of its entries the queue holds (#3370): the
+   * greatest is when the tenant was last served for the agent, which orders a take's heads between tenants.
+   */
+  private val turns = mutable.Map.empty[(AgentId, Option[TenantId]), mutable.TreeSet[Long]]
+
+  /** When `row`'s tenant was last handed a lease for its agent: `0` for never, of the entries the queue holds. */
+  private def turnOf(row: Row): Long = turns.get(row.agentId -> row.tenantId).flatMap(_.lastOption).getOrElse(0L)
+
+  /** Records `row`'s take as lease `token`, in place of its earlier take. */
+  private def served(row: Row, token: Long): Unit =
+    val held = turns.getOrElseUpdate(row.agentId -> row.tenantId, mutable.TreeSet.empty)
+    row.taken.foreach(held -= _)
+    held += token
+
+  /** Forgets `row`'s take, as the row is reclaimed. */
+  private def forgotten(row: Row): Unit =
+    row.taken.foreach { token =>
+      turns.get(row.agentId -> row.tenantId).foreach { held =>
+        held -= token
+        if held.isEmpty then turns.remove(row.agentId -> row.tenantId)
+      }
+    }
 
   /** Closed entries by when they closed, then id: what `reclaim` takes from the front of. */
   private val closedOrder = mutable.TreeSet.empty[(Instant, Long)]
@@ -124,6 +150,7 @@ final class InMemoryRunQueue private[agent] (
         row.stop
       )
       .withAccounting(row.crashes, row.retryAt)
+      .withPriority(row.priority)
 
   private def live(row: Row, now: Instant): Boolean = row.lease.exists(l => now.isBefore(l.expiresAt))
 
@@ -183,7 +210,8 @@ final class InMemoryRunQueue private[agent] (
       Vector.empty,
       None,
       None,
-      None
+      None,
+      priority = submission.priority
     )
     rows.update(id, row)
     openByThread.getOrElseUpdate(row.threadId, mutable.Set.empty) += id
@@ -242,8 +270,12 @@ final class InMemoryRunQueue private[agent] (
       }
       .filter(head => request.agents.contains(head.agentId) && request.admits(EntryId.unsafe(head.id)))
     // a head whose input cannot be read is closed, and the take goes on to the next (#3091)
+    // by priority, then the tenant least recently served for the agent, then id (#3370); paging past `after` by id alone
+    def first(): Option[Row] =
+      if request.after.isDefined then heads.minByOption(_.id)
+      else heads.minByOption(head => (-head.priority.toLong, turnOf(head), head.id))
     @tailrec def readable(): Option[Row] =
-      heads.minByOption(_.id) match
+      first() match
         case Some(head) if QueuedInput.fromJson(head.input).isLeft =>
           closeRow(
             head,
@@ -272,8 +304,10 @@ final class InMemoryRunQueue private[agent] (
           retryAt = None,
           crashes = if crashed then head.crashes + 1 else head.crashes,
           maxAttempts = if crashed then head.maxAttempts + 1 else head.maxAttempts,
-          attemptOpen = false
+          attemptOpen = false,
+          taken = Some(held.token)
         )
+        served(head, held.token)
         rows.update(row.id, row)
         // a takeable head still holding a lease holds an expired one, never released
         Right(Some(LeasedEntry(view(row), leaseOf(row, held), expiredLease = head.lease.isDefined)))
@@ -458,6 +492,7 @@ final class InMemoryRunQueue private[agent] (
     val expired = closedOrder.iterator.takeWhile((at, _) => !at.isAfter(cutoff)).take(math.max(limit, 0)).toVector
     expired.map(_._2).flatMap(rows.get).foreach { r =>
       rows.remove(r.id)
+      forgotten(r)
       closedOrder -= (r.closedAt.get -> r.id)
       attemptRuns.get(r.threadId).foreach { runs =>
         runs --= r.attempts.map(_.runId)

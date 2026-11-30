@@ -152,7 +152,13 @@ class JAgentStreamSpec extends AnyFlatSpec with TestTimeLimit with Matchers with
 
   it should "fail every stream of an agent that did not build" in {
     val broken =
-      new JAgent(FacadeToken.INSTANCE, Left(ValidationError("agent", "broken")), FacadeAsync.virtualThreadPerCall, None)
+      new JAgent(
+        FacadeToken.INSTANCE,
+        Left(ValidationError("agent", "broken")),
+        FacadeAsync.virtualThreadPerCall,
+        None,
+        JAgent.TurnSettings.None
+      )
     broken.stream("j", "q", Recorder()).getError().getMessage should include("broken")
   }
 
@@ -456,7 +462,8 @@ class JAgentStreamSpec extends AnyFlatSpec with TestTimeLimit with Matchers with
       FacadeToken.INSTANCE,
       Right(agentOf(model.client)(_.withStreaming())),
       FacadeAsync.virtualThreadPerCall,
-      Some(bound)
+      Some(bound),
+      JAgent.TurnSettings.None
     )
     val threadId = "j27"
     val stream   = agent.stream(threadId, "hi", Recorder()).get()

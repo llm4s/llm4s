@@ -1,8 +1,8 @@
 package org.llm4s.javaapi.rag
 
 import org.llm4s.error.{ ConfigurationError, Safety, ValidationError }
-import org.llm4s.javaapi.{ FacadeInternals, JMessage, JMessageRole, LlmResult }
-import org.llm4s.llmconnect.model.{ AssistantMessage, Message, ToolCall, ToolCallId, ToolMessage, UserMessage }
+import org.llm4s.javaapi.{ FacadeInternals, JMessage, LlmResult }
+import org.llm4s.llmconnect.model.Message
 import org.llm4s.rag.{ RAG, RAGAnswerResult, RAGQueryOptions, RAGSearchResult }
 import org.llm4s.rag.loader.{ DirectoryLoader, DocumentLoader, FileLoader, SyncStats }
 import org.llm4s.types.Result
@@ -444,42 +444,14 @@ object JRag {
     )
 
   /**
-   * `history` as llm4s messages, copied first so a list another thread changes cannot make the check and the call
-   * disagree. A `SYSTEM` message is refused here, as `RAG` refuses one, so the failure names the Java argument.
+   * `history` as llm4s messages ([[FacadeInternals.history]]). A `SYSTEM` message is refused here, as `RAG` refuses
+   * one, so the failure names the Java argument.
    */
   private[rag] def historyOf(history: java.util.List[JMessage]): Result[Seq[Message]] =
-    if (history == null) Left(ValidationError.required("history"))
-    else
-      history.asScala.toVector.zipWithIndex.foldLeft[Result[Vector[Message]]](Right(Vector.empty)) {
-        case (acc, (m, i)) => acc.flatMap(ms => messageOf(m, i).map(ms :+ _))
-      }
-
-  private def messageOf(message: JMessage, index: Int): Result[Message] =
-    if (message == null) Left(ValidationError.invalid(s"history[$index]", "must not be null"))
-    else
-      message.role match {
-        case JMessageRole.USER => Right(UserMessage(message.content))
-        case JMessageRole.ASSISTANT =>
-          message.toolCalls.asScala.toVector
-            .foldLeft[Result[Vector[ToolCall]]](Right(Vector.empty)) { (acc, call) =>
-              acc.flatMap(calls =>
-                scala.util
-                  .Try(ujson.read(call.argumentsJson))
-                  .toOption
-                  .toRight(ValidationError.invalid(s"history[$index]", s"tool call ${call.id} has invalid JSON"))
-                  .map(args => calls :+ ToolCall(ToolCallId(call.id), call.name, args))
-              )
-            }
-            .map(calls => AssistantMessage(text = Option(message.content).filter(_.nonEmpty), toolCalls = calls))
-        case JMessageRole.TOOL => Right(ToolMessage(message.content, ToolCallId(message.toolCallId.orElse(""))))
-        case JMessageRole.SYSTEM =>
-          Left(
-            ValidationError.invalid(
-              s"history[$index]",
-              "must not be a SYSTEM message: the pipeline sends its own system prompt (the builder's systemPrompt)"
-            )
-          )
-      }
+    FacadeInternals.history(
+      history,
+      "must not be a SYSTEM message: the pipeline sends its own system prompt (the builder's systemPrompt)"
+    )
 
   /** `metadata` copied, so a map another thread changes cannot make the check and the chunks disagree. */
   private def metadataOf(metadata: java.util.Map[String, String]): Result[Map[String, String]] =

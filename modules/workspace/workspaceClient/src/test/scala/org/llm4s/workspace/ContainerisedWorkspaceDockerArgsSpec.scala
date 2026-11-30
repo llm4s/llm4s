@@ -137,6 +137,17 @@ class ContainerisedWorkspaceDockerArgsSpec extends AnyFlatSpec with Matchers {
     args(Set.empty).fold(fail(_), identity).exists(a => a.contains("cgroup") || a.contains("SYS_ADMIN")) shouldBe false
   }
 
+  it should "refuse per-command limits unless the container is started for a cgroup per command (#3379)" in {
+    val limited = Some(WorkspaceSandboxConfig.Permissive.copy(commandMemoryBytes = Some(256L << 20)))
+    ContainerisedWorkspace
+      .dockerRunArgs("ws-test", 18080, 8080, "/tmp/ws", "img", Set.empty, limited)
+      .swap
+      .getOrElse("") should include("commandCgroups = true")
+    ContainerisedWorkspace
+      .dockerRunArgs("ws-test", 18080, 8080, "/tmp/ws", "img", Set.empty, limited, commandCgroups = true)
+      .isRight shouldBe true
+  }
+
   it should "drop every capability but the entry point's, which it drops itself before the runner starts (#3064)" in {
     val built = args(Set.empty).fold(fail(_), identity)
     built.sliding(2).toSeq should contain(Seq("--cap-drop", "ALL"))

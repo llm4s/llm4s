@@ -16,6 +16,7 @@ import org.llm4s.javaapi.Answer
 import org.llm4s.javaapi.AgentStreamListener
 import org.llm4s.javaapi.JAgent
 import org.llm4s.javaapi.JAgentResult
+import org.llm4s.javaapi.JMessage
 import org.llm4s.javaapi.LlmException
 import org.llm4s.javaapi.LlmResult
 import org.llm4s.javaapi.PendingInterrupt
@@ -141,7 +142,7 @@ class AgentKt internal constructor(private val underlying: JAgent) {
      * Answers some of [threadId]'s pending approvals and questions - read them with [pending] - and
      * suspends until the continued turn ends, returning its result; unanswered ones stay pending, so the
      * result can be `Suspended` again. Build each answer with [Answer.approve], [Answer.reject],
-     * [Answer.edit] or [Answer.reply]. A malformed answer, an answer to an id the thread does not wait
+     * [Answer.edit], [Answer.reply] or [Answer.proceed] (a breakpoint). A malformed answer, an answer to an id the thread does not wait
      * for, a thread that is not suspended, or a failed turn throws [LLMException].
      *
      * Cancelling the caller cancels the turn and returns once it has ended, leaving the thread for
@@ -195,8 +196,26 @@ class AgentKt internal constructor(private val underlying: JAgent) {
         streaming("Agent stream failed") { underlying.stream(threadId, query, it) }
 
     /**
+     * [stream], first importing [history] - a saved conversation, built with `JMessage.user` and `JMessage.assistant`
+     * or taken from an earlier result's `messages()` - into the new thread [threadId] (#3410), as Java's
+     * `JAgent.stream(threadId, query, history, listener)`. Input guardrails run over the imported user messages. A
+     * `SYSTEM` message, or a thread that already holds a conversation, fails the flow with [LLMException].
+     */
+    fun stream(threadId: String, query: String, history: List<JMessage>): Flow<AgentStreamItem> =
+        streaming("Agent stream failed") { underlying.stream(threadId, query, history, it) }
+
+    /**
+     * Suspends until [query] completes as a turn on the new thread [threadId], [history] imported first (#3410); see
+     * the [stream] overload taking [history]. Cancelling the caller cancels the turn, leaving the thread for [recover].
+     */
+    suspend fun run(threadId: String, query: String, history: List<JMessage>): JAgentResult =
+        resultOf(streaming("Agent run failed") { underlying.stream(threadId, query, history, it) })
+
+
+    /**
      * Answers some of [threadId]'s pending approvals and questions and continues, as a [Flow]; see
-     * [stream]. Build each answer with [Answer.approve], [Answer.reject], [Answer.edit] or [Answer.reply].
+     * [stream]. Build each answer with [Answer.approve], [Answer.reject], [Answer.edit], [Answer.reply] or
+     * [Answer.proceed] (a breakpoint).
      */
     fun streamResume(threadId: String, answers: List<Answer>): Flow<AgentStreamItem> =
         streaming("Agent stream failed") { underlying.streamResume(threadId, answers, it) }
@@ -261,6 +280,26 @@ class AgentKt internal constructor(private val underlying: JAgent) {
     private fun unterminated(outcome: LlmResult<JAgentResult>, failure: String): RuntimeException =
         if (outcome.isSuccess) LLMException("$failure: the stream's listener failed fatally before it ended the flow")
         else outcome.getError().toKotlin(failure, cancellation = false)
+
+    /**
+     * This agent with every turn and continuation run for [tenantId] (#3409), as Java's `JAgent.withTenant`: a thread
+     * it creates belongs to the tenant, and a thread of another tenant, or of none, is refused
+     * (`GraphError.TenantMismatch`) by every function. The same agent: its conversations are shared. Throws
+     * `IllegalArgumentException` for a blank id.
+     */
+    fun withTenant(tenantId: String): AgentKt = AgentKt(underlying.withTenant(tenantId))
+
+    /** This agent with every turn run on behalf of [principal], recorded on each run's events and never checked (#3409). */
+    fun withPrincipal(principal: String): AgentKt = AgentKt(underlying.withPrincipal(principal))
+
+    /**
+     * This agent with each turn's run bounded by [timeout] (#3409): a run past it fails with
+     * `GraphError.DeadlineExceeded`, its thread left for [recover]. Throws `IllegalArgumentException` unless positive.
+     */
+    fun withTimeout(timeout: java.time.Duration): AgentKt = AgentKt(underlying.withTimeout(timeout))
+
+    /** This agent with each turn's run allowed at most [maxTokens] tokens (#3409); at least 1. */
+    fun withMaxTokens(maxTokens: Long): AgentKt = AgentKt(underlying.withMaxTokens(maxTokens))
 
     companion object {
         /**

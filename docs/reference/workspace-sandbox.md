@@ -147,6 +147,9 @@ use `WorkspaceSandboxConfig.fromProfileName`.
 | `readExecPaths` | List[String] | Absolute directories outside the workspace a confined command may also read and execute from, such as `/nix` or `/snap` ([Command confinement](#command-confinement)); empty by default. Never `/` or a path holding `..`; a grant over the workspace or the runner's own temporary directories is dropped ([#3064](https://github.com/llm4s/llm4s/issues/3064)) |
 | `inheritedVariables` | Set[String] | Names of the runner's environment variables a command also inherits, besides the fixed list (`PATH`, `HOME`, the locale, …): `SBT_OPTS`, `COURSIER_CACHE`. `ContainerisedWorkspace` passes each into the container by name (`-e NAME`), its value from the client's own environment. Never an `LD_`, `DYLD_` or `LLM4S_` variable ([#3064](https://github.com/llm4s/llm4s/issues/3064)) |
 | `maxConcurrentCommands` | Option[Int] | The most commands that run at once; one more waits at the command gate, then is refused `WORKSPACE_BUSY`. `None` (the default) is no cap ([#3064](https://github.com/llm4s/llm4s/issues/3064)) |
+| `commandMemoryBytes` | Option[Long] | Each command's own memory limit (its cgroup's `memory.max`, no swap beyond it), for the command and everything it starts; at least 1 MiB. A command killed for it is reported `outOfMemory` ([Per-command limits](#per-command-limits)) ([#3379](https://github.com/llm4s/llm4s/issues/3379)) |
+| `commandPidsLimit` | Option[Int] | The most processes and threads each command holds at once (`pids.max`) ([#3379](https://github.com/llm4s/llm4s/issues/3379)) |
+| `commandCpus` | Option[Double] | The CPUs each command may use, fractional (`cpu.max`) ([#3379](https://github.com/llm4s/llm4s/issues/3379)) |
 
 ## Search and regex replacement bounds
 
@@ -840,14 +843,47 @@ the host user; it still holds no capability. The image's files are readable by a
 `memoryBytes` (`--memory`, with `--memory-swap` the same, so no swap beyond it), `pidsLimit` (`--pids-limit`, which
 counts threads, the runner's JVM's among them: allow a few hundred) and `cpus` (`--cpus`). None is set by default. A
 command added through `extraAllowedCommands`, such as a build tool, can otherwise exhaust the host's memory or pids.
-`WorkspaceSandboxConfig.maxConcurrentCommands` caps how many commands run at once. There is no per-command memory, pids
-or CPU limit yet: a command's own cgroup is used only to kill it whole
-([#3379](https://github.com/llm4s/llm4s/issues/3379)).
+`WorkspaceSandboxConfig.maxConcurrentCommands` caps how many commands run at once.
 
 ```scala
 val workspace = new ContainerisedWorkspace(
   dir, image, 0,
   options = ContainerOptions().withMemoryBytes(4L << 30).withPidsLimit(2048).withCpus(2.0)
+)
+```
+
+### Per-command limits
+
+The container's limits bound everything in it together, so one command that fills the container's memory gets the
+runner OOM-killed with it. `WorkspaceSandboxConfig`'s `commandMemoryBytes`, `commandPidsLimit` and `commandCpus` bound
+each command on its own ([#3379](https://github.com/llm4s/llm4s/issues/3379)): they are written to the command's
+[own cgroup](#command-confinement) (`memory.max`, with `memory.swap.max` 0 and `memory.oom.group` 1; `pids.max`;
+`cpu.max`) before the command joins it, so they cover everything it starts. None is set by default.
+
+They need a cgroup per command (`commandCgroups = true`; `ContainerisedWorkspace` refuses a config that sets one
+without it). cgroup v2 lets a cgroup hand its controllers to its children only while it holds no process itself, so at
+startup the runner moves itself, and the container's init, out of the container's root cgroup into a leaf of its own,
+`llm4s-runner`, and enables the `memory`, `pids` and `cpu` controllers for commands' cgroups. It does so only at its
+cgroup namespace's root (a container started `--cgroupns=private`), and logs whether per-command limits are available
+and, if not, why. On Linux, a command of a sandbox that sets a limit the runner cannot apply is refused
+`SANDBOX_UNAVAILABLE`, never run without it; off Linux nothing is confined and they are not applied.
+
+A command the kernel's out-of-memory killer killed (its cgroup's `memory.events` counts an `oom_kill`) is reported as
+such: `ExecuteCommandResponse.outOfMemory` is `true`, and its stderr starts with
+`[killed: out of memory, over the command's memory limit of N bytes (commandMemoryBytes)]`, rather than a bare exit
+137. The runner and the other commands go on.
+
+```scala
+val sandbox = WorkspaceSandboxConfig.Permissive.copy(
+  commandMemoryBytes = Some(1L << 30), // 1 GiB each
+  commandPidsLimit = Some(512),
+  commandCpus = Some(1.0)
+)
+val workspace = new ContainerisedWorkspace(
+  dir, image, 0,
+  sandboxConfig = Some(sandbox),
+  commandCgroups = true,
+  options = ContainerOptions().withMemoryBytes(4L << 30)
 )
 ```
 
