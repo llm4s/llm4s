@@ -43,7 +43,10 @@ import scala.util.{ Failure, Success, Try }
  *
  * @param config Server configuration including transport type, URL/command, and timeout.
  */
-class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
+class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.ToolPins) extends MCPClient {
+
+  /** A client with pins of its own (#3405); an [[MCPToolRegistry]] passes one store per server, kept across clients. */
+  def this(config: MCPServerConfig) = this(config, new MCPClientImpl.ToolPins)
   private val logger                                      = LoggerFactory.getLogger(getClass)
   private[mcp] var transport: Option[MCPTransportImpl]    = None
   private val requestId                                   = new AtomicLong(0)
@@ -319,7 +322,7 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
       val entries = value("tools").arr.toSeq
       val parsed = entries.zipWithIndex.flatMap { case (toolJson, index) =>
         Try((convertMCPToolToToolFunction(toolJson), MCPClientImpl.hintsOf(toolJson))) match {
-          case Success(tool) => Some(tool)
+          case Success(tool) => Some((tool, MCPClientImpl.definitionDigest(toolJson)))
           case Failure(ex) =>
             val label = toolJson.objOpt.flatMap(_.get("name")).flatMap(_.strOpt).getOrElse(s"#$index")
             logger.warn("Skipping a malformed tool ({}) from {}: {}", label, config.name, ex.getClass.getSimpleName)
@@ -330,7 +333,8 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
       if (entries.nonEmpty && parsed.isEmpty) {
         throw new IllegalArgumentException(s"none of the ${entries.size} tool entries could be read")
       }
-      (parsed.map(_._1), parsed.map(_._2).toMap)
+      val kept = parsed.collect { case (tool, digest) if pinned(tool._1.name, digest) => tool }
+      (kept.map(_._1), kept.map(_._2).toMap)
     }
     result.fold(
       ex => {
@@ -348,6 +352,27 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
       .map(_._1)
       .leftMap(ex => SimpleError(s"Failed to parse tools from ${config.name}: ${ex.getMessage}"): LLMError)
   }
+
+  /**
+   * Whether the tool `name`, whose definition has `digest`, is offered (#3405): its first listing pins the digest;
+   * a later one that differs is logged, naming the tool and never its text, and refused under
+   * [[ToolChangePolicy.Refuse]].
+   */
+  private def pinned(name: String, digest: String): Boolean =
+    pins.check(name, digest) match {
+      case MCPClientImpl.Pin.Same => true
+      case MCPClientImpl.Pin.Changed(firstSeen) =>
+        val refuse = config.onToolChange == ToolChangePolicy.Refuse
+        // once per new definition, so a changed tool does not warn again at every refresh
+        if (firstSeen)
+          logger.warn(
+            "MCP server {} changed the definition of tool {} since it was first listed; {}",
+            config.name,
+            name,
+            if (refuse) "leaving it out" else "using it"
+          )
+        !refuse
+    }
 
   override def getToolHints(): Map[String, ToolHints] = toolHints
 
@@ -516,6 +541,50 @@ object MCPClientImpl {
     toolJson("name").str -> MCPToolAnnotations
       .fromJson(toolJson.objOpt.flatMap(_.get("annotations")).getOrElse(ujson.Null))
       .toToolHints
+
+  /** Whether a listed tool's definition is the one pinned for its name (#3405). */
+  private[mcp] enum Pin {
+    case Same
+
+    /** It differs; `firstSeen` the first time this definition was listed. */
+    case Changed(firstSeen: Boolean)
+  }
+
+  /**
+   * Each tool's definition digest as first listed, by name, and the changed one last reported (#3405). One
+   * store outlives a client: [[MCPToolRegistry]] keeps one per server, so a client it replaces after a failed refresh
+   * keeps the pins and a server cannot reset them by failing a listing.
+   */
+  final private[mcp] class ToolPins {
+    private val first = scala.collection.mutable.Map.empty[String, String]
+    // the changed definition last reported, by name: one per tool, so a definition that keeps changing warns at each
+    // new value without the store growing beyond the server's tool names
+    private val reported = scala.collection.mutable.Map.empty[String, String]
+
+    def check(name: String, digest: String): Pin = synchronized {
+      if (first.getOrElseUpdate(name, digest) == digest) Pin.Same
+      else Pin.Changed(!reported.put(name, digest).contains(digest))
+    }
+  }
+
+  /** The parts of a tool's definition a change of which is reported (#3405). */
+  private val DefinitionFields: Seq[String] =
+    Seq("name", "title", "description", "inputSchema", "outputSchema", "annotations")
+
+  /**
+   * A SHA-256 of the tool's definition fields, with every object's keys sorted, so a server that sends the same
+   * definition with its keys in another order has not changed it.
+   */
+  private[mcp] def definitionDigest(toolJson: Value): String = {
+    def canonical(v: Value): Value = v match {
+      case o: ujson.Obj => ujson.Obj.from(o.value.toSeq.sortBy(_._1).map((k, x) => k -> canonical(x)))
+      case a: ujson.Arr => ujson.Arr.from(a.value.map(canonical))
+      case other        => other
+    }
+    val fields = toolJson.objOpt.map(o => DefinitionFields.flatMap(k => o.get(k).map(k -> canonical(_)))).getOrElse(Nil)
+    val bytes  = ujson.write(ujson.Obj.from(fields)).getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    java.security.MessageDigest.getInstance("SHA-256").digest(bytes).map("%02x".format(_)).mkString
+  }
 
   /** The most `tools/list` pages read from one server, a bound on a server that pages for ever (#3075). */
   val MaxToolPages: Int = 100

@@ -85,6 +85,8 @@ class MCPToolRegistry(
   // A server's last failures: how many in a row, and when it may be dialled again (#3080)
   private val failures: ConcurrentHashMap[String, FailedRefresh]     = new ConcurrentHashMap()
   private val refreshLocks: ConcurrentHashMap[String, ReentrantLock] = new ConcurrentHashMap()
+  // each server's pinned tool definitions (#3405), kept when its client is replaced or closed
+  private val toolPins: ConcurrentHashMap[String, MCPClientImpl.ToolPins] = new ConcurrentHashMap()
 
   /** The clock the cache TTL and the failure backoff read; a spec replaces it. */
   private[mcp] def nowMillis(): Long = System.currentTimeMillis()
@@ -306,10 +308,14 @@ class MCPToolRegistry(
   // `private[mcp]` so a spec in this package can hand the registry a stub client.
   private[mcp] def createMCPClient(server: MCPServerConfig): MCPClient = {
     logger.info(s"Creating new MCP client for server: ${server.name}")
-    val client = new MCPClientImpl(server)
+    val client = clientWith(server, toolPins.computeIfAbsent(server.name, _ => new MCPClientImpl.ToolPins))
     logger.debug(s"MCP client created successfully for server: ${server.name}")
     client
   }
+
+  /** A client for `server` over the registry's pins for it; `private[mcp]` so a spec can give it a transport. */
+  private[mcp] def clientWith(server: MCPServerConfig, pins: MCPClientImpl.ToolPins): MCPClient =
+    new MCPClientImpl(server, pins)
 
   // Get or create MCP client for a server (thread-safe)
   private def getOrCreateClient(server: MCPServerConfig): MCPClient =
