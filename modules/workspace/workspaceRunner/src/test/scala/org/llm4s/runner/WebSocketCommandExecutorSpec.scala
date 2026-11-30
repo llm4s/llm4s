@@ -383,6 +383,35 @@ class WebSocketCommandExecutorSpec extends AnyFlatSpec with TestTimeLimit with M
     )
   }
 
+  it should "answer a cancellation that comes after the command exited, but before its response, with nothing (#3412)" in {
+    val executor = new WebSocketCommandExecutor(interfaceFor(Permissive), 1024L * 1024L)
+    val cmd      = command("cat notes.txt")
+    val channel  = new FakeChannel
+    // the first output chunk is held until the cancellation has been answered: the response cannot go before it
+    val hold = new java.util.concurrent.CountDownLatch(1)
+    val held = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val send: WebSocketMessage => Unit = {
+      case m: StreamingOutputMessage if held.compareAndSet(false, true) =>
+        hold.await(30, java.util.concurrent.TimeUnit.SECONDS)
+        channel.send(m)
+      case m => channel.send(m)
+    }
+    executor.execute(cmd, channel.owner, send)
+    val deadline = System.nanoTime() + 30.seconds.toNanos
+    // the process has exited, and the registry released it, while the response is still to come
+    while ((!held.get() || executor.registry.tracked(channel.owner, cmd.commandId)) && System.nanoTime() < deadline)
+      Thread.sleep(10)
+    executor.registry.tracked(channel.owner, cmd.commandId) shouldBe false
+    executor.cancel(cmd.commandId, channel.owner, channel.send)
+    hold.countDown()
+    val done = Await.result(channel.completed.future, 30.seconds)
+    withClue(s"messages ${channel.all}: ") {
+      done.exitCode shouldBe 0
+      channel.responses.map(_.exitCode) shouldBe Seq(0)
+      channel.all.collect { case e: ErrorMessage => e } shouldBe empty
+    }
+  }
+
   it should "never start a command its own client cancelled before it was registered, and only that client's" in {
     val executor = new WebSocketCommandExecutor(interfaceFor(Permissive), 1024L * 1024L)
     val (mine, theirs) = (
