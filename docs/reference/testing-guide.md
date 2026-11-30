@@ -306,6 +306,18 @@ fails silently: a suite matching no pattern is run by nothing and reports nothin
 it/itTierCheck` - run in CI before `modules/it`'s tests, in `Test (other modules)` and every tier - fails the build when a suite declares no tier
 or more than one.
 
+### Service groups and the search tag
+
+`modules/it`'s suites run in one forked JVM per service group (`project/ItGroups.scala`): Elasticsearch, OpenSearch,
+the agent's and memory's Postgres suites, rag's and the vector stores' pgvector suites, and the rest. With
+`LLM4S_TEST_FORKS=5`, as Integration Tests sets, the groups run side by side; inside a group the suites still run one
+after another. A new suite that shares Postgres tables with another group's suites belongs in that group.
+
+A `@Docker` suite that needs Elasticsearch or OpenSearch also carries `@SearchEngines` (not a tier). On a pull request
+whose change reaches neither `llm4s-vectorstore-elasticsearch` nor `llm4s-rag-testkit` and touches no `modules/it` file
+those suites could use, CI starts neither service and leaves the tagged suites out. `it/itTierCheck` fails a suite that
+reads `ELASTICSEARCH_TEST_URL` or `OPENSEARCH_TEST_URL` without the tag.
+
 ### Skipping is a local convenience, not a CI outcome
 
 A suite whose dependency is missing cancels its tests, which ScalaTest reports as skipped.

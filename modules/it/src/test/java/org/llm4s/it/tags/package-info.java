@@ -20,6 +20,9 @@
  *   <li>{@link org.llm4s.it.tags.Cloud} - live provider API keys ({@code sbt testSmoke}).
  * </ul>
  *
+ * <p>One more tag here is not a tier: {@link org.llm4s.it.tags.SearchEngines} marks the {@code @Docker} suites that
+ * need Elasticsearch or OpenSearch, which CI leaves out when a change reaches neither store (#3188).
+ *
  * <p>These are Java annotations rather than ScalaTest {@code Tag} objects because ScalaTest
  * only honours a whole-suite tag when it is a runtime-retained Java annotation that is itself
  * annotated with {@link org.scalatest.TagAnnotation}.

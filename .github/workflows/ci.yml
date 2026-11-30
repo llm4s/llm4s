@@ -97,6 +97,7 @@ jobs:
       docs: ${{ steps.diff.outputs.docs }}
       windows: ${{ steps.diff.outputs.windows }}
       integration: ${{ steps.diff.outputs.integration }}
+      integration_search: ${{ steps.diff.outputs.integration_search }}
       consumers: ${{ steps.diff.outputs.consumers }}
       workspace: ${{ steps.diff.outputs.workspace }}
       mcp: ${{ steps.diff.outputs.mcp }}
@@ -1782,8 +1783,11 @@ jobs:
           - 6333:6333
 
       # ElasticsearchVectorStoreSpec (#1469): one node, security off, a small heap.
+      # Elasticsearch and OpenSearch start only when the change reaches their stores (`integration_search`, #3188; an
+      # empty image skips a service container): together ~53 s of the containers' start. On every event that prints no
+      # decision (push, nightly, manual) the output is empty, so they start.
       elasticsearch:
-        image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+        image: ${{ needs.changes.outputs.integration_search != 'false' && 'docker.elastic.co/elasticsearch/elasticsearch:8.15.3' || '' }}
         env:
           discovery.type: single-node
           xpack.security.enabled: "false"
@@ -1794,7 +1798,7 @@ jobs:
       # OpenSearchVectorStoreSpec (#1469): one node with the k-NN plugin, the security plugin (and its demo
       # certificates and admin password) off, a small heap. Host port 9201: Elasticsearch has 9200.
       opensearch:
-        image: opensearchproject/opensearch:2.19.1
+        image: ${{ needs.changes.outputs.integration_search != 'false' && 'opensearchproject/opensearch:2.19.1' || '' }}
         env:
           discovery.type: single-node
           DISABLE_SECURITY_PLUGIN: "true"
@@ -1887,6 +1891,8 @@ jobs:
       # ship no shell tooling to health-check with, so poll them from the runner instead —
       # and fail the job if they never come up, rather than letting the suites skip.
       - name: Wait for Qdrant, Neo4j, Elasticsearch, OpenSearch, Vault, moto and LiteLLM
+        env:
+          SEARCH: ${{ needs.changes.outputs.integration_search != 'false' }}
         run: |
           wait_for() {
             for _ in $(seq 1 60); do
@@ -1898,8 +1904,12 @@ jobs:
           }
           wait_for Qdrant http://localhost:6333/readyz
           wait_for Neo4j http://localhost:7474
-          wait_for Elasticsearch "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s"
-          wait_for OpenSearch "http://localhost:9201/_cluster/health?wait_for_status=yellow&timeout=5s"
+          if [ "$SEARCH" = true ]; then
+            wait_for Elasticsearch "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s"
+            wait_for OpenSearch "http://localhost:9201/_cluster/health?wait_for_status=yellow&timeout=5s"
+          else
+            echo "Elasticsearch and OpenSearch not started: the change reaches neither store (integration_search)"
+          fi
           wait_for LiteLLM http://localhost:4000/health/liveliness || { docker logs litellm; exit 1; }
           wait_for Vault http://localhost:8200/v1/sys/health
           wait_for moto http://localhost:5000/moto-api/
@@ -1949,10 +1959,19 @@ jobs:
           VAULT_TEST_ADDR: http://localhost:8200
           VAULT_TEST_TOKEN: llm4s-it-root-token
           AWS_SECRETS_MANAGER_TEST_ENDPOINT: http://localhost:5000
+          # The five service groups of project/ItGroups.scala, each its own JVM, all at once (#3209)
+          LLM4S_TEST_FORKS: 5
+          SEARCH: ${{ needs.changes.outputs.integration_search != 'false' }}
         run: |
           # One `set Seq(...)`: each `set` reapplies every setting of the build (~9 s), once per setting (#3205).
           settings=()
           reports=()
+          # Without Elasticsearch and OpenSearch (#3188), the @SearchEngines suites are left out, and with them the
+          # only report of vectorstoreElasticsearch, which its coverage leg measures anyway.
+          if [ "$SEARCH" != true ]; then
+            COVERAGE_MODULES="$(tr ' ' '\n' <<< "$COVERAGE_MODULES" | grep -vx vectorstoreElasticsearch | tr '\n' ' ')"
+            settings+=('it / Test / test / testOptions += Tests.Argument(TestFrameworks.ScalaTest, "-l", "org.llm4s.it.tags.SearchEngines")')
+          fi
           for m in $COVERAGE_MODULES; do
             settings+=("$m / coverageEnabled := true" "$m / coverageFailOnMinimum := false"
                        "$m / coverageMinimumStmtTotal := 0")
@@ -1974,6 +1993,7 @@ jobs:
           verbose: true
 
       - name: Upload vectorstore-elasticsearch integration coverage to Codecov
+        if: ${{ needs.changes.outputs.integration_search != 'false' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}

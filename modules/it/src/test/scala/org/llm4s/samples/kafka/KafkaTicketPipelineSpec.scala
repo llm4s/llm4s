@@ -4,6 +4,7 @@ import cats.effect.{ IO, Ref }
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all.*
 import fs2.kafka.{
+  Acks,
   AdminClientSettings,
   AutoOffsetReset,
   ConsumerRecord,
@@ -80,7 +81,14 @@ class KafkaTicketPipelineSpec extends AnyFlatSpec with Matchers {
       commitBatchSize = 5,
       commitInterval = 200.millis
     )
-    val producerSettings = ProducerSettings[IO, String, String].withBootstrapServers(servers)
+    // As docs/guide/kafka.md configures it, and with retries: fs2-kafka's default is none, so a produce to a partition
+    // whose new leader is not yet serving it (NotLeaderOrFollowerException, seen with the it groups in parallel, #3209)
+    // failed the suite instead of being retried.
+    val producerSettings = ProducerSettings[IO, String, String]
+      .withBootstrapServers(servers)
+      .withAcks(Acks.All)
+      .withEnableIdempotence(true)
+      .withRetries(10)
     def consumerSettings(groupId: String) =
       ConsumerSettings[IO, String, String]
         .withBootstrapServers(servers)
