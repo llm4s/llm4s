@@ -146,7 +146,8 @@ in the secret-store, speech, image and Jev modules,
 [rotating keys, stale-on-error and a Vault token function](#secret-stores-rotating-keys-stale-on-error-a-vault-token-function-speech-image-and-jev-keys-rotate-3103-3104-3105-3107-3108);
 and, in the Beta `llm4s-image`, [image generation reports what the provider made, prices it, and sends working defaults](#image-generation-reports-what-the-provider-made-prices-it-and-sends-working-defaults-3150-3151-3152);
 and, in the same module, [the vision clients: an adapter over `LLMClient`, failed replies, sniffed media types and kept alpha](#vision-clients-an-adapter-over-llmclient-failed-replies-sniffed-media-types-and-kept-alpha-3147-3148-3149-3155);
-and, in `llm4s-agent`, [a tool's image on a text-only provider and the oldest media evicted first](#agent-media-a-tools-image-on-a-text-only-provider-the-oldest-media-evicted-first-3141-3142).
+and, in `llm4s-agent`, [a tool's image on a text-only provider and the oldest media evicted first](#agent-media-a-tools-image-on-a-text-only-provider-the-oldest-media-evicted-first-3141-3142);
+and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `maxSearchBytes`](#one-grep-reads-at-most-maxsearchbytes-3371).
 
 ## An `openai` section on api.openai.com uses the Responses API (#2900)
 
@@ -400,6 +401,19 @@ the reranker and Jev do: `llm4s.credentials.openai`, `llm4s.credentials.elevenla
 
 If you set `llm4s.credentials.<id>.apiKeyFile` and also export the vendor's variable, the shared entry sets both
 and is refused, as it already was for chat: unset the variable. A block's own `apiKey` still wins.
+
+## One `grep` reads at most `maxSearchBytes` (#3371)
+
+`HostFileBackend` and `WorkspaceFileBackend` are Experimental. `HostFileBackend.open` and `WorkspaceFileBackend(...)`
+take a last parameter, `maxSearchBytes` (64 MiB by default): one `grep` stops before its next file once it has read
+that many bytes of files, and returns the matches found so far, `truncated`. The in-memory backends need no such bound:
+`StateFileBackend` and `StaticFileBackend` hold at most their `maxBytes`, and `StoreFileBackend` a namespace within
+its `StoreLimits`.
+
+| Before | After |
+|---|---|
+| A `grep` read every file under its path: on the host up to `maxScanEntries` entries of up to `maxFileBytes` each, in a workspace up to the runner's `maxDirectoryEntries` of up to its `maxFileSize` each | It reads at most `maxSearchBytes` plus one file; pass a larger `maxSearchBytes` to reach further |
+| Code compiled against the old `open` or `apply` | Recompile: the parameter has a default, so the source is unchanged |
 
 ## Provider errors map alike, and Anthropic and Bedrock requests change (#3132, #3133, #3128, #3129)
 

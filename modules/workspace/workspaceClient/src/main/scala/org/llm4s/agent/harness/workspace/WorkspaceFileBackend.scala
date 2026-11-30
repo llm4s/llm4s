@@ -28,6 +28,8 @@ import scala.util.Try
  *  - '''Bounds.''' Content and an edit's result at most `maxFileBytes` UTF-8 bytes, checked before they are
  *    sent; a read at most the runner's `maxFileSize`; listings at most the runner's `maxDirectoryEntries`,
  *    then `limit`. A listing the runner cut is `truncated`, its entries those the runner returned, sorted.
+ *    One `grep` stops before its next file once it has read `maxSearchBytes` of files (each the runner read
+ *    counted at its size, text or not), so it reads at most that plus one file, and is `truncated`.
  *  - '''Block.''' A workspace effect stays when a Block retracts its turn (rule 5).
  *
  * Listings show what the runner's default exclusions (`.git`, `node_modules`, ...) leave, and skip entries
@@ -35,8 +37,12 @@ import scala.util.Try
  * the runner's size limit is skipped and the listing marked `truncated`.
  */
 @Experimental
-final class WorkspaceFileBackend private (val id: String, workspace: WorkspaceAgentInterface, val maxFileBytes: Long)
-    extends FileBackend:
+final class WorkspaceFileBackend private (
+  val id: String,
+  workspace: WorkspaceAgentInterface,
+  val maxFileBytes: Long,
+  val maxSearchBytes: Long
+) extends FileBackend:
 
   import WorkspaceCalls.{ call, relative }
 
@@ -151,32 +157,40 @@ final class WorkspaceFileBackend private (val id: String, workspace: WorkspaceAg
       .flatMap(_ =>
         files("grep", under).flatMap { (all, cut) =>
           // file by file, stopping once one more match than the limit is found, so no file past it is read
-          val found      = Vector.newBuilder[GrepMatch]
-          var count      = 0L
-          var skipped    = false
-          var failure    = Option.empty[org.llm4s.error.LLMError]
+          val found   = Vector.newBuilder[GrepMatch]
+          var count   = 0L
+          var skipped = false
+          var failure = Option.empty[org.llm4s.error.LLMError]
+          // the content this call has read, checked before each file (#3371)
+          var read       = 0L
+          var spent      = false
           val candidates = all.iterator.filter(accept)
-          while failure.isEmpty && count <= limit.toLong && candidates.hasNext do
-            val path = candidates.next()
-            snapshot("grep", path, content = true) match
-              // a refusal about the entry itself (a FIFO, a socket, gone since the walk, a path the sandbox refuses) skips
-              // it, the listing marked truncated; a workspace-wide one (busy) or any failure stops the search
-              case Left(r: BackendRefused) if r.path.isDefined => skipped = true
-              case Left(error)                                 => failure = Some(error)
-              case Right(s) =>
-                s.content match
-                  // not searched - not text, too large, or no longer a file since the walk: matches may be missing
-                  case None => skipped = true
-                  case Some(text) =>
-                    val wanted = math.min(limit.toLong + 1 - count, Int.MaxValue.toLong).toInt
-                    Text.interruptibly("grep")(Right(Text.matches(path, text, regex).take(wanted).toVector)) match
-                      case Left(error) => failure = Some(error)
-                      case Right(matches) =>
-                        found ++= matches
-                        count += matches.size
+          while failure.isEmpty && count <= limit.toLong && !spent && candidates.hasNext do
+            if read >= maxSearchBytes then spent = true
+            else
+              val path = candidates.next()
+              snapshot("grep", path, content = true) match
+                // a refusal about the entry itself (a FIFO, a socket, gone since the walk, a path the sandbox refuses) skips
+                // it, the listing marked truncated; a workspace-wide one (busy) or any failure stops the search
+                case Left(r: BackendRefused) if r.path.isDefined => skipped = true
+                case Left(error)                                 => failure = Some(error)
+                case Right(s)                                    =>
+                  // what the runner read of it, text or not (it reads a file whole up to its own maxFileSize); a file
+                  // it refused as too large was not read
+                  if s.hash != FileSnapshotResponse.Kind.Oversized then read += math.max(s.size, 0L)
+                  s.content match
+                    // not searched - not text, too large, or no longer a file since the walk: matches may be missing
+                    case None => skipped = true
+                    case Some(text) =>
+                      val wanted = math.min(limit.toLong + 1 - count, Int.MaxValue.toLong).toInt
+                      Text.interruptibly("grep")(Right(Text.matches(path, text, regex).take(wanted).toVector)) match
+                        case Left(error) => failure = Some(error)
+                        case Right(matches) =>
+                          found ++= matches
+                          count += matches.size
           failure.toLeft(()).map { _ =>
             val listing = Listing.of(found.result().iterator, limit)
-            listing.copy(truncated = listing.truncated || cut || skipped)
+            listing.copy(truncated = listing.truncated || cut || skipped || spent)
           }
         }
       )
@@ -275,18 +289,22 @@ object WorkspaceFileBackend:
   /** 1 MiB: the default bound on a file's content, the runner's default `maxFileSize`. */
   val DefaultMaxFileBytes: Long = 1024L * 1024L
 
+  /** 64 MiB: the default bound on the content one `grep` reads. */
+  val DefaultMaxSearchBytes: Long = 64L * 1024 * 1024
+
   /** The files of `workspace`, named `id` in lock keys ([[WorkspaceLocks]]). */
   def apply(
     id: String,
     workspace: WorkspaceAgentInterface,
-    maxFileBytes: Long = DefaultMaxFileBytes
+    maxFileBytes: Long = DefaultMaxFileBytes,
+    maxSearchBytes: Long = DefaultMaxSearchBytes
   ): Result[WorkspaceFileBackend] =
     WorkspaceLocks
       .checkedId(id)
       .flatMap(_ =>
-        Either.cond(
-          maxFileBytes >= 1 && maxFileBytes <= Text.MaxLength.toLong,
-          new WorkspaceFileBackend(id, workspace, maxFileBytes),
-          org.llm4s.error.ValidationError("maxFileBytes", s"must be in 1..${Text.MaxLength}, was $maxFileBytes")
-        )
+        if maxFileBytes < 1 || maxFileBytes > Text.MaxLength.toLong then
+          Left(org.llm4s.error.ValidationError("maxFileBytes", s"must be in 1..${Text.MaxLength}, was $maxFileBytes"))
+        else if maxSearchBytes < 1 then
+          Left(org.llm4s.error.ValidationError("maxSearchBytes", s"must be positive, was $maxSearchBytes"))
+        else Right(new WorkspaceFileBackend(id, workspace, maxFileBytes, maxSearchBytes))
       )

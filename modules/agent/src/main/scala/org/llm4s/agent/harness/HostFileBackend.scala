@@ -71,7 +71,9 @@ import scala.util.{ Failure, Success, Try, Using }
  *  - '''Bounds.''' A file over `maxFileBytes` cannot be read, written or edited, and `search` skips it.
  *    `ls`, `find` and `search` read at most `maxScanEntries` directory entries, never a stream past it, and
  *    report a cut scan as `truncated`: a directory over the bound lists as empty, and a walk stops at the
- *    first directory it cannot read whole, so a cut result is a prefix of the full one.
+ *    first directory it cannot read whole, so a cut result is a prefix of the full one. One `search` stops
+ *    before its next file once it has read `maxSearchBytes` of files (a file it skips as too large counts
+ *    what it read of it), so it reads at most that plus one file's bound, and is `truncated`.
  *  - '''Tenant.''' Not scoped: one root is one tenant's. Build one per tenant with `FileBackend.resolved`.
  *  - '''Snapshot.''' Reads see the file as it is now, not as the batch's thread state.
  */
@@ -80,6 +82,7 @@ final class HostFileBackend private (
   val root: Path,
   val maxFileBytes: Long,
   val maxScanEntries: Int,
+  val maxSearchBytes: Long,
   held: HostFileBackend.RootLocks.Held,
   rootStamp: HostFileBackend.Stamp,
   stampOf: Path => HostFileBackend.Stamp,
@@ -740,7 +743,8 @@ final class HostFileBackend private (
                   case _                    => Iterator.empty
             }
 
-  private def walked[A](operation: String, under: VPath, limit: Int)(
+  /** The walk's selection, at most `limit`; `truncated` also when the walk was cut, or `stopped` once it ends. */
+  private def walked[A](operation: String, under: VPath, limit: Int, stopped: => Boolean = false)(
     select: Iterator[(VPath, Path)] => Iterator[A]
   ): Result[Listing[A]] =
     // admitted for the whole walk, so close() keeps the root locked until it ends
@@ -753,7 +757,7 @@ final class HostFileBackend private (
             Text.interruptibly(operation) {
               val walk    = new Walk(start, under)
               val listing = Listing.of(select(walk.files), limit)
-              Right(listing.copy(truncated = listing.truncated || walk.capped))
+              Right(listing.copy(truncated = listing.truncated || walk.capped || stopped))
             }
           }
         }
@@ -769,10 +773,24 @@ final class HostFileBackend private (
     limit: Int,
     ctx: FileContext
   ): Result[Listing[GrepMatch]] =
-    walked("grep", under, limit)(_.filter((v, _) => accept(v)).flatMap { (v, p) =>
-      // a file over the bound, or not UTF-8 text, is skipped; the bound is on what is read
-      unreadableSkipped(v)(bounded(p).map(text)).iterator.flatMap(content => Text.matches(v, content, regex))
-    })
+    // the bytes this call has read, checked before each file (#3371)
+    var read  = 0L
+    var spent = false
+    def charged(p: Path): Option[String] =
+      val bytes = bounded(p)
+      read += bytes.fold(maxFileBytes + 1)(_.length.toLong)
+      bytes.map(text)
+    walked("grep", under, limit, spent)(
+      _.filter((v, _) => accept(v))
+        .takeWhile { _ =>
+          spent = read >= maxSearchBytes
+          !spent
+        }
+        .flatMap { (v, p) =>
+          // a file over the bound, or not UTF-8 text, is skipped; the bound is on what is read
+          unreadableSkipped(v)(charged(p)).iterator.flatMap(content => Text.matches(v, content, regex))
+        }
+    )
 
 /**
  * A root [[HostFileBackend.open]] refused because another backend holds it, or one overlapping it, in this
@@ -809,6 +827,9 @@ object HostFileBackend:
   /** The default bound on the entries one listing or walk visits. */
   val DefaultMaxScanEntries: Int = 100_000
 
+  /** 64 MiB: the default bound on the bytes of files one `search` reads. */
+  val DefaultMaxSearchBytes: Long = 64L * 1024 * 1024
+
   /**
    * A backend over the existing directory `root`, resolved to its real path, as its only writer.
    *
@@ -840,7 +861,8 @@ object HostFileBackend:
     maxScanEntries: Int = DefaultMaxScanEntries,
     allowUncheckedIdentity: Boolean = false,
     excluded: Seq[VPath] = Seq.empty,
-    readOnly: Seq[VPath] = Seq.empty
+    readOnly: Seq[VPath] = Seq.empty,
+    maxSearchBytes: Long = DefaultMaxSearchBytes
   ): Result[HostFileBackend] =
     openWith(
       root,
@@ -849,7 +871,8 @@ object HostFileBackend:
       maxScanEntries,
       allowUncheckedIdentity,
       excluded = excluded,
-      readOnly = readOnly
+      readOnly = readOnly,
+      maxSearchBytes = maxSearchBytes
     )
 
   /** The operations that change the root, which `readOnly` paths refuse. */
@@ -873,7 +896,8 @@ object HostFileBackend:
     // called at each named step before the lock is held and the root revalidated, for tests that race it
     pause: String => Unit = _ => (),
     excluded: Seq[VPath] = Seq.empty,
-    readOnly: Seq[VPath] = Seq.empty
+    readOnly: Seq[VPath] = Seq.empty,
+    maxSearchBytes: Long = DefaultMaxSearchBytes
   ): Result[HostFileBackend] =
     if maxFileBytes <= 0 then Left(ValidationError("maxFileBytes", s"must be positive, was $maxFileBytes"))
     else if maxFileBytes > MaxFileBytes then
@@ -884,6 +908,7 @@ object HostFileBackend:
         )
       )
     else if maxScanEntries <= 0 then Left(ValidationError("maxScanEntries", s"must be positive, was $maxScanEntries"))
+    else if maxSearchBytes <= 0 then Left(ValidationError("maxSearchBytes", s"must be positive, was $maxSearchBytes"))
     else
       // Nothing touches the root's contents until its lock is held and the directory at its path is shown to
       // be the one locked. Before that point: reads only, and writes only in the lock directory, which is
@@ -927,6 +952,7 @@ object HostFileBackend:
                 real,
                 maxFileBytes,
                 maxScanEntries,
+                maxSearchBytes,
                 held,
                 stamp,
                 stampOf(_, fileSystemId),
