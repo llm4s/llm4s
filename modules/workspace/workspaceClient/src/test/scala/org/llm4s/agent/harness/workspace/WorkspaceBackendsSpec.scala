@@ -218,6 +218,36 @@ class WorkspaceBackendsSpec extends AnyFlatSpec with Matchers with EitherValues 
     matches.truncated shouldBe true
   }
 
+  it should "stop a grep before the next file once it has read maxSearchBytes, the listing truncated (#3371)" in {
+    val workspace = new FakeWorkspace()
+    Seq("a" -> "hit-------", "b" -> "----------", "c" -> "hit-------").foreach { case (name, content) =>
+      workspace.seed(name, content)
+    }
+    def grep(maxSearchBytes: Long): Listing[GrepMatch] = {
+      val files = WorkspaceFileBackend("ws", workspace, maxSearchBytes = maxSearchBytes).value
+      inCall(files.grep("hit", p("/"), None, 10, _)).value
+    }
+    val first = GrepMatch(p("/a"), 1, "hit-------")
+    Seq(21L, 30L, WorkspaceFileBackend.DefaultMaxSearchBytes).foreach { budget =>
+      withClue(budget)(grep(budget) shouldBe Listing(Vector(first, GrepMatch(p("/c"), 1, "hit-------")), false))
+    }
+    Seq(1L, 10L, 15L, 20L).foreach(budget => withClue(budget)(grep(budget) shouldBe Listing(Vector(first), true)))
+    WorkspaceFileBackend("ws", workspace, maxSearchBytes = 0).isLeft shouldBe true
+  }
+
+  it should "count a file the runner read but could not decode against maxSearchBytes" in {
+    val workspace = new FakeWorkspace()
+    workspace.seedBytes("a", Array.fill[Byte](10)(0xff.toByte))
+    workspace.seed("b", "hit")
+    def grep(maxSearchBytes: Long): Listing[GrepMatch] = {
+      val files = WorkspaceFileBackend("ws", workspace, maxSearchBytes = maxSearchBytes).value
+      inCall(files.grep("hit", p("/"), None, 10, _)).value
+    }
+    // a, not UTF-8, is skipped (so the listing is truncated either way) but its ten bytes were read
+    grep(10) shouldBe Listing(Vector.empty[GrepMatch], true)
+    grep(11) shouldBe Listing(Vector(GrepMatch(p("/b"), 1, "hit")), true)
+  }
+
   it should "refuse content over its bound, the root, and a write beneath a file, before or without writing" in {
     val workspace = new FakeWorkspace()
     workspace.seed("f", "x")

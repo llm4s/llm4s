@@ -90,7 +90,8 @@ class HostFileBackendSpec
         java.nio.file.StandardCopyOption.ATOMIC_MOVE,
         java.nio.file.StandardCopyOption.REPLACE_EXISTING
       ): Unit,
-    contendedReplace: Path => Boolean = HostFileBackend.refusesReplacingOpenFiles
+    contendedReplace: Path => Boolean = HostFileBackend.refusesReplacingOpenFiles,
+    maxSearchBytes: Long = HostFileBackend.DefaultMaxSearchBytes
   ): Result[HostFileBackend] = {
     Option(backend).foreach(_.close())
     val opened = HostFileBackend.openWith(
@@ -106,7 +107,8 @@ class HostFileBackendSpec
       openDirectory,
       canonical,
       move,
-      contendedReplace
+      contendedReplace,
+      maxSearchBytes = maxSearchBytes
     )
     opened.foreach(b => backend = b)
     opened
@@ -668,6 +670,36 @@ class HostFileBackendSpec
     small.glob(Glob("*"), VPath.root, 100, call()).value.truncated shouldBe true
     small.ls(VPath.root, 100, call()).value.truncated shouldBe true
     reopen().value.glob(Glob("*"), VPath.root, 100, call()).value.truncated shouldBe false
+  }
+
+  it should "stop a grep before the next file once it has read maxSearchBytes, the listing truncated (#3371)" in {
+    Seq("a" -> "hit-------", "b" -> "----------", "c" -> "hit-------").foreach { case (name, content) =>
+      Files.writeString(dir.resolve(name), content)
+    }
+    def grep(maxSearchBytes: Long, include: Option[Glob] = None): Listing[GrepMatch] =
+      reopen(maxSearchBytes = maxSearchBytes).value.grep("hit", VPath.root, include, 10, call()).value
+    // ten bytes a file: the budget is checked before each file, so a call reads at most one file past it
+    val all = Listing(Vector(GrepMatch(p("/a"), 1, "hit-------"), GrepMatch(p("/c"), 1, "hit-------")), false)
+    Seq(21L, 30L, HostFileBackend.DefaultMaxSearchBytes).foreach(budget => withClue(budget)(grep(budget) shouldBe all))
+    Seq(1L, 10L, 15L, 20L).foreach { budget =>
+      withClue(budget)(grep(budget) shouldBe Listing(Vector(GrepMatch(p("/a"), 1, "hit-------")), true))
+    }
+    // a file include refuses is never read, so it costs nothing
+    grep(10, Some(Glob("c"))) shouldBe Listing(Vector(GrepMatch(p("/c"), 1, "hit-------")), false)
+  }
+
+  it should "count a file grep skips as over maxFileBytes against maxSearchBytes" in {
+    Files.writeString(dir.resolve("a"), "hit" * 10)
+    Files.writeString(dir.resolve("b"), "hit")
+    def grep(maxSearchBytes: Long): Listing[GrepMatch] =
+      reopen(maxFileBytes = 10, maxSearchBytes = maxSearchBytes).value.grep("hit", VPath.root, None, 10, call()).value
+    grep(11) shouldBe Listing(Vector.empty[GrepMatch], true)
+    grep(14) shouldBe Listing(Vector(GrepMatch(p("/b"), 1, "hit")), false)
+  }
+
+  it should "refuse a maxSearchBytes that is not positive" in {
+    reopen(maxSearchBytes = 0).left.value shouldBe a[ValidationError]
+    reopen(maxSearchBytes = -1).left.value shouldBe a[ValidationError]
   }
 
   it should "list a directory over the scan bound as empty and truncated, and one within it in order" in {
