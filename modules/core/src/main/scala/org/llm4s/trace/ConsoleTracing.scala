@@ -56,6 +56,8 @@ import scala.util.Try
  */
 @Stable
 class ConsoleTracing(val captureContent: Boolean) extends Tracing with TraceScrubbing.ScrubsKnownSecrets {
+
+  override def capturesContent: Boolean = captureContent
   import AnsiColors._
 
   /** A console tracer that prints metadata only: no prompt, completion or tool content. */

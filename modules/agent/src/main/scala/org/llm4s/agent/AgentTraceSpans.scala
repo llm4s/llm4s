@@ -42,8 +42,20 @@ private[agent] object AgentTraceSpans:
     val key = named("llm4s.run", Seq(threadId.value, runId.value) ++ token.map(_.value.toString)*)
     continues.fold(TraceContext.rootFor(key))(_.spanFor(key))
 
+  /**
+   * Attempt `attempt` (from 1) of the model task `task` (#2950): named by the task, which a recover runs again under a
+   * new id, so the model call's content - traced while the call runs - and its `chat` span, placed when its
+   * `ModelCallCompleted` is delivered, agree with no coordination.
+   */
+  def modelCall(run: TraceContext, task: String, attempt: Int): TraceContext =
+    // a span id is derived from the trace and the key alone: the run's own span keeps two runs of one trace apart
+    run.spanFor(named("llm4s.model", run.spanId, task, attempt.toString))
+
   def toolCall(run: TraceContext, call: IdempotencyKey): TraceContext =
     run.spanFor(named("llm4s.tool", call.asString))
+
+  /** A tool call's content (#2950): one span under the call's, its arguments and result. */
+  def toolContent(call: TraceContext): TraceContext = call.spanFor(named("llm4s.tool-content", call.spanId))
 
   /** A phase of a tool call that suspended it, announced by event `seq`: a span of its own, never the call's. */
   def toolCallPhase(run: TraceContext, call: IdempotencyKey, seq: Long): TraceContext =

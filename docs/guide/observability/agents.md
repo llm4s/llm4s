@@ -76,8 +76,9 @@ shutdown call `tracing.close()` after the worker has drained: the OpenTelemetry 
 them then. A Micrometer registry takes `new MicrometerMetrics(meterRegistry)` in place of the loader's collector
 ([Micrometer metrics](micrometer)).
 
-Do not also wrap the agent's client in `TracingLLMClient`: the agent's tracing already records each model call inside
-the run's trace, and the wrapper would add a second, unplaced `chat <model>` span per call.
+The agent's tracing records each model call inside the run's trace without wrapping its client. Wrap the client in
+`TracingLLMClient` only to capture the calls' messages (see [Content](#content)): each wrapped call is then a child of
+the attempt's `chat <model>` span, carrying the request and the reply.
 
 ### More than one backend
 
@@ -188,9 +189,29 @@ was started on, and `activeAgent` the agent active when the run ended.
 | Where | Content recorded | Setting |
 |---|---|---|
 | Durable events (`chat`, `execute_tool`, `graph.*`, `agent.*` spans) | None of the messages, tool arguments or results. They do carry the run's `tenantId` and `principal` (`graph.run_started`, `graph.run_resumed`, `graph.run_recovered`) and failure messages (`graph.task_failed`, `graph.run_failed`; for a guardrail block `Guardrail '<name>' blocked`, without its reason) | none |
-| OpenTelemetry `invoke_agent` | Message count only | `llm4s.tracing.opentelemetry.captureContent` (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`, default `false`) applies to `TracingLLMClient`'s spans and the `TraceEvent.ToolExecuted` event, not to an agent run's spans |
+| OpenTelemetry and file `invoke_agent` | Message count only | `captureContent` (below) adds the run's content as child spans; the run's own spans stay free of it |
+| A run's content, under its spans | With `captureContent` only: each tool call's arguments and result, as a child of its `execute_tool` span; each model call's request and reply, as a child of the attempt's `chat` span, when the agent's client is a `TracingLLMClient` | `llm4s.tracing.opentelemetry.captureContent`, `llm4s.tracing.file.captureContent` and `llm4s.tracing.langfuse.captureContent`, each bound to `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`, default `false` |
 | Langfuse | `AgentRunEnded.messages`: the turn's messages from its user message on, as the trace's input and output and one span per message. Empty when blocked, cancelled, timed out or failed | none in the backend; filter them out as below |
 | Console | Metadata only | `llm4s.tracing.console.captureContent` (default `false`) |
+
+Content capture is decided per backend: an agent traces its tools' content only to a tracer whose
+`capturesContent` is true (one part of a `TracingComposer.combine` is enough), and a backend that does not capture
+records a completion or tool call placed in a run without its content. The content never enters the durable events,
+the checkpoints or the event log: it is traced while the call runs. A delegated child run's `invoke_agent` span is a
+child of the parent's `execute_tool task` span, so its content is in the same trace, under its own spans.
+
+```scala
+import org.llm4s.agent.Agent
+import org.llm4s.config.Llm4sConfig
+import org.llm4s.trace.{ Tracing, TracingLLMClient }
+
+// OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true, or the backend's captureContent = true
+val traced = for {
+  settings <- Llm4sConfig.tracing()
+  tracing  <- Tracing.fromSettings(settings)
+  agent    <- Agent.builder("assistant", TracingLLMClient(client, tracing)).withTracing(tracing).build()
+} yield agent
+```
 
 To keep message content out of Langfuse, drop it before it is sent:
 

@@ -470,6 +470,21 @@ its `StoreLimits`.
 | A `grep` read every file under its path: on the host up to `maxScanEntries` entries of up to `maxFileBytes` each, in a workspace up to the runner's `maxDirectoryEntries` of up to its `maxFileSize` each | It reads at most `maxSearchBytes` plus one file; pass a larger `maxSearchBytes` to reach further |
 | Code compiled against the old `open` or `apply` | Recompile: the parameter has a default, so the source is unchanged |
 
+## An agent run's content in its own trace (#2950)
+
+`llm4s-core` and `llm4s-agent` are frozen, and no `@Stable` signature changed: `TraceEvent.CompletionReceived` and
+`TraceEvent.ToolExecuted` gain a last field, `span` (their 1.0 `apply` is kept), and `Tracing` a concrete
+`capturesContent` (default `false`). `llm4s-observability` is Beta: `LangfuseTracing` and `LangfuseConfig` gain
+`captureContent` (default `false`, `llm4s.tracing.langfuse.captureContent`, bound to
+`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`).
+
+| Before | After |
+|---|---|
+| `case TraceEvent.CompletionReceived(...)` with fifteen arguments, `case TraceEvent.ToolExecuted(...)` with six | Add a binder for `span`, or match on the fields you need; `Llm4sMigrateFrom_1_0` adds the `_` |
+| A `TracingLLMClient` wrapping an agent's client sent each call as a span of its own trace | Inside an agent run it is a child of the attempt's `chat` span, in the run's trace |
+| Langfuse recorded a wrapped agent client's completions with their content | Inside an agent run, only with `captureContent`; a completion traced outside any run is unchanged |
+| An agent's `chat` span was named by the event's sequence number | By the model task and attempt, so the call's content can be placed under it while the call runs |
+
 ## An MCP client pins each tool's definition at its first listing (#3405)
 
 `llm4s-mcp` is Beta. `MCPServerConfig` gains two last fields, `onToolChange: ToolChangePolicy` (default

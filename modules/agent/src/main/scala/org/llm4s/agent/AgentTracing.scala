@@ -145,10 +145,12 @@ final private[agent] class AgentTracing(
         case None      => AgentTraceSpans.toolCallWithoutKey(runSpan, handle.threadId, t.toolCallId, record.seq)
       under(context, record.timestamp.minusNanos(t.duration.toNanos))
     case AgentEvents.ModelCallCompleted(m) =>
-      under(
-        AgentTraceSpans.event(runSpan, record.threadId, record.seq),
-        record.timestamp.minusNanos(m.duration.toNanos)
-      )
+      // an attempt of the model step is named by its task and attempt, as its content is while the call runs (#2950);
+      // a hook's own call (attempts 0) by the record
+      val context = record.taskId.filter(_ => m.attempts > 0) match
+        case Some(task) => AgentTraceSpans.modelCall(runSpan, task, m.attempts)
+        case None       => AgentTraceSpans.event(runSpan, record.threadId, record.seq)
+      under(context, record.timestamp.minusNanos(m.duration.toNanos))
     case _ => under(AgentTraceSpans.event(runSpan, record.threadId, record.seq), record.timestamp)
 
   /**

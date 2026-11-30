@@ -393,8 +393,9 @@ final class AgentBuilder private (
           acc.flatMap(done => builder.loopAgent(graphRuntime, tracing, taskNames, bounds).map(done :+ _))
       }
       agents = compiled.map(_._1)
-      root      <- AgentId.of(id)
-      loop      <- ToolLoop.build(id, AgentBuilder.fingerprint(family), root, agents)
+      root <- AgentId.of(id)
+      // tool content is traced only to a tracer that captures content (#2950), never to one that does not
+      loop      <- ToolLoop.build(id, AgentBuilder.fingerprint(family), root, agents, tracing.filter(_.capturesContent))
       installed <- effective
     yield new Agent(
       root,

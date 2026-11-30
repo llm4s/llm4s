@@ -28,6 +28,9 @@ import scala.util.Try
  * traced.complete(conversation)   // one `chat <model>` span
  * }}}
  *
+ * Called inside a [[TraceScope]] - an agent's model call is (#2950) - each event is placed in the scope's trace, as a
+ * child of its span: the call's content then sits in the agent run's trace, under the run's `chat` span.
+ *
  * A tracing failure never fails the call: the client returns what the wrapped client returned. `close` closes the
  * wrapped client.
  */
@@ -78,6 +81,14 @@ final class TracingLLMClient private (
     finishReason: Option[FinishReason]
   ): Result[Completion] = {
     val at = Instant.now()
+    // under the caller's span, when it set one (an agent's model call): a child of it, named for the call's end
+    val placed = TraceScope.current.map { parent =>
+      TraceSpan(
+        parent.spanFor(s"llm4s.completion/${at.toEpochMilli}/${System.nanoTime()}"),
+        Some(parent),
+        at.minusNanos(duration.toNanos)
+      )
+    }
     val event: TraceEvent = result match {
       case Right(completion) =>
         TraceEvent.CompletionReceived(
@@ -96,7 +107,8 @@ final class TracingLLMClient private (
           usage = completion.usage,
           options = Some(options),
           input = conversation.messages,
-          servedTier = completion.servedTier
+          servedTier = completion.servedTier,
+          span = placed
         )
       case Left(error) =>
         TraceEvent.ErrorOccurred(
@@ -112,7 +124,8 @@ final class TracingLLMClient private (
           usage = error match {
             case filtered: ContentFilteredError => filtered.usage
             case _                              => None
-          }
+          },
+          span = placed
         )
     }
     Try(tracing.traceEvent(event)): Unit
