@@ -53,23 +53,7 @@ private[llm4s] object Redaction {
    * replaced by `***`. A value that does not parse as an absolute URL is `***` altogether.
    */
   def url(value: String): String =
-    scrubKnown(urlShown(value))
-
-  private def urlShown(value: String): String =
-    scala.util
-      .Try(new java.net.URI(value.trim))
-      .toOption
-      .filter(uri => uri.getScheme != null && uri.getRawAuthority != null)
-      .map { uri =>
-        val userInfo = Option(uri.getRawUserInfo).fold("")(_ => "***@")
-        val host     = Option(uri.getHost).getOrElse("***")
-        val port     = if uri.getPort >= 0 then s":${uri.getPort}" else ""
-        val path     = Option(uri.getRawPath).getOrElse("")
-        val query    = Option(uri.getRawQuery).fold("")(_ => "?***")
-        val fragment = Option(uri.getRawFragment).fold("")(_ => "#***")
-        s"${uri.getScheme}://$userInfo$host$port$path$query$fragment"
-      }
-      .getOrElse("***")
+    scrubKnown(StructuredRedaction.redactUrl(value))
 
   /**
    * Truncates a string for safe logging to prevent PII leaks and log flooding.
@@ -573,7 +557,48 @@ private[llm4s] object Redaction {
     if (input == null || input.isEmpty) input
     else {
       val scrubbed = KnownSecrets.scrub(input, placeholder)
-      redaction(scrubbed, placeholder, singleQuotedFromInput = true, addedReadings = true)._1
+      redactScrubbed(scrubbed, placeholder)
+    }
+
+  /**
+   * A JSON value made fit for a log line: layer A (every registered credential, `KnownSecrets`) over every string and
+   * key, then layer B1 (`StructuredRedaction`): the value under each sensitive key masked at any depth, and every other
+   * string leaf redacted as text. The result is a new value of the same shape; `json` is not changed. For a request or
+   * response body a client holds as ujson, redact it before it is rendered (#1965).
+   */
+  def redact(json: ujson.Value): ujson.Value =
+    StructuredRedaction.redact(scrubKnownTree(json, 0))
+
+  private def scrubKnownTree(json: ujson.Value, depth: Int): ujson.Value =
+    if (depth > BoundedJson.MaxDepth) ujson.Str(RedactionPlaceholder)
+    else
+      json match {
+        case ujson.Str(s) => ujson.Str(scrubKnown(s))
+        case ujson.Obj(fields) =>
+          val out = ujson.Obj()
+          fields.foreach((key, v) =>
+            out(StructuredRedaction.uniqueKey(out, scrubKnown(key))) = scrubKnownTree(v, depth + 1)
+          )
+          out
+        case ujson.Arr(items) => ujson.Arr.from(items.map(scrubKnownTree(_, depth + 1)))
+        // a number is checked as it is written, as the rendered text would be: a numeric secret becomes the placeholder
+        case n: ujson.Num =>
+          val written = ujson.write(n)
+          if (scrubKnown(written) == written) n else ujson.Str(RedactionPlaceholder)
+        case other => other
+      }
+
+  /**
+   * Text that layer A has already scrubbed, redacted by layer B: where it is a JSON object or array, the value under
+   * every sensitive key is masked first (B1, `StructuredRedaction`), exactly and keeping the JSON valid; then the
+   * free-text passes run over the whole text, as they did before B1, so nothing they redacted is shown now.
+   * `StructuredRedaction.redact` sends each string leaf of a JSON value here too.
+   */
+  private[util] def redactScrubbed(text: String, placeholder: String): String =
+    if (text == null || text.isEmpty) text
+    else {
+      val structured = StructuredRedaction.redactJsonText(text, placeholder).getOrElse(text)
+      redaction(structured, placeholder, singleQuotedFromInput = true, addedReadings = true)._1
     }
 
   /**
