@@ -201,6 +201,14 @@ class MCPOutputSchemaSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     check(ujson.read("""{"y":1}"""), unreadable) shouldBe Right(())
   }
 
+  it should "accept, not refuse, a value the step budget did not let it finish checking" in {
+    val schema = ujson.read(
+      """{"oneOf":[{"type":"array","items":{"type":"string"}},{"type":"array","items":{"type":"number"}}]}"""
+    )
+    // the first branch uses up the budget; the second would otherwise "match" unchecked, making two
+    check(ujson.Arr.from(Seq.fill(100000)(ujson.Str("s"))), schema) shouldBe Right(())
+  }
+
   it should "stay bounded on a hostile, deeply nested schema" in {
     def nested(depth: Int): ujson.Value =
       if (depth == 0) ujson.Obj("type" -> "string")

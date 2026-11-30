@@ -21,7 +21,7 @@ private[mcp] object MCPOutputSchema {
   /** How deep a schema is followed: far deeper than a real output schema, and a bound on a hostile one. */
   private val MaxDepth = 64
 
-  /** How many schema nodes one validation visits at most; past that, the rest of the value is not checked. */
+  /** How many schema nodes one validation visits at most; past that, the value is accepted, unchecked. */
   private val MaxSteps = 100000
 
   /** Keywords that constrain a value but are not checked: a schema using one has an unknown outcome. */
@@ -53,17 +53,25 @@ private[mcp] object MCPOutputSchema {
     scala.util.Try(java.util.regex.Pattern.compile(pattern)).toOption
 
   /** `Right(())` when `value` satisfies `schema`, otherwise the problems found, each naming the path to the value. */
-  def validate(value: ujson.Value, schema: ujson.Value): Either[List[String], Unit] =
-    new Check().problems(value, schema, "$", 0) match {
-      case Nil => Right(())
+  def validate(value: ujson.Value, schema: ujson.Value): Either[List[String], Unit] = {
+    val check = new Check()
+    check.problems(value, schema, "$", 0) match {
+      // past the step budget the rest went unchecked, and a problem may rest on that (a oneOf branch cut short
+      // "matching"): the value is accepted rather than refused on work not done
+      case _ if check.exhausted => Right(())
+      case Nil                  => Right(())
       case found if found.size > MaxReported =>
         Left(found.take(MaxReported) :+ s"and ${found.size - MaxReported} more")
       case found => Left(found)
     }
+  }
 
   /** One validation: counts the schema nodes visited, so `anyOf` nested in `anyOf` cannot take exponential time. */
   final private class Check {
     private var steps = 0
+
+    /** Whether the step budget ran out, so part of the value was not checked. */
+    def exhausted: Boolean = steps > MaxSteps
 
     def problems(value: ujson.Value, schema: ujson.Value, path: String, depth: Int): List[String] =
       steps += 1
