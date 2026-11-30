@@ -1,15 +1,17 @@
 package org.llm4s.kotlin
 
+import org.llm4s.agent.graph.Checkpointer
 import org.llm4s.javaapi.JAgentBuilder
 import org.llm4s.javaapi.JContextWindow
 import org.llm4s.javaapi.JGuardrail
 import org.llm4s.javaapi.JOutputGuardrail
 import org.llm4s.javaapi.JTool
 import org.llm4s.javaapi.Llm4s as JLlm4s
+import org.llm4s.trace.Tracing
 
 /**
  * An agent called [id] over [client], configured in Kotlin (#2534): its system prompt, tools, input and output
- * guardrails, context window and streaming. The block is the Java facade's `Llm4s.agentBuilder(id, client)`
+ * guardrails, context window, streaming, step limit, checkpointer and tracing (#3410). The block is the Java facade's `Llm4s.agentBuilder(id, client)`
  * ([JAgentBuilder]), so each setting means what it means there.
  *
  * ```kotlin
@@ -123,6 +125,27 @@ class AgentSpec internal constructor(private var builder: JAgentBuilder) {
     /** Makes the agent's model calls stream, as `streaming(true)`. */
     fun streaming() {
         streaming(true)
+    }
+
+    /**
+     * The most model calls and tool rounds one turn may take before it ends `STEP_LIMIT_REACHED`; at least 1, 50 unset
+     * (`JAgentBuilder.maxSteps`). Below 1 makes [agent]'s result a failure.
+     */
+    fun maxSteps(maxSteps: Int) {
+        builder = builder.maxSteps(maxSteps)
+    }
+
+    /**
+     * Where the agent keeps its threads between turns (`JAgentBuilder.checkpointer`): an in-memory store unless set, or
+     * a durable one such as `llm4s-agent-checkpoint-sqlite`'s or `-postgres`'s.
+     */
+    fun checkpointer(checkpointer: Checkpointer) {
+        builder = builder.checkpointer(checkpointer)
+    }
+
+    /** Where the agent reports its runs, model calls and tool calls (`JAgentBuilder.tracing`); none unless set. */
+    fun tracing(tracing: Tracing) {
+        builder = builder.tracing(tracing)
     }
 
     internal fun build(): Result<AgentKt> {

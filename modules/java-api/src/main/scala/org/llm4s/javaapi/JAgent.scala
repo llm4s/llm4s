@@ -110,6 +110,52 @@ final class JAgent private[javaapi] (
     else if (query == null) LlmResult.failure(ValidationError.required("query"))
     else turn("JAgent.continueConversation")(_.run(ThreadId(previous.threadId), query, config(), Nil))
 
+  /**
+   * Runs `query` as a turn on `threadId`, first importing `history` - a saved conversation, built with `JMessage.user`
+   * and `JMessage.assistant` or taken from an earlier `JAgentResult`'s `messages()` - into it (#3410), as
+   * `Agent.run(threadId, query, config, history)` does. The thread must be new: a thread that already holds a
+   * conversation refuses the import. Input guardrails run over the imported user messages as over the query. A `SYSTEM`
+   * message in `history`, a `null` argument or element, or a tool call whose arguments are not JSON is a failed result.
+   * Blocks and handles an interrupt as [[continueConversation]] does: the thread is left for [[recover]].
+   */
+  def run(threadId: String, query: String, history: java.util.List[JMessage]): LlmResult[JAgentResult] =
+    if (threadId == null) LlmResult.failure(ValidationError.required("threadId"))
+    else if (query == null) LlmResult.failure(ValidationError.required("query"))
+    else
+      imported(history).fold(
+        LlmResult.failure,
+        messages => turn("JAgent.run")(_.run(ThreadId(threadId), query, config(), messages))
+      )
+
+  /**
+   * [[stream]], first importing `history` into the new thread `threadId` (#3410), as `run(threadId, query, history)`
+   * does. A refused import - a `SYSTEM` message, a `null` element, a thread that already holds a conversation - is a
+   * failed result, and `listener` hears nothing.
+   */
+  def stream(
+    threadId: String,
+    query: String,
+    history: java.util.List[JMessage],
+    listener: AgentStreamListener
+  ): LlmResult[AgentStream] =
+    if (threadId == null) LlmResult.failure(ValidationError.required("threadId"))
+    else if (query == null) LlmResult.failure(ValidationError.required("query"))
+    else
+      imported(history).fold(
+        LlmResult.failure,
+        messages =>
+          streaming(listener)((agent, onEnd, l) =>
+            agent.streamEnding(ThreadId(threadId), query, config(), messages, onEnd)(l)
+          )
+      )
+
+  /** `history` as the messages a turn imports; a `SYSTEM` message is refused, since the agent sends its own prompt. */
+  private def imported(history: java.util.List[JMessage]): Result[Seq[org.llm4s.llmconnect.model.Message]] =
+    FacadeInternals.history(
+      history,
+      "must not be a SYSTEM message: the agent sends its own system prompt (the builder's systemPrompt)"
+    )
+
   /** Removes `previous`'s conversation from the agent's runtime. A `null` argument yields a failed result. */
   def forget(previous: JAgentResult): LlmResult[Void] =
     if (previous == null) LlmResult.failure(ValidationError.required("previous"))
