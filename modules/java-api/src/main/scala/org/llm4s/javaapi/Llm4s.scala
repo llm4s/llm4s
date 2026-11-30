@@ -194,7 +194,8 @@ object Llm4s {
       FacadeToken.INSTANCE,
       (if (streaming) builder.withStreaming() else builder).build(),
       FacadeAsync.virtualThreadPerCall,
-      None
+      None,
+      JAgent.TurnSettings.None
     )
   }
 
@@ -233,6 +234,6 @@ object Llm4s {
    */
   def wrapAgent(agent: Agent): JAgent = {
     Objects.requireNonNull(agent, "agent must not be null")
-    new JAgent(FacadeToken.INSTANCE, Right(agent), FacadeAsync.virtualThreadPerCall, None)
+    new JAgent(FacadeToken.INSTANCE, Right(agent), FacadeAsync.virtualThreadPerCall, None, JAgent.TurnSettings.None)
   }
 }

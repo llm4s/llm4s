@@ -6,7 +6,7 @@ search_title: "Call LLMs from Java with LLM4S"
 parent: Java and Kotlin
 nav_order: 401
 grand_parent: User Guide
-cites_closed_issues: [1495, 1496, 1740, 1850, 2476, 2534]
+cites_closed_issues: [1495, 1496, 1740, 1850, 2476, 2534, 3409]
 ---
 
 # Using LLM4S from Java
@@ -664,6 +664,15 @@ literal), and the `toolCallId()` a tool message answers. `usage()` counts tokens
 These types are values, but not `Serializable`. Their `toString` prints the full text - a message's content, a tool
 call's arguments, an answer or a guardrail's reason - as the Scala types do, so mind what you log.
 
+**Tenants and budgets.** `agent.withTenant("acme")` is the same agent with every turn and continuation - `run`,
+`continueConversation`, `stream`, `resume`, `recover`, `abandon`, `forget` - run for that tenant: a thread it creates
+belongs to the tenant, and a thread of another tenant, or of none, is refused with `GraphError.TenantMismatch`
+([#3409](https://github.com/llm4s/llm4s/issues/3409)). A service that serves several tenants from one agent over a
+durable store gives each request `agent.withTenant(id)`; the thread id alone does not keep tenants apart.
+`withPrincipal(user)` records who a run is for on its events, never checked; `withTimeout(Duration)` and
+`withMaxTokens(n)` bound each turn's run (`GraphError.DeadlineExceeded`, `TOKEN_LIMIT_REACHED`). Each returns a new
+`JAgent` sharing the conversations, as `withAsyncExecutor` does.
+
 ## Tools
 
 An agent can call tools you write in Java, in either of two styles. Annotate the public methods of a class with `@Tool`,
@@ -862,7 +871,8 @@ Unlike the other blocks, `agent` does not throw: as with the Java builder, a bla
 built gives a failed Kotlin `Result` holding an `LLMException` that names the first problem. `tools` also takes `JTool`s
 (`tools(add, refund)`, or a list), and each guardrail setter a list. A setting given twice replaces the first. The agent
 is an `AgentKt`, so its turns are the suspend functions and `Flow`s of `Llm4s.createAgent`'s: `run`,
-`continueConversation`, `stream` and the rest.
+`continueConversation`, `stream` and the rest. `AgentKt` has `withTenant`, `withPrincipal`, `withTimeout` and
+`withMaxTokens` as `JAgent` does.
 
 ## Embeddings
 
