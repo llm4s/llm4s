@@ -60,6 +60,9 @@ class ContainerisedWorkspaceLifecycleSpec extends AnyFlatSpec with Matchers {
     val protocol = new AtomicInteger(WorkspaceProtocol.Version)
     val garble   = new AtomicBoolean(false)
     val cancels  = new ConcurrentLinkedQueue[String]()
+    // a cancel that arrives after the command exited, before its response: an older runner answers it
+    // UNKNOWN_COMMAND_ID, then sends the command's real response (#3412)
+    val lateCancel = new AtomicBoolean(false)
     // counted down when an execute command arrives: the runner has it, and holds it until it is cancelled
     val executing = new CountDownLatch(1)
     setReuseAddr(true)
@@ -113,6 +116,14 @@ class ContainerisedWorkspaceLifecycleSpec extends AnyFlatSpec with Matchers {
           conn.send(write[WebSocketMessage](ResponseMessage(info)))
         case CommandMessage(_: ExecuteCommandCommand) =>
           executing.countDown()
+        case CancelCommandMessage(id) if lateCancel.get() =>
+          cancels.add(id)
+          conn.send(
+            write[WebSocketMessage](
+              ErrorMessage(s"No running command found for id $id", "UNKNOWN_COMMAND_ID", Some(id))
+            )
+          )
+          conn.send(write[WebSocketMessage](ResponseMessage(ExecuteCommandResponse(id, "out", "", 0, false, 5.millis))))
         case CancelCommandMessage(id) =>
           // what the runner does: the command is killed, and its response is exit 143
           cancels.add(id)
@@ -417,6 +428,33 @@ class ContainerisedWorkspaceLifecycleSpec extends AnyFlatSpec with Matchers {
       t.join(10000)
       result.get().map(_.exitCode) shouldBe Some(143)
       runner.cancels.asScala.toSeq should contain("c-1")
+    } finally {
+      ws.close()
+      runner.stop(1000)
+    }
+  }
+
+  it should "keep the command's real result when the runner answers a late cancel UNKNOWN_COMMAND_ID (#3412)" in {
+    val port   = freePort()
+    val fake   = new FakeDocker(Success((0, "id", "")), Success((0, "", "")))
+    val runner = new FakeRunner(port, () => fake.token)
+    runner.lateCancel.set(true)
+    runner.startAndWait()
+    val ws = new TestWorkspace(port, fake, tempDir())
+    try {
+      ws.start() shouldBe Right(())
+      val result = new AtomicReference[Option[Try[ExecuteCommandResponse]]](None)
+      val t = new Thread(() =>
+        result.set(
+          Some(Try(ws.executeCommandWithStreaming("cat notes.txt", timeout = Some(1.minute), commandId = "c-2")))
+        )
+      )
+      t.setDaemon(true)
+      t.start()
+      withClue("the runner received the command")(runner.executing.await(10, TimeUnit.SECONDS) shouldBe true)
+      ws.cancelCommand("c-2") shouldBe true
+      t.join(10000)
+      result.get().map(_.map(r => (r.exitCode, r.stdout))) shouldBe Some(Success((0, "out")))
     } finally {
       ws.close()
       runner.stop(1000)

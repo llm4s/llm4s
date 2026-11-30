@@ -215,6 +215,11 @@ class ContainerisedWorkspace(
           case CommandCompletedMessage(commandId, exitCode, duration) =>
             logger.debug(s"Command completed: $commandId, exit=$exitCode, duration=${duration.toMillis}ms")
 
+          case ErrorMessage(error, "UNKNOWN_COMMAND_ID", commandId) =>
+            // the answer to a cancellation, never the command's result (#3412): one that came after the command
+            // exited is followed by the command's real response, which the call waiting for it returns
+            logger.info(s"The runner had no running command to cancel ($error, commandId: $commandId)")
+
           case ErrorMessage(error, code, commandId) =>
             logger.error(s"Received error message: $error (code: $code, commandId: $commandId)")
             commandId.foreach { id =>
