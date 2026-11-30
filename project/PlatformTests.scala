@@ -93,7 +93,10 @@ object PlatformTests {
       "org.llm4s.mcp.MCPClientImplSpec",
       "org.llm4s.mcp.MCPSessionRecoverySpec",
       "org.llm4s.mcp.StdioEnvironmentSpec",
-      "org.llm4s.mcp.StdioProcessLifecycleSpec"
+      "org.llm4s.mcp.StdioProcessLifecycleSpec",
+      "org.llm4s.mcp.MCPStdioServerSpec",
+      "org.llm4s.mcp.MCPStdioServerProcessSpec",
+      "org.llm4s.mcp.MCPClientCancelNotificationSpec"
     ),
     "anthropic" -> Seq(
       "org.llm4s.llmconnect.provider.AnthropicWorkloadIdentitySpec",

@@ -264,6 +264,27 @@ serves two tools with annotations on `localhost`, and
 [`AuthenticatedMCPServerSample`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/mcp/AuthenticatedMCPServerSample.scala)
 adds a bearer key, with the configuration for Claude Desktop, Cursor and VS Code in its Scaladoc.
 
+### Over stdio
+
+Desktop clients such as Claude Desktop launch an MCP server as a subprocess and talk to it over its standard input
+and output. `MCPStdioServer` serves your tools that way: give the client the command that runs your `main`.
+
+```scala
+import org.llm4s.mcp.MCPStdioServer
+
+object OrdersServer {
+  def main(args: Array[String]): Unit =
+    MCPStdioServer("orders", "1.0.0", myTools).serve() // returns when the client closes stdin
+}
+```
+
+Each line on standard input is one JSON-RPC message and each reply one line on standard output. While `serve()` runs,
+`System.out` writes to standard error, so a stray `println` cannot corrupt the stream; configure your logging to write
+to standard error or a file too. A `notifications/cancelled` interrupts the call it names. When standard input ends
+the session is over: the calls still running are cancelled, and `serve()` returns once they finish (or after `drain`,
+5 seconds). There is no authentication: only the client that started the process can reach it.
+`MCPStdioServer.fromRegistry` takes a `ToolRegistry`, as `MCPServer.fromRegistry` does.
+
 ## How failures surface
 
 Every call that talks to a server returns a `Result`; none throws.
