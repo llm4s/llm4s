@@ -284,13 +284,17 @@ class LangfuseTracing(
         )
         // a content-filtered reply's billed tokens (#2676)
         e.usage.foreach(u => metadata("usage") = LangfuseTracing.usageCounts(u))
+        // a failed call that billed tokens is a generation, so Langfuse counts its usage in cost totals (#2698)
         obs(
           "Error",
-          ObservationType.Event,
+          if (e.usage.isDefined) ObservationType.Generation else ObservationType.Event,
           input = ujson.Obj("error" -> e.message),
           metadata = metadata,
+          duration = e.usage.flatMap(_ => e.duration),
           level = Some("ERROR"),
-          statusMessage = Some(e.message)
+          statusMessage = Some(e.message),
+          model = e.usage.flatMap(_ => e.model.map(_.asString)),
+          usage = e.usage.map(LangfuseTracing.usageDetails)
         )
 
       case e: TraceEvent.TokenUsageRecorded =>
