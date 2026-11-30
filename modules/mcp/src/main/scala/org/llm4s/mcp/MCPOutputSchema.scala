@@ -154,7 +154,9 @@ private[mcp] object MCPOutputSchema {
         val items = arr.value.toList
         // a schema object or a boolean (`items: false` allows no item); the older array form is not checked
         val each = s.get("items").filter(i => i.objOpt.isDefined || i.boolOpt.isDefined).toList.flatMap { sub =>
-          items.zipWithIndex.flatMap { case (v, i) => problems(v, sub, s"$path[$i]", depth) }
+          // `items` covers the positions after `prefixItems` (2020-12); the prefix itself is not checked
+          val prefix = s.get("prefixItems").flatMap(_.arrOpt).fold(0)(_.size)
+          items.zipWithIndex.drop(prefix).flatMap { case (v, i) => problems(v, sub, s"$path[$i]", depth) }
         }
         each ++
           bound(s, "minItems", path)(n => items.size >= n, n => s"at least $n items") ++

@@ -184,6 +184,12 @@ class MCPOutputSchemaSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     check(ujson.read("[]"), schema) shouldBe Right(())
   }
 
+  it should "apply items only after the positions prefixItems covers" in {
+    val schema = ujson.read("""{"type":"array","prefixItems":[{"type":"string"}],"items":false}""")
+    check(ujson.read("""["x"]"""), schema) shouldBe Right(())
+    check(ujson.read("""["x", 1]"""), schema).isLeft shouldBe true
+  }
+
   it should "exclude patternProperties keys from additionalProperties, and check them against their pattern's schema" in {
     val schema =
       ujson.read("""{"type":"object","patternProperties":{"^x":{"type":"number"}},"additionalProperties":false}""")
