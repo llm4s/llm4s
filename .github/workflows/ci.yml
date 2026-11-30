@@ -602,7 +602,10 @@ jobs:
       - name: Check the deploy-service image definition
         run: |
           sbt --client deployService/Docker/stage
-          grep -qx 'USER 1001:0' modules/deploy-service/target/docker/stage/Dockerfile
+          # sbt 2 stages under target/out/...: ask the build where (#3191)
+          stage="$(sbt --client 'print deployService/Docker/stagingDirectory' | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | grep '^/' | tail -1)"
+          echo "staged in $stage"
+          grep -qx 'USER 1001:0' "$stage/Dockerfile"
 
       # Saved by the nightly run (and a manual run), never by a pull request or a push.
       - name: Save the compiled output
