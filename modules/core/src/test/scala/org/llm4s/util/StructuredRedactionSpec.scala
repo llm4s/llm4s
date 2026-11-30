@@ -166,6 +166,31 @@ class StructuredRedactionSpec extends AnyFlatSpec with Matchers with ScalaCheckP
     out.obj.keys.toSeq shouldBe Seq("password", R, s"$R#2")
   }
 
+  /** A document whose nested JSON holds a secret under a key, and a masked value that echoes one of its words. */
+  private lazy val genEchoDoc: Gen[(ujson.Value, ujson.Value)] =
+    for {
+      key  <- Gen.oneOf("password", "api_key", "token", "client_secret")
+      echo <- Gen.oneOf(key, "body", "opaqueValue", "\"password\"", "password\":", "message", "zzzzzzzz")
+    } yield {
+      val inner = ujson.Obj(key -> "opaqueValue77", "note" -> s"see $key=opaqueValue77 here").render()
+      val base  = ujson.Obj("body" -> inner, "message" -> "body ok")
+      (base, ujson.Obj.from(("password" -> ujson.Str(echo)) +: base.obj.toSeq))
+    }
+
+  "Redaction.redact" should "never mask less for a masked value that a document echoes (#3429 review)" in {
+    forAll(genEchoDoc) { case (without, withEcho) =>
+      Seq(
+        Redaction.redact(ujson.write(without)) -> Redaction.redact(ujson.write(withEcho)),
+        ujson.write(Redaction.redact(without)) -> ujson.write(Redaction.redact(withEcho))
+      ).foreach { (a, b) =>
+        (a should not).include("opaqueValue77")
+        withClue(b)((b should not).include("opaqueValue77"))
+      }
+    }
+    val codex = Redaction.redact("""{"password":"password","body":"{\"password\":\"opaqueValue77\"}"}""")
+    (codex should not).include("opaqueValue77")
+  }
+
   "Redaction.redact(text)" should "keep the layout and spelling of what it does not mask" in {
     val text =
       "{\n  \"model\": \"gpt\",\n  \"n\": 12345678901234567890,\n  \"api_key\": \"S3CRETQZ\",\n  \"e\": \"caf\\u00e9\"\n}"

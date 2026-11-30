@@ -377,10 +377,12 @@ private[llm4s] object TextRedaction {
     // `!$&'()*+,;=`), so only what cannot be in userinfo ends it
     def endsUser(c: Char): Boolean     = Character.isWhitespace(c) || "/:@?#\"<>".indexOf(c.toInt) >= 0
     def endsPassword(c: Char): Boolean = Character.isWhitespace(c) || "/?#\"<>".indexOf(c.toInt) >= 0
+    // RFC 3986: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ), so a scheme may end in any of them
+    def isSchemeChar(c: Char): Boolean = c.isLetterOrDigit || c == '+' || c == '-' || c == '.'
     var colon                          = text.indexOf(':')
     while (colon >= 0) {
       val after = slashes(colon + 1)
-      if (after > 0 && colon > 0 && text.charAt(colon - 1).isLetterOrDigit) {
+      if (after > 0 && colon > 0 && isSchemeChar(text.charAt(colon - 1))) {
         var i = after
         while (i < n && !endsUser(text.charAt(i))) i += 1
         if (i < n && text.charAt(i) == ':') {

@@ -32,7 +32,8 @@ private[llm4s] object StructuredRedaction {
     collect(json, masked = false, depth = 0, masked)
     val text =
       echoes(masked.result(), placeholder).fold((s: String) => Redaction.redactScrubbed(s, placeholder))(echo =>
-        s => Redaction.redactScrubbed(echo(s), placeholder)
+        // the echo runs last, after every key rule and detector, so it can never hide a key they need
+        s => echo(Redaction.redactScrubbed(s, placeholder))
       )
     walk(json, masked = false, depth = 0, placeholder, text)
   }
@@ -160,7 +161,8 @@ private[llm4s] object StructuredRedaction {
     else {
       val masked = Vector.newBuilder[String]
       patch(text, placeholder, identity, Some(masked))
-      val shown = echoes(masked.result(), placeholder).fold(leaf)(echo => s => leaf(echo(s)))
+      // the echo runs last, after every key rule and detector, so it can never hide a key they need
+      val shown = echoes(masked.result(), placeholder).fold(leaf)(echo => s => echo(leaf(s)))
       Some(patch(text, placeholder, shown, None))
     }
 
