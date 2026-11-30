@@ -140,6 +140,8 @@ secrets store and refer to it with a placeholder, as above; do not commit it.
 | `llm4s.agent.system-prompt` | empty | sent first on every model call of the agent; none when empty |
 | `llm4s.agent.streaming` | `false` | the agent's model calls stream, so `JAgent.stream` carries text deltas |
 | `llm4s.agent.max-steps` | `50` | the most model calls and tool rounds one turn may take; then it ends `STEP_LIMIT_REACHED` |
+| `llm4s.ai-services.enabled` | `true` | `false` builds no `@AiService` interface (see [AI services](#ai-services)) |
+| `llm4s.ai-services.base-packages` | empty | the packages searched for `@AiService` interfaces; empty searches the `@SpringBootApplication` class's |
 
 The starter ships Spring Boot configuration metadata (`META-INF/spring-configuration-metadata.json`), so IntelliJ
 IDEA and the Spring tools for VS Code and Eclipse complete these keys, show their defaults and flag a misspelt one in
@@ -372,6 +374,58 @@ The application fails to start, naming the bean, when a bean's `@Tool` methods c
 cannot take, say), when two tools have the same name, or when a tool bean is an AOP proxy: the proxy would be bypassed,
 and with it advice such as `@Transactional`, so keep tools on a bean that is not proxied. For guardrails, a context
 window or several agents, build them with [`Llm4s.agentBuilder`](java#an-agent-with-a-system-prompt-guardrails-and-a-context-window) and inject `Llm4sTools` for the tools.
+
+## AI services
+
+An [AI service](java-ai-services) is an interface whose methods llm4s implements: annotate it with the starter's
+`@AiService` and inject it, with no `@Bean` method of your own.
+
+```java
+import org.llm4s.javaapi.services.SystemMessage;
+import org.llm4s.javaapi.services.UserMessage;
+import org.llm4s.spring.AiService;
+
+@AiService(tools = WeatherTools.class)
+public interface TravelAssistant {
+    @SystemMessage("You help people plan trips.")
+    String answer(@UserMessage String question);
+}
+```
+
+`WeatherTools` is the tool bean of [An agent with tools](#an-agent-with-tools). Inject the service like any bean:
+
+```java
+@RestController
+public class TravelController {
+    private final TravelAssistant assistant;
+
+    public TravelController(TravelAssistant assistant) {
+        this.assistant = assistant;
+    }
+
+    @PostMapping("/travel")
+    public String ask(@RequestBody String question) {
+        return assistant.answer(question);
+    }
+}
+```
+
+The starter searches the packages of your `@SpringBootApplication` class (or `llm4s.ai-services.base-packages`, when
+set) for interfaces annotated `@AiService`, and registers each as a bean named after it (`travelAssistant`, or the
+fully qualified name when another bean has that one), built with `Llm4s.aiService(type)` and the context's `JLlmClient`
+bean (`llm4sClient`, or one of your own):
+
+- `tools` names the beans the model may call, by type: each must be the type of one bean, whose public `@Tool`
+  methods become tools, as `AiServiceBuilder.tools` reads them.
+- `memoryStore` names a `ChatMemoryStore` bean that keeps the conversations of `@MemoryId` methods; without it each
+  service keeps them in memory.
+- The service is built while the context starts, so a mistake the builder refuses (a method with no user message, a
+  `{{placeholder}}` no `@V` names, a tools bean with no `@Tool` method) or a missing tools bean stops the startup,
+  naming the method or the bean. `@AiService` on a class or on a composed annotation stops it too: put it on each
+  interface. With `spring.main.lazy-initialization=true` a service is built when first injected, and fails then.
+- A bean of your own of the service's type replaces it: the starter builds none. (A service that extends another
+  `@AiService` interface does not replace it: both are built.) `llm4s.ai-services.enabled=false`
+  turns the discovery off, and `llm4s.enabled=false` with the rest of the starter.
 
 ## Embeddings
 

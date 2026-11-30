@@ -95,7 +95,9 @@ class SpringBootGuideSpec extends AnyWordSpec with Matchers {
       "AssistantService",
       "SearchIndexer",
       "ChatStreamController",
-      "ChatSseController"
+      "ChatSseController",
+      "guide/TravelAssistant",
+      "guide/TravelController"
     )
       .map(name =>
         squash(
@@ -271,7 +273,9 @@ class SpringBootGuideSpec extends AnyWordSpec with Matchers {
         withClue(s"$name: ") {
           wrapper.getPropertyValue(path) match {
             case duration: java.time.Duration => duration shouldBe DurationStyle.detectAndParse(declared)
-            case other                        => String.valueOf(other) shouldBe declared
+            case list: java.util.List[?] =>
+              String.join(",", list.asInstanceOf[java.util.List[String]]) shouldBe declared
+            case other => String.valueOf(other) shouldBe declared
           }
         }
       }
@@ -433,6 +437,28 @@ class SpringBootGuideSpec extends AnyWordSpec with Matchers {
           javaSources should include(squash(block))
         }
       }
+    }
+  }
+
+  "The AI service of the guide" should {
+    "be built by the starter with its tools bean and injected into the controller" in {
+      import Llm4sAiServicesAutoConfigurationSpec.EchoModelConfig
+      new ApplicationContextRunner()
+        .withConfiguration(
+          AutoConfigurations.of(classOf[Llm4sAutoConfiguration], classOf[Llm4sAiServicesAutoConfiguration])
+        )
+        .withUserConfiguration(
+          classOf[EchoModelConfig],
+          classOf[WeatherTools],
+          classOf[org.llm4s.spring.guide.TravelController]
+        )
+        .withPropertyValues("llm4s.ai-services.base-packages=org.llm4s.spring.guide")
+        .run { ctx =>
+          ctx.getStartupFailure shouldBe null
+          ctx.containsBean("travelAssistant") shouldBe true
+          ctx.getBean(classOf[org.llm4s.spring.guide.TravelController]).ask("Weather for my trip?") shouldBe
+            "tool said: Sunny in Paris"
+        }
     }
   }
 

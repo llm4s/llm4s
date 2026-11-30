@@ -22,6 +22,12 @@
       "type": "org.llm4s.spring.AgentProperties",
       "sourceType": "org.llm4s.spring.Llm4sProperties",
       "description": "The auto-configured agent."
+    },
+    {
+      "name": "llm4s.ai-services",
+      "type": "org.llm4s.spring.AiServicesProperties",
+      "sourceType": "org.llm4s.spring.Llm4sProperties",
+      "description": "The discovery of @AiService interfaces, each built and registered as a bean."
     }
   ],
   "properties": [
@@ -113,6 +119,17 @@
       "type": "java.time.Duration",
       "description": "A probe taking longer than this is cancelled (interrupting the provider call) and reports DOWN. Must be positive.",
       "defaultValue": "10s"
+    },
+    {
+      "name": "llm4s.ai-services.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Whether to build every @AiService interface found and register it as a bean.",
+      "defaultValue": true
+    },
+    {
+      "name": "llm4s.ai-services.base-packages",
+      "type": "java.util.List<java.lang.String>",
+      "description": "The packages searched for @AiService interfaces, with their subpackages; when empty, those of the @SpringBootApplication class."
     },
     {
       "name": "llm4s.agent.enabled",

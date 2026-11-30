@@ -80,4 +80,19 @@ class Llm4sProperties {
   @BeanProperty var health: HealthProperties = new HealthProperties
 
   @BeanProperty var agent: AgentProperties = new AgentProperties
+
+  @BeanProperty var aiServices: AiServicesProperties = new AiServicesProperties
+}
+
+/** The discovery of `@AiService` interfaces (`llm4s.ai-services.*`, #2784). */
+class AiServicesProperties {
+
+  /** Whether to build every `@AiService` interface found and register it as a bean. */
+  @BeanProperty var enabled: Boolean = true
+
+  /**
+   * The packages searched for `@AiService` interfaces, with their subpackages; when empty, those of the application's
+   * `@SpringBootApplication` class.
+   */
+  @BeanProperty var basePackages: java.util.List[String] = new java.util.ArrayList[String]()
 }
