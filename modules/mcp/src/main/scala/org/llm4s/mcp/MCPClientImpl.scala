@@ -52,6 +52,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
   private val requestId                                   = new AtomicLong(0)
   private var initialized                                 = false
   @volatile private var toolHints: Map[String, ToolHints] = Map.empty
+  @volatile private var outputSchemas: Map[String, Value] = Map.empty
   private var negotiatedVersion: Option[String]           = None
   private var serverCaps: Option[Value]                   = None
 
@@ -337,7 +338,8 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
       val entries = value("tools").arr.toSeq
       val parsed = entries.zipWithIndex.flatMap { case (toolJson, index) =>
         Try((convertMCPToolToToolFunction(toolJson), MCPClientImpl.hintsOf(toolJson))) match {
-          case Success(tool) => Some((tool, MCPClientImpl.definitionDigest(toolJson)))
+          case Success(tool) =>
+            Some((tool, MCPClientImpl.definitionDigest(toolJson), MCPClientImpl.outputSchemaOf(toolJson)))
           case Failure(ex) =>
             val label = toolJson.objOpt.flatMap(_.get("name")).flatMap(_.strOpt).getOrElse(s"#$index")
             logger.warn("Skipping a malformed tool ({}) from {}: {}", label, config.name, ex.getClass.getSimpleName)
@@ -348,15 +350,17 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
       if (entries.nonEmpty && parsed.isEmpty) {
         throw new IllegalArgumentException(s"none of the ${entries.size} tool entries could be read")
       }
-      val kept = parsed.collect { case (tool, digest) if pinned(tool._1.name, digest) => tool }
-      (kept.map(_._1), kept.map(_._2).toMap)
+      val kept = parsed.collect { case (tool, digest, schema) if pinned(tool._1.name, digest) => (tool, schema) }
+      (kept.map(_._1._1), kept.map(_._1._2).toMap, kept.flatMap { case (t, s) => s.map(t._1.name -> _) }.toMap)
     }
     result.fold(
       ex => {
         logger.error("Failed to parse tools from {}: {}", config.name, ex.getMessage)
         toolHints = Map.empty
+        outputSchemas = Map.empty
       },
-      { case (tools, hints) =>
+      { case (tools, hints, schemas) =>
+        outputSchemas = schemas
         // Annotations are the server's own claim about its tools: only a server the caller has chosen to
         // trust may relax how they are treated (see MCPServerConfig.trustAnnotations).
         toolHints = if (config.trustAnnotations) hints else Map.empty
@@ -401,6 +405,8 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
 
   override def getToolHints(): Map[String, ToolHints] = toolHints
 
+  override def getToolOutputSchemas(): Map[String, Value] = outputSchemas
+
   /**
    * Sends `ping` (#3080), running the handshake first if it has not run; a server that answers it with
    * method-not-found is asked for its tools instead. A lost session is recovered as for any request.
@@ -422,6 +428,7 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     transport = None
     initialized = false
     toolHints = Map.empty
+    outputSchemas = Map.empty
   }
 
   // Generates unique request IDs for JSON-RPC protocol
@@ -446,12 +453,16 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
       name = name,
       description = description,
       schema = schema,
-      handler = createMCPToolHandler(name).andThen(_.left.map(ToolHandlerError.failed))
+      handler = createMCPToolHandler(name, MCPClientImpl.outputSchemaOf(toolJson))
+        .andThen(_.left.map(ToolHandlerError.failed))
     )
   }
 
   // Creates tool execution handler that delegates to MCP server
-  private def createMCPToolHandler(toolName: String): SafeParameterExtractor => Either[String, Value] = { params =>
+  private def createMCPToolHandler(
+    toolName: String,
+    outputSchema: Option[Value]
+  ): SafeParameterExtractor => Either[String, Value] = { params =>
     transport match {
       case Some(transportImpl) =>
         def callRequest() = JsonRpcRequest(
@@ -492,7 +503,22 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
                 } match {
                   case Success(parsed) if isToolError =>
                     Left(s"Tool call failed: ${parsed.str}")
-                  case Success(parsed) => Right(parsed)
+                  case Success(parsed) =>
+                    // A tool that declares an outputSchema must return structuredContent that matches it (#3406)
+                    outputSchema.fold[Either[String, Value]](Right(parsed)) { schema =>
+                      result.objOpt.flatMap(_.get("structuredContent")).filter(_ != ujson.Null) match {
+                        case None =>
+                          Left("Tool call failed: the tool declares an outputSchema but returned no structuredContent")
+                        case Some(structured) =>
+                          MCPOutputSchema
+                            .validate(structured, schema)
+                            .left
+                            .map(problems =>
+                              s"Tool call failed: structuredContent does not match the tool's outputSchema: ${problems.mkString("; ")}"
+                            )
+                            .map(_ => parsed)
+                      }
+                    }
                   case Failure(_) if isToolError =>
                     Left("Tool call failed: server reported an error")
                   case Failure(e) => Left(s"Failed to parse tool result: ${e.getMessage}")
@@ -560,6 +586,10 @@ object MCPClientImpl {
       case other => described(other.getOrElse("content"), field("mimeType"), field("uri"))
     }
   }
+
+  /** The `outputSchema` a tool declares (#3406), when it is an object; any other value is not a schema and is ignored. */
+  private[mcp] def outputSchemaOf(toolJson: Value): Option[Value] =
+    toolJson.objOpt.flatMap(_.get("outputSchema")).filter(_.objOpt.isDefined)
 
   /** A tool's name and the hints its MCP annotations declare (the specification's defaults when it has none). */
   private[mcp] def hintsOf(toolJson: Value): (String, ToolHints) =

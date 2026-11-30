@@ -142,12 +142,15 @@ case class InitializeResponse(
  * @param name Unique tool identifier
  * @param description Human-readable tool description
  * @param inputSchema JSON Schema defining expected parameters
+ * @param annotations hints about what the tool does (MCP "Tool Annotations")
+ * @param outputSchema JSON Schema of the `structuredContent` the tool returns, when it declares one (#3406)
  */
 case class MCPTool(
   name: String,
   description: String,
   inputSchema: ujson.Value,
-  annotations: Option[MCPToolAnnotations] = None
+  annotations: Option[MCPToolAnnotations] = None,
+  outputSchema: Option[ujson.Value] = None
 )
 
 /**
@@ -363,6 +366,19 @@ object MCPToolAnnotations {
         openWorldHint = fields.get("openWorldHint").flatMap(_.boolOpt)
       )
     }
+
+  /**
+   * The annotations that state `hints` (#3406), every hint set, so a client reads back the same [[ToolHints]]
+   * whatever its defaults; `title` when given.
+   */
+  def fromToolHints(hints: ToolHints, title: Option[String] = None): MCPToolAnnotations =
+    MCPToolAnnotations(
+      title = title,
+      readOnlyHint = Some(hints.readOnly),
+      destructiveHint = Some(hints.destructive),
+      idempotentHint = Some(hints.idempotent),
+      openWorldHint = Some(hints.openWorld)
+    )
 
   /** The wire form: only the fields that are set. */
   def toJson(annotations: MCPToolAnnotations): ujson.Value = {

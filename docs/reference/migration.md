@@ -472,16 +472,29 @@ its `StoreLimits`.
 
 ## An MCP client pins each tool's definition at its first listing (#3405)
 
-`llm4s-mcp` is Beta. `MCPServerConfig` gains a last field, `onToolChange: ToolChangePolicy` (default
-`ToolChangePolicy.Report`), so a pattern on it takes five arguments. Behaviour is unchanged unless you opt in: a tool
+`llm4s-mcp` is Beta. `MCPServerConfig` gains two last fields, `onToolChange: ToolChangePolicy` (default
+`ToolChangePolicy.Report`) and, for a per-server tool-name prefix (#3404), `toolPrefix: Option[String]` (default
+`None`, names unchanged), so a pattern on it takes six arguments. Behaviour is unchanged unless you opt in: a tool
 whose description, title, input or output schema, or annotations differ from those of its first listing is logged once
 as a warning and used as before. `ToolChangePolicy.Refuse` leaves such a tool out of the listing until its definition is
 back as pinned.
 
 | Before | After |
 |---|---|
-| `case MCPServerConfig(name, transport, timeout, trust) =>` | Add a fifth binder, or match on the fields you need |
+| `case MCPServerConfig(name, transport, timeout, trust) =>` | Add a fifth and a sixth binder, or match on the fields you need |
 | A server could change an approved tool's definition unnoticed | The change is logged; `.copy(onToolChange = ToolChangePolicy.Refuse)` keeps the tool out |
+
+## MCP tools' `outputSchema` is checked and listed (#3406)
+
+`llm4s-mcp` is Beta. A tool that declares an `outputSchema` now has each result's `structuredContent` checked
+against it, as the MCP specification asks of a client. `MCPTool` gains a last field, `outputSchema`, and `MCPServer`
+a last constructor parameter, `outputSchemas` (both default to none).
+
+| Before | After |
+|---|---|
+| A result was returned whatever its `structuredContent` | A result with no `structuredContent`, or one that does not match the schema, is the call's failure, `Tool call failed: ...` naming the problems |
+| `case MCPTool(name, description, inputSchema, annotations) =>` | Add a fifth binder, or match on the fields you need |
+| Code compiled against `new MCPServer(options, tools, annotations)` | Recompile: the new parameter has a default |
 
 ## Provider errors map alike, and Anthropic and Bedrock requests change (#3132, #3133, #3128, #3129)
 

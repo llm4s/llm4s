@@ -3,7 +3,7 @@ package org.llm4s.mcp
 import com.sun.net.httpserver.{ HttpExchange, HttpHandler, HttpServer }
 import org.llm4s.error.CancelledError
 import org.llm4s.security.Secret
-import org.llm4s.toolapi.ToolFunction
+import org.llm4s.toolapi.{ ToolFunction, ToolHintSource, ToolRegistry }
 import org.llm4s.util.DurationRounding
 import org.slf4j.LoggerFactory
 
@@ -116,12 +116,17 @@ case class MCPServerOptions(
  * @param options     Server configuration.
  * @param tools       List of tools to expose.
  * @param annotations The MCP tool annotations to advertise, by tool name (`readOnlyHint`, `destructiveHint`, ...);
- *                    a tool without an entry is listed without annotations
+ *                    a tool without an entry is listed without annotations. [[MCPServer.fromRegistry]] derives
+ *                    them from the `ToolHints` a registry reports
+ * @param outputSchemas The `outputSchema` to list, by tool name (#3406): the JSON Schema, an object, of the
+ *                      `structuredContent` the tool returns. A tool's object result is always sent as
+ *                      `structuredContent` too; a tool with no entry is listed without one
  */
 class MCPServer(
   options: MCPServerOptions,
   tools: Seq[ToolFunction[_]],
-  annotations: Map[String, MCPToolAnnotations] = Map.empty
+  annotations: Map[String, MCPToolAnnotations] = Map.empty,
+  outputSchemas: Map[String, ujson.Value] = Map.empty
 ) {
   private val logger                           = LoggerFactory.getLogger(getClass)
   private var server: Option[HttpServer]       = None
@@ -500,7 +505,8 @@ class MCPServer(
         name = tool.name,
         description = tool.description,
         inputSchema = tool.toolDefinition(strict = false)("function")("parameters"),
-        annotations = annotations.get(tool.name)
+        annotations = annotations.get(tool.name),
+        outputSchema = outputSchemas.get(tool.name)
       )
     }
     JsonRpcResponse(id = request.id, result = Some(upickle.default.writeJs(ToolsListResponse(mcpTools))))
@@ -971,11 +977,77 @@ class MCPServer(
 
 object MCPServer {
 
+  /**
+   * A server for `registry`'s tools (#3406), each listed with the annotations that state the `ToolHints` the registry
+   * reports for it when it is a `ToolHintSource` (`BuiltinTools.registry`, an `MCPToolRegistry`); `annotations` given
+   * here win. A tool the registry has no hints for is listed without annotations.
+   *
+   * @param outputSchemas the `outputSchema` to list, by tool name
+   */
+  def fromRegistry(
+    options: MCPServerOptions,
+    registry: ToolRegistry,
+    annotations: Map[String, MCPToolAnnotations] = Map.empty,
+    outputSchemas: Map[String, ujson.Value] = Map.empty
+  ): MCPServer = {
+    val tools = registry.tools
+    new MCPServer(options, tools, annotationsFrom(registry, tools) ++ annotations, outputSchemas)
+  }
+
+  /** The annotations stating the hints `registry` reports for `tools`, when it is a `ToolHintSource`. */
+  private[mcp] def annotationsFrom(
+    registry: ToolRegistry,
+    tools: Seq[ToolFunction[_]]
+  ): Map[String, MCPToolAnnotations] =
+    registry match {
+      case source: ToolHintSource =>
+        tools.flatMap(t => source.toolHints(t.name).map(h => t.name -> MCPToolAnnotations.fromToolHints(h))).toMap
+      case _ => Map.empty
+    }
+
   /** The protocol versions the server speaks, newest first in [[LatestVersion]]. */
   val SupportedVersions: Set[String] = Set("2025-06-18", "2025-03-26", "2024-11-05")
 
   /** The version `initialize` answers with when the client offers one the server does not speak. */
   val LatestVersion: String = "2025-06-18"
+
+  /** The largest message read from a stdio client: the HTTP transports' body limit. */
+  private[mcp] val MaxMessageBytes: Int = 10 * 1024 * 1024
+
+  /** One line read from a stdio client. */
+  private[mcp] enum Line {
+    case Text(text: String)
+    case TooLong
+    case End
+  }
+
+  /**
+   * Reads `in` line by line, as UTF-8, a line at most `limit` bytes: a longer one is skipped to its end and reported
+   * [[Line.TooLong]], so a client cannot make the server hold an unbounded line. A read that fails is the end.
+   */
+  final private[mcp] class LineReader(in: java.io.InputStream, limit: Int) {
+    private val buffered = new java.io.BufferedInputStream(in)
+
+    def next(): Line = {
+      val line     = new java.io.ByteArrayOutputStream()
+      var tooLong  = false
+      var finished = false
+      var ended    = false
+      while (!finished) {
+        val b = Try(buffered.read()).getOrElse(-1)
+        if (b == -1) { finished = true; ended = true }
+        else if (b == '\n') finished = true
+        else if (line.size() < limit) line.write(b)
+        else tooLong = true
+      }
+      if (tooLong) Line.TooLong
+      else if (ended && line.size() == 0) Line.End
+      else {
+        val text = line.toString(StandardCharsets.UTF_8)
+        Line.Text(if (text.endsWith("\r")) text.dropRight(1) else text)
+      }
+    }
+  }
 
   /**
    * Maximum number of threads (and therefore concurrent connections) the server will service.

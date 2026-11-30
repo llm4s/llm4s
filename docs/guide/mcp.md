@@ -159,6 +159,15 @@ val agent = Agent
 [Human review](agents/human-review) shows how a suspended run is approved, rejected or edited. `ApprovalMiddleware`
 and `withMiddleware` are `@Experimental`.
 
+## Structured results and `outputSchema`
+
+A tool can declare an `outputSchema`: the JSON Schema of the `structuredContent` its results carry. The client checks
+each result against it and fails a call whose `structuredContent` is missing or does not match, naming what is wrong,
+as `Tool call failed: ...`. `getToolOutputSchemas()` on the client, and `outputSchema(name)` on the registry, return
+the schemas. The check covers the keywords output schemas use (`type`, `properties`, `required`,
+`additionalProperties`, `items`, `enum`, `const`, the length and range bounds, `allOf`, `anyOf`, `oneOf`); a keyword
+it does not check, such as `$ref` or `format`, never fails a result.
+
 ## A tool that changes after approval
 
 A server can change a tool's description or input schema after a person approved it. The client pins a digest of each
@@ -223,12 +232,18 @@ val options = MCPServerOptions(
 // Advertise hints for the tools that only read; a tool without an entry is listed without annotations
 val annotations = Map("get_order" -> MCPToolAnnotations(readOnlyHint = Some(true)))
 
-val server = new MCPServer(options, myTools, annotations)
+// The JSON Schema of the structuredContent a tool returns; an object result is always sent as structuredContent
+val outputSchemas = Map("get_order" -> ujson.read("""{"type":"object","required":["id","status"]}"""))
+
+val server = new MCPServer(options, myTools, annotations, outputSchemas)
 server.start() match {
   case Right(())   => println(s"MCP server listening on port ${server.boundPort}")
   case Left(error) => println(s"MCP server did not start: ${error.getMessage}")
 }
 ```
+
+`MCPServer.fromRegistry(options, registry)` serves a `ToolRegistry`'s tools instead, and lists the annotations that
+state the `ToolHints` the registry reports for each one (`BuiltinTools.registry` reports them for the built-in tools).
 
 What the options control:
 
