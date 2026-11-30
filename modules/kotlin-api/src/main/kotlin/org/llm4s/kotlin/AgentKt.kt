@@ -16,6 +16,7 @@ import org.llm4s.javaapi.Answer
 import org.llm4s.javaapi.AgentStreamListener
 import org.llm4s.javaapi.JAgent
 import org.llm4s.javaapi.JAgentResult
+import org.llm4s.javaapi.JMessage
 import org.llm4s.javaapi.LlmException
 import org.llm4s.javaapi.LlmResult
 import org.llm4s.javaapi.PendingInterrupt
@@ -141,7 +142,7 @@ class AgentKt internal constructor(private val underlying: JAgent) {
      * Answers some of [threadId]'s pending approvals and questions - read them with [pending] - and
      * suspends until the continued turn ends, returning its result; unanswered ones stay pending, so the
      * result can be `Suspended` again. Build each answer with [Answer.approve], [Answer.reject],
-     * [Answer.edit] or [Answer.reply]. A malformed answer, an answer to an id the thread does not wait
+     * [Answer.edit], [Answer.reply] or [Answer.proceed] (a breakpoint). A malformed answer, an answer to an id the thread does not wait
      * for, a thread that is not suspended, or a failed turn throws [LLMException].
      *
      * Cancelling the caller cancels the turn and returns once it has ended, leaving the thread for
@@ -194,10 +195,27 @@ class AgentKt internal constructor(private val underlying: JAgent) {
     fun stream(threadId: String, query: String): Flow<AgentStreamItem> =
         streaming("Agent stream failed") { underlying.stream(threadId, query, it) }
 
+    /**
+     * [stream], first importing [history] - a saved conversation, built with `JMessage.user` and `JMessage.assistant`
+     * or taken from an earlier result's `messages()` - into the new thread [threadId] (#3410), as Java's
+     * `JAgent.stream(threadId, query, history, listener)`. Input guardrails run over the imported user messages. A
+     * `SYSTEM` message, or a thread that already holds a conversation, fails the flow with [LLMException].
+     */
+    fun stream(threadId: String, query: String, history: List<JMessage>): Flow<AgentStreamItem> =
+        streaming("Agent stream failed") { underlying.stream(threadId, query, history, it) }
+
+    /**
+     * Suspends until [query] completes as a turn on the new thread [threadId], [history] imported first (#3410); see
+     * the [stream] overload taking [history]. Cancelling the caller cancels the turn, leaving the thread for [recover].
+     */
+    suspend fun run(threadId: String, query: String, history: List<JMessage>): JAgentResult =
+        resultOf(streaming("Agent run failed") { underlying.stream(threadId, query, history, it) })
+
 
     /**
      * Answers some of [threadId]'s pending approvals and questions and continues, as a [Flow]; see
-     * [stream]. Build each answer with [Answer.approve], [Answer.reject], [Answer.edit] or [Answer.reply].
+     * [stream]. Build each answer with [Answer.approve], [Answer.reject], [Answer.edit], [Answer.reply] or
+     * [Answer.proceed] (a breakpoint).
      */
     fun streamResume(threadId: String, answers: List<Answer>): Flow<AgentStreamItem> =
         streaming("Agent stream failed") { underlying.streamResume(threadId, answers, it) }

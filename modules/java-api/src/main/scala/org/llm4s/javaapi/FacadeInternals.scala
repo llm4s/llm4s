@@ -25,6 +25,7 @@ import org.llm4s.llmconnect.model.{
   ThinkingBlock,
   TokenUsage,
   ToolCall,
+  ToolCallId,
   ToolMessage,
   UsageSummary,
   UserMessage
@@ -235,6 +236,41 @@ private[llm4s] object FacadeInternals {
       held.map(_._1).orNull,
       held.map(_._2).orNull
     )
+
+  /**
+   * `history` - a conversation passed in from Java, built with `JMessage.user` and `JMessage.assistant` or taken from a
+   * `JAgentResult`'s `messages()` - as llm4s messages, copied first so a list another thread changes cannot make the
+   * check and the call disagree. A `null` list or element, or a tool call whose arguments are not JSON, is a
+   * `ValidationError` naming `history[i]`; so is a `SYSTEM` message, refused with `systemRefusal`, since each caller
+   * sends its own system prompt.
+   */
+  def history(history: java.util.List[JMessage], systemRefusal: String): Result[Seq[Message]] =
+    if (history == null) Left(ValidationError.required("history"))
+    else
+      history.asScala.toVector.zipWithIndex.foldLeft[Result[Vector[Message]]](Right(Vector.empty)) {
+        case (acc, (m, i)) => acc.flatMap(ms => historyMessage(m, i, systemRefusal).map(ms :+ _))
+      }
+
+  private def historyMessage(message: JMessage, index: Int, systemRefusal: String): Result[Message] =
+    if (message == null) Left(ValidationError.invalid(s"history[$index]", "must not be null"))
+    else
+      message.role match {
+        case JMessageRole.USER => Right(UserMessage(message.content))
+        case JMessageRole.ASSISTANT =>
+          message.toolCalls.asScala.toVector
+            .foldLeft[Result[Vector[ToolCall]]](Right(Vector.empty)) { (acc, call) =>
+              acc.flatMap(calls =>
+                scala.util
+                  .Try(ujson.read(call.argumentsJson))
+                  .toOption
+                  .toRight(ValidationError.invalid(s"history[$index]", s"tool call ${call.id} has invalid JSON"))
+                  .map(args => calls :+ ToolCall(ToolCallId(call.id), call.name, args))
+              )
+            }
+            .map(calls => AssistantMessage(text = Option(message.content).filter(_.nonEmpty), toolCalls = calls))
+        case JMessageRole.TOOL   => Right(ToolMessage(message.content, ToolCallId(message.toolCallId.orElse(""))))
+        case JMessageRole.SYSTEM => Left(ValidationError.invalid(s"history[$index]", systemRefusal))
+      }
 
   /** `message` as Java and Kotlin callers read it: a user or tool message's text view (its text parts, joined). */
   def message(message: Message): JMessage = message match {
