@@ -56,8 +56,33 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers {
       def reserveCompletion: Int = 100
     }
     val run = TraceContext.rootFor("run")
-    TraceScope.under(parent, run)(TracingLLMClient(failing, tracing).complete(Conversation(Seq(UserMessage("q")))))
+    TraceScope.under(parent, run, usageAccountedElsewhere = false)(
+      TracingLLMClient(failing, tracing).complete(Conversation(Seq(UserMessage("q"))))
+    )
     tracing.events.asScala.head.span.flatMap(_.parent) shouldBe Some(run)
+  }
+
+  it should "leave the usage off a call only when the scope says another observation reports it" in {
+    val usage = TokenUsage(10, 5, 15)
+    val billed = new LLMClient {
+      def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] =
+        Right(Completion("c1", Instant.now(), ModelName("m"), AssistantMessage("hi")).withUsage(Some(usage)))
+      def streamComplete(conversation: Conversation, options: CompletionOptions)(
+        onChunk: StreamedChunk => Unit
+      ): Result[Completion] = complete(conversation, options)
+      def contextWindow: Int     = 1000
+      def reserveCompletion: Int = 100
+    }
+    def usageUnder(scope: (=> Unit) => Unit): Option[TokenUsage] = {
+      val tracing = new Recording
+      scope(TracingLLMClient(billed, tracing).complete(Conversation(Seq(UserMessage("q")))): Unit)
+      tracing.events.asScala.collect { case e: TraceEvent.CompletionReceived => e.usage }.head
+    }
+    // an agent's model step: its chat span reports the usage
+    usageUnder(body => TraceScope.under(parent, parent, usageAccountedElsewhere = true)(body)) shouldBe None
+    // a scope of the application's, a tool's own call say: the call keeps its usage
+    usageUnder(body => TraceScope.under(parent)(body)) shouldBe Some(usage)
+    usageUnder(body => body) shouldBe Some(usage)
   }
 
   it should "trace a call outside any scope on its own, as before" in {

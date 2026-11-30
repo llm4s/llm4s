@@ -394,8 +394,8 @@ final class AgentBuilder private (
       }
       agents = compiled.map(_._1)
       root <- AgentId.of(id)
-      // tool content is traced only to a tracer that captures content (#2950), never to one that does not
-      loop      <- ToolLoop.build(id, AgentBuilder.fingerprint(family), root, agents, tracing.filter(_.capturesContent))
+      // the run's spans, and its content to a tracer that captures it (#2950)
+      loop      <- ToolLoop.build(id, AgentBuilder.fingerprint(family), root, agents, tracing)
       installed <- effective
     yield new Agent(
       root,

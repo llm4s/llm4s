@@ -67,15 +67,21 @@ class LangfuseRunContentSpec extends AnyFlatSpec with Matchers {
     t.capturesContent shouldBe true
   }
 
-  it should "bill a run's call once: its content is a span without model or usage, the run's own generation has them" in {
-    val withUsage = completion.withUsage(org.llm4s.llmconnect.model.TokenUsage(10, 5, 15))
-    val content   = tracing(capture = true).observations(withUsage).head
+  it should "bill an agent's model call once: its content arrives without usage, and is a span with no model" in {
+    // the agent's model step leaves the usage off (TraceScope.usageAccountedElsewhere): its own generation has it
+    val content = tracing(capture = true).observations(completion).head
     content.kind shouldBe ObservationType.Span
     content.usage shouldBe None
     content.model shouldBe None
-    val alone = tracing(capture = true).observations(withUsage.withSpan(None)).head
-    alone.kind shouldBe ObservationType.Generation
-    alone.usage shouldBe defined
+  }
+
+  it should "keep a placed call that carries its usage a billing generation: a tool's own scoped call" in {
+    val withUsage = completion.withUsage(org.llm4s.llmconnect.model.TokenUsage(10, 5, 15))
+    val scoped    = tracing(capture = true).observations(withUsage).head
+    scoped.kind shouldBe ObservationType.Generation
+    scoped.usage shouldBe defined
+    scoped.model shouldBe Some("m")
+    scoped.parentSpanId shouldBe Some(chat.spanId)
   }
 
   "LangfuseTracing that does not capture content" should "record a run's content spans without their content" in {

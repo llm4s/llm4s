@@ -67,6 +67,8 @@ class ContentTracingSpec
     content should have size 2
     content.map(_.span.value.parent.value) should contain theSameElementsAs chats.map(_.span.value.context)
     content.map(_.content) should contain("secret answer")
+    // the run's chat span reports each call's usage: the traced client's copy leaves it off, so it is billed once
+    content.foreach(_.usage shouldBe None)
     // the request's messages travel with it, for a backend that records them
     content.flatMap(_.input.map(_.content)) should contain("secret query")
   }
@@ -130,6 +132,22 @@ class ContentTracingSpec
     tracing.events.collect { case e: TraceEvent.ToolExecuted => e } shouldBe empty
     // the traced client's events are still placed in the run (a backend without capture records no content)
     tracing.events.collect { case e: TraceEvent.CompletionReceived => e }.foreach(_.span shouldBe defined)
+  }
+
+  "an agent built without withTracing" should "leave a traced client's events as they were: unplaced, usage kept" in {
+    val tracing = new Recording(capture = true)
+    lead(TracingLLMClient(model, tracing))
+      .withToolSet(ToolSet.of(probe).value)
+      .build()
+      .value
+      .run(ThreadId("t1"), "secret query")
+      .value
+    val completions = tracing.events.collect { case e: TraceEvent.CompletionReceived => e }
+    completions should have size 2
+    completions.foreach(_.span shouldBe None)
+    // the fixture's answer reports usage, which an untraced agent leaves on the traced client's event
+    completions.find(_.content == "secret answer").flatMap(_.usage) shouldBe defined
+    tracing.events.collect { case e: TraceEvent.ToolExecuted => e } shouldBe empty
   }
 
   "TraceScope" should "be set only for the model call, and restored after" in {

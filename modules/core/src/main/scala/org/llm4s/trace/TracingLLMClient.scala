@@ -106,7 +106,8 @@ final class TracingLLMClient private (
           responseModel = Option(completion.model).filter(_.asString.nonEmpty),
           // a stream's last chunk reason, else the Completion's; an empty Other (none read) is left out
           finishReasons = finishReason.orElse(Option(completion.finishReason)).map(_.name).filter(_.nonEmpty).toSeq,
-          usage = completion.usage,
+          // inside an agent's model step the run's `chat` span reports the usage: the call is billed once (#2950)
+          usage = completion.usage.filterNot(_ => TraceScope.usageAccountedElsewhere),
           options = Some(options),
           input = conversation.messages,
           servedTier = completion.servedTier,

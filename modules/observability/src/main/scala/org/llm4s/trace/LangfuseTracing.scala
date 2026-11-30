@@ -275,12 +275,13 @@ class LangfuseTracing(
         val metadata = ujson.Obj("completion_id" -> e.id, "tool_calls" -> e.toolCalls)
         // the tier the provider served the call at (#2750)
         e.servedTier.foreach(t => metadata("service_tier") = TraceEvent.serviceTierName(t))
-        // A completion placed in an agent run is the call's content, a child of the run's own generation for the call,
-        // which carries the model and usage: a span, so the call is billed once (#2950)
-        val inRun = e.span.isDefined
+        // A completion an agent's model step placed carries no usage: the run's own generation for the call reports it
+        // (#2950). It is a span then, with no model for Langfuse to infer a cost from, so the call is billed once; a
+        // completion with usage - traced on its own, or in a scope of the application's - stays a billing generation
+        val contentOnly = e.span.isDefined && e.usage.isEmpty
         obs(
           "LLM Completion",
-          if (inRun) ObservationType.Span else ObservationType.Generation,
+          if (contentOnly) ObservationType.Span else ObservationType.Generation,
           input =
             if (withheld(e)) ujson.Null
             else if (e.span.isDefined) LangfuseTracing.messagesJson(e.input)
@@ -288,8 +289,8 @@ class LangfuseTracing(
           output = if (withheld(e)) ujson.Null else ujson.Obj("role" -> "assistant", "content" -> e.content),
           metadata = metadata,
           duration = e.duration,
-          model = Option.when(!inRun)(e.model.asString),
-          usage = if (inRun) None else e.usage.map(LangfuseTracing.usageDetails)
+          model = Option.when(!contentOnly)(e.model.asString),
+          usage = e.usage.map(LangfuseTracing.usageDetails)
         )
 
       case e: TraceEvent.ToolExecuted =>

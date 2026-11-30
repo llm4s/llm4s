@@ -234,9 +234,8 @@ class OpenTelemetryTracing private[trace] (
         e.provider.foreach(p => builder.put(TraceAttributes.ProviderName, TraceAttributes.providerName(p.asString)))
         e.responseModel.foreach(m => builder.put(TraceAttributes.ResponseModel, m.asString))
         if (e.finishReasons.nonEmpty) builder.put(TraceAttributes.FinishReasons, e.finishReasons.asJava)
-        // a completion placed in an agent run is the call's content, under the run's own `chat` span, which reports the
-        // call's usage: the tokens are counted once (#2950)
-        e.usage.filter(_ => e.span.isEmpty).foreach { u =>
+        // an agent's model step leaves the usage off its traced client's completion: the run's `chat` span reports it
+        e.usage.foreach { u =>
           builder.put(TraceAttributes.InputTokens, u.promptTokens.toLong)
           builder.put(TraceAttributes.OutputTokens, u.totalOutputTokens.toLong) // thinking included, as billed
         }

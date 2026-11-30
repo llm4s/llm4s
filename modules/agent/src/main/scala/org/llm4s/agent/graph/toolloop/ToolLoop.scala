@@ -838,16 +838,17 @@ object ToolLoop:
     build(id, version, root, agents, None)
 
   /**
-   * [[build]], tracing each tool call's arguments and result to `content` (#2950), placed under the run's
-   * `execute_tool` span; `None` traces no content. Pass only a tracer that captures content
-   * ([[org.llm4s.trace.Tracing.capturesContent]]): the agent's tracing when it does.
+   * [[build]] for an agent traced to `tracing` (#2950), which emits the run's spans: each model attempt then runs
+   * under its `chat` span ([[org.llm4s.trace.TraceScope]]), so a traced client's events join the run's trace, and -
+   * when `tracing` captures content ([[org.llm4s.trace.Tracing.capturesContent]]) - each tool call's arguments and
+   * result are traced to it under the call's `execute_tool` span. `None` sets no scope and traces no content.
    */
   def build(
     id: String,
     version: String,
     root: AgentId,
     agents: Vector[LoopAgent],
-    content: Option[org.llm4s.trace.Tracing]
+    tracing: Option[org.llm4s.trace.Tracing]
   ): Result[ToolLoop] =
     for
       _ <- familyValid(root, agents)
@@ -855,7 +856,7 @@ object ToolLoop:
         acc.flatMap(done => prepare(agent).map(done :+ _))
       }
       _    <- boundaryPlacements(root, prepared)
-      loop <- assemble(id, version, root, prepared, content)
+      loop <- assemble(id, version, root, prepared, tracing)
     yield loop
 
   /**
@@ -1338,7 +1339,7 @@ object ToolLoop:
     version: String,
     root: AgentId,
     prepared: Vector[Prepared],
-    content: Option[org.llm4s.trace.Tracing]
+    tracing: Option[org.llm4s.trace.Tracing]
   ): Result[ToolLoop] =
     val messages = Messages.key
     val b        = GraphBuilder(id, version)
@@ -1354,7 +1355,7 @@ object ToolLoop:
     // every key a tool or middleware of the family may write: the input and the finish write them all
     val family = Family(agents.values.flatMap(_.harnessWrites).toSet)
     val steps =
-      prepared.map(p => p.agent.id -> implement(b, agents(p.agent.id), agents, root, preserves, family, content)).toMap
+      prepared.map(p => p.agent.id -> implement(b, agents(p.agent.id), agents, root, preserves, family, tracing)).toMap
 
     // The turn's query was admitted before the turn was stored when its input records so (#2854): the step then counts
     // what the admission stages counted, and blocks the turn in the name of the stage that refused it, with no
@@ -1586,8 +1587,11 @@ object ToolLoop:
     root: AgentId,
     preserves: Map[(AgentId, AgentId), Boolean],
     harness: Family,
-    content: Option[org.llm4s.trace.Tracing]
+    tracing: Option[org.llm4s.trace.Tracing]
   ): AgentSteps =
+    // the run's spans exist only when the agent traces its runs; tool content only to a tracer that records it
+    val traced   = tracing.isDefined
+    val content  = tracing.filter(_.capturesContent)
     val messages = Messages.key
     val agent    = nodes.agent
     val tools    = nodes.tools
@@ -2006,7 +2010,7 @@ object ToolLoop:
             // every call is checked against the token budget, also a wrapper's second one (#2084)
             hooks.admitted {
               val (called, took) =
-                ModelContext.timed(callModel(agent.model, agent.id, context, attempts, holdAnswer)(r))
+                ModelContext.timed(callModel(agent.model, agent.id, context, attempts, holdAnswer, traced)(r))
               called.map { (completion, attempt) =>
                 hooks.recordCall(
                   completion,
@@ -2280,7 +2284,8 @@ object ToolLoop:
     agent: AgentId,
     context: RunContext,
     attempts: AtomicInteger,
-    holdAnswer: Boolean
+    holdAnswer: Boolean,
+    traced: Boolean
   )(
     request: ModelRequest
   ): Result[(Completion, Int)] =
@@ -2290,13 +2295,18 @@ object ToolLoop:
         val n = attempts.incrementAndGet()
         AgentEvents.ModelCallStarted.progress(context, events.ModelCallStarted(agent.value, n))
         val call = ModelCall(context, agent, n, holdAnswer)
-        // under the attempt's `chat` span (#2950): a traced client places its event - the call's content - inside it. That
-        // span comes from the attempt's ModelCallCompleted, which only a completion has: a failed call's error goes under
-        // the run's own span
+        // under the attempt's `chat` span (#2950), when the agent traces its runs and so emits that span: a traced client
+        // places its event - the call's content - inside it, without the usage the `chat` span already reports. The span
+        // comes from the attempt's ModelCallCompleted, which only a completion has: a failed call's error goes under the
+        // run's own span. An agent that does not trace sets no scope, and a traced client's events stay its own
         def next() = model.next(request.sentMessages, request.tools, call)
-        val placed = context.runSpan.map(run => (AgentTraceSpans.modelCall(run, context.position.taskId.value, n), run))
+        val placed = context.runSpan
+          .filter(_ => traced)
+          .map(run => (AgentTraceSpans.modelCall(run, context.position.taskId.value, n), run))
         val result =
-          attempt(placed.fold(next())((span, run) => org.llm4s.trace.TraceScope.under(span, run)(next()))) match
+          attempt(placed.fold(next()) { (span, run) =>
+            org.llm4s.trace.TraceScope.under(span, run, usageAccountedElsewhere = true)(next())
+          }) match
             case Right(result) => result
             case Left(thrown) =>
               CancelledError.fromThrowable(thrown, "model") match
