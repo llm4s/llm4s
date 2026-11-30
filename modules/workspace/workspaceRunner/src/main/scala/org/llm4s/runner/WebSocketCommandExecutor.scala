@@ -304,6 +304,8 @@ final private[runner] class WebSocketCommandExecutor(
           prepared.discard() // reported when the kill failed
         case Success(rawExitCode) =>
           val unconfinable = prepared.scratch.flatMap(_.unavailable(rawExitCode))
+          // read before the cgroup goes (#3379); the cgroup keeps the answer if the registry removed it first
+          val (outOfMemory, oomMarker) = workspace.outOfMemoryOf(prepared)
           prepared.discard()
           unconfinable match {
             case Some(reason) =>
@@ -317,7 +319,8 @@ final private[runner] class WebSocketCommandExecutor(
                 else if (commandTimedOut.get()) -1
                 else rawExitCode
               val marker =
-                if (commandTimedOut.get()) s"[timed out after ${prepared.timeout.toSeconds}s and was killed]\n" else ""
+                (if (commandTimedOut.get()) s"[timed out after ${prepared.timeout.toSeconds}s and was killed]\n"
+                 else "") + oomMarker
               val fullStderr = marker + stderrAccumulator.synchronized(stderrAccumulator.result())
               // cut by its encoded bytes, as it was captured: the marker counts against the same bound
               val stderrWithMarker = WebSocketCommandExecutor.cutEncoded(fullStderr, limit)
@@ -335,7 +338,8 @@ final private[runner] class WebSocketCommandExecutor(
                     stderr = stderrWithMarker,
                     exitCode = effectiveExitCode,
                     isOutputTruncated = isOutputTruncated,
-                    duration = durationMs.millis
+                    duration = durationMs.millis,
+                    outOfMemory = outOfMemory
                   )
                 )
               )

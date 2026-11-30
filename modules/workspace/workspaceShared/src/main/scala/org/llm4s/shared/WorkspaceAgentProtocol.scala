@@ -304,13 +304,22 @@ object ExecuteCommandCommand {
   implicit val rw: ReadWriter[ExecuteCommandCommand] = macroRW
 }
 
+/**
+ * A command's outcome.
+ *
+ * @param outOfMemory whether the kernel's out-of-memory killer killed a process of the command (its cgroup's
+ *                    `memory.events` `oom_kill`), most often for passing the sandbox's `commandMemoryBytes` (#3379):
+ *                    its exit is then 137, and its stderr starts with a line saying so. Known only where commands get
+ *                    a cgroup of their own; `false` from a runner that predates it (the key is absent)
+ */
 case class ExecuteCommandResponse(
   commandId: String,
   stdout: String,
   stderr: String,
   exitCode: Int,
   isOutputTruncated: Boolean,
-  @upickle.implicits.key("durationMs") duration: FiniteDuration
+  @upickle.implicits.key("durationMs") duration: FiniteDuration,
+  outOfMemory: Boolean = false
 ) extends WorkspaceAgentResponse
 
 object ExecuteCommandResponse {

@@ -46,6 +46,20 @@ import scala.concurrent.duration.*
  *                             one (the runner's own, its token among them)
  * @param maxConcurrentCommands The most commands that run at once (#3064); one more waits at the command gate, then is
  *                             refused `WORKSPACE_BUSY`. `None`, the default, is no cap
+ * @param commandMemoryBytes   Each command's own memory limit (#3379): its cgroup's `memory.max`, with no swap beyond
+ *                             it, for the command and everything it starts, so a build that fills it is killed alone,
+ *                             never the runner or another command. A command killed for it is reported
+ *                             (`ExecuteCommandResponse.outOfMemory`, and a line on its stderr), not as a bare exit 137.
+ *                             At least 1 MiB. `None`, the default, is no limit of its own
+ * @param commandPidsLimit     The most processes and threads each command holds at once (its cgroup's `pids.max`,
+ *                             #3379): a fork bomb fails to fork, not the runner. `None` is no limit
+ * @param commandCpus          The CPUs each command may use (its cgroup's `cpu.max`, fractional, #3379). `None` is no
+ *                             limit.
+ *
+ * The three per-command limits need a cgroup per command whose controllers the runner can enable
+ * (`ContainerisedWorkspace(commandCgroups = true)`). The runner says at startup whether it can; on Linux, where one is
+ * set and it cannot, every command is refused `SANDBOX_UNAVAILABLE` rather than run without it. Off Linux nothing is
+ * confined, and they are not applied.
  */
 final case class WorkspaceSandboxConfig(
   limits: WorkspaceLimits = WorkspaceSandboxConfig.DefaultLimits,
@@ -60,8 +74,14 @@ final case class WorkspaceSandboxConfig(
   trustedLaunchers: Set[String] = Set.empty,
   readExecPaths: List[String] = Nil,
   inheritedVariables: Set[String] = Set.empty,
-  maxConcurrentCommands: Option[Int] = None
+  maxConcurrentCommands: Option[Int] = None,
+  commandMemoryBytes: Option[Long] = None,
+  commandPidsLimit: Option[Int] = None,
+  commandCpus: Option[Double] = None
 ) {
+
+  /** Whether any per-command resource limit is set (#3379). */
+  def hasCommandLimits: Boolean = commandMemoryBytes.isDefined || commandPidsLimit.isDefined || commandCpus.isDefined
 
   /**
    * This config with more programs on its allowlist, as the runner's `WORKSPACE_EXTRA_COMMANDS` adds them.
@@ -595,8 +615,23 @@ object WorkspaceSandboxConfig {
         }
         .toLeft(())
       _ <- check(config.maxConcurrentCommands.forall(_ > 0), "maxConcurrentCommands must be positive")
+      _ <- check(
+        config.commandMemoryBytes.forall(_ >= MinCommandMemoryBytes),
+        s"commandMemoryBytes must be at least $MinCommandMemoryBytes (1 MiB)"
+      )
+      _ <- check(config.commandPidsLimit.forall(_ > 0), "commandPidsLimit must be positive")
+      _ <- check(
+        config.commandCpus.forall(c => !c.isNaN && c > 0 && c <= MaxCommandCpus),
+        s"commandCpus must be positive and at most $MaxCommandCpus"
+      )
     } yield ()
   }
+
+  /** The least [[WorkspaceSandboxConfig.commandMemoryBytes]]: 1 MiB. */
+  val MinCommandMemoryBytes: Long = 1024L * 1024L
+
+  /** The most [[WorkspaceSandboxConfig.commandCpus]]: more CPUs than any host has. */
+  val MaxCommandCpus: Double = 4096.0
 
   /** What makes an environment variable's name in [[WorkspaceSandboxConfig.inheritedVariables]]. */
   private val VariableName = "[A-Za-z_][A-Za-z0-9_]*".r

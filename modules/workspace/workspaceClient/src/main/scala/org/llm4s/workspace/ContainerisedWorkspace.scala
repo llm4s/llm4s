@@ -78,7 +78,9 @@ import scala.concurrent.duration._
  *                             `--cgroupns=private --cap-add SYS_ADMIN --security-opt apparmor=unconfined`. The image's
  *                             entry point uses `SYS_ADMIN` only to make the container's cgroup writable, and drops it
  *                             before the runner starts. Off by default: commands' daemons can then outlive them, as the
- *                             runner logs at startup
+ *                             runner logs at startup. Needed by the sandbox config's per-command limits
+ *                             (`commandMemoryBytes`, `commandPidsLimit`, `commandCpus`, #3379): a config that sets one
+ *                             is refused at start without it
  * @param idleTimeout          how long the runner waits with no client connected before it exits, and its container
  *                             is removed (#3053); rounded up to whole seconds. Longer than this client's reconnection
  *                             (about 20 seconds), so a reconnecting client finds the runner still there
@@ -1100,6 +1102,13 @@ object ContainerisedWorkspace {
       _ <- sandboxConfig.fold[Either[String, Unit]](Right(()))(WorkspaceSandboxConfig.validate)
       _ <- sandboxConfig.getOrElse(WorkspaceSandboxConfig.Permissive).withExtraCommands(extra)
       _ <- options.validated
+      // per-command limits are written to each command's own cgroup, which only a container started for them has
+      _ <- Either.cond(
+        commandCgroups || !sandboxConfig.exists(_.hasCommandLimits),
+        (),
+        "The sandbox config sets per-command limits (commandMemoryBytes, commandPidsLimit or commandCpus), which " +
+          "need a cgroup per command: start it with commandCgroups = true (#3379)"
+      )
       _ <- if (hostPort >= 0 && hostPort < 65536) Right(()) else Left(s"hostPort $hostPort is not a port")
       _ <-
         if (new File(workspaceDir).getAbsolutePath.contains(","))
