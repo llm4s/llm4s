@@ -134,8 +134,9 @@ sbt "coverage; core/test; core/coverageReport"
 ```
 
 Replace `core` with the module's sbt project name (the one `coveragePolicyCheck` prints). The report is written to
-`target/out/jvm/scala-3.7.1/<name>/scoverage-report/` at the repository root (`<name>` is the module's artifact name,
-`llm4s-core` for core; sbt 2 keeps every module's output there): `index.html` for reading, `scoverage.xml` for tooling.
+`target/out/jvm/scala-3.7.1/<name>/scoverage-report/` at the repository root, where the build keeps every module's
+output (`<name>` is the module's artifact name, `llm4s-core` for core): `index.html` for reading, `scoverage.xml` for
+tooling.
 Run `sbt coverageOff` afterwards, or start a new sbt session, so later compiles are not instrumented.
 
 To see a module's report without failing on its floor, for a one-off run:
