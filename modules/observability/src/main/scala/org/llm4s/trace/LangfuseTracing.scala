@@ -275,9 +275,12 @@ class LangfuseTracing(
         val metadata = ujson.Obj("completion_id" -> e.id, "tool_calls" -> e.toolCalls)
         // the tier the provider served the call at (#2750)
         e.servedTier.foreach(t => metadata("service_tier") = TraceEvent.serviceTierName(t))
+        // A completion placed in an agent run is the call's content, a child of the run's own generation for the call,
+        // which carries the model and usage: a span, so the call is billed once (#2950)
+        val inRun = e.span.isDefined
         obs(
           "LLM Completion",
-          ObservationType.Generation,
+          if (inRun) ObservationType.Span else ObservationType.Generation,
           input =
             if (withheld(e)) ujson.Null
             else if (e.span.isDefined) LangfuseTracing.messagesJson(e.input)
@@ -285,8 +288,8 @@ class LangfuseTracing(
           output = if (withheld(e)) ujson.Null else ujson.Obj("role" -> "assistant", "content" -> e.content),
           metadata = metadata,
           duration = e.duration,
-          model = Some(e.model.asString),
-          usage = e.usage.map(LangfuseTracing.usageDetails)
+          model = Option.when(!inRun)(e.model.asString),
+          usage = if (inRun) None else e.usage.map(LangfuseTracing.usageDetails)
         )
 
       case e: TraceEvent.ToolExecuted =>

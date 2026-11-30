@@ -85,6 +85,21 @@ class OpenTelemetryRunContentSpec extends AnyWordSpec with Matchers:
       allAttributes(tool) should include("secret result")
     }
 
+    "report no token usage on a run's content span: the run's chat span reports the call's usage" in {
+      val exporter = new Collecting
+      val tracing  = OpenTelemetryTracing.exportingTo("run-content-spec", exporter, captureContent = true)
+      val placed = contentEvents.head match
+        case c: TraceEvent.CompletionReceived => c.withUsage(org.llm4s.llmconnect.model.TokenUsage(10, 5, 15))
+        case other                            => fail(s"unexpected $other")
+      try
+        tracing.traceEvent(placed)
+        tracing.traceEvent(placed.withSpan(None))
+      finally tracing.close()
+      val (inRun, alone) = exporter.spans.asScala.toVector.partition(_.getParentSpanId == chat.spanId)
+      inRun.head.getAttributes.get(AttributeKey.longKey("gen_ai.usage.input_tokens")) shouldBe null
+      alone.head.getAttributes.get(AttributeKey.longKey("gen_ai.usage.input_tokens")) shouldBe 10L
+    }
+
     "record no content without captureContent, the placement unchanged" in {
       val spans = exported(capture = false)
       spans should have size 2

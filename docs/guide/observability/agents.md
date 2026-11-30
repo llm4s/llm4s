@@ -200,6 +200,14 @@ records a completion or tool call placed in a run without its content. The conte
 the checkpoints or the event log: it is traced while the call runs. A delegated child run's `invoke_agent` span is a
 child of the parent's `execute_tool task` span, so its content is in the same trace, under its own spans.
 
+A content span carries no token usage, and in Langfuse it is a span rather than a generation: the run's own `chat`
+span reports each call's usage, so it is counted once.
+
+One limit: a model call that succeeded in a step that never committed (the run was cancelled, or its process died,
+during the step) has no `chat` span, since that span comes from the call's stored event. Its content span then names
+a parent that was never exported, and a backend shows it as a root or orphan span. A call that failed is placed under
+the run's own span.
+
 ```scala
 import org.llm4s.agent.Agent
 import org.llm4s.config.Llm4sConfig

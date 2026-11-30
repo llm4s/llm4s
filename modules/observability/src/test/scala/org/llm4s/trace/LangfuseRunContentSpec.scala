@@ -3,6 +3,7 @@ package org.llm4s.trace
 import org.llm4s.llmconnect.config.LangfuseConfig
 import org.llm4s.llmconnect.model.UserMessage
 import org.llm4s.security.Secret
+import org.llm4s.trace.LangfuseOtlp.ObservationType
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -64,6 +65,17 @@ class LangfuseRunContentSpec extends AnyFlatSpec with Matchers {
     executed.input.map(_.render()).getOrElse("") should include("secret argument")
     executed.output.map(_.render()).getOrElse("") should include("secret result")
     t.capturesContent shouldBe true
+  }
+
+  it should "bill a run's call once: its content is a span without model or usage, the run's own generation has them" in {
+    val withUsage = completion.withUsage(org.llm4s.llmconnect.model.TokenUsage(10, 5, 15))
+    val content   = tracing(capture = true).observations(withUsage).head
+    content.kind shouldBe ObservationType.Span
+    content.usage shouldBe None
+    content.model shouldBe None
+    val alone = tracing(capture = true).observations(withUsage.withSpan(None)).head
+    alone.kind shouldBe ObservationType.Generation
+    alone.usage shouldBe defined
   }
 
   "LangfuseTracing that does not capture content" should "record a run's content spans without their content" in {
