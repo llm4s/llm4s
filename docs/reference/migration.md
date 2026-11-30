@@ -437,6 +437,19 @@ its `StoreLimits`.
 | A `grep` read every file under its path: on the host up to `maxScanEntries` entries of up to `maxFileBytes` each, in a workspace up to the runner's `maxDirectoryEntries` of up to its `maxFileSize` each | It reads at most `maxSearchBytes` plus one file; pass a larger `maxSearchBytes` to reach further |
 | Code compiled against the old `open` or `apply` | Recompile: the parameter has a default, so the source is unchanged |
 
+## An MCP client pins each tool's definition at its first listing (#3405)
+
+`llm4s-mcp` is Beta. `MCPServerConfig` gains a last field, `onToolChange: ToolChangePolicy` (default
+`ToolChangePolicy.Report`), so a pattern on it takes five arguments. Behaviour is unchanged unless you opt in: a tool
+whose description, title, input or output schema, or annotations differ from those of its first listing is logged once
+as a warning and used as before. `ToolChangePolicy.Refuse` leaves such a tool out of the listing until its definition is
+back as pinned.
+
+| Before | After |
+|---|---|
+| `case MCPServerConfig(name, transport, timeout, trust) =>` | Add a fifth binder, or match on the fields you need |
+| A server could change an approved tool's definition unnoticed | The change is logged; `.copy(onToolChange = ToolChangePolicy.Refuse)` keeps the tool out |
+
 ## Provider errors map alike, and Anthropic and Bedrock requests change (#3132, #3133, #3128, #3129)
 
 `llm4s-anthropic` and `llm4s-gemini` are frozen, and no signature changed; `AnthropicConfig` gains `headers` and

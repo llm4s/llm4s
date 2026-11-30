@@ -22,13 +22,31 @@ import scala.concurrent.duration._
  *                         for this server's tools, so the specification's conservative defaults
  *                         (`ToolHints.default`: not read-only, destructive, not idempotent, open-world) apply.
  *                         Set it to `true` only for a server you operate or have reviewed.
+ * @param onToolChange What a client does when a tool's definition (its description, title, input or output schema,
+ *                     or annotations) differs from the one it pinned when it first listed that tool (#3405): a
+ *                     server can change a tool after a person approved it. [[ToolChangePolicy.Report]] (the default)
+ *                     logs a warning and uses the new definition; [[ToolChangePolicy.Refuse]] logs a warning and
+ *                     leaves the tool out of the listing until it is back as pinned. A pin lasts as long as the
+ *                     client, across reconnects; an [[MCPToolRegistry]] keeps a server's pins across the clients it
+ *                     creates for it.
  */
 case class MCPServerConfig(
   name: String,
   transport: MCPTransport,
   timeout: FiniteDuration = 30.seconds,
-  trustAnnotations: Boolean = false
+  trustAnnotations: Boolean = false,
+  onToolChange: ToolChangePolicy = ToolChangePolicy.Report
 )
+
+/** What an MCP client does with a tool whose definition changed after its first listing (#3405). */
+enum ToolChangePolicy {
+
+  /** Log a warning and use the new definition. */
+  case Report
+
+  /** Log a warning and leave the tool out of the listing until its definition is back as pinned. */
+  case Refuse
+}
 
 object MCPServerConfig {
 

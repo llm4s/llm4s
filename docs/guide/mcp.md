@@ -154,6 +154,19 @@ val agent = Agent
 [Human review](agents/human-review) shows how a suspended run is approved, rejected or edited. `ApprovalMiddleware`
 and `withMiddleware` are `@Experimental`.
 
+## A tool that changes after approval
+
+A server can change a tool's description or input schema after a person approved it. The client pins a digest of each
+tool's definition (its description, title, input and output schemas, and annotations, with their keys in any order)
+the first time it lists the tool. The pins last as long as the client, across reconnects; an `MCPToolRegistry` keeps
+them per server for its own lifetime, so a client it replaces after a failed listing keeps them too. They are held in
+memory only, and taken at the first listing, not at your approval: a server that is malicious from the start is
+pinned as it is. A later definition that differs is logged once per new definition, as a warning naming the server and the tool, never
+the text. By default the new definition is still used (`ToolChangePolicy.Report`). For a server you do not control, set `onToolChange = ToolChangePolicy.Refuse` on its
+`MCPServerConfig` (with `.copy`, after one of its factories): a changed tool is left out of the listing until its
+definition is back as pinned, and a registry refuses calls to it from its next listing on (see the cache above).
+A `ToolFunction` you took from an `MCPClientImpl` listing before the change still calls the server by name.
+
 ## Using a server without an agent
 
 To call a server's tools yourself, construct an `MCPClientImpl`, run the handshake with `initialize()`, then list the
