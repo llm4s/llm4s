@@ -180,6 +180,33 @@ wrapper that retries or falls back (`wrapModelCall`) calls it again, so a higher
 same task means the text streamed so far for that task is discarded: clear what you have shown and
 start again. A task that `recover` runs again starts at attempt 1 under a new task id.
 
+### A field of a structured answer as it streams
+
+With `withOutput`, `TextDelta` carries the answer's raw JSON. To show one string field as the model writes it, a
+`narration` say, feed the deltas to a `StreamedField` (`llm4s-schema-derivation`, `@Experimental`). It returns what
+the field gained with each delta, unescaped, never half an escape, and nothing before the field starts or after it
+closes. Start it over for each model call:
+
+```scala
+import org.llm4s.agent.events.AgentEvents
+import org.llm4s.agent.graph.ThreadId
+import org.llm4s.schema.StreamedField
+
+val narration = StreamedField("narration") // a nested field: StreamedField("scene", "description")
+
+agent
+  .stream(ThreadId("t1"), "Look around") {
+    case AgentEvents.ModelCallStarted(_) => narration.reset()
+    case AgentEvents.TextDelta(d)        => print(narration.feed(d.text))
+    case _                               => ()
+  }
+  .flatMap(_.await())
+```
+
+It reads the text so far from its first `{` or `[`, so a code fence before the JSON is skipped; a union answer's
+field is under its `answer` envelope. Each delta parses the answer so far again, which is fine for answers of a few
+tens of kilobytes. `PartialJson.parse` (same module) gives the whole partial object instead.
+
 ## Subagents' events
 
 An agent with subagents sends `SubagentEvents.TaskStarted` (live) as each child starts and `SubagentEvents.TaskEnded`
