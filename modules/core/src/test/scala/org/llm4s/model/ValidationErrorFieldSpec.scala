@@ -44,7 +44,7 @@ class ValidationErrorFieldSpec extends AnyFlatSpec with Matchers {
   "HeadroomPercent.create" should "report a value out of range on the field headroom, saying invalid once" in {
     val e = validation(HeadroomPercent.create(1.5))
     e.field shouldBe "headroom"
-    e.message shouldBe "Invalid headroom: must be between 0.0 and 1.0, was 1.5"
+    e.message shouldBe "Invalid headroom: must be at least 0.0 and below 1.0, was 1.5"
   }
 
   "ContextManager.create" should "report a bad config on the setting at fault" in {
