@@ -64,6 +64,25 @@ class WorkspaceWalkBoundsSpec extends AnyFlatSpec with TestTimeLimit with Matche
     r.totalMatches shouldBe 1
   }
 
+  it should "search a file or directory named inside a tree another path's walk excludes" in {
+    Files.createDirectories(tree.resolve("vendor/lib"))
+    Files.write(tree.resolve("vendor/notes.txt"), "a pin in vendor\n".getBytes(StandardCharsets.UTF_8))
+    Files.write(tree.resolve("vendor/lib/x.txt"), "a pin in lib\n".getBytes(StandardCharsets.UTF_8))
+    val ws  = workspace(10.seconds)
+    val sep = java.io.File.separator
+    // the walk of "." skips vendor, but the paths named inside it are searched in their own right
+    ws.searchFiles(List(".", "vendor/notes.txt"), "pin in vendor", "literal", excludePatterns = Some(List("vendor")))
+      .matches
+      .map(_.path) shouldBe List(s"vendor${sep}notes.txt")
+    // a directory named inside it is searched as it would be on its own: its walk applies the exclusions to what it
+    // lists, as every walk does, whatever other paths are named beside it
+    def lib(paths: List[String]) =
+      ws.searchFiles(paths, "pin in lib", "literal", excludePatterns = Some(List("vendor"))).matches.map(_.path)
+    lib(List(".", "vendor/lib")) shouldBe lib(List("vendor/lib"))
+    // and with no exclusion, each is searched once, by the walk of "."
+    ws.searchFiles(List(".", "vendor/notes.txt"), "pin in vendor", "literal").totalMatches shouldBe 1
+  }
+
   it should "still search a nested directory a non-recursive search names, and each named file" in {
     val r = workspace(10.seconds).searchFiles(List(".", "d1"), "needle", "literal", recursive = Some(false))
     r.totalMatches shouldBe 1
