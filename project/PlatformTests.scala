@@ -82,7 +82,8 @@ object PlatformTests {
     "knowledgegraph" -> Seq(
       "org.llm4s.knowledgegraph.storage.JsonGraphStoreSpec",
       "org.llm4s.knowledgegraph.storage.JsonGraphStoreTest",
-      "org.llm4s.knowledgegraph.storage.JsonGraphStoreContractSpec"
+      "org.llm4s.knowledgegraph.storage.JsonGraphStoreContractSpec",
+      "org.llm4s.knowledgegraph.EdgeIdentitySpec"
     ),
     "mcp" -> Seq(
       "org.llm4s.mcp.StdioTransportConcurrencySpec",

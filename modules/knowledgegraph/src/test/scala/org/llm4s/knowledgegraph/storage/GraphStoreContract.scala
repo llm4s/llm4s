@@ -416,6 +416,43 @@ abstract class GraphStoreContract extends AnyFunSuite with Matchers {
     ok(store.stats()).edgeCount shouldBe 3L
   }
 
+  // Edge identity is (source, target, relationship) in every store (#2977)
+
+  contract("Edge identity: a re-upsert replaces the edge whole, so a property it leaves out is gone") { store =>
+    ok(store.upsertNode(Node("1", "A")))
+    ok(store.upsertNode(Node("2", "B")))
+    ok(store.upsertEdge(Edge("1", "2", "EMPLOYED_AT", Map("since" -> ujson.Num(2019), "role" -> ujson.Str("dev")))))
+    ok(store.upsertEdge(Edge("1", "2", "EMPLOYED_AT", Map("since" -> ujson.Num(2020)))))
+    ok(store.loadAll()).edges shouldBe List(Edge("1", "2", "EMPLOYED_AT", Map("since" -> ujson.Num(2020))))
+    ok(store.getNeighbors("1", Direction.Outgoing)).map(_.edge) shouldBe
+      Seq(Edge("1", "2", "EMPLOYED_AT", Map("since" -> ujson.Num(2020))))
+  }
+
+  contract("Edge identity: deleting one of two edges between the same nodes keeps the other and its properties") {
+    store =>
+      ok(store.upsertNode(Node("1", "A")))
+      ok(store.upsertNode(Node("2", "B")))
+      ok(store.upsertEdge(Edge("1", "2", "EMPLOYED_AT", Map("since" -> ujson.Num(2019)))))
+      ok(store.upsertEdge(Edge("1", "2", "CONSULTS_FOR", Map("since" -> ujson.Num(2021)))))
+      ok(store.upsertEdge(Edge("2", "1", "EMPLOYED_AT")))
+      ok(store.deleteEdge("1", "2", "EMPLOYED_AT"))
+      ok(store.loadAll()).edges.toSet shouldBe Set(
+        Edge("1", "2", "CONSULTS_FOR", Map("since" -> ujson.Num(2021))),
+        Edge("2", "1", "EMPLOYED_AT")
+      )
+      ok(store.stats()).edgeCount shouldBe 2L
+  }
+
+  contract("Edge identity: the relationship type is matched exactly, case included") { store =>
+    ok(store.upsertNode(Node("1", "A")))
+    ok(store.upsertNode(Node("2", "B")))
+    ok(store.upsertEdge(Edge("1", "2", "KNOWS")))
+    ok(store.upsertEdge(Edge("1", "2", "knows")))
+    ok(store.loadAll()).edges.map(_.relationship).toSet shouldBe Set("KNOWS", "knows")
+    ok(store.deleteEdge("1", "2", "knows"))
+    ok(store.loadAll()).edges.map(_.relationship) shouldBe List("KNOWS")
+  }
+
   contract("Neighbors: a self-loop is returned once in every direction") { store =>
     ok(store.upsertNode(Node("1", "A")))
     ok(store.upsertNode(Node("2", "B")))

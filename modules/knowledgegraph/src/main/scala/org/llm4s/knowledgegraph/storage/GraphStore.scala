@@ -103,8 +103,10 @@ object GraphSchema {
  *   non-ASCII letters included (`"WORKS FOR"`, `"works-for"`, `"3D_PRINTS"`), and a property key any non-empty
  *   string. An [[upsertEdge]] with an empty or whitespace-only type, or a [[GraphFilter]] whose `relationshipType` is
  *   one, is a `Left` (#3334).
- * - Between two nodes there is at most one edge of each relationship type; edges of different types between the same
- *   nodes are kept apart. A self-loop (an edge from a node to itself) is an ordinary edge: [[getNeighbors]] returns
+ * - An edge is identified by its `Edge.key`, `(source, target, relationship)`, compared exactly, as in `Graph` and
+ *   provenance (#2977). Between two nodes there is at most one edge of each relationship type and direction; edges of
+ *   different types between the same nodes are kept apart. [[upsertEdge]] replaces the edge with its key whole,
+ *   properties included, and [[deleteEdge]] removes it. A self-loop (an edge from a node to itself) is an ordinary edge: [[getNeighbors]] returns
  *   it, once, in every direction.
  * - [[traverse]] is breadth-first: nodes come in order of depth, and by node id within one depth.
  * - [[stats]] counts each edge once; `averageDegree` is `2 * edgeCount / nodeCount`, and `densestNodeId` is the node
@@ -143,7 +145,8 @@ trait GraphStore {
   /**
    * Inserts or updates an edge in the graph.
    * Both source and target nodes must exist.
-   * If an edge with the same source, target, and relationship already exists, it is replaced.
+   * If an edge with the same source, target, and relationship already exists, it is replaced, properties included: a
+   * property the new edge leaves out is gone (unlike `Graph.addEdge`, which merges them).
    *
    * @param edge The edge to upsert
    * @return Right(()) on success, Left(error) if source or target nodes don't exist, or the relationship type is
@@ -201,7 +204,7 @@ trait GraphStore {
   def deleteNode(id: String): Result[Unit]
 
   /**
-   * Deletes a specific edge.
+   * Deletes the edge with this source, target, and relationship; other edges between the same nodes are kept.
    *
    * @param source The source node ID
    * @param target The target node ID

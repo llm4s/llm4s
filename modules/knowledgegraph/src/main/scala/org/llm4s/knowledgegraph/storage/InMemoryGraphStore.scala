@@ -26,11 +26,14 @@ import scala.annotation.tailrec
  * } yield stats // GraphStats(nodeCount=2, edgeCount=1, ...)
  * }}}
  *
- * @param initialGraph Optional initial graph state (defaults to empty)
+ * @param initialGraph Optional initial graph state (defaults to empty). Repeated edges with one [[Edge.key]] are
+ *                     collapsed as `Graph.merge` collapses them (#2977); nothing else is checked, so prefer
+ *                     [[InMemoryGraphStore.fromGraph]], which also refuses an edge to a missing node.
  */
 class InMemoryGraphStore(initialGraph: Graph = Graph.empty) extends GraphStore {
   // Thread-safe state management via atomic reference
-  private val graphRef = new AtomicReference[Graph](initialGraph)
+  private val graphRef =
+    new AtomicReference[Graph](initialGraph.copy(edges = Graph.distinctEdges(initialGraph.edges)))
 
   override def upsertNode(node: Node): Result[Unit] = {
     val updated = atomicUpdate(graph => Right(graph.addNode(node)))
@@ -206,4 +209,15 @@ class InMemoryGraphStore(initialGraph: Graph = Graph.empty) extends GraphStore {
    * Safe for concurrent reads due to immutability.
    */
   def snapshot(): Graph = graphRef.get()
+}
+
+object InMemoryGraphStore {
+
+  /**
+   * A store holding `graph`, checked as `JsonGraphStore.save` checks a graph (#2977): an edge to a missing node, or
+   * one whose relationship type is empty or whitespace-only, is a `Left`. Repeated edges with one [[Edge.key]] are
+   * collapsed as `Graph.merge` collapses them.
+   */
+  def fromGraph(graph: Graph): Result[InMemoryGraphStore] =
+    GraphTraversal.checkGraph(graph).map(_ => new InMemoryGraphStore(graph))
 }

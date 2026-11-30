@@ -655,6 +655,27 @@ A JSON file that already holds a blank-typed edge still loads; give the edge a t
 which takes any type) before saving the graph back. Code that wrote a blank type to mean "related, kind unknown"
 should name that kind, such as `"RELATED_TO"`.
 
+## An edge is identified by source, target and relationship (#2977)
+
+`llm4s-knowledgegraph` is Experimental. An edge's identity is `(source, target, relationship)`, compared exactly, in
+`Graph`, every `GraphStore` and `SourceTrackedGraph`'s provenance: between two nodes there is at most one edge per
+relationship type and direction. The stores already worked this way; `Graph` and the whole-graph entry points now do
+too. `Edge.key` returns the triple, and `InMemoryGraphStore.fromGraph` is new.
+
+| Before (1.0.0) | After |
+|---|---|
+| `Graph.addEdge` appended a second edge with the same triple | It replaces the first in place, the properties merged, the new edge's values winning |
+| `Graph.merge` removed only identical edges, so two with different properties were both kept | It keeps one edge per triple, first position, properties merged with `other`'s winning; repeated edges a `Graph(...)` was built with collapse too |
+| `Graph.merge` replaced a same-id node, dropping the first graph's properties | The properties are merged, `other`'s winning, and the label is `other`'s |
+| `new InMemoryGraphStore(graph)` and `JsonGraphStore.save(graph)` stored repeated edges, which a later `upsertEdge` or `deleteEdge` on that triple removed all at once | Repeated edges are collapsed as `Graph.merge` does before they are stored |
+| A JSON file holding repeated edges loaded them all | It loads one edge per triple, merged in file order; the file is rewritten that way at the next write. No field of the format changed |
+| `new InMemoryGraphStore(graph)` took a graph with an edge to a missing node | It still does; `InMemoryGraphStore.fromGraph(graph)` returns a `Left` for such a graph, or a blank relationship type, as `JsonGraphStore.save` does |
+
+`GraphStore.upsertEdge` still replaces the stored edge whole, so a re-upsert can remove a property. To keep two facts
+of one kind between the same nodes, such as two `EMPLOYED_AT` periods, give them different relationship types or
+hold both in one edge's properties (a `ujson.Arr`). An extraction that produced the same edge twice now yields one
+edge carrying both sets of properties.
+
 ## `EntityLinker` merges transitively and keeps provenance; schema extraction enforces the schema (#2967, #2962, #2971)
 
 `llm4s-knowledgegraph` is Experimental.

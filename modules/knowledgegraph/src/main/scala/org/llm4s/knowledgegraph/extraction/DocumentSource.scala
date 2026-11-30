@@ -109,7 +109,8 @@ final case class PropertyConflict(
  * @param graph The underlying knowledge graph
  * @param sources All document sources that contributed to this graph
  * @param nodeSources Mapping of node ID to the set of source document IDs that contributed it
- * @param edgeSources Mapping of (source, target, relationship) to the set of source document IDs
+ * @param edgeSources Mapping of each edge's identity, `Edge.key` = (source, target, relationship), to the set of source
+ *                    document IDs; one entry per edge of `graph`, as `Graph.merge` keeps one edge per key (#2977)
  * @param propertyConflicts Every property value [[EntityLinker.linkTracked]] dropped when merging nodes that disagreed,
  *                          in the order the merges happened, accumulated across links of this graph (#3335)
  */
