@@ -205,6 +205,30 @@ class TextRedactionSpec extends AnyFlatSpec with Matchers with ScalaCheckPropert
     }
   }
 
+  /** Characters RFC 3986 allows in userinfo, besides `%XX`: unreserved and sub-delims (a password may hold `:` too). */
+  private lazy val userinfoChars: Seq[String] =
+    (('a' to 'z') ++ ('A' to 'Z') ++ ('0' to '9') ++ "-._~!$&'()*+,;=").map(_.toString) :+ "%40"
+
+  private lazy val genUserinfo: Gen[(String, String, String)] =
+    for {
+      prefix <- Gen.oneOf("", ":", ": ", "x: ", "see ", "a,b ", "{\"u\": \"", "::")
+      user   <- Gen.choose(0, 12).flatMap(n => Gen.listOfN(n, Gen.oneOf(userinfoChars)).map(_.mkString))
+      before <- Gen.choose(0, 6).flatMap(n => Gen.listOfN(n, Gen.oneOf(userinfoChars :+ ":")).map(_.mkString))
+      after  <- Gen.choose(0, 6).flatMap(n => Gen.listOfN(n, Gen.oneOf(userinfoChars :+ ":")).map(_.mkString))
+    } yield (prefix, user, before + "Zq9Pw7x" + after)
+
+  it should "never leave a URL's userinfo password readable, whatever the user name and the text before it (#3429 review)" in {
+    forAll(genUserinfo) { case (prefix, user, password) =>
+      val url = s"${prefix}https://$user:$password@db.example.com/x"
+      withClue(url)((TextRedaction.redact(url) should not).include("Zq9Pw7x"))
+      // cut mode: the `@` may lie past the cut of a long body's prefix
+      val cut = s"${prefix}https://$user:$password"
+      withClue(s"cut: $cut")((TextRedaction.redactCut(cut) should not).include("Zq9Pw7x"))
+    }
+    (TextRedaction.redact(": https://alice:opaqueValue77@db.example.com/") should not).include("opaqueValue77")
+    (TextRedaction.redact("https://alice,bob:opaqueValue77@db.example.com/") should not).include("opaqueValue77")
+  }
+
   it should "read a sensitive key of any length (#3429 review)" in {
     val key = "a_" * 100 + "password"
     TextRedaction.redact(s"$key=Zq9xQ") shouldBe s"$key=[REDACTED]"

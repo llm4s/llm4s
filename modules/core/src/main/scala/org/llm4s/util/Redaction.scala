@@ -114,8 +114,8 @@ private[llm4s] object Redaction {
    * redacted ([[redact]]) in full, then cut with [[truncateForLog]]. `null` becomes `"null"`.
    *
    * Redaction runs before the cut, so a cut never splits a credential before it is matched. A body longer than
-   * 128 KiB is not redacted whole (#1680): layer A runs over all of it, then only a prefix of at most 64 KiB is
-   * redacted by B2, cut right after a letter or digit and right before a separator (whitespace or `"',;<>{}[]()`), so
+   * 128 KiB is not redacted whole (#1680): only a prefix of at most 64 KiB is read, by layer A (with enough past it
+   * that a registered value the cut splits is still removed whole) and by B2, cut right after a letter or digit and right before a separator (whitespace or `"',;<>{}[]()`), so
    * no key, token or escape is cut in two. B2 masks a value still open at the end of its input, so redacting the prefix
    * hides everything within it that redacting the whole body would. The output says so: `... (truncated, original
    * length: N, redacted from its first K chars)`. A body with no such cut in the second half of the prefix is not
@@ -126,18 +126,38 @@ private[llm4s] object Redaction {
    */
   def safeBody(body: String, maxLength: Int = 2048): String =
     if (body == null) "null"
+    else if (!cutsPrefix(body, maxLength)) truncateForLog(redact(body), maxLength)
     else {
-      val scrubbed = scrubKnown(body)
-      if (!cutsPrefix(body, maxLength)) truncateForLog(redactScrubbed(scrubbed, RedactionPlaceholder), maxLength)
-      else
-        safeBodyCut(scrubbed, maxLength) match {
-          case Some(cut) =>
-            val redacted = TextRedaction.redactCut(scrubbed.substring(0, cut), RedactionPlaceholder)
-            redacted.take(maxLength) +
-              s"... (truncated, original length: ${body.length}, redacted from its first $cut chars)"
-          case None => safeBodyOmitted(body)
-        }
+      // only a window of the body is read, so the cost does not grow with the body (#1680)
+      val window = scrubbedWindow(body)
+      cutIn(window) match {
+        case Some(cut) =>
+          val redacted = TextRedaction.redactCut(window.substring(0, cut), RedactionPlaceholder)
+          redacted.take(maxLength) +
+            s"... (truncated, original length: ${body.length}, redacted from its first $cut chars)"
+        case None => safeBodyOmitted(body)
+      }
     }
+
+  /**
+   * Layer A over a window of a body that [[safeBody]] cuts: the first `SafeBodyPrefixLimit` characters and enough
+   * after them that a registered value straddling the cut is scrubbed whole. A value reaches at most
+   * `KnownSecrets.longestForm` characters past where it starts, so only the last `longestForm` characters of the
+   * window, written back after any scrubbing in them, can hold one cut by the window's end; the window grows until
+   * the cut's `SafeBodyPrefixLimit` characters lie before them.
+   */
+  private def scrubbedWindow(body: String): String = {
+    val reach  = KnownSecrets.longestForm + RedactionPlaceholder.length
+    var size   = SafeBodyPrefixLimit + reach + 1
+    var window = ""
+    var done   = false
+    while (!done) {
+      window = scrubKnown(body.substring(0, math.min(body.length, size)))
+      done = size >= body.length || window.length - reach > SafeBodyPrefixLimit
+      size *= 2
+    }
+    window
+  }
 
   /** The longest body [[safeBody]] redacts whole. */
   private val SafeBodyWholeLimit: Int = 128 * 1024
@@ -151,13 +171,15 @@ private[llm4s] object Redaction {
 
   /** Where [[safeBody]] cuts a body longer than 128 KiB, or `None` where it redacts it whole or shows none of it. */
   private[util] def safeBodyCut(body: String, maxLength: Int): Option[Int] =
-    if (!cutsPrefix(body, maxLength)) None
-    else {
-      val floor = SafeBodyPrefixLimit / 2
-      var cut   = SafeBodyPrefixLimit
-      while (cut > floor && !(separatesPrefix(body.charAt(cut)) && body.charAt(cut - 1).isLetterOrDigit)) cut -= 1
-      if (cut <= floor) None else Some(cut)
-    }
+    if (!cutsPrefix(body, maxLength)) None else cutIn(scrubbedWindow(body))
+
+  /** The cut in `text` (scrubbed, at least `SafeBodyPrefixLimit` long): right after a letter or digit, before a separator. */
+  private def cutIn(text: String): Option[Int] = {
+    val floor = SafeBodyPrefixLimit / 2
+    var cut   = math.min(SafeBodyPrefixLimit, text.length - 1)
+    while (cut > floor && !(separatesPrefix(text.charAt(cut)) && text.charAt(cut - 1).isLetterOrDigit)) cut -= 1
+    if (cut <= floor) None else Some(cut)
+  }
 
   /** What [[safeBody]] writes in place of a body of which it shows nothing. */
   private[util] def safeBodyOmitted(body: String): String =

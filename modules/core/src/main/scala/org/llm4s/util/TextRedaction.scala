@@ -373,12 +373,14 @@ private[llm4s] object TextRedaction {
       if (text.startsWith("//", at)) at + 2
       else if (text.startsWith("\\/\\/", at)) at + 4
       else -1
-    def endsUser(c: Char): Boolean     = Character.isWhitespace(c) || "/:@?#\"<>,".indexOf(c.toInt) >= 0
+    // a user name may hold every userinfo character but `:` (RFC 3986: unreserved, `%XX` and the sub-delims
+    // `!$&'()*+,;=`), so only what cannot be in userinfo ends it
+    def endsUser(c: Char): Boolean     = Character.isWhitespace(c) || "/:@?#\"<>".indexOf(c.toInt) >= 0
     def endsPassword(c: Char): Boolean = Character.isWhitespace(c) || "/?#\"<>".indexOf(c.toInt) >= 0
     var colon                          = text.indexOf(':')
-    while (colon > 0) {
+    while (colon >= 0) {
       val after = slashes(colon + 1)
-      if (after > 0 && text.charAt(colon - 1).isLetterOrDigit) {
+      if (after > 0 && colon > 0 && text.charAt(colon - 1).isLetterOrDigit) {
         var i = after
         while (i < n && !endsUser(text.charAt(i))) i += 1
         if (i < n && text.charAt(i) == ':') {

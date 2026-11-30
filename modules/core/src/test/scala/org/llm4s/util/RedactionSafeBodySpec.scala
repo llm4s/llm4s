@@ -1,5 +1,6 @@
 package org.llm4s.util
 
+import org.llm4s.security.{ KnownSecrets, Secret }
 import org.llm4s.testutil.{ LinearTime, PerformanceTest }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -275,6 +276,19 @@ class RedactionSafeBodySpec extends AnyFlatSpec with Matchers {
   it should "show what redacting the prefix shows, or nothing, over many bodies (#1680)" taggedAs PerformanceTest in {
     showsPrefixOrNothing(bodies = 40, seed = 16801)
   }
+
+  it should "remove a registered value the cut splits, reading only a window of the body (#3429)" in KnownSecrets
+    .isolated {
+      val secret = "RegisteredValue-" + "q" * 300
+      Secret(secret)
+      // the value starts a little before every place the cut could fall, so one of them straddles it
+      val line = "word " * 20 + secret + " "
+      val b    = line * (4 * 1024 * 1024 / line.length)
+      val out  = Redaction.safeBody(b, 2048)
+      (out should not).include("RegisteredValue")
+      (out should not).include("qqqqqqqq")
+      out should include(s"original length: ${b.length}")
+    }
 
   it should "redact a body of a megabyte without hanging (#1680)" in {
     // An ordinary hang guard on a body well over the 128 KiB a body is redacted whole up to; how the cost compares
