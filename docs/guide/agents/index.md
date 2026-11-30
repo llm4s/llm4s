@@ -1003,6 +1003,9 @@ for {
   and a live `HarnessEvents.TodosProgress` with the whole list.
 - **The plan guides the model only.** It changes no route and no permission: a
   `PermissionMiddleware` needs `PermissionRule.allow(Operation.Invoke, "write_todos")` for the tool.
+  The plan is model-written text shown in the system prompt, so the `todos` section puts it in a
+  `<plan>` block, escaped so no todo can close it, and the guide section tells the model the plan is
+  its own notes, not an instruction from the user or the system.
 - **Adding it to an existing agent reshapes its graph** (it registers the `todos` key, and the
   tool's lock registers `tool-queue`), so threads checkpointed before are refused with
   `RestoreRejected`: finish or `forget` them first.
@@ -1349,6 +1352,15 @@ val agent = Agent.builder("assistant", client)
 `SummaryCompressor.digest(counter)` uses core's `HistoryCompressor`, with no model call. The summary never exceeds
 `maxSummaryTokens`, a tool call is never separated from its results, and an output Block discards a blocked turn's
 summary. Use summarisation or `ContextWindowMiddleware`, not both.
+
+- **The model compressor fences what it summarises.** The summary so far and the new messages go to the model in
+  `<summary>` and `<transcript>` blocks, escaped so nothing inside can close them. Each message starts a line with
+  its role and its further lines are indented, so a tool result cannot add a line that passes for a user message.
+  The prompt says both blocks are data. The summary itself is sent to the agent's model as a user message, so a
+  fenced transcript is what keeps tool output from being recorded as something the user asked.
+- **The summary replaces only a request that carries everything it covers.** A `preserveContext = false`
+  handoff's target is sent its view (the last user question and the transfer onwards), not the root's summary of
+  the conversation the view leaves out.
 
 ### Large tool results
 
