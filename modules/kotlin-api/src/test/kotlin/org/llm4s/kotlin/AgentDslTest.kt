@@ -232,7 +232,7 @@ class AgentDslTest {
     // ---- step limit, checkpointer, tracing (#3410) ------------------------------------------------
 
     @Test
-    fun `maxSteps, checkpointer and tracing reach the agent`() = runBlocking {
+    fun `maxSteps, checkpointer and tracing reach the agent`() = runBlocking<Unit> {
         assertTrue(failureOf(agent("a", client(Recording("x"))) { maxSteps(0) }).contains("maxSteps"))
         // two agents over one checkpointer share its conversations
         val store = InMemoryCheckpointer()
@@ -253,7 +253,7 @@ class AgentDslTest {
     // ---- tenants and a saved conversation (#3409, #3410) -------------------------------------------
 
     @Test
-    fun `withTenant keeps a tenant's thread from another tenant`() = runBlocking {
+    fun `withTenant keeps a tenant's thread from another tenant`() = runBlocking<Unit> {
         val support = agent("a", client(Recording("ok"))).getOrThrow()
         val mine = support.withTenant("tenant-a")
         val opened = mine.run("hello")
@@ -263,7 +263,26 @@ class AgentDslTest {
     }
 
     @Test
-    fun `run with a history imports the saved conversation before the query`() = runBlocking {
+    fun `withPrincipal, withTimeout and withMaxTokens return an agent that still runs its turns`() = runBlocking<Unit> {
+        val support = agent("a", client(Recording("ok"))).getOrThrow()
+        val bounded = support.withPrincipal("alice").withTimeout(java.time.Duration.ofSeconds(30)).withMaxTokens(1_000_000L)
+        assertEquals(Optional.of("ok"), bounded.run("hello").answer())
+        assertFailsWith<IllegalArgumentException> { support.withTimeout(java.time.Duration.ZERO) }
+        assertFailsWith<IllegalArgumentException> { support.withMaxTokens(0L) }
+    }
+
+    @Test
+    fun `stream with a history imports the saved conversation and ends with the result`() = runBlocking<Unit> {
+        val model = Recording("Ada")
+        val support = agent("a", client(model)).getOrThrow()
+        val saved = listOf(JMessage.user("My name is Ada"), JMessage.assistant("Hello Ada"))
+        val done = support.stream("restored-stream", "What is my name?", saved).toList().last()
+        assertEquals(Optional.of("Ada"), assertIs<AgentStreamItem.Done>(done).result.answer())
+        assertEquals(listOf("My name is Ada", "Hello Ada", "What is my name?"), model.last.messages.map { it.content() })
+    }
+
+    @Test
+    fun `run with a history imports the saved conversation before the query`() = runBlocking<Unit> {
         val model = Recording("Ada")
         val support = agent("a", client(model)).getOrThrow()
         val saved = listOf(JMessage.user("My name is Ada"), JMessage.assistant("Hello Ada"))
