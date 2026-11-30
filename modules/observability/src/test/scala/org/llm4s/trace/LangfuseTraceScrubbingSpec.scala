@@ -56,6 +56,20 @@ class LangfuseTraceScrubbingSpec extends AnyWordSpec with Matchers {
   }
 
   "TraceCollectorTracing" should {
+    "store custom event data whose number spells a credential, as an object, without throwing (#1965, Codex)" in
+      KnownSecrets.isolated {
+        Secret("1234567890")
+        val store     = InMemoryTraceStore()
+        val collector = TraceCollectorTracing[Id](store).fold(e => fail(e.message), identity)
+        collector.traceEvent(TraceEvent.CustomEvent("numeric", ujson.Obj("value" -> ujson.Num(1234567890)))) shouldBe
+          Right(())
+        collector.traceEvent(TraceEvent.CustomEvent("listed", ujson.Arr(ujson.Num(1234567890)))) shouldBe Right(())
+        val stored = store.getSpans(collector.traceId).mkString("\n")
+        stored should include("[REDACTED]")
+        (stored should not).include("1234567890")
+        (stored should not).include("1.23456789E9")
+      }
+
     embeddings.foreach { case (form, x) =>
       s"store no registered credential, $form, from any field of any event" in KnownSecrets.isolated {
         register()

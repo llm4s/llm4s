@@ -120,9 +120,15 @@ private[llm4s] object TraceScrubbing {
     case other                  => other
   }
 
-  /** `value` with every string and every object key scrubbed, at any depth. */
+  /**
+   * `value` with every string and every object key scrubbed, at any depth, and every number whose JSON spelling holds a
+   * credential (a numeric key, `1234567890`) replaced by that spelling scrubbed, as a string.
+   */
   def json(value: ujson.Value): ujson.Value = value match {
     case ujson.Str(s) => ujson.Str(text(s))
+    case n: ujson.Num =>
+      val spelled = n.render()
+      if (holds(spelled)) ujson.Str(text(spelled)) else n
     case o: ujson.Obj => ujson.Obj.from(o.value.iterator.map { case (k, v) => text(k) -> json(v) })
     case a: ujson.Arr => ujson.Arr.from(a.value.iterator.map(json))
     case other        => other
@@ -180,11 +186,20 @@ private[llm4s] object TraceScrubbing {
 
   /**
    * `value` scrubbed as [[json]] does, or, when its rendering still holds a credential (one split across a key and its
-   * value), its whole rendering scrubbed, as a string.
+   * value), its whole rendering scrubbed, as a string, in a value of the same kind - an object stays an object
+   * (`{"redacted": ...}`), an array an array - since backends read custom event data as an object.
    */
   private def data(value: ujson.Value): ujson.Value = {
     val scrubbed = json(value)
-    if (holds(scrubbed.render())) ujson.Str(text(value.render())) else scrubbed
+    if (!holds(scrubbed.render())) scrubbed
+    else {
+      val whole = ujson.Str(text(value.render()))
+      value match {
+        case _: ujson.Obj => ujson.Obj("redacted" -> whole)
+        case _: ujson.Arr => ujson.Arr(whole)
+        case _            => whole
+      }
+    }
   }
 
   /**

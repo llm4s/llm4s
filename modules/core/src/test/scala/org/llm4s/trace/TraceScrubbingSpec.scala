@@ -67,6 +67,21 @@ class TraceScrubbingSpec extends AnyWordSpec with Matchers with EitherValues {
         run.messages.head.content shouldBe "[REDACTED]"
       }
 
+    "keep custom event data an object when a credential survives only in its rendering (#1965, Codex)" in
+      KnownSecrets.isolated {
+        org.llm4s.security.Secret("abcdkey\":\"efgh1234")
+        org.llm4s.security.Secret("1234567890")
+        val split = TraceScrubbing
+          .event(TraceEvent.CustomEvent("split", ujson.Obj("abcdkey" -> "efgh1234")))
+          .asInstanceOf[TraceEvent.CustomEvent]
+        split.data.obj.keys.toSeq shouldBe Seq("redacted")
+        (split.data.render() should not).include("efgh1234")
+        val numeric = TraceScrubbing
+          .event(TraceEvent.CustomEvent("numeric", ujson.Obj("value" -> ujson.Num(1234567890), "n" -> 7)))
+          .asInstanceOf[TraceEvent.CustomEvent]
+        numeric.data shouldBe ujson.Obj("value" -> "[REDACTED]", "n" -> 7)
+      }
+
     "return the event itself when nothing is registered" in KnownSecrets.isolated {
       events(Credential).foreach(e => (TraceScrubbing.event(e) should be).theSameInstanceAs(e))
     }

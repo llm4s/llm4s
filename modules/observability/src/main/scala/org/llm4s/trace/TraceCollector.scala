@@ -201,7 +201,12 @@ class TraceCollectorTracing[F[_]](
         )
 
       case e: TraceEvent.CustomEvent =>
-        val attrs = e.data.obj.map { case (k, v) =>
+        // data that is not an object (an application's own event may carry any JSON) is one attribute, `data`
+        val fields = e.data match {
+          case o: ujson.Obj => o
+          case other        => ujson.Obj("data" -> other)
+        }
+        val attrs = fields.obj.map { case (k, v) =>
           k -> (v match {
             case ujson.Str(s)   => SpanValue.StringValue(s)
             case ujson.Num(n)   => SpanValue.DoubleValue(n)
