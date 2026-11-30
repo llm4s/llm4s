@@ -6,7 +6,7 @@ import org.llm4s.agent.graph.toolloop.{ LoopKeys, ToolLoop, TurnOutput }
 import org.llm4s.types.Result
 import org.llm4s.error.{ CancelledError, LLMError }
 import org.llm4s.llmconnect.model.{ TokenUsage, UsageSummary }
-import org.llm4s.trace.{ TraceContext, TraceEvent, TraceSpan, Tracing }
+import org.llm4s.trace.{ TraceContext, TraceEvent, TraceScope, TraceSpan, Tracing }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.slf4j.LoggerFactory
 
@@ -66,6 +66,9 @@ final private[agent] class AgentTracing(
   // who the run is for: the principal its RunConfig named, which the event that began the run records (#2828)
   private val principal = new AtomicReference[Option[String]](None)
 
+  // what the run's model steps hold for this tracing to release (#2950)
+  private val pending = AgentTraceSpans.pendingKey(handle.threadId, handle.runId)
+
   // ends - once - after the terminal event is traced, after a Disconnected, or when the run lacks a terminal event
   private val scope = RunScope(handle.runId, onEvent, () => scopeEnded())
 
@@ -84,7 +87,13 @@ final private[agent] class AgentTracing(
       startedAt.compareAndSet(None, Some(record.timestamp)): Unit
       if incarnated.compareAndSet(false, true) then
         runSpan = AgentTraceSpans.run(handle.threadId, handle.runId, Some(record.token), continues)
-      trace(AgentTracing.toTrace(record).withSpan(placement(event, record)))
+      val placed = placement(event, record)
+      trace(AgentTracing.toTrace(record).withSpan(placed))
+      // the attempt committed, and its chat span with it: its held content goes under it (#2950)
+      event match
+        case AgentEvents.ModelCallCompleted(m) if m.attempts > 0 =>
+          TraceScope.Pending.release(pending, placed.context.spanId)
+        case _ => ()
       record.event match
         case RunEvent.RunStarted(d)   => principal.set(d.principal)
         case RunEvent.RunRecovered(d) => principal.set(d.principal)
@@ -164,6 +173,8 @@ final private[agent] class AgentTracing(
     val active = state.flatMap(_.get(LoopKeys.activeAgent).toOption.flatten).getOrElse(root)
     val status = result.flatMap(r => AgentRun.status(r, blockedBy.get.isDefined, loop))
     val ending = AgentTracing.ending(terminal, status)
+    // the content of attempts whose steps never committed: under the run, with their usage
+    TraceScope.Pending.releaseAll(pending)
     val messages = status match
       case Right(_: AgentStatus.Blocked) | Left(_) => Vector.empty
       case Right(_) => state.flatMap(AgentRun.turnMessages(_).toOption).getOrElse(Vector.empty)
@@ -197,6 +208,7 @@ final private[agent] class AgentTracing(
    * error as `ErrorOccurred`; it traces no `AgentRunEnded`.
    */
   private def scopeEnded(): Unit =
+    TraceScope.Pending.releaseAll(pending)
     if !terminalSeen.get && !disconnected.get then
       val error = handle.await() match
         case Right(RunResult.Failed(_, e)) => Some(e)

@@ -6,6 +6,7 @@ import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.LoneElement
 
 import java.time.Instant
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -15,7 +16,7 @@ import scala.jdk.CollectionConverters.*
  * [[TraceScope]] and the content hook it gives [[TracingLLMClient]] (#2950): a call made inside a scope is placed in
  * the scope's trace as a child of its span; a call outside one is traced on its own, as before.
  */
-class TraceScopeSpec extends AnyFlatSpec with Matchers {
+class TraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
 
   private class Recording(capture: Boolean = false) extends Tracing {
     val events                                      = new ConcurrentLinkedQueue[TraceEvent]()
@@ -85,7 +86,83 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers {
     usageUnder(body => body) shouldBe Some(usage)
   }
 
-  it should "trace a call outside any scope on its own, as before" in {
+  "TraceScope.deferred" should "hold an agent step's completion until its run's tracing releases it" in {
+    val usage = TokenUsage(10, 5, 15)
+    val billed = new LLMClient {
+      def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] =
+        Right(Completion("c1", Instant.now(), ModelName("m"), AssistantMessage("hi")).withUsage(Some(usage)))
+      def streamComplete(conversation: Conversation, options: CompletionOptions)(
+        onChunk: StreamedChunk => Unit
+      ): Result[Completion] = complete(conversation, options)
+      def contextWindow: Int     = 1000
+      def reserveCompletion: Int = 100
+    }
+    val run     = TraceContext.rootFor("run-deferred")
+    val tracing = new Recording
+    def call(span: TraceContext) =
+      TraceScope.deferred(span, run, "run-key")(
+        TracingLLMClient(billed, tracing).complete(Conversation(Seq(UserMessage("q"))))
+      )
+    val committed = run.spanFor("a1")
+    val lost      = run.spanFor("a2")
+    call(committed)
+    call(lost)
+    tracing.events shouldBe empty
+
+    TraceScope.Pending.release("run-key", committed.spanId)
+    val first = tracing.events.asScala.collect { case e: TraceEvent.CompletionReceived => e }.loneElement
+    first.span.flatMap(_.parent) shouldBe Some(committed)
+    first.usage shouldBe None // the committed chat span reports it
+
+    TraceScope.Pending.releaseAll("run-key")
+    val second = tracing.events.asScala.collect { case e: TraceEvent.CompletionReceived => e }.last
+    second.span.flatMap(_.parent) shouldBe Some(run) // its step never committed: under the run, billed here
+    second.usage shouldBe Some(usage)
+    TraceScope.Pending.releaseAll("run-key") // nothing left: a second release traces nothing
+    tracing.events.size shouldBe 2
+  }
+
+  it should "trace a completion at once, uncommitted, past the most held for one run" in {
+    val tracing = new Recording
+    val run     = TraceContext.rootFor("run-full")
+    (0 until TraceScope.Pending.MaxPerRun).foreach(i => TraceScope.Pending.hold("run-full", s"s$i", _ => ()))
+    TraceScope.deferred(run.spanFor("x"), run, "run-full")(
+      TracingLLMClient(answering, tracing).complete(Conversation(Seq(UserMessage("q"))))
+    )
+    tracing.events.asScala
+      .collect { case e: TraceEvent.CompletionReceived => e }
+      .loneElement
+      .span
+      .flatMap(_.parent) shouldBe
+      Some(run)
+    TraceScope.Pending.releaseAll("run-full")
+  }
+
+  "TraceEvent.CompletionReceived" should "keep its 1.0 apply, with no span, and annotate a placed one's JSON" in {
+    val plain = TraceEvent.CompletionReceived(
+      "id",
+      ModelName("m"),
+      0,
+      "text",
+      Instant.EPOCH,
+      None,
+      None,
+      false,
+      None,
+      None,
+      Seq.empty,
+      None,
+      None,
+      Seq.empty,
+      None
+    )
+    plain.span shouldBe None
+    plain.withSpan(TraceSpan(parent.spanFor("c"), Some(parent), Instant.EPOCH)).toJson("parent_span_id").str shouldBe
+      parent.spanId
+    plain.withSpan(None).span shouldBe None
+  }
+
+  "TracingLLMClient" should "trace a call outside any scope on its own, as before" in {
     val tracing = new Recording
     TracingLLMClient(answering, tracing).complete(Conversation(Seq(UserMessage("q"))))
     tracing.events.asScala.head.span shouldBe None

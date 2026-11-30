@@ -205,10 +205,10 @@ generation: the run's `chat` span reports each call's usage, so it is counted on
 inside `TraceScope.under(context.traceContext...)`, keeps its usage: nothing else reports it. An agent built without
 `withTracing` sets no scope, and a traced client's events are traced on their own, as before.
 
-One limit: a model call that succeeded in a step that never committed (the run was cancelled, or its process died,
-during the step) has no `chat` span, since that span comes from the call's stored event. Its content span then names
-a parent that was never exported, and a backend shows it as a root or orphan span. A call that failed is placed under
-the run's own span.
+A model call's content is traced once its step has committed, since the `chat` span it goes under comes from the
+step's stored event. A call whose step never committed (a wrapper or the loop refused its answer, the run was
+cancelled, or it failed) still has its content traced when the run ends, under the run's own span and with its usage,
+since no `chat` span reports it. A call that failed is placed under the run's span at once.
 
 ```scala
 import org.llm4s.agent.Agent

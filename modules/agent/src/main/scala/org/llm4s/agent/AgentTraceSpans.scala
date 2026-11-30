@@ -51,6 +51,13 @@ private[agent] object AgentTraceSpans:
     // a span id is derived from the trace and the key alone: the run's own span keeps two runs of one trace apart
     run.spanFor(named("llm4s.model", run.spanId, task, attempt.toString))
 
+  /**
+   * The key a run's held model-call content is kept under (#2950): its thread and run, which the model step and the
+   * run's tracing both know. A thread runs one run at a time, and the run's tracing releases what it holds when the
+   * run ends, before a later run reuses the id.
+   */
+  def pendingKey(threadId: ThreadId, runId: RunId): String = named("llm4s.pending", threadId.value, runId.value)
+
   def toolCall(run: TraceContext, call: IdempotencyKey): TraceContext =
     run.spanFor(named("llm4s.tool", call.asString))
 

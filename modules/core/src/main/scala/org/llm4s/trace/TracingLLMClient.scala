@@ -131,7 +131,28 @@ final class TracingLLMClient private (
           span = placed
         )
     }
-    Try(tracing.traceEvent(event)): Unit
+    (event, TraceScope.deferredFor) match {
+      // an agent's model step: held until its run's tracing knows whether the step committed (#2950)
+      case (completion: TraceEvent.CompletionReceived, Some((run, span))) =>
+        val failure = TraceScope.failureParent.getOrElse(span)
+        val full    = completion.withUsage(completion.usage.orElse(result.toOption.flatMap(_.usage)))
+        TraceScope.Pending.hold(
+          run,
+          span.spanId,
+          committed =>
+            Try(
+              tracing.traceEvent(
+                // committed: under the step's chat span, which reports the usage; else under the run, billed here
+                if (committed) full.withUsage(None)
+                else
+                  full.withSpan(
+                    full.span.map(s => TraceSpan(failure.spanFor(s.context.spanId), Some(failure), s.startedAt))
+                  )
+              )
+            ): Unit
+        )
+      case _ => Try(tracing.traceEvent(event)): Unit
+    }
     result
   }
 }

@@ -2305,7 +2305,11 @@ object ToolLoop:
           .map(run => (AgentTraceSpans.modelCall(run, context.position.taskId.value, n), run))
         val result =
           attempt(placed.fold(next()) { (span, run) =>
-            org.llm4s.trace.TraceScope.under(span, run, usageAccountedElsewhere = true)(next())
+            org.llm4s.trace.TraceScope.deferred(
+              span,
+              run,
+              AgentTraceSpans.pendingKey(context.position.threadId, context.position.runId)
+            )(next())
           }) match
             case Right(result) => result
             case Left(thrown) =>
@@ -2394,11 +2398,12 @@ object ToolLoop:
       isError: Boolean,
       context: RunContext,
       outcome: ToolExecutionOutcome,
-      duration: FiniteDuration
+      duration: FiniteDuration,
+      ran: Option[ToolCall] = None
     ): NodeResult =
       // a tool that bounds its errors (the task tools, design 4.44) has every error recorded for it cut to fit
       val stored = ToolErrors.recorded(tools.get(task.call.name), content, isError)
-      announce(task.call, task.idempotencyKey, stored, isError, context, outcome, duration)
+      announce(task.call, task.idempotencyKey, stored, isError, context, outcome, duration, ran)
       NodeResult.Continue(
         Command.empty
           .update(
@@ -2418,10 +2423,12 @@ object ToolLoop:
       isError: Boolean,
       context: RunContext,
       outcome: ToolExecutionOutcome,
-      duration: FiniteDuration
+      duration: FiniteDuration,
+      ran: Option[ToolCall] = None
     ): Unit =
       AgentEvents.ToolCallResult.progress(context, events.ToolCallResult(call.id, content, isError))
-      traceContent(call, key, content, isError, context, duration)
+      // the call as it ran: a reviewer's edit replaced its arguments
+      traceContent(ran.getOrElse(call), key, content, isError, context, duration)
       executed(call, key, context, outcome, duration)
 
     /**
@@ -2996,12 +3003,13 @@ object ToolLoop:
             // a tool that bounds its messages (the task tools, design 4.44) has its final result checked too: a wrapper
             // outside it may have replaced the result it checked
             resultParts(name, success.content).flatMap(parts => ToolErrors.overBound(tool, parts).toLeft(parts)) match
-              case Left(problem) => record(task, problem, isError = true, context, ToolExecutionOutcome.Errored, took)
-              case Right(parts)  =>
+              case Left(problem) =>
+                record(task, problem, isError = true, context, ToolExecutionOutcome.Errored, took, Some(call))
+              case Right(parts) =>
                 // live only, and the text view only: media is not put on the event bus
                 AgentEvents.ToolCallResult
                   .progress(context, events.ToolCallResult(call.id, ContentPart.text(parts), isError = false))
-                traceContent(task.call, task.idempotencyKey, ContentPart.text(parts), isError = false, context, took)
+                traceContent(call, task.idempotencyKey, ContentPart.text(parts), isError = false, context, took)
                 executed(task.call, task.idempotencyKey, context, ToolExecutionOutcome.Succeeded, took)
                 NodeResult.Continue(
                   Command(success.update, Nil)
@@ -3015,7 +3023,7 @@ object ToolLoop:
               )
             )
         case ToolOutcome.Error(message) =>
-          record(task, message, isError = true, context, outcomeOfError(message), took)
+          record(task, message, isError = true, context, outcomeOfError(message), took, Some(call))
         case ToolOutcome.NeedsApproval(reason) =>
           val (asker, source) = chain.raisedBy match
             case None     => (s"Tool '$name'", ApprovalSource.Tool)

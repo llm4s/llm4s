@@ -2,6 +2,8 @@ package org.llm4s.trace
 
 import org.llm4s.annotation.Experimental
 
+import scala.util.Try
+
 /**
  * The span a call on this thread runs under (#2950), so a traced client can place its event in the caller's trace
  * without a change to its signature: an agent runs each model call under the run's `chat` span, and a
@@ -28,7 +30,13 @@ import org.llm4s.annotation.Experimental
 @Experimental
 object TraceScope {
 
-  final private case class Scope(span: TraceContext, onFailure: TraceContext, accounted: Boolean)
+  /** `deferredFor` is the run whose tracing releases a completion made in the scope: an agent's model step. */
+  final private case class Scope(
+    span: TraceContext,
+    onFailure: TraceContext,
+    accounted: Boolean,
+    deferredFor: Option[String] = None
+  )
 
   private val parent = new ThreadLocal[Option[Scope]] {
     override def initialValue(): Option[Scope] = None
@@ -51,12 +59,56 @@ object TraceScope {
    * is placed under; `usageAccountedElsewhere` when another observation reports the calls' usage. The previous scope
    * is restored after.
    */
-  def under[A](span: TraceContext, onFailure: TraceContext, usageAccountedElsewhere: Boolean)(body: => A): A = {
+  def under[A](span: TraceContext, onFailure: TraceContext, usageAccountedElsewhere: Boolean)(body: => A): A =
+    within(Scope(span, onFailure, usageAccountedElsewhere))(body)
+
+  private def within[A](scope: Scope)(body: => A): A = {
     val previous = parent.get()
-    parent.set(Some(Scope(span, onFailure, usageAccountedElsewhere)))
+    parent.set(Some(scope))
     // scalafix:off DisableSyntax.NoKeywordFinally
     try body
     finally parent.set(previous)
     // scalafix:on
+  }
+
+  /**
+   * Runs `body` as an agent's model step does (#2950): a call that completes in it is held, not traced, until the
+   * run's tracing [[Pending.release releases]] it - placed under `span`, without its usage, once the step's
+   * `ModelCallCompleted`, which reports the usage, is committed and `span` with it - or, at the run's end,
+   * [[Pending.releaseAll releases the rest]] under `onFailure` with their usage: a call whose step never committed
+   * is still in the trace, billed once. `run` names the run, the run span's id.
+   */
+  private[llm4s] def deferred[A](span: TraceContext, onFailure: TraceContext, run: String)(body: => A): A =
+    within(Scope(span, onFailure, accounted = true, Some(run)))(body)
+
+  /** The run a completion on this thread is held for, when an agent's model step runs it. */
+  private[trace] def deferredFor: Option[(String, TraceContext)] =
+    parent.get().flatMap(s => s.deferredFor.map(_ -> s.span))
+
+  /** Completions held for their run's tracing, by run and by the span they go under once committed. */
+  private[llm4s] object Pending {
+
+    /** The most held for one run; beyond it a completion is traced at once, as if its step never committed. */
+    val MaxPerRun: Int = 10000
+
+    private val held =
+      new java.util.concurrent.ConcurrentHashMap[String, java.util.concurrent.ConcurrentHashMap[String, Vector[
+        Boolean => Unit
+      ]]]()
+
+    /** Holds `emit` - `true` when its step committed - for `span` of `run`; emits it uncommitted when the run is full. */
+    def hold(run: String, span: String, emit: Boolean => Unit): Unit = {
+      val forRun = held.computeIfAbsent(run, _ => new java.util.concurrent.ConcurrentHashMap())
+      if (forRun.size >= MaxPerRun) emit(false)
+      else forRun.merge(span, Vector(emit), _ ++ _): Unit
+    }
+
+    /** Emits what is held for `span` of `run`, its step committed. */
+    def release(run: String, span: String): Unit =
+      Option(held.get(run)).flatMap(r => Option(r.remove(span))).foreach(_.foreach(emit => Try(emit(true))))
+
+    /** Emits everything still held for `run`, whose steps never committed, and forgets the run. */
+    def releaseAll(run: String): Unit =
+      Option(held.remove(run)).foreach(_.values.forEach(_.foreach(emit => Try(emit(false)))))
   }
 }

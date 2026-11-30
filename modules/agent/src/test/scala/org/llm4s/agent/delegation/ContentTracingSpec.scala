@@ -4,7 +4,14 @@ import org.llm4s.testutil.TestTimeLimit
 
 import org.llm4s.agent.{ AgentTraceSpans, CompletionFixture }
 import org.llm4s.agent.graph.*
-import org.llm4s.agent.graph.middleware.{ AgentMiddleware, MiddlewareId, ModelContext, ModelRequest, ModelResponse }
+import org.llm4s.agent.graph.middleware.{
+  AgentMiddleware,
+  ApprovalMiddleware,
+  MiddlewareId,
+  ModelContext,
+  ModelRequest,
+  ModelResponse
+}
 import org.llm4s.agent.graph.tool.{ AgentTool, ToolContent, ToolOutcome, ToolSet }
 import org.llm4s.trace.{ TraceEvent, TraceScope, Tracing, TracingLLMClient }
 import org.llm4s.types.Result
@@ -127,6 +134,94 @@ class ContentTracingSpec
     tracing.events.flatMap(_.span).flatMap(_.parent).foreach(parent => emitted should contain(parent))
   }
 
+  /** Every placed event's parent is an emitted span, or a run's own parent. */
+  private def noOrphans(tracing: Recording) = {
+    val emitted = tracing.events.flatMap(_.span).map(_.context).toSet
+    tracing.events
+      .flatMap(_.span)
+      .filterNot(s =>
+        tracing.events.exists {
+          case e: TraceEvent.AgentRunEnded => e.span.contains(s)
+          case _                           => false
+        }
+      )
+      .flatMap(_.parent)
+      .foreach(parent => emitted should contain(parent))
+  }
+
+  /** Each provider call's usage once: on its committed chat span, or else on its content, never both. */
+  private def billedOnce(tracing: Recording, providerCalls: Int) = {
+    val chats   = custom(tracing, "agent.model_call_completed").map(_.span.value.context).toSet
+    val content = tracing.events.collect { case e: TraceEvent.CompletionReceived => e }
+    content should have size providerCalls.toLong
+    content.foreach { c =>
+      val underChat = c.span.flatMap(_.parent).exists(chats.contains)
+      if (underChat) c.usage shouldBe None else c.usage shouldBe defined
+    }
+    chats.size + content.count(_.usage.isDefined) shouldBe providerCalls
+  }
+
+  it should "bill a completed call whose step a wrapper then failed, under the run, with no orphan" in {
+    val tracing = new Recording(capture = true)
+    val failing = new AgentMiddleware {
+      val id: MiddlewareId = MiddlewareId("fails-after")
+      override def wrapModelCall(request: ModelRequest, context: ModelContext)(
+        next: ModelRequest => Result[ModelResponse]
+      ): Result[ModelResponse] = next(request).flatMap(_ => Left(org.llm4s.error.SimpleError("wrapper refused")))
+    }
+    val result = lead(TracingLLMClient(model, tracing))
+      .withTracing(tracing)
+      .withMiddleware(failing)
+      .build()
+      .value
+      .run(ThreadId("t1"), "secret query")
+    result.isLeft shouldBe true
+    custom(tracing, "agent.model_call_completed") shouldBe empty
+    val run     = tracing.events.collect { case e: TraceEvent.AgentRunEnded => e }.loneElement.span.value
+    val content = tracing.events.collect { case e: TraceEvent.CompletionReceived => e }.loneElement
+    content.span.value.parent shouldBe Some(run.context)
+    billedOnce(tracing, providerCalls = 1)
+    noOrphans(tracing)
+  }
+
+  it should "bill a call whose answer the loop refused, and its retry by recover, each once" in {
+    val tracing = new Recording(capture = true)
+    val calls   = new java.util.concurrent.atomic.AtomicInteger(0)
+    val client = RoutingClient { case Lead(_) =>
+      // a blank answer is refused before it is stored, failing the step; recover asks again
+      if calls.incrementAndGet() == 1 then Right(CompletionFixture.simple(" "))
+      else Right(CompletionFixture.simple("secret answer"))
+    }
+    val agent = lead(TracingLLMClient(client, tracing)).withTracing(tracing).build().value
+    agent.run(ThreadId("t1"), "secret query").isLeft shouldBe true
+    agent.recover(ThreadId("t1")).value.answer shouldBe Some("secret answer")
+    billedOnce(tracing, providerCalls = 2)
+    noOrphans(tracing)
+  }
+
+  it should "trace an edited call's content with the arguments it ran with" in {
+    val tracing = new Recording(capture = true)
+    val client = RoutingClient {
+      case Lead(messages) if toolResults(messages).isEmpty =>
+        Right(calling(call("c1", "probe", ujson.Obj("text" -> "proposed"))))
+      case Lead(_) => Right(CompletionFixture.simple("done"))
+    }
+    val agent = lead(client)
+      .withTracing(tracing)
+      .withToolSet(ToolSet.of(probe).value)
+      .withMiddleware(new ApprovalMiddleware(_ => Some("reviewed")))
+      .build()
+      .value
+    val parked = agent.run(ThreadId("t1"), "go").value
+    val id = parked.status match
+      case org.llm4s.agent.AgentStatus.Suspended(s) => s.approvals.head._1
+      case other                                    => fail(s"expected a suspension, got $other")
+    agent.resume(ThreadId("t1"), Map(parked.edit(id, ujson.Obj("text" -> "edited")))).value
+    val tool = tracing.events.collect { case e: TraceEvent.ToolExecuted => e }.loneElement
+    tool.input should include("edited")
+    (tool.input should not).include("proposed")
+  }
+
   "an agent run that does not capture content" should "trace no tool content" in {
     val tracing = runWith(new Recording(capture = false))
     tracing.events.collect { case e: TraceEvent.ToolExecuted => e } shouldBe empty
@@ -148,6 +243,23 @@ class ContentTracingSpec
     // the fixture's answer reports usage, which an untraced agent leaves on the traced client's event
     completions.find(_.content == "secret answer").flatMap(_.usage) shouldBe defined
     tracing.events.collect { case e: TraceEvent.ToolExecuted => e } shouldBe empty
+  }
+
+  "ToolContext.traceContext" should "be the call's execute_tool span, for a tool's own traced work" in {
+    val tracing = new Recording(capture = true)
+    val seen    = new java.util.concurrent.atomic.AtomicReference[Option[org.llm4s.trace.TraceContext]](None)
+    val probing = AgentTool(SpecText.spec("probe")) { (_, context) =>
+      seen.set(context.traceContext)
+      ToolOutcome.success(ToolContent.Json(ujson.Str("ok")))
+    }
+    lead(model)
+      .withTracing(tracing)
+      .withToolSet(ToolSet.of(probing).value)
+      .build()
+      .value
+      .run(ThreadId("t1"), "go")
+      .value
+    seen.get shouldBe Some(custom(tracing, "agent.tool_executed").loneElement.span.value.context)
   }
 
   "TraceScope" should "be set only for the model call, and restored after" in {
