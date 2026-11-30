@@ -27,7 +27,12 @@ runs:
   steps:
     - if: inputs.mode == 'restore'
       shell: bash
-      run: echo "LLM4S_SBT_CACHE=$RUNNER_TEMP/sbt-disk-cache" >> "$GITHUB_ENV"
+      # One kind of separator: on Windows RUNNER_TEMP is `D:\a\_temp`, so the path is written in the mixed form
+      # (`D:/a/_temp/sbt-disk-cache`) the JVM and actions/cache both read.
+      run: |
+        dir="$RUNNER_TEMP/sbt-disk-cache"
+        if command -v cygpath > /dev/null; then dir="$(cygpath -m "$dir")"; fi
+        echo "LLM4S_SBT_CACHE=$dir" >> "$GITHUB_ENV"
 
     - if: inputs.mode == 'restore' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

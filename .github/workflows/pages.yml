@@ -136,6 +136,16 @@ jobs:
         with:
           disk-cache: false  # the docs build runs on an empty disk cache: it reads Scaladoc's warnings (#3191)
 
+      # sbt 2's launcher runs its native client, which joins separate command arguments into one command line; on
+      # Linux and macOS, `--server` in the machine sbtopts runs `sbt a b c` one command after another, as sbt 1 did
+      # (#3191). Not .sbtopts: the Windows launcher passes that file's lines to the JVM, and its steps pass one command.
+      - name: Run sbt in server mode
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          dir="${XDG_CONFIG_HOME:-$HOME/.config}/sbt"
+          mkdir -p "$dir" && echo --server >> "$dir/sbtopts"
+
       - name: Setup Pages
         id: pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0

@@ -34,8 +34,9 @@ Pull requests are checked for DCO sign-off automatically in CI. The [Legal and I
 ### Building on sbt 2
 
 The build moved to sbt 2 in #3191. What a contributor notices:
-- `.sbtopts` runs sbt in `--server` mode, so `sbt a b c` runs the commands one after another as it did on sbt 1 (sbt 2's
-  native client would join them into one command line). `sbt --client` still starts a background server.
+- sbt 2's launcher runs its native client, which joins separate arguments into one command line: `sbt a b c` fails
+  with "Expected whitespace". Run `sbt "a; b; c"`, or `sbt --server a b c` (one JVM, as sbt 1 ran them). CI adds
+  `--server` to the machine sbtopts on Linux and macOS (`.github/actions/setup-build`).
 - Outputs are under the root's `target/out/jvm/scala-<version>/<name>/`, not each module's `target/`: classes, test
   reports and scoverage reports alike.
 - `sbt test` re-runs only the suites whose code changed; `sbt testFull` runs them all, as CI does (`project/CiTests.scala`).

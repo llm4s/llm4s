@@ -3,6 +3,3 @@
 -J-XX:+UseG1GC
 # Compiling the build definition recurses once per level of a nested expression; CI's default thread stack overflowed it.
 -J-Xss4m
-# sbt 2 runs the native client by default, which joins its arguments into one command line; CI passes several
-# commands as separate arguments, as sbt 1 ran them (#3191).
---server
