@@ -8,8 +8,7 @@ permalink: /contribute/merge-queue
 redirect_from:
   - /reference/merge-queue
   - /reference/merge-queue.html
-cites_closed_issues: [1638]
-cites_open_issues: [3183]
+cites_closed_issues: [1638, 3183]
 cites_issues: [3185, 3186, 3190]
 ---
 

@@ -6,7 +6,7 @@ search_title: "LLM4S data protection: what data leaves your process"
 parent: Operations
 nav_order: 703
 grand_parent: User Guide
-cites_open_issues: [1965]
+cites_closed_issues: [1965]
 ---
 
 # Data Protection
