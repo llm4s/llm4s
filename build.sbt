@@ -223,6 +223,19 @@ lazy val commonSettings = Seq(
   // The Java sources (core's annotations, java-api's value types and enums) at the same JDK 21 bytecode level as the
   // Scala ones (`Common.javaRelease`, #1493), whichever JDK runs the build.
   javacOptions ++= Seq("--release", javaRelease),
+  // sbt 2 runs a forked test JVM as a worker (#3191): its `java.class.path` is the worker's own three jars, and the test
+  // classpath is a class loader's. A test that starts another JVM on the test classpath (a cross-process or stdio
+  // spec) reads it from this file, named by `llm4s.test.classpathFile`; a file, not a property holding the classpath,
+  // so the forked JVM's command line stays under Windows' limit. Uncached: the file must exist on every runner.
+  Test / javaOptions += Def.uncached {
+    val conv = fileConverter.value
+    val file = crossTarget.value / "test-classpath.txt"
+    IO.write(
+      file,
+      (Test / fullClasspath).value.map(a => conv.toPath(a.data).toAbsolutePath.toString).mkString(java.io.File.pathSeparator)
+    )
+    s"-Dllm4s.test.classpathFile=${file.getAbsolutePath}"
+  },
   // No `-Wconf` for `doc`: Scala 3's Scaladoc skips `-Wconf` and `-Werror` ("Skipping unused scalacOptions"), so
   // they can neither silence nor fail a Scaladoc warning. CI's ScalaDoc job fails on a warning in an llm4s source
   // with scripts/check-scaladoc-warnings.sh instead (#1967).

@@ -110,7 +110,8 @@ object CiGraph {
           s"options ${task(ref / Test / testOptions).map(option).mkString(" ")}",
           s"test options ${task(ref / Test / test / testOptions).map(option).mkString(" ")}",
           s"fork ${opt(ref / Test / fork)} ${opt(ref / Test / parallelExecution)} ${opt(ref / Test / testForkedParallel)}",
-          s"jvm ${unversioned(task(ref / Test / javaOptions))}",
+          // not the machine's path of the test classpath file (`llm4s.test.classpathFile`, #3191)
+          s"jvm ${unversioned(task(ref / Test / javaOptions).filterNot(_.startsWith("-Dllm4s.test.classpathFile=")))}",
           // not the `*_API_KEY` entries core forwards from an untracked .env: a developer's own credentials
           s"env ${unversioned(task(ref / Test / envVars).toSeq.filterNot(_._1.endsWith("_API_KEY")).sorted.map {
               case (k, v) => s"$k=$v"
