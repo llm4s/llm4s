@@ -1,0 +1,56 @@
+name: Set up the JDK, the sbt dependency cache and sbt
+description: >-
+  setup-java (Temurin), the sbt dependency cache (./.github/actions/restore-sbt-deps) and setup-sbt, each download tried
+  a second time when the first fails.
+
+# Why (#3225): with the merge queue on, a transient failure in any job removes the pull request from the queue and costs
+# a full re-run. sbt's first command already runs under scripts/retry-on-transient-network.sh; the actions before it
+# download too (setup-java a JDK when the runner's tool cache lacks the version, setup-sbt the sbt launcher from GitHub
+# releases), and a single 5xx there failed the job. Each such action runs once with `continue-on-error`, then again only
+# when that attempt failed, after a short pause; the second attempt's failure fails the job. The cache restore needs no
+# retry: actions/cache/restore never fails a job on a download error, it reports a miss and sbt downloads what it lacks.
+
+inputs:
+  java-version:
+    description: The JDK feature version for setup-java
+    default: '21'
+
+runs:
+  using: composite
+  steps:
+    - id: java
+      continue-on-error: true
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: 'temurin'
+        java-version: ${{ inputs.java-version }}
+        problem-matcher: true
+
+    - if: ${{ steps.java.outcome == 'failure' }}
+      shell: bash
+      run: echo "::warning title=Transient network failure::setup-java failed; retrying in 20s" && sleep 20
+
+    - if: ${{ steps.java.outcome == 'failure' }}
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: 'temurin'
+        java-version: ${{ inputs.java-version }}
+        problem-matcher: true
+
+    - name: Restore the sbt dependency cache
+      uses: ./.github/actions/restore-sbt-deps
+
+    - id: sbt
+      continue-on-error: true
+      uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+      with:
+        disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+
+    - if: ${{ steps.sbt.outcome == 'failure' }}
+      shell: bash
+      run: echo "::warning title=Transient network failure::setup-sbt failed; retrying in 20s" && sleep 20
+
+    - if: ${{ steps.sbt.outcome == 'failure' }}
+      uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+      with:
+        disk-cache: false

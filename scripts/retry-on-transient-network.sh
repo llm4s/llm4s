@@ -17,8 +17,10 @@
 # Environment:
 #   RETRY_MAX              retries after the first attempt (default 2, so at most 3 attempts)
 #   RETRY_BACKOFF_SECONDS  wait before retry N is N times this (default 15: 15 s, then 30 s)
-#   RATE_LIMIT_BACKOFF_SECONDS  the same when the failure was a rate limit or a server error (default 60: 60 s, then
-#                          120 s); never less than RETRY_BACKOFF_SECONDS
+#   RATE_LIMIT_BACKOFF_SECONDS  the same when the failure was a rate limit or a server error (default 60: 60 s, 120 s,
+#                          then 180 s); never less than RETRY_BACKOFF_SECONDS
+#   RATE_LIMIT_RETRY_MAX   retries after the first attempt when the failure was a rate limit or a server error (default 4,
+#                          so at most 5 attempts); never fewer than RETRY_MAX
 #
 # What counts as transient: a line that starts with `[error]` (after stripping terminal codes) and contains one
 # of the markers in TRANSIENT_PATTERN below - sbt and coursier print their resolution failures that way.
@@ -37,6 +39,13 @@
 # inside the same burst; 60 s + 120 s puts the last attempt three minutes after the first failure, and costs a passing
 # job nothing. The cache saved by .github/workflows/dependency-cache.yml is the fix; this is the safety net.
 #
+# It was not enough on 2026-11-27 (#3225): a merge-queue build started while dependency-cache.yml was still saving the
+# cache for a commit that added software.amazon.awssdk:sso 2.46.14, so it restored the old cache and downloaded the new
+# artifacts, and Maven Central's 429s outlasted 60 s + 120 s in all three steps of the Spring job. Every merge that adds
+# a dependency opens that window, so a rate limit gets more and longer waits than a blip: up to 4 retries, waiting 60 s,
+# 120 s, 180 s and 180 s (each rate-limit wait is capped at 180 s, an ordinary one at 120 s), about nine minutes from
+# the first failure to the last attempt. A blip keeps RETRY_MAX.
+#
 # The exit status is the last attempt's own: a retry that still fails fails the step. A retry re-runs the whole
 # command, though, and CI wraps whole test runs (`test`, `coverage`, `testIntegration`, `testSmoke`). So a run whose
 # first attempt failed a flaky test AND printed a transient marker on an `[error]` line can pass on the retry, and the
@@ -50,15 +59,21 @@ if [ $# -eq 0 ]; then
 fi
 
 MAX_RETRIES="${RETRY_MAX:-2}"
+RATE_LIMIT_MAX_RETRIES="${RATE_LIMIT_RETRY_MAX:-4}"
 BACKOFF="${RETRY_BACKOFF_SECONDS:-15}"
 RATE_LIMIT_BACKOFF="${RATE_LIMIT_BACKOFF_SECONDS:-60}"
 case "$MAX_RETRIES" in ''|*[!0-9]*) echo "RETRY_MAX must be a non-negative integer, got '$MAX_RETRIES'" >&2; exit 2;; esac
+case "$RATE_LIMIT_MAX_RETRIES" in ''|*[!0-9]*) echo "RATE_LIMIT_RETRY_MAX must be a non-negative integer, got '$RATE_LIMIT_MAX_RETRIES'" >&2; exit 2;; esac
 case "$BACKOFF" in ''|*[!0-9]*) echo "RETRY_BACKOFF_SECONDS must be a non-negative integer, got '$BACKOFF'" >&2; exit 2;; esac
 case "$RATE_LIMIT_BACKOFF" in ''|*[!0-9]*) echo "RATE_LIMIT_BACKOFF_SECONDS must be a non-negative integer, got '$RATE_LIMIT_BACKOFF'" >&2; exit 2;; esac
-# A runaway value must not hold CI for long: at most 5 retries, at most 120 s per wait.
+# A runaway value must not hold CI for long: at most 5 retries, at most 120 s per wait (180 s for a rate limit).
+MAX_WAIT=120
+RATE_LIMIT_MAX_WAIT=180
 [ "$MAX_RETRIES" -gt 5 ] && MAX_RETRIES=5
-[ "$BACKOFF" -gt 120 ] && BACKOFF=120
-[ "$RATE_LIMIT_BACKOFF" -gt 120 ] && RATE_LIMIT_BACKOFF=120
+[ "$RATE_LIMIT_MAX_RETRIES" -gt 5 ] && RATE_LIMIT_MAX_RETRIES=5
+[ "$RATE_LIMIT_MAX_RETRIES" -lt "$MAX_RETRIES" ] && RATE_LIMIT_MAX_RETRIES="$MAX_RETRIES"
+[ "$BACKOFF" -gt "$MAX_WAIT" ] && BACKOFF="$MAX_WAIT"
+[ "$RATE_LIMIT_BACKOFF" -gt "$RATE_LIMIT_MAX_WAIT" ] && RATE_LIMIT_BACKOFF="$RATE_LIMIT_MAX_WAIT"
 [ "$RATE_LIMIT_BACKOFF" -lt "$BACKOFF" ] && RATE_LIMIT_BACKOFF="$BACKOFF"
 
 # What sbt, coursier and the JVM print when the network (not the build) failed. Kept narrow on purpose:
@@ -91,12 +106,12 @@ while :; do
     exit 0
   fi
 
-  if [ "$attempt" -le "$MAX_RETRIES" ] && is_transient; then
-    base="$BACKOFF"
-    is_rate_limited && base="$RATE_LIMIT_BACKOFF"
+  retries="$MAX_RETRIES"; base="$BACKOFF"; cap="$MAX_WAIT"
+  if is_rate_limited; then retries="$RATE_LIMIT_MAX_RETRIES"; base="$RATE_LIMIT_BACKOFF"; cap="$RATE_LIMIT_MAX_WAIT"; fi
+  if [ "$attempt" -le "$retries" ] && is_transient; then
     wait_seconds=$((base * attempt))
-    [ "$wait_seconds" -gt 120 ] && wait_seconds=120   # the per-wait cap holds for the computed wait, not only the base
-    echo "::warning title=Transient network failure::attempt $attempt of $((MAX_RETRIES + 1)) failed on a download error; retrying in ${wait_seconds}s: $*" >&2
+    [ "$wait_seconds" -gt "$cap" ] && wait_seconds="$cap"   # the per-wait cap holds for the computed wait, not only the base
+    echo "::warning title=Transient network failure::attempt $attempt of $((retries + 1)) failed on a download error; retrying in ${wait_seconds}s: $*" >&2
     echo "retry-on-transient-network: attempt $attempt failed with a transient download error (exit $rc); retrying in ${wait_seconds}s" >&2
     sleep "$wait_seconds"
     attempt=$((attempt + 1))

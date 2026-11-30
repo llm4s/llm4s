@@ -198,18 +198,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-      
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
       - name: Restore the compiled output
@@ -625,18 +616,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       - name: Generate ScalaDoc
         # `docs/doc` builds the single aggregate API tree that the docs site publishes (see the `docs` project in
@@ -726,18 +708,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
       - name: Restore the compiled output
@@ -1527,21 +1500,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
         if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
-        if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
+        uses: ./.github/actions/setup-build
 
       - name: Download the legs' coverage data
         if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
@@ -1600,18 +1562,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
         with:
-          distribution: 'temurin'
           java-version: ${{ matrix.java }}
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
 
       # The MCP Python SDK, pinned, for samples' PythonToolBridgeExampleSpec (#2333): it starts sentiment_tool.py with
       # the `python3` first on the PATH, so the venv goes there. Without it the spec is cancelled, not run.
@@ -1689,18 +1644,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
       - name: Restore the compiled output
@@ -1762,18 +1708,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
       - name: Restore the compiled output
@@ -1923,18 +1860,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
       - name: Restore the compiled output
@@ -1948,6 +1876,7 @@ jobs:
       # rather than as a service container because it needs the checked-out config file. Same image as the overlay.
       - name: Start LiteLLM gateway
         run: |
+          scripts/docker-pull-with-retry.sh ghcr.io/berriai/litellm:main-v1.83.14-stable
           docker run -d --name litellm --add-host=host.docker.internal:host-gateway -p 4000:4000 \
             -e LITELLM_MASTER_KEY=sk-it-master-0001 -e UPSTREAM_API_KEY=sk-it-upstream-0001 \
             -e LITELLM_LOCAL_MODEL_COST_MAP=True \
@@ -2162,18 +2091,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
       - name: Restore the compiled output
@@ -2208,8 +2128,11 @@ jobs:
           PGP_PASSPHRASE=ci-dry-run sbt 'set ThisBuild / version := "0.1.0"' 'set ThisBuild / isSnapshot := false' \
             publishSigned sonaBundle 2>&1 | tee bundle.log | grep -E '\[error\]|Maven Central bundle'
 
+      # setup-gradle downloads the Gradle distribution; a transient failure is tried once more after a pause (#3225).
       - name: Setup Gradle
+        id: gradle
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        continue-on-error: true
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: '8.11.1'
@@ -2217,6 +2140,26 @@ jobs:
           # proprietary, under the Gradle Terms of Use. 'basic' is MIT-licensed, keeping
           # llm4s CI fully open source.
           cache-provider: basic
+
+      - name: Setup Gradle (second attempt)
+        if: ${{ !cancelled() && steps.gradle.outcome == 'failure' }}
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: '8.11.1'
+          cache-provider: basic
+
+      # Gradle and Maven resolve the consumers' dependencies themselves, outside sbt's retried step. Both already retry a
+      # failed download (Gradle 3 tries, Maven's resolver 3 retries, honouring 429 and 503); this gives them 5 and a
+      # longer first backoff, so one 5xx or a short 429 burst on Maven Central does not fail the job (#3225).
+      - name: Give Gradle and Maven more download retries
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        run: |
+          mkdir -p ~/.gradle
+          {
+            echo 'systemProp.org.gradle.internal.repository.max.tentatives=5'
+            echo 'systemProp.org.gradle.internal.repository.initial.backoff=2000'
+          } >> ~/.gradle/gradle.properties
+          echo 'MAVEN_ARGS=-Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000' >> "$GITHUB_ENV"
 
       - name: Build and test Kotlin API with coverage check
         id: kotlin
@@ -2334,8 +2277,20 @@ jobs:
 
       # Last of the builds: scala-cli-setup installs a JVM of its own and points JAVA_HOME at it, so the Maven and Gradle
       # builds above would compile against that JVM ("release version 21 not supported") if they came after it.
-      - uses: VirtusLab/scala-cli-setup@9d61091a7d9d19f69faa59b31cdbc6ef2537eccc # v1.19.0
+      # It downloads coursier, a JVM index and Scala CLI; on 2026-11-27 a 504 on the JVM index failed a merge-queue run
+      # (#3225), so a failed attempt is tried once more after a pause.
+      - id: scala-cli
+        uses: VirtusLab/scala-cli-setup@9d61091a7d9d19f69faa59b31cdbc6ef2537eccc # v1.19.0
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        continue-on-error: true
+
+      - name: Wait before the second scala-cli-setup attempt
+        if: ${{ !cancelled() && steps.scala-cli.outcome == 'failure' }}
+        run: sleep 30
+
+      - name: Set up Scala CLI (second attempt)
+        uses: VirtusLab/scala-cli-setup@9d61091a7d9d19f69faa59b31cdbc6ef2537eccc # v1.19.0
+        if: ${{ !cancelled() && steps.scala-cli.outcome == 'failure' }}
 
       # examples/repl's Scala CLI script and Metals worksheet, run with `scala-cli run` against the llm4s-repl just
       # published and Session.offline, so with no API key (#2342).
@@ -2383,18 +2338,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
       - name: Restore the compiled output
@@ -2444,18 +2390,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
       - name: Restore the compiled output
@@ -2643,18 +2580,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       - name: Wait for the Ollama server
         run: |
@@ -2715,18 +2643,9 @@ jobs:
           # is told to expect.
           fetch-depth: 0
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       - name: Build the workspace-runner image
         run: scripts/retry-on-transient-network.sh sbt workspaceRunner/Docker/publishLocal
@@ -2770,18 +2689,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       # The official MCP reference server (#1006). Started in a step rather than as a service
       # container because a service cannot be given a command, and the server picks its
@@ -2793,6 +2703,7 @@ jobs:
       # down, this step fails the job - which is why the job is not run on PRs.
       - name: Start the MCP reference server
         run: |
+          scripts/docker-pull-with-retry.sh node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402
           docker run -d --name mcp-everything -p 3001:3001 \
             -v "$GITHUB_WORKSPACE/modules/it/mcp-reference-server:/src:ro" \
             node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 \
@@ -2834,18 +2745,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       # VertexAISmokeSpec authenticates with Application Default Credentials: a service-account
       # JSON key, held as the VERTEX_CREDENTIALS_JSON secret, written to a file for

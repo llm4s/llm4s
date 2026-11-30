@@ -68,7 +68,9 @@ if [ -z "$CS" ]; then
     Darwin-x86_64) asset="cs-x86_64-apple-darwin.gz" ;;
     *) note "FAIL  cs: not on the PATH, and no download for $(uname -s)-$(uname -m)"; exit 1 ;;
   esac
-  curl -fsSL "https://github.com/coursier/coursier/releases/download/$CS_VERSION/$asset" | gzip -d >"$WORK/cs"
+  # To a file, not a pipe, so curl's --retry (a 5xx, a 429, a timeout; #3225) restarts the download cleanly.
+  curl -fsSL --retry 3 --retry-delay 10 -o "$WORK/cs.gz" "https://github.com/coursier/coursier/releases/download/$CS_VERSION/$asset"
+  gzip -d <"$WORK/cs.gz" >"$WORK/cs"
   chmod +x "$WORK/cs"
   CS="$WORK/cs"
 fi
