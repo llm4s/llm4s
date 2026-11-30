@@ -222,7 +222,8 @@ Build the agent's registry with `BuiltinTools.registry(tools)` rather than `Tool
 built-in tool declares its `ToolHints`: the core utilities, the read-only file tools, the search tools and an
 `http_request` limited to `GET`, `HEAD` and `OPTIONS` are read-only, so `ApprovalMiddleware.unlessReadOnly` asks
 only for `write_file`, `shell_command` and an `http_request` that may write. A tool of your own with the same name
-keeps `ToolHints.default`.
+keeps `ToolHints.default`. For MCP tool annotations and when the registry trusts them, see [MCP tool hints and
+approval](mcp#tool-hints-and-approval).
 
 ### Files: `FileConfig` and `WriteConfig`
 
