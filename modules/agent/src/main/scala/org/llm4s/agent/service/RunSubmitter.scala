@@ -47,6 +47,7 @@ final class RunSubmitter(
    * the tenant's queue already holds for the same submission, that entry's ticket. See [[RunQueue.submit]]. A thread
    * whose latest checkpoint is another tenant's is refused first, `GraphError.TenantMismatch` (#3085).
    * `traceContext` is the submitter's trace position, which every attempt continues ([[Submission.traceContext]]).
+   * `priority` orders the entry among other threads' heads, higher first ([[Submission.priority]], #3370).
    */
   def submit(
     threadId: ThreadId,
@@ -55,7 +56,8 @@ final class RunSubmitter(
     tenantId: Option[TenantId] = None,
     policy: BusyThreadPolicy = BusyThreadPolicy.Reject,
     submissionKey: Option[SubmissionKey] = None,
-    traceContext: Option[TraceContext] = None
+    traceContext: Option[TraceContext] = None,
+    priority: Int = Submission.DefaultPriority
   ): Result[Ticket] =
     // the worker's own thread ids are never queued (#3239): a run on one would hold the retention sweep's claim
     if ThreadId.isReserved(threadId) then Left(ThreadId.reservedError(threadId))
@@ -73,7 +75,8 @@ final class RunSubmitter(
           settings.maxAttempts,
           traceContext,
           settings.maxOpenPerThread,
-          settings.maxInputBytes
+          settings.maxInputBytes,
+          priority
         )
         .flatMap(submission => ownedBy(threadId, tenantId).flatMap(_ => queue.submit(submission)))
         .map { ticket =>

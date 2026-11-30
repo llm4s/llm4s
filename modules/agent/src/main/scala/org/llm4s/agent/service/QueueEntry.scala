@@ -242,6 +242,8 @@ object EntryOutcome:
  *   entry once they reach its `maxCrashes`; `0` in a store that does not count them
  * @param retryAt when a failed attempt was given back for a retry (#3257), the time by the store's clock before which
  *   no take hands the entry out; `None` once it may be taken
+ * @param priority the submission's priority ([[Submission.priority]], #3370): a take hands out a higher-priority head
+ *   before a lower one; `0` for an entry submitted with none, or stored before the queue kept priorities
  */
 @Experimental
 final case class QueueEntry private (
@@ -265,7 +267,8 @@ final case class QueueEntry private (
   position: Option[Int],
   stopRequest: Option[StopRequest],
   crashes: Int = 0,
-  retryAt: Option[Instant] = None
+  retryAt: Option[Instant] = None,
+  priority: Int = Submission.DefaultPriority
 ):
   /** Whether the entry is still to run or running: it has no outcome. */
   def isOpen: Boolean = outcome.isEmpty
@@ -273,6 +276,12 @@ final case class QueueEntry private (
   /** The entry with a store's crash count and retry time ([[crashes]], [[retryAt]]). */
   private[llm4s] def withAccounting(crashes: Int, retryAt: Option[Instant]): QueueEntry =
     copy(crashes = crashes, retryAt = retryAt)
+
+  /** The entry with the priority its store keeps ([[priority]]). */
+  private[llm4s] def withPriority(priority: Int): QueueEntry = copy(priority = priority)
+
+  /** The entry with `input` in place of its own: a wrapping queue's view of what it stored. */
+  private[llm4s] def withInput(input: QueuedInput): QueueEntry = copy(input = input)
 
   /**
    * The `RunConfig` an attempt at the entry runs with (Stage 5 rule 4, design 4.58): as run `runId` - the attempt's,
@@ -519,7 +528,9 @@ enum AttemptStart:
  * run (W2: its agent's graph version cannot restore the thread), so they do not hide the heads behind them. A skipped
  * head still holds its own thread back (rule 5); only other threads' heads are taken past it. `skip` is bounded by
  * [[TakeRequest.MaxSkip]]; `after`, if set, passes over every head whose id is not greater than it, so a worker passing
- * over more heads than `skip` holds goes on past them a batch at a time (#3096).
+ * over more heads than `skip` holds goes on past them a batch at a time (#3096). A take with `after` set hands out the
+ * heads in id order alone, as such paging needs; without it, by priority and tenants in turn first ([[RunQueue.take]],
+ * #3370).
  */
 @Experimental
 final case class TakeRequest private (

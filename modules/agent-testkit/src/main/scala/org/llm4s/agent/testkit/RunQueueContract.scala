@@ -43,7 +43,8 @@ import scala.jdk.CollectionConverters.*
  * them, and a thread deleted since submission closing its entry `Cancelled(ThreadDeleted)`; closes, their outcomes read
  * back, `awaitClosed` and reclamation by ticket lifetime; rule 4's evidence - `Checkpointer.prune` keeping the newest
  * checkpoint of an open entry's runs; one lease of many takes raced at once from as many queues over the storage; and,
- * for metrics (design 4.59), a take's `expiredLease` mark and each agent's `depth`.
+ * for metrics (design 4.59), a take's `expiredLease` mark and each agent's `depth`; and the take order between threads
+ * (#3370) - priority first, then an agent's tenants in turn, then id, a thread's own order kept, and `after` by id alone.
  *
  * Lease expiry and close times are judged by the store's clock. By default the store must use the `clock` it is given,
  * and the suite moves a [[ManualClock]]; a store that judges time by a database server's clock overrides
@@ -111,10 +112,12 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
       tenant: Option[TenantId] = None,
       key: Option[String] = None,
       maxAttempts: Int = 3,
-      by: AgentId = agent
+      by: AgentId = agent,
+      priority: Int = 0
     ): Result[Ticket] =
       queue.submit(
         Submission(on, by, input, tenant, policy, key.map(SubmissionKey.of(_).toOption.get), maxAttempts)
+          .withPriority(priority)
       )
 
     def take(holder: String = "worker-1", agents: Set[AgentId] = Set(agent)): Option[LeasedEntry] =
@@ -1463,6 +1466,112 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
     val second = c.submit(on = c.newThread()).value.entryId
     c.queue.take(TakeRequest("w", Set(c.agent), ttl, after = Some(first))).value.value.entry.id shouldBe second
     c.queue.take(TakeRequest("w", Set(c.agent), ttl, after = Some(second))).value shouldBe None
+    c.take().value.entry.id shouldBe first
+  }
+
+  // ---- take order (#3370) ----
+
+  it should "read each entry's priority back, 0 when none was named, across a reopen, and re-drive it (#3370)" in {
+    val c      = Case()
+    val high   = c.submit(priority = 7).value.entryId
+    val plain  = c.submit(on = c.newThread()).value.entryId
+    val lowest = c.submit(on = c.newThread(), priority = Int.MinValue).value.entryId
+    c.entry(high).priority shouldBe 7
+    c.entry(plain).priority shouldBe 0
+    c.entry(lowest).priority shouldBe Int.MinValue
+    c.reopened()
+    c.entry(high).priority shouldBe 7
+    val leased = c.take().value
+    leased.entry.id shouldBe high
+    leased.entry.priority shouldBe 7
+    c.queue.recordAttempt(leased.lease, RunId(s"prio-${unique()}")).value shouldBe a[AttemptStart.Recorded]
+    c.queue.close(leased.lease, EntryOutcome.Failed(FailureReason.AttemptsExhausted(1))).value
+    c.entry(c.queue.requeue(None, high).value.entryId).priority shouldBe 7
+  }
+
+  it should "take the highest-priority head first, then by id within a priority (#3370)" in {
+    val c      = Case()
+    val plain  = c.submit(on = c.newThread()).value.entryId
+    val high   = c.submit(on = c.newThread(), priority = 5).value.entryId
+    val high2  = c.submit(on = c.newThread(), priority = 5).value.entryId
+    val low    = c.submit(on = c.newThread(), priority = -1).value.entryId
+    val middle = c.submit(on = c.newThread(), priority = 2).value.entryId
+    Vector.fill(5)(c.take().value.entry.id) shouldBe Vector(high, high2, middle, plain, low)
+    c.take() shouldBe None
+  }
+
+  it should "keep a thread's order whatever its entries' priorities: a higher one waits behind its head (#3370)" in {
+    val c      = Case()
+    val head   = c.submit().value.entryId
+    val behind = c.submit(priority = 9).value.entryId
+    val other  = c.submit(on = c.newThread(), priority = 1).value.entryId
+    c.ids() shouldBe Vector(head, behind)
+    // the thread's head competes with its own priority, 0, so the other thread's goes first
+    c.take().value.entry.id shouldBe other
+    val leased = c.take().value
+    leased.entry.id shouldBe head
+    c.take() shouldBe None
+    c.queue.close(leased.lease, EntryOutcome.Done(None, None)).value
+    c.take().value.entry.id shouldBe behind
+  }
+
+  it should "take tenants' heads in turn, so one tenant's burst never holds another's back (#3370)" in {
+    val c      = Case()
+    val burst  = TenantId(s"burst-${unique()}")
+    val quiet  = TenantId(s"quiet-${unique()}")
+    val bursts = Vector.fill(4)(c.submit(on = c.newThread(), tenant = Some(burst)).value.entryId)
+    val quiets = Vector.fill(2)(c.submit(on = c.newThread(), tenant = Some(quiet)).value.entryId)
+    // no tenant is a tenant of its own
+    val untenanted = c.submit(on = c.newThread()).value.entryId
+    Vector.fill(7)(c.take().value.entry.id) shouldBe
+      Vector(bursts(0), quiets(0), untenanted, bursts(1), quiets(1), bursts(2), bursts(3))
+    c.take() shouldBe None
+  }
+
+  it should "count a tenant's turns per agent: a take of another agent's entry spends none (#3370)" in {
+    val c      = Case()
+    val busy   = TenantId(s"busy-${unique()}")
+    val other  = TenantId(s"other-${unique()}")
+    val first  = c.submit(on = c.newThread(), tenant = Some(busy)).value.entryId
+    val second = c.submit(on = c.newThread(), tenant = Some(busy)).value.entryId
+    val theirs = c.submit(on = c.newThread(), tenant = Some(other)).value.entryId
+    val away   = c.submit(on = c.newThread(), tenant = Some(busy), by = c.other).value.entryId
+    c.take(agents = Set(c.other)).value.entry.id shouldBe away
+    // `busy` was served for the other agent only: for this one neither tenant has been, so the oldest head goes first
+    Vector.fill(3)(c.take().value.entry.id) shouldBe Vector(first, theirs, second)
+  }
+
+  it should "put priority before tenants' turns (#3370)" in {
+    val c       = Case()
+    val urgent  = TenantId(s"urgent-${unique()}")
+    val waiting = TenantId(s"waiting-${unique()}")
+    val later   = c.submit(on = c.newThread(), tenant = Some(waiting)).value.entryId
+    val one     = c.submit(on = c.newThread(), tenant = Some(urgent), priority = 1).value.entryId
+    val two     = c.submit(on = c.newThread(), tenant = Some(urgent), priority = 1).value.entryId
+    Vector.fill(3)(c.take().value.entry.id) shouldBe Vector(one, two, later)
+  }
+
+  it should "count a take whose lease was given back as its tenant's turn (#3370)" in {
+    val c      = Case()
+    val served = TenantId(s"served-${unique()}")
+    val fresh  = TenantId(s"fresh-${unique()}")
+    val first  = c.submit(on = c.newThread(), tenant = Some(served)).value.entryId
+    val second = c.submit(on = c.newThread(), tenant = Some(served)).value.entryId
+    val leased = c.take().value
+    leased.entry.id shouldBe first
+    // given back: the take still counts, so the other tenant's head, submitted later, goes first
+    c.queue.release(leased.lease).value
+    val theirs = c.submit(on = c.newThread(), tenant = Some(fresh)).value.entryId
+    Vector.fill(3)(c.take().value.entry.id) shouldBe Vector(theirs, first, second)
+  }
+
+  it should "page through heads in id order alone when a take sets after (#3370)" in {
+    val c      = Case()
+    val first  = c.submit(on = c.newThread()).value.entryId
+    val second = c.submit(on = c.newThread()).value.entryId
+    val urgent = c.submit(on = c.newThread(), priority = 9).value.entryId
+    c.queue.take(TakeRequest("w", Set(c.agent), ttl, after = Some(first))).value.value.entry.id shouldBe second
+    c.take().value.entry.id shouldBe urgent
     c.take().value.entry.id shouldBe first
   }
 

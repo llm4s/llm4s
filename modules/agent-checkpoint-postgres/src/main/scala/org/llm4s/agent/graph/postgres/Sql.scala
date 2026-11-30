@@ -436,8 +436,8 @@ private[postgres] object Sql:
   def insertQueueEntry(t: Tables): String =
     s"""INSERT INTO ${t.queueEntries}
        |(entry_id, thread_id, agent_id, tenant_id, input_json, policy, is_interrupt, key_scope, submission_key,
-       | max_attempts, attempt_count, submitted_at, thread_deleted, admitted, state, trace_parent)
-       |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, false, false, 'open', ?)""".stripMargin
+       | max_attempts, attempt_count, submitted_at, thread_deleted, admitted, state, trace_parent, priority)
+       |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, false, false, 'open', ?, ?)""".stripMargin
 
   /**
    * Candidate heads for `take` past entry id `?` (the agents twice, the time twice, that id, then the time again): each thread
@@ -446,14 +446,35 @@ private[postgres] object Sql:
    */
   def queueCandidates(t: Tables): String =
     s"""SELECT e.entry_id, e.thread_id FROM ${t.queueEntries} e
-       |WHERE e.entry_id IN (
+       |WHERE ${queueCandidateWhere(t)}
+       |ORDER BY e.entry_id LIMIT ${PostgresRunQueue.Candidates}""".stripMargin
+
+  /** What makes an entry a candidate head for `take`, the entry aliased `e`; see [[queueCandidates]]. */
+  def queueCandidateWhere(t: Tables): String =
+    s"""e.entry_id IN (
        |    SELECT (${queueHeadOf(t, "th.thread_id")})
        |    FROM (SELECT DISTINCT thread_id FROM ${t.queueEntries} WHERE state = 'open' AND agent_id = ANY(?)) th)
        |  AND e.state = 'open' AND e.agent_id = ANY(?) AND (e.lease_token IS NULL OR e.lease_expires_at <= ?)
        |  AND (e.not_before IS NULL OR e.not_before <= ? OR e.stop_json IS NOT NULL)
        |  AND e.entry_id > ?
-       |  AND NOT EXISTS (${queueLiveSibling(t)})
-       |ORDER BY e.entry_id LIMIT ${PostgresRunQueue.Candidates}""".stripMargin
+       |  AND NOT EXISTS (${queueLiveSibling(t)})""".stripMargin
+
+  /**
+   * [[queueCandidates]]' heads in the take order (#3370), with each one's place in it: its priority negated, its
+   * tenant's last turn for its agent - the latest take of their entries the store holds, `0` for none, found by the
+   * `checkpoint_queue_entries_turn` index - and its id. With `past`, only the heads after the place bound last (three
+   * values), so a take goes on past a full batch.
+   */
+  def queueRankedCandidates(t: Tables, past: Boolean): String =
+    val after = if past then "WHERE (c.rank, c.turn, c.entry_id) > (?, ?, ?)" else ""
+    s"""SELECT c.entry_id, c.thread_id, c.rank, c.turn FROM (
+       |  SELECT e.entry_id, e.thread_id, -(e.priority::bigint) AS rank,
+       |    COALESCE((SELECT MAX(o.taken_token) FROM ${t.queueEntries} o
+       |      WHERE o.agent_id = e.agent_id AND o.key_scope = e.key_scope AND o.taken_token IS NOT NULL), 0) AS turn
+       |  FROM ${t.queueEntries} e
+       |  WHERE ${queueCandidateWhere(t)}) c
+       |$after
+       |ORDER BY c.rank, c.turn, c.entry_id LIMIT ${PostgresRunQueue.Candidates}""".stripMargin
 
   /**
    * Per agent of `?` (an array), its open entries waiting and leased at the time bound three times, and the oldest
@@ -504,7 +525,7 @@ private[postgres] object Sql:
     s"""UPDATE ${t.queueEntries} SET lease_holder = ?, lease_token = ?, lease_expires_at = ?, not_before = NULL,
        |  crashes = crashes + CASE WHEN lease_token IS NOT NULL AND attempt_open THEN 1 ELSE 0 END,
        |  max_attempts = max_attempts + CASE WHEN lease_token IS NOT NULL AND attempt_open THEN 1 ELSE 0 END,
-       |  attempt_open = false
+       |  attempt_open = false, taken_token = ?
        |WHERE entry_id = ?""".stripMargin
 
   def renewLease(t: Tables): String = s"UPDATE ${t.queueEntries} SET lease_expires_at = ? WHERE entry_id = ?"
