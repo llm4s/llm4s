@@ -241,7 +241,8 @@ class AgentIOFidelitySpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     }
     val (capture, thread) = Fixtures.threadCapture()
     val agent             = io(client)(_.withTools(tools).withMiddleware(capture))
-    val failed            = agent.run("go").attempt.unsafeRunSync()
+    // a named thread, left for recover: a one-shot run forgets a failed turn's (#3415)
+    val failed = agent.stream(org.llm4s.agent.graph.ThreadId("failed"), "go").compile.drain.attempt.unsafeRunSync()
     Fixtures.causeOf(failed.left.toOption.get.asInstanceOf[LLMException].error) shouldBe SimpleError("provider down")
     agent.recover(thread.get().get).unsafeRunSync().status shouldBe AgentStatus.Completed("recovered")
   }
@@ -261,7 +262,13 @@ class AgentIOFidelitySpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     }
     val (capture, thread) = Fixtures.threadCapture()
     val agent             = io(client)(_.withTools(tools).withMiddleware(capture))
-    agent.run("go").attempt.unsafeRunSync().isLeft shouldBe true
+    agent
+      .stream(org.llm4s.agent.graph.ThreadId("abandoned"), "go")
+      .compile
+      .drain
+      .attempt
+      .unsafeRunSync()
+      .isLeft shouldBe true
     val threadId = thread.get().get
     agent.abandon(threadId, "abandoned: the provider is down").unsafeRunSync() shouldBe (())
     // the run is closed, not continued: no model call was made, and neither recover nor abandon finds one to act on

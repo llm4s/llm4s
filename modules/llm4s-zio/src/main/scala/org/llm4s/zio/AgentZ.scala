@@ -14,7 +14,9 @@ import zio.stream.ZStream
  * `continueConversation` start the turn on ZIO's blocking pool and then await it, so interrupting
  * the fiber cancels the turn itself ([[org.llm4s.agent.AgentRun.cancel AgentRun.cancel]]) and returns once it has ended: its model call and tool calls are
  * interrupted, and the thread is left for `recover`. `recover` and `resume` do the same through
- * `Agent.startRecover` and `Agent.startResume`.
+ * `Agent.startRecover` and `Agent.startResume`. The one-shot `run`'s thread has an id no caller holds, so a `run` that
+ * fails or is interrupted forgets its thread once the turn has ended, as [[org.llm4s.agent.Agent.run Agent.run]] does
+ * (#3415); to recover a turn, name its thread with `stream`.
  *
  * `stream`, `streamResume` and `streamRecover` run a turn as a `ZStream` of its events
  * ([[AgentStreamItem.Event]]), then its result ([[AgentStreamItem.Done]]); interrupting the stream
@@ -137,8 +139,13 @@ object AgentZ {
 
   final private class Impl(agent: Agent) extends AgentZ {
 
-    def run(query: String, config: RunConfig): ZIO[Any, LLMError, AgentResult] =
-      awaiting(agent.start(ThreadId(java.util.UUID.randomUUID().toString), query, config))
+    def run(query: String, config: RunConfig): ZIO[Any, LLMError, AgentResult] = {
+      val threadId = ThreadId(java.util.UUID.randomUUID().toString)
+      // its id is lost with a failure, so a failed or interrupted turn's thread is forgotten once it has ended (#3415)
+      awaiting(agent.start(threadId, query, config)).onExit { exit =>
+        if (exit.isSuccess) ZIO.unit else ZIO.attemptBlocking(agent.forgetUnnamed(threadId, config)).ignore
+      }
+    }
 
     def continueConversation(previous: AgentResult, query: String, config: RunConfig): ZIO[Any, LLMError, AgentResult] =
       awaiting(agent.start(previous.threadId, query, config))

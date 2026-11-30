@@ -193,7 +193,9 @@ bridges; the provider's error is its `cause`.
 same way. What differs is the platform:
 
  - Pekko has no resource or layer type, so there is no `LLMClientPekko.resource`: build and close the `LLMClient` yourself.
- - `run` and the other `Future` methods cannot be cancelled; the streams can.
+ - `run` and the other `Future` methods cannot be cancelled; the streams can. A `run(query)` that fails forgets its
+   thread, whose id no result carries, as `Agent.run` does; to keep a failed turn for `recover`, `stream` it on a
+   thread you name.
  - There is no Java DSL (`javadsl.Source`): the module's API is the Scala DSL. From Java, use
    [`llm4s-java-api`](java)'s `JAgent.stream`, which delivers the same events to a listener, or convert a `Source`
    you already have with `asJava()`.

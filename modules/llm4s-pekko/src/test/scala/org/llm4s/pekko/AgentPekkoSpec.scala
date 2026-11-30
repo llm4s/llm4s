@@ -587,7 +587,9 @@ class AgentPekkoSpec extends AnyFlatSpec with TestTimeLimit with Matchers with B
     }
     val (capture, thread) = Fixtures.threadCapture()
     val agent             = pekko(client)(_.withTools(tools).withMiddleware(capture))
-    val failed            = Await.result(agent.run("go").failed, Patience)
+    // a named thread, left for recover: a one-shot run forgets a failed turn's (#3415)
+    val failed =
+      Await.result(agent.stream(org.llm4s.agent.graph.ThreadId("failed"), "go").runWith(Sink.ignore).failed, Patience)
     Fixtures.causeOf(failed.asInstanceOf[LLMException].error) shouldBe SimpleError("provider down")
     Await.result(agent.recover(thread.get().get), Patience).status shouldBe AgentStatus.Completed("recovered")
   }
@@ -607,7 +609,10 @@ class AgentPekkoSpec extends AnyFlatSpec with TestTimeLimit with Matchers with B
     }
     val (capture, thread) = Fixtures.threadCapture()
     val agent             = pekko(client)(_.withTools(tools).withMiddleware(capture))
-    Await.result(agent.run("go").failed, Patience) shouldBe a[LLMException]
+    Await.result(
+      agent.stream(org.llm4s.agent.graph.ThreadId("abandoned"), "go").runWith(Sink.ignore).failed,
+      Patience
+    ) shouldBe a[LLMException]
     val threadId = thread.get().get
     Await.result(agent.abandon(threadId, "abandoned: the provider is down"), Patience) shouldBe (())
     // the run is closed, not continued: no model call was made, and neither recover nor abandon finds one to act on

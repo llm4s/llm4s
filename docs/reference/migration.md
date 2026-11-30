@@ -402,6 +402,14 @@ the reranker and Jev do: `llm4s.credentials.openai`, `llm4s.credentials.elevenla
 If you set `llm4s.credentials.<id>.apiKeyFile` and also export the vendor's variable, the shared entry sets both
 and is refused, as it already was for chat: unset the variable. A block's own `apiKey` still wins.
 
+## The effect wrappers' one-shot `run` forgets a failed turn's thread (#3415)
+
+`llm4s-effect`, `llm4s-zio` and `llm4s-pekko` are Beta; no signature changes. `AgentIO.run(query)`, `AgentZ.run(query)`
+and `AgentPekko.run(query)` now forget their thread once a failed turn (on cats and ZIO, a cancelled one too) has
+ended, as `Agent.run` does. Before, the thread stayed in the runtime under a random id that no result carried, found
+only by listing `incompleteThreads`. To recover a failed turn, name its thread: `stream(threadId, query)`, then
+`recover(threadId)` / `streamRecover(threadId)`.
+
 ## Summarisation and todos fence what they send back; a narrowed handoff view gets no summary (#3407, #3408)
 
 `llm4s-agent` is frozen; no signature changes. `SummarizationMiddleware`, `SummaryCompressor` and `TodoMiddleware`
