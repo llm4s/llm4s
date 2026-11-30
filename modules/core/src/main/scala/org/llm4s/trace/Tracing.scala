@@ -422,6 +422,11 @@ object Tracing {
    * [[org.llm4s.error.ConfigurationError]]. Any other mode is dispatched to the
    * [[org.llm4s.trace.spi.TracingBackend]] discovered for it on the classpath.
    *
+   * Every tracer this returns replaces each credential llm4s holds (an API key, a token, a store password) with
+   * `[REDACTED]` in every string field of every event before its backend sees it (#1965): llm4s's own backends do so
+   * themselves, however they are built, and a third-party backend's tracer is wrapped to do so. Nothing else in an
+   * event is masked.
+   *
    * @return the tracer, or a [[org.llm4s.error.ConfigurationError]] when no backend
    *         is registered for the mode - naming the llm4s module to add for `langfuse`
    *         (`llm4s-observability`) and `opentelemetry` (`llm4s-observability-otel`) - or when
@@ -446,7 +451,8 @@ object Tracing {
       case mode =>
         val available = backends
         available.find(mode).flatMap {
-          case Some(backend) => createWith(backend, settings)
+          // a backend's tracer that does not scrub registered credentials itself is wrapped once (#1965)
+          case Some(backend) => createWith(backend, settings).map(TraceScrubbing.wrap)
           case None          => Left(missingBackend(mode, available))
         }
     }

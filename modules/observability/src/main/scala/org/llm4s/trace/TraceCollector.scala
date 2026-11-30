@@ -25,12 +25,18 @@ class TraceCollectorTracing[F[_]](
   store: TraceStore[F],
   initialTraceId: Option[TraceId] = None
 )(implicit lift: LiftToResult[F])
-    extends Tracing {
+    extends Tracing
+    with TraceScrubbing.ScrubsKnownSecrets {
 
   val traceId: TraceId = initialTraceId.getOrElse(TraceId(UUID.randomUUID().toString))
 
-  override def traceEvent(event: TraceEvent): Result[Unit] =
-    event.span.fold[Result[Unit]](Right(()))(registered).flatMap(_ => lift(store.saveSpan(eventToSpan(event))))
+  // every registered credential is scrubbed before the span is stored (#1965)
+  override def traceEvent(event: TraceEvent): Result[Unit] = {
+    val scrubbed = TraceScrubbing.event(event)
+    scrubbed.span
+      .fold[Result[Unit]](Right(()))(registered)
+      .flatMap(_ => lift(store.saveSpan(TraceCollectorTracing.scrubbed(eventToSpan(scrubbed)))))
+  }
 
   // the placed traces this collector has made sure the store holds, with the start it stored; guarded by itself
   private val placedTraces = scala.collection.mutable.Map.empty[String, java.time.Instant]
@@ -197,7 +203,12 @@ class TraceCollectorTracing[F[_]](
         )
 
       case e: TraceEvent.CustomEvent =>
-        val attrs = e.data.obj.map { case (k, v) =>
+        // data that is not an object (an application's own event may carry any JSON) is one attribute, `data`
+        val fields = e.data match {
+          case o: ujson.Obj => o
+          case other        => ujson.Obj("data" -> other)
+        }
+        val attrs = fields.obj.map { case (k, v) =>
           k -> (v match {
             case ujson.Str(s)   => SpanValue.StringValue(s)
             case ujson.Num(n)   => SpanValue.DoubleValue(n)
@@ -345,6 +356,28 @@ class TraceCollectorTracing[F[_]](
 }
 
 object TraceCollectorTracing {
+
+  /**
+   * `span` with every registered credential scrubbed from its name, status message and string attributes, and its
+   * events': the span joins event fields into strings no single field held (#1965).
+   */
+  private def scrubbed(span: Span): Span = {
+    def value(v: SpanValue): SpanValue = v match {
+      case SpanValue.StringValue(s)     => SpanValue.StringValue(TraceScrubbing.text(s))
+      case SpanValue.StringListValue(l) => SpanValue.StringListValue(l.map(TraceScrubbing.text))
+      case other                        => other
+    }
+    def attributes(a: Map[String, SpanValue]) = a.map { case (k, v) => TraceScrubbing.text(k) -> value(v) }
+    span.copy(
+      name = TraceScrubbing.text(span.name),
+      status = span.status match {
+        case SpanStatus.Error(message) => SpanStatus.Error(TraceScrubbing.text(message))
+        case other                     => other
+      },
+      attributes = attributes(span.attributes),
+      events = span.events.map(e => e.copy(name = TraceScrubbing.text(e.name), attributes = attributes(e.attributes)))
+    )
+  }
 
   def apply[F[_]](store: TraceStore[F])(implicit lift: LiftToResult[F]): Result[TraceCollectorTracing[F]] = {
     val tracer = new TraceCollectorTracing[F](store)
