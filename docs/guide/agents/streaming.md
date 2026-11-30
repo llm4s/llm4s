@@ -185,7 +185,8 @@ start again. A task that `recover` runs again starts at attempt 1 under a new ta
 With `withOutput`, `TextDelta` carries the answer's raw JSON. To show one string field as the model writes it, a
 `narration` say, feed the deltas to a `StreamedField` (`llm4s-schema-derivation`, `@Experimental`). It returns what
 the field gained with each delta, unescaped, never half an escape, and nothing before the field starts or after it
-closes. Start it over for each model call:
+closes. Reset it on every `ModelCallStarted` (a retry, the step after a tool call, the next turn), since each model call
+streams an answer of its own and counts its `attempt`s from 1 again:
 
 ```scala
 import org.llm4s.agent.events.AgentEvents

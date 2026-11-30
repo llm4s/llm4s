@@ -22,9 +22,8 @@ import org.llm4s.annotation.Experimental
  * field (`StreamedField("scene", "description")`); the field of a union answer is under its `answer` envelope.
  *
  * '''A new answer.''' Each model call streams an answer of its own: a corrected answer after a failed output check, a
- * retry, the next step after a tool call. Call [[reset]] on each `AgentEvents.ModelCallStarted`; or pass each delta's
- * `attempt` to [[feed]], and the field starts over when it changes, with [[restarted]] saying so, so an application can
- * clear what it showed.
+ * retry, the next step after a tool call, the next turn. Call [[reset]] on every `AgentEvents.ModelCallStarted`, and
+ * clear what was shown then. (A delta's `attempt` cannot tell: each model call counts its attempts from 1.)
  *
  * Each [[feed]] parses the text so far again, so the work for an answer is quadratic in its length: fine for an answer
  * of a few tens of kilobytes. Not thread-safe: feed it from the one thread that receives the stream.
@@ -34,18 +33,15 @@ import org.llm4s.annotation.Experimental
 @Experimental
 final class StreamedField private (path: Seq[String]) {
 
-  private val text                 = new StringBuilder
-  private var shown                = ""
-  private var complete             = false
-  private var attempt: Option[Int] = None
-  private var restartedNow         = false
+  private val text     = new StringBuilder
+  private var shown    = ""
+  private var complete = false
 
   /**
    * Adds `delta` to the answer so far and returns what the field gained with it: empty when it gained nothing (the
    * field has not started, is complete, or the delta was elsewhere in the answer).
    */
   def feed(delta: String): String = {
-    restartedNow = false
     text.append(delta)
     if (complete) ""
     else {
@@ -65,34 +61,17 @@ final class StreamedField private (path: Seq[String]) {
     }
   }
 
-  /**
-   * [[feed]] for a piece of the answer of `attempt` (an agent's `TextDelta.attempt`): a higher attempt than the last
-   * is a corrected answer, and the field starts over for it, with [[restarted]] `true` until the next feed.
-   */
-  def feed(delta: String, attempt: Int): String = {
-    val newer = this.attempt.exists(_ != attempt)
-    if (newer) reset()
-    this.attempt = Some(attempt)
-    val gained = feed(delta)
-    restartedNow = newer
-    gained
-  }
-
   /** The field's text so far; empty before it starts. */
   def value: String = shown
 
   /** Whether the field's closing quote has arrived, so its text is final. */
   def isComplete: Boolean = complete
 
-  /** Whether the last [[feed]] started a new attempt, discarding the text of the one before. */
-  def restarted: Boolean = restartedNow
-
   /** Forgets the answer so far, for a new answer. */
   def reset(): Unit = {
     text.clear()
     shown = ""
     complete = false
-    restartedNow = false
   }
 }
 

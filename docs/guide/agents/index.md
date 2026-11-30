@@ -317,7 +317,7 @@ that parses.
 ```scala
 import org.llm4s.llmconnect.JsonReply
 
-val reply = "Here you are:\n```json\n{\"location\": \"cellar\"}\n```"
+val reply = "Here you are: {\"location\": \"cellar\"} - enjoy the game"
 
 JsonReply.extract(reply) // the JSON text: {"location": "cellar"}
 JsonReply.parse(reply)   // Right(the ujson value); a reply with no JSON is a Left(ValidationError) whose one

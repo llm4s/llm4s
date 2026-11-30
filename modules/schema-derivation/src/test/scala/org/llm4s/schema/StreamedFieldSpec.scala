@@ -47,15 +47,14 @@ class StreamedFieldSpec extends AnyFlatSpec with Matchers {
       "You enter a \"dark\" room.\nIt is cold."
   }
 
-  it should "start over for a corrected answer, saying so once" in {
+  it should "read each model call's answer after a reset, as on every ModelCallStarted" in {
     val field = StreamedField("narration")
-    field.feed("""{"narration":"Wro""", attempt = 1) shouldBe "Wro"
-    field.restarted shouldBe false
-    field.feed("""{"narration":"Ri""", attempt = 2) shouldBe "Ri"
-    field.restarted shouldBe true
-    field.feed("""ght"}""", attempt = 2) shouldBe "ght"
-    field.restarted shouldBe false
-    field.value shouldBe "Right"
+    // one model call's answer, complete; then the next call (after a tool step, or the next turn), also attempt 1
+    streamed(field, """{"narration":"First."}""", 4).mkString shouldBe "First."
+    field.feed("more text of the next call") shouldBe "" // without a reset, the old answer is kept
+    field.reset()
+    streamed(field, """{"narration":"Second."}""", 4).mkString shouldBe "Second."
+    field.value shouldBe "Second."
   }
 
   it should "yield nothing for a field that is not a string, or absent" in {
