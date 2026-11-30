@@ -60,20 +60,8 @@ alone for a growing interval (1 second, doubling to a minute) before dialling it
 
 ## Tool hints
 
-A server's tool annotations (`readOnlyHint`, `destructiveHint`, ...) are used only for a server you trust:
-
-```scala
-val files    = MCPServerConfig.stdio("files", Seq("my-files-server"), trustAnnotations = true)
-val registry = new MCPToolRegistry(Seq(files))
-val agent    = Agent.builder("assistant", client)
-  .withTools(registry)                                  // each tool carries its server's hints
-  .withMiddleware(ApprovalMiddleware.unlessReadOnly)        // a read-only tool runs without approval
-  .build()
-```
-
-`MCPToolRegistry` is a `ToolHintSource`, so `AgentBuilder.withTools` gives each of a trusted server's tools the hints
-its annotations declare; a read-only tool then runs without approval. Every tool of an untrusted server, and every
-local tool, keeps `ToolHints.default` (not read-only, destructive), which requires approval.
+A trusted server's tool annotations (`readOnlyHint`, `destructiveHint`, ...) become each tool's `ToolHints`, so a
+read-only tool can run without approval: see [Tool hints and approval](../../docs/guide/mcp.md#tool-hints-and-approval).
 
 ## Configuration
 
