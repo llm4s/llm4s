@@ -44,6 +44,17 @@ class LangfuseTraceScrubbingSpec extends AnyWordSpec with Matchers {
     }
   }
 
+  "LangfuseTracing, given messages" should {
+    "export no credential split across text parts, or in a media URL or a tool call id" in KnownSecrets.isolated {
+      registerDerived()
+      val tracing = new Capturing
+      derivedEvents.foreach(e => tracing.traceEvent(e) shouldBe Right(()))
+      val sent = tracing.sent.mkString("\n")
+      sent should include("REDACTED")
+      derivedLeaks(sent) shouldBe empty
+    }
+  }
+
   "TraceCollectorTracing" should {
     embeddings.foreach { case (form, x) =>
       s"store no registered credential, $form, from any field of any event" in KnownSecrets.isolated {

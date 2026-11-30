@@ -42,6 +42,17 @@ class OpenTelemetryTraceScrubbingSpec extends AnyWordSpec with Matchers:
       }
     }
 
+    "export no credential split across text parts, or in a media URL or a tool call id" in KnownSecrets.isolated {
+      registerDerived()
+      val exporter = new Collecting
+      val tracing  = OpenTelemetryTracing.exportingTo("scrub-spec", exporter, captureContent = true)
+      try derivedEvents.foreach(e => tracing.traceEvent(e) shouldBe Right(()))
+      finally tracing.close()
+      val exported = exporter.spans.asScala.toVector.map(_.toString).mkString("\n")
+      exported should include("gen_ai.input.messages")
+      derivedLeaks(exported) shouldBe empty
+    }
+
     "carry a failed call's message as its status, a registered credential scrubbed and nothing else masked" in
       KnownSecrets.isolated {
         register()

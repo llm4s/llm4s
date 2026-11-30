@@ -116,6 +116,60 @@ object TraceLeakFixtures {
     )
   )
 
+  /** A multi-line credential, which a message can hold split across two text parts (#1965, Codex). */
+  val MultiLine: String = "first-secret-line\nsecond-secret-line"
+
+  /** A credential in a media URL's path: masked, the URL no longer parses, so the message cannot be rebuilt. */
+  val InPath: String = "Img9pathSecret77"
+
+  /** Registers [[MultiLine]] and [[InPath]]. */
+  def registerDerived(): Unit = {
+    Secret(MultiLine)
+    Secret(InPath): Unit
+  }
+
+  /** What of [[MultiLine]] and [[InPath]] `output` still holds, in any of the forms an exporter writes it. */
+  def derivedLeaks(output: String): Seq[String] =
+    Seq(MultiLine, ujson.Str(MultiLine).render().drop(1).dropRight(1), InPath).filter(output.contains)
+
+  /**
+   * Messages whose exported text, not any one field, holds a credential: [[MultiLine]] split across two text parts
+   * (backends export the parts joined by newlines), and [[InPath]] in an image URL's path and in a tool result's id.
+   */
+  def derivedMessages: Seq[Message] = {
+    val image = ContentPart
+      .image(
+        org.llm4s.media.MediaSource.Url(java.net.URI.create(s"https://e.com/$InPath/a.png")),
+        org.llm4s.media.MediaType.Png
+      )
+      .fold(e => throw new IllegalStateException(e.message), identity)
+    Seq(
+      UserMessage(Vector(ContentPart.Text("first-secret-line"), ContentPart.Text("second-secret-line"))),
+      AssistantMessage(None, Seq(ToolCall(ToolCallId(s"call-$InPath"), "look", ujson.Obj("q" -> "x")))),
+      ToolMessage(Vector(ContentPart.Text("see image"), image), ToolCallId(s"call-$InPath")),
+      UserMessage(Vector(ContentPart.Text("first-secret-line"), image, ContentPart.Text("second-secret-line")))
+    )
+  }
+
+  /** The events that carry messages, carrying [[derivedMessages]], with content as the joined parts. */
+  def derivedEvents: Seq[TraceEvent] = Seq(
+    TraceEvent.CompletionReceived(
+      "id",
+      ModelName("model"),
+      0,
+      "first-secret-line\nsecond-secret-line",
+      input = derivedMessages
+    ),
+    TraceEvent.AgentRunEnded(
+      "thread",
+      "run",
+      "agent",
+      TraceEvent.RunStatus.Completed,
+      derivedMessages :+ AssistantMessage("first-secret-line\nsecond-secret-line"),
+      UsageSummary()
+    )
+  )
+
   /** Everything `event` holds as text: its JSON, its messages as stored, and its cause chain printed in full. */
   def dump(event: TraceEvent): String = {
     val messages = event match {
@@ -132,6 +186,7 @@ object TraceLeakFixtures {
         }
       case _ => ""
     }
-    Seq(event.toJson.render(), upickle.default.write(messages), cause).mkString("\n")
+    Seq(event.toJson.render(), upickle.default.write(messages), messages.map(_.content).mkString("\n"), cause)
+      .mkString("\n")
   }
 }

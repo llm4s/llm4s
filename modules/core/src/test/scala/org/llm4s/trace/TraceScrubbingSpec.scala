@@ -52,6 +52,21 @@ class TraceScrubbingSpec extends AnyWordSpec with Matchers with EitherValues {
         e.output shouldBe "Zq8core41f0c3 stays"
       }
 
+    "remove a credential from the text a backend derives from a message: joined parts, a media URL, a tool call id" in
+      KnownSecrets.isolated {
+        registerDerived()
+        derivedEvents.foreach { event =>
+          withClue(event.eventType) {
+            derivedLeaks(dump(event)) should not be empty
+            derivedLeaks(dump(TraceScrubbing.event(event))) shouldBe empty
+          }
+        }
+        val run = TraceScrubbing.event(derivedEvents.last).asInstanceOf[TraceEvent.AgentRunEnded]
+        run.messages.collect { case t: org.llm4s.llmconnect.model.ToolMessage => t.toolCallId.asString } shouldBe
+          Seq("call-[REDACTED]")
+        run.messages.head.content shouldBe "[REDACTED]"
+      }
+
     "return the event itself when nothing is registered" in KnownSecrets.isolated {
       events(Credential).foreach(e => (TraceScrubbing.event(e) should be).theSameInstanceAs(e))
     }

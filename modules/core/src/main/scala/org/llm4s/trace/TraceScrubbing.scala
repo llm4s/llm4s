@@ -1,6 +1,15 @@
 package org.llm4s.trace
 
-import org.llm4s.llmconnect.model.{ AssistantMessage, Message, ServiceTier, SystemMessage, ToolMessage, UserMessage }
+import org.llm4s.llmconnect.model.{
+  AssistantMessage,
+  Message,
+  ServiceTier,
+  SystemMessage,
+  ToolCall,
+  ToolCallId,
+  ToolMessage,
+  UserMessage
+}
 import org.llm4s.security.KnownSecrets
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.types.Result
@@ -87,7 +96,7 @@ private[llm4s] object TraceScrubbing {
             .withBlockedBy(e.blockedBy.map(text))
             .withActiveAgent(e.activeAgent.map(text))
         case e: TraceEvent.CustomEvent =>
-          e.withName(text(e.name)).withData(json(e.data))
+          e.withName(text(e.name)).withData(data(e.data))
         case e: TraceEvent.EmbeddingUsageRecorded =>
           e.withModel(model(e.model)).withOperation(text(e.operation))
         case e: TraceEvent.CostRecorded =>
@@ -123,26 +132,60 @@ private[llm4s] object TraceScrubbing {
 
   /**
    * `m` with every string in it scrubbed, through its stored JSON, which names every field: itself when nothing in it
-   * is registered. A message the scrubbed JSON no longer reads as (a masked base64 image) keeps its role and its
-   * scrubbed text, and loses the rest: dropping is the safe direction.
+   * is registered. Backends export text derived from a message as well as its fields - `content`, the text parts
+   * joined by newlines, and a tool call's arguments rendered - so a credential split across fields (a multi-line key
+   * across two text parts) can survive a per-field scrub; and a message the scrubbed JSON no longer reads as (a masked
+   * media URL) cannot be rebuilt. Either way the message falls back to [[flattened]]: dropping is the safe direction.
    */
   private def message(m: Message): Message =
     if (m == null) m
     else {
       val original = upickle.default.writeJs(m)
       val scrubbed = json(original)
-      if (scrubbed == original) m
-      else
-        Try(upickle.default.read[Message](scrubbed)).getOrElse {
-          val content = text(m.content)
-          m match {
-            case _: SystemMessage    => SystemMessage(content)
-            case _: AssistantMessage => AssistantMessage(content)
-            case t: ToolMessage      => ToolMessage(content, t.toolCallId)
-            case _: UserMessage      => UserMessage(content)
-          }
-        }
+      val candidate =
+        if (scrubbed == original) Some(m)
+        else Try(upickle.default.read[Message](scrubbed)).toOption
+      candidate.filterNot(derivedHolds).getOrElse(flattened(m))
     }
+
+  /** Whether text a backend derives from `m` still holds a registered credential. */
+  private def derivedHolds(m: Message): Boolean =
+    holds(m.content) || holds(upickle.default.write(m)) || (m match {
+      case a: AssistantMessage =>
+        a.toolCalls.exists(c => holds(c.id.asString) || holds(c.name) || holds(c.arguments.render()))
+      case t: ToolMessage => holds(t.toolCallId.asString)
+      case _              => false
+    })
+
+  /**
+   * `m` as one scrubbed text of its role: its joined text scrubbed as a whole, a tool call's or tool result's id and a
+   * tool call's name scrubbed, and arguments that still hold a credential once rendered kept as their scrubbed
+   * rendering. Media and thinking are dropped.
+   */
+  private def flattened(m: Message): Message = {
+    val content = text(m.content)
+    m match {
+      case _: SystemMessage => SystemMessage(content)
+      case _: UserMessage   => UserMessage(content)
+      case t: ToolMessage   => ToolMessage(content, toolCallId(t.toolCallId))
+      case a: AssistantMessage =>
+        AssistantMessage(
+          Option(content).filter(_.nonEmpty),
+          a.toolCalls.map(c => ToolCall(toolCallId(c.id), text(c.name), data(c.arguments)))
+        )
+    }
+  }
+
+  private def toolCallId(id: ToolCallId): ToolCallId = ToolCallId(text(id.asString))
+
+  /**
+   * `value` scrubbed as [[json]] does, or, when its rendering still holds a credential (one split across a key and its
+   * value), its whole rendering scrubbed, as a string.
+   */
+  private def data(value: ujson.Value): ujson.Value = {
+    val scrubbed = json(value)
+    if (holds(scrubbed.render())) ujson.Str(text(value.render())) else scrubbed
+  }
 
   /**
    * `t` itself when no message in its chain (causes and suppressed) holds a registered credential; otherwise a
@@ -151,8 +194,25 @@ private[llm4s] object TraceScrubbing {
    * `toString`, and so a printed stack trace, names the original class.
    */
   private[trace] def throwable(t: Throwable): Throwable =
-    if (t == null || !chainHolds(t, new IdentityHashMap[Throwable, Unit]())) t
-    else standIn(t, new IdentityHashMap[Throwable, Throwable]())
+    if (t == null || (!chainHolds(t, new IdentityHashMap[Throwable, Unit]()) && !holds(printed(t)))) t
+    else {
+      val copy = standIn(t, new IdentityHashMap[Throwable, Throwable]())
+      // a credential split across the lines of the printed chain: one stand-in holding the whole trace, scrubbed
+      if (!holds(printed(copy))) copy
+      else {
+        val whole = new ScrubbedThrowable(t.getClass.getName, text(printed(t)))
+        whole.setStackTrace(Array.empty)
+        whole
+      }
+    }
+
+  /** `t`'s stack trace as printed, causes and suppressed included: what OpenTelemetry records. */
+  private def printed(t: Throwable): String =
+    Try {
+      val out = new java.io.StringWriter
+      t.printStackTrace(new java.io.PrintWriter(out))
+      out.toString
+    }.getOrElse("")
 
   private def messageOf(t: Throwable): String = Try(t.getMessage).toOption.flatMap(Option(_)).orNull
   private def described(t: Throwable): String = Try(t.toString).getOrElse("")
