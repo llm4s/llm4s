@@ -84,4 +84,9 @@ class JAgentRunSettingsSpec extends AnyFlatSpec with TestTimeLimit with Matchers
     a[NullPointerException] should be thrownBy agent.withTimeout(null)
     an[IllegalArgumentException] should be thrownBy agent.withMaxTokens(0L)
   }
+
+  it should "run a turn within a token budget of at least 1" in {
+    val agent = Llm4s.createAgent(Llm4s.wrapClient(client("ok"))).withMaxTokens(100_000L)
+    agent.run("q").get().answer.get shouldBe "ok"
+  }
 }

@@ -99,7 +99,7 @@ object WorkspaceRunnerDocker {
   val RunnerTmpDir: String = "/var/tmp/llm4s-runner"
 
   // Core image settings used by workspaceRunner
-  val settings: Seq[Setting[_]] = Seq(
+  val settings: Seq[Setting[?]] = Seq(
     Docker / maintainer  := "llm4s",
     Docker / packageName := "llm4s/workspace-runner",
     dockerExposedPorts   := Seq(8080),
@@ -108,10 +108,14 @@ object WorkspaceRunnerDocker {
     // only by the packager's own (1001) and group 0
     dockerChmodType  := DockerChmodType.Custom("u=rX,g=rX,o=rX"),
     Docker / version := version.value.replace('+', '-'),
-    Docker / mappings += (baseDirectory.value / "src" / "main" / "c" / "llm4s-confine.c") -> "/opt/docker/confine/llm4s-confine.c",
+    Docker / mappings += fileConverter.value.toVirtualFile(
+      (baseDirectory.value / "src" / "main" / "c" / "llm4s-confine.c").toPath
+    ) -> "/opt/docker/confine/llm4s-confine.c",
     // The entry point (design §4.39, #2008): makes the container's cgroup writable when it was started for a cgroup per
     // command, then drops CAP_SYS_ADMIN and starts the runner
-    Docker / mappings += (baseDirectory.value / "src" / "main" / "sh" / "llm4s-entrypoint.sh") -> "/opt/docker/confine/llm4s-entrypoint.sh",
+    Docker / mappings += fileConverter.value.toVirtualFile(
+      (baseDirectory.value / "src" / "main" / "sh" / "llm4s-entrypoint.sh").toPath
+    )                -> "/opt/docker/confine/llm4s-entrypoint.sh",
     dockerEntrypoint := EntryPoint +: dockerEntrypoint.value,
     // The runner grants commands /tmp only when its JVM keeps nothing there (design §4.39): no attach mechanism (its
     // trigger file and socket are in /tmp, so a command could otherwise attach to the unconfined runner), no shared

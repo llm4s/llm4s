@@ -101,7 +101,16 @@ class MultiMachineExitSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
         "llm4s.agent.worker.sweep.tombstoneAge=3s"
       ).map(s => s"-D$s")
       val command = Vector(java, "-Xmx256m") ++ settings ++
-        Vector("-cp", System.getProperty("java.class.path"), "org.llm4s.deploy.DeployServiceMain")
+        Vector(
+          "-cp",
+          sys.props
+            .get(
+              "llm4s.test.classpathFile"
+            ) // sbt 2's forked tests run in a worker: the build writes the classpath (#3191)
+            .map(f => _root_.java.nio.file.Files.readString(_root_.java.nio.file.Paths.get(f)).trim)
+            .getOrElse(System.getProperty("java.class.path")),
+          "org.llm4s.deploy.DeployServiceMain"
+        )
       val builder =
         new ProcessBuilder(command.asJava).redirectErrorStream(true).redirectOutput(Redirect.appendTo(log.toFile))
       val env = builder.environment()

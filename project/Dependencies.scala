@@ -475,7 +475,7 @@ object Coverage {
    * elsewhere - it keeps coverage measured and reported, and is ratcheted up once the
    * module grows its own tests.
    */
-  def coverageFloor(pct: Int): Seq[Def.Setting[_]] = {
+  def coverageFloor(pct: Int): Seq[Def.Setting[?]] = {
     require(pct >= 0 && pct <= 100, s"coverage floor must be in 0..100, got $pct")
     Seq(
       coveragePolicy                         := Policy.Floor(pct),
@@ -485,7 +485,7 @@ object Coverage {
   }
 
   /** Deliberately exclude this module from coverage measurement. */
-  val coverageDisabled: Seq[Def.Setting[_]] = Seq(
+  val coverageDisabled: Seq[Def.Setting[?]] = Seq(
     coveragePolicy                      := Policy.Disabled,
     ScoverageKeys.coverageEnabled       := false,
     ScoverageKeys.coverageFailOnMinimum := false

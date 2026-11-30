@@ -56,7 +56,7 @@ done <<< "$STAGED_FILES"
 
 if [ "$BUILD_CONFIG_CHANGED" = true ]; then
   echo "Build config changed — running full build."
-  sbt scalafmtCheckAll scalafixAll compile test
+  sbt "scalafmtCheckAll; scalafixAll; compile; test"
   echo "All pre-commit checks passed!"
   exit 0
 fi
@@ -732,6 +732,7 @@ if ! command -v sbt &> /dev/null; then
 fi
 
 # Single SBT invocation with all commands
-sbt "${SBT_CMDS[@]}"
+# One argument: sbt 2's native client would join separate ones into a single command line (#3191)
+sbt "$(IFS=';'; echo "${SBT_CMDS[*]}")"
 
 echo "All pre-commit checks passed!"

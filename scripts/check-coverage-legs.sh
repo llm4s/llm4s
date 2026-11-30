@@ -13,7 +13,7 @@
 #   - every module with a coverage floor is in exactly one leg, or in EXEMPT below with the reason;
 #   - every module in a leg has a coverage floor, and no leg name or module is listed twice;
 #   - every module in a leg has exactly one Codecov upload step in that job, gated on its leg
-#     (`if: contains(matrix.reports, '<module>')`), uploading `<base>/target/scala-<version>/scoverage-report/scoverage.xml`
+#     (`if: contains(matrix.reports, '<module>')`), uploading `<crossTarget>/scoverage-report/scoverage.xml`
 #     under the codecov.yml flag whose path is `<base>/src/main/scala`, and no upload step names a module in no leg;
 #     so each flag is uploaded once, from the leg that owns the module;
 #   - every codecov.yml flag sets `carryforward: true`, so a run that does not upload a module keeps its last coverage
@@ -153,7 +153,12 @@ flag_paths.each_key do |name|
             "upload it would drop its coverage"
 end
 
-report_of = ->(p) { "#{p['base']}/target/scala-#{p['scalaVersion']}/scoverage-report/scoverage.xml" }
+# sbt 2 writes it under the project's crossTarget (`target/out/jvm/scala-<version>/<name>`, #3191), which the build
+# model records; a model without it (an sbt 1 build) had the report under the base directory.
+report_of = lambda do |p|
+  dir = p['crossTarget'].to_s.empty? ? "#{p['base']}/target/scala-#{p['scalaVersion']}" : p['crossTarget']
+  "#{dir}/scoverage-report/scoverage.xml"
+end
 # An upload step for module m (project p) must upload m's report under the one flag whose path is m's sources.
 check_upload = lambda do |s, m, p|
   w = s['with'] || {}

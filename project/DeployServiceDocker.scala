@@ -17,7 +17,7 @@ import com.typesafe.sbt.packager.Keys.{ packageName, maintainer }
  */
 object DeployServiceDocker {
 
-  val settings: Seq[Setting[_]] = Seq(
+  val settings: Seq[Setting[?]] = Seq(
     Docker / maintainer  := "llm4s",
     Docker / packageName := "llm4s/deploy-service",
     dockerExposedPorts   := Seq(8080),

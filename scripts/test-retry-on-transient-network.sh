@@ -212,6 +212,22 @@ rc=$(RETRY_MAX=3 RATE_LIMIT_RETRY_MAX=1 run); expect "RATE_LIMIT_RETRY_MAX is ne
 plan "0\nshould not run"
 rc=$(RATE_LIMIT_RETRY_MAX=many run); expect "a non-numeric RATE_LIMIT_RETRY_MAX is refused" 2 0 "$rc"
 
+# 21. sbt 2's launcher fetching sbt itself (run 46524744592, #3191): its `[error]` line names no status, the indented
+#     coursier lines under it say `(HTTP 429)`. Retried as a rate limit; a launcher failure that is a plain miss is not.
+LAUNCHER_429='[error] [launcher] xsbt.boot.internal.shaded.coursier.error.ResolutionError$CantDownloadModule: Error downloading org.scala-sbt:sbt:2.1.2
+  not found: /home/runner/.ivy2/local/org.scala-sbt/sbt/2.1.2/ivys/ivy.xml
+  retryable HTTP error: https://repo1.maven.org/maven2/org/scala-sbt/sbt/2.1.2/sbt-2.1.2.pom (HTTP 429)
+  retryable HTTP error: https://repo.scala-sbt.org/scalasbt/maven-releases/org/scala-sbt/sbt/2.1.2/sbt-2.1.2.pom (HTTP 429)
+  not found: https://repo.typesafe.com/typesafe/ivy-releases/org.scala-sbt/sbt/2.1.2/ivys/ivy.xml
+[error] [launcher] could not retrieve sbt 2.1.2'
+plan "1\n$LAUNCHER_429" "0\nok"
+rc=$(run); expect "the launcher's 429 for sbt itself is retried" 0 2 "$rc"
+[ "$(cat "$SLEEP_LOG")" = "60" ] && pass "the launcher's 429 waits as a rate limit" || fail "the launcher's 429 waits as a rate limit" "slept $(cat "$SLEEP_LOG")"
+plan "1\n[error] [launcher] xsbt.boot.internal.shaded.coursier.error.ResolutionError\$CantDownloadModule: Error downloading org.scala-sbt:sbt:9.9.9\n  not found: https://repo1.maven.org/maven2/org/scala-sbt/sbt/9.9.9/sbt-9.9.9.pom\n[error] [launcher] could not retrieve sbt 9.9.9"
+rc=$(run); expect "a launcher miss (no such sbt) is not retried" 1 1 "$rc"
+plan "1\n[info] a test logged: retryable HTTP error: x (HTTP 429)\n[error] Failed tests:"
+rc=$(run); expect "a status in a test's own log line is not retried" 1 1 "$rc"
+
 if [ "$FAILED" -ne 0 ]; then
   echo
   echo "FAILED"

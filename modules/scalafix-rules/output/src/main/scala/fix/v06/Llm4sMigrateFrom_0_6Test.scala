@@ -3,7 +3,7 @@ package fix.v06
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, ReasoningEffort }
 import org.llm4s.llmconnect.config.OpenAIConfig
-import org.llm4s.llmconnect.model.{ FinishReason, Thinking }
+import org.llm4s.llmconnect.model.{FinishReason, Thinking}
 
 // The snippets of docs/reference/migration.md's notes since 0.6.0 that a rule rewrites, as 0.6.0 code.
 object Llm4sMigrateFrom_0_6Test {

@@ -3,7 +3,7 @@ package fix.v1
 import org.llm4s.llmconnect.config.{ AzureConfig, ContextWindowResolver, OpenAIConfig }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.security.Secret
-import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName }
+import org.llm4s.types.ProviderModelTypes.{BaseUrl, ModelName}
 
 object FromValuesKeyFirstTest {
   def openai(apiKey: String, baseUrl: String)(using ContextWindowResolver) = Seq(

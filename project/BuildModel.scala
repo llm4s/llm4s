@@ -54,12 +54,14 @@ object BuildModel {
     }
 
     /** `[config, task, key]`: the config's ivy name and the task axis's label, empty for Zero. */
-    def keyRow(scope: Scope, key: AttributeKey[_]): String =
+    def keyRow(scope: Scope, key: AttributeKey[?]): String =
       strs(Seq(axisName(scope.config)(_.name), axisName(scope.task)(_.label), key.label))
 
     val byProject = structure.data.scopes.toSeq.groupBy(_.project)
+    // sbt 2: Settings lists every ScopedKey; sbt 1's `keys(scope)` is this map.
+    val keysOf: Map[Scope, Seq[AttributeKey[?]]] = structure.data.keys.toSeq.groupMap(_.scope)(_.key)
     def rows(scopes: Seq[Scope]): Seq[String] =
-      scopes.flatMap(s => structure.data.keys(s).toSeq.map(k => keyRow(s, k))).distinct.sorted
+      scopes.flatMap(s => keysOf.getOrElse(s, Nil).map(k => keyRow(s, k))).distinct.sorted
 
     // The identifier sbt's slash syntax uses for each configuration name, from every project's declarations.
     val allConfigIds: Map[String, String] = (Map("it" -> "IntegrationTest") ++ structure.allProjectRefs.flatMap { ref =>
@@ -88,11 +90,11 @@ object BuildModel {
         .map(n => (allConfigIds.getOrElse(n, n.capitalize), n, Seq.empty[String]))
       val configs = (declared ++ undeclared).sortBy(_._2)
       val noAggregate = scopes
-        .filter(s => s.task.isSelect && structure.data.keys(s).exists(_.label == aggregate.key.label))
+        .filter(s => s.task.isSelect && keysOf.getOrElse(s, Nil).exists(_.label == aggregate.key.label))
         .flatMap(s =>
           axisName(s.task)(_.label) match {
             case "" => None
-            case k  => if (structure.data.get(s, aggregate.key).contains(false)) Some(k) else None
+            case k  => if (structure.data.get(Def.ScopedKey(s, aggregate.key)).contains(false)) Some(k) else None
           }
         )
         .distinct
@@ -104,9 +106,17 @@ object BuildModel {
         "configurations" -> arr(configs.map { case (id, name, ext) =>
           obj("id" -> str(id), "name" -> str(name), "extends" -> strs(ext))
         }),
-        "keys"               -> arr(rows(scopes)),
-        "noAggregate"        -> strs(noAggregate),
-        "scalaVersion"       -> str(extracted.getOpt(ref / scalaVersion).getOrElse("")),
+        "keys"         -> arr(rows(scopes)),
+        "noAggregate"  -> strs(noAggregate),
+        "scalaVersion" -> str(extracted.getOpt(ref / scalaVersion).getOrElse("")),
+        // sbt 2 writes a project's outputs (classes, scoverage reports, test reports) under the root's
+        // `target/out/jvm/scala-<version>/<name>`, not under its base directory (#3191)
+        "crossTarget" -> str(
+          extracted
+            .getOpt(ref / crossTarget)
+            .map(t => rootDir.toPath.relativize(t.getCanonicalFile.toPath).toString.replace('\\', '/'))
+            .getOrElse("")
+        ),
         "crossScalaVersions" -> strs(extracted.getOpt(ref / crossScalaVersions).getOrElse(Nil)),
         "scalacOptions"      -> strs(options(ref / Compile / scalacOptions)),
         "javacOptions"       -> strs(options(ref / Compile / javacOptions)),
@@ -135,7 +145,7 @@ object BuildModel {
       "aliases"    -> arr(aliases.map { case (n, body) => obj("name" -> str(n), "body" -> str(body)) }),
       "platformTests" -> obj(
         "modules" -> strs(PlatformTests.wholeModules),
-        "suites"  -> obj(PlatformTests.suites.map { case (m, names) => m -> strs(names) }: _*)
+        "suites"  -> obj(PlatformTests.suites.map { case (m, names) => m -> strs(names) }*)
       )
     )
     val file = new File(out)

@@ -5,7 +5,8 @@
 #
 # Usage: scripts/sbt-deps-cache-key.sh ci|save     (run from the repository root; writes to $GITHUB_OUTPUT, or stdout)
 #
-# Key: sbt-deps-v1-<OS>-<YYYY-MM>-<hash>. The hash covers what decides which artifacts get downloaded:
+# Key: sbt-deps-v2-<OS>-<YYYY-MM>-<hash> (v2: sbt 2, #3191, resolves everything through Coursier, plugins and the
+# Scala 3 meta-build included, and never reads ~/.ivy2/cache, so sbt 1's entries are not restored). The hash covers what decides which artifacts get downloaded:
 #   - the build files (tracked *.sbt, project/build.properties, project/**/*.scala and *.sbt), except the portable
 #     spike's own build, which resolveAll never loads;
 #   - .scalafmt.conf (the scalafmt version the checks fetch);
@@ -16,20 +17,16 @@
 #
 # Restore keys:
 #   save: only this month's prefix.
-#   ci:   this month's, then any month's (early in a month), then setup-java's own `setup-java-<OS>-<arch>-sbt-` entries,
-#         which matched until the writer first ran. That last one restores only because the paths below are, string
-#         for string and in order, the ones setup-java passes (src/cache.ts at v6.1.0): the cache version is a hash of
-#         the path list, and a different list misses every entry.
+#   ci:   this month's, then any month's (early in a month).
 set -euo pipefail
 
 mode="${1:-}"
 case "$mode" in ci|save) ;; *) echo "usage: $0 ci|save" >&2; exit 2;; esac
 
 os="${RUNNER_OS:-$(uname -s)}"
-arch="$(printf '%s' "${RUNNER_ARCH:-X64}" | tr '[:upper:]' '[:lower:]')"
 month="$(date -u +%Y-%m)"
 
-# os.homedir() and path.join, as setup-java builds them: backslashes on Windows.
+# Native paths: backslashes on Windows.
 if [ "$os" = "Windows" ]; then
   home="${USERPROFILE:?USERPROFILE is not set}"
   s="\\"
@@ -54,14 +51,13 @@ hash="$(
   } | sha256sum | cut -c1-64
 )"
 
-prefix="sbt-deps-v1-${os}"
+prefix="sbt-deps-v2-${os}"
 key="${prefix}-${month}-${hash}"
 if [ "$mode" = "save" ]; then
   restore_keys="${prefix}-${month}-"
 else
   restore_keys="${prefix}-${month}-
-${prefix}-
-setup-java-${os}-${arch}-sbt-"
+${prefix}-"
 fi
 
 out="${GITHUB_OUTPUT:-/dev/stdout}"
@@ -71,7 +67,6 @@ out="${GITHUB_OUTPUT:-/dev/stdout}"
   echo "$restore_keys"
   echo 'EOF'
   echo 'paths<<EOF'
-  echo "${home}${s}.ivy2${s}cache"
   echo "${home}${s}.sbt"
   echo "$coursier"
   echo "!${home}${s}.sbt${s}*.lock"

@@ -24,7 +24,11 @@ class MCPStdioServerProcessSpec extends AnyFlatSpec with Matchers with BeforeAnd
 
   // `java @file` reads the options from the file: the test classpath, quoted, with `\` doubled as the format asks
   private val argFile: Path = {
-    val cp   = System.getProperty("java.class.path").replace("\\", "\\\\")
+    val cp = sys.props
+      .get("llm4s.test.classpathFile") // sbt 2's forked tests run in a worker: the build writes the classpath (#3191)
+      .map(f => _root_.java.nio.file.Files.readString(_root_.java.nio.file.Paths.get(f)).trim)
+      .getOrElse(System.getProperty("java.class.path"))
+      .replace("\\", "\\\\")
     val file = dir.resolve("java.args")
     Files.writeString(file, s"""-cp "$cp"""", StandardCharsets.UTF_8)
     file

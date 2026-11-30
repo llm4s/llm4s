@@ -10,6 +10,7 @@ import org.llm4s.model.ModelRegistryService
 import org.llm4s.security.Secret
 import org.llm4s.toolapi.{ Schema, ToolBuilder, ToolRegistry }
 import org.llm4s.types.Result
+import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName }
 
 /**
  * llm4s: the generic `openai-compatible` provider (`llm4s-openai-compatible`) through `LLMConnect`, and an `Agent`
@@ -38,7 +39,7 @@ final class Llm4sLibrary(baseUrl: String) extends ChatLibrary:
 
   override def stream(prompt: String): Int =
     var chunks                         = 0
-    val onChunk: StreamedChunk => Unit = chunk => if chunk.content.exists(_.nonEmpty) then chunks += 1
+    val onChunk: StreamedChunk => Unit = chunk => if chunk.contentDelta.exists(_.nonEmpty) then chunks += 1
     Llm4sLibrary.orThrow(client.streamComplete(Conversation(Seq(UserMessage(prompt))), CompletionOptions())(onChunk))
     chunks
 
@@ -56,7 +57,7 @@ object Llm4sLibrary:
   def client(baseUrl: String): Result[LLMClient] =
     ModelRegistryService.default().flatMap { registry =>
       given ModelRegistryService = registry
-      LLMConnect.getClient(OpenAICompatibleConfig("bench-model", baseUrl, apiKey = Some(Secret("bench-key"))))
+      LLMConnect.getClient(OpenAICompatibleConfig(ModelName("bench-model"), BaseUrl(baseUrl), apiKey = Some(Secret("bench-key"))))
     }
 
   private[llm4s] def orThrow[A](result: Result[A]): A =

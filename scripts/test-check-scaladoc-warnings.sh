@@ -85,6 +85,26 @@ expect "a warning seen by two doc runs is listed once" 1 "$TMP/twice.log" "1 Sca
 printf '[warn] -- Warning: modules/rag/src/main/scala/org/llm4s/rag/RAG.scala:224:6\n[warn]     | some other Scaladoc warning\n' > "$TMP/other.log"
 expect "any Scaladoc warning in an llm4s source fails" 1 "$TMP/other.log" "RAG.scala:224: see the log"
 
+# sbt 2 compiles the build definition (build.sbt, project/*.scala) in Scala 3 at the start of the run (#3191): its
+# compiler warnings are in the log, but they are not Scaladoc's, so they are ignored. A source under a module is
+# still ours, and a third-party path that only contains "project" is still third-party.
+printf '%s\n' \
+  '[warn] -- Warning: /home/runner/work/llm4s/llm4s/project/BuildModel.scala:57:47 ' \
+  '[warn]    |`_` is deprecated for wildcard arguments of types: use `?` instead' \
+  '[warn] -- Warning: /home/runner/work/llm4s/llm4s/build.sbt:335:4 ' \
+  '[warn]    |method url in package sbt is deprecated since 2.0.2: Use uri(...) instead' \
+  '[warn] -- Warning: project/StabilityTiers.scala:86:9 ' \
+  '[warn]    |`private[this]` is deprecated' \
+  > "$TMP/build-definition.log"
+expect "the build definition's compiler warnings are ignored" 0 "$TMP/build-definition.log" \
+  "No unexpected Scaladoc warnings."
+printf '%s\n' \
+  '[warn] -- Warning: modules/core/src/main/scala/org/llm4s/project/Foo.scala:12:3' \
+  '[warn]     | some Scaladoc warning' \
+  > "$TMP/project-package.log"
+expect "a module source in a package named project is still ours" 1 "$TMP/project-package.log" \
+  "Foo.scala:12: see the log"
+
 expect "a missing log is a usage error" 2 "$TMP/missing.log" "usage:"
 expect "a missing allow-list is a usage error" 2 "$TMP/clean.log" "usage:" "$TMP/missing.txt"
 

@@ -39,7 +39,7 @@ You need **JDK 21 or newer**, **sbt** and **Maven 3.9 or newer**. Install the ll
 local Maven repository, from the root of the repository:
 
 ```bash
-sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"' publishM2
+sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"; publishM2'
 (cd modules/quarkus && mvn install)
 ```
 
