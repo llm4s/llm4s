@@ -49,13 +49,13 @@ User Input ──► Agent ──► LLM Provider (API key in header)
 
 ## What llm4s redacts
 
-Every credential llm4s holds is a `Secret`, registered when it is created; a provider section's credential-named headers (`Authorization`, `x-api-key`, ...) are registered when the section is read. A registered credential is removed by exact match, whatever the syntax around it, from the error messages, exchange logs and other diagnostic text llm4s builds, store errors included. Your own log lines are not scrubbed, and trace content follows in a later PR (#1932). The forms covered are the raw value, its JSON-escaped form, its URL-encoded form and its Basic base64 form. Values under 8 characters are not registered. Runtime tokens (exchanged or workload-identity tokens) are kept for one rotation, so the previous token is still masked after a refresh.
+Every credential llm4s holds is a `Secret`, registered when it is created; a provider section's credential-named headers (`Authorization`, `x-api-key`, ...) are registered when the section is read. A registered credential is removed by exact match, whatever the syntax around it, from the error messages, exchange logs and other diagnostic text llm4s builds, store errors included. Every string field of every trace event is scrubbed the same way before any tracing backend sees it; trace content gets this layer only, since prompts and tool output are what tracing exists to show. Your own log lines are not scrubbed. The forms covered are the raw value, its JSON-escaped form, its URL-encoded form and its Basic base64 form. Values under 8 characters are not registered. Runtime tokens (exchanged or workload-identity tokens) are kept for one rotation, so the previous token is still masked after a refresh.
 
 Redaction is layered ([design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-10-15-layered-redaction-design.md), [#1932](https://github.com/llm4s/llm4s/issues/1932), [#1965](https://github.com/llm4s/llm4s/issues/1965)). Every diagnostic text goes through layer A first, then through B1 if it parses as a JSON object or array, and through B2 otherwise:
 
 | Layer | Applies to | Promise |
 |---|---|---|
-| **A. Known secrets** | All diagnostic text | **Guaranteed.** llm4s never emits a credential it holds, in any of the forms above, whatever the syntax around it. |
+| **A. Known secrets** | All diagnostic text, and every trace event | **Guaranteed.** llm4s never emits a credential it holds, in any of the forms above, whatever the syntax around it. |
 | **B1. Structure** | JSON llm4s holds (request and response bodies a client logs), and text that parses as JSON | **Exact.** The value under every sensitive key is masked at any depth: a string or number becomes `"[REDACTED]"`, an array or object keeps its shape with every leaf masked. The output is valid JSON of the same shape. Every other string is free text, and goes through B2 (or B1 again if it holds JSON). |
 | **B2. Free text** | Text that is not JSON: error bodies, stderr, exception messages | **Best effort, failing toward masking.** It may over-mask, and its output need not be valid JSON. |
 
