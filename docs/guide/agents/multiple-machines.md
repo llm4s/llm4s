@@ -165,6 +165,15 @@ AgentId.of("assistant").flatMap { agentId =>
   `QueueError.ThreadQueueFull` or `QueueError.InputTooLarge`.
 - **Submission keys** make a retried request idempotent: the same `submissionKey` from the same tenant returns the
   first entry's ticket.
+- **The take order** between threads: a worker takes the highest-priority takeable head first
+  (`submitter.submit(..., priority = 10)`, or `Submission.withPriority`; higher first, `0` by default, any `Int`).
+  Among equal priorities the tenants with takeable heads for an agent take turns: the next head is the one whose tenant
+  was least recently handed a lease for that agent, a tenant never served going first, so one tenant's burst of
+  submissions never holds another's runs back behind it. Then the oldest goes first. A thread's own entries never
+  reorder: priority chooses only between threads' heads, and a high-priority entry behind its thread's head waits for
+  it. Turns are counted per agent, so work on one agent never spends a tenant's turn at another; with no tenant, all
+  entries are one tenant's and the order is priority, then submission. Priority goes ahead of fairness, so a service
+  that lets its clients choose a priority should bound what each may ask for.
 
 ```hocon
 llm4s.agent {

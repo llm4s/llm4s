@@ -45,6 +45,8 @@ import scala.util.Using
  *    `last_commit_first_seq`, `last_commit_events`, [[addLastCommit]]), for a commit sent again (#3262).
  *  - from version 10, the request id and named takeover of each thread's claim (`claim_request_id`,
  *    `claim_taken_over_from`, [[addClaimRequests]]), for a claim sent again (#3338).
+ *  - from version 11, each queue entry's priority and latest take (`priority`, `taken_token`, [[addTakeOrder]]), which
+ *    order a take's heads (#3370).
  *
  * Opening a store brings the schema to [[Current]] in one transaction under a transaction-scoped advisory lock on the
  * schema's name, so instances that start together migrate it once; it refuses a schema whose version is newer than
@@ -55,7 +57,7 @@ import scala.util.Using
 private[postgres] object PostgresSchema:
 
   /** The schema version this build writes. */
-  val Current: Int = 10
+  val Current: Int = 11
 
   /** A migration from the version it is keyed by to the next, given the tables' names. */
   type Step = Tables => Vector[String]
@@ -63,16 +65,35 @@ private[postgres] object PostgresSchema:
   /** The steps, keyed by the version each upgrades from. */
   val steps: Map[Int, Step] =
     Map(
-      0 -> createTables,
-      1 -> addThreadRegistry,
-      2 -> addReclamation,
-      3 -> addRunQueue,
-      4 -> addStopRequests,
-      5 -> addLongTermStore,
-      6 -> addRetryAccounting,
-      7 -> addStoreTenantIndex,
-      8 -> addLastCommit,
-      9 -> addClaimRequests
+      0  -> createTables,
+      1  -> addThreadRegistry,
+      2  -> addReclamation,
+      3  -> addRunQueue,
+      4  -> addStopRequests,
+      5  -> addLongTermStore,
+      6  -> addRetryAccounting,
+      7  -> addStoreTenantIndex,
+      8  -> addLastCommit,
+      9  -> addClaimRequests,
+      10 -> addTakeOrder
+    )
+
+  /**
+   * Version 11: the take order (#3370). Each queue entry gains its submission's `priority` (`0` for an entry of a
+   * version-10 schema, so every such entry keeps its place) and `taken_token`, the lease token of its latest take, kept
+   * when the lease ends: the greatest of an agent's and tenant's is when the tenant was last served for the agent,
+   * which orders a take's heads between tenants. An entry a version-10 schema holds a lease on counts as taken under
+   * it; one it holds none on, as never taken. Indexed by `(agent_id, key_scope, taken_token)`, so a take finds each
+   * tenant's last turn by the index.
+   */
+  private def addTakeOrder(t: Tables): Vector[String] =
+    Vector(
+      s"""ALTER TABLE ${t.queueEntries}
+         |  ADD COLUMN priority integer NOT NULL DEFAULT 0,
+         |  ADD COLUMN taken_token bigint""".stripMargin,
+      s"UPDATE ${t.queueEntries} SET taken_token = lease_token WHERE lease_token IS NOT NULL",
+      s"""CREATE INDEX checkpoint_queue_entries_turn ON ${t.queueEntries} (agent_id, key_scope, taken_token)
+         |WHERE taken_token IS NOT NULL""".stripMargin
     )
 
   /**

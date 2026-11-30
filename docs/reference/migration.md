@@ -1349,6 +1349,24 @@ A custom `RunQueue` implements two new methods, `allDepths()` and `closeUntaken(
 `RunQueueContract.spoilInput`, so the new contract case runs. `Submission`, `RunQueueSettings` and `TakeRequest` gain
 fields with defaults: `apply`, `of` and the setters keep compiling.
 
+## The run queue takes by priority and tenants in turn (#3370)
+
+The run queue (`RunQueue`, `RunSubmitter`, `AgentWorker`, the in-memory, SQLite and PostgreSQL queues) is
+experimental. The SQLite store's schema moves from 16 to 17 and the PostgreSQL store's from 10 to 11: each queue entry
+gains `priority` (`0` for an existing entry) and `taken_token`, and a new index. This is a full stop upgrade, as every
+store schema change is ([Upgrades](../guide/agents/multiple-machines#upgrades)).
+
+| Before | After |
+|---|---|
+| `take` handed out the oldest takeable head, by id | It hands out the highest `priority` first; among equal priorities, the head whose tenant was least recently handed a lease for that agent (a tenant never served first); then the oldest. So the order between threads changes whenever more than one tenant has entries for an agent |
+| A tenant that submitted a burst delayed every other tenant's runs until the burst drained | The tenants with takeable heads take turns |
+| A take with `TakeRequest.after` set | Unchanged: it pages through the heads by id alone |
+| `Submission`, `QueueEntry` | Gain `priority` (`withPriority`, default `0`); `Submission.apply`, `of` and `RunSubmitter.submit` take it as a last parameter with a default, so calls keep compiling |
+
+A thread's own entries keep their order (rule 5): priority only chooses between threads' heads. Single-tenant
+deployments that never set a priority see no change. A custom `RunQueue` should order `take` the same way; the new
+`RunQueueContract` cases check it.
+
 ## Durable stores refuse writes on a newer schema, and text that cannot be stored exactly (#3089, #3090, #3097, #3098)
 
 `llm4s-agent-checkpoint-sqlite` and `llm4s-agent-checkpoint-postgres` are experimental. The schema version is the same.

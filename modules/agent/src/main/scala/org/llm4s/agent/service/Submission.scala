@@ -24,6 +24,13 @@ import org.llm4s.types.Result
  * [[QueueError.InputTooLarge]] when its input's stored JSON is longer than `maxInputBytes` bytes
  * ([[RunQueueSettings.maxOpenPerThread]] and [[RunQueueSettings.maxInputBytes]] when built by [[RunSubmitter]]).
  *
+ * `priority` orders the entry among other threads' heads (#3370): a take hands out the highest-priority takeable head
+ * first, and only then turns to fairness between tenants and to submission order (see [[RunQueue.take]]). It never
+ * reorders a thread's own entries (rule 5): an entry runs when it is its thread's head, whatever its priority. Any `Int`
+ * is allowed, higher first; [[Submission.DefaultPriority]] (`0`) when none is named. The entry keeps it
+ * ([[QueueEntry.priority]]). It is the submitter's to choose: a service that lets its clients set it should bound
+ * what each may ask for, since a tenant's high-priority entries go ahead of every other tenant's lower ones.
+ *
  * `apply` and the `with*` setters throw `IllegalArgumentException` for `maxAttempts`, `maxOpenPerThread` or
  * `maxInputBytes` below 1, or a [[QueuedInput.Unreadable]] input; [[Submission.of]] returns it as a `ValidationError`.
  */
@@ -38,7 +45,8 @@ final case class Submission private (
   maxAttempts: Int,
   traceContext: Option[TraceContext],
   maxOpenPerThread: Int,
-  maxInputBytes: Long
+  maxInputBytes: Long,
+  priority: Int
 ):
   private def changed(
     threadId: ThreadId = threadId,
@@ -50,7 +58,8 @@ final case class Submission private (
     maxAttempts: Int = maxAttempts,
     traceContext: Option[TraceContext] = traceContext,
     maxOpenPerThread: Int = maxOpenPerThread,
-    maxInputBytes: Long = maxInputBytes
+    maxInputBytes: Long = maxInputBytes,
+    priority: Int = priority
   ): Submission =
     Submission(
       threadId,
@@ -62,7 +71,8 @@ final case class Submission private (
       maxAttempts,
       traceContext,
       maxOpenPerThread,
-      maxInputBytes
+      maxInputBytes,
+      priority
     )
 
   def withThreadId(t: ThreadId): Submission                   = changed(threadId = t)
@@ -78,11 +88,12 @@ final case class Submission private (
   def withTraceContext(c: Option[TraceContext]): Submission   = changed(traceContext = c)
   def withMaxOpenPerThread(n: Int): Submission                = changed(maxOpenPerThread = n)
   def withMaxInputBytes(n: Long): Submission                  = changed(maxInputBytes = n)
+  def withPriority(p: Int): Submission                        = changed(priority = p)
 
   /**
    * Whether `other` is this submission again, as a retry under the same key would send it: everything but
-   * `maxAttempts` and the bounds, which a retry may have read from changed settings, and `traceContext`, which a
-   * retry's own request names afresh.
+   * `maxAttempts`, `priority` and the bounds, which a retry may have read from changed settings, and `traceContext`,
+   * which a retry's own request names afresh.
    */
   def sameAs(other: Submission): Boolean =
     threadId == other.threadId && agentId == other.agentId && tenantId == other.tenantId &&
@@ -94,6 +105,9 @@ final case class Submission private (
 
 @Experimental
 object Submission:
+
+  /** The priority of a submission that names none: `0`. */
+  val DefaultPriority: Int = 0
 
   private def problems(maxAttempts: Int, maxOpenPerThread: Int, maxInputBytes: Long, input: QueuedInput) =
     List(
@@ -118,7 +132,8 @@ object Submission:
     maxAttempts: Int = RunQueueSettings.DefaultMaxAttempts,
     traceContext: Option[TraceContext] = None,
     maxOpenPerThread: Int = RunQueueSettings.DefaultMaxOpenPerThread,
-    maxInputBytes: Long = RunQueueSettings.DefaultMaxInputBytes
+    maxInputBytes: Long = RunQueueSettings.DefaultMaxInputBytes,
+    priority: Int = Submission.DefaultPriority
   ): Submission =
     val found = problems(maxAttempts, maxOpenPerThread, maxInputBytes, input)
     require(found.isEmpty, found.mkString("; "))
@@ -132,7 +147,8 @@ object Submission:
       maxAttempts,
       traceContext,
       maxOpenPerThread,
-      maxInputBytes
+      maxInputBytes,
+      priority
     )
 
   def of(
@@ -145,7 +161,8 @@ object Submission:
     maxAttempts: Int = RunQueueSettings.DefaultMaxAttempts,
     traceContext: Option[TraceContext] = None,
     maxOpenPerThread: Int = RunQueueSettings.DefaultMaxOpenPerThread,
-    maxInputBytes: Long = RunQueueSettings.DefaultMaxInputBytes
+    maxInputBytes: Long = RunQueueSettings.DefaultMaxInputBytes,
+    priority: Int = Submission.DefaultPriority
   ): Result[Submission] =
     problems(maxAttempts, maxOpenPerThread, maxInputBytes, input) match
       case Nil =>
@@ -160,7 +177,8 @@ object Submission:
             maxAttempts,
             traceContext,
             maxOpenPerThread,
-            maxInputBytes
+            maxInputBytes,
+            priority
           )
         )
       case found => Left(ValidationError("submission", found))

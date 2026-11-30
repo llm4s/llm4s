@@ -75,6 +75,7 @@ class PostgresRunQueueUnitSpec extends AnyFlatSpec with Matchers with EitherValu
       trace,
       stop,
       null,
+      0,
       0
     )
 
@@ -124,7 +125,8 @@ class PostgresRunQueueUnitSpec extends AnyFlatSpec with Matchers with EitherValu
         null,
         RunQueueSettings.DefaultMaxAttempts,
         now,
-        null
+        null,
+        0
       )
     )
   }
@@ -141,7 +143,7 @@ class PostgresRunQueueUnitSpec extends AnyFlatSpec with Matchers with EitherValu
         Submission(thread, agent, QueuedInput.query("q"), policy = BusyThreadPolicy.Enqueue).withTraceContext(context)
       )
       .value
-    s.madeWith(Sql.insertQueueEntry(t)).map(_.last) shouldBe Vector(context.traceParent)
+    s.madeWith(Sql.insertQueueEntry(t)).map(_.init.last) shouldBe Vector(context.traceParent)
     queue.entry(None, EntryId.unsafe(7)).value.trace shouldBe Some(context)
   }
 
@@ -324,12 +326,14 @@ class PostgresRunQueueUnitSpec extends AnyFlatSpec with Matchers with EitherValu
   }
 
   it should "scan past a full batch of heads whose threads are locked, and lease the first free one" in {
-    val first = (1L to PostgresRunQueue.Candidates.toLong).map(i => Vector[Any](i, s"busy-$i")).toVector
+    // each candidate with its place in the take order (#3370): negated priority, its tenant's last turn, its id
+    val first = (1L to PostgresRunQueue.Candidates.toLong).map(i => Vector[Any](i, s"busy-$i", -1L, i)).toVector
     val s = script {
-      case (sql, Vector(_, _, _, _, 0L, _)) if sql == Sql.queueCandidates(t) => first
-      case (sql, Vector(_, _, _, _, after, _))
-          if sql == Sql.queueCandidates(t) && after == PostgresRunQueue.Candidates.toLong =>
-        Vector(Vector(100L, "free"))
+      case (sql, _) if sql == Sql.queueRankedCandidates(t, past = false) => first
+      case (sql, Vector(_, _, _, _, 0L, _, -1L, turn, id))
+          if sql == Sql.queueRankedCandidates(t, past = true) && id == PostgresRunQueue.Candidates.toLong &&
+            turn == id =>
+        Vector(Vector(100L, "free", 0L, 0L))
       case (sql, Vector(name: String)) if sql == tryLock               => Vector(Vector(name.endsWith("thread:free")))
       case (sql, Vector(100L, _, _, _)) if sql == Sql.queueTakeable(t) => Vector(Vector(1))
       case (sql, _) if sql == Sql.nextLeaseToken(t)                    => Vector(Vector(42L))
@@ -339,36 +343,53 @@ class PostgresRunQueueUnitSpec extends AnyFlatSpec with Matchers with EitherValu
     val taken = s.store().runQueue.take(TakeRequest("w", Set(agent), 30.seconds)).value.value
     taken.lease shouldBe Lease(EntryId.unsafe(100), LeaseToken(42), "w", later.toInstant)
     taken.entry.threadId shouldBe ThreadId("free")
-    // two batches: the first from the start, the second past its last id; the agents (twice) and the time bound each
-    // time, the retry time's bound (#3257) included
-    s.madeWith(Sql.queueCandidates(t)) shouldBe Vector(
-      Vector(Vector("a"), Vector("a"), now, now, 0L, now),
-      Vector(Vector("a"), Vector("a"), now, now, PostgresRunQueue.Candidates.toLong, now)
+    // two batches: the first from the start, the second past its last candidate's place; the agents (twice) and the
+    // time bound each time, the retry time's bound (#3257) included
+    s.madeWith(Sql.queueRankedCandidates(t, past = false)) shouldBe Vector(
+      Vector(Vector("a"), Vector("a"), now, now, 0L, now)
     )
+    val last = PostgresRunQueue.Candidates.toLong
+    s.madeWith(Sql.queueRankedCandidates(t, past = true)) shouldBe Vector(
+      Vector(Vector("a"), Vector("a"), now, now, 0L, now, -1L, last, last)
+    )
+    s.madeWith(Sql.queueCandidates(t)) shouldBe empty
     // every busy head's thread lock was tried, never waited for, and none of them was checked or leased
     s.madeWith(tryLock).size shouldBe PostgresRunQueue.Candidates + 1
     s.madeWith(Sql.queueTakeable(t)).map(_.head) shouldBe Vector(100L)
     s.madeWith(Sql.siblingLeases(t)) shouldBe Vector(Vector("free", 100L))
     s.madeWith(Sql.endSiblingLeases(t)) shouldBe Vector(Vector("free", 100L))
-    s.madeWith(Sql.setLease(t)) shouldBe Vector(Vector("w", 42L, later, 100L))
+    // the lease token is also the entry's latest take, its tenant's turn (#3370)
+    s.madeWith(Sql.setLease(t)) shouldBe Vector(Vector("w", 42L, later, 42L, 100L))
     s.made.indexWhere(_._1 == Sql.endSiblingLeases(t)) should be < s.made.indexWhere(_._1 == Sql.setLease(t))
     // candidates are read, not locked; only the row a take tries is (#3096)
     (Sql.queueCandidates(t) should not).include("FOR UPDATE")
+    (Sql.queueRankedCandidates(t, past = true) should not).include("FOR UPDATE")
     Sql.queueTakeable(t) should include("FOR UPDATE OF e SKIP LOCKED")
   }
 
   it should "stop at a batch shorter than the limit, and skip a head whose sibling still holds a live lease" in {
     val s = script {
-      case (sql, _) if sql == Sql.queueCandidates(t) => Vector(Vector(8L, "held"))
-      case (sql, _) if sql == tryLock                => Vector(Vector(true))
-      case (sql, _) if sql == Sql.queueTakeable(t)   => Vector(Vector(1))
+      case (sql, _) if sql == Sql.queueRankedCandidates(t, past = false) => Vector(Vector(8L, "held", 0L, 0L))
+      case (sql, _) if sql == tryLock                                    => Vector(Vector(true))
+      case (sql, _) if sql == Sql.queueTakeable(t)                       => Vector(Vector(1))
       // the sibling's lease, locked now, has not expired
       case (sql, _) if sql == Sql.siblingLeases(t) => Vector(Vector(later))
     }
     s.store().runQueue.take(TakeRequest("w", Set(agent), 30.seconds)).value shouldBe None
-    s.madeWith(Sql.queueCandidates(t)).size shouldBe 1
+    s.madeWith(Sql.queueRankedCandidates(t, past = false)).size shouldBe 1
     s.madeWith(Sql.setLease(t)) shouldBe empty
     s.madeWith(Sql.endSiblingLeases(t)) shouldBe empty
+  }
+
+  it should "page by id alone, past its after, when the take sets one (#3370)" in {
+    val s = script {
+      case (sql, Vector(_, _, _, _, 7L, _)) if sql == Sql.queueCandidates(t) => Vector(Vector(8L, "held"))
+      case (sql, _) if sql == tryLock                                        => Vector(Vector(false))
+    }
+    s.store().runQueue.take(TakeRequest("w", Set(agent), 30.seconds, after = Some(EntryId.unsafe(7)))).value shouldBe
+      None
+    s.madeWith(Sql.queueCandidates(t)).size shouldBe 1
+    s.madeWith(Sql.queueRankedCandidates(t, past = false)) shouldBe empty
   }
 
   // ---- calls under a lease ----

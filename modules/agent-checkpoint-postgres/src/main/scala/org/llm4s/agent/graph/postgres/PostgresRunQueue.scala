@@ -110,7 +110,8 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
             submission.submissionKey.map(_.value),
             submission.maxAttempts,
             micros(now),
-            submission.traceContext.map(_.traceParent)
+            submission.traceContext.map(_.traceParent),
+            submission.priority
           )
           val position = positionOf(c, rowOf(c, id).get)
           sequence(interrupted.map(i => view(c, rowOf(c, i).get))).map { closed =>
@@ -207,35 +208,41 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
           )(_ => ()).nonEmpty && siblingsFree(c, thread, id, now)
         // candidate heads a batch at a time, skipping rows another worker has locked - workers do not wait for one
         // another - and going on past a full batch none of which could be taken, so busy heads never hide a takeable
-        // one behind them
-        @tailrec def scan(after: Long): Option[(Long, String)] =
+        // one behind them; a take paging past `after` goes by id, any other by priority, then the tenant least
+        // recently served for the agent, then id (#3370), from the last candidate's place in that order
+        @tailrec def scan(after: Long, place: Option[Place]): Option[(Long, String)] =
           // candidates are read without locks; only the one a take tries is locked (#3096)
-          val batch = query(
-            c,
-            Sql.queueCandidates(t),
-            agents,
-            agents,
-            now,
-            now,
-            after,
-            now
-          )(rows => rows.getLong(1) -> rows.getString(2))
-          batch.filterNot((id, _) => skip(id)).find(takeable) match
-            case None if batch.size == Candidates => scan(batch.last._1)
-            case chosen                           => chosen
-        // a head that does not decode is closed, in this transaction, and the take goes on past it (#3091)
-        @tailrec def readable(after: Long, closed: Int): Result[Option[(Long, String)]] =
-          scan(after) match
+          val batch =
+            if request.after.isDefined then
+              query(c, Sql.queueCandidates(t), agents, agents, now, now, after, now)(rows =>
+                Place(0L, 0L, rows.getLong(1)) -> rows.getString(2)
+              )
+            else
+              val past = place.toVector.flatMap(p => Vector(p.rank, p.turn, p.id))
+              query(
+                c,
+                Sql.queueRankedCandidates(t, place.isDefined),
+                (Vector(agents, agents, now, now, after, now) ++ past)*
+              )(rows => Place(rows.getLong(3), rows.getLong(4), rows.getLong(1)) -> rows.getString(2))
+          batch.map((p, thread) => p.id -> thread).filterNot((id, _) => skip(id)).find(takeable) match
+            // by id, past the last id; in the take order, past the last place, `after` as it was
+            case None if batch.size == Candidates && request.after.isDefined => scan(batch.last._1.id, None)
+            case None if batch.size == Candidates                            => scan(after, Some(batch.last._1))
+            case chosen                                                      => chosen
+        // a head that does not decode is closed, in this transaction, and the take looks again: it is no longer open
+        // (#3091)
+        @tailrec def readable(closed: Int): Result[Option[(Long, String)]] =
+          scan(from, None) match
             case Some((id, thread)) =>
               entryOf(c, rowOf(c, id).get, None) match
                 case Right(decoded) if !decoded.readable && closed < MaxClosedPerTake =>
                   closeRow(c, id, decoded.unrunnable, now): Unit
-                  readable(id, closed + 1)
+                  readable(closed + 1)
                 case Right(decoded) if !decoded.readable => Right(None)
                 case Right(_)                            => Right(Some(id -> thread))
                 case Left(error)                         => Left(error)
             case None => Right(None)
-        readable(from, 0).flatMap {
+        readable(0).flatMap {
           case None               => Right(None)
           case Some((id, thread)) =>
             // a takeable head still holding a lease token holds an expired lease, never released
@@ -255,6 +262,7 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
               request.holder,
               token,
               expires,
+              token,
               id
             )
             view(c, rowOf(c, id).get).map { e =>
@@ -594,7 +602,7 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
         position,
         row.stop
       )
-    }.map(d => d.copy(entry = d.entry.withAccounting(row.crashes, row.notBefore)))
+    }.map(d => d.copy(entry = d.entry.withAccounting(row.crashes, row.notBefore).withPriority(row.priority)))
 
   private def sequence[A](results: Vector[Result[A]]): Result[Vector[A]] =
     results.foldLeft[Result[Vector[A]]](Right(Vector.empty))((acc, r) => acc.flatMap(as => r.map(as :+ _)))
@@ -625,7 +633,8 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
       Option(r.getString(20)),
       Option(r.getString(21)),
       at(22),
-      r.getInt(23)
+      r.getInt(23),
+      r.getInt(24)
     )
 
 private[postgres] object PostgresRunQueue:
@@ -639,13 +648,16 @@ private[postgres] object PostgresRunQueue:
   /** How often [[PostgresRunQueue.awaitClosed]] reads an entry's state while the store's listener is down (#3092). */
   val UnheardPoll: FiniteDuration = 1.second
 
+  /** A candidate head's place in the take order (#3370): its negated priority, its tenant's last turn, its id. */
+  final case class Place(rank: Long, turn: Long, id: Long)
+
   /** An open entry without its input: what a submission decides by (#3095). */
   final case class Light(id: Long, interrupt: Boolean, attempts: Int, stop: Option[String])
 
   val Columns: String =
     """entry_id, thread_id, agent_id, tenant_id, input_json, policy, is_interrupt, submission_key, max_attempts,
       |attempt_count, submitted_at, thread_deleted, lease_holder, lease_token, lease_expires_at, outcome_json,
-      |closed_at, closed_seq, admitted, trace_parent, stop_json, not_before, crashes""".stripMargin
+      |closed_at, closed_seq, admitted, trace_parent, stop_json, not_before, crashes, priority""".stripMargin
 
   final case class Raw(
     id: Long,
@@ -670,7 +682,8 @@ private[postgres] object PostgresRunQueue:
     traceParent: Option[String],
     stop: Option[String],
     notBefore: Option[Instant],
-    crashes: Int
+    crashes: Int,
+    priority: Int
   )
 
   /** The scope a submission key is unique in: its tenant (`t:` and its id), or `-` for none. */

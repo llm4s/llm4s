@@ -46,8 +46,19 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       "UPDATE llm4s_checkpoint_schema SET version = 1"
     )
 
+  /** The file as a version-16 build left it: no priority or latest take on queue entries (#3370). */
+  private def asVersionSixteen(path: Path): Unit =
+    exec(
+      path,
+      "DROP INDEX llm4s_checkpoint_queue_entries_turn",
+      "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN priority",
+      "ALTER TABLE llm4s_checkpoint_queue_entries DROP COLUMN taken_token",
+      "UPDATE llm4s_checkpoint_schema SET version = 16"
+    )
+
   /** The file as a version-15 build left it: no request id or named takeover on claims (#3338). */
   private def asVersionFifteen(path: Path): Unit =
+    asVersionSixteen(path)
     exec(
       path,
       "ALTER TABLE llm4s_checkpoint_threads DROP COLUMN claim_request_id",
@@ -1421,6 +1432,41 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       steps.exists(_.contains("USING INDEX llm4s_checkpoint_history_run")) shouldBe true
       steps.exists(_.contains("TEMP B-TREE")) shouldBe false
     }
+  }
+
+  "A version-16 file" should "open at the current version, its entries at priority 0 and a leased one served (#3370)" in {
+    val db    = SqliteFiles.fresh()
+    val agent = org.llm4s.agent.AgentId.unsafe("upgraded-v16")
+    val busy  = TenantId("busy")
+    val idle  = TenantId("idle")
+    val first = SqliteCheckpointer.open(db).value
+    def submit(thread: String, tenant: TenantId) =
+      first.runQueue
+        .submit(
+          org.llm4s.agent.service
+            .Submission(ThreadId(thread), agent, org.llm4s.agent.service.QueuedInput.query("q"), Some(tenant))
+        )
+        .value
+        .entryId
+    val leased = submit("v16-a", busy)
+    val next   = submit("v16-b", busy)
+    val theirs = submit("v16-c", idle)
+    first.runQueue.take(org.llm4s.agent.service.TakeRequest("w", Set(agent), 30.seconds)).value.value.entry.id shouldBe
+      leased
+    first.close()
+    asVersionSixteen(db)
+
+    val reopened = SqliteCheckpointer.open(db).value
+    scalar(db, "SELECT version FROM llm4s_checkpoint_schema")(_.getInt(1)) shouldBe SqliteSchema.Current
+    reopened.runQueue.entry(Some(busy), next).value.priority shouldBe 0
+    // the lease the version-16 file held counts as `busy`'s turn: `idle`'s head, submitted later, goes first
+    reopened.runQueue
+      .take(org.llm4s.agent.service.TakeRequest("w", Set(agent), 30.seconds))
+      .value
+      .value
+      .entry
+      .id shouldBe theirs
+    reopened.close()
   }
 
   "A version-15 file" should "open at the current version, a claim it held not answered as one sent again (#3338)" in {

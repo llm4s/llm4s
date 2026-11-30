@@ -300,14 +300,17 @@ final class AgentWorker private (
           pause(settings.pollInterval)
 
   /**
-   * The next entry to run: a take that passes over every entry the worker is passing over (#3096). A take carries at
-   * most `TakeRequest.MaxSkip` of them, the oldest; a head it returns that is one of the rest is given back at once and
-   * the next take starts past it (`TakeRequest.after`) - every head before it was passed over too - so however many
-   * heads the worker passes over, none hides a runnable one behind it. A take that throws is a problem, like a failed
-   * one (#3091), so the loop goes on.
+   * The next entry to run: a take that passes over every entry the worker is passing over (#3096). While they fit in
+   * one take (`TakeRequest.MaxSkip`), it skips them all and the queue chooses by priority and tenants in turn (#3370).
+   * Past that, the takes page through the heads in id order (`TakeRequest.after`): each carries the oldest
+   * `MaxSkip` of the rest, and a head it returns that is one of the others is given back at once and the next take
+   * starts past it - every head before it was passed over too - so however many heads the worker passes over, none
+   * hides a runnable one behind it. A take that throws is a problem, like a failed one (#3091), so the loop goes on.
    */
   private def takeNext(): Either[String, Option[LeasedEntry]] =
     val passing = passedOver()
+    // paging needs `after` set from the first take, so it starts before every id
+    val start = Option.when(passing.size > TakeRequest.MaxSkip)(EntryId.unsafe(0L))
     @tailrec def from(after: Option[EntryId], rounds: Int): Either[String, Option[LeasedEntry]] =
       val beyond = passing.filter(id => after.forall(id.value > _.value))
       val skip   = beyond.take(TakeRequest.MaxSkip).toSet
@@ -320,7 +323,7 @@ final class AgentWorker private (
           }
           if rounds < MaxTakeRounds then from(Some(leased.entry.id), rounds + 1) else Right(None)
         case Right(Right(taken)) => Right(taken)
-    from(None, 0)
+    from(start, 0)
 
   /** Samples the queue's depth for the worker's agents every `settings.queueDepthEvery`, until shutdown begins. */
   private def depthLoop(): Unit =

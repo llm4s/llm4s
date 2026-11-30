@@ -75,30 +75,7 @@ final class EncryptingRunQueue private (val inner: RunQueue, keys: EncryptionKey
   private def sealedOpen(entry: QueueEntry): Result[QueueEntry] =
     through(cipher(entry.threadId).open, entry.tenantId, entry.agentId, entry.input).map(withInput(entry, _))
 
-  private def withInput(entry: QueueEntry, input: QueuedInput): QueueEntry =
-    QueueEntry
-      .stored(
-        entry.id,
-        entry.threadId,
-        entry.agentId,
-        entry.tenantId,
-        input,
-        entry.policy,
-        entry.submissionKey,
-        entry.maxAttempts,
-        entry.trace,
-        entry.submittedAt,
-        entry.attempts,
-        entry.admitted,
-        entry.leaseHolder,
-        entry.leaseExpiresAt,
-        entry.outcome,
-        entry.closedAt,
-        entry.closedAtSeq,
-        entry.position,
-        entry.stopRequest
-      )
-      .withAccounting(entry.crashes, entry.retryAt)
+  private def withInput(entry: QueueEntry, input: QueuedInput): QueueEntry = entry.withInput(input)
 
   /** Submits `submission` with its input encrypted; a reused submission key is compared against the stored entry in plain. */
   def submit(submission: Submission): Result[Ticket] =
