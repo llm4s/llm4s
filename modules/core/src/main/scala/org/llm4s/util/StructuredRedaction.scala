@@ -37,7 +37,9 @@ private[llm4s] object StructuredRedaction {
         case ujson.Obj(fields) =>
           val out = ujson.Obj()
           fields.foreach { (key, v) =>
-            out(key) = walk(v, masked || Redaction.isCredentialName(key), depth + 1, placeholder)
+            // a key is text too: the detectors (and B2) run over it, as they ran over it in the rendered text
+            val shown = uniqueKey(out, Redaction.redactScrubbed(key, placeholder))
+            out(shown) = walk(v, masked || Redaction.isCredentialName(key), depth + 1, placeholder)
           }
           out
         case ujson.Arr(items) => ujson.Arr.from(items.map(walk(_, masked, depth + 1, placeholder)))
@@ -48,6 +50,14 @@ private[llm4s] object StructuredRedaction {
         case ujson.Num(_) if masked => ujson.Str(placeholder)
         case other                  => other
       }
+
+  /**
+   * `key`, or, where `out` already holds it (two keys masked to the same text), `key` with `#2`, `#3`, ... appended,
+   * so that no entry is lost and the object stays valid JSON.
+   */
+  private[util] def uniqueKey(out: ujson.Obj, key: String): String =
+    if (!out.value.contains(key)) key
+    else Iterator.from(2).map(n => s"$key#$n").find(k => !out.value.contains(k)).getOrElse(key)
 
   /**
    * `headers` with the value of every credential-named header (`Authorization`, `Proxy-Authorization`, `Cookie`,

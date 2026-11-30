@@ -1,5 +1,6 @@
 package org.llm4s.util
 
+import org.llm4s.security.{ KnownSecrets, Secret }
 import org.scalacheck.Gen
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -170,6 +171,44 @@ class StructuredRedactionSpec extends AnyFlatSpec with Matchers with ScalaCheckP
 
   it should "fall back to the text layer for JSON that does not parse" in {
     (Redaction.redact("""{"api_key": "S3CRETQZ9" """) should not).include("S3CRETQZ9")
+  }
+
+  "Redaction.redact(json)" should "remove a registered numeric secret wherever it stands (layer A)" in KnownSecrets
+    .isolated {
+      Secret("12345678")
+      val out = Redaction.redact(ujson.Obj("pin" -> 12345678, "list" -> ujson.Arr(12345678, 7), "s" -> "x 12345678 y"))
+      (ujson.write(out) should not).include("12345678")
+      out("pin") shouldBe ujson.Str(R)
+      out("list")(1) shouldBe ujson.Num(7)
+    }
+
+  it should "run layer A and the detectors over keys, keeping every entry when two keys mask alike" in KnownSecrets
+    .isolated {
+      Secret("registered-key-0001")
+      val key = "sk-abcdefghijklmnopqrstuvwx"
+      val out = Redaction.redact(
+        ujson.Obj(key -> "ok", "sk-zyxwvutsrqponmlkjihgfedc" -> "two", "registered-key-0001" -> "three", "n" -> 1)
+      )
+      val rendered = ujson.write(out)
+      (rendered should not).include("abcdefghijklmnop")
+      (rendered should not).include("zyxwvutsrqponmlk")
+      (rendered should not).include("registered-key-0001")
+      (out.obj.values.toSeq.map(ujson.write(_)) should contain).allOf("\"ok\"", "\"two\"", "\"three\"", "1")
+      ujson.read(rendered).obj.size shouldBe 4
+    }
+
+  it should "give every string it emits at least what the text path gives the rendered value" in KnownSecrets.isolated {
+    Secret("known-credential-42")
+    val doc = ujson.Obj(
+      "msg" -> "Authorization: Bearer abcdefghijklmnop and sk-abcdefghijklmnopqrstuvwx",
+      "AIzaSyA1234567890abcdefghijklmnopqrstuv" -> "k",
+      "nested"                                  -> ujson.Obj("e" -> "url https://u:known-credential-42@h/x"),
+      "jwt"                                     -> "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl"
+    )
+    val tree = ujson.write(Redaction.redact(doc))
+    val text = Redaction.redact(ujson.write(doc))
+    Seq("abcdefghijklmnop", "abcdefghijklmnopqrstuvwx", "AIzaSyA1234567890", "known-credential-42", "c2lnbmF0dXJl")
+      .foreach(probe => if (!text.contains(probe)) withClue(probe)((tree should not).include(probe)))
   }
 
   "StructuredRedaction.redactHeaders" should "mask credential-named headers only" in {

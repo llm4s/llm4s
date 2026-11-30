@@ -576,10 +576,16 @@ private[llm4s] object Redaction {
         case ujson.Str(s) => ujson.Str(scrubKnown(s))
         case ujson.Obj(fields) =>
           val out = ujson.Obj()
-          fields.foreach((key, v) => out(scrubKnown(key)) = scrubKnownTree(v, depth + 1))
+          fields.foreach((key, v) =>
+            out(StructuredRedaction.uniqueKey(out, scrubKnown(key))) = scrubKnownTree(v, depth + 1)
+          )
           out
         case ujson.Arr(items) => ujson.Arr.from(items.map(scrubKnownTree(_, depth + 1)))
-        case other            => other
+        // a number is checked as it is written, as the rendered text would be: a numeric secret becomes the placeholder
+        case n: ujson.Num =>
+          val written = ujson.write(n)
+          if (scrubKnown(written) == written) n else ujson.Str(RedactionPlaceholder)
+        case other => other
       }
 
   /**
