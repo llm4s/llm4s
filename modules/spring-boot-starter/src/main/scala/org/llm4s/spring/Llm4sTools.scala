@@ -58,14 +58,15 @@ object Llm4sTools {
       .fold(message => throw new IllegalStateException(message), tools => new Llm4sTools(tools.asJava))
   }
 
-  private def hasTools(c: Class[?]): Boolean = c.getMethods.exists(_.isAnnotationPresent(classOf[Tool]))
+  private[spring] def hasTools(c: Class[?]): Boolean = c.getMethods.exists(_.isAnnotationPresent(classOf[Tool]))
+
+  /** Why a proxied bean's tools cannot be read: `what` names the bean. */
+  private[spring] def proxied(what: String): String =
+    s"$what has @Tool methods but is an AOP proxy; move the tools to a bean that is not proxied"
 
   private def toolsOf(name: String, bean: AnyRef): Either[String, Vector[JTool]] =
     if (AopUtils.isAopProxy(bean))
-      Left(
-        s"bean '$name' (${AopUtils.getTargetClass(bean).getName}) has @Tool methods but is an AOP proxy; " +
-          "move the tools to a bean that is not proxied"
-      )
+      Left(proxied(s"bean '$name' (${AopUtils.getTargetClass(bean).getName})"))
     else {
       val result = JTool.fromAnnotated(bean)
       if (result.isSuccess) Right(result.get().asScala.toVector)

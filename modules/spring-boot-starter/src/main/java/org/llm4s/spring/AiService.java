@@ -26,6 +26,11 @@ import org.llm4s.annotation.Experimental;
  * {@code llm4s.ai-services.enabled=false} turns the discovery off. With {@code spring.main.lazy-initialization=true} a
  * service is built when first injected, so a mistake fails then rather than at startup.
  *
+ * <p>Your own bean of the service's type replaces it, when it is defined before the starter's auto-configuration runs
+ * (in your configuration classes, or an auto-configuration ordered before {@code Llm4sAiServicesAutoConfiguration}). An
+ * interface that another {@code @AiService} extends, and that extends none itself, gets a primary bean, so injecting it
+ * by type picks it rather than the other service.
+ *
  * <p>Experimental, as {@code AiServiceBuilder} is: the shape may change after a release of feedback.
  */
 @Experimental

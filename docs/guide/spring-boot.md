@@ -411,8 +411,8 @@ public class TravelController {
 ```
 
 The starter searches the packages of your `@SpringBootApplication` class (or `llm4s.ai-services.base-packages`, when
-set) for interfaces annotated `@AiService`, and registers each as a bean named after it (`travelAssistant`, or the
-fully qualified name when another bean has that one), built with `Llm4s.aiService(type)` and the context's `JLlmClient`
+set) for interfaces annotated `@AiService`, and registers each as a bean named after it (`travelAssistant`; the fully
+qualified name when another bean or alias has that one; then that name with `#1`, `#2`, ...), built with `Llm4s.aiService(type)` and the context's `JLlmClient`
 bean (`llm4sClient`, or one of your own):
 
 - `tools` names the beans the model may call, by type: each must be the type of one bean, whose public `@Tool`
@@ -423,9 +423,16 @@ bean (`llm4sClient`, or one of your own):
   `{{placeholder}}` no `@V` names, a tools bean with no `@Tool` method) or a missing tools bean stops the startup,
   naming the method or the bean. `@AiService` on a class or on a composed annotation stops it too: put it on each
   interface. With `spring.main.lazy-initialization=true` a service is built when first injected, and fails then.
-- A bean of your own of the service's type replaces it: the starter builds none. (A service that extends another
-  `@AiService` interface does not replace it: both are built.) `llm4s.ai-services.enabled=false`
-  turns the discovery off, and `llm4s.enabled=false` with the rest of the starter.
+- A bean of your own of the service's type replaces it: the starter builds none. Define it in your own configuration
+  classes: one that an auto-configuration ordered after the starter's defines comes too late, and is a second bean of
+  the type (mark it `@Primary`, or turn the discovery off). `llm4s.ai-services.enabled=false` turns the discovery off,
+  and `llm4s.enabled=false` with the rest of the starter.
+- A service that extends another `@AiService` interface does not replace it: both are built, and the bean of the
+  interface it extends is made `@Primary` (the starter's, or your own if it is your only bean of that type in this
+  context), so injecting that interface by type gets it, not the other service. Being primary, it is also picked over
+  another bean of a type that interface extends. Only the top of a hierarchy is primary: in a chain of three, inject
+  the middle one by name (`@Qualifier`). Your own bean of the extended interface in a parent context is not made
+  primary, so inject it by name too.
 
 ## Embeddings
 
