@@ -373,7 +373,8 @@ collections.updateVisibility(CollectionPath.unsafe("hr"), Visibility.Nobody)
 searchIndex.ingest(CollectionPath.unsafe("hr"), "draft", Seq.empty, Map.empty, Visibility.Nobody)
 ```
 
-`Nobody` is stored as the reserved principal id 0, which no principal has (`PrincipalId(0)` throws), so it needs no
+`rag.ingestWithPermissions` and `rag.moveWithPermissions` take a `Visibility` too, with the metadata given
+explicitly. `Nobody` is stored as the reserved principal id 0, which no principal has (`PrincipalId(0)` throws), so it needs no
 schema change and a search admits no one to it. `Collection.visibility` reads a collection's.
 
 ### Permission Inheritance

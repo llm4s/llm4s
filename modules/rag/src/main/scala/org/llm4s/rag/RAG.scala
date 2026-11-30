@@ -1688,6 +1688,31 @@ final class RAG private (
     }
 
   /**
+   * [[ingestWithPermissions]] with the document's visibility said explicitly (#3350): `Visibility.Public` for anyone
+   * who may query the collection (what an empty `readableBy` set means), `Visibility.Nobody` for no one but an admin,
+   * or a `Visibility.restricted` set, which is never empty. A `readableBy` set built from a lookup that found no
+   * principal is empty, and so readable by everyone the collection admits; a `Visibility` cannot be.
+   */
+  def ingestWithPermissions(
+    collectionPath: CollectionPath,
+    documentId: String,
+    content: String,
+    metadata: Map[String, String],
+    readableBy: Visibility
+  ): Result[Int] =
+    ingestWithPermissions(collectionPath, documentId, content, metadata, readableBy.principals)
+
+  /** [[moveWithPermissions]] with the document's visibility said explicitly, as the [[Visibility]] form of [[ingestWithPermissions]]. */
+  def moveWithPermissions(
+    collectionPath: CollectionPath,
+    documentId: String,
+    content: String,
+    metadata: Map[String, String],
+    readableBy: Visibility
+  ): Result[Int] =
+    moveWithPermissions(collectionPath, documentId, content, metadata, readableBy.principals)
+
+  /**
    * Ingest an already chunked document into a collection with permission control: [[ingestChunks]] for a `RAG` built
    * with `.withSearchIndex`. Each chunk's [[org.llm4s.chunking.ChunkMetadata ChunkMetadata]] is stored in its record's
    * metadata next to the document's `metadata`.

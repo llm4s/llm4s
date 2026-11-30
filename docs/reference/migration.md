@@ -837,12 +837,12 @@ deprecation:
 | Before | After |
 |---|---|
 | `findAccessible(auth, pattern)` returned each collection's full `queryableBy` to any caller | For a non-admin, `queryableBy` holds only the caller's own principals that grant access; an admin still sees the full set. Read the full set with `get(path)` in trusted code |
-| `PrincipalId(0)` built the reserved id | It throws `IllegalArgumentException`; `PrincipalId.fromRaw(0)` was and stays a `ValidationError` |
+| `PrincipalId(0)` built the reserved id | It throws `IllegalArgumentException`, as do `UserAuthorization(...)`, `withPrincipal` and `withPrincipals` given it; `PrincipalId.fromRaw(0)` was and stays a `ValidationError`. A 0 held anyway grants nothing |
 | `updatePermissions(path, Set.empty)` made a collection public | `updatePermissions` is deprecated: use `updateVisibility(path, Visibility.Public)`, `Visibility.Nobody` or `Visibility.restrictedTo(...)` |
 
 New: `Visibility` (`Public`, `Restricted`, `Nobody`; `Visibility.restricted(set)` refuses an empty set),
 `CollectionConfig.leaf` / `parent` / `withVisibility`, `Collection.visibility`, `SearchIndex.ingest` and
-`moveDocument` taking a `Visibility` for the document, and `get`, `list`, `countDocuments`, `countChunks` and `stats`
+`moveDocument` and `RAG.ingestWithPermissions` and `moveWithPermissions` taking a `Visibility` for the document, and `get`, `list`, `countDocuments`, `countChunks` and `stats`
 overloads on `CollectionStore` (and `SearchIndex.stats`) that take a `UserAuthorization`. A `CollectionStore` of your
 own inherits defaults: its per-user counts work for an admin and return a `ConfigurationError` for anyone else until
 it overrides `countDocuments(path, auth)` and `countChunks(path, auth)`. `Visibility.Nobody` is stored as the reserved

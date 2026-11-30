@@ -420,6 +420,30 @@ class RAGPermissionsSpec extends AnyFlatSpec with Matchers {
     } finally rag.close()
   }
 
+  it should "take the document's visibility explicitly, so Nobody hides it from every non-admin (#3350)" in {
+    val (rag, index) = createRAGWithPermissions()
+    try {
+      val path = CollectionPath.create("docs").toOption.get
+      index.collections.create(CollectionConfig.publicLeaf(path))
+      val hr = PrincipalId.group(7)
+      rag.ingestWithPermissions(path, "open", "An open document.", Map.empty, Visibility.Public).isRight shouldBe true
+      rag
+        .ingestWithPermissions(path, "closed", "A closed document.", Map.empty, Visibility.Nobody)
+        .isRight shouldBe true
+      rag
+        .moveWithPermissions(path, "hr", "An HR document.", Map.empty, Visibility.restrictedTo(hr))
+        .isRight shouldBe true
+
+      def docs(auth: UserAuthorization) =
+        rag
+          .queryWithPermissions(auth, CollectionPattern.All, "document", Some(10))
+          .map(_.flatMap(_.metadata.get("docId")).toSet)
+      docs(UserAuthorization.Anonymous) shouldBe Right(Set("open"))
+      docs(UserAuthorization(Set(hr))) shouldBe Right(Set("open", "hr"))
+      docs(UserAuthorization.Admin) shouldBe Right(Set("open", "closed", "hr"))
+    } finally rag.close()
+  }
+
   it should "fail for non-existent collection" in {
     val (rag, _) = createRAGWithPermissions()
     try {
