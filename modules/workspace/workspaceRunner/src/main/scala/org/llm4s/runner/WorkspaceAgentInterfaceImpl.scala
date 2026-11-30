@@ -780,8 +780,8 @@ class WorkspaceAgentInterfaceImpl(
               java.nio.file.StandardCopyOption.REPLACE_EXISTING
             ): Unit
         }
-        // the rename itself made durable (#3414)
-        durability.forceDirectory(parent)
+        // the rename itself made durable (#3414); a sync that fails is the write's failure, never a reported success
+        syncDirectory(path, parent)
       }.recover { case e =>
         secure match {
           case Some(s) => Try(s.deleteFile(tempName)): Unit
@@ -791,6 +791,20 @@ class WorkspaceAgentInterfaceImpl(
       }.get
     }
   }
+
+  /**
+   * Forces `dir`'s entries to storage for the change at `path` (#3414); refused `WRITE_ERROR` when that fails, so a
+   * write is never reported done that a crash could undo. The change itself has landed by then.
+   */
+  private def syncDirectory(path: String, dir: Path): Unit =
+    Try(durability.forceDirectory(dir)).failed.foreach { e =>
+      throw new WorkspaceAgentException(
+        s"'$path' was written, but it could not be made durable: syncing ${rootPath.relativize(dir)} failed " +
+          s"(${Option(e.getMessage).getOrElse(e.toString)})",
+        "WRITE_ERROR",
+        None
+      )
+    }
 
   /**
    * Write content to a file, creating the file if it doesn't exist.
@@ -982,6 +996,9 @@ class WorkspaceAgentInterfaceImpl(
         case e: WorkspaceAgentException if writeMode == "create" && e.code == "HASH_MISMATCH" =>
           throw new WorkspaceAgentException(s"File '$path' already exists and mode is 'create'", "FILE_EXISTS", None)
       }.get
+      // each directory this request made is an entry in its own parent: those forced too, deepest first, up to the
+      // first directory that already existed, so a crash cannot lose the new directories with the file (#3414)
+      createdDirs.map(_._1.getParent).distinct.foreach(syncDirectory(path, _))
 
       WriteFileResponse(
         commandId = "local",
@@ -2218,13 +2235,31 @@ private[runner] object WorkspaceAgentInterfaceImpl {
 
   object Durability {
 
-    /** The platform's: `fsync` of the file, then of the directory where it can be opened (not on Windows). */
+    /**
+     * The platform's: `fsync` of the file, then of the directory. Windows cannot open a directory as a channel (the JDK
+     * refuses it, `AccessDeniedException`) and makes a rename durable itself, so there the directory is not synced; and
+     * a file system that cannot sync a directory says so ([[unsupported]]). Any other failure is the caller's.
+     */
     val Platform: Durability = new Durability {
+      private val windows = System.getProperty("os.name", "").startsWith("Windows")
       def forceFile(channel: java.nio.channels.FileChannel, staged: Path): Unit = channel.force(true)
       def forceDirectory(dir: Path): Unit =
-        Try(
-          Using.resource(java.nio.channels.FileChannel.open(dir, java.nio.file.StandardOpenOption.READ))(_.force(true))
-        ): Unit
+        if (!windows)
+          Try(
+            Using.resource(java.nio.channels.FileChannel.open(dir, java.nio.file.StandardOpenOption.READ))(
+              _.force(true)
+            )
+          ).failed.toOption.filterNot(unsupported).foreach(e => throw e)
+    }
+
+    /**
+     * Whether `e` says the file system cannot sync a directory at all, rather than that syncing failed: `EINVAL`
+     * from `fsync` ("Invalid argument", as some FUSE and network file systems answer), or an unsupported operation.
+     */
+    def unsupported(e: Throwable): Boolean = e match {
+      case _: UnsupportedOperationException => true
+      case io: java.io.IOException          => Option(io.getMessage).exists(_.contains("Invalid argument"))
+      case _                                => false
     }
   }
 
