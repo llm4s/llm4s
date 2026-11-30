@@ -232,7 +232,9 @@ lazy val commonSettings = Seq(
     val file = crossTarget.value / "test-classpath.txt"
     IO.write(
       file,
-      (Test / fullClasspath).value.map(a => conv.toPath(a.data).toAbsolutePath.toString).mkString(java.io.File.pathSeparator)
+      (Test / fullClasspath).value
+        .map(a => conv.toPath(a.data).toAbsolutePath.toString)
+        .mkString(java.io.File.pathSeparator)
     )
     s"-Dllm4s.test.classpathFile=${file.getAbsolutePath}"
   },
