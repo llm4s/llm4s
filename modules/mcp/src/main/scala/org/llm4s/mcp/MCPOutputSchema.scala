@@ -152,7 +152,8 @@ private[mcp] object MCPOutputSchema {
     ): List[String] = value match {
       case arr: ujson.Arr =>
         val items = arr.value.toList
-        val each = s.get("items").filter(_.objOpt.isDefined).toList.flatMap { sub =>
+        // a schema object or a boolean (`items: false` allows no item); the older array form is not checked
+        val each = s.get("items").filter(i => i.objOpt.isDefined || i.boolOpt.isDefined).toList.flatMap { sub =>
           items.zipWithIndex.flatMap { case (v, i) => problems(v, sub, s"$path[$i]", depth) }
         }
         each ++
@@ -230,6 +231,7 @@ private[mcp] object MCPOutputSchema {
               case "properties" | "patternProperties" | "$defs" | "definitions" =>
                 v.objOpt.forall(_.values.forall(fullyChecked(_, depth + 1)))
               case "allOf" | "anyOf" | "oneOf"      => v.arrOpt.forall(_.forall(fullyChecked(_, depth + 1)))
+              case "items" if v.arrOpt.isDefined    => false // the array form is not checked
               case "items" | "additionalProperties" => fullyChecked(v, depth + 1)
               case _                                => true
             }

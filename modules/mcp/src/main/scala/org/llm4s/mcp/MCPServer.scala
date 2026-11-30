@@ -463,6 +463,16 @@ class MCPServer(
     val reader = new MCPServer.LineReader(in, MCPServer.MaxMessageBytes)
     logger.info(s"MCPServer '${options.name}' serving ${tools.size} tools over stdio")
 
+    // A handler that throws is answered with an internal error, so the client never waits out its timeout for a call
+    // that has already failed; a cancelled call is still answered with nothing
+    def answer(registration: Registration, request: JsonRpcRequest, id: ujson.Value): Unit =
+      Try(dispatch(registration, request, MCPServer.LatestVersion)) match {
+        case Success(reply) => reply.foreach(r => send(renderReply(id, r)))
+        case Failure(e) =>
+          logger.error(s"${request.method} ${request.id} failed: ${e.getClass.getSimpleName}")
+          send(errorReply(id, MCPErrorCodes.INTERNAL_ERROR, s"${request.method} failed"))
+      }
+
     @scala.annotation.tailrec
     def loop(): Unit = reader.next() match {
       case MCPServer.Line.End => ()
@@ -478,11 +488,8 @@ class MCPServer(
               case Incoming.Request(request, id) if request.method == "tools/call" =>
                 // registered before it runs, so a cancel read next is never lost
                 val registration = register(Some(channel), id)
-                calls.execute { () =>
-                  dispatch(registration, request, MCPServer.LatestVersion).foreach(r => send(renderReply(id, r)))
-                }
-              case Incoming.Request(request, id) =>
-                dispatch(None, request, MCPServer.LatestVersion).foreach(r => send(renderReply(id, r)))
+                calls.execute(() => answer(registration, request, id))
+              case Incoming.Request(request, id)       => answer(None, request, id)
               case Incoming.Notification(notification) => handleNotification(Some(channel), notification)
               case Incoming.ClientResponse             => ()
               case Incoming.Invalid(id, message)       => send(errorReply(id, MCPErrorCodes.INVALID_REQUEST, message))
@@ -828,9 +835,15 @@ class MCPServer(
                           throw e
                         case Success(()) =>
                           afterAcknowledged()
-                          processSSERequest(registration, request).foreach { reply =>
-                            conn.queue.put(Some(s"event: message\ndata: ${renderReply(id, reply)}\n\n"))
+                          // the POST is already answered 202: a handler that throws is answered on the stream with
+                          // an internal error, or the client would wait out its timeout for a call that has failed
+                          val reply = Try(processSSERequest(registration, request)) match {
+                            case Success(r) => r.map(renderReply(id, _))
+                            case Failure(e) =>
+                              logger.error(s"SSE ${request.method} ${request.id} failed: ${e.getClass.getSimpleName}")
+                              Some(errorReply(id, MCPErrorCodes.INTERNAL_ERROR, s"${request.method} failed"))
                           }
+                          reply.foreach(r => conn.queue.put(Some(s"event: message\ndata: $r\n\n")))
                       }
                     case Incoming.Notification(notification) =>
                       handleNotification(Some(SseChannel + sid), notification)

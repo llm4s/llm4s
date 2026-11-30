@@ -178,6 +178,12 @@ class MCPOutputSchemaSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     ).isLeft shouldBe true
   }
 
+  it should "check a boolean items schema, so a oneOf of array shapes is decided" in {
+    val schema = ujson.read("""{"oneOf":[{"type":"array","items":false},{"type":"array","minItems":1}]}""")
+    check(ujson.read("[1]"), schema) shouldBe Right(())
+    check(ujson.read("[]"), schema) shouldBe Right(())
+  }
+
   it should "exclude patternProperties keys from additionalProperties, and check them against their pattern's schema" in {
     val schema =
       ujson.read("""{"type":"object","patternProperties":{"^x":{"type":"number"}},"additionalProperties":false}""")

@@ -23,6 +23,10 @@ class MCPStdioServerSpec extends AnyFlatSpec with Matchers {
   private val noArgs = Schema.`object`[Map[String, Any]]("No parameters")
 
   private val tools: Seq[ToolFunction[_]] = Seq(
+    ToolBuilder[String]("boom", "Throws", noArgs)
+      .withHandler(_ => throw new java.io.IOException("disk on fire"))
+      .build()
+      .fold(e => fail(e.formatted), identity),
     ToolBuilder[String]("hello", "Says hello", noArgs)
       .withHandler(_ => Right("hello"))
       .build()
@@ -77,7 +81,7 @@ class MCPStdioServerSpec extends AnyFlatSpec with Matchers {
 
     s.send("""{"jsonrpc":"2.0","method":"notifications/initialized"}""")
     s.send(request(2, "tools/list"))
-    s.reply()("result")("tools").arr.map(_("name").str) should contain theSameElementsAs Seq("hello", "stall")
+    s.reply()("result")("tools").arr.map(_("name").str) should contain theSameElementsAs Seq("boom", "hello", "stall")
 
     s.send(request(3, "tools/call", ujson.Obj("name" -> "hello", "arguments" -> ujson.Obj())))
     val call = s.reply()
@@ -98,6 +102,18 @@ class MCPStdioServerSpec extends AnyFlatSpec with Matchers {
     s.reply()("error")("code") shouldBe ujson.Num(MCPErrorCodes.PARSE_ERROR)
     s.send(request(5, "resources/list"))
     s.reply()("error")("code") shouldBe ujson.Num(MCPErrorCodes.METHOD_NOT_FOUND)
+    s.closeInput()
+    s.join()
+  }
+
+  it should "answer a call whose handler throws, rather than leave the client waiting" in {
+    val s = new Session()
+    s.send(request(9, "tools/call", ujson.Obj("name" -> "boom", "arguments" -> ujson.Obj())))
+    val reply = s.reply()
+    reply("id") shouldBe ujson.Num(9)
+    // a JSON-RPC error, or a tool result flagged isError: either way the call is answered as failed
+    val failed = reply.obj.contains("error") || reply("result")("isError") == ujson.True
+    failed shouldBe true
     s.closeInput()
     s.join()
   }
