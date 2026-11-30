@@ -20,6 +20,8 @@ final private[runner] case class RunningCommand(
   cancelled: AtomicBoolean,
   startTimeMs: Long,
   completionSent: AtomicBoolean,
+  // Read before the cgroup is removed, so an OOM kill is not reported as a bare exit 137.
+  memoryLimitKilled: AtomicBoolean = new AtomicBoolean(false),
   // the descendants a kill found (they may outlive the parent): the entry is tracked, and holds its permit, until
   // every one of them has exited too
   tree: java.util.Set[ProcessHandle] = java.util.concurrent.ConcurrentHashMap.newKeySet[ProcessHandle](),
@@ -192,6 +194,7 @@ final private[runner] class ProcessRegistry(
               (entry.tree.asScala.toList ++ groupOf(entry)).distinct.filter(_.isAlive)
             leftovers.foreach(h => Try(h.destroyForcibly()): Unit)
             def done(): Unit = {
+              entry.cgroup.foreach(cg => entry.memoryLimitKilled.set(cg.memoryLimitKilled))
               // its cgroup is empty by now (every member found has exited): removed, so none is left behind
               entry.cgroup
                 .filterNot(_.remove())

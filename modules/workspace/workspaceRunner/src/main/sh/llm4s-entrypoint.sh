@@ -21,8 +21,8 @@
 #   - else, when /workspace is root's (a Docker Desktop mount shows every file as root's, and lets any user write),
 #     uid and gid 1001.
 # uid 0 is used only when LLM4S_RUNNER_UID says 0 (rootless Docker, whose container root is the host user). The runner's
-# home and its private temporary directory are handed to that user (CHOWN), and with a cgroup per command the
-# container's cgroup too, so the runner can make and kill a cgroup per command (cgroup v2 delegation). Then every
+# home and its private temporary directory are handed to that user (CHOWN), and with cgroups enabled, a child cgroup
+# is delegated to the runner after moving the entry point and docker-init out of the root cgroup. Then every
 # capability is dropped, from the effective, permitted, inheritable and bounding sets, as the user is switched (setpriv:
 # SETUID, SETGID, SETPCAP): neither the runner nor any command it starts holds any capability, so neither can undo the
 # firewall, and `no-new-privileges` keeps them from gaining one.
@@ -81,10 +81,51 @@ mkdir -p "$home" /var/tmp/llm4s-runner &&
   refuse "the runner's home and temporary directory could not be handed to uid $uid (start the container with" \
     "--cap-add CHOWN) (#3064)"
 
-# a cgroup per command: the container's own cgroup, when it is writable (remounted above), is delegated to the runner
+# cgroups per command: controllers need an empty parent cgroup. Move every process in the container root (including
+# docker-init) to a runner-process leaf, then enable the controllers on its empty parent and delegate that parent.
 if [ "$(cat /proc/self/cgroup 2>/dev/null)" = "0::/" ] && grep -q ' /sys/fs/cgroup cgroup2 rw[ ,]' /proc/mounts; then
-  chown "$uid:$gid" /sys/fs/cgroup /sys/fs/cgroup/cgroup.procs /sys/fs/cgroup/cgroup.threads \
-    /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true
+  if [ "${LLM4S_COMMAND_CGROUPS:-}" = "1" ]; then
+    root=/sys/fs/cgroup
+    runner_cgroup="$root/llm4s-runner"
+    if mkdir "$runner_cgroup" 2>/dev/null; then
+      if mkdir "$runner_cgroup/process" 2>/dev/null; then
+        moved=true
+        while read -r pid; do
+          [ -n "$pid" ] || continue
+          if ! printf '%s\n' "$pid" > "$runner_cgroup/process/cgroup.procs" 2>/dev/null; then
+            moved=false
+            break
+          fi
+        done < "$root/cgroup.procs"
+      else
+        moved=false
+      fi
+      if [ "$moved" = true ]; then
+        for controller in memory pids cpu; do
+          if grep -qw "$controller" "$root/cgroup.controllers"; then
+            printf '+%s\n' "$controller" > "$root/cgroup.subtree_control" 2>/dev/null ||
+              echo "llm4s-entrypoint: could not enable cgroup controller $controller" >&2
+          fi
+        done
+        for controller in memory pids cpu; do
+          if grep -qw "$controller" "$runner_cgroup/cgroup.controllers"; then
+            printf '+%s\n' "$controller" > "$runner_cgroup/cgroup.subtree_control" 2>/dev/null ||
+              echo "llm4s-entrypoint: could not enable child cgroup controller $controller" >&2
+          fi
+        done
+        chown "$uid:$gid" "$runner_cgroup" "$runner_cgroup/cgroup.procs" "$runner_cgroup/cgroup.subtree_control" \
+          "$runner_cgroup/cgroup.threads" 2>/dev/null ||
+          echo "llm4s-entrypoint: could not delegate $runner_cgroup to uid $uid" >&2
+      else
+        echo "llm4s-entrypoint: could not move every root process into $runner_cgroup; resource limits may be unavailable" >&2
+      fi
+    else
+      echo "llm4s-entrypoint: could not create $runner_cgroup; per-command resource limits may be unavailable" >&2
+    fi
+  else
+    chown "$uid:$gid" /sys/fs/cgroup /sys/fs/cgroup/cgroup.procs /sys/fs/cgroup/cgroup.threads \
+      /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true
+  fi
 fi
 
 # the runner's JVM takes the same home (its user may have no passwd entry), which commands are granted read-write

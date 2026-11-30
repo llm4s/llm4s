@@ -316,8 +316,11 @@ final private[runner] class WebSocketCommandExecutor(
                 if (running.cancelled.get()) 143
                 else if (commandTimedOut.get()) -1
                 else rawExitCode
-              val marker =
+              val timeoutMarker =
                 if (commandTimedOut.get()) s"[timed out after ${prepared.timeout.toSeconds}s and was killed]\n" else ""
+              val memoryLimitMarker =
+                if (running.memoryLimitKilled.get()) "[killed by the per-command memory limit]\n" else ""
+              val marker = timeoutMarker + memoryLimitMarker
               val fullStderr = marker + stderrAccumulator.synchronized(stderrAccumulator.result())
               // cut by its encoded bytes, as it was captured: the marker counts against the same bound
               val stderrWithMarker = WebSocketCommandExecutor.cutEncoded(fullStderr, limit)

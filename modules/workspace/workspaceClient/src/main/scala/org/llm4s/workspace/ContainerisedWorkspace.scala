@@ -1099,6 +1099,12 @@ object ContainerisedWorkspace {
     for {
       _ <- sandboxConfig.fold[Either[String, Unit]](Right(()))(WorkspaceSandboxConfig.validate)
       _ <- sandboxConfig.getOrElse(WorkspaceSandboxConfig.Permissive).withExtraCommands(extra)
+      _ <- sandboxConfig match {
+        case Some(c) if !commandCgroups &&
+            (c.commandMemoryBytes.nonEmpty || c.commandPidsLimit.nonEmpty || c.commandCpus.nonEmpty) =>
+          Left("per-command memory, pids and CPU limits require commandCgroups = true")
+        case _ => Right(())
+      }
       _ <- options.validated
       _ <- if (hostPort >= 0 && hostPort < 65536) Right(()) else Left(s"hostPort $hostPort is not a port")
       _ <-
@@ -1120,6 +1126,7 @@ object ContainerisedWorkspace {
       val userEnv =
         options.runAsUser.toSeq.flatMap(u => Seq("-e", s"$RunnerUidEnvVar=$u")) ++
           options.runAsGroup.toSeq.flatMap(g => Seq("-e", s"$RunnerGidEnvVar=$g"))
+      val cgroupEnv = if (commandCgroups) Seq("-e", "LLM4S_COMMAND_CGROUPS=1") else Nil
       // the runner's own default, the permissive profile, allows no network either
       val noEgress = !sandboxConfig.getOrElse(WorkspaceSandboxConfig.Permissive).networkAllowed
       // --rm: a stopped container (its runner idle, or killed) is removed; --init: a signal reaches the runner, and
@@ -1148,7 +1155,7 @@ object ContainerisedWorkspace {
         (if (commandCgroups) CommandCgroupsArgs else Nil) ++ (if (noEgress) NoEgressArgs else Nil) ++
         options.limitArgs ++
         Seq("-e", RunnerHandshake.TokenEnvVar, "-e", s"${RunnerHandshake.IdleTimeoutEnvVar}=$idleSeconds") ++
-        userEnv ++ extraEnv ++ configEnv ++ passEnv ++ Seq(
+        userEnv ++ cgroupEnv ++ extraEnv ++ configEnv ++ passEnv ++ Seq(
           // a bind mount by an absolute source (#3063): `-v name:/workspace` with a relative name is a named volume,
           // and a `:` in the path would be misread
           "--mount",

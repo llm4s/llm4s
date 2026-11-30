@@ -144,6 +144,21 @@ object RunnerMain extends cask.MainRoutes {
         case Right(_) => logger.info(CommandCgroups.report(CommandCgroups.platform))
         case Left(_)  => logger.warn(CommandCgroups.report(CommandCgroups.platform))
       }
+      sandboxConfig.filter(c => c.commandMemoryBytes.nonEmpty || c.commandPidsLimit.nonEmpty || c.commandCpus.nonEmpty)
+        .foreach { config =>
+          val required =
+            (if (config.commandMemoryBytes.nonEmpty) Set("memory") else Set.empty) ++
+              (if (config.commandPidsLimit.nonEmpty) Set("pids") else Set.empty) ++
+              (if (config.commandCpus.nonEmpty) Set("cpu") else Set.empty)
+          CommandCgroups.platform match {
+            case Right(cgroups) if required.subsetOf(cgroups.controllers) =>
+              logger.info("Per-command memory, pids and CPU limits are available")
+            case Right(cgroups) =>
+              val missing = (required -- cgroups.controllers).toSeq.sorted.mkString(", ")
+              logger.warn(s"Per-command limits requested, but cgroup controllers are unavailable: $missing")
+            case Left(why) => logger.warn(s"Per-command limits requested, but cgroups are unavailable: $why")
+          }
+        }
     case None => logger.warn("Not on Linux: commands run unconfined; only the command policy applies (design §4.39)")
   }
 

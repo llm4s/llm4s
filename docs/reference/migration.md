@@ -1501,6 +1501,15 @@ release.
 | The client took any runner image and found out on the first command it could not parse, which then hung to its timeout; `startContainer()` returned `false` with the reason only logged; the startup wait was a fixed 10 attempts; the host port was fixed (`WorkspaceSettings` defaulted to 8080) (#3063) | `start(): Result[Unit]` (beside `startContainer()`) says why a start failed: an invalid config, `docker run`'s exit code and standard error, a container that exited (with its logs where Docker has them), no connection within `ContainerOptions.startupTimeout` (30 s), or a runner of another protocol version. The client checks `GetWorkspaceInfoResponse.protocolVersion` against `WorkspaceProtocol.Version` as it starts: **an image from llm4s 1.0 is refused**, so use the image of the client's release (`ghcr.io/llm4s/workspace-runner:<version>`). `hostPort = 0`, `WorkspaceSettings`' new default, lets Docker choose the port (`workspace.port`); pass a port to keep one. `cancelCommand(id)` cancels a command `executeCommandWithStreaming(..., commandId = id)` started. `ContainerOptions.publishAddress` and `connectHost` reach a remote `DOCKER_HOST` |
 | The runner ran as root with Docker's default capabilities, and the container had no resource limits (#3064) | The container starts `--cap-drop ALL` with only `CHOWN`, `SETUID`, `SETGID` and `SETPCAP` (and `NET_ADMIN`, `SYS_ADMIN` where asked), which the entry point drops, every one, as it switches to a non-root user: the workspace directory's owner, else uid 1001 (`ContainerOptions.runAsUser` and `runAsGroup` override it; `0` only for rootless Docker). A `docker run` by hand needs those `--cap-add`s too, or the entry point exits 78. The runner's home is `/home/llm4s-runner`, not `/root`, and sdkman is under `/opt/sdkman`. `ContainerOptions` adds `memoryBytes`, `pidsLimit` and `cpus` (none by default). `WorkspaceSandboxConfig` gains `readExecPaths` (Landlock read and execute grants such as `/nix`), `inheritedVariables` (runner variables commands inherit, passed into the container by name) and `maxConcurrentCommands`, as its last fields with defaults |
 
+## Per-command workspace resource limits (#3379)
+
+`WorkspaceSandboxConfig` gains `commandMemoryBytes`, `commandPidsLimit` and `commandCpus` (all `None` by default).
+Set them with `commandCgroups = true` on `ContainerisedWorkspace`; they are enforced only when the runner can delegate
+the matching cgroup v2 controllers. A requested limit fails with `SANDBOX_UNAVAILABLE` when its controller is missing,
+instead of starting an unbounded command. The runner moves itself and the container init into a leaf cgroup before it
+enables controllers, which avoids the cgroup v2 no-internal-processes restriction. OOM kills caused by the command's
+memory cap are marked in stderr so they are distinguishable from other exit code 137 results.
+
 ## Shell quotes, tool result caps and hints, guarded instructions, assistant sessions (#3268, #3271, #3273, #3277)
 
 `llm4s-agent-tools` is Beta; the harness and the assistant of `llm4s-agent` are experimental.

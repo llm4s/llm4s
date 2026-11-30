@@ -1832,12 +1832,38 @@ class WorkspaceAgentInterfaceImpl(
     // #2008: where the container's cgroup v2 hierarchy is writable, the confined command joins a cgroup of its own
     // before anything of it runs, and the registry kills that cgroup whole (cgroup.kill) when it ends, times out or is
     // cancelled: a daemon (`setsid`) leaves the process group, never the cgroup. Elsewhere, as before.
+    val commandMemoryBytes = config.commandMemoryBytes
+    val commandPidsLimit   = config.commandPidsLimit
+    val commandCpus        = config.commandCpus
+    val needsResourceLimits =
+      commandMemoryBytes.nonEmpty || commandPidsLimit.nonEmpty || commandCpus.nonEmpty
+    val detectedCgroups = cgroups match {
+      case Left(why) if needsResourceLimits =>
+        throw new WorkspaceAgentException(
+          s"Per-command resource limits were requested but cgroups are unavailable ($why); the command was not run",
+          "SANDBOX_UNAVAILABLE",
+          None
+        )
+      case result => result.toOption
+    }
     val cgroup = for {
       s  <- scratch
-      cg <- cgroups.toOption
+      cg <- detectedCgroups
     } yield {
+      val required =
+        (if (commandMemoryBytes.nonEmpty) Set("memory") else Set.empty) ++
+          (if (commandPidsLimit.nonEmpty) Set("pids") else Set.empty) ++
+          (if (commandCpus.nonEmpty) Set("cpu") else Set.empty)
+      val missing = required -- cg.controllers
+      if (missing.nonEmpty)
+        throw new WorkspaceAgentException(
+          s"Per-command limits require unavailable cgroup controllers: ${missing.toSeq.sorted.mkString(", ")}; " +
+            "the command was not run",
+          "SANDBOX_UNAVAILABLE",
+          None
+        )
       val made = cg
-        .create()
+        .create(commandMemoryBytes, commandPidsLimit, commandCpus)
         .fold(
           e => {
             s.delete()
@@ -2053,10 +2079,12 @@ class WorkspaceAgentInterfaceImpl(
     val isStdoutTruncated = stdoutTruncated.get()
     val isStderrTruncated = stderrTruncated.get()
 
+    val memoryLimitMarker =
+      if (entry.memoryLimitKilled.get()) "[killed by the per-command memory limit]\n" else ""
     ExecuteCommandResponse(
       commandId = "local",
       stdout = stdout.synchronized(stdout.toString()),
-      stderr = stderr.synchronized(stderr.toString()),
+      stderr = memoryLimitMarker + stderr.synchronized(stderr.toString()),
       exitCode = exitCode,
       isOutputTruncated = isStdoutTruncated || isStderrTruncated,
       duration = duration.millis

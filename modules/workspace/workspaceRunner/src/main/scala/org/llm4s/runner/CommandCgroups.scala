@@ -12,17 +12,36 @@ import scala.util.Try
  * (`cgroup.kill`) when the command ends, times out or is cancelled. A process cannot leave its cgroup by starting a
  * session of its own, as it leaves its process group, so a daemon a command starts (`setsid`) is killed with it.
  *
- * @param parent the runner's own cgroup directory, under which each command's is made
+ * @param parent the delegated, empty cgroup directory under which each command's is made
  */
-final private[runner] case class CommandCgroups(parent: Path) {
+final private[runner] case class CommandCgroups(parent: Path, controllers: Set[String] = Set.empty) {
 
-  /** A new, empty cgroup for one command; a failure when it cannot be made. */
-  def create(): Try[CommandCgroup] =
-    Try(CommandCgroup(Files.createDirectory(parent.resolve(s"llm4s-cmd-${java.util.UUID.randomUUID()}"))))
+  /** A new cgroup for one command; its resource limits are written before the command joins it. */
+  def create(
+    memoryBytes: Option[Long] = None,
+    pidsLimit: Option[Int] = None,
+    cpus: Option[Double] = None
+  ): Try[CommandCgroup] =
+    Try(Files.createDirectory(parent.resolve(s"llm4s-cmd-${java.util.UUID.randomUUID()}"))).flatMap { dir =>
+      val command = CommandCgroup(dir, memoryBytes)
+      Try {
+        memoryBytes.foreach(value => Files.writeString(dir.resolve("memory.max"), value.toString))
+        pidsLimit.foreach(value => Files.writeString(dir.resolve("pids.max"), value.toString))
+        cpus.foreach { value =>
+          val period = 100000L
+          val quota  = math.max(1L, math.round(value * period))
+          Files.writeString(dir.resolve("cpu.max"), s"$quota $period")
+        }
+        command
+      }.recoverWith { case error =>
+        Try(Files.deleteIfExists(dir))
+        scala.util.Failure(error)
+      }
+    }
 }
 
 /** One command's cgroup: its process joins it before the program starts, and everything it starts stays in it. */
-final private[runner] case class CommandCgroup(dir: Path) {
+final private[runner] case class CommandCgroup(dir: Path, memoryLimitBytes: Option[Long] = None) {
 
   /**
    * The argument vector that starts `program...` inside this cgroup: a fixed `/bin/sh` script joins it (writing its
@@ -43,6 +62,18 @@ final private[runner] case class CommandCgroup(dir: Path) {
       .flatMap(pid => Try(pid.toLong).toOption.filter(_ > 0))
       .flatMap(pid => ProcessHandle.of(pid).toScala)
       .filter(h => h.isAlive && !CommandCgroups.zombie(h.pid()))
+
+  /** Whether this command's memory limit killed a process, according to cgroup v2's `memory.events`. */
+  def memoryLimitKilled: Boolean =
+    memoryLimitBytes.nonEmpty &&
+      Try(Files.readString(dir.resolve("memory.events"))).toOption.exists { events =>
+        events.linesIterator.exists { line =>
+          line.trim.split("\\s+").toList match {
+            case "oom_kill" :: count :: Nil => Try(count.toLong > 0).getOrElse(false)
+            case _                          => false
+          }
+        }
+      }
 
   /** Removes the cgroup, once nothing is in it; `false` while something still is (or it cannot be removed). */
   def remove(): Boolean = Try(Files.deleteIfExists(dir)).isSuccess
@@ -95,7 +126,13 @@ private[runner] object CommandCgroups {
       for {
         content <- ownCgroup.toEither.left.map(e => s"the runner's cgroup cannot be read (${e.getMessage})")
         path    <- unifiedPath(content).toRight("there is no cgroup v2 (unified) hierarchy; cgroup v1 is not supported")
-        parent = root.resolve(path.stripPrefix("/")).normalize()
+        own = root.resolve(path.stripPrefix("/")).normalize()
+        // The image entry point keeps the runner in a leaf so that this empty delegated parent can enable controllers
+        // for command children. On other supported cgroup setups, the runner's own cgroup remains the parent.
+        parent =
+          if (own.getFileName.toString == "process" && Option(own.getParent).exists(_.getFileName.toString == "llm4s-runner"))
+            own.getParent
+          else own
         _ <- Either.cond(
           parent.startsWith(root) && Files.isRegularFile(parent.resolve("cgroup.procs")),
           (),
@@ -111,7 +148,7 @@ private[runner] object CommandCgroups {
           Try(Files.deleteIfExists(probe))
           outcome
         }
-        cgroups <- checked
+        cgroups <- checked.map(_.copy(controllers = controllersAt(parent)))
       } yield cgroups
 
   /** This runner's answer, decided once: the real hierarchy, joined by the real script. */
@@ -140,7 +177,8 @@ private[runner] object CommandCgroups {
           "(the image's entry point drops SYS_ADMIN before the runner starts) (design §4.39, #2008)",
       cg =>
         s"Each command runs in a cgroup of its own under ${cg.parent}, killed whole when it ends, times out or is " +
-          "cancelled (design §4.39, #2008)"
+          s"cancelled (resource controllers available: ${cg.controllers.toSeq.sorted.mkString(", ")}); " +
+          "per-command memory, pids and CPU limits need the matching controllers enabled (design §4.39, #3379)"
     )
 
   /** Whether `pid` is a zombie (`/proc/<pid>/stat`'s state `Z`): it has exited and only waits to be reaped. */
@@ -149,4 +187,12 @@ private[runner] object CommandCgroups {
       val stat = Files.readString(Paths.get("/proc", pid.toString, "stat"))
       stat.substring(stat.lastIndexOf(')') + 2).startsWith("Z")
     }.getOrElse(false)
+
+  private def controllersAt(parent: Path): Set[String] =
+    Try(Files.readString(parent.resolve("cgroup.controllers")))
+      .toOption
+      .toSeq
+      .flatMap(_.trim.split("\\s+"))
+      .filter(_.nonEmpty)
+      .toSet
 }

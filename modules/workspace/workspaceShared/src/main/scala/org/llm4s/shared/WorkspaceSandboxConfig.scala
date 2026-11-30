@@ -46,6 +46,9 @@ import scala.concurrent.duration.*
  *                             one (the runner's own, its token among them)
  * @param maxConcurrentCommands The most commands that run at once (#3064); one more waits at the command gate, then is
  *                             refused `WORKSPACE_BUSY`. `None`, the default, is no cap
+ * @param commandMemoryBytes   Per-command cgroup memory limit, in bytes; `None` leaves the command at the container limit
+ * @param commandPidsLimit     Per-command cgroup process limit; `None` leaves the command at the container limit
+ * @param commandCpus          Per-command CPU allowance in cores (for example `0.5`); `None` leaves it at the container limit
  */
 final case class WorkspaceSandboxConfig(
   limits: WorkspaceLimits = WorkspaceSandboxConfig.DefaultLimits,
@@ -60,7 +63,10 @@ final case class WorkspaceSandboxConfig(
   trustedLaunchers: Set[String] = Set.empty,
   readExecPaths: List[String] = Nil,
   inheritedVariables: Set[String] = Set.empty,
-  maxConcurrentCommands: Option[Int] = None
+  maxConcurrentCommands: Option[Int] = None,
+  commandMemoryBytes: Option[Long] = None,
+  commandPidsLimit: Option[Int] = None,
+  commandCpus: Option[Double] = None
 ) {
 
   /**
@@ -564,6 +570,9 @@ object WorkspaceSandboxConfig {
       _ <- check(config.limits.maxDirectoryEntries > 0, "limits.maxDirectoryEntries must be positive")
       _ <- check(config.limits.maxSearchResults > 0, "limits.maxSearchResults must be positive")
       _ <- check(config.limits.maxOutputSize > 0, "limits.maxOutputSize must be positive")
+      _ <- check(config.commandMemoryBytes.forall(_ > 0), "commandMemoryBytes must be positive")
+      _ <- check(config.commandPidsLimit.forall(_ > 0), "commandPidsLimit must be positive")
+      _ <- check(config.commandCpus.forall(c => c > 0 && c.isFinite), "commandCpus must be finite and positive")
       _ <- check(config.defaultCommandTimeout > Duration.Zero, "defaultCommandTimeout must be positive")
       _ <- check(config.defaultCommandTimeout <= 1.hour, "defaultCommandTimeout must be at most 1 hour")
       // the allowlist of a JSON config is held to the checks WORKSPACE_EXTRA_COMMANDS gets (#3064): bare names, no
