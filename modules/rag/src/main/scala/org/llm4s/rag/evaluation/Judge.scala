@@ -1,7 +1,7 @@
 package org.llm4s.rag.evaluation
 
 import org.llm4s.error.ValidationError
-import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.{ JsonReply, LLMClient }
 import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, ResponseFormat }
 import org.llm4s.types.Result
 import org.llm4s.util.BoundedJson
@@ -15,7 +15,7 @@ import scala.util.Try
  * strict `ResponseFormat.JsonSchema`. A provider that enforces schemas returns exactly that. One that refuses the
  * format (a `ValidationError`, from the library for a model its registry says has no structured output, or from the
  * provider) is asked once more without it. Either way the reply is read leniently: the object's array, a bare array,
- * or the first `[...]` in prose or a Markdown fence.
+ * or the first `[...]` in prose or a Markdown fence, found by `JsonReply`.
  */
 private[evaluation] object Judge {
 
@@ -71,36 +71,19 @@ private[evaluation] object Judge {
    * text. The text is the model's: a document nested more than 512 levels deep is refused before it is parsed, since
    * a value that deep overflows the stack of whatever renders it (#1562).
    */
-  def readArray(response: String, key: String): Result[Seq[ujson.Value]] = {
-    val text = withoutFence(response)
-    BoundedJson.read(text).toOption.flatMap(arrayIn(_, key)) match {
+  def readArray(response: String, key: String): Result[Seq[ujson.Value]] =
+    // the JSON the reply holds, found as llm4s finds it (#2952); else the first array in it, past an object in prose
+    JsonReply.parse(response).toOption.flatMap(arrayIn(_, key)) match {
       case Some(values) => Right(values)
       case None =>
         BoundedJson
-          .read(bracketed(text))
+          .read(JsonReply.extractOf(response, '['))
           .flatMap(json => Try(json.arr.toSeq).toEither.left.map(e => EvaluationError.parseError(e.getMessage)))
     }
-  }
 
   private def arrayIn(json: ujson.Value, key: String): Option[Seq[ujson.Value]] = json match {
     case ujson.Arr(values) => Some(values.toSeq)
     case ujson.Obj(fields) => fields.get(key).flatMap(_.arrOpt).map(_.toSeq)
     case _                 => None
-  }
-
-  private def withoutFence(response: String): String = {
-    val trimmed = response.trim
-    if (trimmed.startsWith("```")) {
-      val lines = trimmed.split("\n")
-      val end   = lines.lastIndexWhere(_.trim == "```")
-      if (end > 1) lines.slice(1, end).mkString("\n")
-      else trimmed.stripPrefix("```json").stripPrefix("```").stripSuffix("```")
-    } else trimmed
-  }
-
-  private def bracketed(text: String): String = {
-    val start = text.indexOf('[')
-    val end   = text.lastIndexOf(']')
-    if (start >= 0 && end > start) text.substring(start, end + 1) else text
   }
 }

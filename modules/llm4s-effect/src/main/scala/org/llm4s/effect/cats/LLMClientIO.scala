@@ -7,6 +7,9 @@ import cats.syntax.flatMap.*
 import fs2.Stream
 import org.llm4s.agent.{ Agent, AgentBuilder }
 import org.llm4s.config.Llm4sConfig
+import org.llm4s.llmconnect.config.ProviderConfig
+import org.llm4s.types.ProviderModelTypes.ProviderName
+import org.llm4s.types.Result
 import org.llm4s.llmconnect.{ LLMClient, LLMConnect }
 import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, StreamedChunk }
 
@@ -66,12 +69,22 @@ object LLMClientIO {
    * (via [[org.llm4s.config.Llm4sConfig Llm4sConfig]]) on the blocking thread pool and releases it on scope exit.
    */
   def resource[F[_]](using F: Async[F]): Resource[F, LLMClientIO[F]] =
+    resourceOf(Llm4sConfig.defaultProvider())
+
+  /**
+   * As [[resource]], for the provider section `llm4s.providers.<provider>` rather than the default (#3159), so an
+   * application holds a client per configured provider: `LLMClientIO.resourceFor[IO](ProviderName("anthropic-main"))`.
+   */
+  def resourceFor[F[_]](provider: ProviderName)(using F: Async[F]): Resource[F, LLMClientIO[F]] =
+    resourceOf(Llm4sConfig.provider(provider))
+
+  private def resourceOf[F[_]](config: => Result[ProviderConfig])(using F: Async[F]): Resource[F, LLMClientIO[F]] =
     Resource
       .fromAutoCloseable {
         F.blocking {
           for {
             registry <- Llm4sConfig.modelRegistryService()
-            config   <- Llm4sConfig.defaultProvider()
+            config   <- config
             client   <- LLMConnect.getClient(config)(using registry)
           } yield client
         }.flatMap {

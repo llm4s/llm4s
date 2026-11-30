@@ -309,6 +309,21 @@ an alternative that is not an object, such as a sealed trait with a `case object
 object schema - a case class with the one field, `case class Decision(action: Action)` - and read the property from
 the decoded answer.
 
+**Reading an answer yourself.** Code that judges an answer before the agent accepts it, a `wrapModelCall`
+middleware say, should find its JSON exactly as the agent will. `JsonReply` (`llm4s-core`) is the routine the agent,
+`completeStructured` and `decodeOutput` use: it strips a code fence, skips prose, and takes the first balanced block
+that parses.
+
+```scala
+import org.llm4s.llmconnect.JsonReply
+
+val reply = "Here you are: {\"location\": \"cellar\"} - enjoy the game"
+
+JsonReply.extract(reply) // the JSON text: {"location": "cellar"}
+JsonReply.parse(reply)   // Right(the ujson value); a reply with no JSON is a Left(ValidationError) whose one
+                         // violation is the problem as the agent reports it: "$: the answer is not JSON: ..."
+```
+
 ---
 
 ## Safety Defaults

@@ -46,6 +46,9 @@ object MyApp extends ZIOAppDefault {
 }
 ```
 
+For another section of `llm4s.providers`, name it: `LLMClientZ.layerFor(ProviderName("anthropic-main"))`
+(`ProviderName` is `org.llm4s.types.ProviderModelTypes.ProviderName`).
+
 ### Wrap an existing client
 
 ```scala

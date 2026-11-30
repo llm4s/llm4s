@@ -1,7 +1,7 @@
 package org.llm4s.reranker
 
 import org.llm4s.error.{ AuthenticationError, CancelledError, LLMError }
-import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.{ JsonReply, LLMClient }
 import org.llm4s.llmconnect.utils.CodePointBoundary
 import org.llm4s.llmconnect.model.{ Conversation, SystemMessage, UserMessage }
 import org.llm4s.syntax.toResult
@@ -172,8 +172,8 @@ Rate the relevance of each document to the query. Respond with ONLY a JSON array
   ): Result[Seq[(Int, Option[Double])]] =
     // Extract JSON array from response (handle markdown code blocks). The text is the model's: a
     // document nested more than 512 levels deep is refused before it is parsed (#1562).
-    Try(extractJsonArray(response)).toResult
-      .flatMap(jsonStr => BoundedJson.read(jsonStr))
+    BoundedJson
+      .read(JsonReply.extractOf(response, '['))
       .flatMap { json =>
         Try {
           val arr = json.arr
@@ -198,36 +198,6 @@ Rate the relevance of each document to the query. Respond with ONLY a JSON array
         )
       }
 
-  /**
-   * Extract JSON array from potentially markdown-wrapped response.
-   */
-  private def extractJsonArray(response: String): String = {
-    val trimmed = response.trim
-
-    // Handle markdown code blocks
-    val withoutCodeBlock = if (trimmed.startsWith("```")) {
-      val lines = trimmed.split("\n")
-      val start = if (lines.head.contains("json")) 1 else 1
-      val end   = lines.lastIndexWhere(_.trim == "```")
-      if (end > start) {
-        lines.slice(start, end).mkString("\n")
-      } else {
-        trimmed.stripPrefix("```json").stripPrefix("```").stripSuffix("```")
-      }
-    } else {
-      trimmed
-    }
-
-    // Find JSON array bounds
-    val startIdx = withoutCodeBlock.indexOf('[')
-    val endIdx   = withoutCodeBlock.lastIndexOf(']')
-
-    if (startIdx >= 0 && endIdx > startIdx) {
-      withoutCodeBlock.substring(startIdx, endIdx + 1)
-    } else {
-      withoutCodeBlock
-    }
-  }
 }
 
 object LLMReranker {
