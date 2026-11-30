@@ -106,9 +106,9 @@ object BuildModel {
         "configurations" -> arr(configs.map { case (id, name, ext) =>
           obj("id" -> str(id), "name" -> str(name), "extends" -> strs(ext))
         }),
-        "keys"               -> arr(rows(scopes)),
-        "noAggregate"        -> strs(noAggregate),
-        "scalaVersion"       -> str(extracted.getOpt(ref / scalaVersion).getOrElse("")),
+        "keys"         -> arr(rows(scopes)),
+        "noAggregate"  -> strs(noAggregate),
+        "scalaVersion" -> str(extracted.getOpt(ref / scalaVersion).getOrElse("")),
         // sbt 2 writes a project's outputs (classes, scoverage reports, test reports) under the root's
         // `target/out/jvm/scala-<version>/<name>`, not under its base directory (#3191)
         "crossTarget" -> str(

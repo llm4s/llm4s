@@ -203,14 +203,12 @@ object PlatformTests {
 
   /** Fails when a name in [[suites]] matches none of its module's suites, which `testOnly` would run as nothing. */
   private def unmatchedSuitesCheck(chosen: Seq[(String, Seq[String])]): Def.Initialize[Task[Unit]] = {
-    val unmatched: Def.Initialize[Task[Seq[Seq[String]]]] = chosen
-      .map { case (m, names) =>
-        Def.task {
-          val defined = (LocalProject(m) / Test / definedTestNames).value
-          names.filterNot(n => defined.exists(GlobFilter(n).accept)).map(n => s"$m: $n")
-        }
+    val unmatched: Def.Initialize[Task[Seq[Seq[String]]]] = chosen.map { case (m, names) =>
+      Def.task {
+        val defined = (LocalProject(m) / Test / definedTestNames).value
+        names.filterNot(n => defined.exists(GlobFilter(n).accept)).map(n => s"$m: $n")
       }
-      .join
+    }.join
     Def.task {
       val missing = unmatched.value.flatten
       if (missing.nonEmpty)

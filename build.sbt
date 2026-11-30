@@ -237,10 +237,13 @@ lazy val commonSettings = Seq(
   Compile / packageDoc / publishArtifact := true,
   Compile / packageDoc / mappings := {
     val conv = fileConverter.value
-    JavadocPointer.mappings(
-    target.value / "javadoc-pointer",
-    if (crossPaths.value) s"${moduleName.value}_${scalaBinaryVersion.value}" else moduleName.value,
-    version.value).map { case (f, n) => (conv.toVirtualFile(f.toPath): xsbti.HashedVirtualFileRef) -> n }
+    JavadocPointer
+      .mappings(
+        target.value / "javadoc-pointer",
+        if (crossPaths.value) s"${moduleName.value}_${scalaBinaryVersion.value}" else moduleName.value,
+        version.value
+      )
+      .map { case (f, n) => (conv.toVirtualFile(f.toPath): xsbti.HashedVirtualFileRef) -> n }
   },
   // Disable test Scaladoc generation during publish (not needed, saves memory in CI)
   Test / packageDoc / publishArtifact := false,
@@ -604,7 +607,7 @@ lazy val llm4s = (project in file("."))
         )
         .all(ScopeFilter(inAnyProject))
         .value
-      val refs   = modules.collect { case (ref, name, false, true) if name.startsWith("llm4s-") => ref }
+      val refs = modules.collect { case (ref, name, false, true) if name.startsWith("llm4s-") => ref }
       // The repository's target/, not the root project's (sbt 2 moved that under target/out, #3191): release.yml reads it
       val outDir = (ThisBuild / baseDirectory).value / "target" / "sboms"
       Def.task {
@@ -736,7 +739,11 @@ lazy val llm4s = (project in file("."))
       val refs     = projects.collect { case (ref, false) => ref }
       Def.task {
         val conv = fileConverter.value
-        PomMetadata.check(makePom.all(ScopeFilter(inProjects(refs*))).value.map(p => conv.toPath(p).toFile), streams.value.log)
+        PomMetadata
+          .check(
+            makePom.all(ScopeFilter(inProjects(refs: _*))).value.map(p => conv.toPath(p).toFile),
+            streams.value.log
+          )
       }
     }.value,
     pomMetadataCheckFiles / aggregate := false,
@@ -3346,7 +3353,13 @@ lazy val benchmarksComparative = (project in file("modules/benchmarks-comparativ
       val java       = javaHome.value.getOrElse(file(sys.props("java.home"))) / "bin" / "java"
       val conv       = fileConverter.value
       val harnessJar = conv.toPath((benchmarksComparativeHarness / Compile / packageBin).value).toFile
-      def library(name: String, version: String, mainClass: String, cp: Classpath, ownRef: xsbti.HashedVirtualFileRef) = {
+      def library(
+        name: String,
+        version: String,
+        mainClass: String,
+        cp: Classpath,
+        ownRef: xsbti.HashedVirtualFileRef
+      ) = {
         val own  = conv.toPath(ownRef).toFile
         val jars = cp.map(a => conv.toPath(a.data).toFile)
         // The footprint is the library and what it pulls in: not the harness, not the adapter's own few classes.
@@ -3432,12 +3445,13 @@ lazy val gradleDemo = (project in file("modules/gradle-demo"))
 // Neither input nor output is formatted
 // (.scalafmt.conf excludes them), because the rules' output is compared byte for byte.
 lazy val scalafixScala213 = "2.13.18"
-lazy val rulesScalafixVersion  = "0.12.1" // the core the rules compile against; sbt-scalafix 0.14 adds the testkit itself
-lazy val scalafixOldLlm4s = "0.4.1"
-lazy val scalafix05Llm4s  = "0.5.1"
-lazy val scalafix06Llm4s  = "0.6.0"
-lazy val scalafix07Llm4s  = "0.7.0"
-lazy val scalafix10Llm4s  = "1.0.0"
+// The scalafix-core the rules compile against; sbt-scalafix 0.14 adds scalafix-testkit at its own version (#3191)
+lazy val rulesScalafixVersion = "0.12.1"
+lazy val scalafixOldLlm4s     = "0.4.1"
+lazy val scalafix05Llm4s      = "0.5.1"
+lazy val scalafix06Llm4s      = "0.6.0"
+lazy val scalafix07Llm4s      = "0.7.0"
+lazy val scalafix10Llm4s      = "1.0.0"
 lazy val scalafixTestLayout: Seq[Def.Setting[_]] = Seq(
   publish / skip       := true,
   mimaFailOnNoPrevious := false,
@@ -3477,10 +3491,9 @@ lazy val scalafixRules = (project in file("modules/scalafix-rules/rules"))
     Compile / packageDoc / publishArtifact := true,
     Compile / packageDoc / mappings := {
       val conv = fileConverter.value
-      JavadocPointer.mappings(
-      target.value / "javadoc-pointer",
-      s"${moduleName.value}_${scalaBinaryVersion.value}",
-      version.value).map { case (f, n) => (conv.toVirtualFile(f.toPath): xsbti.HashedVirtualFileRef) -> n }
+      JavadocPointer
+        .mappings(target.value / "javadoc-pointer", s"${moduleName.value}_${scalaBinaryVersion.value}", version.value)
+        .map { case (f, n) => (conv.toVirtualFile(f.toPath): xsbti.HashedVirtualFileRef) -> n }
     },
     Test / packageDoc / publishArtifact := false,
     // The rule code is measured by the golden files of `scalafixTests`, which run in another project; scoverage
@@ -3566,18 +3579,20 @@ lazy val scalafixTests = (project in file("modules/scalafix-rules/tests"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      Deps.scalatest   % Test
+      Deps.scalatest % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := {
+    scalafixTestkitInputClasspath := {
       // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
       val conv = fileConverter.value
       (scalafixInput / Compile / fullClasspath).value :+
-        Attributed.blank(conv.toVirtualFile((scalafixInput / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef)
+        Attributed.blank(
+          conv.toVirtualFile((scalafixInput / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef
+        )
     },
-    scalafixTestkitInputScalacOptions      := (scalafixInput / Compile / scalacOptions).value,
-    scalafixTestkitInputScalaVersion       := (scalafixInput / Compile / scalaVersion).value,
+    scalafixTestkitInputScalacOptions := (scalafixInput / Compile / scalacOptions).value,
+    scalafixTestkitInputScalaVersion  := (scalafixInput / Compile / scalaVersion).value,
     // The output must compile against this checkout: that is what proves a rewrite lands on the new API.
     Test / test     := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
     Test / testOnly := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
@@ -3592,20 +3607,23 @@ lazy val scalafixTests05 = (project in file("modules/scalafix-rules/tests-0.5"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      Deps.scalatest   % Test
+      Deps.scalatest % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput05 / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := {
+    scalafixTestkitInputClasspath := {
       // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
       val conv = fileConverter.value
       (scalafixInput05 / Compile / fullClasspath).value :+
-        Attributed.blank(conv.toVirtualFile((scalafixInput05 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef)
+        Attributed.blank(
+          conv
+            .toVirtualFile((scalafixInput05 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef
+        )
     },
-    scalafixTestkitInputScalacOptions      := (scalafixInput05 / Compile / scalacOptions).value,
-    scalafixTestkitInputScalaVersion       := (scalafixInput05 / Compile / scalaVersion).value,
-    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
-    Test / testOnly                        := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
+    scalafixTestkitInputScalacOptions := (scalafixInput05 / Compile / scalacOptions).value,
+    scalafixTestkitInputScalaVersion  := (scalafixInput05 / Compile / scalaVersion).value,
+    Test / test                       := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
+    Test / testOnly                   := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
 lazy val scalafixTests06 = (project in file("modules/scalafix-rules/tests-0.6"))
@@ -3617,20 +3635,23 @@ lazy val scalafixTests06 = (project in file("modules/scalafix-rules/tests-0.6"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      Deps.scalatest   % Test
+      Deps.scalatest % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput06 / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := {
+    scalafixTestkitInputClasspath := {
       // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
       val conv = fileConverter.value
       (scalafixInput06 / Compile / fullClasspath).value :+
-        Attributed.blank(conv.toVirtualFile((scalafixInput06 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef)
+        Attributed.blank(
+          conv
+            .toVirtualFile((scalafixInput06 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef
+        )
     },
-    scalafixTestkitInputScalacOptions      := (scalafixInput06 / Compile / scalacOptions).value,
-    scalafixTestkitInputScalaVersion       := (scalafixInput06 / Compile / scalaVersion).value,
-    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
-    Test / testOnly                        := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
+    scalafixTestkitInputScalacOptions := (scalafixInput06 / Compile / scalacOptions).value,
+    scalafixTestkitInputScalaVersion  := (scalafixInput06 / Compile / scalaVersion).value,
+    Test / test                       := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
+    Test / testOnly                   := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
 lazy val scalafixTests07 = (project in file("modules/scalafix-rules/tests-0.7"))
@@ -3642,20 +3663,23 @@ lazy val scalafixTests07 = (project in file("modules/scalafix-rules/tests-0.7"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      Deps.scalatest   % Test
+      Deps.scalatest % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput07 / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := {
+    scalafixTestkitInputClasspath := {
       // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
       val conv = fileConverter.value
       (scalafixInput07 / Compile / fullClasspath).value :+
-        Attributed.blank(conv.toVirtualFile((scalafixInput07 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef)
+        Attributed.blank(
+          conv
+            .toVirtualFile((scalafixInput07 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef
+        )
     },
-    scalafixTestkitInputScalacOptions      := (scalafixInput07 / Compile / scalacOptions).value,
-    scalafixTestkitInputScalaVersion       := (scalafixInput07 / Compile / scalaVersion).value,
-    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
-    Test / testOnly                        := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
+    scalafixTestkitInputScalacOptions := (scalafixInput07 / Compile / scalacOptions).value,
+    scalafixTestkitInputScalaVersion  := (scalafixInput07 / Compile / scalaVersion).value,
+    Test / test                       := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
+    Test / testOnly                   := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
 lazy val scalafixTests10 = (project in file("modules/scalafix-rules/tests-1.0"))
@@ -3667,20 +3691,23 @@ lazy val scalafixTests10 = (project in file("modules/scalafix-rules/tests-1.0"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      Deps.scalatest   % Test
+      Deps.scalatest % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput10 / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := {
+    scalafixTestkitInputClasspath := {
       // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
       val conv = fileConverter.value
       (scalafixInput10 / Compile / fullClasspath).value :+
-        Attributed.blank(conv.toVirtualFile((scalafixInput10 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef)
+        Attributed.blank(
+          conv
+            .toVirtualFile((scalafixInput10 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef
+        )
     },
-    scalafixTestkitInputScalacOptions      := (scalafixInput10 / Compile / scalacOptions).value,
-    scalafixTestkitInputScalaVersion       := (scalafixInput10 / Compile / scalaVersion).value,
-    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
-    Test / testOnly                        := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
+    scalafixTestkitInputScalacOptions := (scalafixInput10 / Compile / scalacOptions).value,
+    scalafixTestkitInputScalaVersion  := (scalafixInput10 / Compile / scalaVersion).value,
+    Test / test                       := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
+    Test / testOnly                   := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
 // ---- relocation stubs for the 0.4.0 artifact rename ----
