@@ -29,14 +29,58 @@ import scala.concurrent.duration._
  *                     leaves the tool out of the listing until it is back as pinned. A pin lasts as long as the
  *                     client, across reconnects; an [[MCPToolRegistry]] keeps a server's pins across the clients it
  *                     creates for it.
+ * @param toolPrefix Prepended, as it is, to the name of each of this server's tools that an [[MCPToolRegistry]] offers
+ *                   (#3404), so two servers' tools of the same name can both be offered: `Some("github_")` offers
+ *                   `create_issue` as `github_create_issue`. The server is still called with the tool's own name.
+ *                   A prefixed name is kept within what every provider accepts: a character other
+ *                   than a letter, digit, `_` or `-` becomes `_`, and a name longer than 64 characters is shortened,
+ *                   ending in a hash of the whole name. `None` (the default) leaves the names as the server lists them
  */
 case class MCPServerConfig(
   name: String,
   transport: MCPTransport,
   timeout: FiniteDuration = 30.seconds,
   trustAnnotations: Boolean = false,
-  onToolChange: ToolChangePolicy = ToolChangePolicy.Report
-)
+  onToolChange: ToolChangePolicy = ToolChangePolicy.Report,
+  toolPrefix: Option[String] = None
+) {
+
+  /** This config with `prefix` prepended to the names its tools are offered under (#3404); see [[toolPrefix]]. */
+  def withToolPrefix(prefix: String): MCPServerConfig = copy(toolPrefix = Some(prefix))
+}
+
+/**
+ * The name a prefixed MCP tool is offered under (#3404). Providers restrict tool names: OpenAI, Bedrock and Gemini
+ * accept at most 64 characters, and OpenAI and Anthropic only letters, digits, `_` and `-`. A prefixed name is kept
+ * within both rules.
+ */
+private[mcp] object MCPToolNames {
+
+  /** The longest name every provider accepts. */
+  val MaxLength: Int = 64
+
+  private val Allowed: Char => Boolean = c =>
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c.isDigit || c == '_' || c == '-'
+
+  /**
+   * `prefix` followed by `name`, each character other than a letter, digit, `_` or `-` replaced by `_`; a result
+   * longer than [[MaxLength]] keeps its first 55 characters and ends in `_` and 8 hex characters of a SHA-256 of the
+   * whole name, so two long names that share their start stay apart.
+   */
+  def prefixed(prefix: String, name: String): String = {
+    val whole = (prefix + name).map(c => if (Allowed(c)) c else '_')
+    if (whole.length <= MaxLength) whole
+    else {
+      val digest = java.security.MessageDigest
+        .getInstance("SHA-256")
+        .digest((prefix + name).getBytes(java.nio.charset.StandardCharsets.UTF_8))
+        .take(4)
+        .map("%02x".format(_))
+        .mkString
+      s"${whole.take(MaxLength - 9)}_$digest"
+    }
+  }
+}
 
 /** What an MCP client does with a tool whose definition changed after its first listing (#3405). */
 enum ToolChangePolicy {

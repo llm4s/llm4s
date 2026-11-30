@@ -48,6 +48,13 @@ trait MCPClient {
   def getToolHints(): Map[String, ToolHints] = Map.empty
 
   /**
+   * The `outputSchema` each tool declares (#3406), by tool name, as of the last successful [[getTools]]; empty before
+   * that and after a failed listing or [[close]]. A tool that declares one has its result's `structuredContent`
+   * checked against it: a result without one, or one that does not match, is the tool call's failure.
+   */
+  def getToolOutputSchemas(): Map[String, ujson.Value] = Map.empty
+
+  /**
    * Initializes the MCP connection with handshake protocol.
    * Must be called before other operations.
    *
