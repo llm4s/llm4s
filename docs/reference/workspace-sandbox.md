@@ -845,7 +845,7 @@ counts threads, the runner's JVM's among them: allow a few hundred) and `cpus` (
 command added through `extraAllowedCommands`, such as a build tool, can otherwise exhaust the host's memory or pids.
 `WorkspaceSandboxConfig.maxConcurrentCommands` caps how many commands run at once. With
 `ContainerisedWorkspace(..., commandCgroups = true)`, its `commandMemoryBytes`, `commandPidsLimit` and `commandCpus`
-fields set limits on each command's cgroup. The runner moves itself and the container init into a child cgroup before
+fields set limits on each command's cgroup ([#3379](https://github.com/llm4s/llm4s/issues/3379)). The runner moves itself and the container init into a child cgroup before
 enabling delegated controllers; it reports at startup which are available. A requested limit whose controller is
 unavailable fails closed with `SANDBOX_UNAVAILABLE`. Without `commandCgroups = true`, per-command limits are refused
 when the container is started.
