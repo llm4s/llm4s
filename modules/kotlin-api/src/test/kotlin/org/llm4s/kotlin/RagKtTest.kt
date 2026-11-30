@@ -317,6 +317,29 @@ class RagKtTest {
     }
 
     @Test
+    fun `a collector cancelled while the call is starting still cancels the call once it has started`() = runBlocking<Unit> {
+        val fake = FakeStream()
+        val starting = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        every { jRag.askStream("q", emptyList<JMessage>(), any()) } answers {
+            starting.countDown()
+            release.await(10, TimeUnit.SECONDS)
+            LlmResult.success(fake.stream)
+        }
+        val seen = mutableListOf<RagAnswerEvent>()
+
+        val job = launch(Dispatchers.Default) { rag.askStream("q").collect { seen += it } }
+        assertTrue(starting.await(10, TimeUnit.SECONDS))
+        job.cancel()           // while JRag.askStream is still starting the call
+        release.countDown()    // the start then returns a running stream
+        job.join()
+
+        assertTrue(job.isCancelled)
+        assertEquals(emptyList(), seen)
+        verify(exactly = 1) { fake.stream.cancel() }
+    }
+
+    @Test
     fun `a listener that never hears the end is closed by the call's outcome`() = runBlocking<Unit> {
         // bounded, so a flow left open fails the test rather than hanging it
         withTimeout(30_000) { neverHearsTheEnd() }
