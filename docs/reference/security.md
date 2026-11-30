@@ -6,7 +6,7 @@ search_title: "LLM4S security reference: threat model and mitigations"
 parent: Reference
 nav_order: 16
 cites_closed_issues: [1408, 1715, 1721, 1756, 1761, 1766, 1776, 1790, 1805, 1807, 1845, 2306]
-cites_issues: [3046, 3053]
+cites_issues: [1932, 1965, 3046, 3053]
 ---
 
 # Security Reference
@@ -51,7 +51,23 @@ User Input ──► Agent ──► LLM Provider (API key in header)
 
 Every credential llm4s holds is a `Secret`, registered when it is created; a provider section's credential-named headers (`Authorization`, `x-api-key`, ...) are registered when the section is read. A registered credential is removed by exact match, whatever the syntax around it, from the error messages, exchange logs and other diagnostic text llm4s builds, store errors included. Your own log lines are not scrubbed, and trace content follows in a later PR (#1932). The forms covered are the raw value, its JSON-escaped form, its URL-encoded form and its Basic base64 form. Values under 8 characters are not registered. Runtime tokens (exchanged or workload-identity tokens) are kept for one rotation, so the previous token is still masked after a refresh.
 
-The heuristics for secrets llm4s was never given (patterns for known key shapes, `key=value` pairs, headers) are best effort. The layered design is completed by follow-up PRs 2-4 (#1932).
+Redaction is layered ([design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-10-15-layered-redaction-design.md), [#1932](https://github.com/llm4s/llm4s/issues/1932), [#1965](https://github.com/llm4s/llm4s/issues/1965)). Every diagnostic text goes through layer A first, then through B1 if it parses as a JSON object or array, and through B2 otherwise:
+
+| Layer | Applies to | Promise |
+|---|---|---|
+| **A. Known secrets** | All diagnostic text | **Guaranteed.** llm4s never emits a credential it holds, in any of the forms above, whatever the syntax around it. |
+| **B1. Structure** | JSON llm4s holds (request and response bodies a client logs), and text that parses as JSON | **Exact.** The value under every sensitive key is masked at any depth: a string or number becomes `"[REDACTED]"`, an array or object keeps its shape with every leaf masked. The output is valid JSON of the same shape. Every other string is free text, and goes through B2 (or B1 again if it holds JSON). |
+| **B2. Free text** | Text that is not JSON: error bodies, stderr, exception messages | **Best effort, failing toward masking.** It may over-mask, and its output need not be valid JSON. |
+
+The sensitive keys are names such as `password`, `api_key`, `x-api-key`, `client_secret`, `access_token`, `token`, `Authorization`, `Cookie` and their plurals (`api_keys`), compared without case, `_` or `-`; `max_tokens` and `next_page_token` are not sensitive.
+
+B2 makes only these promises:
+
+1. **Sensitive keys.** A value that follows a sensitive key name and a `:` or `=` is masked up to the end of its segment. A segment ends at a newline, at the end of the enclosing string literal, or at `&`, `;` or `,` outside quotes; a value that opens with a quote runs to its closing quote, and one that opens with a bracket to its matching bracket. The rule applies to the text as written and to each level of its backslash escapes (`\"`, `\u0022`, `\n`, ...) up to a depth of 6. Beyond that depth the rest of the enclosing literal is masked, or the rest of the text if there is none.
+2. **Token detectors.** Every match of a known token shape is masked: `sk-…`, `sk-ant-…`, `AIza…`, `pa-…`, Langfuse keys, `AKIA…`, JWTs and PEM private keys, plus `Bearer`/`Basic` tokens, the password of a URL's userinfo, and signed-URL and OAuth query parameters (`key`, `sig`, `X-Amz-Signature`, `code`, ...).
+3. **Nothing else is promised.** A shape outside these clauses is a candidate for a new detector, not a defect.
+
+A body longer than 128 KiB is redacted only in a 64 KiB prefix (`safeBody`); since B2 masks a value still open at the end of its input, the prefix shows nothing that redacting the whole body would hide. `sbt redactionCorpus` reports leaks per layer over a generated corpus (zero for A and B1).
 
 Limits:
 - Bedrock credentials stay inside the AWS SDK; llm4s never holds the signed header.
@@ -65,11 +81,11 @@ Limits:
 **Risk:** A provider's error response body may contain or echo back the API key. If that body is forwarded into an `LLMError.message`, the key leaks into application logs.
 
 **Mitigation (implemented):**
-- `HttpErrorMapper.sanitize()` runs `Redaction.redact()` on the raw provider error body before constructing any `LLMError`. This strips OpenAI, Anthropic, Google, Voyage, Langfuse, AWS, and JWT patterns.
+- `HttpErrorMapper.sanitize()` runs `Redaction.redact()` on the raw provider error body before constructing any `LLMError`: layer A, then B1 or B2 (above).
 - `Redaction.scala` and `SecretPatterns.scala` (`org.llm4s.util`, internal) maintain the canonical set of credential regexes used across the codebase; `org.llm4s.agent.guardrails.patterns.SecretPatterns` in `llm4s-agent` publishes them as the `SecretType`s of `SecretLeakGuardrail`.
 - Provider `ProviderConfig` `toString` implementations mask API keys with `***`.
 
-**Residual risk:** Plain-text secrets not matching any known regex pattern would not be redacted.
+**Residual risk:** A secret llm4s does not hold, in free text, under no sensitive key and matching no detector, is not redacted (B2's contract, above).
 
 ### 2. Prompt Injection via User Input
 

@@ -159,7 +159,7 @@ class OpenAICompatibleClient private[provider] (
             val body = response.body
             logger.debug(s"Response status: ${response.statusCode}")
             // a plain slf4j logger builds the message first: redact only for a line that is logged (#2631)
-            if (logger.isDebugEnabled) logger.debug(s"Response body: ${Redaction.redactForLogging(body)}")
+            if (logger.isDebugEnabled) logger.debug(s"Response body: ${Redaction.safeBody(body, 1000)}")
             val result =
               if (response.statusCode >= 200 && response.statusCode < 300)
                 Try(parseCompletion(readReply(body))).toResult.flatten
@@ -405,7 +405,7 @@ class OpenAICompatibleClient private[provider] (
       .tapRight { (requestText, adjustments) =>
         adjustmentLog.record(settings.model.asString, adjustments)
         logger.debug(s"Sending request to ${settings.displayName} API at $endpoint")
-        if (logger.isDebugEnabled) logger.debug(s"Request body: ${Redaction.redactForLogging(requestText)}")
+        if (logger.isDebugEnabled) logger.debug(s"Request body: ${Redaction.safeBody(requestText, 1000)}")
       }
       .tapLeft(error => recordExchange(Instant.now(), "", None, Left(error)))
 
@@ -804,7 +804,7 @@ class OpenAICompatibleClient private[provider] (
    * status.
    */
   private def errorResponse(statusCode: Int, body: String, headers: Map[String, Seq[String]]): Result[Nothing] = {
-    val scrubbed = Redaction.scrubRemote(body)
+    val scrubbed = Redaction.redact(body)
     if (dialect.refusesCredential(statusCode, body))
       Left(
         TroubleshootingLinks.annotate(

@@ -103,6 +103,8 @@ addCommandAlias(
   ";scalafmtAll;cleanTestAll"
 )
 addCommandAlias("compileAll", ";compile")
+// The layered redaction's differential corpus (#1965): leaks per layer, A and B1 must be zero. On demand, not a CI gate.
+addCommandAlias("redactionCorpus", "core/Test/runMain org.llm4s.util.RedactionCorpus")
 addCommandAlias("chatTuiDemo", "samples/runMain org.llm4s.samples.chat.tui.ChatTuiMain")
 // The local Jlama sample (#2284) in a forked JVM, which `samples / run / javaOptions` gives the flags Jlama's Vector API
 // needs. The other samples run in sbt's own JVM, so the fork is set for this run only.

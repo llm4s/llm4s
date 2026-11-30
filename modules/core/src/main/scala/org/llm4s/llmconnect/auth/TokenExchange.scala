@@ -242,7 +242,7 @@ object TokenExchange:
    * client id back, and an error message reaches logs.
    */
   private[auth] def safeBody(body: String): String =
-    Redaction.remoteBody(body, MaxErrorBodyLength)
+    Redaction.safeBody(body, MaxErrorBodyLength)
 
   private val MaxErrorBodyLength = 512
 
@@ -292,7 +292,7 @@ object TokenExchange:
         Left(AuthenticationError(Provider, s"token endpoint rejected the identity token (HTTP $status): $errorBody"))
       case status =>
         // Scrubbed of the exact values before HttpErrorMapper extracts and redacts its detail.
-        Left(HttpErrorMapper.toError(status, Redaction.scrubRemote(response.body), Provider, response.headers))
+        Left(HttpErrorMapper.toError(status, Redaction.redact(response.body), Provider, response.headers))
 
   /** The `exp` claim of `token`, if it is a JWT with a numeric one; the signature is not checked. */
   private def jwtExpiry(token: String): Option[Instant] =

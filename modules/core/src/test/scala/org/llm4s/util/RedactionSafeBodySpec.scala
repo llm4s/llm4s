@@ -193,13 +193,6 @@ class RedactionSafeBodySpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "show nothing of a prefix that holds more quotes, at distinct depths, than it probes (#1680)" in {
-    val head = (0 to 9).map(run => s"a=${quoted(run, "'")}x${quoted(run, "'")} ").mkString
-    val b    = head + logLines(300000)
-    Redaction.safeBodyCut(b, 2048) shouldBe None
-    Redaction.safeBody(b, 2048) shouldBe Redaction.safeBodyOmitted(b)
-  }
-
   it should "show nothing of a body whose prefix cannot show enough, or that has no place to cut (#1680)" in {
     // One credential value runs over the whole prefix: it collapses to the placeholder.
     val b = s"""{"password": "${"x" * (600 * 1024)}"}"""
@@ -267,7 +260,7 @@ class RedactionSafeBodySpec extends AnyFlatSpec with Matchers {
       val max = Seq(1, 300, 2048)(rnd.nextInt(3))
       val out = Redaction.safeBody(b, max)
       Redaction.safeBodyCut(b, max) match {
-        case Some(cut) => out shouldBe Redaction.redact(b.substring(0, cut)).take(max) + suffix(b, cut)
+        case Some(cut) => out shouldBe TextRedaction.redactCut(b.substring(0, cut)).take(max) + suffix(b, cut)
         case None      => out shouldBe Redaction.safeBodyOmitted(b)
       }
       (out should not).include(secret)

@@ -160,7 +160,7 @@ object HttpErrorMapper {
    * @param provider the id of the provider that reported it: the provider the error names
    */
   def mapStreamError(status: Int, message: String, provider: ProviderId): LLMError = {
-    val safe = org.llm4s.util.Redaction.remoteBody(message)
+    val safe = org.llm4s.util.Redaction.safeBody(message, 512)
     val body = ujson.Obj("error" -> ujson.Obj("message" -> safe)).render()
     toError(status, body, provider, Map.empty) match {
       case limited: RateLimitError => limited.withDetail(extractErrorDetails(body, status, provider))

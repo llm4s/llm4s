@@ -1618,7 +1618,7 @@ object AnthropicClient {
       .getOrElse(Set.empty)
 
   private def mapException(e: Throwable): LLMError = {
-    def safe(message: String): String = Redaction.remoteBody(Option(message).getOrElse(""))
+    def safe(message: String): String = Redaction.safeBody(Option(message).getOrElse(""), 512)
     e match {
       case e: com.anthropic.errors.UnauthorizedException =>
         AuthenticationError(AnthropicProvider.id, safe(e.getMessage)).withHttpStatus(401)

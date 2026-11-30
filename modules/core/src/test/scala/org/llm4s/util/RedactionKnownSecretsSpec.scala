@@ -20,9 +20,8 @@ class RedactionKnownSecretsSpec extends AnyFlatSpec with Matchers {
     shapes.foreach { text =>
       (Redaction.redact(text) should not).include(cred)
       (Redaction.safeBody(text) should not).include(cred)
-      (Redaction.redactForLogging(text) should not).include(cred)
-      (Redaction.remoteBody(text) should not).include(cred)
-      (Redaction.scrubRemote(text) should not).include(cred)
+      (Redaction.safeBody(text, 512) should not).include(cred)
+      (Redaction.redact(ujson.Obj("t" -> text)).render() should not).include(cred)
       (Redaction.scrubKnown(text) should not).include(cred)
     }
   }

@@ -1313,7 +1313,7 @@ object OpenAIClient {
             service.statusCode(),
             // Rendered as JSON: the SDK's `JsonValue.toString` is a Java map's (`{error={message=...}}`), which
             // `HttpErrorMapper` cannot parse, so the service's message never reached the error.
-            Redaction.scrubRemote(Try(ObjectMappers.jsonMapper().writeValueAsString(service.body())).getOrElse("")),
+            Redaction.redact(Try(ObjectMappers.jsonMapper().writeValueAsString(service.body())).getOrElse("")),
             provider,
             Try(headerMap(service.headers())).getOrElse(Map.empty)
           )
@@ -1410,7 +1410,7 @@ object OpenAIClient {
 
   /** `error` with its message redacted when it is the exception's own message, as `UnknownError`'s is. */
   private def redactMessage(error: LLMError, cause: Throwable): LLMError = error match {
-    case unknown: UnknownError => UnknownError(Redaction.remoteBody(unknown.message), cause)
+    case unknown: UnknownError => UnknownError(Redaction.safeBody(unknown.message, 512), cause)
     case other                 => other
   }
 

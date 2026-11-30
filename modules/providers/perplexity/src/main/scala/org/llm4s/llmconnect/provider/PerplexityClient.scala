@@ -149,7 +149,7 @@ final class PerplexityClient private[provider] (
                   Left(
                     HttpErrorMapper.toError(
                       response.statusCode,
-                      Redaction.scrubRemote(response.body),
+                      Redaction.redact(response.body),
                       provider,
                       response.headers
                     )
@@ -180,7 +180,7 @@ final class PerplexityClient private[provider] (
               raw.append(err)
               Left(
                 HttpErrorMapper
-                  .toError(response.statusCode, Redaction.scrubRemote(err), provider, response.headers)
+                  .toError(response.statusCode, Redaction.redact(err), provider, response.headers)
               )
             }
           }
@@ -399,7 +399,7 @@ final class PerplexityClient private[provider] (
             Left(
               HttpErrorMapper.toError(
                 response.statusCode,
-                Redaction.scrubRemote(response.body),
+                Redaction.redact(response.body),
                 provider,
                 response.headers
               )
