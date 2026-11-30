@@ -39,6 +39,8 @@ import scala.util.chaining._
  *                      (`TIMEOUT`); [[WorkspaceAgentInterfaceImpl.MatchTimeLimit]] bar in tests
  * @param killWait      how long a kill waits for the process to exit before it reports that it did not;
  *                      [[ProcessRegistry.KillWait]] bar in tests
+ * @param durability    how a committed write reaches storage (#3414): the staged file forced before its move, the
+ *                      directory after; the platform's, bar in tests
  */
 class WorkspaceAgentInterfaceImpl(
   workspaceRoot: String,
@@ -51,7 +53,8 @@ class WorkspaceAgentInterfaceImpl(
   confiner: Option[Confiner] = Confiner.platform(),
   cgroups: => Either[String, CommandCgroups] = CommandCgroups.platform,
   matchTimeLimit: FiniteDuration = WorkspaceAgentInterfaceImpl.MatchTimeLimit,
-  killWait: FiniteDuration = ProcessRegistry.KillWait
+  killWait: FiniteDuration = ProcessRegistry.KillWait,
+  durability: WorkspaceAgentInterfaceImpl.Durability = WorkspaceAgentInterfaceImpl.Durability.Platform
 ) extends WorkspaceAgentInterface {
 
   private val rootPath = Paths.get(workspaceRoot).toAbsolutePath.normalize()
@@ -630,7 +633,9 @@ class WorkspaceAgentInterfaceImpl(
   /**
    * Commits `bytes` as the content of `target`, where `path` really leads, atomically and in time: every file change
    * (a write in any mode, a line edit) is staged in a temporary file beside it and moved into place, so a reader, a
-   * crash or a client that gave up sees the old content or the new, never part of either. Immediately before the move,
+   * crash or a client that gave up sees the old content or the new, never part of either. The staged file is forced
+   * to storage before the move, and the directory after it (#3414), so a write reported done survives a crash (where
+   * the platform can force a directory; Windows cannot open one). Immediately before the move,
    * the path must still lead to `target` through the same links and pass the path policy, `target` must still be
    * `expected` when that is given (and the path itself `expectedAtPath`), and the change must be within its deadline ([[ensureInTime]]). File operations and
    * this runner's commands cannot change it meanwhile (the mutation lock and the command gate); these checks catch a
@@ -686,11 +691,23 @@ class WorkspaceAgentInterfaceImpl(
             Using.resource(s.newByteChannel(tempName, options)) { channel =>
               val buffer = java.nio.ByteBuffer.wrap(bytes)
               while (buffer.hasRemaining) channel.write(buffer): Unit
+              // forced before it is moved into place (#3414): a crash after the move must not find it empty
+              channel match {
+                case fc: java.nio.channels.FileChannel => durability.forceFile(fc, temp)
+                case _ =>
+                  Using.resource(java.nio.channels.FileChannel.open(temp, StandardOpenOption.WRITE))(
+                    durability.forceFile(_, temp)
+                  )
+              }
             }
           case None =>
-            Using.resource(Files.newOutputStream(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))(
-              _.write(bytes)
-            )
+            Using.resource(
+              java.nio.channels.FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+            ) { channel =>
+              val buffer = java.nio.ByteBuffer.wrap(bytes)
+              while (buffer.hasRemaining) channel.write(buffer): Unit
+              durability.forceFile(channel, temp)
+            }
         }
         stillPinned()
         // the replacement keeps the file's permissions (an executable script stays executable); a new file keeps the
@@ -763,6 +780,8 @@ class WorkspaceAgentInterfaceImpl(
               java.nio.file.StandardCopyOption.REPLACE_EXISTING
             ): Unit
         }
+        // the rename itself made durable (#3414)
+        durability.forceDirectory(parent)
       }.recover { case e =>
         secure match {
           case Some(s) => Try(s.deleteFile(tempName)): Unit
@@ -2186,6 +2205,27 @@ private[runner] object WorkspaceAgentInterfaceImpl {
    * The first `n` items offered, in the order of `key`, kept in a heap of at most `n`: an item after them is dropped
    * at once, so memory is bounded by `n` however many are offered. Keys are distinct (a listing's paths).
    */
+  /**
+   * How a committed write reaches storage (#3414): its staged file is forced before it is moved over the target, and
+   * its directory after, so the rename is durable too.
+   */
+  trait Durability {
+    def forceFile(channel: java.nio.channels.FileChannel, staged: Path): Unit
+    def forceDirectory(dir: Path): Unit
+  }
+
+  object Durability {
+
+    /** The platform's: `fsync` of the file, then of the directory where it can be opened (not on Windows). */
+    val Platform: Durability = new Durability {
+      def forceFile(channel: java.nio.channels.FileChannel, staged: Path): Unit = channel.force(true)
+      def forceDirectory(dir: Path): Unit =
+        Try(
+          Using.resource(java.nio.channels.FileChannel.open(dir, java.nio.file.StandardOpenOption.READ))(_.force(true))
+        ): Unit
+    }
+  }
+
   /** Ends a walk early, from inside its visitor: caught by [[stoppable]], never seen by a caller. */
   object StopWalk extends RuntimeException("the walk was stopped") with scala.util.control.NoStackTrace
 
