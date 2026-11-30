@@ -108,6 +108,58 @@ class LangfuseTracingEdgeCasesSpec extends AnyFlatSpec with Matchers with LoneEl
     usage("total_tokens").num shouldBe 11
   }
 
+  it should "send a failed call that billed tokens as an ERROR generation, so its usage counts in cost totals (#2698)" in {
+    val at = Instant.parse("2026-11-01T00:00:10Z")
+    val span = spanOf(
+      TraceEvent.ErrorOccurred(
+        "filtered",
+        "ContentFilteredError",
+        "chat",
+        timestamp = at,
+        model = Some(ModelName("gpt-4")),
+        duration = Some(2.seconds),
+        usage = Some(TokenUsage(7, 4, 11, thinkingTokens = Some(2)))
+      )
+    )
+    span.kind shouldBe "generation"
+    span.name shouldBe "Error"
+    span.level shouldBe Some("ERROR")
+    span.statusMessage shouldBe Some("filtered")
+    span.model shouldBe Some("gpt-4")
+    // shaped as a completion's usage: output as billed, thinking included
+    span.usage shouldBe ujson.Obj("input" -> 7, "output" -> 6, "total" -> 11)
+    span.startTime shouldBe at.minusSeconds(2)
+    span.endTime shouldBe at
+  }
+
+  it should "send a failed call that billed tokens with no model as a generation without one (#2698)" in {
+    val span =
+      spanOf(TraceEvent.ErrorOccurred("filtered", "ContentFilteredError", "chat", usage = Some(TokenUsage(7, 4, 11))))
+    span.kind shouldBe "generation"
+    span.model shouldBe None
+    span.usage shouldBe ujson.Obj("input" -> 7, "output" -> 4, "total" -> 11)
+  }
+
+  it should "keep a failed call that billed nothing an event, without its model or duration (#2698)" in {
+    val at = Instant.parse("2026-11-01T00:00:10Z")
+    val span = spanOf(
+      TraceEvent.ErrorOccurred(
+        "timed out",
+        "TimeoutError",
+        "chat",
+        timestamp = at,
+        model = Some(ModelName("gpt-4")),
+        duration = Some(2.seconds)
+      )
+    )
+    span.kind shouldBe "event"
+    span.level shouldBe Some("ERROR")
+    span.model shouldBe None
+    span.has("langfuse.observation.usage_details") shouldBe false
+    span.startTime shouldBe at
+    span.endTime shouldBe at
+  }
+
   it should "send TokenUsageRecorded as an event with the counts" in {
     val span = spanOf(TraceEvent.TokenUsageRecorded(TokenUsage(100, 50, 150), ModelName("gpt-4"), "completion"))
     span.kind shouldBe "event"

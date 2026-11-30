@@ -480,6 +480,7 @@ When configured, LLM4S automatically traces:
 | **Trace** | An agent run (`TraceEvent.AgentRunEnded`) | Set on the run's span: session = the thread, input = the turn's first user message, output = its last assistant message, the run's user, and one span per message of the turn |
 | **Generation** | A completion outside an agent run (`TraceEvent.CompletionReceived`) | Model, token usage when the completion reports it, and the completion's content; not the prompt |
 | **Generation** | An agent's model call (`agent.model_call_completed`) | Model and token usage; the event's data as metadata. No prompt or completion |
+| **Generation** | A `TraceEvent.ErrorOccurred` that carries `usage`: a failed call that billed tokens, such as a content-filtered reply | Level `ERROR`, the error as input, its model and token usage: counted in usage totals, and in cost totals when the event carries its model |
 | **Span** | An agent's tool call (`agent.tool_executed`) | The event's data as metadata. No tool input or output |
 | **Span** | A `TraceEvent.ToolExecuted` you trace yourself (`traceToolCall`); an agent run sends none | The tool's arguments and result |
 | **Span** | Cache hits and misses, image generations, RAG operations | The event's figures as input, output and metadata |
