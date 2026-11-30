@@ -1,7 +1,7 @@
 package org.llm4s.schema
 
 import org.llm4s.error.ValidationError
-import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.{ JsonReply, LLMClient }
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, ResponseFormat, StreamedChunk }
 import org.llm4s.toolapi.ObjectSchema
 import org.llm4s.types.Result
@@ -168,7 +168,7 @@ private[schema] object StructuredOutput {
     }
 
   private def parsed(content: String): Result[(String, ujson.Value)] = {
-    val json = LLMClient.extractJson(content)
+    val json = JsonReply.extract(content)
     for {
       parsed <- BoundedJson
         .read(json)

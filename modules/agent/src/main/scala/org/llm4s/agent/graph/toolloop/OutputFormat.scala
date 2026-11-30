@@ -4,11 +4,10 @@ import org.llm4s.annotation.Experimental
 import org.llm4s.agent.graph.middleware.{ MiddlewareId, PromptSection }
 import org.llm4s.agent.graph.tool.ToolArgumentValidator
 import org.llm4s.error.ValidationError
-import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.JsonReply
 import org.llm4s.llmconnect.model.{ OutputCorrection, ResponseFormat }
 import org.llm4s.toolapi.SchemaDefinition
 import org.llm4s.types.Result
-import org.llm4s.util.BoundedJson
 import upickle.default.{ ReadWriter, Reader }
 
 import scala.util.Try
@@ -204,11 +203,7 @@ object OutputFormat:
           Seq(s"$$: does not read as the type its check expects: ${Option(e.getMessage).getOrElse(e.toString)}")
 
   /** The JSON of `answer`, with a code fence or prose round it stripped; `null` and non-JSON are refused. */
-  private[agent] def parse(answer: String): Either[String, ujson.Value] =
-    BoundedJson.read(LLMClient.extractJson(answer)) match
-      case Left(e)           => Left(s"$$: the answer is not JSON: ${e.message}")
-      case Right(ujson.Null) => Left("$: the answer is JSON null")
-      case Right(json)       => Right(json)
+  private[agent] def parse(answer: String): Either[String, ujson.Value] = JsonReply.problemOrJson(answer)
 
   /** `answer` decoded as `O`, for `AgentResult.decodeOutput`. */
   private[agent] def decode[O: ReadWriter](answer: String): Result[O] =

@@ -1,6 +1,6 @@
 package org.llm4s.rag.benchmark
 
-import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.{ JsonReply, LLMClient }
 import org.llm4s.llmconnect.model._
 import org.llm4s.rag.evaluation.{ EvalSample, EvaluationError, TestDataset }
 import org.llm4s.syntax.toResult
@@ -276,7 +276,7 @@ class GroundTruthGenerator(
    * Parse QA pairs from LLM response.
    */
   private def parseQAPairs(response: String): Result[Seq[(String, String)]] =
-    readJson(extractJsonArray, response)
+    readJson(JsonReply.extractOf(_, '['), response)
       .flatMap { json =>
         Try {
           json.arr.map { v =>
@@ -294,7 +294,7 @@ class GroundTruthGenerator(
    * Parse single QA from LLM response.
    */
   private def parseSingleQA(response: String): Option[(String, String)] =
-    readJson(extractJsonObject, response).toOption.flatMap { json =>
+    readJson(JsonReply.extractOf(_, '{'), response).toOption.flatMap { json =>
       Try {
         val obj      = json.obj
         val question = obj("question").str
@@ -311,63 +311,6 @@ class GroundTruthGenerator(
   private def readJson(extract: String => String, response: String): Result[ujson.Value] =
     Try(extract(response)).toResult.flatMap(jsonStr => BoundedJson.read(jsonStr))
 
-  /**
-   * Extract JSON array from response.
-   */
-  private def extractJsonArray(response: String): String = {
-    val trimmed = response.trim
-
-    val withoutCodeBlock = if (trimmed.startsWith("```")) {
-      val lines = trimmed.split("\n")
-      val start = 1
-      val end   = lines.lastIndexWhere(_.trim == "```")
-      if (end > start) {
-        lines.slice(start, end).mkString("\n")
-      } else {
-        trimmed.stripPrefix("```json").stripPrefix("```").stripSuffix("```")
-      }
-    } else {
-      trimmed
-    }
-
-    val startIdx = withoutCodeBlock.indexOf('[')
-    val endIdx   = withoutCodeBlock.lastIndexOf(']')
-
-    if (startIdx >= 0 && endIdx > startIdx) {
-      withoutCodeBlock.substring(startIdx, endIdx + 1)
-    } else {
-      withoutCodeBlock
-    }
-  }
-
-  /**
-   * Extract JSON object from response.
-   */
-  private def extractJsonObject(response: String): String = {
-    val trimmed = response.trim
-
-    val withoutCodeBlock = if (trimmed.startsWith("```")) {
-      val lines = trimmed.split("\n")
-      val start = 1
-      val end   = lines.lastIndexWhere(_.trim == "```")
-      if (end > start) {
-        lines.slice(start, end).mkString("\n")
-      } else {
-        trimmed.stripPrefix("```json").stripPrefix("```").stripSuffix("```")
-      }
-    } else {
-      trimmed
-    }
-
-    val startIdx = withoutCodeBlock.indexOf('{')
-    val endIdx   = withoutCodeBlock.lastIndexOf('}')
-
-    if (startIdx >= 0 && endIdx > startIdx) {
-      withoutCodeBlock.substring(startIdx, endIdx + 1)
-    } else {
-      withoutCodeBlock
-    }
-  }
 }
 
 /**
