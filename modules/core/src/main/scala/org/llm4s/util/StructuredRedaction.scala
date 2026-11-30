@@ -106,9 +106,12 @@ private[llm4s] object StructuredRedaction {
    * `key`, or, where `out` already holds it (two keys masked to the same text), `key` with `#2`, `#3`, ... appended,
    * so that no entry is lost and the object stays valid JSON.
    */
-  private[util] def uniqueKey(out: ujson.Obj, key: String): String =
-    if (!out.value.contains(key)) key
-    else Iterator.from(2).map(n => s"$key#$n").find(k => !out.value.contains(k)).getOrElse(key)
+  private[util] def uniqueKey(out: ujson.Obj, key: String): String = uniqueIn(out.value.keySet, key)
+
+  /** `key`, or `key#2`, `key#3`, ..., the first that `taken` does not hold. */
+  private def uniqueIn(taken: scala.collection.Set[String], key: String): String =
+    if (!taken.contains(key)) key
+    else Iterator.from(2).map(n => s"$key#$n").find(k => !taken.contains(k)).getOrElse(key)
 
   /**
    * `headers` with the value of every credential-named header (`Authorization`, `Proxy-Authorization`, `Cookie`,
@@ -176,6 +179,8 @@ private[llm4s] object StructuredRedaction {
   final private class Frame(val isObject: Boolean, val masked: Boolean) {
     var expectKey: Boolean = isObject
     var key: String        = ""
+    // the keys written so far, so that two keys that redact alike are told apart as `uniqueKey` does
+    val written: scala.collection.mutable.Set[String] = scala.collection.mutable.Set.empty
   }
 
   /** Patches valid JSON (checked by `isJsonContainer`) in one forward scan, with an explicit stack of open containers. */
@@ -216,7 +221,8 @@ private[llm4s] object StructuredRedaction {
           stack.headOption match {
             case Some(f) if f.isObject && f.expectKey =>
               f.key = decode(literal)
-              val shown = leaf(f.key)
+              val shown = uniqueIn(f.written, leaf(f.key))
+              f.written += shown
               if (shown == f.key) out.append(literal) else out.append(ujson.write(ujson.Str(shown)))
             case _ if valueMasked =>
               collected.foreach(_ += decode(literal))

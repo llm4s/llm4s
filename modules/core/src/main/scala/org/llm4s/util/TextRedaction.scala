@@ -29,9 +29,6 @@ private[llm4s] object TextRedaction {
   /** How many levels of backslash escapes are decoded below the text as written. */
   val MaxDepth: Int = 6
 
-  /** A key longer than this is not read as a key: keeps key reading linear on long runs of word characters. */
-  private val MaxKeyLength: Int = 64
-
   /** Text redacted by the contract's two clauses; `null` and `""` are returned as they are. */
   def redact(text: String, placeholder: String = Redaction.RedactionPlaceholder): String =
     redactText(text, placeholder, cut = false)
@@ -252,8 +249,9 @@ private[llm4s] object TextRedaction {
       else {
         var j = i
         while (j < n && isKeyChar(text.charAt(j))) j += 1
-        val key = if (j - i <= MaxKeyLength) text.substring(i, j) else ""
-        if (key.nonEmpty && Redaction.isCredentialName(key)) {
+        // every word is read once, whatever its length, so a long key name is never skipped
+        val key = text.substring(i, j)
+        if (Redaction.isCredentialName(key)) {
           valueStart(text, j).foreach { start =>
             val end =
               if (start >= n) start
@@ -360,21 +358,45 @@ private[llm4s] object TextRedaction {
   /** `Bearer`/`Basic` followed by a token. */
   private val AuthScheme: Regex = """(?i)\b(?:Bearer|Basic)\s++([A-Za-z0-9\-_.~+/]++=*+)""".r
 
-  /** A URL's scheme and `//` (which a JSON string may write `\/\/`), and its user name up to the `:`. */
-  private val UserinfoStart = """[A-Za-z][A-Za-z0-9+.\-]{0,31}+:\\?/\\?/[^\s/:@?#"<>,]{0,256}+:"""
-
   /**
-   * The password of a URL's userinfo, `scheme://user:password@`, to the last `@` before the authority ends (a space,
-   * `/`, `?`, `#`, `"`, `<` or `>`), so a password holding `@`, `,` or `;` is masked whole; at worst a host and an
-   * e-mail address after it are masked with it.
+   * The passwords of URL userinfo, `scheme://user:password@` (the `//` also as JSON's `\/\/`), found by one forward
+   * scan with no length bound: a password runs to the last `@` before the authority ends (a space, `/`, `?`, `#`,
+   * `"`, `<` or `>`), so one holding `@`, `,` or `;` is masked whole; at worst a host and an e-mail address after it
+   * are masked with it. With `cut`, for a prefix cut from a longer text, a password still open at the end of the text
+   * is masked too, since its `@` may lie past the cut. Linear: each scan stops at the next `/`, which ends the scan of
+   * any URL before the next one's `//`.
    */
-  private val UserinfoPassword: Regex = s"""$UserinfoStart([^\\s/?#"<>]{1,256})@""".r
-
-  /**
-   * The same, also where the password is still open at the end of the text, of any length: for a prefix cut from a
-   * longer text, whose `@` may lie past the cut.
-   */
-  private val UserinfoPasswordAtCut: Regex = s"""$UserinfoStart([^\\s/?#"<>]++)\\z""".r
+  private def userinfoPasswords(text: String, cut: Boolean): Vector[(Int, Int)] = {
+    val n   = text.length
+    val out = Vector.newBuilder[(Int, Int)]
+    def slashes(at: Int): Int = // the index after `//` or `\/\/` at `at`, or -1
+      if (text.startsWith("//", at)) at + 2
+      else if (text.startsWith("\\/\\/", at)) at + 4
+      else -1
+    def endsUser(c: Char): Boolean     = Character.isWhitespace(c) || "/:@?#\"<>,".indexOf(c.toInt) >= 0
+    def endsPassword(c: Char): Boolean = Character.isWhitespace(c) || "/?#\"<>".indexOf(c.toInt) >= 0
+    var colon                          = text.indexOf(':')
+    while (colon > 0) {
+      val after = slashes(colon + 1)
+      if (after > 0 && text.charAt(colon - 1).isLetterOrDigit) {
+        var i = after
+        while (i < n && !endsUser(text.charAt(i))) i += 1
+        if (i < n && text.charAt(i) == ':') {
+          val start  = i + 1
+          var lastAt = -1
+          i = start
+          while (i < n && !endsPassword(text.charAt(i))) {
+            if (text.charAt(i) == '@') lastAt = i
+            i += 1
+          }
+          if (lastAt > start) out += ((start, lastAt))
+          else if (cut && i == n && i > start) out += ((start, n))
+        }
+      }
+      colon = text.indexOf(':', colon + 1)
+    }
+    out.result()
+  }
 
   /**
    * A URL query parameter that carries a credential under a name the key vocabulary does not hold: Google's `key`, a
@@ -384,15 +406,14 @@ private[llm4s] object TextRedaction {
   private val QueryCredential: Regex =
     """(?i)[?&](?:key|sig|signature|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential|code)=([^&#\s"'<>]++)""".r
 
+  /** The regex detectors of clause 2; URL userinfo passwords are found by [[userinfoPasswords]]. */
   private[util] val Detectors: Vector[Regex] =
-    SecretPatterns.default ++ Vector(SecretPatterns.PrivateKeyPem, AuthScheme, UserinfoPassword, QueryCredential)
+    SecretPatterns.default ++ Vector(SecretPatterns.PrivateKeyPem, AuthScheme, QueryCredential)
 
   /** The ranges of `text` that a detector matches (clause 2), each the secret group of its pattern. */
-  private def detected(text: String, cut: Boolean): Vector[(Int, Int)] = {
-    val patterns = if (cut) Detectors :+ UserinfoPasswordAtCut else Detectors
-    patterns.flatMap { pattern =>
+  private def detected(text: String, cut: Boolean): Vector[(Int, Int)] =
+    userinfoPasswords(text, cut) ++ Detectors.flatMap { pattern =>
       val group = SecretPatterns.secretGroup(pattern)
       pattern.findAllMatchIn(text).map(m => (m.start(group), m.end(group))).filter((a, b) => b > a)
     }
-  }
 }

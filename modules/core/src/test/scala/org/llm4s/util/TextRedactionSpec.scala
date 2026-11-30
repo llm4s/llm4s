@@ -195,6 +195,21 @@ class TextRedactionSpec extends AnyFlatSpec with Matchers with ScalaCheckPropert
     (TextRedaction.redact("postgres://bob:Zq9xQpass@db:5432/x") should not).include("Zq9xQpass")
   }
 
+  it should "mask a URL's userinfo password of any length, after a user name of any length (#3429 review)" in {
+    Seq(257, 300, 10000).foreach { len =>
+      val password = "x" * len
+      val out      = TextRedaction.redact(s"https://alice:$password@db.example.com/")
+      withClue(len)(out shouldBe "https://alice:[REDACTED]@db.example.com/")
+      (TextRedaction.redact(s"https://${"u" * len}:pw$password@db.example.com/") should not).include("pw")
+      (TextRedaction.redactCut(s"connect https://alice:$password") should not).include("xxxx")
+    }
+  }
+
+  it should "read a sensitive key of any length (#3429 review)" in {
+    val key = "a_" * 100 + "password"
+    TextRedaction.redact(s"$key=Zq9xQ") shouldBe s"$key=[REDACTED]"
+  }
+
   "TextRedaction.redact" should "leave text with no sensitive key and no detector match unchanged" in {
     forAll(Gen.listOf(genNoise).map(_.mkString(" "))) { text =>
       val plain = text.replace("token", "tok").replace("password", "pass")

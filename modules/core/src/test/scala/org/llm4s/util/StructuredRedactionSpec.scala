@@ -9,12 +9,12 @@ import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 /** Layer B1 (#1965): the value under every sensitive key of a JSON document is masked, and the shape is kept. */
 class StructuredRedactionSpec extends AnyFlatSpec with Matchers with ScalaCheckPropertyChecks {
 
-  private val R = Redaction.RedactionPlaceholder
+  private lazy val R = Redaction.RedactionPlaceholder
 
   implicit override val generatorDrivenConfig: PropertyCheckConfiguration =
     PropertyCheckConfiguration(minSuccessful = 300)
 
-  private val sensitiveKeys = Seq(
+  private lazy val sensitiveKeys = Seq(
     "api_key",
     "apiKey",
     "x-api-key",
@@ -35,16 +35,16 @@ class StructuredRedactionSpec extends AnyFlatSpec with Matchers with ScalaCheckP
     "secrets",
     "credentials"
   )
-  private val plainKeys = Seq("model", "name", "max_tokens", "next_page_token", "code", "message", "n", "items")
+  private lazy val plainKeys = Seq("model", "name", "max_tokens", "next_page_token", "code", "message", "n", "items")
 
   /** A secret that no pattern of the text layer would recognise on its own: only its key marks it. */
-  private val genSecret: Gen[String] =
+  private lazy val genSecret: Gen[String] =
     for {
       n    <- Gen.choose(1, 4)
       body <- Gen.listOfN(n, Gen.oneOf("QZ", "xq", "Wv", "9k", "pL", "'", "\"", "\\", "\n", " ", ",", "}", "&", "é"))
     } yield "S3CRET" + body.mkString + "Q9"
 
-  private val genPlain: Gen[ujson.Value] = Gen.oneOf(
+  private lazy val genPlain: Gen[ujson.Value] = Gen.oneOf(
     Gen.alphaStr.map(s => ujson.Str(s.take(12))),
     Gen.choose(-1000, 1000).map(n => ujson.Num(n.toDouble)),
     Gen.oneOf(ujson.True, ujson.False, ujson.Null)
@@ -83,7 +83,7 @@ class StructuredRedactionSpec extends AnyFlatSpec with Matchers with ScalaCheckP
       } yield ujson.Obj("value" -> s, "more" -> d))
     )
 
-  private val genRoot: Gen[ujson.Value] =
+  private lazy val genRoot: Gen[ujson.Value] =
     Gen.choose(1, 4).flatMap(d => Gen.nonEmptyListOf(genEntry(d)).map(fs => ujson.Obj.from(fs)))
 
   /** Every leaf under a sensitive key, as written. */
@@ -138,6 +138,32 @@ class StructuredRedactionSpec extends AnyFlatSpec with Matchers with ScalaCheckP
 
   it should "agree with the text form" in {
     forAll(genRoot)(doc => ujson.read(Redaction.redact(ujson.write(doc))) shouldBe Redaction.redact(doc))
+  }
+
+  private def keyCount(v: ujson.Value): Int = v match {
+    case ujson.Obj(fs) => fs.size + fs.values.map(keyCount).sum
+    case ujson.Arr(xs) => xs.map(keyCount).sum
+    case _             => 0
+  }
+
+  /** Objects whose keys may be secrets, echoes of a masked value, or the placeholder itself. */
+  private lazy val genCollidingDoc: Gen[ujson.Value] =
+    for {
+      secret <- Gen.oneOf("abcdefgh", "Zq9xQ123", "sk-abcdefghijklmnopqrstuvwx")
+      keys   <- Gen.listOfN(4, Gen.oneOf(secret, R, s"$R#2", "n", "api_key", "sk-zyxwvutsrqponmlkjihgfedc"))
+    } yield ujson.Obj.from(
+      ("password" -> ujson.Str(secret)) +: keys.distinct.zipWithIndex.map((k, i) => k -> ujson.Num(i))
+    )
+
+  "Redaction.redact(text)" should "write every key once, keeping as many keys as the input, as the tree path does (#3429 review)" in {
+    forAll(genCollidingDoc) { doc =>
+      val text = Redaction.redact(ujson.write(doc))
+      val read = ujson.read(text)
+      keyCount(read) shouldBe keyCount(doc)
+      read shouldBe Redaction.redact(doc)
+    }
+    val out = ujson.read(Redaction.redact("""{"password":"abcdefgh","abcdefgh":1,"[REDACTED]":2}"""))
+    out.obj.keys.toSeq shouldBe Seq("password", R, s"$R#2")
   }
 
   "Redaction.redact(text)" should "keep the layout and spelling of what it does not mask" in {
