@@ -46,7 +46,7 @@ object Relocation {
    * @param newArtifactId
    *   the FULL new Maven artifactId INCLUDING the Scala suffix (`llm4s-core_3`).
    */
-  def settings(oldName: String, newArtifactId: String): Seq[Def.Setting[_]] = Seq(
+  def settings(oldName: String, newArtifactId: String): Seq[Def.Setting[?]] = Seq(
     name := oldName,
     description :=
       s"Relocation stub: $Group:$oldName was renamed to $Group:$newArtifactId in 0.4.0. " +

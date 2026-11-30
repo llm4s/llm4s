@@ -149,7 +149,7 @@ object PlatformTests {
    * starts them, rather than one command after another. `excludeTag` is left out of the named suites as `sbt test`
    * leaves it out of every module (`testOnly` does not apply `Test / test / testOptions`).
    */
-  def settings(excludeTag: String): Seq[Def.Setting[_]] = Seq(
+  def settings(excludeTag: String): Seq[Def.Setting[?]] = Seq(
     testPlatform / aggregate := false,
     testPlatform := Def.inputTaskDyn {
       val only    = Def.spaceDelimited("<project>").parsed.distinct
@@ -172,7 +172,7 @@ object PlatformTests {
               // `it` is also restricted to its Local tier, so a suite retagged to Docker/Cloud drops out, not runs.
               val tier = if (m == "it") s" -n $itLocalTag" else ""
               (LocalProject(m) / Test / testOnly).toTask(names.mkString(" ", " ", s" -- -l $excludeTag$tier"))
-            })): _*
+            }))*
         )
     }.evaluated
   )

@@ -54,7 +54,7 @@ object BuildModel {
     }
 
     /** `[config, task, key]`: the config's ivy name and the task axis's label, empty for Zero. */
-    def keyRow(scope: Scope, key: AttributeKey[_]): String =
+    def keyRow(scope: Scope, key: AttributeKey[?]): String =
       strs(Seq(axisName(scope.config)(_.name), axisName(scope.task)(_.label), key.label))
 
     val byProject = structure.data.scopes.toSeq.groupBy(_.project)
@@ -145,7 +145,7 @@ object BuildModel {
       "aliases"    -> arr(aliases.map { case (n, body) => obj("name" -> str(n), "body" -> str(body)) }),
       "platformTests" -> obj(
         "modules" -> strs(PlatformTests.wholeModules),
-        "suites"  -> obj(PlatformTests.suites.map { case (m, names) => m -> strs(names) }: _*)
+        "suites"  -> obj(PlatformTests.suites.map { case (m, names) => m -> strs(names) }*)
       )
     )
     val file = new File(out)

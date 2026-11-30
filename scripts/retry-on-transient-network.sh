@@ -81,7 +81,8 @@ RATE_LIMIT_MAX_WAIT=180
 # in a coordinate, is a real failure and retrying it only wastes time.
 # A rate limit or a server error is matched on the status in the JVM's own message ("Server returned HTTP response
 # code: 429 for URL"), never on a bare "Error downloading", which sbt prints for a missing coordinate too.
-RATE_LIMIT_PATTERN='response code: 429|Too Many Requests|response code: 50[234]'
+# The launcher's own resolution (sbt 2 fetching sbt itself, #3191) says `(HTTP 429)` on the lines under its `[error]`.
+RATE_LIMIT_PATTERN='response code: 429|Too Many Requests|response code: 50[234]|\(HTTP (429|50[234])\)'
 TRANSIENT_PATTERN="failed to download \\[|Connection reset|Connection refused|Read timed out|Connect timed out|SocketTimeoutException|UnknownHostException|Premature EOF|Remote host terminated the handshake|Received fatal alert|Temporary failure in name resolution|$RATE_LIMIT_PATTERN"
 
 OUT="$(mktemp)"
@@ -91,7 +92,9 @@ ESC="$(printf '\033')"
 # The last attempt's `[error]` lines with terminal codes stripped: sbt's colours, and the line erases (`ESC[0J`) sbt's
 # thin client (`sbt --client`) puts before each line.
 error_lines() {
-  sed "s/${ESC}\\[[0-9;?]*[A-Za-z]//g" "$OUT" | grep -E '^\[error\]'
+  # and coursier's `retryable HTTP error: <url> (HTTP 429)` lines, which the launcher prints indented under its
+  # `[error] [launcher] ... CantDownloadModule: Error downloading org.scala-sbt:sbt:<version>`
+  sed "s/${ESC}\\[[0-9;?]*[A-Za-z]//g" "$OUT" | grep -E '^\[error\]|^[[:space:]]+retryable HTTP error: '
 }
 is_transient() { error_lines | grep -Eq "$TRANSIENT_PATTERN"; }
 is_rate_limited() { error_lines | grep -Eq "$RATE_LIMIT_PATTERN"; }

@@ -125,7 +125,7 @@ object NoSbomInPublication extends AutoPlugin {
   override def requires = BomSbtPlugin
   override def trigger  = allRequirements
 
-  override lazy val projectSettings: Seq[Def.Setting[_]] = Seq(
+  override lazy val projectSettings: Seq[Def.Setting[?]] = Seq(
     packagedArtifacts := Def.uncached(packagedArtifacts.value.filterNot { case (a, _) => a.`type` == "cyclonedx" })
   )
 }

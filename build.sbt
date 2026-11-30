@@ -14,15 +14,15 @@ inThisBuild(
     versionScheme    := Some("early-semver"),
     // The documentation site. The organization keeps the GitHub organization page, which the POM's
     // `<organization><url>` shows; both used to be the organization page.
-    homepage             := Some(url("https://llm4s.org")),
-    organizationHomepage := Some(url("https://github.com/llm4s/")),
-    licenses             := List("MIT" -> url("https://mit-license.org/")),
+    homepage             := Some(uri("https://llm4s.org")),
+    organizationHomepage := Some(uri("https://github.com/llm4s/")),
+    licenses             := List("MIT" -> uri("https://mit-license.org/")),
     developers := List(
       Developer(
         "rorygraves",
         "Rory Graves",
         "rory.graves@fieldmark.co.uk",
-        url("https://github.com/rorygraves")
+        uri("https://github.com/rorygraves")
       )
     ),
     // Publish to Sonatype Central Portal via staging
@@ -39,7 +39,7 @@ inThisBuild(
     // without a trailing slash is the form it parses most simply.
     scmInfo := Some(
       ScmInfo(
-        url("https://github.com/llm4s/llm4s"),
+        uri("https://github.com/llm4s/llm4s"),
         "scm:git:https://github.com/llm4s/llm4s.git"
       )
     ),
@@ -633,7 +633,7 @@ lazy val llm4s = (project in file("."))
       val outDir = (ThisBuild / baseDirectory).value / "target" / "sboms"
       Def.task {
         val log  = streams.value.log
-        val boms = makeBom.all(ScopeFilter(inProjects(refs: _*))).value
+        val boms = makeBom.all(ScopeFilter(inProjects(refs*))).value
         IO.delete(outDir)
         IO.createDirectory(outDir)
         // sbt-sbom lists a project that is a `% Test` dependency as a required component; SbomPrune drops those.
@@ -674,7 +674,7 @@ lazy val llm4s = (project in file("."))
               updateFull.value
             )
           )
-          .all(ScopeFilter(inProjects(refs: _*)))
+          .all(ScopeFilter(inProjects(refs*)))
           .value
         def key(m: ModuleID) = s"${m.organization}:${m.name}"
         val modules = reports.sortBy(_._1).map { case (name, version, self, report) =>
@@ -762,7 +762,7 @@ lazy val llm4s = (project in file("."))
         val conv = fileConverter.value
         PomMetadata
           .check(
-            makePom.all(ScopeFilter(inProjects(refs: _*))).value.map(p => conv.toPath(p).toFile),
+            makePom.all(ScopeFilter(inProjects(refs*))).value.map(p => conv.toPath(p).toFile),
             streams.value.log
           )
       }
@@ -806,7 +806,7 @@ lazy val llm4s = (project in file("."))
               (Compile / packageDoc).value
             )
           )
-          .all(ScopeFilter(inProjects(refs: _*)))
+          .all(ScopeFilter(inProjects(refs*)))
           .value
         val conv = fileConverter.value
         JavadocPointer.check(jars.map { case (a, p, j) => (a, p, conv.toPath(j).toFile) }, streams.value.log)
@@ -1728,8 +1728,8 @@ lazy val jlama = (project in file("modules/providers/jlama"))
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
       // findbugs annotations (LGPL-2.1, via jinjava) are compile-time only: no class of them is loaded at runtime.
-      Deps.jlamaCore.exclude("com.google.code.findbugs", "annotations"),
-      Deps.jlamaJinjava.exclude("com.google.code.findbugs", "annotations"),
+      Deps.jlamaCore.excludeAll(ExclusionRule("com.google.code.findbugs", "annotations")),
+      Deps.jlamaJinjava.excludeAll(ExclusionRule("com.google.code.findbugs", "annotations")),
       Deps.jlamaGuava,
       Deps.scalatest % Test
     )
@@ -3317,7 +3317,7 @@ lazy val comparativeBenchmarks = inputKey[Unit](
 )
 
 // The Java projects carry no Scala library, so it is not counted in LangChain4j's or Spring AI's footprint.
-lazy val comparativeJavaSettings: Seq[Def.Setting[_]] = Seq(
+lazy val comparativeJavaSettings: Seq[Def.Setting[?]] = Seq(
   publish / skip   := true,
   crossPaths       := false,
   autoScalaLibrary := false,
@@ -3473,7 +3473,7 @@ lazy val scalafix05Llm4s      = "0.5.1"
 lazy val scalafix06Llm4s      = "0.6.0"
 lazy val scalafix07Llm4s      = "0.7.0"
 lazy val scalafix10Llm4s      = "1.0.0"
-lazy val scalafixTestLayout: Seq[Def.Setting[_]] = Seq(
+lazy val scalafixTestLayout: Seq[Def.Setting[?]] = Seq(
   publish / skip       := true,
   mimaFailOnNoPrevious := false,
   // The fixtures keep `ToolFunction[_, _]` on purpose (the rules must rewrite it), and the release's publish job

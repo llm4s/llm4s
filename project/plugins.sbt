@@ -21,3 +21,6 @@ addSbtPlugin("com.github.sbt" % "sbt-sbom" % "0.7.0")
 
 // Tests of the build's own policy code (project/src/test/scala): `sbt "reload plugins" test`, run by CI's quick checks
 libraryDependencies += "org.scalatest" %% "scalatest" % "3.2.20" % Test
+
+// The build definition compiles without warnings, and stays that way (#3191): sbt 2 compiles it as Scala 3.
+scalacOptions ++= Seq("-deprecation", "-Werror")

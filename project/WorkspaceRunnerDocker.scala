@@ -99,7 +99,7 @@ object WorkspaceRunnerDocker {
   val RunnerTmpDir: String = "/var/tmp/llm4s-runner"
 
   // Core image settings used by workspaceRunner
-  val settings: Seq[Setting[_]] = Seq(
+  val settings: Seq[Setting[?]] = Seq(
     Docker / maintainer  := "llm4s",
     Docker / packageName := "llm4s/workspace-runner",
     dockerExposedPorts   := Seq(8080),
