@@ -21,7 +21,7 @@ A Quarkus extension is built by Maven with Quarkus's own plugins, not by sbt. It
 local Maven repository, so publish them first. From the root of the repository:
 
 ```bash
-sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"' publishM2
+sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"; publishM2'
 cd modules/quarkus
 mvn install
 ```

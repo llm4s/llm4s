@@ -150,7 +150,7 @@ checkout of this repository, as the [Gradle sample](https://github.com/llm4s/llm
 does:
 
 ```bash
-sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"' publishM2
+sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"; publishM2'
 ```
 
 Then change the two `//DEPS org.llm4s` lines to version `0.1.0-SNAPSHOT` and add `//REPOS mavenlocal,mavencentral` above it.

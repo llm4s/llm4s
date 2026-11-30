@@ -80,8 +80,8 @@ stores, `memoryPostgres`, `knowledgegraphNeo4j`, and the Postgres checkpointer a
 the module's own flag. Codecov merges the two uploads of a flag on a commit, so the integration hits count towards
 patch and project coverage; the floors stay with the legs, because a report from the integration suites alone is not
 what a floor measures. `knowledgegraphNeo4j`, in no leg, is uploaded only from this job. To run it locally against
-the services, as CI does: `sbt "set rag / coverageEnabled := true" "set rag / coverageFailOnMinimum := false"
-"set rag / coverageMinimumStmtTotal := 0" testIntegration rag/coverageReport` (those three settings and one report
+the services, as CI does: `sbt "set rag / coverageEnabled := true; set rag / coverageFailOnMinimum := false;
+set rag / coverageMinimumStmtTotal := 0; testIntegration; rag/coverageReport"` (those three settings and one report
 per module).
 
 A new module with a floor has to join a leg in `.github/coverage-legs.json`, normally the one holding its dependencies, after them, with an upload step for
@@ -130,7 +130,7 @@ Aliases from `build.sbt`:
 To check one module the way CI does, including its floor:
 
 ```bash
-sbt coverage core/test core/coverageReport
+sbt "coverage; core/test; core/coverageReport"
 ```
 
 Replace `core` with the module's sbt project name (the one `coveragePolicyCheck` prints). The report is written to
@@ -140,7 +140,7 @@ Run `sbt coverageOff` afterwards, or start a new sbt session, so later compiles 
 To see a module's report without failing on its floor, for a one-off run:
 
 ```bash
-sbt "set core / coverageFailOnMinimum := false" coverage core/test core/coverageReport
+sbt "set core / coverageFailOnMinimum := false; coverage; core/test; core/coverageReport"
 ```
 
 ## Troubleshooting

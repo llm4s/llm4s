@@ -896,7 +896,7 @@ lazy val media = (project in file("modules/media"))
   .settings(
     name := "llm4s-media",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage media/test media/coverageReport`).
+    // Measured 100.00% statement coverage (`sbt "coverage; media/test; media/coverageReport"`).
     // A dependency-free vocabulary with no I/O has no excuse for less. Never lower it.
     coverageFloor(100),
     Test / fork                     := true,
@@ -914,7 +914,7 @@ lazy val llm4sEffect = (project in file("modules/llm4s-effect"))
   .settings(
     name := "llm4s-effect",
     commonSettings,
-    // Measured 65.22% statement coverage (`sbt coverage llm4sEffect/test llm4sEffect/coverageReport`).
+    // Measured 65.22% statement coverage (`sbt "coverage; llm4sEffect/test; llm4sEffect/coverageReport"`).
     // The uncovered rest is `LLMClientIO.resource`, which loads provider config from the environment.
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(65),
@@ -935,7 +935,7 @@ lazy val llm4sZio = (project in file("modules/llm4s-zio"))
   .settings(
     name := "llm4s-zio",
     commonSettings,
-    // Measured 65.91% statement coverage (`sbt coverage llm4sZio/test llm4sZio/coverageReport`).
+    // Measured 65.91% statement coverage (`sbt "coverage; llm4sZio/test; llm4sZio/coverageReport"`).
     // The uncovered rest is `LLMClientZ.layer`, which loads provider config from the environment.
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(65),
@@ -961,7 +961,7 @@ lazy val llm4sPekko = (project in file("modules/llm4s-pekko"))
   .settings(
     name := "llm4s-pekko",
     commonSettings,
-    // Measured 97.54% statement and 88.24% branch coverage (`sbt coverage llm4sPekko/test llm4sPekko/coverageReport`).
+    // Measured 97.54% statement and 88.24% branch coverage (`sbt "coverage; llm4sPekko/test; llm4sPekko/coverageReport"`).
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Compile / mainClass             := None,
@@ -1017,7 +1017,7 @@ lazy val core = (project in file("modules/core"))
     // `PrometheusMetrics`, `PrometheusEndpoint` and `MetricsConfigLoader` (70.56% covered) out
     // (#1133); 73.59% after the `observability` carve took Langfuse, the trace
     // collector and `CostTracker` (94.52% covered) out; 74.65% with every provider client
-    // gone - Mistral, Cohere and Voyage were the last (`sbt coverage core/test core/coverageReport`); it was 75.32% after
+    // gone - Mistral, Cohere and Voyage were the last (`sbt "coverage; core/test; core/coverageReport"`); it was 75.32% after
     // `openai-compatible`, 75.57% after `openai`, 75.15% after `anthropic`, 75.27% after `gemini`, 75.86%
     // after `ollama`, 74.33% with slice 3 complete, 74.89% after `image`, 74.05% after `mcp`,
     // 73.85% after slice 2 and 72.42% on main @ 5a62e2ac before any of them. A carve moves the
@@ -1085,8 +1085,8 @@ lazy val knowledgegraph = (project in file("modules/knowledgegraph"))
   .settings(
     name := "llm4s-knowledgegraph",
     commonSettings,
-    // Measured 89.49% statement coverage (`sbt coverage knowledgegraph/test
-    // knowledgegraph/coverageReport`) on the code as carved out of core.
+    // Measured 89.49% statement coverage (`sbt "coverage; knowledgegraph/test;
+    // knowledgegraph/coverageReport"`) on the code as carved out of core.
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(85),
     Test / fork := true
@@ -1111,7 +1111,7 @@ lazy val rag = (project in file("modules/rag"))
   .settings(
     name := "llm4s-rag",
     commonSettings,
-    // Measured 65.62% statement coverage (`sbt coverage rag/test rag/coverageReport`) on the
+    // Measured 65.62% statement coverage (`sbt "coverage; rag/test; rag/coverageReport"`) on the
     // code as carved out of core. Floor is the measured value rounded down to the nearest 5.
     // Never lower it. The number is lower than core's because the mocked `vectorstore` and
     // `rag` suites that came with this code test less of it than their count suggests - see
@@ -1159,7 +1159,7 @@ lazy val ragTestkit = (project in file("modules/rag-testkit"))
   .settings(
     name := "llm4s-rag-testkit",
     commonSettings,
-    // Measured 94.47% statement coverage (`sbt coverage ragTestkit/test ragTestkit/coverageReport`) on its first
+    // Measured 94.47% statement coverage (`sbt "coverage; ragTestkit/test; ragTestkit/coverageReport"`) on its first
     // version: the suites run themselves against the SQLite stores. Floor is the measured value rounded down to the
     // nearest 5. Never lower it.
     coverageFloor(90),
@@ -1183,7 +1183,7 @@ lazy val vectorstoreElasticsearch = (project in file("modules/vectorstore-elasti
     name := "llm4s-vectorstore-elasticsearch",
     commonSettings,
     // Measured 99.40% statement coverage
-    // (`sbt coverage vectorstoreElasticsearch/test vectorstoreElasticsearch/coverageReport`) on its first version.
+    // (`sbt "coverage; vectorstoreElasticsearch/test; vectorstoreElasticsearch/coverageReport"`) on its first version.
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Compile / mainClass             := None,
@@ -1206,7 +1206,7 @@ lazy val vectorstoreRedis = (project in file("modules/vectorstore-redis"))
     name := "llm4s-vectorstore-redis",
     commonSettings,
     // Measured 97.38% statement coverage
-    // (`sbt coverage vectorstoreRedis/test vectorstoreRedis/coverageReport`) on its first version.
+    // (`sbt "coverage; vectorstoreRedis/test; vectorstoreRedis/coverageReport"`) on its first version.
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Compile / mainClass             := None,
@@ -1232,7 +1232,7 @@ lazy val memory = (project in file("modules/memory"))
   .settings(
     name := "llm4s-memory",
     commonSettings,
-    // Measured 81.10% statement coverage (`sbt coverage memory/test memory/coverageReport`)
+    // Measured 81.10% statement coverage (`sbt "coverage; memory/test; memory/coverageReport"`)
     // on the code as carved out of core; 91.76% with `TransactionalMemoryStore` (#1911), when the
     // floor was raised. Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(90),
@@ -1253,8 +1253,8 @@ lazy val memoryPostgres = (project in file("modules/memory-postgres"))
   .settings(
     name := "llm4s-memory-postgres",
     commonSettings,
-    // Measured 60.33% statement coverage (`sbt coverage memoryPostgres/test
-    // memoryPostgres/coverageReport`) on the code as carved out of core; 71.01% with the
+    // Measured 60.33% statement coverage (`sbt "coverage; memoryPostgres/test;
+    // memoryPostgres/coverageReport"`) on the code as carved out of core; 71.01% with the
     // `TransactionalMemoryStore` unit suite (#1911), when the floor was raised. Floor is the measured
     // value rounded down to the nearest 5. Never lower it. The in-module suite is mock-backed;
     // the real signal is `modules/it`'s `PostgresMemoryStoreSpec`, which runs on every PR
@@ -1285,7 +1285,7 @@ lazy val memoryTestkit = (project in file("modules/memory-testkit"))
   .settings(
     name := "llm4s-memory-testkit",
     commonSettings,
-    // Measured 98.97% statement coverage (`sbt coverage memoryTestkit/test memoryTestkit/coverageReport`) on its
+    // Measured 98.97% statement coverage (`sbt "coverage; memoryTestkit/test; memoryTestkit/coverageReport"`) on its
     // first version: the suites run themselves against the in-memory, SQLite and vector stores. Floor is the measured
     // value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
@@ -1307,7 +1307,7 @@ lazy val mcp = (project in file("modules/mcp"))
   .settings(
     name := "llm4s-mcp",
     commonSettings,
-    // Measured 70.79% statement coverage (`sbt coverage mcp/test mcp/coverageReport`) on the
+    // Measured 70.79% statement coverage (`sbt "coverage; mcp/test; mcp/coverageReport"`) on the
     // code as carved out of core. Floor is the measured value rounded down to the nearest 5.
     // Never lower it.
     coverageFloor(75),
@@ -1354,7 +1354,7 @@ lazy val speech = (project in file("modules/speech"))
   .settings(
     name := "llm4s-speech",
     commonSettings,
-    // Measured 80.68% statement coverage (`sbt coverage speech/test speech/coverageReport`) on
+    // Measured 80.68% statement coverage (`sbt "coverage; speech/test; speech/coverageReport"`) on
     // the code as carved out of core; 86.28% with the cloud providers (#1010) and their stubbed-HTTP
     // specs. Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(85),
@@ -1387,7 +1387,7 @@ lazy val image = (project in file("modules/image"))
   .settings(
     name := "llm4s-image",
     commonSettings,
-    // Measured 75.60% statement coverage (`sbt coverage image/test image/coverageReport`) with
+    // Measured 75.60% statement coverage (`sbt "coverage; image/test; image/coverageReport"`) with
     // the Gemini vision client and its stub-server spec (66.82% as carved out of core). Floor is
     // the measured value rounded down to the nearest 5. Never lower it. The two `@Local`
     // vision suites in `modules/it` are not counted here.
@@ -1422,7 +1422,7 @@ lazy val ollama = (project in file("modules/ollama"))
     name := "llm4s-ollama",
     commonSettings,
     mimaFrozen("llm4s-ollama"),
-    // Measured 97.22% statement coverage (`sbt coverage ollama/test ollama/coverageReport`) after
+    // Measured 97.22% statement coverage (`sbt "coverage; ollama/test; ollama/coverageReport"`) after
     // the `format` (structured output) wiring; 77.44% when carved out of core. Floor is the measured value rounded down to the nearest
     // 5. Never lower it. The `@Ollama` suite in `modules/it` is not counted here.
     coverageFloor(95),
@@ -1450,7 +1450,7 @@ lazy val gemini = (project in file("modules/gemini"))
     name := "llm4s-gemini",
     commonSettings,
     mimaFrozen("llm4s-gemini"),
-    // Measured 87.53% statement coverage (`sbt coverage gemini/test gemini/coverageReport`) on
+    // Measured 87.53% statement coverage (`sbt "coverage; gemini/test; gemini/coverageReport"`) on
     // the code as carved out of core. Floor is the measured value rounded down to the nearest
     // 5. Never lower it. The `@Cloud` Gemini smoke suite in `modules/it` is not counted here.
     coverageFloor(85),
@@ -1475,7 +1475,7 @@ lazy val anthropic = (project in file("modules/anthropic"))
     name := "llm4s-anthropic",
     commonSettings,
     mimaFrozen("llm4s-anthropic"),
-    // Measured 81.32% statement coverage (`sbt coverage anthropic/test anthropic/coverageReport`)
+    // Measured 81.32% statement coverage (`sbt "coverage; anthropic/test; anthropic/coverageReport"`)
     // on the code as carved out of core. Floor is the measured value rounded down to the nearest
     // 5. Never lower it. The `@Cloud` Anthropic smoke suite in `modules/it` is not counted here.
     coverageFloor(80),
@@ -1502,8 +1502,8 @@ lazy val openaiCompatible = (project in file("modules/openai-compatible"))
     name := "llm4s-openai-compatible",
     commonSettings,
     mimaFrozen("llm4s-openai-compatible"),
-    // Measured 92.92% statement coverage (`sbt coverage openaiCompatible/test
-    // openaiCompatible/coverageReport`) with Mistral and Cohere added as dialects; it was 92.68%
+    // Measured 92.92% statement coverage (`sbt "coverage; openaiCompatible/test;
+    // openaiCompatible/coverageReport"`) with Mistral and Cohere added as dialects; it was 92.68%
     // with the first three clients consolidated onto `OpenAICompatibleClient`, their suites moved
     // from core, and the generic provider's and dialects' own specs. Floor is the measured value
     // rounded down to the nearest 5. Never lower it. The `@Cloud` DeepSeek, OpenRouter and Cohere
@@ -1529,7 +1529,7 @@ lazy val voyage = (project in file("modules/providers/voyage"))
   .settings(
     name := "llm4s-voyage",
     commonSettings,
-    // Measured 89.69% statement coverage (`sbt coverage voyage/test voyage/coverageReport`)
+    // Measured 89.69% statement coverage (`sbt "coverage; voyage/test; voyage/coverageReport"`)
     // on the code as carved out of core. Floor is the measured value rounded down to the nearest
     // 5. Never lower it.
     coverageFloor(85),
@@ -1554,7 +1554,7 @@ lazy val bedrock = (project in file("modules/providers/bedrock"))
   .settings(
     name := "llm4s-bedrock",
     commonSettings,
-    // Measured 96.39% statement coverage (`sbt coverage bedrock/test bedrock/coverageReport`).
+    // Measured 96.39% statement coverage (`sbt "coverage; bedrock/test; bedrock/coverageReport"`).
     // Floor is the measured value rounded down to the nearest 5. Never lower it. The `@Cloud`
     // Bedrock smoke suite in `modules/it` is not counted here.
     coverageFloor(95),
@@ -1580,7 +1580,7 @@ lazy val jina = (project in file("modules/providers/jina"))
   .settings(
     name := "llm4s-jina",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage jina/test jina/coverageReport`). Floor is
+    // Measured 100.00% statement coverage (`sbt "coverage; jina/test; jina/coverageReport"`). Floor is
     // the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(100),
     Test / fork                     := true,
@@ -1604,7 +1604,7 @@ lazy val jev = (project in file("modules/providers/jev"))
   .settings(
     name := "llm4s-jev",
     commonSettings,
-    // Measured 98.72% statement coverage (`sbt coverage jev/test jev/coverageReport`). Floor is the
+    // Measured 98.72% statement coverage (`sbt "coverage; jev/test; jev/coverageReport"`). Floor is the
     // measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Test / fork                     := true,
@@ -1627,7 +1627,7 @@ lazy val cohere = (project in file("modules/providers/cohere"))
   .settings(
     name := "llm4s-cohere",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage cohere/test cohere/coverageReport`). Floor is
+    // Measured 100.00% statement coverage (`sbt "coverage; cohere/test; cohere/coverageReport"`). Floor is
     // the measured value rounded down to the nearest 5. Never lower it. The `@Cloud`
     // `CohereEmbeddingsSmokeSpec` in `modules/it` is not counted here.
     coverageFloor(100),
@@ -1651,7 +1651,7 @@ lazy val watsonx = (project in file("modules/providers/watsonx"))
   .settings(
     name := "llm4s-watsonx",
     commonSettings,
-    // Measured 99.24% statement coverage (`sbt coverage watsonx/test watsonx/coverageReport`).
+    // Measured 99.24% statement coverage (`sbt "coverage; watsonx/test; watsonx/coverageReport"`).
     // Floor is the measured value rounded down to the nearest 5. Never lower it. The live check is
     // the `@Cloud` probe suite `WatsonXAssumptionProbeSpec` in `modules/it`, which needs an IBM Cloud
     // account and has not been run yet (#1314).
@@ -1675,7 +1675,7 @@ lazy val perplexity = (project in file("modules/providers/perplexity"))
   .settings(
     name := "llm4s-perplexity",
     commonSettings,
-    // Measured 99.37% statement coverage (`sbt coverage perplexity/test perplexity/coverageReport`). Floor is
+    // Measured 99.37% statement coverage (`sbt "coverage; perplexity/test; perplexity/coverageReport"`). Floor is
     // the measured value rounded down to the nearest 5. Never lower it. The `@Cloud` `PerplexitySmokeSpec` in
     // `modules/it` is not counted here.
     coverageFloor(95),
@@ -1698,7 +1698,7 @@ lazy val jlama = (project in file("modules/providers/jlama"))
   .settings(
     name := "llm4s-jlama",
     commonSettings,
-    // Measured 87.34% statement coverage (`sbt coverage jlama/test jlama/coverageReport`). Floor is the measured
+    // Measured 87.34% statement coverage (`sbt "coverage; jlama/test; jlama/coverageReport"`). Floor is the measured
     // value rounded down to the nearest 5. Never lower it. The engine over a real model (`JlamaEngine.Loaded`) is
     // run only by the nightly sample, not counted here.
     coverageFloor(85),
@@ -1733,8 +1733,8 @@ lazy val providerTestkit = (project in file("modules/provider-testkit"))
   .settings(
     name := "llm4s-provider-testkit",
     commonSettings,
-    // Measured 92.10% statement coverage (`sbt coverage providerTestkit/test
-    // providerTestkit/coverageReport`). Floor is the measured value rounded down to the nearest
+    // Measured 92.10% statement coverage (`sbt "coverage; providerTestkit/test;
+    // providerTestkit/coverageReport"`). Floor is the measured value rounded down to the nearest
     // 5. Never lower it.
     coverageFloor(90),
     Test / fork                     := true,
@@ -1759,8 +1759,8 @@ lazy val schemaDerivation = (project in file("modules/schema-derivation"))
   .settings(
     name := "llm4s-schema-derivation",
     commonSettings,
-    // Measured 98.94% statement and 95.24% branch coverage (`sbt coverage schemaDerivation/test
-    // schemaDerivation/coverageReport`), up from 88.63% when the recursion check and the external-package and
+    // Measured 98.94% statement and 95.24% branch coverage (`sbt "coverage; schemaDerivation/test;
+    // schemaDerivation/coverageReport"`), up from 88.63% when the recursion check and the external-package and
     // tool specs were added, and from 98.62% / 93.33% when the case keys and the given-aware check were; 99.38% / 96.00% with the run-time recursion guard; 96.24% / 93.13% with sum types (#2327), whose new code is mostly compile-time checks scoverage cannot see; 96.91% / 91.79% with constant annotation arguments (#2951), read inside the compiler too. Floor is the measured value rounded down to the nearest 5. Never lower it. Macro
     // code runs inside the compiler, where scoverage cannot see all of it; `CompileErrorsSpec` and the golden
     // specs exercise it when they compile.
@@ -1781,7 +1781,7 @@ lazy val schemaIron = (project in file("modules/schema-iron"))
   .settings(
     name := "llm4s-schema-iron",
     commonSettings,
-    // Measured 96.00% statement and 89.04% branch coverage (`sbt coverage schemaIron/test schemaIron/coverageReport`).
+    // Measured 96.00% statement and 89.04% branch coverage (`sbt "coverage; schemaIron/test; schemaIron/coverageReport"`).
     // Floor is the measured value rounded down to the nearest 5. Never lower it. The constraint walk is a macro,
     // which runs inside the compiler where scoverage cannot see it; `IronCompileErrorsSpec` exercises it.
     coverageFloor(95),
@@ -1798,7 +1798,7 @@ lazy val prompt = (project in file("modules/prompt"))
   .settings(
     name := "llm4s-prompt",
     commonSettings,
-    // Measured 98.06% statement and 95.08% branch coverage (`sbt coverage prompt/test prompt/coverageReport`).
+    // Measured 98.06% statement and 95.08% branch coverage (`sbt "coverage; prompt/test; prompt/coverageReport"`).
     // Floor is the measured value rounded down to the nearest 5. Never lower it. The interpolator's macro runs inside
     // the compiler, where scoverage cannot see it; `PromptCompileErrorsSpec` and the golden specs exercise it.
     coverageFloor(95),
@@ -1816,8 +1816,8 @@ lazy val testkit = (project in file("modules/testkit"))
   .settings(
     name := "llm4s-testkit",
     commonSettings,
-    // Measured 100.00% statement and 100.00% branch coverage (`sbt coverage testkit/test
-    // testkit/coverageReport`). Floor is the measured value rounded down to the nearest 5. Never lower it.
+    // Measured 100.00% statement and 100.00% branch coverage (`sbt "coverage; testkit/test;
+    // testkit/coverageReport"`). Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(100),
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
@@ -1838,8 +1838,8 @@ lazy val capabilities = (project in file("modules/capabilities"))
   .settings(
     name := "llm4s-capabilities",
     commonSettings,
-    // Measured 100.00% statement and 100.00% branch coverage (`sbt coverage capabilities/test
-    // capabilities/coverageReport`). Floor is the measured value rounded down to the nearest 5. Never lower it. The
+    // Measured 100.00% statement and 100.00% branch coverage (`sbt "coverage; capabilities/test;
+    // capabilities/coverageReport"`). Floor is the measured value rounded down to the nearest 5. Never lower it. The
     // `CapabilityCheck` macro runs inside the compiler, where scoverage cannot see it; `CapabilityCompileErrorsSpec`
     // exercises it when it compiles.
     coverageFloor(100),
@@ -1866,7 +1866,7 @@ lazy val openai = (project in file("modules/openai"))
     name := "llm4s-openai",
     commonSettings,
     mimaFrozen("llm4s-openai"),
-    // Measured 80.42% statement coverage (`sbt coverage openai/test openai/coverageReport`)
+    // Measured 80.42% statement coverage (`sbt "coverage; openai/test; openai/coverageReport"`)
     // after the move to `openai-java` (#1132), up from 62.34% at the carve and 73.72% at the
     // switch: `OpenAIClient` is at 85% with the streamed tool-call specs and
     // `OpenAIClientWireSpec`, which drives the real SDK transport against a local server. Floor is
@@ -1895,7 +1895,7 @@ lazy val azureIdentity = (project in file("modules/providers/azure-identity"))
   .settings(
     name := "llm4s-azure-identity",
     commonSettings,
-    // Measured 95.16% statement coverage (`sbt coverage azureIdentity/test azureIdentity/coverageReport`). Floor is
+    // Measured 95.16% statement coverage (`sbt "coverage; azureIdentity/test; azureIdentity/coverageReport"`). Floor is
     // the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Test / fork                     := true,
@@ -1915,7 +1915,7 @@ lazy val secretsVault = (project in file("modules/secrets-vault"))
   .settings(
     name := "llm4s-secrets-vault",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage secretsVault/test secretsVault/coverageReport`). Floor is the
+    // Measured 100.00% statement coverage (`sbt "coverage; secretsVault/test; secretsVault/coverageReport"`). Floor is the
     // measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(100),
     Test / fork                     := true,
@@ -1936,7 +1936,7 @@ lazy val secretsAws = (project in file("modules/secrets-aws"))
   .settings(
     name := "llm4s-secrets-aws",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage secretsAws/test secretsAws/coverageReport`). Floor is the
+    // Measured 100.00% statement coverage (`sbt "coverage; secretsAws/test; secretsAws/coverageReport"`). Floor is the
     // measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(100),
     Test / fork                     := true,
@@ -2070,7 +2070,7 @@ lazy val deployService = (project in file("modules/deploy-service"))
     ),
     appLogging,
     publish / skip := true,
-    // Measured 94.33% statement coverage (`sbt coverage deployService/test deployService/coverageReport`),
+    // Measured 94.33% statement coverage (`sbt "coverage; deployService/test; deployService/coverageReport"`),
     // by unit tests plus the real routes on a real server on an ephemeral port, with the example agent service
     // (design 4.60) over the in-memory store. The entry point
     // (`DeployServiceMain`) is excluded via ThisBuild / coverageExcludedPackages. Floor is the measured
@@ -2131,7 +2131,7 @@ lazy val examplesHttp = (project in file("modules/examples-http"))
     // The Tapir app's documentation types: `derives Schema` expands there to Tapir's derivation code, hundreds of
     // synthetic statements that the OpenAPI tests exercise but statement coverage cannot attribute.
     coverageExcludedFiles := ".*examples/http/tapir/ChatSchemas\\.scala",
-    // Measured 98.77% statement coverage (`sbt coverage examplesHttp/test examplesHttp/coverageReport`), by the
+    // Measured 98.77% statement coverage (`sbt "coverage; examplesHttp/test; examplesHttp/coverageReport"`), by the
     // routes in memory and the servers on ephemeral ports. The entry points are excluded via
     // ThisBuild / coverageExcludedPackages. Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95)
@@ -2346,7 +2346,7 @@ lazy val doctor = (project in file("modules/doctor"))
   .settings(
     name := "llm4s-doctor",
     commonSettings,
-    // Measured 92.85% statement and 80.80% branch coverage (`sbt coverage doctor/test doctor/coverageReport`).
+    // Measured 92.85% statement and 80.80% branch coverage (`sbt "coverage; doctor/test; doctor/coverageReport"`).
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(90),
     Compile / mainClass := Some("org.llm4s.doctor.DoctorCli"),
@@ -2367,7 +2367,7 @@ lazy val repl = (project in file("modules/repl"))
   .settings(
     name := "llm4s-repl",
     commonSettings,
-    // Measured 96.06% statement and 93.33% branch coverage (`sbt coverage repl/test repl/coverageReport`). Floor is the
+    // Measured 96.06% statement and 93.33% branch coverage (`sbt "coverage; repl/test; repl/coverageReport"`). Floor is the
     // measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Compile / mainClass             := None,
@@ -2408,8 +2408,8 @@ lazy val observability = (project in file("modules/observability"))
   .settings(
     name := "llm4s-observability",
     commonSettings,
-    // Measured 94.52% statement coverage (`sbt coverage observability/test
-    // observability/coverageReport`) on the code as carved out of core. Floor is the measured
+    // Measured 94.52% statement coverage (`sbt "coverage; observability/test;
+    // observability/coverageReport"`) on the code as carved out of core. Floor is the measured
     // value rounded down to the nearest 5. Never lower it.
     coverageFloor(90),
     Test / fork                     := true,
@@ -2431,8 +2431,8 @@ lazy val observabilityPrometheus = (project in file("modules/observability-prome
   .settings(
     name := "llm4s-observability-prometheus",
     commonSettings,
-    // Measured 70.56% statement coverage (`sbt coverage observabilityPrometheus/test
-    // observabilityPrometheus/coverageReport`) on the code as carved out of core. Floor is the
+    // Measured 70.56% statement coverage (`sbt "coverage; observabilityPrometheus/test;
+    // observabilityPrometheus/coverageReport"`) on the code as carved out of core. Floor is the
     // measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(70),
     Test / fork                     := true,
@@ -2458,8 +2458,8 @@ lazy val observabilityMicrometer = (project in file("modules/observability-micro
   .settings(
     name := "llm4s-observability-micrometer",
     commonSettings,
-    // Measured 99.49% statement and 97.83% branch coverage (`sbt coverage observabilityMicrometer/test
-    // observabilityMicrometer/coverageReport`). Floor is the measured value rounded down to the nearest 5.
+    // Measured 99.49% statement and 97.83% branch coverage (`sbt "coverage; observabilityMicrometer/test;
+    // observabilityMicrometer/coverageReport"`). Floor is the measured value rounded down to the nearest 5.
     // Never lower it.
     coverageFloor(95),
     Compile / mainClass             := None,
@@ -2478,8 +2478,8 @@ lazy val traceOpentelemetry = (project in file("modules/trace-opentelemetry"))
   .settings(
     name := "llm4s-observability-otel",
     commonSettings,
-    // Measured 34.15% statement coverage (`sbt coverage traceOpentelemetry/test
-    // traceOpentelemetry/coverageReport`) from its in-module suites: OpenTelemetryTracingBackendSpec
+    // Measured 34.15% statement coverage (`sbt "coverage; traceOpentelemetry/test;
+    // traceOpentelemetry/coverageReport"`) from its in-module suites: OpenTelemetryTracingBackendSpec
     // (#1133), which covers the backend's registration and startup, and
     // OpenTelemetryTracingConfigSpec, which came with `OpenTelemetryConfig` and the
     // `llm4s.tracing.opentelemetry` block in the `observability` carve (29.20% before it). Span
@@ -2517,7 +2517,7 @@ lazy val agent = (project in file("modules/agent"))
     name := "llm4s-agent",
     commonSettings,
     mimaFrozen("llm4s-agent"),
-    // Measured 80.80% statement coverage (`sbt coverage agent/test agent/coverageReport`) on the
+    // Measured 80.80% statement coverage (`sbt "coverage; agent/test; agent/coverageReport"`) on the
     // code as carved out of core; 92.81% with run-claim leases and fencing (#1700), when the floor
     // was raised. Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(90),
@@ -2546,7 +2546,7 @@ lazy val agentTestkit = (project in file("modules/agent-testkit"))
   .settings(
     name := "llm4s-agent-testkit",
     commonSettings,
-    // Measured 98.26% statement coverage (`sbt coverage agentTestkit/test agentTestkit/coverageReport`)
+    // Measured 98.26% statement coverage (`sbt "coverage; agentTestkit/test; agentTestkit/coverageReport"`)
     // on its first version: the suite runs itself against `InMemoryCheckpointer`. Floor is the
     // measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
@@ -2573,7 +2573,7 @@ lazy val agentCheckpointSqlite = (project in file("modules/agent-checkpoint-sqli
     name := "llm4s-agent-checkpoint-sqlite",
     commonSettings,
     // Measured 97.96% statement coverage
-    // (`sbt coverage agentCheckpointSqlite/test agentCheckpointSqlite/coverageReport`) on its first version.
+    // (`sbt "coverage; agentCheckpointSqlite/test; agentCheckpointSqlite/coverageReport"`) on its first version.
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Test / fork                     := true,
@@ -2599,8 +2599,8 @@ lazy val agentCheckpointPostgres = (project in file("modules/agent-checkpoint-po
   .settings(
     name := "llm4s-agent-checkpoint-postgres",
     commonSettings,
-    // Measured 32.11% statement coverage (`sbt coverage agentCheckpointPostgres/test
-    // agentCheckpointPostgres/coverageReport`) on its first version: the in-module suite is the server-free part. The
+    // Measured 32.11% statement coverage (`sbt "coverage; agentCheckpointPostgres/test;
+    // agentCheckpointPostgres/coverageReport"`) on its first version: the in-module suite is the server-free part. The
     // real signal is `modules/it`'s contract, concurrency, clock, schema and cross-process suites, which run on every
     // PR against the pgvector service container and are not counted here. Floor is the measured value rounded down
     // to the nearest 5. Raised to 40 with S2's change notification (#2131, measured 42.94%). Never lower it.
@@ -2633,7 +2633,7 @@ lazy val agentMemory = (project in file("modules/agent-memory"))
   .settings(
     name := "llm4s-agent-memory",
     commonSettings,
-    // Measured 99.51% statement coverage (`sbt coverage agentMemory/test agentMemory/coverageReport`) on its first
+    // Measured 99.51% statement coverage (`sbt "coverage; agentMemory/test; agentMemory/coverageReport"`) on its first
     // version. Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Test / fork                     := true,
@@ -2663,7 +2663,7 @@ lazy val agentTools = (project in file("modules/agent-tools"))
   .settings(
     name := "llm4s-agent-tools",
     commonSettings,
-    // Measured 66.18% statement coverage (`sbt coverage agentTools/test agentTools/coverageReport`)
+    // Measured 66.18% statement coverage (`sbt "coverage; agentTools/test; agentTools/coverageReport"`)
     // on the code as carved out of core. Floor is the measured value rounded down to the nearest 5.
     // Never lower it.
     coverageFloor(65),
@@ -2730,7 +2730,7 @@ lazy val knowledgegraphNeo4j = (project in file("modules/knowledgegraph-neo4j"))
       Deps.neo4jDriver,
       Deps.scalatest % Test
     ),
-    // Enforce >=80% statement coverage when running with `sbt coverage test`
+    // Enforce >=80% statement coverage when running with `sbt "coverage; test"`
     // for the unit-test suite that ships with this module. Pre-existing gate, unchanged.
     coverageFloor(80)
   )
@@ -3070,7 +3070,7 @@ lazy val javaApi = (project in file("modules/java-api"))
   .settings(
     name := "llm4s-java-api",
     commonSettings,
-    // Measured 100.00% statement coverage (with the integration spec) (`sbt coverage javaApi/test javaApi/coverageReport`);
+    // Measured 100.00% statement coverage (with the integration spec) (`sbt "coverage; javaApi/test; javaApi/coverageReport"`);
     // floor is the measured value rounded down to the nearest 5.
     coverageFloor(100),
     // JavaGuideSpec checks what the guide's snippets print by redirecting System.out and System.err, which are
@@ -3094,7 +3094,7 @@ lazy val javaRag = (project in file("modules/java-rag"))
   .settings(
     name := "llm4s-java-rag",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage javaRag/test javaRag/coverageReport`); floor is the measured
+    // Measured 100.00% statement coverage (`sbt "coverage; javaRag/test; javaRag/coverageReport"`); floor is the measured
     // value rounded down to the nearest 5.
     coverageFloor(100),
     // JavaRagGuideSpec checks what the guide's snippets print by redirecting System.out and System.err, which are
@@ -3120,7 +3120,7 @@ lazy val reactor = (project in file("modules/reactor"))
   .settings(
     name := "llm4s-reactor",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage reactor/test reactor/coverageReport`); floor is the measured
+    // Measured 100.00% statement coverage (`sbt "coverage; reactor/test; reactor/coverageReport"`); floor is the measured
     // value rounded down to the nearest 5.
     coverageFloor(100),
     // ReactorGuideSpec checks what the guide's snippets print by redirecting System.out, which is process-wide. Run
@@ -3165,8 +3165,8 @@ lazy val springBootStarter = (project in file("modules/spring-boot-starter"))
   .settings(
     name := "llm4s-spring-boot-starter",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage springBootStarter/test
-    // springBootStarter/coverageReport`); floor is the measured value rounded down to the
+    // Measured 100.00% statement coverage (`sbt "coverage; springBootStarter/test;
+    // springBootStarter/coverageReport"`); floor is the measured value rounded down to the
     // nearest 5.
     coverageFloor(100),
     // SpringBootGuideSpec captures System.err, which is process-wide: a JVM of its own, so another module's tests, run
@@ -3243,7 +3243,7 @@ lazy val springAi = (project in file("modules/spring-ai"))
   .settings(
     name := "llm4s-spring-ai",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage springAi/test springAi/coverageReport`); floor is the measured
+    // Measured 100.00% statement coverage (`sbt "coverage; springAi/test; springAi/coverageReport"`); floor is the measured
     // value rounded down to the nearest 5.
     coverageFloor(100),
     Compile / mainClass             := None,
@@ -3268,8 +3268,8 @@ lazy val benchmarks = (project in file("modules/benchmarks"))
     name := "llm4s-benchmarks",
     commonSettings,
     publish / skip := true,
-    // Measured 100.00% statement/branch coverage (`sbt coverage benchmarks/test
-    // benchmarks/coverageReport`): BenchmarkSmokeTest deliberately instantiates and runs
+    // Measured 100.00% statement/branch coverage (`sbt "coverage; benchmarks/test;
+    // benchmarks/coverageReport"`): BenchmarkSmokeTest deliberately instantiates and runs
     // every JMH benchmark. Floor is the measured value rounded down to the nearest 5, i.e.
     // 100, which encodes exactly that policy - a new benchmark must be added to the smoke
     // test. (Codecov ignores modules/benchmarks; this is a build-side gate only.)
@@ -3417,8 +3417,8 @@ lazy val gradleDemo = (project in file("modules/gradle-demo"))
     libraryDependencies ++= Seq(
       Deps.scalatest % Test
     ),
-    // Measured 100.00% statement coverage (`sbt coverage gradleDemo/test
-    // gradleDemo/coverageReport`); floor is the measured value rounded down to the nearest 5.
+    // Measured 100.00% statement coverage (`sbt "coverage; gradleDemo/test;
+    // gradleDemo/coverageReport"`); floor is the measured value rounded down to the nearest 5.
     coverageFloor(100)
   )
 

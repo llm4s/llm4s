@@ -30,7 +30,7 @@ Without `-Pllm4sVersion` the build uses `0.1.0-SNAPSHOT`, the code in this check
 local Maven repository first. From the root of this repository:
 
 ```bash
-sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"' publishM2
+sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"; publishM2'
 cd modules/samples/gradle-java
 OPENAI_API_KEY=sk-... gradle run
 ```

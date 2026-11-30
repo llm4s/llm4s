@@ -20,7 +20,7 @@
   },
   // Runs in a Codespaces prebuild: fetches the samples' and the doctor's dependencies and compiles them, so the
   // first `sbt samples/runMain ...` in a new codespace downloads nothing.
-  "updateContentCommand": "sbt -batch samples/compile configPolicy/compile",
+  "updateContentCommand": "sbt -batch \"samples/compile; configPolicy/compile\"",
   // Runs in each new container: pulls the chat and embedding models (a no-op when they are already there).
   "postCreateCommand": "bash .devcontainer/pull-models.sh",
   "customizations": {

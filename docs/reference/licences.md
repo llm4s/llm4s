@@ -79,7 +79,7 @@ a licence that is not on the allow-list, naming the module, the dependency, the 
 | `unknown`, or any licence not listed above | Denied | Until a review records it in `project/licence-exceptions.txt` |
 
 The lists are in `project/LicencePolicy.scala` and its tests in `project/src/test/scala/LicencePolicySpec.scala`
-(`sbt "reload plugins" test`). Changing the allow-list is a change to the project's licensing promise: say why in the
+(`sbt "reload plugins; test"`). Changing the allow-list is a change to the project's licensing promise: say why in the
 pull request.
 
 At the time of writing every runtime dependency of every published module is allowed. One needed a review:

@@ -352,6 +352,13 @@ jobs:
           scripts/test-check-doc-support.sh target/build-model.json
           scripts/check-doc-support.sh --model target/build-model.json
 
+      # Fails when a script, hook, dev container command or doc runs sbt with several commands as separate arguments:
+      # sbt 2's native client joins them into one command line, which fails on a contributor's machine (#3191).
+      - name: Check every sbt call passes its commands as one argument
+        run: |
+          scripts/test-check-sbt-invocations.sh
+          scripts/check-sbt-invocations.sh
+
       # Fails when a module with a coverage floor is in no leg of the `coverage-leg` job below (so nothing enforces
       # its floor), in two, or lacks its one Codecov upload step. It reads the build model, so a new module with
       # `coverageFloor(n)` in build.sbt fails here until a leg takes it.

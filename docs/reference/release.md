@@ -311,7 +311,7 @@ the publication fails there and not on release day; `scripts/test-publish-kotlin
 Portal. To try it locally (it writes nothing outside the repository but the local Maven repository you name):
 
 ```bash
-sbt -Dmaven.repo.local=/tmp/m2 'set ThisBuild / version := "0.1.0-SNAPSHOT"' publishM2
+sbt -Dmaven.repo.local=/tmp/m2 'set ThisBuild / version := "0.1.0-SNAPSHOT"; publishM2'
 (cd modules/kotlin-api && gradle -Dmaven.repo.local=/tmp/m2 publishMavenPublicationToStagingRepository)
 scripts/check-kotlin-publication.sh 0.1.0-SNAPSHOT modules/kotlin-api/build/staging-deploy /tmp/m2
 ```
@@ -672,7 +672,7 @@ help.
     gh workflow run pages.yml --ref main -f ref=v0.5.0
     # The SBOMs and licence reports (what the sbom job does), from a clean checkout of the tag, on JDK 21.
     git checkout v0.5.0
-    sbt -batch publishedSboms licenseReport
+    sbt -batch "publishedSboms; licenseReport"
     sbt -batch -error listPublishedArtifacts | grep -E '^(artifact|stub) ' > target/published-artifacts.txt
     scripts/check-sbom.sh target/sboms target/published-artifacts.txt
     gh release upload v0.5.0 target/sboms/*.bom.json target/licences/*.licences.csv --clobber
