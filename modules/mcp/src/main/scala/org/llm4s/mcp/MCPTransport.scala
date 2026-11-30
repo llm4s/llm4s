@@ -1,6 +1,6 @@
 package org.llm4s.mcp
 
-import org.llm4s.error.{ CancelledError, LLMError, SimpleError }
+import org.llm4s.error.{ CancelledError, LLMError, SimpleError, TimeoutError }
 import org.llm4s.types.Result
 import org.llm4s.util.Redaction
 import scala.util.Try
@@ -222,6 +222,38 @@ trait MCPTransportImpl {
    * `MCP-Protocol-Version` on every request after `initialize`. A no-op for a transport with no such header.
    */
   def useProtocolVersion(version: String): Unit = ()
+
+  /**
+   * Tells the server the client has given up on the request with id `requestId` (#3402): it timed out, or the
+   * calling thread was interrupted. Sends `notifications/cancelled`, so the server can stop the work, without
+   * blocking the caller: the default posts it with [[sendNotification]] on a virtual thread of its own, since the
+   * caller's thread may be interrupted, and a failure is only logged. Best effort: a server that never received the
+   * request ignores it, as the specification allows.
+   */
+  def cancelRequest(requestId: String, reason: String): Unit = {
+    val notification = MCPTransportImpl.cancelledNotification(requestId, reason)
+    val _ = Thread.ofVirtual().name(s"mcp-cancel-$name").start { () =>
+      sendNotification(notification).left.foreach { error =>
+        MCPTransportImpl.logger.debug(s"MCP transport $name could not cancel request $requestId: ${error.message}")
+      }
+    }
+  }
+}
+
+private[mcp] object MCPTransportImpl {
+  private[mcp] val logger: Logger = org.slf4j.LoggerFactory.getLogger(classOf[MCPTransportImpl])
+
+  /** `notifications/cancelled` for the request `requestId`, with why it was given up (MCP specification, cancellation). */
+  def cancelledNotification(requestId: String, reason: String): JsonRpcNotification =
+    JsonRpcNotification(
+      jsonrpc = "2.0",
+      method = "notifications/cancelled",
+      params = Some(ujson.Obj("requestId" -> ujson.Str(requestId), "reason" -> ujson.Str(reason)))
+    )
+
+  /** `timeout` with its message replaced, its type kept: the client cancels a request that timed out (#3402). */
+  def retitled(timeout: TimeoutError, message: String): TimeoutError =
+    TimeoutError(message, timeout.timeoutDuration, timeout.operation, timeout.cause, timeout.context)
 }
 
 /**

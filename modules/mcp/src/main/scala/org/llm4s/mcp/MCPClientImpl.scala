@@ -1,7 +1,7 @@
 package org.llm4s.mcp
 
 import cats.implicits._
-import org.llm4s.error.{ CancelledError, LLMError, SimpleError }
+import org.llm4s.error.{ CancelledError, LLMError, SimpleError, TimeoutError }
 import org.llm4s.toolapi._
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
@@ -205,13 +205,28 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
     transportImpl: MCPTransportImpl,
     newRequest: () => JsonRpcRequest
   ): Result[JsonRpcResponse] =
-    transportImpl.sendRequest(newRequest()) match {
+    sendCancelling(transportImpl, newRequest()) match {
       case Left(lost: MCPSessionLost) =>
         logger.warn(s"MCP server ${config.name}: ${lost.message}; running the handshake again and retrying once")
         initialized = false
-        initialize().flatMap(_ => transportImpl.sendRequest(newRequest()))
+        initialize().flatMap(_ => sendCancelling(transportImpl, newRequest()))
       case other => other
     }
+
+  /**
+   * Sends `request`; when the client gives up on it - it timed out, or the calling thread was interrupted - tells the
+   * server with `notifications/cancelled` (#3402), so a tool the client no longer waits for can stop. Never for
+   * `initialize`, which the specification says must not be cancelled.
+   */
+  private def sendCancelling(transportImpl: MCPTransportImpl, request: JsonRpcRequest): Result[JsonRpcResponse] = {
+    val result = transportImpl.sendRequest(request)
+    if (request.method != "initialize") result.left.foreach {
+      case _: CancelledError => transportImpl.cancelRequest(request.id, "The client's call was interrupted")
+      case _: TimeoutError   => transportImpl.cancelRequest(request.id, s"The client timed out after ${config.timeout}")
+      case _                 => ()
+    }
+    result
+  }
 
   /**
    * Retrieves all tools advertised by the MCP server, converting them to

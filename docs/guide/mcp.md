@@ -263,6 +263,9 @@ Every call that talks to a server returns a `Result`; none throws.
   way may have run, and is never sent twice.
 - **Interrupts.** An interrupted `initialize()` or `getTools()` returns `Left(CancelledError)`, and an interrupted
   tool call is reported as `ToolCallError.Cancelled`, never as a failed tool. Either way the interrupt flag stays set.
+- **Giving up on a call.** When a request times out or its thread is interrupted, the client sends the server
+  `notifications/cancelled` for it, on every transport, so the server can stop the tool instead of running it to the
+  end for no one. llm4s's own `MCPServer` interrupts the call. The handshake is never cancelled.
 
 ## Safety
 

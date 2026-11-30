@@ -1,7 +1,7 @@
 // scalafix:off DisableSyntax.NoKeywordTry, DisableSyntax.NoKeywordCatch, DisableSyntax.NoKeywordFinally
 package org.llm4s.mcp
 
-import org.llm4s.error.{ CancelledError, SimpleError }
+import org.llm4s.error.{ CancelledError, SimpleError, TimeoutError }
 import org.llm4s.types.Result
 import org.llm4s.util.DurationRounding
 import org.slf4j.{ Logger, LoggerFactory }
@@ -519,7 +519,8 @@ class StdioTransportImpl(
         val message = s"Timeout waiting for response to request ${request.id} after $timeout" +
           (if (err.nonEmpty) s". Server stderr: $err" else "")
         logger.error(s"StdioTransport($name) $message")
-        Left(SimpleError(s"Stdio transport error: $message"))
+        // a TimeoutError, so the client tells the server it gave up on the request (#3402)
+        Left(TimeoutError(s"Stdio transport error: $message", timeout, "mcp.stdio.request"))
       case e: ExecutionException =>
         c.pending.remove(request.id)
         val reason = Option(e.getCause).map(_.getMessage).getOrElse(e.getMessage)
@@ -539,6 +540,21 @@ class StdioTransportImpl(
           logger.error(s"StdioTransport($name) notification error: $reason")
           SimpleError(s"Stdio notification error: $reason")
         }
+      }
+    }
+
+  /**
+   * Writes `notifications/cancelled` for `requestId` to the running server (#3402), on a virtual thread so an
+   * interrupted caller never waits on the pipe. Never starts a process: a server that has exited, or been replaced by
+   * one that has not had the handshake, never saw the request.
+   */
+  override def cancelRequest(requestId: String, reason: String): Unit =
+    startLock.synchronized(child.filter(c => c.alive && !handshakeNeeded)).foreach { c =>
+      val json = write(MCPTransportImpl.cancelledNotification(requestId, reason))
+      val _ = Thread.ofVirtual().name(s"StdioTransport-$name-cancel").start { () =>
+        c.write(json)
+          .left
+          .foreach(reason => logger.debug(s"StdioTransport($name) could not cancel $requestId: $reason"))
       }
     }
 
