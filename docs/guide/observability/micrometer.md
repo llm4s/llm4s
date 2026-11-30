@@ -202,3 +202,10 @@ classpath only when you add it:
 A `MetricsCollector` bean of your own replaces `llm4sMetricsCollector`, and the client reports to every `MetricsCollector`
 bean in the context. `llm4s.enabled=false` switches it off with the rest of the starter. See
 [Spring Boot](../spring-boot#metrics).
+
+## Quarkus
+
+With the `quarkus-llm4s` extension, add this module next to a Micrometer extension (`quarkus-micrometer`, or a
+registry such as `quarkus-micrometer-registry-prometheus`): the extension registers a `MicrometerMetrics` over
+Quarkus's `MeterRegistry` and its client beans report to it, so the meters above are on `/q/metrics` with the
+Prometheus registry. A `MetricsCollector` bean of your own, with no qualifier, replaces it. See [Quarkus](../quarkus#metrics).

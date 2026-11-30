@@ -2248,7 +2248,7 @@ jobs:
 
       # The Quarkus extension (modules/quarkus), pinned in modules/quarkus/pom.xml. Its QuarkusUnitTest suites: the client
       # beans from properties, a misconfigured provider failing the build with a message naming the property, the
-      # readiness check UP and DOWN, a user's bean replacing the client.
+      # readiness check UP and DOWN, a user's bean replacing the client, the Micrometer metrics.
       - name: Build and test the Quarkus extension
         id: quarkus
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}

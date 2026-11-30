@@ -52,6 +52,17 @@
       <artifactId>llm4s-ollama_3</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- The metrics tests: Quarkus's MeterRegistry and the llm4s collector over it. -->
+    <dependency>
+      <groupId>io.quarkus</groupId>
+      <artifactId>quarkus-micrometer-deployment</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.llm4s</groupId>
+      <artifactId>llm4s-observability-micrometer_3</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
