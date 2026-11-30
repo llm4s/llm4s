@@ -256,11 +256,14 @@ object SourceTrackedGraph {
    *
    * @param graph The graph to wrap
    * @param source The document source that produced the graph
-   * @return A SourceTrackedGraph with all nodes/edges attributed to the given source
+   * @return A SourceTrackedGraph with all nodes/edges attributed to the given source, repeated edges combined as
+   *         `Graph.merge` combines them
    */
   def fromGraph(graph: Graph, source: DocumentSource): SourceTrackedGraph = {
-    val nodeSrcs = graph.nodes.keys.map(id => id -> Set(source.id)).toMap
-    val edgeSrcs = graph.edges.map(e => (e.source, e.target, e.relationship) -> Set(source.id)).toMap
-    SourceTrackedGraph(graph, Seq(source), nodeSrcs, edgeSrcs)
+    // an extractor's Graph may repeat an edge: combine repeats by the identity rule, so there is one per entry (#2977)
+    val distinct = graph.copy(edges = Graph.distinctEdges(graph.edges))
+    val nodeSrcs = distinct.nodes.keys.map(id => id -> Set(source.id)).toMap
+    val edgeSrcs = distinct.edges.map(e => e.key -> Set(source.id)).toMap
+    SourceTrackedGraph(distinct, Seq(source), nodeSrcs, edgeSrcs)
   }
 }

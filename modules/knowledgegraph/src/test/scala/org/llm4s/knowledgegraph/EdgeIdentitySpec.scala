@@ -43,6 +43,20 @@ class EdgeIdentitySpec extends AnyFunSuite with Matchers {
     )
   }
 
+  test("SourceTrackedGraph.fromGraph collapses repeated edges, so its graph has one edge per provenance entry") {
+    // an extractor builds its Graph with the bare constructor, which may repeat an edge
+    val repeated = Graph(
+      nodes,
+      List(
+        Edge("a", "b", "KNOWS", props("w" -> ujson.Num(1))),
+        Edge("a", "b", "KNOWS", props("w" -> ujson.Num(2)))
+      )
+    )
+    val tracked = SourceTrackedGraph.fromGraph(repeated, DocumentSource("doc-1"))
+    tracked.graph.edges shouldBe List(Edge("a", "b", "KNOWS", props("w" -> ujson.Num(2))))
+    tracked.edgeSources.keySet shouldBe Set(("a", "b", "KNOWS"))
+  }
+
   test("Graph.addEdge keeps edges apart that differ in relationship type or direction") {
     val graph = Graph(nodes, Nil)
       .addEdge(Edge("a", "b", "KNOWS"))
@@ -153,7 +167,8 @@ class EdgeIdentitySpec extends AnyFunSuite with Matchers {
   // ─── JsonGraphStore ───────────────────────────────────────────────────────
 
   test("JsonGraphStore file format is unchanged: nodes, then edges of source, target, relationship, properties") {
-    // Written against the code before #2977 and passing there: the identity rule changes no field of the file.
+    // The expected text is what the code before #2977 wrote for this graph (it has no repeated edges); the identity
+    // rule changes no field of the file.
     val path  = tempPath()
     val store = new JsonGraphStore(path)
     val graph = Graph(
