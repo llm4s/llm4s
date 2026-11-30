@@ -64,16 +64,33 @@ object CiGraph {
       case other             => other.getClass.getName
     }
 
-    var current = state
-    def task[A](key: TaskKey[A]): A = {
-      val (next, a) = extracted.runTask(key, current)
-      current = next
-      a
-    }
+    // Every task value read below, evaluated in ONE run (#3191): sbt 2 pays a fixed cost per `runTask` (cache
+    // lookups, a fresh execution), and the 10 tasks of 96 projects one at a time took minutes (Quick Checks timed out).
+    val refs = structure.allProjectRefs.sortBy(_.project)
+    def keysOf(ref: ProjectRef): Seq[TaskKey[?]] = Seq(
+      ref / Compile / unmanagedSources,
+      ref / Test / unmanagedSources,
+      ref / Compile / scalacOptions,
+      ref / Compile / javacOptions,
+      ref / Test / scalacOptions,
+      ref / Test / javacOptions,
+      ref / Test / testOptions,
+      ref / Test / test / testOptions,
+      ref / Test / javaOptions,
+      ref / Test / envVars
+    )
+    val wanted = refs.flatMap(keysOf)
+    val inputs = TaskKey[Seq[Any]]("llm4sCiGraphInputs", "The task values generateCiGraph reads, in one evaluation")
+    val all: Def.Initialize[Task[Seq[Any]]] = wanted.map(_.asInstanceOf[Def.Initialize[Task[Any]]]).join
+    val withInputs = extracted.appendWithoutSession(Seq(Global / inputs := Def.uncached(all.value)), state)
+    val values     = Project.extract(withInputs).runTask(Global / inputs, withInputs)._2
+    val byKey      = wanted.map(_.scopedKey).zip(values).toMap[Def.ScopedKey[?], Any]
+    def task[A](key: TaskKey[A]): A        = byKey(key.scopedKey).asInstanceOf[A]
+    val current                            = state
     def opt[A](key: SettingKey[A]): String = extracted.getOpt(key).map(_.toString).getOrElse("-")
     def isTest(m: ModuleID): Boolean       = m.configurations.exists(_.split("[;,]").exists(_.trim.startsWith("test")))
 
-    val rows = structure.allProjectRefs.sortBy(_.project).map { ref =>
+    val rows = refs.map { ref =>
       val resolved = Project.getProject(ref, structure).get
       val base     = rel(resolved.base) match { case "" => "."; case b => b }
       val deps = resolved.dependencies

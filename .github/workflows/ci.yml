@@ -345,6 +345,7 @@ jobs:
       # It also fails when a project's scalac/javac options or a Gradle build target a JDK other than the documented
       # minimum, the oldest JDK CI runs (#1493).
       - name: Write the build model
+        timeout-minutes: 8
         run: sbt --client "dumpBuildModel target/build-model.json"
 
       - name: Check the documented support matrix matches the build
@@ -519,6 +520,8 @@ jobs:
       # the sources it borrows from other modules, as sbt loads them. scripts/ci-changes.sh reads the committed copy
       # without sbt, so it must match the build: a new module or dependency regenerates it in the same PR.
       - name: Check the CI project graph is up to date
+        # A hang fails here, naming the step, instead of at the job's limit (#3191: it once took the whole 20 minutes)
+        timeout-minutes: 8
         run: |
           sbt --client generateCiGraph
           if ! git diff --exit-code -- .github/ci-graph.json; then

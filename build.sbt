@@ -230,17 +230,19 @@ lazy val commonSettings = Seq(
   // sbt 2 runs a forked test JVM as a worker (#3191): its `java.class.path` is the worker's own three jars, and the test
   // classpath is a class loader's. A test that starts another JVM on the test classpath (a cross-process or stdio
   // spec) reads it from this file, named by `llm4s.test.classpathFile`; a file, not a property holding the classpath,
-  // so the forked JVM's command line stays under Windows' limit. Uncached: the file must exist on every runner.
-  Test / javaOptions += Def.uncached {
+  // so the forked JVM's command line stays under Windows' limit. The option only names the file, so reading
+  // `Test / javaOptions` (generateCiGraph, dumpBuildModel) compiles nothing; the file is written when the test loader
+  // is built, which every test task (test, testFull, testOnly) does and which needs the classpath anyway.
+  Test / javaOptions += s"-Dllm4s.test.classpathFile=${(crossTarget.value / "test-classpath.txt").getAbsolutePath}",
+  Test / testLoader := Def.uncached {
     val conv = fileConverter.value
-    val file = crossTarget.value / "test-classpath.txt"
     IO.write(
-      file,
+      crossTarget.value / "test-classpath.txt",
       (Test / fullClasspath).value
         .map(a => conv.toPath(a.data).toAbsolutePath.toString)
         .mkString(java.io.File.pathSeparator)
     )
-    s"-Dllm4s.test.classpathFile=${file.getAbsolutePath}"
+    (Test / testLoader).value
   },
   // No `-Wconf` for `doc`: Scala 3's Scaladoc skips `-Wconf` and `-Werror` ("Skipping unused scalacOptions"), so
   // they can neither silence nor fail a Scaladoc warning. CI's ScalaDoc job fails on a warning in an llm4s source
