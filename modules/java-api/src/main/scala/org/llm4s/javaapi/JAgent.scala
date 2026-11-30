@@ -1,12 +1,12 @@
 package org.llm4s.javaapi
 
 import org.llm4s.agent.{ Agent, AgentEventBuffer, AgentResult, AgentRun }
-import org.llm4s.agent.graph.{ InterruptId, RunConfig, StreamEvent, ThreadId }
+import org.llm4s.agent.graph.{ InterruptId, Principal, RunBudgets, RunConfig, StreamEvent, TenantId, ThreadId }
 import org.llm4s.error.Safety
 import org.llm4s.error.{ CancelledError, ValidationError }
 import org.llm4s.types.Result
 
-import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.duration.{ FiniteDuration, NANOSECONDS }
 import scala.jdk.CollectionConverters.*
 
 import java.util.Objects
@@ -53,6 +53,11 @@ import java.util.concurrent.{ CompletableFuture, Executor }
  * would hold. `cancel(true)` interrupts the turn, which then ends as the blocking call interrupted does: cancelled, the
  * thread of a continued, resumed or recovered conversation left for `recover`.
  *
+ * Every turn and continuation - `run`, `stream`, `resume`, `recover`, `abandon`, `forget` - runs under the agent's
+ * tenant, principal and budgets, set with [[withTenant]], [[withPrincipal]], [[withTimeout]] and [[withMaxTokens]]
+ * (#3409). The tenant is part of a thread's identity: a thread is refused (`GraphError.TenantMismatch`) to an agent of
+ * another tenant, or of none, so one agent can serve several tenants over one durable store.
+ *
  * Obtain instances via [[Llm4s.createAgent]].
  *
  * {{{
@@ -69,7 +74,10 @@ final class JAgent private[javaapi] (
   // how long a stream's cancel waits for the turn to end: None, as the facade builds every agent, is the agent
   // runtime's bound (5 seconds); tests of that bound give a short one. One constructor and no defaults, because a
   // second constructor, or a default's getter, would be Java-visible
-  streamCancelWait: Option[FiniteDuration]
+  streamCancelWait: Option[FiniteDuration],
+  // the tenant, principal and budgets every turn runs under (#3409); JAgent.TurnSettings.None, as the facade builds
+  // every agent, sets none
+  settings: JAgent.TurnSettings
 ) {
 
   FacadeToken.check(token, "JAgent")
@@ -88,7 +96,7 @@ final class JAgent private[javaapi] (
    */
   def run(query: String): LlmResult[JAgentResult] =
     if (query == null) LlmResult.failure(ValidationError.required("query"))
-    else turn("JAgent.run")(_.run(query))
+    else turn("JAgent.run")(_.run(query, config()))
 
   /**
    * Runs `query` as the next turn of `previous`'s conversation - only its `threadId()` is read. A `null`
@@ -100,7 +108,7 @@ final class JAgent private[javaapi] (
   def continueConversation(previous: JAgentResult, query: String): LlmResult[JAgentResult] =
     if (previous == null) LlmResult.failure(ValidationError.required("previous"))
     else if (query == null) LlmResult.failure(ValidationError.required("query"))
-    else turn("JAgent.continueConversation")(_.run(ThreadId(previous.threadId), query))
+    else turn("JAgent.continueConversation")(_.run(ThreadId(previous.threadId), query, config(), Nil))
 
   /** Removes `previous`'s conversation from the agent's runtime. A `null` argument yields a failed result. */
   def forget(previous: JAgentResult): LlmResult[Void] =
@@ -118,7 +126,7 @@ final class JAgent private[javaapi] (
     else forgetThread(threadId)
 
   private def forgetThread(threadId: String): LlmResult[Void] =
-    call("JAgent.forget")(_.forget(ThreadId(threadId)).map(_ => null))
+    call("JAgent.forget")(_.forget(ThreadId(threadId), config()).map(_ => null))
 
   /**
    * Runs `query` as one turn on `threadId` - a new conversation, or the next turn of one - handing
@@ -130,9 +138,7 @@ final class JAgent private[javaapi] (
     if (threadId == null) LlmResult.failure(ValidationError.required("threadId"))
     else if (query == null) LlmResult.failure(ValidationError.required("query"))
     else
-      streaming(listener)((agent, onEnd, l) =>
-        agent.streamEnding(ThreadId(threadId), query, RunConfig(), Nil, onEnd)(l)
-      )
+      streaming(listener)((agent, onEnd, l) => agent.streamEnding(ThreadId(threadId), query, config(), Nil, onEnd)(l))
 
   /**
    * Answers some of `threadId`'s pending approvals, questions and breakpoints and continues, as a stream;
@@ -152,7 +158,7 @@ final class JAgent private[javaapi] (
         LlmResult.failure,
         byId =>
           streaming(listener)((agent, onEnd, l) =>
-            agent.streamResumeEnding(ThreadId(threadId), byId, RunConfig(), onEnd)(l)
+            agent.streamResumeEnding(ThreadId(threadId), byId, config(), onEnd)(l)
           )
       )
 
@@ -170,7 +176,11 @@ final class JAgent private[javaapi] (
   def resume(threadId: String, answers: java.util.List[Answer]): LlmResult[JAgentResult] =
     if (threadId == null) LlmResult.failure(ValidationError.required("threadId"))
     else if (answers == null) LlmResult.failure(ValidationError.required("answers"))
-    else decoded(answers).fold(LlmResult.failure, byId => turn("JAgent.resume")(_.resume(ThreadId(threadId), byId)))
+    else
+      decoded(answers).fold(
+        LlmResult.failure,
+        byId => turn("JAgent.resume")(_.resume(ThreadId(threadId), byId, config()))
+      )
 
   /**
    * Continues `threadId`'s failed or cancelled turn - a `stream` that was cancelled, a run that failed
@@ -180,7 +190,7 @@ final class JAgent private[javaapi] (
    */
   def recover(threadId: String): LlmResult[JAgentResult] =
     if (threadId == null) LlmResult.failure(ValidationError.required("threadId"))
-    else turn("JAgent.recover")(_.recover(ThreadId(threadId)))
+    else turn("JAgent.recover")(_.recover(ThreadId(threadId), config()))
 
   /**
    * Closes `threadId`'s failed or cancelled turn without continuing it - the other answer to [[recover]], for a turn
@@ -191,7 +201,7 @@ final class JAgent private[javaapi] (
    */
   def abandon(threadId: String): LlmResult[Void] =
     if (threadId == null) LlmResult.failure(ValidationError.required("threadId"))
-    else call("JAgent.abandon")(_.abandon(ThreadId(threadId)).map(_ => null))
+    else call("JAgent.abandon")(_.abandon(ThreadId(threadId), Agent.AbandonedResult, config()).map(_ => null))
 
   /**
    * `abandon(threadId)`, recording `reason` as the result of each tool call left without one. The model reads it on
@@ -200,7 +210,7 @@ final class JAgent private[javaapi] (
   def abandon(threadId: String, reason: String): LlmResult[Void] =
     if (threadId == null) LlmResult.failure(ValidationError.required("threadId"))
     else if (reason == null) LlmResult.failure(ValidationError.required("reason"))
-    else call("JAgent.abandon")(_.abandon(ThreadId(threadId), reason).map(_ => null))
+    else call("JAgent.abandon")(_.abandon(ThreadId(threadId), reason, config()).map(_ => null))
 
   /**
    * `run(query)` on another thread: returns at once with a future of the turn's result. The future completes
@@ -236,8 +246,68 @@ final class JAgent private[javaapi] (
       FacadeToken.INSTANCE,
       underlying,
       Objects.requireNonNull(executor, "executor must not be null"),
-      streamCancelWait
+      streamCancelWait,
+      settings
     )
+
+  /**
+   * This agent with every turn and continuation run for `tenantId` (#3409): a thread it creates belongs to the tenant,
+   * and a thread of another tenant, or of none, is refused (`GraphError.TenantMismatch`) by every method - `run`,
+   * `continueConversation`, `stream`, `resume`, `recover`, `abandon`, `forget` - with nothing changed. It is the same
+   * agent: its conversations, executor and other settings are shared. Give each tenant its own `withTenant(id)`; the
+   * thread id alone does not isolate tenants.
+   *
+   * @throws NullPointerException when `tenantId` is `null`
+   * @throws IllegalArgumentException when `tenantId` is blank
+   */
+  def withTenant(tenantId: String): JAgent =
+    withSettings(settings.copy(tenant = Some(TenantId(nonBlank(tenantId, "tenantId")))))
+
+  /**
+   * This agent with every turn run on behalf of `principal`, recorded on each run's `RunStarted`, `RunRecovered` and
+   * `RunResumed` events (#3409). It is recorded, never checked: use [[withTenant]] to keep tenants apart.
+   *
+   * @throws NullPointerException when `principal` is `null`
+   * @throws IllegalArgumentException when `principal` is blank
+   */
+  def withPrincipal(principal: String): JAgent =
+    withSettings(settings.copy(principal = Some(Principal(nonBlank(principal, "principal")))))
+
+  /**
+   * This agent with each turn's run bounded by `timeout`, measured from its claim (#3409): a run past it is stopped, and
+   * fails with `GraphError.DeadlineExceeded`, its thread left for [[recover]] (a one-shot [[run]]'s is forgotten).
+   *
+   * @throws NullPointerException when `timeout` is `null`
+   * @throws IllegalArgumentException when `timeout` is zero or negative
+   */
+  def withTimeout(timeout: java.time.Duration): JAgent = {
+    Objects.requireNonNull(timeout, "timeout must not be null")
+    require(!timeout.isNegative && !timeout.isZero, s"timeout must be positive, was $timeout")
+    withSettings(settings.copy(timeout = Some(FiniteDuration(timeout.toNanos, NANOSECONDS))))
+  }
+
+  /**
+   * This agent with each turn's run allowed at most `maxTokens` input and output tokens (#3409): at or above it, the
+   * turn ends `TOKEN_LIMIT_REACHED` without calling the model again.
+   *
+   * @throws IllegalArgumentException when `maxTokens` is below 1
+   */
+  def withMaxTokens(maxTokens: Long): JAgent = {
+    require(maxTokens >= 1L, s"maxTokens must be at least 1, was $maxTokens")
+    withSettings(settings.copy(maxTokens = Some(maxTokens)))
+  }
+
+  private def withSettings(next: JAgent.TurnSettings): JAgent =
+    new JAgent(FacadeToken.INSTANCE, underlying, asyncExecutor, streamCancelWait, next)
+
+  private def nonBlank(value: String, name: String): String = {
+    Objects.requireNonNull(value, s"$name must not be null")
+    require(!value.isBlank, s"$name must not be blank")
+    value
+  }
+
+  /** A fresh run's config, with this agent's settings: each call gets its own run id. */
+  private def config(): RunConfig = settings.config()
 
   /** `answers` by interrupt id, the last answer to an id winning; or the first answer that is not one. */
   private def decoded(answers: java.util.List[Answer]): Result[Map[InterruptId, ujson.Value]] =
@@ -251,7 +321,7 @@ final class JAgent private[javaapi] (
   /** Continues `threadId`'s failed or cancelled turn, as a stream; see [[stream]]. */
   def streamRecover(threadId: String, listener: AgentStreamListener): LlmResult[AgentStream] =
     if (threadId == null) LlmResult.failure(ValidationError.required("threadId"))
-    else streaming(listener)((agent, onEnd, l) => agent.streamRecoverEnding(ThreadId(threadId), RunConfig(), onEnd)(l))
+    else streaming(listener)((agent, onEnd, l) => agent.streamRecoverEnding(ThreadId(threadId), config(), onEnd)(l))
 
   /**
    * Starts the turn with a buffer's listener, ending the buffer when the turn's subscription ends - so
@@ -290,6 +360,25 @@ object JAgent {
 
   /** Events buffered between a streamed turn's subscription and its listener, as for the fs2 and ZIO streams. */
   private val BufferSize: Int = 256
+
+  /** The tenant, principal and budgets an agent's turns run under (#3409). */
+  final private[javaapi] case class TurnSettings(
+    tenant: Option[TenantId],
+    principal: Option[Principal],
+    timeout: Option[FiniteDuration],
+    maxTokens: Option[Long]
+  ) {
+    def config(): RunConfig = {
+      val budgets = RunBudgets.default.withTimeout(timeout).withMaxTokens(maxTokens)
+      RunConfig().withTenantId(tenant).withPrincipal(principal).withBudgets(budgets)
+    }
+  }
+
+  private[javaapi] object TurnSettings {
+
+    /** No tenant, principal or budget beyond the runtime's defaults: `RunConfig()`. */
+    val None: TurnSettings = TurnSettings(scala.None, scala.None, scala.None, scala.None)
+  }
 
   /**
    * What `result`'s turn waits for: for a `SUSPENDED` turn, its pending approvals, then its tool questions,

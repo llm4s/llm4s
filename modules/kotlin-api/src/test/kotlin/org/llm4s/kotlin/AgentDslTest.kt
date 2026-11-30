@@ -31,6 +31,7 @@ import java.util.Optional
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
@@ -223,6 +224,18 @@ class AgentDslTest {
         assertEquals(listOf("Be brief."), model.last.system)
         assertIs<SystemMessage>(model.last.messages.first())
         assertTrue(third.messages().map { it.content() }.containsAll(listOf("one", "two", "three")))
+    }
+
+    // ---- tenants and a saved conversation (#3409) -------------------------------------------
+
+    @Test
+    fun `withTenant keeps a tenant's thread from another tenant`() = runBlocking {
+        val support = agent("a", client(Recording("ok"))).getOrThrow()
+        val mine = support.withTenant("tenant-a")
+        val opened = mine.run("hello")
+        assertEquals(Optional.of("ok"), mine.continueConversation(opened, "again").answer())
+        assertFailsWith<LLMException> { support.withTenant("tenant-b").continueConversation(opened, "steal") }
+        assertFailsWith<IllegalArgumentException> { support.withTenant(" ") }
     }
 
     // ---- problems are values ---------------------------------------------------------------------
