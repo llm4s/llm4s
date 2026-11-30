@@ -47,6 +47,9 @@ object MyApp extends IOApp.Simple {
 }
 ```
 
+For another section of `llm4s.providers`, name it: `LLMClientIO.resourceFor[IO](ProviderName("anthropic-main"))`
+(`ProviderName` is `org.llm4s.types.ProviderModelTypes.ProviderName`). Acquire one resource per provider to use several.
+
 ### Wrap an existing client
 
 If you already hold an `LLMClient` (e.g. constructed manually):
