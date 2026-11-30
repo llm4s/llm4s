@@ -207,7 +207,8 @@ What `ask` fails at once - a `null` or blank question, a pipeline without a chat
 and the listener hears nothing. A failure once the call has started reaches `onError`: of the search, with no
 `onSources` before it, or of the model, after the pieces already delivered. A listener that throws stops the call,
 and `onError` hears what it threw. For a Reactor `Flux` of the same events, see
-[Streaming to Reactor](java-reactor#stream-a-rag-answer).
+[Streaming to Reactor](java-reactor#stream-a-rag-answer); for a Kotlin `Flow`, see
+[Answer questions over your documents](kotlin#answer-questions-over-your-documents).
 
 ## Search without a model
 
