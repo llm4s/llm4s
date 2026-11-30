@@ -991,6 +991,11 @@ lazy val core = (project in file("modules/core"))
     name := "llm4s-core",
     commonSettings,
     mimaFrozen("llm4s-core"),
+    // `org.llm4s.util.Redaction` is `private[llm4s]`; #1965 deleted the `private` classes nested in it. They were
+    // never API (Scala emits them as public bytecode). This covers only that object's nested classes, never a
+    // `@Stable` type; approved by the maintainer on #1965.
+    mimaBinaryIssueFilters += com.typesafe.tools.mima.core.ProblemFilters
+      .exclude[com.typesafe.tools.mima.core.MissingClassProblem]("org.llm4s.util.Redaction$*"),
     // Measured 73.67% statement coverage after the `agent` carve took the agent runtime (80.80%
     // covered) out (#1242); 75.90% after the `agent-tools` carve took the built-in tools
     // (66.18% covered) out; 74.09% after the `observability-prometheus` carve took
