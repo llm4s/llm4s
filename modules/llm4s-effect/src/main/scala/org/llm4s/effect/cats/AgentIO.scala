@@ -128,7 +128,8 @@ object AgentIO {
 
   final private class Impl[F[_]](agent: Agent)(using F: Async[F]) extends AgentIO[F] {
 
-    def run(query: String, config: RunConfig): F[AgentResult] = {
+    // the id is drawn as the effect runs, so each evaluation of one `run` effect is a new thread
+    def run(query: String, config: RunConfig): F[AgentResult] = F.defer {
       val threadId = ThreadId(java.util.UUID.randomUUID().toString)
       // its id is lost with a failure, so a failed or cancelled turn's thread is forgotten once it has ended (#3415)
       F.guaranteeCase(awaiting(agent.start(threadId, query, config))) {

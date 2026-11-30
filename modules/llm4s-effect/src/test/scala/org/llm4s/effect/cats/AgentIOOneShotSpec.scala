@@ -47,6 +47,14 @@ class AgentIOOneShotSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     incomplete(store) shouldBe 0
   }
 
+  it should "run each evaluation of one run effect on a thread of its own" in {
+    val task           = AgentIO[IO](agentOf(new Scripted())()).run("q")
+    val (first, again) = task.flatMap(a => task.map(b => (a, b))).unsafeRunSync()
+    first.threadId should not be again.threadId
+    // the second evaluation did not inherit the first one's history
+    again.messages.map(_.content) shouldBe first.messages.map(_.content)
+  }
+
   it should "keep the thread of a turn that succeeded" in {
     val store  = new InMemoryCheckpointer()
     val agent  = agentOf(new Scripted())(_.withRuntime(new GraphRuntime(store)))

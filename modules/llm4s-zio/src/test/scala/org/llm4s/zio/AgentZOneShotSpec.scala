@@ -27,6 +27,14 @@ class AgentZOneShotSpec extends AnyFlatSpec with Matchers {
     incomplete(store) shouldBe 0
   }
 
+  it should "run each evaluation of one run effect on a thread of its own" in {
+    val task           = AgentZ(agentOf(new Scripted())()).run("q")
+    val (first, again) = unsafeRun(task.zip(task))
+    first.threadId should not be again.threadId
+    // the second evaluation did not inherit the first one's history
+    again.messages.map(_.content) shouldBe first.messages.map(_.content)
+  }
+
   it should "forget the thread of an interrupted one-shot turn once it has ended" in {
     val store   = new InMemoryCheckpointer()
     val started = new CountDownLatch(1)

@@ -139,7 +139,8 @@ object AgentZ {
 
   final private class Impl(agent: Agent) extends AgentZ {
 
-    def run(query: String, config: RunConfig): ZIO[Any, LLMError, AgentResult] = {
+    // the id is drawn as the effect runs, so each evaluation of one `run` effect is a new thread
+    def run(query: String, config: RunConfig): ZIO[Any, LLMError, AgentResult] = ZIO.suspendSucceed {
       val threadId = ThreadId(java.util.UUID.randomUUID().toString)
       // its id is lost with a failure, so a failed or interrupted turn's thread is forgotten once it has ended (#3415)
       awaiting(agent.start(threadId, query, config)).onExit { exit =>
