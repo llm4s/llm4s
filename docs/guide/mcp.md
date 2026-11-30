@@ -279,7 +279,7 @@ object OrdersServer {
 ```
 
 Each line on standard input is one JSON-RPC message and each reply one line on standard output. While `serve()` runs,
-`System.out` writes to standard error, so a stray `println` cannot corrupt the stream; configure your logging to write
+`System.out` and Scala's `Console` write to standard error, so a stray `println` cannot corrupt the stream; configure your logging to write
 to standard error or a file too. A `notifications/cancelled` interrupts the call it names. When standard input ends
 the session is over: the calls still running are cancelled, and `serve()` returns once they finish (or after `drain`,
 5 seconds). There is no authentication: only the client that started the process can reach it.

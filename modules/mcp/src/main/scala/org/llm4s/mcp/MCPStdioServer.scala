@@ -19,8 +19,9 @@ import scala.concurrent.duration.*
  * }
  * }}}
  *
- * '''Standard output is the protocol.''' [[serve]] points `System.out` at standard error while it runs, so a stray
- * `println` or a logger writing to the console cannot corrupt the stream; configure logging to standard error (or a
+ * '''Standard output is the protocol.''' [[serve]] points `System.out`, and Scala's `Console.out` for the thread it
+ * runs on and the threads it starts, at standard error while it runs, so a stray `println` or a logger writing to the
+ * console cannot corrupt the stream; configure logging to standard error (or a
  * file) so nothing else does.
  *
  * When standard input ends - the client closed it, or exited - the session is over: calls still running are
@@ -28,7 +29,11 @@ import scala.concurrent.duration.*
  *
  * @param drain the longest [[serve]] waits, after the input ends, for cancelled calls to finish
  */
-final class MCPStdioServer private (server: MCPServer, drain: FiniteDuration) {
+final class MCPStdioServer private (make: () => MCPServer, drain: FiniteDuration) {
+
+  // built on first use, inside serve()'s redirection: building it may initialise logging, and a logging library can
+  // print its own status to System.out as it starts
+  private lazy val server: MCPServer = make()
 
   /**
    * Serves the client on this process's standard input and output until the input ends. `System.out` writes to
@@ -38,7 +43,9 @@ final class MCPStdioServer private (server: MCPServer, drain: FiniteDuration) {
     val protocol = System.out
     System.setOut(new PrintStream(System.err, true))
     // scalafix:off DisableSyntax.NoKeywordFinally
-    try serve(System.in, protocol)
+    // Console.out is captured when Console is first used, so it is redirected too; it is inheritable, so the threads
+    // the server starts for tool calls inherit the redirection
+    try Console.withOut(System.err)(serve(System.in, protocol))
     finally System.setOut(protocol)
     // scalafix:on
   }
@@ -66,7 +73,7 @@ object MCPStdioServer {
     outputSchemas: Map[String, ujson.Value] = Map.empty,
     drain: FiniteDuration = 5.seconds
   ): MCPStdioServer =
-    new MCPStdioServer(new MCPServer(options(name, version), tools, annotations, outputSchemas), drain)
+    new MCPStdioServer(() => new MCPServer(options(name, version), tools, annotations, outputSchemas), drain)
 
   /**
    * A stdio server for `registry`'s tools, annotated from the `ToolHints` it reports, as [[MCPServer.fromRegistry]].
@@ -79,7 +86,10 @@ object MCPStdioServer {
     outputSchemas: Map[String, ujson.Value] = Map.empty,
     drain: FiniteDuration = 5.seconds
   ): MCPStdioServer =
-    new MCPStdioServer(MCPServer.fromRegistry(options(name, version), registry, annotations, outputSchemas), drain)
+    new MCPStdioServer(
+      () => MCPServer.fromRegistry(options(name, version), registry, annotations, outputSchemas),
+      drain
+    )
 
   // A server that is never started: only its dispatch is used, so the HTTP options are placeholders
   private def options(name: String, version: String) = MCPServerOptions(0, "/mcp", name, version)

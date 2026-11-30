@@ -37,6 +37,9 @@ object StdioToolServerMain {
   }
 
   def main(args: Array[String]): Unit = {
+    // initialises scala.Console before serve(), so it holds the real standard output unless serve() redirects it
+    Console.print("")
+    Console.flush()
     val server = MCPStdioServer("stdio-tools", "1.0.0", tools(args.headOption.map(Paths.get(_))))
     server.serve()
   }

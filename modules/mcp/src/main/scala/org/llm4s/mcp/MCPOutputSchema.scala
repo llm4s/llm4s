@@ -6,9 +6,12 @@ package org.llm4s.mcp
  *
  * The keywords a tool's output schema uses in practice are checked: `type` (one name or a list), `enum`, `const`,
  * `properties`, `required`, `additionalProperties` (`false` or a schema), `items`, `minItems`, `maxItems`,
- * `minLength`, `maxLength`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `allOf`, `anyOf` and
- * `oneOf`. Any other keyword, `$ref` and `format` among them, is not checked: a value is refused only for a rule this
- * validator understands, never for one it does not.
+ * `minLength`, `maxLength`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `patternProperties`,
+ * `allOf`, `anyOf` and `oneOf`. Any other keyword, `$ref` and `format` among them, is not checked: a value is refused
+ * only for a rule this validator understands, never for one it does not. So a `oneOf` branch that uses an unchecked
+ * keyword can only be a possible match, never a certain one: `oneOf` fails only when no branch can match, or when two
+ * branches certainly do; and `additionalProperties` is not enforced beside a `patternProperties` this validator cannot
+ * read.
  */
 private[mcp] object MCPOutputSchema {
 
@@ -20,6 +23,34 @@ private[mcp] object MCPOutputSchema {
 
   /** How many schema nodes one validation visits at most; past that, the rest of the value is not checked. */
   private val MaxSteps = 100000
+
+  /** Keywords that constrain a value but are not checked: a schema using one has an unknown outcome. */
+  private val Unchecked: Set[String] = Set(
+    "$ref",
+    "$dynamicRef",
+    "$recursiveRef",
+    "not",
+    "if",
+    "then",
+    "else",
+    "dependentSchemas",
+    "dependentRequired",
+    "dependencies",
+    "unevaluatedProperties",
+    "unevaluatedItems",
+    "propertyNames",
+    "contains",
+    "prefixItems",
+    "uniqueItems",
+    "pattern",
+    "multipleOf",
+    "minProperties",
+    "maxProperties"
+  )
+
+  /** A JSON Schema regular expression, `None` when Java cannot read it. */
+  private def regex(pattern: String): Option[java.util.regex.Pattern] =
+    scala.util.Try(java.util.regex.Pattern.compile(pattern)).toOption
 
   /** `Right(())` when `value` satisfies `schema`, otherwise the problems found, each naming the path to the value. */
   def validate(value: ujson.Value, schema: ujson.Value): Either[List[String], Unit] =
@@ -88,15 +119,28 @@ private[mcp] object MCPOutputSchema {
         val declared = properties.toList.flatMap { case (key, sub) =>
           fields.get(key).toList.flatMap(problems(_, sub, s"$path.$key", depth))
         }
-        val extra = s.get("additionalProperties").toList.flatMap { additional =>
-          fields.toList.filterNot(f => properties.contains(f._1)).flatMap { case (key, v) =>
+        val patterns = s.get("patternProperties").flatMap(_.objOpt).toList.flatMap(_.toList).map { case (p, sub) =>
+          (regex(p), sub)
+        }
+        val patterned = patterns.flatMap {
+          case (Some(re), sub) =>
+            fields.toList.collect {
+              case (key, v) if re.matcher(key).find() => problems(v, sub, s"$path.$key", depth)
+            }.flatten
+          case (None, _) => Nil
+        }
+        def matchesPattern(key: String) = patterns.exists(_._1.exists(_.matcher(key).find()))
+        // a pattern Java cannot read might cover any field, so no field is known to be additional
+        val additionalKnown = patterns.forall(_._1.isDefined)
+        val extra = s.get("additionalProperties").filter(_ => additionalKnown).toList.flatMap { additional =>
+          fields.toList.filterNot(f => properties.contains(f._1) || matchesPattern(f._1)).flatMap { case (key, v) =>
             additional match {
               case ujson.Bool(false) => List(s"$path: property '$key' is not allowed")
               case sub               => problems(v, sub, s"$path.$key", depth)
             }
           }
         }
-        missing ++ declared ++ extra
+        missing ++ declared ++ patterned ++ extra
       case _ => Nil
     }
 
@@ -162,15 +206,36 @@ private[mcp] object MCPOutputSchema {
         if (options.exists(problems(value, _, path, depth).isEmpty)) Nil else List(s"$path: matches none of anyOf")
       }
       val one = schemas("oneOf").toList.flatMap { options =>
-        options.count(problems(value, _, path, depth).isEmpty) match {
-          case 1 => Nil
-          case 0 => List(s"$path: matches none of oneOf")
-          case n => List(s"$path: matches $n of oneOf, not exactly one")
-        }
+        // a branch with a keyword this validator does not check may match or not: it counts as possible, not certain
+        val possible = options.filter(problems(value, _, path, depth).isEmpty)
+        val certain  = possible.count(fullyChecked(_, 0))
+        if (possible.isEmpty) List(s"$path: matches none of oneOf")
+        else if (certain > 1) List(s"$path: matches $certain of oneOf, not exactly one")
+        else Nil
       }
       all ++ any ++ one
     }
   }
+
+  /** Whether `schema` uses no keyword this validator leaves unchecked, at any depth it follows. */
+  private def fullyChecked(schema: ujson.Value, depth: Int): Boolean =
+    if (depth > MaxDepth) false
+    else
+      schema match {
+        case o: ujson.Obj =>
+          !o.value.keys.exists(Unchecked.contains) &&
+          o.value.get("patternProperties").flatMap(_.objOpt).forall(_.keys.forall(regex(_).isDefined)) &&
+          o.value.forall { case (key, v) =>
+            key match {
+              case "properties" | "patternProperties" | "$defs" | "definitions" =>
+                v.objOpt.forall(_.values.forall(fullyChecked(_, depth + 1)))
+              case "allOf" | "anyOf" | "oneOf"      => v.arrOpt.forall(_.forall(fullyChecked(_, depth + 1)))
+              case "items" | "additionalProperties" => fullyChecked(v, depth + 1)
+              case _                                => true
+            }
+          }
+        case _ => true
+      }
 
   private def render(n: Double): String = if (n.isWhole) n.toLong.toString else n.toString
 

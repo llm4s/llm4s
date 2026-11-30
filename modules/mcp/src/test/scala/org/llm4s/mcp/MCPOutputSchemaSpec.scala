@@ -163,6 +163,32 @@ class MCPOutputSchemaSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     check(ujson.Str("x"), ujson.True) shouldBe Right(())
   }
 
+  it should "not reject a oneOf whose branches it cannot check, such as $ref alternatives" in {
+    val schema = ujson.read(
+      """{"$defs":{"a":{"type":"object","required":["a"]},"b":{"type":"object","required":["b"]}},
+        |"oneOf":[{"$ref":"#/$defs/a"},{"$ref":"#/$defs/b"}]}""".stripMargin
+    )
+    check(ujson.read("""{"a":1}"""), schema) shouldBe Right(())
+    // two branches it checks fully still make a value matching both a failure
+    check(ujson.Num(1), ujson.read("""{"oneOf":[{"type":"number"},{"minimum":0}]}""")).isLeft shouldBe true
+    // and a value no branch can match still fails, unchecked branches or not
+    check(
+      ujson.Str("x"),
+      ujson.read("""{"oneOf":[{"type":"number"},{"type":"integer","$ref":"#/x"}]}""")
+    ).isLeft shouldBe true
+  }
+
+  it should "exclude patternProperties keys from additionalProperties, and check them against their pattern's schema" in {
+    val schema =
+      ujson.read("""{"type":"object","patternProperties":{"^x":{"type":"number"}},"additionalProperties":false}""")
+    check(ujson.read("""{"x":1,"x2":2}"""), schema) shouldBe Right(())
+    check(ujson.read("""{"x":"no"}"""), schema) shouldBe Left(List("$.x: expected number, got string"))
+    check(ujson.read("""{"y":1}"""), schema) shouldBe Left(List("$: property 'y' is not allowed"))
+    // a pattern Java cannot read could cover any key: no key is rejected as additional
+    val unreadable = ujson.read("""{"patternProperties":{"(?<":{}},"additionalProperties":false}""")
+    check(ujson.read("""{"y":1}"""), unreadable) shouldBe Right(())
+  }
+
   it should "stay bounded on a hostile, deeply nested schema" in {
     def nested(depth: Int): ujson.Value =
       if (depth == 0) ujson.Obj("type" -> "string")
