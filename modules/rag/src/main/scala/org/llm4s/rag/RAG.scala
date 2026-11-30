@@ -1702,7 +1702,10 @@ final class RAG private (
   ): Result[Int] =
     ingestWithPermissions(collectionPath, documentId, content, metadata, readableBy.principals)
 
-  /** [[moveWithPermissions]] with the document's visibility said explicitly, as the [[Visibility]] form of [[ingestWithPermissions]]. */
+  /**
+   * [[moveWithPermissions]] with the document's visibility said explicitly, as the
+   * [[org.llm4s.rag.permissions.Visibility]] form of [[ingestWithPermissions]].
+   */
   def moveWithPermissions(
     collectionPath: CollectionPath,
     documentId: String,
