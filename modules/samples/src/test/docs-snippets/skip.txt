@@ -355,6 +355,8 @@ examples/index.md | 9e63a7a023 | with | import org.llm4s.agent.guardrails.{ Comp
 examples/index.md | 12a2cbb536 | skip | a summary of the key lines of the RAG sample, out of their context (document, chunk, fileName and idx are the sample's loop variables)
 examples/index.md | d69b52e794 | with | val rag: org.llm4s.rag.RAG = ???
 guide/permission-based-rag.md | 4d777fc0b9 | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val searchIndex: SearchIndex = ???
+guide/permission-based-rag.md | 9abd241bdb | with | import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val searchIndex: SearchIndex = ???; val collections: CollectionStore = ???
+guide/permission-based-rag.md | 75730250b3 | with | import org.llm4s.rag.permissions._; val searchIndex: SearchIndex = ???; val collections: CollectionStore = ???; val userAuth: UserAuthorization = ???
 guide/permission-based-rag.md | 0cb2e058d3 | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val searchIndex: SearchIndex = ???; val collections: CollectionStore = ???
 guide/permission-based-rag.md | 0091c8e45c | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val searchIndex: SearchIndex = ???
 guide/permission-based-rag.md | 32ca3679f6 | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val collections: CollectionStore = ???

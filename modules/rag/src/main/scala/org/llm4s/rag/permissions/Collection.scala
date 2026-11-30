@@ -12,7 +12,9 @@ package org.llm4s.rag.permissions
  * @param id Database primary key
  * @param path The unique collection path (e.g., "confluence/EN")
  * @param parentPath The parent collection path, if not a root collection
- * @param queryableBy Set of principal IDs that can query this collection (empty = public)
+ * @param queryableBy Set of principal IDs that can query this collection (empty = public); [[visibility]] reads it
+ *                    without that ambiguity. On a collection [[CollectionStore.findAccessible]] or a `*(…, auth)` read
+ *                    returned to a non-admin, only the caller's own principals that grant access (#3350).
  * @param isLeaf True if this is a leaf collection (can contain documents)
  * @param metadata Optional key-value metadata for the collection
  */
@@ -27,6 +29,13 @@ final case class Collection(
 
   /** True if this collection is public (queryable by anyone) */
   def isPublic: Boolean = queryableBy.isEmpty
+
+  /** Who may query this collection at its own level: public, restricted, or no one but an admin (#3350). */
+  def visibility: Visibility = Visibility.ofStored(queryableBy)
+
+  /** This collection as a non-admin `auth` may see it: `queryableBy` cut to the principals of `auth` it names. */
+  private[permissions] def seenBy(auth: UserAuthorization): Collection =
+    if (auth.isAdmin) this else copy(queryableBy = queryableBy.intersect(auth.grantingIds))
 
   /** True if this is a root collection (no parent) */
   def isRoot: Boolean = parentPath.isEmpty
@@ -52,7 +61,7 @@ final case class Collection(
     since = "1.1.0"
   )
   def canQuery(auth: UserAuthorization): Boolean =
-    isPublic || auth.isAdmin || auth.principalIds.exists(queryableBy.contains)
+    isPublic || auth.isAdmin || auth.grantingIds.exists(queryableBy.contains)
 }
 
 /**
@@ -73,16 +82,22 @@ final case class CollectionConfig(
   /** True if this collection is public (queryable by anyone) */
   def isPublic: Boolean = queryableBy.isEmpty
 
+  /** Who may query the collection at its own level (#3350). */
+  def visibility: Visibility = Visibility.ofStored(queryableBy)
+
+  /** The collection with `visibility`, replacing its `queryableBy` (#3350). */
+  def withVisibility(visibility: Visibility): CollectionConfig = copy(queryableBy = visibility.principals)
+
   /** The parent path, derived from the collection path */
   def parentPath: Option[CollectionPath] = path.parent
 
   /** Add a principal to the queryableBy set */
   def withQueryableBy(principalId: PrincipalId): CollectionConfig =
-    copy(queryableBy = queryableBy + principalId)
+    copy(queryableBy = queryableBy - PrincipalId.NobodyMarker + principalId)
 
   /** Add multiple principals to the queryableBy set */
   def withQueryableBy(principalIds: Set[PrincipalId]): CollectionConfig =
-    copy(queryableBy = queryableBy ++ principalIds)
+    if (principalIds.isEmpty) this else copy(queryableBy = queryableBy - PrincipalId.NobodyMarker ++ principalIds)
 
   /** Mark this collection as a leaf (can contain documents) */
   def asLeaf: CollectionConfig = copy(isLeaf = true)
@@ -100,6 +115,17 @@ final case class CollectionConfig(
 }
 
 object CollectionConfig {
+
+  /**
+   * A leaf collection (it holds documents) with `visibility`: [[Visibility.Public]], [[Visibility.Nobody]] or a
+   * [[Visibility.restricted]] set, which is never empty (#3350).
+   */
+  def leaf(path: CollectionPath, visibility: Visibility): CollectionConfig =
+    CollectionConfig(path, isLeaf = true).withVisibility(visibility)
+
+  /** A parent collection (it holds sub-collections, no documents) with `visibility`, as [[leaf]]. */
+  def parent(path: CollectionPath, visibility: Visibility): CollectionConfig =
+    CollectionConfig(path, isLeaf = false).withVisibility(visibility)
 
   /**
    * Create a public leaf collection configuration.

@@ -33,11 +33,7 @@ object EffectiveAccess {
     def permits(auth: UserAuthorization): Boolean = true
   }
 
-  /**
-   * Only an admin may query the collection. Returned when a collection on the path is queryable by no principal;
-   * a collection's own permissions cannot say that yet (an empty `queryableBy` means public), so this is what an
-   * explicit "nobody" visibility will produce ([#3014](https://github.com/llm4s/llm4s/issues/3014)).
-   */
+  /** Only an admin may query the collection: a collection on the path has [[Visibility.Nobody]] (#3350). */
   case object Nobody extends EffectiveAccess {
     def permits(auth: UserAuthorization): Boolean = auth.isAdmin
   }
@@ -58,19 +54,22 @@ object EffectiveAccess {
    */
   final case class Restricted private[permissions] (levels: Seq[Level]) extends EffectiveAccess {
     def permits(auth: UserAuthorization): Boolean =
-      auth.isAdmin || levels.forall(level => auth.principalIds.exists(level.anyOf.contains))
+      auth.isAdmin || levels.forall(level => auth.grantingIds.exists(level.anyOf.contains))
   }
 
   /**
    * The effective access of the last collection of `chain`, given the collection and all its ancestors from the root
-   * down. A level whose `queryableBy` is empty is public and adds no requirement.
+   * down. A level whose `queryableBy` is empty is public and adds no requirement; one with [[Visibility.Nobody]] makes
+   * the whole path [[Nobody]].
    *
    * @param chain The root first and the queried collection last
    */
-  def of(chain: Seq[Collection]): EffectiveAccess = {
-    val levels = chain.collect { case c if c.queryableBy.nonEmpty => Level(c.path, c.queryableBy) }
-    if (levels.isEmpty) Public else Restricted(levels)
-  }
+  def of(chain: Seq[Collection]): EffectiveAccess =
+    if (chain.exists(_.visibility == Visibility.Nobody)) Nobody
+    else {
+      val levels = chain.collect { case c if c.queryableBy.nonEmpty => Level(c.path, c.queryableBy) }
+      if (levels.isEmpty) Public else Restricted(levels)
+    }
 
   /**
    * The answer of the deprecated [[CollectionStore.getEffectivePermissions]], which can only say "public" (an empty

@@ -96,7 +96,8 @@ trait SearchIndex {
    * @param documentId Unique document identifier
    * @param chunks Pre-chunked content with embeddings
    * @param metadata Document metadata
-   * @param readableBy Document-level permission override (empty = inherit from collection)
+   * @param readableBy Document-level permission override (empty = inherit from collection); the [[Visibility]]
+   *                   overload says it without an empty set
    * @return the ids the chunks are stored under, one per chunk in the order given: the `id` a search result for
    *         each carries
    */
@@ -107,6 +108,31 @@ trait SearchIndex {
     metadata: Map[String, String] = Map.empty,
     readableBy: Set[PrincipalId] = Set.empty
   ): Result[Seq[String]]
+
+  /**
+   * [[ingest]] with the document's visibility said explicitly (#3350): [[Visibility.Public]] for anyone who may query
+   * the collection (what an empty `readableBy` means), [[Visibility.Nobody]] for no one but an admin, or a
+   * [[Visibility.restricted]] set, which is never empty. A `readableBy` set built from a lookup that found no
+   * principal is empty, and so readable by everyone the collection admits; a `Visibility` cannot be.
+   */
+  def ingest(
+    collectionPath: CollectionPath,
+    documentId: String,
+    chunks: Seq[ChunkWithEmbedding],
+    metadata: Map[String, String],
+    readableBy: Visibility
+  ): Result[Seq[String]] =
+    ingest(collectionPath, documentId, chunks, metadata, readableBy.principals)
+
+  /** [[moveDocument]] with the document's visibility said explicitly, as the [[Visibility]] form of [[ingest]]. */
+  def moveDocument(
+    collectionPath: CollectionPath,
+    documentId: String,
+    chunks: Seq[ChunkWithEmbedding],
+    metadata: Map[String, String],
+    readableBy: Visibility
+  ): Result[Seq[String]] =
+    moveDocument(collectionPath, documentId, chunks, metadata, readableBy.principals)
 
   /**
    * Ingest a document into `collectionPath` and delete it from every other collection: a move, for a document whose
@@ -178,6 +204,13 @@ trait SearchIndex {
    */
   def stats(collectionPath: CollectionPath): Result[CollectionStats] =
     collections.stats(collectionPath)
+
+  /**
+   * Statistics for a collection as `auth` may see them: `CollectionStore.stats(path, auth)` (#3350). [[stats]] counts
+   * everything, so it belongs to the trusted side of the API.
+   */
+  def stats(collectionPath: CollectionPath, auth: UserAuthorization): Result[CollectionStats] =
+    collections.stats(collectionPath, auth)
 
   /**
    * Initialize the permission schema.
