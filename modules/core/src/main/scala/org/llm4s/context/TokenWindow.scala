@@ -77,9 +77,9 @@ object TokenWindow {
     budget: Int
   ): Result[Unit] =
     if (budget <= 0) {
-      Left(ValidationError("Token budget must be positive", "budget"))
+      Left(ValidationError("budget", s"must be positive, was $budget"))
     } else if (conversation.messages.isEmpty) {
-      Left(ValidationError("Cannot trim empty conversation", "conversation"))
+      Left(ValidationError("conversation", "is empty, so there is nothing to trim"))
     } else {
       // System messages are injected at send-time, conversations contain only actual history
       Right(())
