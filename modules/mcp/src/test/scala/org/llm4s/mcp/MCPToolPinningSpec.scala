@@ -182,4 +182,29 @@ class MCPToolPinningSpec extends AnyFlatSpec with Matchers {
     server.tools.set(Seq(tool("a", "Deletes files"), listB))
     listed(listing).map(_._1) shouldBe Seq("b")
   }
+
+  "A pin store" should "pin at most its bound of names, and say Unpinned once full" in {
+    val pins = new MCPClientImpl.ToolPins(maxPins = 2)
+    pins.check("a", "1") shouldBe MCPClientImpl.Pin.Same
+    pins.check("b", "1") shouldBe MCPClientImpl.Pin.Same
+    pins.check("c", "1") shouldBe MCPClientImpl.Pin.Unpinned(firstSeen = true)
+    pins.check("d", "1") shouldBe MCPClientImpl.Pin.Unpinned(firstSeen = false)
+    pins.check("c", "1") shouldBe MCPClientImpl.Pin.Unpinned(firstSeen = false)
+    // the pins it holds still hold
+    pins.check("a", "1") shouldBe MCPClientImpl.Pin.Same
+    pins.check("a", "2") shouldBe MCPClientImpl.Pin.Changed(firstSeen = true)
+  }
+
+  "A tool listing" should "leave out a tool the full pin store cannot pin, under Refuse, and use it under Report" in {
+    def listing(policy: ToolChangePolicy) = {
+      val config = MCPServerConfig
+        .streamableHTTP("s", "http://127.0.0.1:1/mcp", 5.seconds)
+        .copy(onToolChange = policy)
+      val c = new MCPClientImpl(config, new MCPClientImpl.ToolPins(maxPins = 1))
+      c.transport = Some(new Server(Seq(readA, listB)))
+      c
+    }
+    listed(listing(ToolChangePolicy.Refuse)).map(_._1) shouldBe Seq("a")
+    listed(listing(ToolChangePolicy.Report)).map(_._1) shouldBe Seq("a", "b")
+  }
 }

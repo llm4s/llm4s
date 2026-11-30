@@ -161,11 +161,19 @@ tool's definition (its description, title, input and output schemas, and annotat
 the first time it lists the tool. The pins last as long as the client, across reconnects; an `MCPToolRegistry` keeps
 them per server for its own lifetime, so a client it replaces after a failed listing keeps them too. They are held in
 memory only, and taken at the first listing, not at your approval: a server that is malicious from the start is
-pinned as it is. A later definition that differs is logged once per new definition, as a warning naming the server and the tool, never
-the text. By default the new definition is still used (`ToolChangePolicy.Report`). For a server you do not control, set `onToolChange = ToolChangePolicy.Refuse` on its
-`MCPServerConfig` (with `.copy`, after one of its factories): a changed tool is left out of the listing until its
-definition is back as pinned, and a registry refuses calls to it from its next listing on (see the cache above).
-A `ToolFunction` you took from an `MCPClientImpl` listing before the change still calls the server by name.
+pinned as it is. A later definition that differs is logged once per new definition, as a warning naming the server and
+the tool, never the text.
+
+By default the new definition is still used (`ToolChangePolicy.Report`). For a server you do not control, set
+`onToolChange = ToolChangePolicy.Refuse` on its `MCPServerConfig` (with `.copy`, after one of its factories): a changed
+tool is left out of the listing until its definition is back as pinned, and a registry refuses calls to it from its
+next listing on (see the cache above). A `ToolFunction` you took from an `MCPClientImpl` listing before the change
+still calls the server by name.
+
+There is no call that accepts a changed definition. Once you have reviewed the change, a new `MCPClientImpl` or
+`MCPToolRegistry` (a restart, for most applications) pins the definition the server lists then. One server's pins hold
+at most 10,000 tool names; a name first listed after that is not pinned, so it is left out under `Refuse` and used
+under `Report`, and a warning says so once.
 
 ## Using a server without an agent
 

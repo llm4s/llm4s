@@ -372,6 +372,16 @@ class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.T
             if (refuse) "leaving it out" else "using it"
           )
         !refuse
+      case MCPClientImpl.Pin.Unpinned(firstSeen) =>
+        val refuse = config.onToolChange == ToolChangePolicy.Refuse
+        if (firstSeen)
+          logger.warn(
+            "MCP server {} listed more than {} distinct tools; a tool first listed after that is not pinned and is {}",
+            config.name,
+            MCPClientImpl.MaxPinnedTools,
+            if (refuse) "left out" else "used unpinned"
+          )
+        !refuse
     }
 
   override def getToolHints(): Map[String, ToolHints] = toolHints
@@ -548,24 +558,45 @@ object MCPClientImpl {
 
     /** It differs; `firstSeen` the first time this definition was listed. */
     case Changed(firstSeen: Boolean)
+
+    /** A new name the store has no room to pin; `firstSeen` the first time the store was found full. */
+    case Unpinned(firstSeen: Boolean)
   }
 
   /**
    * Each tool's definition digest as first listed, by name, and the changed one last reported (#3405). One
    * store outlives a client: [[MCPToolRegistry]] keeps one per server, so a client it replaces after a failed refresh
-   * keeps the pins and a server cannot reset them by failing a listing.
+   * keeps the pins and a server cannot reset them by failing a listing. The server chooses the names, so the store
+   * pins at most `maxPins` of them; a name beyond that is [[Pin.Unpinned]], never pinned, so a server that lists new
+   * names at every refresh cannot grow it without bound.
    */
-  final private[mcp] class ToolPins {
+  final private[mcp] class ToolPins(maxPins: Int = MaxPinnedTools) {
     private val first = scala.collection.mutable.Map.empty[String, String]
-    // the changed definition last reported, by name: one per tool, so a definition that keeps changing warns at each
-    // new value without the store growing beyond the server's tool names
+    // the changed definition last reported, by pinned name: at most one per pin, so a definition that keeps changing
+    // warns at each new value without the store growing
     private val reported = scala.collection.mutable.Map.empty[String, String]
+    private var full     = false
 
     def check(name: String, digest: String): Pin = synchronized {
-      if (first.getOrElseUpdate(name, digest) == digest) Pin.Same
-      else Pin.Changed(!reported.put(name, digest).contains(digest))
+      first.get(name) match {
+        case Some(pinned) if pinned == digest => Pin.Same
+        case Some(_)                          => Pin.Changed(!reported.put(name, digest).contains(digest))
+        case None if first.size < maxPins =>
+          first.update(name, digest)
+          Pin.Same
+        case None =>
+          val firstSeen = !full
+          full = true
+          Pin.Unpinned(firstSeen)
+      }
     }
   }
+
+  /**
+   * The most tool names one server's [[ToolPins]] pin (#3405): far more than a real server lists, and a bound on the
+   * memory a server that invents names can take.
+   */
+  private[mcp] val MaxPinnedTools: Int = 10000
 
   /** The parts of a tool's definition a change of which is reported (#3405). */
   private val DefinitionFields: Seq[String] =

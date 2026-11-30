@@ -100,7 +100,7 @@ package object types {
     def create(value: Double): Result[HeadroomPercent] =
       value match {
         case v if v >= 0.0 && v < 1.0 => Right(v)
-        case v                        => Left(error.ValidationError("headroom", s"must be between 0.0 and 1.0, was $v"))
+        case v => Left(error.ValidationError("headroom", s"must be at least 0.0 and below 1.0, was $v"))
       }
 
     /** No headroom: the whole budget is usable. */
