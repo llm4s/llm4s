@@ -305,9 +305,9 @@ object ContextManager {
 
   private def validateConfig(config: ContextConfig): Result[Unit] =
     if (config.maxSemanticBlocks < 0)
-      Left(ValidationError(s"maxSemanticBlocks must not be negative: ${config.maxSemanticBlocks}", "maxSemanticBlocks"))
+      Left(ValidationError("maxSemanticBlocks", s"must not be negative, was ${config.maxSemanticBlocks}"))
     else if (config.summaryTokenTarget <= 0)
-      Left(ValidationError(s"summaryTokenTarget must be positive: ${config.summaryTokenTarget}", "summaryTokenTarget"))
+      Left(ValidationError("summaryTokenTarget", s"must be positive, was ${config.summaryTokenTarget}"))
     else Right(())
 }
 

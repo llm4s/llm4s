@@ -97,7 +97,7 @@ final private[model] class DefaultModelRegistryService(
   override def findByCapability(capability: String): Result[List[ModelMetadata]] =
     val models = metadata.values.filter(_.supports(capability)).toList
     if models.nonEmpty then Right(models)
-    else Left(ValidationError(s"No models found with capability: $capability", "capability"))
+    else Left(ValidationError("capability", s"No models found with capability: $capability"))
 
   override def listProviders(): List[ProviderId] =
     metadata.values.map(_.provider).toSet.toList.sorted
@@ -105,12 +105,12 @@ final private[model] class DefaultModelRegistryService(
   override def listByMode(mode: ModelMode): Result[List[ModelMetadata]] =
     val models = metadata.values.filter(_.mode == mode).toList
     if models.nonEmpty then Right(models)
-    else Left(ValidationError(s"No models found for mode: ${mode.name}", "mode"))
+    else Left(ValidationError("mode", s"No models found for mode: ${mode.name}"))
 
   override def listByProvider(provider: ProviderId): Result[List[ModelMetadata]] =
     val models = metadata.values.filter(_.provider == provider).toList
     if models.nonEmpty then Right(models)
-    else Left(ValidationError(s"No models found for provider: $provider", "provider"))
+    else Left(ValidationError("provider", s"No models found for provider: $provider"))
 
   // The snapshot never changes, so an id that is not an exact key resolves the same way every time: a client asks
   // for its one model on every reply, and an unknown one would otherwise rescan the registry each time (#2632).
@@ -140,7 +140,7 @@ final private[model] class DefaultModelRegistryService(
         .orElse(
           metadata.values
             .find(m => m.provider == provider && m.modelId.asString.equalsIgnoreCase(name))
-            .toRight(ValidationError(s"Model not found: ${provider.asString}/$name", "modelId"))
+            .toRight(ValidationError("modelId", s"Model not found: ${provider.asString}/$name"))
         )
     }
 
@@ -357,4 +357,4 @@ private object DefaultModelRegistryService:
             metadata
               .find(_._1.equalsIgnoreCase(withoutProvider))
               .map(_._2)
-              .toRight(ValidationError(s"Model not found: $normalized", "modelId"))
+              .toRight(ValidationError("modelId", s"Model not found: $normalized"))
