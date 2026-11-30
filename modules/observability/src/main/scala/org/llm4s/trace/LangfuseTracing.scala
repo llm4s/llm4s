@@ -60,6 +60,11 @@ import scala.concurrent.duration.FiniteDuration
  *                     so this is false unless `llm4s.tracing.langfuse.public` is `true`. A trace's user is the run's
  *                     (`TraceEvent.AgentRunEnded.userId`, which the agent takes from `RunConfig.principal`); a trace
  *                     of a run without one names no user (#2828)
+ * @param captureContent whether an agent run's content is recorded (#2950): the messages of a model call a
+ *                     `TracingLLMClient` traced inside the run, and each tool call's arguments and result, all placed
+ *                     in the run's trace. Off by default, as for the OpenTelemetry and file backends: a completion or
+ *                     tool call placed in a run's trace is then recorded without its content. An event traced on its
+ *                     own, outside any run, keeps its content as before
  *
  * @see [[ConsoleTracing]] for local development
  * @see [[NoOpTracing]] for disabled tracing
@@ -74,12 +79,19 @@ class LangfuseTracing(
   version: String,
   httpClient: Llm4sHttpClient = Llm4sHttpClient.create(),
   restoreInterrupt: () => Unit = () => Thread.currentThread().interrupt(),
-  publicTraces: Boolean = false
+  publicTraces: Boolean = false,
+  captureContent: Boolean = false
 ) extends Tracing
     with TraceScrubbing.ScrubsKnownSecrets {
 
-  private val logger     = LoggerFactory.getLogger(getClass)
-  private val deployment = LangfuseOtlp.Deployment(environment, release, version)
+  private val logger = LoggerFactory.getLogger(getClass)
+
+  // an agent run traces its tools' content to this backend only when it records content (#2950)
+  override def capturesContent: Boolean = captureContent
+
+  /** Whether `event`'s content is left out: an event placed in an agent run's trace, without `captureContent`. */
+  private def withheld(event: TraceEvent): Boolean = event.span.isDefined && !captureContent
+  private val deployment                           = LangfuseOtlp.Deployment(environment, release, version)
 
   /** Posts one OTLP export request to Langfuse's OpenTelemetry endpoint. */
   protected def sendBatch(request: ujson.Obj): Result[Unit] =
@@ -263,14 +275,21 @@ class LangfuseTracing(
         val metadata = ujson.Obj("completion_id" -> e.id, "tool_calls" -> e.toolCalls)
         // the tier the provider served the call at (#2750)
         e.servedTier.foreach(t => metadata("service_tier") = TraceEvent.serviceTierName(t))
+        // A completion an agent's model step placed carries no usage: the run's own generation for the call reports it
+        // (#2950). It is a span then, with no model for Langfuse to infer a cost from, so the call is billed once; a
+        // completion with usage - traced on its own, or in a scope of the application's - stays a billing generation
+        val contentOnly = e.span.isDefined && e.usage.isEmpty
         obs(
           "LLM Completion",
-          ObservationType.Generation,
-          input = ujson.Arr(ujson.Obj("role" -> "system", "content" -> "LLM4S completion request")),
-          output = ujson.Obj("role" -> "assistant", "content" -> e.content),
+          if (contentOnly) ObservationType.Span else ObservationType.Generation,
+          input =
+            if (withheld(e)) ujson.Null
+            else if (e.span.isDefined) LangfuseTracing.messagesJson(e.input)
+            else ujson.Arr(ujson.Obj("role" -> "system", "content" -> "LLM4S completion request")),
+          output = if (withheld(e)) ujson.Null else ujson.Obj("role" -> "assistant", "content" -> e.content),
           metadata = metadata,
           duration = e.duration,
-          model = Some(e.model.asString),
+          model = Option.when(!contentOnly)(e.model.asString),
           usage = e.usage.map(LangfuseTracing.usageDetails)
         )
 
@@ -278,8 +297,8 @@ class LangfuseTracing(
         obs(
           s"Tool Execution: ${e.name}",
           ObservationType.Span,
-          input = ujson.Obj("arguments" -> e.input),
-          output = ujson.Obj("result" -> e.output),
+          input = if (withheld(e)) ujson.Null else ujson.Obj("arguments" -> e.input),
+          output = if (withheld(e)) ujson.Null else ujson.Obj("result" -> e.output),
           metadata = ujson.Obj("tool_name" -> e.name, "duration" -> e.duration.toMillis, "success" -> e.success),
           duration = Some(e.duration)
         )
@@ -470,6 +489,10 @@ object LangfuseTracing {
    * The metadata of an ended agent run: its agent, status, thread and totals, and - for a delegated child run -
    * `parent_thread_id` and `parent_run_id`, which link it to the parent run's trace.
    */
+  /** A model call's request messages as Langfuse shows a generation's input: role and content, in order. */
+  private[trace] def messagesJson(messages: Seq[org.llm4s.llmconnect.model.Message]): ujson.Value =
+    ujson.Arr.from(messages.map(m => ujson.Obj("role" -> m.role.toString.toLowerCase, "content" -> m.content)))
+
   private[trace] def runMetadata(run: TraceEvent.AgentRunEnded): ujson.Obj = {
     val metadata = ujson.Obj(
       "framework"     -> "llm4s",
@@ -507,6 +530,7 @@ object LangfuseTracing {
       release = cfg.release,
       version = cfg.version,
       httpClient = httpClient,
-      publicTraces = cfg.publicTraces
+      publicTraces = cfg.publicTraces,
+      captureContent = cfg.captureContent
     )
 }

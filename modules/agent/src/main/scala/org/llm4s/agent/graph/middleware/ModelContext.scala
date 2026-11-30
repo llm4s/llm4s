@@ -73,6 +73,13 @@ final class ModelContext private[agent] (val run: RunContext, val state: ThreadS
    */
   def accounted(client: LLMClient): LLMClient = new ModelContext.Accounted(client, this)
 
+  /**
+   * The run's span (#2950): what a hook's own traced call - a `TracingLLMClient` inside `TraceScope.under(span)` -
+   * is placed under. The agent's model step places its calls itself, under each attempt's `chat` span. `None` outside
+   * a runtime.
+   */
+  def traceContext: Option[org.llm4s.trace.TraceContext] = run.runSpan
+
   /** Records usage that arrived without a client call, as one request to `model`. */
   def recordUsage(model: ModelName, usage: TokenUsage, estimatedCost: Option[BigDecimal]): Unit =
     record(ModelContext.recordedUsage(agent, model, usage, estimatedCost))

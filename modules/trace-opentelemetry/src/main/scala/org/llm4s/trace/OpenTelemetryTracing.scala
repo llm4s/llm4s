@@ -38,7 +38,9 @@ import scala.util.Try
  * `chat <model>` (`agent.model_call_completed`), `execute_tool <tool>` (`agent.tool_executed`) and the run's other
  * events, and each delegated child's `invoke_agent` under the `execute_tool task` that started it, whichever process
  * ran it. An event without a placement becomes a span of its own, as before. The agent's spans carry no message
- * content (Stage 5 rule 10).
+ * content (Stage 5 rule 10); with `captureContent` (#2950) a run's content is in its trace as their children: a
+ * `TracingLLMClient`'s `chat <model>` span, with its messages, under the attempt's `chat` span, and each tool call's
+ * `execute_tool <tool>` span, with its arguments and result, under the call's.
  *
  * Model calls follow the OpenTelemetry GenAI semantic conventions, version
  * [[OpenTelemetryTracing.SemconvVersion]] (#2275): a completion - plain or streamed - is a `CLIENT` span
@@ -76,6 +78,9 @@ class OpenTelemetryTracing private[trace] (
       },
       captureContent
     )
+
+  // an agent run traces its tools' content to this backend only when it records content (#2950)
+  override def capturesContent: Boolean = captureContent
 
   // the ids of the placed span being started on this thread, which the SDK draws from its id generator
   private val ids = new PlacedIds
@@ -229,6 +234,7 @@ class OpenTelemetryTracing private[trace] (
         e.provider.foreach(p => builder.put(TraceAttributes.ProviderName, TraceAttributes.providerName(p.asString)))
         e.responseModel.foreach(m => builder.put(TraceAttributes.ResponseModel, m.asString))
         if (e.finishReasons.nonEmpty) builder.put(TraceAttributes.FinishReasons, e.finishReasons.asJava)
+        // an agent's model step leaves the usage off its traced client's completion: the run's `chat` span reports it
         e.usage.foreach { u =>
           builder.put(TraceAttributes.InputTokens, u.promptTokens.toLong)
           builder.put(TraceAttributes.OutputTokens, u.totalOutputTokens.toLong) // thinking included, as billed

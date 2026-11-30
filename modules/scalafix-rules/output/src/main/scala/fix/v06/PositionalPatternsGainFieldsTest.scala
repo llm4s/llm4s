@@ -28,7 +28,7 @@ object PositionalPatternsGainFieldsTest {
 
   // gained servedTier since 0.6.0 (#2750)
   def completionModel(event: TraceEvent) = event match {
-    case TraceEvent.CompletionReceived(_, model, _, _, _, _, _, _, _, _, _, _, _, _, _) => Some(model)
+    case TraceEvent.CompletionReceived(_, model, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => Some(model)
     case _ => None
   }
 

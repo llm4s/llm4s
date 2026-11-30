@@ -406,6 +406,15 @@ final class RunContext private[graph] (
    */
   def isCancelled: Boolean = Thread.currentThread().isInterrupted || stopped()
 
+  /**
+   * The run's own span (design 4.58, #2950), as its tracing names it: from the run's incarnation - its thread, run id
+   * and claim - under the trace it continues. `None` outside a runtime, where a task holds no claim.
+   */
+  private[agent] def runSpan: Option[org.llm4s.trace.TraceContext] =
+    position.fencingToken.map(token =>
+      org.llm4s.agent.AgentTraceSpans.run(position.threadId, position.runId, Some(token), config.traceContext)
+    )
+
   /** Forgets the durable events a failed attempt emitted, before the node is run again. */
   private[graph] def discardAttempt(): Unit = sink.discardCustom()
 

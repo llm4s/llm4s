@@ -28,6 +28,9 @@ import scala.util.Try
  * traced.complete(conversation)   // one `chat <model>` span
  * }}}
  *
+ * Called inside a [[TraceScope]] - an agent's model call is (#2950) - each event is placed in the scope's trace, as a
+ * child of its span: the call's content then sits in the agent run's trace, under the run's `chat` span.
+ *
  * A tracing failure never fails the call: the client returns what the wrapped client returned. `close` closes the
  * wrapped client.
  */
@@ -78,6 +81,16 @@ final class TracingLLMClient private (
     finishReason: Option[FinishReason]
   ): Result[Completion] = {
     val at = Instant.now()
+    // under the caller's span, when it set one (an agent's model call): a child of it, named for the call's end; a
+    // failed call under the scope's failure parent, which exists whether or not the call succeeded
+    val parentSpan = if (result.isRight) TraceScope.current else TraceScope.failureParent
+    val placed = parentSpan.map { parent =>
+      TraceSpan(
+        parent.spanFor(s"llm4s.completion/${at.toEpochMilli}/${System.nanoTime()}"),
+        Some(parent),
+        at.minusNanos(duration.toNanos)
+      )
+    }
     val event: TraceEvent = result match {
       case Right(completion) =>
         TraceEvent.CompletionReceived(
@@ -93,10 +106,12 @@ final class TracingLLMClient private (
           responseModel = Option(completion.model).filter(_.asString.nonEmpty),
           // a stream's last chunk reason, else the Completion's; an empty Other (none read) is left out
           finishReasons = finishReason.orElse(Option(completion.finishReason)).map(_.name).filter(_.nonEmpty).toSeq,
-          usage = completion.usage,
+          // inside an agent's model step the run's `chat` span reports the usage: the call is billed once (#2950)
+          usage = completion.usage.filterNot(_ => TraceScope.usageAccountedElsewhere),
           options = Some(options),
           input = conversation.messages,
-          servedTier = completion.servedTier
+          servedTier = completion.servedTier,
+          span = placed
         )
       case Left(error) =>
         TraceEvent.ErrorOccurred(
@@ -112,10 +127,32 @@ final class TracingLLMClient private (
           usage = error match {
             case filtered: ContentFilteredError => filtered.usage
             case _                              => None
-          }
+          },
+          span = placed
         )
     }
-    Try(tracing.traceEvent(event)): Unit
+    (event, TraceScope.deferredFor) match {
+      // an agent's model step: held until its run's tracing knows whether the step committed (#2950)
+      case (completion: TraceEvent.CompletionReceived, Some((run, span))) =>
+        val failure = TraceScope.failureParent.getOrElse(span)
+        val full    = completion.withUsage(completion.usage.orElse(result.toOption.flatMap(_.usage)))
+        TraceScope.Pending.hold(
+          run,
+          span.spanId,
+          committed =>
+            Try(
+              tracing.traceEvent(
+                // committed: under the step's chat span, which reports the usage; else under the run, billed here
+                if (committed) full.withUsage(None)
+                else
+                  full.withSpan(
+                    full.span.map(s => TraceSpan(failure.spanFor(s.context.spanId), Some(failure), s.startedAt))
+                  )
+              )
+            ): Unit
+        )
+      case _ => Try(tracing.traceEvent(event)): Unit
+    }
     result
   }
 }

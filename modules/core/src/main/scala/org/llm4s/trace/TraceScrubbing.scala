@@ -46,6 +46,7 @@ private[llm4s] object TraceScrubbing {
   /** A tracer that hands `underlying` each event scrubbed: for a backend that does not scrub itself. */
   final class Scrubbed(val underlying: Tracing) extends Tracing with ScrubsKnownSecrets {
     def traceEvent(event: TraceEvent): Result[Unit] = underlying.traceEvent(TraceScrubbing.event(event))
+    override def capturesContent: Boolean           = underlying.capturesContent
     override def close(): Unit                      = underlying.close()
   }
 

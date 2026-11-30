@@ -15,6 +15,7 @@ import org.llm4s.security.Secret
 import org.llm4s.toolapi.builtin.core.DateTimeResult
 import org.llm4s.toolapi.builtin.filesystem.{ FileConfig, ReadFileResult, WriteConfig }
 import org.llm4s.toolapi.builtin.http.HTTPResult
+import org.llm4s.trace.TraceEvent
 import org.llm4s.types.ProviderModelTypes.ModelName
 
 // OpenAIConfig gained `api`, `reasoningSummary` and `keepReasoning`, ModelMetadata `supportedEndpoints`: a positional
@@ -109,4 +110,11 @@ object PositionalPatternsGainFieldsTest {
   }
 
   def minimal(apiKey: Secret, model: ModelName): OpenAIConfig = OpenAIConfig(apiKey, model)
+
+  // TraceEvent.CompletionReceived and TraceEvent.ToolExecuted gained `span` (#2950)
+  def completionModel(event: TraceEvent): Option[ModelName] = event match {
+    case TraceEvent.CompletionReceived(_, model, _, _, _, _, _, _, _, _, _, _, _, _, _) => Some(model)
+    case TraceEvent.ToolExecuted(name, _, _, _, _, _) => Some(ModelName(name))
+    case _ => None
+  }
 }

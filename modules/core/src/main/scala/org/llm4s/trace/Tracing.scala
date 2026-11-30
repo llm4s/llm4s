@@ -83,6 +83,13 @@ trait Tracing extends AutoCloseable {
   def traceEvent(event: TraceEvent): Result[Unit]
 
   /**
+   * Whether this backend records message content - prompts, completions, tool arguments and results - as its
+   * `captureContent` setting says (#2950). An agent run traces its tools' content only to a backend that does, so a
+   * backend that does not is never handed it. `false` unless a backend says otherwise; off by default everywhere.
+   */
+  def capturesContent: Boolean = false
+
+  /**
    * Records a tool call: a [[TraceEvent.ToolExecuted]] passed to `traceEvent`.
    *
    * @param toolName the name of the tool that was called
@@ -294,6 +301,9 @@ object TracingComposer {
  * prevent a single broken backend from silencing all observability.
  */
 private class CompositeTracing(tracers: Vector[Tracing]) extends Tracing {
+  // any part that records content: each part that does not drops the content it is handed (#2950)
+  override def capturesContent: Boolean = tracers.exists(_.capturesContent)
+
   def traceEvent(event: TraceEvent): Result[Unit] = {
     val results = tracers.map(_.traceEvent(event))
     val errors  = results.collect { case Left(error) => error }
@@ -305,6 +315,7 @@ private class CompositeTracing(tracers: Vector[Tracing]) extends Tracing {
 }
 
 private class FilteredTracing(underlying: Tracing, predicate: TraceEvent => Boolean) extends Tracing {
+  override def capturesContent: Boolean = underlying.capturesContent
   def traceEvent(event: TraceEvent): Result[Unit] =
     if (predicate(event)) underlying.traceEvent(event) else Right(())
 
@@ -312,6 +323,7 @@ private class FilteredTracing(underlying: Tracing, predicate: TraceEvent => Bool
 }
 
 private class TransformedTracing(underlying: Tracing, transform: TraceEvent => TraceEvent) extends Tracing {
+  override def capturesContent: Boolean = underlying.capturesContent
   def traceEvent(event: TraceEvent): Result[Unit] =
     underlying.traceEvent(transform(event))
 

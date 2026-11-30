@@ -273,6 +273,13 @@ final case class ToolContext private (
   def effectKey(operation: String, discriminator: String*): EffectKey =
     run.effectKeyUnder(phase.getOrElse(idempotencyKey), operation, discriminator)
 
+  /**
+   * The call's `execute_tool` span in the run's trace (#2950): what a tool's own traced work - a
+   * `TracingLLMClient` inside `TraceScope.under(span)` - is placed under. `None` outside a runtime.
+   */
+  def traceContext: Option[org.llm4s.trace.TraceContext] =
+    run.runSpan.map(org.llm4s.agent.AgentTraceSpans.toolCall(_, idempotencyKey))
+
 @Experimental
 object ToolContext:
   def apply(
