@@ -1843,6 +1843,12 @@ Commands: `/help`, `/new`, `/save`, `/sessions`, `/quit`
 sbt "samples/runMain org.llm4s.samples.SpeechSamples"
 ```
 
+**AudioPipelineExample** - The offline audio toolkit on a tone it generates: validation, `AudioConverter.sttPreprocessor(16000)` (mono, 16 kHz, silence trimmed), a `filter` whose failure is a `Left`, and a WAV write and read back. Needs no model, no API key and no audio command.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.speech.AudioPipelineExample"
+```
+
 ---
 
 ### Actions
