@@ -28,8 +28,8 @@ import scala.util.Try
  *  - '''Bounds.''' Content and an edit's result at most `maxFileBytes` UTF-8 bytes, checked before they are
  *    sent; a read at most the runner's `maxFileSize`; listings at most the runner's `maxDirectoryEntries`,
  *    then `limit`. A listing the runner cut is `truncated`, its entries those the runner returned, sorted.
- *    One `grep` stops before its next file once it has read `maxSearchBytes` of files (each counted at its size
- *    up to `maxFileBytes + 1`, text or not), so it reads at most that plus one file, and is `truncated`.
+ *    One `grep` stops before its next file once it has read `maxSearchBytes` of files (each the runner read
+ *    counted at its size, text or not), so it reads at most that plus one file, and is `truncated`.
  *  - '''Block.''' A workspace effect stays when a Block retracts its turn (rule 5).
  *
  * Listings show what the runner's default exclusions (`.git`, `node_modules`, ...) leave, and skip entries
@@ -175,8 +175,9 @@ final class WorkspaceFileBackend private (
                 case Left(r: BackendRefused) if r.path.isDefined => skipped = true
                 case Left(error)                                 => failure = Some(error)
                 case Right(s)                                    =>
-                  // what the runner read of it, text or not, up to one file's bound
-                  read += math.min(math.max(s.size, 0L), maxFileBytes + 1)
+                  // what the runner read of it, text or not (it reads a file whole up to its own maxFileSize); a file
+                  // it refused as too large was not read
+                  if s.hash != FileSnapshotResponse.Kind.Oversized then read += math.max(s.size, 0L)
                   s.content match
                     // not searched - not text, too large, or no longer a file since the walk: matches may be missing
                     case None => skipped = true
