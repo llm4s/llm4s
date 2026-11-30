@@ -14,7 +14,7 @@ import scala.jdk.CollectionConverters.*
  * Layer A over traces (#1965): no registered credential reaches an OpenTelemetry span - its name, attributes, events,
  * recorded exceptions or status - from any field of any event, with content capture on.
  */
-class OpenTelemetryTraceScrubbingSpec extends AnyWordSpec with Matchers:
+class OpenTelemetryTraceScrubbingSpec extends AnyWordSpec with Matchers with org.scalatest.LoneElement:
   import TraceLeakFixtures.*
 
   final private class Collecting extends SpanExporter:
@@ -65,6 +65,25 @@ class OpenTelemetryTraceScrubbingSpec extends AnyWordSpec with Matchers:
         exported should include("[redacted]")
         (exported should not).include(ProviderSecret)
         Joined.filter(exported.contains) shouldBe empty
+      }
+
+    "export no credential an attribute name spells, a name built from event data (#1965, Codex)" in
+      KnownSecrets.isolated {
+        org.llm4s.security.Secret("stage_retrieval_ms")
+        val exporter = new Collecting
+        val tracing  = OpenTelemetryTracing.exportingTo("scrub-spec", exporter)
+        try
+          tracing.traceEvent(
+            TraceEvent.RAGOperationCompleted(
+              "search",
+              scala.concurrent.duration.Duration(5, "ms"),
+              stageDurations = Map("retrieval" -> scala.concurrent.duration.Duration(3, "ms"))
+            )
+          ) shouldBe Right(())
+        finally tracing.close()
+        val span = exporter.spans.asScala.toVector.loneElement
+        span.getAttributes.asMap.asScala.keys.map(_.getKey) should contain("[REDACTED]")
+        (span.toString should not).include("stage_retrieval_ms")
       }
 
     "carry a failed call's message as its status, a registered credential scrubbed and nothing else masked" in

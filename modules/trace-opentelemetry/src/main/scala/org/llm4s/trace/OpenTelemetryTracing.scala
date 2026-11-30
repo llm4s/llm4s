@@ -653,19 +653,32 @@ final private[trace] class PlacedIds extends IdGenerator {
 
 object OpenTelemetryTracing {
 
-  /** `attributes` with every registered credential scrubbed from each string and string-array value (#1965). */
+  /**
+   * `attributes` with every registered credential scrubbed from each name, whatever its type - some names are built
+   * from event data, such as `stage_<stage>_ms` - and from each string and string-array value (#1965).
+   */
   private[trace] def scrubbed(attributes: Attributes): Attributes = {
+    import io.opentelemetry.api.common.AttributeType
     val builder = Attributes.builder()
     attributes.asMap.asScala.foreach { case (key, value) =>
-      (key.getType, value) match {
-        case (io.opentelemetry.api.common.AttributeType.STRING, s: String) =>
-          builder.put(AttributeKey.stringKey(key.getKey), TraceScrubbing.text(s))
-        case (io.opentelemetry.api.common.AttributeType.STRING_ARRAY, values: java.util.List[?]) =>
-          builder.put(
-            AttributeKey.stringArrayKey(key.getKey),
-            values.asScala.map(v => TraceScrubbing.text(String.valueOf(v))).asJava
-          )
-        case _ => builder.put(key.asInstanceOf[AttributeKey[Any]], value)
+      val name = TraceScrubbing.text(key.getKey)
+      def strings(values: Any): java.util.List[String] = values match {
+        case l: java.util.List[?] => l.asScala.map(v => TraceScrubbing.text(String.valueOf(v))).asJava
+        case other                => java.util.List.of(TraceScrubbing.text(String.valueOf(other)))
+      }
+      def list[A](values: Any): java.util.List[A] = values.asInstanceOf[java.util.List[A]]
+      key.getType match {
+        case AttributeType.STRING =>
+          builder.put(AttributeKey.stringKey(name), TraceScrubbing.text(String.valueOf(value)))
+        case AttributeType.STRING_ARRAY => builder.put(AttributeKey.stringArrayKey(name), strings(value))
+        case AttributeType.BOOLEAN => builder.put(AttributeKey.booleanKey(name), value.asInstanceOf[java.lang.Boolean])
+        case AttributeType.LONG    => builder.put(AttributeKey.longKey(name), value.asInstanceOf[java.lang.Long])
+        case AttributeType.DOUBLE  => builder.put(AttributeKey.doubleKey(name), value.asInstanceOf[java.lang.Double])
+        case AttributeType.BOOLEAN_ARRAY =>
+          builder.put(AttributeKey.booleanArrayKey(name), list[java.lang.Boolean](value))
+        case AttributeType.LONG_ARRAY   => builder.put(AttributeKey.longArrayKey(name), list[java.lang.Long](value))
+        case AttributeType.DOUBLE_ARRAY => builder.put(AttributeKey.doubleArrayKey(name), list[java.lang.Double](value))
+        case _                          => builder.put(key.asInstanceOf[AttributeKey[Any]], value)
       }
     }
     builder.build()

@@ -71,6 +71,25 @@ class LangfuseTraceScrubbingSpec extends AnyWordSpec with Matchers {
       }
   }
 
+  "LangfuseTracing and TraceCollectorTracing" should {
+    "export and store no credential an attribute name built from event data spells (#1965, Codex)" in
+      KnownSecrets.isolated {
+        Secret("stage_retrieval_ms")
+        val event = TraceEvent.RAGOperationCompleted(
+          "search",
+          scala.concurrent.duration.Duration(5, "ms"),
+          stageDurations = Map("retrieval" -> scala.concurrent.duration.Duration(3, "ms"))
+        )
+        val tracing = new Capturing
+        tracing.traceEvent(event) shouldBe Right(())
+        (tracing.sent.mkString should not).include("stage_retrieval_ms")
+        val store     = InMemoryTraceStore()
+        val collector = TraceCollectorTracing[Id](store).fold(e => fail(e.message), identity)
+        collector.traceEvent(event) shouldBe Right(())
+        (store.getSpans(collector.traceId).mkString should not).include("stage_retrieval_ms")
+      }
+  }
+
   "LangfuseTracing, given messages" should {
     "export no credential split across text parts, or in a media URL or a tool call id" in KnownSecrets.isolated {
       registerDerived()
