@@ -75,7 +75,8 @@ class LangfuseTracing(
   httpClient: Llm4sHttpClient = Llm4sHttpClient.create(),
   restoreInterrupt: () => Unit = () => Thread.currentThread().interrupt(),
   publicTraces: Boolean = false
-) extends Tracing {
+) extends Tracing
+    with TraceScrubbing.ScrubsKnownSecrets {
 
   private val logger     = LoggerFactory.getLogger(getClass)
   private val deployment = LangfuseOtlp.Deployment(environment, release, version)
@@ -91,8 +92,9 @@ class LangfuseTracing(
       logger
     )
 
+  // every registered credential is scrubbed before the event becomes observations (#1965)
   def traceEvent(event: TraceEvent): Result[Unit] =
-    sendBatch(LangfuseOtlp.request(observations(event), deployment, LangfuseTracing.Scope))
+    sendBatch(LangfuseOtlp.request(observations(TraceScrubbing.event(event)), deployment, LangfuseTracing.Scope))
 
   /** The observations `event` becomes. */
   private[trace] def observations(event: TraceEvent): Seq[Observation] = event match {

@@ -147,7 +147,8 @@ in the secret-store, speech, image and Jev modules,
 and, in the Beta `llm4s-image`, [image generation reports what the provider made, prices it, and sends working defaults](#image-generation-reports-what-the-provider-made-prices-it-and-sends-working-defaults-3150-3151-3152);
 and, in the same module, [the vision clients: an adapter over `LLMClient`, failed replies, sniffed media types and kept alpha](#vision-clients-an-adapter-over-llmclient-failed-replies-sniffed-media-types-and-kept-alpha-3147-3148-3149-3155);
 and, in `llm4s-agent`, [a tool's image on a text-only provider and the oldest media evicted first](#agent-media-a-tools-image-on-a-text-only-provider-the-oldest-media-evicted-first-3141-3142);
-and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `maxSearchBytes`](#one-grep-reads-at-most-maxsearchbytes-3371).
+and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `maxSearchBytes`](#one-grep-reads-at-most-maxsearchbytes-3371);
+and, in `llm4s-core` and the Beta `llm4s-observability-otel`, [traces scrub every credential llm4s holds, and only those](#traces-scrub-every-credential-llm4s-holds-and-only-those-1965).
 
 ## An `openai` section on api.openai.com uses the Responses API (#2900)
 
@@ -423,6 +424,22 @@ are `@Experimental`. Behaviour changes:
 
 A test that matches the exact compressor input or the `todos` section text needs its expected text updated. A custom
 `SummaryCompressor` is not affected.
+
+## Traces scrub every credential llm4s holds, and only those (#1965)
+
+Every tracer llm4s builds now replaces each credential llm4s holds (layer A of the
+layered redaction design, #1932) with `[REDACTED]` in every
+string field of every `TraceEvent` - content, messages, tool input and output, error messages and their cause chain,
+custom event data, ids and names - in raw, JSON-escaped, URL-encoded and Basic form. Console, Langfuse, the trace
+collector, OpenTelemetry and file tracing scrub in their own `traceEvent`, however they are built. Nothing else in a
+trace is masked.
+
+| Before | After |
+|---|---|
+| OpenTelemetry and file tracing ran the heuristic `Redaction.redact` over captured GenAI content and a failed call's status: an unregistered `sk-...`-shaped value, or the value after `api_key=`, was masked, and model text was sometimes mangled | Only credentials llm4s holds are masked, in every attribute; content is otherwise exported as written. A key a user pastes into a prompt is not one llm4s holds: keep `captureContent` off where that matters, or register the value with `Secret(...)` |
+| Langfuse and console tracing sent event fields as they were | Registered credentials are scrubbed from every field |
+| `Tracing.fromSettings` returned a third-party `TracingBackend`'s tracer itself | It returns that tracer wrapped so that each event is scrubbed before the backend sees it; code that downcast the result to its backend's class should keep its own reference to the tracer instead |
+| An `ErrorOccurred`'s cause reached the backend as thrown | When its chain's messages hold a credential, the backend gets a stand-in of the same shape: each message scrubbed, the stack trace kept, `toString` naming the original class. The cause is unchanged otherwise |
 
 ## One `grep` reads at most `maxSearchBytes` (#3371)
 

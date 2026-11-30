@@ -25,12 +25,16 @@ class TraceCollectorTracing[F[_]](
   store: TraceStore[F],
   initialTraceId: Option[TraceId] = None
 )(implicit lift: LiftToResult[F])
-    extends Tracing {
+    extends Tracing
+    with TraceScrubbing.ScrubsKnownSecrets {
 
   val traceId: TraceId = initialTraceId.getOrElse(TraceId(UUID.randomUUID().toString))
 
-  override def traceEvent(event: TraceEvent): Result[Unit] =
-    event.span.fold[Result[Unit]](Right(()))(registered).flatMap(_ => lift(store.saveSpan(eventToSpan(event))))
+  // every registered credential is scrubbed before the span is stored (#1965)
+  override def traceEvent(event: TraceEvent): Result[Unit] = {
+    val scrubbed = TraceScrubbing.event(event)
+    scrubbed.span.fold[Result[Unit]](Right(()))(registered).flatMap(_ => lift(store.saveSpan(eventToSpan(scrubbed))))
+  }
 
   // the placed traces this collector has made sure the store holds, with the start it stored; guarded by itself
   private val placedTraces = scala.collection.mutable.Map.empty[String, java.time.Instant]

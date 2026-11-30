@@ -51,6 +51,12 @@ class OpenTelemetryGenAiSpansSpec extends AnyWordSpec with Matchers:
   private val Answer = "Paris is the capital of France."
   private val Secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789ABCD"
 
+  /** `body` with [[Secret]] registered, as a client holding it would, in a registry of the test's own. */
+  private def held(body: => Unit): Unit = org.llm4s.security.KnownSecrets.isolated {
+    org.llm4s.security.Secret(Secret): Unit
+    body
+  }
+
   private val conversation = Conversation(Seq(SystemMessage("Be brief."), UserMessage(Prompt)))
   private val options      = CompletionOptions().withTemperature(0.2).withMaxTokens(256)
 
@@ -214,22 +220,25 @@ class OpenTelemetryGenAiSpansSpec extends AnyWordSpec with Matchers:
 
   "With captureContent" should {
 
-    "record the messages as gen_ai.input.messages and gen_ai.output.messages, secrets redacted" in withTracing(
-      captureContent = true
-    ) { (tracing, spans) =>
-      TracingLLMClient(new Stub("openai"), tracing).streamComplete(conversation, options)(_ => ())
+    // a credential llm4s holds is scrubbed exactly (#1965); content is otherwise exported as it is
+    "record the messages as gen_ai.input.messages and gen_ai.output.messages, secrets redacted" in held(
+      withTracing(
+        captureContent = true
+      ) { (tracing, spans) =>
+        TracingLLMClient(new Stub("openai"), tracing).streamComplete(conversation, options)(_ => ())
 
-      val span   = spans().loneElement
-      val input  = ujson.read(str(span, "gen_ai.input.messages"))
-      val output = ujson.read(str(span, "gen_ai.output.messages"))
-      input.arr.map(_("role").str) shouldBe Seq("system", "user")
-      input(1)("parts")(0)("type").str shouldBe "text"
-      input(1)("parts")(0)("content").str should include("capital of France")
-      output(0)("role").str shouldBe "assistant"
-      output(0)("parts")(0)("content").str shouldBe Answer
-      output(0)("finish_reason").str shouldBe "stop"
-      recorded(spans()).filter(_.contains(Secret)) shouldBe empty
-    }
+        val span   = spans().loneElement
+        val input  = ujson.read(str(span, "gen_ai.input.messages"))
+        val output = ujson.read(str(span, "gen_ai.output.messages"))
+        input.arr.map(_("role").str) shouldBe Seq("system", "user")
+        input(1)("parts")(0)("type").str shouldBe "text"
+        input(1)("parts")(0)("content").str should include("capital of France")
+        output(0)("role").str shouldBe "assistant"
+        output(0)("parts")(0)("content").str shouldBe Answer
+        output(0)("finish_reason").str shouldBe "stop"
+        recorded(spans()).filter(_.contains(Secret)) shouldBe empty
+      }
+    )
 
     "record tool calls and tool results as their own message parts" in withTracing(captureContent = true) {
       (tracing, spans) =>
@@ -249,11 +258,20 @@ class OpenTelemetryGenAiSpansSpec extends AnyWordSpec with Matchers:
         input(2)("parts")(0)("response").str shouldBe "Paris"
     }
 
-    "record a tool's input and output, redacted" in withTracing(captureContent = true) { (tracing, spans) =>
+    "record a tool's input and output, redacted" in held(withTracing(captureContent = true) { (tracing, spans) =>
       tracing.traceEvent(TraceEvent.ToolExecuted("t", Prompt, Answer, scala.concurrent.duration.Duration.Zero, true))
       val texts = recorded(spans())
       texts.exists(_.contains("capital of France")) shouldBe true
       texts.filter(_.contains(Secret)) shouldBe empty
+    })
+
+    "leave an unregistered value of a vendor's shape as it is: traces get layer A only (#1965)" in withTracing(
+      captureContent = true
+    ) { (tracing, spans) =>
+      org.llm4s.security.KnownSecrets.isolated {
+        tracing.traceEvent(TraceEvent.ToolExecuted("t", Prompt, Answer, scala.concurrent.duration.Duration.Zero, true))
+      }
+      recorded(spans()).exists(_.contains(Secret)) shouldBe true
     }
   }
 

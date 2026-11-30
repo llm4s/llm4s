@@ -259,13 +259,31 @@ class FileTracingSpec extends AnyWordSpec with Matchers with EitherValues with O
       (text should not).include("Paris")
     }
 
-    "record message content, redacted, with captureContent" in withTracing(captureContent = true) { (tracing, dir) =>
-      tracing.traceEvent(TraceEvent.ToolExecuted("t", s"look up $Secret", "Paris", 3.millis, success = true))
-      val span = lines(files(dir).loneElement).flatMap(spans).loneElement
-      attribute(span, "tool.input").map(_("stringValue").str).value should include("look up")
-      attribute(span, "tool.output").map(_("stringValue").str) shouldBe Some("Paris")
-      (files(dir).map(p => new String(Files.readAllBytes(p), StandardCharsets.UTF_8)).mkString should not)
-        .include(Secret)
+    "record message content, a registered credential scrubbed, with captureContent" in
+      org.llm4s.security.KnownSecrets.isolated {
+        // the credential llm4s holds is scrubbed exactly (#1965); content is otherwise exported as it is
+        org.llm4s.security.Secret(Secret): Unit
+        withTracing(captureContent = true) { (tracing, dir) =>
+          tracing.traceEvent(TraceEvent.ToolExecuted("t", s"look up $Secret", "Paris", 3.millis, success = true))
+          val span = lines(files(dir).loneElement).flatMap(spans).loneElement
+          attribute(span, "tool.input").map(_("stringValue").str).value shouldBe "look up [REDACTED]"
+          attribute(span, "tool.output").map(_("stringValue").str) shouldBe Some("Paris")
+          (files(dir).map(p => new String(Files.readAllBytes(p), StandardCharsets.UTF_8)).mkString should not)
+            .include(Secret)
+        }
+      }
+
+    TraceLeakFixtures.embeddings.foreach { case (form, x) =>
+      s"write no registered credential, $form, from any field of any event (#1965)" in
+        org.llm4s.security.KnownSecrets.isolated {
+          TraceLeakFixtures.register()
+          withTracing(captureContent = true) { (tracing, dir) =>
+            TraceLeakFixtures.events(x).foreach(e => tracing.traceEvent(e).value)
+            val text = files(dir).map(p => new String(Files.readAllBytes(p), StandardCharsets.UTF_8)).mkString
+            text should include("REDACTED")
+            TraceLeakFixtures.leaks(text) shouldBe empty
+          }
+        }
     }
 
     "write whole lines under concurrent exports" in withTracing() { (tracing, dir) =>

@@ -55,7 +55,7 @@ import scala.util.Try
  *                       error messages; `false` (the default) prints metadata only
  */
 @Stable
-class ConsoleTracing(val captureContent: Boolean) extends Tracing {
+class ConsoleTracing(val captureContent: Boolean) extends Tracing with TraceScrubbing.ScrubsKnownSecrets {
   import AnsiColors._
 
   /** A console tracer that prints metadata only: no prompt, completion or tool content. */
@@ -91,7 +91,10 @@ class ConsoleTracing(val captureContent: Boolean) extends Tracing {
         case _              => "Data: [withheld]"
       }
 
-  def traceEvent(event: TraceEvent): Result[Unit] =
+  // every registered credential is scrubbed before anything is printed (#1965)
+  def traceEvent(event: TraceEvent): Result[Unit] = render(TraceScrubbing.event(event))
+
+  private def render(event: TraceEvent): Result[Unit] =
     Try {
       event match {
         case e: TraceEvent.CompletionReceived =>

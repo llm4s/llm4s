@@ -1,0 +1,60 @@
+package org.llm4s.trace
+
+import cats.Id
+import org.llm4s.security.{ KnownSecrets, Secret }
+import org.llm4s.trace.store.InMemoryTraceStore
+import org.llm4s.types.Result
+import org.scalatest.matchers.should.Matchers
+import org.scalatest.wordspec.AnyWordSpec
+
+import scala.collection.mutable.ArrayBuffer
+
+/** Layer A over traces (#1965): no registered credential reaches Langfuse or a trace store, from any event field. */
+class LangfuseTraceScrubbingSpec extends AnyWordSpec with Matchers {
+  import TraceLeakFixtures.*
+
+  /** Langfuse built directly, as an application may, capturing each export request instead of posting it. */
+  final private class Capturing
+      extends LangfuseTracing(
+        "http://langfuse.invalid",
+        Secret("pk-lf-scrub-spec-public"),
+        Secret("sk-lf-scrub-spec-secret"),
+        "test",
+        "1.0.0",
+        "1.0.0"
+      ) {
+    val sent = ArrayBuffer.empty[String]
+    override protected def sendBatch(request: ujson.Obj): Result[Unit] = {
+      sent += request.render()
+      Right(())
+    }
+  }
+
+  "LangfuseTracing" should {
+    embeddings.foreach { case (form, x) =>
+      s"export no registered credential, $form, from any field of any event" in KnownSecrets.isolated {
+        register()
+        val tracing = new Capturing
+        events(x).foreach { event =>
+          tracing.traceEvent(event) shouldBe Right(())
+          withClue(event.eventType)(leaks(tracing.sent.last) shouldBe empty)
+        }
+        tracing.sent.mkString should include("[REDACTED]")
+      }
+    }
+  }
+
+  "TraceCollectorTracing" should {
+    embeddings.foreach { case (form, x) =>
+      s"store no registered credential, $form, from any field of any event" in KnownSecrets.isolated {
+        register()
+        val store     = InMemoryTraceStore()
+        val collector = TraceCollectorTracing[Id](store).fold(e => fail(e.message), identity)
+        events(x).foreach(e => collector.traceEvent(e) shouldBe Right(()))
+        val stored = store.getSpans(collector.traceId)
+        stored should have size events(x).size.toLong
+        leaks(stored.mkString("\n")) shouldBe empty
+      }
+    }
+  }
+}
