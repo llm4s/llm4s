@@ -1,7 +1,7 @@
 package org.llm4s.vectorstore.opensearch
 
 import org.llm4s.it.Tier
-import org.llm4s.it.tags.Docker
+import org.llm4s.it.tags.{ Docker, SearchEngines }
 import org.llm4s.security.Secret
 import org.llm4s.vectorstore.{ FastRefreshIndexTemplate, MetadataFilter, VectorRecord }
 import org.scalatest.{ BeforeAndAfterAll, BeforeAndAfterEach }
@@ -24,6 +24,7 @@ import scala.collection.mutable
  * For a secured cluster set `OPENSEARCH_TEST_USERNAME` and `OPENSEARCH_TEST_PASSWORD` as well.
  */
 @Docker
+@SearchEngines
 class OpenSearchVectorStoreSpec extends AnyWordSpec with Matchers with BeforeAndAfterEach with BeforeAndAfterAll {
 
   private val testUrl  = sys.env.get("OPENSEARCH_TEST_URL").filter(_.nonEmpty)

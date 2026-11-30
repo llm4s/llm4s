@@ -474,6 +474,32 @@ owncase 'this repo: PlatformTests.scala runs every Windows entry and no module' 
 owncase 'this repo: ItTiers.scala runs it and the Docker tier' \
   'kv["integration"] == "true" && kv["modules"].split.include?("it") && kv["test_modules"].split.include?("it")' \
   "echo '// x' >> project/ItTiers.scala"
+# The search group of Integration Tests (#3188): Elasticsearch and OpenSearch start only for a change that reaches
+# their stores or a modules/it file their suites could use.
+SEARCH_ON='kv["integration"] == "true" && kv["integration_search"] == "true"'
+SEARCH_OFF='kv["integration"] == "true" && kv["integration_search"] == "false"'
+owncase 'this repo: a pgvector suite runs Integration Tests without the search group' "$SEARCH_OFF" \
+  "touchp modules/it/src/test/scala/org/llm4s/vectorstore/PgVectorStoreSpec.scala"
+owncase 'this repo: memory-postgres runs Integration Tests without the search group' "$SEARCH_OFF" \
+  "touchp modules/memory-postgres/src/main/scala/org/llm4s/agent/memory/X.scala"
+owncase 'this repo: the agent checkpointer runs Integration Tests without the search group' "$SEARCH_OFF" \
+  "touchp modules/agent-checkpoint-postgres/src/main/scala/X.scala"
+owncase 'this repo: the Elasticsearch store runs the search group' "$SEARCH_ON" \
+  "touchp modules/vectorstore-elasticsearch/src/main/scala/X.scala"
+owncase 'this repo: rag runs the search group (the stores build on it)' "$SEARCH_ON" \
+  "touchp modules/rag/src/main/scala/X.scala"
+owncase 'this repo: rag-testkit runs the search group (its contracts)' "$SEARCH_ON" \
+  "touchp modules/rag-testkit/src/main/scala/X.scala"
+owncase 'this repo: an OpenSearch suite runs the search group' "$SEARCH_ON" \
+  "touchp modules/it/src/test/scala/org/llm4s/vectorstore/opensearch/OpenSearchVectorStoreSpec.scala"
+owncase 'this repo: RAGOverExternalStoresSpec runs the search group' "$SEARCH_ON" \
+  "touchp modules/it/src/test/scala/org/llm4s/rag/RAGOverExternalStoresSpec.scala"
+owncase 'this repo: a modules/it helper runs the search group' "$SEARCH_ON" \
+  "touchp modules/it/src/test/scala/org/llm4s/it/Tier.scala"
+owncase 'this repo: ItGroups.scala runs the search group' "$SEARCH_ON" "echo '// x' >> project/ItGroups.scala"
+owncase 'this repo: core runs the search group' "$SEARCH_ON" "touchp modules/core/src/main/scala/X.scala"
+owncase 'this repo: a build-file change that selects everything runs the search group' \
+  'kv["full"] == "true" && kv["integration_search"] == "true"' "echo '// x' >> project/plugins.sbt"
 owncase 'this repo: DocSnippets.scala runs samples'"'"' tests' 'kv["modules"].split == %w[samples]' \
   "echo '// x' >> project/DocSnippets.scala"
 owncase 'this repo: PomDescriptions.scala runs the consumers job and no module' \

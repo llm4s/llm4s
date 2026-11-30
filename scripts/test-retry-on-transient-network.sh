@@ -7,9 +7,10 @@
 #   - a transient download error is retried, at most RETRY_MAX times, and the last attempt's own exit status wins;
 #   - nothing else is ever retried: a formatting error, a test failure, an unknown command, a marker that is not
 #     on an `[error]` line, a marker in a run that exited 0;
-#   - a rate limit or server error (429, 502-504) is retried with the longer rate-limit backoff, while a missing
-#     artifact, a 404 and a 500 are not;
-#   - the bounds hold (RETRY_MAX is capped at 5, one wait at 120 s) and bad settings are refused.
+#   - a rate limit or server error (429, 502-504) is retried more often (RATE_LIMIT_RETRY_MAX) and with the longer
+#     rate-limit backoff, while a missing artifact, a 404 and a 500 are not;
+#   - the bounds hold (both retry counts are capped at 5, one wait at 120 s, a rate-limit wait at 180 s) and bad settings
+#     are refused.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -183,16 +184,33 @@ done
 plan "1\n[info] - should map HTTP response code: 429 to RateLimitError *** FAILED ***\n[error] Failed tests:"
 rc=$(run); expect "a 429 in a test name is not retried" 1 1 "$rc"
 
-# 19. The rate-limit backoff is bounded like the other: a bad value is refused, a large one is capped at 120 s, and it
+# 19. The rate-limit backoff is bounded like the other: a bad value is refused, a large one is capped at 180 s, and it
 #     is never shorter than RETRY_BACKOFF_SECONDS.
 plan "0\nshould not run"
 rc=$(RATE_LIMIT_BACKOFF_SECONDS=soon run); expect "a non-numeric RATE_LIMIT_BACKOFF_SECONDS is refused" 2 0 "$rc"
 plan "1\n$RATE_LIMITED"
 rc=$(RATE_LIMIT_BACKOFF_SECONDS=9999 run)
-[ "$(tr '\n' ' ' < "$SLEEP_LOG")" = "120 120 " ] && pass "the rate-limit wait is capped at 120 s" || fail "the rate-limit wait is capped at 120 s" "$(tr '\n' ' ' < "$SLEEP_LOG")"
+[ "$(tr '\n' ' ' < "$SLEEP_LOG")" = "180 180 180 180 " ] && pass "the rate-limit wait is capped at 180 s" || fail "the rate-limit wait is capped at 180 s" "$(tr '\n' ' ' < "$SLEEP_LOG")"
 plan "1\n$RATE_LIMITED"
 rc=$(RETRY_BACKOFF_SECONDS=90 RATE_LIMIT_BACKOFF_SECONDS=10 run)
-[ "$(tr '\n' ' ' < "$SLEEP_LOG")" = "90 120 " ] && pass "the rate-limit wait is never shorter than the ordinary one" || fail "the rate-limit wait is never shorter than the ordinary one" "$(tr '\n' ' ' < "$SLEEP_LOG")"
+[ "$(tr '\n' ' ' < "$SLEEP_LOG")" = "90 180 180 180 " ] && pass "the rate-limit wait is never shorter than the ordinary one" || fail "the rate-limit wait is never shorter than the ordinary one" "$(tr '\n' ' ' < "$SLEEP_LOG")"
+
+# 20. A rate limit that outlasts two retries (#3225: Maven Central's 429s for a dependency the cache did not yet hold,
+#     2026-11-27): retried up to 4 times, 60 s, 120 s, 180 s, 180 s, then the command's own status.
+plan "1\n$RATE_LIMITED" "1\n$RATE_LIMITED" "1\n$RATE_LIMITED" "0\nresolved"
+rc=$(run); expect "a 429 that outlasts two retries passes on the fourth attempt" 0 4 "$rc"
+plan "9\n$RATE_LIMITED"
+rc=$(run); expect "a persistent 429 stops after 5 attempts with the command's status" 9 5 "$rc"
+[ "$(tr '\n' ' ' < "$SLEEP_LOG")" = "60 120 180 180 " ] && pass "a persistent 429 waits 60, 120, 180, 180 s" || fail "a persistent 429 waits 60, 120, 180, 180 s" "$(tr '\n' ' ' < "$SLEEP_LOG")"
+# A blip after a rate limit keeps the blip's own limit: a third attempt that fails on a reset is not retried again.
+plan "1\n$RATE_LIMITED" "1\n$RATE_LIMITED" "1\n$TRANSIENT_LINE"
+rc=$(run); expect "a blip on the third attempt stops at RETRY_MAX" 1 3 "$rc"
+plan "1\n$RATE_LIMITED"
+rc=$(RATE_LIMIT_RETRY_MAX=99 run); expect "RATE_LIMIT_RETRY_MAX is capped at 5 retries" 1 6 "$rc"
+plan "1\n$RATE_LIMITED"
+rc=$(RETRY_MAX=3 RATE_LIMIT_RETRY_MAX=1 run); expect "RATE_LIMIT_RETRY_MAX is never below RETRY_MAX" 1 4 "$rc"
+plan "0\nshould not run"
+rc=$(RATE_LIMIT_RETRY_MAX=many run); expect "a non-numeric RATE_LIMIT_RETRY_MAX is refused" 2 0 "$rc"
 
 if [ "$FAILED" -ne 0 ]; then
   echo

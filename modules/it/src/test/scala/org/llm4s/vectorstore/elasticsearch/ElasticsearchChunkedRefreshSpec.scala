@@ -1,7 +1,7 @@
 package org.llm4s.vectorstore.elasticsearch
 
 import org.llm4s.it.Tier
-import org.llm4s.it.tags.Docker
+import org.llm4s.it.tags.{ Docker, SearchEngines }
 import org.llm4s.security.Secret
 import org.llm4s.vectorstore.VectorRecord
 import org.scalatest.flatspec.AnyFlatSpec
@@ -24,6 +24,7 @@ import java.net.http.{ HttpClient, HttpRequest, HttpResponse }
  * }}}
  */
 @Docker
+@SearchEngines
 class ElasticsearchChunkedRefreshSpec extends AnyFlatSpec with Matchers {
 
   private val testUrl = sys.env.get("ELASTICSEARCH_TEST_URL").filter(_.nonEmpty)

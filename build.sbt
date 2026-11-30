@@ -2821,11 +2821,17 @@ lazy val it = (project in file("modules/it"))
     Test / unmanagedSources +=
       (knowledgegraph / baseDirectory).value / "src" / "test" / "scala" / "org" / "llm4s" / "knowledgegraph" /
         "storage" / "GraphStoreContract.scala",
-    itTierCheck := ItTiers.check(
-      (Test / definedTests).value.map(_.name),
-      (Test / fullClasspath).value.map(_.data),
-      streams.value.log
-    ),
+    itTierCheck := {
+      ItTiers.check(
+        (Test / definedTests).value.map(_.name),
+        (Test / fullClasspath).value.map(_.data),
+        streams.value.log
+      )
+      ItTiers.checkSearchTag((Test / sources).value, streams.value.log)
+    },
+    // One forked JVM per service group, run side by side when LLM4S_TEST_FORKS allows (Integration Tests sets it):
+    // the @Docker suites took 5.6 min one after another (#3209). See project/ItGroups.scala.
+    Test / testGrouping := ItGroups.grouping.value,
     // Any tier run proves its own membership first, so a mistagged suite fails where it is
     // noticed rather than by quietly running nothing.
     Test / test := (Test / test).dependsOn(itTierCheck).value,

@@ -1,7 +1,7 @@
 package org.llm4s.vectorstore.elasticsearch
 
 import org.llm4s.it.Tier
-import org.llm4s.it.tags.Docker
+import org.llm4s.it.tags.{ Docker, SearchEngines }
 import org.llm4s.security.Secret
 import org.llm4s.vectorstore.VectorStore
 import org.llm4s.vectorstore.testkit.VectorStoreContract
@@ -20,6 +20,7 @@ import scala.util.Try
  * }}}
  */
 @Docker
+@SearchEngines
 class ElasticsearchVectorStoreContractSpec extends AnyFunSuite with VectorStoreContract {
 
   protected def newStore(): VectorStore = {

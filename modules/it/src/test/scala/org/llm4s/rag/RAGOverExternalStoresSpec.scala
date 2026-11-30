@@ -1,7 +1,7 @@
 package org.llm4s.rag
 
 import org.llm4s.it.Tier
-import org.llm4s.it.tags.Docker
+import org.llm4s.it.tags.{ Docker, SearchEngines }
 import org.llm4s.llmconnect.EmbeddingClient
 import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse }
 import org.llm4s.llmconnect.provider.EmbeddingProvider
@@ -82,6 +82,7 @@ class RAGOverQdrantSpec extends RAGOverStoreBehaviour {
 }
 
 @Docker
+@SearchEngines
 class RAGOverElasticsearchSpec extends RAGOverStoreBehaviour {
   protected def openStore(): VectorStore = {
     val url = sys.env.get("ELASTICSEARCH_TEST_URL").filter(_.nonEmpty)
@@ -98,6 +99,7 @@ class RAGOverElasticsearchSpec extends RAGOverStoreBehaviour {
 }
 
 @Docker
+@SearchEngines
 class RAGOverOpenSearchSpec extends RAGOverStoreBehaviour {
   protected def openStore(): VectorStore = {
     val url = sys.env.get("OPENSEARCH_TEST_URL").filter(_.nonEmpty)
