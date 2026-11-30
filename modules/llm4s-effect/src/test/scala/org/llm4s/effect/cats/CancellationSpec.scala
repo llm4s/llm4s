@@ -135,7 +135,8 @@ class CancellationSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     val (capture, thread) = threadCapture()
     val agent =
       AgentIO[IO](agentOf(scripted)(_.withTools(ToolRegistry.of(Seq(blocking)).toOption.get).withMiddleware(capture)))
-    val fiber = agent.run("go").start.unsafeRunSync()
+    // a named thread, left for recover: a one-shot run forgets a cancelled turn's (#3415)
+    val fiber = agent.stream(org.llm4s.agent.graph.ThreadId("cancelled"), "go").compile.drain.start.unsafeRunSync()
     toolStarted.await(DeadlineSeconds, TimeUnit.SECONDS) shouldBe true
     fiber.cancel.timeout(5.seconds).attempt.unsafeRunSync().isRight shouldBe true
     withClue("tool thread was never interrupted: ")(sawInterrupt.get() shouldBe true)

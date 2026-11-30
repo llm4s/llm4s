@@ -147,7 +147,9 @@ It does not expose a named `ThreadId` on `run` (each `run` starts a new thread, 
 
 Cancelling the fiber cancels the run and returns once its turn has ended, so the thread can be
 recovered at once with `recover` - or closed without running anything again with
-`abandon(threadId, reason)`, which wraps `Agent.abandon` and returns `F[Unit]`.
+`abandon(threadId, reason)`, which wraps `Agent.abandon` and returns `F[Unit]`. A one-shot `run(query)`'s thread
+has an id no result carries, so a `run` that fails or is cancelled forgets its thread once the turn has ended, as
+`Agent.run` does; to keep a turn for `recover`, name its thread with `stream(threadId, query)`.
 
 Errors arrive as `LLMException` in the effect's error channel: a provider, tool or middleware failure
 is a `GraphError` (a provider error is `GraphError.NodeFailed(cause)`; an exception thrown by user

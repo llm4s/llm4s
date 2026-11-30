@@ -210,7 +210,8 @@ object AgentZFidelitySpec extends ZIOSpecDefault {
         val (capture, thread) = Fixtures.threadCapture()
         val agent             = z(client)(_.withTools(tools).withMiddleware(capture))
         for {
-          err       <- agent.run("go").flip
+          // a named thread, left for recover: a one-shot run forgets a failed turn's (#3415)
+          err       <- agent.stream(org.llm4s.agent.graph.ThreadId("failed"), "go").runDrain.flip
           recovered <- agent.recover(thread.get().get)
         } yield assertTrue(Fixtures.causeOf(err) == SimpleError("provider down")) &&
           assertTrue(recovered.status == AgentStatus.Completed("recovered"))
@@ -232,7 +233,7 @@ object AgentZFidelitySpec extends ZIOSpecDefault {
         val (capture, thread) = Fixtures.threadCapture()
         val agent             = z(client)(_.withTools(tools).withMiddleware(capture))
         for {
-          _ <- agent.run("go").flip
+          _ <- agent.stream(org.llm4s.agent.graph.ThreadId("abandoned"), "go").runDrain.flip
           threadId = thread.get().get
           _         <- agent.abandon(threadId, "abandoned: the provider is down")
           closedAt  <- zio.ZIO.succeed(calls.get)

@@ -142,7 +142,8 @@ object CancellationSpec extends ZIOSpecDefault {
         val agent =
           AgentZ(agentOf(scripted)(_.withTools(ToolRegistry.of(Seq(blocking)).toOption.get).withMiddleware(capture)))
         for {
-          fiber     <- agent.run("go").fork
+          // a named thread, left for recover: a one-shot run forgets an interrupted turn's (#3415)
+          fiber     <- agent.stream(org.llm4s.agent.graph.ThreadId("interrupted"), "go").runDrain.fork
           started   <- ZIO.attemptBlocking(toolStarted.await(DeadlineSeconds, TimeUnit.SECONDS)).orDie
           promptly  <- interruptPromptly(fiber)
           _         <- ZIO.succeed(block.set(false))

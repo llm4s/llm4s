@@ -1,6 +1,6 @@
 package org.llm4s.effect.cats
 
-import cats.effect.kernel.{ Async, Resource }
+import cats.effect.kernel.{ Async, Outcome, Resource }
 import cats.syntax.flatMap.*
 import cats.syntax.functor.*
 import fs2.Stream
@@ -15,7 +15,9 @@ import org.llm4s.types.Result
  * [[LLMException]] in the error channel. `run` and `continueConversation` start the turn on a
  * blocking thread and then await it, so cancelling the fiber cancels the turn itself
  * ([[org.llm4s.agent.AgentRun.cancel AgentRun.cancel]]) and returns once it has ended: its model call and tool calls are interrupted, and the thread is left for
- * `recover`. `recover` and `resume` do the same through `Agent.startRecover` and `Agent.startResume`.
+ * `recover`. `recover` and `resume` do the same through `Agent.startRecover` and `Agent.startResume`. The one-shot
+ * `run`'s thread has an id no caller holds, so a `run` that fails or is cancelled forgets its thread once the turn has
+ * ended, as [[org.llm4s.agent.Agent.run Agent.run]] does (#3415); to recover a turn, name its thread with `stream`.
  *
  * `stream`, `streamResume` and `streamRecover` run a turn as an fs2 stream of its events
  * ([[AgentStreamItem.Event]]), then its result ([[AgentStreamItem.Done]]); interrupting the stream
@@ -126,8 +128,14 @@ object AgentIO {
 
   final private class Impl[F[_]](agent: Agent)(using F: Async[F]) extends AgentIO[F] {
 
-    def run(query: String, config: RunConfig): F[AgentResult] =
-      awaiting(agent.start(ThreadId(java.util.UUID.randomUUID().toString), query, config))
+    def run(query: String, config: RunConfig): F[AgentResult] = {
+      val threadId = ThreadId(java.util.UUID.randomUUID().toString)
+      // its id is lost with a failure, so a failed or cancelled turn's thread is forgotten once it has ended (#3415)
+      F.guaranteeCase(awaiting(agent.start(threadId, query, config))) {
+        case Outcome.Succeeded(_) => F.unit
+        case _                    => F.blocking(agent.forgetUnnamed(threadId, config))
+      }
+    }
 
     def continueConversation(previous: AgentResult, query: String, config: RunConfig): F[AgentResult] =
       awaiting(agent.start(previous.threadId, query, config))
