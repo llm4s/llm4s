@@ -42,8 +42,12 @@ dependencies {
     // classpath.
     api("org.llm4s:llm4s-java-api_3:$llm4sVersion")
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+    // `compileOnly`, as llm4s-reactor has it `provided` (#2742): RagKt wraps a JRag, so an application that uses it
+    // declares llm4s-java-rag already, and one that does not gets no llm4s-rag on its classpath. Not in the POM.
+    compileOnly("org.llm4s:llm4s-java-rag_3:$llm4sVersion")
 
     testImplementation(kotlin("test"))
+    testImplementation("org.llm4s:llm4s-java-rag_3:$llm4sVersion")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     // The tests build OpenAI, OpenAI-compatible, Anthropic, Gemini and Ollama configs and clients. llm4s-java-api brings no
     // provider module (#1496), and neither does this artifact: an application declares the ones it calls.

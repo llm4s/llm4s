@@ -1,7 +1,7 @@
 ---
 layout: page
 title: Kotlin
-description: "Call an LLM from Kotlin with llm4s-kotlin-api: suspend functions, Flow streaming, agents with tools, the Kotlin DSL, cancellation and LLMException."
+description: "Call an LLM from Kotlin with llm4s-kotlin-api: suspend functions, Flow streaming, agents with tools, RAG answers, the Kotlin DSL, cancellation and LLMException."
 search_title: "Call LLMs from Kotlin with LLM4S: coroutines, Flow, agents"
 parent: Java and Kotlin
 nav_order: 412
@@ -30,6 +30,9 @@ instead of Scala types.
 
 - `LLMClientKt`: `suspend fun complete(query)` and `fun streamComplete(prompt): Flow<String>`.
 - `AgentKt`: `suspend fun run`, `continueConversation`, `resume` and `recover`, and `fun stream(threadId, query): Flow<AgentStreamItem>`.
+
+A third, `RagKt`, wraps a `llm4s-java-rag` pipeline: `JRag.asKotlin()` gives `suspend fun ask` and
+`fun askStream(question): Flow<RagAnswerEvent>` (see [Answer questions over your documents](#answer-questions-over-your-documents)).
 
 Blocking calls run on `Dispatchers.IO`, and failures are thrown as `LLMException`, so you never import a Scala type to
 call a model. Beside the wrappers there is a DSL for clients, completion options and tools (`ClientDsl.kt`,
@@ -283,6 +286,51 @@ a thread that is not suspended throws `LLMException`. `recover(threadId)` contin
 cancelled, and `abandon(threadId)` closes one without continuing it. For what approvals, questions and breakpoints
 mean, see [Human review](agents/human-review).
 
+## Answer questions over your documents
+
+`RagKt` wraps a [`JRag`](java-rag) pipeline for coroutines: `ask` is a suspend function and `askStream` a cold
+`Flow<RagAnswerEvent>`. Build and fill the pipeline with `JRag.builder()` as the Java guide shows - its `llm` also takes
+the `LLMClientKt` you already have - then call `asKotlin()` on it. RAG is not part of `llm4s-kotlin-api`'s own
+dependencies, so add `org.llm4s:llm4s-java-rag_3` at the same version (see
+[Add the dependency](java-rag#add-the-dependency)).
+
+```kotlin
+import java.nio.file.Path
+import org.llm4s.javaapi.rag.JRag
+import org.llm4s.kotlin.Llm4s
+import org.llm4s.kotlin.RagAnswerEvent
+import org.llm4s.kotlin.asKotlin
+import org.llm4s.kotlin.llm
+
+// the embedding client comes from the Java facade: org.llm4s.javaapi.Llm4s.createDefaultEmbeddingClient()
+val pipeline = JRag.builder()
+    .embeddings(org.llm4s.javaapi.Llm4s.createDefaultEmbeddingClient().get())
+    .llm(Llm4s.createDefaultClient())
+    .build()
+    .get()
+pipeline.ingest(Path.of("docs")).get()
+val rag = pipeline.asKotlin()
+
+val answer = rag.ask("How long do refunds take?")
+println(answer.answer())
+answer.sources().forEach { println("  from ${it.documentId()}") }
+
+rag.askStream("How long do refunds take?").collect { event ->
+    when (event) {
+        is RagAnswerEvent.Sources -> println("${event.sources.size} sources")
+        is RagAnswerEvent.Chunk -> print(event.text)
+        is RagAnswerEvent.Complete -> println()
+    }
+}
+```
+
+`askStream` emits `Sources` once, before the model is asked, then a `Chunk` for each piece of the answer, then
+`Complete` with the whole answer, the same three events as Java's listener. Both calls also take a `topK` or a
+`JRagQueryOptions`, and a `history` of `JMessage`s for a turn of a chat. A failed search or model call throws
+`LLMException` (a search that fails emits no `Sources`), and cancelling the coroutine or the collection cancels the
+call (see [Cancellation and threading](#cancellation-and-threading)). Ingesting, searching and the rest stay on the
+`JRag`; `close()` on either closes it.
+
 ## Cancellation and threading
 
 Cancelling the coroutine cancels the call. `complete` runs the blocking call under `runInterruptible`, so cancelling its
@@ -301,6 +349,10 @@ turn when its caller is cancelled, waiting up to 5 seconds for the turn to end, 
 thread for `recover`, except a turn of `run(query)`, whose random thread id nothing could carry: `run` forgets it. A
 thread you named for `stream` is removed with `forget(threadId)`, which throws `LLMException` while its turn still
 runs.
+
+`RagKt` works the same way. Cancelling the caller of `ask` interrupts the search and the model call. Ending the
+collection of `askStream` (cancelled, a `take(n)`, a timeout) cancels the call and waits up to 5 seconds for it to end. A
+collector slower than the answer holds the call up rather than losing pieces of it.
 
 A tool handler is a `suspend` function, but the agent runs a tool on a thread of its own, which waits for the handler in
 a coroutine of its own (`runBlocking`), not in the caller's. When the coroutine that runs the turn is cancelled, the
