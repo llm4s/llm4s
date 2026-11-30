@@ -1,6 +1,6 @@
 {
   "generatedBy": "sbt generateCiGraph (project/CiGraph.scala)",
-  "global": "f4a9e59320c88bbf",
+  "global": "cefe4bfa64b08223",
   "projects": {
     "agent": {"base":"modules/agent","deps":[["anthropic","test"],["core","compile->compile;test->test"],["openai","test"],["providerTestkit","test"]],"borrowed":[],"fp":{"compile":"cd60ed5591a260ef","test":"9f1b24c9f0531308"}},
     "agentCheckpointPostgres": {"base":"modules/agent-checkpoint-postgres","deps":[["agent","compile->compile"]],"borrowed":[],"fp":{"compile":"16b650ea427f20d9","test":"c0e15d5accf59522"}},

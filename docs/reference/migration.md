@@ -148,7 +148,23 @@ and, in the Beta `llm4s-image`, [image generation reports what the provider made
 and, in the same module, [the vision clients: an adapter over `LLMClient`, failed replies, sniffed media types and kept alpha](#vision-clients-an-adapter-over-llmclient-failed-replies-sniffed-media-types-and-kept-alpha-3147-3148-3149-3155);
 and, in `llm4s-agent`, [a tool's image on a text-only provider and the oldest media evicted first](#agent-media-a-tools-image-on-a-text-only-provider-the-oldest-media-evicted-first-3141-3142);
 and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `maxSearchBytes`](#one-grep-reads-at-most-maxsearchbytes-3371);
-and, in `llm4s-core` and the Beta `llm4s-observability-otel`, [traces scrub every credential llm4s holds, and only those](#traces-scrub-every-credential-llm4s-holds-and-only-those-1965).
+and, in `llm4s-core` and the Beta `llm4s-observability-otel`, [traces scrub every credential llm4s holds, and only those](#traces-scrub-every-credential-llm4s-holds-and-only-those-1965);
+and, in core, [redaction is layered: JSON is read as JSON, free text by a stated contract](#redaction-is-layered-json-is-read-as-json-free-text-by-a-stated-contract-1965).
+
+## Redaction is layered: JSON is read as JSON, free text by a stated contract (#1965)
+
+No signature changes; what error messages, the exchange log and the clients' debug logs show does
+([security reference](security#what-llm4s-redacts)).
+
+| Before | After |
+|---|---|
+| A JSON body was redacted by text heuristics: a prose `assertion` was kept, a value's exact boundaries were guessed, and a nested container's bare words were kept | The value under every sensitive key is masked at any depth, a string or number as `"[REDACTED]"`, a container leaf by leaf (empty strings, booleans and `null` kept); the JSON stays valid and keeps its layout, and a string leaf that is changed is rewritten as ujson writes it (`\/` becomes `/`) |
+| Free text was redacted by about fifty shape-specific readings that tried to mask exactly the value and keep JSON valid | One coarse rule: a sensitive key's value is masked to the end of its segment (newline, end of the string literal, or `&`, `;`, `,` outside quotes), at every escape level; it may over-mask, for example `password=a b c` to the end of the line |
+| Query parameters were masked by substring of their name (`?monkey=`, `?max_tokens=`) | Only sensitive key names and the named credential parameters (`key`, `sig`, `signature`, `X-Amz-Signature`, `code`, ...) |
+| A body over 128 KiB showed nothing when a probe of its prefix changed | Its 64 KiB prefix is redacted and shown; nothing is withheld unless no cut point exists |
+| Error messages ended `[truncated, N chars omitted]` where `redactForLogging` was used (OpenAI-compatible, Gemini, MCP, search tools, exchange log) | They end `... (truncated, original length: N)`, as `safeBody` writes |
+
+A test that pins a redacted error message or exchange-log line exactly may need its expectation updated.
 
 ## An `openai` section on api.openai.com uses the Responses API (#2900)
 

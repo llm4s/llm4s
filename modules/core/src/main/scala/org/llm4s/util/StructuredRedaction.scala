@@ -13,8 +13,8 @@ import scala.util.Try
  *    since they hold no credential and say whether one was set;
  *  - an array or an object keeps its shape (its keys and its length) and has every leaf masked the same way.
  *
- * Every other string leaf is free text, and goes through the text layer (`Redaction`'s free-text redaction, which
- * itself reads a leaf that holds JSON as JSON). Keys are kept as written. The output is valid JSON of the same shape.
+ * Every other string leaf, and every key, is free text, and goes through the text layer (`Redaction.redactScrubbed`:
+ * B2, or B1 again where the leaf holds JSON). The output is valid JSON of the same shape.
  *
  * Layer A (`KnownSecrets`) is not applied here: the `Redaction` facade applies it before either layer.
  */
@@ -27,10 +27,62 @@ private[llm4s] object StructuredRedaction {
    * `json` with the value under every sensitive key masked and every other string leaf redacted as text. A new value
    * is built: `json`, which a client may still send, is never changed.
    */
-  def redact(json: ujson.Value, placeholder: String = Redaction.RedactionPlaceholder): ujson.Value =
-    walk(json, masked = false, depth = 0, placeholder)
+  def redact(json: ujson.Value, placeholder: String = Redaction.RedactionPlaceholder): ujson.Value = {
+    val masked = Vector.newBuilder[String]
+    collect(json, masked = false, depth = 0, masked)
+    val text =
+      echoes(masked.result(), placeholder).fold((s: String) => Redaction.redactScrubbed(s, placeholder))(echo =>
+        // the echo runs last, after every key rule and detector, so it can never hide a key they need
+        s => echo(Redaction.redactScrubbed(s, placeholder))
+      )
+    walk(json, masked = false, depth = 0, placeholder, text)
+  }
 
-  private def walk(value: ujson.Value, masked: Boolean, depth: Int, placeholder: String): ujson.Value =
+  /** The string values under sensitive keys of `value`, which [[echoes]] masks wherever else they appear. */
+  private def collect(
+    value: ujson.Value,
+    masked: Boolean,
+    depth: Int,
+    out: scala.collection.mutable.Growable[String]
+  ): Unit =
+    if (depth <= MaxDepth)
+      value match {
+        case ujson.Obj(fields) =>
+          fields.foreach((key, v) => collect(v, masked || Redaction.isCredentialName(key), depth + 1, out))
+        case ujson.Arr(items)       => items.foreach(collect(_, masked, depth + 1, out))
+        case ujson.Str(s) if masked => out += s
+        case _                      => ()
+      }
+
+  /** The shortest masked value that is also masked where it is echoed: shorter ones would mask common words. */
+  private val MinEchoLength: Int = 8
+
+  /**
+   * A function that masks every occurrence of each of `values` (of [[MinEchoLength]] or more characters), as written or
+   * JSON-escaped, in one linear scan; `None` when there are none. A document that masks a credential under its key
+   * often repeats it in a message (`"token X for ...", "access_token": "X"`): B1 masks the repeat too.
+   */
+  private def echoes(values: Seq[String], placeholder: String): Option[String => String] = {
+    val forms = values.iterator
+      .map(_.trim)
+      .filter(_.length >= MinEchoLength)
+      .flatMap(v => Iterator(v, ExactMatcher.jsonEscaped(v)))
+      .toSeq
+      .distinct
+    if (forms.isEmpty) None
+    else {
+      val matcher = ExactMatcher(forms)
+      Some(s => matcher.replaceAll(s, placeholder))
+    }
+  }
+
+  private def walk(
+    value: ujson.Value,
+    masked: Boolean,
+    depth: Int,
+    placeholder: String,
+    text: String => String
+  ): ujson.Value =
     if (depth > MaxDepth) ujson.Str(placeholder)
     else
       value match {
@@ -38,13 +90,13 @@ private[llm4s] object StructuredRedaction {
           val out = ujson.Obj()
           fields.foreach { (key, v) =>
             // a key is text too: the detectors (and B2) run over it, as they ran over it in the rendered text
-            val shown = uniqueKey(out, Redaction.redactScrubbed(key, placeholder))
-            out(shown) = walk(v, masked || Redaction.isCredentialName(key), depth + 1, placeholder)
+            val shown = uniqueKey(out, text(key))
+            out(shown) = walk(v, masked || Redaction.isCredentialName(key), depth + 1, placeholder, text)
           }
           out
-        case ujson.Arr(items) => ujson.Arr.from(items.map(walk(_, masked, depth + 1, placeholder)))
+        case ujson.Arr(items) => ujson.Arr.from(items.map(walk(_, masked, depth + 1, placeholder, text)))
         case ujson.Str(s) =>
-          if (!masked) ujson.Str(Redaction.redactScrubbed(s, placeholder))
+          if (!masked) ujson.Str(text(s))
           else if (s.isEmpty) value
           else ujson.Str(placeholder)
         case ujson.Num(_) if masked => ujson.Str(placeholder)
@@ -55,9 +107,12 @@ private[llm4s] object StructuredRedaction {
    * `key`, or, where `out` already holds it (two keys masked to the same text), `key` with `#2`, `#3`, ... appended,
    * so that no entry is lost and the object stays valid JSON.
    */
-  private[util] def uniqueKey(out: ujson.Obj, key: String): String =
-    if (!out.value.contains(key)) key
-    else Iterator.from(2).map(n => s"$key#$n").find(k => !out.value.contains(k)).getOrElse(key)
+  private[util] def uniqueKey(out: ujson.Obj, key: String): String = uniqueIn(out.value.keySet, key)
+
+  /** `key`, or `key#2`, `key#3`, ..., the first that `taken` does not hold. */
+  private def uniqueIn(taken: scala.collection.Set[String], key: String): String =
+    if (!taken.contains(key)) key
+    else Iterator.from(2).map(n => s"$key#$n").find(k => !taken.contains(k)).getOrElse(key)
 
   /**
    * `headers` with the value of every credential-named header (`Authorization`, `Proxy-Authorization`, `Cookie`,
@@ -93,9 +148,9 @@ private[llm4s] object StructuredRedaction {
    * and every string left alone keep their exact spelling: a masked value becomes `"[REDACTED]"`, and a string leaf
    * that `leaf` changes is written back as a JSON string. The output is valid JSON of the same shape.
    *
-   * `leaf` is applied to the decoded text of every other string value (not to keys). The facade passes `identity` for
-   * now and runs its free-text passes over the whole patched text, as before B1; PR 4 of #1965 replaces that with the
-   * text layer applied here, leaf by leaf.
+   * `leaf` is applied to the decoded text of every other string value and of every key: the facade passes its own
+   * text redaction, so a leaf is redacted by B2, or by B1 again where it holds JSON. A key that `leaf` changes is
+   * written back too.
    */
   def redactJsonText(
     text: String,
@@ -103,7 +158,13 @@ private[llm4s] object StructuredRedaction {
     leaf: String => String = identity
   ): Option[String] =
     if (!isJsonContainer(text)) None
-    else Some(patch(text, placeholder, leaf))
+    else {
+      val masked = Vector.newBuilder[String]
+      patch(text, placeholder, identity, Some(masked))
+      // the echo runs last, after every key rule and detector, so it can never hide a key they need
+      val shown = echoes(masked.result(), placeholder).fold(leaf)(echo => s => echo(leaf(s)))
+      Some(patch(text, placeholder, shown, None))
+    }
 
   /** Whether `text` parses as a JSON object or array no deeper than `MaxDepth`. One scan, then one parse that builds nothing. */
   private def isJsonContainer(text: String): Boolean = {
@@ -120,10 +181,17 @@ private[llm4s] object StructuredRedaction {
   final private class Frame(val isObject: Boolean, val masked: Boolean) {
     var expectKey: Boolean = isObject
     var key: String        = ""
+    // the keys written so far, so that two keys that redact alike are told apart as `uniqueKey` does
+    val written: scala.collection.mutable.Set[String] = scala.collection.mutable.Set.empty
   }
 
   /** Patches valid JSON (checked by `isJsonContainer`) in one forward scan, with an explicit stack of open containers. */
-  private def patch(text: String, placeholder: String, leaf: String => String): String = {
+  private def patch(
+    text: String,
+    placeholder: String,
+    leaf: String => String,
+    collected: Option[scala.collection.mutable.Growable[String]]
+  ): String = {
     val out    = new java.lang.StringBuilder(text.length)
     val masked = "\"" + placeholder.flatMap(escapeChar) + "\""
     val stack  = scala.collection.mutable.Stack.empty[Frame]
@@ -155,8 +223,11 @@ private[llm4s] object StructuredRedaction {
           stack.headOption match {
             case Some(f) if f.isObject && f.expectKey =>
               f.key = decode(literal)
-              out.append(literal)
+              val shown = uniqueIn(f.written, leaf(f.key))
+              f.written += shown
+              if (shown == f.key) out.append(literal) else out.append(ujson.write(ujson.Str(shown)))
             case _ if valueMasked =>
+              collected.foreach(_ += decode(literal))
               if (literal.length == 2) out.append(literal) else out.append(masked)
             case _ =>
               val decoded  = decode(literal)

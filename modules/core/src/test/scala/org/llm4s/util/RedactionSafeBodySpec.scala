@@ -1,5 +1,6 @@
 package org.llm4s.util
 
+import org.llm4s.security.{ KnownSecrets, Secret }
 import org.llm4s.testutil.{ LinearTime, PerformanceTest }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -193,13 +194,6 @@ class RedactionSafeBodySpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "show nothing of a prefix that holds more quotes, at distinct depths, than it probes (#1680)" in {
-    val head = (0 to 9).map(run => s"a=${quoted(run, "'")}x${quoted(run, "'")} ").mkString
-    val b    = head + logLines(300000)
-    Redaction.safeBodyCut(b, 2048) shouldBe None
-    Redaction.safeBody(b, 2048) shouldBe Redaction.safeBodyOmitted(b)
-  }
-
   it should "show nothing of a body whose prefix cannot show enough, or that has no place to cut (#1680)" in {
     // One credential value runs over the whole prefix: it collapses to the placeholder.
     val b = s"""{"password": "${"x" * (600 * 1024)}"}"""
@@ -267,7 +261,7 @@ class RedactionSafeBodySpec extends AnyFlatSpec with Matchers {
       val max = Seq(1, 300, 2048)(rnd.nextInt(3))
       val out = Redaction.safeBody(b, max)
       Redaction.safeBodyCut(b, max) match {
-        case Some(cut) => out shouldBe Redaction.redact(b.substring(0, cut)).take(max) + suffix(b, cut)
+        case Some(cut) => out shouldBe TextRedaction.redactCut(b.substring(0, cut)).take(max) + suffix(b, cut)
         case None      => out shouldBe Redaction.safeBodyOmitted(b)
       }
       (out should not).include(secret)
@@ -282,6 +276,19 @@ class RedactionSafeBodySpec extends AnyFlatSpec with Matchers {
   it should "show what redacting the prefix shows, or nothing, over many bodies (#1680)" taggedAs PerformanceTest in {
     showsPrefixOrNothing(bodies = 40, seed = 16801)
   }
+
+  it should "remove a registered value the cut splits, reading only a window of the body (#3429)" in KnownSecrets
+    .isolated {
+      val secret = "RegisteredValue-" + "q" * 300
+      Secret(secret)
+      // the value starts a little before every place the cut could fall, so one of them straddles it
+      val line = "word " * 20 + secret + " "
+      val b    = line * (4 * 1024 * 1024 / line.length)
+      val out  = Redaction.safeBody(b, 2048)
+      (out should not).include("RegisteredValue")
+      (out should not).include("qqqqqqqq")
+      out should include(s"original length: ${b.length}")
+    }
 
   it should "redact a body of a megabyte without hanging (#1680)" in {
     // An ordinary hang guard on a body well over the 128 KiB a body is redacted whole up to; how the cost compares

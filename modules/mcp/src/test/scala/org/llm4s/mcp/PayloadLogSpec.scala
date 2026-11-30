@@ -25,15 +25,15 @@ class PayloadLogSpec extends AnyFlatSpec with Matchers with MockFactory {
   }
 
   it should "cut a long payload to MaxChars and say how much it omitted" in {
-    val preview = PayloadLog.preview("x" * PayloadLog.RedactWholeLimit)
+    val preview = PayloadLog.preview("x" * 128 * 1024)
     preview should startWith("x" * PayloadLog.MaxChars)
     preview.length should be < PayloadLog.MaxChars + 100
-    preview should include(s"${PayloadLog.RedactWholeLimit - PayloadLog.MaxChars} chars omitted")
+    preview should include(s"(truncated, original length: ${128 * 1024})")
   }
 
   // Redacting a payload whole costs about a second per megabyte, on the thread whose exchange is running against
-  // its deadline. Past RedactWholeLimit only a prefix is redacted, which the suffix says: no timing is asserted.
-  it should "preview a payload over RedactWholeLimit from a redacted prefix of it, not from the whole" in {
+  // its deadline. Past 128 KiB only a prefix is redacted, which the suffix says: no timing is asserted.
+  it should "preview a payload over 128 KiB from a redacted prefix of it, not from the whole" in {
     val line = """the quick \"brown\" fox's jumps, over (lazy) dogs\n"""
     val head =
       """{"jsonrpc":"2.0","id":"9","result":{"api_key":"hunter2-SENTINEL","content":[{"type":"text","text":""""
@@ -46,7 +46,7 @@ class PayloadLogSpec extends AnyFlatSpec with Matchers with MockFactory {
     (preview should not).include("SENTINEL")
   }
 
-  it should "show nothing of a payload over RedactWholeLimit that has no prefix it can redact safely" in {
+  it should "show nothing of a payload over 128 KiB that has no prefix it can redact safely" in {
     val preview = PayloadLog.preview("x" * (1024 * 1024))
     (preview should not).include("xxxx")
     preview should include(s"original length: ${1024 * 1024}")

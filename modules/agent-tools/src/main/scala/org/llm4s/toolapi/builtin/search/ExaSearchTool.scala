@@ -464,7 +464,7 @@ object ExaSearchTool {
         }
       } else {
         // Redact sensitive information and truncate for logging
-        val body = Redaction.redactForLogging(response.body)
+        val body = Redaction.safeBody(response.body, 1000)
         Left(s"Exa search returned status ${response.statusCode}: $body")
       }
     }

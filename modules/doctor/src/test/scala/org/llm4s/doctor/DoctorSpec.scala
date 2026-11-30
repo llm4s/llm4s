@@ -321,7 +321,7 @@ class DoctorSpec extends AnyWordSpec with Matchers with OptionValues {
         // KnownSecrets, so only the report's own scrub (***) can catch it when an error echoes it bare.
         val fragment = "opaqueFragmentValue0001"
         val echoing =
-          new Probe(live = Left(AuthenticationError(ProviderId("openai"), s"Rejected credential: $fragment")))
+          new Probe(live = Left(AuthenticationError(ProviderId("openai"), s"Rejected value: $fragment")))
         val report = run(
           openAi(s"""apiKey = "$SecretKey"""", s"""baseUrl = "https://gw.example.com/v1#$fragment""""),
           echoing,
@@ -329,7 +329,7 @@ class DoctorSpec extends AnyWordSpec with Matchers with OptionValues {
         )
         KnownSecrets.scrub(fragment, "[REDACTED]") shouldBe fragment
         val live = check(report, "Live call")
-        live.detail should include("Rejected credential: ***")
+        live.detail should include("Rejected value: ***")
         (report.renderText should not).include(fragment)
       }
 
@@ -561,7 +561,8 @@ class DoctorSpec extends AnyWordSpec with Matchers with OptionValues {
         Left(
           AuthenticationError(
             ProviderId("ollama"),
-            "gateway saw X-Gateway-Token=GWTOKEN-plain-value-77 and OTHERHDR-token-9876"
+            // no key names them, so the layered redaction leaves them to the report's own scrub
+            "gateway saw GWTOKEN-plain-value-77 and OTHERHDR-token-9876"
           )
         )
       )

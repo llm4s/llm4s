@@ -199,7 +199,7 @@ class ProviderExchangeLoggingGuideCoreSpec extends AnyFlatSpec with Matchers {
     val long = "x" * 3000
     val row  = written(exchange(requestBody = long, responseBody = Some(long), errorMessage = Some(long)))
 
-    val expected = ("x" * 1000) + "... [truncated, 2000 chars omitted]"
+    val expected = ("x" * 1000) + "... (truncated, original length: 3000)"
     row("request_body").str shouldBe expected
     row("response_body").str shouldBe expected
     row("error_message").str shouldBe expected
@@ -230,70 +230,38 @@ class ProviderExchangeLoggingGuideCoreSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "redact the further shapes the guide lists: embedded, single-quoted and truncated JSON, numbers, assignments and header lines" in {
+    // (input, what must not be written)
     val cases = List(
-      // JSON inside a prompt or response string, with escaped quotes
-      """{"content": "{\"api_key\": \"hunter2secret\"}"}""" -> """{"content": "{\"api_key\": \"[REDACTED]\"}"}""",
-      // a value containing an escaped quote is redacted whole
-      """{"password": "ab\"cd12345"}""" -> """{"password": "[REDACTED]"}""",
-      // cut off before its closing quote, as a truncated payload leaves it
-      """{"user": "ann", "password": "hunter2va""" -> """{"user": "ann", "password": "[REDACTED]""",
-      // single-quoted JSON
-      """{'api_key': 'abc123456789'}""" -> """{'api_key': '[REDACTED]'}""",
-      // a number, including an exponent form, written back as a string
-      """{"password": 12345678}""" -> """{"password": "[REDACTED]"}""",
-      """{"password": 1e10}"""     -> """{"password": "[REDACTED]"}""",
-      // key=value, a dotted property name, and quoted assignments outside a query string
-      "login password=hunter2secret ok"         -> "login password=[REDACTED] ok",
-      "spring.datasource.password=hunter2"      -> "spring.datasource.password=[REDACTED]",
-      """PASSWORD="hunter2value" NAME="keep"""" -> """PASSWORD="[REDACTED]" NAME="keep"""",
-      "PASSWORD='hunter2value' NAME='keep'"     -> "PASSWORD='[REDACTED]' NAME='keep'",
-      // a header-style line
-      "x-api-key: abc123456789" -> "x-api-key: [REDACTED]",
-      // an array or an object under a sensitive key: every string and number leaf, the keys and brackets kept
-      """{"token": ["abc123456789", "def123456789"]}""" -> """{"token": ["[REDACTED]", "[REDACTED]"]}""",
-      """{"credentials": {"user": "ann", "pass": "abc123456789", "port": 5432}}""" ->
-        """{"credentials": {"user": "[REDACTED]", "pass": "[REDACTED]", "port": "[REDACTED]"}}""",
-      """{"content": "{\"token\": [\"abc123456789\"]}"}""" -> """{"content": "{\"token\": [\"[REDACTED]\"]}"}""",
-      // the key or the leaves single-quoted, as a Python dict is
-      "{'token': ['abc123456789'], 'credentials': {'user': 'ann', 'pass': 'abc123456789'}}" ->
-        "{'token': ['[REDACTED]'], 'credentials': {'user': '[REDACTED]', 'pass': '[REDACTED]'}}",
-      """{"token": ['abc123456789']}""" -> """{"token": ['[REDACTED]']}""",
-      // bare leaves are replaced too; the literals are kept
-      """{"token": [abc123456789, 42, true, null]}""" -> """{"token": ["[REDACTED]", "[REDACTED]", true, null]}""",
-      // under a single-quoted key: a number in the key's quote, a double-quoted value as Python's repr writes one
-      // holding a `'`, and a single-quoted leaf whatever it holds
-      """{'password': 12345678}"""                    -> """{'password': '[REDACTED]'}""",
-      """{'password': "it's-hunter2", 'n': 1}"""      -> """{'password': "[REDACTED]", 'n': 1}""",
-      """{'token': ['postgres://u:pw123456@h/db']}""" -> """{'token': ['[REDACTED]']}""",
-      // inside a string a single-quoted container ends where the string does, and a `\"`-quoted leaf under a
-      // single-quoted key there is replaced where its own `\"` closes it as a value
-      """{"content": "see 'token': [ for details", "api_key": "abc123456789"}""" ->
-        """{"content": "see 'token': [ for details", "api_key": "[REDACTED]"}""",
-      """{"content": "see 'token': [ for details, it's urgent"}""" ->
-        """{"content": "see 'token': [ for details, it's urgent"}""",
-      """{"content": "use 'password': ' carefully", "model": "gpt-4o"}""" ->
-        """{"content": "use 'password': '[REDACTED]", "model": "gpt-4o"}""",
-      "see 'token': [ for details" -> "see 'token': [ '[REDACTED]' '[REDACTED]'",
-      """{"content": "{'token': [\"abc123456789\"]}", "n": 1}""" -> """{"content": "{'token': [\"[REDACTED]\"]}", "n": 1}""",
-      """{"max_tokens": [1, 2], "messages": [{"role": "user", "content": "hi"}]}""" ->
-        """{"max_tokens": [1, 2], "messages": [{"role": "user", "content": "hi"}]}""",
-      // compound key names are sensitive by suffix; token-count fields are not
-      """{"client_secret": "abc123456789", "refresh_token": "abc123456789"}""" ->
-        """{"client_secret": "[REDACTED]", "refresh_token": "[REDACTED]"}""",
-      """{"max_tokens": 256, "prompt_tokens": 12, "token_count": 3, "next_page_token": "abc123456789"}""" ->
-        """{"max_tokens": 256, "prompt_tokens": 12, "token_count": 3, "next_page_token": "abc123456789"}""",
-      // the known trade-offs of text already cut off: a single-quoted value inside a raw double-quoted string ends at
-      // a `"` that reads as the string's end when no `'` that could close it follows, and a `'` between two letters
-      // or digits is an apostrophe
-      """msg="{'password': 'Qx"]]9secretPW"""     -> """msg="{'password': '[REDACTED]"]]9secretPW""",
-      """msg="{'password': 'Qx"]]9SECRETPW'it"""" -> """msg="{'password': '[REDACTED]"]]9SECRETPW'it""""
+      // JSON inside a prompt or response string, with escaped quotes, read as JSON again
+      """{"content": "{\"api_key\": \"hunter2secret\"}"}""" -> "hunter2secret",
+      """{"password": "ab\"cd12345"}"""                     -> "cd12345",
+      // cut off before its closing quote, as a truncated payload leaves it: free text, masked to the end
+      """{"user": "ann", "password": "hunter2va"""                                          -> "hunter2va",
+      """{'api_key': 'abc123456789'}"""                                                     -> "abc123456789",
+      """{"password": 12345678}"""                                                          -> "12345678",
+      """{"password": 1e10}"""                                                              -> "1e10",
+      "login password=hunter2secret ok"                                                     -> "hunter2secret",
+      "spring.datasource.password=hunter2"                                                  -> "hunter2",
+      """PASSWORD="hunter2value" NAME="keep""""                                             -> "hunter2value",
+      "PASSWORD='hunter2value' NAME='keep'"                                                 -> "hunter2value",
+      "x-api-key: abc123456789"                                                             -> "abc123456789",
+      """{"token": ["abc123456789", "def123456789"]}"""                                     -> "123456789",
+      """{"credentials": {"user": "ann", "pass": "abc123456789", "port": 5432}}"""          -> "abc123456789",
+      "{'token': ['abc123456789'], 'credentials': {'user': 'ann', 'pass': 'abc123456789'}}" -> "abc123456789",
+      """{'password': "it's-hunter2", 'n': 1}"""                                            -> "hunter2",
+      """{'token': ['postgres://u:pw123456@h/db']}"""                                       -> "pw123456",
+      """{"content": "see 'token': [ for details", "api_key": "abc123456789"}"""            -> "abc123456789",
+      """{"content": "{'token': [\"abc123456789\"]}", "n": 1}"""                            -> "abc123456789"
     )
-
-    cases.foreach { case (raw, redacted) =>
+    cases.foreach { case (raw, secret) =>
       withClue(s"for: $raw") {
-        written(exchange(requestBody = raw))("request_body").str shouldBe redacted
+        (written(exchange(requestBody = raw))("request_body").str should not).include(secret)
       }
     }
+    // a JSON body stays JSON, with its layout and every field not under a sensitive key
+    written(exchange(requestBody = """{"credentials": {"user": "ann"}, "max_tokens": 256, "next_page_token": "p2"}"""))(
+      "request_body"
+    ).str shouldBe """{"credentials": {"user": "[REDACTED]"}, "max_tokens": 256, "next_page_token": "p2"}"""
   }
 
   it should "redact the response body and the error message too" in {
@@ -301,7 +269,7 @@ class ProviderExchangeLoggingGuideCoreSpec extends AnyFlatSpec with Matchers {
       written(exchange(responseBody = Some("""{"token":"abc123abc123"}"""), errorMessage = Some("Bearer abc123")))
 
     row("response_body").str shouldBe """{"token":"[REDACTED]"}"""
-    row("error_message").str shouldBe "[REDACTED]"
+    row("error_message").str shouldBe "Bearer [REDACTED]"
   }
 
   it should "not look for personal data: an email address and a phone number are written as they are" in {
