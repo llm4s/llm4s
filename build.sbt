@@ -3,15 +3,8 @@ import scoverage.ScoverageKeys._
 import Common._
 import Coverage.{ coverageDisabled, coverageFloor, coveragePolicy }
 
-// sbt-git arrives transitively via sbt-ci-release, and its buildSettings eagerly evaluate
-// `gitUncommittedChanges` through JGit. JGit cannot read a *linked git worktree* -- there
-// `.git` is a file pointing into the main repo, and JGit raises
-// "NoWorkTreeException: Bare Repository" -- so sbt fails to load in any worktree, which
-// blocks running agents or parallel builds in worktrees. sbt-git labels the underlying key
-// its "Git worktree workaround". Shelling out to the git CLI for read-only ops is correct
-// everywhere and costs nothing here: the build reads no `git.*` settings, and versioning
-// goes through sbt-dynver, which already uses the git CLI.
-useReadableConsoleGit
+// sbt 2: sbt-ci-release no longer brings sbt-git (and its JGit worktree problem), so sbt 1's
+// `useReadableConsoleGit` workaround is gone; sbt-dynver uses the git CLI.
 
 inThisBuild(
   List(
@@ -242,11 +235,13 @@ lazy val commonSettings = Seq(
   // `sbt docs/doc` still build the Scaladoc. `javadocJarCheck` fails CI when a published module's javadoc jar is
   // missing or is not the pointer. See project/JavadocPointer.scala.
   Compile / packageDoc / publishArtifact := true,
-  Compile / packageDoc / mappings := JavadocPointer.mappings(
+  Compile / packageDoc / mappings := {
+    val conv = fileConverter.value
+    JavadocPointer.mappings(
     target.value / "javadoc-pointer",
     if (crossPaths.value) s"${moduleName.value}_${scalaBinaryVersion.value}" else moduleName.value,
-    version.value
-  ),
+    version.value).map { case (f, n) => (conv.toVirtualFile(f.toPath): xsbti.HashedVirtualFileRef) -> n }
+  },
   // Disable test Scaladoc generation during publish (not needed, saves memory in CI)
   Test / packageDoc / publishArtifact := false,
   Test / doc / sources                := Seq.empty,
@@ -310,19 +305,19 @@ Global / concurrentRestrictions := TestConcurrency.restrictions
 // ---- published artifact check ----
 // A module can ship without a stability tier or an install line, because nothing connects what the
 // build publishes to the docs that name it. See project/PublishedArtifacts.scala.
-lazy val publishedArtifactsCheck = taskKey[Unit](
+@transient lazy val publishedArtifactsCheck = taskKey[Unit](
   "Fail the build if a published llm4s-* artifact is not named in v1-scope.md and installation.md, or has no POM description of its own"
 )
 // The `docs` project's `docs/doc` is the site's one Scaladoc tree, from the sources it borrows (see `docs` below). A
 // published module missing from that list vanishes from the site silently; this fails instead. CI's ScalaDoc job used to
 // catch it by running `doc` on every module besides `docs/doc`.
-lazy val docsSourcesCheck = taskKey[Unit](
+@transient lazy val docsSourcesCheck = taskKey[Unit](
   "Fail the build if a published module's sources are not in the docs project's aggregate Scaladoc"
 )
 // What a release must put on Maven Central, one `artifact <id>`, `gradle <id>`, `bom <id>` or `stub <id>` per line,
 // for scripts/verify-release.sh. Run it with `sbt -error listPublishedArtifacts`. `gradle` lines are the artifacts
 // release.yml publishes from a Gradle build (llm4s-kotlin-api), see PublishedArtifacts.Gradle.
-lazy val listPublishedArtifacts = taskKey[Unit](
+@transient lazy val listPublishedArtifacts = taskKey[Unit](
   "Print the Maven coordinates a release must publish: artifact lines, then Gradle-built artifacts, the BOM and relocation stub lines"
 )
 // The BOM (`org.llm4s:llm4s-bom`) lists every published artifact. It is generated from the same project list
@@ -331,19 +326,19 @@ lazy val listPublishedArtifacts = taskKey[Unit](
 // (#2290): the first from the provider descriptors discovery finds (org.llm4s.samples.docs.CapabilityMatrix), the
 // second from `Versions`, `Common` and the CI workflow (project/CompatibilityMatrix.scala). CI runs it and fails when the
 // committed files differ.
-lazy val generateCompatibilityMatrix = taskKey[Unit](
+@transient lazy val generateCompatibilityMatrix = taskKey[Unit](
   "Write docs/_data/capabilities.yml (from the discovered provider descriptors) and docs/_data/tested-versions.yml (from the build)"
 )
 // Every published module's -javadoc.jar is the pointer to https://llm4s.org/scaladoc/. See project/JavadocPointer.scala.
-lazy val javadocJarCheck = taskKey[Unit](
+@transient lazy val javadocJarCheck = taskKey[Unit](
   "Fail the build if a published module ships no -javadoc.jar, or one that is not the small pointer to the site's Scaladoc"
 )
-lazy val bomCheck = taskKey[Unit](
+@transient lazy val bomCheck = taskKey[Unit](
   "Fail the build if the generated llm4s-bom does not list exactly the artifacts the build publishes"
 )
 // Every published POM carries what Maven Central requires (name, description, URL, licence, developer, SCM) and the
 // `<scm>` URL Scaladex associates artifacts with (#1455). It reads the generated POMs. See project/PomMetadata.scala.
-lazy val pomMetadataCheck = taskKey[Unit](
+@transient lazy val pomMetadataCheck = taskKey[Unit](
   "Fail the build if a published POM lacks a description, https URL, licence, developer or the llm4s/llm4s GitHub scm"
 )
 // The same check on POM files given by path, for example a released POM downloaded from Maven Central:
@@ -355,7 +350,7 @@ lazy val pomMetadataCheckFiles = inputKey[Unit]("Run pomMetadataCheck's rules on
 // relocation stubs and any POM-only artifact have none), collected into `target/sboms` of the root
 // project. The release workflow attaches them to the GitHub release and CI builds them on every pull
 // request, so generation cannot silently break. See docs/reference/sbom.md.
-lazy val publishedSboms = taskKey[Seq[File]](
+@transient lazy val publishedSboms = taskKey[Seq[File]](
   "Write a CycloneDX SBOM for every published llm4s-* module into target/sboms and return the files"
 )
 
@@ -365,20 +360,20 @@ lazy val publishedSboms = taskKey[Seq[File]](
 // release workflow attaches them next to the SBOMs. `licenseCheck` fails when one of those licences is denied or
 // unknown, naming the module and the path that pulled it in. See project/LicencePolicy.scala and
 // docs/reference/licences.md.
-lazy val licenceRows = taskKey[Seq[(String, String, Seq[LicencePolicy.Row])]](
+@transient lazy val licenceRows = taskKey[Seq[(String, String, Seq[LicencePolicy.Row])]](
   "The licence report rows of every published llm4s-* module: (name, version, rows)"
 )
-lazy val licenseReport = taskKey[Seq[File]](
+@transient lazy val licenseReport = taskKey[Seq[File]](
   "Write a licence report (CSV) for every published llm4s-* module into target/licences and return the files"
 )
-lazy val licenseCheck = taskKey[Unit](
+@transient lazy val licenseCheck = taskKey[Unit](
   "Fail the build if a published module's runtime dependency has a denied or unknown licence"
 )
 
 // ---- coverage policy check ----
 // Fails the build when a module has neither a coverage floor nor an explicit opt-out.
 // The absence of a decision must be an error, not a silent default.
-lazy val coveragePolicyCheck = taskKey[Unit](
+@transient lazy val coveragePolicyCheck = taskKey[Unit](
   "Fail the build if any module has not explicitly declared a coverage floor or opt-out"
 )
 
@@ -390,7 +385,7 @@ lazy val coveragePolicyCheck = taskKey[Unit](
 // `update` resolves all of a project's configurations at once (Compile, Test, Jmh, scala-tool, scala-doc-tool), so
 // `Test / update` is the same report. The compiler bridge and MiMa's previous artifacts are resolved separately, on
 // first use, so they are named here too.
-lazy val resolveAll = taskKey[Unit](
+@transient lazy val resolveAll = taskKey[Unit](
   "Resolve every dependency, compiler bridge and MiMa baseline of every project, for the CI dependency cache"
 )
 
@@ -399,14 +394,14 @@ lazy val resolveAll = taskKey[Unit](
 // observability-backend or foreign vendor-SDK dependency, directly or transitively: freezing it
 // would freeze that stack too. See project/FrozenDependencies.scala. The modules are the ones that
 // call `mimaFrozen`.
-lazy val frozenDependencyCheck = taskKey[Unit](
+@transient lazy val frozenDependencyCheck = taskKey[Unit](
   "Fail the build if a frozen module resolves a dependency the modularisation moved out of it"
 )
 
 // ---- integration tier check ----
 // Same principle one level down: an integration suite that declares no tier is run by no
 // command and no CI job, and says nothing about it. See project/ItTiers.scala.
-lazy val itTierCheck = taskKey[Unit](
+@transient lazy val itTierCheck = taskKey[Unit](
   "Fail the build if any suite in modules/it has not declared exactly one test tier"
 )
 
@@ -415,7 +410,7 @@ lazy val itTierCheck = taskKey[Unit](
 // `org.llm4s.annotation`), not only in docs/reference/v1-scope.md where it drifts. See
 // project/StabilityTiers.scala. The modules are the ones that call `mimaFrozen`; `llm4s-agent` joined
 // them in #2778.
-lazy val stabilityTierCheck = taskKey[Unit](
+@transient lazy val stabilityTierCheck = taskKey[Unit](
   "Fail the build if a top-level public type of a frozen module is not marked @Stable or @Experimental, or a " +
     "@Stable signature names an @Experimental or deny-listed third-party type, or a @Stable case class has a " +
     "public constructor or copy"
@@ -730,7 +725,10 @@ lazy val llm4s = (project in file("."))
     pomMetadataCheck := Def.taskDyn {
       val projects = Def.task((thisProjectRef.value, (publish / skip).value)).all(ScopeFilter(inAnyProject)).value
       val refs     = projects.collect { case (ref, false) => ref }
-      Def.task(PomMetadata.check(makePom.all(ScopeFilter(inProjects(refs: _*))).value, streams.value.log))
+      Def.task {
+        val conv = fileConverter.value
+        PomMetadata.check(makePom.all(ScopeFilter(inProjects(refs*))).value.map(p => conv.toPath(p).toFile), streams.value.log)
+      }
     }.value,
     pomMetadataCheckFiles / aggregate := false,
     pomMetadataCheckFiles := {
@@ -773,7 +771,8 @@ lazy val llm4s = (project in file("."))
           )
           .all(ScopeFilter(inProjects(refs: _*)))
           .value
-        JavadocPointer.check(jars, streams.value.log)
+        val conv = fileConverter.value
+        JavadocPointer.check(jars.map { case (a, p, j) => (a, p, conv.toPath(j).toFile) }, streams.value.log)
       }
     }.value,
     bomCheck / aggregate := false,
@@ -784,7 +783,7 @@ lazy val llm4s = (project in file("."))
         )
         .all(ScopeFilter(inAnyProject))
         .value
-      val pom = (bom / makePom).value
+      val pom = fileConverter.value.toPath((bom / makePom).value).toFile
       PublishedArtifacts.checkBom(
         projects,
         (ThisBuild / scalaBinaryVersion).value,
@@ -832,7 +831,7 @@ lazy val llm4s = (project in file("."))
     resolveAll := {
       // The filter is written out each time: a val shared between `.all` calls breaks the task macro.
       val reports   = update.all(ScopeFilter(inAnyProject)).value
-      val bridges   = scalaCompilerBridgeBinaryJar.all(ScopeFilter(inAnyProject)).value
+      val bridges   = scalaCompilerBridgeBin.all(ScopeFilter(inAnyProject)).value
       val baselines = mimaPreviousClassfiles.all(ScopeFilter(inAnyProject)).value
       streams.value.log.info(
         s"Resolved ${reports.size} projects, ${bridges.flatten.distinct.size} compiler bridge(s) and " +
@@ -1997,7 +1996,7 @@ lazy val workspaceRunner = (project in file("modules/workspace/workspaceRunner")
     // here, by design: on Linux an unconfined command is refused, so the tests could not run.
     Test / resourceGenerators += Def.task {
       val log = streams.value.log
-      if (!sys.props.getOrElse("os.name", "").startsWith("Linux")) Nil
+      if (!sys.props.getOrElse("os.name", "").startsWith("Linux")) Seq.empty[File]
       else {
         val src = (Compile / sourceDirectory).value / "c" / "llm4s-confine.c"
         val out = target.value / "llm4s-confine"
@@ -2007,7 +2006,7 @@ lazy val workspaceRunner = (project in file("modules/workspace/workspaceRunner")
           if (scala.sys.process.Process(cmd).! != 0) sys.error(s"Could not compile ${src}: ${cmd.mkString(" ")}")
         }
         sys.props("llm4s.workspace.confine") = out.getAbsolutePath
-        Nil
+        Seq.empty[File]
       }
     }.taskValue,
     // Not measured: Docker entry point, excluded via ThisBuild / coverageExcludedPackages
@@ -2122,7 +2121,7 @@ lazy val examplesHttp = (project in file("modules/examples-http"))
     coverageFloor(95)
   )
 
-lazy val docSnippetsReport = taskKey[Unit](
+@transient lazy val docSnippetsReport = taskKey[Unit](
   "List every Scala block of the documentation pages that are compile-checked, with its hash and whether it is skipped"
 )
 
@@ -2822,9 +2821,10 @@ lazy val it = (project in file("modules/it"))
       (knowledgegraph / baseDirectory).value / "src" / "test" / "scala" / "org" / "llm4s" / "knowledgegraph" /
         "storage" / "GraphStoreContract.scala",
     itTierCheck := {
+      val conv = fileConverter.value
       ItTiers.check(
         (Test / definedTests).value.map(_.name),
-        (Test / fullClasspath).value.map(_.data),
+        (Test / fullClasspath).value.map(a => conv.toPath(a.data).toFile),
         streams.value.log
       )
       ItTiers.checkSearchTag((Test / sources).value, streams.value.log)
@@ -2834,7 +2834,7 @@ lazy val it = (project in file("modules/it"))
     Test / testGrouping := ItGroups.grouping.value,
     // Any tier run proves its own membership first, so a mistagged suite fails where it is
     // noticed rather than by quietly running nothing.
-    Test / test := (Test / test).dependsOn(itTierCheck).value,
+    Test / test := (Test / test).dependsOn(itTierCheck).evaluated,
     libraryDependencies ++= Seq(
       Deps.scalatest    % Test,
       Deps.fs2Kafka     % Test,
@@ -3271,7 +3271,7 @@ lazy val benchmarks = (project in file("modules/benchmarks"))
 // see them. One project per library, so each library's cold start and footprint are measured on its own classpath.
 // `sbt "benchmarksComparative/comparativeBenchmarks"` runs everything into target/comparative;
 // docs/reference/comparative-benchmarks.md has the method. Not measured for coverage: benchmark code, never tested.
-lazy val comparativeColdStart = taskKey[File](
+@transient lazy val comparativeColdStart = taskKey[File](
   "Time a fresh JVM's first chat call and count the jars, per compared library: target/comparative/coldstart.json"
 )
 lazy val comparativeColdStartRuns = settingKey[Int]("Fresh JVMs per library in comparativeColdStart")
@@ -3335,9 +3335,11 @@ lazy val benchmarksComparative = (project in file("modules/benchmarks-comparativ
     comparativeColdStartRuns := 10,
     comparativeColdStart := {
       val java       = javaHome.value.getOrElse(file(sys.props("java.home"))) / "bin" / "java"
-      val harnessJar = (benchmarksComparativeHarness / Compile / packageBin).value
-      def library(name: String, version: String, mainClass: String, cp: Classpath, own: File) = {
-        val jars = cp.map(_.data)
+      val conv       = fileConverter.value
+      val harnessJar = conv.toPath((benchmarksComparativeHarness / Compile / packageBin).value).toFile
+      def library(name: String, version: String, mainClass: String, cp: Classpath, ownRef: xsbti.HashedVirtualFileRef) = {
+        val own  = conv.toPath(ownRef).toFile
+        val jars = cp.map(a => conv.toPath(a.data).toFile)
         // The footprint is the library and what it pulls in: not the harness, not the adapter's own few classes.
         ComparativeColdStart.Library(name, version, mainClass, jars, jars.filterNot(j => j == harnessJar || j == own))
       }
@@ -3420,8 +3422,8 @@ lazy val gradleDemo = (project in file("modules/gradle-demo"))
 // artifacts, with the expected output under `fix/v10`.
 // Neither input nor output is formatted
 // (.scalafmt.conf excludes them), because the rules' output is compared byte for byte.
-lazy val scalafixScala213 = "2.13.14"
-lazy val scalafixVersion  = "0.12.1"
+lazy val scalafixScala213 = "2.13.18"
+lazy val rulesScalafixVersion  = "0.12.1" // the core the rules compile against; sbt-scalafix 0.14 adds the testkit itself
 lazy val scalafixOldLlm4s = "0.4.1"
 lazy val scalafix05Llm4s  = "0.5.1"
 lazy val scalafix06Llm4s  = "0.6.0"
@@ -3451,24 +3453,26 @@ lazy val scalafixRules = (project in file("modules/scalafix-rules/rules"))
     scalaVersion         := scalafixScala213,
     crossScalaVersions   := Seq(scalafixScala213),
     mimaFailOnNoPrevious := false,
-    // The build's SemanticDB plugin (4.15) has no Scala 2.13.14 artifact, and the only Scalafix rules the build runs
+    // The only Scalafix rules the build runs
     // on these sources are syntactic, so neither 2.13 project emits SemanticDB.
     semanticdbEnabled := false,
     scalacOptions ++= Seq("-deprecation", "-feature", "-unchecked", "-Xlint", "-Werror", "-release", javaRelease),
     // `Provided`: Scalafix loads a rule in a class loader whose parent is its own, so the `scalafix-core` (and the
     // scalameta and protobuf-java behind it) that runs is the one of the user's Scalafix, never one this POM names.
     // Declaring it would only make every user download a second, unused copy at the version this build compiles with.
-    libraryDependencies += "ch.epfl.scala" %% "scalafix-core" % scalafixVersion % Provided,
+    libraryDependencies += "ch.epfl.scala" %% "scalafix-core" % rulesScalafixVersion % Provided,
     // No Scaladoc of its own: the rules are documented in docs/reference/scalafix.md, and Scala 2.13 sources cannot
     // join the `docs` project's Scala 3 Scaladoc (`docsSourcesCheck` leaves this module out). Like every published
     // module its -javadoc.jar is the pointer (project/JavadocPointer.scala), which Maven Central requires.
     Compile / doc / sources                := Seq.empty,
     Compile / packageDoc / publishArtifact := true,
-    Compile / packageDoc / mappings := JavadocPointer.mappings(
+    Compile / packageDoc / mappings := {
+      val conv = fileConverter.value
+      JavadocPointer.mappings(
       target.value / "javadoc-pointer",
       s"${moduleName.value}_${scalaBinaryVersion.value}",
-      version.value
-    ),
+      version.value).map { case (f, n) => (conv.toVirtualFile(f.toPath): xsbti.HashedVirtualFileRef) -> n }
+    },
     Test / packageDoc / publishArtifact := false,
     // The rule code is measured by the golden files of `scalafixTests`, which run in another project; scoverage
     // cannot attribute those measurements here, so the module declares no floor of its own.
@@ -3553,16 +3557,20 @@ lazy val scalafixTests = (project in file("modules/scalafix-rules/tests"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      ("ch.epfl.scala" % "scalafix-testkit" % scalafixVersion % Test).cross(CrossVersion.full),
       Deps.scalatest   % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := (scalafixInput / Compile / fullClasspath).value,
+    scalafixTestkitInputClasspath          := {
+      // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
+      val conv = fileConverter.value
+      (scalafixInput / Compile / fullClasspath).value :+
+        Attributed.blank(conv.toVirtualFile((scalafixInput / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef)
+    },
     scalafixTestkitInputScalacOptions      := (scalafixInput / Compile / scalacOptions).value,
     scalafixTestkitInputScalaVersion       := (scalafixInput / Compile / scalaVersion).value,
     // The output must compile against this checkout: that is what proves a rewrite lands on the new API.
-    Test / test     := (Test / test).dependsOn(scalafixOutput / Compile / compile).value,
+    Test / test     := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
     Test / testOnly := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
@@ -3575,15 +3583,19 @@ lazy val scalafixTests05 = (project in file("modules/scalafix-rules/tests-0.5"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      ("ch.epfl.scala" % "scalafix-testkit" % scalafixVersion % Test).cross(CrossVersion.full),
       Deps.scalatest   % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput05 / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := (scalafixInput05 / Compile / fullClasspath).value,
+    scalafixTestkitInputClasspath          := {
+      // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
+      val conv = fileConverter.value
+      (scalafixInput05 / Compile / fullClasspath).value :+
+        Attributed.blank(conv.toVirtualFile((scalafixInput05 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef)
+    },
     scalafixTestkitInputScalacOptions      := (scalafixInput05 / Compile / scalacOptions).value,
     scalafixTestkitInputScalaVersion       := (scalafixInput05 / Compile / scalaVersion).value,
-    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).value,
+    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
     Test / testOnly                        := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
@@ -3596,15 +3608,19 @@ lazy val scalafixTests06 = (project in file("modules/scalafix-rules/tests-0.6"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      ("ch.epfl.scala" % "scalafix-testkit" % scalafixVersion % Test).cross(CrossVersion.full),
       Deps.scalatest   % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput06 / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := (scalafixInput06 / Compile / fullClasspath).value,
+    scalafixTestkitInputClasspath          := {
+      // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
+      val conv = fileConverter.value
+      (scalafixInput06 / Compile / fullClasspath).value :+
+        Attributed.blank(conv.toVirtualFile((scalafixInput06 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef)
+    },
     scalafixTestkitInputScalacOptions      := (scalafixInput06 / Compile / scalacOptions).value,
     scalafixTestkitInputScalaVersion       := (scalafixInput06 / Compile / scalaVersion).value,
-    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).value,
+    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
     Test / testOnly                        := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
@@ -3617,15 +3633,19 @@ lazy val scalafixTests07 = (project in file("modules/scalafix-rules/tests-0.7"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      ("ch.epfl.scala" % "scalafix-testkit" % scalafixVersion % Test).cross(CrossVersion.full),
       Deps.scalatest   % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput07 / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := (scalafixInput07 / Compile / fullClasspath).value,
+    scalafixTestkitInputClasspath          := {
+      // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
+      val conv = fileConverter.value
+      (scalafixInput07 / Compile / fullClasspath).value :+
+        Attributed.blank(conv.toVirtualFile((scalafixInput07 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef)
+    },
     scalafixTestkitInputScalacOptions      := (scalafixInput07 / Compile / scalacOptions).value,
     scalafixTestkitInputScalaVersion       := (scalafixInput07 / Compile / scalaVersion).value,
-    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).value,
+    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
     Test / testOnly                        := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
@@ -3638,15 +3658,19 @@ lazy val scalafixTests10 = (project in file("modules/scalafix-rules/tests-1.0"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      ("ch.epfl.scala" % "scalafix-testkit" % scalafixVersion % Test).cross(CrossVersion.full),
       Deps.scalatest   % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput10 / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := (scalafixInput10 / Compile / fullClasspath).value,
+    scalafixTestkitInputClasspath          := {
+      // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
+      val conv = fileConverter.value
+      (scalafixInput10 / Compile / fullClasspath).value :+
+        Attributed.blank(conv.toVirtualFile((scalafixInput10 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef)
+    },
     scalafixTestkitInputScalacOptions      := (scalafixInput10 / Compile / scalacOptions).value,
     scalafixTestkitInputScalaVersion       := (scalafixInput10 / Compile / scalaVersion).value,
-    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).value,
+    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
     Test / testOnly                        := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
@@ -3673,14 +3697,17 @@ lazy val bom = (project in file("modules/bom"))
     // Named here, not in Bom.settings: scripts/check-tier-drift.sh reads project names from this file.
     name                 := "llm4s-bom",
     mimaFailOnNoPrevious := false,
-    makePom := {
-      val pom      = makePom.value
+    // Uncached: the POM is edited in place after the plugin writes it, which sbt 2's cache of makePom would not see.
+    makePom := Def.uncached {
+      val conv     = fileConverter.value
+      val pom      = conv.toPath(makePom.value).toFile
       val projects = Def.task((name.value, (publish / skip).value)).all(ScopeFilter(inAnyProject)).value
-      Bom.writeManagedDependencies(
+      val written = Bom.writeManagedDependencies(
         pom,
         PublishedArtifacts.managed(projects, (ThisBuild / scalaBinaryVersion).value),
         version.value
       )
+      conv.toVirtualFile(written.toPath)
     }
   )
 

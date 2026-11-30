@@ -71,7 +71,7 @@ object StabilityTiers {
   private val TopLevelAlias = "^(?:(?:private|protected)(?:\\[\\w+\\])?\\s+)?(?:opaque\\s+)?type\\s+[A-Za-z_]".r
 
   private def sources(dir: File): Seq[File] =
-    if (!dir.exists) Nil else (dir ** "*.scala").get.sortBy(_.getPath)
+    if (!dir.exists) Nil else (dir ** "*.scala").get().sortBy(_.getPath)
 
   private def read(file: File): Vector[String] =
     Using.resource(Source.fromFile(file, "UTF-8"))(_.getLines().toVector)

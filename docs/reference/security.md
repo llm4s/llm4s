@@ -268,7 +268,7 @@ give the workspace credentials or network access that an escaped process could e
 - Scala Steward (`.github/workflows/scala-steward.yml`, configured by `.scala-steward.conf`) opens weekly pull requests for outdated sbt dependencies, sbt plugins, sbt itself and the Scala version. Neither tool raises security alerts for sbt dependencies; they keep versions current, which is what keeps published fixes flowing in.
 - The `secret-scan.yml` workflow prevents committed secrets from reaching the repository.
 
-**Recommended practice:** Review the Scala Steward pull requests promptly, run `sbt dependencyUpdates` (from `sbt-dependency-updates`) to see what is behind, and check the National Vulnerability Database (NIST) for the libraries llm4s depends on.
+**Recommended practice:** Review the Scala Steward pull requests promptly (they show what is behind), and check the National Vulnerability Database (NIST) for the libraries llm4s depends on.
 
 ### 8. Supply chain of the build (OpenSSF Scorecard)
 

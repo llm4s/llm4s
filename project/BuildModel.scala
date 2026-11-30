@@ -58,8 +58,10 @@ object BuildModel {
       strs(Seq(axisName(scope.config)(_.name), axisName(scope.task)(_.label), key.label))
 
     val byProject = structure.data.scopes.toSeq.groupBy(_.project)
+    // sbt 2: Settings lists every ScopedKey; sbt 1's `keys(scope)` is this map.
+    val keysOf: Map[Scope, Seq[AttributeKey[?]]] = structure.data.keys.toSeq.groupMap(_.scope)(_.key)
     def rows(scopes: Seq[Scope]): Seq[String] =
-      scopes.flatMap(s => structure.data.keys(s).toSeq.map(k => keyRow(s, k))).distinct.sorted
+      scopes.flatMap(s => keysOf.getOrElse(s, Nil).map(k => keyRow(s, k))).distinct.sorted
 
     // The identifier sbt's slash syntax uses for each configuration name, from every project's declarations.
     val allConfigIds: Map[String, String] = (Map("it" -> "IntegrationTest") ++ structure.allProjectRefs.flatMap { ref =>
@@ -88,11 +90,11 @@ object BuildModel {
         .map(n => (allConfigIds.getOrElse(n, n.capitalize), n, Seq.empty[String]))
       val configs = (declared ++ undeclared).sortBy(_._2)
       val noAggregate = scopes
-        .filter(s => s.task.isSelect && structure.data.keys(s).exists(_.label == aggregate.key.label))
+        .filter(s => s.task.isSelect && keysOf.getOrElse(s, Nil).exists(_.label == aggregate.key.label))
         .flatMap(s =>
           axisName(s.task)(_.label) match {
             case "" => None
-            case k  => if (structure.data.get(s, aggregate.key).contains(false)) Some(k) else None
+            case k  => if (structure.data.get(Def.ScopedKey(s, aggregate.key)).contains(false)) Some(k) else None
           }
         )
         .distinct

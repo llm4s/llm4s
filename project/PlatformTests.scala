@@ -167,7 +167,7 @@ object PlatformTests {
         .dependsOn(
           (checks ++ (wholeModules
             .filter(selected)
-            .map(m => (LocalProject(m) / Test / test): Def.Initialize[Task[Unit]]) ++
+            .map(m => (LocalProject(m) / Test / testFull).map(_ => ()): Def.Initialize[Task[Unit]]) ++
             chosen.map { case (m, names) =>
               // `it` is also restricted to its Local tier, so a suite retagged to Docker/Cloud drops out, not runs.
               val tier = if (m == "it") s" -n $itLocalTag" else ""
@@ -185,7 +185,8 @@ object PlatformTests {
   private def itTierCheck: Def.Initialize[Task[Unit]] = Def.task {
     val names   = suites.filter(_._1 == "it").flatMap(_._2)
     val defined = (LocalProject("it") / Test / definedTestNames).value
-    val urls    = (LocalProject("it") / Test / fullClasspath).value.map(_.data.toURI.toURL).toArray
+    val conv    = fileConverter.value
+    val urls    = (LocalProject("it") / Test / fullClasspath).value.map(a => conv.toPath(a.data).toUri.toURL).toArray
     val loader  = new java.net.URLClassLoader(urls, null)
     val listed  = defined.filter(d => names.exists(n => GlobFilter(n).accept(d)))
     try {
@@ -210,7 +211,6 @@ object PlatformTests {
         }
       }
       .join
-      .apply(_.join)
     Def.task {
       val missing = unmatched.value.flatten
       if (missing.nonEmpty)
