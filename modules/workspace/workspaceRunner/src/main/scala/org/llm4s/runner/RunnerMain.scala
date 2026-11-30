@@ -198,7 +198,8 @@ object RunnerMain extends cask.MainRoutes {
    */
   @cask.websocket("/ws")
   def websocketHandler(request: cask.Request): cask.WebsocketResult =
-    RunnerAccess.guard(token, request)(cask.WsHandler { channel =>
+    // each inbound message bounded by what a write of the largest file allowed can take (#3413)
+    RunnerAccess.guard(token, request)(BoundedWebSocket(maxInboundMessage) { channel =>
       logger.info(s"WebSocket connection opened")
       connections.put(channel, new AtomicLong(System.currentTimeMillis()))
 
@@ -209,6 +210,10 @@ object RunnerMain extends cask.MainRoutes {
         case cask.Ws.Close(code, reason) =>
           logger.info(s"WebSocket connection closed: code=$code, reason=$reason")
           disconnect(channel, "disconnect")
+
+        case cask.Ws.ChannelClosed() =>
+          // closed without a Close frame (a message over the bound, a dropped socket): the same cleanup
+          disconnect(channel, "channel closed")
 
         case cask.Ws.Error(ex) =>
           // an error may end the socket with no Close after it: the same cleanup, so nothing of this client runs on
@@ -226,6 +231,7 @@ object RunnerMain extends cask.MainRoutes {
     // the connection first: from here on nothing of this client counts as connected
     connections.remove(channel): Unit
     clientEarlyCancels.remove(channel): Unit
+    pendingRequests.forget(channel)
     logger.info(s"Killing the processes of a closed connection ($why)")
     workspaceInterface.processes.killOwner(channel)
   }
@@ -280,111 +286,141 @@ object RunnerMain extends cask.MainRoutes {
         sendError(channel, s"Unexpected message type: ${message.getClass.getSimpleName}", "INVALID_MESSAGE_TYPE")
     }
 
+  /**
+   * The largest inbound WebSocket message: a `writeFile` of the largest file this sandbox allows, JSON-escaped, and its
+   * fields (#3413).
+   */
+  private lazy val maxInboundMessage: Long = BoundedWebSocket.maxTextBytes(
+    math.min(
+      sandboxConfig.getOrElse(WorkspaceSandboxConfig.Permissive).limits.maxFileSize,
+      WorkspaceSandboxConfig.MaxFileSize
+    )
+  )
+
+  /** Each connection's pending requests, bounded so a flood of them is not a thread apiece (#3413). */
+  private val pendingRequests = new PendingRequests(PendingRequests.PerConnection, PendingRequests.Total)
+
   private def handleCommand(channel: cask.WsChannelActor, command: WorkspaceAgentCommand): Unit =
-    Future {
-      logger.debug(s"Processing command: ${command.getClass.getSimpleName} with ID: ${command.commandId}")
-      command match {
-        case cmd: ExecuteCommandCommand =>
-          handleExecuteCommand(channel, cmd)
-        case cmd: ExploreFilesCommand =>
-          val result = scala.util
-            .Try(
-              workspaceInterface
-                .exploreFiles(cmd.path, cmd.recursive, cmd.excludePatterns, cmd.maxDepth, cmd.returnMetadata)
-                .copy(commandId = cmd.commandId)
-            )
-            .toEither
-            .left
-            .map(toErrorResponse(cmd.commandId))
-          result.fold(
-            err => sendMessage(channel, ResponseMessage(err)),
-            ok => sendMessage(channel, ResponseMessage(ok))
+    if (!pendingRequests.tryAcquire(channel))
+      sendMessage(
+        channel,
+        ResponseMessage(
+          WorkspaceAgentErrorResponse(
+            command.commandId,
+            s"Too many requests pending on this connection (at most ${PendingRequests.PerConnection}, and " +
+              s"${PendingRequests.Total} in all); this one was not run. Wait for some to finish (#3413)",
+            "WORKSPACE_BUSY",
+            None
           )
-        case cmd: ReadFileCommand =>
-          val result = scala.util
-            .Try(
-              workspaceInterface
-                .readFile(cmd.path, cmd.startLine, cmd.endLine)
-                .copy(commandId = cmd.commandId)
-            )
-            .toEither
-            .left
-            .map(toErrorResponse(cmd.commandId))
-          result.fold(
-            err => sendMessage(channel, ResponseMessage(err)),
-            ok => sendMessage(channel, ResponseMessage(ok))
-          )
-        case cmd: WriteFileCommand =>
-          val result = scala.util
-            .Try(
-              workspaceInterface
-                .writeFile(cmd.path, cmd.content, cmd.mode, cmd.createDirectories, cmd.expectedHash)
-                .copy(commandId = cmd.commandId)
-            )
-            .toEither
-            .left
-            .map(toErrorResponse(cmd.commandId))
-          result.fold(
-            err => sendMessage(channel, ResponseMessage(err)),
-            ok => sendMessage(channel, ResponseMessage(ok))
-          )
-        case cmd: ModifyFileCommand =>
-          val result = scala.util
-            .Try(
-              workspaceInterface
-                .modifyFile(cmd.path, cmd.operations)
-                .copy(commandId = cmd.commandId)
-            )
-            .toEither
-            .left
-            .map(toErrorResponse(cmd.commandId))
-          result.fold(
-            err => sendMessage(channel, ResponseMessage(err)),
-            ok => sendMessage(channel, ResponseMessage(ok))
-          )
-        case cmd: SearchFilesCommand =>
-          val result = scala.util
-            .Try(
-              workspaceInterface
-                .searchFiles(cmd.paths, cmd.query, cmd.`type`, cmd.recursive, cmd.excludePatterns, cmd.contextLines)
-                .copy(commandId = cmd.commandId)
-            )
-            .toEither
-            .left
-            .map(toErrorResponse(cmd.commandId))
-          result.fold(
-            err => sendMessage(channel, ResponseMessage(err)),
-            ok => sendMessage(channel, ResponseMessage(ok))
-          )
-        case cmd: FileSnapshotCommand =>
-          val result = Try(
+        )
+      )
+    else
+      Future(runCommand(channel, command))(ec).onComplete(_ => pendingRequests.release(channel))(ec)
+
+  private def runCommand(channel: cask.WsChannelActor, command: WorkspaceAgentCommand): Unit = {
+    logger.debug(s"Processing command: ${command.getClass.getSimpleName} with ID: ${command.commandId}")
+    command match {
+      case cmd: ExecuteCommandCommand =>
+        handleExecuteCommand(channel, cmd)
+      case cmd: ExploreFilesCommand =>
+        val result = scala.util
+          .Try(
             workspaceInterface
-              .fileSnapshot(cmd.path, cmd.includeContent, cmd.followLinks)
+              .exploreFiles(cmd.path, cmd.recursive, cmd.excludePatterns, cmd.maxDepth, cmd.returnMetadata)
               .copy(commandId = cmd.commandId)
-          ).toEither.left
+          )
+          .toEither
+          .left
+          .map(toErrorResponse(cmd.commandId))
+        result.fold(
+          err => sendMessage(channel, ResponseMessage(err)),
+          ok => sendMessage(channel, ResponseMessage(ok))
+        )
+      case cmd: ReadFileCommand =>
+        val result = scala.util
+          .Try(
+            workspaceInterface
+              .readFile(cmd.path, cmd.startLine, cmd.endLine)
+              .copy(commandId = cmd.commandId)
+          )
+          .toEither
+          .left
+          .map(toErrorResponse(cmd.commandId))
+        result.fold(
+          err => sendMessage(channel, ResponseMessage(err)),
+          ok => sendMessage(channel, ResponseMessage(ok))
+        )
+      case cmd: WriteFileCommand =>
+        val result = scala.util
+          .Try(
+            workspaceInterface
+              .writeFile(cmd.path, cmd.content, cmd.mode, cmd.createDirectories, cmd.expectedHash)
+              .copy(commandId = cmd.commandId)
+          )
+          .toEither
+          .left
+          .map(toErrorResponse(cmd.commandId))
+        result.fold(
+          err => sendMessage(channel, ResponseMessage(err)),
+          ok => sendMessage(channel, ResponseMessage(ok))
+        )
+      case cmd: ModifyFileCommand =>
+        val result = scala.util
+          .Try(
+            workspaceInterface
+              .modifyFile(cmd.path, cmd.operations)
+              .copy(commandId = cmd.commandId)
+          )
+          .toEither
+          .left
+          .map(toErrorResponse(cmd.commandId))
+        result.fold(
+          err => sendMessage(channel, ResponseMessage(err)),
+          ok => sendMessage(channel, ResponseMessage(ok))
+        )
+      case cmd: SearchFilesCommand =>
+        val result = scala.util
+          .Try(
+            workspaceInterface
+              .searchFiles(cmd.paths, cmd.query, cmd.`type`, cmd.recursive, cmd.excludePatterns, cmd.contextLines)
+              .copy(commandId = cmd.commandId)
+          )
+          .toEither
+          .left
+          .map(toErrorResponse(cmd.commandId))
+        result.fold(
+          err => sendMessage(channel, ResponseMessage(err)),
+          ok => sendMessage(channel, ResponseMessage(ok))
+        )
+      case cmd: FileSnapshotCommand =>
+        val result = Try(
+          workspaceInterface
+            .fileSnapshot(cmd.path, cmd.includeContent, cmd.followLinks)
+            .copy(commandId = cmd.commandId)
+        ).toEither.left
+          .map(toErrorResponse(cmd.commandId))
+        result.fold(
+          err => sendMessage(channel, ResponseMessage(err)),
+          ok => sendMessage(channel, ResponseMessage(ok))
+        )
+      case cmd: DeleteFileCommand =>
+        val result =
+          Try(workspaceInterface.deleteFile(cmd.path, cmd.expectedHash).copy(commandId = cmd.commandId)).toEither.left
             .map(toErrorResponse(cmd.commandId))
-          result.fold(
-            err => sendMessage(channel, ResponseMessage(err)),
-            ok => sendMessage(channel, ResponseMessage(ok))
-          )
-        case cmd: DeleteFileCommand =>
-          val result =
-            Try(workspaceInterface.deleteFile(cmd.path, cmd.expectedHash).copy(commandId = cmd.commandId)).toEither.left
-              .map(toErrorResponse(cmd.commandId))
-          result.fold(
-            err => sendMessage(channel, ResponseMessage(err)),
-            ok => sendMessage(channel, ResponseMessage(ok))
-          )
-        case cmd: GetWorkspaceInfoCommand =>
-          val result = Try(workspaceInterface.getWorkspaceInfo().copy(commandId = cmd.commandId)).toEither.left.map(
-            toErrorResponse(cmd.commandId)
-          )
-          result.fold(
-            err => sendMessage(channel, ResponseMessage(err)),
-            ok => sendMessage(channel, ResponseMessage(ok))
-          )
-      }
-    }(ec)
+        result.fold(
+          err => sendMessage(channel, ResponseMessage(err)),
+          ok => sendMessage(channel, ResponseMessage(ok))
+        )
+      case cmd: GetWorkspaceInfoCommand =>
+        val result = Try(workspaceInterface.getWorkspaceInfo().copy(commandId = cmd.commandId)).toEither.left.map(
+          toErrorResponse(cmd.commandId)
+        )
+        result.fold(
+          err => sendMessage(channel, ResponseMessage(err)),
+          ok => sendMessage(channel, ResponseMessage(ok))
+        )
+    }
+  }
 
   private def toErrorResponse(commandId: String)(e: Throwable): WorkspaceAgentErrorResponse =
     e match {
