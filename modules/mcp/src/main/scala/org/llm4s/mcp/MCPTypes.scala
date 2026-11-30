@@ -368,7 +368,7 @@ object MCPToolAnnotations {
     }
 
   /**
-   * The annotations that state `hints` (#3406), every hint set, so a client reads back the same [[ToolHints]]
+   * The annotations that state `hints` (#3406), every hint set, so a client reads back the same `ToolHints`
    * whatever its defaults; `title` when given.
    */
   def fromToolHints(hints: ToolHints, title: Option[String] = None): MCPToolAnnotations =
