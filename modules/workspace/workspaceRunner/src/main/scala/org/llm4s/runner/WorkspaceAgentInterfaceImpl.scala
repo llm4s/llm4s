@@ -392,6 +392,8 @@ class WorkspaceAgentInterfaceImpl(
     }
 
     val skipExcluded = (p: Path) => isExcluded(rootPath.relativize(p).toString, patterns)
+    // the walk holds the file lock and the command gate: bounded in time as a search is (#3411)
+    val deadline = System.nanoTime() + matchTimeLimit.toNanos
     Try {
       // the first maxDirectoryEntries + 1 entries by path, kept as the entries stream past, so a truncated listing is
       // the first entries in order, not an arbitrary subset (#3061), and memory is bounded by the limit, not the tree
@@ -400,6 +402,12 @@ class WorkspaceAgentInterfaceImpl(
         p => rootPath.relativize(p).toString
       )
       eachEntry(resolvedPath, isRecursive, depth, skipExcluded) { p =>
+        if (System.nanoTime() - deadline > 0L)
+          throw new WorkspaceAgentException(
+            s"The listing of '$path' ran past its time limit ($matchTimeLimit); list a smaller tree or a lower maxDepth",
+            "TIMEOUT",
+            None
+          )
         if (
           withinPolicy(p) && // before anything follows a link it lists
           // the workspace's files and directories (and links to nothing, which a delete removes); a FIFO, socket or
@@ -1391,8 +1399,8 @@ class WorkspaceAgentInterfaceImpl(
       }
     }
 
-    // Collect all files to search
-    val filesToSearch = paths.flatMap { path =>
+    // Every path checked first, as before: one that does not exist refuses the whole search, having searched nothing
+    val roots = paths.map { path =>
       val resolvedPath = resolvePath(path)
 
       if (!Files.exists(resolvedPath)) {
@@ -1403,29 +1411,15 @@ class WorkspaceAgentInterfaceImpl(
         )
       }
 
-      if (Files.isDirectory(resolvedPath)) {
-        val found = ListBuffer.empty[Path]
-        eachEntry(resolvedPath, isRecursive, Int.MaxValue, p => isExcluded(rootPath.relativize(p).toString, patterns)) {
-          p =>
-            if (
-              withinPolicy(p) && // before anything follows a link it lists
-              Files.isRegularFile(p) &&
-              !isExcluded(rootPath.relativize(p).toString, patterns)
-            ) found += p
-        }
-        found.toList
-      } else {
-        // a path named outright is held to the same rule as a walked one: a FIFO or socket is refused, never opened
-        refuseSpecial(path, resolvedPath)
-        List(resolvedPath)
-      }
+      val isDir = Files.isDirectory(resolvedPath)
+      // a path named outright is held to the same rule as a walked one: a FIFO or socket is refused, never opened
+      if (!isDir) refuseSpecial(path, resolvedPath)
+      (resolvedPath.normalize(), isDir)
     }
 
-    // Search in files: each file once, however many of the paths cover it (#3060)
-    val distinctFiles = filesToSearch.distinct
-    val matches       = ListBuffer.empty[SearchMatch]
-    var totalMatches  = 0
-    var done          = false // used to break out once we've observed one match past the cap
+    val matches      = ListBuffer.empty[SearchMatch]
+    var totalMatches = 0
+    var done         = false // used to break out once we've observed one match past the cap
 
     // stop scanning as soon as we've counted one result beyond the configured
     // max; that allows us to report `isTruncated` correctly while avoiding a
@@ -1434,7 +1428,10 @@ class WorkspaceAgentInterfaceImpl(
     // the matches' text, in the bytes it takes in the response, is kept within the workspace's output limit
     var responseBytes = 0L
 
-    for (file <- distinctFiles if !done) {
+    // Each file once, however many of the paths cover it (#3060): a path named twice, or inside a directory another
+    // path walks, is not walked again (#3411). Files are searched as the walk finds them, never collected first, and
+    // the walk shares the request's deadline: it holds the file lock and the command gate as the matching does
+    def search(file: Path): Unit = {
       inTime()
       val relativePath = rootPath.relativize(file).toString
 
@@ -1494,6 +1491,25 @@ class WorkspaceAgentInterfaceImpl(
             }
           }
         }
+    }
+
+    WorkspaceAgentInterfaceImpl.uncoveredRoots(roots, isRecursive).foreach { case (root, isDir) =>
+      if (!done) {
+        if (!isDir) search(root)
+        else
+          WorkspaceAgentInterfaceImpl.stoppable {
+            eachEntry(root, isRecursive, Int.MaxValue, p => isExcluded(rootPath.relativize(p).toString, patterns)) {
+              p =>
+                inTime()
+                if (done) throw WorkspaceAgentInterfaceImpl.StopWalk
+                if (
+                  withinPolicy(p) && // before anything follows a link it lists
+                  Files.isRegularFile(p) &&
+                  !isExcluded(rootPath.relativize(p).toString, patterns)
+                ) search(p)
+            }
+          }
+      }
     }
 
     SearchFilesResponse(
@@ -2170,6 +2186,26 @@ private[runner] object WorkspaceAgentInterfaceImpl {
    * The first `n` items offered, in the order of `key`, kept in a heap of at most `n`: an item after them is dropped
    * at once, so memory is bounded by `n` however many are offered. Keys are distinct (a listing's paths).
    */
+  /** Ends a walk early, from inside its visitor: caught by [[stoppable]], never seen by a caller. */
+  object StopWalk extends RuntimeException("the walk was stopped") with scala.util.control.NoStackTrace
+
+  /** Runs `walk`, which may end early by throwing [[StopWalk]]; any other failure propagates. */
+  def stoppable(walk: => Unit): Unit =
+    Try(walk).failed.toOption.filterNot(_ eq StopWalk).foreach(e => throw e)
+
+  /**
+   * The roots of a search that no other root covers, in order (#3411): a path named again, or inside a directory
+   * another path walks (beneath it when the search is recursive, directly in it when not), is dropped, so no tree is
+   * walked twice. Each root is `(path, isDirectory)`, normalized.
+   */
+  def uncoveredRoots(roots: List[(Path, Boolean)], recursive: Boolean): List[(Path, Boolean)] = {
+    def covers(dir: (Path, Boolean), root: (Path, Boolean)): Boolean =
+      dir._2 && dir._1 != root._1 &&
+        (if (recursive) root._1.startsWith(dir._1) else !root._2 && root._1.getParent == dir._1)
+    val distinct = roots.distinctBy(_._1)
+    distinct.filterNot(r => distinct.exists(covers(_, r)))
+  }
+
   final class FirstInOrder[A](n: Int, key: A => String) {
     private val heap = new java.util.PriorityQueue[(String, A)](
       math.max(n, 1),
