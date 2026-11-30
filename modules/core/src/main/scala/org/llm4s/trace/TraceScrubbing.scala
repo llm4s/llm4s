@@ -2,11 +2,13 @@ package org.llm4s.trace
 
 import org.llm4s.llmconnect.model.{
   AssistantMessage,
+  CompletionOptions,
   Message,
   ServiceTier,
   SystemMessage,
   ToolCall,
   ToolCallId,
+  ResponseFormat,
   ToolMessage,
   UsageSummary,
   UserMessage
@@ -76,6 +78,7 @@ private[llm4s] object TraceScrubbing {
             .withInput(messages(e.input))
             .withServedTier(e.servedTier.map(tier))
             .withProvider(e.provider.map(provider))
+            .withOptions(e.options.map(options))
         case e: TraceEvent.ToolExecuted =>
           e.withName(text(e.name)).withInput(text(e.input)).withOutput(text(e.output))
         case e: TraceEvent.ErrorOccurred =>
@@ -120,6 +123,25 @@ private[llm4s] object TraceScrubbing {
       }
 
   private def model(m: ModelName): ModelName = ModelName(text(m.asString))
+
+  /**
+   * `o` with every string in it scrubbed: each tool's name and description, a JSON-schema response format's name and
+   * schema (walked as custom data is), and a raw service tier. A tool whose definition, rendered with its schema, still
+   * holds a credential is left out of this copy: its typed schema cannot be rebuilt field by field. The options are
+   * only traced, never sent, so the copy need not be complete.
+   */
+  private def options(o: CompletionOptions): CompletionOptions = {
+    val tools = o.tools.flatMap { t =>
+      val named      = t.withName(text(t.name)).withDescription(text(t.description))
+      val definition = Try(named.toolDefinition(strict = false).render())
+      if (definition.fold(_ => true, holds)) None else Some(named)
+    }
+    val format = o.responseFormat.map {
+      case f: ResponseFormat.JsonSchema => f.withName(text(f.name)).withSchema(data(f.schema))
+      case other                        => other
+    }
+    o.withTools(tools).withResponseFormat(format).withServiceTier(o.serviceTier.map(tier))
+  }
 
   /** `p` itself unless it holds a credential; then its scrubbed spelling, as a `ProviderId` (an open string). */
   private def provider(p: ProviderId): ProviderId = if (holds(p.asString)) ProviderId(text(p.asString)) else p

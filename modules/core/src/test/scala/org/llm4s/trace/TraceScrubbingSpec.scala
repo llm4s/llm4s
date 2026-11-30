@@ -3,6 +3,7 @@ package org.llm4s.trace
 import org.llm4s.llmconnect.config.TracingSettings
 import org.llm4s.security.KnownSecrets
 import org.llm4s.trace.spi.{ TracingBackend, TracingBackends }
+import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.types.Result
 import org.scalatest.EitherValues
 import org.scalatest.matchers.should.Matchers
@@ -14,7 +15,12 @@ import scala.collection.mutable.ArrayBuffer
 import scala.concurrent.duration.Duration
 
 /** Layer A over traces (#1965): no registered credential survives into any field of any event a tracer sees. */
-class TraceScrubbingSpec extends AnyWordSpec with Matchers with EitherValues {
+class TraceScrubbingSpec
+    extends AnyWordSpec
+    with Matchers
+    with EitherValues
+    with org.scalatest.OptionValues
+    with org.scalatest.LoneElement {
   import TraceLeakFixtures.*
 
   /** A third-party backend's tracer: records what it is handed, and scrubs nothing itself. */
@@ -191,6 +197,48 @@ class TraceScrubbingSpec extends AnyWordSpec with Matchers with EitherValues {
         recording.seen.foreach(e => withClue(e.eventType)(leaks(dump(e)) shouldBe empty))
       }
     }
+
+    "hand a third-party backend completion options free of registered credentials (#1965, Codex)" in
+      KnownSecrets.isolated {
+        org.llm4s.security.Secret("opt-secret-4471")
+        import org.llm4s.llmconnect.model.{ CompletionOptions, ResponseFormat, ServiceTier }
+        import org.llm4s.toolapi.{ Schema, ToolBuilder }
+        def tool(name: String, description: String, field: String) =
+          ToolBuilder[String](
+            name,
+            description,
+            Schema.`object`[Map[String, Any]]("params").withProperty(Schema.property("q", Schema.string(field)))
+          ).withHandler(_ => Right("ok")).build().value
+        val options = CompletionOptions()
+          .withTools(
+            Seq(
+              tool("named-opt-secret-4471", "describes opt-secret-4471", "plain"),
+              tool("schema_tool", "plain", "a field naming opt-secret-4471")
+            )
+          )
+          .withResponseFormat(
+            ResponseFormat.JsonSchema(ujson.Obj("description" -> "about opt-secret-4471"), "fmt-opt-secret-4471")
+          )
+          .withServiceTier(ServiceTier.Other("tier-opt-secret-4471"))
+        val recording = new Recording
+        val tracing = Tracing
+          .fromSettings(
+            TracingSettings(TracingMode.Named("recording")),
+            TracingBackends.of(new RecordingBackend(recording))
+          )
+          .value
+        tracing.traceEvent(TraceEvent.CompletionReceived("id", ModelName("m"), 0, "", options = Some(options))).value
+        val seen = recording.seen.loneElement.asInstanceOf[TraceEvent.CompletionReceived].options.value
+        // the first tool is rebuilt scrubbed; the second's typed schema holds the credential, so it is left out
+        seen.tools.map(_.name) shouldBe Seq("named-[REDACTED]")
+        seen.tools.head.description shouldBe "describes [REDACTED]"
+        val rendered = Seq(
+          seen.tools.map(_.toolDefinition(strict = false).render()).mkString,
+          seen.responseFormat.toString,
+          seen.serviceTier.toString
+        ).mkString("\n")
+        (rendered should not).include("opt-secret-4471")
+      }
 
     "wrap a backend's tracer once, and never one of llm4s's own" in {
       val recording = new Recording
