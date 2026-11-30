@@ -2290,17 +2290,20 @@ object ToolLoop:
         val n = attempts.incrementAndGet()
         AgentEvents.ModelCallStarted.progress(context, events.ModelCallStarted(agent.value, n))
         val call = ModelCall(context, agent, n, holdAnswer)
-        // under the attempt's `chat` span (#2950): a traced client places its event - the call's content - inside it
+        // under the attempt's `chat` span (#2950): a traced client places its event - the call's content - inside it. That
+        // span comes from the attempt's ModelCallCompleted, which only a completion has: a failed call's error goes under
+        // the run's own span
         def next() = model.next(request.sentMessages, request.tools, call)
-        val placed = context.runSpan.map(AgentTraceSpans.modelCall(_, context.position.taskId.value, n))
-        val result = attempt(placed.fold(next())(org.llm4s.trace.TraceScope.under(_)(next()))) match
-          case Right(result) => result
-          case Left(thrown) =>
-            CancelledError.fromThrowable(thrown, "model") match
-              case Some(cancellation) =>
-                Thread.currentThread().interrupt()
-                Left(cancellation)
-              case None => Failure[Completion](thrown).toResult
+        val placed = context.runSpan.map(run => (AgentTraceSpans.modelCall(run, context.position.taskId.value, n), run))
+        val result =
+          attempt(placed.fold(next())((span, run) => org.llm4s.trace.TraceScope.under(span, run)(next()))) match
+            case Right(result) => result
+            case Left(thrown) =>
+              CancelledError.fromThrowable(thrown, "model") match
+                case Some(cancellation) =>
+                  Thread.currentThread().interrupt()
+                  Left(cancellation)
+                case None => Failure[Completion](thrown).toResult
         // a held answer is sent by finish once afterAgent passes it (#3231); text beside tool calls is not the answer
         result.foreach(completion => if completion.message.toolCalls.nonEmpty then call.release())
         result.map(_ -> n)

@@ -4,6 +4,7 @@ import org.llm4s.testutil.TestTimeLimit
 
 import org.llm4s.agent.{ AgentTraceSpans, CompletionFixture }
 import org.llm4s.agent.graph.*
+import org.llm4s.agent.graph.middleware.{ AgentMiddleware, MiddlewareId, ModelContext, ModelRequest, ModelResponse }
 import org.llm4s.agent.graph.tool.{ AgentTool, ToolContent, ToolOutcome, ToolSet }
 import org.llm4s.trace.{ TraceEvent, TraceScope, Tracing, TracingLLMClient }
 import org.llm4s.types.Result
@@ -88,6 +89,40 @@ class ContentTracingSpec
       (data should not).include("secret result")
       (data should not).include("secret answer")
     }
+  }
+
+  it should "leave no orphan span when a model attempt fails and a wrapper retries it" in {
+    val tracing = new Recording(capture = true)
+    val failed  = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val flaky = RoutingClient {
+      case Lead(_) if failed.compareAndSet(false, true) => Left(org.llm4s.error.SimpleError("provider down"))
+      case Lead(messages) if toolResults(messages).isEmpty =>
+        Right(calling(call("c1", "probe", ujson.Obj("text" -> "secret argument"))))
+      case Lead(_) => Right(CompletionFixture.simple("secret answer"))
+    }
+    val retry = new AgentMiddleware {
+      val id: MiddlewareId = MiddlewareId("retry")
+      override def wrapModelCall(request: ModelRequest, context: ModelContext)(
+        next: ModelRequest => Result[ModelResponse]
+      ): Result[ModelResponse] = next(request).left.flatMap(_ => next(request))
+    }
+    lead(TracingLLMClient(flaky, tracing))
+      .withTracing(tracing)
+      .withToolSet(ToolSet.of(probe).value)
+      .withMiddleware(retry)
+      .build()
+      .value
+      .run(ThreadId("t1"), "secret query")
+      .value
+
+    val errors = tracing.events.collect { case e: TraceEvent.ErrorOccurred if e.operation.isDefined => e }
+    errors should have size 1
+    val run = tracing.events.collect { case e: TraceEvent.AgentRunEnded => e }.loneElement.span.value
+    // the failed call's error is under the run's span, which exists whatever the call did
+    errors.loneElement.span.value.parent shouldBe Some(run.context)
+    // and every placed event's parent is a span the run emitted, or the run's own (none here)
+    val emitted = tracing.events.flatMap(_.span).map(_.context).toSet
+    tracing.events.flatMap(_.span).flatMap(_.parent).foreach(parent => emitted should contain(parent))
   }
 
   "an agent run that does not capture content" should "trace no tool content" in {

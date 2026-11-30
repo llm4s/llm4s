@@ -81,8 +81,10 @@ final class TracingLLMClient private (
     finishReason: Option[FinishReason]
   ): Result[Completion] = {
     val at = Instant.now()
-    // under the caller's span, when it set one (an agent's model call): a child of it, named for the call's end
-    val placed = TraceScope.current.map { parent =>
+    // under the caller's span, when it set one (an agent's model call): a child of it, named for the call's end; a
+    // failed call under the scope's failure parent, which exists whether or not the call succeeded
+    val parentSpan = if (result.isRight) TraceScope.current else TraceScope.failureParent
+    val placed = parentSpan.map { parent =>
       TraceSpan(
         parent.spanFor(s"llm4s.completion/${at.toEpochMilli}/${System.nanoTime()}"),
         Some(parent),

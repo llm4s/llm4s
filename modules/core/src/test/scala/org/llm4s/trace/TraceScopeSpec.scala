@@ -44,6 +44,22 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers {
     event.toJson("trace_id").str shouldBe parent.traceId
   }
 
+  it should "place a failed call under the scope's failure parent" in {
+    val tracing = new Recording
+    val failing = new LLMClient {
+      def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] =
+        Left(org.llm4s.error.SimpleError("down"))
+      def streamComplete(conversation: Conversation, options: CompletionOptions)(
+        onChunk: StreamedChunk => Unit
+      ): Result[Completion] = complete(conversation, options)
+      def contextWindow: Int     = 1000
+      def reserveCompletion: Int = 100
+    }
+    val run = TraceContext.rootFor("run")
+    TraceScope.under(parent, run)(TracingLLMClient(failing, tracing).complete(Conversation(Seq(UserMessage("q")))))
+    tracing.events.asScala.head.span.flatMap(_.parent) shouldBe Some(run)
+  }
+
   it should "trace a call outside any scope on its own, as before" in {
     val tracing = new Recording
     TracingLLMClient(answering, tracing).complete(Conversation(Seq(UserMessage("q"))))
