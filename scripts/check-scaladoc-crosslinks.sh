@@ -8,7 +8,7 @@
 #
 #   scripts/check-scaladoc-crosslinks.sh <scaladoc-dir> <revision>
 #
-# <scaladoc-dir> is the output of `sbt docs/doc` (modules/docs/target/scala-*/api).
+# <scaladoc-dir> is the output of `sbt docs/doc` (target/out/jvm/scala-*/llm4s-docs/api).
 set -euo pipefail
 
 API="${1:?usage: check-scaladoc-crosslinks.sh <scaladoc-dir> <revision>}"

@@ -109,6 +109,14 @@ object BuildModel {
         "keys"               -> arr(rows(scopes)),
         "noAggregate"        -> strs(noAggregate),
         "scalaVersion"       -> str(extracted.getOpt(ref / scalaVersion).getOrElse("")),
+        // sbt 2 writes a project's outputs (classes, scoverage reports, test reports) under the root's
+        // `target/out/jvm/scala-<version>/<name>`, not under its base directory (#3191)
+        "crossTarget" -> str(
+          extracted
+            .getOpt(ref / crossTarget)
+            .map(t => rootDir.toPath.relativize(t.getCanonicalFile.toPath).toString.replace('\\', '/'))
+            .getOrElse("")
+        ),
         "crossScalaVersions" -> strs(extracted.getOpt(ref / crossScalaVersions).getOrElse(Nil)),
         "scalacOptions"      -> strs(options(ref / Compile / scalacOptions)),
         "javacOptions"       -> strs(options(ref / Compile / javacOptions)),

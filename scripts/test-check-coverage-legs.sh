@@ -117,13 +117,13 @@ expect_fail "a module in two legs fails" "is in more than one coverage leg"
 
 fresh
 mutate <<'RB'
-model['projects'] << { 'id' => 'brandNewModule', 'base' => 'modules/brand-new', 'scalaVersion' => '3.7.1', 'coverageFloor' => 80 }
+model['projects'] << { 'id' => 'brandNewModule', 'base' => 'modules/brand-new', 'scalaVersion' => '3.7.1', 'coverageFloor' => 80, 'crossTarget' => 'target/out/jvm/scala-3.7.1/llm4s-brand-new' }
 RB
 expect_fail "a new module with a floor and no leg fails" "brandNewModule has a coverage floor \\(80%\\) but is in no coverage leg"
 
 fresh
 mutate <<'RB'
-model['projects'] << { 'id' => 'brandNewModule', 'base' => 'modules/brand-new', 'scalaVersion' => '3.7.1', 'coverageFloor' => nil }
+model['projects'] << { 'id' => 'brandNewModule', 'base' => 'modules/brand-new', 'scalaVersion' => '3.7.1', 'coverageFloor' => nil, 'crossTarget' => 'target/out/jvm/scala-3.7.1/llm4s-brand-new' }
 RB
 expect_pass "a new module without a floor needs no leg"
 
@@ -258,7 +258,7 @@ m = legs.flat_map { |l| l['modules'] }.find { |id| !it_run['env']['COVERAGE_MODU
 p = model['projects'].find { |x| x['id'] == m }
 step = Marshal.load(Marshal.dump(it_uploads.first))
 step['name'] = "Upload #{m} integration coverage to Codecov"
-step['with']['files'] = "#{p['base']}/target/scala-#{p['scalaVersion']}/scoverage-report/scoverage.xml"
+step['with']['files'] = "#{p['crossTarget']}/scoverage-report/scoverage.xml"
 step['with']['flags'] = job['steps'].find { |s| s['if'] == "contains(matrix.reports, '#{m}')" }['with']['flags']
 it_job['steps'] << step
 it_run['env']['COVERAGE_MODULES'] += " #{m}"

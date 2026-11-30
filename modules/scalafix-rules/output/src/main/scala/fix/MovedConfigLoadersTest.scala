@@ -1,7 +1,7 @@
 package fix
 
 import org.llm4s.config.Llm4sConfig
-import org.llm4s.config.{ MetricsConfigLoader, PgSearchIndexConfigLoader, ToolsConfigLoader }
+import org.llm4s.config.{MetricsConfigLoader, PgSearchIndexConfigLoader, ToolsConfigLoader}
 
 object MovedConfigLoadersTest {
   val brave = ToolsConfigLoader.loadBraveSearchTool()

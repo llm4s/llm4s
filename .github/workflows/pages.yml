@@ -123,20 +123,18 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            /home/runner/.ivy2/cache
             /home/runner/.sbt
             /home/runner/.cache/coursier
             !/home/runner/.sbt/*.lock
             !/home/runner/**/ivydata-*.properties
-          key: sbt-deps-v1-${{ runner.os }}-pages
+          key: sbt-deps-v2-${{ runner.os }}-pages
           restore-keys: |
-            sbt-deps-v1-${{ runner.os }}-
-            setup-java-${{ runner.os }}-x64-sbt-
+            sbt-deps-v2-${{ runner.os }}-
 
       - name: Setup sbt
         uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
         with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+          disk-cache: false  # the docs build runs on an empty disk cache: it reads Scaladoc's warnings (#3191)
 
       - name: Setup Pages
         id: pages
@@ -194,10 +192,11 @@ jobs:
           git status --short
           sbt "docs/doc"
 
-          SCALADOC_DIR=$(find modules/docs/target -name "api" -type d | grep "scala-3" | head -1)
+          # sbt 2 writes it under the root's target/out (#3191)
+          SCALADOC_DIR=$(find target/out/jvm -maxdepth 3 -type d -path "*/scala-3*/llm4s-docs/api" | head -1)
 
           if [ -z "$SCALADOC_DIR" ] || [ ! -d "$SCALADOC_DIR" ]; then
-            echo "::error::Aggregate Scaladoc not found under modules/docs/target."
+            echo "::error::Aggregate Scaladoc not found under target/out/jvm/scala-3*/llm4s-docs/api."
             exit 1
           fi
 

@@ -302,6 +302,14 @@ Global / excludeLintKeys += coveragePolicy
 // suites into that many JVMs (`TestConcurrency.split`).
 Global / concurrentRestrictions := TestConcurrency.restrictions
 
+// sbt 2's disk cache (#3191): CI restores and saves it per job kind (.github/actions/compiled-output), which points it
+// at a directory of its own with LLM4S_SBT_CACHE. Elsewhere it is sbt's default, the user's cache directory.
+Global / localCacheDirectory := sys.env
+  .get("LLM4S_SBT_CACHE")
+  .filter(_.nonEmpty)
+  .map(file)
+  .getOrElse((Global / localCacheDirectory).value)
+
 // ---- published artifact check ----
 // A module can ship without a stability tier or an install line, because nothing connects what the
 // build publishes to the docs that name it. See project/PublishedArtifacts.scala.
@@ -597,7 +605,8 @@ lazy val llm4s = (project in file("."))
         .all(ScopeFilter(inAnyProject))
         .value
       val refs   = modules.collect { case (ref, name, false, true) if name.startsWith("llm4s-") => ref }
-      val outDir = target.value / "sboms"
+      // The repository's target/, not the root project's (sbt 2 moved that under target/out, #3191): release.yml reads it
+      val outDir = (ThisBuild / baseDirectory).value / "target" / "sboms"
       Def.task {
         val log  = streams.value.log
         val boms = makeBom.all(ScopeFilter(inProjects(refs: _*))).value
@@ -683,7 +692,7 @@ lazy val llm4s = (project in file("."))
     }.value,
     licenseReport / aggregate := false,
     licenseReport := {
-      val outDir = target.value / "licences"
+      val outDir = (ThisBuild / baseDirectory).value / "target" / "licences"
       IO.delete(outDir)
       IO.createDirectory(outDir)
       val files = licenceRows.value.map { case (name, version, rows) =>

@@ -151,6 +151,14 @@ and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `m
 and, in `llm4s-core` and the Beta `llm4s-observability-otel`, [traces scrub every credential llm4s holds, and only those](#traces-scrub-every-credential-llm4s-holds-and-only-those-1965);
 and, in core, [redaction is layered: JSON is read as JSON, free text by a stated contract](#redaction-is-layered-json-is-read-as-json-free-text-by-a-stated-contract-1965).
 
+## Contributors: the build runs on sbt 2 (#3191)
+
+Nothing changes for an application that uses llm4s: the published artifacts, their coordinates and their POMs are the
+same, and a project consuming llm4s keeps whatever sbt, Maven or Gradle it uses. For a contributor building llm4s
+itself, the build is sbt 2.1.2 (an sbt runner from 1.11 launches it). `sbt test` is incremental and `sbt testFull` runs
+every suite, and outputs, test reports and coverage reports are under `target/out/jvm/scala-<version>/<name>/`. See
+[CONTRIBUTING.md](https://github.com/llm4s/llm4s/blob/main/CONTRIBUTING.md#building-on-sbt-2).
+
 ## Redaction is layered: JSON is read as JSON, free text by a stated contract (#1965)
 
 No signature changes; what error messages, the exchange log and the clients' debug logs show does

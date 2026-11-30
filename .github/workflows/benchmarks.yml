@@ -39,7 +39,7 @@ jobs:
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
         with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+          disk-cache: false  # setup-sbt would save one on every run; ci.yml keeps its own per job kind (#3176, #3191)
 
       - name: Run benchmark smoke tests
         run: scripts/retry-on-transient-network.sh sbt "benchmarks/test"
@@ -66,7 +66,7 @@ jobs:
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
         with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+          disk-cache: false  # setup-sbt would save one on every run; ci.yml keeps its own per job kind (#3176, #3191)
 
       - name: Compile benchmarks
         run: scripts/retry-on-transient-network.sh sbt "benchmarks/Jmh/compile"

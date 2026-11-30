@@ -2,7 +2,7 @@ package fix.v1
 
 import org.llm4s.llmconnect.config.{ AnthropicConfig, OpenAICompatibleConfig, OpenAIConfig }
 import org.llm4s.security.Secret
-import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName }
+import org.llm4s.types.ProviderModelTypes.{BaseUrl, ModelName}
 
 object CredentialsToSecretTest {
   val openai = OpenAIConfig(

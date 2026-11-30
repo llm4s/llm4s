@@ -71,7 +71,7 @@ jobs:
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
         with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+          disk-cache: false  # setup-sbt would save one on every run; ci.yml keeps its own per job kind (#3176, #3191)
 
       # This month's cache only (see Size above): an older month's would carry its stale artifacts into the save.
       - id: deps
@@ -141,7 +141,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           for os in Linux Windows; do
-            gh api --paginate "repos/$REPO/actions/caches?key=sbt-deps-v1-$os-&ref=refs/heads/main&per_page=100" \
+            gh api --paginate "repos/$REPO/actions/caches?key=sbt-deps-v2-$os-&ref=refs/heads/main&per_page=100" \
               --jq '.actions_caches[] | "\(.created_at) \(.id) \(.key)"' |
               sort -r | tail -n +2 |
               while read -r _ id key; do

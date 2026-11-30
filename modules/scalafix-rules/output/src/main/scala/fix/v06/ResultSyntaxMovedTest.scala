@@ -6,9 +6,9 @@ import org.llm4s.types.Result
 
 import scala.util.Try
 import org.llm4s.context.tokens.TokenizerId
-import org.llm4s.error.{ EmbeddingError, Safety }
+import org.llm4s.error.{EmbeddingError, Safety}
 import org.llm4s.security.NetworkSecurity
-import org.llm4s.syntax.{ toLLMError, toResult }
+import org.llm4s.syntax.{toLLMError, toResult}
 import org.llm4s.trace.model.TraceId
 import org.llm4s.types.ProviderModelTypes.ProviderId
 
