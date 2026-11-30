@@ -27,7 +27,8 @@ import upickle.default.ReadWriter
  *     straight into this request, and is written to [[SummarizationMiddleware.key]] with the stored id of the last
  *     message it covers, committed with the model step.
  *   - **Later requests** send the summary in place of the messages it covers - one `UserMessage` straight after the
- *     system prompt - and the messages after it unchanged.
+ *     system prompt - and the messages after it unchanged. A request that does not carry every stored message the
+ *     summary covers - a `preserveContext = false` handoff's view - is sent without it (#3408).
  *   - **The bound**: a summary is at most `maxSummaryTokens` estimated tokens at four characters a token, cut after the
  *     compressor returns and again when a stored one is sent.
  *
@@ -109,6 +110,9 @@ final class SummarizationMiddleware(
     val applied = for
       s <- stored
       t <- Some(history.indexWhere(_.id == s.throughMessageId)).filter(_ >= 0)
+      // a summary stands in for the whole prefix it covers, so it replaces only a request that carries all of it: a
+      // view that leaves part of it out on purpose (a `preserveContext = false` handoff's) is sent as it is (#3408)
+      if carriesThrough(matched, t)
       kept = matched.filterNot(_._2.exists(_ <= t))
       if kept.size < matched.size && valid(kept.map(_._1))
     yield s -> kept
@@ -148,6 +152,11 @@ final class SummarizationMiddleware(
             folded.collect { case (m, None) => m } ++ kept.map(_._1),
             history(folded.last._2.get).id
           )
+
+  /** Whether the request messages matched to stored ones include every stored message through index `t`. */
+  private def carriesThrough(matched: Vector[(Message, Option[Int])], t: Int): Boolean =
+    val carried = matched.iterator.flatMap(_._2).filter(_ <= t).toSet
+    carried.size == t + 1
 
   private def fires(messages: Vector[Message]): Boolean = trigger match
     case SummaryTrigger.Tokens(max)   => messages.iterator.map(m => tokenCounter(m).toLong).sum > max

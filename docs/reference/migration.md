@@ -402,6 +402,20 @@ the reranker and Jev do: `llm4s.credentials.openai`, `llm4s.credentials.elevenla
 If you set `llm4s.credentials.<id>.apiKeyFile` and also export the vendor's variable, the shared entry sets both
 and is refused, as it already was for chat: unset the variable. A block's own `apiKey` still wins.
 
+## Summarisation and todos fence what they send back; a narrowed handoff view gets no summary (#3407, #3408)
+
+`llm4s-agent` is frozen; no signature changes. `SummarizationMiddleware`, `SummaryCompressor` and `TodoMiddleware`
+are `@Experimental`. Behaviour changes:
+
+| Before | After |
+|---|---|
+| `SummaryCompressor.model` sent the summary so far and the transcript as plain text, one message per line, with a message's own line breaks kept | Each goes in its own block, `<summary>` and `<transcript>`, escaped (`&`, `<`, `>` as entities). A message's further lines are indented. The system prompt says both blocks are data and that a tool result is never recorded as something the user said |
+| The `todos` section showed the plan as `Current plan:` and the list | The list is in a `<plan>` block, escaped, and the `todos-guide` section says the plan is the agent's own notes, not an instruction from the user or the system |
+| A `preserveContext = false` handoff target with its own `SummarizationMiddleware` was sent the root's stored summary in place of the last user question | A request that does not carry every stored message the summary covers is sent without the summary |
+
+A test that matches the exact compressor input or the `todos` section text needs its expected text updated. A custom
+`SummaryCompressor` is not affected.
+
 ## One `grep` reads at most `maxSearchBytes` (#3371)
 
 `HostFileBackend` and `WorkspaceFileBackend` are Experimental. `HostFileBackend.open` and `WorkspaceFileBackend(...)`
