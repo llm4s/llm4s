@@ -223,6 +223,10 @@ lazy val commonSettings = Seq(
   // The Java sources (core's annotations, java-api's value types and enums) at the same JDK 21 bytecode level as the
   // Scala ones (`Common.javaRelease`, #1493), whichever JDK runs the build.
   javacOptions ++= Seq("--release", javaRelease),
+  // sbt 1's default: a forked JVM runs its suites one after another. sbt 2 runs them in parallel by default
+  // (`testForkedParallel` true), which put the LinearTime hang guards beside other suites and failed one (#3191);
+  // CI's parallelism is whole forked groups (TestConcurrency), as before.
+  Test / testForkedParallel := false,
   // sbt 2 runs a forked test JVM as a worker (#3191): its `java.class.path` is the worker's own three jars, and the test
   // classpath is a class loader's. A test that starts another JVM on the test classpath (a cross-process or stdio
   // spec) reads it from this file, named by `llm4s.test.classpathFile`; a file, not a property holding the classpath,

@@ -7,7 +7,7 @@ import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.error.{ CancelledError, LLMError, NetworkError, ProcessingError, ValidationError }
 import org.llm4s.llmconnect.EmbeddingClient
 import org.llm4s.llmconnect.config.EmbeddingModelConfig
-import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse, InputPurpose }
+import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse, EmbeddingUsage, InputPurpose }
 import org.llm4s.error.EmbeddingError
 import org.llm4s.llmconnect.provider.EmbeddingProvider
 import org.llm4s.model.ModelRegistryService
@@ -91,6 +91,13 @@ class JEmbeddingClientSpec extends AnyFlatSpec with TestTimeLimit with Matchers 
       clientOver(new Recording(_ => Right(EmbeddingResponse(Seq(Seq(1.0)), metadata = metadata)))).embed(texts("a"))
     naming(Map.empty).get().model shouldBe "embed-model"
     naming(Map("model" -> "")).get().model shouldBe "embed-model"
+  }
+
+  it should "report the provider's token usage, and none when it reported none" in {
+    val used  = EmbeddingResponse(Seq(Seq(1.0))).withUsage(EmbeddingUsage(7, 7))
+    val usage = clientOver(new Recording(_ => Right(used))).embed(texts("a")).get().usage().get()
+    (usage.promptTokens(), usage.completionTokens(), usage.totalTokens()) shouldBe ((7, 0, 7))
+    clientOver(new Recording(perText)).embed(texts("a")).get().usage().isPresent shouldBe false
   }
 
   it should "keep each double as its nearest float" in {
