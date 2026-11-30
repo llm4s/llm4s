@@ -91,8 +91,18 @@ class ConsoleTracing(val captureContent: Boolean) extends Tracing with TraceScru
         case _              => "Data: [withheld]"
       }
 
-  // every registered credential is scrubbed before anything is printed (#1965)
-  def traceEvent(event: TraceEvent): Result[Unit] = render(TraceScrubbing.event(event))
+  // Every registered credential is scrubbed from the event's fields, and again from the text printed, which joins
+  // fields (a custom event's keys, a label and its value) into strings no single field held (#1965).
+  def traceEvent(event: TraceEvent): Result[Unit] = {
+    val printed = new java.io.ByteArrayOutputStream()
+    val result =
+      Console.withOut(new java.io.PrintStream(printed, true, java.nio.charset.StandardCharsets.UTF_8))(
+        render(TraceScrubbing.event(event))
+      )
+    Console.out.print(TraceScrubbing.text(printed.toString(java.nio.charset.StandardCharsets.UTF_8)))
+    Console.out.flush()
+    result
+  }
 
   private def render(event: TraceEvent): Result[Unit] =
     Try {

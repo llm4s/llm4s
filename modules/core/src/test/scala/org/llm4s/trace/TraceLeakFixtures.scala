@@ -170,6 +170,38 @@ object TraceLeakFixtures {
     )
   )
 
+  /** A provider id a credential is registered as: `ProviderId` is an open, lower-cased string. */
+  val ProviderSecret: String = "prov-secret-77"
+
+  /** Each event that names a provider naming [[ProviderSecret]], and a run whose usage is keyed by it as a model. */
+  def providerEvents: Seq[TraceEvent] = {
+    val p = Some(org.llm4s.types.ProviderModelTypes.ProviderId(ProviderSecret))
+    Seq(
+      TraceEvent.CompletionReceived("id", ModelName("m"), 0, "", provider = p),
+      TraceEvent.ErrorOccurred("failed", "E", "ctx", operation = Some("chat"), provider = p),
+      TraceEvent.AgentRunEnded(
+        "thread",
+        "run",
+        "agent",
+        TraceEvent.RunStatus.Completed,
+        Seq.empty,
+        UsageSummary().add(ModelName(ProviderSecret), TokenUsage(1, 1, 2), None),
+        provider = p
+      ),
+      TraceEvent.EmbeddingUsageRecorded(EmbeddingUsage(1, 1), ModelName("m"), "query", 1, provider = p),
+      TraceEvent.ImageGenerationCompleted(ModelName("m"), "generate", 1, "s", "q", 1.milli, provider = p)
+    )
+  }
+
+  /** Credentials no single field holds, which a backend's own joins (a span name, a list of keys) would spell. */
+  val Joined: Seq[String] = Seq("first-secret, second-secret", "chat gpt-joined-77")
+
+  /** Events whose fields a backend joins into [[Joined]]. */
+  def joinedEvents: Seq[TraceEvent] = Seq(
+    TraceEvent.CustomEvent("keys", ujson.Obj("first-secret" -> 1, "second-secret" -> 2)),
+    TraceEvent.CompletionReceived("id", ModelName("gpt-joined-77"), 0, "")
+  )
+
   /** Everything `event` holds as text: its JSON, its messages as stored, and its cause chain printed in full. */
   def dump(event: TraceEvent): String = {
     val messages = event match {

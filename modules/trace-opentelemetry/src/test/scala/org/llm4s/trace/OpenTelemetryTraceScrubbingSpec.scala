@@ -53,6 +53,20 @@ class OpenTelemetryTraceScrubbingSpec extends AnyWordSpec with Matchers:
       derivedLeaks(exported) shouldBe empty
     }
 
+    "export no provider id that is a credential, and no credential its own joins spell, without captureContent" in
+      KnownSecrets.isolated {
+        org.llm4s.security.Secret(ProviderSecret)
+        Joined.foreach(org.llm4s.security.Secret(_))
+        val exporter = new Collecting
+        val tracing  = OpenTelemetryTracing.exportingTo("scrub-spec", exporter)
+        try (providerEvents ++ joinedEvents).foreach(e => tracing.traceEvent(e) shouldBe Right(()))
+        finally tracing.close()
+        val exported = exporter.spans.asScala.toVector.map(_.toString).mkString("\n")
+        exported should include("[redacted]")
+        (exported should not).include(ProviderSecret)
+        Joined.filter(exported.contains) shouldBe empty
+      }
+
     "carry a failed call's message as its status, a registered credential scrubbed and nothing else masked" in
       KnownSecrets.isolated {
         register()

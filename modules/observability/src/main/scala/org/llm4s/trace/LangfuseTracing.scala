@@ -92,9 +92,15 @@ class LangfuseTracing(
       logger
     )
 
-  // every registered credential is scrubbed before the event becomes observations (#1965)
-  def traceEvent(event: TraceEvent): Result[Unit] =
-    sendBatch(LangfuseOtlp.request(observations(TraceScrubbing.event(event)), deployment, LangfuseTracing.Scope))
+  // Every registered credential is scrubbed from the event's fields, and again from every string of the request,
+  // whose attributes join fields (a span name, rendered metadata) into strings no single field held (#1965).
+  def traceEvent(event: TraceEvent): Result[Unit] = {
+    val request = LangfuseOtlp.request(observations(TraceScrubbing.event(event)), deployment, LangfuseTracing.Scope)
+    sendBatch(TraceScrubbing.json(request) match {
+      case scrubbed: ujson.Obj => scrubbed
+      case _                   => request
+    })
+  }
 
   /** The observations `event` becomes. */
   private[trace] def observations(event: TraceEvent): Seq[Observation] = event match {

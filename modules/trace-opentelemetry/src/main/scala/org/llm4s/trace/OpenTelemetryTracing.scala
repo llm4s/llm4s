@@ -129,7 +129,10 @@ class OpenTelemetryTracing private[trace] (
   private def record(event: TraceEvent): Result[Unit] =
     tracer match {
       case Some(t) =>
-        val (spanName, attributes) = mapEventToAttributes(event)
+        // the span's name and attributes join event fields into strings no single field held: scrubbed again (#1965)
+        val (spanName, attributes) = mapEventToAttributes(event) match {
+          case (name, attrs) => (TraceScrubbing.text(name), OpenTelemetryTracing.scrubbed(attrs))
+        }
 
         val spanBuilder = t
           .spanBuilder(spanName)
@@ -649,6 +652,24 @@ final private[trace] class PlacedIds extends IdGenerator {
 }
 
 object OpenTelemetryTracing {
+
+  /** `attributes` with every registered credential scrubbed from each string and string-array value (#1965). */
+  private[trace] def scrubbed(attributes: Attributes): Attributes = {
+    val builder = Attributes.builder()
+    attributes.asMap.asScala.foreach { case (key, value) =>
+      (key.getType, value) match {
+        case (io.opentelemetry.api.common.AttributeType.STRING, s: String) =>
+          builder.put(AttributeKey.stringKey(key.getKey), TraceScrubbing.text(s))
+        case (io.opentelemetry.api.common.AttributeType.STRING_ARRAY, values: java.util.List[?]) =>
+          builder.put(
+            AttributeKey.stringArrayKey(key.getKey),
+            values.asScala.map(v => TraceScrubbing.text(String.valueOf(v))).asJava
+          )
+        case _ => builder.put(key.asInstanceOf[AttributeKey[Any]], value)
+      }
+    }
+    builder.build()
+  }
 
   /**
    * The version of the OpenTelemetry semantic conventions the spans follow. The GenAI conventions are still in

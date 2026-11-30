@@ -44,6 +44,33 @@ class LangfuseTraceScrubbingSpec extends AnyWordSpec with Matchers {
     }
   }
 
+  "LangfuseTracing, given a provider or fields it joins" should {
+    "export no provider id or usage key that is a credential, and no credential its own joins spell" in
+      KnownSecrets.isolated {
+        Secret(ProviderSecret)
+        Joined.foreach(Secret(_))
+        val tracing = new Capturing
+        (providerEvents ++ joinedEvents).foreach(e => tracing.traceEvent(e) shouldBe Right(()))
+        val sent = tracing.sent.mkString("\n")
+        (sent should not).include(ProviderSecret)
+        Joined.filter(sent.contains) shouldBe empty
+      }
+  }
+
+  "TraceCollectorTracing, given a provider or fields it joins" should {
+    "store no provider id or usage key that is a credential, and no credential its own joins spell" in
+      KnownSecrets.isolated {
+        Secret(ProviderSecret)
+        Joined.foreach(Secret(_))
+        val store     = InMemoryTraceStore()
+        val collector = TraceCollectorTracing[Id](store).fold(e => fail(e.message), identity)
+        (providerEvents ++ joinedEvents).foreach(e => collector.traceEvent(e) shouldBe Right(()))
+        val stored = store.getSpans(collector.traceId).mkString("\n")
+        (stored should not).include(ProviderSecret)
+        Joined.filter(stored.contains) shouldBe empty
+      }
+  }
+
   "LangfuseTracing, given messages" should {
     "export no credential split across text parts, or in a media URL or a tool call id" in KnownSecrets.isolated {
       registerDerived()

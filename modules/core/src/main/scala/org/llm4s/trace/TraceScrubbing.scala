@@ -8,10 +8,11 @@ import org.llm4s.llmconnect.model.{
   ToolCall,
   ToolCallId,
   ToolMessage,
+  UsageSummary,
   UserMessage
 }
 import org.llm4s.security.KnownSecrets
-import org.llm4s.types.ProviderModelTypes.ModelName
+import org.llm4s.types.ProviderModelTypes.{ ModelName, ProviderId }
 import org.llm4s.types.Result
 import org.llm4s.util.Redaction
 
@@ -74,6 +75,7 @@ private[llm4s] object TraceScrubbing {
             .withFinishReasons(e.finishReasons.map(text))
             .withInput(messages(e.input))
             .withServedTier(e.servedTier.map(tier))
+            .withProvider(e.provider.map(provider))
         case e: TraceEvent.ToolExecuted =>
           e.withName(text(e.name)).withInput(text(e.input)).withOutput(text(e.output))
         case e: TraceEvent.ErrorOccurred =>
@@ -83,6 +85,7 @@ private[llm4s] object TraceScrubbing {
             .withCause(e.cause.map(throwable))
             .withOperation(e.operation.map(text))
             .withModel(e.model.map(model))
+            .withProvider(e.provider.map(provider))
         case e: TraceEvent.TokenUsageRecorded =>
           e.withModel(model(e.model)).withOperation(text(e.operation))
         case e: TraceEvent.AgentRunEnded =>
@@ -95,10 +98,12 @@ private[llm4s] object TraceScrubbing {
             .withUserId(e.userId.map(text))
             .withBlockedBy(e.blockedBy.map(text))
             .withActiveAgent(e.activeAgent.map(text))
+            .withProvider(e.provider.map(provider))
+            .withUsage(usage(e.usage))
         case e: TraceEvent.CustomEvent =>
           e.withName(text(e.name)).withData(data(e.data))
         case e: TraceEvent.EmbeddingUsageRecorded =>
-          e.withModel(model(e.model)).withOperation(text(e.operation))
+          e.withModel(model(e.model)).withOperation(text(e.operation)).withProvider(e.provider.map(provider))
         case e: TraceEvent.CostRecorded =>
           e.withModel(model(e.model)).withOperation(text(e.operation)).withCostType(text(e.costType))
         case e: TraceEvent.RAGOperationCompleted =>
@@ -109,11 +114,21 @@ private[llm4s] object TraceScrubbing {
             .withSize(text(e.size))
             .withQuality(text(e.quality))
             .withErrorMessage(e.errorMessage.map(text))
+            .withProvider(e.provider.map(provider))
         case e: TraceEvent.CacheHit  => e
         case e: TraceEvent.CacheMiss => e
       }
 
   private def model(m: ModelName): ModelName = ModelName(text(m.asString))
+
+  /** `p` itself unless it holds a credential; then its scrubbed spelling, as a `ProviderId` (an open string). */
+  private def provider(p: ProviderId): ProviderId = if (holds(p.asString)) ProviderId(text(p.asString)) else p
+
+  /** `u` with each per-model key scrubbed; two keys that scrub alike are merged. */
+  private def usage(u: UsageSummary): UsageSummary =
+    if (!u.byModel.keysIterator.exists(m => holds(m.asString))) u
+    else
+      u.withByModel(u.byModel.toSeq.groupMapReduce { case (m, _) => model(m) } { case (_, mu) => mu }(_.merge(_)))
 
   private def tier(t: ServiceTier): ServiceTier = t match {
     case ServiceTier.Other(raw) => ServiceTier.Other(text(raw))

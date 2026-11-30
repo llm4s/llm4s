@@ -123,7 +123,40 @@ class TraceScrubbingSpec extends AnyWordSpec with Matchers with EitherValues {
     }
   }
 
+  "TraceScrubbing.event, given a provider" should {
+    "scrub a provider id, and a usage summary's model keys, on every event that carries them" in
+      KnownSecrets.isolated {
+        org.llm4s.security.Secret(ProviderSecret)
+        providerEvents.map(TraceScrubbing.event).foreach { e =>
+          val provider = e match {
+            case c: TraceEvent.CompletionReceived       => c.provider
+            case c: TraceEvent.ErrorOccurred            => c.provider
+            case c: TraceEvent.AgentRunEnded            => c.provider
+            case c: TraceEvent.EmbeddingUsageRecorded   => c.provider
+            case c: TraceEvent.ImageGenerationCompleted => c.provider
+            case _                                      => None
+          }
+          withClue(e.eventType)(provider.map(_.asString) shouldBe Some("[redacted]"))
+          e match {
+            case run: TraceEvent.AgentRunEnded => run.usage.byModel.keys.map(_.asString) shouldBe Set("[REDACTED]")
+            case _                             => ()
+          }
+        }
+      }
+  }
+
   "ConsoleTracing" should {
+    "print no credential its own joins spell, such as a custom event's keys, without captureContent" in
+      KnownSecrets.isolated {
+        Joined.foreach(org.llm4s.security.Secret(_))
+        val out     = new ByteArrayOutputStream()
+        val tracing = new ConsoleTracing(captureContent = false)
+        Console.withOut(out)(joinedEvents.foreach(e => tracing.traceEvent(e).value))
+        val printed = out.toString(StandardCharsets.UTF_8)
+        printed should include("Fields:")
+        Joined.filter(printed.contains) shouldBe empty
+      }
+
     embeddings.foreach { case (form, x) =>
       s"print no registered credential, $form, with captureContent" in KnownSecrets.isolated {
         register()
