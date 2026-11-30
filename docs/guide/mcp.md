@@ -114,6 +114,11 @@ How the registry behaves:
   them. The tools the agent did take find the server's current tool each time they run, so they follow a reconnect.
 - **Lookup order.** A call runs the local tool of that name if there is one, otherwise the tool of the first
   configured server that advertises the name. A local tool shadows a server's tool of the same name.
+- **Name prefixes.** When two servers offer a tool of the same name, give each a prefix with
+  `.withToolPrefix("github_")` on its `MCPServerConfig`. The registry then offers its tools as `github_search` and
+  so on, and calls the server with the tool's own name. A prefixed name is kept to letters, digits, `_` and `-`
+  (another character becomes `_`) and to 64 characters (a longer one ends in a hash), so every provider accepts it.
+  Without a prefix the names are as the server lists them.
 - **Caching.** A server's tool list is kept for `cacheTTL` (10 minutes by default) and fetched again on the next
   lookup after that. `refreshCache()` fetches again at once; `clearCache()` drops every cached list.
 - **A server that is down.** Its failure is logged and it contributes no tools, so the model is never offered a tool
