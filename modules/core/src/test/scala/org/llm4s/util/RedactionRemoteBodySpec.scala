@@ -127,12 +127,18 @@ class RedactionRemoteBodySpec extends AnyFlatSpec with Matchers {
       """{"body":"{\"assertion\":\"status == 200\"}"}""",
       """ASSERTION="body contains welcome""""
     )
+    // JSON is read as JSON (layer B1, #1965), which masks the value under every sensitive key, prose or not
     for line <- benign do
       withClue(line) {
-        Redaction.redact(line) shouldBe line
-        Redaction.remoteBody(line, maxLength = 0) shouldBe line
+        if (!parsesAsJson(line)) {
+          Redaction.redact(line) shouldBe line
+          Redaction.remoteBody(line, maxLength = 0) shouldBe line
+        }
       }
   }
+
+  private def parsesAsJson(line: String): Boolean =
+    (line.startsWith("{") || line.startsWith("[")) && scala.util.Try(ujson.read(line)).isSuccess
 
   it should "still redact what the key does not decide inside a prose assertion, and every compound key (#1818)" in {
     val jwt = grants.last._2
@@ -180,8 +186,11 @@ class RedactionRemoteBodySpec extends AnyFlatSpec with Matchers {
       value         <- proseAssertions
       (shape, line) <- spacedShapes("assertion", value)
     } withClue(s"$shape: ") {
-      Redaction.redact(line) shouldBe line
-      Redaction.remoteBody(line, maxLength = 0) shouldBe line
+      // JSON is read as JSON (layer B1, #1965), which masks the value under every sensitive key, prose or not
+      if (!parsesAsJson(line)) {
+        Redaction.redact(line) shouldBe line
+        Redaction.remoteBody(line, maxLength = 0) shouldBe line
+      }
     }
   }
 

@@ -157,7 +157,11 @@ final class GeminiClient private[provider] (
 
         logger.debug(s"[Gemini] Sending request to $url")
         // a plain slf4j logger builds the message first: redact only for a line that is logged (#2631)
-        if (logger.isDebugEnabled) logger.debug(s"[Gemini] Request body: ${Redaction.redactForLogging(requestText)}")
+        // the body is redacted as the JSON value it is (layer B1, #1965), then rendered and cut
+        if (logger.isDebugEnabled)
+          logger.debug(
+            s"[Gemini] Request body: ${Redaction.truncateForLog(Redaction.redact(requestBody).render(), 1000)}"
+          )
 
         val headers = Map("Content-Type" -> "application/json", GeminiClient.ApiKeyHeader -> key)
 
