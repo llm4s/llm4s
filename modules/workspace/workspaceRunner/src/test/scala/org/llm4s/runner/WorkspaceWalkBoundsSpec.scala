@@ -83,6 +83,23 @@ class WorkspaceWalkBoundsSpec extends AnyFlatSpec with TestTimeLimit with Matche
     ws.searchFiles(List(".", "vendor/notes.txt"), "pin in vendor", "literal").totalMatches shouldBe 1
   }
 
+  it should "search a directory link named beneath another path, which that path's walk does not follow" in {
+    assume(!isWindowsHost, "symbolic links need privileges on Windows")
+    Files.createDirectories(tree.resolve("data"))
+    Files.createDirectories(tree.resolve("outer"))
+    Files.write(tree.resolve("data/note.txt"), "a mark in data\n".getBytes(StandardCharsets.UTF_8))
+    Files.createSymbolicLink(tree.resolve("outer/alias"), java.nio.file.Paths.get("../data"))
+    Files.write(tree.resolve("outer/plain.txt"), "a mark in outer\n".getBytes(StandardCharsets.UTF_8))
+    Files.createSymbolicLink(tree.resolve("outer/plain-link.txt"), java.nio.file.Paths.get("plain.txt"))
+    val ws                                    = workspace(10.seconds)
+    def found(paths: List[String], q: String) = ws.searchFiles(paths, q, "literal").matches.map(_.path)
+    val alias                                 = java.nio.file.Paths.get("outer", "alias", "note.txt").toString
+    found(List("outer/alias"), "mark in data") shouldBe List(alias)
+    found(List("outer", "outer/alias"), "mark in data") shouldBe List(alias)
+    // a link to a file the walk lists is still covered by it: searched once
+    found(List("outer", "outer/plain-link.txt"), "mark in outer").size shouldBe 2 // plain.txt and its link, once each
+  }
+
   it should "still search a nested directory a non-recursive search names, and each named file" in {
     val r = workspace(10.seconds).searchFiles(List(".", "d1"), "needle", "literal", recursive = Some(false))
     r.totalMatches shouldBe 1

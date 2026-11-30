@@ -2248,14 +2248,17 @@ private[runner] object WorkspaceAgentInterfaceImpl {
     // the walk from `dir` really visits `root`: nothing on the way, nor `root`, is excluded (the walk skips an
     // excluded directory's whole tree, and an excluded file), and no directory on the way is a link (a walk does not
     // follow one). A root it would not visit is searched in its own right
-    def reached(dir: Path, root: Path): Boolean = {
-      val steps = Iterator.iterate(root)(_.getParent).takeWhile(p => p != null && p != dir).toList
-      steps.forall(p => !excluded(p)) && steps.drop(1).forall(p => !Files.isSymbolicLink(p))
+    // A root that is itself a link to a directory is not reached either: the walk lists the link but never enters it.
+    // A link to a file is reached: the walk searches what it leads to
+    def reached(dir: Path, root: (Path, Boolean)): Boolean = {
+      val steps  = Iterator.iterate(root._1)(_.getParent).takeWhile(p => p != null && p != dir).toList
+      val walked = if (root._2) steps else steps.drop(1)
+      steps.forall(p => !excluded(p)) && walked.forall(p => !Files.isSymbolicLink(p))
     }
     def covers(dir: (Path, Boolean), root: (Path, Boolean)): Boolean =
       dir._2 && dir._1 != root._1 &&
         (if (recursive) root._1.startsWith(dir._1) else !root._2 && root._1.getParent == dir._1) &&
-        reached(dir._1, root._1)
+        reached(dir._1, root)
     val distinct = roots.distinctBy(_._1)
     distinct.filterNot(r => distinct.exists(covers(_, r)))
   }
