@@ -412,7 +412,7 @@ its `StoreLimits`.
 
 | Before | After |
 |---|---|
-| A `grep` read every file under its path, up to `maxScanEntries` entries of up to `maxFileBytes` each | It reads at most `maxSearchBytes` plus one file; pass a larger `maxSearchBytes` to reach further |
+| A `grep` read every file under its path: on the host up to `maxScanEntries` entries of up to `maxFileBytes` each, in a workspace up to the runner's `maxDirectoryEntries` of up to its `maxFileSize` each | It reads at most `maxSearchBytes` plus one file; pass a larger `maxSearchBytes` to reach further |
 | Code compiled against the old `open` or `apply` | Recompile: the parameter has a default, so the source is unchanged |
 
 ## Provider errors map alike, and Anthropic and Bedrock requests change (#3132, #3133, #3128, #3129)
