@@ -161,7 +161,7 @@ jobs:
             unknown) export CI_FULL="the queued pull request's labels could not be read" ;;
           esac
           if [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ]; then
-            echo "A draft pull request: no job runs until it is marked ready for review"
+            echo "A draft pull request: nothing is tested, and All Tests Pass fails, until it is marked ready for review"
             printf '%s\n' draft=true code=false docs=false windows=false integration=false consumers=false \
               workspace=false mcp=false performance=false spring=false other=false modules= 'legs=[]' full=false >> "$GITHUB_OUTPUT"
           elif [ "$EVENT" = pull_request ]; then
@@ -2521,7 +2521,7 @@ jobs:
         run: |
           if [[ "$DRAFT" == "true" ]]; then
             echo "::error::A draft pull request is not tested: mark it ready for review (gh pr ready) to run CI"
-            echo "Already ready? Its ready_for_review run was cancelled by this one: push, or gh pr ready --undo && gh pr ready"
+            echo "Already ready? Its ready_for_review run was cancelled by this one, and a re-run keeps the draft payload: push, or gh pr ready --undo && gh pr ready"
             exit 1
           fi
           failed=0
