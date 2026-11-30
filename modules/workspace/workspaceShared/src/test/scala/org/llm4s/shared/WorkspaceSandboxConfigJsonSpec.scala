@@ -35,6 +35,35 @@ class WorkspaceSandboxConfigJsonSpec extends AnyFlatSpec with Matchers {
     WorkspaceSandboxConfig.fromJson(upickle.default.write(set)) shouldBe Right(set)
   }
 
+  it should "read a config written before the per-command limits as having none, and round-trip them (#3379)" in {
+    val old = """{"networkAllowed":true,"maxConcurrentCommands":2}"""
+    val cfg = WorkspaceSandboxConfig.fromJson(old).fold(fail(_), identity)
+    (cfg.commandMemoryBytes, cfg.commandPidsLimit, cfg.commandCpus) shouldBe ((None, None, None))
+    cfg.hasCommandLimits shouldBe false
+    val written = upickle.default.write(WorkspaceSandboxConfig.Permissive)
+    Seq("commandMemoryBytes", "commandPidsLimit", "commandCpus").foreach(k => (written should not).include(k))
+    val set = WorkspaceSandboxConfig.Permissive.copy(
+      commandMemoryBytes = Some(512L << 20),
+      commandPidsLimit = Some(256),
+      commandCpus = Some(1.5)
+    )
+    set.hasCommandLimits shouldBe true
+    WorkspaceSandboxConfig.fromJson(upickle.default.write(set)) shouldBe Right(set)
+  }
+
+  it should "refuse per-command limits out of range (#3379)" in {
+    def refused(cfg: WorkspaceSandboxConfig) = WorkspaceSandboxConfig.validate(cfg).swap.getOrElse("")
+    val base                                 = WorkspaceSandboxConfig.Permissive
+    refused(base.copy(commandMemoryBytes = Some(1000L))) should include("commandMemoryBytes")
+    refused(base.copy(commandPidsLimit = Some(0))) should include("commandPidsLimit")
+    refused(base.copy(commandCpus = Some(0.0))) should include("commandCpus")
+    refused(base.copy(commandCpus = Some(Double.NaN))) should include("commandCpus")
+    refused(base.copy(commandCpus = Some(Double.PositiveInfinity))) should include("commandCpus")
+    WorkspaceSandboxConfig.validate(
+      base.copy(commandMemoryBytes = Some(1L << 20), commandPidsLimit = Some(1), commandCpus = Some(0.01))
+    ) shouldBe Right(())
+  }
+
   it should "refuse malformed JSON, naming the variable" in {
     val left = WorkspaceSandboxConfig.fromJson("{not json").swap.getOrElse("")
     left should include(WorkspaceSandboxConfig.ConfigEnvVar)

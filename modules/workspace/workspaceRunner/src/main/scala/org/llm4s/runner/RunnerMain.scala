@@ -140,11 +140,16 @@ object RunnerMain extends cask.MainRoutes {
             "and java.io.tmpdir outside /tmp (the image does) (design §4.39)"
         )
       // whether each command gets a cgroup of its own, so a daemon it starts cannot outlive it (#2008)
+      // and whether it can carry the sandbox's per-command limits (#3379): a warning when they are set and cannot be
+      val limits = CommandLimits.of(sandboxConfig.getOrElse(WorkspaceSandboxConfig.Permissive))
       CommandCgroups.platform match {
-        case Right(_) => logger.info(CommandCgroups.report(CommandCgroups.platform))
-        case Left(_)  => logger.warn(CommandCgroups.report(CommandCgroups.platform))
+        case Right(cg) if cg.refusal(limits).isEmpty => logger.info(CommandCgroups.report(CommandCgroups.platform))
+        case _                                       => logger.warn(CommandCgroups.report(CommandCgroups.platform))
       }
-    case None => logger.warn("Not on Linux: commands run unconfined; only the command policy applies (design §4.39)")
+    case None =>
+      logger.warn("Not on Linux: commands run unconfined; only the command policy applies (design §4.39)")
+      if (sandboxConfig.exists(_.hasCommandLimits))
+        logger.warn("Not on Linux: the sandbox's per-command limits are not applied (#3379)")
   }
 
   // said once, at startup: whether the container itself has egress (#870); the image's entry point sets

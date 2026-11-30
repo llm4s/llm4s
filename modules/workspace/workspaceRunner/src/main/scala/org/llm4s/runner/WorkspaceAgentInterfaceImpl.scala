@@ -76,6 +76,15 @@ class WorkspaceAgentInterfaceImpl(
   @volatile private var scratchParentMade = false
 
   /** Removes the scratch parent, if it was made, with whatever is left in it; at the runner's shutdown. */
+  /**
+   * Whether the OOM killer killed a process of the command (its cgroup's `memory.events`, #3379), and the line its
+   * stderr then starts with; read once it has exited, before or after its cgroup is removed.
+   */
+  private[runner] def outOfMemoryOf(prepared: PreparedCommand): (Boolean, String) = {
+    val oom = prepared.cgroup.exists(_.oomKilled)
+    (oom, WorkspaceAgentInterfaceImpl.oomMarker(oom, config))
+  }
+
   private[runner] def deleteScratch(): Unit =
     if (scratchParentMade) scratchParent.foreach(CommandScratch(_).delete())
 
@@ -1832,12 +1841,28 @@ class WorkspaceAgentInterfaceImpl(
     // #2008: where the container's cgroup v2 hierarchy is writable, the confined command joins a cgroup of its own
     // before anything of it runs, and the registry kills that cgroup whole (cgroup.kill) when it ends, times out or is
     // cancelled: a daemon (`setsid`) leaves the process group, never the cgroup. Elsewhere, as before.
+    // #3379: the sandbox's per-command limits are written to that cgroup before the command joins it. Where they are
+    // set and cannot be applied, the command is refused, never run without them
+    val limits = CommandLimits.of(config)
+    scratch.foreach { s =>
+      if (!limits.isEmpty)
+        cgroups.fold(Some(_), _.refusal(limits)).foreach { why =>
+          s.delete()
+          throw new WorkspaceAgentException(
+            s"This sandbox gives each command limits of its own (${limits.describe}), and $why; the command was not " +
+              "run. Start the container with commandCgroups = true, or remove commandMemoryBytes, commandPidsLimit " +
+              "and commandCpus (#3379)",
+            "SANDBOX_UNAVAILABLE",
+            None
+          )
+        }
+    }
     val cgroup = for {
       s  <- scratch
       cg <- cgroups.toOption
     } yield {
       val made = cg
-        .create()
+        .create(limits)
         .fold(
           e => {
             s.delete()
@@ -2053,13 +2078,18 @@ class WorkspaceAgentInterfaceImpl(
     val isStdoutTruncated = stdoutTruncated.get()
     val isStderrTruncated = stderrTruncated.get()
 
+    // a command the OOM killer killed says so (#3379), as a timeout does: exit 137 alone is ambiguous
+    val (outOfMemory, oomMarker) = outOfMemoryOf(prepared)
+    val fullStderr               = oomMarker + stderr.synchronized(stderr.toString())
+
     ExecuteCommandResponse(
       commandId = "local",
       stdout = stdout.synchronized(stdout.toString()),
-      stderr = stderr.synchronized(stderr.toString()),
+      stderr = fullStderr,
       exitCode = exitCode,
       isOutputTruncated = isStdoutTruncated || isStderrTruncated,
-      duration = duration.millis
+      duration = duration.millis,
+      outOfMemory = outOfMemory
     )
   }
 
@@ -2104,6 +2134,17 @@ final private[runner] case class PreparedCommand(
 }
 
 private[runner] object WorkspaceAgentInterfaceImpl {
+
+  /**
+   * The line a command's stderr starts with when the OOM killer killed a process of it (#3379), naming the sandbox's
+   * per-command memory limit where it has one; empty otherwise.
+   */
+  def oomMarker(outOfMemory: Boolean, config: WorkspaceSandboxConfig): String =
+    if (!outOfMemory) ""
+    else
+      config.commandMemoryBytes.fold("[killed: out of memory]\n")(b =>
+        s"[killed: out of memory, over the command's memory limit of $b bytes (commandMemoryBytes)]\n"
+      )
 
   /**
    * Exclusion patterns as globs (#3061): `*` any run of characters within a component (none included), `**` any
