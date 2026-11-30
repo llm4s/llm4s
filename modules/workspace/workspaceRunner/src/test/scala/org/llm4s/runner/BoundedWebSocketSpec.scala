@@ -138,4 +138,25 @@ class BoundedWebSocketSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
     pending.forget(a)
     pending.pending(a) shouldBe 0
   }
+
+  it should "hold no connection that closed with a request pending once that request ends (#3413)" in {
+    val pending = new PendingRequests(perConnection = 4, total = 8)
+    val gone    = new Object
+    pending.tryAcquire(gone) shouldBe true
+    pending.tryAcquire(gone) shouldBe true
+    pending.forget(gone) // the connection closed with both in flight
+    pending.owners shouldBe 1
+    pending.release(gone)
+    pending.release(gone)
+    pending.owners shouldBe 0
+    pending.pendingTotal shouldBe 0
+    // and one refused at the runner's bound holds nothing either
+    val full   = new PendingRequests(perConnection = 4, total = 1)
+    val (a, b) = (new Object, new Object)
+    full.tryAcquire(a) shouldBe true
+    full.tryAcquire(b) shouldBe false
+    full.owners shouldBe 1
+    full.release(a)
+    full.owners shouldBe 0
+  }
 }

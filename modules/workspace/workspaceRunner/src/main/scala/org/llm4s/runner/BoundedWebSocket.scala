@@ -141,29 +141,46 @@ private[runner] object BoundedWebSocket {
  * once, never queued.
  */
 final private[runner] class PendingRequests(perConnection: Int, total: Int) {
-  private val byOwner = new ConcurrentHashMap[AnyRef, AtomicInteger]()
+  // an owner is here only while it has a request pending: its entry goes with its last slot, so a connection that
+  // closed with requests in flight is not kept once they end
+  private val byOwner = new ConcurrentHashMap[AnyRef, Integer]()
   private val all     = new AtomicInteger(0)
 
   /** Takes a slot for one of `owner`'s requests; `false` (nothing taken) when it or the runner is at its bound. */
   def tryAcquire(owner: AnyRef): Boolean = {
-    val mine = byOwner.computeIfAbsent(owner, _ => new AtomicInteger(0))
-    if (mine.incrementAndGet() > perConnection) { mine.decrementAndGet(); false }
-    else if (all.incrementAndGet() > total) { all.decrementAndGet(); mine.decrementAndGet(); false }
+    val taken = new java.util.concurrent.atomic.AtomicBoolean(false)
+    byOwner.compute(
+      owner,
+      (_, n) => {
+        val count = Option(n).fold(0)(_.intValue)
+        if (count >= perConnection) n
+        else { taken.set(true); Integer.valueOf(count + 1) }
+      }
+    ): Unit
+    if (!taken.get()) false
+    else if (all.incrementAndGet() > total) { all.decrementAndGet(); releaseOwner(owner); false }
     else true
   }
 
-  /** Gives back a slot [[tryAcquire]] took. */
+  /** Gives back a slot [[tryAcquire]] took; the owner's entry goes with its last. */
   def release(owner: AnyRef): Unit = {
-    Option(byOwner.get(owner)).foreach(_.decrementAndGet(): Unit)
+    releaseOwner(owner)
     all.decrementAndGet(): Unit
   }
 
-  /** Forgets a closed connection (its requests still give their slots back as they end). */
-  def forget(owner: AnyRef): Unit = byOwner.computeIfPresent(owner, (_, n) => if (n.get() <= 0) null else n): Unit
+  private def releaseOwner(owner: AnyRef): Unit =
+    byOwner.computeIfPresent(owner, (_, n) => if (n.intValue <= 1) null else Integer.valueOf(n.intValue - 1)): Unit
 
-  /** The requests pending now, of `owner` and in all. */
-  def pending(owner: AnyRef): Int = Option(byOwner.get(owner)).fold(0)(_.get())
+  /**
+   * A closed connection: nothing to do while it has requests pending, whose releases remove it with their last; one
+   * with none is not held already.
+   */
+  def forget(owner: AnyRef): Unit = byOwner.computeIfPresent(owner, (_, n) => if (n.intValue <= 0) null else n): Unit
+
+  /** The requests pending now, of `owner` and in all; and how many owners are held. */
+  def pending(owner: AnyRef): Int = Option(byOwner.get(owner)).fold(0)(_.intValue)
   def pendingTotal: Int           = all.get()
+  def owners: Int                 = byOwner.size()
 }
 
 private[runner] object PendingRequests {
