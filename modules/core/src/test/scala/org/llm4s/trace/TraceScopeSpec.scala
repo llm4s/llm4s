@@ -99,6 +99,7 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
     }
     val run     = TraceContext.rootFor("run-deferred")
     val tracing = new Recording
+    TraceScope.Pending.register("run-key")
     def call(span: TraceContext) =
       TraceScope.deferred(span, run, "run-key")(
         TracingLLMClient(billed, tracing).complete(Conversation(Seq(UserMessage("q"))))
@@ -118,13 +119,30 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
     val second = tracing.events.asScala.collect { case e: TraceEvent.CompletionReceived => e }.last
     second.span.flatMap(_.parent) shouldBe Some(run) // its step never committed: under the run, billed here
     second.usage shouldBe Some(usage)
-    TraceScope.Pending.releaseAll("run-key") // nothing left: a second release traces nothing
+    TraceScope.Pending.deregister("run-key") // nothing left: deregistering traces nothing more
     tracing.events.size shouldBe 2
+    TraceScope.Pending.tracks("run-key") shouldBe false
+  }
+
+  it should "hold nothing for a run with no live tracing here: it emits at once, uncommitted, and leaves nothing behind" in {
+    val tracing = new Recording
+    val run     = TraceContext.rootFor("run-elsewhere")
+    TraceScope.deferred(run.spanFor("x"), run, "traced-elsewhere")(
+      TracingLLMClient(answering, tracing).complete(Conversation(Seq(UserMessage("q"))))
+    )
+    tracing.events.asScala
+      .collect { case e: TraceEvent.CompletionReceived => e }
+      .loneElement
+      .span
+      .flatMap(_.parent) shouldBe
+      Some(run)
+    TraceScope.Pending.tracks("traced-elsewhere") shouldBe false
   }
 
   it should "trace a completion at once, uncommitted, past the most held for one run" in {
     val tracing = new Recording
     val run     = TraceContext.rootFor("run-full")
+    TraceScope.Pending.register("run-full")
     (0 until TraceScope.Pending.MaxPerRun).foreach(i => TraceScope.Pending.hold("run-full", s"s$i", _ => ()))
     TraceScope.deferred(run.spanFor("x"), run, "run-full")(
       TracingLLMClient(answering, tracing).complete(Conversation(Seq(UserMessage("q"))))
@@ -135,7 +153,7 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
       .span
       .flatMap(_.parent) shouldBe
       Some(run)
-    TraceScope.Pending.releaseAll("run-full")
+    TraceScope.Pending.deregister("run-full")
   }
 
   "TraceEvent.CompletionReceived" should "keep its 1.0 apply, with no span, and annotate a placed one's JSON" in {

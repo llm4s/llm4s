@@ -85,30 +85,61 @@ object TraceScope {
   private[trace] def deferredFor: Option[(String, TraceContext)] =
     parent.get().flatMap(s => s.deferredFor.map(_ -> s.span))
 
-  /** Completions held for their run's tracing, by run and by the span they go under once committed. */
+  /**
+   * Completions held for their run's tracing, by run and by the span they go under once committed. Only a run whose
+   * tracing is live in this JVM - it [[register registered]] the run and has not [[deregister deregistered]] it -
+   * holds anything: a model step of a run traced elsewhere, or not at all, emits at once, so nothing is held that no
+   * one will release.
+   */
   private[llm4s] object Pending {
 
     /** The most held for one run; beyond it a completion is traced at once, as if its step never committed. */
     val MaxPerRun: Int = 10000
 
+    // by run; a run is present while its tracing is live. Guarded by `this`, so a hold never lands after a deregister
     private val held =
-      new java.util.concurrent.ConcurrentHashMap[String, java.util.concurrent.ConcurrentHashMap[String, Vector[
-        Boolean => Unit
-      ]]]()
+      scala.collection.mutable.Map.empty[String, scala.collection.mutable.Map[String, Vector[Boolean => Unit]]]
 
-    /** Holds `emit` - `true` when its step committed - for `span` of `run`; emits it uncommitted when the run is full. */
+    /** The run's tracing is live here: its model steps' completions are held for it. */
+    def register(run: String): Unit = synchronized(held.getOrElseUpdate(run, scala.collection.mutable.Map.empty): Unit)
+
+    /** The run's tracing has ended: what is still held is emitted uncommitted, and nothing is held for it again. */
+    def deregister(run: String): Unit = drain(run, forget = true)
+
+    /**
+     * Holds `emit` - `true` when its step committed - for `span` of `run`. Emits it at once, uncommitted, when the run
+     * has no live tracing here or holds [[MaxPerRun]] already.
+     */
     def hold(run: String, span: String, emit: Boolean => Unit): Unit = {
-      val forRun = held.computeIfAbsent(run, _ => new java.util.concurrent.ConcurrentHashMap())
-      if (forRun.size >= MaxPerRun) emit(false)
-      else forRun.merge(span, Vector(emit), _ ++ _): Unit
+      val isHeld = synchronized {
+        held.get(run) match {
+          case Some(forRun) if forRun.size < MaxPerRun =>
+            forRun.update(span, forRun.getOrElse(span, Vector.empty) :+ emit)
+            true
+          case _ => false
+        }
+      }
+      if (!isHeld) Try(emit(false)): Unit
     }
 
     /** Emits what is held for `span` of `run`, its step committed. */
     def release(run: String, span: String): Unit =
-      Option(held.get(run)).flatMap(r => Option(r.remove(span))).foreach(_.foreach(emit => Try(emit(true))))
+      synchronized(held.get(run).flatMap(_.remove(span))).foreach(_.foreach(emit => Try(emit(true))))
 
-    /** Emits everything still held for `run`, whose steps never committed, and forgets the run. */
-    def releaseAll(run: String): Unit =
-      Option(held.remove(run)).foreach(_.values.forEach(_.foreach(emit => Try(emit(false)))))
+    /** Emits everything still held for `run`, whose steps never committed; the run stays registered. */
+    def releaseAll(run: String): Unit = drain(run, forget = false)
+
+    private def drain(run: String, forget: Boolean): Unit = {
+      val drained = synchronized {
+        val forRun = held.get(run).toVector.flatMap(_.values.flatten)
+        if (forget) held.remove(run): Unit
+        else held.get(run).foreach(_.clear())
+        forRun
+      }
+      drained.foreach(emit => Try(emit(false)))
+    }
+
+    /** Whether `run` has a live tracing here, or anything held: for a spec. */
+    private[llm4s] def tracks(run: String): Boolean = synchronized(held.contains(run))
   }
 }

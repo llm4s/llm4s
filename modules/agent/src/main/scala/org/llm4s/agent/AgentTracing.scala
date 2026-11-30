@@ -68,6 +68,8 @@ final private[agent] class AgentTracing(
 
   // what the run's model steps hold for this tracing to release (#2950)
   private val pending = AgentTraceSpans.pendingKey(handle.threadId, handle.runId)
+  // live here: the run's model steps hold their content for this tracing, which releases it as steps commit
+  TraceScope.Pending.register(pending)
 
   // ends - once - after the terminal event is traced, after a Disconnected, or when the run lacks a terminal event
   private val scope = RunScope(handle.runId, onEvent, () => scopeEnded())
@@ -75,8 +77,11 @@ final private[agent] class AgentTracing(
   handle
     .subscribe()(scope)
     .fold(
-      // nothing to wait for: the run is untraced
-      _ => delivered.complete(()): Unit,
+      // nothing to wait for: the run is untraced, and nothing is held for it
+      _ =>
+        TraceScope.Pending.deregister(pending)
+        delivered.complete(()): Unit
+      ,
       s =>
         subscription.set(Some(s))
         scope.attach(s)
@@ -208,7 +213,7 @@ final private[agent] class AgentTracing(
    * error as `ErrorOccurred`; it traces no `AgentRunEnded`.
    */
   private def scopeEnded(): Unit =
-    TraceScope.Pending.releaseAll(pending)
+    TraceScope.Pending.deregister(pending)
     if !terminalSeen.get && !disconnected.get then
       val error = handle.await() match
         case Right(RunResult.Failed(_, e)) => Some(e)
