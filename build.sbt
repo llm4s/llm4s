@@ -2784,6 +2784,8 @@ lazy val it = (project in file("modules/it"))
     memoryPostgres,
     // the MemoryStoreContract and TransactionalMemoryStoreContract suites of PostgresMemoryStore (#3329)
     memoryTestkit % Test,
+    // PostgresSemanticMemoryAgentSpec (#1002): SemanticMemoryMiddleware over PostgresMemoryStore in a full Agent run
+    agentMemory % Test,
     mcp,
     image,
     speech,
