@@ -25,6 +25,13 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
   private val schedules = mutable.Map.empty[Key, Schedule]
   private val firings   = mutable.Map.empty[FiringKey, Firing]
 
+  /**
+   * `s` with an input of its own: the JSON inside a `QueuedInput` is mutable, so the store keeps a copy of what it is
+   * given and answers a copy of what it holds, as `InMemoryRunQueue` does, never sharing one with a caller.
+   */
+  private def isolated(s: Schedule): Schedule =
+    s.withInput(QueuedInput.fromJson(QueuedInput.toJson(s.input)).getOrElse(s.input))
+
   private def keyOf(s: Schedule): Key               = (s.tenantId, s.id)
   private def keyOf(f: Firing): FiringKey           = (f.tenantId, f.scheduleId, f.fireAt)
   private def bounded(limit: Int): Int              = math.max(limit, 0)
@@ -39,9 +46,9 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
       Left(ScheduleError.TooMany(maxPerTenant))
     else
       val at     = clock.instant()
-      val stored = schedule.stored(1L, at, at, nextFireAt)
+      val stored = isolated(schedule.stored(1L, at, at, nextFireAt))
       schedules.update(key, stored)
-      Right(stored)
+      Right(isolated(stored))
   }
 
   def update(schedule: Schedule, nextFireAt: Option[Instant]): Result[Schedule] = withLock(lock) {
@@ -49,23 +56,32 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
       case None => Left(ScheduleError.NotFound(schedule.id))
       case Some(current) if current.revision != schedule.revision =>
         Left(ScheduleError.Conflict(schedule.id, current.revision))
+      // a next fire time at or before one already claimed would put the schedule back on it: recompute from a read
+      case Some(current) if nextFireAt.exists(t => firings.keysIterator.exists(claimedFrom(current, t))) =>
+        Left(ScheduleError.Conflict(schedule.id, current.revision))
       case Some(current) =>
-        val stored = schedule.stored(
-          current.revision + 1,
-          current.createdAt.getOrElse(clock.instant()),
-          clock.instant(),
-          nextFireAt.orElse(current.nextFireAt).getOrElse(clock.instant())
+        val stored = isolated(
+          schedule.stored(
+            current.revision + 1,
+            current.createdAt.getOrElse(clock.instant()),
+            clock.instant(),
+            nextFireAt.orElse(current.nextFireAt).getOrElse(clock.instant())
+          )
         )
         schedules.update(keyOf(schedule), stored)
-        Right(stored)
+        Right(isolated(stored))
   }
+
+  /** Whether firing `key` is of `s` and at or after `t`: a fire time `t` would put `s` back on. */
+  private def claimedFrom(s: Schedule, t: Instant)(key: FiringKey): Boolean =
+    key._1 == s.tenantId && key._2 == s.id && !key._3.isBefore(t)
 
   def delete(tenantId: Option[TenantId], id: ScheduleId): Result[Unit] = withLock(lock) {
     schedules.remove(tenantId -> id).map(_ => ()).toRight(ScheduleError.NotFound(id))
   }
 
   def schedule(tenantId: Option[TenantId], id: ScheduleId): Result[Schedule] = withLock(lock) {
-    schedules.get(tenantId -> id).toRight(ScheduleError.NotFound(id))
+    schedules.get(tenantId -> id).map(isolated).toRight(ScheduleError.NotFound(id))
   }
 
   def schedules(
@@ -81,6 +97,7 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
         .toVector
         .sortBy(_.id)
         .take(bounded(limit))
+        .map(isolated)
     )
   }
 
@@ -101,6 +118,7 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
       .toVector
       .sortBy(s => (s.nextFireAt.getOrElse(Instant.MIN), s.tenantId.map(_.value).getOrElse(""), s.id.value))
       .take(bounded(limit))
+      .map(isolated)
     val cutoff = ago(redriveAfter, at)
     val stale = firings.valuesIterator
       .filter(f => f.outcome.isEmpty && f.claimedAt.isBefore(cutoff))
@@ -122,14 +140,17 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
       withLock(lock) {
         val claimable = schedules
           .get(keyOf(schedule))
-          .filter(current => !current.paused && current.nextFireAt.contains(fireAt))
+          // the caller chose `threadId` under the target it read: under another, the claim is the caller's to redo
+          .filter(current =>
+            !current.paused && current.nextFireAt.contains(fireAt) && current.target == schedule.target
+          )
           .filterNot(current => firings.contains((current.tenantId, current.id, fireAt)))
         Right(claimable.map { current =>
           val firing = Firing.claimed(current, fireAt, threadId, clock.instant(), missed)
           val moved  = current.claimedUpTo(nextFireAt)
           firings.update(keyOf(firing), firing)
           schedules.update(keyOf(moved), moved)
-          ClaimedFiring(moved, firing)
+          ClaimedFiring(isolated(moved), firing)
         })
       }
 

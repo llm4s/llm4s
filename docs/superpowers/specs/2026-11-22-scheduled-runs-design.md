@@ -138,8 +138,9 @@ with `create` at startup, treating `Exists` as success. *A store-issued numeric 
 
 - A schedule row holds `nextFireAt`. A **firing** row, keyed `(tenant, schedule, fireAt)`, records one fire time's
   fate.
-- `ScheduleStore.claim` is one transaction: if the schedule exists, is not paused and its `nextFireAt` is still the
-  value the caller read, insert the firing row (claimed at the store's now, with the thread it will run on) and set
+- `ScheduleStore.claim` is one transaction: if the schedule exists, is not paused, and its `nextFireAt` and `target`
+  are still the values the caller read (the firing's thread was chosen under that target: claimed under another, a
+  thread-bound schedule's long-lived thread could be given a fresh thread's deletion deadline), insert the firing row (claimed at the store's now, with the thread it will run on) and set
   `nextFireAt` to the next fire time. Otherwise it answers `None`: another instance has it. This is the
   exactly-once: a compare-and-set on one row, with the firing's primary key as a second guard. A claim of a fire
   time other than the `nextFireAt` the caller read is refused (`ValidationError`). The claim answers the schedule as
@@ -150,7 +151,12 @@ with `create` at startup, treating `Exists` as success. *A store-issued numeric 
   compare-and-set on `revision`, so two edits from one read still conflict, and takes
   `nextFireAt: Option[Instant]`: `None` keeps the stored value, so an edit of the input or the other fields neither
   conflicts with a concurrent claim nor puts the schedule back on a fire time already claimed; an edit of the cron
-  expression or the zone passes `Some(recomputed)`. The alternative, a claim moving the revision on, made every
+  expression or the zone passes `Some(recomputed)`. Because a claim leaves the revision alone, a reschedule computed
+  before a claim would pass the revision check and rewind onto the claimed fire time, after which every claim of it
+  fails on the firing's key; so `update` with `Some(t)` is a `Conflict`, in its own transaction, when the schedule
+  has a firing at or after `t`, and the caller recomputes from a fresh read. Every store holds its own copy of a
+  schedule's input (in memory, a JSON copy on write and on read), so a caller mutating one changes nothing stored.
+  The alternative, a claim moving the revision on, made every
   update from a read older than the last claim a `Conflict`: on an every-minute schedule, an edit form saved more
   than a minute after it was opened could never be saved.
 - The claimant then submits through the queue with the key `llm4s:schedule:<scheduleId>:<fireAt epoch second>`, and
@@ -414,7 +420,7 @@ Each slice is one PR. C1 to C4 do not need webhooks; C5 does.
 | Slice | Delivers | Tested by |
 |---|---|---|
 | **C1** `CronExpression` | Parser, `next`, the DST rules. Pure. | Table tests of every field form and every refusal; known sequences; DST tables for `Europe/London`, `America/New_York` and `Australia/Lord_Howe` (a 30-minute shift), both rules, both transitions; a property test that `next` is strictly increasing and matches the expression. |
-| **C2** store contract | `ScheduleId`, `Schedule`, `ScheduleTarget`, `MissedFirings`, `Firing`, `FiringOutcome`, `ScheduleStore`, `ScheduleError`, the in-memory store. | `ScheduleStoreContract` (new, `llm4s-agent-testkit`, hooks as `RunQueueContract`'s: `newStores(clock)`, `reopen`, `sibling`, `advanceStoreClock`): create, `Exists`, `TooMany` counted atomically, update by revision, tenant scoping, `due` by the store's clock under a skewed caller, `claim` won by exactly one of N contenders, a paused or rescheduled schedule not claimed, an edited one claimed with its current input, an edit read before a claim not conflicting, a fire time other than the one read refused, `deleteThreadAt` cleared for `SkippedMissed` and `Refused`, first settle wins, unsettled firings listed after `redriveAfter`, reclaim never removing an unsettled firing or one with a thread to delete. |
+| **C2** store contract | `ScheduleId`, `Schedule`, `ScheduleTarget`, `MissedFirings`, `Firing`, `FiringOutcome`, `ScheduleStore`, `ScheduleError`, the in-memory store. | `ScheduleStoreContract` (new, `llm4s-agent-testkit`, hooks as `RunQueueContract`'s: `newStores(clock)`, `reopen`, `sibling`, `advanceStoreClock`): create, `Exists`, `TooMany` counted atomically, update by revision, tenant scoping, `due` by the store's clock under a skewed caller, `claim` won by exactly one of N contenders, a paused, rescheduled or retargeted schedule not claimed, an edited one claimed with its current input, a reschedule onto a claimed fire time a `Conflict`, inputs copied rather than shared, an edit read before a claim not conflicting, a fire time other than the one read refused, `deleteThreadAt` cleared for `SkippedMissed` and `Refused`, first settle wins, unsettled firings listed after `redriveAfter`, reclaim never removing an unsettled firing or one with a thread to delete. |
 | **C3** durable stores | SQLite and PostgreSQL stores, schema steps, `CheckpointStore.scheduleStore`. | The contract over SQLite in its module and PostgreSQL in `modules/it` (`@Docker`); migration tests; claim contention across connections. |
 | **C4** scheduler | `RunScheduler`, `SchedulerSettings`, limits, the `llm4s:` key prefix refused by `RunSubmitter.submit`, metrics. `RunScheduler.update` passes `store.update` `None` unless the cron expression or zone changed, then `Some(cron.next(store now, zone))`, never a fire time at or before the store's now; it submits a firing with the input of the schedule `claim` answers, never the tick's read. | `ManualClock` and the in-memory stores: on-time firing, `FireOnce` and `Skip` after a simulated outage, each busy policy, a suspended thread, re-drive after a claimant dies before the submit and after it (one entry either way), an edited schedule re-driven (`SubmissionKeyReused` settles `Submitted`), an input edited between `due` and the claim run with the edit, an edit form saved after several firings not conflicting, `Abandoned` past half the ticket lifetime, pause and resume owing nothing, `minInterval`. |
 | **C5** lifetime, webhooks, encryption, example | Fresh-thread deletion; `Schedule.webhook`; `EncryptingScheduleStore` if #2760 has merged; `modules/deploy-service` wiring; guide; the parity row. | Deletion waits for an open entry and survives the schedule's deletion; `ScheduleStoreContract` over the encrypting wrapper; **acceptance** (`modules/it`, `@Docker`): three instances over one PostgreSQL with skewed host clocks, an every-minute schedule for five minutes while one instance is killed between claim and submit; exactly one entry per fire time, each with one webhook delivery. |

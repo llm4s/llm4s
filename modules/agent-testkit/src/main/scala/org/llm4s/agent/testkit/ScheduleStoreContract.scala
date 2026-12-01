@@ -31,8 +31,8 @@ import scala.concurrent.duration.*
  * time unless it names one, so that an edit read before a claim goes through and never rewinds it; tenant scoping,
  * `None` apart from every tenant; listing by id in byte order, after an id, by thread; `due` by the store's clock
  * whatever the caller's clock says, both lists in a total order; a claim won by exactly one of the claims raced at
- * once from as many stores, answering the schedule with its current input, none for a paused, deleted, rescheduled
- * or already claimed schedule, and a refusal of a fire time other than the one read; the first settle winning, raced
+ * once from as many stores, answering the schedule with its current input, none for a paused, deleted, rescheduled,
+ * retargeted or already claimed schedule, a reschedule onto a claimed fire time refused, inputs copied, never shared, and a refusal of a fire time other than the one read; the first settle winning, raced
  * too; unsettled firings listed once `redriveAfter` has passed; fresh threads listed for deletion at their deadline,
  * never for a firing that made none; and reclaim never removing an unsettled firing or one whose thread is still to
  * be deleted.
@@ -285,6 +285,43 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     c.claim(updated).value.fireAt shouldBe resched
   }
 
+  it should "refuse a reschedule onto a fire time a claim has taken since the read, as a Conflict" in {
+    val c    = Case()
+    val read = c.created(in = Duration.Zero)
+    val at   = read.nextFireAt.value
+    // a cron or zone edit computes its next fire time `at` from the read; a claim of `at` commits first
+    c.claim(read).value
+    c.store.update(read.withZone(ZoneId.of("Europe/London")), Some(at)).refused shouldBe
+      ScheduleError.Conflict(read.id, read.revision)
+    c.store.update(read.withZone(ZoneId.of("Europe/London")), Some(at.minusSeconds(60))).refused shouldBe
+      a[ScheduleError.Conflict]
+    c.read(read).nextFireAt shouldBe Some(at.plusSeconds(60))
+    c.read(read).zone shouldBe read.zone
+    // recomputed past the claimed fire time, it goes through and the schedule fires there
+    val moved = c.store.update(read.withZone(ZoneId.of("Europe/London")), Some(at.plusSeconds(120))).value
+    moved.nextFireAt shouldBe Some(at.plusSeconds(120))
+    c.claim(moved).value.fireAt shouldBe at.plusSeconds(120)
+  }
+
+  it should "keep its own copy of a schedule's input, whatever a caller does to one it passed or was answered" in {
+    val c       = Case()
+    val payload = ujson.Obj("n" -> 1)
+    val created = c.created(c.schedule(input = QueuedInput.Start(payload)))
+    val want    = QueuedInput.Start(ujson.Obj("n" -> 1))
+    payload("n") = 2
+    c.read(created).input shouldBe want
+    // mutating what any read answered changes nothing stored either
+    def mutate(s: Schedule): Unit = s.input match
+      case QueuedInput.Start(value) => value("n") = 3
+      case other                    => fail(s"expected a start input, got $other")
+    mutate(created)
+    mutate(c.read(created))
+    c.read(created).input shouldBe want
+    val updated = c.store.update(c.read(created).withPaused(false), None).value
+    mutate(updated)
+    c.read(created).input shouldBe want
+  }
+
   it should "delete a schedule, keeping its firings, and refuse a delete of one that is not there" in {
     val c      = Case()
     val s      = c.created(in = Duration.Zero)
@@ -481,6 +518,22 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     won.schedule.revision shouldBe edited.revision
     won.schedule shouldBe c.read(e)
     won.firing.fireAt shouldBe e.nextFireAt.value
+  }
+
+  it should "not claim a schedule whose target was edited since it was read, the thread chosen under the old one" in {
+    val c     = Case()
+    val bound = c.newThread()
+    val read  = c.created(c.schedule(target = ScheduleTarget.Thread(bound)), in = Duration.Zero)
+    // edited to a fresh thread with a keepFor, its next fire time kept: a claim with the bound thread would give that
+    // long-lived thread a deletion deadline
+    val edited =
+      c.store.update(read.withTarget(ScheduleTarget.FreshThread(Some(1.hour))), None).value
+    c.claim(read, thread = bound) shouldBe None
+    c.firingsOf(read) shouldBe empty
+    val fresh  = c.newThread()
+    val firing = c.claim(edited, thread = fresh).value
+    firing.threadId shouldBe fresh
+    firing.deleteThreadAt shouldBe Some(firing.claimedAt.plusSeconds(3600))
   }
 
   it should "refuse a claim of a fire time other than the schedule's next one as read, changing nothing" in {

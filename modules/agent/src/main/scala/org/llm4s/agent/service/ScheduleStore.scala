@@ -42,15 +42,19 @@ final case class ClaimedFiring(schedule: Schedule, firing: Firing)
  *  - '''update''' a schedule only from the revision it was read at: a compare-and-set, each success giving it the next
  *    revision ([[ScheduleError.Conflict]] otherwise), so of two edits from one read the second is refused; and keep
  *    the stored next fire time unless the update names one, so an edit never conflicts with a claim and never puts
- *    the schedule back on a fire time already claimed: a person's edit never loses to the scheduler;
+ *    the schedule back on a fire time already claimed: a person's edit never loses to the scheduler; an update that
+ *    names a next fire time at or before one of the schedule's firings is a [[ScheduleError.Conflict]] too, in the
+ *    update's own step, so a reschedule computed before a claim cannot rewind onto it;
  *  - '''scope by tenant''' (rule 9): [[create]], [[update]], [[delete]], [[schedule]], [[schedules]] and [[firings]]
  *    answer for the caller's tenant only (`None` and `Some` differ), another tenant's schedule being
  *    [[ScheduleError.NotFound]]; [[due]], [[claim]], [[settle]], [[threadsToDelete]], [[threadDeleted]] and
  *    [[reclaim]] are the operator's, store-wide;
  *  - '''claim''' a fire time in one step ([[claim]]): only while the schedule exists, is not paused and its next
- *    fire time is still the one the caller read and claims, insert the firing, keyed `(tenantId, scheduleId, fireAt)`,
+ *    fire time and its target are still the ones the caller read, insert the firing, keyed `(tenantId, scheduleId, fireAt)`,
  *    move the schedule's next fire time on, and answer the schedule as it then stands; never moving its revision; so
  *    of any number of concurrent claims of one fire time, from any number of processes, exactly one succeeds;
+ *  - '''copy inputs''': a schedule's input is held as written and answered as a copy, so changing an input a caller
+ *    passed or was answered changes nothing stored;
  *  - '''settle''' a firing once: the first settle's outcome is kept and later ones change nothing;
  *  - '''keep firings''' until [[reclaim]] removes them, after their schedule is deleted too: never one that is
  *    unsettled, nor one whose thread is still to be deleted.
@@ -77,7 +81,9 @@ trait ScheduleStore:
    * one - and otherwise the stored one, whatever `schedule.nextFireAt` says, so an edit of the input or the other
    * fields never conflicts with a claim and never puts the schedule back on a fire time already claimed.
    * [[ScheduleError.Conflict]], naming the stored revision, when the schedule has been updated since it was read (a
-   * claim does not count); [[ScheduleError.NotFound]] when the tenant has no schedule of the id.
+   * claim does not count), or when `nextFireAt` is set at or before the fire time of one of the schedule's firings,
+   * already claimed: recompute it from a fresh read; [[ScheduleError.NotFound]] when the tenant has no schedule of the
+   * id. The store keeps its own copy of the input: changing the caller's afterwards changes nothing stored.
    */
   def update(schedule: Schedule, nextFireAt: Option[Instant]): Result[Schedule]
 
@@ -117,10 +123,11 @@ trait ScheduleStore:
   /**
    * Claims `schedule`'s fire time `fireAt` for one firing on `threadId` that passed over `missed` later fire times,
    * and moves the schedule's next fire time to `nextFireAt`, in one step: only while the stored schedule exists, is
-   * not paused and its next fire time is still `fireAt`, and no firing of `fireAt` exists. Answers the firing,
+   * not paused, its next fire time is still `fireAt` and its target still `schedule.target` (the one `threadId` was
+   * chosen under), and no firing of `fireAt` exists. Answers the firing,
    * claimed now by the store's clock, with the schedule as the claim left it (its current input, which the firing
-   * runs with), or `None` when another claim came first, or the schedule was paused, deleted or given another next
-   * fire time since it was read. An edit that kept the next fire time does not stop the claim. A claim leaves the
+   * runs with), or `None` when another claim came first, or the schedule was paused, deleted, given another next
+   * fire time or another target since it was read: read it again and claim from that. An edit that kept the next fire time does not stop the claim. A claim leaves the
    * schedule's revision and `updatedAt` as they were. A `ValidationError` when `fireAt` is not
    * `schedule.nextFireAt`: only the next fire time the caller read can be claimed.
    */
