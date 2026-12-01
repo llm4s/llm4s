@@ -38,7 +38,7 @@ object Chat {
     )
     val conversation = Conversation(Seq(SystemMessage("You are concise."), UserMessage(prompt)))
     client.streamComplete(conversation, CompletionOptions().withMaxTokens(256)) { chunk =>
-      chunk.content.foreach(text => print(text))
+      chunk.contentDelta.foreach(text => print(text))
     } match {
       case Right(completion) =>
         println()

@@ -28,22 +28,90 @@ package org.llm4s.knowledgegraph.query
  * @param maxPropertyChars The longest property value the context shows; a longer one is cut and marked
  * @param maxContextTokens An optional budget for the whole context, counted with the `cl100k_base` tokenizer; lines
  *                         past it are left out
+ *
+ * Build one with `GraphQAConfig(...)` and named arguments, and change it with the `with*` setters; the constructor and
+ * `copy` are private, so a new field never breaks callers (#2982).
  */
-case class GraphQAConfig(
-  maxHops: Int = 3,
-  maxContextNodes: Int = 50,
-  maxContextEdges: Int = 100,
-  useRanking: Boolean = true,
-  rankingAlgorithm: RankingAlgorithm = RankingAlgorithm.PageRank,
-  includeCitations: Boolean = true,
-  temperature: Double = 0.2,
-  maxQueryDepth: Int = GraphQueryExecutor.DefaultMaxDepth,
-  maxCompositeSteps: Int = GraphQueryExecutor.DefaultMaxCompositeSteps,
-  maxPaths: Int = GraphQueryExecutor.DefaultMaxPaths,
-  maxEntities: Int = 10,
-  maxPropertyChars: Int = 500,
-  maxContextTokens: Option[Int] = None
-)
+final case class GraphQAConfig private (
+  maxHops: Int,
+  maxContextNodes: Int,
+  maxContextEdges: Int,
+  useRanking: Boolean,
+  rankingAlgorithm: RankingAlgorithm,
+  includeCitations: Boolean,
+  temperature: Double,
+  maxQueryDepth: Int,
+  maxCompositeSteps: Int,
+  maxPaths: Int,
+  maxEntities: Int,
+  maxPropertyChars: Int,
+  maxContextTokens: Option[Int]
+) {
+
+  def withMaxHops(maxHops: Int): GraphQAConfig = copy(maxHops = maxHops)
+
+  def withMaxContextNodes(maxContextNodes: Int): GraphQAConfig = copy(maxContextNodes = maxContextNodes)
+
+  def withMaxContextEdges(maxContextEdges: Int): GraphQAConfig = copy(maxContextEdges = maxContextEdges)
+
+  def withUseRanking(useRanking: Boolean): GraphQAConfig = copy(useRanking = useRanking)
+
+  def withRankingAlgorithm(rankingAlgorithm: RankingAlgorithm): GraphQAConfig =
+    copy(rankingAlgorithm = rankingAlgorithm)
+
+  def withIncludeCitations(includeCitations: Boolean): GraphQAConfig = copy(includeCitations = includeCitations)
+
+  def withTemperature(temperature: Double): GraphQAConfig = copy(temperature = temperature)
+
+  def withMaxQueryDepth(maxQueryDepth: Int): GraphQAConfig = copy(maxQueryDepth = maxQueryDepth)
+
+  def withMaxCompositeSteps(maxCompositeSteps: Int): GraphQAConfig = copy(maxCompositeSteps = maxCompositeSteps)
+
+  def withMaxPaths(maxPaths: Int): GraphQAConfig = copy(maxPaths = maxPaths)
+
+  def withMaxEntities(maxEntities: Int): GraphQAConfig = copy(maxEntities = maxEntities)
+
+  def withMaxPropertyChars(maxPropertyChars: Int): GraphQAConfig = copy(maxPropertyChars = maxPropertyChars)
+
+  def withMaxContextTokens(maxContextTokens: Int): GraphQAConfig = copy(maxContextTokens = Some(maxContextTokens))
+
+  def withMaxContextTokens(maxContextTokens: Option[Int]): GraphQAConfig = copy(maxContextTokens = maxContextTokens)
+}
+
+object GraphQAConfig {
+
+  /** Creates a [[GraphQAConfig]]. Named arguments are the supported way to construct one. */
+  def apply(
+    maxHops: Int = 3,
+    maxContextNodes: Int = 50,
+    maxContextEdges: Int = 100,
+    useRanking: Boolean = true,
+    rankingAlgorithm: RankingAlgorithm = RankingAlgorithm.PageRank,
+    includeCitations: Boolean = true,
+    temperature: Double = 0.2,
+    maxQueryDepth: Int = GraphQueryExecutor.DefaultMaxDepth,
+    maxCompositeSteps: Int = GraphQueryExecutor.DefaultMaxCompositeSteps,
+    maxPaths: Int = GraphQueryExecutor.DefaultMaxPaths,
+    maxEntities: Int = 10,
+    maxPropertyChars: Int = 500,
+    maxContextTokens: Option[Int] = None
+  ): GraphQAConfig =
+    new GraphQAConfig(
+      maxHops,
+      maxContextNodes,
+      maxContextEdges,
+      useRanking,
+      rankingAlgorithm,
+      includeCitations,
+      temperature,
+      maxQueryDepth,
+      maxCompositeSteps,
+      maxPaths,
+      maxEntities,
+      maxPropertyChars,
+      maxContextTokens
+    )
+}
 
 /**
  * Available graph ranking algorithms for entity prioritization.

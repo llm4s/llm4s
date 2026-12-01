@@ -51,7 +51,7 @@ class FetchStreamingSpec extends AsyncFlatSpec with Matchers {
       .map { result =>
         requests.head.url.asInstanceOf[String] shouldBe "http://localhost:11434/v1/chat/completions"
         requests.head.body.asInstanceOf[String] should include("\"stream\":true")
-        chunks.toSeq.flatMap(_.content) shouldBe Seq("Bonjour, ", "été!")
+        chunks.toSeq.flatMap(_.contentDelta) shouldBe Seq("Bonjour, ", "été!")
         result.map(_.content) shouldBe Right("Bonjour, été!")
         result.toOption.flatMap(_.usage).map(_.totalTokens) shouldBe Some(5)
       }

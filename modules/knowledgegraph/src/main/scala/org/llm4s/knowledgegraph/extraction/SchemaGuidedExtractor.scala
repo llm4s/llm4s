@@ -1,8 +1,8 @@
 package org.llm4s.knowledgegraph.extraction
 
-import org.llm4s.knowledgegraph.Graph
+import org.llm4s.knowledgegraph.{ Graph, PromptFence }
 import org.llm4s.llmconnect.LLMClient
-import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
+import org.llm4s.llmconnect.model.{ Conversation, SystemMessage, UserMessage }
 import org.llm4s.types.Result
 
 /**
@@ -32,20 +32,20 @@ class SchemaGuidedExtractor(llmClient: LLMClient) {
    *
    * @param text The text to analyze
    * @param schema The extraction schema defining expected entity/relationship types
-   * @return A Graph containing the extracted nodes and edges
+   * @return A Graph containing the extracted nodes and edges; Left(ProcessingError) for a reply that stays malformed
+   *         after one retry or was cut at the output limit, or the provider's error unchanged
    */
-  def extract(text: String, schema: ExtractionSchema): Result[Graph] = {
-    val prompt = buildSchemaPrompt(text, schema)
+  def extract(text: String, schema: ExtractionSchema): Result[Graph] = extractParsed(text, schema).map(_.graph)
+
+  /** [[extract]], with what the tolerant parser dropped from the reply (#2978). */
+  private[extraction] def extractParsed(text: String, schema: ExtractionSchema): Result[ParsedGraph] = {
     val conversation = Conversation(
       messages = List(
         SystemMessage("You are a helpful assistant that extracts knowledge graphs from text."),
-        UserMessage(prompt)
+        UserMessage(buildSchemaPrompt(text, schema))
       )
     )
-
-    llmClient
-      .complete(conversation, CompletionOptions(temperature = Some(0.0)))
-      .flatMap(completion => GraphJsonParser.parse(completion.content, "schema_guided_extraction"))
+    ExtractionCall.graph(llmClient, conversation, "schema_guided_extraction").map(_.unescaped(text))
   }
 
   private def buildSchemaPrompt(text: String, schema: ExtractionSchema): String = {
@@ -86,27 +86,26 @@ class SchemaGuidedExtractor(llmClient: LLMClient) {
       "Only extract entities and relationships matching the types listed above. Ignore everything else."
     }
 
-    s"""Analyze the following text and extract a knowledge graph containing entities (nodes) and relationships (edges).
-       |
-       |$entitySection
-       |
-       |$relationshipSection
-       |
-       |$outOfSchemaNote
-       |
-       |Output the result in strict JSON format with the following structure:
-       |{
-       |  "nodes": [
-       |    {"id": "unique_id", "label": "Entity Type", "properties": {"name": "Entity Name", "attr": "value"}}
-       |  ],
-       |  "edges": [
-       |    {"source": "source_id", "target": "target_id", "relationship": "RELATIONSHIP_TYPE", "properties": {"attr": "value"}}
-       |  ]
-       |}
-       |
-       |Text to analyze:
-       |$text
-       |""".stripMargin
+    val instructions =
+      s"""Analyze the text in the block below and extract a knowledge graph containing entities (nodes) and relationships (edges).
+         |
+         |$entitySection
+         |
+         |$relationshipSection
+         |
+         |$outOfSchemaNote
+         |
+         |Output the result in strict JSON format with the following structure:
+         |{
+         |  "nodes": [
+         |    {"id": "unique_id", "label": "Entity Type", "properties": {"name": "Entity Name", "attr": "value"}}
+         |  ],
+         |  "edges": [
+         |    {"source": "source_id", "target": "target_id", "relationship": "RELATIONSHIP_TYPE", "properties": {"attr": "value"}}
+         |  ]
+         |}""".stripMargin
+    // The document is data: fenced, after the instructions, so its text cannot pose as one (#2982)
+    PromptFence.render(instructions, Seq("Text to analyze:" -> text))
   }
 
 }

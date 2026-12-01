@@ -1,6 +1,8 @@
 package org.llm4s.quarkus.deployment;
 
+import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.SyntheticBeanBuildItem;
+import io.quarkus.bootstrap.classloading.QuarkusClassLoader;
 import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.annotations.ExecutionTime;
@@ -8,8 +10,10 @@ import io.quarkus.deployment.annotations.Record;
 import io.quarkus.deployment.builditem.AdditionalIndexedClassesBuildItem;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageSystemPropertyBuildItem;
+import io.quarkus.deployment.metrics.MetricsCapabilityBuildItem;
 import io.quarkus.deployment.pkg.steps.NativeOrNativeSourcesBuild;
 import io.quarkus.runtime.configuration.ConfigurationException;
+import io.quarkus.runtime.metrics.MetricsFactory;
 import io.quarkus.smallrye.health.deployment.spi.HealthBuildItem;
 import io.smallrye.common.annotation.Identifier;
 import jakarta.enterprise.inject.Default;
@@ -19,12 +23,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.eclipse.microprofile.config.ConfigProvider;
+import org.jboss.jandex.ClassType;
 import org.jboss.jandex.DotName;
+import org.jboss.jandex.ParameterizedType;
+import org.jboss.jandex.Type;
 import org.llm4s.javaapi.FrameworkConfig;
 import org.llm4s.javaapi.JEmbeddingClient;
 import org.llm4s.javaapi.JLlmClient;
+import org.llm4s.metrics.MetricsCollector;
 import org.llm4s.quarkus.runtime.JLlmClientDestroyer;
 import org.llm4s.quarkus.runtime.Llm4sHealthConfig;
+import org.llm4s.quarkus.runtime.Llm4sMetricsProducer;
 import org.llm4s.quarkus.runtime.Llm4sProperties;
 import org.llm4s.quarkus.runtime.Llm4sReadinessCheck;
 import org.llm4s.quarkus.runtime.Llm4sRecorder;
@@ -38,6 +47,15 @@ class Llm4sProcessor {
     // A bean whose only qualifier is @Named is also @Default (CDI 2.3.1), so each section's client also carries
     // @Identifier("<section>"): then only the default section's client is @Default.
     private static final DotName IDENTIFIER = DotName.createSimple(Identifier.class);
+
+    /** {@code Instance<MetricsCollector>}: what each client bean reports its calls to. */
+    private static final Type COLLECTORS = ParameterizedType.create(
+        DotName.createSimple(jakarta.enterprise.inject.Instance.class),
+        new Type[] {ClassType.create(DotName.createSimple(MetricsCollector.class))},
+        null);
+
+    /** The llm4s-observability-micrometer class the metrics bean builds. */
+    static final String MICROMETER_METRICS = "org.llm4s.metrics.MicrometerMetrics";
 
     @BuildStep
     FeatureBuildItem feature() {
@@ -83,6 +101,7 @@ class Llm4sProcessor {
                 .startup()
                 .setRuntimeInit()
                 .destroyer(JLlmClientDestroyer.class)
+                .addInjectionPoint(COLLECTORS)
                 .createWith(recorder.client(section));
             if (clients.defaultSection().equals(Optional.of(section))) {
                 bean.addQualifier(Default.class);
@@ -98,6 +117,20 @@ class Llm4sProcessor {
                 .setRuntimeInit()
                 .createWith(recorder.embeddingClient())
                 .done());
+        }
+    }
+
+    /**
+     * {@link Llm4sMetricsProducer}, which records the clients' calls in Quarkus's {@code MeterRegistry}, when the
+     * application has quarkus-micrometer and llm4s-observability-micrometer. Neither is a dependency of the extension:
+     * an application opts in by adding the second, as with the Spring Boot starter.
+     */
+    @BuildStep
+    void metrics(Optional<MetricsCapabilityBuildItem> metrics, BuildProducer<AdditionalBeanBuildItem> beans) {
+        // not the capability alone: with quarkus.micrometer.enabled=false the extension is there but has no MeterRegistry
+        boolean micrometer = metrics.map(m -> m.metricsSupported(MetricsFactory.MICROMETER)).orElse(false);
+        if (micrometer && QuarkusClassLoader.isClassPresentAtRuntime(MICROMETER_METRICS)) {
+            beans.produce(AdditionalBeanBuildItem.unremovableOf(Llm4sMetricsProducer.class));
         }
     }
 
