@@ -663,6 +663,22 @@ A JSON file that already holds a blank-typed edge still loads; give the edge a t
 which takes any type) before saving the graph back. Code that wrote a blank type to mean "related, kind unknown"
 should name that kind, such as `"RELATED_TO"`.
 
+## Knowledge graph extraction is tolerant and reports per document (#2978)
+
+`llm4s-knowledgegraph` is Experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| `extractDocuments` returned `Result[SourceTrackedGraph]` and stopped at the first failed document, discarding the others | It returns `Result[GraphExtraction]`: `graph` holds every document extracted, `failures` each `DocumentFailure(source, error)`; a `Left` only for the source ids. Use `.map(_.graph)` for the old value |
+| `extractDocumentsWithValidation` returned the validations too | Removed: `extractDocuments` returns them, with `dropped` and `linking` |
+| A numeric id, `"properties": null`, a missing `edges`, a dangling edge, a bad element or prose around the JSON failed the document | They are read, or dropped and reported (`GraphExtraction.dropped`, a WARN line); only a reply with no graph object, or a `nodes`/`edges` that is not an array, is malformed, and it is asked about once more before it fails |
+| Two nodes with one id in a reply: the last won | They merge, the first's label and values winning, and the merge is reported |
+| A reply cut at the output limit was parsed | It fails the extraction (`ProcessingError`); a cut, empty or far-off coreference rewrite falls back to the original text |
+| `CoreferenceResolver` wrapped every provider error in a `ProcessingError` | The provider's error is returned unchanged |
+| Every document went to the model whole | A document over `ExtractionConfig.maxChunkChars` (8000) is split; its node ids are prefixed `c1.`, `c2.`, ... by piece |
+| Disambiguation candidates were any two names one containing the other as a substring, all in one call, and a provider error failed the whole extraction | Names whose words are all among the other's, at most `maxDisambiguationCandidates` (200), `disambiguationBatchSize` (25) per call; a failed or unreadable call merges nothing and is reported in `GraphExtraction.linking` (`EntityLinker.linkWithReport`, `linkTrackedWithReport`) |
+| Extraction and disambiguation calls sent no response format | They ask for `ResponseFormat.Json`, which a provider without a JSON mode drops or turns into an instruction |
+
 ## Knowledge graph prompts fence untrusted text, and generated native queries are read-only (#2982)
 
 `llm4s-knowledgegraph` and the GraphRAG code in `llm4s-rag` are Experimental. Document text, questions and text taken

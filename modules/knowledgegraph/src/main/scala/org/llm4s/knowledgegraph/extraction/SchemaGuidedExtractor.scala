@@ -2,7 +2,7 @@ package org.llm4s.knowledgegraph.extraction
 
 import org.llm4s.knowledgegraph.{ Graph, PromptFence }
 import org.llm4s.llmconnect.LLMClient
-import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
+import org.llm4s.llmconnect.model.{ Conversation, SystemMessage, UserMessage }
 import org.llm4s.types.Result
 
 /**
@@ -32,20 +32,20 @@ class SchemaGuidedExtractor(llmClient: LLMClient) {
    *
    * @param text The text to analyze
    * @param schema The extraction schema defining expected entity/relationship types
-   * @return A Graph containing the extracted nodes and edges
+   * @return A Graph containing the extracted nodes and edges; Left(ProcessingError) for a reply that stays malformed
+   *         after one retry or was cut at the output limit, or the provider's error unchanged
    */
-  def extract(text: String, schema: ExtractionSchema): Result[Graph] = {
-    val prompt = buildSchemaPrompt(text, schema)
+  def extract(text: String, schema: ExtractionSchema): Result[Graph] = extractParsed(text, schema).map(_.graph)
+
+  /** [[extract]], with what the tolerant parser dropped from the reply (#2978). */
+  private[extraction] def extractParsed(text: String, schema: ExtractionSchema): Result[ParsedGraph] = {
     val conversation = Conversation(
       messages = List(
         SystemMessage("You are a helpful assistant that extracts knowledge graphs from text."),
-        UserMessage(prompt)
+        UserMessage(buildSchemaPrompt(text, schema))
       )
     )
-
-    llmClient
-      .complete(conversation, CompletionOptions(temperature = Some(0.0)))
-      .flatMap(completion => GraphJsonParser.parse(completion.content, "schema_guided_extraction"))
+    ExtractionCall.graph(llmClient, conversation, "schema_guided_extraction")
   }
 
   private def buildSchemaPrompt(text: String, schema: ExtractionSchema): String = {
