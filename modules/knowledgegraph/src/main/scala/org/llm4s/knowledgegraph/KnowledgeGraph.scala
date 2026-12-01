@@ -121,7 +121,9 @@ case class Graph(
 
   /**
    * Adds an edge to the graph. If an edge with the same [[Edge.key]] exists, it is replaced in place by one whose
-   * properties are the existing ones merged with `edge`'s, `edge`'s values winning.
+   * properties are the existing ones merged with `edge`'s, `edge`'s values winning. Only the first edge with that key
+   * is combined: a graph built with the unchecked constructor that already repeats a key keeps its later repeats
+   * (`Graph.empty.merge(graph)` collapses them).
    *
    * @param edge The edge to add
    * @return A new graph with the edge appended, or combined into the edge with its key
