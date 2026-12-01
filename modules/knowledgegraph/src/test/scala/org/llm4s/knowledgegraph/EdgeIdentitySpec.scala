@@ -57,6 +57,27 @@ class EdgeIdentitySpec extends AnyFunSuite with Matchers {
     tracked.edgeSources.keySet shouldBe Set(("a", "b", "KNOWS"))
   }
 
+  test("EntityLinker folding two edges into one keeps the values of the edge that comes first in the graph") {
+    val linkNodes = Map(
+      "a" -> Node("a", "Person", props("name" -> ujson.Str("Alice"))),
+      "b" -> Node("b", "Person", props("name" -> ujson.Str("alice"))),
+      "c" -> Node("c", "Organization")
+    )
+    // b comes first in the edge list; a (the smaller id) becomes the canonical node
+    val graph = Graph(
+      linkNodes,
+      List(
+        Edge("b", "c", "WORKS_AT", props("since" -> ujson.Num(2019))),
+        Edge("a", "c", "WORKS_AT", props("since" -> ujson.Num(2020)))
+      )
+    )
+    val linked = ok(
+      new org.llm4s.knowledgegraph.extraction.EntityLinker(None)
+        .linkTracked(SourceTrackedGraph.fromGraph(graph, DocumentSource("d")))
+    )
+    linked.graph.edges shouldBe List(Edge("a", "c", "WORKS_AT", props("since" -> ujson.Num(2019))))
+  }
+
   test("Graph.addEdge keeps edges apart that differ in relationship type or direction") {
     val graph = Graph(nodes, Nil)
       .addEdge(Edge("a", "b", "KNOWS"))

@@ -675,7 +675,7 @@ too. `Edge.key` returns the triple, and `InMemoryGraphStore.fromGraph` is new.
 of one kind between the same nodes, such as two `EMPLOYED_AT` periods, give them different relationship types or
 hold both in one edge's properties (a `ujson.Arr`). An extraction that produced the same edge twice now yields one
 edge carrying both sets of properties, the later value winning, except where `EntityLinker` folds edges together, where
-the canonical node's edge keeps its values.
+the edge that comes first in the graph keeps its values.
 
 ## `EntityLinker` merges transitively and keeps provenance; schema extraction enforces the schema (#2967, #2962, #2971)
 

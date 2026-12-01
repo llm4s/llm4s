@@ -94,7 +94,7 @@ An edge is identified by its source, target and relationship type (`edge.key`), 
 - `Graph.addEdge` and `Graph.merge` combine a repeated edge into the first one and merge the properties, the later value winning. `Graph.merge` merges a same-id node's properties the same way.
 - A graph handed to `new InMemoryGraphStore(graph)` or `JsonGraphStore.save`, or read from a JSON file, has its repeated edges combined the same way. `InMemoryGraphStore.fromGraph(graph)` also refuses an edge to a missing node.
 
-`SourceTrackedGraph.fromGraph` combines an extractor's repeated edges the same way. One exception to "the later value wins": when `EntityLinker` folds two nodes into one and their edges then share an identity, the canonical node's edge keeps its values, as the canonical node's properties do (`propertyConflicts` lists what was dropped).
+`SourceTrackedGraph.fromGraph` combines an extractor's repeated edges the same way. One exception to "the later value wins": when `EntityLinker` folds two nodes into one and their edges then share an identity, the edge that comes first in the graph keeps its values (on the multi-document path, usually the earlier document's). `propertyConflicts` records node properties only, so a dropped edge value is not listed there.
 
 To record two facts of one kind between the same nodes, such as two employment periods, give them different relationship types or keep both in one edge's properties.
 

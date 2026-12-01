@@ -106,8 +106,8 @@ object GraphSchema {
  * - An edge is identified by its `Edge.key`, `(source, target, relationship)`, compared exactly, as in `Graph` and
  *   provenance (#2977). Between two nodes there is at most one edge of each relationship type and direction; edges of
  *   different types between the same nodes are kept apart. [[upsertEdge]] replaces the edge with its key whole,
- *   properties included, and [[deleteEdge]] removes it. A self-loop (an edge from a node to itself) is an ordinary edge: [[getNeighbors]] returns
- *   it, once, in every direction.
+ *   properties included, and [[deleteEdge]] removes it. A self-loop (an edge from a node to itself) is an ordinary
+ *   edge: [[getNeighbors]] returns it, once, in every direction.
  * - [[traverse]] is breadth-first: nodes come in order of depth, and by node id within one depth.
  * - [[stats]] counts each edge once; `averageDegree` is `2 * edgeCount / nodeCount`, and `densestNodeId` is the node
  *   with the most incident edges (a self-loop counts once), the smallest id on a tie.
