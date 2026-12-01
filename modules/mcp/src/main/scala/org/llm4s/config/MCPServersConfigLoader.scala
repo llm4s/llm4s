@@ -133,13 +133,15 @@ object MCPServersConfigLoader {
       }
     }
 
-  /** The sections of `llm4s.mcp.servers` by name, sorted. */
+  /** The sections of `llm4s.mcp.servers` by name, sorted, without those set to `null`. */
   private def sections(config: Config): Result[Vector[(String, ConfigValue)]] =
     Try {
       if (!config.hasPath(Path)) Right(Vector.empty)
       else
         config.getValue(Path) match {
-          case block: ConfigObject => Right(block.asScala.toVector.sortBy(_._1))
+          // a section set to null is removed, as HOCON removes what a lower layer declares
+          case block: ConfigObject =>
+            Right(block.asScala.toVector.filterNot(_._2.valueType == ConfigValueType.NULL).sortBy(_._1))
           case other =>
             Left(
               ConfigurationError(

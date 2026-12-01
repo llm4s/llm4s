@@ -132,7 +132,9 @@ llm4s.mcp.servers {
 `apiKeyFile` is read when the section loads and again whenever the file changes, so a key a secret manager rotates
 is used from the next request on. A blank `apiKey`, such as `${?VAR}` with the variable unset, counts as unset. Put a
 secret in `env`, `headers` or `apiKey`, never in `command` or `url`: neither an error nor the loaded config's
-`toString` shows the values of the first three.
+`toString` shows the values of the first three. A layer above, such as `application.conf` over a library's
+`reference.conf`, removes a server another layer declares by setting its section to `null`
+(`llm4s.mcp.servers.search = null`).
 
 Load them from the `Config` your application already has:
 

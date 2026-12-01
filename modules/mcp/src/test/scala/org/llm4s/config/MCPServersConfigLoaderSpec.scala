@@ -279,8 +279,7 @@ class MCPServersConfigLoaderSpec extends AnyWordSpec with Matchers with EitherVa
            |}""".stripMargin
       )
       error.message should include("llm4s.mcp.servers.remote")
-      error.message should include("apiKey")
-      error.message should include("apiKeyFile")
+      error.message should include("apiKey and apiKeyFile")
       (error.message should not).include("inline-key-0123456789")
       (error.message should not).include("file-key-0123456789")
     }
@@ -454,6 +453,23 @@ class MCPServersConfigLoaderSpec extends AnyWordSpec with Matchers with EitherVa
       }
     }
 
+    "never appear in an error about the type of the field that holds it" in {
+      val cases = Seq(
+        "remote" -> """transport = "streamable-http", url = "https://mcp.example.com/mcp", headers = "type-secret-1"""",
+        "remote" -> """transport = "streamable-http", url = "https://mcp.example.com/mcp", apiKey = { k = "type-secret-2" }""",
+        "remote" -> """transport = "streamable-http", url = "https://mcp.example.com/mcp", apiKey = ["type-secret-3"]""",
+        "local"  -> """transport = "stdio", command = ["server"], env = "type-secret-4"""",
+        "local"  -> """transport = "stdio", command = ["server"], env = { T = { s = "type-secret-5" } }""",
+        "remote" -> """transport = "streamable-http", url = "https://mcp.example.com/mcp", headers = { X = ["type-secret-6"] }"""
+      )
+      cases.zipWithIndex.foreach { case ((name, body), i) =>
+        val error = refused(name, s"llm4s.mcp.servers.$name { $body }")
+        error.message should include(s"llm4s.mcp.servers.$name")
+        (error.message should not).include(s"type-secret-${i + 1}")
+        (error.formatted should not).include(s"type-secret-${i + 1}")
+      }
+    }
+
     "never appear in the toString of what is loaded" in {
       val valid  = withSecrets.replace("timeout   = -1s", "")
       val loaded = MCPServersConfigLoader.load(config(valid)).fold(e => fail(e.message), identity)
@@ -572,6 +588,23 @@ class MCPServersConfigLoaderSpec extends AnyWordSpec with Matchers with EitherVa
           timeout = 60.seconds,
           http = MCPHttpOptions(headers = Map("X-Team" -> "research"))
         )
+    }
+
+    "remove a server another layer declares when it sets the section to null" in {
+      val reference = ConfigFactory.parseString(
+        """llm4s.mcp.servers {
+          |  search { transport = "streamable-http", url = "https://mcp.example.com/mcp" }
+          |  local  { transport = "stdio", command = ["server"] }
+          |}""".stripMargin
+      )
+      val application = ConfigFactory.parseString("llm4s.mcp.servers.search = null")
+      val merged      = application.withFallback(reference).resolve()
+
+      MCPServersConfigLoader.load(merged).value shouldBe Seq(MCPServerConfig.stdio("local", Seq("server")))
+      val error = MCPServersConfigLoader.load(merged, "search").left.value
+      error.message should startWith("No MCP server llm4s.mcp.servers.search")
+      error.message should include("'local'")
+      (error.message should not).include("'search'")
     }
   }
 }
