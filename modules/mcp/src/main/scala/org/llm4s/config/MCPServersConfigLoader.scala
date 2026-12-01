@@ -215,10 +215,13 @@ object MCPServersConfigLoader {
     private def value(key: String): Option[ConfigValue] =
       Option(obj.get(key)).filterNot(_.valueType == ConfigValueType.NULL)
 
-    /** A string, number or boolean as its text: `env` and `headers` values written unquoted are still text. */
+    /**
+     * A string, number or boolean as the text written: `getString` keeps an unquoted `0123` or `1.10` as written, where
+     * the parsed number would print `123` or `1.1`.
+     */
     private def text(v: ConfigValue): Option[String] = v.valueType match {
       case ConfigValueType.STRING | ConfigValueType.NUMBER | ConfigValueType.BOOLEAN =>
-        Some(String.valueOf(v.unwrapped))
+        Some(v.atKey("v").getString("v"))
       case _ => None
     }
 

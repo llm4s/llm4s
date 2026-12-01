@@ -492,6 +492,31 @@ class MCPServersConfigLoaderSpec extends AnyWordSpec with Matchers with EitherVa
       MCPServersConfigLoader.load(config("")).value shouldBe Seq.empty
     }
 
+    "keep an unquoted number in env, headers or command as it is written" in {
+      one(
+        "local",
+        """llm4s.mcp.servers.local {
+          |  transport = "stdio"
+          |  command   = ["server", 007, 1e3]
+          |  env       = { PIN = 0123, RATIO = 1.10, ON = true }
+          |}""".stripMargin
+      ) shouldBe MCPServerConfig.stdio(
+        "local",
+        Seq("server", "007", "1e3"),
+        env = Map("PIN" -> "0123", "RATIO" -> "1.10", "ON" -> "true")
+      )
+      http(
+        one(
+          "remote",
+          """llm4s.mcp.servers.remote {
+            |  transport = "streamable-http"
+            |  url       = "https://mcp.example.com/mcp"
+            |  headers   = { "X-Api-Version" = 1.10 }
+            |}""".stripMargin
+        )
+      ).headers shouldBe Map("X-Api-Version" -> "1.10")
+    }
+
     "be empty when the whole block is set to null" in {
       MCPServersConfigLoader.load(config("llm4s.mcp.servers = null")).value shouldBe Seq.empty
     }
