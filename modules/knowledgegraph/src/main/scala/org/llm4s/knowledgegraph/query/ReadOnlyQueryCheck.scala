@@ -190,7 +190,32 @@ private[query] object ReadOnlyQueryCheck {
   private val SparqlPrefixedName: Regex = """(?<![\w?$])(?:[A-Za-z][\w.\-]*)?:[\w\-.:%]*""".r
 
   /** The write clauses found in `query`, as written, in order; empty for a query that only reads. */
-  def writeClauses(language: QueryLanguage, query: String): Seq[String] = language match {
+  def writeClauses(language: QueryLanguage, query: String): Seq[String] =
+    query.find(unusual) match {
+      case Some(c) => Seq(f"the character U+${c.toInt}%04X (languages disagree on whether it ends a line or a token)")
+      case None    => clauses(language, query)
+    }
+
+  /**
+   * A character the languages read differently: a NUL, another control character but tab, CR and LF (U+000B and
+   * U+000C among them), U+0085, U+2028, U+2029, and any space but the ASCII one (U+00A0, U+3000, ...). A query holding
+   * one, even inside a string, is refused.
+   */
+  private def unusual(c: Char): Boolean =
+    (c != '\t' && c != '\r' && c != '\n' && (Character.isISOControl(c) || c == '\u2028' || c == '\u2029')) ||
+      (c != ' ' && Character.isSpaceChar(c))
+
+  /** A line ends at CR or LF, as all three languages agree (CRLF is CR then LF). */
+  private def isLineBreak(c: Char): Boolean = c == '\r' || c == '\n'
+
+  /** The index of the line break at or after `from`, or the query's length. */
+  private def lineEnd(query: String, from: Int): Int = {
+    var j = from
+    while (j < query.length && !isLineBreak(query.charAt(j))) j += 1
+    j
+  }
+
+  private def clauses(language: QueryLanguage, query: String): Seq[String] = language match {
     case QueryLanguage.Cypher =>
       val code = blank(query, cypher = true)
       Option.when(code.contains(Unreadable))(UnreadableProblem).toSeq ++
@@ -205,14 +230,17 @@ private[query] object ReadOnlyQueryCheck {
       val escapes    = if ("""\\[uU]""".r.findFirstIn(query).isDefined) Seq("""a \u escape""") else Nil
       val blanked    = blankSparql(query)
       val unreadable = Option.when(blanked.contains(Unreadable))(UnreadableProblem).toSeq
-      val code       = SparqlPrefixedName.replaceAllIn(blanked, m => " " * m.matched.length)
-      escapes ++ unreadable ++ SparqlWrites.findAllMatchIn(code).map(_.group(1)).toSeq
+      // Outside strings and IRIs a backslash is only a prefixed name's escape (ex:a\-b): refused rather than read
+      val slashes = Option.when(blanked.contains('\\'))("a backslash outside a string").toSeq
+      val code    = SparqlPrefixedName.replaceAllIn(blanked, m => " " * m.matched.length)
+      escapes ++ unreadable ++ slashes ++ SparqlWrites.findAllMatchIn(code).map(_.group(1)).toSeq
   }
 
   /**
    * `query` with string literals (`'...'`, `"..."`, with backslash escapes), backquoted identifiers, `//` and
    * `/* */` comments blanked: a literal becomes its marker followed by spaces, a comment spaces, so only code is
-   * left. Cypher and Gremlin (Groovy) share these forms; an unterminated literal blanks to the end.
+   * left. Cypher and Gremlin (Groovy) share these forms; a literal or block comment with no end leaves the
+   * `Unreadable` marker, which refuses the query, and a line comment ends at CR or LF.
    */
   private def blank(query: String, cypher: Boolean): String = {
     val out = new StringBuilder(query.length)
@@ -231,7 +259,7 @@ private[query] object ReadOnlyQueryCheck {
       } else if (c == '\'' || c == '"' || (cypher && c == '`')) {
         var j = i + 1
         // A Groovy single- or double-quoted string ends on its line
-        while (j < n && query.charAt(j) != c && (cypher || query.charAt(j) != '\n'))
+        while (j < n && query.charAt(j) != c && (cypher || !isLineBreak(query.charAt(j))))
           j += (if (query.charAt(j) == '\\' && c != '`') 2 else 1)
         if (j >= n || query.charAt(j) != c) fill(n, Some(Unreadable))
         else {
@@ -243,8 +271,7 @@ private[query] object ReadOnlyQueryCheck {
           fill(end, Some(mark))
         }
       } else if (c == '/' && i + 1 < n && query.charAt(i + 1) == '/') {
-        val end = query.indexOf('\n', i)
-        fill(if (end < 0) n else end, None)
+        fill(lineEnd(query, i), None)
       } else if (c == '/' && i + 1 < n && query.charAt(i + 1) == '*') {
         val end = query.indexOf("*/", i + 2)
         if (end < 0) fill(n, Some(Unreadable)) else fill(end + 2, None)
@@ -270,19 +297,19 @@ private[query] object ReadOnlyQueryCheck {
         val triple = query.startsWith(s"$c$c$c", i)
         var j      = if (triple) i + 3 else i + 1
         def closed = if (triple) query.startsWith(s"$c$c$c", j) else query.charAt(j) == c
-        while (j < n && !closed && (triple || query.charAt(j) != '\n'))
+        while (j < n && !closed && (triple || !isLineBreak(query.charAt(j))))
           j += (if (query.charAt(j) == '\\') 2 else 1)
         if (j >= n || !closed) { out.append(Unreadable); i += 1; fill(n) }
         else fill(j + (if (triple) 3 else 1))
       } else if (c == '<') {
         // An IRI has no spaces; a '<' followed by one is a comparison
         var j = i + 1
-        while (j < n && !"<>\"{}|^`\\ \t\r\n".contains(query.charAt(j))) j += 1
+        // IRIREF excludes <>"{}|^`\ and every character up to U+0020
+        while (j < n && query.charAt(j) > ' ' && !"<>\"{}|^`\\".contains(query.charAt(j))) j += 1
         if (j < n && query.charAt(j) == '>') fill(j + 1)
         else { out.append(c); i += 1 }
       } else if (c == '#') {
-        val end = query.indexOf('\n', i)
-        fill(if (end < 0) n else end)
+        fill(lineEnd(query, i))
       } else {
         out.append(c)
         i += 1

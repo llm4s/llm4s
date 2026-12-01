@@ -256,4 +256,42 @@ class NativeQueryReadOnlySpec extends AnyFunSuite with Matchers {
       "SELECT ?s WHERE { ?s ?p '''a'''' } DROP ALL #"
     ).foreach(q => withClue(q)(readOnly(QueryLanguage.SPARQL, q) shouldBe false))
   }
+
+  // ─── Codex: line breaks are CR or LF in every language; other separators refuse ──────────
+
+  test("a line comment ends at CR as well as LF, so what follows it is code") {
+    readOnly(QueryLanguage.SPARQL, "SELECT * WHERE { ?s ?p ?o } # c\rDROP ALL") shouldBe false
+    readOnly(QueryLanguage.SPARQL, "SELECT * WHERE { ?s ?p ?o } # c\r\nDROP ALL") shouldBe false
+    readOnly(QueryLanguage.Cypher, "MATCH (n) RETURN n // c\rDETACH DELETE n") shouldBe false
+    readOnly(QueryLanguage.Gremlin, "g.V().count() // c\rg.V().next().remove()") shouldBe false
+    readOnly(QueryLanguage.SPARQL, "SELECT * WHERE { ?s ?p ?o } # DROP ALL\r\n") shouldBe true
+    readOnly(QueryLanguage.Cypher, "MATCH (n) // DELETE n\r\nRETURN n") shouldBe true
+    readOnly(QueryLanguage.Gremlin, "g.V() // .drop()\r\n.count()") shouldBe true
+  }
+
+  test("a short string ends at CR as well as LF, so one that crosses a line is unterminated") {
+    readOnly(QueryLanguage.SPARQL, "SELECT ?s WHERE { ?s ?p 'a\r' }") shouldBe false
+    readOnly(QueryLanguage.Gremlin, "g.V().has('name', 'a\r').count()") shouldBe false
+    readOnly(QueryLanguage.SPARQL, "SELECT ?s WHERE { ?s ?p '''a\rb''' }") shouldBe true
+  }
+
+  test("NUL, vertical tab, form feed, NEL, line and paragraph separators and non-ASCII spaces refuse the query") {
+    for {
+      sep      <- Seq('\u0000', '\u000B', '\u000C', '\u0085', ' ', ' ', ' ', '　')
+      language <- Seq(QueryLanguage.Cypher, QueryLanguage.Gremlin, QueryLanguage.SPARQL)
+    } {
+      val q = language match {
+        case QueryLanguage.Cypher  => s"MATCH (n) RETURN n // c${sep}x"
+        case QueryLanguage.Gremlin => s"g.V().has('a', 'b${sep}c').count()"
+        case QueryLanguage.SPARQL  => s"SELECT * WHERE { ?s ?p ?o } # c${sep}x"
+      }
+      withClue(f"U+${sep.toInt}%04X in $language")(readOnly(language, q) shouldBe false)
+    }
+  }
+
+  test("SPARQL IRIs stop at control characters and a backslash outside a string is refused") {
+    readOnly(QueryLanguage.SPARQL, "SELECT ?s WHERE { ?s <http://x/a\tDROP ALL> ?o }") shouldBe false
+    readOnly(QueryLanguage.SPARQL, "SELECT ?s WHERE { ?s ex:a\\-b ?o }") shouldBe false
+    readOnly(QueryLanguage.SPARQL, "SELECT ?s WHERE { ?s ?p 'a\\'b' }") shouldBe true
+  }
 }
