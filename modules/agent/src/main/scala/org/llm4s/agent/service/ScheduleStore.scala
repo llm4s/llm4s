@@ -1,0 +1,164 @@
+package org.llm4s.agent.service
+
+import org.llm4s.agent.graph.{ TenantId, ThreadId }
+import org.llm4s.annotation.Experimental
+import org.llm4s.error.LLMError
+import org.llm4s.types.Result
+
+import java.time.Instant
+import scala.concurrent.duration.FiniteDuration
+
+/**
+ * What a scheduler's tick has to do (decision 6): the store's `now`, the schedules due by it - not paused, their next
+ * fire time at or before `now`, oldest first - and the firings left unsettled for longer than the tick's
+ * `redriveAfter`, oldest claim first.
+ */
+@Experimental
+final case class DueSchedules(now: Instant, schedules: Vector[Schedule], unsettled: Vector[Firing])
+
+/**
+ * The schedules of scheduled runs and the firings they made (#2446, decisions 1, 2 and 6 of
+ * `docs/superpowers/specs/2026-11-22-scheduled-runs-design.md`), in the database that holds the run queue. Like
+ * [[RunQueue]] it is a separate SPI: no transaction spans a firing and the queue entry it submits. A fire time
+ * happens once because it is claimed here, in one step, before anything is submitted for it.
+ *
+ * Implementations must be safe to call from several threads and processes, and must:
+ *
+ *  - '''judge time by the store's clock''' ([[now]]): a schedule's created and updated times, what is due, a claim's
+ *    time, a settle's time and every age are the store's, never the caller's, so hosts whose clocks disagree agree
+ *    on what is due (Stage 5 rule 1);
+ *  - '''create''' a schedule under its `(tenantId, id)`, which is unique: a second create of the id in the tenant is
+ *    refused ([[ScheduleError.Exists]]) and leaves the first as it was; a tenant's schedules are counted in the
+ *    create's own transaction (or under its lock), so of concurrent creates no more succeed than `maxPerTenant`
+ *    allows ([[ScheduleError.TooMany]]); a refusal for an existing id comes before one for the count;
+ *  - '''update''' a schedule only from the revision it was read at: a compare-and-set, each success giving it the next
+ *    revision ([[ScheduleError.Conflict]] otherwise);
+ *  - '''scope by tenant''' (rule 9): [[create]], [[update]], [[delete]], [[schedule]], [[schedules]] and [[firings]]
+ *    answer for the caller's tenant only (`None` and `Some` differ), another tenant's schedule being
+ *    [[ScheduleError.NotFound]]; [[due]], [[claim]], [[settle]], [[threadsToDelete]], [[threadDeleted]] and
+ *    [[reclaim]] are the operator's, store-wide;
+ *  - '''claim''' a fire time in one step ([[claim]]): only while the schedule is not paused and still at the revision
+ *    and next fire time the caller read, insert the firing, keyed `(tenantId, scheduleId, fireAt)`, and move the
+ *    schedule's next fire time; so of any number of concurrent claims of one fire time, from any number of
+ *    processes, exactly one succeeds;
+ *  - '''settle''' a firing once: the first settle's outcome is kept and later ones change nothing;
+ *  - '''keep firings''' until [[reclaim]] removes them, after their schedule is deleted too: never one that is
+ *    unsettled, nor one whose thread is still to be deleted.
+ *
+ * `ScheduleStoreContract` in `llm4s-agent-testkit` is the executable form of this contract.
+ */
+@Experimental
+trait ScheduleStore:
+
+  /** The store's time: what every time this store records and every age it judges is measured by. */
+  def now: Result[Instant]
+
+  /**
+   * Stores `schedule` as a new schedule of its tenant, at revision 1, created and updated now by the store's clock,
+   * its next fire time `nextFireAt`, and answers it as stored. Refused with [[ScheduleError.Exists]] when the tenant
+   * has a schedule of the id, and otherwise with [[ScheduleError.TooMany]] when it already has `maxPerTenant`.
+   */
+  def create(schedule: Schedule, nextFireAt: Instant, maxPerTenant: Int): Result[Schedule]
+
+  /**
+   * Replaces the tenant's schedule of `schedule.id` with `schedule`, its next fire time `nextFireAt`, if the stored
+   * one is still at `schedule.revision`: answers it at the next revision, updated now by the store's clock, its
+   * creation time kept. [[ScheduleError.Conflict]], naming the stored revision, when the schedule has changed since;
+   * [[ScheduleError.NotFound]] when the tenant has no schedule of the id.
+   */
+  def update(schedule: Schedule, nextFireAt: Instant): Result[Schedule]
+
+  /**
+   * Removes the tenant's schedule `id`; [[ScheduleError.NotFound]] when there is none. Its firings stay until
+   * reclaimed.
+   */
+  def delete(tenantId: Option[TenantId], id: ScheduleId): Result[Unit]
+
+  /** The tenant's schedule `id`; [[ScheduleError.NotFound]] when there is none. */
+  def schedule(tenantId: Option[TenantId], id: ScheduleId): Result[Schedule]
+
+  /**
+   * Up to `limit` of the tenant's schedules, by id, after `after` when it is set; only those bound to `thread`
+   * (`ScheduleTarget.Thread`) when it is set.
+   */
+  def schedules(
+    tenantId: Option[TenantId],
+    thread: Option[ThreadId],
+    after: Option[ScheduleId],
+    limit: Int
+  ): Result[Vector[Schedule]]
+
+  /**
+   * Up to `limit` firings of the tenant's schedule `id`, newest fire time first, whether or not the schedule still
+   * exists; empty when there are none.
+   */
+  def firings(tenantId: Option[TenantId], id: ScheduleId, limit: Int): Result[Vector[Firing]]
+
+  /**
+   * The store's now, up to `limit` schedules due by it, and up to `limit` firings claimed more than `redriveAfter`
+   * before it and not yet settled; see [[DueSchedules]].
+   */
+  def due(redriveAfter: FiniteDuration, limit: Int): Result[DueSchedules]
+
+  /**
+   * Claims `schedule`'s fire time `fireAt` for one firing on `threadId` that passed over `missed` later fire times,
+   * and moves the schedule's next fire time to `nextFireAt`, in one step: only while the stored schedule is not
+   * paused and is still at `schedule.revision` and `schedule.nextFireAt`, and no firing of `fireAt` exists. Answers
+   * the firing, claimed now by the store's clock, or `None` when another claim came first or the schedule was
+   * paused, edited or deleted since it was read. A claim does not change the schedule's revision.
+   */
+  def claim(
+    schedule: Schedule,
+    fireAt: Instant,
+    nextFireAt: Instant,
+    threadId: ThreadId,
+    missed: Int
+  ): Result[Option[Firing]]
+
+  /**
+   * Settles `firing` with `outcome`, now by the store's clock, and answers it as stored: a firing settled already
+   * keeps its first outcome and is answered with it. [[ScheduleError.NotFound]] for a firing the store no longer
+   * holds.
+   */
+  def settle(firing: Firing, outcome: FiringOutcome): Result[Firing]
+
+  /**
+   * Up to `limit` settled firings whose thread is due for deletion by the store's clock ([[Firing.deleteThreadAt]]),
+   * earliest deadline first.
+   */
+  def threadsToDelete(limit: Int): Result[Vector[Firing]]
+
+  /** Records that `firing`'s thread has been deleted, so it is no longer listed by [[threadsToDelete]]. */
+  def threadDeleted(firing: Firing): Result[Unit]
+
+  /**
+   * Removes up to `limit` settled firings that have no thread left to delete and were settled `lifetime` or more ago,
+   * by the store's clock, oldest first, and answers how many it removed. Never an unsettled firing.
+   */
+  def reclaim(lifetime: FiniteDuration, limit: Int): Result[Int]
+
+/**
+ * Errors a [[ScheduleStore]] answers with (decision 1). Every case is non-recoverable: retrying the same call at once
+ * changes nothing.
+ */
+@Experimental
+sealed trait ScheduleError extends LLMError
+
+@Experimental
+object ScheduleError:
+
+  /** The caller's tenant has no schedule `id`: it never had one, it was deleted, or it is another tenant's. */
+  final case class NotFound(id: ScheduleId) extends ScheduleError:
+    override val message: String = s"No schedule '${id.value}'"
+
+  /** The caller's tenant already has a schedule `id`. */
+  final case class Exists(id: ScheduleId) extends ScheduleError:
+    override val message: String = s"Schedule '${id.value}' already exists"
+
+  /** Schedule `id` has changed since it was read: it is now at `revision`. Read it again and reapply the change. */
+  final case class Conflict(id: ScheduleId, revision: Long) extends ScheduleError:
+    override val message: String = s"Schedule '${id.value}' has changed since it was read: it is at revision $revision"
+
+  /** The caller's tenant already has `limit` schedules, the most it may have. */
+  final case class TooMany(limit: Int) extends ScheduleError:
+    override val message: String = s"The tenant already has $limit schedules, the most it may have"

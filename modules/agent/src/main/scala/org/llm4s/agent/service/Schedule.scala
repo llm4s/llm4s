@@ -1,0 +1,234 @@
+package org.llm4s.agent.service
+
+import org.llm4s.agent.AgentId
+import org.llm4s.agent.graph.{ TenantId, ThreadId }
+import org.llm4s.annotation.Experimental
+import org.llm4s.error.ValidationError
+import org.llm4s.types.Result
+
+import java.time.{ Instant, ZoneId, ZoneOffset }
+import scala.concurrent.duration.*
+
+/**
+ * A schedule's id (#2446, decision 1 of `docs/superpowers/specs/2026-11-22-scheduled-runs-design.md`): chosen by the
+ * caller, unique within its tenant, so a deployment script that creates a schedule can run again and be refused
+ * ([[ScheduleError.Exists]]) rather than make a second one. 1 to 64 characters of `A-Z a-z 0-9 _ . -`.
+ */
+opaque type ScheduleId = String
+
+@Experimental
+object ScheduleId:
+
+  /** The longest id accepted. */
+  val MaxLength: Int = 64
+
+  private val Pattern = "[A-Za-z0-9_.-]{1,64}".r
+
+  /** `value` as an id; a `ValidationError` unless it is 1 to 64 characters of `A-Z a-z 0-9 _ . -`. */
+  def of(value: String): Result[ScheduleId] =
+    if Pattern.matches(value) then Right(value)
+    else Left(ValidationError("scheduleId", s"'$value' must be 1 to $MaxLength characters of A-Z a-z 0-9 _ . -"))
+
+  /** An id known to be valid, unchecked: a store reading back what it stored. */
+  private[llm4s] def unsafe(value: String): ScheduleId = value
+
+  extension (id: ScheduleId) def value: String = id
+
+  /** By the id's text: the order [[ScheduleStore.schedules]] pages in. */
+  given Ordering[ScheduleId] = Ordering.String
+
+/**
+ * The thread a schedule's firings run on (decision 4).
+ *
+ *  - `Thread(threadId)`: every firing continues the one thread, creating it on the first; the schedule's
+ *    [[BusyThreadPolicy]] decides what a firing does while the thread is busy.
+ *  - `FreshThread(keepFor)`: each firing runs on a new thread, its id chosen when the firing is claimed. `keepFor`
+ *    after the claim, once the firing's entry has closed, the thread is deleted; `None` keeps it.
+ */
+@Experimental
+enum ScheduleTarget:
+  case Thread(threadId: ThreadId)
+  case FreshThread(keepFor: Option[FiniteDuration])
+
+/**
+ * What a schedule does with fire times that passed while no scheduler ran (decision 3). Either way an outage of any
+ * length produces at most one run, and every fire time is recorded.
+ *
+ *  - `FireOnce`, the default: the first fire time not yet dealt with runs, however late; the ones after it, up to now,
+ *    are passed over and counted on its firing ([[Firing.missed]]).
+ *  - `Skip(lateAfter)`: as `FireOnce` while the fire time is at most `lateAfter` late; a later one is recorded
+ *    [[FiringOutcome.SkippedMissed]] and does not run.
+ */
+@Experimental
+enum MissedFirings:
+  case FireOnce
+  case Skip(lateAfter: FiniteDuration)
+
+/**
+ * A scheduled run (#2446, decision 1): agent `agentId` is started with `input` at each time `cron` names in `zone`, on
+ * the thread `target` names, as tenant `tenantId`.
+ *
+ * Build one with [[Schedule.apply]] and the `with*` setters; a [[ScheduleStore]] fills in the rest:
+ *
+ *  - `revision`: 0 until the schedule is stored, then the number the store gave its latest version. An update is a
+ *    compare-and-set on it ([[ScheduleStore.update]]).
+ *  - `createdAt`, `updatedAt`: when the store created and last updated it, by the store's clock.
+ *  - `nextFireAt`: the next fire time no instance has claimed yet.
+ *
+ * `paused` is set with [[withPaused]]: a paused schedule is never due and never claimed.
+ */
+@Experimental
+final case class Schedule private (
+  id: ScheduleId,
+  tenantId: Option[TenantId],
+  agentId: AgentId,
+  cron: CronExpression,
+  zone: ZoneId,
+  target: ScheduleTarget,
+  input: QueuedInput,
+  busy: BusyThreadPolicy,
+  missed: MissedFirings,
+  paused: Boolean,
+  revision: Long,
+  createdAt: Option[Instant],
+  updatedAt: Option[Instant],
+  nextFireAt: Option[Instant]
+):
+  def withAgentId(a: AgentId): Schedule           = copy(agentId = a)
+  def withCron(c: CronExpression): Schedule       = copy(cron = c)
+  def withZone(z: ZoneId): Schedule               = copy(zone = z)
+  def withTarget(t: ScheduleTarget): Schedule     = copy(target = t)
+  def withInput(i: QueuedInput): Schedule         = copy(input = i)
+  def withBusy(b: BusyThreadPolicy): Schedule     = copy(busy = b)
+  def withMissed(m: MissedFirings): Schedule      = copy(missed = m)
+  def withTenantId(t: TenantId): Schedule         = copy(tenantId = Some(t))
+  def withTenantId(t: Option[TenantId]): Schedule = copy(tenantId = t)
+  def withPaused(p: Boolean): Schedule            = copy(paused = p)
+
+  /** This schedule as a store holds it: its revision, times and next fire time the store's. */
+  private[llm4s] def stored(
+    revision: Long,
+    createdAt: Instant,
+    updatedAt: Instant,
+    nextFireAt: Instant
+  ): Schedule =
+    copy(revision = revision, createdAt = Some(createdAt), updatedAt = Some(updatedAt), nextFireAt = Some(nextFireAt))
+
+  /** This stored schedule with its next fire time moved, as a claim moves it. */
+  private[llm4s] def claimedUpTo(next: Instant): Schedule = copy(nextFireAt = Some(next))
+
+@Experimental
+object Schedule:
+
+  /**
+   * A schedule not yet stored: revision 0, no times. By default each firing runs on a fresh thread kept for 7 days,
+   * in UTC, as no tenant, a busy thread refusing it and a missed fire time run once, late.
+   */
+  def apply(
+    id: ScheduleId,
+    agentId: AgentId,
+    cron: CronExpression,
+    input: QueuedInput,
+    target: ScheduleTarget = ScheduleTarget.FreshThread(Some(7.days)),
+    tenantId: Option[TenantId] = None,
+    zone: ZoneId = ZoneOffset.UTC,
+    busy: BusyThreadPolicy = BusyThreadPolicy.Reject,
+    missed: MissedFirings = MissedFirings.FireOnce
+  ): Schedule =
+    new Schedule(id, tenantId, agentId, cron, zone, target, input, busy, missed, false, 0L, None, None, None)
+
+/**
+ * What became of one fire time (decision 2), recorded when its firing is settled.
+ *
+ *  - `Submitted(entryId)`: the firing's run was queued as entry `entryId`.
+ *  - `SkippedBusy`: the schedule's thread was busy and its policy is `Reject`.
+ *  - `SkippedMissed`: the fire time was later than the schedule's `Skip(lateAfter)` allows.
+ *  - `Abandoned`: the firing was left unsubmitted for too long to submit it safely: its submission key may no longer
+ *    be held.
+ *  - `Refused(message)`: the queue refused the submission for any other reason, with its message.
+ */
+@Experimental
+enum FiringOutcome:
+  case Submitted(entryId: EntryId)
+  case SkippedBusy
+  case SkippedMissed
+  case Abandoned
+  case Refused(message: String)
+
+/**
+ * One fire time of a schedule, claimed by one instance (decision 2): the store holds one per
+ * `(tenantId, scheduleId, fireAt)`, so a fire time is claimed once across the fleet.
+ *
+ *  - `threadId`: the thread the firing runs on, fixed when it is claimed, so a firing taken up again after its
+ *    claimant died runs on the same one.
+ *  - `claimedAt`: when it was claimed, by the store's clock.
+ *  - `missed`: how many later fire times this firing passed over (decision 3).
+ *  - `outcome`, `settledAt`: what became of it and when, by the store's clock; `None` until it is settled.
+ *  - `deleteThreadAt`: for a fresh-thread schedule with a `keepFor`, when its thread is to be deleted - `keepFor`
+ *    after the claim - until the thread has been deleted ([[ScheduleStore.threadDeleted]]); `None` otherwise.
+ */
+@Experimental
+final case class Firing private (
+  scheduleId: ScheduleId,
+  tenantId: Option[TenantId],
+  agentId: AgentId,
+  fireAt: Instant,
+  threadId: ThreadId,
+  claimedAt: Instant,
+  missed: Int,
+  outcome: Option[FiringOutcome],
+  settledAt: Option[Instant],
+  deleteThreadAt: Option[Instant]
+):
+
+  /** This firing settled with `outcome` at `at`. */
+  private[llm4s] def settled(outcome: FiringOutcome, at: Instant): Firing =
+    copy(outcome = Some(outcome), settledAt = Some(at))
+
+  /** This firing with its thread deleted: nothing left to delete. */
+  private[llm4s] def threadGone: Firing = copy(deleteThreadAt = None)
+
+@Experimental
+object Firing:
+
+  /**
+   * The firing a claim of `schedule`'s fire time `fireAt` records, at `claimedAt`: its thread to be deleted `keepFor`
+   * after the claim when the schedule's target is a `FreshThread` with one.
+   */
+  private[llm4s] def claimed(
+    schedule: Schedule,
+    fireAt: Instant,
+    threadId: ThreadId,
+    claimedAt: Instant,
+    missed: Int
+  ): Firing =
+    val deleteAt = schedule.target match
+      case ScheduleTarget.FreshThread(Some(keepFor)) => Some(claimedAt.plusNanos(keepFor.toNanos))
+      case _                                         => None
+    new Firing(
+      schedule.id,
+      schedule.tenantId,
+      schedule.agentId,
+      fireAt,
+      threadId,
+      claimedAt,
+      missed,
+      None,
+      None,
+      deleteAt
+    )
+
+  /** A firing as a store read it back. */
+  private[llm4s] def stored(
+    scheduleId: ScheduleId,
+    tenantId: Option[TenantId],
+    agentId: AgentId,
+    fireAt: Instant,
+    threadId: ThreadId,
+    claimedAt: Instant,
+    missed: Int,
+    outcome: Option[FiringOutcome],
+    settledAt: Option[Instant],
+    deleteThreadAt: Option[Instant]
+  ): Firing =
+    new Firing(scheduleId, tenantId, agentId, fireAt, threadId, claimedAt, missed, outcome, settledAt, deleteThreadAt)

@@ -688,6 +688,14 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
         )
     )
 
+  /**
+   * The store's schedules of scheduled runs and their firings (#2446), in the same memory as its run queue and judged
+   * by the same clock. No step spans a schedule and the queue, so it keeps a lock of its own.
+   */
+  @Experimental
+  val scheduleStore: org.llm4s.agent.service.InMemoryScheduleStore =
+    new org.llm4s.agent.service.InMemoryScheduleStore(clock)
+
   private def record(threadId: ThreadId): ThreadRecord =
     threads.getOrElse(
       threadId.value,

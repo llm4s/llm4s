@@ -1,0 +1,169 @@
+package org.llm4s.agent.service
+
+import org.llm4s.agent.graph.{ TenantId, ThreadId, withLock }
+import org.llm4s.annotation.Experimental
+import org.llm4s.types.Result
+
+import java.time.{ Clock, Instant }
+import java.util.concurrent.locks.ReentrantLock
+import scala.collection.mutable
+import scala.concurrent.duration.FiniteDuration
+
+/**
+ * The [[ScheduleStore]] of an `InMemoryCheckpointer` (`InMemoryCheckpointer.scheduleStore`, #2446): schedules and
+ * firings in memory, under a lock of its own, every time judged and stamped by the checkpointer's clock. Each call is
+ * one step under the lock, so a claim, a create's count and a settle are atomic. The store-wide calls read every
+ * schedule or firing it holds: it is the reference store, for tests and one process.
+ */
+@Experimental
+final class InMemoryScheduleStore private[agent] (clock: Clock) extends ScheduleStore:
+
+  private type Key       = (Option[TenantId], ScheduleId)
+  private type FiringKey = (Option[TenantId], ScheduleId, Instant)
+
+  private val lock      = new ReentrantLock()
+  private val schedules = mutable.Map.empty[Key, Schedule]
+  private val firings   = mutable.Map.empty[FiringKey, Firing]
+
+  private def keyOf(s: Schedule): Key               = (s.tenantId, s.id)
+  private def keyOf(f: Firing): FiringKey           = (f.tenantId, f.scheduleId, f.fireAt)
+  private def bounded(limit: Int): Int              = math.max(limit, 0)
+  private def ago(by: FiniteDuration, now: Instant) = now.minusNanos(by.toNanos)
+
+  def now: Result[Instant] = Right(clock.instant())
+
+  def create(schedule: Schedule, nextFireAt: Instant, maxPerTenant: Int): Result[Schedule] = withLock(lock) {
+    val key = keyOf(schedule)
+    if schedules.contains(key) then Left(ScheduleError.Exists(schedule.id))
+    else if schedules.keysIterator.count(_._1 == schedule.tenantId) >= maxPerTenant then
+      Left(ScheduleError.TooMany(maxPerTenant))
+    else
+      val at     = clock.instant()
+      val stored = schedule.stored(1L, at, at, nextFireAt)
+      schedules.update(key, stored)
+      Right(stored)
+  }
+
+  def update(schedule: Schedule, nextFireAt: Instant): Result[Schedule] = withLock(lock) {
+    schedules.get(keyOf(schedule)) match
+      case None => Left(ScheduleError.NotFound(schedule.id))
+      case Some(current) if current.revision != schedule.revision =>
+        Left(ScheduleError.Conflict(schedule.id, current.revision))
+      case Some(current) =>
+        val stored = schedule.stored(
+          current.revision + 1,
+          current.createdAt.getOrElse(clock.instant()),
+          clock.instant(),
+          nextFireAt
+        )
+        schedules.update(keyOf(schedule), stored)
+        Right(stored)
+  }
+
+  def delete(tenantId: Option[TenantId], id: ScheduleId): Result[Unit] = withLock(lock) {
+    schedules.remove(tenantId -> id).map(_ => ()).toRight(ScheduleError.NotFound(id))
+  }
+
+  def schedule(tenantId: Option[TenantId], id: ScheduleId): Result[Schedule] = withLock(lock) {
+    schedules.get(tenantId -> id).toRight(ScheduleError.NotFound(id))
+  }
+
+  def schedules(
+    tenantId: Option[TenantId],
+    thread: Option[ThreadId],
+    after: Option[ScheduleId],
+    limit: Int
+  ): Result[Vector[Schedule]] = withLock(lock) {
+    Right(
+      schedules.valuesIterator
+        .filter(s => s.tenantId == tenantId && after.forall(a => Ordering[ScheduleId].gt(s.id, a)))
+        .filter(s => thread.forall(t => s.target == ScheduleTarget.Thread(t)))
+        .toVector
+        .sortBy(_.id)
+        .take(bounded(limit))
+    )
+  }
+
+  def firings(tenantId: Option[TenantId], id: ScheduleId, limit: Int): Result[Vector[Firing]] = withLock(lock) {
+    Right(
+      firings.valuesIterator
+        .filter(f => f.tenantId == tenantId && f.scheduleId == id)
+        .toVector
+        .sortBy(_.fireAt)(using Ordering[Instant].reverse)
+        .take(bounded(limit))
+    )
+  }
+
+  def due(redriveAfter: FiniteDuration, limit: Int): Result[DueSchedules] = withLock(lock) {
+    val at = clock.instant()
+    val dueNow = schedules.valuesIterator
+      .filter(s => !s.paused && s.nextFireAt.exists(!_.isAfter(at)))
+      .toVector
+      .sortBy(s => (s.nextFireAt.getOrElse(Instant.MIN), s.tenantId.map(_.value).getOrElse(""), s.id.value))
+      .take(bounded(limit))
+    val cutoff = ago(redriveAfter, at)
+    val stale = firings.valuesIterator
+      .filter(f => f.outcome.isEmpty && f.claimedAt.isBefore(cutoff))
+      .toVector
+      .sortBy(_.claimedAt)
+      .take(bounded(limit))
+    Right(DueSchedules(at, dueNow, stale))
+  }
+
+  def claim(
+    schedule: Schedule,
+    fireAt: Instant,
+    nextFireAt: Instant,
+    threadId: ThreadId,
+    missed: Int
+  ): Result[Option[Firing]] = withLock(lock) {
+    val claimable = schedules
+      .get(keyOf(schedule))
+      .filter(current =>
+        !current.paused && current.revision == schedule.revision && current.nextFireAt == schedule.nextFireAt
+      )
+      .filterNot(current => firings.contains((current.tenantId, current.id, fireAt)))
+    Right(claimable.map { current =>
+      val firing = Firing.claimed(current, fireAt, threadId, clock.instant(), missed)
+      firings.update(keyOf(firing), firing)
+      schedules.update(keyOf(current), current.claimedUpTo(nextFireAt))
+      firing
+    })
+  }
+
+  def settle(firing: Firing, outcome: FiringOutcome): Result[Firing] = withLock(lock) {
+    firings.get(keyOf(firing)) match
+      case None                                     => Left(ScheduleError.NotFound(firing.scheduleId))
+      case Some(stored) if stored.outcome.isDefined => Right(stored)
+      case Some(stored) =>
+        val settled = stored.settled(outcome, clock.instant())
+        firings.update(keyOf(settled), settled)
+        Right(settled)
+  }
+
+  def threadsToDelete(limit: Int): Result[Vector[Firing]] = withLock(lock) {
+    val at = clock.instant()
+    Right(
+      firings.valuesIterator
+        .filter(f => f.outcome.isDefined && f.deleteThreadAt.exists(!_.isAfter(at)))
+        .toVector
+        .sortBy(_.deleteThreadAt.getOrElse(Instant.MIN))
+        .take(bounded(limit))
+    )
+  }
+
+  def threadDeleted(firing: Firing): Result[Unit] = withLock(lock) {
+    firings.get(keyOf(firing)).foreach(stored => firings.update(keyOf(stored), stored.threadGone))
+    Right(())
+  }
+
+  def reclaim(lifetime: FiniteDuration, limit: Int): Result[Int] = withLock(lock) {
+    val cutoff = ago(lifetime, clock.instant())
+    val expired = firings.valuesIterator
+      .filter(f => f.deleteThreadAt.isEmpty && f.settledAt.exists(!_.isAfter(cutoff)))
+      .toVector
+      .sortBy(_.settledAt.getOrElse(Instant.MIN))
+      .take(bounded(limit))
+    expired.foreach(f => firings.remove(keyOf(f)))
+    Right(expired.size)
+  }
