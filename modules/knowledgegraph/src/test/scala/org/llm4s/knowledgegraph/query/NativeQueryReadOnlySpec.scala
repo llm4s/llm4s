@@ -185,4 +185,40 @@ class NativeQueryReadOnlySpec extends AnyFunSuite with Matchers {
       "g.V().hasLabel('addV').properties('io')"
     ).foreach(q => withClue(q)(readOnly(QueryLanguage.Gremlin, q) shouldBe true))
   }
+
+  // ─── Codex round 3: Gremlin is checked against an allowlist ──────────────────────────────
+
+  test("Gremlin element methods, graph calls and closures outside the allowlist are refused") {
+    Seq(
+      "g.V().next().remove()",
+      "g.V().next().property('x', 1)",
+      "g.E().next().remove()",
+      "graph.addVertex()",
+      "g.V().toList().each{ it.remove() }",
+      "g.V().toList().each(x)",
+      "g.V().next().getClass()",
+      "g.V()\ngraph.addVertex()",
+      "g.V(); g.V().next().remove()",
+      "g.V().aggregate('x').cap('x')",
+      "g.V().has('a', P.gt(1).getClass())",
+      "g.V().order().by('age', Order.foo)",
+      "g.V() = null",
+      ""
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Gremlin, q) shouldBe false))
+  }
+
+  test("representative Gremlin reads pass the allowlist") {
+    Seq(
+      "g.V().hasLabel('Person').has('age', P.gt(30)).values('name')",
+      "g.V('alice').repeat(__.out('KNOWS')).times(2).emit().dedup().limit(10).toList()",
+      "g.V().has('name', within('a', 'b')).outE('WORKS_FOR').inV().path().by('name')",
+      "g.V().group().by(T.label).by(__.count())",
+      "g.V().order().by('age', Order.desc).range(0, 5).elementMap()",
+      "g.V().has('name', TextP.containing('Al')).project('n', 'c').by('name').by(__.both().count())",
+      "g.V().hasLabel('Person').\n  out('KNOWS').\n  values('name')",
+      "g.V().count(); g.E().count()",
+      "g.V().has('score', P.between(-1, 2.5)).select(Column.values).unfold()",
+      "g.V().choose(__.has('x'), __.constant('y'), __.identity()).fold().next()"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Gremlin, q) shouldBe true))
+  }
 }

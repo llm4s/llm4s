@@ -40,10 +40,11 @@ case class NativeQuery(
    *  - Cypher: `CREATE`, `MERGE`, `DELETE`, `DETACH`, `SET`, `REMOVE`, `DROP`, `CALL` (procedures and `CALL { }`
    *    subqueries), `FOREACH`, `LOAD CSV`, `USE`, the admin commands, any `apoc.` call, and a backtick-quoted name
    *    called or used as a namespace;
-   *  - Gremlin: the steps `addV`, `addE`, `drop`, `property`, `mergeV`, `mergeE`, `io`, `read`, `write`,
-   *    `sideEffect`, `call`, `tx`, `inject`, `program` and the `with*` source options, closures, several statements,
-   *    quoted method calls (`.'drop'()`), method pointers, `$` in a double-quoted string (a GString), unicode escapes
-   *    in code, the JVM, and a script that does not start with `g.`;
+   *  - Gremlin: anything but read-only traversals. Each `;`-separated statement must start with `g.`, and every
+   *    name must be an allowed read-only step (`V`, `out`, `has*`, `values`, `valueMap`, `count`, `order`, `by`,
+   *    `repeat`, `select`, `toList`, `next`, ...), a predicate (`P.gt`, `within`, `TextP.containing`, ...) or a
+   *    constant of `T`, `Order`, `Scope` or `Column`. So a write step, an element method (`next().remove()`), a
+   *    closure, a quoted method call, a GString and any other name are refused;
    *  - SPARQL: the update operations (`INSERT`, `DELETE`, `LOAD`, `CLEAR`, `CREATE`, `DROP`, `COPY`, `MOVE`, `ADD`),
    *    `SERVICE`, and any `\u` escape.
    * Keywords inside string literals, quoted identifiers, IRIs and comments do not count. Some read-only queries are

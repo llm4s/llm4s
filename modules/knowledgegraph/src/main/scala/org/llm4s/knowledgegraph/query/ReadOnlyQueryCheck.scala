@@ -7,7 +7,8 @@ import scala.util.matching.Regex
  * anything runs it (#2982). String literals, quoted identifiers, IRIs and comments are blanked out first, so a write
  * keyword inside a value (`{name: 'DELETE me'}`) is not one. A quoted name in a place that can call or name code is
  * refused rather than blanked: Groovy's `g.V().'drop'()`, Cypher's `` `apoc`.`do`.when(...) `` and an interpolated
- * Groovy string (`"${...}"`) are all refused.
+ * Groovy string (`"${...}"`) are all refused. Cypher and SPARQL are checked against a list of write clauses; Gremlin,
+ * whose Groovy can call any JVM method, against an allowlist of read-only steps.
  *
  * It is a lexical check, not a parser, and it is conservative: it refuses some read-only queries (a procedure `CALL`,
  * any APOC call, a Gremlin lambda, a SPARQL `SERVICE`) and cannot vouch for every dialect's extensions. Run a
@@ -31,18 +32,146 @@ private[query] object ReadOnlyQueryCheck {
   /** A backtick-quoted name used as a namespace or called as a function. */
   private val CypherQuotedCall: Regex = s"$QuotedName\\s*[.(]".r
 
-  // Steps that write or reach outside the traversal, and source options (with*) that configure it
-  private val GremlinWrites: Regex =
-    ("""(?<![\w$])(addV|addE|drop|property|mergeV|mergeE|io|read|write|sideEffect|call|tx|inject|program|""" +
-      """with|withSideEffect|withStrategies|withoutStrategies|withComputer|withBulk|withSack|withPath)\s*\(""").r
+  // Gremlin is checked against an allowlist (#2982): a blocklist over Groovy, which can call any JVM method, always
+  // misses one (`g.V().next().remove()`). Every name must be a read-only step, a predicate or an enum constant.
 
-  // What a Gremlin-Groovy script can reach beyond the traversal: closures ({ }), several statements (;), method
-  // pointers (.&), unicode escapes in code (drop), and the JVM (new, System, Runtime, ...)
-  private val GremlinEscapes: Regex =
-    """(?<![\w$])(new|System|Runtime|Thread|Class|ProcessBuilder|evaluate|execute|getClass|class|this|binding)\b|[{};\\]|\.\s*&""".r
+  /** The read-only traversal steps a `.name` may call. `has*` (has, hasLabel, hasId, hasKey, hasValue, hasNot) too. */
+  private val GremlinSteps: Set[String] = Set(
+    "V",
+    "E",
+    "out",
+    "in",
+    "both",
+    "outE",
+    "inE",
+    "bothE",
+    "outV",
+    "inV",
+    "bothV",
+    "otherV",
+    "values",
+    "valueMap",
+    "elementMap",
+    "properties",
+    "id",
+    "label",
+    "key",
+    "value",
+    "count",
+    "limit",
+    "range",
+    "skip",
+    "tail",
+    "order",
+    "by",
+    "dedup",
+    "where",
+    "filter",
+    "not",
+    "and",
+    "or",
+    "is",
+    "path",
+    "simplePath",
+    "cyclicPath",
+    "repeat",
+    "times",
+    "until",
+    "emit",
+    "select",
+    "as",
+    "project",
+    "group",
+    "groupCount",
+    "fold",
+    "unfold",
+    "coalesce",
+    "choose",
+    "optional",
+    "union",
+    "constant",
+    "identity",
+    "math",
+    "min",
+    "max",
+    "sum",
+    "mean",
+    "local",
+    "toList",
+    "next",
+    "hasNext",
+    "explain"
+  )
 
-  /** Groovy's quoted method call, `x.'drop'()`, names any method: refused. */
-  private val GremlinQuotedCall: Regex = s"\\.\\s*$StringMark\\s*\\(".r
+  private val GremlinPredicates: Set[String] = Set(
+    "within",
+    "without",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "eq",
+    "neq",
+    "between",
+    "inside",
+    "outside",
+    "startingWith",
+    "containing",
+    "endingWith",
+    "notStartingWith",
+    "notContaining",
+    "notEndingWith",
+    "regex",
+    "notRegex"
+  )
+
+  /** What may follow `Owner.`: predicates on P and TextP, the constants of T, Order, Scope and Column. */
+  private val GremlinMembers: Map[String, Set[String]] = Map(
+    "P"      -> GremlinPredicates,
+    "TextP"  -> GremlinPredicates,
+    "T"      -> Set("id", "label", "key", "value"),
+    "Order"  -> Set("asc", "desc", "shuffle"),
+    "Scope"  -> Set("local", "global"),
+    "Column" -> Set("keys", "values")
+  )
+
+  /** Names that may stand alone: predicates, constants, their owners, anonymous traversals (`__`) and literals. */
+  private val GremlinBare: Set[String] =
+    GremlinPredicates ++ GremlinMembers.keySet ++ GremlinMembers.values.flatten ++
+      Set("__", "true", "false", "null")
+
+  private val GremlinToken: Regex = """[A-Za-z_][\w]*|\d[\w.]*|\S""".r
+
+  /**
+   * What makes a Gremlin query more than a read: empty when it is one or more `;`-separated traversals from `g.`,
+   * whose every name is an allowed step, predicate or constant, and whose only punctuation is `.`, `(`, `)`, `,`, `[`,
+   * `]` and `-`, with string literals blanked. A newline does not end a statement, so a second statement on its own
+   * line is a bare name other than `g`, and refused.
+   */
+  private def gremlinProblems(code: String): Seq[String] =
+    code.split(';').toSeq.filter(_.trim.nonEmpty) match {
+      case Seq() => Seq("an empty script")
+      case statements =>
+        statements.flatMap { statement =>
+          val tokens = GremlinToken.findAllIn(statement).toVector
+          val start  = if (tokens.take(2) == Vector("g", ".")) Nil else Seq("a statement that does not start with g.")
+          start ++ tokens.indices.drop(2).flatMap { i =>
+            val t        = tokens(i)
+            val prev     = tokens(i - 1)
+            val isName   = t.head.isLetter || t.head == '_'
+            val isNumber = t.head.isDigit
+            if (prev == ".") {
+              val owner = tokens(i - 2)
+              if (!isName) Some(if (t.head == StringMark) "a quoted method call" else s"'.$t'")
+              else if (GremlinMembers.contains(owner)) Option.unless(GremlinMembers(owner).contains(t))(s"$owner.$t")
+              else Option.unless(GremlinSteps.contains(t) || t.startsWith("has"))(s".$t")
+            } else if (isName) Option.unless(GremlinBare.contains(t))(t)
+            else if (isNumber || t.head == StringMark || ".(),[]-".contains(t.head)) None
+            else if (t.head == Interpolate) Some("""a "..." string holding $ (a Groovy GString)""")
+            else Some(s"'$t'")
+          }
+        }
+    }
 
   private val SparqlWrites: Regex =
     """(?i)(?<![\w?$:\-])(INSERT|DELETE|LOAD|CLEAR|CREATE|DROP|COPY|MOVE|ADD|SERVICE)\b(?![:\-])""".r
@@ -61,13 +190,7 @@ private[query] object ReadOnlyQueryCheck {
         CypherCode.findAllMatchIn(code).map(_ => "an APOC call").toSeq ++
         CypherQuotedCall.findAllMatchIn(code).map(_ => "a backtick-quoted function or namespace").toSeq
     case QueryLanguage.Gremlin =>
-      val code    = blank(query, cypher = false)
-      val steps   = GremlinWrites.findAllMatchIn(code).map(m => s"${m.group(1)}(").toSeq
-      val escapes = GremlinEscapes.findAllMatchIn(code).map(_.matched.trim).toSeq
-      val quoted  = GremlinQuotedCall.findAllMatchIn(code).map(_ => "a quoted method call").toSeq
-      val gstring = if (code.contains(Interpolate)) Seq("""a "..." string holding $ (a Groovy GString)""") else Nil
-      val start   = if (code.trim.startsWith("g.")) Nil else Seq("a script that does not start with g.")
-      start ++ steps ++ escapes ++ quoted ++ gstring
+      gremlinProblems(blank(query, cypher = false))
     case QueryLanguage.SPARQL =>
       // SPARQL reads \u and \U escapes anywhere in a query before it tokenizes it, so one can hide a keyword or end a
       // string early: refused wherever it appears
