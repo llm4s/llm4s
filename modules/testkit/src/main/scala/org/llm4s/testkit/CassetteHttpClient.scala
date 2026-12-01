@@ -54,8 +54,10 @@ enum CassetteMode {
  *  - in a JSON request or response body, the value under every credential-named key at any depth (`access_token`,
  *    `id_token`, `api_key`, `client_secret`, `password`, ...), tool-call arguments and tool schemas included, and that
  *    value wherever else the same body repeats it, the model's text included. This catches a token a token exchange
- *    returns before llm4s holds it as a `Secret`. The rest of a JSON body, prompts and answers included, is written as
- *    it was;
+ *    returns before llm4s holds it as a `Secret`. A string that itself holds JSON (a tool call's arguments sent as a
+ *    string, a JSON-mode answer, a prompt that is a JSON object) is masked the same way, seven levels down at most (a
+ *    JSON string deeper than that is masked whole); a repeat of a value masked inside such a string is masked only
+ *    within that string. The rest of a JSON body, prompts and answers included, is written as it was;
  *  - in a request body that is text but not JSON (a form-encoded token request), what llm4s's log redaction masks:
  *    credential-named fields and values that look like vendor keys. A response that is not JSON (an SSE stream, plain
  *    text) only has registered secrets removed: a streamed reply's tool-call arguments are not masked by key;
@@ -65,11 +67,11 @@ enum CassetteMode {
  * committing it.
  *
  * '''Matching.''' On replay a request matches a recorded one with the same method, URL and body, each masked as above;
- * a JSON body is compared as JSON, and its prompts exactly. A text body that is not JSON is compared after its log
- * redaction, so two such bodies that differ only in what that masks match. Headers are not compared, so a dummy key
- * replays a recording made with a real one. Each recorded interaction plays once, the first unplayed match first. A
- * request that matches none is a `Left(`[[CassetteMismatchError]]`)`, naming the first JSON path at which its body
- * differs from the recording; it is never sent anywhere.
+ * a JSON body is compared as JSON, and its prompts exactly, after that masking. A text body that is not JSON is
+ * compared after its log redaction, so two such bodies that differ only in what that masks match. Headers are not
+ * compared, so a dummy key replays a recording made with a real one. Each recorded interaction plays once, the first
+ * unplayed match first. A request that matches none is a `Left(`[[CassetteMismatchError]]`)`, naming the first JSON
+ * path at which its body differs from the recording; it is never sent anywhere.
  *
  * In `Record` mode a response body is read whole before it is returned, so a recording run does not stream in real
  * time. A body over [[CassetteHttpClient.MaxBodyBytes]], a multipart body, and an exchange that would make the cassette
@@ -334,14 +336,14 @@ object CassetteHttpClient {
    * matched exactly.
    *
    * A string inside it that holds JSON itself, as a tool call's `arguments` do in the chat-completions format, is
-   * masked the same way, to [[MaxNestedJson]] levels; a JSON string nested deeper is masked whole.
+   * masked the same way, to `MaxNestedJson - 1` levels; a JSON string nested deeper is masked whole.
    */
   private def keyMasked(text: String): Option[String] = keyMasked(text, 0)
 
   private def keyMasked(text: String, depth: Int): Option[String] =
     StructuredRedaction.redactJsonText(text, Redacted, leaf = nestedMasked(_, depth + 1))
 
-  /** How many levels of JSON held in a JSON string [[keyMasked]] unpacks before it masks the rest whole. */
+  /** [[keyMasked]] unpacks JSON held in a string at levels 1 to `MaxNestedJson - 1`; deeper is masked whole. */
   private val MaxNestedJson = 8
 
   private def nestedMasked(leaf: String, depth: Int): String =
