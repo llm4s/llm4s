@@ -229,7 +229,9 @@ logged once as a WARN naming the path; mount it with mode `0400`.
 
 `apiKeyFile` is accepted in every config block that takes an `apiKey`: an embeddings block
 (`llm4s.embeddings.<id>`), the reranker's block (`llm4s.rerank.cohere`), a speech provider's block
-(`llm4s.speech.openai`, `.elevenlabs`, `.azure`), `llm4s.jev`, and the vendor's shared credentials
+(`llm4s.speech.openai`, `.elevenlabs`, `.azure`), `llm4s.jev`, an MCP server's section
+(`llm4s.mcp.servers.<name>`, which has no shared key to fall back to; see [MCP](../guide/mcp#declaring-servers-in-applicationconf)),
+and the vendor's shared credentials
 (`llm4s.credentials.<id>`), which every client of the vendor falls back to. The precedence is the
 same as for `apiKey`: the client's own key or key file, then the shared key or key file, then an
 error naming both. So one mounted file can serve a vendor's chat sections, its embeddings, its
@@ -718,6 +720,8 @@ substitutions are resolved against the process environment. A config that is alr
 and resolved is accepted as is. Two `Llm4sSettings` in one JVM never see each other's
 configuration. `from` returns a `Left(ConfigurationError)` when the config cannot be resolved,
 such as a `${VAR}` substitution with no value.
+`MCPServersConfigLoader.load(config)` and `MCPToolRegistry.fromConfig(config)` in `llm4s-mcp` read a given config
+the same way (see [MCP](../guide/mcp#declaring-servers-in-applicationconf)).
 
 `Llm4sSettings` is the one implementation of every read: each `Llm4sConfig` method calls the method of the same
 name on the `Llm4sSettings` of the process-wide configuration, so the two cannot differ. Both are `@Stable`, and so

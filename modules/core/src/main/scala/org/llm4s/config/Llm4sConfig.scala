@@ -107,9 +107,27 @@ object Llm4sConfig {
    * (#2804). The [[Llm4sSettings]] it returns is `@Stable` too.
    */
   def from(config: Config): Result[Llm4sSettings] =
+    loaded(config).map(resolved => new Llm4sSettings(ConfigSource.fromConfig(resolved)))
+
+  /**
+   * `config` as [[from]] reads it: `ConfigFactory.load(config)`, so system properties override it, every
+   * `reference.conf` sits under it and its `${?VAR}` substitutions are resolved. For a module's loader that takes the
+   * application's `Config`, such as `llm4s-mcp`'s `MCPServersConfigLoader`.
+   */
+  private[llm4s] def loaded(config: Config): Result[Config] =
     Try(ConfigFactory.load(config)).toEither.left
-      .map(e => org.llm4s.error.ConfigurationError(s"Cannot resolve the given configuration: ${e.getMessage}"))
-      .map(loaded => new Llm4sSettings(ConfigSource.fromConfig(loaded)))
+      .map(e => org.llm4s.error.ConfigurationError(s"Cannot resolve the given configuration: ${unresolvable(e)}"))
+
+  /**
+   * Why `config` could not be loaded, from safe parts only: the exception's class and, for a Typesafe Config one, where
+   * in the config it arose. Never the exception's message, which can quote a resolved value, such as a credential
+   * substituted into an invalid concatenation (`apiKey = ${TOKEN} []`).
+   */
+  private def unresolvable(e: Throwable): String =
+    val origin = e match
+      case c: com.typesafe.config.ConfigException => Option(c.origin()).map(_.description())
+      case _                                      => None
+    s"${e.getClass.getName}${origin.fold("")(o => s" at $o")}"
 
   /** The process-wide configuration: what every method here without a `source` reads. */
   private val default: Llm4sSettings = new Llm4sSettings(ConfigSource.default)

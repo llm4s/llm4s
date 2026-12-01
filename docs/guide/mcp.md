@@ -84,6 +84,95 @@ over. Pass the variables
 the server needs in `env`; `workingDirectory` sets where it starts. `inheritEnvironment = true` passes the JVM's whole
 environment, secrets included, and is only for a server you trust with all of them.
 
+## Declaring servers in application.conf
+
+The same servers can be declared in configuration instead of code, one section per server under
+`llm4s.mcp.servers`. The section's name is the server's name:
+
+```hocon
+llm4s.mcp.servers {
+  playwright {
+    transport = "stdio"
+    command   = ["npx", "@playwright/mcp@0.0.86"]
+    timeout   = 60s
+  }
+
+  github {
+    transport    = "stdio"
+    command      = ["docker", "run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", "ghcr.io/github/github-mcp-server"]
+    env          = { GITHUB_PERSONAL_ACCESS_TOKEN = ${?GITHUB_TOKEN} }
+    toolPrefix   = "github_"
+    onToolChange = "refuse"
+  }
+
+  search {
+    transport  = "streamable-http"
+    url        = "https://mcp.example.com/mcp"
+    apiKeyFile = "/run/secrets/search-mcp-key"
+    headers    = { "X-Team" = "research" }
+  }
+}
+```
+
+| Key | Transport | Meaning |
+|-----|-----------|---------|
+| `transport` | all | `stdio`, `streamable-http` or `sse`; required |
+| `command` | `stdio` | The command line, as a list; required |
+| `env` | `stdio` | Variables set for the server, over the allowlisted ones it inherits |
+| `workingDirectory` | `stdio` | Where the server starts; the JVM's directory if unset |
+| `inheritEnvironment` | `stdio` | `true` passes the JVM's whole environment; `false` by default |
+| `url` | `streamable-http`, `sse` | The server's endpoint, `http` or `https`; required |
+| `headers` | `streamable-http`, `sse` | Sent with every request |
+| `apiKey` or `apiKeyFile` | `streamable-http`, `sse` | Sent as `Authorization: Bearer`; set one, not both |
+| `timeout` | all | The longest one request may take; `30s` by default |
+| `trustAnnotations` | all | Whether the server's tool hints are trusted; `false` by default |
+| `onToolChange` | all | `report` (the default) or `refuse`; see [a tool that changes after approval](#a-tool-that-changes-after-approval) |
+| `toolPrefix` | all | Prepended to the names its tools are offered under |
+
+`apiKeyFile` is read when the section loads and again whenever the file changes, so a key a secret manager rotates
+is used from the next request on. A blank `apiKey`, such as `${?VAR}` with the variable unset, counts as unset. Put a
+secret in `env`, `headers` or `apiKey`, never in `command` or `url`: neither an error nor the loaded config's
+`toString` shows the values of the first three. A layer above, such as `application.conf` over a library's
+`reference.conf`, removes a server another layer declares by setting its section to `null`
+(`llm4s.mcp.servers.search = null`).
+
+Load them from the `Config` your application already has:
+
+```scala
+import com.typesafe.config.ConfigFactory
+import org.llm4s.config.MCPServersConfigLoader
+import org.llm4s.mcp.MCPToolRegistry
+
+val config = ConfigFactory.load()
+
+// Every server under llm4s.mcp.servers, in name order; a Left names each invalid section and field
+val servers = MCPServersConfigLoader.load(config)
+
+// One server, checked on its own: another section's mistake does not stop it loading
+val search = MCPServersConfigLoader.load(config, "search")
+
+// A registry of every configured server; it takes the constructor's other arguments too
+val registry = MCPToolRegistry.fromConfig(config, initializeOnStartup = false)
+```
+
+Each section is checked as it loads, and refused with a `ConfigurationError` that names the section and the field: an
+unknown transport, a `stdio` server without a `command`, an HTTP server without a `url`, both `apiKey` and
+`apiKeyFile`, a timeout that is not positive, a key the section does not read (with the nearest one it does), or a key
+of another transport, such as a `url` on a `stdio` server. The servers come back in name order, which is the order a
+registry looks a tool name up in; give two servers that share tool names a `toolPrefix` rather than rely on it.
+
+One invalid section fails the whole load: `MCPServersConfigLoader.load(config)` and `MCPToolRegistry.fromConfig`
+return a `Left(ConfigurationError)` that names each invalid section (`llm4s.mcp.servers.search.url is missing: ...`),
+and no registry is built and no server contacted. Fix the section, set it to `null`, or load the others one at a time
+with `load(config, name)`, which checks only the section it names.
+
+The given `Config` is read as `Llm4sConfig.from` reads it, through `ConfigFactory.load(config)`: JVM system properties
+override it (`-Dllm4s.mcp.servers.search.timeout=60s`), every `reference.conf` sits beneath it, and `${?VAR}`
+substitutions are resolved, so a config just parsed with `ConfigFactory.parseString` works as well as a loaded one.
+
+On Windows, write `apiKeyFile` and `workingDirectory` paths with forward slashes (`"C:/secrets/search-mcp-key"`):
+HOCON reads a backslash in a quoted string as an escape.
+
 ## Giving an agent the server's tools
 
 `MCPToolRegistry` is a `ToolRegistry`: it holds your local tools and the tools of each configured server, and an agent
