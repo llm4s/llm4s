@@ -300,12 +300,15 @@ object TracingComposer {
  * a failure (the first error in the list).  Use this soft-failure behaviour to
  * prevent a single broken backend from silencing all observability.
  */
-private class CompositeTracing(tracers: Vector[Tracing]) extends Tracing {
+private class CompositeTracing(val tracers: Vector[Tracing]) extends Tracing {
   // any part that records content: each part that does not drops the content it is handed (#2950)
   override def capturesContent: Boolean = tracers.exists(_.capturesContent)
 
-  def traceEvent(event: TraceEvent): Result[Unit] = {
-    val results = tracers.map(_.traceEvent(event))
+  def traceEvent(event: TraceEvent): Result[Unit] = fanOut(_.traceEvent(event))
+
+  /** Hands each part its event through `trace`: a failure only when every part fails, the first one's. */
+  def fanOut(trace: Tracing => Result[Unit]): Result[Unit] = {
+    val results = tracers.map(trace)
     val errors  = results.collect { case Left(error) => error }
     if (errors.size == results.size) Left(errors.head) else Right(())
   }
@@ -314,7 +317,7 @@ private class CompositeTracing(tracers: Vector[Tracing]) extends Tracing {
   override def close(): Unit = tracers.foreach(t => scala.util.Try(t.close()))
 }
 
-private class FilteredTracing(underlying: Tracing, predicate: TraceEvent => Boolean) extends Tracing {
+private class FilteredTracing(val underlying: Tracing, val predicate: TraceEvent => Boolean) extends Tracing {
   override def capturesContent: Boolean = underlying.capturesContent
   def traceEvent(event: TraceEvent): Result[Unit] =
     if (predicate(event)) underlying.traceEvent(event) else Right(())
@@ -322,12 +325,52 @@ private class FilteredTracing(underlying: Tracing, predicate: TraceEvent => Bool
   override def close(): Unit = underlying.close()
 }
 
-private class TransformedTracing(underlying: Tracing, transform: TraceEvent => TraceEvent) extends Tracing {
+private class TransformedTracing(val underlying: Tracing, val transform: TraceEvent => TraceEvent) extends Tracing {
   override def capturesContent: Boolean = underlying.capturesContent
   def traceEvent(event: TraceEvent): Result[Unit] =
     underlying.traceEvent(transform(event))
 
   override def close(): Unit = underlying.close()
+}
+
+/**
+ * A completion whose usage another tracer reports (#3438): an agent's model step runs under the run's `chat` span,
+ * which the agent's tracer emits with the call's usage. The completion's own event is billed once per backend: each
+ * part of the client's tracer the agent's tracer reaches gets it without its usage, and every other part - a second
+ * backend the agent does not trace to - gets it with its usage.
+ *
+ * A tracer reaches a part when it is that part, or composes it through [[TracingComposer]] or
+ * [[TraceScrubbing.wrap]]. A tracer of an application's own that wraps another is opaque: unless it is the agent's
+ * tracer itself, its events keep their usage. A filter is taken to pass the `chat` span: its predicate is not asked.
+ */
+private[trace] object UsageAccounting {
+
+  /** Whether an event traced to `tracer` reaches `part`: it is `part`, or composes it. */
+  def reaches(tracer: Tracing, part: Tracing): Boolean =
+    (tracer eq part) || (tracer match {
+      case c: CompositeTracing        => c.tracers.exists(reaches(_, part))
+      case f: FilteredTracing         => reaches(f.underlying, part)
+      case t: TransformedTracing      => reaches(t.underlying, part)
+      case s: TraceScrubbing.Scrubbed => reaches(s.underlying, part)
+      case _                          => false
+    })
+
+  /** Traces `event` to `tracing`, without its usage on each part `accountedBy` reaches, with it on every other. */
+  def trace(tracing: Tracing, event: TraceEvent, accountedBy: Tracing): Result[Unit] =
+    if (reaches(accountedBy, tracing)) tracing.traceEvent(withoutUsage(event))
+    else
+      tracing match {
+        case c: CompositeTracing   => c.fanOut(trace(_, event, accountedBy))
+        case f: FilteredTracing    => if (f.predicate(event)) trace(f.underlying, event, accountedBy) else Right(())
+        case t: TransformedTracing => trace(t.underlying, t.transform(event), accountedBy)
+        case s: TraceScrubbing.Scrubbed => trace(s.underlying, TraceScrubbing.event(event), accountedBy)
+        case _                          => tracing.traceEvent(event)
+      }
+
+  private def withoutUsage(event: TraceEvent): TraceEvent = event match {
+    case completion: TraceEvent.CompletionReceived => completion.withUsage(None)
+    case other                                     => other
+  }
 }
 
 /**

@@ -72,6 +72,10 @@ final class TracingLLMClient private (
   private def elapsed(startedAt: Long): FiniteDuration =
     FiniteDuration(math.max(0L, System.nanoTime() - startedAt), NANOSECONDS)
 
+  /** Traces `event`, without its usage on each part of our tracer that `accountedBy` reaches (#3438). */
+  private def trace(event: TraceEvent, accountedBy: Tracing): Result[Unit] =
+    UsageAccounting.trace(tracing, event, accountedBy)
+
   private def traced(
     conversation: Conversation,
     options: CompletionOptions,
@@ -106,8 +110,9 @@ final class TracingLLMClient private (
           responseModel = Option(completion.model).filter(_.asString.nonEmpty),
           // a stream's last chunk reason, else the Completion's; an empty Other (none read) is left out
           finishReasons = finishReason.orElse(Option(completion.finishReason)).map(_.name).filter(_.nonEmpty).toSeq,
-          // inside an agent's model step the run's `chat` span reports the usage: the call is billed once (#2950)
-          usage = completion.usage.filterNot(_ => TraceScope.usageAccountedElsewhere),
+          // a scope that says the usage is reported elsewhere, for every tracer, leaves it out (#2950); an agent's
+          // model step names its tracer, and only what that tracer reaches leaves it out (#3438)
+          usage = completion.usage.filterNot(_ => TraceScope.usageAccountedEverywhere),
           options = Some(options),
           input = conversation.messages,
           servedTier = completion.servedTier,
@@ -131,6 +136,8 @@ final class TracingLLMClient private (
           span = placed
         )
     }
+    // the tracer that reports the call's usage, when the scope names one: read now, as the release runs elsewhere
+    val accountedBy = TraceScope.usageAccountedBy
     (event, TraceScope.deferredFor) match {
       // an agent's model step: held until its run's tracing knows whether the step committed (#2950)
       case (completion: TraceEvent.CompletionReceived, Some((run, span))) =>
@@ -141,17 +148,18 @@ final class TracingLLMClient private (
           span.spanId,
           committed =>
             Try(
-              tracing.traceEvent(
-                // committed: under the step's chat span, which reports the usage; else under the run, billed here
-                if (committed) full.withUsage(None)
-                else
+              // committed: under the step's chat span, whose tracer reports the usage - billed by every part of ours
+              // it does not reach (#3438); else under the run, billed here
+              if (committed) accountedBy.fold(tracing.traceEvent(full.withUsage(None)))(by => trace(full, by))
+              else
+                tracing.traceEvent(
                   full.withSpan(
                     full.span.map(s => TraceSpan(failure.spanFor(s.context.spanId), Some(failure), s.startedAt))
                   )
-              )
+                )
             ): Unit
         )
-      case _ => Try(tracing.traceEvent(event)): Unit
+      case _ => Try(accountedBy.fold(tracing.traceEvent(event))(by => trace(event, by))): Unit
     }
     result
   }

@@ -201,7 +201,12 @@ the checkpoints or the event log: it is traced while the call runs. A delegated 
 child of the parent's `execute_tool task` span, so its content is in the same trace, under its own spans.
 
 The content of the agent's own model call carries no token usage, and in Langfuse it is a span rather than a
-generation: the run's `chat` span reports each call's usage, so it is counted once. A traced call a tool makes itself,
+generation: the run's `chat` span reports each call's usage, so it is counted once. That holds for each backend the
+agent's tracer reaches, which is the tracer itself and, through `TracingComposer` or scrubbing, its parts. A
+`TracingLLMClient` that traces elsewhere keeps the usage wherever the agent's tracer does not reach: with the agent
+traced to OpenTelemetry and the client to `TracingComposer.combine(otelTracing, langfuseTracing)`, OpenTelemetry
+counts each call once and Langfuse still sees its tokens. A tracer class of your own that wraps another is not looked inside: unless it is the agent's
+tracer itself, its events keep their usage. A traced call a tool makes itself,
 inside `TraceScope.under(context.traceContext...)`, keeps its usage: nothing else reports it. An agent built without
 `withTracing` sets no scope, and a traced client's events are traced on their own, as before.
 
