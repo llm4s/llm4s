@@ -41,7 +41,7 @@ class PortableChatClientSpec extends AnyFlatSpec with Matchers {
   it should "map an error status and a transport failure to core's errors" in {
     val failing = SyncBackendStub.whenAnyRequest.thenRespondAdjust("""{"error":{"message":"busy"}}""", StatusCode(503))
     new PortableChatClient(failing, "http://h/v1", "m").complete(textConversation) match {
-      case Left(e: ServiceError) => e.httpStatus shouldBe 503
+      case Left(e: ServiceError) => e.httpStatus shouldBe Some(503)
       case other                 => fail(s"expected a ServiceError, got $other")
     }
     val down = SyncBackendStub.whenAnyRequest.thenThrow(new IOException("connection refused"))
@@ -62,7 +62,7 @@ class PortableChatClientSpec extends AnyFlatSpec with Matchers {
       .thenRespondAdjust(sse)
     val chunks = Vector.newBuilder[StreamedChunk]
     val result = new PortableChatClient(backend, "http://h/v1", "m").streamComplete(textConversation)(chunks += _)
-    chunks.result().flatMap(_.content) shouldBe Vector("Sun", "ny.")
+    chunks.result().flatMap(_.contentDelta) shouldBe Vector("Sun", "ny.")
     result.map(_.content) shouldBe Right("Sunny.")
   }
 }

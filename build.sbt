@@ -1101,8 +1101,9 @@ lazy val core = (project in file("modules/core"))
 // itself now lives in `rag`. Package names are unchanged on both sides: users of 0.4.x add a
 // dependency, they do not rewrite imports.
 
+// `prompt` fences the document and user text the extraction and query prompts carry (#2982).
 lazy val knowledgegraph = (project in file("modules/knowledgegraph"))
-  .dependsOn(core % "compile->compile;test->test")
+  .dependsOn(core % "compile->compile;test->test", prompt)
   .settings(
     name := "llm4s-knowledgegraph",
     commonSettings,
@@ -1125,6 +1126,7 @@ lazy val rag = (project in file("modules/rag"))
     media,
     core % "compile->compile;test->test",
     knowledgegraph,
+    prompt, // GraphRAG fences questions and graph text in its prompts (#2982)
     observability,
     openai          % "test->compile",
     providerTestkit % Test
@@ -2784,6 +2786,8 @@ lazy val it = (project in file("modules/it"))
     memoryPostgres,
     // the MemoryStoreContract and TransactionalMemoryStoreContract suites of PostgresMemoryStore (#3329)
     memoryTestkit % Test,
+    // PostgresSemanticMemoryAgentSpec (#1002): SemanticMemoryMiddleware over PostgresMemoryStore in a full Agent run
+    agentMemory % Test,
     mcp,
     image,
     speech,

@@ -2,7 +2,7 @@ package org.llm4s.portable
 
 import org.llm4s.llmconnect.model.{ TokenUsage, UsageSummary }
 import org.llm4s.toolapi.ToolExecutionConfig
-import org.llm4s.types.ProviderModelTypes.ApiKey
+import org.llm4s.types.ProviderModelTypes.{ ApiKey, ModelName }
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -22,7 +22,7 @@ class InventoryProbeSpec extends AnyFlatSpec with Matchers {
 
   "UsageSummary" should "add usage per model (BigDecimal cost)" in {
     val summary =
-      UsageSummary().add("m", TokenUsage(promptTokens = 1, completionTokens = 2, totalTokens = 3), Some(0.5))
+      UsageSummary().add(ModelName("m"), TokenUsage(promptTokens = 1, completionTokens = 2, totalTokens = 3), Some(0.5))
     summary.inputTokens shouldBe 1
     summary.totalCost shouldBe BigDecimal(0.5)
   }

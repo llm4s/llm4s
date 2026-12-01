@@ -1,6 +1,6 @@
 package org.llm4s.knowledgegraph.storage
 
-import org.llm4s.knowledgegraph.{ Edge, Node }
+import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 
@@ -594,5 +594,186 @@ abstract class GraphStoreContract extends AnyFunSuite with Matchers {
     val g = ok(store.query(GraphFilter(Some("Person"), None, Some("city"), Some("NYC"))))
     g.nodes.keySet shouldBe Set("1", "2")
     g.edges shouldBe List(Edge("1", "2", "KNOWS"))
+  }
+
+  // --- upsertAll (#2976) ---
+
+  private def graphOf(nodes: Seq[Node], edges: Seq[Edge]): Graph = Graph(nodes.map(n => n.id -> n).toMap, edges.toList)
+
+  private def edgeSet(g: Graph): Set[Edge] = g.edges.toSet
+
+  contract("UpsertAll: writes every node and edge, as upsertNode and upsertEdge would") { store =>
+    val nodes = Seq(Node("a", "Person", Map("name" -> ujson.Str("Alice"))), Node("b", "Org"), Node("c", "City"))
+    val edges =
+      Seq(Edge("a", "b", "WORKS_FOR", Map("since" -> ujson.Num(2020))), Edge("b", "c", "IN"), Edge("c", "c", "SELF"))
+    ok(store.upsertAll(graphOf(nodes, edges)))
+    val g = ok(store.loadAll())
+    g.nodes shouldBe nodes.map(n => n.id -> n).toMap
+    edgeSet(g) shouldBe edges.toSet
+    ok(store.stats()).edgeCount shouldBe 3L
+  }
+
+  contract("UpsertAll: an empty graph is a Right and writes nothing") { store =>
+    ok(store.upsertAll(Graph.empty))
+    ok(store.stats()) shouldBe GraphStats(0L, 0L, 0.0, None)
+  }
+
+  contract("UpsertAll: repeated edges are combined, the later properties winning, and replace the stored edge whole") {
+    store =>
+      ok(store.upsertNode(Node("a", "P")))
+      ok(store.upsertNode(Node("b", "P")))
+      ok(store.upsertEdge(Edge("a", "b", "KNOWS", Map("old" -> ujson.Str("x")))))
+      val batch = graphOf(
+        Seq(Node("a", "P"), Node("b", "P")),
+        Seq(
+          Edge("a", "b", "KNOWS", Map("p" -> ujson.Str("1"), "q" -> ujson.Str("1"))),
+          Edge("a", "b", "KNOWS", Map("q" -> ujson.Str("2")))
+        )
+      )
+      ok(store.upsertAll(batch))
+      ok(store.loadAll()).edges shouldBe List(
+        Edge("a", "b", "KNOWS", Map("p" -> ujson.Str("1"), "q" -> ujson.Str("2")))
+      )
+  }
+
+  contract("UpsertAll: a node replaces the stored node whole, and an edge may end at a node already in the store") {
+    store =>
+      ok(store.upsertNode(Node("old", "Person", Map("name" -> ujson.Str("Old"), "age" -> ujson.Num(3)))))
+      ok(store.upsertAll(graphOf(Seq(Node("old", "Robot"), Node("new", "Person")), Seq(Edge("new", "old", "KNOWS")))))
+      ok(store.getNode("old")) shouldBe Some(Node("old", "Robot"))
+      edgeSet(ok(store.loadAll())) shouldBe Set(Edge("new", "old", "KNOWS"))
+  }
+
+  contract("UpsertAll: an edge to a node in neither the graph nor the store is a Left, and nothing is written") {
+    store =>
+      ok(store.upsertNode(Node("kept", "P", Map("v" -> ujson.Str("before")))))
+      val batch = graphOf(
+        Seq(Node("kept", "P", Map("v" -> ujson.Str("after"))), Node("x", "P")),
+        Seq(Edge("x", "kept", "OK"), Edge("x", "ghost", "BROKEN"))
+      )
+      val result = store.upsertAll(batch)
+      result shouldBe a[Left[_, _]]
+      result.left.toOption.get.message should include("ghost")
+      ok(store.loadAll()) shouldBe graphOf(Seq(Node("kept", "P", Map("v" -> ujson.Str("before")))), Nil)
+  }
+
+  contract("UpsertAll: an empty or whitespace-only relationship type is a Left, and nothing is written") { store =>
+    store.upsertAll(
+      graphOf(Seq(Node("a", "P"), Node("b", "P")), Seq(Edge("a", "b", "OK"), Edge("a", "b", " ")))
+    ) shouldBe
+      a[Left[_, _]]
+    ok(store.stats()).nodeCount shouldBe 0L
+  }
+
+  // --- queryPage and loadPage (#2976) ---
+
+  /** Every page of `read`, following the cursor. */
+  private def pages(read: Option[String] => org.llm4s.types.Result[GraphPage]): Vector[GraphPage] = {
+    @scala.annotation.tailrec
+    def loop(after: Option[String], acc: Vector[GraphPage]): Vector[GraphPage] = {
+      val page = ok(read(after))
+      if (acc.size > 100) fail("more than 100 pages")
+      page.next match {
+        case None       => acc :+ page
+        case Some(next) => loop(Some(next), acc :+ page)
+      }
+    }
+    loop(None, Vector.empty)
+  }
+
+  private def seedForPaging(store: GraphStore): Unit = {
+    val nodes = (1 to 7).map(i =>
+      Node(s"n$i", if (i % 2 == 0) "Even" else "Odd", Map("city" -> ujson.Str(if (i <= 4) "NYC" else "SF")))
+    )
+    val edges = Seq(
+      Edge("n1", "n7", "KNOWS"),
+      Edge("n7", "n1", "KNOWS"),
+      Edge("n2", "n4", "LIKES"),
+      Edge("n3", "n5", "KNOWS"),
+      Edge("n6", "n6", "SELF"),
+      Edge("n1", "n2", "LIKES")
+    )
+    ok(store.upsertAll(graphOf(nodes, edges)))
+  }
+
+  contract("LoadPage: pages of at most limit nodes, in id order, that together are the whole graph") { store =>
+    seedForPaging(store)
+    val all = pages(after => store.loadPage(3, after))
+    all.map(_.graph.nodes.keys.toVector.sorted) shouldBe Vector(
+      Vector("n1", "n2", "n3"),
+      Vector("n4", "n5", "n6"),
+      Vector("n7")
+    )
+    all.init.map(_.next) shouldBe Vector(Some("n3"), Some("n6"))
+    all.foreach(p => p.graph.edges.foreach(e => p.graph.nodes.keySet should contain(e.source)))
+    val whole = ok(store.loadAll())
+    all.flatMap(_.graph.nodes).toMap shouldBe whole.nodes
+    all.flatMap(_.graph.edges).toSet shouldBe edgeSet(whole)
+    all.map(_.graph.edges.size).sum shouldBe whole.edges.size
+  }
+
+  contract("LoadPage: a limit that covers the graph is one page with no cursor, and an empty store one empty page") {
+    store =>
+      ok(store.loadPage(10)) shouldBe GraphPage(Graph.empty, None)
+      seedForPaging(store)
+      val page = ok(store.loadPage(7))
+      page.next shouldBe None
+      page.graph.nodes.size shouldBe 7
+  }
+
+  contract("QueryPage: pages of a filtered query together equal the query") { store =>
+    seedForPaging(store)
+    val filters = Seq(
+      GraphFilter(nodeLabel = Some("Odd")),
+      GraphFilter(propertyKey = Some("city"), propertyValue = Some("NYC")),
+      GraphFilter(relationshipType = Some("LIKES")),
+      GraphFilter(nodeLabel = Some("Even"), relationshipType = Some("SELF"))
+    )
+    filters.foreach { filter =>
+      val whole = ok(store.query(filter))
+      val all   = pages(after => store.queryPage(filter, 2, after))
+      withClue(filter) {
+        all.flatMap(_.graph.nodes).toMap shouldBe whole.nodes
+        all.flatMap(_.graph.edges).toSet shouldBe edgeSet(whole)
+        all.map(_.graph.edges.size).sum shouldBe whole.edges.size
+        all.foreach(_.graph.nodes.size should be <= 2)
+      }
+    }
+  }
+
+  contract("QueryPage: a limit below 1, or an invalid filter, is a Left") { store =>
+    seedForPaging(store)
+    store.queryPage(GraphFilter(), 0) shouldBe a[Left[_, _]]
+    store.loadPage(-1) shouldBe a[Left[_, _]]
+    store.queryPage(GraphFilter(propertyKey = Some("city")), 5) shouldBe a[Left[_, _]]
+    store.queryPage(GraphFilter(relationshipType = Some(" ")), 5) shouldBe a[Left[_, _]]
+  }
+
+  contract("QueryPage: a cursor past the last id is an empty last page") { store =>
+    seedForPaging(store)
+    ok(store.loadPage(5, Some("zzz"))) shouldBe GraphPage(Graph.empty, None)
+  }
+
+  contract("UpsertAll: a graph of several thousand elements is written whole and read back in pages") { store =>
+    val n     = 2500
+    val nodes = (0 until n).map(i => Node(f"n$i%05d", "N", Map("i" -> ujson.Num(i.toDouble))))
+    val edges = (0 until n - 1).map(i => Edge(f"n$i%05d", f"n${i + 1}%05d", if (i % 2 == 0) "EVEN" else "ODD"))
+    ok(store.upsertAll(graphOf(nodes, edges)))
+    ok(store.stats()) shouldBe GraphStats(n.toLong, (n - 1).toLong, 2.0 * (n - 1) / n, Some("n00001"))
+    val all = pages(after => store.loadPage(1000, after))
+    all.map(_.graph.nodes.size) shouldBe Vector(1000, 1000, 500)
+    all.map(_.graph.edges.size).sum shouldBe n - 1
+  }
+
+  contract("QueryPage: a limit of Int.MaxValue is one page holding everything, with no cursor") { store =>
+    seedForPaging(store)
+    val page  = ok(store.loadPage(Int.MaxValue))
+    val whole = ok(store.loadAll())
+    page.next shouldBe None
+    page.graph.nodes shouldBe whole.nodes
+    edgeSet(page.graph) shouldBe edgeSet(whole)
+    val filtered = ok(store.queryPage(GraphFilter(nodeLabel = Some("Odd")), Int.MaxValue))
+    filtered.next shouldBe None
+    filtered.graph.nodes shouldBe ok(store.query(GraphFilter(nodeLabel = Some("Odd")))).nodes
   }
 }

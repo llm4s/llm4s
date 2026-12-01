@@ -12,7 +12,7 @@ object Fixtures {
   /** Non-ASCII text, including a character outside the Basic Multilingual Plane (a surrogate pair). */
   val nonAscii: String = "\u00e9t\u00e9 \ud83c\udf24"
 
-  val weatherCall: ToolCall = ToolCall("call_1", "get_weather", ujson.Obj("city" -> "Paris", "days" -> 3))
+  val weatherCall: ToolCall = ToolCall(ToolCallId("call_1"), "get_weather", ujson.Obj("city" -> "Paris", "days" -> 3))
 
   val image: ContentPart =
     ContentPart
@@ -24,8 +24,8 @@ object Fixtures {
     Seq(
       SystemMessage("You are terse."),
       UserMessage(s"Weather in Paris? $nonAscii"),
-      AssistantMessage(contentOpt = None, toolCalls = Seq(weatherCall)),
-      ToolMessage("""{"temp":21.5}""", "call_1"),
+      AssistantMessage(None, Seq(weatherCall)),
+      ToolMessage("""{"temp":21.5}""", ToolCallId("call_1")),
       UserMessage(Vector(ContentPart.Text("And this picture?"), image)),
       AssistantMessage("Sunny, 21.5 C.")
     )
@@ -34,8 +34,8 @@ object Fixtures {
   /** The text-only part of [[conversation]]: what the portable client can send. */
   val textConversation: Conversation = Conversation(conversation.messages.take(4))
 
-  val weatherTool: ToolFunction[Map[String, Any], String] =
-    ToolBuilder[Map[String, Any], String](
+  val weatherTool: ToolFunction[String] =
+    ToolBuilder[String](
       "get_weather",
       "Current weather for a city",
       Schema
@@ -43,6 +43,6 @@ object Fixtures {
         .withRequiredField("city", Schema.string("City name"))
         .withRequiredField("days", Schema.integer("Days ahead"))
     ).withHandler(params => params.getString("city").map(c => s"Sunny in $c"))
-      .buildSafe()
+      .build()
       .fold(e => throw new IllegalStateException(e.message), identity)
 }

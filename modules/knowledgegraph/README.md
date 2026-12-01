@@ -60,8 +60,8 @@ val outcome = for {
 - **Experimental tier.** Types here are not annotated `@Stable`; expect changes before they are
   frozen.
 - **Extraction needs an LLM.** `FreeFormExtractor`, `KnowledgeGraphGenerator` and `SchemaGuidedExtractor` call the
-  client you give them and parse its JSON reply; a failure, including a reply that does not parse,
-  is a `Left(ProcessingError)`, so check the `Result`.
+  client you give them and parse its JSON reply tolerantly, dropping what cannot be read; a reply with no graph in
+  it is asked about once more, and a provider error or a second bad reply is a `Left`, so check the `Result`.
 - **`InMemoryGraphStore` is not persistent**, and `JsonGraphStore` rewrites its file on each
   change (to a temporary file moved over it, so the file is always whole): neither is meant for large graphs.
   `JsonGraphStore` assumes it is its file's only writer; `load()` re-reads the file.
