@@ -141,12 +141,15 @@ final case class CaseContext(exampleId: ExampleId, repeat: Int, seed: Long, mete
 ```
 
 `Target.prompt` and `JudgeScorer` record each `Completion`; one with no `estimatedCost` counts as unpriced.
-`AgentTarget` records `AgentResult.runUsage`; a summary whose `totalCost` is 0 while it has requests counts all its
-`requestCount` as unpriced, because `UsageSummary` cannot tell free from unknown. A custom target or scorer that calls a
-model records its own. **Not metered:** the judge and embedding calls a RAGAS metric makes inside
-`RAGASMetric.evaluate`, which reports no usage. With `RagasScorer`, a run's cost, call count and limits cover only the
-target; re-scoring from the output cache keeps those calls bounded to new cases. This is what the run's cost and call
-limits read.
+`AgentTarget` records `AgentResult.runUsage`. For a summary the rule applies per model, over `UsageSummary.byModel`
+(`UsageSummary.scala:181`): a model whose `ModelUsage` has requests and a cost of 0 counts its requests as unpriced,
+because 0 cannot tell free from unknown, while priced models add their cost; so a run that mixed a priced and an
+unpriced model counts the unpriced calls. A custom target or scorer that calls a model records its own. **Not metered:**
+the judge and embedding calls a RAGAS metric makes inside `RAGASMetric.evaluate`, which reports no usage, and the calls
+of an agent run that ends in `Left(GraphError)`, which returns no `AgentResult` to read. Metering agents through a
+wrapper around their client would catch those, but the agent is built with its client before the target sees it, so this
+design does not. With `RagasScorer`, or a failed agent run, a run's cost, call count and limits cover less than was
+spent, and the case's record says which. This is what the run's cost and call limits read.
 
 ### Targets
 
@@ -154,6 +157,7 @@ limits read.
 trait Target[-I, +O]:
   def fingerprint: TargetFingerprint
   def cacheKey(input: I): String
+  def promptHash(input: I): Option[String]   // the rendered prompt's hash; None for fn, agent and RAG targets
   def run(input: I, context: CaseContext): Result[TargetOutput[O]]
 
 final case class TargetFingerprint private (name: String, version: String, model: Option[ModelName],
@@ -170,11 +174,12 @@ object Target:
 `Target.prompt` makes one `complete` call per case. `model` is the model the client was built for (an `LLMClient`
 does not expose it); `TargetOutput.models` holds what each `Completion.model` said answered, so a moved alias shows.
 
-**Cache key.** For `prompt`, a sha-256 of the case's rendered `Conversation`, the options, `model`, name and version: a
-changed template changes the key for exactly the cases it renders differently. The record's `promptHash` is a sha-256
-over the sorted per-case conversation hashes, the prompt hash epic item 2 asks for; `None` for other targets. For `fn`,
-a hash of name, version and the input's JSON: the function's body is invisible, so an `fn` target is only as fresh as
-its `version`.
+**Cache key and prompt hash.** For `prompt`, `promptHash(input)` is a sha-256 of the case's rendered `Conversation`, and
+the cache key adds the options, `model`, name and version: a changed template changes both for exactly the cases it
+renders differently. The prompt hash is stored per case in `CaseResult`, the prompt hash epic item 2 asks for, and
+`Regression` lists the shared cases whose prompt changed (`Verdict.promptChanged`), so adding a case changes nothing for
+the others. For `fn`, `AgentTarget` and `RagTarget` the prompt is not visible to llm4s, so `promptHash` is `None` and
+the cache key is a hash of name, version and the input's JSON: such a target is only as fresh as its `version`.
 
 `org.llm4s.eval.agent.AgentTarget` runs `Agent.run` on a fresh `ThreadId` per case, so `AgentResult.messages` is
 this case's run:
@@ -209,6 +214,8 @@ trait Scorer[I, R, -O]:
   def on[O2](f: O2 => O): Scorer[I, R, O2] = new Scorer[I, R, O2]:
     def name = self.name; def kind = self.kind; def fingerprint = self.fingerprint
     def score(example: Example[I, R], output: O2, context: CaseContext) = self.score(example, f(output), context)
+  /** The same scorer under another name. */
+  def named(n: String): Scorer[I, R, O]
 
 final case class Score private (value: Double, passed: Option[Boolean], reason: Option[String],
                                 details: ujson.Obj, judge: Option[JudgeRecord])
@@ -217,8 +224,12 @@ final case class JudgeRecord private (model: ModelName, rubricHash: String, opti
 ```
 
 **Names.** A scorer's `name` keys its scores in the record and the thresholds that refer to it, so it matches
-`[a-z0-9_.-]+`, and `Eval.run` refuses a scorer list with two equal names (a `Left`, before any call). Defaults are
-the kind plus the parameter that matters (`contains.refund`, `judge.helpfulness`); a caller can rename one.
+`[a-z0-9_.-]+`, and `Eval.run` refuses a scorer list with two equal names, or an illegal one, as a `Left` before any
+call. A default name is the kind, a dot, and the parameter that matters, lowercased with every other character replaced
+by `_` (`Scorers.contains("Refund")` is `contains.refund`, `JudgeScorer.graded` on the rubric `helpfulness` is
+`judge.helpfulness`); a parameter that would not read well, such as a regex, is replaced by the first 8 hex digits of
+its sha-256 (`regex.3f2a9c01`). `named` renames a scorer. `on` keeps the name, so two `on` views of one judge in a run
+need `named`.
 
 `I` and `R` are invariant because `Example` is. A scorer that ignores them is polymorphic instead
 (`Trajectory.calledTools[I, R]`). `value` is in [0, 1] and refused otherwise, as `MetricResult.of` does (#3017). A
@@ -247,9 +258,10 @@ object JudgeScorer:
 One call per case, asking for `{"score", "reasoning"}` with a strict `ResponseFormat.JsonSchema`, read with core's
 `JsonReply`, and asked once more without the format if the model refuses it: what `rag.evaluation.Judge` does
 (`Judge.scala:11`). A score off the scale is an error, never clamped (the rule `LLMGuardrail` documents). No
-`temperature` is forced, because some models refuse one (#2909). Pairwise shows output and baseline output in an
-order drawn from the case seed and scores 1, 0.5 or 0. To judge an agent's answer, point the string judge at it:
-`JudgeScorer.graded(judge, rubric).on[AgentOutcome](_.answer.getOrElse(""))`.
+`temperature` is forced, because some models refuse one (#2909). Pairwise shows output and baseline output in an order
+drawn from the case seed and scores 1, 0.5 or 0. The baseline function returns the output to compare with; for a
+baseline run with repeats, `EvalRun` provides one that picks repeat 0. To judge an agent's answer, point the string
+judge at it: `JudgeScorer.graded(judge, rubric).on[AgentOutcome](_.answer.getOrElse(""))`.
 
 **Embedding**: `EmbeddingSimilarity(client: EmbeddingClient, passAt: Option[Double])`, cosine similarity of output
 and reference mapped to [0, 1]. **Trajectory** (`org.llm4s.eval.agent.Trajectory`): `calledTools(expected, order)`
@@ -295,9 +307,9 @@ own `cacheKey` hashes inputs). `ReadWriter[O]` stores outputs in the record and 
   `maxCost` set, the first unpriced call ends the run `Partial("cost unknown")`; for a model with no price, use
   `maxCalls`.
 - **Output cache**: with `outputCache` set, outputs are stored under (cache key, repeat), and judge scores under (scorer
-  fingerprint, example id, hash of the example's input and reference, output hash), plus the baseline output's hash for
-  `pairwise`. An edited case or reference misses the cache. A scorer change, or new cases, calls the model only for what
-  is new.
+  fingerprint, example id, hash of the example's input and reference, output hash), plus, for `pairwise`, the baseline
+  output's hash and the display order drawn from the case seed. An edited case or reference misses the cache. A scorer
+  change, or new cases, calls the model only for what is new.
 
 ### The run record
 
@@ -305,10 +317,10 @@ own `cacheKey` hashes inputs). `ReadWriter[O]` stores outputs in the record and 
 final case class EvalRun private (header: RunHeader, metrics: Vector[MetricSummary], cases: Vector[CaseResult],
                                   cost: RunCost)
 final case class RunHeader private (llm4sVersion: String, dataset: DatasetRef, target: TargetFingerprint,
-    promptHash: Option[String], models: Vector[ModelName], scorers: Vector[ScorerFingerprint], seed: Long,
+    models: Vector[ModelName], scorers: Vector[ScorerFingerprint], seed: Long,
     repeats: Int, outcome: RunOutcome, labels: Map[String, String])
 final case class DatasetRef(name: String, version: DatasetVersion, cases: Int)
-final case class CaseResult private (exampleId: ExampleId, outputs: Vector[ujson.Value],
+final case class CaseResult private (exampleId: ExampleId, promptHash: Option[String], outputs: Vector[ujson.Value],
     scores: Map[String, Vector[Score]], error: Option[String])          // one output and score per repeat
 final case class MetricSummary private (name: String, n: Int, errors: Int, missing: Int, mean: Double,
     meanInterval: Option[Interval], passRate: Option[Double], passRateInterval: Option[Interval])
@@ -328,9 +340,10 @@ Cases are sorted by id; map keys, model lists and sets are written sorted; numbe
 (times, usage, latency) are all in `cost`, at the end. In a diff, metrics and cases change only when a result did; the
 header also changes when the llm4s version or the caller's `labels` do, which is meant to show. With `repeats > 1`, a
 case's scores are listed per repeat, a metric's mean is over all repeats, and a case **passes** a pass/fail metric only
-if every repeat passed, so the pass rate is over cases. A golden-file spec pins the format in slice (b). Format 1 may
-still change until `llm4s-eval` is first released; from then it is frozen, a change bumps the version, and a reader
-reads every older version and refuses a newer one.
+if every repeat passed, so the pass rate is over cases. A repeat whose scorer erred counts under `errors` and makes the
+case neither pass nor fail: it is left out of the pass rate, not counted as a pass. A golden-file spec pins the format
+in slice (b). Format 1 may still change until `llm4s-eval` is first released; from then it is frozen, a change bumps the
+version, and a reader reads every older version and refuses a newer one.
 
 **Intervals where they are cheap.** A pass rate gets a 95% Wilson interval (closed form, sound at small `n` and at
 0% or 100%); a mean gets a 95% percentile bootstrap, 1,000 resamples drawn from the run's seed. Both cost
@@ -351,7 +364,8 @@ object Regression:
   def check(current: EvalRun, baseline: EvalRun, thresholds: Seq[Threshold]): Verdict
 
 final case class Verdict private (passed: Boolean, failures: Vector[ThresholdFailure],
-    incomparable: Vector[Incomparable], added: Set[ExampleId], removed: Set[ExampleId])
+    incomparable: Vector[Incomparable], added: Set[ExampleId], removed: Set[ExampleId],
+    promptChanged: Set[ExampleId])   // shared cases whose CaseResult.promptHash differs
 ```
 
 `NoNewFailures` and `MinPassRate` need a pass/fail metric; on a graded one (`passed = None`) `Regression.check`
