@@ -12,7 +12,7 @@ import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{ AtomicMoveNotSupportedException, CopyOption, Files, Path, StandardCopyOption }
 import scala.collection.mutable.ArrayBuffer
-import scala.util.Using
+import scala.util.{ Try, Using }
 
 /**
  * `CassetteHttpClient` (#459) at the HTTP layer: the three modes, the cassette format, what is redacted before it is
@@ -1046,6 +1046,61 @@ class CassetteHttpClientSpec extends AnyFlatSpec with Matchers with EitherValues
     val blocker = Files.createTempFile("cassette-spec", ".blocker")
     CassetteHttpClient(blocker.resolve("test.json"), CassetteMode.Record, answering("{}")).isLeft shouldBe true
     CassetteHttpClient.registered(blocker.resolve("test.json")) shouldBe false
+  }
+
+  "A recorded cassette" should "mask the userinfo of a scheme-relative Location URL" in {
+    val path = tempCassette()
+    val live = new StubLive(_ =>
+      textReply(
+        "{}",
+        status = 302,
+        headers = Map(
+          "location"         -> Seq("//user:fresh-password-0001@next.example.test/cb?q=1"),
+          "content-location" -> Seq("//other:fresh-password-0002@next.example.test/doc")
+        )
+      )
+    )
+    recorder(path, live).get(Url).value
+
+    (Files.readString(path, UTF_8) should not).include("fresh-password")
+    val headers = interactions(path).head("response")("headers")
+    headers("location")(0).str shouldBe "//***@next.example.test/cb?q=1"
+    headers("content-location")(0).str shouldBe "//***@next.example.test/doc"
+  }
+
+  "CassetteHttpClient in RecordNew mode" should "take two identical recordings in order, re-fetching only the masked first" in {
+    val path    = tempCassette()
+    val answers = Iterator("""{"access_token":"first-tok-0001"}""", """{"r":"second"}""")
+    val c       = recorder(path, new StubLive(_ => textReply(answers.next())))
+    c.post(Url, body = "{}").value
+    c.post(Url, body = "{}").value
+    interactions(path).map(_("response")("masked").bool) shouldBe Seq(true, false)
+
+    val live     = answering("""{"r":"fresh"}""")
+    val cassette = CassetteHttpClient(path, CassetteMode.RecordNew, live).value
+    cassette.post(Url, body = "{}").value.body shouldBe """{"r":"fresh"}"""
+    cassette.post(Url, body = "{}").value.body shouldBe """{"r":"second"}"""
+    live.requests should have size 1
+
+    interactions(path).map(_("response")("body")("text").str) shouldBe Seq("""{"r":"fresh"}""", """{"r":"second"}""")
+  }
+
+  "Two clients recording to one cassette" should "share it when one reaches it through a symbolic link" in {
+    val base = Files.createTempDirectory("cassette-spec")
+    val real = Files.createDirectories(base.resolve("real"))
+    val link = base.resolve("link")
+    assume(Try(Files.createSymbolicLink(link, real)).isSuccess, "symbolic links need a privilege on Windows")
+
+    val direct = recorder(real.resolve("c.json"), answering("""{"from":"direct"}"""))
+    val linked = recorder(link.resolve("c.json"), answering("""{"from":"linked"}"""))
+    direct.post(Url, body = """{"via":"direct"}""").value
+    linked.post(Url, body = """{"via":"link"}""").value
+
+    interactions(real.resolve("c.json")) should have size 2
+    direct.close()
+    CassetteHttpClient.registered(link.resolve("c.json")) shouldBe true
+    linked.close()
+    CassetteHttpClient.registered(real.resolve("c.json")) shouldBe false
   }
 
   "CassetteMismatchError" should "carry its fields into its context" in {

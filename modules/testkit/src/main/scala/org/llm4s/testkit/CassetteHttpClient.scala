@@ -158,9 +158,10 @@ final class CassetteHttpClient private (
         case CassetteMode.Replay => replay(sent)
         case CassetteMode.Record => record(request, sent, keepFailures = true)
         case _ =>
-          replay(sent, skipMasked = true) match {
-            case Left(_: CassetteMismatchError) => record(request, sent, keepFailures = false)
-            case played                         => played
+          claim(sent, refetchMasked = true) match {
+            case Left(_)                => record(request, sent, keepFailures = false, replacing = None)
+            case Right(Left(recording)) => record(request, sent, keepFailures = false, replacing = Some(recording))
+            case Right(Right(response)) => Right(response)
           }
       }
     } yield response
@@ -185,23 +186,39 @@ final class CassetteHttpClient private (
       Left(ValidationError("cassette", s"$what is over $maxBodyBytes bytes, the cassette's limit for one body"))
     else Right(bytes)
 
+  private def replay(sent: Sent): Result[StreamingHttpResponse] =
+    claim(sent, refetchMasked = false) match {
+      case Left(mismatch)         => Left(mismatch)
+      case Right(Right(response)) => Right(response)
+      case Right(Left(_))         => Left(ConfigurationError("unreachable: replay never re-fetches")) // never happens
+    }
+
   /**
-   * Plays the first unplayed recording `sent` matches. With `skipMasked` (in `RecordNew`), a recording whose response
-   * had a value masked is passed over, so the request goes live and gets the real value (a token) instead.
+   * Takes the first unplayed recording `sent` matches, as played, and returns its response. With `refetchMasked` (in
+   * `RecordNew`), when that recording's response had a value masked it returns the recording's index instead, so the
+   * request goes live, gets the real value (a token), and its exchange replaces that same recording. Recordings are
+   * taken in order either way.
    */
-  private def replay(sent: Sent, skipMasked: Boolean = false): Result[StreamingHttpResponse] =
+  private def claim(
+    sent: Sent,
+    refetchMasked: Boolean
+  ): Either[CassetteMismatchError, Either[Int, StreamingHttpResponse]] =
     tape.synchronized {
       val interactions = tape.interactions
       val sameRoute = interactions.indices.filter { i =>
         interactions(i).request.method == sent.method && interactions(i).request.url == sent.url
       }
-      sameRoute.find(i =>
-        !played(i) && matches(interactions(i), sent) && !(skipMasked && interactions(i).response.wasMasked)
-      ) match {
+      sameRoute.find(i => !played(i) && matches(interactions(i), sent)) match {
         case Some(i) =>
           played += i
           val response = interactions(i).response
-          Right(StreamingHttpResponse(response.status, new ByteArrayInputStream(response.body), response.headers.toMap))
+          if (refetchMasked && response.wasMasked) Right(Left(i))
+          else
+            Right(
+              Right(
+                StreamingHttpResponse(response.status, new ByteArrayInputStream(response.body), response.headers.toMap)
+              )
+            )
         case None =>
           Left(CassetteMismatchError(path.toString, sent.describe, mismatchReason(interactions, sent, sameRoute)))
       }
@@ -238,9 +255,14 @@ final class CassetteHttpClient private (
   /**
    * Sends `request` through the live client and appends the exchange to the cassette. With `keepFailures` false (in
    * `RecordNew`), a `401`, `403`, `429` or `5xx` answer is returned but not written, so the next run asks again, and
-   * the exchange replaces the first unplayed recording of the same request whose response had a value masked.
+   * the exchange replaces the recording at `replacing`, the one whose masked response sent it live, if any.
    */
-  private def record(request: HttpRequest, sent: Sent, keepFailures: Boolean): Result[StreamingHttpResponse] =
+  private def record(
+    request: HttpRequest,
+    sent: Sent,
+    keepFailures: Boolean,
+    replacing: Option[Int] = None
+  ): Result[StreamingHttpResponse] =
     for {
       answered <- live().send(request)
       bytes    <- readBounded(request, sent, answered)
@@ -252,25 +274,18 @@ final class CassetteHttpClient private (
         Some(!java.util.Arrays.equals(written, bytes))
       )
       _ <-
-        if (keepFailures) append(Interaction(sent, response), replacing = false)
-        else if (!isNotKept(answered.statusCode)) append(Interaction(sent, response), replacing = true)
+        if (keepFailures || !isNotKept(answered.statusCode)) append(Interaction(sent, response), replacing)
         else Right(())
     } yield StreamingHttpResponse(answered.statusCode, new ByteArrayInputStream(bytes), answered.headers)
 
   /**
    * Appends `interaction` to the shared tape and writes it; this instance counts it as played. With `replacing`, it
-   * takes the place of the first unplayed recording of the same request whose response had a value masked, if any.
+   * takes the place of that recording instead, while the tape still holds the same request there.
    */
-  private def append(interaction: Interaction, replacing: Boolean): Result[Unit] =
+  private def append(interaction: Interaction, replacing: Option[Int]): Result[Unit] =
     tape.synchronized {
-      val current = tape.interactions
-      val stale = Option
-        .when(replacing)(current.indices.find { i =>
-          !played(i) && current(i).request.method == interaction.request.method &&
-          current(i).request.url == interaction.request.url && matches(current(i), interaction.request) &&
-          current(i).response.wasMasked
-        })
-        .flatten
+      val current    = tape.interactions
+      val stale      = replacing.filter(i => current.lift(i).exists(_.request == interaction.request))
       val (next, at) = stale.fold((current :+ interaction, current.size))(i => (current.updated(i, interaction), i))
       write(next).map { _ =>
         tape.interactions = next
@@ -408,7 +423,20 @@ object CassetteHttpClient {
    */
   private val tapes = new java.util.concurrent.ConcurrentHashMap[Path, Tape]()
 
-  private def registryKey(path: Path): Path = path.toAbsolutePath.normalize
+  /**
+   * The key of the cassette at `path`: its real path, symbolic links resolved, so one file reached through a linked
+   * directory is one tape. For a file not written yet, its nearest existing ancestor's real path and the rest of it.
+   */
+  private def registryKey(path: Path): Path = {
+    val absolute = path.toAbsolutePath.normalize
+    Iterator
+      .iterate(Option(absolute))(_.flatMap(p => Option(p.getParent)))
+      .takeWhile(_.isDefined)
+      .flatten
+      .flatMap(p => Try(p.toRealPath().resolve(p.relativize(absolute))).toOption)
+      .nextOption()
+      .getOrElse(absolute)
+  }
 
   private def acquire(key: Path): Tape =
     tapes.compute(
@@ -611,12 +639,15 @@ object CassetteHttpClient {
         url.drop(q + 1).split("&", -1).map(redactParam).mkString("&")
   }
 
-  /** `url` with its userinfo (`user:password@`) replaced by `***@`, as core's `Redaction.url` does. */
+  /**
+   * `url` with its userinfo (`user:password@`) replaced by `***@`, as core's `Redaction.url` does; a scheme-relative URL
+   * (`//user:password@host/path`, as a `Location` header may hold) included.
+   */
   private def withoutUserInfo(url: String): String = {
-    val scheme = url.indexOf("://")
-    if (scheme < 0) url
+    val scheme = if (url.startsWith("//")) -1 else url.indexOf("://")
+    if (scheme < 0 && !url.startsWith("//")) url
     else {
-      val authority = scheme + 3
+      val authority = if (scheme < 0) 2 else scheme + 3
       val slash     = url.indexOf('/', authority)
       val end       = if (slash < 0) url.length else slash
       val at        = url.lastIndexOf('@', end - 1)
