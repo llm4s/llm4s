@@ -22,7 +22,9 @@ import scala.util.Try
  *
  * A scope may also say that another observation accounts for the call's usage ([[usageAccountedElsewhere]]): an
  * agent's `chat` span reports each model call's tokens, so a traced client called inside the agent's model step
- * leaves its usage out, and the call is billed once. A scope of your own leaves the usage on the call.
+ * leaves its usage out wherever the agent's tracer reaches, and the call is billed once (#3438): a client whose
+ * tracer is a separate backend, or a composition with parts the agent does not trace to, keeps the usage for those
+ * parts. A scope of your own leaves the usage on the call, unless it says otherwise.
  *
  * The scope is the calling thread's, for the duration of `body`: work `body` hands to another thread does not see it,
  * and it is restored when `body` returns or throws. Scopes nest.
@@ -30,11 +32,15 @@ import scala.util.Try
 @Experimental
 object TraceScope {
 
-  /** `deferredFor` is the run whose tracing releases a completion made in the scope: an agent's model step. */
+  /**
+   * `accountedBy` is the tracer that reports the usage, when `accounted` names one: only what it reaches leaves the
+   * usage out. `deferredFor` is the run whose tracing releases a completion made in the scope: an agent's model step.
+   */
   final private case class Scope(
     span: TraceContext,
     onFailure: TraceContext,
     accounted: Boolean,
+    accountedBy: Option[Tracing] = None,
     deferredFor: Option[String] = None
   )
 
@@ -48,8 +54,17 @@ object TraceScope {
   /** The span a call on this thread that fails is placed under, if any: [[current]] unless the scope names another. */
   def failureParent: Option[TraceContext] = parent.get().map(_.onFailure)
 
-  /** Whether another observation reports the usage of a call on this thread: an agent's model step says so. */
+  /**
+   * Whether another observation reports the usage of a call on this thread: an agent's model step says so, for the
+   * parts of a traced client's tracer that the agent's own tracer reaches.
+   */
   def usageAccountedElsewhere: Boolean = parent.get().exists(_.accounted)
+
+  /** The tracer that reports the usage of a call on this thread, when the scope names one: an agent's model step. */
+  private[trace] def usageAccountedBy: Option[Tracing] = parent.get().filter(_.accounted).flatMap(_.accountedBy)
+
+  /** Whether the scope says the usage of a call on this thread is reported elsewhere for every tracer. */
+  private[trace] def usageAccountedEverywhere: Boolean = parent.get().exists(s => s.accounted && s.accountedBy.isEmpty)
 
   /** Runs `body` with `span` as the span calls on this thread run under, restoring the previous one after. */
   def under[A](span: TraceContext)(body: => A): A = under(span, span, usageAccountedElsewhere = false)(body)
@@ -73,13 +88,16 @@ object TraceScope {
 
   /**
    * Runs `body` as an agent's model step does (#2950): a call that completes in it is held, not traced, until the
-   * run's tracing [[Pending.release releases]] it - placed under `span`, without its usage, once the step's
-   * `ModelCallCompleted`, which reports the usage, is committed and `span` with it - or, at the run's end,
-   * [[Pending.releaseAll releases the rest]] under `onFailure` with their usage: a call whose step never committed
-   * is still in the trace, billed once. `run` names the run, the run span's id.
+   * run's tracing [[Pending.release releases]] it - placed under `span`, without its usage wherever `accountedBy`
+   * reaches (#3438), once the step's `ModelCallCompleted`, which `accountedBy` reports with the usage, is committed and
+   * `span` with it - or, at the run's end, [[Pending.releaseAll releases the rest]] under `onFailure` with their
+   * usage: a call whose step never committed is still in the trace, billed once. `run` names the run, the run span's
+   * id; `accountedBy` is the agent's tracer, which emits the run's spans.
    */
-  private[llm4s] def deferred[A](span: TraceContext, onFailure: TraceContext, run: String)(body: => A): A =
-    within(Scope(span, onFailure, accounted = true, Some(run)))(body)
+  private[llm4s] def deferred[A](span: TraceContext, onFailure: TraceContext, run: String, accountedBy: Tracing)(
+    body: => A
+  ): A =
+    within(Scope(span, onFailure, accounted = true, Some(accountedBy), Some(run)))(body)
 
   /** The run a completion on this thread is held for, when an agent's model step runs it. */
   private[trace] def deferredFor: Option[(String, TraceContext)] =

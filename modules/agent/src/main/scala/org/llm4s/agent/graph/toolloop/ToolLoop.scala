@@ -1590,7 +1590,6 @@ object ToolLoop:
     tracing: Option[org.llm4s.trace.Tracing]
   ): AgentSteps =
     // the run's spans exist only when the agent traces its runs; tool content only to a tracer that records it
-    val traced   = tracing.isDefined
     val content  = tracing.filter(_.capturesContent)
     val messages = Messages.key
     val agent    = nodes.agent
@@ -2010,7 +2009,7 @@ object ToolLoop:
             // every call is checked against the token budget, also a wrapper's second one (#2084)
             hooks.admitted {
               val (called, took) =
-                ModelContext.timed(callModel(agent.model, agent.id, context, attempts, holdAnswer, traced)(r))
+                ModelContext.timed(callModel(agent.model, agent.id, context, attempts, holdAnswer, tracing)(r))
               called.map { (completion, attempt) =>
                 hooks.recordCall(
                   completion,
@@ -2285,7 +2284,7 @@ object ToolLoop:
     context: RunContext,
     attempts: AtomicInteger,
     holdAnswer: Boolean,
-    traced: Boolean
+    tracing: Option[org.llm4s.trace.Tracing]
   )(
     request: ModelRequest
   ): Result[(Completion, Int)] =
@@ -2296,19 +2295,22 @@ object ToolLoop:
         AgentEvents.ModelCallStarted.progress(context, events.ModelCallStarted(agent.value, n))
         val call = ModelCall(context, agent, n, holdAnswer)
         // under the attempt's `chat` span (#2950), when the agent traces its runs and so emits that span: a traced client
-        // places its event - the call's content - inside it, without the usage the `chat` span already reports. The span
+        // places its event - the call's content - inside it, without the usage the `chat` span already reports wherever
+        // the agent's tracer reaches; a part of the client's tracer it does not reach keeps the usage (#3438). The span
         // comes from the attempt's ModelCallCompleted, which only a completion has: a failed call's error goes under the
         // run's own span. An agent that does not trace sets no scope, and a traced client's events stay its own
         def next() = model.next(request.sentMessages, request.tools, call)
-        val placed = context.runSpan
-          .filter(_ => traced)
-          .map(run => (AgentTraceSpans.modelCall(run, context.position.taskId.value, n), run))
+        val placed = for
+          run    <- context.runSpan
+          tracer <- tracing
+        yield (AgentTraceSpans.modelCall(run, context.position.taskId.value, n), run, tracer)
         val result =
-          attempt(placed.fold(next()) { (span, run) =>
+          attempt(placed.fold(next()) { (span, run, tracer) =>
             org.llm4s.trace.TraceScope.deferred(
               span,
               run,
-              AgentTraceSpans.pendingKey(context.position.threadId, context.position.runId)
+              AgentTraceSpans.pendingKey(context.position.threadId, context.position.runId),
+              tracer
             )(next())
           }) match
             case Right(result) => result

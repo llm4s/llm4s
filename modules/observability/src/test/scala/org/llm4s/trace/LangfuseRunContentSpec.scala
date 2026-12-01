@@ -101,6 +101,56 @@ class LangfuseRunContentSpec extends AnyFlatSpec with Matchers {
     )
   }
 
+  it should "withhold the content of an agent step's call from a client tracer part the agent does not reach (#3438)" in {
+    val answering = new org.llm4s.llmconnect.LLMClient {
+      def complete(
+        conversation: org.llm4s.llmconnect.model.Conversation,
+        options: org.llm4s.llmconnect.model.CompletionOptions
+      ): org.llm4s.types.Result[org.llm4s.llmconnect.model.Completion] =
+        Right(
+          org.llm4s.llmconnect.model
+            .Completion("c1", t0, ModelName("m"), org.llm4s.llmconnect.model.AssistantMessage("secret answer"))
+            .withUsage(Some(org.llm4s.llmconnect.model.TokenUsage(10, 5, 15)))
+        )
+      def streamComplete(
+        conversation: org.llm4s.llmconnect.model.Conversation,
+        options: org.llm4s.llmconnect.model.CompletionOptions
+      )(
+        onChunk: org.llm4s.llmconnect.model.StreamedChunk => Unit
+      ): org.llm4s.types.Result[org.llm4s.llmconnect.model.Completion] = complete(conversation, options)
+      def contextWindow: Int     = 1000
+      def reserveCompletion: Int = 100
+    }
+    // what the Langfuse part of the client's tracer is handed; the agent traces only to `agent`
+    val handed = scala.collection.mutable.ArrayBuffer.empty[TraceEvent]
+    val agent  = new Tracing { def traceEvent(event: TraceEvent) = Right(()) }
+    val toLangfuse = new Tracing {
+      def traceEvent(event: TraceEvent) = { handed.synchronized(handed += event); Right(()) }
+    }
+    val key  = "langfuse-unreached"
+    val step = run.spanFor("a1")
+    TraceScope.Pending.register(key)
+    TraceScope.deferred(step, run, key, agent)(
+      TracingLLMClient(answering, TracingComposer.combine(agent, toLangfuse))
+        .complete(org.llm4s.llmconnect.model.Conversation(Seq(UserMessage("secret query"))))
+    )
+    TraceScope.Pending.release(key, step.spanId)
+    TraceScope.Pending.deregister(key)
+    val observed = handed.toSeq
+      .collect { case e: TraceEvent.CompletionReceived => e }
+      .flatMap(
+        tracing(capture = false).observations
+      )
+    observed should not be empty
+    observed.foreach { o =>
+      o.input shouldBe None
+      o.output shouldBe None
+      ((o.metadata.render() + o.name) should not).include("secret")
+    }
+    // the part the agent does not reach still bills the call
+    observed.flatMap(_.usage) should not be empty
+  }
+
   "LangfuseConfig.fromExtras" should "read captureContent, off unless it is true" in {
     LangfuseConfig.fromExtras(Map("captureContent" -> "TRUE")).captureContent shouldBe true
     LangfuseConfig.fromExtras(Map("captureContent" -> "yes")).captureContent shouldBe false

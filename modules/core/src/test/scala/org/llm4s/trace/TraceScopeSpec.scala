@@ -36,6 +36,17 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
 
   private val parent = TraceContext.rootFor("run").spanFor("chat")
 
+  private val billedUsage = TokenUsage(10, 5, 15)
+  private val billing = new LLMClient {
+    def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] =
+      Right(Completion("c1", Instant.now(), ModelName("m"), AssistantMessage("hi")).withUsage(Some(billedUsage)))
+    def streamComplete(conversation: Conversation, options: CompletionOptions)(
+      onChunk: StreamedChunk => Unit
+    ): Result[Completion] = complete(conversation, options)
+    def contextWindow: Int     = 1000
+    def reserveCompletion: Int = 100
+  }
+
   "TracingLLMClient" should "place a call made inside a TraceScope as a child of the scope's span" in {
     val tracing = new Recording
     TraceScope.under(parent)(TracingLLMClient(answering, tracing).complete(Conversation(Seq(UserMessage("q")))))
@@ -101,7 +112,7 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
     val tracing = new Recording
     TraceScope.Pending.register("run-key")
     def call(span: TraceContext) =
-      TraceScope.deferred(span, run, "run-key")(
+      TraceScope.deferred(span, run, "run-key", tracing)(
         TracingLLMClient(billed, tracing).complete(Conversation(Seq(UserMessage("q"))))
       )
     val committed = run.spanFor("a1")
@@ -127,7 +138,7 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
   it should "hold nothing for a run with no live tracing here: it emits at once, uncommitted, and leaves nothing behind" in {
     val tracing = new Recording
     val run     = TraceContext.rootFor("run-elsewhere")
-    TraceScope.deferred(run.spanFor("x"), run, "traced-elsewhere")(
+    TraceScope.deferred(run.spanFor("x"), run, "traced-elsewhere", tracing)(
       TracingLLMClient(answering, tracing).complete(Conversation(Seq(UserMessage("q"))))
     )
     tracing.events.asScala
@@ -144,7 +155,7 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
     val run     = TraceContext.rootFor("run-full")
     TraceScope.Pending.register("run-full")
     (0 until TraceScope.Pending.MaxPerRun).foreach(i => TraceScope.Pending.hold("run-full", s"s$i", _ => ()))
-    TraceScope.deferred(run.spanFor("x"), run, "run-full")(
+    TraceScope.deferred(run.spanFor("x"), run, "run-full", tracing)(
       TracingLLMClient(answering, tracing).complete(Conversation(Seq(UserMessage("q"))))
     )
     tracing.events.asScala
@@ -154,6 +165,91 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
       .flatMap(_.parent) shouldBe
       Some(run)
     TraceScope.Pending.deregister("run-full")
+  }
+
+  /** The usage each of `parts` records for one committed agent step whose client traces to `client`. */
+  private def committedUsage(client: Tracing, agent: Tracing, parts: Recording*): Seq[Option[TokenUsage]] = {
+    val run  = TraceContext.rootFor(s"run-${System.nanoTime()}")
+    val key  = run.traceId
+    val span = run.spanFor("a1")
+    TraceScope.Pending.register(key)
+    TraceScope.deferred(span, run, key, agent)(
+      TracingLLMClient(billing, client).complete(Conversation(Seq(UserMessage("q"))))
+    )
+    TraceScope.Pending.release(key, span.spanId)
+    TraceScope.Pending.deregister(key)
+    parts.map(_.events.asScala.collect { case e: TraceEvent.CompletionReceived => e.usage }.toSeq.loneElement)
+  }
+
+  "An agent step's completion" should "keep its usage when the client traces to a tracer the agent does not (#3438)" in {
+    val agent  = new Recording
+    val client = new Recording
+    committedUsage(client, agent, client) shouldBe Seq(Some(billedUsage))
+    agent.events shouldBe empty
+  }
+
+  it should "be billed once when the client and the agent trace to the same tracer" in {
+    val shared = new Recording
+    committedUsage(shared, shared, shared) shouldBe Seq(None)
+  }
+
+  it should "leave its usage off only the parts of a composed client tracer that the agent's tracer reaches" in {
+    val agent = new Recording
+    val cost  = new Recording
+    committedUsage(TracingComposer.combine(agent, cost), agent, agent, cost) shouldBe Seq(None, Some(billedUsage))
+  }
+
+  it should "leave its usage off a client tracer that is one part of the agent's composed tracer" in {
+    val otel     = new Recording
+    val langfuse = new Recording
+    committedUsage(langfuse, TracingComposer.combine(otel, langfuse), langfuse) shouldBe Seq(None)
+  }
+
+  it should "see through filters, transforms and scrubbing on either side, and through nothing of the application's" in {
+    val filtered = new Recording
+    committedUsage(TracingComposer.filter(filtered)(_ => true), TraceScrubbing.wrap(filtered), filtered) shouldBe
+      Seq(None)
+    val transformed = new Recording
+    committedUsage(TracingComposer.transform(transformed)(identity), transformed, transformed) shouldBe Seq(None)
+    // a wrapper of the application's own is opaque: its parts keep the usage, as a separate backend's do
+    val opaque  = new Recording
+    val wrapped = new Tracing { def traceEvent(event: TraceEvent): Result[Unit] = opaque.traceEvent(event) }
+    committedUsage(opaque, wrapped, opaque) shouldBe Seq(Some(billedUsage))
+  }
+
+  it should "reach a part the agent does not trace to placed, with its usage, and a reached part without it" in {
+    val agent = new Recording
+    val cost  = new Recording
+    val run   = TraceContext.rootFor("run-placed")
+    val span  = run.spanFor("a1")
+    TraceScope.Pending.register("run-placed")
+    TraceScope.deferred(span, run, "run-placed", agent)(
+      TracingLLMClient(billing, TracingComposer.combine(agent, cost)).complete(Conversation(Seq(UserMessage("q"))))
+    )
+    TraceScope.Pending.release("run-placed", span.spanId)
+    TraceScope.Pending.deregister("run-placed")
+    val reached = agent.events.asScala.collect { case e: TraceEvent.CompletionReceived => e }.toSeq.loneElement
+    reached.usage shouldBe None
+    reached.span.flatMap(_.parent) shouldBe Some(span)
+    // `cost` never receives the agent's `chat` span, but the placement stays: it is what withholds the content from a
+    // backend that does not capture it
+    val unreached = cost.events.asScala.collect { case e: TraceEvent.CompletionReceived => e }.toSeq.loneElement
+    unreached.usage shouldBe Some(billedUsage)
+    unreached.span shouldBe reached.span
+  }
+
+  it should "keep its usage on every part when its step never committed" in {
+    val agent = new Recording
+    val cost  = new Recording
+    val run   = TraceContext.rootFor("run-uncommitted-composed")
+    TraceScope.Pending.register("run-uncommitted-composed")
+    TraceScope.deferred(run.spanFor("a1"), run, "run-uncommitted-composed", agent)(
+      TracingLLMClient(billing, TracingComposer.combine(agent, cost)).complete(Conversation(Seq(UserMessage("q"))))
+    )
+    TraceScope.Pending.deregister("run-uncommitted-composed")
+    Seq(agent, cost).map(
+      _.events.asScala.collect { case e: TraceEvent.CompletionReceived => e.usage }.toSeq.loneElement
+    ) shouldBe Seq(Some(billedUsage), Some(billedUsage))
   }
 
   "TraceEvent.CompletionReceived" should "keep its 1.0 apply, with no span, and annotate a placed one's JSON" in {
