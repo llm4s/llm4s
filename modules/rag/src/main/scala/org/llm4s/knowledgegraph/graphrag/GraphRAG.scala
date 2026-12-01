@@ -1,8 +1,8 @@
 package org.llm4s.knowledgegraph.graphrag
 
-import org.llm4s.error.{ ConfigurationError, ProcessingError }
+import org.llm4s.error.{ ConfigurationError, ProcessingError, ValidationError }
 import org.llm4s.knowledgegraph.storage.GraphStore
-import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
+import org.llm4s.knowledgegraph.{ Edge, Graph, Node, PromptFence }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
 import org.llm4s.types.Result
@@ -13,31 +13,119 @@ import scala.collection.mutable
 /**
  * GraphRAG settings.
  *
+ * Build one with `GraphRAGConfig(...)` and named arguments, or with [[GraphRAGConfig.create]] to have it checked at
+ * once, and change it with the `with*` setters; the constructor and `copy` are private, so a new field never breaks
+ * callers. An invalid configuration never throws: [[validate]] returns a `Left`, and so does every `GraphRAG` call
+ * made with one (#2982).
+ *
+ * @param maxCommunityLevels The most levels of the community hierarchy; at least 1
+ * @param communityIterations Label-propagation iterations per level; at least 1
+ * @param minCommunitySize The smallest community that is summarised; at least 1
+ * @param globalTopCommunities How many communities a global search reads; at least 1
+ * @param localTraversalDepth How far a local search walks from its seeds; at least 1
+ * @param hybridVectorWeight The vector score's weight in a hybrid search; not negative
+ * @param hybridGraphWeight The graph score's weight in a hybrid search; not negative, and not 0 with the vector weight
  * @param routeToHybrid Let `GraphRAG.route` choose Hybrid for a question that is not broad when the caller can run a
  *                      vector search, as `RAG.queryWithGraphRAG` can. Off by default, because it adds a query
  *                      embedding and a vector search to each such question (#3336).
  */
-final case class GraphRAGConfig(
-  maxCommunityLevels: Int = 3,
-  communityIterations: Int = 8,
-  minCommunitySize: Int = 2,
-  globalTopCommunities: Int = 4,
-  localTraversalDepth: Int = 2,
-  hybridVectorWeight: Double = 0.6,
-  hybridGraphWeight: Double = 0.4,
-  routeToHybrid: Boolean = false
+final case class GraphRAGConfig private (
+  maxCommunityLevels: Int,
+  communityIterations: Int,
+  minCommunitySize: Int,
+  globalTopCommunities: Int,
+  localTraversalDepth: Int,
+  hybridVectorWeight: Double,
+  hybridGraphWeight: Double,
+  routeToHybrid: Boolean
 ) {
-  require(maxCommunityLevels >= 1, "maxCommunityLevels must be >= 1")
-  require(communityIterations >= 1, "communityIterations must be >= 1")
-  require(minCommunitySize >= 1, "minCommunitySize must be >= 1")
-  require(globalTopCommunities >= 1, "globalTopCommunities must be >= 1")
-  require(localTraversalDepth >= 1, "localTraversalDepth must be >= 1")
-  require(hybridVectorWeight >= 0.0, "hybridVectorWeight must be non-negative")
-  require(hybridGraphWeight >= 0.0, "hybridGraphWeight must be non-negative")
-  require(
-    hybridVectorWeight + hybridGraphWeight > 0.0,
-    "hybridVectorWeight and hybridGraphWeight cannot both be 0"
-  )
+
+  def withMaxCommunityLevels(maxCommunityLevels: Int): GraphRAGConfig = copy(maxCommunityLevels = maxCommunityLevels)
+
+  def withCommunityIterations(communityIterations: Int): GraphRAGConfig =
+    copy(communityIterations = communityIterations)
+
+  def withMinCommunitySize(minCommunitySize: Int): GraphRAGConfig = copy(minCommunitySize = minCommunitySize)
+
+  def withGlobalTopCommunities(globalTopCommunities: Int): GraphRAGConfig =
+    copy(globalTopCommunities = globalTopCommunities)
+
+  def withLocalTraversalDepth(localTraversalDepth: Int): GraphRAGConfig =
+    copy(localTraversalDepth = localTraversalDepth)
+
+  def withHybridVectorWeight(hybridVectorWeight: Double): GraphRAGConfig = copy(hybridVectorWeight = hybridVectorWeight)
+
+  def withHybridGraphWeight(hybridGraphWeight: Double): GraphRAGConfig = copy(hybridGraphWeight = hybridGraphWeight)
+
+  def withRouteToHybrid(routeToHybrid: Boolean): GraphRAGConfig = copy(routeToHybrid = routeToHybrid)
+
+  /** This configuration, or a `ValidationError` naming the first field out of range. */
+  def validate: Result[GraphRAGConfig] = {
+    def atLeastOne(field: String, value: Int): Option[ValidationError] =
+      Option.when(value < 1)(ValidationError(field, s"must be at least 1, was $value"))
+    def notNegative(field: String, value: Double): Option[ValidationError] =
+      Option.when(!(value >= 0.0))(ValidationError(field, s"must not be negative, was $value"))
+    atLeastOne("maxCommunityLevels", maxCommunityLevels)
+      .orElse(atLeastOne("communityIterations", communityIterations))
+      .orElse(atLeastOne("minCommunitySize", minCommunitySize))
+      .orElse(atLeastOne("globalTopCommunities", globalTopCommunities))
+      .orElse(atLeastOne("localTraversalDepth", localTraversalDepth))
+      .orElse(notNegative("hybridVectorWeight", hybridVectorWeight))
+      .orElse(notNegative("hybridGraphWeight", hybridGraphWeight))
+      .orElse(
+        Option.when(hybridVectorWeight + hybridGraphWeight <= 0.0)(
+          ValidationError("hybridGraphWeight", "hybridVectorWeight and hybridGraphWeight cannot both be 0")
+        )
+      )
+      .toLeft(this)
+  }
+}
+
+object GraphRAGConfig {
+
+  /** Creates a [[GraphRAGConfig]], unchecked; `GraphRAG` checks it. Named arguments are the supported way. */
+  def apply(
+    maxCommunityLevels: Int = 3,
+    communityIterations: Int = 8,
+    minCommunitySize: Int = 2,
+    globalTopCommunities: Int = 4,
+    localTraversalDepth: Int = 2,
+    hybridVectorWeight: Double = 0.6,
+    hybridGraphWeight: Double = 0.4,
+    routeToHybrid: Boolean = false
+  ): GraphRAGConfig =
+    new GraphRAGConfig(
+      maxCommunityLevels,
+      communityIterations,
+      minCommunitySize,
+      globalTopCommunities,
+      localTraversalDepth,
+      hybridVectorWeight,
+      hybridGraphWeight,
+      routeToHybrid
+    )
+
+  /** [[apply]], validated: the configuration, or a `ValidationError` naming the first field out of range. */
+  def create(
+    maxCommunityLevels: Int = 3,
+    communityIterations: Int = 8,
+    minCommunitySize: Int = 2,
+    globalTopCommunities: Int = 4,
+    localTraversalDepth: Int = 2,
+    hybridVectorWeight: Double = 0.6,
+    hybridGraphWeight: Double = 0.4,
+    routeToHybrid: Boolean = false
+  ): Result[GraphRAGConfig] =
+    apply(
+      maxCommunityLevels,
+      communityIterations,
+      minCommunitySize,
+      globalTopCommunities,
+      localTraversalDepth,
+      hybridVectorWeight,
+      hybridGraphWeight,
+      routeToHybrid
+    ).validate
 }
 
 final case class GraphCommunity(
@@ -310,18 +398,21 @@ final class GraphRAG(
       }
     }
 
+  // Every query loads the graph first, so an invalid configuration is a Left from each, never an exception (#2982)
   private def loadBaseGraph(): Result[Graph] =
     graphCache match {
       case Some(g) => Right(g)
       case None =>
-        buildLock.synchronized {
-          graphCache match {
-            case Some(g) => Right(g)
-            case None =>
-              graphStore.loadAll().map { graph =>
-                graphCache = Some(graph)
-                graph
-              }
+        config.validate.flatMap { _ =>
+          buildLock.synchronized {
+            graphCache match {
+              case Some(g) => Right(g)
+              case None =>
+                graphStore.loadAll().map { graph =>
+                  graphCache = Some(graph)
+                  graph
+                }
+            }
           }
         }
     }
@@ -476,12 +567,11 @@ private[graphrag] object GraphRAG {
             Seq(
               SystemMessage("Answer the question using only the provided community summary."),
               UserMessage(
-                s"""Question: $query
-                   |
-                   |Community summary:
-                   |$summary
-                   |
-                   |Provide a concise partial answer grounded only in this summary.""".stripMargin
+                PromptFence.render(
+                  "Answer the question in the block below from the community summary in the block after it.",
+                  Seq("Question:" -> query, "Community summary:" -> summary),
+                  closing = "Provide a concise partial answer grounded only in this summary."
+                )
               )
             )
           )
@@ -500,12 +590,11 @@ private[graphrag] object GraphRAG {
       Seq(
         SystemMessage("Synthesize a single coherent answer from partial answers."),
         UserMessage(
-          s"""Question: $query
-             |
-             |Partial answers:
-             |$combined
-             |
-             |Return one concise final answer.""".stripMargin
+          PromptFence.render(
+            "Answer the question in the block below from the partial answers in the block after it.",
+            Seq("Question:" -> query, "Partial answers:" -> combined),
+            closing = "Return one concise final answer."
+          )
         )
       )
     )
@@ -531,19 +620,17 @@ private[graphrag] object GraphRAG {
       Seq(
         SystemMessage("Answer the question using the local graph neighborhood context."),
         UserMessage(
-          s"""Question: $query
-             |Seed entities: ${seedIds.mkString(", ")}
-             |
-             |Nodes:
-             |$nodeLines
-             |
-             |Relationships:
-             |$edgeLines
-             |
-             |Community summaries:
-             |$communityLines
-             |
-             |Provide a concise answer grounded in this context.""".stripMargin
+          PromptFence.render(
+            "Answer the question in the block below from the graph context in the blocks after it.",
+            Seq(
+              "Question:"            -> query,
+              "Seed entities:"       -> seedIds.mkString(", "),
+              "Nodes:"               -> nodeLines,
+              "Relationships:"       -> edgeLines,
+              "Community summaries:" -> communityLines
+            ),
+            closing = "Provide a concise answer grounded in this context."
+          )
         )
       )
     )
@@ -580,21 +667,17 @@ private[graphrag] object GraphRAG {
       Seq(
         SystemMessage("Answer the question using hybrid vector and graph evidence."),
         UserMessage(
-          s"""Question: $query
-             |
-             |Retrieved passages:
-             |$passages
-             |
-             |Graph nodes:
-             |$nodeLines
-             |
-             |Relationships:
-             |$edgeLines
-             |
-             |Community summaries:
-             |$summaries
-             |
-             |Return a concise answer based on this evidence.""".stripMargin
+          PromptFence.render(
+            "Answer the question in the block below from the evidence in the blocks after it.",
+            Seq(
+              "Question:"            -> query,
+              "Retrieved passages:"  -> passages,
+              "Graph nodes:"         -> nodeLines,
+              "Relationships:"       -> edgeLines,
+              "Community summaries:" -> summaries
+            ),
+            closing = "Return a concise answer based on this evidence."
+          )
         )
       )
     )
@@ -902,16 +985,12 @@ private[graphrag] object GraphRAG {
         Seq(
           SystemMessage("Summarize the graph community for retrieval. Focus on key themes and relationships."),
           UserMessage(
-            s"""Community ID: ${community.id}
-               |Hierarchy level: ${community.level}
-               |
-               |Nodes:
-               |$nodeLines
-               |
-               |Relationships:
-               |$edgeLines
-               |
-               |Write a concise summary (3-6 sentences) describing themes and salient facts.""".stripMargin
+            PromptFence.render(
+              s"Summarize community ${community.id} (hierarchy level ${community.level}) from the nodes and " +
+                "relationships in the blocks below.",
+              Seq("Nodes:" -> nodeLines, "Relationships:" -> edgeLines),
+              closing = "Write a concise summary (3-6 sentences) describing themes and salient facts."
+            )
           )
         )
       )

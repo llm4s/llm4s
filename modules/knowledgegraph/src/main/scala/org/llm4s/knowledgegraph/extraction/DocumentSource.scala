@@ -236,8 +236,11 @@ object SourceTrackedGraph {
    * @param namespace The prefix to apply (typically the document source ID)
    * @return A new graph with all node IDs and edge source/target references updated
    */
-  private[knowledgegraph] def namespaced(g: Graph, namespace: String): Graph = {
-    def remap(id: String): String = s"${namespace}__$id"
+  private[knowledgegraph] def namespaced(g: Graph, namespace: String): Graph = prefixed(g, s"${namespace}__")
+
+  /** `g` with `prefix` before every node id, in the nodes and the edges. */
+  private[knowledgegraph] def prefixed(g: Graph, prefix: String): Graph = {
+    def remap(id: String): String = s"$prefix$id"
 
     val remappedNodes = g.nodes.map { case (id, node) =>
       remap(id) -> node.copy(id = remap(id))

@@ -1,5 +1,6 @@
 package org.llm4s.knowledgegraph.extraction
 
+import org.llm4s.error.LLMError
 import org.llm4s.knowledgegraph.Graph
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.types.Result
@@ -21,26 +22,63 @@ import org.slf4j.LoggerFactory
  * @param enableCoreference Whether to run coreference resolution on each document before extraction
  * @param enableEntityLinking Whether to run entity linking (deduplication) after merging documents
  * @param llmDisambiguation Whether to use LLM-assisted disambiguation during entity linking
+ * @param maxChunkChars The longest text sent in one extraction (and coreference) call; a longer document is split at
+ *                      paragraph, then sentence, boundaries and each piece extracted on its own (#2978)
+ * @param maxDisambiguationCandidates The most candidate pairs disambiguation asks the model about
+ * @param disambiguationBatchSize The most candidate pairs in one disambiguation call
  */
 case class ExtractionConfig(
   schema: Option[ExtractionSchema] = None,
   enableCoreference: Boolean = true,
   enableEntityLinking: Boolean = true,
-  llmDisambiguation: Boolean = false
+  llmDisambiguation: Boolean = false,
+  maxChunkChars: Int = ExtractionConfig.DefaultMaxChunkChars,
+  maxDisambiguationCandidates: Int = EntityLinker.DefaultMaxCandidates,
+  disambiguationBatchSize: Int = EntityLinker.DefaultBatchSize
 )
 
+object ExtractionConfig {
+
+  /** The default of `maxChunkChars`: about 2,000 tokens of English. */
+  val DefaultMaxChunkChars: Int = 8000
+}
+
 /**
- * A multi-document extraction and what schema validation found in each document (#2971).
+ * A document that could not be extracted, and why (#2978).
  *
- * @param graph       The merged, linked graph, as [[MultiDocumentGraphBuilder.extractDocuments]] returns it
- * @param validations Each newly extracted document's [[ValidationResult]], keyed by its source id; empty when no schema
- *                    is configured. Its node ids are the document's own, before they are namespaced.
+ * @param source The document
+ * @param error  The error as it happened: the provider's own error for a failed model call, a `ProcessingError` for a
+ *               reply that stayed malformed after one retry or was cut at the output limit
  */
-final case class GraphExtraction(graph: SourceTrackedGraph, validations: Map[String, ValidationResult]) {
+final case class DocumentFailure(source: DocumentSource, error: LLMError)
+
+/**
+ * A multi-document extraction: the graph of every document that could be extracted, and what happened to each
+ * (#2971, #2978).
+ *
+ * @param graph       The merged, linked graph of the documents that were extracted
+ * @param validations Each newly extracted document's [[ValidationResult]], keyed by its source id; empty when no schema
+ *                    is configured. Its node ids are the document's own, before they are namespaced (prefixed `cN.` by
+ *                    chunk when the document was split).
+ * @param failures    The documents that could not be extracted, in input order; their text added nothing to `graph`
+ * @param dropped     What the tolerant parser dropped or repaired in each document's replies, keyed by source id;
+ *                    documents with nothing dropped are absent
+ * @param linking     What entity linking did, and what disambiguation could not do
+ */
+final case class GraphExtraction(
+  graph: SourceTrackedGraph,
+  validations: Map[String, ValidationResult],
+  failures: Seq[DocumentFailure] = Seq.empty,
+  dropped: Map[String, Seq[String]] = Map.empty,
+  linking: LinkingReport = LinkingReport.empty
+) {
 
   /** Every violation, with the id of the document it came from. */
   def violations: Seq[(String, SchemaViolation)] =
     validations.toSeq.sortBy(_._1).flatMap { case (doc, v) => v.violations.map(doc -> _) }
+
+  /** Whether every document was extracted. */
+  def allExtracted: Boolean = failures.isEmpty
 }
 
 /**
@@ -62,7 +100,7 @@ final case class GraphExtraction(graph: SourceTrackedGraph, validations: Map[Str
  *   ("Alice works at Acme.", DocumentSource("doc1", "Report 1")),
  *   ("Bob works at Acme.", DocumentSource("doc2", "Report 2"))
  * )
- * val result = builder.extractDocuments(docs)
+ * val result = builder.extractDocuments(docs) // Result[GraphExtraction]
  * }}}
  *
  * @param llmClient The LLM client used by all pipeline components
@@ -77,40 +115,79 @@ class MultiDocumentGraphBuilder(
   private val coreferenceResolver = new CoreferenceResolver(llmClient)
   private val schemaExtractor     = new SchemaGuidedExtractor(llmClient)
   private val freeFormExtractor   = new FreeFormExtractor(llmClient)
-  private val entityLinkerInstance = if (config.llmDisambiguation) {
-    new EntityLinker(Some(llmClient))
-  } else {
-    new EntityLinker(None)
-  }
+  private val entityLinkerInstance = new EntityLinker(
+    if (config.llmDisambiguation) Some(llmClient) else None,
+    config.maxDisambiguationCandidates,
+    config.disambiguationBatchSize
+  )
 
   /**
    * Extracts a knowledge graph from a single document with source provenance.
    *
-   * Runs the full per-document pipeline: coreference → extraction → validation.
+   * Runs the full per-document pipeline: coreference → extraction → validation, on each piece of a document longer
+   * than `maxChunkChars`.
    *
    * @param text The document text to extract from
    * @param source The document source metadata; a blank id is a `Left`
-   * @return A SourceTrackedGraph containing entities from this document
+   * @return A SourceTrackedGraph containing entities from this document, under the model's ids (prefixed `cN.` by piece
+   *         when the document was split), or the first piece's error
    */
   def extractDocument(text: String, source: DocumentSource): Result[SourceTrackedGraph] =
-    extractValidated(text, source).map { case (graph, _) => SourceTrackedGraph.fromGraph(graph, source) }
+    DocumentSource
+      .validateIds(Seq(source))
+      .flatMap(_ => extractValidated(text))
+      .map(doc => SourceTrackedGraph.fromGraph(doc.chunks.reduceOption(_.merge(_)).getOrElse(Graph.empty), source))
 
-  /** One document's valid graph and, when a schema is configured, its validation result. */
-  private def extractValidated(text: String, source: DocumentSource): Result[(Graph, Option[ValidationResult])] =
-    for {
-      _            <- DocumentSource.validateIds(Seq(source))
-      resolvedText <- resolveCoref(text)
-      rawGraph     <- extractGraph(resolvedText)
-    } yield validateGraph(rawGraph)
+  /**
+   * One document's extraction: each piece's valid graph (ids prefixed `cN.` when there are several pieces), the
+   * merged validation result when a schema is configured, and what the parser dropped.
+   */
+  final private case class DocumentGraph(
+    chunks: Vector[Graph],
+    validation: Option[ValidationResult],
+    dropped: Seq[String]
+  )
+
+  private def extractValidated(text: String): Result[DocumentGraph] = {
+    val pieces = TextChunks.split(text, math.max(1, config.maxChunkChars))
+    val perPiece = pieces.zipWithIndex.foldLeft[Result[Vector[(Graph, Option[ValidationResult], Seq[String])]]](
+      Right(Vector.empty)
+    ) { case (acc, (piece, k)) =>
+      for {
+        done         <- acc
+        resolvedText <- resolveCoref(piece)
+        parsed       <- extractGraph(resolvedText)
+      } yield {
+        val graph =
+          if (pieces.size == 1) parsed.graph else SourceTrackedGraph.prefixed(parsed.graph, s"c${k + 1}.")
+        val (valid, validation) = validateGraph(graph)
+        val prefix              = if (pieces.size == 1) "" else s"chunk ${k + 1}: "
+        done :+ ((valid, validation, parsed.dropped.map(prefix + _)))
+      }
+    }
+    perPiece.map { results =>
+      val validations = results.flatMap(_._2)
+      val merged = validations.reduceOption { (a, b) =>
+        ValidationResult(
+          a.validGraph.merge(b.validGraph),
+          a.outOfSchemaNodes ++ b.outOfSchemaNodes,
+          a.outOfSchemaEdges ++ b.outOfSchemaEdges,
+          a.violations ++ b.violations
+        )
+      }
+      DocumentGraph(results.map(_._1), merged, results.flatMap(_._3))
+    }
+  }
 
   /**
    * Extracts knowledge graphs from multiple documents and merges them into a single graph.
    *
-   * Runs the full pipeline per document, merges all results, then applies entity linking.
-   * Supports incremental building via the `existingGraph` parameter.
+   * Runs the full pipeline per document, merges the results, then applies entity linking. Supports incremental
+   * building via the `existingGraph` parameter.
    *
-   * Fails fast: if any document's extraction fails, the method returns immediately with
-   * that error and subsequent documents are not processed.
+   * A document that fails is reported in [[GraphExtraction.failures]] with its source and the error as it happened,
+   * and the others are still extracted (#2978): a provider error, or a reply that stayed malformed after one retry,
+   * costs that document only. Disambiguation degrades the same way ([[GraphExtraction.linking]]).
    *
    * Each source id namespaces its document's node ids, so before any extraction the call returns a `Left` when an id
    * is blank, two documents share one, or a document's id is already a source of `existingGraph`; re-extracting a
@@ -118,48 +195,41 @@ class MultiDocumentGraphBuilder(
    *
    * @param documents Sequence of (text, source) pairs to extract from
    * @param existingGraph Optional existing graph to build upon incrementally
-   * @return A SourceTrackedGraph combining all documents, or the first extraction error
+   * @return The graph of the documents extracted, each document's validation, failures and dropped elements, and the
+   *         linking report; a `Left` only for the source ids
    */
   def extractDocuments(
     documents: Seq[(String, DocumentSource)],
     existingGraph: Option[SourceTrackedGraph] = None
-  ): Result[SourceTrackedGraph] = extractDocumentsWithValidation(documents, existingGraph).map(_.graph)
-
-  /**
-   * [[extractDocuments]], also returning each document's schema validation result, so a caller can see what the
-   * schema dropped or flagged rather than only a log line (#2971).
-   */
-  def extractDocumentsWithValidation(
-    documents: Seq[(String, DocumentSource)],
-    existingGraph: Option[SourceTrackedGraph] = None
   ): Result[GraphExtraction] = {
     val base = existingGraph.getOrElse(SourceTrackedGraph.empty)
-
-    // Extract each document and fold into the accumulator
-    val validated = DocumentSource
-      .validateIds(base.sources ++ documents.map(_._2))
-      .map(_ => (base, Map.empty[String, ValidationResult]))
-    val merged = documents.foldLeft[Result[(SourceTrackedGraph, Map[String, ValidationResult])]](validated) {
-      case (accResult, (text, source)) =>
-        accResult.flatMap { case (acc, validations) =>
-          extractValidated(text, source).map { case (graph, validation) =>
-            (acc.addDocument(graph, source), validations ++ validation.map(source.id -> _))
-          }
+    DocumentSource.validateIds(base.sources ++ documents.map(_._2)).flatMap { _ =>
+      val extracted = documents.foldLeft(GraphExtraction(base, Map.empty)) { case (acc, (text, source)) =>
+        extractValidated(text) match {
+          case Left(error) =>
+            logger.warn(s"Document ${source.id} was not extracted: ${error.message}")
+            acc.copy(failures = acc.failures :+ DocumentFailure(source, error))
+          case Right(doc) =>
+            acc.copy(
+              graph = doc.chunks.foldLeft(acc.graph)((g, chunk) => g.addDocument(chunk, source)),
+              validations = acc.validations ++ doc.validation.map(source.id -> _),
+              dropped = if (doc.dropped.isEmpty) acc.dropped else acc.dropped + (source.id -> doc.dropped)
+            )
         }
-    }
-
-    // Apply entity linking on the merged result
-    merged.flatMap { case (tracked, validations) =>
-      linked(tracked, base).map(GraphExtraction(_, validations))
+      }
+      linked(extracted.graph, base).map { case (graph, report) => extracted.copy(graph = graph, linking = report) }
     }
   }
 
-  private def linked(tracked: SourceTrackedGraph, base: SourceTrackedGraph): Result[SourceTrackedGraph] =
+  private def linked(
+    tracked: SourceTrackedGraph,
+    base: SourceTrackedGraph
+  ): Result[(SourceTrackedGraph, LinkingReport)] =
     if (config.enableEntityLinking) {
       // The existing graph's ids stay canonical, so adding documents never renames a node already built (#2967)
-      entityLinkerInstance.linkTracked(tracked, preferredIds = base.graph.nodes.keySet)
+      entityLinkerInstance.linkTrackedWithReport(tracked, preferredIds = base.graph.nodes.keySet)
     } else {
-      Right(tracked)
+      Right((tracked, LinkingReport.empty))
     }
 
   /**
@@ -175,10 +245,10 @@ class MultiDocumentGraphBuilder(
   /**
    * Runs schema-guided or free-form extraction based on configuration.
    */
-  private def extractGraph(text: String): Result[Graph] =
+  private def extractGraph(text: String): Result[ParsedGraph] =
     config.schema match {
-      case Some(schema) => schemaExtractor.extract(text, schema)
-      case None         => freeFormExtractor.extract(text)
+      case Some(schema) => schemaExtractor.extractParsed(text, schema)
+      case None         => freeFormExtractor.extractParsed(text)
     }
 
   /**
