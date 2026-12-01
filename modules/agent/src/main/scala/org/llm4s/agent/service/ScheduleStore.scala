@@ -2,7 +2,7 @@ package org.llm4s.agent.service
 
 import org.llm4s.agent.graph.{ TenantId, ThreadId }
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.LLMError
+import org.llm4s.error.{ LLMError, ValidationError }
 import org.llm4s.types.Result
 
 import java.time.Instant
@@ -10,11 +10,19 @@ import scala.concurrent.duration.FiniteDuration
 
 /**
  * What a scheduler's tick has to do (decision 6): the store's `now`, the schedules due by it - not paused, their next
- * fire time at or before `now`, oldest first - and the firings left unsettled for longer than the tick's
- * `redriveAfter`, oldest claim first.
+ * fire time at or before `now`, oldest first, then by tenant and id - and the firings left unsettled for longer than
+ * the tick's `redriveAfter`, oldest claim first, then by tenant, schedule id and fire time.
  */
 @Experimental
 final case class DueSchedules(now: Instant, schedules: Vector[Schedule], unsettled: Vector[Firing])
+
+/**
+ * A won claim ([[ScheduleStore.claim]]): the `firing` it recorded, and the `schedule` as the claim left it, read in
+ * the claim's own step. The firing is submitted with this schedule's input, never with that of the read the claim
+ * was made from, so an edit that landed between the read and the claim is the one that runs.
+ */
+@Experimental
+final case class ClaimedFiring(schedule: Schedule, firing: Firing)
 
 /**
  * The schedules of scheduled runs and the firings they made (#2446, decisions 1, 2 and 6 of
@@ -32,16 +40,17 @@ final case class DueSchedules(now: Instant, schedules: Vector[Schedule], unsettl
  *    create's own transaction (or under its lock), so of concurrent creates no more succeed than `maxPerTenant`
  *    allows ([[ScheduleError.TooMany]]); a refusal for an existing id comes before one for the count;
  *  - '''update''' a schedule only from the revision it was read at: a compare-and-set, each success giving it the next
- *    revision ([[ScheduleError.Conflict]] otherwise);
+ *    revision ([[ScheduleError.Conflict]] otherwise), so of two edits from one read the second is refused; and keep
+ *    the stored next fire time unless the update names one, so an edit never conflicts with a claim and never puts
+ *    the schedule back on a fire time already claimed: a person's edit never loses to the scheduler;
  *  - '''scope by tenant''' (rule 9): [[create]], [[update]], [[delete]], [[schedule]], [[schedules]] and [[firings]]
  *    answer for the caller's tenant only (`None` and `Some` differ), another tenant's schedule being
  *    [[ScheduleError.NotFound]]; [[due]], [[claim]], [[settle]], [[threadsToDelete]], [[threadDeleted]] and
  *    [[reclaim]] are the operator's, store-wide;
- *  - '''claim''' a fire time in one step ([[claim]]): only while the schedule is not paused and still at the revision
- *    and next fire time the caller read, insert the firing, keyed `(tenantId, scheduleId, fireAt)`, and move the
- *    schedule's next fire time and its revision on; so of any number of concurrent claims of one fire time, from any
- *    number of processes, exactly one succeeds, and an update from a read made before the claim is refused
- *    ([[ScheduleError.Conflict]]) rather than putting the schedule back on a fire time already claimed;
+ *  - '''claim''' a fire time in one step ([[claim]]): only while the schedule exists, is not paused and its next
+ *    fire time is still the one the caller read and claims, insert the firing, keyed `(tenantId, scheduleId, fireAt)`,
+ *    move the schedule's next fire time on, and answer the schedule as it then stands; never moving its revision; so
+ *    of any number of concurrent claims of one fire time, from any number of processes, exactly one succeeds;
  *  - '''settle''' a firing once: the first settle's outcome is kept and later ones change nothing;
  *  - '''keep firings''' until [[reclaim]] removes them, after their schedule is deleted too: never one that is
  *    unsettled, nor one whose thread is still to be deleted.
@@ -62,12 +71,15 @@ trait ScheduleStore:
   def create(schedule: Schedule, nextFireAt: Instant, maxPerTenant: Int): Result[Schedule]
 
   /**
-   * Replaces the tenant's schedule of `schedule.id` with `schedule`, its next fire time `nextFireAt`, if the stored
-   * one is still at `schedule.revision`: answers it at the next revision, updated now by the store's clock, its
-   * creation time kept. [[ScheduleError.Conflict]], naming the stored revision, when the schedule has changed since;
-   * [[ScheduleError.NotFound]] when the tenant has no schedule of the id.
+   * Replaces the tenant's schedule of `schedule.id` with `schedule`, if the stored one is still at
+   * `schedule.revision`: answers it at the next revision, updated now by the store's clock, its creation time kept.
+   * Its next fire time is `nextFireAt` when set - an edit of the cron expression or the zone passes the recomputed
+   * one - and otherwise the stored one, whatever `schedule.nextFireAt` says, so an edit of the input or the other
+   * fields never conflicts with a claim and never puts the schedule back on a fire time already claimed.
+   * [[ScheduleError.Conflict]], naming the stored revision, when the schedule has been updated since it was read (a
+   * claim does not count); [[ScheduleError.NotFound]] when the tenant has no schedule of the id.
    */
-  def update(schedule: Schedule, nextFireAt: Instant): Result[Schedule]
+  def update(schedule: Schedule, nextFireAt: Option[Instant]): Result[Schedule]
 
   /**
    * Removes the tenant's schedule `id`; [[ScheduleError.NotFound]] when there is none. Its firings stay until
@@ -104,11 +116,13 @@ trait ScheduleStore:
 
   /**
    * Claims `schedule`'s fire time `fireAt` for one firing on `threadId` that passed over `missed` later fire times,
-   * and moves the schedule's next fire time to `nextFireAt`, in one step: only while the stored schedule is not
-   * paused and is still at `schedule.revision` and `schedule.nextFireAt`, and no firing of `fireAt` exists. Answers
-   * the firing, claimed now by the store's clock, or `None` when another claim came first or the schedule was
-   * paused, edited or deleted since it was read. A claim moves the schedule to its next revision, its `updatedAt`
-   * unchanged, so an update from a read made before it is a [[ScheduleError.Conflict]].
+   * and moves the schedule's next fire time to `nextFireAt`, in one step: only while the stored schedule exists, is
+   * not paused and its next fire time is still `fireAt`, and no firing of `fireAt` exists. Answers the firing,
+   * claimed now by the store's clock, with the schedule as the claim left it (its current input, which the firing
+   * runs with), or `None` when another claim came first, or the schedule was paused, deleted or given another next
+   * fire time since it was read. An edit that kept the next fire time does not stop the claim. A claim leaves the
+   * schedule's revision and `updatedAt` as they were. A `ValidationError` when `fireAt` is not
+   * `schedule.nextFireAt`: only the next fire time the caller read can be claimed.
    */
   def claim(
     schedule: Schedule,
@@ -116,7 +130,7 @@ trait ScheduleStore:
     nextFireAt: Instant,
     threadId: ThreadId,
     missed: Int
-  ): Result[Option[Firing]]
+  ): Result[Option[ClaimedFiring]]
 
   /**
    * Settles `firing` with `outcome`, now by the store's clock, and answers it as stored: a firing settled already
@@ -139,6 +153,13 @@ trait ScheduleStore:
    * by the store's clock, oldest first, and answers how many it removed. Never an unsettled firing.
    */
   def reclaim(lifetime: FiniteDuration, limit: Int): Result[Int]
+
+private[llm4s] object ScheduleStore:
+
+  /** The refusal of a claim of `fireAt`, which is not `schedule`'s next fire time as read: every store answers it. */
+  private[llm4s] def notNextFireAt(schedule: Schedule, fireAt: Instant): ValidationError =
+    val read = schedule.nextFireAt.fold("none")(_.toString)
+    ValidationError("fireAt", s"$fireAt is not schedule '${schedule.id.value}''s next fire time as read ($read)")
 
 /**
  * Errors a [[ScheduleStore]] answers with (decision 1). Every case is non-recoverable: retrying the same call at once

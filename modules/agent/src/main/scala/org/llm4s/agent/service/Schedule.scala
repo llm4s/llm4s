@@ -73,10 +73,11 @@ enum MissedFirings:
  *
  * Build one with [[Schedule.apply]] and the `with*` setters; a [[ScheduleStore]] fills in the rest:
  *
- *  - `revision`: 0 until the schedule is stored, then the number the store gave its latest version: each update and
- *    each claim of a fire time moves it on. An update is a compare-and-set on it ([[ScheduleStore.update]]).
+ *  - `revision`: 0 until the schedule is stored, then the number the store gave its latest version: each update moves
+ *    it on, a claim of a fire time never does. An update is a compare-and-set on it ([[ScheduleStore.update]]), so
+ *    two edits from one read conflict while an edit never conflicts with the scheduler.
  *  - `createdAt`, `updatedAt`: when the store created and last updated it, by the store's clock.
- *  - `nextFireAt`: the next fire time no instance has claimed yet.
+ *  - `nextFireAt`: the next fire time no instance has claimed yet; each claim moves it on.
  *
  * `paused` is set with [[withPaused]]: a paused schedule is never due and never claimed.
  */
@@ -118,10 +119,10 @@ final case class Schedule private (
     copy(revision = revision, createdAt = Some(createdAt), updatedAt = Some(updatedAt), nextFireAt = Some(nextFireAt))
 
   /**
-   * This stored schedule as a claim leaves it: its next fire time moved and its revision the next, so an update from a
-   * read made before the claim is a conflict and never puts the schedule back on a fire time already claimed.
+   * This stored schedule as a claim leaves it: its next fire time moved, its revision and `updatedAt` kept, so a
+   * person's edit read before the claim still goes through ([[ScheduleStore.update]]).
    */
-  private[llm4s] def claimedUpTo(next: Instant): Schedule = copy(nextFireAt = Some(next), revision = revision + 1)
+  private[llm4s] def claimedUpTo(next: Instant): Schedule = copy(nextFireAt = Some(next))
 
 @Experimental
 object Schedule:
@@ -171,7 +172,9 @@ enum FiringOutcome:
  *  - `missed`: how many later fire times this firing passed over (decision 3).
  *  - `outcome`, `settledAt`: what became of it and when, by the store's clock; `None` until it is settled.
  *  - `deleteThreadAt`: for a fresh-thread schedule with a `keepFor`, when its thread is to be deleted - `keepFor`
- *    after the claim - until the thread has been deleted ([[ScheduleStore.threadDeleted]]); `None` otherwise.
+ *    after the claim - until the thread has been deleted ([[ScheduleStore.threadDeleted]]); `None` otherwise, and
+ *    `None` once the firing is settled `SkippedMissed` or `Refused`, which never made a thread. `Abandoned` keeps it:
+ *    its claimant may have submitted before it died.
  */
 @Experimental
 final case class Firing private (
@@ -187,9 +190,12 @@ final case class Firing private (
   deleteThreadAt: Option[Instant]
 ):
 
-  /** This firing settled with `outcome` at `at`. */
+  /** This firing settled with `outcome` at `at`: with no thread to delete when the outcome made none. */
   private[llm4s] def settled(outcome: FiringOutcome, at: Instant): Firing =
-    copy(outcome = Some(outcome), settledAt = Some(at))
+    val deleteAt = outcome match
+      case FiringOutcome.SkippedMissed | FiringOutcome.Refused(_) => None
+      case _                                                      => deleteThreadAt
+    copy(outcome = Some(outcome), settledAt = Some(at), deleteThreadAt = deleteAt)
 
   /** This firing with its thread deleted: nothing left to delete. */
   private[llm4s] def threadGone: Firing = copy(deleteThreadAt = None)

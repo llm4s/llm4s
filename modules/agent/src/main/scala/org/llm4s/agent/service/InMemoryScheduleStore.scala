@@ -44,7 +44,7 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
       Right(stored)
   }
 
-  def update(schedule: Schedule, nextFireAt: Instant): Result[Schedule] = withLock(lock) {
+  def update(schedule: Schedule, nextFireAt: Option[Instant]): Result[Schedule] = withLock(lock) {
     schedules.get(keyOf(schedule)) match
       case None => Left(ScheduleError.NotFound(schedule.id))
       case Some(current) if current.revision != schedule.revision =>
@@ -54,7 +54,7 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
           current.revision + 1,
           current.createdAt.getOrElse(clock.instant()),
           clock.instant(),
-          nextFireAt
+          nextFireAt.orElse(current.nextFireAt).getOrElse(clock.instant())
         )
         schedules.update(keyOf(schedule), stored)
         Right(stored)
@@ -105,7 +105,7 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
     val stale = firings.valuesIterator
       .filter(f => f.outcome.isEmpty && f.claimedAt.isBefore(cutoff))
       .toVector
-      .sortBy(_.claimedAt)
+      .sortBy(f => (f.claimedAt, f.tenantId.map(_.value).getOrElse(""), f.scheduleId.value, f.fireAt))
       .take(bounded(limit))
     Right(DueSchedules(at, dueNow, stale))
   }
@@ -116,20 +116,22 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
     nextFireAt: Instant,
     threadId: ThreadId,
     missed: Int
-  ): Result[Option[Firing]] = withLock(lock) {
-    val claimable = schedules
-      .get(keyOf(schedule))
-      .filter(current =>
-        !current.paused && current.revision == schedule.revision && current.nextFireAt == schedule.nextFireAt
-      )
-      .filterNot(current => firings.contains((current.tenantId, current.id, fireAt)))
-    Right(claimable.map { current =>
-      val firing = Firing.claimed(current, fireAt, threadId, clock.instant(), missed)
-      firings.update(keyOf(firing), firing)
-      schedules.update(keyOf(current), current.claimedUpTo(nextFireAt))
-      firing
-    })
-  }
+  ): Result[Option[ClaimedFiring]] =
+    if !schedule.nextFireAt.contains(fireAt) then Left(ScheduleStore.notNextFireAt(schedule, fireAt))
+    else
+      withLock(lock) {
+        val claimable = schedules
+          .get(keyOf(schedule))
+          .filter(current => !current.paused && current.nextFireAt.contains(fireAt))
+          .filterNot(current => firings.contains((current.tenantId, current.id, fireAt)))
+        Right(claimable.map { current =>
+          val firing = Firing.claimed(current, fireAt, threadId, clock.instant(), missed)
+          val moved  = current.claimedUpTo(nextFireAt)
+          firings.update(keyOf(firing), firing)
+          schedules.update(keyOf(moved), moved)
+          ClaimedFiring(moved, firing)
+        })
+      }
 
   def settle(firing: Firing, outcome: FiringOutcome): Result[Firing] = withLock(lock) {
     firings.get(keyOf(firing)) match

@@ -90,4 +90,29 @@ class ScheduleSpec extends AnyFlatSpec with Matchers with EitherValues with Opti
       .deleteThreadAt shouldBe None
     Firing.claimed(fresh.withTarget(ScheduleTarget.Thread(thread)), at, thread, claimed, 0).deleteThreadAt shouldBe None
   }
+
+  "Firing.settled" should "drop the deletion deadline for an outcome that made no thread, and keep it otherwise" in {
+    val at      = Instant.parse("2026-11-22T09:00:00Z")
+    val thread  = ThreadId("t-1")
+    val fresh   = Schedule(id, agent, cron, QueuedInput.query("r"), target = ScheduleTarget.FreshThread(Some(1.hour)))
+    val firing  = Firing.claimed(fresh, at, thread, at, 0)
+    val settle  = at.plusSeconds(5)
+    val entryId = EntryId.of(1L).value
+    firing.settled(FiringOutcome.SkippedMissed, settle).deleteThreadAt shouldBe None
+    firing.settled(FiringOutcome.Refused("no"), settle).deleteThreadAt shouldBe None
+    for kept <- Vector(FiringOutcome.Abandoned, FiringOutcome.Submitted(entryId), FiringOutcome.SkippedBusy) do
+      val settled = firing.settled(kept, settle)
+      settled.deleteThreadAt shouldBe firing.deleteThreadAt
+      settled.outcome shouldBe Some(kept)
+      settled.settledAt shouldBe Some(settle)
+  }
+
+  "Schedule.claimedUpTo" should "move the next fire time only, never the revision or updatedAt" in {
+    val at     = Instant.parse("2026-11-22T09:00:00Z")
+    val stored = Schedule(id, agent, cron, QueuedInput.query("r")).stored(4L, at, at, at)
+    val moved  = stored.claimedUpTo(at.plusSeconds(60))
+    moved.nextFireAt shouldBe Some(at.plusSeconds(60))
+    moved.revision shouldBe 4L
+    moved.updatedAt shouldBe Some(at)
+  }
 }

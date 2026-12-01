@@ -3,6 +3,7 @@ package org.llm4s.agent.testkit
 import org.llm4s.agent.AgentId
 import org.llm4s.agent.graph.{ TenantId, ThreadId }
 import org.llm4s.agent.service.*
+import org.llm4s.error.ValidationError
 import org.llm4s.types.Result
 import org.scalatest.{ EitherValues, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpecLike
@@ -26,13 +27,15 @@ import scala.concurrent.duration.*
  *
  * The cases are the ones the `ScheduleStore` Scaladoc states: a schedule created, read back, and kept through a
  * reopen; a second create of an id refused `Exists`, before `TooMany`; `TooMany` counted atomically, of creates
- * raced from as many stores over the storage; an update only from the revision it read, a claim moving the revision
- * on so that an update never rewinds the next fire time; tenant scoping, `None` apart from every tenant; listing by
- * id in byte order, after an id, by thread; `due` by the store's clock whatever the caller's clock
- * says; a claim won by exactly one of the claims raced at once from as many stores, and none for a paused, edited,
- * deleted or already claimed schedule; the first settle winning, raced too; unsettled firings listed once
- * `redriveAfter` has passed; fresh threads listed for deletion at their deadline; and reclaim never removing an
- * unsettled firing or one whose thread is still to be deleted.
+ * raced from as many stores over the storage; an update only from the revision it read, keeping the stored next fire
+ * time unless it names one, so that an edit read before a claim goes through and never rewinds it; tenant scoping,
+ * `None` apart from every tenant; listing by id in byte order, after an id, by thread; `due` by the store's clock
+ * whatever the caller's clock says, both lists in a total order; a claim won by exactly one of the claims raced at
+ * once from as many stores, answering the schedule with its current input, none for a paused, deleted, rescheduled
+ * or already claimed schedule, and a refusal of a fire time other than the one read; the first settle winning, raced
+ * too; unsettled firings listed once `redriveAfter` has passed; fresh threads listed for deletion at their deadline,
+ * never for a firing that made none; and reclaim never removing an unsettled firing or one whose thread is still to
+ * be deleted.
  *
  * Times are judged by the store's clock. By default the store must use the `clock` it is given, and the suite moves a
  * [[ManualClock]]; a store that judges time by a database server's clock overrides [[advanceStoreClock]] and sets
@@ -101,9 +104,13 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     def read(s: Schedule): Schedule = store.schedule(s.tenantId, s.id).value
 
     /** Claims `s`'s next fire time as it was read, moving it on a minute. */
-    def claim(s: Schedule, thread: ThreadId = newThread(), missed: Int = 0): Option[Firing] =
+    def claimed(s: Schedule, thread: ThreadId = newThread(), missed: Int = 0): Option[ClaimedFiring] =
       val at = s.nextFireAt.value
       store.claim(s, at, at.plusSeconds(60), thread, missed).value
+
+    /** The firing of [[claimed]]. */
+    def claim(s: Schedule, thread: ThreadId = newThread(), missed: Int = 0): Option[Firing] =
+      claimed(s, thread, missed).map(_.firing)
 
     def newThread(): ThreadId = ThreadId(s"schedule-contract-${unique()}")
 
@@ -225,7 +232,7 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     val first = c.created()
     c.advance(1.minute)
     val next    = c.now.plusSeconds(3600)
-    val changed = c.store.update(first.withInput(QueuedInput.query("changed")), next).value
+    val changed = c.store.update(first.withInput(QueuedInput.query("changed")), Some(next)).value
     changed.revision shouldBe 2L
     changed.input shouldBe QueuedInput.query("changed")
     changed.nextFireAt shouldBe Some(next)
@@ -234,31 +241,48 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     else changed.updatedAt.value.isBefore(first.updatedAt.value) shouldBe false
     c.read(first) shouldBe changed
     // a write from the revision before is refused, naming the stored one, and changes nothing
-    c.store.update(first.withInput(QueuedInput.query("stale")), next).refused shouldBe
+    c.store.update(first.withInput(QueuedInput.query("stale")), None).refused shouldBe
       ScheduleError.Conflict(first.id, 2L)
     c.read(first) shouldBe changed
-    val third = c.store.update(changed.withPaused(true), next).value
+    // no next fire time named: the stored one is kept, whatever the schedule passed says
+    val third = c.store.update(changed.withPaused(true), None).value
     third.revision shouldBe 3L
     third.paused shouldBe true
-    c.store.update(c.schedule(), next).refused shouldBe a[ScheduleError.NotFound]
+    third.nextFireAt shouldBe Some(next)
+    c.store.update(c.schedule(), Some(next)).refused shouldBe a[ScheduleError.NotFound]
   }
 
-  it should "refuse an update from a read a claim has since moved past, never rewinding the next fire time" in {
+  it should "let an edit read before a claim go through, keeping the next fire time the claim moved on to" in {
     val c    = Case()
     val read = c.created(in = Duration.Zero)
     val at   = read.nextFireAt.value
-    c.claim(read).value
-    // a caller that changes only the input, keeping the next fire time it read, must not put the schedule back on a
-    // fire time already claimed: no claim of it could succeed while its firing is held, and once the firing is
-    // reclaimed it would run a second time
-    val refused = c.store.update(read.withInput(QueuedInput.query("changed")), at).refused
-    refused shouldBe ScheduleError.Conflict(read.id, c.read(read).revision)
-    c.read(read).nextFireAt shouldBe Some(at.plusSeconds(60))
-    c.read(read).input shouldBe read.input
-    // read again, the update goes through
-    val changed = c.store.update(c.read(read).withInput(QueuedInput.query("changed")), at.plusSeconds(60)).value
+    val won  = c.claimed(read).value
+    // a claim leaves the revision and updatedAt as they were: the scheduler never makes a person's edit conflict
+    won.schedule.revision shouldBe read.revision
+    won.schedule.updatedAt shouldBe read.updatedAt
+    // an edit of the input from the read made before the claim names no next fire time: it keeps the claimed-past one,
+    // never putting the schedule back on a fire time already claimed
+    val changed = c.store.update(read.withInput(QueuedInput.query("changed")), None).value
+    changed.revision shouldBe read.revision + 1
     changed.input shouldBe QueuedInput.query("changed")
+    changed.nextFireAt shouldBe Some(at.plusSeconds(60))
+    c.read(read) shouldBe changed
+    // a second edit from the same read is another person's: it conflicts
+    c.store.update(read.withInput(QueuedInput.query("other")), None).refused shouldBe
+      ScheduleError.Conflict(read.id, changed.revision)
     c.claim(changed).value.fireAt shouldBe at.plusSeconds(60)
+  }
+
+  it should "move the next fire time to the one an update names, as an edit of the cron expression or zone does" in {
+    val c       = Case()
+    val read    = c.created(in = Duration.Zero)
+    val at      = read.nextFireAt.value
+    val resched = at.plusSeconds(3600)
+    val updated = c.store.update(read.withZone(ZoneId.of("Europe/London")), Some(resched)).value
+    updated.nextFireAt shouldBe Some(resched)
+    // the read's fire time is no longer the next: a claim of it from the read finds nothing
+    c.claim(read) shouldBe None
+    c.claim(updated).value.fireAt shouldBe resched
   }
 
   it should "delete a schedule, keeping its firings, and refuse a delete of one that is not there" in {
@@ -284,7 +308,7 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     val ours = c.read(s)
     for tenant <- Vector(other, None) do
       c.store.schedule(tenant, s.id).refused shouldBe ScheduleError.NotFound(s.id)
-      c.store.update(c.read(s).withTenantId(tenant), c.now).refused shouldBe ScheduleError.NotFound(s.id)
+      c.store.update(c.read(s).withTenantId(tenant), Some(c.now)).refused shouldBe ScheduleError.NotFound(s.id)
       c.store.delete(tenant, s.id).refused shouldBe ScheduleError.NotFound(s.id)
       c.store.schedules(tenant, None, None, wide).value.map(_.id) should not contain s.id
       c.store.firings(tenant, s.id, wide).value shouldBe empty
@@ -340,7 +364,7 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     val later  = c.created(in = 2.minutes)
     val sooner = c.created(in = 1.minute)
     val paused = c.created(in = 1.minute)
-    c.store.update(paused.withPaused(true), paused.nextFireAt.value).value
+    c.store.update(paused.withPaused(true), None).value
     c.mine(c.store.due(30.seconds, wide).value.schedules)(_.tenantId) shouldBe empty
     c.advance(2.minutes)
     val due = c.mine(c.store.due(30.seconds, wide).value.schedules)(_.tenantId)
@@ -355,14 +379,32 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     c.store.due(30.seconds, 1).value.unsettled.size shouldBe 1
   }
 
+  it should "list unsettled firings claimed at one time by tenant, schedule id and fire time" in {
+    val c      = Case()
+    val prefix = s"s-${unique()}"
+    def make(suffix: String): Schedule =
+      c.created(c.schedule(id = ScheduleId.of(s"$prefix$suffix").value), in = Duration.Zero)
+    val b = make("b")
+    val a = make("a")
+    // claimed in the order b, a, then a's next fire time: all at one instant of an injected clock
+    val fb  = c.claim(b).value
+    val fa1 = c.claim(a).value
+    val fa2 = c.claim(c.read(a)).value
+    c.advance(31.seconds)
+    val unsettled = c.mine(c.store.due(30.seconds, wide).value.unsettled)(_.tenantId)
+    if exactExpiry then unsettled shouldBe Vector(fa1, fa2, fb)
+    else unsettled.toSet shouldBe Set(fa1, fa2, fb)
+  }
+
   // ---- claim ----
 
-  it should "claim a fire time, recording the firing and moving the schedule to its next fire time and revision" in {
+  it should "claim a fire time, recording the firing and moving the schedule to its next fire time, never its revision" in {
     val c      = Case()
     val s      = c.created(in = Duration.Zero)
     val thread = c.newThread()
     val at     = s.nextFireAt.value
-    val firing = c.store.claim(s, at, at.plusSeconds(60), thread, 3).value.value
+    val won    = c.store.claim(s, at, at.plusSeconds(60), thread, 3).value.value
+    val firing = won.firing
     firing.scheduleId shouldBe s.id
     firing.tenantId shouldBe c.tenant
     firing.agentId shouldBe c.agent
@@ -373,14 +415,15 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     firing.settledAt shouldBe None
     if exactExpiry then firing.claimedAt shouldBe start
     val moved = c.read(s)
+    won.schedule shouldBe moved
     moved.nextFireAt shouldBe Some(at.plusSeconds(60))
-    moved.revision shouldBe s.revision + 1
+    moved.revision shouldBe s.revision
     moved.updatedAt shouldBe s.updatedAt
     c.firingsOf(s) shouldBe Vector(firing)
     // the schedule as it was read is no longer at that fire time
     c.store.claim(s, at, at.plusSeconds(60), c.newThread(), 0).value shouldBe None
-    // read again, its old fire time is still taken: the firing's key guards it too
-    c.store.claim(moved, at, at.plusSeconds(120), c.newThread(), 0).value shouldBe None
+    // read again, its old fire time is no longer the next one: a claim of it is refused
+    c.store.claim(moved, at, at.plusSeconds(120), c.newThread(), 0).refused shouldBe a[ValidationError]
     c.claim(moved).value.fireAt shouldBe at.plusSeconds(60)
     c.reopened()
     c.firingsOf(s).map(_.fireAt) shouldBe Vector(at.plusSeconds(60), at)
@@ -405,31 +448,50 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
       val at = s.nextFireAt.value
       raced(stores)((store, i) => store.schedules.claim(s, at, at.plusSeconds(60), threads(i), 0))
     }
-    val won = answers.map(_.value).flatten
+    val won = answers.map(_.value).flatten.map(_.firing)
     won.size shouldBe 1
     c.firingsOf(s) shouldBe won
     c.read(s).nextFireAt shouldBe Some(s.nextFireAt.value.plusSeconds(60))
   }
 
-  it should "not claim a schedule that is paused, or was edited or deleted since it was read" in {
+  it should "not claim a schedule that is paused or was deleted since it was read" in {
     val c = Case()
     // paused, read after the pause
     val p      = c.created(in = Duration.Zero)
-    val paused = c.store.update(p.withPaused(true), p.nextFireAt.value).value
+    val paused = c.store.update(p.withPaused(true), None).value
     c.claim(paused) shouldBe None
     c.claim(p) shouldBe None
-    val resumed = c.store.update(paused.withPaused(false), p.nextFireAt.value).value
+    val resumed = c.store.update(paused.withPaused(false), None).value
     c.claim(resumed) shouldBe defined
-    // edited after the read, its next fire time unchanged: the read is stale
-    val e = c.created(in = Duration.Zero)
-    c.store.update(e.withInput(QueuedInput.query("edited")), e.nextFireAt.value).value
-    c.claim(e) shouldBe None
-    c.claim(c.read(e)) shouldBe defined
     // deleted after the read
     val d = c.created(in = Duration.Zero)
     c.store.delete(c.tenant, d.id).value
     c.claim(d) shouldBe None
     c.firingsOf(d) shouldBe empty
+  }
+
+  it should "claim a schedule edited since it was read, answering it with the edit's input" in {
+    val c      = Case()
+    val e      = c.created(in = Duration.Zero)
+    val edited = c.store.update(e.withInput(QueuedInput.query("edited")), None).value
+    // the read is at an older revision but the same next fire time: the claim goes through, and the firing runs with
+    // the input as it is now, not as it was read
+    val won = c.claimed(e).value
+    won.schedule.input shouldBe QueuedInput.query("edited")
+    won.schedule.revision shouldBe edited.revision
+    won.schedule shouldBe c.read(e)
+    won.firing.fireAt shouldBe e.nextFireAt.value
+  }
+
+  it should "refuse a claim of a fire time other than the schedule's next one as read, changing nothing" in {
+    val c  = Case()
+    val s  = c.created(in = Duration.Zero)
+    val at = s.nextFireAt.value
+    for wrong <- Vector(at.plusSeconds(60), at.minusSeconds(60)) do
+      c.store.claim(s, wrong, wrong.plusSeconds(60), c.newThread(), 0).refused shouldBe a[ValidationError]
+    c.read(s) shouldBe s
+    c.firingsOf(s) shouldBe empty
+    c.claim(s).value.fireAt shouldBe at
   }
 
   // ---- settle ----
@@ -514,6 +576,24 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     listed() shouldBe empty
     c.firingsOf(s).map(f => f.fireAt -> f.deleteThreadAt) shouldBe
       Vector(unsettle.fireAt -> unsettle.deleteThreadAt, firing.fireAt -> None)
+  }
+
+  it should "never list a fresh thread for deletion when its firing was skipped or refused, but list an abandoned one" in {
+    val c     = Case()
+    val s     = c.created(c.schedule(target = ScheduleTarget.FreshThread(Some(1.hour))), in = Duration.Zero)
+    val miss  = c.claim(s).value
+    val refus = c.claim(c.read(s)).value
+    val aband = c.claim(c.read(s)).value
+    // neither a skipped nor a refused firing made a thread; an abandoned one's claimant may have submitted before dying
+    c.store.settle(miss, FiringOutcome.SkippedMissed).value.deleteThreadAt shouldBe None
+    c.store.settle(refus, FiringOutcome.Refused("no")).value.deleteThreadAt shouldBe None
+    val abandoned = c.store.settle(aband, FiringOutcome.Abandoned).value
+    abandoned.deleteThreadAt shouldBe aband.deleteThreadAt
+    c.advance(2.hours)
+    c.mine(c.store.threadsToDelete(wide).value)(_.tenantId) shouldBe Vector(abandoned)
+    c.reopened()
+    c.firingsOf(s).map(f => f.fireAt -> f.deleteThreadAt) shouldBe
+      Vector(aband.fireAt -> aband.deleteThreadAt, refus.fireAt -> None, miss.fireAt -> None)
   }
 
   it should "reclaim settled firings past their lifetime, never an unsettled one or one with a thread to delete" in {
