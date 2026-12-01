@@ -14,7 +14,7 @@ document follows.
    only durable events through `RunSubmitter.follow` (`AgentRoutes.scala:48-68`, `:138-149`). An AG-UI request runs
    the agent in the receiving process (`Agent.stream` / `Agent.streamResume`). A queued run can be followed at
    durable fidelity only: lifecycle, a messages snapshot at its end, no text deltas. A cross-instance relay of live
-   events is its own issue (#ISSUE_RELAY).
+   events is its own issue (#3458).
 2. **The 1.0 interrupt outcome only**: `RUN_FINISHED` with `outcome: {type: "interrupt", interrupts: [...]}`,
    answered by `RunAgentInput.resume`. The legacy `CUSTOM` `on_interrupt` event that `ag-ui-langgraph` still sends
    by default (`agent.py`, `enable_legacy_on_interrupt_event=True`, `emit_interrupt_outcome=False`) can be a mapper
@@ -24,7 +24,7 @@ document follows.
    (`ToolLoop.scala:717-729`): an imported assistant or tool message is trusted as the client wrote it. When seeding,
    system and developer messages are refused (decision 7).
 4. **Frontend tools are ignored and counted** (`llm4s.agui.ignored{field="tools"}`). Mapping them onto a tool whose
-   call suspends and whose answer is the client's result is its own issue (#ISSUE_TOOLS).
+   call suspends and whose answer is the client's result is its own issue (#3457).
 5. **Incomplete runs**: `AguiOptions.onIncomplete`, `Refuse` by default or `Abandon`; the example route uses
    `Abandon`. A reload during a suspension gets the pending interrupt outcome again (decision 7).
 6. **An RFC is required before U0 merges.** `docs/rfcs/README.md` requires one for any change to a Frozen module's
@@ -323,7 +323,7 @@ boundary"), so the state snapshot is sent here even with no state view: the view
 | `Suspension` field | `reason` | `toolCallId` | `message` | `responseSchema` | `metadata` |
 |---|---|---|---|---|---|
 | `approvals` | `tool_call` | the call's | the request's `reason` | `{approved: boolean, editedArgs?: object, reason?: string}`, `approved` required | `"ag-ui:tool-execution": "server"`; `llm4s`: tool name |
-| `questions` | `input_required` | the call's | none | none: `ToolQuestion` holds only codecs (`graph/tool/AgentTool.scala:227`), so there is no schema to send; the interrupts page says it should be set, and #ISSUE_SCHEMA gives `ToolQuestion` an optional schema | `llm4s`: `question` (the tool's JSON) |
+| `questions` | `input_required` | the call's | none | none: `ToolQuestion` holds only codecs (`graph/tool/AgentTool.scala:227`), so there is no schema to send; the interrupts page says it should be set, and #3456 gives `ToolQuestion` an optional schema | `llm4s`: `question` (the tool's JSON) |
 | `middlewareQuestions` | `llm4s:middleware_question` | the call's, for one raised around a tool call | none | none | `llm4s`: the middleware id, `question` |
 | `breakpoints` | `llm4s:breakpoint` | the call's, for a before-call breakpoint | none | none | `llm4s`: node, phase |
 | `delegated` approval | `llm4s:delegated_approval` | none | the child request's `reason` | as for `approvals` | `llm4s`: the child call's id, tool name and arguments, the child's thread and agent, the root `task` call id (`PendingTurn.taskCalls`); no `ag-ui:tool-execution` marker |
