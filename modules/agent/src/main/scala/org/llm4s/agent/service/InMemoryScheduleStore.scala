@@ -140,9 +140,11 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
       withLock(lock) {
         val claimable = schedules
           .get(keyOf(schedule))
-          // the caller chose `threadId` under the target it read: under another, the claim is the caller's to redo
+          // the caller chose `threadId` under the target it read, and computed `nextFireAt` from the cron expression
+          // and zone it read: under others, the claim is the caller's to redo from a fresh read
           .filter(current =>
-            !current.paused && current.nextFireAt.contains(fireAt) && current.target == schedule.target
+            !current.paused && current.nextFireAt.contains(fireAt) && current.target == schedule.target &&
+              current.cron == schedule.cron && current.zone == schedule.zone
           )
           .filterNot(current => firings.contains((current.tenantId, current.id, fireAt)))
         Right(claimable.map { current =>

@@ -140,7 +140,10 @@ with `create` at startup, treating `Exists` as success. *A store-issued numeric 
   fate.
 - `ScheduleStore.claim` is one transaction: if the schedule exists, is not paused, and its `nextFireAt` and `target`
   are still the values the caller read (the firing's thread was chosen under that target: claimed under another, a
-  thread-bound schedule's long-lived thread could be given a fresh thread's deletion deadline), insert the firing row (claimed at the store's now, with the thread it will run on) and set
+  thread-bound schedule's long-lived thread could be given a fresh thread's deletion deadline), and its `cron` and
+  `zone` are still the ones the caller read (the caller computed the next `nextFireAt` from them: an hourly schedule
+  edited to every minute just before 12:00, claimed from the old read, would move on to 13:00 and skip 12:01 to
+  12:59), insert the firing row (claimed at the store's now, with the thread it will run on) and set
   `nextFireAt` to the next fire time. Otherwise it answers `None`: another instance has it. This is the
   exactly-once: a compare-and-set on one row, with the firing's primary key as a second guard. A claim of a fire
   time other than the `nextFireAt` the caller read is refused (`ValidationError`). The claim answers the schedule as

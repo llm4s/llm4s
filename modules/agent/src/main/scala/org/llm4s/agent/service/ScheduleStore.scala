@@ -50,7 +50,7 @@ final case class ClaimedFiring(schedule: Schedule, firing: Firing)
  *    [[ScheduleError.NotFound]]; [[due]], [[claim]], [[settle]], [[threadsToDelete]], [[threadDeleted]] and
  *    [[reclaim]] are the operator's, store-wide;
  *  - '''claim''' a fire time in one step ([[claim]]): only while the schedule exists, is not paused and its next
- *    fire time and its target are still the ones the caller read, insert the firing, keyed `(tenantId, scheduleId, fireAt)`,
+ *    fire time, its target, its cron expression and its zone are still the ones the caller read, insert the firing, keyed `(tenantId, scheduleId, fireAt)`,
  *    move the schedule's next fire time on, and answer the schedule as it then stands; never moving its revision; so
  *    of any number of concurrent claims of one fire time, from any number of processes, exactly one succeeds;
  *  - '''copy inputs''': a schedule's input is held as written and answered as a copy, so changing an input a caller
@@ -123,11 +123,13 @@ trait ScheduleStore:
   /**
    * Claims `schedule`'s fire time `fireAt` for one firing on `threadId` that passed over `missed` later fire times,
    * and moves the schedule's next fire time to `nextFireAt`, in one step: only while the stored schedule exists, is
-   * not paused, its next fire time is still `fireAt` and its target still `schedule.target` (the one `threadId` was
-   * chosen under), and no firing of `fireAt` exists. Answers the firing,
+   * not paused, its next fire time is still `fireAt`, its target still `schedule.target` (the one `threadId` was
+   * chosen under), and its cron expression and zone still `schedule.cron` and `schedule.zone` (the cadence
+   * `nextFireAt` was computed from), and no firing of `fireAt` exists. Answers the firing,
    * claimed now by the store's clock, with the schedule as the claim left it (its current input, which the firing
    * runs with), or `None` when another claim came first, or the schedule was paused, deleted, given another next
-   * fire time or another target since it was read: read it again and claim from that. An edit that kept the next fire time does not stop the claim. A claim leaves the
+   * fire time, another target or another cron expression or zone since it was read: read it again and claim from
+   * that. An edit of only the input or the other fields does not stop the claim. A claim leaves the
    * schedule's revision and `updatedAt` as they were. A `ValidationError` when `fireAt` is not
    * `schedule.nextFireAt`: only the next fire time the caller read can be claimed.
    */

@@ -536,6 +536,24 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     firing.deleteThreadAt shouldBe Some(firing.claimedAt.plusSeconds(3600))
   }
 
+  it should "not claim from a read whose cron expression or zone was edited since, the next fire time kept" in {
+    val c    = Case()
+    val read = c.created(c.schedule(), in = Duration.Zero)
+    val at   = read.nextFireAt.value
+    // an edit of the cadence that computes the same imminent fire time: a claim from the read would move the schedule
+    // on by the old cadence
+    val hourly = CronExpression.parse("0 * * * *").value
+    val cron   = c.store.update(read.withCron(hourly), None).value
+    c.claim(read) shouldBe None
+    c.firingsOf(read) shouldBe empty
+    c.read(read).nextFireAt shouldBe Some(at)
+    val zoned = c.store.update(cron.withZone(ZoneId.of("Asia/Kolkata")), None).value
+    c.claim(cron) shouldBe None
+    val won = c.claimed(zoned).value
+    won.firing.fireAt shouldBe at
+    won.schedule.cron shouldBe hourly
+  }
+
   it should "refuse a claim of a fire time other than the schedule's next one as read, changing nothing" in {
     val c  = Case()
     val s  = c.created(in = Duration.Zero)
