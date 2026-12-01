@@ -161,6 +161,18 @@ unknown transport, a `stdio` server without a `command`, an HTTP server without 
 of another transport, such as a `url` on a `stdio` server. The servers come back in name order, which is the order a
 registry looks a tool name up in; give two servers that share tool names a `toolPrefix` rather than rely on it.
 
+One invalid section fails the whole load: `MCPServersConfigLoader.load(config)` and `MCPToolRegistry.fromConfig`
+return a `Left(ConfigurationError)` that names each invalid section (`llm4s.mcp.servers.search.url is missing: ...`),
+and no registry is built and no server contacted. Fix the section, set it to `null`, or load the others one at a time
+with `load(config, name)`, which checks only the section it names.
+
+The given `Config` is read as `Llm4sConfig.from` reads it, through `ConfigFactory.load(config)`: JVM system properties
+override it (`-Dllm4s.mcp.servers.search.timeout=60s`), every `reference.conf` sits beneath it, and `${?VAR}`
+substitutions are resolved, so a config just parsed with `ConfigFactory.parseString` works as well as a loaded one.
+
+On Windows, write `apiKeyFile` and `workingDirectory` paths with forward slashes (`"C:/secrets/search-mcp-key"`):
+HOCON reads a backslash in a quoted string as an escape.
+
 ## Giving an agent the server's tools
 
 `MCPToolRegistry` is a `ToolRegistry`: it holds your local tools and the tools of each configured server, and an agent

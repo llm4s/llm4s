@@ -44,7 +44,8 @@ sealed trait MCPTransport {
  * @param inheritEnvironment `true` passes the JVM's whole environment, plus `env`, as before 1.1. Only for a server
  *                           you trust with every secret the application holds
  *
- * `toString` shows the names in `env`, never their values, which are often a token the server needs.
+ * `toString` shows the program and how many arguments it takes, never the arguments, which may carry a token, and the
+ * names in `env`, never their values, which are often a token the server needs.
  */
 case class StdioTransport(
   command: Seq[String],
@@ -54,9 +55,12 @@ case class StdioTransport(
   inheritEnvironment: Boolean = false
 ) extends MCPTransport {
 
-  override def toString: String =
-    s"StdioTransport(${command.mkString("[", ", ", "]")}, $name, env = ${env.keys.toSeq.sorted.mkString("[", ", ", "]")}, " +
+  override def toString: String = {
+    val program  = command.headOption.getOrElse("")
+    val envNames = env.keys.toSeq.sorted.mkString("[", ", ", "]")
+    s"StdioTransport($program with ${(command.size - 1).max(0)} argument(s), $name, env = $envNames, " +
       s"workingDirectory = ${workingDirectory.fold("default")(_.toString)}, inheritEnvironment = $inheritEnvironment)"
+  }
 }
 
 /**

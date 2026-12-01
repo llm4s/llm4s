@@ -482,6 +482,15 @@ class MCPServersConfigLoaderSpec extends AnyWordSpec with Matchers with EitherVa
       }
       loaded.find(_.name == "local").get.transport.toString should include("TOKEN")
     }
+
+    "never appear in the toString of a stdio command's arguments" in {
+      val transport = one(
+        "local",
+        """llm4s.mcp.servers.local { transport = "stdio", command = ["server", "--token", "arg-secret-1"] }"""
+      ).transport
+      (transport.toString should not).include("arg-secret-1")
+      transport.toString should include("server with 2 argument(s)")
+    }
   }
 
   // ---- the whole block
@@ -554,6 +563,28 @@ class MCPServersConfigLoaderSpec extends AnyWordSpec with Matchers with EitherVa
     "fail when llm4s.mcp.servers is not an object" in {
       val error = MCPServersConfigLoader.load(config("""llm4s.mcp.servers = ["a"]""")).left.value
       error.message should include("llm4s.mcp.servers")
+    }
+
+    "resolve an optional substitution in a config just parsed, as Llm4sConfig.from does" in {
+      val parsed = ConfigFactory.parseString(
+        """llm4s.mcp.servers.x { transport = "stdio", command = ["s"], env { T = ${?LLM4S_MCP_SPEC_UNSET_VARIABLE} } }"""
+      )
+      MCPServersConfigLoader.load(parsed, "x").value shouldBe MCPServerConfig.stdio("x", Seq("s"))
+      MCPServersConfigLoader.load(parsed).value shouldBe Seq(MCPServerConfig.stdio("x", Seq("s")))
+    }
+
+    "apply a system property over the given config, as Llm4sConfig.from does" in {
+      val property = "llm4s.mcp.servers.overridden.toolPrefix"
+      val parsed = ConfigFactory.parseString(
+        """llm4s.mcp.servers.overridden { transport = "stdio", command = ["s"], toolPrefix = "file" }"""
+      )
+      // invalidateCaches reloads the system properties Typesafe Config caches, so it follows each change
+      System.setProperty(property, "property")
+      ConfigFactory.invalidateCaches()
+      val loaded = scala.util.Try(MCPServersConfigLoader.load(parsed, "overridden"))
+      System.clearProperty(property)
+      ConfigFactory.invalidateCaches()
+      loaded.get.value.toolPrefix shouldBe Some("property")
     }
 
     "fail rather than throw on a config with an unresolved substitution" in {

@@ -2,15 +2,7 @@ package org.llm4s.config
 
 import cats.data.{ EitherNec, NonEmptyChain }
 import cats.syntax.all._
-import com.typesafe.config.{
-  Config,
-  ConfigException,
-  ConfigList,
-  ConfigObject,
-  ConfigUtil,
-  ConfigValue,
-  ConfigValueType
-}
+import com.typesafe.config.{ Config, ConfigList, ConfigObject, ConfigUtil, ConfigValue, ConfigValueType }
 import org.llm4s.error.ConfigurationError
 import org.llm4s.llmconnect.auth.ApiKeyProvider
 import org.llm4s.mcp.{
@@ -59,8 +51,10 @@ import scala.util.Try
  * again whenever the file changes. No value of `apiKey`, `headers` or `env` is put in an error, and a loaded config's
  * `toString` shows none of them. `llm4s-mcp`'s `reference.conf` declares the block empty.
  *
- * The `Config` is read as given: pass the application's own, as Typesafe Config loads it or a framework hands it over,
- * which already has system properties over `application.conf` over every `reference.conf`.
+ * The `Config` is loaded as `Llm4sConfig.from` loads it, as Typesafe Config's `load(config)` does: system properties
+ * override it, every `reference.conf` sits under it, and its `${?VAR}` substitutions are resolved against the process
+ * environment. Pass the application's own, as Typesafe Config loads it or a framework hands it over, or one just
+ * parsed; one that cannot be resolved fails with a `ConfigurationError`.
  */
 object MCPServersConfigLoader {
 
@@ -95,7 +89,7 @@ object MCPServersConfigLoader {
    *         section and its fields
    */
   def load(config: Config): Result[Seq[MCPServerConfig]] =
-    sections(config).flatMap { found =>
+    resolvedSections(config).flatMap { found =>
       val loaded  = found.map { case (name, value) => section(name, value) }
       val invalid = loaded.collect { case Left(e) => e }
       if (invalid.isEmpty) Right(loaded.collect { case Right(server) => server })
@@ -118,7 +112,7 @@ object MCPServersConfigLoader {
    *         no such section
    */
   def load(config: Config, name: String): Result[MCPServerConfig] =
-    sections(config).flatMap { found =>
+    resolvedSections(config).flatMap { found =>
       found.find(_._1 == name) match {
         case Some((_, value)) => section(name, value)
         case None =>
@@ -132,6 +126,10 @@ object MCPServersConfigLoader {
           Left(ConfigurationError(s"No MCP server ${sectionPath(name)}: $listed", Seq(sectionPath(name))))
       }
     }
+
+  /** The sections of `config` loaded as `Llm4sConfig.from` loads it: `-D` properties over it, `${?VAR}` resolved. */
+  private def resolvedSections(config: Config): Result[Vector[(String, ConfigValue)]] =
+    Llm4sConfig.loaded(config).flatMap(sections)
 
   /** The sections of `llm4s.mcp.servers` by name, sorted, without those set to `null`. */
   private def sections(config: Config): Result[Vector[(String, ConfigValue)]] =
@@ -422,18 +420,9 @@ object MCPServersConfigLoader {
 
   private def typeName(t: ConfigValueType): String = t.name.toLowerCase(Locale.ROOT)
 
-  /**
-   * The error for a section that throws as it is read. A substitution left unresolved is named, with the fix; any
-   * other exception by its class only, since its message may quote a value.
-   */
-  private def unreadable(at: String, e: Throwable): ConfigurationError = e match {
-    case _: ConfigException.NotResolved =>
-      ConfigurationError(
-        s"$at holds a substitution that is not resolved: pass a resolved config (the application's loaded config is)",
-        Seq(at)
-      )
-    case other => ConfigurationError(s"$at could not be read (${other.getClass.getName})", Seq(at))
-  }
+  /** The error for a section that throws as it is read: its exception's class only, as a message may quote a value. */
+  private def unreadable(at: String, e: Throwable): ConfigurationError =
+    ConfigurationError(s"$at could not be read (${e.getClass.getName})", Seq(at))
 
   /** The edit distance between `a` and `b`. */
   private def distance(a: String, b: String): Int = {
