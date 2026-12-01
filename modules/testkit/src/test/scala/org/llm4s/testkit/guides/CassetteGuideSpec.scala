@@ -4,6 +4,7 @@ package org.llm4s.testkit.guides
 import org.llm4s.testkit.{ CassetteHttpClient, CassetteMismatchError, CassetteMode }
 import org.llm4s.http.Llm4sHttpClient
 import org.llm4s.llmconnect.{ LLMConnect, LlmClientOptions }
+import scala.util.Using
 
 import org.llm4s.http.{ HttpRequest, StreamingHttpResponse }
 import org.llm4s.llmconnect.config.OpenAICompatibleConfig
@@ -28,7 +29,7 @@ import java.nio.file.{ Files, Path }
  * lines of this file (or of the other specs it lists), so change the page and this spec together.
  *
  * The cassette is recorded first from a canned reply, so the page's `RecordIfMissing` finds it and replays: its live
- * client, `Llm4sHttpClient.create()`, is never built, and nothing here reaches a network.
+ * client, `Llm4sHttpClient.create()`, is never sent through, and nothing here reaches a network.
  */
 class CassetteGuideSpec extends AnyFlatSpec with Matchers with EitherValues {
 
@@ -71,15 +72,17 @@ class CassetteGuideSpec extends AnyFlatSpec with Matchers with EitherValues {
   "The cassette example of the guide" should "replay the recorded answer, then catch a changed request" in {
     Files.exists(cassettePath) shouldBe true
 
-    val client = for {
-      cassette <- CassetteHttpClient(cassettePath, CassetteMode.RecordIfMissing, Llm4sHttpClient.create())
-      client   <- LLMConnect.getClient(providerConfig, LlmClientOptions.default.withHttpClient(cassette))
-    } yield client
+    Using.resource(Llm4sHttpClient.create()) { live =>
+      val client = for {
+        cassette <- CassetteHttpClient(cassettePath, CassetteMode.RecordIfMissing, live)
+        client   <- LLMConnect.getClient(providerConfig, LlmClientOptions.default.withHttpClient(cassette))
+      } yield client
 
-    client.flatMap(_.complete(conversation)).map(_.content) shouldBe Right("Paris")
+      client.flatMap(_.complete(conversation)).map(_.content) shouldBe Right("Paris")
 
-    val changed = client.flatMap(_.complete(conversation, CompletionOptions().withTemperature(0.2)))
-    changed.swap.toOption.collect { case e: CassetteMismatchError => e.reason } shouldBe
-      Some("the body differs from the recorded one at $.temperature: recorded (absent), sent 0.2")
+      val changed = client.flatMap(_.complete(conversation, CompletionOptions().withTemperature(0.2)))
+      changed.swap.toOption.collect { case e: CassetteMismatchError => e.reason } shouldBe
+        Some("the body differs from the recorded one at $.temperature: recorded (absent), sent 0.2")
+    }
   }
 }

@@ -788,6 +788,148 @@ class CassetteHttpClientSpec extends AnyFlatSpec with Matchers with EitherValues
     interactions(path) should have size 1
   }
 
+  // ---------------------------------------------------------------------------------------------------------------
+  // One cassette, several clients
+  // ---------------------------------------------------------------------------------------------------------------
+
+  "Two clients recording to one cassette" should "keep both clients' exchanges, however the path is spelled" in {
+    val path   = tempCassette()
+    val target = recorder(path, answering("""{"from":"target"}"""))
+    val judge  = recorder(path.getParent.resolve("../cassettes/./test.json"), answering("""{"from":"judge"}"""))
+
+    target.post(Url, body = """{"role":"target"}""").value
+    judge.post(Url, body = """{"role":"judge"}""").value
+    target.post(Url, body = """{"role":"target","turn":2}""").value
+
+    interactions(path) should have size 3
+    val targetReplay = replayer(path)
+    val judgeReplay  = replayer(path)
+    targetReplay.post(Url, body = """{"role":"target"}""").value.body shouldBe """{"from":"target"}"""
+    judgeReplay.post(Url, body = """{"role":"judge"}""").value.body shouldBe """{"from":"judge"}"""
+    targetReplay.post(Url, body = """{"role":"target","turn":2}""").value.body shouldBe """{"from":"target"}"""
+  }
+
+  it should "share the file when both record under RecordIfMissing, and append under RecordNew" in {
+    val path   = tempCassette()
+    val target = CassetteHttpClient(path, CassetteMode.RecordIfMissing, answering("""{"from":"target"}""")).value
+    val judge  = CassetteHttpClient(path, CassetteMode.RecordIfMissing, answering("""{"from":"judge"}""")).value
+    target.post(Url, body = """{"role":"target"}""").value
+    judge.post(Url, body = """{"role":"judge"}""").value
+    interactions(path) should have size 2
+
+    val more = CassetteHttpClient(path, CassetteMode.RecordNew, answering("""{"from":"more"}""")).value
+    val also = CassetteHttpClient(path, CassetteMode.RecordNew, answering("""{"from":"also"}""")).value
+    more.post(Url, body = """{"role":"more"}""").value
+    also.post(Url, body = """{"role":"also"}""").value
+    interactions(path) should have size 4
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // RecordNew
+  // ---------------------------------------------------------------------------------------------------------------
+
+  "CassetteHttpClient in RecordNew mode" should "replay what the cassette holds and record, appended, what it lacks" in {
+    val path = tempCassette()
+    recorder(path, answering("""{"r":"old"}""")).post(Url, body = """{"step":1}""").value
+
+    val live     = answering("""{"r":"new"}""")
+    val cassette = CassetteHttpClient(path, CassetteMode.RecordNew, live).value
+    cassette.mode shouldBe CassetteMode.RecordNew
+    cassette.post(Url, body = """{"step":1}""").value.body shouldBe """{"r":"old"}"""
+    live.requests shouldBe empty
+    cassette.post(Url, body = """{"step":2}""").value.body shouldBe """{"r":"new"}"""
+    live.requests should have size 1
+    cassette.unplayed shouldBe empty
+
+    interactions(path) should have size 2
+    val replay = replayer(path)
+    replay.post(Url, body = """{"step":1}""").value.body shouldBe """{"r":"old"}"""
+    replay.post(Url, body = """{"step":2}""").value.body shouldBe """{"r":"new"}"""
+  }
+
+  it should "complete a cassette a failed live call left partial, without writing a 5xx or 429 answer" in {
+    val path = tempCassette()
+    val flaky = Iterator[Result[StreamingHttpResponse]](
+      textReply("""{"r":1}"""),
+      Left(ValidationError("live", "timed out"))
+    )
+    val first = CassetteHttpClient(path, CassetteMode.RecordIfMissing, new StubLive(_ => flaky.next())).value
+    first.post(Url, body = """{"step":1}""").value
+    first.post(Url, body = """{"step":2}""").isLeft shouldBe true
+    interactions(path) should have size 1
+    mismatch(replayer(path).post(Url, body = """{"step":2}""")) // the partial cassette fails on replay
+
+    val busy = CassetteHttpClient(path, CassetteMode.RecordNew, new StubLive(_ => textReply("busy", status = 503)))
+    busy.value.post(Url, body = """{"step":2}""").value.statusCode shouldBe 503
+    interactions(path) should have size 1
+
+    var built  = false
+    val second = CassetteHttpClient(path, CassetteMode.RecordNew, { built = true; answering("""{"r":2}""") }).value
+    second.post(Url, body = """{"step":1}""").value.body shouldBe """{"r":1}"""
+    built shouldBe false
+    second.post(Url, body = """{"step":2}""").value.body shouldBe """{"r":2}"""
+    built shouldBe true
+
+    val replay = replayer(path)
+    replay.post(Url, body = """{"step":1}""").value.body shouldBe """{"r":1}"""
+    replay.post(Url, body = """{"step":2}""").value.body shouldBe """{"r":2}"""
+  }
+
+  it should "start empty when the cassette is absent" in {
+    val path = tempCassette()
+    CassetteHttpClient(path, CassetteMode.RecordNew, answering("{}")).value.post(Url, body = "{}").value
+    interactions(path) should have size 1
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Matching headers
+  // ---------------------------------------------------------------------------------------------------------------
+
+  private def Beta = Map("anthropic-beta" -> "tools-2024", "Authorization" -> "Bearer sk-real-key-0001")
+
+  "A cassette matching on headers" should "write a named header's value and match a request that sends the same" in {
+    val path = tempCassette()
+    val c    = CassetteHttpClient(path, CassetteMode.Record, answering("{}"), Seq("Anthropic-Beta", "x-variant")).value
+    c.post(Url, Beta + ("X-Variant" -> "b"), "{}").value
+
+    val headers = interactions(path).head("request")("headers").obj
+    headers("anthropic-beta").str shouldBe "tools-2024"
+    headers("X-Variant").str shouldBe "b"
+    headers("Authorization").str shouldBe "[REDACTED]"
+
+    val replay = CassetteHttpClient.replay(path, Seq("anthropic-beta", "x-variant")).value
+    replay.post(Url, Map("Anthropic-Beta" -> "tools-2024", "x-variant" -> "b"), "{}").value.body shouldBe "{}"
+  }
+
+  it should "fail naming the header when a named header differs or is missing" in {
+    val path = tempCassette()
+    CassetteHttpClient(path, CassetteMode.Record, answering("{}"), Seq("anthropic-beta")).value.post(Url, Beta, "{}")
+
+    val replay = CassetteHttpClient.replay(path, Seq("anthropic-beta")).value
+    mismatch(replay.post(Url, Map("anthropic-beta" -> "tools-2025"), "{}")).reason shouldBe
+      """the header anthropic-beta differs from the recorded one: recorded "tools-2024", sent "tools-2025""""
+    mismatch(replay.post(Url, Map.empty, "{}")).reason shouldBe
+      """the header anthropic-beta differs from the recorded one: recorded "tools-2024", sent (absent)"""
+    replay.post(Url, Map("anthropic-beta" -> "tools-2024"), "{}").value.body shouldBe "{}"
+  }
+
+  it should "ignore headers it is not asked to match" in {
+    val path = tempCassette()
+    CassetteHttpClient(path, CassetteMode.Record, answering("{}"), Seq("anthropic-beta")).value.post(Url, Beta, "{}")
+    replayer(path).post(Url, Map("anthropic-beta" -> "tools-2025"), "{}").value.body shouldBe "{}"
+  }
+
+  it should "refuse to compare a credential header" in {
+    val path = tempCassette()
+    Seq("Authorization", "x-api-key", "Helicone-Auth", "x-goog-api-key", "Cookie", "cf-aig-authorization").foreach {
+      name =>
+        val error = CassetteHttpClient(path, CassetteMode.Record, answering("{}"), Seq(name)).left.value
+        error shouldBe a[ValidationError]
+        error.message should include(name)
+        CassetteHttpClient.replay(path, Seq(name)).left.value shouldBe a[ValidationError]
+    }
+  }
+
   "CassetteMismatchError" should "carry its fields into its context" in {
     val error = CassetteMismatchError("c.json", "GET u", "why")
     error.context shouldBe Map("cassette" -> "c.json", "request" -> "GET u")

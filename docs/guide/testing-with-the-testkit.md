@@ -497,33 +497,42 @@ A scripted client sits above the provider, so it never sees the request the prov
 import org.llm4s.testkit.{ CassetteHttpClient, CassetteMismatchError, CassetteMode }
 import org.llm4s.http.Llm4sHttpClient
 import org.llm4s.llmconnect.{ LLMConnect, LlmClientOptions }
+import scala.util.Using
 ```
 
-Pass it to the provider client as its HTTP client. With `RecordIfMissing`, the first run (with a real key in `providerConfig`) records the cassette; commit it, and every later run replays it. The live client, `Llm4sHttpClient.create()` here, is built only when a run records.
+Pass it to the provider client as its HTTP client. With `RecordIfMissing`, the first run (with a real key in `providerConfig`) records the cassette; commit it, and every later run replays it. The live client is yours: create it, and close it when the test is done, since neither the cassette nor the provider client closes a client it was given. A run that replays never sends through it.
 
 ```scala
-val client = for {
-  cassette <- CassetteHttpClient(cassettePath, CassetteMode.RecordIfMissing, Llm4sHttpClient.create())
-  client   <- LLMConnect.getClient(providerConfig, LlmClientOptions.default.withHttpClient(cassette))
-} yield client
+Using.resource(Llm4sHttpClient.create()) { live =>
+  val client = for {
+    cassette <- CassetteHttpClient(cassettePath, CassetteMode.RecordIfMissing, live)
+    client   <- LLMConnect.getClient(providerConfig, LlmClientOptions.default.withHttpClient(cassette))
+  } yield client
 
-client.flatMap(_.complete(conversation)).map(_.content) shouldBe Right("Paris")
+  client.flatMap(_.complete(conversation)).map(_.content) shouldBe Right("Paris")
 ```
 
 When your code changes what it sends, replay fails with a `CassetteMismatchError` instead of calling the provider:
 
 ```scala
-val changed = client.flatMap(_.complete(conversation, CompletionOptions().withTemperature(0.2)))
-changed.swap.toOption.collect { case e: CassetteMismatchError => e.reason } shouldBe
-  Some("the body differs from the recorded one at $.temperature: recorded (absent), sent 0.2")
+  val changed = client.flatMap(_.complete(conversation, CompletionOptions().withTemperature(0.2)))
+  changed.swap.toOption.collect { case e: CassetteMismatchError => e.reason } shouldBe
+    Some("the body differs from the recorded one at $.temperature: recorded (absent), sent 0.2")
+}
 ```
 
-- **Modes.** `Replay` only reads the cassette and fails if it is missing. `Record` starts it over and sends every request through the live client. `RecordIfMissing` records when the file is absent and replays when it is there. `CassetteHttpClient.replay(path)` replays with no live client at all.
-- **Matching.** A request matches a recording with the same method, URL and body; a JSON body is compared as JSON, so key order does not matter, and its prompts are compared exactly, after that masking. Headers are not compared, so a dummy key replays a recording made with a real one. Each recording plays once; a request made twice gets its two recordings in the order they were recorded. `unplayed` lists the ones no request asked for.
+- **Modes.** `Replay` only reads the cassette and fails if it is missing. `Record` starts it over and sends every request through the live client. `RecordIfMissing` records when the file is absent and replays when it is there, so a run with the cassette checked in never reaches the network. `RecordNew` replays what the cassette holds and records, appended, every request it lacks: use it to complete a cassette a failed or timed-out live call left partial, or to add a step, not in CI. It does not write a `429` or `5xx` answer, so the next run asks again. `CassetteHttpClient.replay(path)` replays with no live client at all.
+- **Matching.** A request matches a recording with the same method, URL and body; a JSON body is compared as JSON, so key order does not matter, and its prompts are compared exactly, after that masking. Headers are not compared by default, so a dummy key replays a recording made with a real one. Name the ones that matter in `matchHeaders` (`CassetteHttpClient(path, mode, live, matchHeaders = Seq("anthropic-beta"))`, or `CassetteHttpClient.replay(path, Seq("anthropic-beta"))`): their values are written to the cassette, and a replayed request whose value differs fails with a `CassetteMismatchError` naming the header. A credential header (`Authorization`, `x-api-key`, anything named like a key, token, secret or cookie) is never compared and stays masked; naming one is an error. Each recording plays once per client; a request made twice gets its two recordings in the order they were recorded. `unplayed` lists the ones no request asked for.
+- **Several clients, one cassette.** Clients that record to the same file in one JVM (a target model and a judge model, say) share its interactions and its write lock, so the cassette keeps every client's exchanges and a later replay serves them all. Open them all before either sends: opening one in `Record` starts the shared cassette over.
 - **Secrets.** Written as `[REDACTED]`: every key llm4s holds as a `Secret`, wherever it appears; the value of every request header except a few harmless ones (`Accept`, `Content-Type`, `User-Agent`, `anthropic-version`, ...), so a gateway token in a custom header is masked too; credential response headers (`Set-Cookie`, ...), credential query parameters (`key`, `api_key`, ...) and the URL's `user:password@`; in a JSON body, request or response, the value under any credential-named key (`access_token`, `client_secret`, `password`, ...), tool-call arguments and tool schemas included, and any repeat of that value elsewhere in the same body, the model's text included. So a token a token exchange returns is masked before llm4s knows it. A request body that is form-encoded gets llm4s's log redaction; a response that is not JSON (an SSE stream, plain text) only has registered secrets removed, so a streamed reply's tool-call arguments are not masked by key. A string that itself holds JSON (a tool call's arguments sent as a string, a JSON-mode answer, a prompt that is a JSON object) is masked like any other JSON, seven levels down at most; a repeat of a value masked inside such a string is masked only within that string. A redirect's `Location` or `Content-Location` URL has its credential query parameters and `user:password@` masked. Prompts and answers are otherwise written as they are, so a key pasted into a prompt would be too: read a new cassette before you commit it.
 - **Streaming.** A streamed reply is recorded as the provider sent it and replayed to the provider's own parser, so `streamComplete` gets the same chunks. A recording run reads each reply whole before passing it on.
 - **Reach.** It works with every provider that sends through `Llm4sHttpClient`: `openai-compatible` and its dialects (DeepSeek, Mistral, Cohere, OpenRouter, xAI, Z.ai), Gemini, Vertex AI, Ollama, Perplexity and watsonx. The `openai`, `anthropic` and `bedrock` chat clients send through their vendors' SDKs and ignore it.
 - **Limits.** A body over 8 MiB, a cassette over 64 MiB and a multipart body are refused with an error that says so. A failure of the live client is returned as it is and not recorded.
+- **Known limitations.**
+  - Replay returns what was written, masked: a value under a credential-named key, such as a tool-call argument named `token` holding a pagination token, replays as `[REDACTED]`, so a flow that sends that value back cannot replay.
+  - A response that is not JSON, such as a form-encoded OAuth token response, and JSON nested deeper than llm4s's structural redaction reads, only have registered secrets removed.
+  - What is masked, and so what matches, depends on which secrets the JVM has registered as `Secret`s: a request recorded in a JVM that held a secret may not match the same request replayed in one that did not.
+  - Embedding clients that take a supplied HTTP client (`voyage`, `jina`, `cohere`, `openai` embeddings) record and replay too; the `openai`, `anthropic` and `bedrock` chat clients ignore `options.httpClient`.
 
 ## Good to know
 
