@@ -73,16 +73,15 @@ class CassetteGuideSpec extends AnyFlatSpec with Matchers with EitherValues {
     Files.exists(cassettePath) shouldBe true
 
     Using.resource(Llm4sHttpClient.create()) { live =>
-      val client = for {
-        cassette <- CassetteHttpClient(cassettePath, CassetteMode.RecordIfMissing, live)
-        client   <- LLMConnect.getClient(providerConfig, LlmClientOptions.default.withHttpClient(cassette))
-      } yield client
+      Using.resource(CassetteHttpClient(cassettePath, CassetteMode.RecordIfMissing, live).value) { cassette =>
+        val client = LLMConnect.getClient(providerConfig, LlmClientOptions.default.withHttpClient(cassette))
 
-      client.flatMap(_.complete(conversation)).map(_.content) shouldBe Right("Paris")
+        client.flatMap(_.complete(conversation)).map(_.content) shouldBe Right("Paris")
 
-      val changed = client.flatMap(_.complete(conversation, CompletionOptions().withTemperature(0.2)))
-      changed.swap.toOption.collect { case e: CassetteMismatchError => e.reason } shouldBe
-        Some("the body differs from the recorded one at $.temperature: recorded (absent), sent 0.2")
+        val changed = client.flatMap(_.complete(conversation, CompletionOptions().withTemperature(0.2)))
+        changed.swap.toOption.collect { case e: CassetteMismatchError => e.reason } shouldBe
+          Some("the body differs from the recorded one at $.temperature: recorded (absent), sent 0.2")
+      }
     }
   }
 }

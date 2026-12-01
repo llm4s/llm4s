@@ -23,9 +23,11 @@ import scala.util.{ Try, Using }
  *  - `RecordIfMissing` is `Record` when the cassette file does not exist and `Replay` when it does, so a run with
  *    the cassette checked in never reaches the network.
  *  - `RecordNew` replays every request the cassette holds and records, live, every one it does not, appending it to
- *    the file: it completes a cassette a run left partial (a live call that timed out or failed). A `429` or `5xx`
- *    answer is returned but not written, so the next run asks again. Unlike `RecordIfMissing`, a request the
- *    recording lacks reaches the network, so use it to record, not in CI.
+ *    the file: it completes a cassette a run left partial (a live call that timed out or failed). A `401`, `403`,
+ *    `429` or `5xx` answer is returned but not written, so the next run asks again. A recording whose response had a
+ *    value masked (a token exchange's `access_token`) is not replayed: that request goes live, so the client holds a
+ *    real token for the requests that follow, and the fresh exchange replaces the old one in the file. Unlike
+ *    `RecordIfMissing`, a request the recording lacks reaches the network, so use it to record, not in CI.
  */
 @Experimental
 enum CassetteMode {
@@ -41,7 +43,8 @@ enum CassetteMode {
  * `openai`, `anthropic` and `bedrock` chat clients send through their vendors' SDKs and ignore it.
  *
  * '''The cassette''' is one JSON file: `"llm4sCassette": 1` and the `interactions` in the order they happened, each a
- * `request` (`method`, `url`, `headers`, `body`) and a `response` (`status`, `headers`, `body`). A body is
+ * `request` (`method`, `url`, `headers`, `body`) and a `response` (`status`, `headers`, `body`, and `masked`: whether
+ * recording masked a value of the body; optional, and read as unknown when absent). A body is
  * `{"json": ...}` (a JSON request body, keys sorted), `{"text": "..."}` or `{"base64": "..."}`, and absent when empty.
  * A response body is kept as received, as text or base64, so a streamed (SSE) reply replays byte for byte.
  *
@@ -67,6 +70,8 @@ enum CassetteMode {
  *    text) only has registered secrets removed: a streamed reply's tool-call arguments are not masked by key;
  *  - in a `Location` or `Content-Location` response header, the URL's credential query parameters and userinfo.
  *
+ * A query parameter's name is checked percent-decoded (`access%5Ftoken`), and written as it was sent.
+ *
  * A secret in free text that matches none of these (a key pasted into a prompt) is written. Read a new cassette before
  * committing it.
  *
@@ -87,7 +92,8 @@ enum CassetteMode {
  * In `Record` mode a response body is read whole before it is returned, so a recording run does not stream in real
  * time. A body over [[CassetteHttpClient.MaxBodyBytes]], a multipart body, and an exchange that would make the cassette
  * larger than [[CassetteHttpClient.MaxCassetteBytes]] are refused with a `ValidationError`. A failure of the live
- * client is returned as it is and not recorded. The live client stays the caller's to close.
+ * client is returned as it is and not recorded. The live client stays the caller's to close; close the cassette client
+ * too (`Using.resource`), which releases its hold on a shared cassette.
  *
  * '''Known limitations.'''
  *
@@ -106,6 +112,7 @@ final class CassetteHttpClient private (
   val mode: CassetteMode,
   live: () => Llm4sHttpClient,
   tape: CassetteHttpClient.Tape,
+  held: Option[Path],
   matchedHeaders: Seq[String],
   maxBodyBytes: Int,
   maxCassetteBytes: Long
@@ -114,6 +121,19 @@ final class CassetteHttpClient private (
 
   /** The interactions of `tape` this instance has played or recorded itself: each plays once per instance. */
   private var played: Set[Int] = Set.empty
+
+  private val closed = new java.util.concurrent.atomic.AtomicBoolean(false)
+
+  /**
+   * Releases this client's hold on its cassette: once every client recording to a path is closed, the next client on
+   * it reads the file afresh. It never closes the live client, which stays the caller's. Closing twice does nothing; a
+   * closed client answers every request with a `Left`.
+   */
+  override def close(): Unit =
+    if (closed.compareAndSet(false, true)) held.foreach(release)
+
+  /** Whether this client holds a shared tape in the registry: a recording client does, a replaying one does not. */
+  private[testkit] def holds: Boolean = held.isDefined
 
   /**
    * The recorded interactions no request has played yet, as `METHOD url`, in the cassette's order. Empty when every
@@ -126,6 +146,7 @@ final class CassetteHttpClient private (
 
   override def send(request: HttpRequest): Result[StreamingHttpResponse] =
     for {
+      _     <- Either.cond(!closed.get, (), ConfigurationError(s"the cassette client for $path is closed"))
       bytes <- requestBytes(request)
       sent = Sent(
         request.method,
@@ -137,7 +158,7 @@ final class CassetteHttpClient private (
         case CassetteMode.Replay => replay(sent)
         case CassetteMode.Record => record(request, sent, keepFailures = true)
         case _ =>
-          replay(sent) match {
+          replay(sent, skipMasked = true) match {
             case Left(_: CassetteMismatchError) => record(request, sent, keepFailures = false)
             case played                         => played
           }
@@ -164,15 +185,18 @@ final class CassetteHttpClient private (
       Left(ValidationError("cassette", s"$what is over $maxBodyBytes bytes, the cassette's limit for one body"))
     else Right(bytes)
 
-  private def replay(sent: Sent): Result[StreamingHttpResponse] =
+  /**
+   * Plays the first unplayed recording `sent` matches. With `skipMasked` (in `RecordNew`), a recording whose response
+   * had a value masked is passed over, so the request goes live and gets the real value (a token) instead.
+   */
+  private def replay(sent: Sent, skipMasked: Boolean = false): Result[StreamingHttpResponse] =
     tape.synchronized {
       val interactions = tape.interactions
       val sameRoute = interactions.indices.filter { i =>
         interactions(i).request.method == sent.method && interactions(i).request.url == sent.url
       }
       sameRoute.find(i =>
-        !played(i) && interactions(i).request.body == sent.body &&
-          headerDifference(interactions(i).request, sent).isEmpty
+        !played(i) && matches(interactions(i), sent) && !(skipMasked && interactions(i).response.wasMasked)
       ) match {
         case Some(i) =>
           played += i
@@ -182,6 +206,9 @@ final class CassetteHttpClient private (
           Left(CassetteMismatchError(path.toString, sent.describe, mismatchReason(interactions, sent, sameRoute)))
       }
     }
+
+  private def matches(interaction: Interaction, sent: Sent): Boolean =
+    interaction.request.body == sent.body && headerDifference(interaction.request, sent).isEmpty
 
   /** The first header of [[matchedHeaders]] whose value `sent` and `recorded` differ on, with the two values. */
   private def headerDifference(recorded: Sent, sent: Sent): Option[(String, String, String)] =
@@ -210,25 +237,44 @@ final class CassetteHttpClient private (
 
   /**
    * Sends `request` through the live client and appends the exchange to the cassette. With `keepFailures` false (in
-   * `RecordNew`), a `429` or `5xx` answer is returned but not written, so the next run asks again.
+   * `RecordNew`), a `401`, `403`, `429` or `5xx` answer is returned but not written, so the next run asks again, and
+   * the exchange replaces the first unplayed recording of the same request whose response had a value masked.
    */
   private def record(request: HttpRequest, sent: Sent, keepFailures: Boolean): Result[StreamingHttpResponse] =
     for {
       answered <- live().send(request)
       bytes    <- readBounded(request, sent, answered)
-      response = Answer(answered.statusCode, redactResponseHeaders(answered.headers), redactResponseBody(bytes))
+      written = redactResponseBody(bytes)
+      response = Answer(
+        answered.statusCode,
+        redactResponseHeaders(answered.headers),
+        written,
+        Some(!java.util.Arrays.equals(written, bytes))
+      )
       _ <-
-        if (keepFailures || !isTransient(answered.statusCode)) append(Interaction(sent, response))
+        if (keepFailures) append(Interaction(sent, response), replacing = false)
+        else if (!isNotKept(answered.statusCode)) append(Interaction(sent, response), replacing = true)
         else Right(())
     } yield StreamingHttpResponse(answered.statusCode, new ByteArrayInputStream(bytes), answered.headers)
 
-  /** Appends `interaction` to the shared tape and writes it; this instance counts it as played. */
-  private def append(interaction: Interaction): Result[Unit] =
+  /**
+   * Appends `interaction` to the shared tape and writes it; this instance counts it as played. With `replacing`, it
+   * takes the place of the first unplayed recording of the same request whose response had a value masked, if any.
+   */
+  private def append(interaction: Interaction, replacing: Boolean): Result[Unit] =
     tape.synchronized {
-      val next = tape.interactions :+ interaction
+      val current = tape.interactions
+      val stale = Option
+        .when(replacing)(current.indices.find { i =>
+          !played(i) && current(i).request.method == interaction.request.method &&
+          current(i).request.url == interaction.request.url && matches(current(i), interaction.request) &&
+          current(i).response.wasMasked
+        })
+        .flatten
+      val (next, at) = stale.fold((current :+ interaction, current.size))(i => (current.updated(i, interaction), i))
       write(next).map { _ =>
         tape.interactions = next
-        played += next.size - 1
+        played += at
       }
     }
 
@@ -272,7 +318,8 @@ object CassetteHttpClient {
    *
    * Clients opened on one path (the same file, however the path is spelled) share one list of interactions and one
    * write lock, so a target client and a judge client recording to one cassette keep both their exchanges. Open them
-   * all before either sends: opening in `Record` starts the shared cassette over.
+   * all before either sends: opening in `Record` starts the shared cassette over. Close each when done: the shared list
+   * is dropped once the last client on its path is closed, and the next client reads the file afresh.
    */
   def apply(
     path: Path,
@@ -296,37 +343,43 @@ object CassetteHttpClient {
     matchHeaders: Seq[String] = Seq.empty
   ): Result[CassetteHttpClient] = {
     lazy val client = live
-    def made(as: CassetteMode, tape: Tape, headers: Seq[String]) =
-      new CassetteHttpClient(path, as, () => client, tape, headers, maxBodyBytes, maxCassetteBytes)
+    def made(as: CassetteMode, tape: Tape, headers: Seq[String], held: Option[Path] = None) =
+      new CassetteHttpClient(path, as, () => client, tape, held, headers, maxBodyBytes, maxCassetteBytes)
+
+    /** `use` with the shared tape of `path` held; the hold is released unless `use` returns a client that keeps it. */
+    def holding(use: (Tape, Path) => Result[CassetteHttpClient]): Result[CassetteHttpClient] = {
+      val key    = registryKey(path)
+      val tape   = acquire(key)
+      val opened = tape.synchronized(use(tape, key))
+      if (!opened.exists(_.holds)) release(key)
+      opened
+    }
     matchedHeaderNames(matchHeaders).flatMap { headers =>
       mode match {
         case CassetteMode.Replay =>
           load(path, maxCassetteBytes).map(loaded => made(CassetteMode.Replay, new Tape(loaded), headers))
         case CassetteMode.Record =>
-          val tape = shared(path)
-          tape.synchronized {
+          holding { (tape, key) =>
             writeCassette(path, Vector.empty, maxCassetteBytes).map { _ =>
               tape.interactions = Vector.empty
-              made(CassetteMode.Record, tape, headers)
+              made(CassetteMode.Record, tape, headers, Some(key))
             }
           }
         case CassetteMode.RecordIfMissing =>
-          val tape = shared(path)
-          tape.synchronized {
+          holding { (tape, key) =>
             if (Files.exists(path))
               load(path, maxCassetteBytes).map(loaded => made(CassetteMode.Replay, new Tape(loaded), headers))
             else {
               tape.interactions = Vector.empty
-              Right(made(CassetteMode.Record, tape, headers))
+              Right(made(CassetteMode.Record, tape, headers, Some(key)))
             }
           }
         case CassetteMode.RecordNew =>
-          val tape = shared(path)
-          tape.synchronized {
+          holding { (tape, key) =>
             val loaded = if (Files.exists(path)) load(path, maxCassetteBytes) else Right(Vector.empty)
             loaded.map { interactions =>
               tape.interactions = interactions
-              made(CassetteMode.RecordNew, tape, headers)
+              made(CassetteMode.RecordNew, tape, headers, Some(key))
             }
           }
       }
@@ -343,13 +396,41 @@ object CassetteHttpClient {
    * The interactions of one cassette file, shared by every recording client opened on it, and the lock their writes
    * take (the tape itself). After every successful write it holds what the file holds.
    */
-  final private[testkit] class Tape(@volatile var interactions: Vector[Interaction])
+  final private[testkit] class Tape(@volatile var interactions: Vector[Interaction]) {
 
-  /** The tape of every cassette file a recording client has opened in this JVM, by absolute, normalised path. */
+    /** How many open clients hold this tape; changed only inside the registry's `compute`. */
+    private[CassetteHttpClient] var holders: Int = 0
+  }
+
+  /**
+   * The tape of every cassette file an open recording client holds in this JVM, by absolute, normalised path. A tape
+   * leaves it when its last client is closed.
+   */
   private val tapes = new java.util.concurrent.ConcurrentHashMap[Path, Tape]()
 
-  private def shared(path: Path): Tape =
-    tapes.computeIfAbsent(path.toAbsolutePath.normalize, _ => new Tape(Vector.empty))
+  private def registryKey(path: Path): Path = path.toAbsolutePath.normalize
+
+  private def acquire(key: Path): Tape =
+    tapes.compute(
+      key,
+      (_, existing) => {
+        val tape = Option(existing).getOrElse(new Tape(Vector.empty))
+        tape.holders += 1
+        tape
+      }
+    )
+
+  private def release(key: Path): Unit =
+    tapes.computeIfPresent(
+      key,
+      (_, tape) => {
+        tape.holders -= 1
+        if (tape.holders <= 0) null else tape // scalafix:ok: null removes the entry from the map
+      }
+    ): Unit
+
+  /** Whether an open recording client holds the cassette at `path`. */
+  private[testkit] def registered(path: Path): Boolean = tapes.containsKey(registryKey(path))
 
   /** Header names no cassette compares: anything that may carry a credential. */
   private def isCredentialHeader(name: String): Boolean = {
@@ -369,8 +450,11 @@ object CassetteHttpClient {
       case None => Right(names.map(_.toLowerCase(java.util.Locale.ROOT)).distinct)
     }
 
-  /** A `429` or `5xx` answer: what `RecordNew` returns without writing, so a later run asks again. */
-  private def isTransient(status: Int): Boolean = status == 429 || status >= 500
+  /**
+   * A `401`, `403`, `429` or `5xx` answer: what `RecordNew` returns without writing, so a later run asks again. A
+   * `401` or `403` is most often a stale or masked credential, not what the test means to record.
+   */
+  private def isNotKept(status: Int): Boolean = status == 401 || status == 403 || status == 429 || status >= 500
 
   private def writeCassette(path: Path, next: Vector[Interaction], maxCassetteBytes: Long): Result[Unit] = {
     val bytes = render(next).getBytes(UTF_8)
@@ -434,7 +518,19 @@ object CassetteHttpClient {
       headers.collectFirst { case (k, v) if k.toLowerCase(java.util.Locale.ROOT) == name => v }
   }
 
-  final private[testkit] case class Answer(status: Int, headers: Seq[(String, Seq[String])], body: Array[Byte])
+  /**
+   * A response as recorded. `masked` says whether recording masked a value of its body (a credential-named key or a
+   * registered secret); `None`, for a cassette written before the field existed, means unknown, and [[wasMasked]]
+   * then looks for the `[REDACTED]` marker in the body.
+   */
+  final private[testkit] case class Answer(
+    status: Int,
+    headers: Seq[(String, Seq[String])],
+    body: Array[Byte],
+    masked: Option[Boolean] = None
+  ) {
+    def wasMasked: Boolean = masked.getOrElse(new String(body, ISO_8859_1).contains(Redacted))
+  }
 
   final private[testkit] case class Interaction(request: Sent, response: Answer)
 
@@ -530,12 +626,15 @@ object CassetteHttpClient {
 
   private def redactParam(param: String): String = {
     val eq = param.indexOf('=')
+    // the name is checked decoded (`access%5Ftoken`) and written as it was sent
     if (eq >= 0 && isCredentialParam(param.take(eq))) s"${param.take(eq)}=$Redacted"
     else Redaction.scrubKnown(param)
   }
 
-  private def isCredentialParam(name: String): Boolean =
-    Redaction.isCredentialName(name) || name.equalsIgnoreCase("key")
+  private def isCredentialParam(name: String): Boolean = {
+    val decoded = Try(java.net.URLDecoder.decode(name, UTF_8)).getOrElse(name)
+    Seq(name, decoded).exists(n => Redaction.isCredentialName(n) || n.trim.equalsIgnoreCase("key"))
+  }
 
   /**
    * The request headers whose values a cassette writes: they say how the body is encoded and which API version is
@@ -649,6 +748,7 @@ object CassetteHttpClient {
       "headers" -> ujson.Obj.from(interaction.response.headers.map((k, v) => k -> ujson.Arr.from(v.map(ujson.Str(_)))))
     )
     responseBodyJson(interaction.response.body).foreach(response("body") = _)
+    interaction.response.masked.foreach(masked => response("masked") = masked)
     ujson.Obj("request" -> request, "response" -> response)
   }
 
@@ -718,7 +818,8 @@ object CassetteHttpClient {
         .flatMap(_.objOpt)
         .flatMap(h => all(h.toSeq)((k, v) => v.arrOpt.flatMap(a => all(a.toSeq)(_.strOpt)).map(k -> _)))
       answerBody <- readResponseBody(response.get("body"))
-    } yield Interaction(Sent(method, url, headers, body), Answer(status, answerHeaders, answerBody))
+      masked     <- response.get("masked").fold(Option(Option.empty[Boolean]))(_.boolOpt.map(Some(_)))
+    } yield Interaction(Sent(method, url, headers, body), Answer(status, answerHeaders, answerBody, masked))
 
   private def all[A, B](items: Seq[A])(f: A => Option[B]): Option[Seq[B]] = {
     val out = items.map(f)

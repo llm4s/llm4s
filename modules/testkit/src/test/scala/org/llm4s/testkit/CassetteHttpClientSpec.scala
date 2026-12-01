@@ -930,6 +930,124 @@ class CassetteHttpClientSpec extends AnyFlatSpec with Matchers with EitherValues
     }
   }
 
+  // ---------------------------------------------------------------------------------------------------------------
+  // Percent-encoded parameter names
+  // ---------------------------------------------------------------------------------------------------------------
+
+  "A recorded cassette" should "mask a credential parameter whose name is percent-encoded or upper case" in {
+    val path  = tempCassette()
+    val query = "access%5Ftoken=enc-tok-0001&ACCESS_TOKEN=upper-tok-0002&api%2Dkey=enc-key-0003&q=1"
+    val live = new StubLive(_ =>
+      textReply("{}", status = 302, headers = Map("location" -> Seq(s"https://next.example.test/cb?$query")))
+    )
+    recorder(path, live).get(s"$Url?$query").value
+
+    val written = Files.readString(path, UTF_8)
+    Seq("enc-tok-0001", "upper-tok-0002", "enc-key-0003").foreach(secret => (written should not).include(secret))
+    val masked = "access%5Ftoken=[REDACTED]&ACCESS_TOKEN=[REDACTED]&api%2Dkey=[REDACTED]&q=1"
+    interactions(path).head("request")("url").str shouldBe s"$Url?$masked"
+    interactions(path).head("response")("headers")("location")(0).str shouldBe s"https://next.example.test/cb?$masked"
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // RecordNew and masked responses
+  // ---------------------------------------------------------------------------------------------------------------
+
+  private def TokenUrl = "https://iam.example.test/token"
+
+  /** A live service: the token endpoint issues `token`, and the chat endpoint answers only that bearer token. */
+  private def service(token: String): StubLive = new StubLive(request =>
+    if (request.url == TokenUrl) textReply(s"""{"access_token":"$token"}""")
+    else if (request.headers.get("Authorization").contains(s"Bearer $token")) textReply("""{"r":"chat"}""")
+    else textReply("""{"error":"unauthorized"}""", status = 401)
+  )
+
+  /** What a provider client does: exchange for a token, then call with it. */
+  private def tokenThenChat(cassette: CassetteHttpClient): Result[String] =
+    for {
+      issued <- cassette.post(TokenUrl, body = "{}")
+      token = ujson.read(issued.body)("access_token").str
+      chat <- cassette.post(Url, Map("Authorization" -> s"Bearer $token"), """{"q":1}""")
+    } yield chat.body
+
+  "CassetteHttpClient in RecordNew mode" should "send a token exchange whose answer was masked live, so the next call has a real token" in {
+    val path    = tempCassette()
+    val partial = recorder(path, service("first-tok-0001"))
+    partial.post(TokenUrl, body = "{}").value // the chat call that should follow timed out
+    interactions(path).head("response")("masked").bool shouldBe true
+
+    val live     = service("fresh-tok-0002")
+    val cassette = CassetteHttpClient(path, CassetteMode.RecordNew, live).value
+    tokenThenChat(cassette).value shouldBe """{"r":"chat"}"""
+    live.requests.map(_.url) shouldBe Seq(TokenUrl, Url)
+
+    val written = Files.readString(path, UTF_8)
+    (written should not).include("fresh-tok-0002")
+    interactions(path).map(_("request")("url").str) shouldBe Seq(TokenUrl, Url) // the token exchange was replaced
+    interactions(path).map(_("response")("masked").bool) shouldBe Seq(true, false)
+  }
+
+  it should "treat a recording without the masked field as masked when its body holds the marker" in {
+    val path = tempCassette()
+    recorder(path, service("first-tok-0001")).post(TokenUrl, body = "{}").value
+    val json = cassetteJson(path)
+    json("interactions").arr.foreach(_("response").obj.remove("masked"))
+    Files.writeString(path, ujson.write(json), UTF_8)
+
+    val live = service("fresh-tok-0002")
+    tokenThenChat(CassetteHttpClient(path, CassetteMode.RecordNew, live).value).value shouldBe """{"r":"chat"}"""
+    live.requests.map(_.url) shouldBe Seq(TokenUrl, Url)
+    // Replay and RecordIfMissing still play the masked recording
+    replayer(path).post(TokenUrl, body = "{}").value.body shouldBe """{"access_token":"[REDACTED]"}"""
+  }
+
+  it should "not write a 401 or 403 answer" in {
+    val path = tempCassette()
+    recorder(path, answering("{}")).post(Url, body = "{}").value
+    Seq(401, 403).foreach { status =>
+      val denied = CassetteHttpClient(path, CassetteMode.RecordNew, new StubLive(_ => textReply("no", status))).value
+      denied.post(Url, body = s"""{"status":$status}""").value.statusCode shouldBe status
+    }
+    interactions(path) should have size 1
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Closing
+  // ---------------------------------------------------------------------------------------------------------------
+
+  "Closing cassette clients" should "drop a shared cassette once its last client is closed, so the next reads the file afresh" in {
+    val path   = tempCassette()
+    val target = recorder(path, answering("""{"from":"target"}"""))
+    val judge  = recorder(path, answering("""{"from":"judge"}"""))
+    target.post(Url, body = """{"role":"target"}""").value
+    CassetteHttpClient.registered(path) shouldBe true
+
+    target.close()
+    CassetteHttpClient.registered(path) shouldBe true
+    judge.close()
+    judge.close() // closing twice does nothing
+    CassetteHttpClient.registered(path) shouldBe false
+    target.post(Url, body = "{}").left.value.message should include("is closed")
+
+    Files.writeString(path, handWritten, UTF_8) // changed on disk while no client held it
+    val next = CassetteHttpClient(path, CassetteMode.RecordNew, answering("{}")).value
+    next.unplayed shouldBe replayer(path).unplayed
+    next.close()
+    CassetteHttpClient.registered(path) shouldBe false
+  }
+
+  it should "hold nothing for a replaying client, or a recording one that failed to open" in {
+    val path = tempCassette()
+    recorder(path, answering("{}")).close()
+    CassetteHttpClient.replay(path).value.holds shouldBe false
+    CassetteHttpClient(path, CassetteMode.RecordIfMissing, answering("{}")).value.holds shouldBe false
+    CassetteHttpClient.registered(path) shouldBe false
+
+    val blocker = Files.createTempFile("cassette-spec", ".blocker")
+    CassetteHttpClient(blocker.resolve("test.json"), CassetteMode.Record, answering("{}")).isLeft shouldBe true
+    CassetteHttpClient.registered(blocker.resolve("test.json")) shouldBe false
+  }
+
   "CassetteMismatchError" should "carry its fields into its context" in {
     val error = CassetteMismatchError("c.json", "GET u", "why")
     error.context shouldBe Map("cassette" -> "c.json", "request" -> "GET u")
