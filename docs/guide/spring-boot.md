@@ -141,7 +141,7 @@ secrets store and refer to it with a placeholder, as above; do not commit it.
 | `llm4s.agent.streaming` | `false` | the agent's model calls stream, so `JAgent.stream` carries text deltas |
 | `llm4s.agent.max-steps` | `50` | the most model calls and tool rounds one turn may take; then it ends `STEP_LIMIT_REACHED` |
 | `llm4s.ai-services.enabled` | `true` | `false` builds no `@AiService` interface (see [AI services](#ai-services)) |
-| `llm4s.ai-services.base-packages` | empty | the packages searched for `@AiService` interfaces; empty searches the `@SpringBootApplication` class's |
+| `llm4s.ai-services.base-packages` | empty | the packages searched for `@AiService` interfaces; replaces the `@SpringBootApplication` class's, which empty searches |
 
 The starter ships Spring Boot configuration metadata (`META-INF/spring-configuration-metadata.json`), so IntelliJ
 IDEA and the Spring tools for VS Code and Eclipse complete these keys, show their defaults and flag a misspelt one in
@@ -415,6 +415,9 @@ set) for interfaces annotated `@AiService`, and registers each as a bean named a
 qualified name when another bean or alias has that one; then that name with `#1`, `#2`, ...), built with `Llm4s.aiService(type)` and the context's `JLlmClient`
 bean (`llm4sClient`, or one of your own):
 
+- `llm4s.ai-services.base-packages` replaces your application's packages, it does not add to them: to search a
+  library's package as well, list your own beside it, as in
+  `llm4s.ai-services.base-packages=com.example.app,com.example.library`.
 - `tools` names the beans the model may call, by type: each must be the type of one bean, whose public `@Tool`
   methods become tools, as `AiServiceBuilder.tools` reads them.
 - `memoryStore` names a `ChatMemoryStore` bean that keeps the conversations of `@MemoryId` methods; without it each
@@ -423,16 +426,17 @@ bean (`llm4sClient`, or one of your own):
   `{{placeholder}}` no `@V` names, a tools bean with no `@Tool` method) or a missing tools bean stops the startup,
   naming the method or the bean. `@AiService` on a class or on a composed annotation stops it too: put it on each
   interface. With `spring.main.lazy-initialization=true` a service is built when first injected, and fails then.
-- A bean of your own of the service's type replaces it: the starter builds none. Define it in your own configuration
+- A bean of your own of the service's type replaces it: the starter builds none. A bean whose type is a sub-interface of
+  the service counts as one of the service's type too, as it does for `@ConditionalOnMissingBean`. Define it in your own configuration
   classes: one that an auto-configuration ordered after the starter's defines comes too late, and is a second bean of
   the type (mark it `@Primary`, or turn the discovery off). `llm4s.ai-services.enabled=false` turns the discovery off,
   and `llm4s.enabled=false` with the rest of the starter.
-- A service that extends another `@AiService` interface does not replace it: both are built, and the bean of the
-  interface it extends is made `@Primary` (the starter's, or your own if it is your only bean of that type in this
-  context), so injecting that interface by type gets it, not the other service. Being primary, it is also picked over
-  another bean of a type that interface extends. Only the top of a hierarchy is primary: in a chain of three, inject
-  the middle one by name (`@Qualifier`). Your own bean of the extended interface in a parent context is not made
-  primary, so inject it by name too.
+- A service that extends another `@AiService` interface does not replace it: both are built, and the starter's bean of
+  the interface it extends is made `@Primary`, so injecting that interface by type gets it, not the other service.
+  Being primary, it is also picked over another bean of a type that interface extends. Only the top of a hierarchy is
+  primary: in a chain of three, inject the middle one by name (`@Qualifier`). The starter never changes a bean of your
+  own: when you define the extended interface's bean yourself, mark it `@Primary` (the starter logs a warning naming
+  the bean and the interface until you do), or inject it by name.
 
 ## Embeddings
 

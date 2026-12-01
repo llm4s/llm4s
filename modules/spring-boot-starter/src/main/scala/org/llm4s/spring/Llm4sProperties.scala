@@ -91,8 +91,8 @@ class AiServicesProperties {
   @BeanProperty var enabled: Boolean = true
 
   /**
-   * The packages searched for `@AiService` interfaces, with their subpackages; when empty, those of the application's
-   * `@SpringBootApplication` class.
+   * The packages searched for `@AiService` interfaces, with their subpackages. They replace the application's own
+   * packages (its `@SpringBootApplication` class's), which are searched when this is empty, rather than add to them.
    */
   @BeanProperty var basePackages: java.util.List[String] = new java.util.ArrayList[String]()
 }

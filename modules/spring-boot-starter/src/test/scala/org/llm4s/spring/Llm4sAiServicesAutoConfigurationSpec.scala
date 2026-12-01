@@ -1,5 +1,8 @@
 package org.llm4s.spring
 
+import ch.qos.logback.classic.{ Level, Logger => LogbackLogger }
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import org.llm4s.javaapi.{ JLlmClient, JLlmClientTestFactory }
 import org.llm4s.javaapi.services.ChatMemoryStore
 import org.llm4s.llmconnect.LLMClient
@@ -13,7 +16,9 @@ import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.slf4j.LoggerFactory
 import org.springframework.aop.framework.ProxyFactory
+import org.springframework.beans.factory.NoUniqueBeanDefinitionException
 import org.springframework.boot.autoconfigure.AutoConfigurations
 import org.springframework.boot.test.context.assertj.AssertableApplicationContext
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
@@ -21,6 +26,7 @@ import org.springframework.context.annotation.{ AnnotationConfigApplicationConte
 
 import java.time.Instant
 import java.util.concurrent.ConcurrentLinkedQueue
+import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 object Llm4sAiServicesAutoConfigurationSpec {
@@ -149,6 +155,14 @@ object Llm4sAiServicesAutoConfigurationSpec {
     def myParent(): Parent = question => s"my own parent: $question"
   }
 
+  /** The application's own Parent, marked primary over the Child the starter builds, as the guide says. */
+  @Configuration
+  class OwnPrimaryParentConfig {
+    @Bean
+    @Primary
+    def myParent(): Parent = question => s"my own parent: $question"
+  }
+
   /**
    * Two Parents of the application's own, the second primary: its choice, which the starter must not undo. The other
    * comes first, so marking the first bean found primary would break it.
@@ -193,6 +207,17 @@ class Llm4sAiServicesAutoConfigurationSpec extends AnyFlatSpec with Matchers {
     .withUserConfiguration(classOf[EchoModelConfig])
 
   private def scanning(pkg: String) = runner.withPropertyValues(s"llm4s.ai-services.base-packages=$Fixtures.$pkg")
+
+  /** The registrar's warnings logged while `body` runs. */
+  private def warningsDuring(body: => Unit): List[String] = {
+    val logger   = LoggerFactory.getLogger(classOf[AiServicesRegistrar]).asInstanceOf[LogbackLogger]
+    val appender = new ListAppender[ILoggingEvent]()
+    appender.start()
+    logger.addAppender(appender)
+    try body
+    finally logger.detachAppender(appender)
+    appender.list.asScala.toList.filter(_.getLevel == Level.WARN).map(_.getFormattedMessage)
+  }
 
   private def failure(ctx: AssertableApplicationContext): String =
     Iterator
@@ -348,13 +373,32 @@ class Llm4sAiServicesAutoConfigurationSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "make the application's own bean of an extended service primary over the service that extends it" in {
-    scanning("inherit").withUserConfiguration(classOf[OwnParentConfig]).run { ctx =>
-      ctx.getStartupFailure shouldBe null
-      ctx.containsBean("parent") shouldBe false
-      ctx.getBean(classOf[Parent]).ask("q") shouldBe "my own parent: q"
-      ctx.getBean(classOf[Child]).ask("r") shouldBe "echo: r"
+  it should "leave the application's own bean of an extended service as it is, and warn that it is not primary" in {
+    val warnings = warningsDuring {
+      scanning("inherit").withUserConfiguration(classOf[OwnParentConfig]).run { ctx =>
+        ctx.getStartupFailure shouldBe null
+        ctx.containsBean("parent") shouldBe false
+        ctx.getBeanFactory.getBeanDefinition("myParent").isPrimary shouldBe false
+        // two Parents, neither primary: the application marks its own @Primary, or injects it by name
+        a[NoUniqueBeanDefinitionException] should be thrownBy ctx.getBean(classOf[Parent])
+        ctx.getBean("myParent", classOf[Parent]).ask("q") shouldBe "my own parent: q"
+        ctx.getBean(classOf[Child]).ask("r") shouldBe "echo: r"
+      }
     }
+    warnings should have size 1
+    warnings.head should include(classOf[Parent].getName)
+    warnings.head should include("mark your own bean (myParent) @Primary")
+  }
+
+  it should "inject the application's own @Primary bean of an extended service by type, with no warning" in {
+    val warnings = warningsDuring {
+      scanning("inherit").withUserConfiguration(classOf[OwnPrimaryParentConfig]).run { ctx =>
+        ctx.getStartupFailure shouldBe null
+        ctx.getBean(classOf[Parent]).ask("q") shouldBe "my own parent: q"
+        ctx.getBean(classOf[Child]).ask("r") shouldBe "echo: r"
+      }
+    }
+    warnings shouldBe empty
   }
 
   it should "leave the choice among several of the application's own beans of an extended service to it" in {

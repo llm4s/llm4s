@@ -54,15 +54,16 @@ class Llm4sAiServicesAutoConfiguration
  *
  * A service whose type a bean of the application's own already has is left to that bean. Another `@AiService`'s bean
  * does not count, so a service that extends another is still built. A service at the top of such a hierarchy (one that
- * another extends and that extends none) gets a primary bean, the starter's or the application's single one in this
- * context, so injecting it by type is not ambiguous; a service in the middle of a chain has to be injected by name. Only
+ * another extends and that extends none) gets a primary bean when the starter builds it, so injecting it by type is not
+ * ambiguous; a service in the middle of a chain has to be injected by name. The application's own bean of such a
+ * service is never changed: a warning asks it to mark the bean `@Primary` unless it already has. Only
  * a bean defined before this registrar runs is seen: one an auto-configuration ordered after it defines is a second
  * bean of the type. Spring 6.2's fallback beans would cover that, but the starter supports Spring 6.1.
  *
  * `@AiService` on a class or an annotation fails startup: only an interface can be built, and the annotation is read
  * where it is placed, not through a composed annotation.
  */
-class AiServicesRegistrar
+private[spring] class AiServicesRegistrar
     extends ImportBeanDefinitionRegistrar
     with BeanFactoryAware
     with EnvironmentAware
@@ -105,9 +106,19 @@ class AiServicesRegistrar
         serviceType.getName,
         ownBeans.mkString(", ")
       )
-      // only a single bean of this context's: with several, the application has already chosen among them (or not)
-      if (primary && ownBeans.length == 1 && registry.containsBeanDefinition(ownBeans.head))
-        registry.getBeanDefinition(ownBeans.head).setPrimary(true)
+      // the application's beans are its own: the starter never marks one primary, which could make two primaries of
+      // another type the bean implements, but says so when the service that extends this type makes injecting it
+      // by type ambiguous
+      def markedPrimary(name: String) =
+        registry.containsBeanDefinition(name) && registry.getBeanDefinition(name).isPrimary
+      if (primary && !ownBeans.exists(markedPrimary))
+        AiServicesRegistrar.logger.warn(
+          "@AiService {} is extended by another @AiService, whose bean is also a {}: mark your own bean ({}) " +
+            "@Primary to inject it by type, or inject it by name",
+          serviceType.getName,
+          serviceType.getSimpleName,
+          ownBeans.mkString(", ")
+        )
     } else {
       val definition = new RootBeanDefinition(classOf[AiServiceFactoryBean[?]])
       definition.setPrimary(primary)
@@ -120,7 +131,7 @@ class AiServicesRegistrar
   }
 }
 
-object AiServicesRegistrar {
+private[spring] object AiServicesRegistrar {
 
   private val logger = LoggerFactory.getLogger(classOf[AiServicesRegistrar])
 
@@ -187,7 +198,9 @@ object AiServicesRegistrar {
  * the interface - a method `AiServiceBuilder.build()` refuses - or a missing tools or memory-store bean fails the
  * context's startup, with the builder's message naming the method.
  */
-final class AiServiceFactoryBean[T](serviceType: Class[T]) extends SmartFactoryBean[T] with BeanFactoryAware {
+final private[spring] class AiServiceFactoryBean[T](serviceType: Class[T])
+    extends SmartFactoryBean[T]
+    with BeanFactoryAware {
 
   private var beanFactory: BeanFactory = uninitialized
 
