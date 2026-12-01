@@ -1137,6 +1137,33 @@ class CassetteHttpClientSpec extends AnyFlatSpec with Matchers with EitherValues
     base.toFile.list().filter(_.endsWith(".tmp")) shouldBe empty
   }
 
+  "CassetteHttpClient in RecordNew mode" should "leave a masked recording for the retry when its refresh is not written" in {
+    val path = tempCassette()
+    recorder(path, answering("""{"access_token":"first-tok-0001"}""")).post(Url, body = "{}").value
+
+    val answers  = Iterator(textReply("busy", status = 503), textReply("""{"r":"fresh"}"""))
+    val cassette = CassetteHttpClient(path, CassetteMode.RecordNew, new StubLive(_ => answers.next())).value
+    cassette.post(Url, body = "{}").value.statusCode shouldBe 503
+    cassette.post(Url, body = "{}").value.body shouldBe """{"r":"fresh"}"""
+
+    interactions(path) should have size 1
+    interactions(path).head("response")("body")("text").str shouldBe """{"r":"fresh"}"""
+  }
+
+  "A cassette path with .. after a symbolic link" should "be the file beside the link's target, as the file system has it" in {
+    val base = Files.createTempDirectory("cassette-spec")
+    val sub  = Files.createDirectories(base.resolve("real/sub"))
+    val link = base.resolve("link")
+    assume(Try(Files.createSymbolicLink(link, sub)).isSuccess, "symbolic links need a privilege on Windows")
+    val path = link.resolve("../c.json")
+
+    recorder(path, answering("""{"r":1}""")).post(Url, body = "{}").value
+
+    Files.exists(base.resolve("c.json")) shouldBe false
+    interactions(base.resolve("real/c.json")) should have size 1
+    replayer(path).post(Url, body = "{}").value.body shouldBe """{"r":1}"""
+  }
+
   "CassetteMismatchError" should "carry its fields into its context" in {
     val error = CassetteMismatchError("c.json", "GET u", "why")
     error.context shouldBe Map("cassette" -> "c.json", "request" -> "GET u")

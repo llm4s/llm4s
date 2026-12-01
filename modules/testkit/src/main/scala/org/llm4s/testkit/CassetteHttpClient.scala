@@ -210,15 +210,18 @@ final class CassetteHttpClient private (
       }
       sameRoute.find(i => !played(i) && matches(interactions(i), sent)) match {
         case Some(i) =>
-          played += i
           val response = interactions(i).response
+          // a masked recording sent live is counted as played only once its refresh is written, so a refresh that is
+          // not (a timeout, a 401 or a 503) leaves it for the retry
           if (refetchMasked && response.wasMasked) Right(Left(i))
-          else
+          else {
+            played += i
             Right(
               Right(
                 StreamingHttpResponse(response.status, new ByteArrayInputStream(response.body), response.headers.toMap)
               )
             )
+          }
         case None =>
           Left(CassetteMismatchError(path.toString, sent.describe, mismatchReason(interactions, sent, sameRoute)))
       }
@@ -428,18 +431,21 @@ object CassetteHttpClient {
   private val tapes = new java.util.concurrent.ConcurrentHashMap[Path, Tape]()
 
   /**
-   * The key of the cassette at `path`: its real path, symbolic links resolved, so one file reached through a linked
-   * directory is one tape. For a file not written yet, its nearest existing ancestor's real path and the rest of it.
+   * The file the cassette at `path` is, read and written: its real path, symbolic links resolved, so one file reached
+   * through a linked directory or a link to it is one tape, and the key of that tape. For a file not written yet, its
+   * nearest existing ancestor's real path and the rest of it. `..` is not collapsed before links are resolved, as the
+   * file system does not (`link/../c.json` is beside the link's target); the rest, which does not exist and so holds
+   * no link, is.
    */
   private def registryKey(path: Path): Path = {
-    val absolute = path.toAbsolutePath.normalize
+    val absolute = path.toAbsolutePath
     Iterator
       .iterate(Option(absolute))(_.flatMap(p => Option(p.getParent)))
       .takeWhile(_.isDefined)
       .flatten
-      .flatMap(p => Try(p.toRealPath().resolve(p.relativize(absolute))).toOption)
+      .flatMap(p => Try(p.toRealPath().resolve(p.relativize(absolute)).normalize).toOption)
       .nextOption()
-      .getOrElse(absolute)
+      .getOrElse(absolute.normalize)
   }
 
   private def acquire(key: Path): Tape =
@@ -800,22 +806,24 @@ object CassetteHttpClient {
       utf8(bytes).fold(ujson.Obj("base64" -> Base64.getEncoder.encodeToString(bytes)))(t => ujson.Obj("text" -> t))
     )
 
-  private def load(path: Path, maxCassetteBytes: Long): Result[Vector[Interaction]] =
-    if (!Files.exists(path))
+  private def load(path: Path, maxCassetteBytes: Long): Result[Vector[Interaction]] = {
+    val file = registryKey(path) // the file a write replaces
+    if (!Files.exists(file))
       Left(
         ConfigurationError(s"the cassette $path does not exist: record it with CassetteMode.Record or RecordIfMissing")
       )
     else
       for {
-        size <- Try(Files.size(path)).toResult
+        size <- Try(Files.size(file)).toResult
         _ <- Either.cond(
           size <= maxCassetteBytes,
           (),
           ConfigurationError(s"the cassette $path is $size bytes, over the $maxCassetteBytes-byte limit")
         )
-        text         <- Try(Files.readString(path, UTF_8)).toResult
+        text         <- Try(Files.readString(file, UTF_8)).toResult
         interactions <- parse(path, text)
       } yield interactions
+  }
 
   private def parse(path: Path, text: String): Result[Vector[Interaction]] = {
     def notACassette(why: String) = ConfigurationError(s"$path is not a cassette: $why")
