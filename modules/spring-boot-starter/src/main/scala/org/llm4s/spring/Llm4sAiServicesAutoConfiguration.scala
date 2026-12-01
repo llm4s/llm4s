@@ -143,12 +143,14 @@ private[spring] object AiServicesRegistrar {
   /**
    * The interface's simple name, decapitalised; else, when a bean or an alias has that one (an unrelated bean, or
    * another package's service of the same simple name), its fully qualified name; else that name with `#1`, `#2`, ...
+   * `isBeanNameInUse` counts a singleton registered with no definition too (`registerSingleton`: the application's, or
+   * Spring's own, such as `environment`), which registering a definition under its name would replace.
    */
   private def freeName(serviceType: Class[?], registry: BeanDefinitionRegistry): String = {
     val qualified = serviceType.getName
     (Iterator(Introspector.decapitalize(serviceType.getSimpleName), qualified) ++
       Iterator.from(1).map(n => s"$qualified#$n"))
-      .filterNot(name => registry.containsBeanDefinition(name) || registry.isAlias(name))
+      .filterNot(registry.isBeanNameInUse)
       .next()
   }
 

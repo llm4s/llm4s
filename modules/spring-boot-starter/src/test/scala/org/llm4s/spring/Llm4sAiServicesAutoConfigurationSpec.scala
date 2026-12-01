@@ -347,6 +347,19 @@ class Llm4sAiServicesAutoConfigurationSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "take the fully qualified name when a singleton with no bean definition has the service's" in {
+    runner
+      .withInitializer(context => context.getBeanFactory.registerSingleton("greeter", "a registered singleton"))
+      .withUserConfiguration(classOf[GreeterApplication])
+      .run { ctx =>
+        ctx.getStartupFailure shouldBe null
+        // the singleton keeps its name: a definition registered under it would have replaced it
+        ctx.getBean("greeter") shouldBe "a registered singleton"
+        ctx.getBeanNamesForType(classOf[Greeter]).toSeq shouldBe Seq(classOf[Greeter].getName)
+        ctx.getBean(classOf[Greeter]).greet("Ada") shouldBe "echo: Ada"
+      }
+  }
+
   it should "take the fully qualified name when a bean has the service's name as an alias" in {
     runner.withUserConfiguration(classOf[GreeterApplication], classOf[GreeterAliasTakenConfig]).run { ctx =>
       ctx.getStartupFailure shouldBe null
