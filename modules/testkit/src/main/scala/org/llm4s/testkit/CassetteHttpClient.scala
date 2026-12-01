@@ -5,13 +5,13 @@ import org.llm4s.error.{ ConfigurationError, LLMError, ValidationError }
 import org.llm4s.http.{ HttpBody, HttpFailures, HttpMethod, HttpRequest, Llm4sHttpClient, StreamingHttpResponse }
 import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
-import org.llm4s.util.Redaction
+import org.llm4s.util.{ Redaction, StructuredRedaction }
 
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{ Files, Path }
+import java.nio.file.{ AtomicMoveNotSupportedException, CopyOption, Files, Path, StandardCopyOption }
 import java.util.Base64
 import scala.util.{ Try, Using }
 
@@ -41,15 +41,28 @@ enum CassetteMode {
  * `{"json": ...}` (a JSON request body, keys sorted), `{"text": "..."}` or `{"base64": "..."}`, and absent when empty.
  * A response body is kept as received, as text or base64, so a streamed (SSE) reply replays byte for byte.
  *
- * '''Nothing secret is written.''' A header or query parameter whose name is a credential (`Authorization`,
- * `x-api-key`, `?key=`, ...) is kept as `[REDACTED]`, the request body is redacted as llm4s redacts its logs, and every
- * value llm4s holds as a `Secret` is removed from the URL, headers and response body.
+ * '''What is masked before anything is written''' (to `[REDACTED]`):
  *
- * '''Matching.''' On replay a request matches a recorded one with the same method, URL and body (after the same
- * redaction; a JSON body compared as JSON). Headers are not compared, so a dummy key replays a recording made with a
- * real one. Each recorded interaction plays once, the first unplayed match first. A request that matches none is a
- * `Left(`[[CassetteMismatchError]]`)`, naming the first JSON path at which its body differs from the recording; it is
- * never sent anywhere.
+ *  - every value llm4s holds as a `Secret`, wherever it appears in the URL, the headers or a body;
+ *  - the value of a request or response header whose name is a credential (`Authorization`, `x-api-key`,
+ *    `x-goog-api-key`, `Cookie`, `Set-Cookie`, ...), and the userinfo (`user:password@`) of the URL;
+ *  - the value of a query parameter whose name is a credential (`api_key`, `access_token`, ...) or is `key`;
+ *  - in a JSON request or response body, the value under every credential-named key at any depth (`access_token`,
+ *    `id_token`, `api_key`, `client_secret`, ...), and that value wherever else the body repeats it. This catches a
+ *    token a token exchange returns before llm4s holds it as a `Secret`. The rest of a JSON body, prompts and the
+ *    model's answers included, is written as it was;
+ *  - in a request body that is text but not JSON (a form-encoded token request), what llm4s's log redaction masks:
+ *    credential-named fields and values that look like vendor keys.
+ *
+ * A secret in free text that matches none of these (a key pasted into a prompt) is written. Read a new cassette before
+ * committing it.
+ *
+ * '''Matching.''' On replay a request matches a recorded one with the same method, URL and body, each masked as above;
+ * a JSON body is compared as JSON, and its prompts exactly. A text body that is not JSON is compared after its log
+ * redaction, so two such bodies that differ only in what that masks match. Headers are not compared, so a dummy key
+ * replays a recording made with a real one. Each recorded interaction plays once, the first unplayed match first. A
+ * request that matches none is a `Left(`[[CassetteMismatchError]]`)`, naming the first JSON path at which its body
+ * differs from the recording; it is never sent anywhere.
  *
  * In `Record` mode a response body is read whole before it is returned, so a recording run does not stream in real
  * time. A body over [[CassetteHttpClient.MaxBodyBytes]], a multipart body, and an exchange that would make the cassette
@@ -163,10 +176,8 @@ final class CassetteHttpClient private (
         )
       )
     else
-      Try {
-        Files.createDirectories(path.toAbsolutePath.getParent)
-        Files.write(path, bytes)
-      }.toResult.left.map(e => ConfigurationError(s"cannot write the cassette $path: ${e.message}")).map(_ => ())
+      writeAtomically(path, bytes, FilesMove).toResult.left
+        .map(e => ConfigurationError(s"cannot write the cassette $path: ${e.message}"))
   }
 }
 
@@ -224,6 +235,34 @@ object CassetteHttpClient {
   ): CassetteHttpClient =
     new CassetteHttpClient(path, CassetteMode.Record, Some(live), Vector.empty, maxBodyBytes, maxCassetteBytes)
 
+  /** How a file is moved into place: `Files.move`, or a stand-in in the specs. */
+  private[testkit] type Move = (Path, Path, Seq[CopyOption]) => Unit
+
+  private val FilesMove: Move = (from, to, options) => Files.move(from, to, options*): Unit
+
+  /**
+   * Writes `bytes` to `target` whole: to a temporary file beside it, then moved over it, atomically where the file
+   * system can, so a run killed mid-write leaves the old cassette or the new one, never half of one. A failed move
+   * removes the temporary file.
+   */
+  private[testkit] def writeAtomically(target: Path, bytes: Array[Byte], move: Move): Try[Unit] = {
+    val dir = target.toAbsolutePath.getParent
+    for {
+      _   <- Try(Files.createDirectories(dir))
+      tmp <- Try(Files.createTempFile(dir, ".cassette-", ".tmp"))
+      _ <- Try(Files.write(tmp, bytes))
+        .flatMap(_ =>
+          Try(move(tmp, target, Seq(StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)))
+            .recoverWith { case _: AtomicMoveNotSupportedException =>
+              Try(move(tmp, target, Seq(StandardCopyOption.REPLACE_EXISTING)))
+            }
+        )
+        .recoverWith { case failure =>
+          Try(Files.deleteIfExists(tmp)).flatMap(_ => scala.util.Failure(failure))
+        }
+    } yield ()
+  }
+
   // ---------------------------------------------------------------------------------------------------------------
   // The model: a request as recorded (redacted), and a response as recorded
   // ---------------------------------------------------------------------------------------------------------------
@@ -262,14 +301,25 @@ object CassetteHttpClient {
       utf8(bytes) match {
         case None => Body.Binary(Base64.getEncoder.encodeToString(bytes))
         case Some(text) =>
-          Try(ujson.read(text)).toOption.filter(v => v.objOpt.isDefined || v.arrOpt.isDefined) match {
-            case Some(json) => Body.Json(canonical(Redaction.redact(json)))
+          keyMasked(Redaction.scrubKnown(text)).flatMap(masked => Try(ujson.read(masked)).toOption) match {
+            case Some(json) => Body.Json(canonical(json))
             case None       => Body.Text(Redaction.redact(text))
           }
       }
 
   private def redactResponseBody(bytes: Array[Byte]): Array[Byte] =
-    utf8(bytes).fold(bytes)(text => Redaction.scrubKnown(text).getBytes(UTF_8))
+    utf8(bytes).fold(bytes) { text =>
+      val scrubbed = Redaction.scrubKnown(text)
+      keyMasked(scrubbed).getOrElse(scrubbed).getBytes(UTF_8)
+    }
+
+  /**
+   * `text`, when it is a JSON object or array, with the value under every credential-named key masked (and every echo
+   * of such a value elsewhere in it), patched in place: every other string, number and space is kept as it was. `None`
+   * for any other text. A JSON body's free text (a prompt, the model's answer) is left alone, so it is written and
+   * matched exactly.
+   */
+  private def keyMasked(text: String): Option[String] = StructuredRedaction.redactJsonText(text, Redacted)
 
   /** `json` with every object's keys sorted, so two bodies that differ only in key order are equal and diff alike. */
   private def canonical(json: ujson.Value): ujson.Value = json match {
@@ -284,8 +334,23 @@ object CassetteHttpClient {
    */
   private[testkit] def redactUrl(url: String): String = {
     val q = url.indexOf('?')
-    if (q < 0) Redaction.scrubKnown(url)
-    else Redaction.scrubKnown(url.take(q)) + "?" + url.drop(q + 1).split("&", -1).map(redactParam).mkString("&")
+    if (q < 0) Redaction.scrubKnown(withoutUserInfo(url))
+    else
+      Redaction.scrubKnown(withoutUserInfo(url.take(q))) + "?" +
+        url.drop(q + 1).split("&", -1).map(redactParam).mkString("&")
+  }
+
+  /** `url` with its userinfo (`user:password@`) replaced by `***@`, as core's `Redaction.url` does. */
+  private def withoutUserInfo(url: String): String = {
+    val scheme = url.indexOf("://")
+    if (scheme < 0) url
+    else {
+      val authority = scheme + 3
+      val slash     = url.indexOf('/', authority)
+      val end       = if (slash < 0) url.length else slash
+      val at        = url.lastIndexOf('@', end - 1)
+      if (at < authority) url else url.take(authority) + "***@" + url.drop(at + 1)
+    }
   }
 
   private def redactParam(param: String): String = {

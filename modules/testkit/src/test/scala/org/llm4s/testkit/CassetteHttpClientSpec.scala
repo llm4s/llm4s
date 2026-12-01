@@ -10,7 +10,7 @@ import org.scalatest.matchers.should.Matchers
 
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{ Files, Path }
+import java.nio.file.{ AtomicMoveNotSupportedException, CopyOption, Files, Path, StandardCopyOption }
 import scala.collection.mutable.ArrayBuffer
 import scala.util.Using
 
@@ -220,7 +220,43 @@ class CassetteHttpClientSpec extends AnyFlatSpec with Matchers with EitherValues
     error.message should include("cannot write the cassette")
   }
 
-  it should "leave the live client open when it is closed: the test that made it closes it" in {
+  it should "replace the cassette whole on every write, leaving no temporary file beside it" in {
+    val path = tempCassette()
+    val c    = recorder(path, answering("{}"))
+    c.post(Url, body = """{"n":1}""").value
+    c.post(Url, body = """{"n":2}""").value
+
+    Using.resource(Files.list(path.getParent))(_.toArray.toSeq.map(_.toString)) shouldBe Seq(path.toString)
+    interactions(path) should have size 2
+  }
+
+  "Writing a cassette file" should "fall back to a plain replacing move where an atomic move is not supported" in {
+    val target = tempCassette()
+    val tried  = ArrayBuffer.empty[Seq[CopyOption]]
+    val move: CassetteHttpClient.Move = (from, to, options) => {
+      tried += options
+      if (options.contains(StandardCopyOption.ATOMIC_MOVE)) throw new AtomicMoveNotSupportedException("a", "b", "no")
+      Files.move(from, to, options*): Unit
+    }
+
+    CassetteHttpClient.writeAtomically(target, "whole".getBytes(UTF_8), move).isSuccess shouldBe true
+    tried.map(_.contains(StandardCopyOption.ATOMIC_MOVE)) shouldBe Seq(true, false)
+    Files.readString(target, UTF_8) shouldBe "whole"
+    Using.resource(Files.list(target.getParent))(_.toArray.toSeq.map(_.toString)) shouldBe Seq(target.toString)
+  }
+
+  it should "remove its temporary file, and leave the old cassette, when the move fails" in {
+    val target = tempCassette()
+    Files.createDirectories(target.getParent)
+    Files.writeString(target, "old", UTF_8)
+    val failing: CassetteHttpClient.Move = (_, _, _) => throw new java.io.IOException("disk full")
+
+    CassetteHttpClient.writeAtomically(target, "new".getBytes(UTF_8), failing).isFailure shouldBe true
+    Files.readString(target, UTF_8) shouldBe "old"
+    Using.resource(Files.list(target.getParent))(_.toArray.toSeq.map(_.toString)) shouldBe Seq(target.toString)
+  }
+
+  "CassetteHttpClient in Record mode" should "leave the live client open when it is closed: the test that made it closes it" in {
     var closed = false
     val live = new Llm4sHttpClient {
       override def send(request: HttpRequest): Result[StreamingHttpResponse] = textReply("{}")
@@ -266,10 +302,18 @@ class CassetteHttpClientSpec extends AnyFlatSpec with Matchers with EitherValues
     c.get(Url, params = Map("api_key" -> "query-secret-0002")).value
     c.get(s"$Url?flag&key=").value
 
+    c.get("https://user:pass-userinfo-0001@api.example.test/v1/models?key=k").value
+    c.get("https://user:pass-userinfo-0002@api.example.test").value
+
     val urls = interactions(path).map(_("request")("url").str)
     urls(0) shouldBe s"$Url?key=[REDACTED]&alt=sse"
     urls(1) shouldBe s"$Url?api_key=[REDACTED]"
     urls(2) shouldBe s"$Url?flag&key=[REDACTED]"
+    urls(3) shouldBe "https://***@api.example.test/v1/models?key=[REDACTED]"
+    urls(4) shouldBe "https://***@api.example.test"
+    (Files.readString(path, UTF_8) should not).include("userinfo")
+    CassetteHttpClient.redactUrl("relative/path?key=v") shouldBe "relative/path?key=[REDACTED]"
+    CassetteHttpClient.redactUrl("https://api.example.test/a@b") shouldBe "https://api.example.test/a@b"
     (Files.readString(path, UTF_8) should not).include("Secret0001")
     (Files.readString(path, UTF_8) should not).include("secret-0002")
   }
@@ -282,6 +326,45 @@ class CassetteHttpClientSpec extends AnyFlatSpec with Matchers with EitherValues
     body("api_key").str shouldBe "[REDACTED]"
     body("model").str shouldBe "m"
     (Files.readString(path, UTF_8) should not).include("body-secret")
+  }
+
+  it should "mask a token under a credential key of a JSON response, even one llm4s does not hold yet, and still replay" in {
+    val path = tempCassette()
+    val reply =
+      """{"access_token": "tok-unregistered-0001", "expires_in": 3600, "nested": [{"id_token": "tok-id-0002"}]}"""
+    recorder(path, answering(reply)).post("https://iam.example.test/token", body = "{}").value
+
+    (Files.readString(path, UTF_8) should not).include("tok-unregistered-0001")
+    (Files.readString(path, UTF_8) should not).include("tok-id-0002")
+    val replayed = replayer(path).post("https://iam.example.test/token", body = "{}").value.body
+    replayed shouldBe """{"access_token": "[REDACTED]", "expires_in": 3600, "nested": [{"id_token": "[REDACTED]"}]}"""
+  }
+
+  it should "leave the model's own words in a JSON response as they were" in {
+    val path  = tempCassette()
+    val reply = """{"choices":[{"message":{"content":"Your password: hunter2, and Bearer abc.def"}}]}"""
+    recorder(path, answering(reply)).post(Url, body = "{}").value
+
+    replayer(path).post(Url, body = "{}").value.body shouldBe reply
+  }
+
+  it should "mask a credential in a form-encoded request body, as a token exchange sends one" in {
+    val path = tempCassette()
+    recorder(path, answering("{}"))
+      .post("https://iam.example.test/token", body = "grant_type=urn:apikey&apikey=form-secret-0001")
+      .value
+
+    (Files.readString(path, UTF_8) should not).include("form-secret-0001")
+    interactions(path).head("request")("body")("text").str should startWith("grant_type=")
+  }
+
+  it should "write the prompts of a JSON request as they were, so two different prompts never match" in {
+    val path = tempCassette()
+    recorder(path, answering("{}")).post(Url, body = """{"messages":[{"content":"my password: one-0001"}]}""").value
+
+    interactions(path).head("request")("body")("json")("messages")(0)("content").str shouldBe "my password: one-0001"
+    mismatch(replayer(path).post(Url, body = """{"messages":[{"content":"my password: two-0002"}]}""")).reason shouldBe
+      "the body differs from the recorded one at $.messages[0].content: recorded \"my password: one-0001\", sent \"my password: two-0002\""
   }
 
   it should "remove a registered secret from the response, and mask credential response headers" in {
