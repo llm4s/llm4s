@@ -2491,7 +2491,8 @@ object RAG {
       case Some(store) =>
         config.llmClient match {
           case Some(client) =>
-            Right(Some(new GraphRAG(store, client, config.graphRAGConfig)))
+            // An invalid GraphRAGConfig fails the build, not the first query (#2982)
+            config.graphRAGConfig.validate.map(graphConfig => Some(new GraphRAG(store, client, graphConfig)))
           case None =>
             Left(
               ConfigurationError(

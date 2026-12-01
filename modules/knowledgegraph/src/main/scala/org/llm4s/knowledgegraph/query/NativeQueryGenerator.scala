@@ -1,6 +1,7 @@
 package org.llm4s.knowledgegraph.query
 
 import org.llm4s.error.ProcessingError
+import org.llm4s.knowledgegraph.PromptFence
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
 import org.llm4s.types.Result
@@ -21,6 +22,9 @@ object QueryLanguage {
 /**
  * A generated native query string for a specific graph query language.
  *
+ * A query [[NativeQueryGenerator]] returns has passed [[readOnly]]. Still run it in a read-only transaction, or as a
+ * database user that can only read: the check is lexical and the query comes from a model that read the question.
+ *
  * @param language The target query language
  * @param queryString The generated query string
  * @param explanation Optional human-readable explanation of what the query does
@@ -29,7 +33,28 @@ case class NativeQuery(
   language: QueryLanguage,
   queryString: String,
   explanation: String = ""
-)
+) {
+
+  /**
+   * This query, or a `Left` naming its write clauses (#2982). Refused: in Cypher `CREATE`, `MERGE`, `DELETE`,
+   * `DETACH`, `SET`, `REMOVE`, `DROP`, `CALL`, `FOREACH`, `LOAD CSV` and the admin commands; in Gremlin the steps
+   * `addV`, `addE`, `drop`, `property`, `mergeV`, `mergeE`, `io`, `sideEffect`, `call` and `tx`, lambdas, several
+   * statements and a script that does not start with `g.`; in SPARQL the update operations (`INSERT`, `DELETE`,
+   * `LOAD`, `CLEAR`, `CREATE`, `DROP`, `COPY`, `MOVE`, `ADD`). Keywords inside string literals, quoted identifiers,
+   * IRIs and comments do not count. Some read-only queries are refused too, such as a Cypher procedure `CALL`.
+   */
+  def readOnly: Result[NativeQuery] =
+    ReadOnlyQueryCheck.writeClauses(language, queryString) match {
+      case Seq() => Right(this)
+      case found =>
+        Left(
+          ProcessingError(
+            "native_query_not_read_only",
+            s"The generated ${language.name} query can write (${found.distinct.mkString(", ")}); it was refused"
+          )
+        )
+    }
+}
 
 /**
  * Generates native graph query strings (Cypher, Gremlin, SPARQL) from natural language
@@ -38,6 +63,11 @@ case class NativeQuery(
  * This is an extension point for graph databases that support native query languages.
  * The primary query path uses [[GraphQueryExecutor]] against the `GraphStore` trait;
  * this generator provides an alternative for engines where native queries are more efficient.
+ *
+ * The query is model output, written from a question that may carry a prompt injection. A query that can write is
+ * refused ([[NativeQuery.readOnly]]), but the check is lexical: run what this returns in a read-only transaction (in
+ * Neo4j, `session.executeRead`) or as a user that can only read (#2982). The question and schema context are fenced in
+ * the prompt as data.
  *
  * @example
  * {{{
@@ -77,6 +107,7 @@ class NativeQueryGenerator(llmClient: LLMClient) {
     llmClient
       .complete(conversation, CompletionOptions(temperature = Some(0.0)))
       .flatMap(completion => parseResponse(completion.content, language))
+      .flatMap(_.readOnly)
   }
 
   /**
@@ -143,16 +174,14 @@ class NativeQueryGenerator(llmClient: LLMClient) {
   }
 
   private def buildPrompt(question: String, language: QueryLanguage, schemaContext: String): String = {
-    val schemaSection = if (schemaContext.nonEmpty) {
-      s"""
-         |Database Schema:
-         |$schemaContext
-         |""".stripMargin
-    } else ""
-
-    s"""${schemaSection}Question: $question
-       |
-       |Generate a ${language.name} query as JSON with "query" and "explanation" fields:""".stripMargin
+    // The question comes from a user and the schema usually from documents: fenced, after the instructions (#2982)
+    val schema = if (schemaContext.nonEmpty) Seq("Database Schema:" -> schemaContext) else Seq.empty
+    PromptFence.render(
+      s"Write a read-only ${language.name} query that answers the question in the block below. Never write a query " +
+        "that creates, changes or deletes data.",
+      schema :+ ("Question:" -> question),
+      closing = s"""Generate a ${language.name} query as JSON with "query" and "explanation" fields:"""
+    )
   }
 
   private def parseResponse(jsonStr: String, language: QueryLanguage): Result[NativeQuery] = {

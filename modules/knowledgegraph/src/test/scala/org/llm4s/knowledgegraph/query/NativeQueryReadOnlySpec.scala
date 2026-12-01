@@ -1,0 +1,93 @@
+package org.llm4s.knowledgegraph.query
+
+import org.scalatest.funsuite.AnyFunSuite
+import org.scalatest.matchers.should.Matchers
+
+/** A model-written native query that can write is refused (#2982). */
+class NativeQueryReadOnlySpec extends AnyFunSuite with Matchers {
+
+  private def readOnly(language: QueryLanguage, query: String): Boolean =
+    NativeQuery(language, query).readOnly.isRight
+
+  test("Cypher write clauses are refused, in any case") {
+    Seq(
+      "MATCH (n) DETACH DELETE n",
+      "CREATE (n:Person {name: 'x'})",
+      "MATCH (n) SET n.admin = true RETURN n",
+      "MERGE (n:A) RETURN n",
+      "match (n) remove n.name",
+      "DROP INDEX idx",
+      "CALL apoc.periodic.iterate('MATCH (n) RETURN n', 'DELETE n', {})",
+      "LOAD CSV FROM 'file:///x.csv' AS row RETURN row",
+      "MATCH (n) FOREACH (x IN [1] | SET n.y = x)",
+      "MATCH (n) RETURN n UNION MATCH (m) DELETE m"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Cypher, q) shouldBe false))
+  }
+
+  test("Cypher reads pass, with write words inside strings, comments, identifiers and property names") {
+    Seq(
+      "MATCH (p:Person {name: 'Alice'}) RETURN p",
+      "MATCH (n) WHERE n.title = 'How to DELETE a file' RETURN n",
+      "MATCH (n) WHERE n.note = \"SET it \\\" DELETE\" RETURN n",
+      "MATCH (n) // CREATE nothing\nRETURN n",
+      "MATCH (n) /* DETACH DELETE n */ RETURN n",
+      "MATCH (n:`CREATE`) RETURN n.set, n.remove",
+      "MATCH (n) WHERE n.x = $create RETURN n SKIP 0 LIMIT 5",
+      "MATCH (a)-[:CREATED]->(b) RETURN a, b"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Cypher, q) shouldBe true))
+  }
+
+  test("Gremlin write steps, lambdas, several statements and a script beyond g are refused") {
+    Seq(
+      "g.addV('Person').property('name', 'x')",
+      "g.V().drop()",
+      "g.V().has('name', 'a').property('admin', true)",
+      "g.E().hasLabel('KNOWS').drop().iterate()",
+      "g.V().map{ it.get().remove() }",
+      "g.V(); System.exit(0)",
+      "graph.traversal().V().drop()",
+      "g.V().sideEffect(addE('x'))",
+      "g.io('file.xml').read()",
+      "g.V(new java.io.File('/')).toList()"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Gremlin, q) shouldBe false))
+  }
+
+  test("Gremlin reads pass, with write words inside strings") {
+    Seq(
+      "g.V().hasLabel('Person').has('name','Alice')",
+      "g.V().has('note', 'drop() it').values('name')",
+      "g.V().properties('name').value()",
+      "g.V('alice').out('KNOWS').valueMap(true)"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Gremlin, q) shouldBe true))
+  }
+
+  test("SPARQL update operations are refused") {
+    Seq(
+      "INSERT DATA { <http://x/a> <http://x/p> 'v' }",
+      "DELETE WHERE { ?s ?p ?o }",
+      "PREFIX : <http://x/> WITH <http://x/g> DELETE { ?s :p ?o } WHERE { ?s :p ?o }",
+      "CLEAR ALL",
+      "DROP GRAPH <http://x/g>",
+      "LOAD <http://x/data.ttl>",
+      "COPY DEFAULT TO <http://x/g>"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.SPARQL, q) shouldBe false))
+  }
+
+  test("SPARQL reads pass, with update words in variables, prefixed names, IRIs, strings and comments") {
+    Seq(
+      "SELECT ?s WHERE { ?s rdf:type :Person ; :name 'Alice' }",
+      "SELECT ?delete ?add WHERE { ?delete ex:insert ?add }",
+      "PREFIX add: <http://x/add/> SELECT ?s WHERE { ?s add:clear ?o }",
+      "SELECT ?s WHERE { ?s <http://x/delete> ?o } # DELETE everything",
+      "SELECT ?s WHERE { ?s :note \"\"\"DROP ALL\"\"\" }",
+      "SELECT ?s WHERE { ?s :n ?n FILTER(?n < 5 && ?n > 1) }"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.SPARQL, q) shouldBe true))
+  }
+
+  test("the generator refuses a query that writes, naming the clause") {
+    val llm    = new ScriptedLLM("""{"query": "MATCH (n) DETACH DELETE n", "explanation": "find people"}""")
+    val result = new NativeQueryGenerator(llm).generate("Find everyone", QueryLanguage.Cypher)
+    result.isLeft shouldBe true
+    result.left.toOption.get.message should (include("DETACH").and(include("DELETE")))
+  }
+}

@@ -191,6 +191,14 @@ def askCompanyAgent(client: LLMClient, store: GraphStore): Result[AgentResult] =
 
 Graph QA citations describe the graph context used for the answer. For document provenance, look up the cited node or edge in your `SourceTrackedGraph`.
 
+## Prompt safety
+
+Documents and questions are untrusted: a document can say "ignore the above" and try to plant facts in a shared graph, and a question can try to steer a generated query. Every extraction, coreference, disambiguation, question-answering and GraphRAG prompt puts its instructions first and the document text, question and graph-derived text (labels, names, property values, community summaries) after them, fenced as [`llm4s-prompt`](prompts)'s `Untrusted` values: escaped, inside `<untrusted>` blocks, with a notice that the blocks are data. Fencing makes a prompt injection harder; it does not prevent one, so keep `allowOutOfSchema = false` when the graph is shared.
+
+`NativeQueryGenerator` writes Cypher, Gremlin or SPARQL for a native graph engine. It refuses a query with a write clause (`CREATE`, `MERGE`, `DELETE`, `SET`, `REMOVE`, `DROP`, `CALL`, `LOAD CSV` and the like in Cypher, `addV`, `drop`, `property` and lambdas in Gremlin, the update operations in SPARQL) with a `ProcessingError` whose operation is `native_query_not_read_only`; `NativeQuery.readOnly` runs the same check. The check is lexical, so run a generated query in a read-only transaction (Neo4j's `executeRead`) or as a user that can only read.
+
+`GraphQueryTool` bounds what it returns to the agent's model: at most 20 citations of 300 characters each and an answer of 8000 characters by default (`maxCitations`, `maxCitationChars` and `maxAnswerChars` on `toolSafe`).
+
 ## Handle failures
 
 Graph store operations, extraction and question answering return `Result[A]`. Compose them with a for-comprehension, or match on `Right(value)` and `Left(error)`. See [Error Handling](error-handling) for working with `LLMError`.

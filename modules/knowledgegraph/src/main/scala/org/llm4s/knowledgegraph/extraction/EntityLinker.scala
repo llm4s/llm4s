@@ -1,6 +1,6 @@
 package org.llm4s.knowledgegraph.extraction
 
-import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
+import org.llm4s.knowledgegraph.{ Edge, Graph, Node, PromptFence }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
 import org.llm4s.syntax.toResult
@@ -294,12 +294,14 @@ class EntityLinker(llmClient: Option[LLMClient] = None) {
          |  Entity B: "${nodeName(b)}" (type: ${b.label}, id: ${b.id})""".stripMargin
     }
 
-    s"""For each pair of entities below, determine if they refer to the same real-world entity.
+    // Names, labels and ids come from documents: fenced, so a name cannot steer the merges (#2982)
+    PromptFence.render(
+      """For each pair of entities in the block below, determine if they refer to the same real-world entity.
 
 Respond in strict JSON format:
-{"merges": [{"pair": 1, "merge": true}, {"pair": 2, "merge": false}]}
-
-${pairs.mkString("\n\n")}"""
+{"merges": [{"pair": 1, "merge": true}, {"pair": 2, "merge": false}]}""",
+      Seq("Entity pairs:" -> pairs.mkString("\n\n"))
+    )
   }
 
   /**

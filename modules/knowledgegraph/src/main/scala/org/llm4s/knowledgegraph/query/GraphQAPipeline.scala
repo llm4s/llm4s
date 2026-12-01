@@ -1,7 +1,7 @@
 package org.llm4s.knowledgegraph.query
 
 import org.llm4s.context.tokens.{ Tokenizer, TokenizerId }
-import org.llm4s.knowledgegraph.{ Graph, Node }
+import org.llm4s.knowledgegraph.{ Graph, Node, PromptFence }
 import org.llm4s.knowledgegraph.storage.{ Direction, GraphStore }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
@@ -112,7 +112,14 @@ class GraphQAPipeline(
       conversation = Conversation(
         messages = List(
           SystemMessage(entityIdentificationSystemPrompt),
-          UserMessage(s"$schema\n\nQuestion: $question\n\nExtract entities:")
+          // The schema comes from documents and the question from the user: both fenced (#2982)
+          UserMessage(
+            PromptFence.render(
+              "Extract the entities the question in the block below mentions, using the graph schema.",
+              Seq("Graph schema:" -> schema, "Question:" -> question),
+              closing = "Extract entities:"
+            )
+          )
         )
       )
       completion <- llmClient.complete(conversation, CompletionOptions(temperature = Some(0.0)))
@@ -264,14 +271,14 @@ class GraphQAPipeline(
     val conversation = Conversation(
       messages = List(
         SystemMessage(answerGenerationSystemPrompt),
+        // The context is document text and the question is the user's: both fenced (#2982)
         UserMessage(
-          s"""Knowledge Graph Context:
-             |$context
-             |
-             |Question: $question
-             |
-             |Answer the question based on the knowledge graph context above. Be specific and cite
-             |the entities and relationships that support your answer.""".stripMargin
+          PromptFence.render(
+            "Answer the question in the block below from the knowledge graph context in the block before it.",
+            Seq("Knowledge Graph Context:" -> context, "Question:" -> question),
+            closing = "Answer the question based on the knowledge graph context above. Be specific and cite " +
+              "the entities and relationships that support your answer."
+          )
         )
       )
     )

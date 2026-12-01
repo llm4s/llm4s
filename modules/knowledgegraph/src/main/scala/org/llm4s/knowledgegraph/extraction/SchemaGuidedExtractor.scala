@@ -1,6 +1,6 @@
 package org.llm4s.knowledgegraph.extraction
 
-import org.llm4s.knowledgegraph.Graph
+import org.llm4s.knowledgegraph.{ Graph, PromptFence }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
 import org.llm4s.types.Result
@@ -86,27 +86,26 @@ class SchemaGuidedExtractor(llmClient: LLMClient) {
       "Only extract entities and relationships matching the types listed above. Ignore everything else."
     }
 
-    s"""Analyze the following text and extract a knowledge graph containing entities (nodes) and relationships (edges).
-       |
-       |$entitySection
-       |
-       |$relationshipSection
-       |
-       |$outOfSchemaNote
-       |
-       |Output the result in strict JSON format with the following structure:
-       |{
-       |  "nodes": [
-       |    {"id": "unique_id", "label": "Entity Type", "properties": {"name": "Entity Name", "attr": "value"}}
-       |  ],
-       |  "edges": [
-       |    {"source": "source_id", "target": "target_id", "relationship": "RELATIONSHIP_TYPE", "properties": {"attr": "value"}}
-       |  ]
-       |}
-       |
-       |Text to analyze:
-       |$text
-       |""".stripMargin
+    val instructions =
+      s"""Analyze the text in the block below and extract a knowledge graph containing entities (nodes) and relationships (edges).
+         |
+         |$entitySection
+         |
+         |$relationshipSection
+         |
+         |$outOfSchemaNote
+         |
+         |Output the result in strict JSON format with the following structure:
+         |{
+         |  "nodes": [
+         |    {"id": "unique_id", "label": "Entity Type", "properties": {"name": "Entity Name", "attr": "value"}}
+         |  ],
+         |  "edges": [
+         |    {"source": "source_id", "target": "target_id", "relationship": "RELATIONSHIP_TYPE", "properties": {"attr": "value"}}
+         |  ]
+         |}""".stripMargin
+    // The document is data: fenced, after the instructions, so its text cannot pose as one (#2982)
+    PromptFence.render(instructions, Seq("Text to analyze:" -> text))
   }
 
 }

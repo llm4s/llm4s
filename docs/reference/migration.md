@@ -663,6 +663,20 @@ A JSON file that already holds a blank-typed edge still loads; give the edge a t
 which takes any type) before saving the graph back. Code that wrote a blank type to mean "related, kind unknown"
 should name that kind, such as `"RELATED_TO"`.
 
+## Knowledge graph prompts fence untrusted text, and generated native queries are read-only (#2982)
+
+`llm4s-knowledgegraph` and the GraphRAG code in `llm4s-rag` are Experimental. Document text, questions and text taken
+from the graph reach the model inside `llm4s-prompt`'s `Untrusted` fences, so `llm4s-knowledgegraph` now depends on
+`llm4s-prompt`.
+
+| Before (1.0.0) | After |
+|---|---|
+| Extraction, coreference, disambiguation, query and GraphRAG prompts held document and user text inline | It is fenced in `<untrusted>` blocks after the instructions, with `<`, `>` and `&` escaped; a test that matched a prompt's text sees `-&gt;` for `->` inside a block |
+| `NativeQueryGenerator.generate` returned any query the model wrote | A query with a write clause is a `Left` (`native_query_not_read_only`); `NativeQuery.readOnly` runs the same check. Still run a generated query in a read-only transaction |
+| `GraphQueryTool` returned every citation, each with the full property value | At most `maxCitations` (20) citations of `maxCitationChars` (300) characters, and an answer of at most `maxAnswerChars` (8000); `toolSafe` takes the three limits |
+| `GraphRAGConfig(...)` threw `IllegalArgumentException` for a value out of range | It is built unchecked; `validate` and `GraphRAGConfig.create(...)` return a `ValidationError`, as do every `GraphRAG` query and `RAG`'s build with an invalid one |
+| `GraphQAConfig`, `GraphRAGConfig` and `TraversalConfig` had a public constructor and `copy` | Both are private: build with named arguments (`GraphQAConfig(maxHops = 2)`, unchanged) and change with `with*` setters (`config.withMaxHops(2)` for `config.copy(maxHops = 2)`) |
+
 ## An edge is identified by source, target and relationship (#2977)
 
 `llm4s-knowledgegraph` is Experimental. An edge's identity is `(source, target, relationship)`, compared exactly, in
