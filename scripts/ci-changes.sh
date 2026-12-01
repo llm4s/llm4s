@@ -168,7 +168,7 @@ READS=(
   '^modules/workspace/workspaceRunner/src/main/scala/org/llm4s/runner/WindowsBestFit\.scala$ agentTools'
   '^modules/(java-rag|reactor)/src/test/java/ javaApi'
   '^modules/spring-boot-starter/src/test/web/ javaApi'
-  '^modules/(it|java-api|kotlin-api|llm4s-effect|llm4s-zio)/src/test/ samples'
+  '^modules/(it|java-api|kotlin-api|llm4s-effect|llm4s-zio|testkit)/src/test/ samples'
   '^deploy/overlays/enterprise/ it'
   '^deploy/overlays/enterprise/ samples'
   '^config/examples/ configPolicy'

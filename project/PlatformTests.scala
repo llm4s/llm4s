@@ -73,6 +73,8 @@ object PlatformTests {
       "org.llm4s.agent.testkit.HostFileBackendContractSpec",
       "org.llm4s.agent.testkit.HostFileBackendReplaySpec"
     ),
+    // the cassette file CassetteHttpClient writes and rewrites after each recorded exchange (#459)
+    "testkit" -> Seq("org.llm4s.testkit.CassetteHttpClientSpec"),
     // SQLite files: the file-backed stores' contract suites (#3000)
     "ragTestkit" -> Seq(
       "org.llm4s.vectorstore.testkit.FileSQLiteVectorStoreContractSpec",
