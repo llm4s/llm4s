@@ -1150,7 +1150,7 @@ class CassetteHttpClientSpec extends AnyFlatSpec with Matchers with EitherValues
     interactions(path).head("response")("body")("text").str shouldBe """{"r":"fresh"}"""
   }
 
-  "A cassette path with .. after a symbolic link" should "be the file beside the link's target, as the file system has it" in {
+  "A cassette path with .. after a symbolic link" should "be the file the file system resolves it to" in {
     val base = Files.createTempDirectory("cassette-spec")
     val sub  = Files.createDirectories(base.resolve("real/sub"))
     val link = base.resolve("link")
@@ -1159,9 +1159,34 @@ class CassetteHttpClientSpec extends AnyFlatSpec with Matchers with EitherValues
 
     recorder(path, answering("""{"r":1}""")).post(Url, body = "{}").value
 
-    Files.exists(base.resolve("c.json")) shouldBe false
-    interactions(base.resolve("real/c.json")) should have size 1
+    // POSIX follows the link before `..`: the file is beside the link's target. Windows applies `..` by name first:
+    // the file is beside the link.
+    val (written, untouched) =
+      if (java.io.File.separatorChar == '\\') (base.resolve("c.json"), base.resolve("real/c.json"))
+      else (base.resolve("real/c.json"), base.resolve("c.json"))
+    Files.exists(untouched) shouldBe false
+    interactions(written) should have size 1
+    Files.readString(path, UTF_8) shouldBe Files.readString(written, UTF_8) // the OS reads what was written
     replayer(path).post(Url, body = "{}").value.body shouldBe """{"r":1}"""
+  }
+
+  "A cassette's file" should "collapse .. by name first where the file system does (Windows), and after links elsewhere" in {
+    val base = Files.createTempDirectory("cassette-spec")
+    val sub  = Files.createDirectories(base.resolve("real/sub"))
+    val link = base.resolve("link")
+    assume(Try(Files.createSymbolicLink(link, sub)).isSuccess, "symbolic links need a privilege on Windows")
+    val path = link.resolve("../c.json")
+    val real = base.toRealPath()
+
+    CassetteHttpClient.registryKey(path, dotDotByName = true) shouldBe real.resolve("c.json")
+    val afterLinks = CassetteHttpClient.registryKey(path, dotDotByName = false)
+    // resolving the link's parent is the file system's own `..`: by name on Windows, after the link elsewhere
+    if (java.io.File.separatorChar == '\\') afterLinks shouldBe real.resolve("c.json")
+    else afterLinks shouldBe real.resolve("real/c.json")
+  }
+
+  "A replaying cassette's live client" should "refuse to send" in {
+    CassetteHttpClient.NoLiveClient.get(Url).left.value.message shouldBe "a replaying cassette has no live client"
   }
 
   "CassetteMismatchError" should "carry its fields into its context" in {

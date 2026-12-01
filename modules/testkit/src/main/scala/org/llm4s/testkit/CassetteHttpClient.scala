@@ -158,7 +158,7 @@ final class CassetteHttpClient private (
         case CassetteMode.Replay => replay(sent)
         case CassetteMode.Record => record(request, sent, keepFailures = true)
         case _ =>
-          claim(sent, refetchMasked = true) match {
+          claim(sent)(playUnlessMasked) match {
             case Left(_)                => record(request, sent, keepFailures = false, replacing = None)
             case Right(Left(recording)) => record(request, sent, keepFailures = false, replacing = Some(recording))
             case Right(Right(response)) => Right(response)
@@ -186,42 +186,35 @@ final class CassetteHttpClient private (
       Left(ValidationError("cassette", s"$what is over $maxBodyBytes bytes, the cassette's limit for one body"))
     else Right(bytes)
 
-  private def replay(sent: Sent): Result[StreamingHttpResponse] =
-    claim(sent, refetchMasked = false) match {
-      case Left(mismatch)         => Left(mismatch)
-      case Right(Right(response)) => Right(response)
-      case Right(Left(_))         => Left(ConfigurationError("unreachable: replay never re-fetches")) // never happens
-    }
+  private def replay(sent: Sent): Result[StreamingHttpResponse] = claim(sent)(play)
+
+  /** The response of recording `i`, which counts as played. Called under the tape's lock. */
+  private def play(i: Int): StreamingHttpResponse = {
+    played += i
+    val response = tape.interactions(i).response
+    StreamingHttpResponse(response.status, new ByteArrayInputStream(response.body), response.headers.toMap)
+  }
 
   /**
-   * Takes the first unplayed recording `sent` matches, as played, and returns its response. With `refetchMasked` (in
-   * `RecordNew`), when that recording's response had a value masked it returns the recording's index instead, so the
-   * request goes live, gets the real value (a token), and its exchange replaces that same recording. Recordings are
-   * taken in order either way.
+   * In `RecordNew`: [[play]] the recording `i`, unless its response had a value masked. Then its index, so the request
+   * goes live, gets the real value (a token), and its exchange replaces that same recording. It counts as played only
+   * once that refresh is written, so a refresh that is not (a timeout, a 401 or a 503) leaves it for the retry.
    */
-  private def claim(
-    sent: Sent,
-    refetchMasked: Boolean
-  ): Either[CassetteMismatchError, Either[Int, StreamingHttpResponse]] =
+  private def playUnlessMasked(i: Int): Either[Int, StreamingHttpResponse] =
+    if (tape.interactions(i).response.wasMasked) Left(i) else Right(play(i))
+
+  /**
+   * `use` applied, under the tape's lock, to the first unplayed recording `sent` matches, so recordings are taken in
+   * order; a [[CassetteMismatchError]] when none does.
+   */
+  private def claim[A](sent: Sent)(use: Int => A): Either[CassetteMismatchError, A] =
     tape.synchronized {
       val interactions = tape.interactions
       val sameRoute = interactions.indices.filter { i =>
         interactions(i).request.method == sent.method && interactions(i).request.url == sent.url
       }
       sameRoute.find(i => !played(i) && matches(interactions(i), sent)) match {
-        case Some(i) =>
-          val response = interactions(i).response
-          // a masked recording sent live is counted as played only once its refresh is written, so a refresh that is
-          // not (a timeout, a 401 or a 503) leaves it for the retry
-          if (refetchMasked && response.wasMasked) Right(Left(i))
-          else {
-            played += i
-            Right(
-              Right(
-                StreamingHttpResponse(response.status, new ByteArrayInputStream(response.body), response.headers.toMap)
-              )
-            )
-          }
+        case Some(i) => Right(use(i))
         case None =>
           Left(CassetteMismatchError(path.toString, sent.describe, mismatchReason(interactions, sent, sameRoute)))
       }
@@ -409,7 +402,7 @@ object CassetteHttpClient {
   }
 
   /** What [[replay]] passes as its live client: a replaying cassette never sends through it. */
-  private object NoLiveClient extends Llm4sHttpClient {
+  private[testkit] object NoLiveClient extends Llm4sHttpClient {
     override def send(request: HttpRequest): Result[StreamingHttpResponse] =
       Left(ConfigurationError("a replaying cassette has no live client"))
   }
@@ -430,22 +423,27 @@ object CassetteHttpClient {
    */
   private val tapes = new java.util.concurrent.ConcurrentHashMap[Path, Tape]()
 
+  /** Whether the file system resolves `..` by name, before following links: Windows does, POSIX does not. */
+  private val DotDotByName: Boolean = java.io.File.separatorChar == '\\'
+
   /**
    * The file the cassette at `path` is, read and written: its real path, symbolic links resolved, so one file reached
    * through a linked directory or a link to it is one tape, and the key of that tape. For a file not written yet, its
-   * nearest existing ancestor's real path and the rest of it. `..` is not collapsed before links are resolved, as the
-   * file system does not (`link/../c.json` is beside the link's target); the rest, which does not exist and so holds
-   * no link, is.
+   * nearest existing ancestor's real path and the rest of it. `..` is resolved as the file system does: on POSIX after
+   * links (`link/../c.json` is beside the link's target), so it is not collapsed first; on Windows by name, before
+   * links (`link/../c.json` is beside the link), so it is. The rest, which does not exist and so holds no link, is
+   * collapsed either way.
    */
-  private def registryKey(path: Path): Path = {
+  private[testkit] def registryKey(path: Path, dotDotByName: Boolean = DotDotByName): Path = {
     val absolute = path.toAbsolutePath
-    Iterator
-      .iterate(Option(absolute))(_.flatMap(p => Option(p.getParent)))
+    val start    = if (dotDotByName) absolute.normalize else absolute
+    // every ancestor's real path, nearest first, then `start` itself should none resolve (an unmounted drive)
+    val resolved = Iterator
+      .iterate(Option(start))(_.flatMap(p => Option(p.getParent)))
       .takeWhile(_.isDefined)
       .flatten
-      .flatMap(p => Try(p.toRealPath().resolve(p.relativize(absolute)).normalize).toOption)
-      .nextOption()
-      .getOrElse(absolute.normalize)
+      .flatMap(p => Try(p.toRealPath().resolve(p.relativize(start)).normalize).toOption)
+    (resolved.take(1).toList :+ start.normalize).head
   }
 
   private def acquire(key: Path): Tape =
@@ -566,7 +564,7 @@ object CassetteHttpClient {
     status: Int,
     headers: Seq[(String, Seq[String])],
     body: Array[Byte],
-    masked: Option[Boolean] = None
+    masked: Option[Boolean]
   ) {
     def wasMasked: Boolean = masked.getOrElse(new String(body, ISO_8859_1).contains(Redacted))
   }
