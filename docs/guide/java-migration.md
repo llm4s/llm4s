@@ -7,7 +7,7 @@ nav_order: 406
 grand_parent: User Guide
 # Issues this page links, by how it cites them; scripts/check-cited-issues.sh fails when one of them closes.
 cites_open_issues: []
-cites_closed_issues: [2277]
+cites_closed_issues: []
 ---
 
 # Moving a Java app from LangChain4j or Spring AI
@@ -305,6 +305,11 @@ indicator, Micrometer metrics, an agent over your beans' `@Tool` methods
 ([Spring Boot](spring-boot#an-agent-with-tools)), an embedding client ([Spring Boot](spring-boot#embeddings)) and
 `Flux` and `SseEmitter` streaming ([Spring Boot](spring-boot#streaming-to-a-browser)).
 
+To inject an AI service instead, as a LangChain4j controller does, annotate the interface with the starter's own
+`@AiService` (`org.llm4s.spring.AiService`, not LangChain4j's), and the starter registers it as a bean
+([AI services](spring-boot#ai-services)). Its attributes differ: `tools` takes the tool beans' types rather than bean
+names, `memoryStore` names a `ChatMemoryStore` bean, and the chat client is the context's `JLlmClient` bean.
+
 ## A test with FakeLlmClient
 
 `FakeLlmClient`, in `llm4s-java-api` itself, answers from a script and records the prompts your code sent. Its
@@ -397,10 +402,6 @@ provider module binds its vendor's variable ([configuration](../getting-started/
 
 Plainly, as of this page's sources:
 
-- **Spring Boot discovery of AI services.** `Llm4s.aiService` implements an annotated interface
-  ([Java AI services](java-ai-services)), but the starter does not yet register such interfaces as beans, as
-  LangChain4j's `@AiService` does [L6]: declare a `@Bean` that builds the service. AI services themselves landed
-  under [#2277](https://github.com/llm4s/llm4s/issues/2277), without that discovery.
 - **A chat-memory store keyed by a conversation id**, as Spring AI's `ChatMemoryRepository`s are [S3]. An agent keeps
   its threads in memory until `forget`; you keep the `JAgentResult` that names each one. An AI service's `@MemoryId`
   methods do keep one conversation per id, in a `ChatMemoryStore` you can implement

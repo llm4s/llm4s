@@ -160,6 +160,7 @@ class StarterContractSpec extends AnyFlatSpec with Matchers {
     // By name: each health configuration's indicator extends the HealthIndicator of one Spring Boot line only.
     names.getCandidates.asScala.filter(_.startsWith("org.llm4s.")).toSet shouldBe Set(
       "org.llm4s.spring.Llm4sAutoConfiguration",
+      "org.llm4s.spring.Llm4sAiServicesAutoConfiguration",
       "org.llm4s.spring.LlmActuatorAutoConfiguration",
       "org.llm4s.spring.LlmBoot4ActuatorAutoConfiguration",
       "org.llm4s.spring.LlmMetricsAutoConfiguration",

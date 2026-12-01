@@ -47,7 +47,9 @@ class ConfigurationMetadataSpec extends AnyFlatSpec with Matchers {
   private def boxed(c: Class[?]): String = c match {
     case java.lang.Boolean.TYPE => "java.lang.Boolean"
     case java.lang.Integer.TYPE => "java.lang.Integer"
-    case other                  => other.getName
+    // the only list bound is of strings (llm4s.ai-services.base-packages); erasure leaves just java.util.List here
+    case l if classOf[java.util.List[?]].isAssignableFrom(l) => "java.util.List<java.lang.String>"
+    case other                                               => other.getName
   }
 
   "The configuration metadata" should "list every bound llm4s property with its type" in {
@@ -66,12 +68,13 @@ class ConfigurationMetadataSpec extends AnyFlatSpec with Matchers {
       withClue(name) {
         val listedDefault = listed(name).obj.get("defaultValue")
         default match {
-          case ""          => listedDefault shouldBe None
-          case b: Boolean  => listedDefault shouldBe Some(ujson.Bool(b))
-          case i: Int      => listedDefault shouldBe Some(ujson.Num(i))
-          case d: Duration => listedDefault.map(_.str) shouldBe Some(s"${d.getSeconds}s")
-          case s: String   => listedDefault shouldBe Some(ujson.Str(s))
-          case other       => fail(s"no rule for a default of ${other.getClass}")
+          case ""                                => listedDefault shouldBe None
+          case b: Boolean                        => listedDefault shouldBe Some(ujson.Bool(b))
+          case i: Int                            => listedDefault shouldBe Some(ujson.Num(i))
+          case d: Duration                       => listedDefault.map(_.str) shouldBe Some(s"${d.getSeconds}s")
+          case s: String                         => listedDefault shouldBe Some(ujson.Str(s))
+          case l: java.util.List[?] if l.isEmpty => listedDefault shouldBe None
+          case other                             => fail(s"no rule for a default of ${other.getClass}")
         }
       }
     }
@@ -99,7 +102,13 @@ class ConfigurationMetadataSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "name a group for each properties class, and hint only flat-form providers" in {
-    metadata("groups").arr.map(_("name").str).toSet shouldBe Set("llm4s", "llm4s.async", "llm4s.health", "llm4s.agent")
+    metadata("groups").arr.map(_("name").str).toSet shouldBe Set(
+      "llm4s",
+      "llm4s.async",
+      "llm4s.health",
+      "llm4s.agent",
+      "llm4s.ai-services"
+    )
     val hints = metadata("hints").arr.find(_("name").str == "llm4s.provider").getOrElse(fail("no hint"))
     hints("values").arr.map(_("value").str).toSet shouldBe Set("openai", "anthropic", "ollama")
   }
