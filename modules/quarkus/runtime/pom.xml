@@ -34,6 +34,17 @@
       <artifactId>quarkus-smallrye-health</artifactId>
       <optional>true</optional>
     </dependency>
+    <!-- llm4s metrics in Quarkus's MeterRegistry, registered only when the application has both of these. -->
+    <dependency>
+      <groupId>io.quarkus</groupId>
+      <artifactId>quarkus-micrometer</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>org.llm4s</groupId>
+      <artifactId>llm4s-observability-micrometer_3</artifactId>
+      <optional>true</optional>
+    </dependency>
   </dependencies>
 
   <build>

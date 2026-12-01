@@ -663,6 +663,78 @@ A JSON file that already holds a blank-typed edge still loads; give the edge a t
 which takes any type) before saving the graph back. Code that wrote a blank type to mean "related, kind unknown"
 should name that kind, such as `"RELATED_TO"`.
 
+## Knowledge graph extraction is tolerant and reports per document (#2978)
+
+`llm4s-knowledgegraph` is Experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| `extractDocuments` returned `Result[SourceTrackedGraph]` and stopped at the first failed document, discarding the others | It returns `Result[GraphExtraction]`: `graph` holds every document extracted, `failures` each `DocumentFailure(source, error)`; a `Left` only for the source ids. Use `.map(_.graph)` for the old value |
+| `extractDocumentsWithValidation` returned the validations too | Removed: `extractDocuments` returns them, with `dropped` and `linking` |
+| A numeric id, `"properties": null`, a missing `edges`, a dangling edge, a bad element or prose around the JSON failed the document | They are read, or dropped and reported (`GraphExtraction.dropped`, a WARN line); only a reply with no graph object, or a `nodes`/`edges` that is not an array, is malformed, and it is asked about once more before it fails |
+| Two nodes with one id in a reply: the last won | They merge, the first's label and values winning, and the merge is reported |
+| A reply cut at the output limit was parsed | It fails the extraction (`ProcessingError`); a cut, empty or far-off coreference rewrite falls back to the original text |
+| `CoreferenceResolver` wrapped every provider error in a `ProcessingError` | The provider's error is returned unchanged |
+| Every document went to the model whole | A document over `ExtractionConfig.maxChunkChars` (8000) is split; its node ids are prefixed `c1.`, `c2.`, ... by piece |
+| Disambiguation candidates were any two names one containing the other as a substring, all in one call, and a provider error failed the whole extraction | Names whose words are all among the other's, at most `maxDisambiguationCandidates` (200), `disambiguationBatchSize` (25) per call; a failed or unreadable call merges nothing and is reported in `GraphExtraction.linking` (`EntityLinker.linkWithReport`, `linkTrackedWithReport`) |
+| Extraction and disambiguation calls sent no response format | They ask for `ResponseFormat.Json`, which a provider without a JSON mode drops or turns into an instruction |
+
+## Knowledge graph prompts fence untrusted text, and generated native queries are read-only (#2982)
+
+`llm4s-knowledgegraph` and the GraphRAG code in `llm4s-rag` are Experimental. Document text, questions and text taken
+from the graph reach the model inside `llm4s-prompt`'s `Untrusted` fences, so `llm4s-knowledgegraph` now depends on
+`llm4s-prompt`.
+
+| Before (1.0.0) | After |
+|---|---|
+| Extraction, coreference, disambiguation, query and GraphRAG prompts held document and user text inline | It is fenced in `<untrusted>` blocks after the instructions, with `<`, `>` and `&` escaped; a test that matched a prompt's text sees `-&gt;` for `->` inside a block |
+| `NativeQueryGenerator.generate` returned any query the model wrote | A query with a write clause is a `Left` (`native_query_not_read_only`); `NativeQuery.readOnly` runs the same check. Still run a generated query in a read-only transaction |
+| `GraphQueryTool` returned every citation, each with the full property value | At most `maxCitations` (20) citations of `maxCitationChars` (300) characters, and an answer of at most `maxAnswerChars` (8000); `toolSafe` takes the three limits |
+| `GraphRAGConfig(...)` threw `IllegalArgumentException` for a value out of range | It is built unchecked; `validate` and `GraphRAGConfig.create(...)` return a `ValidationError`, as do every `GraphRAG` query and `RAG`'s build with an invalid one |
+| `GraphQAConfig`, `GraphRAGConfig` and `TraversalConfig` had a public constructor and `copy` | Both are private: build with named arguments (`GraphQAConfig(maxHops = 2)`, unchanged) and change with `with*` setters (`config.withMaxHops(2)` for `config.copy(maxHops = 2)`) |
+
+## An edge is identified by source, target and relationship (#2977)
+
+`llm4s-knowledgegraph` is Experimental. An edge's identity is `(source, target, relationship)`, compared exactly, in
+`Graph`, every `GraphStore` and `SourceTrackedGraph`'s provenance: between two nodes there is at most one edge per
+relationship type and direction. The stores already worked this way; `Graph` and the whole-graph entry points now do
+too. `Edge.key` returns the triple, and `InMemoryGraphStore.fromGraph` is new.
+
+| Before (1.0.0) | After |
+|---|---|
+| `Graph.addEdge` appended a second edge with the same triple | It replaces the first in place, the properties merged, the new edge's values winning |
+| `Graph.merge` removed only identical edges, so two with different properties were both kept | It keeps one edge per triple, first position, properties merged with `other`'s winning; repeated edges a `Graph(...)` was built with collapse too |
+| `Graph.merge` replaced a same-id node, dropping the first graph's properties | The properties are merged, `other`'s winning, and the label is `other`'s |
+| `new InMemoryGraphStore(graph)` and `JsonGraphStore.save(graph)` stored repeated edges, which a later `upsertEdge` or `deleteEdge` on that triple removed all at once | Repeated edges are collapsed as `Graph.merge` does before they are stored |
+| A JSON file holding repeated edges loaded them all | It loads one edge per triple, merged in file order; the file is rewritten that way at the next write. No field of the format changed |
+| `new InMemoryGraphStore(graph)` took a graph with an edge to a missing node | It still does; `InMemoryGraphStore.fromGraph(graph)` returns a `Left` for such a graph, or a blank relationship type, as `JsonGraphStore.save` does |
+
+`GraphStore.upsertEdge` still replaces the stored edge whole, so a re-upsert can remove a property. To keep two facts
+of one kind between the same nodes, such as two `EMPLOYED_AT` periods, give them different relationship types or
+hold both in one edge's properties (a `ujson.Arr`). An extraction that produced the same edge twice now yields one
+edge carrying both sets of properties, the later value winning, except where `EntityLinker` folds edges together, where
+the edge that comes first in the graph keeps its values.
+
+## `GraphStore` gains batch writes and paged reads (#2976)
+
+`llm4s-knowledgegraph` and `llm4s-knowledgegraph-neo4j` are Experimental. `GraphStore` gains `upsertAll(graph)`,
+`queryPage(filter, limit, after)` and `loadPage(limit, after)`, each with a default, so a store of your own still
+compiles; `GraphPage` is new.
+
+| Before (1.0.0) | After |
+|---|---|
+| `KnowledgeGraphGenerator.extract` called `upsertNode` per node and `upsertEdge` per edge | It calls `upsertAll` once. On the in-memory, JSON and Neo4j stores a failure writes nothing; the default checks every relationship type and edge end, then writes element by element as before |
+| A Neo4j extraction opened a session per element and ran three statements per edge | One transaction, with `UNWIND` batches of 1,000 rows |
+| `GraphQueryExecutor` read the whole graph with `loadAll` for a `FindPath` query | It reads the neighbourhood of the start node through `getNeighbors`, stopping at the level that reaches the end |
+| `GraphQAPipeline` read the whole graph with `loadAll` to match the question's entities | It reads the nodes a page at a time with `loadPage` |
+| `InMemoryGraphStore` and `Graph` found a node's edges by scanning every edge | They use adjacency indexes; `InMemoryGraphStore.loadAll().nodes` iterates in id order |
+| `Neo4jGraphStore.traverse` sent every id seen so far with each level, and `query` sent every matched id back | A level sends only its frontier; `query` filters both ends of an edge in Cypher, in the same transaction as the nodes |
+
+A test that mocks `GraphStore` and expects the generator's `upsertNode` and `upsertEdge` calls now sees one
+`upsertAll`: expect that instead, or pass a store that implements only the abstract methods. A store backed by a
+database should override `upsertAll` with one transaction and `queryPage` with bounded reads, since the defaults
+write element by element and cut each page from a full `query`.
+
 ## `EntityLinker` merges transitively and keeps provenance; schema extraction enforces the schema (#2967, #2962, #2971)
 
 `llm4s-knowledgegraph` is Experimental.

@@ -66,13 +66,11 @@ class CoreferenceResolverTest extends AnyFunSuite with Matchers with MockFactory
     result.left.toOption.get shouldBe a[ProcessingError]
   }
 
-  test("CoreferenceResolver should handle empty text") {
+  test("CoreferenceResolver returns empty text without calling the model") {
     val llmClient = mock[LLMClient]
     val resolver  = new CoreferenceResolver(llmClient)
 
-    (llmClient.complete _)
-      .expects(*, *)
-      .returning(Right(makeCompletion("")))
+    (llmClient.complete _).expects(*, *).never()
 
     val result = resolver.resolve("")
 

@@ -98,9 +98,17 @@ class WorkspaceAgentIntegrationSpec extends AnyFlatSpec with Matchers with Befor
   /** Runs the agent over the real workspace tools and returns the final state's tool messages. */
   private def runScript(script: (String, ujson.Value)*): (AgentStatus, Seq[ToolMessage]) = {
     Tier.require(isDockerAvailable, s"Docker not available or $EnableDockerEnvVar!=true")
+    runScriptOn(workspace, script*)
+  }
+
+  /** As [[runScript]], over `ws`. */
+  private def runScriptOn(
+    ws: ContainerisedWorkspace,
+    script: (String, ujson.Value)*
+  ): (AgentStatus, Seq[ToolMessage]) = {
     val result = (for {
-      files   <- WorkspaceFileBackend("it-agent", workspace)
-      sandbox <- WorkspaceSandboxBackend("it-agent", workspace)
+      files   <- WorkspaceFileBackend("it-agent", ws)
+      sandbox <- WorkspaceSandboxBackend("it-agent", ws)
       tools   <- ToolSet.of((FileTools(files) :+ ExecuteTool(sandbox))*)
       agent <- Agent
         .builder("workspace", new ScriptedToolCallLLM(script))
@@ -213,5 +221,53 @@ class WorkspaceAgentIntegrationSpec extends AnyFlatSpec with Matchers with Befor
     val r = executed(tms(1))
     r.exitCode shouldBe -1
     r.stdout should include("waiting")
+  }
+
+  it should "keep the model's file paths inside the workspace, and report the refusal to it" in {
+    val (status, tms) = runScript(
+      "write_file" -> ujson.Obj("path" -> "/../escaped_by_agent.txt", "content" -> "out"),
+      "read_file"  -> ujson.Obj("path" -> "/../../etc/passwd")
+    )
+
+    status shouldBe a[AgentStatus.Completed]
+    tms should have size 2
+    // each refusal reaches the model as an error result, never content from outside the workspace
+    tms.foreach(m => (m.content should not).include("root:"))
+    tms.foreach(m => m.content.toLowerCase(java.util.Locale.ROOT) should (include("path").or(include("refused"))))
+    new File(new File(tempDir).getParentFile, "escaped_by_agent.txt").exists() shouldBe false
+  }
+
+  it should "leave no container behind once its workspace is stopped" in {
+    Tier.require(isDockerAvailable, s"Docker not available or $EnableDockerEnvVar!=true")
+    val dir = Files.createTempDirectory("workspace-agent-cleanup-test").toFile
+    // port 0: Docker picks a free one, so this container never clashes with the suite's
+    val ws = new ContainerisedWorkspace(dir.getPath, ContainerisedWorkspaceTest.image, 0)
+    def listed: String = {
+      val p =
+        new ProcessBuilder("docker", "ps", "-a", "--filter", s"name=^${ws.containerName}$$", "--format", "{{.Names}}")
+          .redirectErrorStream(true)
+          .start()
+      val out = new String(p.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+      p.waitFor()
+      out.trim
+    }
+    val ran = Try {
+      if (!ws.startContainer()) fail("Failed to start the cleanup test's workspace container")
+      Thread.sleep(2000)
+      val (status, tms) = runScriptOn(ws, "execute" -> ujson.Obj("command" -> "echo cleanup_probe"))
+      status shouldBe a[AgentStatus.Completed]
+      executed(tms.head).stdout.trim shouldBe "cleanup_probe"
+      listed shouldBe ws.containerName
+    }
+    // stopped whether or not the run passed, so a failure leaves no container either
+    ws.stopContainer() shouldBe true
+    ran.get
+    // `--rm` finishes the removal asynchronously: `docker rm -f` reports a removal already in progress as gone, and
+    // the container may stay listed ("Removal In Progress") for a moment after
+    val deadline = System.nanoTime() + 20L * 1000 * 1000 * 1000
+    while (listed.nonEmpty && System.nanoTime() < deadline) Thread.sleep(250)
+    listed shouldBe ""
+    dir.listFiles().foreach(_.delete())
+    dir.delete()
   }
 }

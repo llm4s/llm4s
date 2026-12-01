@@ -25,6 +25,11 @@ case class Node(
 /**
  * Represents an edge (relationship) between two nodes.
  *
+ * An edge is identified by its [[key]], `(source, target, relationship)`, compared exactly (#2977): between two nodes
+ * there is at most one edge per relationship type and direction, in [[Graph]], every
+ * [[org.llm4s.knowledgegraph.storage.GraphStore]] and the provenance of
+ * [[org.llm4s.knowledgegraph.extraction.SourceTrackedGraph]]. Its properties are not part of its identity.
+ *
  * @example
  * {{{
  * val worksFor = Edge("alice", "acme", "WORKS_FOR")
@@ -41,10 +46,18 @@ case class Edge(
   target: String,
   relationship: String,
   properties: Map[String, ujson.Value] = Map.empty
-)
+) {
+
+  /** The edge's identity, `(source, target, relationship)`: two edges with the same key are the same edge. */
+  def key: (String, String, String) = (source, target, relationship)
+}
 
 /**
  * Represents a Knowledge Graph containing nodes and edges.
+ *
+ * [[addEdge]] and [[merge]] keep one edge per [[Edge.key]] (#2977): a repeated edge is combined into the first one, in
+ * its position, with the properties merged and the later value winning. A `Graph` built directly with the
+ * constructor is not checked; `Graph.empty.merge(graph)` collapses its repeated edges the same way.
  *
  * @example
  * {{{
@@ -68,6 +81,18 @@ case class Graph(
   nodes: Map[String, Node],
   edges: List[Edge]
 ) {
+
+  // Adjacency, built once per graph on first use, in one pass over the edges and in edge-list order (#2976)
+  private lazy val outgoingIndex: Map[String, List[Edge]] = edges.groupBy(_.source)
+  private lazy val incomingIndex: Map[String, List[Edge]] = edges.groupBy(_.target)
+  private lazy val connectedIndex: Map[String, List[Edge]] = {
+    val byNode = scala.collection.mutable.HashMap.empty[String, scala.collection.mutable.ListBuffer[Edge]]
+    edges.foreach { e =>
+      byNode.getOrElseUpdate(e.source, scala.collection.mutable.ListBuffer.empty) += e
+      if (e.target != e.source) byNode.getOrElseUpdate(e.target, scala.collection.mutable.ListBuffer.empty) += e
+    }
+    byNode.view.mapValues(_.toList).toMap
+  }
 
   /**
    * Validates graph integrity - ensures all edge endpoints exist in node set.
@@ -107,33 +132,49 @@ case class Graph(
   def addNode(node: Node): Graph = copy(nodes = nodes + (node.id -> node))
 
   /**
-   * Adds an edge to the graph.
+   * Adds an edge to the graph. If an edge with the same [[Edge.key]] exists, it is replaced in place by one whose
+   * properties are the existing ones merged with `edge`'s, `edge`'s values winning. Only the first edge with that key
+   * is combined: a graph built with the unchecked constructor that already repeats a key keeps its later repeats
+   * (`Graph.empty.merge(graph)` collapses them).
    *
    * @param edge The edge to add
-   * @return A new graph with the edge appended
+   * @return A new graph with the edge appended, or combined into the edge with its key
    */
-  def addEdge(edge: Edge): Graph = copy(edges = edges :+ edge)
+  def addEdge(edge: Edge): Graph = {
+    val i = edges.indexWhere(_.key == edge.key)
+    if (i < 0) copy(edges = edges :+ edge)
+    else copy(edges = edges.updated(i, Graph.combine(edges(i), edge)))
+  }
 
   /**
-   * Merges another graph into this one. Nodes are merged by ID; duplicate edges are removed.
+   * Merges another graph into this one.
+   *
+   * A node in both is kept with `other`'s label and the two nodes' properties merged, `other`'s values winning. Edges
+   * are kept one per [[Edge.key]], in first-seen order (this graph's first), each combined as [[addEdge]] combines
+   * them; repeated edges either graph was built with are collapsed too.
    *
    * @param other The graph to merge in
    * @return A new graph containing nodes and edges from both graphs
    */
-  def merge(other: Graph): Graph =
-    Graph(
-      nodes ++ other.nodes,
-      (edges ++ other.edges).distinct
-    )
+  def merge(other: Graph): Graph = {
+    val mergedNodes = other.nodes.foldLeft(nodes) { case (acc, (id, node)) =>
+      acc.get(id) match {
+        case Some(existing) => acc.updated(id, node.copy(properties = existing.properties ++ node.properties))
+        case None           => acc.updated(id, node)
+      }
+    }
+    Graph(mergedNodes, Graph.distinctEdges(edges ++ other.edges))
+  }
 
   /**
-   * Gets outgoing edges from a node.
+   * Gets outgoing edges from a node, from an index built on first use, so a call after the first costs the node's
+   * degree rather than a scan of every edge.
    *
    * @param nodeId The ID of the source node
    * @return All edges originating from the specified node
    */
   def getOutgoingEdges(nodeId: String): List[Edge] =
-    edges.filter(_.source == nodeId)
+    outgoingIndex.getOrElse(nodeId, Nil)
 
   /**
    * Gets incoming edges to a node.
@@ -142,16 +183,16 @@ case class Graph(
    * @return All edges pointing to the specified node
    */
   def getIncomingEdges(nodeId: String): List[Edge] =
-    edges.filter(_.target == nodeId)
+    incomingIndex.getOrElse(nodeId, Nil)
 
   /**
-   * Gets all edges connected to a node (both incoming and outgoing).
+   * Gets all edges connected to a node (both incoming and outgoing), in edge-list order; a self-loop comes once.
    *
    * @param nodeId The ID of the node
    * @return All edges where the node is either source or target
    */
   def getConnectedEdges(nodeId: String): List[Edge] =
-    edges.filter(e => e.source == nodeId || e.target == nodeId)
+    connectedIndex.getOrElse(nodeId, Nil)
 
   /**
    * Gets neighbor nodes (both incoming and outgoing).
@@ -186,8 +227,8 @@ case class Graph(
    */
   def hasEdge(source: String, target: String, relationship: Option[String] = None): Boolean =
     relationship match {
-      case Some(rel) => edges.exists(e => e.source == source && e.target == target && e.relationship == rel)
-      case None      => edges.exists(e => e.source == source && e.target == target)
+      case Some(rel) => getOutgoingEdges(source).exists(e => e.target == target && e.relationship == rel)
+      case None      => getOutgoingEdges(source).exists(_.target == target)
     }
 
   /**
@@ -218,4 +259,22 @@ object Graph {
 
   /** Creates an empty graph with no nodes or edges. */
   def empty: Graph = Graph(Map.empty, List.empty)
+
+  /** `later` combined into `first`, which share a key: `first`'s position, the properties merged with `later`'s winning. */
+  private def combine(first: Edge, later: Edge): Edge = first.copy(properties = first.properties ++ later.properties)
+
+  /**
+   * One edge per [[Edge.key]], in first-seen order, repeats combined as [[Graph.addEdge]] combines them. Linear in the
+   * number of edges.
+   */
+  private[knowledgegraph] def distinctEdges(edges: Seq[Edge]): List[Edge] = {
+    val byKey = scala.collection.mutable.LinkedHashMap.empty[(String, String, String), Edge]
+    edges.foreach { e =>
+      byKey.updateWith(e.key) {
+        case Some(first) => Some(combine(first, e))
+        case None        => Some(e)
+      }
+    }
+    byKey.values.toList
+  }
 }

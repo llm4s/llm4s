@@ -23,7 +23,8 @@ class OpenAIChatProtocolSpec extends AnyFlatSpec with Matchers {
     ).map(_ + "\n\n").mkString
 
   "requestBody" should "map core's conversation and options to the chat-completions body" in {
-    val options = CompletionOptions().withMaxTokens(64).withTools(Seq(weatherTool))
+    val options =
+      CompletionOptions().withTemperature(0.7).withTopP(1.0).withMaxTokens(64).withTools(Seq(weatherTool))
     OpenAIChatProtocol
       .requestBody("llama3", textConversation, options, stream = true)
       .map(ujson.write(_)) shouldBe Right(
@@ -90,8 +91,8 @@ class OpenAIChatProtocolSpec extends AnyFlatSpec with Matchers {
     for (pieceSize <- Seq(1, 7, stream.length)) {
       val decoder = new OpenAIChatProtocol.StreamDecoder
       val chunks  = stream.grouped(pieceSize).toVector.flatMap(decoder.feed)
-      chunks.flatMap(_.content).mkString shouldBe "Hello"
-      chunks.flatMap(_.toolCall).map(c => (c.id, c.name)).distinct shouldBe Vector(("call_1", "get_weather"))
+      chunks.flatMap(_.contentDelta).mkString shouldBe "Hello"
+      chunks.flatMap(_.toolCallDelta).map(c => (c.id.asString, c.name)).distinct shouldBe Vector(("call_1", "get_weather"))
       chunks.last.finishReason shouldBe Some(FinishReason.ToolCalls)
       val completion = decoder.completion.fold(e => fail(e.message), identity)
       completion.content shouldBe "Hello"

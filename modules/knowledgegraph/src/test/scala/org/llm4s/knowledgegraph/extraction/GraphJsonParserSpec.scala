@@ -7,6 +7,7 @@ import org.llm4s.error.ProcessingError
 import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
 import org.llm4s.testutil.EchoedCredentials
 import org.llm4s.types.Result
+import org.scalatest.LoneElement
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 import org.slf4j.LoggerFactory
@@ -22,7 +23,7 @@ import scala.jdk.CollectionConverters.*
  * Messages are asserted by a stable fragment only (the field or phase they name), never by their
  * full wording.
  */
-class GraphJsonParserSpec extends AnyFunSuite with Matchers {
+class GraphJsonParserSpec extends AnyFunSuite with Matchers with LoneElement {
 
   private val ErrorCode = "test_extraction"
 
@@ -162,36 +163,23 @@ class GraphJsonParserSpec extends AnyFunSuite with Matchers {
     }
   }
 
-  test("a document without nodes or without edges says both fields are required") {
-    List("""{"edges": []}""", """{"nodes": []}""", "{}").foreach { input =>
-      withClue(s"input: $input") {
-        val error = processingError(input)
-        error.operation shouldBe ErrorCode
-        error.message should include("nodes")
-        error.message should include("edges")
-      }
-    }
+  private def tolerant(input: String): ParsedGraph = GraphJsonParser.parseTolerant(input, ErrorCode) match {
+    case Right(p)    => p
+    case Left(error) => fail(s"expected a graph, got: ${error.formatted}")
   }
 
-  test("a node or edge missing a required field, or holding one of the wrong type, fails extraction") {
-    val malformed = List(
-      "node without id"          -> """{"nodes": [{"label": "X"}], "edges": []}""",
-      "node without label"       -> """{"nodes": [{"id": "a"}], "edges": []}""",
-      "numeric id"               -> """{"nodes": [{"id": 1, "label": "X"}], "edges": []}""",
-      "numeric label"            -> """{"nodes": [{"id": "a", "label": 5}], "edges": []}""",
-      "properties not an object" -> """{"nodes": [{"id": "a", "label": "X", "properties": [1]}], "edges": []}""",
-      "node is not an object"    -> """{"nodes": ["a"], "edges": []}""",
-      "nodes not an array"       -> """{"nodes": {"id": "a"}, "edges": []}""",
-      "edges not an array"       -> """{"nodes": [], "edges": "none"}""",
-      "edge without source" -> """{"nodes": [{"id": "a", "label": "X"}], "edges": [{"target": "a", "relationship": "R"}]}""",
-      "edge without target" -> """{"nodes": [{"id": "a", "label": "X"}], "edges": [{"source": "a", "relationship": "R"}]}""",
-      "edge without relationship" -> """{"nodes": [{"id": "a", "label": "X"}], "edges": [{"source": "a", "target": "a"}]}""",
-      "edge source not a string" -> """{"nodes": [{"id": "a", "label": "X"}], "edges": [{"source": 1, "target": "a", "relationship": "R"}]}""",
-      "edge properties not object" -> """{"nodes": [{"id": "a", "label": "X"}], "edges": [{"source": "a", "target": "a", "relationship": "R", "properties": "x"}]}"""
-    )
+  test("a missing or null nodes or edges is an empty list (#2978)") {
+    List("""{"edges": []}""", """{"nodes": []}""", """{"nodes": null, "edges": null}""").foreach { input =>
+      withClue(s"input: $input")(parsed(input) shouldBe Graph(Map.empty, Nil))
+    }
+    parsed("""{"nodes": [{"id": "a", "label": "X"}]}""").nodes.keySet shouldBe Set("a")
+  }
 
-    malformed.foreach { case (name, input) =>
-      withClue(name) {
+  test("nodes or edges that are neither an array nor null, or an object with neither, make the reply malformed") {
+    processingError("{}").message should (include("nodes").and(include("edges")))
+    processingError("""{"api_key": "x"}""").operation shouldBe ErrorCode
+    List("""{"nodes": {"id": "a"}, "edges": []}""", """{"nodes": [], "edges": "none"}""").foreach { input =>
+      withClue(input) {
         val error = processingError(input)
         error.operation shouldBe ErrorCode
         error.message should include("Failed to extract graph structure")
@@ -199,30 +187,64 @@ class GraphJsonParserSpec extends AnyFunSuite with Matchers {
     }
   }
 
-  test("one bad node fails the whole document, even after good ones") {
-    val error = processingError(
-      """{"nodes": [{"id": "a", "label": "X"}, {"id": "b"}], "edges": []}"""
+  test("an element missing a required field, or not an object, is dropped and reported; the rest is kept (#2978)") {
+    val dropped = List(
+      "node without id"       -> """{"nodes": [{"label": "X"}, {"id": "k", "label": "K"}], "edges": []}""",
+      "node without label"    -> """{"nodes": [{"id": "a"}, {"id": "k", "label": "K"}], "edges": []}""",
+      "numeric label"         -> """{"nodes": [{"id": "a", "label": 5}, {"id": "k", "label": "K"}], "edges": []}""",
+      "node is not an object" -> """{"nodes": ["a", null, {"id": "k", "label": "K"}], "edges": []}""",
+      "id null"               -> """{"nodes": [{"id": null, "label": "X"}, {"id": "k", "label": "K"}], "edges": []}""",
+      "edge without source" -> """{"nodes": [{"id": "k", "label": "K"}], "edges": [{"target": "k", "relationship": "R"}]}""",
+      "edge without target" -> """{"nodes": [{"id": "k", "label": "K"}], "edges": [{"source": "k", "relationship": "R"}]}""",
+      "edge without relationship" -> """{"nodes": [{"id": "k", "label": "K"}], "edges": [{"source": "k", "target": "k"}]}""",
+      "edge is not an object" -> """{"nodes": [{"id": "k", "label": "K"}], "edges": [null, 3]}"""
     )
-
-    error.message should include("Failed to extract graph structure")
+    dropped.foreach { case (name, input) =>
+      withClue(name) {
+        val result = tolerant(input)
+        result.graph.nodes.keySet shouldBe Set("k")
+        result.graph.edges shouldBe empty
+        result.dropped should not be empty
+      }
+    }
   }
 
-  // ---------------------------------------------------------------------------
-  // Integrity: edges must join nodes the document defines
-  // ---------------------------------------------------------------------------
+  test("numeric ids, sources and targets are read as their text (#2978)") {
+    val graph = parsed(
+      """{"nodes": [{"id": 1, "label": "X"}, {"id": 2.0, "label": "Y"}],
+        | "edges": [{"source": 1, "target": 2, "relationship": "R"}]}""".stripMargin
+    )
+    graph.nodes.keySet shouldBe Set("1", "2")
+    graph.edges shouldBe List(Edge("1", "2", "R"))
+  }
 
-  test("an edge to a node that is not defined fails the integrity check, not under the caller's error code") {
+  test("null properties are empty, and properties that are not an object are dropped with a report (#2978)") {
+    val result = tolerant(
+      """{"nodes": [{"id": "a", "label": "X", "properties": null}, {"id": "b", "label": "X", "properties": [1]}],
+        | "edges": [{"source": "a", "target": "b", "relationship": "R", "properties": "x"}]}""".stripMargin
+    )
+    result.graph.nodes.values.map(_.properties).toSet shouldBe Set(Map.empty)
+    result.graph.edges shouldBe List(Edge("a", "b", "R"))
+    result.dropped should have size 2
+  }
+
+  test("the JSON object is found inside prose, and a fence (#2978)") {
+    val reply = s"Here is the graph you asked for:\n```json\n$validJson\n```\nLet me know if you need more."
+    parsed(reply) shouldBe parsed(validJson)
+    parsed(s"Sure! $validJson Hope that helps.") shouldBe parsed(validJson)
+  }
+
+  test("an edge to a node that is not defined is dropped and reported, the rest kept (#2978)") {
     val inputs = List(
-      "missing target" -> """{"nodes": [{"id": "a", "label": "X"}], "edges": [{"source": "a", "target": "ghost", "relationship": "R"}]}""",
-      "missing source" -> """{"nodes": [{"id": "a", "label": "X"}], "edges": [{"source": "ghost", "target": "a", "relationship": "R"}]}""",
-      "no nodes at all" -> """{"nodes": [], "edges": [{"source": "a", "target": "b", "relationship": "R"}]}"""
+      "missing target" -> """{"nodes": [{"id": "a", "label": "X"}], "edges": [{"source": "a", "target": "ghost", "relationship": "R"}, {"source": "a", "target": "a", "relationship": "S"}]}""",
+      "missing source" -> """{"nodes": [{"id": "a", "label": "X"}], "edges": [{"source": "ghost", "target": "a", "relationship": "R"}, {"source": "a", "target": "a", "relationship": "S"}]}"""
     )
 
     inputs.foreach { case (name, input) =>
       withClue(name) {
-        val error = processingError(input)
-        error.operation shouldBe "graph_integrity_violation"
-        error.operation should not be ErrorCode
+        val result = tolerant(input)
+        result.graph.edges shouldBe List(Edge("a", "a", "S"))
+        result.dropped.loneElement should include("ghost")
       }
     }
   }
@@ -240,15 +262,21 @@ class GraphJsonParserSpec extends AnyFunSuite with Matchers {
     parsed(json).edges shouldBe List(Edge("a", "b", "KNOWS"))
   }
 
-  test("two nodes with the same id leave one node under that id and keep the edges") {
-    val graph = parsed(
-      """{"nodes": [{"id": "a", "label": "X"}, {"id": "a", "label": "Y"}, {"id": "b", "label": "Z"}],
+  test("two nodes with the same id merge, the first's label and values winning, and the merge is reported (#2978)") {
+    val result = tolerant(
+      """{"nodes": [{"id": "a", "label": "X", "properties": {"name": "A", "x": 1}},
+        |           {"id": "a", "label": "Y", "properties": {"name": "B", "y": 2}}, {"id": "b", "label": "Z"}],
         | "edges": [{"source": "a", "target": "b", "relationship": "R"}]}""".stripMargin
     )
 
-    graph.nodes.keySet shouldBe Set("a", "b")
-    graph.nodes("a").id shouldBe "a"
-    graph.edges.map(e => (e.source, e.target)) shouldBe List(("a", "b"))
+    result.graph.nodes.keySet shouldBe Set("a", "b")
+    result.graph.nodes("a") shouldBe Node(
+      "a",
+      "X",
+      Map("name" -> ujson.Str("A"), "x" -> ujson.Num(1), "y" -> ujson.Num(2))
+    )
+    result.graph.edges.map(e => (e.source, e.target)) shouldBe List(("a", "b"))
+    result.dropped.loneElement should include("repeats")
   }
 
   // ---------------------------------------------------------------------------
@@ -274,29 +302,6 @@ class GraphJsonParserSpec extends AnyFunSuite with Matchers {
       error.operation shouldBe ErrorCode
       error.message should include("nodes")
       error.message should include("edges")
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // JSON null where the parser expects a value
-  // ---------------------------------------------------------------------------
-
-  test("JSON null for nodes, edges, a node, an edge, an id or properties fails extraction") {
-    val inputs = List(
-      "nodes null"      -> """{"nodes": null, "edges": []}""",
-      "edges null"      -> """{"nodes": [], "edges": null}""",
-      "node null"       -> """{"nodes": [null], "edges": []}""",
-      "edge null"       -> """{"nodes": [], "edges": [null]}""",
-      "id null"         -> """{"nodes": [{"id": null, "label": "X"}], "edges": []}""",
-      "properties null" -> """{"nodes": [{"id": "a", "label": "X", "properties": null}], "edges": []}"""
-    )
-
-    inputs.foreach { case (name, input) =>
-      withClue(name) {
-        val error = processingError(input)
-        error.operation shouldBe ErrorCode
-        error.message should include("Failed to extract graph structure")
-      }
     }
   }
 
@@ -389,8 +394,8 @@ class GraphJsonParserSpec extends AnyFunSuite with Matchers {
   }
 
   test("a 200 KB JSON reply whose structure is not a graph logs one ERROR line bounded to a preview") {
-    // valid JSON with the required fields, but the node has no id, so extraction fails after parsing
-    val reply = s"""{"nodes": [{"label": "X", "text": "${"x" * twoHundredKb}"}], "edges": []}"""
+    // valid JSON, but its nodes are not an array, so extraction fails after parsing
+    val reply = s"""{"nodes": "${"x" * twoHundredKb}", "edges": []}"""
 
     val (result, logged) = capturingErrors(parse(reply))
 
@@ -399,7 +404,7 @@ class GraphJsonParserSpec extends AnyFunSuite with Matchers {
   }
 
   test("a short reply is logged whole") {
-    val reply = """{"nodes":[{"label":"X"}],"edges":[]}"""
+    val reply = """{"nodes":"none","edges":[]}"""
 
     val (_, logged) = capturingErrors(parse(reply))
 

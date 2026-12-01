@@ -2,6 +2,7 @@ package org.llm4s.portable
 
 import org.llm4s.error.{ AuthenticationError, LLMError, ProcessingError, RateLimitError, ServiceError, ValidationError }
 import org.llm4s.llmconnect.model._
+import org.llm4s.types.ProviderModelTypes.{ ModelName, ProviderId }
 import org.llm4s.types.Result
 
 import java.time.Instant
@@ -32,15 +33,16 @@ object OpenAIChatProtocol {
       .map { messages =>
         val body = ujson.Obj(
           "model"       -> model,
-          "messages"    -> ujson.Arr.from(messages),
-          "temperature" -> options.temperature,
-          "top_p"       -> options.topP,
-          "stream"      -> stream
+          "messages" -> ujson.Arr.from(messages)
         )
+        // sampling options are sent only when set, so the server's defaults apply otherwise
+        options.temperature.foreach(t => body("temperature") = t)
+        options.topP.foreach(p => body("top_p") = p)
+        body("stream") = stream
         options.maxTokens.foreach(n => body("max_tokens") = n)
-        if (options.presencePenalty != 0.0) body("presence_penalty") = options.presencePenalty
-        if (options.frequencyPenalty != 0.0) body("frequency_penalty") = options.frequencyPenalty
-        if (options.tools.nonEmpty) body("tools") = ujson.Arr.from(options.tools.map(_.toOpenAITool(strict = false)))
+        options.presencePenalty.filter(_ != 0.0).foreach(p => body("presence_penalty") = p)
+        options.frequencyPenalty.filter(_ != 0.0).foreach(p => body("frequency_penalty") = p)
+        if (options.tools.nonEmpty) body("tools") = ujson.Arr.from(options.tools.map(_.toolDefinition(strict = false)))
         if (stream) body("stream_options") = ujson.Obj("include_usage" -> true)
         body
       }
@@ -49,13 +51,13 @@ object OpenAIChatProtocol {
     case s: SystemMessage => Right(ujson.Obj("role" -> "system", "content" -> s.content))
     case u: UserMessage   => textOnly(u.parts, "user").map(t => ujson.Obj("role" -> "user", "content" -> t))
     case t: ToolMessage =>
-      textOnly(t.parts, "tool").map(c => ujson.Obj("role" -> "tool", "tool_call_id" -> t.toolCallId, "content" -> c))
+      textOnly(t.parts, "tool").map(c => ujson.Obj("role" -> "tool", "tool_call_id" -> t.toolCallId.asString, "content" -> c))
     case a: AssistantMessage =>
-      val obj = ujson.Obj("role" -> "assistant", "content" -> a.contentOpt.fold[ujson.Value](ujson.Null)(ujson.Str(_)))
+      val obj = ujson.Obj("role" -> "assistant", "content" -> a.text.fold[ujson.Value](ujson.Null)(ujson.Str(_)))
       if (a.toolCalls.nonEmpty)
         obj("tool_calls") = ujson.Arr.from(a.toolCalls.map { c =>
           ujson.Obj(
-            "id"       -> c.id,
+            "id"       -> c.id.asString,
             "type"     -> "function",
             "function" -> ujson.Obj("name" -> c.name, "arguments" -> ujson.write(c.arguments))
           )
@@ -63,7 +65,7 @@ object OpenAIChatProtocol {
       Right(obj)
   }
 
-  private def textOnly(parts: Vector[ContentPart], role: String): Result[String] =
+  private def textOnly(parts: Seq[ContentPart], role: String): Result[String] =
     parts.find(ContentPart.isMedia) match {
       case Some(media) =>
         Left(ValidationError("messages", s"the portable spike sends text only; a $role message has ${media.kind}"))
@@ -79,15 +81,13 @@ object OpenAIChatProtocol {
         val content = msg.obj.get("content").flatMap(_.strOpt)
         val finish  = choice.obj.get("finish_reason").flatMap(_.strOpt).filter(_.nonEmpty).map(finishReason)
         val calls = msg.obj.get("tool_calls").flatMap(_.arrOpt).toList.flatten.map { c =>
-          ToolCall(c("id").str, c("function")("name").str, arguments(c("function")("arguments")))
+          ToolCall(ToolCallId(c("id").str), c("function")("name").str, arguments(c("function")("arguments")))
         }
         Completion(
           id = json.obj.get("id").flatMap(_.strOpt).getOrElse(""),
           created = created(json),
-          content = content.getOrElse(""),
-          model = json.obj.get("model").flatMap(_.strOpt).getOrElse(""),
+          model = ModelName(json.obj.get("model").flatMap(_.strOpt).getOrElse("")),
           message = AssistantMessage(content, calls),
-          toolCalls = calls,
           usage = json.obj.get("usage").flatMap(usage),
           finishReason = finish.getOrElse(FinishReason.Other(""))
         )
@@ -108,9 +108,9 @@ object OpenAIChatProtocol {
 
   /** The error an unsuccessful HTTP status means. */
   def decodeError(status: Int, body: String, provider: String): LLMError = status match {
-    case 401 | 403 => AuthenticationError(provider, errorMessage(body))
-    case 429       => RateLimitError(provider)
-    case _         => ServiceError(status, provider, errorMessage(body))
+    case 401 | 403 => AuthenticationError(ProviderId(provider), errorMessage(body))
+    case 429       => RateLimitError(ProviderId(provider))
+    case _         => ServiceError(status, ProviderId(provider), errorMessage(body))
   }
 
   private def errorMessage(body: String): String =
@@ -190,12 +190,12 @@ object OpenAIChatProtocol {
           val name = fn.flatMap(_.obj.get("name")).flatMap(_.strOpt).filter(_.nonEmpty).getOrElse(knownName)
           args.append(fragment)
           calls(index) = (callId, name, args)
-          StreamedChunk(id = id, content = None, toolCall = Some(ToolCall(callId, name, ujson.Str(fragment))))
+          StreamedChunk(id = id, contentDelta = None, toolCallDelta = Some(ToolCall(ToolCallId(callId), name, ujson.Str(fragment))))
       }
-      val textChunk = content.map(t => StreamedChunk(id = id, content = Some(t))).toVector
+      val textChunk = content.map(t => StreamedChunk(id = id, contentDelta = Some(t))).toVector
       val finishChunk =
         if (finish.nonEmpty && textChunk.isEmpty && toolChunks.isEmpty)
-          Vector(StreamedChunk(id = id, content = None, finishReason = finish))
+          Vector(StreamedChunk(id = id, contentDelta = None, finishReason = finish))
         else Vector.empty
       (textChunk ++ toolChunks).map(_.withFinishReason(finish)) ++ finishChunk
     }
@@ -206,17 +206,15 @@ object OpenAIChatProtocol {
         if (finished.isEmpty && text.isEmpty && calls.isEmpty) Left(malformed("the stream ended without a reply"))
         else {
           val toolCalls = calls.values.toList.map { case (callId, name, args) =>
-            ToolCall(callId, name, arguments(ujson.Str(args.toString)))
+            ToolCall(ToolCallId(callId), name, arguments(ujson.Str(args.toString)))
           }
           val content = text.toString
           Right(
             Completion(
               id = id,
               created = created,
-              content = content,
-              model = model,
+              model = ModelName(model),
               message = AssistantMessage(Option(content).filter(_.nonEmpty), toolCalls),
-              toolCalls = toolCalls,
               usage = lastUsage,
               finishReason = finished.getOrElse(FinishReason.Other(""))
             )
