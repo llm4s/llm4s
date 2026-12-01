@@ -19,12 +19,29 @@ object Direction {
  * @param maxDepth Maximum number of hops/edges to traverse from the start node (inclusive)
  * @param direction Direction of traversal (Outgoing, Incoming, Both). Controls whether traversal follows outgoing, incoming, or all edges from each node.
  * @param visitedNodeIds Optional set of already-visited nodes to exclude
+ *
+ * Build one with `TraversalConfig(...)` and named arguments, and change it with the `with*` setters; the constructor
+ * and `copy` are private, so a new field never breaks callers (#2982).
  */
-case class TraversalConfig(
-  maxDepth: Int = Int.MaxValue,
-  direction: Direction = Direction.Both,
-  visitedNodeIds: Set[String] = Set.empty
-)
+final case class TraversalConfig private (
+  maxDepth: Int,
+  direction: Direction,
+  visitedNodeIds: Set[String]
+) {
+  def withMaxDepth(maxDepth: Int): TraversalConfig                     = copy(maxDepth = maxDepth)
+  def withDirection(direction: Direction): TraversalConfig             = copy(direction = direction)
+  def withVisitedNodeIds(visitedNodeIds: Set[String]): TraversalConfig = copy(visitedNodeIds = visitedNodeIds)
+}
+
+object TraversalConfig {
+
+  /** Creates a [[TraversalConfig]]. Named arguments are the supported way to construct one. */
+  def apply(
+    maxDepth: Int = Int.MaxValue,
+    direction: Direction = Direction.Both,
+    visitedNodeIds: Set[String] = Set.empty
+  ): TraversalConfig = new TraversalConfig(maxDepth, direction, visitedNodeIds)
+}
 
 /**
  * Filter criteria for graph queries.
