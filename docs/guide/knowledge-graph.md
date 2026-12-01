@@ -86,6 +86,18 @@ Use `InMemoryGraphStore` for a graph that lives in the current process. Use `Jso
 
 Use `Neo4jGraphStore` when the graph should live in a Neo4j database that multiple application instances can access. Open it with `Neo4jGraphStore(config)` and close the store when finished. `Neo4jKnowledgeGraphExample` shows connection setup and querying with a running Neo4j instance.
 
+### Edge identity
+
+An edge is identified by its source, target and relationship type (`edge.key`), compared exactly. Between two nodes there is at most one edge per relationship type and direction, so `Edge("alice", "acme", "WORKS_AT")` and `Edge("acme", "alice", "WORKS_AT")` are two edges, and so are `WORKS_AT` and `INVESTS_IN` between the same pair. Every store, `Graph` and the provenance in `SourceTrackedGraph` follow this rule.
+
+- `store.upsertEdge` replaces the stored edge with that identity, properties included, and `deleteEdge` removes it.
+- `Graph.addEdge` and `Graph.merge` combine a repeated edge into the first one and merge the properties, the later value winning. `Graph.merge` merges a same-id node's properties the same way.
+- A graph handed to `new InMemoryGraphStore(graph)` or `JsonGraphStore.save`, or read from a JSON file, has its repeated edges combined the same way. `InMemoryGraphStore.fromGraph(graph)` also refuses an edge to a missing node.
+
+`SourceTrackedGraph.fromGraph` combines an extractor's repeated edges the same way. One exception to "the later value wins": when `EntityLinker` folds two nodes into one and their edges then share an identity, the edge that comes first in the graph keeps its values (on the multi-document path, usually the earlier document's). `propertyConflicts` records node properties only, so a dropped edge value is not listed there.
+
+To record two facts of one kind between the same nodes, such as two employment periods, give them different relationship types or keep both in one edge's properties.
+
 ## Extract a graph from text
 
 The extraction and question-answering examples take a configured `LLMClient`. Follow the [provider guide](providers) to create one.

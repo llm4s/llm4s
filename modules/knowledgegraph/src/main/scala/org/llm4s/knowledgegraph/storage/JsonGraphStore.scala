@@ -22,6 +22,9 @@ import scala.util.Try
  * beside it and moved over it, so a crash or a full disk leaves the previous file, never a truncated one (#2968). A
  * missing file reads as an empty graph; the first write creates it.
  *
+ * Edges are kept one per [[org.llm4s.knowledgegraph.Edge.key]] (#2977): a graph given to [[save]], or a file that
+ * repeats an edge, has its repeats combined as `Graph.merge` combines them. The file's fields are unchanged.
+ *
  * @example
  * {{{
  * val store = new JsonGraphStore(java.nio.file.Paths.get("/tmp/graph.json"))
@@ -248,15 +251,14 @@ class JsonGraphStore(path: Path) extends GraphStore {
       }
     }
 
-  /** Writes `graph` if it is valid, and makes it what the store serves. */
-  private def replaceWith(graph: Graph): Result[Unit] =
+  /** Writes `graph` if it is valid, its repeated edges collapsed (#2977), and makes it what the store serves. */
+  private def replaceWith(graph: Graph): Result[Unit] = {
+    val distinct = graph.copy(edges = Graph.distinctEdges(graph.edges))
     for {
-      _ <- graph.validate()
-      _ <- graph.edges.foldLeft[Result[Unit]](Right(()))((acc, e) =>
-        acc.flatMap(_ => GraphTraversal.checkRelationshipType(e.relationship))
-      )
-      _ <- persistGraph(graph)
-    } yield cachedGraph = Some(graph)
+      _ <- GraphTraversal.checkGraph(distinct)
+      _ <- persistGraph(distinct)
+    } yield cachedGraph = Some(distinct)
+  }
 
   /**
    * Reads the file, validates it, and makes it what the store serves. A missing file is an empty graph, and is not
@@ -302,7 +304,8 @@ class JsonGraphStore(path: Path) extends GraphStore {
           Edge(source, target, rel, props)
         }.toList
 
-        val graph = Graph(nodes, edges)
+        // A file written before #2977 may repeat an edge: it loads as one edge per key, merged in file order
+        val graph = Graph(nodes, Graph.distinctEdges(edges))
 
         // Validate graph integrity at load boundary
         graph.validate().map(_ => graph)
@@ -312,7 +315,8 @@ class JsonGraphStore(path: Path) extends GraphStore {
   /**
    * Replaces the stored graph with `graph`, which later reads and writes then build on. A graph that [[load]] would
    * refuse, such as one with an edge to a missing node, is a `Left`, and nothing is written; so is one with an edge
-   * whose relationship type is empty or whitespace-only, which [[upsertEdge]] refuses (#3334).
+   * whose relationship type is empty or whitespace-only, which [[upsertEdge]] refuses (#3334). Repeated edges with one
+   * key are written as one, combined as `Graph.merge` combines them (#2977).
    */
   def save(graph: Graph): Result[Unit] = replaceWith(graph)
 }

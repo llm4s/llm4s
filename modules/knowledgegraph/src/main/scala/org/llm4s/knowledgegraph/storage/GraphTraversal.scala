@@ -66,6 +66,19 @@ private[knowledgegraph] object GraphTraversal {
     else Right(())
 
   /**
+   * The checks a whole graph handed to a store passes (`JsonGraphStore.save`, `InMemoryGraphStore.fromGraph`): every
+   * edge's endpoints exist (`Graph.validate`) and its relationship type passes [[checkRelationshipType]].
+   */
+  def checkGraph(graph: org.llm4s.knowledgegraph.Graph): Result[Unit] =
+    graph
+      .validate()
+      .flatMap(_ =>
+        graph.edges.foldLeft[Result[Unit]](Right(()))((acc, e) =>
+          acc.flatMap(_ => checkRelationshipType(e.relationship))
+        )
+      )
+
+  /**
    * The checks every store applies to a [[GraphFilter]]: [[checkPropertyFilter]], and [[checkRelationshipType]] on a
    * given `relationshipType` (#2970, #3334).
    */
