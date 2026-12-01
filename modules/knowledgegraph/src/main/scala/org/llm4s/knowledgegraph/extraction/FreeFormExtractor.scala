@@ -52,7 +52,7 @@ class FreeFormExtractor(llmClient: LLMClient) {
         UserMessage(buildPrompt(text, entityTypes, relationTypes))
       )
     )
-    ExtractionCall.graph(llmClient, conversation, "knowledge_graph_extraction")
+    ExtractionCall.graph(llmClient, conversation, "knowledge_graph_extraction").map(_.unescaped(text))
   }
 
   private def buildPrompt(text: String, entityTypes: List[String], relationTypes: List[String]): String = {

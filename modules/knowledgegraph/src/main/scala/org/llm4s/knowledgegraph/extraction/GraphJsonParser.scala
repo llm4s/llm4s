@@ -1,6 +1,6 @@
 package org.llm4s.knowledgegraph.extraction
 
-import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
+import org.llm4s.knowledgegraph.{ Edge, Graph, Node, PromptFence }
 import org.llm4s.knowledgegraph.storage.GraphTraversal
 import org.llm4s.llmconnect.JsonReply
 import org.llm4s.types.Result
@@ -15,7 +15,27 @@ import org.slf4j.LoggerFactory
  * @param dropped One line per element dropped or repaired, such as `edge 3 (a -[KNOWS]-> ghost): its target is not a
  *                node`; it names ids and positions, never property values
  */
-final private[extraction] case class ParsedGraph(graph: Graph, dropped: Seq[String])
+final private[extraction] case class ParsedGraph(graph: Graph, dropped: Seq[String]) {
+
+  /**
+   * This graph with the prompt fence's escaping undone in its ids, labels, relationship types and string values: the
+   * document reached the model fenced, so a reply can echo `AT&amp;T` for `AT&T` (#2982). Unchanged when `original`
+   * itself holds an escape sequence.
+   */
+  def unescaped(original: String): ParsedGraph = {
+    def u(s: String): String = PromptFence.unescape(s, original)
+    def value(v: ujson.Value): ujson.Value = v match {
+      case ujson.Str(s) => ujson.Str(u(s))
+      case ujson.Arr(a) => ujson.Arr.from(a.map(value))
+      case ujson.Obj(o) => ujson.Obj.from(o.map { case (k, x) => u(k) -> value(x) })
+      case other        => other
+    }
+    def props(p: Map[String, ujson.Value]): Map[String, ujson.Value] = p.map { case (k, v) => u(k) -> value(v) }
+    val nodes = graph.nodes.values.map(n => u(n.id) -> Node(u(n.id), u(n.label), props(n.properties))).toMap
+    val edges = graph.edges.map(e => Edge(u(e.source), u(e.target), u(e.relationship), props(e.properties)))
+    copy(graph = Graph(nodes, edges))
+  }
+}
 
 /**
  * Shared utility for parsing LLM JSON output into a [[org.llm4s.knowledgegraph.Graph Graph]].

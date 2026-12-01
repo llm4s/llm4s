@@ -45,7 +45,7 @@ class SchemaGuidedExtractor(llmClient: LLMClient) {
         UserMessage(buildSchemaPrompt(text, schema))
       )
     )
-    ExtractionCall.graph(llmClient, conversation, "schema_guided_extraction")
+    ExtractionCall.graph(llmClient, conversation, "schema_guided_extraction").map(_.unescaped(text))
   }
 
   private def buildSchemaPrompt(text: String, schema: ExtractionSchema): String = {

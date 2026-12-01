@@ -90,4 +90,67 @@ class NativeQueryReadOnlySpec extends AnyFunSuite with Matchers {
     result.isLeft shouldBe true
     result.left.toOption.get.message should (include("DETACH").and(include("DELETE")))
   }
+
+  // ─── Codex round 1: ways around the lexical check ────────────────────────────────────────
+
+  test("Gremlin-Groovy quoted method calls, closures and other escapes are refused") {
+    Seq(
+      "g.V().'drop'().iterate()",
+      "g.V() . \"drop\" ()",
+      "g.V().'property'('admin', true)",
+      "g.V().sideEffect{ it.get().remove() }",
+      "g.V().map{ it }",
+      "g.V().filter { true }",
+      "g.inject(1)",
+      "g.V().call('tinker.search')",
+      "g.with('evaluationTimeout', 0).V()",
+      "g.withSideEffect('a', []).V()",
+      "g.io('graph.json').write().iterate()",
+      "g.V().mergeV([name: 'x'])",
+      "g.mergeE([(T.label): 'KNOWS'])",
+      "g.tx().commit()",
+      "g.V().program(new PageRankVertexProgram())",
+      "g.V().has('name', \"${Runtime.getRuntime().exec('x')}\")",
+      "g.V().\\u0064rop()",
+      "g.V().&drop",
+      "g.V(); g.V().drop()"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Gremlin, q) shouldBe false))
+  }
+
+  test("Cypher subqueries, APOC, FOREACH, USE, LOAD CSV and backtick-quoted functions are refused") {
+    Seq(
+      "MATCH (n) CALL { WITH n DETACH DELETE n } RETURN 1",
+      "CALL { MATCH (n) RETURN n } RETURN n",
+      "RETURN apoc.cypher.runFirstColumnSingle('MATCH (n) DETACH DELETE n RETURN 1', {})",
+      "MATCH (n) RETURN `apoc`.`create`.`uuid`()",
+      "RETURN `apoc.do.when`(true, 'CREATE (n)', '', {})",
+      "MATCH (n) FOREACH (x IN [1] | SET n.y = x)",
+      "USE other MATCH (n) RETURN n",
+      "load csv from 'https://x/y.csv' as row return row"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Cypher, q) shouldBe false))
+  }
+
+  test("SPARQL updates, federated calls and \\u escapes are refused") {
+    Seq(
+      "LOAD <http://x/d.ttl> INTO GRAPH <http://x/g>",
+      "CLEAR GRAPH <http://x/g>",
+      "CREATE GRAPH <http://x/g>",
+      "DROP SILENT ALL",
+      "COPY <http://x/a> TO <http://x/b>",
+      "MOVE <http://x/a> TO <http://x/b>",
+      "ADD <http://x/a> TO <http://x/b>",
+      "INSERT DATA { <http://x/a> <http://x/p> 1 }",
+      "DELETE DATA { <http://x/a> <http://x/p> 1 }",
+      "WITH <http://x/g> DELETE { ?s ?p ?o } INSERT { ?s ?p 2 } WHERE { ?s ?p ?o }",
+      "SELECT * WHERE { SERVICE <http://evil/sparql> { ?s ?p ?o } }",
+      "SELECT ?s WHERE { ?s ?p '\\u0027 } ; DROP ALL ; #' }",
+      "SELECT ?s WHERE { ?s ?p ?o } \\u0044ROP ALL"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.SPARQL, q) shouldBe false))
+  }
+
+  test("ordinary reads still pass the stricter check") {
+    readOnly(QueryLanguage.Gremlin, "g.V().has('name', \"Alice\").out('KNOWS').values('name')") shouldBe true
+    readOnly(QueryLanguage.Cypher, "MATCH (n:`Person Type`) WHERE n.`full name` = 'A' RETURN n") shouldBe true
+    readOnly(QueryLanguage.SPARQL, "SELECT ?s WHERE { ?s <http://x/name> \"Alice\" }") shouldBe true
+  }
 }

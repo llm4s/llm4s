@@ -36,12 +36,18 @@ case class NativeQuery(
 ) {
 
   /**
-   * This query, or a `Left` naming its write clauses (#2982). Refused: in Cypher `CREATE`, `MERGE`, `DELETE`,
-   * `DETACH`, `SET`, `REMOVE`, `DROP`, `CALL`, `FOREACH`, `LOAD CSV` and the admin commands; in Gremlin the steps
-   * `addV`, `addE`, `drop`, `property`, `mergeV`, `mergeE`, `io`, `sideEffect`, `call` and `tx`, lambdas, several
-   * statements and a script that does not start with `g.`; in SPARQL the update operations (`INSERT`, `DELETE`,
-   * `LOAD`, `CLEAR`, `CREATE`, `DROP`, `COPY`, `MOVE`, `ADD`). Keywords inside string literals, quoted identifiers,
-   * IRIs and comments do not count. Some read-only queries are refused too, such as a Cypher procedure `CALL`.
+   * This query, or a `Left` naming its write clauses (#2982). Refused, conservatively:
+   *  - Cypher: `CREATE`, `MERGE`, `DELETE`, `DETACH`, `SET`, `REMOVE`, `DROP`, `CALL` (procedures and `CALL { }`
+   *    subqueries), `FOREACH`, `LOAD CSV`, `USE`, the admin commands, any `apoc.` call, and a backtick-quoted name
+   *    called or used as a namespace;
+   *  - Gremlin: the steps `addV`, `addE`, `drop`, `property`, `mergeV`, `mergeE`, `io`, `read`, `write`,
+   *    `sideEffect`, `call`, `tx`, `inject`, `program` and the `with*` source options, closures, several statements,
+   *    quoted method calls (`.'drop'()`), method pointers, `$` in a double-quoted string (a GString), unicode escapes
+   *    in code, the JVM, and a script that does not start with `g.`;
+   *  - SPARQL: the update operations (`INSERT`, `DELETE`, `LOAD`, `CLEAR`, `CREATE`, `DROP`, `COPY`, `MOVE`, `ADD`),
+   *    `SERVICE`, and any `\u` escape.
+   * Keywords inside string literals, quoted identifiers, IRIs and comments do not count. Some read-only queries are
+   * refused too, such as a Cypher procedure `CALL`.
    */
   def readOnly: Result[NativeQuery] =
     ReadOnlyQueryCheck.writeClauses(language, queryString) match {

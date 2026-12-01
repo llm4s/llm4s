@@ -218,4 +218,55 @@ class ExtractionRobustnessSpec extends AnyFunSuite with Matchers with LoneElemen
     result.graph.graph.nodes.keySet shouldBe Set("d__j", "d__s")
     result.linking.failedBatches should have size 1
   }
+
+  // ─── the fence's escaping and extraction ─────────────────────────────────────────────────
+
+  test("a document with -> and & is fenced escaped, and the reply's relations and echoed names read back unescaped") {
+    val text = "AT&T -> acquired <Time Warner>. Alice -> works at AT&T."
+    // what a model answers from the fenced, escaped text: names echoed escaped, relations as usual
+    val reply =
+      """{"nodes": [
+        |  {"id": "att", "label": "Organization", "properties": {"name": "AT&amp;T"}},
+        |  {"id": "tw", "label": "Organization", "properties": {"name": "&lt;Time Warner&gt;"}},
+        |  {"id": "alice", "label": "Person", "properties": {"name": "Alice"}}],
+        | "edges": [
+        |  {"source": "att", "target": "tw", "relationship": "ACQUIRED"},
+        |  {"source": "alice", "target": "att", "relationship": "WORKS_AT"}]}""".stripMargin
+    val llm   = replies(reply)
+    val graph = new FreeFormExtractor(llm).extract(text).toOption.get
+    llm.userTexts.head should include("AT&amp;T -&gt; acquired &lt;Time Warner&gt;.")
+    graph.edges.map(e => (e.source, e.relationship, e.target)).toSet shouldBe
+      Set(("att", "ACQUIRED", "tw"), ("alice", "WORKS_AT", "att"))
+    graph.nodes("att").properties("name") shouldBe ujson.Str("AT&T")
+    graph.nodes("tw").properties("name") shouldBe ujson.Str("<Time Warner>")
+  }
+
+  test("a document that itself holds an escape sequence keeps the reply's text as written") {
+    val reply = """{"nodes": [{"id": "1", "label": "Entity", "properties": {"name": "&amp;"}}], "edges": []}"""
+    new FreeFormExtractor(replies(reply))
+      .extract("The HTML entity &amp; is an ampersand.")
+      .toOption
+      .get
+      .nodes("1")
+      .properties("name") shouldBe ujson.Str("&amp;")
+  }
+
+  test("one entity named in two pieces of a long document is merged back by entity linking; apart without it") {
+    val text  = "Alice is a person.\n\nAlice is an engineer."
+    val doc   = Seq(text -> DocumentSource("doc"))
+    val on    = ExtractionConfig(enableCoreference = false, maxChunkChars = 30)
+    val off   = on.copy(enableEntityLinking = false)
+    val built = new MultiDocumentGraphBuilder(replies(OneNode), on).extractDocuments(doc).toOption.get.graph
+    built.graph.nodes.keySet shouldBe Set("doc__c1.1")
+    built.nodeSources("doc__c1.1") shouldBe Set("doc")
+    new MultiDocumentGraphBuilder(replies(OneNode), off)
+      .extractDocuments(doc)
+      .toOption
+      .get
+      .graph
+      .graph
+      .nodes
+      .keySet shouldBe
+      Set("doc__c1.1", "doc__c2.1")
+  }
 }
