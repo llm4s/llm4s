@@ -422,8 +422,8 @@ owncase 'this repo: another it suite does not start Windows' 'kv["windows"] == "
 owncase 'this repo: an agent-tools change runs agentTools on Windows, and no consumer, Spring or performance job' \
   'w.include?("agentTools") && kv["consumers"] == "false" && kv["spring"] == "false" && kv["performance"] == "false"' \
   "touchp modules/agent-tools/src/main/scala/org/llm4s/toolapi/builtin/X.scala"
-owncase 'this repo: a core change that is not platform-sensitive: no Windows; consumers, Spring, both performance projects' \
-  'kv["windows"] == "false" && kv["consumers"] == "true" && kv["spring"] == "true" && kv["performance_modules"] == "core agent"' \
+owncase 'this repo: a core change that is not platform-sensitive: no Windows; consumers, Spring, every performance project' \
+  'kv["windows"] == "false" && kv["consumers"] == "true" && kv["spring"] == "true" && kv["performance_modules"] == "core agent knowledgegraph"' \
   "touchp modules/core/src/main/scala/org/llm4s/util/X.scala"
 owncase 'this repo: an agent change runs only agent'"'"'s performance tests' 'kv["performance_modules"] == "agent"' \
   "touchp modules/agent/src/main/scala/org/llm4s/agent/X.scala"
