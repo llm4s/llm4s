@@ -118,4 +118,12 @@ class BoundedReadsSpec extends AnyFunSuite with Matchers with MockFactory {
     val pipeline = new GraphQAPipeline(llm, onePerPage, GraphQAConfig(useRanking = false))
     pipeline.identifyEntities("Who?").toOption.get.map(_.nodeId) shouldBe Seq("n19999")
   }
+
+  test("FindPath along a 10,000-node chain does not overflow the stack") {
+    val n     = 10000
+    val store = new NoWholeGraph(chain(n - 1))
+    val exec  = new GraphQueryExecutor(store, maxDepth = n)
+    val qr = exec.execute(GraphQuery.FindPath("n0000", f"n${n - 1}%04d", maxHops = n, direction = Direction.Outgoing))
+    qr.toOption.get.paths.map(_.size) shouldBe Seq(n - 1)
+  }
 }

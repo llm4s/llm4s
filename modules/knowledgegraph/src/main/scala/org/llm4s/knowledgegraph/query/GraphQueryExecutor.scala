@@ -115,6 +115,8 @@ class GraphQueryExecutor(
         }
       }
       .flatMap { case (seedNodes, missing) =>
+        // A loop, not recursion through flatMap: a long chain may have thousands of levels
+        @scala.annotation.tailrec
         def expand(
           frontier: Vector[String],
           level: Int,
@@ -124,18 +126,18 @@ class GraphQueryExecutor(
         ): Result[(Vector[Node], Vector[Edge])] =
           if (frontier.isEmpty || level >= depth || until.exists(seen.contains)) Right((nodes, edges))
           else
-            frontier
-              .foldLeft[Result[Vector[EdgeHop]]](Right(Vector.empty)) { (acc, id) =>
-                acc.flatMap(hops =>
-                  graphStore.getNeighbors(id, direction).map { pairs =>
-                    hops ++ pairs.filter(p => relationshipType.forall(_ == p.edge.relationship)).map(EdgeHop(_))
-                  }
-                )
-              }
-              .flatMap { hops =>
+            frontier.foldLeft[Result[Vector[EdgeHop]]](Right(Vector.empty)) { (acc, id) =>
+              acc.flatMap(hops =>
+                graphStore.getNeighbors(id, direction).map { pairs =>
+                  hops ++ pairs.filter(p => relationshipType.forall(_ == p.edge.relationship)).map(EdgeHop(_))
+                }
+              )
+            } match {
+              case Left(e) => Left(e)
+              case Right(hops) =>
                 val next = hops.filterNot(h => seen.contains(h.node.id)).map(_.node).distinctBy(_.id).sortBy(_.id)
                 expand(next.map(_.id), level + 1, seen ++ next.map(_.id), nodes ++ next, edges ++ hops.map(_.edge))
-              }
+            }
 
         expand(seedNodes.map(_.id), 0, seedNodes.map(_.id).toSet, seedNodes, Vector.empty).map { case (nodes, edges) =>
           (nodes, edges.distinctBy(e => (e.source, e.target, e.relationship)), missing)
