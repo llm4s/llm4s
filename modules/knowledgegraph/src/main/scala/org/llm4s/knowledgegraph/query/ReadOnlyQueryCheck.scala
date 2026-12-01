@@ -22,11 +22,12 @@ private[query] object ReadOnlyQueryCheck {
   private val QuotedName  = '\u0002' // a Cypher backtick identifier
   private val Interpolate = '\u0003' // a Groovy double-quoted string holding `$`: a GString runs code
 
+  /** Cypher's write clauses. A keyword followed by `:` is a map key (`{set: 1}`), not a clause. */
   private val CypherWrites: Regex =
     ("""(?i)(?<![\w.$:])(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|CALL|FOREACH|LOAD\s+CSV|USE|ALTER|GRANT|DENY|""" +
-      """REVOKE|RENAME|START|STOP|TERMINATE)\b(?!\s*:)""").r // `{set: 1}` is a map key
+      """REVOKE|RENAME|START|STOP|TERMINATE)\b(?!\s*:)""").r
 
-    /** APOC holds procedures and functions that write or run Cypher (`apoc.cypher.*`, `apoc.do.*`): all refused. */
+  /** APOC holds procedures and functions that write or run Cypher (`apoc.cypher.*`, `apoc.do.*`): all refused. */
   private val CypherCode: Regex = """(?i)(?<![\w$])apoc\s*\.""".r
 
   /** A backtick-quoted name used as a namespace or called as a function. */
