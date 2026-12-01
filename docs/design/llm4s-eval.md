@@ -148,11 +148,11 @@ unpriced model counts the unpriced calls. A custom target or scorer that calls a
 the judge and embedding calls a RAGAS metric makes inside `RAGASMetric.evaluate`, which reports no usage, and the calls
 of an agent run that returns a `Left` (a `GraphError`, or the `CancelledError` a case timeout causes), which returns no
 `AgentResult` to read. `EmbeddingSimilarity` and `RagTarget` are not metered either: an `EmbeddingResponse` and a
-`RAGAnswerResult` carry at most token counts, with no model or cost, so they cannot become a `UsageSummary`. Metering
-agents through a wrapper around their client would catch a failed run's calls, but the agent is built with its client
-before the target sees it, so this design does not. With `RagasScorer`, `EmbeddingSimilarity`, `RagTarget`, or a failed
-agent run, a run's cost, call count and limits cover less than was spent, and the case's record says which. This is what
-the run's cost and call limits read.
+`RAGAnswerResult` carry at most token counts (an embedding reply may also name its model as an untyped `metadata`
+string) and no cost, so they cannot become a `UsageSummary`. Metering agents through a wrapper around their client would
+catch a failed run's calls, but the agent is built with its client before the target sees it, so this design does not.
+With `RagasScorer`, `EmbeddingSimilarity`, `RagTarget`, or a failed agent run, a run's cost, call count and limits cover
+less than was spent, and the case's record says which. This is what the run's cost and call limits read.
 
 ### Targets
 
