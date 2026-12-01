@@ -176,13 +176,15 @@ final class Neo4jGraphStore private (
                            |MATCH (a:LLM4S {llm4s_id: row.src}), (b:LLM4S {llm4s_id: row.tgt})
                            |MERGE (a)-[r:${Neo4jGraphStore.quote(relType)}]->(b)
                            |SET r = row.props
-                           |RETURN count(r) AS c""".stripMargin,
+                           |WITH DISTINCT row
+                           |RETURN count(row) AS c""".stripMargin,
                         params
                       )
                       .single()
                       .get("c")
                       .asLong()
-                    // An endpoint deleted since the check would drop its edge silently: fail, and roll everything back
+                    // Rows, not relationships: MERGE matches every parallel relationship already stored, as upsertEdge
+                    // updates them all. An endpoint deleted since the check drops its row: fail, and roll everything back
                     if (written != rows.size.toLong)
                       throw new IllegalStateException(
                         s"wrote $written of ${rows.size} '$relType' edges: an endpoint is missing; nothing was written"
