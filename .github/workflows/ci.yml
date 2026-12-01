@@ -726,12 +726,9 @@ jobs:
       - name: Set up the JDK, the dependency cache and sbt
         uses: ./.github/actions/setup-build
 
-      # sbt 2's disk cache as the nightly run saved it for this job kind (.github/actions/compiled-output, #3191).
-      - name: Restore the compiled output
-        uses: ./.github/actions/compiled-output
-        with:
-          kind: coverage-${{ matrix.leg }}
-          mode: restore
+      # No compiled-output cache here (#3191's disk cache): a cache hit materialises a module's instrumented classes
+      # without running scoverage's compile, which is what writes the module's scoverage-data directory, so the
+      # first class a test loads fails with FileNotFoundException.
 
       # `coverage` first: it adds scoverage's runtime to every project's dependencies.
       - name: Resolve the dependencies
@@ -758,13 +755,6 @@ jobs:
           # the tests, it ran slower than the tests saved.
           echo "sbt coverage \"all ${compiles[*]}\" \"all ${tests[*]}\" \"all ${reports[*]}\""
           sbt coverage "all ${compiles[*]}" "all ${tests[*]}" "all ${reports[*]}"
-
-      # Saved by the nightly run (and a manual run), never by a pull request or a push.
-      - name: Save the compiled output
-        uses: ./.github/actions/compiled-output
-        with:
-          kind: coverage-${{ matrix.leg }}
-          mode: save
 
       # One upload per measured module, each carrying that module's flag - Codecov attributes a file to a flag whose
       # `paths` contain it, so a module uploaded under someone else's flag is worse than not uploaded. Flags are
@@ -1877,12 +1867,8 @@ jobs:
       - name: Set up the JDK, the dependency cache and sbt
         uses: ./.github/actions/setup-build
 
-      # sbt 2's disk cache as the nightly run saved it for this job kind (.github/actions/compiled-output, #3191).
-      - name: Restore the compiled output
-        uses: ./.github/actions/compiled-output
-        with:
-          kind: integration
-          mode: restore
+      # No compiled-output cache here: this job instruments COVERAGE_MODULES, and a cache hit would materialise their
+      # instrumented classes without the compile that writes their scoverage-data directories (see Code Coverage).
 
       # LiteLLMGatewaySpec (#2315): the enterprise overlay's gateway, a LiteLLM proxy, routing to a fake upstream that
       # the suite runs on this runner at port 18089 (host.docker.internal from inside the container). Started here
@@ -2085,13 +2071,6 @@ jobs:
       - name: Show LiteLLM gateway logs
         if: failure()
         run: docker logs litellm || true
-
-      # Saved by the nightly run (and a manual run), never by a pull request or a push.
-      - name: Save the compiled output
-        uses: ./.github/actions/compiled-output
-        with:
-          kind: integration
-          mode: save
 
   # Everything built outside sbt against the library as published to local Maven, in one job with one `publishM2`
   # (it used to be three jobs, Kotlin API, Quarkus extension and Micronaut and Helidon samples, each publishing the whole
