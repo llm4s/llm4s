@@ -43,6 +43,8 @@ sealed trait MCPTransport {
  * @param workingDirectory The directory to start the server in; `None` is the JVM's
  * @param inheritEnvironment `true` passes the JVM's whole environment, plus `env`, as before 1.1. Only for a server
  *                           you trust with every secret the application holds
+ *
+ * `toString` shows the names in `env`, never their values, which are often a token the server needs.
  */
 case class StdioTransport(
   command: Seq[String],
@@ -50,7 +52,12 @@ case class StdioTransport(
   env: Map[String, String] = Map.empty,
   workingDirectory: Option[java.nio.file.Path] = None,
   inheritEnvironment: Boolean = false
-) extends MCPTransport
+) extends MCPTransport {
+
+  override def toString: String =
+    s"StdioTransport(${command.mkString("[", ", ", "]")}, $name, env = ${env.keys.toSeq.sorted.mkString("[", ", ", "]")}, " +
+      s"workingDirectory = ${workingDirectory.fold("default")(_.toString)}, inheritEnvironment = $inheritEnvironment)"
+}
 
 /**
  * The environment a stdio MCP server starts with (#3070), as the official MCP SDKs do it: the JVM's variables on

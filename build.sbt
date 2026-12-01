@@ -149,6 +149,7 @@ lazy val docsTestProjects = Seq(
   "jev",
   "llm4sPekko",
   "llm4sSttp",
+  "mcp",
   "memory",
   "observabilityMicrometer",
   "openaiCompatible",

@@ -482,6 +482,23 @@ class MCPToolRegistry(
 
 object MCPToolRegistry {
 
+  /**
+   * A registry of the servers declared under `llm4s.mcp.servers` in `config` (see
+   * [[org.llm4s.config.MCPServersConfigLoader]]), in name order, with the constructor's other arguments.
+   *
+   * @return the registry, or the `ConfigurationError` naming each invalid section; no registry is built, and no
+   *         server contacted, when a section is invalid
+   */
+  def fromConfig(
+    config: com.typesafe.config.Config,
+    localTools: Seq[ToolFunction[_]] = Seq.empty,
+    cacheTTL: FiniteDuration = 10.minutes,
+    initializeOnStartup: Boolean = true
+  ): org.llm4s.types.Result[MCPToolRegistry] =
+    org.llm4s.config.MCPServersConfigLoader
+      .load(config)
+      .map(servers => new MCPToolRegistry(servers, localTools, cacheTTL, initializeOnStartup))
+
   /** How long a server is left alone after `failures` failed refreshes in a row: 1 s, doubling to at most 60 s. */
   private[mcp] def retryDelay(failures: Int): FiniteDuration =
     (1L << math.min(math.max(failures - 1, 0), 6)).seconds.min(60.seconds)
