@@ -1,20 +1,12 @@
----
-layout: page
-title: "RFC 0011: llm4s-eval"
-description: "RFC 0011: llm4s-eval, one evaluation framework for prompts, agents and RAG: datasets, scorers, a runner, baselines and a CI regression check."
-parent: RFCs
-grand_parent: Reference
-nav_exclude: true
-cites_issues: all
----
+# llm4s-eval: an evaluation framework for prompts, agents and RAG
 
-# RFC 0011: llm4s-eval
-
-- **Status:** Proposed
-- **Author(s):** @Somay-kousis
-- **Tracking issue:** [#3431](https://github.com/llm4s/llm4s/issues/3431)
-- **Pull request:** to be linked
-- **Line references:** `file:line` citations are to main at `61c406743` (2026-12-01), when this was written.
+**Status:** Proposed, for review on [#3431](https://github.com/llm4s/llm4s/issues/3431)
+**Date:** 2026-12-01
+**Pull request:** to be linked
+**Line references:** `file:line` citations are to main at `61c406743`, when this was written.
+**Related:** [#410](https://github.com/llm4s/llm4s/issues/410), [#428](https://github.com/llm4s/llm4s/issues/428),
+[#459](https://github.com/llm4s/llm4s/issues/459), [RAG evaluation guide](../guide/rag-evaluation.md),
+[RFC process](../rfcs/README.md)
 
 ## Summary
 
@@ -59,7 +51,7 @@ part": a baseline, experiments against it, and caching so that adding a question
 The history sets two constraints.
 
 1. **No parallel system.** #411 was closed because it added a third copy of metrics that already existed in
-   `org.llm4s.rag.evaluation` and of judge logic that already existed in the guardrails. This RFC adds no RAG metric
+   `org.llm4s.rag.evaluation` and of judge logic that already existed in the guardrails. This design adds no RAG metric
    and no second dataset type; it adapts what is there.
 2. **No Python in the loop.** #410 chose a native framework so that a Scala or Java team runs evaluation inside
    `sbt test`, without a second runtime in CI.
@@ -84,7 +76,7 @@ Non-goals, as in #3431:
   not in scope.
 - Online evaluation of production traffic. The run record is shaped so a later RFC can add it.
 - A provider-side sampling seed. `CompletionOptions` has no `seed` field (`CompletionOptions.scala:53`), and adding
-  one is a change to a Frozen type that this RFC does not need (open question 4).
+  one is a change to a Frozen type that this design does not need (open question 4).
 - New RAG metrics, or changes to the RAGAS metrics' scoring.
 
 ## Detailed design
@@ -380,7 +372,7 @@ the type, per `CLAUDE.md`'s rule that stored JSON never changes by accident. Dur
 **Confidence intervals where they are cheap.** A pass rate gets a Wilson interval: closed form, sound at small `n`
 and at 0% or 100%. A mean gets a percentile bootstrap, 1,000 resamples drawn from the run's `seed`, so the same
 scores give the same interval. Both cost microseconds next to one model call. No interval is attempted for a
-difference between two runs in this RFC (open question 2).
+difference between two runs in this design (open question 2).
 
 ### Baselines and the CI regression check
 
@@ -462,7 +454,7 @@ example id, scores and usage, and one `"llm4s.eval.run"` event with the summary.
 `TracingLLMClient` traces its calls as it does today, and an agent target's run carries its content in its own trace
 since #2950. So the existing backends (console, Langfuse, OpenTelemetry, `TraceCollectorTracing` in
 `llm4s-observability`) show an evaluation with no change to them. No `TraceEvent` case is added: `TraceEvent` is a
-`@Stable` sealed trait in core (`TraceEvent.scala:60`), and a new case breaks an exhaustive match, the reason RFC 0010
+`@Stable` sealed trait in core (`TraceEvent.scala:60`), and a new case breaks an exhaustive match, the reason [RFC 0010](../rfcs/0010-audio-and-large-media.md)
 gives for `ContentPart`. Writing scores to Langfuse's scores API, as `RAGASLangfuseObserver` does for RAG, is deferred.
 
 ### Java and Kotlin
@@ -477,7 +469,8 @@ files that a Java or Kotlin build can read and gate on. Kotlin follows the Java 
 `stabilityExperimentalFiles`. It can change in a minor release with a migration note. The run-record format is
 versioned on its own (`"llm4sEvalRun": 1`): a reader refuses a version it does not know, and a format change bumps it,
 so baselines in users' repositories fail loudly rather than misread. The moved `org.llm4s.eval.dataset` types were
-Beta in `llm4s-rag` with no annotation; in `llm4s-eval` they are `@Experimental`, a tier move this RFC records.
+Beta in `llm4s-rag` with no annotation; in `llm4s-eval` they are `@Experimental`, a tier move this design records.
+The README of `docs/rfcs/` asks for an RFC for a new tier; if the maintainers want one, it can be short and link this document, as that README allows.
 
 ## Alternatives
 
@@ -537,12 +530,12 @@ noted.
 
 ## Open questions
 
-1. **Testkit at compile scope?** The brief for this RFC said `llm4s-eval` depends on core and testkit; this design
-   keeps testkit to `Test` because no eval type needs it. Is there a helper (say, `Eval.offline(cassette)`) worth a
-   compile dependency? Maintainers decide.
+1. **Testkit stays test scope.** Settled, not open: no eval type needs a testkit type, so `llm4s-testkit` is a `Test`
+   dependency. The only departures from the epic's "depending on core" are the adapters: the optional
+   agent dependency (and optional ScalaTest, for `EvalSuite`), and the RAG adapter living in `llm4s-rag`.
 2. **Gate on significance, or on thresholds?** `MaxDrop` fires on any drop past the threshold, which on a small set
    can be noise. The alternative is to fail only when the drop's interval excludes zero (a paired bootstrap over the
-   shared cases). Thresholds are simpler to reason about; significance fails less on noise. This RFC starts with
+   shared cases). Thresholds are simpler to reason about; significance fails less on noise. This design starts with
    thresholds and reports the intervals beside them.
 3. **YAML datasets.** The epic lists JSONL or YAML. YAML needs a parser (`snakeyaml-engine` or similar) in
    `llm4s-eval`. Worth the dependency, or JSONL only until someone asks?
