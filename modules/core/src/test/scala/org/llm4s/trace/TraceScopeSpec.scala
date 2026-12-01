@@ -217,6 +217,26 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
     committedUsage(opaque, wrapped, opaque) shouldBe Seq(Some(billedUsage))
   }
 
+  it should "reach a part the agent does not trace to unplaced, as without the agent's tracing, with its usage" in {
+    val agent = new Recording
+    val cost  = new Recording
+    val run   = TraceContext.rootFor("run-unplaced")
+    val span  = run.spanFor("a1")
+    TraceScope.Pending.register("run-unplaced")
+    TraceScope.deferred(span, run, "run-unplaced", agent)(
+      TracingLLMClient(billing, TracingComposer.combine(agent, cost)).complete(Conversation(Seq(UserMessage("q"))))
+    )
+    TraceScope.Pending.release("run-unplaced", span.spanId)
+    TraceScope.Pending.deregister("run-unplaced")
+    val reached = agent.events.asScala.collect { case e: TraceEvent.CompletionReceived => e }.toSeq.loneElement
+    reached.usage shouldBe None
+    reached.span.flatMap(_.parent) shouldBe Some(span)
+    // `cost` never receives the agent's `chat` span: an event placed under it would be orphaned there
+    val unreached = cost.events.asScala.collect { case e: TraceEvent.CompletionReceived => e }.toSeq.loneElement
+    unreached.usage shouldBe Some(billedUsage)
+    unreached.span shouldBe None
+  }
+
   it should "keep its usage on every part when its step never committed" in {
     val agent = new Recording
     val cost  = new Recording

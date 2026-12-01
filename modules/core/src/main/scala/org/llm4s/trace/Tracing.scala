@@ -337,7 +337,8 @@ private class TransformedTracing(val underlying: Tracing, val transform: TraceEv
  * A completion whose usage another tracer reports (#3438): an agent's model step runs under the run's `chat` span,
  * which the agent's tracer emits with the call's usage. The completion's own event is billed once per backend: each
  * part of the client's tracer the agent's tracer reaches gets it without its usage, and every other part - a second
- * backend the agent does not trace to - gets it with its usage.
+ * backend the agent does not trace to - gets it with its usage and unplaced, as it would without the agent's tracing:
+ * that part never receives the agent's spans, so an event placed under them would be orphaned.
  *
  * A tracer reaches a part when it is that part, or composes it through [[TracingComposer]] or
  * [[TraceScrubbing.wrap]]. A tracer of an application's own that wraps another is opaque: unless it is the agent's
@@ -355,7 +356,10 @@ private[trace] object UsageAccounting {
       case _                          => false
     })
 
-  /** Traces `event` to `tracing`, without its usage on each part `accountedBy` reaches, with it on every other. */
+  /**
+   * Traces `event` to `tracing`: placed and without its usage on each part `accountedBy` reaches, unplaced and with its
+   * usage on every other.
+   */
   def trace(tracing: Tracing, event: TraceEvent, accountedBy: Tracing): Result[Unit] =
     if (reaches(accountedBy, tracing)) tracing.traceEvent(withoutUsage(event))
     else
@@ -364,8 +368,15 @@ private[trace] object UsageAccounting {
         case f: FilteredTracing    => if (f.predicate(event)) trace(f.underlying, event, accountedBy) else Right(())
         case t: TransformedTracing => trace(t.underlying, t.transform(event), accountedBy)
         case s: TraceScrubbing.Scrubbed => trace(s.underlying, TraceScrubbing.event(event), accountedBy)
-        case _                          => tracing.traceEvent(event)
+        case _                          => tracing.traceEvent(unplaced(event))
       }
+
+  /** The event as a tracer the agent does not reach would get it without the agent's tracing: under no span. */
+  private def unplaced(event: TraceEvent): TraceEvent = event match {
+    case completion: TraceEvent.CompletionReceived => completion.withSpan(None)
+    case error: TraceEvent.ErrorOccurred           => error.withSpan(None)
+    case other                                     => other
+  }
 
   private def withoutUsage(event: TraceEvent): TraceEvent = event match {
     case completion: TraceEvent.CompletionReceived => completion.withUsage(None)
