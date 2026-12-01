@@ -26,9 +26,10 @@ per-case scores, aggregates, confidence intervals, and what the run used. A run 
   re-scores without calling the model; a full run, judge included, replays through the #459 cassette.
 - **Seven small PRs**, (a) to (g).
 
-The type sketches below and the two usage examples compile, with no warning under the build's `-Werror`, as a
-scratch file with `???` bodies against `llm4s-rag`'s test classpath, which has `org.llm4s.eval.dataset`.
-`AgentTarget` was left out: that classpath has no `Agent`.
+The type sketches below and the two usage examples were compiled, with no warning under the build's `-Werror`, as a
+scratch file with `???` bodies against `llm4s-rag`'s test classpath, which has `org.llm4s.eval.dataset`. `AgentTarget`
+was left out (that classpath has no `Agent`). A few signatures changed after that compile; the pull request lists
+them.
 
 ## Motivation
 
@@ -121,25 +122,31 @@ object DatasetVersion:
 `Reader` and `Writer` are upickle's, as `AgentResult.decodeOutput[O: ReadWriter]` already exposes. `readJsonl` decodes
 `input` and `referenceOutput` to typed values, so a file of strings is a `Dataset[String, String]`.
 `DatasetStore.importJsonl` skips a bad line and counts it (`DatasetStore.scala:100`), which suits an interactive
-store; in a golden set a skipped case is a silent hole, so `DatasetFile` refuses instead. JSONL only for now (open
-question 3).
+store; in a golden set a skipped case is a silent hole, so `DatasetFile` refuses instead. JSONL only; YAML, which the
+epic lists, is deferred until asked for, because it needs a parser dependency.
 
 ### Metering
 
-Every model call a case makes, target or judge, goes through one meter:
+Each case has one meter, which the targets and scorers llm4s ships record into:
 
 ```scala
 final class Meter:
   def record(completion: Completion): Unit
+  def record(usage: UsageSummary): Unit   // for a target that reports a summary, not completions
   def calls: Long
   def usage: UsageSummary
-  def unpricedCalls: Long     // Completion.estimatedCost was None
+  def unpricedCalls: Long
 
 final case class CaseContext(exampleId: ExampleId, repeat: Int, seed: Long, meter: Meter, tracing: Tracing)
 ```
 
-`Target.prompt` and `JudgeScorer` record each `Completion`; a custom target or scorer that calls a model records its
-own. This is what the run's cost and call limits read.
+`Target.prompt` and `JudgeScorer` record each `Completion`; one with no `estimatedCost` counts as unpriced.
+`AgentTarget` records `AgentResult.runUsage`; a summary whose `totalCost` is 0 while it has requests counts all its
+`requestCount` as unpriced, because `UsageSummary` cannot tell free from unknown. A custom target or scorer that calls a
+model records its own. **Not metered:** the judge and embedding calls a RAGAS metric makes inside
+`RAGASMetric.evaluate`, which reports no usage. With `RagasScorer`, a run's cost, call count and limits cover only the
+target; re-scoring from the output cache keeps those calls bounded to new cases. This is what the run's cost and call
+limits read.
 
 ### Targets
 
@@ -163,9 +170,11 @@ object Target:
 `Target.prompt` makes one `complete` call per case. `model` is the model the client was built for (an `LLMClient`
 does not expose it); `TargetOutput.models` holds what each `Completion.model` said answered, so a moved alias shows.
 
-**Cache key.** For `prompt`, a sha-256 of the case's rendered `Conversation`, the options, `model`, name and version:
-a changed template changes the key for exactly the cases it renders differently. For `fn`, a hash of name, version
-and the input's JSON: the function's body is invisible, so an `fn` target is only as fresh as its `version`.
+**Cache key.** For `prompt`, a sha-256 of the case's rendered `Conversation`, the options, `model`, name and version: a
+changed template changes the key for exactly the cases it renders differently. The record's `promptHash` is a sha-256
+over the sorted per-case conversation hashes, the prompt hash epic item 2 asks for; `None` for other targets. For `fn`,
+a hash of name, version and the input's JSON: the function's body is invisible, so an `fn` target is only as fresh as
+its `version`.
 
 `org.llm4s.eval.agent.AgentTarget` runs `Agent.run` on a fresh `ThreadId` per case, so `AgentResult.messages` is
 this case's run:
@@ -191,18 +200,25 @@ object AgentTarget:   // not compiled in the sketch: needs llm4s-agent
 
 ```scala
 trait Scorer[I, R, -O]:
+  self =>
   def name: String
   def kind: ScorerKind                       // Deterministic | Judge | Embedding | Trajectory
   def fingerprint: ScorerFingerprint
   def score(example: Example[I, R], output: O, context: CaseContext): Result[Score]
-  /** The same scorer on the part of another output that `f` picks. */
-  def on[O2](f: O2 => O): Scorer[I, R, O2]
+  /** The same scorer, name and fingerprint, on the part of another output that `f` picks. */
+  def on[O2](f: O2 => O): Scorer[I, R, O2] = new Scorer[I, R, O2]:
+    def name = self.name; def kind = self.kind; def fingerprint = self.fingerprint
+    def score(example: Example[I, R], output: O2, context: CaseContext) = self.score(example, f(output), context)
 
 final case class Score private (value: Double, passed: Option[Boolean], reason: Option[String],
                                 details: ujson.Obj, judge: Option[JudgeRecord])
 final case class ScorerFingerprint private (name: String, version: String, judge: Option[JudgeRecord])
 final case class JudgeRecord private (model: ModelName, rubricHash: String, options: ujson.Value)
 ```
+
+**Names.** A scorer's `name` keys its scores in the record and the thresholds that refer to it, so it matches
+`[a-z0-9_.-]+`, and `Eval.run` refuses a scorer list with two equal names (a `Left`, before any call). Defaults are
+the kind plus the parameter that matters (`contains.refund`, `judge.helpfulness`); a caller can rename one.
 
 `I` and `R` are invariant because `Example` is. A scorer that ignores them is polymorphic instead
 (`Trajectory.calledTools[I, R]`). `value` is in [0, 1] and refused otherwise, as `MetricResult.of` does (#3017). A
@@ -241,8 +257,8 @@ with `ToolOrder.InOrder | Exact | AnyOrder`, `neverCalled(forbidden)`, `maxSteps
 `[I, R] => Scorer[I, R, AgentOutcome]`.
 
 **RAG metrics** (slice f, in `llm4s-rag`): `RagasScorer(metric: RAGASMetric): Scorer[String, String, RagOutput]`.
-It builds the `EvalSample` inside `Try(...).toResult`, because the constructor `require`s a non-empty answer
-(`RAGASTypes.scala:34`), so an empty answer is a scoring error, not a thrown exception. Then `metric.evaluate`, and
+It builds the sample with `EvalSample.of` (`RAGASTypes.scala:40`), which returns a `Left` for an empty question or
+answer where the constructor throws, so either is a scoring error, not an exception. Then `metric.evaluate`, and
 `MetricResult` becomes `Score`. No RAGAS type changes.
 
 ### The runner
@@ -260,25 +276,28 @@ final case class EvalOptions private (
 )
 
 object Eval:
-  def run[I: Writer, R, O: ReadWriter](dataset: Dataset[I, R], target: Target[I, O], scorers: Seq[Scorer[I, R, O]],
-      options: EvalOptions = EvalOptions(), tracing: Tracing = new NoOpTracing()): Result[EvalRun]
+  def run[I: Writer, R: Writer, O: ReadWriter](dataset: Dataset[I, R], target: Target[I, O],
+      scorers: Seq[Scorer[I, R, O]], options: EvalOptions = EvalOptions(),
+      tracing: Tracing = new NoOpTracing()): Result[EvalRun]
 ```
 
-`Writer[I]` hashes inputs for the cache; `ReadWriter[O]` stores outputs in the record and the cache and reads them
-back.
+`Writer[I]` and `Writer[R]` compute the `DatasetVersion` the record pins (`DatasetVersion.of` needs both; the target's
+own `cacheKey` hashes inputs). `ReadWriter[O]` stores outputs in the record and the cache and reads them back.
 
 - **Concurrency**: at most `concurrency` cases at once, each bounded by `caseTimeout` and interrupted after it, as
   `EvaluatorOptions.timeout` does in RAG (`RAGASTypes.scala:235`). Results are sorted by example id.
 - **Retries**: none in the runner. Transport retries and rate limits belong to the client (`ReliableClient` with a
-  `RateLimitConfig`), so a call is never retried twice over. This **departs from the epic's "per-case retries"**: a
-  case that fails is recorded with its error and counts in no mean. A bounded retry for non-transport failures can
-  be added if runs show flaky judges.
-- **Limits**, read from the meters: when `maxCalls` or `maxCost` is reached, no new case starts, cases in flight
-  finish, and the run ends `Partial(reason)`. An unpriced call adds no cost (`UsageSummary.totalCost` would stay 0),
-  so with `maxCost` set, the first unpriced call ends the run `Partial("cost unknown")`; for a model with no price,
-  use `maxCalls`.
-- **Output cache**: with `outputCache` set, outputs are stored under (cache key, repeat) and judge scores under
-  (scorer fingerprint, example id, output hash). A scorer change, or new cases, calls the model only for what is new.
+  `RateLimitConfig`), so a call is never retried twice over. This **departs from the epic's "per-case retries"**: a case
+  that fails is recorded with its error and counts in no mean. A bounded retry for non-transport failures can be added
+  if runs show flaky judges.
+- **Limits**, read from the meters: when `maxCalls` or `maxCost` is reached, no new case starts, cases in flight finish,
+  and the run ends `Partial(reason)`. An unpriced call adds no cost (`UsageSummary.totalCost` would stay 0), so with
+  `maxCost` set, the first unpriced call ends the run `Partial("cost unknown")`; for a model with no price, use
+  `maxCalls`.
+- **Output cache**: with `outputCache` set, outputs are stored under (cache key, repeat), and judge scores under (scorer
+  fingerprint, example id, hash of the example's input and reference, output hash), plus the baseline output's hash for
+  `pairwise`. An edited case or reference misses the cache. A scorer change, or new cases, calls the model only for what
+  is new.
 
 ### The run record
 
@@ -286,8 +305,8 @@ back.
 final case class EvalRun private (header: RunHeader, metrics: Vector[MetricSummary], cases: Vector[CaseResult],
                                   cost: RunCost)
 final case class RunHeader private (llm4sVersion: String, dataset: DatasetRef, target: TargetFingerprint,
-    models: Vector[ModelName], scorers: Vector[ScorerFingerprint], seed: Long, repeats: Int, outcome: RunOutcome,
-    labels: Map[String, String])
+    promptHash: Option[String], models: Vector[ModelName], scorers: Vector[ScorerFingerprint], seed: Long,
+    repeats: Int, outcome: RunOutcome, labels: Map[String, String])
 final case class DatasetRef(name: String, version: DatasetVersion, cases: Int)
 final case class CaseResult private (exampleId: ExampleId, outputs: Vector[ujson.Value],
     scores: Map[String, Vector[Score]], error: Option[String])          // one output and score per repeat
@@ -295,15 +314,23 @@ final case class MetricSummary private (name: String, n: Int, errors: Int, missi
     meanInterval: Option[Interval], passRate: Option[Double], passRateInterval: Option[Interval])
 final case class RunCost private (startedAt: Instant, finishedAt: Instant, usage: UsageSummary, calls: Long,
     unpricedCalls: Long, cases: Vector[CaseCost])                       // per case: usage, unpriced calls, latency
+
+object EvalRun:
+  def read(path: Path): Result[EvalRun]
+  def write(run: EvalRun, path: Path): Result[Unit]
 ```
 
-`EvalRun.write` stores one JSON file: `"llm4sEvalRun": 1`, the only version field, then header, metrics, cases and
-cost. Cases are sorted by id; map keys, model lists and sets are written sorted; numbers to 6 decimals. The volatile
-parts (times, usage, latency) are all in `cost`, at the end, so in a diff the header, metrics and cases change only
-when the result did. With `repeats > 1`, each metric's mean is over all repeats, and a case's scores are listed per
-repeat. A golden-file spec pins the format in slice (b). Format 1 may still change until `llm4s-eval` is first
-released; from then it is frozen, a change bumps the version, and a reader reads every older version and refuses a
-newer one.
+`MetricSummary.n` counts the cases scored; `errors` the cases whose scorer returned a `Left`; `missing` the cases
+with no output to score, because the target failed or a limit stopped the run first.
+
+`EvalRun.write` stores one JSON file: `"llm4sEvalRun": 1`, the only version field, then header, metrics, cases and cost.
+Cases are sorted by id; map keys, model lists and sets are written sorted; numbers to 6 decimals. The volatile parts
+(times, usage, latency) are all in `cost`, at the end. In a diff, metrics and cases change only when a result did; the
+header also changes when the llm4s version or the caller's `labels` do, which is meant to show. With `repeats > 1`, a
+case's scores are listed per repeat, a metric's mean is over all repeats, and a case **passes** a pass/fail metric only
+if every repeat passed, so the pass rate is over cases. A golden-file spec pins the format in slice (b). Format 1 may
+still change until `llm4s-eval` is first released; from then it is frozen, a change bumps the version, and a reader
+reads every older version and refuses a newer one.
 
 **Intervals where they are cheap.** A pass rate gets a 95% Wilson interval (closed form, sound at small `n` and at
 0% or 100%); a mean gets a 95% percentile bootstrap, 1,000 resamples drawn from the run's seed. Both cost
@@ -327,6 +354,8 @@ final case class Verdict private (passed: Boolean, failures: Vector[ThresholdFai
     incomparable: Vector[Incomparable], added: Set[ExampleId], removed: Set[ExampleId])
 ```
 
+`NoNewFailures` and `MinPassRate` need a pass/fail metric; on a graded one (`passed = None`) `Regression.check`
+reports the threshold as a failure that says so, as it does for a threshold naming a metric the run lacks.
 Comparison is per case id over the cases both runs have; added and removed cases are listed, never mixed into a
 mean. A metric whose scorer fingerprint changed (another judge model or rubric) is **incomparable** and fails the
 check until the baseline is refreshed. A different target model is the change being measured, so it is reported.
@@ -335,13 +364,19 @@ Reporters: `ConsoleReport` (per-metric table, then the cases that moved, worst f
 `JUnitReport` (one test case per threshold and per newly failing case). With ScalaTest:
 
 ```scala
+trait EvalSuite:
+  this: AnyFunSuite =>
+  def evaluate[I: Writer, R: Writer, O: ReadWriter](name: String)(dataset: => Result[Dataset[I, R]],
+      target: Target[I, O], scorers: Seq[Scorer[I, R, O]], baseline: Path, thresholds: Seq[Threshold],
+      options: EvalOptions = EvalOptions()): Unit
+
 class SupportBotEval extends AnyFunSuite with EvalSuite:
   evaluate("support bot")(
     dataset = DatasetFile.readJsonl[String, String](Paths.get("eval/support.jsonl"), "support"),
     target = Target.prompt("support", "v4", client, ModelName("gpt-5.6-luna"), options)(renderSupport),
     scorers = Seq(Scorers.contains("refund"), JudgeScorer.graded(judge, helpfulness)),
     baseline = Paths.get("src/test/resources/eval/baselines/support.json"),
-    thresholds = Seq(Threshold.MaxDrop("helpfulness", 0.05), Threshold.NoNewFailures("contains"))
+    thresholds = Seq(Threshold.MaxDrop("judge.helpfulness", 0.05), Threshold.NoNewFailures("contains.refund"))
   )
 ```
 
@@ -352,11 +387,11 @@ reads no environment variable or system property.
 
 ### Reproducibility
 
-- **Seeds** wherever llm4s draws a random number: subsetting, the pairwise order, the bootstrap. One `seed`, default
-  0, never the clock (unlike `TestDataset.sample`, `TestDataset.scala:71`). Each case's seed derives from the run
-  seed and its id, so concurrency does not change it.
-- **Pinned in the record**: dataset hash, target fingerprint, every model that answered, scorer fingerprints, seed,
-  llm4s version, labels.
+- **Seeds** wherever llm4s draws a random number: subsetting, the pairwise order, the bootstrap. One `seed`, default 0,
+  never the clock (unlike `TestDataset.sample`, `TestDataset.scala:71`). Each case's seed derives from the run seed and
+  its id, so concurrency does not change it.
+- **Pinned in the record**: dataset hash, target fingerprint, prompt hash, every model that answered, scorer
+  fingerprints, seed, llm4s version, labels.
 - **Offline**: a scorer or threshold change re-scores from the output cache. A full replay, target and judge, runs
   through the cassette proposed for #459 (`CassetteHttpClient` in `RecordIfMissing` mode), which fails on a changed
   request instead of replaying a stale answer. It is not merged yet, and covers only clients that send through
@@ -364,6 +399,14 @@ reads no environment variable or system property.
 
 A live re-run still differs, since provider sampling is not deterministic; `repeats`, the intervals and `MaxDrop`
 are for that.
+
+### Online evaluation later
+
+Not built now, but the record leaves room. A later format version makes `dataset` optional beside a `source`
+(a dataset, or a traffic window: a time range and a trace filter), and keys cases by trace or run id instead of
+example id. Scorers that need no reference (judges, trajectory checks, deterministic output checks) apply unchanged;
+reference-based ones report `missing`. Baselines and thresholds then compare two windows the way they compare two
+dataset runs.
 
 ### Tracing, Java and Kotlin
 
@@ -383,9 +426,10 @@ API settles. The record and JUnit XML are plain files a Java or Kotlin build can
 a migration note. `org.llm4s.eval.dataset` keeps its Beta tier. The run record is versioned on its own (above).
 
 **This conflicts with the RFC process.** `docs/rfcs/README.md:27-31` requires an RFC for a module's tier (making a
-module Experimental) and for a persisted schema; this design does both. The epic asks for the design in
-`docs/design/`. Proposed: keep the design here, and add with slice (a) a one-page RFC that states the two decisions
-(the tier, run-record format 1) and links this document, as the README allows for a design that needs an RFC.
+module Experimental) and for a persisted schema; this design does both. The epic asks for the design in `docs/design/`.
+The tier alone requires the RFC. Proposed: keep the design here, and add with slice (a) a one-page RFC that states the
+two decisions (the tier, run-record format 1) and links this document. The README allows a short RFC linking a design
+for a change to a Frozen API; this applies that allowance by analogy.
 
 ## Alternatives
 
@@ -419,17 +463,21 @@ One PR per slice, each with tests and its guide section, so the epic's docs item
 
 - **(a) Module and datasets.** The module checklist, the `git mv`, `rag` depends on `eval`, `DatasetFile`,
   `DatasetVersion`, the v1-scope rows, the short RFC.
-- **(b) Runner and record.** `Target.fn`, `Target.prompt`, `Scorer`, `Score`, `Scorers`, `Meter`, `Eval.run` with
-  limits, `EvalRun` and its golden spec, `ConsoleReport`, an offline sample on `ScriptedLLMClient`.
-- **(c) Judge, embedding, cache.** `JudgeScorer`, `EmbeddingSimilarity`, the output and judge caches.
+- **(b) Runner and record.** `Target.fn`, `Target.prompt`, `Scorer`, `Score`, `Scorers.exactMatch` only, `Meter`,
+  `Eval.run` with limits, `EvalRun` and its golden spec, `ConsoleReport`, an offline sample on `ScriptedLLMClient`.
+- **(c) Scorers and cache.** The other `Scorers`, `JudgeScorer`, `EmbeddingSimilarity`, the output and judge caches.
 - **(d) Baselines and CI.** `Regression`, `Threshold`, intervals, `JUnitReport`, `EvalSuite`.
 - **(e) Agents.** `AgentTarget`, `Trajectory`, a cookbook recipe.
 - **(f) RAG.** `RagasScorer`, `RagTarget`, `TestDataset` to `Dataset`.
 - **(g) The rest.** Tracing events, `repeats` with a self-consistency scorer for #428, the cassette path once #459
   merges.
 
+Order: (b) needs (a); (c), (d), (e) and (f) each need (b); (e) needs (c) only to judge answers. (d) adds the
+intervals and (g) the per-repeat layout to format 1, which freezes at the first release that ships `llm4s-eval`, so
+those slices land before that release or bump the version.
+
 Epic slices: (a) datasets, scorers and a prompt runner are (a) to (c) here; (b) baselines, reporters and ScalaTest
-are (d); (c) agents are (e); (d) RAG is (f); (e) docs and samples ship with each. (e) and (f) need only (b) and (c).
+are (d); (c) agents are (e); (d) RAG is (f); (e) docs and samples ship with each.
 
 ## Open questions
 
@@ -439,5 +487,4 @@ are (d); (c) agents are (e); (d) RAG is (f); (e) docs and samples ship with each
 2. **One judge engine.** `JudgeScorer`, `rag.evaluation.Judge` and `LLMGuardrail` each ask a model for a score.
    `llm4s-rag` can move onto `JudgeScorer` once it depends on eval; `llm4s-agent` cannot, so a shared engine would
    sit in core. Wanted, or are three thin callers of `JsonReply` acceptable?
-3. **YAML datasets.** The epic lists YAML; it needs a parser dependency. Worth it, or JSONL until asked?
-4. **Run record location.** `target/eval/` is lost on `clean`; baselines live in `src/test/resources`. Right split?
+3. **Run record location.** `target/eval/` is lost on `clean`; baselines live in `src/test/resources`. Right split?
