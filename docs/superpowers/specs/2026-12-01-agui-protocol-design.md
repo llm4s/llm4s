@@ -22,9 +22,11 @@ Each has a recommendation, and the rest of the document assumes it. None could b
    older clients may expect the legacy event. Its payload shape is not in the protocol docs; adding it later is an
    option on the mapper, not a design change.
 3. **The thread, not the client, owns the history.** An AG-UI client sends the whole conversation on every run.
-   Recommended: on a thread with history, only the trailing user message is taken and the rest is ignored; on a new
-   thread, the earlier messages seed it (`Agent.stream`'s `history`). The alternative, replacing the thread's history
-   with the client's, lets a client forge assistant and tool messages and bring back a turn a guardrail removed.
+   Recommended: only the trailing user message is taken and the rest is ignored. Seeding a new thread from the
+   client's earlier messages is off by default (`AguiOptions.seedHistory`), because llm4s admits only imported user
+   messages (`ToolLoop.scala:717-729`): an imported assistant or tool message is trusted as the client wrote it. The
+   alternative, replacing the thread's history with the client's, lets a client forge assistant and tool messages and
+   bring back a turn a guardrail removed.
 4. **Frontend tools** (`RunAgentInput.tools`, run by the client). Recommended: ignored in these slices and counted
    (`llm4s.agui.ignored{field="tools"}`); a later issue can map them onto a tool whose call suspends and whose answer
    is the client's result. Refusing them instead would break clients that always send their tool list.
@@ -64,8 +66,8 @@ approvals and questions, all through AG-UI events and `RunAgentInput`, with no l
 
 - A durable event, a log line or a metric label that carries content because AG-UI wanted it.
 - A text delta for an answer an output guardrail later blocks. (Reasoning and tool calls are not held by
-  guardrails, `streaming.md:170`: a blocked turn's `ThinkingDelta`s and tool calls are streamed as they happen, and
-  this design does not change that.)
+  guardrails, `streaming.md:170` for thinking and `ToolLoop.scala:2506` for tool calls: a blocked turn's
+  `ThinkingDelta`s and tool calls are streamed as they happen, and this design does not change that.)
 - An AG-UI type in a public signature of `llm4s-agent`.
 
 ## The protocol as read (2026-12-01)
@@ -89,7 +91,7 @@ Read from the AG-UI repository at tag `release/2026-12-01`: the generated schema
 - **Outcomes**: `success` (with `pendingToolCallIds?`), `interrupt` (`interrupts`, at least one), `cancelled`.
   `Interrupt` is `id`, `reason` (open string; documented values `tool_call`, `input_required`, `confirmation`;
   custom ones namespaced `<framework>:<name>`), `message?`, `toolCallId?`, `responseSchema?`, `expiresAt?`,
-  `metadata?`.
+  `metadata?`, `subagentRunId?` (the subagent that raised it).
 - **Resume rules** (interrupts page): a resume must address every open interrupt, else `RUN_ERROR`; input on a thread
   with open interrupts and no `resume` is a `RUN_ERROR`; a replayed resume must be safe.
 - **Tool-bound interrupts** (interrupts page, "Tool-bound interrupts"): the resumed run does not re-emit
@@ -97,7 +99,7 @@ Read from the AG-UI repository at tag `release/2026-12-01`: the generated schema
   interrupt may carry `metadata: {"ag-ui:tool-execution": "server"}`, and the recommended answer schema is
   `{approved: boolean, editedArgs?: object}`, `editedArgs` a full replacement ("Approve with edits").
 
-Where the sources disagree or are silent (P1 to P3 are checked again in slice U1 against the release then current):
+Where the sources disagree or are silent (P1 to P5 are checked again in slice U1 against the release then current):
 
 - **P1.** The events page lists `RUN_FINISHED` as `outcome?`, `result?` only; the JS events page lists `threadId`,
   `runId`, `result?`, `usage?` and no `outcome`. The generated schema has all five; this design follows the schema.
@@ -106,6 +108,9 @@ Where the sources disagree or are silent (P1 to P3 are checked again in slice U1
 - **P3.** Nothing says how a client rejoins a run after its connection drops; the SSE frames carry no `id`.
 - **P4.** The events page requires a non-empty `delta` for `TEXT_MESSAGE_CONTENT` and `REASONING_MESSAGE_CONTENT`;
   the schema allows an empty one. The mapper never sends an empty delta, so either reading is safe.
+- **P5.** Neither the docs nor the schema say whether `REASONING_START` and `REASONING_MESSAGE_START` share a
+  `messageId`. The mapper uses one id for both, as `ag-ui-langgraph` does (`agent.py`, `ReasoningStartEvent` and
+  `ReasoningMessageStartEvent` built with the same `message_id`).
 
 ## What exists today (checked against the code, 2026-12-01)
 
@@ -198,12 +203,14 @@ text message of the run, the tool calls seen, and, in a resumed run, the tool ca
 |---|---|
 | (request accepted) | `RUN_STARTED` (`threadId`, `runId`, `protocolVersion: "1.0"`), then `STATE_SNAPSHOT` (decision 5) |
 | Live `TextDelta(attempt, text)`, non-empty | `TEXT_MESSAGE_START` (`role: "assistant"`) once per task and attempt, then `TEXT_MESSAGE_CONTENT` |
-| Live `ThinkingDelta`, non-empty | `REASONING_START`, `REASONING_MESSAGE_START`, `REASONING_MESSAGE_CONTENT`, closed by `_END`s |
+| Live `ThinkingDelta`, non-empty | `REASONING_START` and `REASONING_MESSAGE_START` (`role: "reasoning"`), one id for both (P5), then `REASONING_MESSAGE_CONTENT`, closed by `REASONING_MESSAGE_END` and `REASONING_END` |
 | Live `TextDelta` or `ThinkingDelta` with empty text | nothing |
-| Live `ToolCallStarted(id, tool, arguments)` | `TOOL_CALL_START` (`parentMessageId`: the run's last assistant text message, omitted if none), one `TOOL_CALL_ARGS` with the arguments rendered as JSON, `TOOL_CALL_END` |
-| Live `ToolCallStarted` for a call whose interrupt this run answers | nothing: the client saw the call in the run that suspended |
+| Live `ModelCallStarted` | nothing, but it clears the remembered parent text message |
+| Live `ToolCallStarted(id, tool, arguments)`, `id` not in `answering` | `TOOL_CALL_START` (`parentMessageId`: the text message of the current model call, omitted if it wrote none), one `TOOL_CALL_ARGS` with the arguments rendered as JSON, `TOOL_CALL_END` |
+| Live `ToolCallStarted`, `id` in `answering` | nothing: the client has the call from the run that suspended |
 | Live `ToolCallResult(id, content, isError)` | `TOOL_CALL_RESULT` (`role: "tool"`, `messageId` decision 3); `isError` in `metadata` |
-| Live `ToolCallResult` with no `ToolCallStarted` before it | `TOOL_CALL_START` (`toolCallName: "<unknown>"`), empty `TOOL_CALL_ARGS`, `TOOL_CALL_END`, then the result |
+| Live `ToolCallResult`, `id` in `answering` | `TOOL_CALL_RESULT` only, whether or not the call ran again (a reject, an edit refused, edited arguments that fail validation all record a result with no `ToolCallStarted`) |
+| Live `ToolCallResult`, `id` not in `answering`, no `ToolCallStarted` before it | `TOOL_CALL_START` (`toolCallName: "<unknown>"`), empty `TOOL_CALL_ARGS`, `TOOL_CALL_END`, then the result |
 | Live `ModelCallStarted` with a higher `attempt` in a task | `TEXT_MESSAGE_END` for the old attempt, then `CUSTOM` `llm4s.attempt_discarded` (`messageId`) |
 | Any other live event (a node's `RunContext.progress`) | `CUSTOM` (`name`, `value`: the payload) |
 | Durable `Custom(name, version, payload)` | `CUSTOM` (`name`, `value`: `{version, payload}`) |
@@ -212,6 +219,7 @@ text message of the run, the tool calls seen, and, in a resumed run, the tool ca
 | `LiveGap(dropped)` | `CUSTOM` `llm4s.live_gap` (`dropped`); the closing `MESSAGES_SNAPSHOT` repairs the text |
 | `Nested(child, event)` | nothing (subscriptions are made with `nested = false`) |
 | `Disconnected(_, Lagging)` or `ListenerFailed` | `RUN_ERROR` (`code: "llm4s:stream_lagging"`); see below |
+| `Disconnected` for `ReplayFailed`, `ThreadDeleted`, `TenantMismatch` (`graph/RunEvent.scala:447-470`) | nothing; the terminal event comes from `await` |
 
 Before any event of another kind the mapper closes the open text or reasoning message, so every sequence is
 Start, Content, End with nothing interleaved. The terminal events come from `AgentRun.await`'s result, not from the
@@ -220,19 +228,33 @@ result carries the suspension and the answer (decisions 4 and 6).
 
 **After a lagging or failed subscription** the `RUN_ERROR` is the last event written: `RUN_ERROR` is terminal, so the
 mapper drops everything after it. `AguiRun` then cancels the run and awaits it, as it does when a write to the client
-fails, so no tool runs on a turn nobody is watching. The thread is left as a cancel leaves it (decision 6).
+fails, so no tool runs on a turn nobody is watching. The thread is left as a cancel leaves it (decision 6). The same
+holds when `await` itself is interrupted: it answers `Left(CancelledError)` while the turn keeps running
+(`AgentRun.scala:137-139`), so `AguiRun` cancels the run, awaits its end, and writes nothing more.
 
-**A resumed run** is given the tool call ids of the approvals and questions it answers, from `Agent.pending` before
-the resume. `ToolCallStarted` is sent again for those calls (see "What exists today"), but the protocol's tool-bound
-rule says the resumed run sends only `TOOL_CALL_RESULT` against the original id, so the mapper drops their
-`TOOL_CALL_START`/`_ARGS`/`_END` and sends the result. A rejected approval's result (the model sees
-`Rejected: <reason>`) is a `TOOL_CALL_RESULT` like any other.
+**A resumed run** is given `answering`: from `Agent.pending` before the resume, the tool call id of every pending
+interrupt that names one: approvals, tool questions, middleware questions raised around a tool call
+(`MiddlewareQuestionRequest.call`, `ToolLoop.scala:252`), before-call breakpoints (`BreakpointRequest.call`,
+`:644-650`), and for a delegated interrupt the parent's `task` call (`ChildRef.toolCallId`). The protocol's
+tool-bound rule says the resumed run sends only `TOOL_CALL_RESULT` against the original id, and for an id in
+`answering` that holds whatever the call does next:
+
+- approved, edited, or a question answered: the call runs again and `ToolCallStarted` is sent again (see "What exists
+  today"; a wrap-tool-call middleware question resumes through `reasked` to `rerun`, `:1498-1505`, `:2549-2556`); the
+  mapper drops it and sends the result.
+- rejected, an edit refused for its locks, edited arguments that fail validation: the loop records a result with no
+  `ToolCallStarted` (`rejected` and `record` to `announce`, `:1638`, `:2378-2380`, `:2406`, `:2429`; `EditTakesLocks`,
+  `:1641-1643`; `checked`, `:2648-2649`); the mapper sends that `TOOL_CALL_RESULT` and never makes up a start.
+
+A before-call breakpoint's call was never streamed in the suspending run (the task had not started); the client has
+it from that run's closing `MESSAGES_SNAPSHOT`, as an assistant message's `toolCalls`.
 
 **Reasoning.** The live events already are the protocol's content events in all but name, and answer text is sent
 after guardrails decide (`Guarded answers`), so a blocked answer is never streamed. Reasoning and tool calls are not
-held (`streaming.md:170`): a blocked turn's `ThinkingDelta`s and tool calls reach the client as they happen, as they
-reach any llm4s listener today. Holding them is a runtime change, not the mapper's. Tool arguments arrive whole, after
-validation, so a single `TOOL_CALL_ARGS` is exact; AG-UI allows one delta.
+held (`streaming.md:170`; `ToolCallStarted` is sent before the tool runs, `ToolLoop.scala:2506`): a blocked
+turn's `ThinkingDelta`s and tool calls reach the client as they happen, as they reach any llm4s listener today.
+Holding them is a runtime change, not the mapper's. Tool arguments arrive whole, after validation, so a single
+`TOOL_CALL_ARGS` is exact; AG-UI allows one delta.
 
 **Rejected.** *`TEXT_MESSAGE_CHUNK`*: P2 leaves it unclear whether every client accepts it, and explicit events cost
 nothing. *`STEP_STARTED`/`STEP_FINISHED` per model call or task*: there is no live end of a step (the matching
@@ -260,19 +282,24 @@ next snapshot replaces the list anyway.
 |---|---|---|---|---|---|
 | `approvals` | `tool_call` | the call's | the request's `reason` | `{approved: boolean, editedArgs?: object, reason?: string}`, `approved` required | `"ag-ui:tool-execution": "server"`; `llm4s`: tool name |
 | `questions` | `input_required` | the call's | none | none | `llm4s`: `question` (the tool's JSON) |
-| `middlewareQuestions` | `llm4s:middleware_question` | none | none | none | `llm4s`: the middleware id, `question` |
-| `breakpoints` | `llm4s:breakpoint` | the call's, if any | none | none | `llm4s`: node, phase |
-| `delegated` | as for the child request's kind | the child call's | as above | as above | as above, plus `llm4s`: the child's thread and agent |
+| `middlewareQuestions` | `llm4s:middleware_question` | the call's, for one raised around a tool call | none | none | `llm4s`: the middleware id, `question` |
+| `breakpoints` | `llm4s:breakpoint` | the call's, for a before-call breakpoint | none | none | `llm4s`: node, phase |
+| `delegated` approval | `llm4s:delegated_approval` | none | the child request's `reason` | as for `approvals` | `llm4s`: the child call's id, tool name and arguments, the child's thread and agent, the parent's `task` call id; no `ag-ui:tool-execution` marker |
+| other `delegated` | as for the child request's kind, without its `toolCallId` | none | as above | as above | as above, plus `llm4s`: the child's thread and agent, the parent's `task` call id |
 
-A delegated interrupt's `subagentRunId` is its `ChildRef.runId`. The arguments of a call are not repeated in an
-approval's metadata: the client has them from that call's `TOOL_CALL_ARGS`.
+A delegated interrupt's `subagentRunId` is its `ChildRef.runId`. A root approval's arguments are not repeated in its
+metadata: the client has them from that call's `TOOL_CALL_ARGS`. A delegated one names a call in the child's thread,
+which this subscription never streams (`nested = false`), so its arguments go in `metadata.llm4s`, it is not bound
+with `toolCallId`, and it carries no server-execution marker: that marker promises a `TOOL_CALL_RESULT` against the
+call's id (interrupts page, "Server-owned tool execution"), and the child's result never reaches this stream. What
+the client does see after the resume is the parent `task` call's `TOOL_CALL_RESULT`.
 
 A `RunAgentInput` with `resume` is answered with `Agent.streamResume`, after `Agent.pending` (new, slice U0) reads
 the thread's `Suspension`: every pending id must be addressed and no other, else `RUN_ERROR`
 (`llm4s:resume_incomplete`, `llm4s:interrupt_not_pending`); input with no `resume` on a suspended thread is
 `RUN_ERROR` `llm4s:resume_required`. A `resolved` entry's `payload` becomes the answer:
 
-- an approval: `{approved: true}` is `ApprovalDecision.Approve`, `{approved: true, editedArgs}` is
+- an approval, root or delegated: `{approved: true}` is `ApprovalDecision.Approve`, `{approved: true, editedArgs}` is
   `Edit(editedArgs)`, `{approved: false, reason?}` is `Reject(reason)`, with `rejected by the user` when no reason is
   given. `reason` is llm4s's addition to the protocol's recommended schema, so a client that knows only `approved` and
   `editedArgs` still works. Any other payload is `RUN_ERROR` `llm4s:invalid_payload`.
@@ -362,9 +389,12 @@ guardrail Block guarantee (`streaming.md`, "Durable vs live").
   `UserMessage` holds; otherwise `RUN_ERROR` `llm4s:no_user_message`.
 - `resume` per decision 4. `state`, `tools`, `context` and `forwardedProps` are ignored and counted.
 - **A new thread or an existing one**: `GraphRuntime.history(threadId, limit = 1)` is empty only for a new thread.
-  On a new thread the earlier `messages` seed it, through a new `Agent.stream` overload that takes a `UserMessage` and
-  a `history` (slice U0; today's `UserMessage` overload passes `Nil`). On an existing thread they are ignored, since
-  `history` there is a `ValidationError`. A thread created by another request between the read and the start makes
+  With `AguiOptions.seedHistory` on, a new thread is seeded from the earlier `messages`, through a new `Agent.stream`
+  overload that takes a `UserMessage` and a `history` (slice U0; today's `UserMessage` overload passes `Nil`).
+  `user`, `assistant` (text and `toolCalls`) and `tool` messages are seeded; `system` and `developer` are
+  `RUN_ERROR` `llm4s:unsupported_role` (an agent's history holds no system message, `Agent.scala:103-104`);
+  `reasoning` and `activity` are dropped. With it off (the default), or on an existing thread, they are ignored,
+  since `history` there is a `ValidationError`. A thread created by another request between the read and the start makes
   that start a `ValidationError`, which is a `RUN_ERROR` `llm4s:failed`; the client sends again.
 - A thread whose last run is incomplete (cancelled, timed out, crashed) is `RUN_ERROR` `llm4s:incomplete_run`, from
   the runtime's `GraphError.IncompleteRun`.
@@ -435,7 +465,7 @@ object AguiStateView:
   val none: AguiStateView
   def keys(ids: String*): AguiStateView      // the named state keys' stored JSON, as one object
 
-final case class AguiOptions private (raw: Boolean, stateView: AguiStateView)               // growth-prone
+final case class AguiOptions private (raw: Boolean, stateView: AguiStateView, seedHistory: Boolean) // growth-prone
 
 // one run; not thread-safe. `answering`: the tool calls whose interrupts this run resumes (decision 2)
 final class AguiMapper(threadId: ThreadId, runId: RunId, options: AguiOptions, answering: Set[ToolCallId]):
@@ -462,8 +492,8 @@ Each slice is one PR. U0 and U1 are independent; U2 needs both; U3 needs U2; U4 
 | Slice | Delivers | Tested by |
 |---|---|---|
 | **U0** `Agent` additions | `Agent.pending`, the public read of a suspended thread's `Suspension`, sharing `delegatedPending`'s path; `Agent.stream(threadId, message: UserMessage, config, history, nested)`. A `changelog.d/agent-runtime/2451.md` fragment. | `pending`: `None` on idle, running, completed and new threads; each `Suspension` field for a thread suspended on it; delegated composite ids; another tenant's thread is `TenantMismatch`. The overload: history seeded on a new thread, a `ValidationError` on an existing one, media parts kept. |
-| **U1** module and output | `llm4s-agent-agui` with the "Adding a module" checklist: coverage floor, codecov flag (`codecov.yml`) and CI upload step (`.github/workflows/ci.yml`), a coverage leg (`.github/coverage-legs.json`, checked by `scripts/check-coverage-legs.sh`), a `project/PomDescriptions.scala` entry and the generated BOM (`bomCheck`), the `docs` project, `hooks/pre-commit`, a `changelog.d` fragment and a migration note. `AguiEvent`, `AguiOutcome`, `AguiInterrupt`, `AguiSse`, `AguiMapper` for live and durable events (decisions 2, 3, 6). P1 to P4 rechecked. | A table test per row of decision 2; the ordering checker over generated sequences (text, then a tool call, then text; two attempts; a `LiveGap`; reasoning between texts; empty deltas dropped); nothing after a `RUN_ERROR`; `parentMessageId` the last text message, absent when none; a resumed run's `ToolCallStarted` for an answered call yields only `TOOL_CALL_RESULT`; fixtures validated against the 1.0 schema; a durable event never yields a content field. |
-| **U2** input and interrupts | `AguiInput`, `AguiRun`, interrupts and resume (decisions 4, 7). | A scripted model (`FixtureChatProvider`): a plain answer; an approval approved (`{approved: true}`), edited (`editedArgs`), rejected with and without `reason`, cancelled, and given an invalid payload; across the two requests, the approved call's `TOOL_CALL_START` appears once, in the suspending run, and its `TOOL_CALL_RESULT` in the resumed one; a tool question resolved; a cancelled question and a cancelled breakpoint each `RUN_ERROR` `llm4s:cancel_unsupported` with the thread still suspended; a breakpoint; a delegated approval by composite id with `subagentRunId`; incomplete, unknown, replayed and missing resumes each a `RUN_ERROR` with no run started; history seeded on a new thread and ignored on an old one; a cancel, a deadline and a step limit each mapped as decision 6; a lagging listener: `RUN_ERROR`, then the run cancelled; a guarded answer blocked: no text event, `RUN_ERROR` naming the guardrail only. |
+| **U1** module and output | `llm4s-agent-agui` with the "Adding a module" checklist: coverage floor, codecov flag (`codecov.yml`) and CI upload step (`.github/workflows/ci.yml`), a coverage leg (`.github/coverage-legs.json`, checked by `scripts/check-coverage-legs.sh`), a `project/PomDescriptions.scala` entry and the generated BOM (`bomCheck`), the `docs` project, `hooks/pre-commit`, a `changelog.d` fragment and a migration note. `AguiEvent`, `AguiOutcome`, `AguiInterrupt`, `AguiSse`, `AguiMapper` for live and durable events and its `finished`, which builds the terminal event from an `AgentResult`, interrupt outcomes included (decisions 2, 3, 4's table, 6). P1 to P5 rechecked. | A table test per row of decision 2; the ordering checker over generated sequences (text, then a tool call, then text; two attempts; a `LiveGap`; reasoning between texts; empty deltas dropped); nothing after a `RUN_ERROR`; `parentMessageId` the current model call's text message, absent when that call wrote none (cleared on `ModelCallStarted`); for an id in `answering`, `ToolCallStarted` yields nothing and a `ToolCallResult` without one yields only `TOOL_CALL_RESULT`, never a made-up start; every `Suspension` field to its `Interrupt`, with `subagentRunId` and no marker on a delegated approval; each `Disconnected` reason; fixtures validated against the 1.0 schema; a durable event never yields a content field. |
+| **U2** input and interrupts | `AguiInput`, `AguiRun`, resume answers, `answering` from `Agent.pending` (decisions 4, 7; the interrupt outcome itself is U1's). | A scripted model (`FixtureChatProvider`): a plain answer; an approval approved (`{approved: true}`), edited (`editedArgs`), rejected with and without `reason`, cancelled, and given an invalid payload; across the two requests, each call's `TOOL_CALL_START` appears once, in the suspending run, and only its `TOOL_CALL_RESULT` in the resumed one, for an approval approved, edited, rejected, an edit refused for its locks, and edited arguments that fail validation; a middleware question raised around a tool call, the same; a before-call breakpoint: no start in either run, its result in the second; a tool question resolved; a cancelled question and a cancelled breakpoint each `RUN_ERROR` `llm4s:cancel_unsupported` with the thread still suspended; a breakpoint; a delegated approval by composite id: `subagentRunId` set, no `toolCallId` or marker, the child's arguments in `metadata.llm4s`, and after the resume only the parent `task` call's `TOOL_CALL_RESULT`; incomplete, unknown, replayed and missing resumes each a `RUN_ERROR` with no run started; history ignored by default; with `seedHistory`, seeded on a new thread (user, assistant, tool), `llm4s:unsupported_role` for system and developer, and ignored on an old thread; a cancel, a deadline and a step limit each mapped as decision 6; a lagging listener: `RUN_ERROR`, then the run cancelled; an interrupted `await`: the run cancelled and awaited, nothing more written; a guarded answer blocked: no text event, `RUN_ERROR` naming the guardrail only. |
 | **U3** state and messages | `AguiStateView`, `JsonPatch`, `STATE_SNAPSHOT`/`STATE_DELTA`, `MESSAGES_SNAPSHOT` (decision 5). | `JsonPatch.diff` applied to its input gives its target (a property test over random JSON); no state events without a view; snapshot ids and roles; a blocked turn absent from the snapshot. |
 | **U4** example and docs | `POST /agui/threads/{threadId}` in `modules/deploy-service`; the queued-run follow mode; a guide page; the parity row. | A route test that posts a `RunAgentInput` and reads the SSE frames to `RUN_FINISHED`; an approval round trip over two requests; a run followed from another instance yields no text events and a closing `MESSAGES_SNAPSHOT`. |
 
