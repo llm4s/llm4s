@@ -11,6 +11,6 @@ import org.scalatest.matchers.should.Matchers
 class NotNativeProbeSpec extends AnyFlatSpec with Matchers {
 
   "ArtifactKey.generate" should "make a random UUID" in {
-    ArtifactKey.generate().value.length shouldBe 36
+    ArtifactKey.generate().asString.length shouldBe 36
   }
 }

@@ -29,7 +29,7 @@ object ChatPage {
       val conversation = Conversation(Seq(SystemMessage("You are concise."), UserMessage(prompt.now())))
       FetchStreaming
         .streamComplete(baseUrl.now(), model.now(), conversation, CompletionOptions().withMaxTokens(256)) { chunk =>
-          chunk.content.foreach(text => reply.update(_ + text))
+          chunk.contentDelta.foreach(text => reply.update(_ + text))
         }
         .foreach { result =>
           busy.set(false)
