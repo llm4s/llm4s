@@ -322,6 +322,31 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     c.read(created).input shouldBe want
   }
 
+  it should "refuse an update read from a schedule since deleted and created again under the same id" in {
+    val c      = Case()
+    val read   = c.created()
+    val other  = AgentId.of(s"a-${unique()}").value
+    val hourly = CronExpression.parse("0 * * * *").value
+    val thread = c.newThread()
+    c.store.delete(c.tenant, read.id).value
+    val again = c.created(
+      Schedule(
+        read.id,
+        other,
+        hourly,
+        QueuedInput.query("new"),
+        target = ScheduleTarget.Thread(thread),
+        tenantId = c.tenant
+      )
+    )
+    again.revision should be > read.revision
+    c.store.update(read.withInput(QueuedInput.query("stale")), None).refused shouldBe
+      ScheduleError.Conflict(read.id, again.revision)
+    c.read(read) shouldBe again
+    // read again, the new one updates as any other
+    c.store.update(again.withInput(QueuedInput.query("edited")), None).value.revision shouldBe again.revision + 1
+  }
+
   it should "delete a schedule, keeping its firings, and refuse a delete of one that is not there" in {
     val c      = Case()
     val s      = c.created(in = Duration.Zero)

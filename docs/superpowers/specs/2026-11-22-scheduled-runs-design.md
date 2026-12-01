@@ -159,6 +159,9 @@ with `create` at startup, treating `Exists` as success. *A store-issued numeric 
   fails on the firing's key; so `update` with `Some(t)` is a `Conflict`, in its own transaction, when the schedule
   has a firing at or after `t`, and the caller recomputes from a fresh read. Every store holds its own copy of a
   schedule's input (in memory, a JSON copy on write and on read), so a caller mutating one changes nothing stored.
+  A key's revisions never repeat: a schedule deleted and created again under the same tenant and id starts above
+  the last revision the deleted one reached (in memory, the last revision kept per deleted key; in SQL, a tombstone
+  or a sequence), so an update read from the deleted schedule is a `Conflict`, never an overwrite of the new one.
   The alternative, a claim moving the revision on, made every
   update from a read older than the last claim a `Conflict`: on an every-minute schedule, an edit form saved more
   than a minute after it was opened could never be saved.

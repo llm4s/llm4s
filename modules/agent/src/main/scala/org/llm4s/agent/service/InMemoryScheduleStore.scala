@@ -25,6 +25,9 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
   private val schedules = mutable.Map.empty[Key, Schedule]
   private val firings   = mutable.Map.empty[FiringKey, Firing]
 
+  /** The last revision of each deleted schedule's key: a schedule created again under it starts above it. */
+  private val retired = mutable.Map.empty[Key, Long]
+
   /**
    * `s` with an input of its own: the JSON inside a `QueuedInput` is mutable, so the store keeps a copy of what it is
    * given and answers a copy of what it holds, as `InMemoryRunQueue` does, never sharing one with a caller.
@@ -46,7 +49,7 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
       Left(ScheduleError.TooMany(maxPerTenant))
     else
       val at     = clock.instant()
-      val stored = isolated(schedule.stored(1L, at, at, nextFireAt))
+      val stored = isolated(schedule.stored(retired.getOrElse(key, 0L) + 1L, at, at, nextFireAt))
       schedules.update(key, stored)
       Right(isolated(stored))
   }
@@ -77,7 +80,10 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
     key._1 == s.tenantId && key._2 == s.id && !key._3.isBefore(t)
 
   def delete(tenantId: Option[TenantId], id: ScheduleId): Result[Unit] = withLock(lock) {
-    schedules.remove(tenantId -> id).map(_ => ()).toRight(ScheduleError.NotFound(id))
+    schedules
+      .remove(tenantId -> id)
+      .map(removed => retired.update(tenantId -> id, removed.revision))
+      .toRight(ScheduleError.NotFound(id))
   }
 
   def schedule(tenantId: Option[TenantId], id: ScheduleId): Result[Schedule] = withLock(lock) {

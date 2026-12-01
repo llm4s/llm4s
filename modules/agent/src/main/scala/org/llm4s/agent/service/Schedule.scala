@@ -75,7 +75,8 @@ enum MissedFirings:
  *
  *  - `revision`: 0 until the schedule is stored, then the number the store gave its latest version: each update moves
  *    it on, a claim of a fire time never does. An update is a compare-and-set on it ([[ScheduleStore.update]]), so
- *    two edits from one read conflict while an edit never conflicts with the scheduler.
+ *    two edits from one read conflict while an edit never conflicts with the scheduler. A key's revisions never
+ *    repeat, across a delete and a create again.
  *  - `createdAt`, `updatedAt`: when the store created and last updated it, by the store's clock.
  *  - `nextFireAt`: the next fire time no instance has claimed yet; each claim moves it on.
  *

@@ -38,7 +38,10 @@ final case class ClaimedFiring(schedule: Schedule, firing: Firing)
  *  - '''create''' a schedule under its `(tenantId, id)`, which is unique: a second create of the id in the tenant is
  *    refused ([[ScheduleError.Exists]]) and leaves the first as it was; a tenant's schedules are counted in the
  *    create's own transaction (or under its lock), so of concurrent creates no more succeed than `maxPerTenant`
- *    allows ([[ScheduleError.TooMany]]); a refusal for an existing id comes before one for the count;
+ *    allows ([[ScheduleError.TooMany]]); a refusal for an existing id comes before one for the count; and never
+ *    reuse a revision of the key: a schedule created again after a delete starts above the last revision the
+ *    deleted one reached, so an update read from the deleted one is a [[ScheduleError.Conflict]] rather than
+ *    overwriting the new one;
  *  - '''update''' a schedule only from the revision it was read at: a compare-and-set, each success giving it the next
  *    revision ([[ScheduleError.Conflict]] otherwise), so of two edits from one read the second is refused; and keep
  *    the stored next fire time unless the update names one, so an edit never conflicts with a claim and never puts
@@ -68,7 +71,8 @@ trait ScheduleStore:
   def now: Result[Instant]
 
   /**
-   * Stores `schedule` as a new schedule of its tenant, at revision 1, created and updated now by the store's clock,
+   * Stores `schedule` as a new schedule of its tenant, at revision 1 - or, when the tenant had a schedule of the id
+   * that was deleted, one above the last revision that one reached - created and updated now by the store's clock,
    * its next fire time `nextFireAt`, and answers it as stored. Refused with [[ScheduleError.Exists]] when the tenant
    * has a schedule of the id, and otherwise with [[ScheduleError.TooMany]] when it already has `maxPerTenant`.
    */
