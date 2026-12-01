@@ -587,6 +587,23 @@ class MCPServersConfigLoaderSpec extends AnyWordSpec with Matchers with EitherVa
       loaded.get.value.toolPrefix shouldBe Some("property")
     }
 
+    "never quote a resolved credential in the error for a config that cannot be resolved" in {
+      val parsed = ConfigFactory.parseString(
+        """secret = "sk-mcp-secret-1"
+          |llm4s.mcp.servers.remote {
+          |  transport = "streamable-http"
+          |  url       = "https://mcp.example.com/mcp"
+          |  apiKey    = ${secret} []
+          |}""".stripMargin
+      )
+      Seq(MCPServersConfigLoader.load(parsed).left.value, MCPServersConfigLoader.load(parsed, "remote").left.value)
+        .foreach { error =>
+          error shouldBe a[ConfigurationError]
+          (error.message should not).include("sk-mcp-secret-1")
+          (error.formatted should not).include("sk-mcp-secret-1")
+        }
+    }
+
     "fail rather than throw on a config with an unresolved substitution" in {
       val unresolved = ConfigFactory.parseString(
         """llm4s.mcp.servers.x { transport = "stdio", command = [${MISSING_COMMAND}] }"""

@@ -157,6 +157,18 @@ class Llm4sSettingsSpec extends AnyWordSpec with Matchers with EitherValues:
       result.left.value shouldBe a[ConfigurationError]
     }
 
+    "never quote a resolved value, such as a credential, in the error for a config that cannot be resolved" in {
+      val result = Llm4sConfig.from(
+        parse("""secret = "sk-settings-secret-1"
+                |llm4s.providers.main.apiKey = ${secret} []""".stripMargin)
+      )
+      val error = result.left.value
+      error shouldBe a[ConfigurationError]
+      error.message should startWith("Cannot resolve the given configuration")
+      (error.message should not).include("sk-settings-secret-1")
+      (error.formatted should not).include("sk-settings-secret-1")
+    }
+
     "report a modelRegistry key that is not a string, instead of quietly using the bundled registry (#2804)" in {
       settings("llm4s.modelRegistry.filePath = [1, 2]").modelRegistryConfig().left.value shouldBe a[ConfigurationError]
       settings("llm4s.modelRegistry.url = { a = 1 }").modelRegistryService().left.value shouldBe a[ConfigurationError]
