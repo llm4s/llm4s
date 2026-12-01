@@ -21,6 +21,11 @@ private[query] object ReadOnlyQueryCheck {
   private val StringMark  = '\u0001'
   private val QuotedName  = '\u0002' // a Cypher backtick identifier
   private val Interpolate = '\u0003' // a Groovy double-quoted string holding `$`: a GString runs code
+  // A literal or comment with no end, or a Groovy triple-quoted string: the scanner cannot tell where code resumes, so
+  // the query is refused rather than blanked to its end
+  private val Unreadable = '\u0004'
+
+  private val UnreadableProblem = "an unterminated string or comment, or a Groovy triple-quoted string"
 
   /** Cypher's write clauses. A keyword followed by `:` is a map key (`{set: 1}`), not a clause. */
   private val CypherWrites: Regex =
@@ -169,6 +174,7 @@ private[query] object ReadOnlyQueryCheck {
             } else if (isName) Option.unless(GremlinBare.contains(t))(t)
             else if (isNumber || t.head == StringMark || ".(),[]-".contains(t.head)) None
             else if (t.head == Interpolate) Some("""a "..." string holding $ (a Groovy GString)""")
+            else if (t.head == Unreadable) Some(UnreadableProblem)
             else Some(s"'$t'")
           }
         }
@@ -187,7 +193,8 @@ private[query] object ReadOnlyQueryCheck {
   def writeClauses(language: QueryLanguage, query: String): Seq[String] = language match {
     case QueryLanguage.Cypher =>
       val code = blank(query, cypher = true)
-      CypherWrites.findAllMatchIn(code).map(_.group(1)).toSeq ++
+      Option.when(code.contains(Unreadable))(UnreadableProblem).toSeq ++
+        CypherWrites.findAllMatchIn(code).map(_.group(1)).toSeq ++
         CypherCode.findAllMatchIn(code).map(_ => "an APOC call").toSeq ++
         CypherQuotedCall.findAllMatchIn(code).map(_ => "a backtick-quoted function or namespace").toSeq
     case QueryLanguage.Gremlin =>
@@ -195,9 +202,11 @@ private[query] object ReadOnlyQueryCheck {
     case QueryLanguage.SPARQL =>
       // SPARQL reads \u and \U escapes anywhere in a query before it tokenizes it, so one can hide a keyword or end a
       // string early: refused wherever it appears
-      val escapes = if ("""\\[uU]""".r.findFirstIn(query).isDefined) Seq("""a \u escape""") else Nil
-      val code    = SparqlPrefixedName.replaceAllIn(blankSparql(query), m => " " * m.matched.length)
-      escapes ++ SparqlWrites.findAllMatchIn(code).map(_.group(1)).toSeq
+      val escapes    = if ("""\\[uU]""".r.findFirstIn(query).isDefined) Seq("""a \u escape""") else Nil
+      val blanked    = blankSparql(query)
+      val unreadable = Option.when(blanked.contains(Unreadable))(UnreadableProblem).toSeq
+      val code       = SparqlPrefixedName.replaceAllIn(blanked, m => " " * m.matched.length)
+      escapes ++ unreadable ++ SparqlWrites.findAllMatchIn(code).map(_.group(1)).toSeq
   }
 
   /**
@@ -215,21 +224,30 @@ private[query] object ReadOnlyQueryCheck {
     }
     while (i < n) {
       val c = query.charAt(i)
-      if (c == '\'' || c == '"' || (cypher && c == '`')) {
+      if (!cypher && (c == '\'' || c == '"') && query.startsWith(s"$c$c$c", i)) {
+        // Groovy's triple-quoted strings are not scanned: in '''a'true''' a quote inside would hide where the string
+        // ends. (Slashy and dollar-slashy strings are refused too: '/' and '$' are not allowed punctuation.)
+        fill(n, Some(Unreadable))
+      } else if (c == '\'' || c == '"' || (cypher && c == '`')) {
         var j = i + 1
-        while (j < n && query.charAt(j) != c) j += (if (query.charAt(j) == '\\' && c != '`') 2 else 1)
-        val end = math.min(n, j + 1)
-        val mark =
-          if (c == '`') QuotedName
-          else if (!cypher && c == '"' && query.substring(i, end).contains('$')) Interpolate
-          else StringMark
-        fill(end, Some(mark))
+        // A Groovy single- or double-quoted string ends on its line
+        while (j < n && query.charAt(j) != c && (cypher || query.charAt(j) != '\n'))
+          j += (if (query.charAt(j) == '\\' && c != '`') 2 else 1)
+        if (j >= n || query.charAt(j) != c) fill(n, Some(Unreadable))
+        else {
+          val end = j + 1
+          val mark =
+            if (c == '`') QuotedName
+            else if (!cypher && c == '"' && query.substring(i, end).contains('$')) Interpolate
+            else StringMark
+          fill(end, Some(mark))
+        }
       } else if (c == '/' && i + 1 < n && query.charAt(i + 1) == '/') {
         val end = query.indexOf('\n', i)
         fill(if (end < 0) n else end, None)
       } else if (c == '/' && i + 1 < n && query.charAt(i + 1) == '*') {
         val end = query.indexOf("*/", i + 2)
-        fill(if (end < 0) n else end + 2, None)
+        if (end < 0) fill(n, Some(Unreadable)) else fill(end + 2, None)
       } else {
         out.append(c)
         i += 1
@@ -247,15 +265,15 @@ private[query] object ReadOnlyQueryCheck {
     while (i < n) {
       val c = query.charAt(i)
       if (c == '\'' || c == '"') {
+        // A long string ('''...''' or """...""") may hold newlines and quotes; a short one ends on its line. Escapes
+        // are skipped in both. A string with no end refuses the query rather than blanking it.
         val triple = query.startsWith(s"$c$c$c", i)
-        if (triple) {
-          val end = query.indexOf(s"$c$c$c", i + 3)
-          fill(if (end < 0) n else end + 3)
-        } else {
-          var j = i + 1
-          while (j < n && query.charAt(j) != c && query.charAt(j) != '\n') j += (if (query.charAt(j) == '\\') 2 else 1)
-          fill(math.min(n, j + 1))
-        }
+        var j      = if (triple) i + 3 else i + 1
+        def closed = if (triple) query.startsWith(s"$c$c$c", j) else query.charAt(j) == c
+        while (j < n && !closed && (triple || query.charAt(j) != '\n'))
+          j += (if (query.charAt(j) == '\\') 2 else 1)
+        if (j >= n || !closed) { out.append(Unreadable); i += 1; fill(n) }
+        else fill(j + (if (triple) 3 else 1))
       } else if (c == '<') {
         // An IRI has no spaces; a '<' followed by one is a comparison
         var j = i + 1

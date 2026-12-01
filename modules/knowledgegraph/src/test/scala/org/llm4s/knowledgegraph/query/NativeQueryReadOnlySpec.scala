@@ -221,4 +221,39 @@ class NativeQueryReadOnlySpec extends AnyFunSuite with Matchers {
       "g.V().choose(__.has('x'), __.constant('y'), __.identity()).fold().next()"
     ).foreach(q => withClue(q)(readOnly(QueryLanguage.Gremlin, q) shouldBe true))
   }
+
+  // ─── Codex: literals the scanner cannot close refuse the query ───────────────────────────
+
+  test("Gremlin triple-quoted, slashy, multi-line and unterminated strings are refused") {
+    Seq(
+      "g.V().not(__.has('name', '''a'true''')).drop()",
+      "g.V().has('name', \"\"\"a\"\"\")",
+      "g.V().has('name', /a/)",
+      "g.V().has('name', $/a/$)",
+      "g.V().has('name', 'a\n').drop()",
+      "g.V().has('a').values('b",
+      "g.V().count() /* .drop()"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Gremlin, q) shouldBe false))
+  }
+
+  test("Cypher unterminated strings, identifiers and comments are refused") {
+    Seq(
+      "MATCH (n) WHERE n.x = 'abc RETURN n",
+      "MATCH (n) WHERE n.x = \"abc RETURN n",
+      "MATCH (n:`Person RETURN n",
+      "MATCH (n) RETURN n /* DETACH DELETE n"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Cypher, q) shouldBe false))
+  }
+
+  test("SPARQL long strings are read whole; unterminated strings are refused") {
+    readOnly(QueryLanguage.SPARQL, "SELECT ?s WHERE { ?s ?p '''it's \"fine\"\nDELETE''' }") shouldBe true
+    readOnly(QueryLanguage.SPARQL, "SELECT ?s WHERE { ?s ?p \"\"\"a \\\"\"\" DROP\"\"\" }") shouldBe true
+    Seq(
+      "SELECT ?s WHERE { ?s ?p 'abc }",
+      "SELECT ?s WHERE { ?s ?p 'abc\n' }",
+      "SELECT ?s WHERE { ?s ?p '''abc }",
+      "SELECT ?s WHERE { ?s ?p '''a''' } ; DROP ALL",
+      "SELECT ?s WHERE { ?s ?p '''a'''' } DROP ALL #"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.SPARQL, q) shouldBe false))
+  }
 }
