@@ -83,6 +83,14 @@ case class Graph(
 ) {
 
   /**
+   * The edges leaving, entering and touching each node, built in one pass over [[edges]] the first time a lookup
+   * needs it (#2976), so [[getOutgoingEdges]], [[getIncomingEdges]], [[getConnectedEdges]], [[getNeighbors]] and
+   * [[hasEdge]] cost the node's degree rather than a scan of every edge. Not part of the graph's value: equality,
+   * `hashCode`, `copy` and serialisation see only `nodes` and `edges`, and a deserialised graph builds it again.
+   */
+  @transient private lazy val adjacency: Graph.Adjacency = Graph.Adjacency.of(edges)
+
+  /**
    * Validates graph integrity - ensures all edge endpoints exist in node set.
    * @return Right(()) if valid, Left(error) if invalid
    */
@@ -158,28 +166,28 @@ case class Graph(
    * Gets outgoing edges from a node.
    *
    * @param nodeId The ID of the source node
-   * @return All edges originating from the specified node
+   * @return All edges originating from the specified node, in the order of [[edges]]
    */
   def getOutgoingEdges(nodeId: String): List[Edge] =
-    edges.filter(_.source == nodeId)
+    adjacency.out.getOrElse(nodeId, Nil)
 
   /**
    * Gets incoming edges to a node.
    *
    * @param nodeId The ID of the target node
-   * @return All edges pointing to the specified node
+   * @return All edges pointing to the specified node, in the order of [[edges]]
    */
   def getIncomingEdges(nodeId: String): List[Edge] =
-    edges.filter(_.target == nodeId)
+    adjacency.in.getOrElse(nodeId, Nil)
 
   /**
    * Gets all edges connected to a node (both incoming and outgoing).
    *
    * @param nodeId The ID of the node
-   * @return All edges where the node is either source or target
+   * @return All edges where the node is either source or target, each once, in the order of [[edges]]
    */
   def getConnectedEdges(nodeId: String): List[Edge] =
-    edges.filter(e => e.source == nodeId || e.target == nodeId)
+    adjacency.connected.getOrElse(nodeId, Nil)
 
   /**
    * Gets neighbor nodes (both incoming and outgoing).
@@ -214,8 +222,8 @@ case class Graph(
    */
   def hasEdge(source: String, target: String, relationship: Option[String] = None): Boolean =
     relationship match {
-      case Some(rel) => edges.exists(e => e.source == source && e.target == target && e.relationship == rel)
-      case None      => edges.exists(e => e.source == source && e.target == target)
+      case Some(rel) => getOutgoingEdges(source).exists(e => e.target == target && e.relationship == rel)
+      case None      => getOutgoingEdges(source).exists(_.target == target)
     }
 
   /**
@@ -246,6 +254,35 @@ object Graph {
 
   /** Creates an empty graph with no nodes or edges. */
   def empty: Graph = Graph(Map.empty, List.empty)
+
+  /** The edges leaving, entering and touching each node, each list in the order of `Graph.edges` (#2976). */
+  final private case class Adjacency(
+    out: Map[String, List[Edge]],
+    in: Map[String, List[Edge]],
+    connected: Map[String, List[Edge]]
+  )
+
+  private object Adjacency {
+
+    /** One pass over `edges`; a self-loop is listed once among its node's connected edges, as the scan listed it. */
+    def of(edges: List[Edge]): Adjacency = {
+      import scala.collection.mutable
+      val out       = mutable.HashMap.empty[String, mutable.ListBuffer[Edge]]
+      val in        = mutable.HashMap.empty[String, mutable.ListBuffer[Edge]]
+      val connected = mutable.HashMap.empty[String, mutable.ListBuffer[Edge]]
+      def add(index: mutable.HashMap[String, mutable.ListBuffer[Edge]], id: String, e: Edge): Unit =
+        index.getOrElseUpdate(id, mutable.ListBuffer.empty) += e
+      edges.foreach { e =>
+        add(out, e.source, e)
+        add(in, e.target, e)
+        add(connected, e.source, e)
+        if (e.target != e.source) add(connected, e.target, e)
+      }
+      def frozen(index: mutable.HashMap[String, mutable.ListBuffer[Edge]]): Map[String, List[Edge]] =
+        index.iterator.map { case (id, es) => id -> es.toList }.toMap
+      Adjacency(frozen(out), frozen(in), frozen(connected))
+    }
+  }
 
   /** `later` combined into `first`, which share a key: `first`'s position, the properties merged with `later`'s winning. */
   private def combine(first: Edge, later: Edge): Edge = first.copy(properties = first.properties ++ later.properties)

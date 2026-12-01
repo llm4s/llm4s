@@ -155,6 +155,32 @@ trait GraphStore {
   def upsertEdge(edge: Edge): Result[Unit]
 
   /**
+   * Writes every node and edge of `graph` (#2976), leaving what [[upsertNode]] for each node and then [[upsertEdge]]
+   * for each edge would leave: a stored node or edge is replaced whole, and an edge may end at a node in `graph` or
+   * one already stored. A repeated edge in `graph` (one [[Edge.key]] twice, which the bare `Graph` constructor allows)
+   * is combined first, as `Graph.merge` combines it (#2977), and the combined edge replaces the stored one.
+   *
+   * The whole graph is checked before anything is written: an edge to a node in neither `graph` nor the store, or
+   * whose relationship type is empty or whitespace-only, is a `Left`, and nothing is written. [[InMemoryGraphStore]],
+   * [[JsonGraphStore]] and `Neo4jGraphStore` write the graph in one step, so a failure while writing also leaves the
+   * store as it was. This default writes one element at a time, every node before any edge, stopping at the first
+   * failure: the writes before it stay. A store that can write in one step should override it.
+   *
+   * @param graph The nodes and edges to write
+   * @return Right(()) when every element was written, Left(error) when the graph is refused or a write fails
+   */
+  def upsertAll(graph: Graph): Result[Unit] = {
+    val edges = Graph.distinctEdges(graph.edges)
+    def each[A](items: Iterable[A])(write: A => Result[Unit]): Result[Unit] =
+      items.foldLeft[Result[Unit]](Right(()))((acc, item) => acc.flatMap(_ => write(item)))
+    for {
+      _ <- GraphTraversal.checkBatch(graph.nodes.keySet, edges)(id => getNode(id).map(_.isDefined))
+      _ <- each(graph.nodes.values)(upsertNode)
+      _ <- each(edges)(upsertEdge)
+    } yield ()
+  }
+
+  /**
    * Retrieves a node by ID.
    *
    * @param id The node ID

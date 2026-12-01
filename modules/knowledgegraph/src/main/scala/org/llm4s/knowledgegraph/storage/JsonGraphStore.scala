@@ -87,6 +87,24 @@ class JsonGraphStore(path: Path) extends GraphStore {
       ()
     }
 
+  /**
+   * Writes `graph` with one file write (#2976), not one per element: checked first, as [[GraphStore.upsertAll]]
+   * describes, and on a `Left`, or a failed write, neither the file nor what the store serves changes. The result, edge
+   * order included, is what single upserts of each node and then each edge leave. An empty graph writes nothing.
+   */
+  override def upsertAll(graph: Graph): Result[Unit] =
+    if (graph.nodes.isEmpty && graph.edges.isEmpty) Right(())
+    else {
+      val edges = Graph.distinctEdges(graph.edges)
+      val keys  = edges.iterator.map(_.key).toSet
+      for {
+        current <- ensureLoaded()
+        _       <- GraphTraversal.checkBatch(graph.nodes.keySet, edges)(id => Right(current.hasNode(id)))
+        updated = Graph(current.nodes ++ graph.nodes, current.edges.filterNot(e => keys.contains(e.key)) ++ edges)
+        _ <- persistGraph(updated)
+      } yield cachedGraph = Some(updated)
+    }
+
   override def getNode(id: String): Result[Option[Node]] =
     for {
       graph <- ensureLoaded()

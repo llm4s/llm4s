@@ -79,7 +79,7 @@ final class Neo4jGraphStore private (
 
   override def upsertEdge(edge: Edge): Result[Unit] =
     (for {
-      relType <- validateRelType(edge.relationship)
+      relType <- Neo4jGraphStore.validateRelType(edge.relationship)
       props   <- Neo4jProperties.encode(edge.properties, s"Edge(${edge.source}->${edge.target})")
     } yield (relType, props)).flatMap { case (relType, props) =>
       withSession { session =>
@@ -115,6 +115,87 @@ final class Neo4jGraphStore private (
           .map(e => ProcessingError("neo4j-store", s"Failed to upsert edge: ${Redaction.scrubKnown(e.getMessage)}"))
           .flatMap(identity)
       }
+    }
+
+  /**
+   * Writes `graph` in one transaction (#2976), all or nothing. Every check a single [[upsertNode]] or [[upsertEdge]]
+   * makes (relationship type, reserved property keys) runs before the transaction opens; inside it, the endpoints
+   * outside `graph` are looked up first, and a missing one is a `Left` with nothing written. Nodes, then edges grouped
+   * by relationship type, are sent with `UNWIND` in batches of 1,000 rows: a few round trips
+   * per thousand elements instead of one session and up to three statements each. A failure while writing rolls the
+   * transaction back.
+   */
+  override def upsertAll(graph: Graph): Result[Unit] =
+    Neo4jGraphStore.batchPlan(graph).flatMap { plan =>
+      if (plan.nodeRows.isEmpty && plan.edgeRows.isEmpty) Right(())
+      else
+        withSession { session =>
+          Try {
+            session.executeWrite { tx =>
+              val missing = Neo4jGraphStore
+                .chunks(plan.externalEndpoints, Neo4jGraphStore.BatchSize)
+                .flatMap { ids =>
+                  val params = new java.util.HashMap[String, AnyRef]()
+                  params.put("ids", ids.asJava)
+                  tx.run(
+                    "UNWIND $ids AS id OPTIONAL MATCH (n:LLM4S {llm4s_id: id}) WITH id, n WHERE n IS NULL RETURN id",
+                    params
+                  ).list()
+                    .asScala
+                    .map(_.get("id").asString())
+                }
+                .toVector
+              if (missing.nonEmpty)
+                Left(
+                  ProcessingError(
+                    "graph-batch",
+                    s"An edge ends at node '${missing.min}', which is neither in the graph nor in the store; nothing " +
+                      "was written"
+                  )
+                )
+              else {
+                Neo4jGraphStore.chunks(plan.nodeRows, Neo4jGraphStore.BatchSize).foreach { rows =>
+                  val params = new java.util.HashMap[String, AnyRef]()
+                  params.put("rows", rows.asJava)
+                  // The identity is set after the properties, so nothing in them can replace it
+                  tx.run(
+                    """UNWIND $rows AS row
+                      |MERGE (n:LLM4S {llm4s_id: row.id})
+                      |SET n = row.props
+                      |SET n.llm4s_id = row.id, n.llm4s_label = row.label""".stripMargin,
+                    params
+                  )
+                }
+                plan.edgeRows.foreach { case (relType, typed) =>
+                  Neo4jGraphStore.chunks(typed, Neo4jGraphStore.BatchSize).foreach { rows =>
+                    val params = new java.util.HashMap[String, AnyRef]()
+                    params.put("rows", rows.asJava)
+                    val written = tx
+                      .run(
+                        s"""UNWIND $$rows AS row
+                           |MATCH (a:LLM4S {llm4s_id: row.src}), (b:LLM4S {llm4s_id: row.tgt})
+                           |MERGE (a)-[r:${Neo4jGraphStore.quote(relType)}]->(b)
+                           |SET r = row.props
+                           |RETURN count(r) AS c""".stripMargin,
+                        params
+                      )
+                      .single()
+                      .get("c")
+                      .asLong()
+                    // An endpoint deleted since the check would drop its edge silently: fail, and roll everything back
+                    if (written != rows.size.toLong)
+                      throw new IllegalStateException(
+                        s"wrote $written of ${rows.size} '$relType' edges: an endpoint is missing; nothing was written"
+                      )
+                  }
+                }
+                Right(())
+              }
+            }
+          }.toEither.left
+            .map(e => ProcessingError("neo4j-store", s"Failed to upsert graph: ${Redaction.scrubKnown(e.getMessage)}"))
+            .flatMap(identity)
+        }
     }
 
   override def getNode(id: String): Result[Option[Node]] =
@@ -519,24 +600,6 @@ final class Neo4jGraphStore private (
   private def fromNeo4jRelProps(rel: org.neo4j.driver.types.Relationship): Map[String, ujson.Value] =
     Neo4jProperties.decode(rel.asMap())
 
-  /**
-   * A relationship type upsertEdge can write: any string that is not blank (the check every store applies, #3334) and
-   * has no backslash. Cypher reads a `\u0060` in a
-   * quoted name as a backtick before it parses the name, so a backslash could end the quoting; it is refused rather
-   * than escaped.
-   */
-  private def validateRelType(relType: String): Result[String] =
-    GraphTraversal.checkRelationshipType(relType).flatMap { _ =>
-      if (relType.contains('\\'))
-        Left(
-          ProcessingError(
-            "neo4j-store",
-            s"Relationship type '$relType' contains a backslash, which Neo4jGraphStore refuses"
-          )
-        )
-      else Right(relType)
-    }
-
   private def buildWhereClause(filter: GraphFilter): Result[(List[String], java.util.Map[String, AnyRef])] =
     GraphTraversal.checkFilter(filter).map { _ =>
       val clauses = scala.collection.mutable.ListBuffer.empty[String]
@@ -637,6 +700,76 @@ object Neo4jGraphStore {
     val store = new Neo4jGraphStore(driver, database, ownsDriver = false)
     store.initializeSchema().map(_ => store)
   }
+
+  /** The most rows [[Neo4jGraphStore.upsertAll]] sends in one `UNWIND` statement. */
+  private[neo4j] val BatchSize = 1000
+
+  /**
+   * What [[Neo4jGraphStore.upsertAll]] sends, checked and encoded before any I/O: one row per node (`id`, `label`,
+   * encoded `props`), one row per distinct edge (`src`, `tgt`, `props`) grouped by relationship type and sorted by it,
+   * repeated edges combined as `Graph.merge` combines them (#2977), and the endpoint ids outside the graph's nodes,
+   * which the transaction looks up.
+   */
+  final private[neo4j] case class BatchPlan(
+    nodeRows: Vector[java.util.Map[String, AnyRef]],
+    edgeRows: Vector[(String, Vector[java.util.Map[String, AnyRef]])],
+    externalEndpoints: Vector[String]
+  )
+
+  /** The [[BatchPlan]] of `graph`, or the first check a single upsert would fail. */
+  private[neo4j] def batchPlan(graph: Graph): Result[BatchPlan] = {
+    val edges = Graph.distinctEdges(graph.edges)
+    def all[A, B](items: Seq[A])(f: A => Result[B]): Result[Vector[B]] =
+      items.foldLeft[Result[Vector[B]]](Right(Vector.empty))((acc, a) => acc.flatMap(bs => f(a).map(bs :+ _)))
+    for {
+      nodeRows <- all(graph.nodes.values.toVector.sortBy(_.id)) { node =>
+        Neo4jProperties.encode(node.properties, s"Node(${node.id})").map { props =>
+          val row = new java.util.HashMap[String, AnyRef]()
+          row.put("id", node.id)
+          row.put("label", node.label)
+          row.put("props", props)
+          row: java.util.Map[String, AnyRef]
+        }
+      }
+      edgeRows <- all(edges) { edge =>
+        for {
+          relType <- validateRelType(edge.relationship)
+          props   <- Neo4jProperties.encode(edge.properties, s"Edge(${edge.source}->${edge.target})")
+        } yield {
+          val row = new java.util.HashMap[String, AnyRef]()
+          row.put("src", edge.source)
+          row.put("tgt", edge.target)
+          row.put("props", props)
+          relType -> (row: java.util.Map[String, AnyRef])
+        }
+      }
+    } yield BatchPlan(
+      nodeRows,
+      edgeRows.groupBy(_._1).view.mapValues(_.map(_._2)).toVector.sortBy(_._1),
+      edges.iterator.flatMap(e => Iterator(e.source, e.target)).filterNot(graph.nodes.contains).distinct.toVector.sorted
+    )
+  }
+
+  /** `rows` in consecutive chunks of at most `size`. */
+  private[neo4j] def chunks[A](rows: Vector[A], size: Int): Iterator[Vector[A]] = rows.grouped(size)
+
+  /**
+   * A relationship type upsertEdge can write: any string that is not blank (the check every store applies, #3334) and
+   * has no backslash. Cypher reads a `\u0060` in a
+   * quoted name as a backtick before it parses the name, so a backslash could end the quoting; it is refused rather
+   * than escaped.
+   */
+  private[neo4j] def validateRelType(relType: String): Result[String] =
+    GraphTraversal.checkRelationshipType(relType).flatMap { _ =>
+      if (relType.contains('\\'))
+        Left(
+          ProcessingError(
+            "neo4j-store",
+            s"Relationship type '$relType' contains a backslash, which Neo4jGraphStore refuses"
+          )
+        )
+      else Right(relType)
+    }
 
   /** The constraint and index the factories create. */
   private val SchemaNames = Seq("llm4s_id_unique", "llm4s_label_index")

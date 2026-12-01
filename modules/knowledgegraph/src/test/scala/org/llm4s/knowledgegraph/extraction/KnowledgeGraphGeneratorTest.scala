@@ -238,7 +238,7 @@ class KnowledgeGraphGeneratorTest extends AnyFunSuite with Matchers with MockFac
   test("KnowledgeGraphGenerator should propagate node upsert failures") {
     val llmClient  = mock[LLMClient]
     val graphStore = mock[GraphStore]
-    val generator  = new KnowledgeGraphGenerator(llmClient, graphStore)
+    val generator  = new KnowledgeGraphGenerator(llmClient, withDefaultUpsertAll(graphStore))
 
     val jsonResponse =
       """
@@ -277,7 +277,7 @@ class KnowledgeGraphGeneratorTest extends AnyFunSuite with Matchers with MockFac
   test("KnowledgeGraphGenerator should propagate edge upsert failures") {
     val llmClient  = mock[LLMClient]
     val graphStore = mock[GraphStore]
-    val generator  = new KnowledgeGraphGenerator(llmClient, graphStore)
+    val generator  = new KnowledgeGraphGenerator(llmClient, withDefaultUpsertAll(graphStore))
 
     val jsonResponse =
       """
@@ -319,6 +319,24 @@ class KnowledgeGraphGeneratorTest extends AnyFunSuite with Matchers with MockFac
 
     result should be(a[Left[_, _]])
     result.swap.toOption.get shouldBe testError
+  }
+
+  /**
+   * `store` with the trait's default `upsertAll`, which writes node by node and then edge by edge through `store`
+   * (#2976). A `mock[GraphStore]` mocks `upsertAll` too; the generator now writes with it, so the tests of the
+   * per-element protocol (#2963) run it through the default, the path a store without its own `upsertAll` takes.
+   */
+  private def withDefaultUpsertAll(store: GraphStore): GraphStore = new GraphStore {
+    def upsertNode(node: org.llm4s.knowledgegraph.Node)                           = store.upsertNode(node)
+    def upsertEdge(edge: org.llm4s.knowledgegraph.Edge)                           = store.upsertEdge(edge)
+    def getNode(id: String)                                                       = store.getNode(id)
+    def getNeighbors(id: String, d: org.llm4s.knowledgegraph.storage.Direction)   = store.getNeighbors(id, d)
+    def query(f: org.llm4s.knowledgegraph.storage.GraphFilter)                    = store.query(f)
+    def traverse(id: String, c: org.llm4s.knowledgegraph.storage.TraversalConfig) = store.traverse(id, c)
+    def deleteNode(id: String)                                                    = store.deleteNode(id)
+    def deleteEdge(s: String, t: String, r: String)                               = store.deleteEdge(s, t, r)
+    def loadAll()                                                                 = store.loadAll()
+    def stats()                                                                   = store.stats()
   }
 
   private def completionOf(json: String): Completion =
@@ -389,7 +407,7 @@ class KnowledgeGraphGeneratorTest extends AnyFunSuite with Matchers with MockFac
   test("no edge is written once a node write has failed (#2963)") {
     val llmClient  = mock[LLMClient]
     val graphStore = mock[GraphStore]
-    val generator  = new KnowledgeGraphGenerator(llmClient, graphStore)
+    val generator  = new KnowledgeGraphGenerator(llmClient, withDefaultUpsertAll(graphStore))
 
     (llmClient.complete _)
       .expects(*, *)
@@ -405,6 +423,48 @@ class KnowledgeGraphGeneratorTest extends AnyFunSuite with Matchers with MockFac
     (graphStore.upsertNode _).expects(*).returning(Right(())).noMoreThanOnce()
     (graphStore.upsertNode _).expects(*).returning(Left(testError)).noMoreThanOnce()
     (graphStore.upsertEdge _).expects(*).never()
+
+    generator.extract("test", DocumentSource("doc")) shouldBe Left(testError)
+  }
+
+  test("extract writes the namespaced graph with one upsertAll, not one call per element (#2976)") {
+    val llmClient  = mock[LLMClient]
+    val graphStore = mock[GraphStore]
+    val generator  = new KnowledgeGraphGenerator(llmClient, graphStore)
+
+    (llmClient.complete _)
+      .expects(*, *)
+      .returning(
+        Right(
+          completionOf(
+            """{"nodes": [{"id": "1", "label": "Person"}, {"id": "2", "label": "Person"}],
+              | "edges": [{"source": "1", "target": "2", "relationship": "KNOWS"}]}""".stripMargin
+          )
+        )
+      )
+    val expected = org.llm4s.knowledgegraph.Graph(
+      Map(
+        "doc__1" -> org.llm4s.knowledgegraph.Node("doc__1", "Person"),
+        "doc__2" -> org.llm4s.knowledgegraph.Node("doc__2", "Person")
+      ),
+      List(org.llm4s.knowledgegraph.Edge("doc__1", "doc__2", "KNOWS"))
+    )
+    (graphStore.upsertAll _).expects(expected).returning(Right(())).once()
+    (graphStore.upsertNode _).expects(*).never()
+    (graphStore.upsertEdge _).expects(*).never()
+
+    generator.extract("test", DocumentSource("doc")) shouldBe Right(expected)
+  }
+
+  test("a store's refusal of the graph is extract's Left (#2976)") {
+    val llmClient  = mock[LLMClient]
+    val graphStore = mock[GraphStore]
+    val generator  = new KnowledgeGraphGenerator(llmClient, graphStore)
+    (llmClient.complete _)
+      .expects(*, *)
+      .returning(Right(completionOf("""{"nodes": [{"id": "1", "label": "Person"}], "edges": []}""")))
+    val testError = ProcessingError("test-store", "batch refused")
+    (graphStore.upsertAll _).expects(*).returning(Left(testError))
 
     generator.extract("test", DocumentSource("doc")) shouldBe Left(testError)
   }

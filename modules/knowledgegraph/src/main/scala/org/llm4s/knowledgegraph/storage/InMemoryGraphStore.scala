@@ -5,6 +5,7 @@ import org.llm4s.types.Result
 import org.llm4s.error.ProcessingError
 import java.util.concurrent.atomic.AtomicReference
 import scala.annotation.tailrec
+import scala.collection.immutable.{ HashMap, TreeMap }
 
 /**
  * In-memory implementation of GraphStore using atomic references for thread-safe updates.
@@ -31,56 +32,57 @@ import scala.annotation.tailrec
  *                     [[InMemoryGraphStore.fromGraph]], which also refuses an edge to a missing node.
  */
 class InMemoryGraphStore(initialGraph: Graph = Graph.empty) extends GraphStore {
-  // Thread-safe state management via atomic reference
-  private val graphRef =
-    new AtomicReference[Graph](initialGraph.copy(edges = Graph.distinctEdges(initialGraph.edges)))
+  // Thread-safe state management via atomic reference. The state indexes edges by key and by node (#2976), so a
+  // write or a neighbour lookup costs what it touches rather than a scan of every edge.
+  private val stateRef = new AtomicReference[StoreState](StoreState.of(initialGraph))
 
-  override def upsertNode(node: Node): Result[Unit] = {
-    val updated = atomicUpdate(graph => Right(graph.addNode(node)))
-    updated.map(_ => ())
-  }
+  override def upsertNode(node: Node): Result[Unit] =
+    atomicUpdate(state => Right(state.withNode(node))).map(_ => ())
 
   override def upsertEdge(edge: Edge): Result[Unit] = {
     val updated = GraphTraversal
       .checkRelationshipType(edge.relationship)
       .flatMap(_ =>
-        atomicUpdate { graph =>
+        atomicUpdate { state =>
           // CAS correctness: re-check node existence on every retry
-          if (!graph.hasNode(edge.source) || !graph.hasNode(edge.target)) {
+          if (!state.nodes.contains(edge.source) || !state.nodes.contains(edge.target)) {
             Left(ProcessingError("validation", "source or target node does not exist"))
           } else {
-            // Enforce upsert semantics: remove any existing edge with the same
-            // source, target, and relationship before adding the new edge
-            val updatedEdges = graph.edges.filterNot { e =>
-              e.source == edge.source &&
-              e.target == edge.target &&
-              e.relationship == edge.relationship
-            } :+ edge
-            Right(graph.copy(edges = updatedEdges))
+            // Upsert semantics: the edge with the same source, target and relationship is replaced, and the new one
+            // goes last in the edge order, as removing it and appending did
+            Right(state.withEdge(edge))
           }
         }
       )
     updated.map(_ => ())
   }
 
+  /**
+   * Writes `graph` in one atomic update (#2976): checked first, as [[GraphStore.upsertAll]] describes, and on a `Left`
+   * the store is unchanged. The result, edge order included, is what single upserts of each node and then each edge
+   * leave.
+   */
+  override def upsertAll(graph: Graph): Result[Unit] = {
+    val edges = Graph.distinctEdges(graph.edges)
+    atomicUpdate { state =>
+      GraphTraversal
+        .checkBatch(graph.nodes.keySet, edges)(id => Right(state.nodes.contains(id)))
+        .map(_ => edges.foldLeft(state.copy(nodes = state.nodes ++ graph.nodes))(_.withEdge(_)))
+    }.map(_ => ())
+  }
+
   override def getNode(id: String): Result[Option[Node]] =
-    Right(graphRef.get().nodes.get(id))
+    Right(stateRef.get().nodes.get(id))
 
   override def getNeighbors(nodeId: String, direction: Direction = Direction.Both): Result[Seq[EdgeNodePair]] = {
-    val graph = graphRef.get()
+    val state = stateRef.get()
 
-    if (!graph.hasNode(nodeId)) {
+    if (!state.nodes.contains(nodeId)) {
       Right(Seq.empty)
     } else {
-      val edges = direction match {
-        case Direction.Outgoing => graph.getOutgoingEdges(nodeId)
-        case Direction.Incoming => graph.getIncomingEdges(nodeId)
-        case Direction.Both     => graph.getConnectedEdges(nodeId)
-      }
-
-      val pairs = edges.flatMap { edge =>
+      val pairs = state.edgesOf(nodeId, direction).flatMap { edge =>
         val neighborId = if (edge.source == nodeId) edge.target else edge.source
-        graph.nodes.get(neighborId).map(node => EdgeNodePair(edge, node))
+        state.nodes.get(neighborId).map(node => EdgeNodePair(edge, node))
       }
 
       Right(pairs)
@@ -88,7 +90,7 @@ class InMemoryGraphStore(initialGraph: Graph = Graph.empty) extends GraphStore {
   }
 
   override def query(filter: GraphFilter): Result[Graph] = GraphTraversal.checkFilter(filter).map { _ =>
-    val graph = graphRef.get()
+    val graph = stateRef.get().graph
 
     // Apply label filter
     val nodesByLabel = filter.nodeLabel match {
@@ -129,25 +131,19 @@ class InMemoryGraphStore(initialGraph: Graph = Graph.empty) extends GraphStore {
   }
 
   override def traverse(startId: String, config: TraversalConfig = TraversalConfig()): Result[Seq[Node]] = {
-    val graph = graphRef.get()
+    val state = stateRef.get()
 
     GraphTraversal.bfs(startId, config)(
-      nodeId => Right(graph.nodes.get(nodeId)),
+      nodeId => Right(state.nodes.get(nodeId)),
       (currentNodeId, direction) => {
-        val neighbors = direction match {
-          case Direction.Outgoing => graph.getOutgoingEdges(currentNodeId)
-          case Direction.Incoming => graph.getIncomingEdges(currentNodeId)
-          case Direction.Both     => graph.getConnectedEdges(currentNodeId)
-        }
-
-        val nextIds = neighbors.flatMap { edge =>
+        val nextIds = state.edgesOf(currentNodeId, direction).flatMap { edge =>
           val targetId = direction match {
             case Direction.Outgoing => edge.target
             case Direction.Incoming => edge.source
             case Direction.Both =>
               if (edge.source == currentNodeId) edge.target else edge.source
           }
-          graph.nodes.get(targetId).map(_.id)
+          state.nodes.get(targetId).map(_.id)
         }
 
         Right(nextIds)
@@ -155,51 +151,32 @@ class InMemoryGraphStore(initialGraph: Graph = Graph.empty) extends GraphStore {
     )
   }
 
-  override def deleteNode(id: String): Result[Unit] = {
-    val updated = atomicUpdate { graph =>
-      Right(
-        graph.copy(
-          nodes = graph.nodes - id,
-          edges = graph.edges.filter(e => e.source != id && e.target != id)
-        )
-      )
-    }
-    updated.map(_ => ())
-  }
+  override def deleteNode(id: String): Result[Unit] =
+    atomicUpdate(state => Right(state.withoutNode(id))).map(_ => ())
 
-  override def deleteEdge(source: String, target: String, relationship: String): Result[Unit] = {
-    val updated = atomicUpdate { graph =>
-      Right(
-        graph.copy(
-          edges = graph.edges.filter { e =>
-            !(e.source == source && e.target == target && e.relationship == relationship)
-          }
-        )
-      )
-    }
-    updated.map(_ => ())
-  }
+  override def deleteEdge(source: String, target: String, relationship: String): Result[Unit] =
+    atomicUpdate(state => Right(state.withoutEdge((source, target, relationship)))).map(_ => ())
 
   override def loadAll(): Result[Graph] =
-    Right(graphRef.get())
+    Right(stateRef.get().graph)
 
   override def stats(): Result[GraphStats] =
-    Right(GraphTraversal.stats(graphRef.get()))
+    Right(GraphTraversal.stats(stateRef.get().graph))
 
   /**
    * Atomically updates the graph state using Compare-And-Swap.
    * Ensures linearizable consistency for concurrent access.
    *
-   * @param fn Function to apply to current graph state
-   * @return Updated graph or error
+   * @param fn Function to apply to current state
+   * @return Updated state or error
    */
   @tailrec
-  private def atomicUpdate(fn: Graph => Result[Graph]): Result[Graph] = {
-    val current = graphRef.get()
+  private def atomicUpdate(fn: StoreState => Result[StoreState]): Result[StoreState] = {
+    val current = stateRef.get()
     fn(current) match {
       case Left(err) => Left(err)
       case Right(next) =>
-        if (graphRef.compareAndSet(current, next)) Right(next)
+        if (stateRef.compareAndSet(current, next)) Right(next)
         else atomicUpdate(fn) // lost the CAS race — retry with fresh snapshot
     }
   }
@@ -208,7 +185,7 @@ class InMemoryGraphStore(initialGraph: Graph = Graph.empty) extends GraphStore {
    * Returns current graph snapshot.
    * Safe for concurrent reads due to immutability.
    */
-  def snapshot(): Graph = graphRef.get()
+  def snapshot(): Graph = stateRef.get().graph
 }
 
 object InMemoryGraphStore {
@@ -220,4 +197,87 @@ object InMemoryGraphStore {
    */
   def fromGraph(graph: Graph): Result[InMemoryGraphStore] =
     GraphTraversal.checkGraph(graph).map(_ => new InMemoryGraphStore(graph))
+}
+
+/**
+ * The state of an [[InMemoryGraphStore]] (#2976): nodes by id, and edges by [[Edge.key]] with the order they were
+ * last written in and an index of the edges leaving and entering each node, so a write, a delete and a neighbour
+ * lookup cost the size of what they touch, not a scan of every edge. Immutable: a write returns a new state, which the
+ * store swaps in with one compare-and-set. [[graph]] is the `Graph` view `loadAll` returns, built once per state.
+ */
+final private[storage] case class StoreState(
+  nodes: Map[String, Node],
+  edges: HashMap[StoreState.Key, (Long, Edge)],
+  order: TreeMap[Long, StoreState.Key],
+  out: HashMap[String, Set[StoreState.Key]],
+  in: HashMap[String, Set[StoreState.Key]],
+  nextSeq: Long
+) {
+  import StoreState.Key
+
+  /** The graph, edges in the order they were last written in, as the `List`-based store kept them. */
+  lazy val graph: Graph = Graph(nodes, order.valuesIterator.map(k => edges(k)._2).toList)
+
+  def withNode(node: Node): StoreState = copy(nodes = nodes.updated(node.id, node))
+
+  /** `edge` replacing the edge with its key, at the end of the order, as `filterNot` then `:+` placed it. */
+  def withEdge(edge: Edge): StoreState = {
+    val k    = edge.key
+    val base = withoutEdge(k)
+    base.copy(
+      edges = base.edges.updated(k, (base.nextSeq, edge)),
+      order = base.order.updated(base.nextSeq, k),
+      out = StoreState.add(base.out, edge.source, k),
+      in = StoreState.add(base.in, edge.target, k),
+      nextSeq = base.nextSeq + 1
+    )
+  }
+
+  def withoutEdge(k: Key): StoreState =
+    edges.get(k) match {
+      case None => this
+      case Some((seq, _)) =>
+        copy(
+          edges = edges.removed(k),
+          order = order.removed(seq),
+          out = StoreState.remove(out, k._1, k),
+          in = StoreState.remove(in, k._2, k)
+        )
+    }
+
+  def withoutNode(id: String): StoreState = {
+    val touching = out.getOrElse(id, Set.empty) ++ in.getOrElse(id, Set.empty)
+    touching.foldLeft(this)(_.withoutEdge(_)).copy(nodes = nodes - id)
+  }
+
+  /** The edges leaving, entering or touching `id`, each once, in the order they were last written in. */
+  def edgesOf(id: String, direction: Direction): List[Edge] = {
+    val keys = direction match {
+      case Direction.Outgoing => out.getOrElse(id, Set.empty)
+      case Direction.Incoming => in.getOrElse(id, Set.empty)
+      case Direction.Both     => out.getOrElse(id, Set.empty) ++ in.getOrElse(id, Set.empty)
+    }
+    keys.iterator.map(edges).toList.sortBy(_._1).map(_._2)
+  }
+}
+
+private[storage] object StoreState {
+  type Key = (String, String, String)
+
+  val empty: StoreState = StoreState(Map.empty, HashMap.empty, TreeMap.empty, HashMap.empty, HashMap.empty, 0L)
+
+  /** A state holding `graph`, its repeated edges combined as `Graph.merge` combines them (#2977). */
+  def of(graph: Graph): StoreState =
+    Graph.distinctEdges(graph.edges).foldLeft(empty.copy(nodes = graph.nodes))(_.withEdge(_))
+
+  private def add(index: HashMap[String, Set[Key]], id: String, k: Key): HashMap[String, Set[Key]] =
+    index.updated(id, index.getOrElse(id, Set.empty) + k)
+
+  private def remove(index: HashMap[String, Set[Key]], id: String, k: Key): HashMap[String, Set[Key]] =
+    index.get(id) match {
+      case Some(keys) =>
+        val left = keys - k
+        if (left.isEmpty) index.removed(id) else index.updated(id, left)
+      case None => index
+    }
 }

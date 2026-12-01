@@ -1,6 +1,6 @@
 package org.llm4s.knowledgegraph.storage
 
-import org.llm4s.knowledgegraph.{ Edge, Node }
+import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 
@@ -594,5 +594,127 @@ abstract class GraphStoreContract extends AnyFunSuite with Matchers {
     val g = ok(store.query(GraphFilter(Some("Person"), None, Some("city"), Some("NYC"))))
     g.nodes.keySet shouldBe Set("1", "2")
     g.edges shouldBe List(Edge("1", "2", "KNOWS"))
+  }
+
+  // ─── #2976: upsertAll writes a whole graph as repeated upsertNode / upsertEdge would, or nothing ─────────────────
+
+  /** What a test compares: nodes by id, and edges as a set (Neo4j keeps no edge order). */
+  private def contents(store: GraphStore): (Map[String, Node], Set[Edge]) = {
+    val g = ok(store.loadAll())
+    (g.nodes, g.edges.toSet)
+  }
+
+  private def writeOneByOne(store: GraphStore, graph: Graph): Unit = {
+    graph.nodes.values.foreach(n => ok(store.upsertNode(n)))
+    graph.edges.foreach(e => ok(store.upsertEdge(e)))
+  }
+
+  /** Two nodes and two edges already stored, then a batch that replaces one node, adds one, and upserts edges. */
+  private val stored = Graph(
+    Map("1" -> Node("1", "A", Map("x" -> ujson.Num(1))), "2" -> Node("2", "B")),
+    List(Edge("1", "2", "KNOWS", Map("w" -> ujson.Num(1))), Edge("1", "2", "LIKES"))
+  )
+  private val batch = Graph(
+    Map("1" -> Node("1", "A2", Map("y" -> ujson.Num(2))), "3" -> Node("3", "C")),
+    List(Edge("1", "2", "KNOWS", Map("w" -> ujson.Num(2))), Edge("2", "3", "E"), Edge("3", "1", "E"))
+  )
+
+  contract("upsertAll: nodes and edges are replaced whole and added, as single upserts replace and add them") { store =>
+    writeOneByOne(store, stored)
+    store.upsertAll(batch) shouldBe Right(())
+    contents(store) shouldBe (
+      Map("1" -> Node("1", "A2", Map("y" -> ujson.Num(2))), "2" -> Node("2", "B"), "3" -> Node("3", "C")),
+      Set(
+        Edge("1", "2", "KNOWS", Map("w" -> ujson.Num(2))),
+        Edge("1", "2", "LIKES"),
+        Edge("2", "3", "E"),
+        Edge("3", "1", "E")
+      )
+    )
+    ok(store.stats()).edgeCount shouldBe 4L
+  }
+
+  contract("upsertAll: the same graph written one element at a time and then with upsertAll changes nothing") { store =>
+    writeOneByOne(store, stored)
+    writeOneByOne(store, batch)
+    val before = contents(store)
+    store.upsertAll(batch) shouldBe Right(())
+    contents(store) shouldBe before
+  }
+
+  contract("upsertAll: is idempotent") { store =>
+    store.upsertAll(stored) shouldBe Right(())
+    store.upsertAll(batch) shouldBe Right(())
+    val once = contents(store)
+    store.upsertAll(batch) shouldBe Right(())
+    contents(store) shouldBe once
+    ok(store.stats()).edgeCount shouldBe 4L
+  }
+
+  contract("upsertAll: an empty graph is a Right and changes nothing") { store =>
+    writeOneByOne(store, stored)
+    val before = contents(store)
+    store.upsertAll(Graph.empty) shouldBe Right(())
+    contents(store) shouldBe before
+  }
+
+  contract("upsertAll: a repeated edge in the graph is one edge, combined as Graph.merge combines it (#2977)") {
+    store =>
+      ok(store.upsertNode(Node("1", "A")))
+      ok(store.upsertNode(Node("2", "B")))
+      ok(store.upsertEdge(Edge("1", "2", "K", Map("c" -> ujson.Num(3)))))
+      // The bare constructor does not collapse repeats; upsertAll reads the graph as #2977 reads a whole graph, then
+      // replaces the stored edge whole, as upsertEdge does: the stored "c" is gone
+      val repeated = Graph(
+        Map.empty,
+        List(
+          Edge("1", "2", "K", Map("a" -> ujson.Num(1), "b" -> ujson.Num(1))),
+          Edge("1", "2", "K", Map("b" -> ujson.Num(2)))
+        )
+      )
+      store.upsertAll(repeated) shouldBe Right(())
+      ok(store.loadAll()).edges shouldBe List(Edge("1", "2", "K", Map("a" -> ujson.Num(1), "b" -> ujson.Num(2))))
+      ok(store.stats()).edgeCount shouldBe 1L
+  }
+
+  contract("upsertAll: an edge may end at a node already stored, not in the graph") { store =>
+    ok(store.upsertNode(Node("old", "A")))
+    store.upsertAll(Graph(Map("new" -> Node("new", "B")), List(Edge("new", "old", "R")))) shouldBe Right(())
+    contents(store)._2 shouldBe Set(Edge("new", "old", "R"))
+  }
+
+  contract("upsertAll: an edge to a node neither stored nor in the graph is a Left, and nothing is written") { store =>
+    writeOneByOne(store, stored)
+    val before  = contents(store)
+    val invalid = batch.copy(edges = batch.edges :+ Edge("3", "missing", "E"))
+    store.upsertAll(invalid) shouldBe a[Left[_, _]]
+    contents(store) shouldBe before
+    ok(store.getNode("3")) shouldBe None
+  }
+
+  contract("upsertAll: an empty or whitespace-only relationship type is a Left, and nothing is written") { store =>
+    writeOneByOne(store, stored)
+    val before = contents(store)
+    blankTypes.foreach { t =>
+      store.upsertAll(batch.copy(edges = Edge("1", "3", t) :: batch.edges)) shouldBe a[Left[_, _]]
+      store.upsertAll(batch.copy(edges = batch.edges :+ Edge("1", "3", t))) shouldBe a[Left[_, _]]
+    }
+    contents(store) shouldBe before
+  }
+
+  contract("upsertAll: a large graph is written whole, and reads back by neighbours, query and stats") { store =>
+    val n     = 2500
+    val nodes = (0 until n).map(i => s"n$i" -> Node(s"n$i", if (i % 2 == 0) "Even" else "Odd")).toMap
+    val edges = (0 until n).toList.flatMap { i =>
+      List(Edge(s"n$i", s"n${(i + 1) % n}", "NEXT"), Edge(s"n$i", s"n${(i * 7) % n}", "JUMP", Map("i" -> ujson.Num(i))))
+    }
+    store.upsertAll(Graph(nodes, edges)) shouldBe Right(())
+    val stats = ok(store.stats())
+    stats.nodeCount shouldBe n.toLong
+    stats.edgeCount shouldBe (2L * n)
+    ok(store.getNeighbors("n10", Direction.Outgoing)).map(_.edge).toSet shouldBe
+      Set(Edge("n10", "n11", "NEXT"), Edge("n10", "n70", "JUMP", Map("i" -> ujson.Num(10))))
+    ok(store.query(GraphFilter(nodeLabel = Some("Even")))).nodes should have size (n / 2).toLong
+    contents(store)._2 shouldBe edges.toSet
   }
 }

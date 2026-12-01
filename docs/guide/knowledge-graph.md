@@ -98,11 +98,17 @@ An edge is identified by its source, target and relationship type (`edge.key`), 
 
 To record two facts of one kind between the same nodes, such as two employment periods, give them different relationship types or keep both in one edge's properties.
 
+### Write a whole graph
+
+`store.upsertAll(graph)` writes every node and edge of a `Graph` in one call. The result is what `upsertNode` for each node and then `upsertEdge` for each edge would leave: a node or edge already stored is replaced whole, and an edge may end at a node that is in the graph or already in the store. A graph that repeats an edge has the repeats combined first, as `Graph.merge` combines them.
+
+`upsertAll` checks the whole graph before it writes anything. An edge to a node that is in neither the graph nor the store, or an edge with an empty relationship type, is a `Left`. `InMemoryGraphStore`, `JsonGraphStore` and `Neo4jGraphStore` then write nothing. `JsonGraphStore` writes its file once for the whole graph, and `Neo4jGraphStore` writes it in one transaction. A `GraphStore` of your own gets a default `upsertAll` that makes the same checks, then calls `upsertNode` and `upsertEdge` one element at a time. If one of those writes fails, the elements written before it stay in the store. Override `upsertAll` to write in one step.
+
 ## Extract a graph from text
 
 The extraction and question-answering examples take a configured `LLMClient`. Follow the [provider guide](providers) to create one.
 
-`KnowledgeGraphGenerator.extract` asks the model for nodes and edges, namespaces their IDs with the source ID as `<sourceId>__<id>`, then writes the graph to the supplied store. Optional `entityTypes` and `relationTypes` focus the prompt. Use `FreeFormExtractor` when you need the graph without storing it.
+`KnowledgeGraphGenerator.extract` asks the model for nodes and edges, namespaces their IDs with the source ID as `<sourceId>__<id>`, then writes the graph to the supplied store with one [`upsertAll`](#write-a-whole-graph) call. Optional `entityTypes` and `relationTypes` focus the prompt. Use `FreeFormExtractor` when you need the graph without storing it.
 
 `SchemaGuidedExtractor.extract` includes the `ExtractionSchema` in the prompt and returns a parsed graph. Use `SchemaValidator` to check the extracted graph against the schema. Set `allowOutOfSchema = false` to keep only graph content that conforms to the schema, including required properties and relationship endpoint types.
 
@@ -191,6 +197,6 @@ Graph store operations, extraction and question answering return `Result[A]`. Co
 
 - An in-memory edge upsert with a missing endpoint fails. An in-memory traversal from an unknown start ID returns an empty sequence.
 - Malformed model JSON, missing required fields and dangling edges fail graph extraction. A dangling edge produces a `ProcessingError` with operation `graph_integrity_violation`. Loading a JSON file also validates edge endpoints.
-- Free-form extraction propagates store write errors. It writes every node before writing any edge, so a node write failure leaves earlier successful writes in the store and writes no edges.
+- Free-form extraction propagates store write errors. It writes the graph with `upsertAll`, so with the in-memory, JSON or Neo4j store a failed write leaves nothing of the document in the store. With a store that keeps the default `upsertAll`, every node is written before any edge, and a failure leaves the earlier writes in place.
 - Multi-document extraction stops on the first document error. Schema validation can return a filtered graph and report violations. Use `extractDocumentsWithValidation` to receive each document's validation result alongside the tracked graph.
 - Graph QA treats malformed entity-identification replies as an empty list of mentions. A malformed query-translation reply, such as invalid JSON, an unknown query type or a missing required `node_id`, fails `ask` with a `ProcessingError` whose operation is `query_parse`. Model call failures during identification, query translation or answer generation also return `Left`. The agent tool maps a pipeline failure to a tool handler error.

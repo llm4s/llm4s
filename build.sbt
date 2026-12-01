@@ -118,7 +118,7 @@ addCommandAlias(
 // reaches core's or agent's tests, and nightly). `sbt "testPerformanceOnly agent"` runs only the named projects of
 // this list, as CI does for the ones a pull request reaches (#3187); a name not listed fails.
 lazy val PerformanceTestTag      = "org.llm4s.tags.PerformanceTest"
-lazy val performanceTestProjects = Seq("core", "agent")
+lazy val performanceTestProjects = Seq("core", "agent", "knowledgegraph")
 addCommandAlias(
   "testPerformance",
   performanceTestProjects.map(p => s"$p/testOnly -- -n $PerformanceTestTag").mkString(";", ";", "")

@@ -183,7 +183,7 @@ sbt testIntegration    # modules/it @Docker tier (Postgres/pgvector, Qdrant, Neo
 sbt testWorkspace      # modules/it @Workspace tier (needs a built workspace-runner image)
 sbt testOllama         # modules/it @Ollama tier
 sbt testSmoke          # modules/it @Cloud tier (live API keys)
-sbt testPerformance    # tests tagged PerformanceTest (LinearTime scaling checks), in core and agent; sbt test and coverage leave them out
+sbt testPerformance    # tests tagged PerformanceTest (LinearTime scaling checks), in core, agent and knowledgegraph; sbt test and coverage leave them out
 sbt testPlatform       # only the platform-sensitive tests (project/PlatformTests.scala): what CI's Windows job runs
 sbt it/itTierCheck     # every suite in modules/it must declare exactly one tier
 sbt stabilityTierCheck # every top-level public type of a frozen module is @Stable or @Experimental

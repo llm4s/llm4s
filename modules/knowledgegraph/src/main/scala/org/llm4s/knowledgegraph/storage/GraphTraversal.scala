@@ -79,6 +79,35 @@ private[knowledgegraph] object GraphTraversal {
       )
 
   /**
+   * The checks [[GraphStore.upsertAll]] makes before it writes anything (#2976): every edge's relationship type passes
+   * [[checkRelationshipType]], and each endpoint is one of `batchNodes` or a node `stored` finds. Each endpoint outside
+   * the batch is looked up once.
+   */
+  def checkBatch(batchNodes: collection.Set[String], edges: Seq[org.llm4s.knowledgegraph.Edge])(
+    stored: String => Result[Boolean]
+  ): Result[Unit] = {
+    val types =
+      edges.foldLeft[Result[Unit]](Right(()))((acc, e) => acc.flatMap(_ => checkRelationshipType(e.relationship)))
+    val outside = edges.iterator.flatMap(e => Iterator(e.source, e.target)).filterNot(batchNodes.contains).distinct
+    types.flatMap { _ =>
+      outside.foldLeft[Result[Unit]](Right(())) { (acc, id) =>
+        acc.flatMap(_ =>
+          stored(id).flatMap(found =>
+            if (found) Right(())
+            else
+              Left(
+                ProcessingError(
+                  "graph-batch",
+                  s"An edge ends at node '$id', which is neither in the graph nor in the store; nothing was written"
+                )
+              )
+          )
+        )
+      }
+    }
+  }
+
+  /**
    * The checks every store applies to a [[GraphFilter]]: [[checkPropertyFilter]], and [[checkRelationshipType]] on a
    * given `relationshipType` (#2970, #3334).
    */
