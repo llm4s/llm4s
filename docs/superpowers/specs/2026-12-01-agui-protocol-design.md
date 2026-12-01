@@ -28,7 +28,7 @@ document follows.
 5. **Incomplete runs**: `AguiOptions.onIncomplete`, `Refuse` by default or `Abandon`; the example route uses
    `Abandon`. A reload during a suspension gets the pending interrupt outcome again (decision 7).
 6. **An RFC is required before U0 merges.** `docs/rfcs/README.md` requires one for any change to a Frozen module's
-   public API, `@Experimental` included (`:24-25`), and for a module's tier (`:26`). U0's new `Agent` members and
+   public API, `@Experimental` included (`:25-26`), and for a module's tier (`:27`). U0's new `Agent` members and
    `PendingTurn`, and U1's new Experimental module, trigger both; one short RFC covers them, and it must be accepted
    before U0 merges.
 
@@ -219,14 +219,14 @@ text message of the run, the tool calls seen, and, in a resumed run, the tool ca
 | Live `ToolCallResult`, `id` not in `answering`, no `ToolCallStarted` before it | `TOOL_CALL_START` (`toolCallName: "<unknown>"`), empty `TOOL_CALL_ARGS`, `TOOL_CALL_END`, then the result |
 | Live `ModelCallStarted` with a higher `attempt` in a task | `TEXT_MESSAGE_END` for the old attempt if still open, then `CUSTOM` `llm4s.attempt_discarded` (`messageId`). AG-UI has no event that retracts text: a client shows the discarded attempt's text until it acts on this event or the closing `MESSAGES_SNAPSHOT` replaces it |
 | Any other live event (a node's `RunContext.progress`) | `CUSTOM` (`name`, `value`: the payload) |
-| Durable `Custom(name, version, payload)` | `CUSTOM` (`name`, `value`: `{version, payload}`) |
-| Durable `HandedOff(from, to)` | `CUSTOM` `llm4s.handed_off` (`{from, to}`, agent ids, no content), so a change of active agent shows |
+| Durable `Custom(name, version, payload)`, any name but `agent.handed_off` | `CUSTOM` (`name`, `value`: `{version, payload}`) |
+| Durable `Custom` named `agent.handed_off` (`HandedOff(from, to)`, `events/AgentEvents.scala:27`, emitted at `ToolLoop.scala:1750`); replaces the row above for that name | `CUSTOM` `llm4s.handed_off` (`{from, to}`, agent ids, no content), so a change of active agent shows |
 | Durable `CheckpointCommitted` | `STATE_DELTA` when a state view is set and the view changed (decision 5) |
 | Other durable events | nothing; with `AguiOptions.raw`, `RAW` (`source: "llm4s"`, `event`: the `EventRecord` JSON) |
 | `LiveGap(dropped)` | `CUSTOM` `llm4s.live_gap` (`dropped`); the closing `MESSAGES_SNAPSHOT` repairs the text |
 | `Nested(child, event)` | nothing (subscriptions are made with `nested = false`) |
 | `Disconnected(_, Lagging)` | `CUSTOM` `llm4s.live_gap`, then `AguiRun` resubscribes from `lastSeq`; see "Buffers" below |
-| `Disconnected(_, ListenerFailed)` (a bug in the mapper) | `RUN_ERROR` `llm4s:stream_failed`, the last event written |
+| `Disconnected(_, ListenerFailed)` (a bug in the mapper) | `RUN_ERROR` `llm4s:stream_failed`, the last event written; the turn is then cancelled and the thread freed as when the client goes away (below) |
 | `Disconnected` for `ReplayFailed`, `ThreadDeleted`, `TenantMismatch` (`graph/RunEvent.scala:447-470`) | nothing; the terminal event comes from `await` |
 
 Before any event of another kind the mapper closes the open text or reasoning message, so every sequence is
@@ -247,8 +247,18 @@ result carries the suspension and the answer (decisions 4 and 6).
 
 A client slower than the model for longer than these hold makes the subscription lag. `AguiRun` does not cancel the
 turn: it writes `CUSTOM` `llm4s.live_gap`, resubscribes with `GraphRuntime.subscribe(threadId, afterSeq = lastSeq)`
-(`GraphRuntime.scala:399-406`), which continues the durable events without a gap, and cancels that thread-scoped
-subscription once `await` returns. Text missed in the gap is repaired by the closing `MESSAGES_SNAPSHOT`.
+(`GraphRuntime.scala:399-406`), which continues the durable events without a gap. Text missed in the gap is repaired
+by the closing `MESSAGES_SNAPSHOT`.
+
+The resubscription is thread-scoped, not one of the run's own scopes, so `await` does not wait for it (it waits only for
+the run's own listeners, `AgentRun.scala:101-103`), and `Subscription.cancel` stops its dispatcher without delivering
+what is still queued (`graph/RunEvent.scala:491-498`). So after `await` returns, `AguiRun` drains the resubscription
+until it has delivered the run's own terminal durable event (`RunCompleted`, `RunSuspended`, `RunFailed`, `RunCancelled`
+or `RunTimedOut` with the run's id), bounded by `AguiOptions.drainTimeout` (5 seconds, as `AgentRun.Drain`; a crashed
+run commits no terminal event), and only then cancels it and calls `finished()`. The last `CheckpointCommitted` and any
+durable `CUSTOM` are therefore written before the terminal event. A resubscription can lag again; the loop repeats, at
+most `AguiOptions.maxResubscribes` times (3), after which `AguiRun` writes a last `llm4s.live_gap`, stops following, and
+still writes the closing snapshots and terminal event from `await`.
 
 **When the client goes away**, a write fails. `AguiRun` then cancels the turn, as the http4s example does, and frees
 the thread the way `Agent.run` does: `cancelAndAwaitEnd()` (`AgentRun.scala:70`), then `awaitEnded()` (`:86`), which
@@ -334,9 +344,11 @@ through): every pending id must be addressed and no other, else `RUN_ERROR`
 (`llm4s:resume_incomplete`, `llm4s:interrupt_not_pending`). Input with no `resume` on a suspended thread (a client
 that reloaded during a suspension has lost the interrupts) runs nothing and does not take the new message: it is
 answered with `RUN_STARTED`, the snapshots and the pending interrupt outcome, built again from `Agent.pending`, so the
-client can render and answer them. The interrupts page names `RunError` for this case; a bare error would leave a
-reloaded client with nothing to answer, so this is a deliberate departure. A `resolved` entry's `payload` becomes the
-answer:
+client can render and answer them. This breaks a MUST: the interrupts page's contract rule 4 ("Pending interrupts
+block new input") says agents receiving such input must emit `RunError`. It is done at the maintainer's request on
+#3449, because a bare error leaves a reloaded client with nothing to answer. `AguiOptions.strictInterrupts` (off by
+default) restores the rule, answering `RUN_STARTED` then `RUN_ERROR` `llm4s:resume_required`, for strict clients and
+for conformance tests. A `resolved` entry's `payload` becomes the answer:
 
 - an approval, root or delegated: `{approved: true}` is `ApprovalDecision.Approve`, `{approved: true, editedArgs}` is
   `Edit(editedArgs)`, `{approved: false, reason?}` is `Reject(reason)`, with `rejected by the user` when no reason is
@@ -367,7 +379,8 @@ JSON*: the protocol recommends `approved` / `editedArgs`, and clients build thei
 
 **Decision.** `AguiStateView` is a function from the thread's latest `Checkpoint` to `Result[Option[ujson.Value]]`,
 `AguiStateView.none` by default. Without a view no state event is sent, except the `{}` snapshot an interrupt ending
-requires (decision 4). With a view, the mapper sends `STATE_SNAPSHOT` after `RUN_STARTED` and, on each
+requires (decision 4). Because `RunAgentInput.state` is ignored, that `{}` replaces whatever state the client kept
+locally; the guide says so. With a view, the mapper sends `STATE_SNAPSHOT` after `RUN_STARTED` and, on each
 durable `CheckpointCommitted` whose record names a checkpoint, has the writer read the newest such checkpoint
 (`GraphRuntime.checkpoint`, coalesced as decision 2's "Buffers" says) and sends a
 `STATE_DELTA`: an RFC 6902 diff (`add`, `remove`, `replace` only) written here, or a new `STATE_SNAPSHOT` when the
@@ -451,10 +464,14 @@ and takes:
 - **A thread whose last run is incomplete** (cancelled, a client gone, timed out, crashed) meets
   `AguiOptions.onIncomplete`: `Refuse` (the default) answers `RUN_ERROR` `llm4s:incomplete_run`, from the runtime's
   `GraphError.IncompleteRun`; `Abandon` calls `Agent.abandon(threadId)` (`Agent.scala:295-298`; the model reads
-  `Agent.AbandonedResult` for any call left without a result) and then starts the turn. The example route uses
+  `Agent.AbandonedResult` for any call left without a result) and then starts the turn. `abandon` refuses a thread
+  a run still holds with `ThreadBusy` (`Agent.scala:279-283`): after `llm4s:cancel_timeout`, or while a crashed
+  process's claim has not lapsed. That is `RUN_ERROR` `llm4s:thread_busy`, and the client tries again later. The
+  example route uses
   `Abandon`, so a reload after a dropped connection just works. `Refuse` is the default because abandoning loses the
   option to `recover`, which only the application can judge.
-- **A suspended thread** with no `resume`: the pending interrupts again (decision 4).
+- **A suspended thread** with no `resume`: the pending interrupts again, or with `strictInterrupts` a `RUN_ERROR`
+  (decision 4).
 - A `protocolVersion` whose major is not `1` is refused with `RUN_ERROR` `llm4s:unsupported_version`.
 
 A refusal before the run starts is `RUN_STARTED` then `RUN_ERROR`, so a client always sees a run open and close.
@@ -531,7 +548,8 @@ enum AguiIncomplete:
   case Abandon                               // Agent.abandon, then the turn
 
 final case class AguiOptions private (raw: Boolean, stateView: AguiStateView, seedHistory: Boolean,
-  onIncomplete: AguiIncomplete, exposeErrors: Boolean, outboundBytes: Int)                  // growth-prone
+  onIncomplete: AguiIncomplete, exposeErrors: Boolean, outboundBytes: Int, strictInterrupts: Boolean,
+  drainTimeout: FiniteDuration, maxResubscribes: Int)                                       // growth-prone
 
 enum AguiScope:                              // no default: a server names one
   case Tenant(tenantId: TenantId, principal: Principal)
@@ -563,9 +581,9 @@ Each slice is one PR. U0 and U1 are independent; U2 needs both; U3 needs U2; U4 
 |---|---|---|
 | **U0** `Agent` additions | First, the RFC (settled point 6), accepted before this slice merges. Then `Agent.pending` and `PendingTurn`, the public read of a suspended thread's `Suspension` and of each delegated interrupt's root `task` call, sharing `delegatedPending`'s path; `Agent.stream(threadId, message: UserMessage, config, history, nested)`. A `changelog.d/agent-runtime/2451.md` fragment. | `pending`: `None` on idle, running, completed and new threads; each `Suspension` field for a thread suspended on it; delegated composite ids; `taskCalls` names the root `task` call at depth 1 and at `maxDepth = 2` (`p~c~g` maps `p` to `c1`, not the child's `g1`); another tenant's thread is `TenantMismatch`. The overload: history seeded on a new thread, a `ValidationError` on an existing one, media parts kept. |
 | **U1** module and output | `llm4s-agent-agui` with the "Adding a module" checklist: coverage floor, codecov flag (`codecov.yml`) and CI upload step (`.github/workflows/ci.yml`), a coverage leg (`.github/coverage-legs.json`, checked by `scripts/check-coverage-legs.sh`), a `project/PomDescriptions.scala` entry and the generated BOM (`bomCheck`), the `docs` project, `hooks/pre-commit`, a `changelog.d` fragment and a migration note. `AguiEvent`, `AguiOutcome`, `AguiInterrupt`, `AguiSse`, `AguiMapper` for live and durable events and its `finished`, which builds the terminal event from an `AgentResult`, interrupt outcomes included (decisions 2, 3, 4's table, 6). P1 to P5 rechecked. | A table test per row of decision 2; the ordering checker over generated sequences (text, then a tool call, then text; two attempts; a `LiveGap`; reasoning between texts; empty deltas dropped); nothing after a `RUN_ERROR`; `parentMessageId` the current model call's text message, absent when that call wrote none (cleared on `ModelCallStarted`); for an id in `answering`, `ToolCallStarted` yields nothing and a `ToolCallResult` without one yields only `TOOL_CALL_RESULT`, never a made-up start; every `Suspension` field to its `Interrupt`, with `subagentRunId` and no marker on a delegated approval; an interrupt ending is `STATE_SNAPSHOT` (`{}` with no view), `MESSAGES_SNAPSHOT`, `RUN_FINISHED`; `HandedOff` to `CUSTOM` `llm4s.handed_off`; `llm4s:failed` without the error's message unless `exposeErrors`; each `Disconnected` reason; fixtures validated against the 1.0 schema; a durable event never yields a content field. |
-| **U2** input and interrupts | `AguiInput`, `AguiRun`, resume answers, `answering` from `Agent.pending` (decisions 4, 7; the interrupt outcome itself is U1's). | A scripted model (`FixtureChatProvider`): a plain answer; an approval approved (`{approved: true}`), edited (`editedArgs`), rejected with and without `reason`, cancelled, and given an invalid payload; across the two requests, each call's `TOOL_CALL_START` appears once, in the suspending run, and only its `TOOL_CALL_RESULT` in the resumed one, for an approval approved, edited, rejected, an edit refused for its locks, and edited arguments that fail validation; a middleware question raised around a tool call, the same; a before-call breakpoint: no start in either run, its result in the second; a tool question resolved; a cancelled question and a cancelled breakpoint each `RUN_ERROR` `llm4s:cancel_unsupported` with the thread still suspended; a breakpoint; a delegated approval by composite id, at depth 1 and at `maxDepth = 2` (`p~c~g`, the root's `task` call `c1` in `answering`, so its `TOOL_CALL_START` appears once): `subagentRunId` set, no `toolCallId` or marker, the child's arguments in `metadata.llm4s`, and after the resume only the parent `task` call's `TOOL_CALL_RESULT`; incomplete, unknown and replayed resumes each a `RUN_ERROR` with no run started; input with no `resume` on a suspended thread: no run, the new message not taken, the snapshots and the same interrupt outcome again; a client `runId` echoed, an invalid one `llm4s:invalid_run_id`, the llm4s run id never the client's; `Unscoped` and `Tenant` runs (another tenant's thread `TenantMismatch`); an incomplete thread: `llm4s:incomplete_run` with `Refuse`, the turn run after `Abandon`; `tools`, `context` and `forwardedProps` absent, `null` and present; history ignored by default; with `seedHistory`, seeded on a new thread (user, assistant, tool), `llm4s:unsupported_role` for system and developer, and ignored on an old thread; a cancel, a deadline and a step limit each mapped as decision 6; a client gone mid-run (a failing `emit`): the run cancelled and the thread freed; a lagging subscription (a blocked writer): `CUSTOM` `llm4s.live_gap`, the turn not cancelled, durable events continue from `lastSeq` and the closing `MESSAGES_SNAPSHOT` has the full text; no checkpoint read on the listener thread; an interrupted `await`: the run cancelled and awaited, then exactly one terminal event (`RUN_FINISHED` `cancelled`, the turn's own outcome, or `RUN_ERROR` `llm4s:cancel_timeout` when `cancelAndAwaitEnd` returns `false`); a listener failure: nothing written after its `RUN_ERROR`; a guarded answer blocked: no text event, `RUN_ERROR` naming the guardrail only. |
+| **U2** input and interrupts | `AguiInput`, `AguiRun`, resume answers, `answering` from `Agent.pending` (decisions 4, 7; the interrupt outcome itself is U1's). | A scripted model (`FixtureChatProvider`): a plain answer; an approval approved (`{approved: true}`), edited (`editedArgs`), rejected with and without `reason`, cancelled, and given an invalid payload; across the two requests, each call's `TOOL_CALL_START` appears once, in the suspending run, and only its `TOOL_CALL_RESULT` in the resumed one, for an approval approved, edited, rejected, an edit refused for its locks, and edited arguments that fail validation; a middleware question raised around a tool call, the same; a before-call breakpoint: no start in either run, its result in the second; a tool question resolved; a cancelled question and a cancelled breakpoint each `RUN_ERROR` `llm4s:cancel_unsupported` with the thread still suspended; a breakpoint; a delegated approval by composite id, at depth 1 and at `maxDepth = 2` (`p~c~g`, the root's `task` call `c1` in `answering`, so its `TOOL_CALL_START` appears once): `subagentRunId` set, no `toolCallId` or marker, the child's arguments in `metadata.llm4s`, and after the resume only the parent `task` call's `TOOL_CALL_RESULT`; incomplete, unknown and replayed resumes each a `RUN_ERROR` with no run started; input with no `resume` on a suspended thread: no run, the new message not taken, the snapshots and the same interrupt outcome again, and with `strictInterrupts` `RUN_ERROR` `llm4s:resume_required`; a client `runId` echoed, an invalid one `llm4s:invalid_run_id`, the llm4s run id never the client's; `Unscoped` and `Tenant` runs (another tenant's thread `TenantMismatch`); an incomplete thread: `llm4s:incomplete_run` with `Refuse`, the turn run after `Abandon`, `llm4s:thread_busy` when a run still holds it; `tools`, `context` and `forwardedProps` absent, `null` and present; history ignored by default; with `seedHistory`, seeded on a new thread (user, assistant, tool), `llm4s:unsupported_role` for system and developer, and ignored on an old thread; a cancel, a deadline and a step limit each mapped as decision 6; a client gone mid-run (a failing `emit`): the run cancelled and the thread freed; a lagging subscription (a blocked writer): `CUSTOM` `llm4s.live_gap`, the turn not cancelled, durable events continue from `lastSeq`, the last `STATE_DELTA` and a durable `CUSTOM` committed at the end are written before the terminal event, a second lag resubscribes again up to `maxResubscribes`, and the closing `MESSAGES_SNAPSHOT` has the full text; no checkpoint read on the listener thread; an interrupted `await`: the run cancelled and awaited, then exactly one terminal event (`RUN_FINISHED` `cancelled`, the turn's own outcome, or `RUN_ERROR` `llm4s:cancel_timeout` when `cancelAndAwaitEnd` returns `false`); a listener failure: nothing written after its `RUN_ERROR`, the turn cancelled and the thread freed; a guarded answer blocked: no text event, `RUN_ERROR` naming the guardrail only. |
 | **U3** state and messages | `AguiStateView`, `JsonPatch`, `STATE_SNAPSHOT`/`STATE_DELTA`, `MESSAGES_SNAPSHOT` (decision 5). | `JsonPatch.diff` applied to its input gives its target (a property test over random JSON); no state events without a view, except the `{}` snapshot of an interrupt ending; with a view and a burst of commits, one checkpoint read per writer batch; snapshot ids and roles; a blocked turn absent from the snapshot. |
-| **U4** example and docs | `POST /agui/threads/{threadId}` in `modules/deploy-service`, with `onIncomplete = Abandon` and a tenant from `X-Tenant-Id`; the queued-run follow mode; a guide page that says the server must check thread ownership within a tenant; the parity row. | A route test that posts a `RunAgentInput` and reads the SSE frames to `RUN_FINISHED`; an approval round trip over two requests; a reload during a suspension gets the interrupts again; a dropped connection followed by a new message runs (`Abandon`); a run followed from another instance yields no text events and a closing `MESSAGES_SNAPSHOT`. |
+| **U4** example and docs | `POST /agui/threads/{threadId}` in `modules/deploy-service`, with `onIncomplete = Abandon` and a tenant from `X-Tenant-Id`; the queued-run follow mode; a guide page that says the server must check thread ownership within a tenant and that an interrupt's `{}` state snapshot replaces client-local state; the parity row. | A route test that posts a `RunAgentInput` and reads the SSE frames to `RUN_FINISHED`; an approval round trip over two requests; a reload during a suspension gets the interrupts again; a dropped connection followed by a new message runs (`Abandon`); a run followed from another instance yields no text events and a closing `MESSAGES_SNAPSHOT`. |
 
 ## Prior art
 
