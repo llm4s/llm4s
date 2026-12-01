@@ -17,7 +17,7 @@ import java.time.Instant
 class BoundedReadsSpec extends AnyFunSuite with Matchers with MockFactory {
 
   /** Delegates to an in-memory store, but refuses `loadAll` and an unfiltered `query`. */
-  final private class NoWholeGraph(underlying: InMemoryGraphStore) extends GraphStore {
+  private class NoWholeGraph(underlying: InMemoryGraphStore) extends GraphStore {
     private val refused                                    = Left(ProcessingError("test", "the whole graph was read"))
     override def upsertNode(node: Node): Result[Unit]      = underlying.upsertNode(node)
     override def upsertEdge(edge: Edge): Result[Unit]      = underlying.upsertEdge(edge)
@@ -90,5 +90,32 @@ class BoundedReadsSpec extends AnyFunSuite with Matchers with MockFactory {
       )
     val pipeline = new GraphQAPipeline(llm, new NoWholeGraph(inner), GraphQAConfig(useRanking = false))
     pipeline.identifyEntities("Who?").toOption.get.map(e => e.nodeId -> e.confidence) shouldBe Seq(last -> 1.0)
+  }
+
+  test("entity resolution over tens of thousands of pages does not overflow the stack") {
+    val llm   = mock[LLMClient]
+    val n     = 20000
+    val nodes = (0 until n).map(i => Node(f"n$i%05d", "N", Map("name" -> ujson.Str(s"Node $i"))))
+    val inner = InMemoryGraphStore.fromGraph(Graph(nodes.map(x => x.id -> x).toMap, Nil)).toOption.get
+    // Every page holds one node, whatever limit is asked for
+    val onePerPage = new NoWholeGraph(inner) {
+      override def queryPage(filter: GraphFilter, limit: Int, after: Option[String]): Result[GraphPage] =
+        inner.queryPage(filter, 1, after)
+    }
+    val reply = """[{"mention": "Node 19999", "label": "N"}]"""
+    (llm.complete _)
+      .expects(*, *)
+      .returning(
+        Right(
+          Completion(
+            id = "id",
+            created = Instant.EPOCH,
+            model = ModelName("m"),
+            message = AssistantMessage(Some(reply), Nil)
+          )
+        )
+      )
+    val pipeline = new GraphQAPipeline(llm, onePerPage, GraphQAConfig(useRanking = false))
+    pipeline.identifyEntities("Who?").toOption.get.map(_.nodeId) shouldBe Seq("n19999")
   }
 }

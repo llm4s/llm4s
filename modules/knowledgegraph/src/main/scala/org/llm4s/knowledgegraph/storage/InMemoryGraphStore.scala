@@ -102,8 +102,16 @@ class InMemoryGraphStore(initialGraph: Graph = Graph.empty) extends GraphStore {
     } yield {
       val state = stateRef.get()
       val from  = after.fold(state.nodes.valuesIterator)(a => state.nodes.valuesIteratorFrom(a).dropWhile(_.id == a))
-      val found = from.filter(GraphTraversal.matches(_, filter)).take(limit + 1).toVector
-      val kept  = found.take(limit)
+      // No `take(limit + 1)` lookahead: it overflows at Int.MaxValue
+      val matching = from.filter(GraphTraversal.matches(_, filter))
+      val keptB    = Vector.newBuilder[Node]
+      var count    = 0
+      while (count < limit && matching.hasNext) {
+        keptB += matching.next()
+        count += 1
+      }
+      val kept = keptB.result()
+      val more = matching.hasNext
       val edges = kept.flatMap { n =>
         state.incident(n.id, Direction.Outgoing).filter { e =>
           filter.relationshipType.forall(_ == e.relationship) &&
@@ -112,7 +120,7 @@ class InMemoryGraphStore(initialGraph: Graph = Graph.empty) extends GraphStore {
       }
       GraphPage(
         Graph(kept.iterator.map(n => n.id -> n).toMap, edges.toList),
-        if (found.size > limit) kept.lastOption.map(_.id) else None
+        if (more) kept.lastOption.map(_.id) else None
       )
     }
 

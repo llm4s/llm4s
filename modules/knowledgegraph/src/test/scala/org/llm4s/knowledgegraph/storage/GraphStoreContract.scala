@@ -764,4 +764,16 @@ abstract class GraphStoreContract extends AnyFunSuite with Matchers {
     all.map(_.graph.nodes.size) shouldBe Vector(1000, 1000, 500)
     all.map(_.graph.edges.size).sum shouldBe n - 1
   }
+
+  contract("QueryPage: a limit of Int.MaxValue is one page holding everything, with no cursor") { store =>
+    seedForPaging(store)
+    val page  = ok(store.loadPage(Int.MaxValue))
+    val whole = ok(store.loadAll())
+    page.next shouldBe None
+    page.graph.nodes shouldBe whole.nodes
+    edgeSet(page.graph) shouldBe edgeSet(whole)
+    val filtered = ok(store.queryPage(GraphFilter(nodeLabel = Some("Odd")), Int.MaxValue))
+    filtered.next shouldBe None
+    filtered.graph.nodes shouldBe ok(store.query(GraphFilter(nodeLabel = Some("Odd")))).nodes
+  }
 }

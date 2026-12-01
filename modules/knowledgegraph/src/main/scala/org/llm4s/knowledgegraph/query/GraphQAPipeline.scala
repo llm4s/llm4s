@@ -362,13 +362,20 @@ class GraphQAPipeline(
     }
     // Per mention, every node it matches, at its confidence; read a page of nodes at a time, so the whole graph is
     // never held at once (#2976)
+    // A loop, not recursion through flatMap: a graph may have any number of pages
+    @scala.annotation.tailrec
     def scan(after: Option[String], acc: Vector[Vector[(Node, Double)]]): Result[Vector[Vector[(Node, Double)]]] =
-      graphStore.loadPage(GraphQAPipeline.EntityScanPageSize, after).flatMap { page =>
-        val nodes = page.graph.nodes.values.toVector.sortBy(_.id)
-        val next = acc.zip(normalized).map { case (found, (_, m, _)) =>
-          found ++ nodes.flatMap(n => GraphQAPipeline.matchScore(n, m).map(n -> _))
-        }
-        page.next.fold[Result[Vector[Vector[(Node, Double)]]]](Right(next))(c => scan(Some(c), next))
+      graphStore.loadPage(GraphQAPipeline.EntityScanPageSize, after) match {
+        case Left(e) => Left(e)
+        case Right(page) =>
+          val nodes = page.graph.nodes.values.toVector.sortBy(_.id)
+          val next = acc.zip(normalized).map { case (found, (_, m, _)) =>
+            found ++ nodes.flatMap(n => GraphQAPipeline.matchScore(n, m).map(n -> _))
+          }
+          page.next match {
+            case None    => Right(next)
+            case Some(c) => scan(Some(c), next)
+          }
       }
     if (normalized.isEmpty) Right(Seq.empty)
     else
