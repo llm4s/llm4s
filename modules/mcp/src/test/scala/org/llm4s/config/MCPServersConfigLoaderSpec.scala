@@ -458,8 +458,8 @@ class MCPServersConfigLoaderSpec extends AnyWordSpec with Matchers with EitherVa
         "remote" -> """transport = "streamable-http", url = "https://mcp.example.com/mcp", headers = "type-secret-1"""",
         "remote" -> """transport = "streamable-http", url = "https://mcp.example.com/mcp", apiKey = { k = "type-secret-2" }""",
         "remote" -> """transport = "streamable-http", url = "https://mcp.example.com/mcp", apiKey = ["type-secret-3"]""",
-        "local"  -> """transport = "stdio", command = ["server"], env = "type-secret-4"""",
-        "local"  -> """transport = "stdio", command = ["server"], env = { T = { s = "type-secret-5" } }""",
+        "local" -> """transport = "stdio", command = ["server"], env = "type-secret-4"""",
+        "local" -> """transport = "stdio", command = ["server"], env = { T = { s = "type-secret-5" } }""",
         "remote" -> """transport = "streamable-http", url = "https://mcp.example.com/mcp", headers = { X = ["type-secret-6"] }"""
       )
       cases.zipWithIndex.foreach { case ((name, body), i) =>
@@ -490,6 +490,10 @@ class MCPServersConfigLoaderSpec extends AnyWordSpec with Matchers with EitherVa
 
     "be empty when no server is configured" in {
       MCPServersConfigLoader.load(config("")).value shouldBe Seq.empty
+    }
+
+    "be empty when the whole block is set to null" in {
+      MCPServersConfigLoader.load(config("llm4s.mcp.servers = null")).value shouldBe Seq.empty
     }
 
     "return every server, in name order" in {
@@ -605,6 +609,38 @@ class MCPServersConfigLoaderSpec extends AnyWordSpec with Matchers with EitherVa
       error.message should startWith("No MCP server llm4s.mcp.servers.search")
       error.message should include("'local'")
       (error.message should not).include("'search'")
+    }
+
+    "drop a field, an env variable or a header another layer sets when it sets it to null" in {
+      val reference = ConfigFactory.parseString(
+        """llm4s.mcp.servers {
+          |  search {
+          |    transport = "streamable-http"
+          |    url       = "https://mcp.example.com/mcp"
+          |    headers   = { "X-Team" = "research", "X-Debug" = "1" }
+          |  }
+          |  local { transport = "stdio", command = ["server"], env = { DEBUG = "1", MODE = "fast" } }
+          |}""".stripMargin
+      )
+      val application = ConfigFactory.parseString(
+        """llm4s.mcp.servers {
+          |  search.headers."X-Debug" = null
+          |  local {
+          |    env.DEBUG = null
+          |    url       = null
+          |  }
+          |}""".stripMargin
+      )
+      val merged = application.withFallback(reference).resolve()
+
+      MCPServersConfigLoader.load(merged, "search").value shouldBe
+        MCPServerConfig.streamableHTTP(
+          "search",
+          "https://mcp.example.com/mcp",
+          http = MCPHttpOptions(headers = Map("X-Team" -> "research"))
+        )
+      MCPServersConfigLoader.load(merged, "local").value shouldBe
+        MCPServerConfig.stdio("local", Seq("server"), env = Map("MODE" -> "fast"))
     }
   }
 }

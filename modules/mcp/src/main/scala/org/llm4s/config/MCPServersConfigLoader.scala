@@ -257,7 +257,9 @@ object MCPServersConfigLoader {
       val own   = CommonKeys ++ (if (kind == Kind.Stdio) StdioKeys else HttpKeys)
       val other = if (kind == Kind.Stdio) HttpKeys else StdioKeys
       val reads = s"a ${kind.label} server reads ${own.mkString(", ")}"
-      val problems = obj.keySet.asScala.toVector.sorted.filterNot(own.contains).map { key =>
+      // a key set to null is unset, as value() reads it, so it is never refused
+      val set = obj.asScala.collect { case (k, v) if v.valueType != ConfigValueType.NULL => k }.toVector
+      val problems = set.sorted.filterNot(own.contains).map { key =>
         val shown = s"$at.${cut(key)}"
         if (other.contains(key)) Problem(path(key), s"$shown does not apply to a ${kind.label} server ($reads)")
         else {
@@ -318,12 +320,16 @@ object MCPServersConfigLoader {
       }
     }
 
-    /** An object of names to text values; a value is never quoted in an error, since it may be a credential. */
+    /**
+     * An object of names to text values, without the names set to `null`; a value is never quoted in an error, since
+     * it may be a credential.
+     */
     def stringMap(key: String): Checked[Map[String, String]] =
       value(key) match {
         case None => Right(Map.empty)
         case Some(block: ConfigObject) =>
           block.asScala.toVector
+            .filterNot(_._2.valueType == ConfigValueType.NULL)
             .sortBy(_._1)
             .traverse { case (name, v) =>
               text(v)
