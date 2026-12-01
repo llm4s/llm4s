@@ -16,7 +16,7 @@ description: >-
 # so a log check would pass on nothing (ScalaDoc reads `sbt docs/doc`'s warnings, so it uses no entry).
 inputs:
   kind:
-    description: The job kind, e.g. `quick-checks`, `test`, `windows` (never a coverage leg, see ci.yml); part of the key `compiled-v2-<kind>-`
+    description: The job kind, e.g. `quick-checks`, `test`, `windows` (never a job that instruments for coverage, see ci.yml); part of the key `compiled-v2-<kind>-`
     required: true
   mode:
     description: '`restore` (after setup-sbt) or `save` (the last step; it saves only on a nightly or manual run)'
