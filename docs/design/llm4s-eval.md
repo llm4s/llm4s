@@ -59,7 +59,7 @@ thresholds; repeatable runs (pinned inputs, seeds, cached outputs, offline repla
 
 Non-goals, as in #3431: dashboards or a UI; human annotation, including scoring from human labels in the first pass
 (it sits close to the epic's out-of-scope annotation workflows, so it waits for a request); online evaluation of
-production traffic; a provider sampling seed (`CompletionOptions` has none, `CompletionOptions.scala:53`, and adding
+production traffic; a provider sampling seed (`CompletionOptions` has none, `CompletionOptions.scala:52`, and adding
 one changes a Frozen type); new RAG metrics.
 
 ## Detailed design
@@ -146,10 +146,13 @@ final case class CaseContext(exampleId: ExampleId, repeat: Int, seed: Long, mete
 because 0 cannot tell free from unknown, while priced models add their cost; so a run that mixed a priced and an
 unpriced model counts the unpriced calls. A custom target or scorer that calls a model records its own. **Not metered:**
 the judge and embedding calls a RAGAS metric makes inside `RAGASMetric.evaluate`, which reports no usage, and the calls
-of an agent run that ends in `Left(GraphError)`, which returns no `AgentResult` to read. Metering agents through a
-wrapper around their client would catch those, but the agent is built with its client before the target sees it, so this
-design does not. With `RagasScorer`, or a failed agent run, a run's cost, call count and limits cover less than was
-spent, and the case's record says which. This is what the run's cost and call limits read.
+of an agent run that returns a `Left` (a `GraphError`, or the `CancelledError` a case timeout causes), which returns no
+`AgentResult` to read. `EmbeddingSimilarity` and `RagTarget` are not metered either: an `EmbeddingResponse` and a
+`RAGAnswerResult` carry at most token counts, with no model or cost, so they cannot become a `UsageSummary`. Metering
+agents through a wrapper around their client would catch a failed run's calls, but the agent is built with its client
+before the target sees it, so this design does not. With `RagasScorer`, `EmbeddingSimilarity`, `RagTarget`, or a failed
+agent run, a run's cost, call count and limits cover less than was spent, and the case's record says which. This is what
+the run's cost and call limits read.
 
 ### Targets
 
@@ -214,6 +217,7 @@ trait Scorer[I, R, -O]:
   def on[O2](f: O2 => O): Scorer[I, R, O2] = new Scorer[I, R, O2]:
     def name = self.name; def kind = self.kind; def fingerprint = self.fingerprint
     def score(example: Example[I, R], output: O2, context: CaseContext) = self.score(example, f(output), context)
+    def named(n: String) = self.named(n).on(f)
   /** The same scorer under another name. */
   def named(n: String): Scorer[I, R, O]
 
@@ -228,8 +232,8 @@ final case class JudgeRecord private (model: ModelName, rubricHash: String, opti
 call. A default name is the kind, a dot, and the parameter that matters, lowercased with every other character replaced
 by `_` (`Scorers.contains("Refund")` is `contains.refund`, `JudgeScorer.graded` on the rubric `helpfulness` is
 `judge.helpfulness`); a parameter that would not read well, such as a regex, is replaced by the first 8 hex digits of
-its sha-256 (`regex.3f2a9c01`). `named` renames a scorer. `on` keeps the name, so two `on` views of one judge in a run
-need `named`.
+its sha-256 (`regex.3f2a9c01`). `named` renames a scorer and its fingerprint's `name`, so a renamed scorer is a new
+metric, not an incomparable one. `on` keeps the name, so two `on` views of one judge in a run need `named`.
 
 `I` and `R` are invariant because `Example` is. A scorer that ignores them is polymorphic instead
 (`Trajectory.calledTools[I, R]`). `value` is in [0, 1] and refused otherwise, as `MetricResult.of` does (#3017). A
@@ -260,7 +264,7 @@ One call per case, asking for `{"score", "reasoning"}` with a strict `ResponseFo
 (`Judge.scala:11`). A score off the scale is an error, never clamped (the rule `LLMGuardrail` documents). No
 `temperature` is forced, because some models refuse one (#2909). Pairwise shows output and baseline output in an order
 drawn from the case seed and scores 1, 0.5 or 0. The baseline function returns the output to compare with; for a
-baseline run with repeats, `EvalRun` provides one that picks repeat 0. To judge an agent's answer, point the string
+baseline run with repeats, `EvalRun.baselineOutput(run)` picks repeat 0. To judge an agent's answer, point the string
 judge at it: `JudgeScorer.graded(judge, rubric).on[AgentOutcome](_.answer.getOrElse(""))`.
 
 **Embedding**: `EmbeddingSimilarity(client: EmbeddingClient, passAt: Option[Double])`, cosine similarity of output
@@ -330,6 +334,7 @@ final case class RunCost private (startedAt: Instant, finishedAt: Instant, usage
 object EvalRun:
   def read(path: Path): Result[EvalRun]
   def write(run: EvalRun, path: Path): Result[Unit]
+  def baselineOutput(run: EvalRun): ExampleId => Option[String]
 ```
 
 `MetricSummary.n` counts the cases scored; `errors` the cases whose scorer returned a `Left`; `missing` the cases
