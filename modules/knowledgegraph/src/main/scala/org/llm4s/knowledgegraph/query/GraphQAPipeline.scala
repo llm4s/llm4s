@@ -355,21 +355,37 @@ class GraphQAPipeline(
    * nothing. The guessed label only narrows the matches, when some of them have it. Each node is kept once, at its
    * best confidence, and the best `maxEntities` are returned (#2975).
    */
-  private def resolveEntitiesToNodes(mentions: Seq[(String, Option[String])]): Result[Seq[IdentifiedEntity]] =
-    if (mentions.isEmpty) Right(Seq.empty)
+  private def resolveEntitiesToNodes(mentions: Seq[(String, Option[String])]): Result[Seq[IdentifiedEntity]] = {
+    val normalized = mentions.flatMap { case (mention, label) =>
+      val m = GraphQAPipeline.normalize(mention)
+      if (m.isEmpty) None else Some((mention, m, label))
+    }
+    // Per mention, every node it matches, at its confidence; read a page of nodes at a time, so the whole graph is
+    // never held at once (#2976)
+    // A loop, not recursion through flatMap: a graph may have any number of pages
+    @scala.annotation.tailrec
+    def scan(after: Option[String], acc: Vector[Vector[(Node, Double)]]): Result[Vector[Vector[(Node, Double)]]] =
+      graphStore.loadPage(GraphQAPipeline.EntityScanPageSize, after) match {
+        case Left(e) => Left(e)
+        case Right(page) =>
+          val nodes = page.graph.nodes.values.toVector.sortBy(_.id)
+          val next = acc.zip(normalized).map { case (found, (_, m, _)) =>
+            found ++ nodes.flatMap(n => GraphQAPipeline.matchScore(n, m).map(n -> _))
+          }
+          page.next match {
+            case None    => Right(next)
+            case Some(c) => scan(Some(c), next)
+          }
+      }
+    if (normalized.isEmpty) Right(Seq.empty)
     else
-      graphStore.loadAll().map { graph =>
-        val nodes = graph.nodes.values.toSeq.sortBy(_.id)
-        mentions
-          .flatMap { case (mention, label) =>
-            val m = GraphQAPipeline.normalize(mention)
-            if (m.isEmpty) Seq.empty
-            else {
-              val scored   = nodes.flatMap(n => GraphQAPipeline.matchScore(n, m).map(n -> _))
-              val labelled = label.toSeq.flatMap(l => scored.filter(_._1.label.equalsIgnoreCase(l)))
-              (if (labelled.nonEmpty) labelled else scored).map { case (n, confidence) =>
-                IdentifiedEntity(mention = mention, nodeId = n.id, nodeLabel = n.label, confidence = confidence)
-              }
+      scan(None, Vector.fill(normalized.size)(Vector.empty)).map { scoredPerMention =>
+        scoredPerMention
+          .zip(normalized)
+          .flatMap { case (scored, (mention, _, label)) =>
+            val labelled = label.toSeq.flatMap(l => scored.filter(_._1.label.equalsIgnoreCase(l)))
+            (if (labelled.nonEmpty) labelled else scored).map { case (n, confidence) =>
+              IdentifiedEntity(mention = mention, nodeId = n.id, nodeLabel = n.label, confidence = confidence)
             }
           }
           .groupBy(_.nodeId)
@@ -379,6 +395,7 @@ class GraphQAPipeline(
           .sortBy(e => (-e.confidence, e.nodeId))
           .take(math.max(0, config.maxEntities))
       }
+  }
 
   // --- System prompts ---
 
@@ -404,6 +421,9 @@ private[query] object GraphQAPipeline {
 
   lazy val tokenizer: Option[org.llm4s.context.tokens.StringTokenizer] =
     Tokenizer.lookupStringTokenizer(TokenizerId.CL100K_BASE)
+
+  /** The nodes read per page while resolving mentions to nodes. */
+  val EntityScanPageSize: Int = 1000
 
   def normalize(s: String): String = s.trim.toLowerCase.replaceAll("\\s+", " ")
 

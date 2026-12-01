@@ -82,6 +82,18 @@ case class Graph(
   edges: List[Edge]
 ) {
 
+  // Adjacency, built once per graph on first use, in one pass over the edges and in edge-list order (#2976)
+  private lazy val outgoingIndex: Map[String, List[Edge]] = edges.groupBy(_.source)
+  private lazy val incomingIndex: Map[String, List[Edge]] = edges.groupBy(_.target)
+  private lazy val connectedIndex: Map[String, List[Edge]] = {
+    val byNode = scala.collection.mutable.HashMap.empty[String, scala.collection.mutable.ListBuffer[Edge]]
+    edges.foreach { e =>
+      byNode.getOrElseUpdate(e.source, scala.collection.mutable.ListBuffer.empty) += e
+      if (e.target != e.source) byNode.getOrElseUpdate(e.target, scala.collection.mutable.ListBuffer.empty) += e
+    }
+    byNode.view.mapValues(_.toList).toMap
+  }
+
   /**
    * Validates graph integrity - ensures all edge endpoints exist in node set.
    * @return Right(()) if valid, Left(error) if invalid
@@ -155,13 +167,14 @@ case class Graph(
   }
 
   /**
-   * Gets outgoing edges from a node.
+   * Gets outgoing edges from a node, from an index built on first use, so a call after the first costs the node's
+   * degree rather than a scan of every edge.
    *
    * @param nodeId The ID of the source node
    * @return All edges originating from the specified node
    */
   def getOutgoingEdges(nodeId: String): List[Edge] =
-    edges.filter(_.source == nodeId)
+    outgoingIndex.getOrElse(nodeId, Nil)
 
   /**
    * Gets incoming edges to a node.
@@ -170,16 +183,16 @@ case class Graph(
    * @return All edges pointing to the specified node
    */
   def getIncomingEdges(nodeId: String): List[Edge] =
-    edges.filter(_.target == nodeId)
+    incomingIndex.getOrElse(nodeId, Nil)
 
   /**
-   * Gets all edges connected to a node (both incoming and outgoing).
+   * Gets all edges connected to a node (both incoming and outgoing), in edge-list order; a self-loop comes once.
    *
    * @param nodeId The ID of the node
    * @return All edges where the node is either source or target
    */
   def getConnectedEdges(nodeId: String): List[Edge] =
-    edges.filter(e => e.source == nodeId || e.target == nodeId)
+    connectedIndex.getOrElse(nodeId, Nil)
 
   /**
    * Gets neighbor nodes (both incoming and outgoing).
@@ -214,8 +227,8 @@ case class Graph(
    */
   def hasEdge(source: String, target: String, relationship: Option[String] = None): Boolean =
     relationship match {
-      case Some(rel) => edges.exists(e => e.source == source && e.target == target && e.relationship == rel)
-      case None      => edges.exists(e => e.source == source && e.target == target)
+      case Some(rel) => getOutgoingEdges(source).exists(e => e.target == target && e.relationship == rel)
+      case None      => getOutgoingEdges(source).exists(_.target == target)
     }
 
   /**

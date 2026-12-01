@@ -88,6 +88,16 @@ final case class GraphSchema(
   relationshipTypesTruncated: Boolean
 )
 
+/**
+ * One page of a paged read ([[GraphStore.queryPage]], [[GraphStore.loadPage]]): at most `limit` nodes, in node id order,
+ * with their outgoing edges whose target is also in the result (#2976). An edge's target may be on another page, so a
+ * page on its own may not pass `Graph.validate`; merging every page (`Graph.merge`) gives the whole result.
+ *
+ * @param graph The page's nodes and their outgoing edges
+ * @param next The cursor for the next page, the id of this page's last node; `None` on the last page
+ */
+final case class GraphPage(graph: Graph, next: Option[String])
+
 object GraphSchema {
 
   /** The schema of an empty graph. */
@@ -114,6 +124,8 @@ object GraphSchema {
  * - A [[GraphFilter]] with a `propertyKey` but no `propertyValue`, or the reverse, is a `Left`.
  * - A missing node is `Right(None)` from [[getNode]], `Right(Seq.empty)` from [[getNeighbors]] and [[traverse]], and
  *   a `Left` from [[upsertEdge]]; deleting a missing node or edge is `Right(())`.
+ * - [[upsertAll]] writes a whole graph, combining repeated edges first; [[queryPage]] and [[loadPage]] page a read
+ *   by node id, and their pages together equal the unpaged read (#2976).
  * - Implementations are thread-safe or document that they are not.
  *
  * This trait is designed to be engine-agnostic, allowing implementations
@@ -132,6 +144,36 @@ object GraphSchema {
  * }}}
  */
 trait GraphStore {
+
+  /**
+   * Writes a whole graph: every node as [[upsertNode]] writes it, then every edge as [[upsertEdge]] writes it (#2976).
+   * Repeated edges with one [[org.llm4s.knowledgegraph.Edge.key]] are combined first, as `Graph.merge` combines them
+   * (the later properties win); the combined edge then replaces the stored one whole. An edge's ends may be nodes of
+   * `graph` or nodes already in the store; an edge to a node in neither, or whose relationship type is empty or
+   * whitespace-only, is a `Left`.
+   *
+   * This default checks every relationship type and every end it can, then writes one element at a time, so a store
+   * failure part way through leaves the writes before it in the store. [[InMemoryGraphStore]], [[JsonGraphStore]] and
+   * `Neo4jGraphStore` override it to write all or nothing: one atomic update, one file write, one transaction.
+   *
+   * @param graph The nodes and edges to write
+   * @return Right(()) when everything was written, Left(error) otherwise
+   */
+  def upsertAll(graph: Graph): Result[Unit] = {
+    val edges = Graph.distinctEdges(graph.edges)
+    def each[A](items: Iterable[A])(f: A => Result[Unit]): Result[Unit] =
+      items.foldLeft[Result[Unit]](Right(()))((acc, a) => acc.flatMap(_ => f(a)))
+    val outside = edges.iterator.flatMap(e => Iterator(e.source, e.target)).filterNot(graph.nodes.contains).toSet
+    for {
+      _ <- each(edges)(e => GraphTraversal.checkRelationshipType(e.relationship))
+      missing <- outside.toVector.sorted.foldLeft[Result[Vector[String]]](Right(Vector.empty)) { (acc, id) =>
+        acc.flatMap(found => getNode(id).map(n => if (n.isEmpty) found :+ id else found))
+      }
+      _ <- GraphTraversal.checkEndpoints(missing)
+      _ <- each(graph.nodes.values.toVector.sortBy(_.id))(upsertNode)
+      _ <- each(edges)(upsertEdge)
+    } yield ()
+  }
 
   /**
    * Inserts or updates a node in the graph.
@@ -183,6 +225,32 @@ trait GraphStore {
   def query(filter: GraphFilter): Result[Graph]
 
   /**
+   * One page of [[query]]'s result (#2976): the matching nodes with an id after `after` (all of them when `None`), in
+   * id order, at most `limit` of them, with their outgoing edges whose target also matches. Pass each page's
+   * [[GraphPage.next]] as the next call's `after` until it is `None`; together the pages hold exactly what [[query]]
+   * returns, provided the store does not change in between.
+   *
+   * This default runs [[query]] and cuts the page from it, which costs nothing more for a store that already holds the
+   * graph in memory. `Neo4jGraphStore` overrides it with bounded reads.
+   *
+   * @param filter The filter criteria, checked as [[query]] checks them
+   * @param limit The most nodes the page holds; at least 1
+   * @param after The cursor from the previous page, or `None` for the first
+   * @return Right(page) on success, Left(error) when `limit` is below 1, the filter is invalid or the store fails
+   */
+  def queryPage(filter: GraphFilter, limit: Int, after: Option[String] = None): Result[GraphPage] =
+    GraphTraversal.checkPageLimit(limit).flatMap(_ => query(filter).map(GraphTraversal.page(_, limit, after)))
+
+  /**
+   * One page of the whole graph, as [[queryPage]] pages a query with no filter: read a large store a page at a time
+   * rather than with [[loadAll]] (#2976).
+   *
+   * @param limit The most nodes the page holds; at least 1
+   * @param after The cursor from the previous page, or `None` for the first
+   */
+  def loadPage(limit: Int, after: Option[String] = None): Result[GraphPage] = queryPage(GraphFilter(), limit, after)
+
+  /**
    * Traverses the graph starting from a node using BFS.
    * Nodes come in order of depth, and by node id within one depth, so every implementation returns the same sequence.
    *
@@ -216,8 +284,8 @@ trait GraphStore {
   /**
    * Loads the entire graph.
    *
-   * For implementations backed by external databases, consider pagination
-   * or size limits to avoid memory issues with large graphs.
+   * A store backed by a database reads everything into memory: page through it with [[loadPage]] instead, and
+   * describe it with [[schema]] and [[stats]].
    *
    * @return Right(graph) on success, Left(error) on failure
    */
