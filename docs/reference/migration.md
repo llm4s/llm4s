@@ -685,6 +685,26 @@ hold both in one edge's properties (a `ujson.Arr`). An extraction that produced 
 edge carrying both sets of properties, the later value winning, except where `EntityLinker` folds edges together, where
 the edge that comes first in the graph keeps its values.
 
+## `GraphStore` gains batch writes and paged reads (#2976)
+
+`llm4s-knowledgegraph` and `llm4s-knowledgegraph-neo4j` are Experimental. `GraphStore` gains `upsertAll(graph)`,
+`queryPage(filter, limit, after)` and `loadPage(limit, after)`, each with a default, so a store of your own still
+compiles; `GraphPage` is new.
+
+| Before (1.0.0) | After |
+|---|---|
+| `KnowledgeGraphGenerator.extract` called `upsertNode` per node and `upsertEdge` per edge | It calls `upsertAll` once. On the in-memory, JSON and Neo4j stores a failure writes nothing; the default checks every relationship type and edge end, then writes element by element as before |
+| A Neo4j extraction opened a session per element and ran three statements per edge | One transaction, with `UNWIND` batches of 1,000 rows |
+| `GraphQueryExecutor` read the whole graph with `loadAll` for a `FindPath` query | It reads the neighbourhood of the start node through `getNeighbors`, stopping at the level that reaches the end |
+| `GraphQAPipeline` read the whole graph with `loadAll` to match the question's entities | It reads the nodes a page at a time with `loadPage` |
+| `InMemoryGraphStore` and `Graph` found a node's edges by scanning every edge | They use adjacency indexes; `InMemoryGraphStore.loadAll().nodes` iterates in id order |
+| `Neo4jGraphStore.traverse` sent every id seen so far with each level, and `query` sent every matched id back | A level sends only its frontier; `query` filters both ends of an edge in Cypher, in the same transaction as the nodes |
+
+A test that mocks `GraphStore` and expects the generator's `upsertNode` and `upsertEdge` calls now sees one
+`upsertAll`: expect that instead, or pass a store that implements only the abstract methods. A store backed by a
+database should override `upsertAll` with one transaction and `queryPage` with bounded reads, since the defaults
+write element by element and cut each page from a full `query`.
+
 ## `EntityLinker` merges transitively and keeps provenance; schema extraction enforces the schema (#2967, #2962, #2971)
 
 `llm4s-knowledgegraph` is Experimental.

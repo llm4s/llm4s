@@ -7,7 +7,7 @@ import org.scalamock.scalatest.MockFactory
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.Completion
 import org.llm4s.error.{ ProcessingError, ValidationError }
-import org.llm4s.knowledgegraph.storage.{ GraphStore, InMemoryGraphStore }
+import org.llm4s.knowledgegraph.storage.{ GraphStore, InMemoryGraphStore, OnlyAbstractMethods }
 import java.time.Instant
 
 class KnowledgeGraphGeneratorTest extends AnyFunSuite with Matchers with MockFactory {
@@ -238,7 +238,8 @@ class KnowledgeGraphGeneratorTest extends AnyFunSuite with Matchers with MockFac
   test("KnowledgeGraphGenerator should propagate node upsert failures") {
     val llmClient  = mock[LLMClient]
     val graphStore = mock[GraphStore]
-    val generator  = new KnowledgeGraphGenerator(llmClient, graphStore)
+    // Only the abstract methods reach the mock: upsertAll is GraphStore's per-element default (#2976)
+    val generator = new KnowledgeGraphGenerator(llmClient, new OnlyAbstractMethods(graphStore))
 
     val jsonResponse =
       """
@@ -277,7 +278,8 @@ class KnowledgeGraphGeneratorTest extends AnyFunSuite with Matchers with MockFac
   test("KnowledgeGraphGenerator should propagate edge upsert failures") {
     val llmClient  = mock[LLMClient]
     val graphStore = mock[GraphStore]
-    val generator  = new KnowledgeGraphGenerator(llmClient, graphStore)
+    // Only the abstract methods reach the mock: upsertAll is GraphStore's per-element default (#2976)
+    val generator = new KnowledgeGraphGenerator(llmClient, new OnlyAbstractMethods(graphStore))
 
     val jsonResponse =
       """
@@ -381,7 +383,8 @@ class KnowledgeGraphGeneratorTest extends AnyFunSuite with Matchers with MockFac
   test("extract refuses a blank source id before calling the model or the store") {
     val llmClient  = mock[LLMClient]
     val graphStore = mock[GraphStore]
-    val generator  = new KnowledgeGraphGenerator(llmClient, graphStore)
+    // Only the abstract methods reach the mock: upsertAll is GraphStore's per-element default (#2976)
+    val generator = new KnowledgeGraphGenerator(llmClient, new OnlyAbstractMethods(graphStore))
 
     generator.extract("text", DocumentSource("  ")) should matchPattern { case Left(_: ValidationError) => }
   }
@@ -389,7 +392,8 @@ class KnowledgeGraphGeneratorTest extends AnyFunSuite with Matchers with MockFac
   test("no edge is written once a node write has failed (#2963)") {
     val llmClient  = mock[LLMClient]
     val graphStore = mock[GraphStore]
-    val generator  = new KnowledgeGraphGenerator(llmClient, graphStore)
+    // Only the abstract methods reach the mock: upsertAll is GraphStore's per-element default (#2976)
+    val generator = new KnowledgeGraphGenerator(llmClient, new OnlyAbstractMethods(graphStore))
 
     (llmClient.complete _)
       .expects(*, *)
@@ -416,5 +420,31 @@ class KnowledgeGraphGeneratorTest extends AnyFunSuite with Matchers with MockFac
       .returning(Right(completionOf("""{"nodes": [{"id": "1", "label": "Person"}], "edges": []}""")))
 
     new FreeFormExtractor(llmClient).extract("text").map(_.nodes.keySet) shouldBe Right(Set("1"))
+  }
+
+  test("the extracted graph is written with one upsertAll (#2976)") {
+    val llmClient  = mock[LLMClient]
+    val graphStore = mock[GraphStore]
+    val generator  = new KnowledgeGraphGenerator(llmClient, graphStore)
+    (llmClient.complete _)
+      .expects(*, *)
+      .returning(
+        Right(
+          completionOf(
+            """{"nodes": [{"id": "1", "label": "Person"}, {"id": "2", "label": "Person"}],
+              | "edges": [{"source": "1", "target": "2", "relationship": "KNOWS"}]}""".stripMargin
+          )
+        )
+      )
+    (graphStore.upsertAll _)
+      .expects(where { (g: org.llm4s.knowledgegraph.Graph) =>
+        g.nodes.keySet == Set("doc__1", "doc__2") && g.edges.map(_.key) == List(("doc__1", "doc__2", "KNOWS"))
+      })
+      .returning(Right(()))
+      .once()
+    (graphStore.upsertNode _).expects(*).never()
+    (graphStore.upsertEdge _).expects(*).never()
+
+    generator.extract("test", DocumentSource("doc")).map(_.nodes.size) shouldBe Right(2)
   }
 }

@@ -98,6 +98,12 @@ An edge is identified by its source, target and relationship type (`edge.key`), 
 
 To record two facts of one kind between the same nodes, such as two employment periods, give them different relationship types or keep both in one edge's properties.
 
+### Write and read a large graph
+
+`store.upsertAll(graph)` writes a whole `Graph`: its nodes, then its edges, with repeated edges combined first as `Graph.merge` combines them. An edge may end at a node of the graph or one already in the store. The in-memory, JSON and Neo4j stores write all or nothing: one atomic update, one file write, or one Neo4j transaction that sends the rows in `UNWIND` batches. A store that keeps the trait's default checks every relationship type and edge end first, then writes one element at a time. `KnowledgeGraphGenerator` writes each extracted graph this way.
+
+`loadAll` and `query` read their whole result into memory. To read a large store in parts, call `store.loadPage(limit, after)` or `store.queryPage(filter, limit, after)`. Each page holds at most `limit` nodes in ID order, with their outgoing edges. Pass the page's `next` cursor to the following call until it is `None`. An edge's target may be on another page, so merge the pages with `Graph.merge` to rebuild the result. Use `stats()` and `schema(maxEntries)` to describe a store without loading it. Graph QA uses them, pages through the nodes to match the question's entities, and reads only the neighbourhood a path query can use.
+
 ## Extract a graph from text
 
 The extraction and question-answering examples take a configured `LLMClient`. Follow the [provider guide](providers) to create one.
@@ -191,6 +197,6 @@ Graph store operations, extraction and question answering return `Result[A]`. Co
 
 - An in-memory edge upsert with a missing endpoint fails. An in-memory traversal from an unknown start ID returns an empty sequence.
 - Malformed model JSON, missing required fields and dangling edges fail graph extraction. A dangling edge produces a `ProcessingError` with operation `graph_integrity_violation`. Loading a JSON file also validates edge endpoints.
-- Free-form extraction propagates store write errors. It writes every node before writing any edge, so a node write failure leaves earlier successful writes in the store and writes no edges.
+- Free-form extraction propagates store write errors. It writes the graph with one `upsertAll`, so on the in-memory, JSON and Neo4j stores a failure writes nothing. A store that keeps the default `upsertAll` writes every node before any edge, so a node write failure leaves earlier successful writes in the store and writes no edges.
 - Multi-document extraction stops on the first document error. Schema validation can return a filtered graph and report violations. Use `extractDocumentsWithValidation` to receive each document's validation result alongside the tracked graph.
 - Graph QA treats malformed entity-identification replies as an empty list of mentions. A malformed query-translation reply, such as invalid JSON, an unknown query type or a missing required `node_id`, fails `ask` with a `ProcessingError` whose operation is `query_parse`. Model call failures during identification, query translation or answer generation also return `Left`. The agent tool maps a pipeline failure to a tool handler error.
