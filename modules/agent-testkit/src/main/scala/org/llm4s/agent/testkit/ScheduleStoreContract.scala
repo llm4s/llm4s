@@ -26,8 +26,9 @@ import scala.concurrent.duration.*
  *
  * The cases are the ones the `ScheduleStore` Scaladoc states: a schedule created, read back, and kept through a
  * reopen; a second create of an id refused `Exists`, before `TooMany`; `TooMany` counted atomically, of creates
- * raced from as many stores over the storage; an update only from the revision it read; tenant scoping, `None` apart
- * from every tenant; listing by id, after an id, by thread; `due` by the store's clock whatever the caller's clock
+ * raced from as many stores over the storage; an update only from the revision it read, a claim moving the revision
+ * on so that an update never rewinds the next fire time; tenant scoping, `None` apart from every tenant; listing by
+ * id in byte order, after an id, by thread; `due` by the store's clock whatever the caller's clock
  * says; a claim won by exactly one of the claims raced at once from as many stores, and none for a paused, edited,
  * deleted or already claimed schedule; the first settle winning, raced too; unsettled firings listed once
  * `redriveAfter` has passed; fresh threads listed for deletion at their deadline; and reclaim never removing an
@@ -242,6 +243,24 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     c.store.update(c.schedule(), next).refused shouldBe a[ScheduleError.NotFound]
   }
 
+  it should "refuse an update from a read a claim has since moved past, never rewinding the next fire time" in {
+    val c    = Case()
+    val read = c.created(in = Duration.Zero)
+    val at   = read.nextFireAt.value
+    c.claim(read).value
+    // a caller that changes only the input, keeping the next fire time it read, must not put the schedule back on a
+    // fire time already claimed: no claim of it could succeed while its firing is held, and once the firing is
+    // reclaimed it would run a second time
+    val refused = c.store.update(read.withInput(QueuedInput.query("changed")), at).refused
+    refused shouldBe ScheduleError.Conflict(read.id, c.read(read).revision)
+    c.read(read).nextFireAt shouldBe Some(at.plusSeconds(60))
+    c.read(read).input shouldBe read.input
+    // read again, the update goes through
+    val changed = c.store.update(c.read(read).withInput(QueuedInput.query("changed")), at.plusSeconds(60)).value
+    changed.input shouldBe QueuedInput.query("changed")
+    c.claim(changed).value.fireAt shouldBe at.plusSeconds(60)
+  }
+
   it should "delete a schedule, keeping its firings, and refuse a delete of one that is not there" in {
     val c      = Case()
     val s      = c.created(in = Duration.Zero)
@@ -262,6 +281,7 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     val s     = c.created(in = Duration.Zero)
     val other = Some(TenantId(s"t-${unique()}"))
     c.claim(s).value
+    val ours = c.read(s)
     for tenant <- Vector(other, None) do
       c.store.schedule(tenant, s.id).refused shouldBe ScheduleError.NotFound(s.id)
       c.store.update(c.read(s).withTenantId(tenant), c.now).refused shouldBe ScheduleError.NotFound(s.id)
@@ -271,21 +291,29 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     // the same id in another tenant is another schedule
     val theirs = c.created(c.schedule(id = s.id, tenant = other, input = QueuedInput.query("theirs")))
     c.store.schedule(other, s.id).value shouldBe theirs
-    c.read(s).input shouldBe QueuedInput.query("good morning")
-    c.read(s).revision shouldBe 1L
+    c.read(s) shouldBe ours
   }
 
   it should "list a tenant's schedules by id, after an id, and by the thread they are bound to" in {
     val c      = Case()
     val prefix = s"s-${unique()}"
     val thread = c.newThread()
-    val a      = c.created(c.schedule(id = ScheduleId.of(s"$prefix-a").value))
-    val b      = c.created(c.schedule(id = ScheduleId.of(s"$prefix-b").value, target = ScheduleTarget.Thread(thread)))
-    val d      = c.created(c.schedule(id = ScheduleId.of(s"$prefix-c").value))
-    c.store.schedules(c.tenant, None, None, wide).value shouldBe Vector(a, b, d)
-    c.store.schedules(c.tenant, None, None, 2).value shouldBe Vector(a, b)
-    c.store.schedules(c.tenant, None, Some(b.id), wide).value shouldBe Vector(d)
-    c.store.schedules(c.tenant, Some(thread), None, wide).value shouldBe Vector(b)
+    def make(suffix: String, target: ScheduleTarget = ScheduleTarget.FreshThread(None)): Schedule =
+      c.created(c.schedule(id = ScheduleId.of(s"$prefix$suffix").value, target = target))
+    // created out of order; ids differing in case and punctuation, ordered by their bytes (ASCII: - . 0 B _ a),
+    // which is neither case-insensitive nor punctuation-blind as a locale's collation would be
+    val lower   = make("a")
+    val upper   = make("B", ScheduleTarget.Thread(thread))
+    val under   = make("_c")
+    val dot     = make(".d")
+    val digit   = make("0e")
+    val hyphen  = make("-f")
+    val inOrder = Vector(hyphen, dot, digit, upper, under, lower)
+    c.store.schedules(c.tenant, None, None, wide).value shouldBe inOrder
+    c.store.schedules(c.tenant, None, None, 2).value shouldBe Vector(hyphen, dot)
+    c.store.schedules(c.tenant, None, Some(dot.id), wide).value shouldBe Vector(digit, upper, under, lower)
+    c.store.schedules(c.tenant, None, Some(upper.id), 2).value shouldBe Vector(under, lower)
+    c.store.schedules(c.tenant, Some(thread), None, wide).value shouldBe Vector(upper)
     c.store.schedules(c.tenant, Some(c.newThread()), None, wide).value shouldBe empty
   }
 
@@ -318,13 +346,18 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     val due = c.mine(c.store.due(30.seconds, wide).value.schedules)(_.tenantId)
     due.map(_.id) shouldBe Vector(sooner.id, later.id)
     due.head shouldBe c.read(sooner)
-    c.store.due(30.seconds, 1).value.schedules.size should be <= 1
-    c.store.due(30.seconds, 1).value.unsettled.size should be <= 1
+    // two due schedules and, once both are claimed and left, two unsettled firings: limit bounds each list
+    c.store.due(30.seconds, 1).value.schedules.size shouldBe 1
+    c.claim(c.read(sooner)).value
+    c.claim(c.read(later)).value
+    c.advance(31.seconds)
+    c.mine(c.store.due(30.seconds, wide).value.unsettled)(_.tenantId).size shouldBe 2
+    c.store.due(30.seconds, 1).value.unsettled.size shouldBe 1
   }
 
   // ---- claim ----
 
-  it should "claim a fire time, recording the firing and moving the schedule on without changing its revision" in {
+  it should "claim a fire time, recording the firing and moving the schedule to its next fire time and revision" in {
     val c      = Case()
     val s      = c.created(in = Duration.Zero)
     val thread = c.newThread()
@@ -341,7 +374,8 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     if exactExpiry then firing.claimedAt shouldBe start
     val moved = c.read(s)
     moved.nextFireAt shouldBe Some(at.plusSeconds(60))
-    moved.revision shouldBe s.revision
+    moved.revision shouldBe s.revision + 1
+    moved.updatedAt shouldBe s.updatedAt
     c.firingsOf(s) shouldBe Vector(firing)
     // the schedule as it was read is no longer at that fire time
     c.store.claim(s, at, at.plusSeconds(60), c.newThread(), 0).value shouldBe None
@@ -453,7 +487,10 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     stale() shouldBe empty
     c.advance(redrive - 1.second)
     stale() shouldBe empty
-    c.advance(2.seconds)
+    // "more than redriveAfter ago": exactly redriveAfter is not yet stale
+    c.advance(1.second)
+    if exactExpiry then stale() shouldBe empty
+    c.advance(1.second)
     stale() shouldBe Vector(left)
     c.store.settle(left, FiringOutcome.Submitted(EntryId.of(7L).value)).value
     stale() shouldBe empty
@@ -490,12 +527,14 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     val left     = c.claim(open).value
     c.store.settle(done, FiringOutcome.SkippedBusy).value
     val kept = c.store.settle(keep, FiringOutcome.Submitted(EntryId.of(9L).value)).value
-    c.advance(lifetime - 1.minute)
+    c.advance(lifetime - 1.second)
     c.store.reclaim(lifetime, wide).value
     c.firingsOf(bound) should have size 1
-    c.advance(2.minutes)
+    // settled `lifetime` or more ago: exactly `lifetime` is old enough
+    c.advance(1.second)
     c.store.reclaim(lifetime, 0).value shouldBe 0
     c.firingsOf(bound) should have size 1
+    if !exactExpiry then c.advance(1.minute)
     c.store.reclaim(lifetime, wide).value should be >= 1
     c.firingsOf(bound) shouldBe empty
     c.firingsOf(fresh) shouldBe Vector(kept)

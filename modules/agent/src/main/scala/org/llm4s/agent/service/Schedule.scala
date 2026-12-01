@@ -34,7 +34,10 @@ object ScheduleId:
 
   extension (id: ScheduleId) def value: String = id
 
-  /** By the id's text: the order [[ScheduleStore.schedules]] pages in. */
+  /**
+   * By the id's characters, compared as ASCII bytes (`-` `.` digits, upper case, `_`, lower case; `COLLATE "C"` in SQL),
+   * never by a locale's collation: the order [[ScheduleStore.schedules]] pages in.
+   */
   given Ordering[ScheduleId] = Ordering.String
 
 /**
@@ -70,8 +73,8 @@ enum MissedFirings:
  *
  * Build one with [[Schedule.apply]] and the `with*` setters; a [[ScheduleStore]] fills in the rest:
  *
- *  - `revision`: 0 until the schedule is stored, then the number the store gave its latest version. An update is a
- *    compare-and-set on it ([[ScheduleStore.update]]).
+ *  - `revision`: 0 until the schedule is stored, then the number the store gave its latest version: each update and
+ *    each claim of a fire time moves it on. An update is a compare-and-set on it ([[ScheduleStore.update]]).
  *  - `createdAt`, `updatedAt`: when the store created and last updated it, by the store's clock.
  *  - `nextFireAt`: the next fire time no instance has claimed yet.
  *
@@ -114,8 +117,11 @@ final case class Schedule private (
   ): Schedule =
     copy(revision = revision, createdAt = Some(createdAt), updatedAt = Some(updatedAt), nextFireAt = Some(nextFireAt))
 
-  /** This stored schedule with its next fire time moved, as a claim moves it. */
-  private[llm4s] def claimedUpTo(next: Instant): Schedule = copy(nextFireAt = Some(next))
+  /**
+   * This stored schedule as a claim leaves it: its next fire time moved and its revision the next, so an update from a
+   * read made before the claim is a conflict and never puts the schedule back on a fire time already claimed.
+   */
+  private[llm4s] def claimedUpTo(next: Instant): Schedule = copy(nextFireAt = Some(next), revision = revision + 1)
 
 @Experimental
 object Schedule:

@@ -39,8 +39,9 @@ final case class DueSchedules(now: Instant, schedules: Vector[Schedule], unsettl
  *    [[reclaim]] are the operator's, store-wide;
  *  - '''claim''' a fire time in one step ([[claim]]): only while the schedule is not paused and still at the revision
  *    and next fire time the caller read, insert the firing, keyed `(tenantId, scheduleId, fireAt)`, and move the
- *    schedule's next fire time; so of any number of concurrent claims of one fire time, from any number of
- *    processes, exactly one succeeds;
+ *    schedule's next fire time and its revision on; so of any number of concurrent claims of one fire time, from any
+ *    number of processes, exactly one succeeds, and an update from a read made before the claim is refused
+ *    ([[ScheduleError.Conflict]]) rather than putting the schedule back on a fire time already claimed;
  *  - '''settle''' a firing once: the first settle's outcome is kept and later ones change nothing;
  *  - '''keep firings''' until [[reclaim]] removes them, after their schedule is deleted too: never one that is
  *    unsettled, nor one whose thread is still to be deleted.
@@ -78,7 +79,8 @@ trait ScheduleStore:
   def schedule(tenantId: Option[TenantId], id: ScheduleId): Result[Schedule]
 
   /**
-   * Up to `limit` of the tenant's schedules, by id, after `after` when it is set; only those bound to `thread`
+   * Up to `limit` of the tenant's schedules, by id in the byte order of its ASCII characters (`COLLATE "C"` in SQL,
+   * never a locale's collation; [[ScheduleId]]'s `Ordering`), after `after` when it is set; only those bound to `thread`
    * (`ScheduleTarget.Thread`) when it is set.
    */
   def schedules(
@@ -105,7 +107,8 @@ trait ScheduleStore:
    * and moves the schedule's next fire time to `nextFireAt`, in one step: only while the stored schedule is not
    * paused and is still at `schedule.revision` and `schedule.nextFireAt`, and no firing of `fireAt` exists. Answers
    * the firing, claimed now by the store's clock, or `None` when another claim came first or the schedule was
-   * paused, edited or deleted since it was read. A claim does not change the schedule's revision.
+   * paused, edited or deleted since it was read. A claim moves the schedule to its next revision, its `updatedAt`
+   * unchanged, so an update from a read made before it is a [[ScheduleError.Conflict]].
    */
   def claim(
     schedule: Schedule,
