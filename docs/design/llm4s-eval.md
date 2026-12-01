@@ -2,7 +2,7 @@
 
 **Status:** Proposed, for review on [#3431](https://github.com/llm4s/llm4s/issues/3431)
 **Date:** 2026-12-01
-**Pull request:** to be linked
+**Pull request:** [#3445](https://github.com/llm4s/llm4s/pull/3445)
 **Line references:** `file:line` citations are to main at `61c406743`, when this was written.
 **Related:** [#410](https://github.com/llm4s/llm4s/issues/410), [#428](https://github.com/llm4s/llm4s/issues/428),
 [#459](https://github.com/llm4s/llm4s/issues/459), [RAG evaluation guide](../guide/rag-evaluation.md),
@@ -113,11 +113,17 @@ object DatasetFile:
   def readJsonl[I: Reader, R: Reader](path: Path, name: String): Result[Dataset[I, R]]
   def writeJsonl[I: Writer, R: Writer](dataset: Dataset[I, R], path: Path): Result[Unit]
 
-/** sha-256 of the examples' canonical JSONL, sorted by id. */
+/** sha-256 of the examples' canonical JSONL (below), one line per example, sorted by id. */
 final case class DatasetVersion(value: String)
 object DatasetVersion:
   def of[I: Writer, R: Writer](dataset: Dataset[I, R]): DatasetVersion
 ```
+
+**Canonical form.** `DatasetVersion` and every hash in this design read JSON in one canonical encoding, the one the
+record writer also uses: object keys sorted, a `Set` (such as `tags`) written as a sorted array, a `Map` (such as
+`metadata`) as an object with sorted keys, no whitespace, strings as UTF-8 with JSON's minimal escaping, and numbers
+with integral values written without a fraction and others in the shortest decimal form that reads back to the same
+`Double`. upickle's default output orders neither sets nor maps, so the hash never reads it directly.
 
 `Reader` and `Writer` are upickle's, as `AgentResult.decodeOutput[O: ReadWriter]` already exposes. `readJsonl` decodes
 `input` and `referenceOutput` to typed values, so a file of strings is a `Dataset[String, String]`.
@@ -127,32 +133,45 @@ epic lists, is deferred until asked for, because it needs a parser dependency.
 
 ### Metering
 
-Each case has one meter, which the targets and scorers llm4s ships record into:
+Two kinds of meter: a run-wide one, which the limits read, and one per case, for attribution.
 
 ```scala
-final class Meter:
+final class Meter:   // thread-safe: agent, judge and pipeline calls record from other threads
   def record(completion: Completion): Unit
-  def record(usage: UsageSummary): Unit   // for a target that reports a summary, not completions
+  def record(usage: UsageSummary): Unit       // for a target that reports a summary, not completions
+  def recordEmbedding(response: EmbeddingResponse): Unit
   def calls: Long
+  def embeddingCalls: Long
   def usage: UsageSummary
   def unpricedCalls: Long
 
 final case class CaseContext(exampleId: ExampleId, repeat: Int, seed: Long, meter: Meter, tracing: Tracing)
+
+object Eval:
+  /** A client that records every call it makes into `into`, failed calls included. */
+  def meter(client: LLMClient, into: Meter): LLMClient
+  def meter(provider: EmbeddingProvider, into: Meter): EmbeddingProvider
 ```
 
-`Target.prompt` and `JudgeScorer` record each `Completion`; one with no `estimatedCost` counts as unpriced.
-`AgentTarget` records `AgentResult.runUsage`. For a summary the rule applies per model, over `UsageSummary.byModel`
-(`UsageSummary.scala:181`): a model whose `ModelUsage` has requests and a cost of 0 counts its requests as unpriced,
-because 0 cannot tell free from unknown, while priced models add their cost; so a run that mixed a priced and an
-unpriced model counts the unpriced calls. A custom target or scorer that calls a model records its own. **Not metered:**
-the judge and embedding calls a RAGAS metric makes inside `RAGASMetric.evaluate`, which reports no usage, and the calls
-of an agent run that returns a `Left` (a `GraphError`, or the `CancelledError` a case timeout causes), which returns no
-`AgentResult` to read. `EmbeddingSimilarity` and `RagTarget` are not metered either: an `EmbeddingResponse` and a
-`RAGAnswerResult` carry at most token counts (an embedding reply may also name its model as an untyped `metadata`
-string) and no cost, so they cannot become a `UsageSummary`. Metering agents through a wrapper around their client would
-catch a failed run's calls, but the agent is built with its client before the target sees it, so this design does not.
-With `RagasScorer`, `EmbeddingSimilarity`, `RagTarget`, or a failed agent run, a run's cost, call count and limits cover
-less than was spent, and the case's record says which. This is what the run's cost and call limits read.
+**The run meter.** The caller creates one `Meter`, wraps every client the evaluation uses with `Eval.meter`, and passes
+the meter in `EvalOptions.meter`: the agent's builder gets the metered client, and so do a RAG pipeline, the RAGAS
+metrics (they take an `LLMClient`) and `JudgeScorer`. `EmbeddingClient` is a final class, so embeddings are metered one
+level down: `Eval.meter(provider, meter)` wraps the `EmbeddingProvider` an `EmbeddingClient` is built from, which covers
+`AnswerRelevancy` and `EmbeddingSimilarity`. With a run meter set, `maxCalls` and `maxCost` read it, so they count RAGAS
+judge and embedding calls, RAG pipeline calls, and the calls of an agent run that ended in a `Left`. Without one, the
+limits read the sum of the case meters and miss those calls. A metered client is recognised, so a call that
+`Target.prompt` or `JudgeScorer` also records for its case is counted once in the run meter.
+
+**Case meters** are best effort. `Target.prompt` and `JudgeScorer` record each `Completion`; `AgentTarget` records
+`AgentResult.runUsage`, so a failed agent run has nothing in its case meter (its calls are in the run meter). A call
+through a metered client made while several cases run is not attributed to a case.
+
+**Unpriced calls.** A `Completion` with no `estimatedCost` is unpriced. For a summary the rule applies per model, over
+`UsageSummary.byModel` (`UsageSummary.scala:181`): a model whose `ModelUsage` has requests and a cost of 0 counts its
+requests as unpriced, because 0 cannot tell free from unknown. An `EmbeddingResponse` carries at most token counts (and
+perhaps a model name in its untyped `metadata`) and no cost, so embedding calls count in `embeddingCalls` and
+`maxCalls`, never in cost, and not as unpriced. **Still not metered:** calls through a client the caller did not wrap,
+and the cost of embeddings.
 
 ### Targets
 
@@ -177,30 +196,48 @@ object Target:
 `Target.prompt` makes one `complete` call per case. `model` is the model the client was built for (an `LLMClient`
 does not expose it); `TargetOutput.models` holds what each `Completion.model` said answered, so a moved alias shows.
 
-**Cache key and prompt hash.** For `prompt`, `promptHash(input)` is a sha-256 of the case's rendered `Conversation`, and
-the cache key adds the options, `model`, name and version: a changed template changes both for exactly the cases it
-renders differently. The prompt hash is stored per case in `CaseResult`, the prompt hash epic item 2 asks for, and
-`Regression` lists the shared cases whose prompt changed (`Verdict.promptChanged`), so adding a case changes nothing for
-the others. For `fn`, `AgentTarget` and `RagTarget` the prompt is not visible to llm4s, so `promptHash` is `None` and
-the cache key is a hash of name, version and the input's JSON: such a target is only as fresh as its `version`.
+**Cache key and prompt hash.** For `prompt`, `promptHash(input)` is a sha-256 of the case's rendered `Conversation` in a
+minimal form, not `Message`'s wire JSON, so an additive change to that format in an llm4s upgrade does not change it:
+for each message in order, its role and its content parts (a text part's text; a media part's media type and the sha-256
+of its bytes or its URL), an assistant message's tool calls as name and canonical arguments, and a tool message's call
+id and content. The cache key adds the options (tools included), `model`, name and version: a changed template changes
+both for exactly the cases it renders differently. The prompt hash is stored per case in `CaseResult`, the prompt hash
+epic item 2 asks for, and `Regression` lists the shared cases whose prompt changed (`Verdict.promptChanged`), so adding
+a case changes nothing for the others.
 
-`org.llm4s.eval.agent.AgentTarget` runs `Agent.run` on a fresh `ThreadId` per case, so `AgentResult.messages` is
-this case's run:
+**Targets whose prompt llm4s cannot see** (`fn`, `AgentTarget`, `RagTarget`) are **not cached by default**: their key
+can only be name, version and the input's JSON, and a changed system prompt, tool or model without a new `version` would
+replay old outputs. `Agent` exposes its id, delegation plan and tool loop but not its model or system prompt, so there
+is nothing reliable to fold into an agent fingerprint. A caller who keeps `version` honest opts in with
+`EvalOptions.cacheOpaqueTargets`. Every output read from the cache is flagged in `CaseResult.cached`, and the header
+counts the hits, so a baseline refreshed from cached outputs shows in review.
+
+`org.llm4s.eval.agent.AgentTarget` runs `Agent.run` on a fresh `ThreadId` per case, so `AgentResult.messages` is this
+case's run. A fresh thread does not isolate memory: a long-term store or semantic memory middleware recalls across
+threads by tenant, so concurrent cases on one agent can leak into each other, and a re-run recalls the previous run.
+Evaluate an agent with no memory, or with a fresh store or tenant per case; the guide shows how. The outcome:
 
 ```scala
 final case class AgentOutcome private (
   answer: Option[String],      // AgentResult.answer
-  status: String,              // AgentStatus case name
+  status: OutcomeStatus,
   toolCalls: Vector[ToolCall], // from the run's AssistantMessages, in order
-  steps: Int,
-  usage: UsageSummary          // AgentResult.runUsage
+  steps: Int,                  // AssistantMessages the run added: the top-level agent's model turns
+  usage: UsageSummary          // AgentResult.runUsage; its requestCount is every model call, subagents included
 )
+enum OutcomeStatus:            // AgentStatus without its payloads; Blocked keeps the guardrail's name
+  case Completed, Truncated, StepLimitReached, TokenLimitReached, Suspended
+  case Blocked(guardrail: String)
 object AgentOutcome:
   given ReadWriter[AgentOutcome] = macroRW
 
 object AgentTarget:   // not compiled in the sketch: needs llm4s-agent
   def apply(name: String, version: String, agent: Agent, config: RunConfig = RunConfig()): Target[String, AgentOutcome]
 ```
+
+`OutcomeStatus` mirrors `AgentStatus` rather than storing it: `AgentStatus` has no codec, `Suspended` carries a
+`Suspension`, and a `Blocked` reason is never stored (#2853). `steps` counts model turns, not graph steps (the graph
+runtime's steps are not on `AgentResult`); `maxSteps` reads it, and `maxTokens` and a call count read `usage`.
 
 `RagTarget`, in `llm4s-rag`, returns `RagOutput(answer: String, contexts: Seq[String])`, with a `ReadWriter` too.
 
@@ -288,6 +325,8 @@ final case class EvalOptions private (
   maxCost: Option[BigDecimal],  // USD
   seed: Long,                   // 0
   outputCache: Option[Path],
+  cacheOpaqueTargets: Boolean,  // false: fn, agent and RAG targets are not cached
+  meter: Option[Meter],         // the run meter the limits read; None: the sum of the case meters
   labels: Map[String, String]   // e.g. a git sha: written to the record, read from nowhere
 )
 
@@ -306,10 +345,10 @@ own `cacheKey` hashes inputs). `ReadWriter[O]` stores outputs in the record and 
   `RateLimitConfig`), so a call is never retried twice over. This **departs from the epic's "per-case retries"**: a case
   that fails is recorded with its error and counts in no mean. A bounded retry for non-transport failures can be added
   if runs show flaky judges.
-- **Limits**, read from the meters: when `maxCalls` or `maxCost` is reached, no new case starts, cases in flight finish,
-  and the run ends `Partial(reason)`. An unpriced call adds no cost (`UsageSummary.totalCost` would stay 0), so with
-  `maxCost` set, the first unpriced call ends the run `Partial("cost unknown")`; for a model with no price, use
-  `maxCalls`.
+- **Limits**, read from the run meter: when `maxCalls` or `maxCost` is reached, no new case starts, cases in flight
+  finish, and the run ends `Partial(reason)`. So a run can overshoot a limit by up to `concurrency` cases' calls. An
+  unpriced call adds no cost (`UsageSummary.totalCost` would stay 0), so with `maxCost` set, the first unpriced call
+  ends the run `Partial("cost unknown")`; for a model with no price, use `maxCalls`.
 - **Output cache**: with `outputCache` set, outputs are stored under (cache key, repeat), and judge scores under (scorer
   fingerprint, example id, hash of the example's input and reference, output hash), plus, for `pairwise`, the baseline
   output's hash and the display order drawn from the case seed. An edited case or reference misses the cache. A scorer
@@ -322,10 +361,10 @@ final case class EvalRun private (header: RunHeader, metrics: Vector[MetricSumma
                                   cost: RunCost)
 final case class RunHeader private (llm4sVersion: String, dataset: DatasetRef, target: TargetFingerprint,
     models: Vector[ModelName], scorers: Vector[ScorerFingerprint], seed: Long,
-    repeats: Int, outcome: RunOutcome, labels: Map[String, String])
+    repeats: Int, outcome: RunOutcome, cacheHits: Int, labels: Map[String, String])
 final case class DatasetRef(name: String, version: DatasetVersion, cases: Int)
 final case class CaseResult private (exampleId: ExampleId, promptHash: Option[String], outputs: Vector[ujson.Value],
-    scores: Map[String, Vector[Score]], error: Option[String])          // one output and score per repeat
+    cached: Vector[Boolean], scores: Map[String, Vector[Score]], error: Option[String])  // one entry per repeat
 final case class MetricSummary private (name: String, n: Int, errors: Int, missing: Int, mean: Double,
     meanInterval: Option[Interval], passRate: Option[Double], passRateInterval: Option[Interval])
 final case class RunCost private (startedAt: Instant, finishedAt: Instant, usage: UsageSummary, calls: Long,
@@ -356,7 +395,8 @@ microseconds next to one model call.
 
 ### Baselines and CI
 
-A baseline is a run record committed to the repository. Nothing new is stored.
+A baseline is a run record committed to the repository. Nothing new is stored. It holds the model's outputs, and with
+them any personal data in the dataset or its answers, so it needs the same care as the dataset.
 
 ```scala
 enum Threshold:
@@ -364,20 +404,30 @@ enum Threshold:
   case MaxDrop(metric: String, drop: Double)        // baseline mean - current mean
   case MinPassRate(metric: String, min: Double)
   case NoNewFailures(metric: String)                // a case that passed in the baseline fails now
+  case MaxErrors(metric: String, extra: Int)        // errors + missing may exceed the baseline's by `extra`
 
 object Regression:
   def check(current: EvalRun, baseline: EvalRun, thresholds: Seq[Threshold]): Verdict
 
-final case class Verdict private (passed: Boolean, failures: Vector[ThresholdFailure],
+final case class Verdict private (passed: Boolean, partial: Option[String], failures: Vector[ThresholdFailure],
     incomparable: Vector[Incomparable], added: Set[ExampleId], removed: Set[ExampleId],
-    promptChanged: Set[ExampleId])   // shared cases whose CaseResult.promptHash differs
+    promptChanged: Set[ExampleId],   // shared cases whose CaseResult.promptHash differs
+    modelsChanged: Option[ModelChange])
+final case class ModelChange(baseline: Vector[ModelName], current: Vector[ModelName])
 ```
 
-`NoNewFailures` and `MinPassRate` need a pass/fail metric; on a graded one (`passed = None`) `Regression.check`
-reports the threshold as a failure that says so, as it does for a threshold naming a metric the run lacks.
-Comparison is per case id over the cases both runs have; added and removed cases are listed, never mixed into a
-mean. A metric whose scorer fingerprint changed (another judge model or rubric) is **incomparable** and fails the
-check until the baseline is refreshed. A different target model is the change being measured, so it is reported.
+**What cannot be gamed.** A scorer error or a missing case is left out of a mean, so a judge that errors on exactly the
+bad answers, or a run stopped early, could raise it. Two rules close that. A `Partial` current run fails the verdict
+(`Verdict.partial` says why), whatever the thresholds say. And for every metric, the check fails when the current run's
+`errors + missing` over the shared cases exceeds the baseline's; `MaxErrors(metric, extra)` allows `extra` more for that
+metric.
+
+`NoNewFailures` and `MinPassRate` need a pass/fail metric; on a graded one (`passed = None`) `Regression.check` reports
+the threshold as a failure that says so, as it does for a threshold naming a metric the run lacks. Comparison is per
+case id over the cases both runs have; added and removed cases are listed, never mixed into a mean. A metric whose
+scorer fingerprint changed (another judge model or rubric) is **incomparable** and fails the check until the baseline is
+refreshed. A different target model is the change being measured: it does not fail the check, and
+`Verdict.modelsChanged` shows it.
 
 Reporters: `ConsoleReport` (per-metric table, then the cases that moved, worst first), the record as JSON, and
 `JUnitReport` (one test case per threshold and per newly failing case). With ScalaTest:
@@ -445,10 +495,12 @@ API settles. The record and JUnit XML are plain files a Java or Kotlin build can
 a migration note. `org.llm4s.eval.dataset` keeps its Beta tier. The run record is versioned on its own (above).
 
 **This conflicts with the RFC process.** `docs/rfcs/README.md:27-31` requires an RFC for a module's tier (making a
-module Experimental) and for a persisted schema; this design does both. The epic asks for the design in `docs/design/`.
-The tier alone requires the RFC. Proposed: keep the design here, and add with slice (a) a one-page RFC that states the
-two decisions (the tier, run-record format 1) and links this document. The README allows a short RFC linking a design
-for a change to a Frozen API; this applies that allowance by analogy.
+module Experimental), a new SPI (something users or other modules implement: `Scorer` and `Target`, which `llm4s-rag`
+implements in slice (f)) and a persisted schema (the run record). This design has all three. The epic asks for the
+design in `docs/design/`. Each trigger alone requires the RFC. Proposed: keep the design here, and add with slice (a) a
+one-page RFC that states the three decisions (the tier, the `Scorer` and `Target` SPI, run-record format 1) and links
+this document. The README allows a short RFC linking a design for a change to a Frozen API; this applies that allowance
+by analogy.
 
 ## Alternatives
 
@@ -482,8 +534,9 @@ One PR per slice, each with tests and its guide section, so the epic's docs item
 
 - **(a) Module and datasets.** The module checklist, the `git mv`, `rag` depends on `eval`, `DatasetFile`,
   `DatasetVersion`, the v1-scope rows, the short RFC.
-- **(b) Runner and record.** `Target.fn`, `Target.prompt`, `Scorer`, `Score`, `Scorers.exactMatch` only, `Meter`,
-  `Eval.run` with limits, `EvalRun` and its golden spec, `ConsoleReport`, an offline sample on `ScriptedLLMClient`.
+- **(b) Runner and record.** `Target.fn`, `Target.prompt`, `Scorer`, `Score`, `Scorers.exactMatch` only, `Meter` and
+  `Eval.meter`, `Eval.run` with limits, `EvalRun` and its golden spec, `ConsoleReport`, an offline sample on
+  `ScriptedLLMClient`.
 - **(c) Scorers and cache.** The other `Scorers`, `JudgeScorer`, `EmbeddingSimilarity`, the output and judge caches.
 - **(d) Baselines and CI.** `Regression`, `Threshold`, intervals, `JUnitReport`, `EvalSuite`.
 - **(e) Agents.** `AgentTarget`, `Trajectory`, a cookbook recipe.
@@ -498,12 +551,13 @@ those slices land before that release or bump the version.
 Epic slices: (a) datasets, scorers and a prompt runner are (a) to (c) here; (b) baselines, reporters and ScalaTest
 are (d); (c) agents are (e); (d) RAG is (f); (e) docs and samples ship with each.
 
-## Open questions
+## Decisions from review
 
-1. **Thresholds or significance?** `MaxDrop` fires on any drop past the threshold, which on a small set can be
-   noise. The alternative fails only when a paired bootstrap interval of the drop excludes zero. This design starts
-   with thresholds and reports intervals beside them.
-2. **One judge engine.** `JudgeScorer`, `rag.evaluation.Judge` and `LLMGuardrail` each ask a model for a score.
-   `llm4s-rag` can move onto `JudgeScorer` once it depends on eval; `llm4s-agent` cannot, so a shared engine would
-   sit in core. Wanted, or are three thin callers of `JsonReply` acceptable?
-3. **Run record location.** `target/eval/` is lost on `clean`; baselines live in `src/test/resources`. Right split?
+Settled on #3445 by the maintainer; these were the open questions.
+
+1. **Thresholds gate the check.** A paired-bootstrap significance option on `MaxDrop` (fail only when the interval of
+   the drop excludes zero) can come later, with no change to the record format.
+2. **No shared judge engine in core** for now. `JudgeScorer`, `rag.evaluation.Judge` and `LLMGuardrail` stay three thin
+   callers of `JsonReply`; a shared engine would have to sit in core, which is frozen. Moving `rag.evaluation.Judge`
+   onto `JudgeScorer` after slice (f) is a follow-up.
+3. **Run records go under `target/eval/`, baselines in `src/test/resources`.**
