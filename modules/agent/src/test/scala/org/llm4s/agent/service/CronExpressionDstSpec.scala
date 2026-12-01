@@ -99,6 +99,20 @@ class CronExpressionDstSpec extends AnyFlatSpec with Matchers with EitherValues 
     )
   }
 
+  it should "fire skipped times and a real time at the transition instant as one" in {
+    // 02:00 and 02:30 are skipped (the transition, 07:00Z), and 03:00 EDT is that same instant
+    fires("0,30 2,3 * * *", "2026-03-08T06:00:00Z", 3, NewYork) shouldBe Vector(
+      at("2026-03-08T07:00:00Z"),
+      at("2026-03-08T07:30:00Z"), // 03:30 EDT
+      at("2026-03-09T06:00:00Z")  // 02:00 EDT the next day
+    )
+  }
+
+  it should "fire once a day all year, the day clocks go forward included" in {
+    // the design's example: `30 2 * * *` runs once on every day of the year
+    countIn("30 2 * * *", NewYork, "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z") shouldBe 365
+  }
+
   it should "fire a repeated time at its first occurrence, also when asked from inside the overlap" in {
     fires("30 1 * * *", "2026-11-01T00:00:00Z", 2, NewYork) shouldBe Vector(
       at("2026-11-01T05:30:00Z"), // 01:30 EDT
@@ -152,6 +166,14 @@ class CronExpressionDstSpec extends AnyFlatSpec with Matchers with EitherValues 
       at("2026-10-02T15:45:00Z"), // 3 October 02:15 +10:30
       at("2026-10-03T15:30:00Z"), // 4 October 02:15 does not exist
       at("2026-10-04T15:15:00Z")  // 5 October 02:15 +11:00
+    )
+  }
+
+  it should "fire a skipped time and the real time at the transition instant as one" in {
+    // 4 October: 02:00 is skipped (the transition, 15:30Z on the 3rd), and 02:30 +11:00 is that same instant
+    fires("0,30 2 * * *", "2026-10-03T12:00:00Z", 2, LordHowe) shouldBe Vector(
+      at("2026-10-03T15:30:00Z"),
+      at("2026-10-04T15:00:00Z") // 5 October 02:00 +11:00
     )
   }
 

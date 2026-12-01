@@ -90,16 +90,16 @@ class CronExpressionPropertySpec extends AnyFlatSpec with Matchers with EitherVa
     ZoneId.of("Asia/Kolkata")
   )
 
-  /** The first matching minute after `after` in UTC, minute by minute within each matching day. */
-  private def oracleNextUtc(e: Expr, after: Instant): Instant =
-    val start = LocalDateTime.ofInstant(after, ZoneOffset.UTC).toLocalDate
+  /** The first matching minute after `after` at a fixed offset (no transitions), minute by minute within each day. */
+  private def oracleNext(e: Expr, after: Instant, offset: ZoneOffset = ZoneOffset.UTC): Instant =
+    val start = LocalDateTime.ofInstant(after, offset).toLocalDate
     Iterator
       .iterate(start)(_.plusDays(1))
       .take(400 * 366)
       .filter(e.dayMatches)
       .flatMap(d =>
         (0 to 23).iterator.filter(e.hour.values.contains).flatMap { h =>
-          (0 to 59).iterator.filter(e.minute.values.contains).map(m => d.atTime(h, m).toInstant(ZoneOffset.UTC))
+          (0 to 59).iterator.filter(e.minute.values.contains).map(m => d.atTime(h, m).toInstant(offset))
         }
       )
       .find(_.isAfter(after))
@@ -118,7 +118,15 @@ class CronExpressionPropertySpec extends AnyFlatSpec with Matchers with EitherVa
 
   "next in UTC" should "be the first matching minute after its argument" in {
     forAll(firingGen, instantGen) { (e, after) =>
-      CronExpression.parse(e.text).value.next(after, ZoneOffset.UTC) shouldBe oracleNextUtc(e, after)
+      CronExpression.parse(e.text).value.next(after, ZoneOffset.UTC) shouldBe oracleNext(e, after)
+    }
+  }
+
+  "next at a fixed offset" should "be the first matching local minute after its argument" in {
+    // offsets at both extremes, and a half hour: the local date can be a day either side of the UTC date
+    val offsetGen = Gen.oneOf(ZoneOffset.ofHours(14), ZoneOffset.ofHours(-12), ZoneOffset.ofHoursMinutes(5, 30))
+    forAll(firingGen, instantGen, offsetGen) { (e, after, offset) =>
+      CronExpression.parse(e.text).value.next(after, offset) shouldBe oracleNext(e, after, offset)
     }
   }
 

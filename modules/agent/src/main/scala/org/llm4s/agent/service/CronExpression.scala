@@ -25,7 +25,9 @@ import scala.annotation.tailrec
  *     local time that does not exist does not fire, and one that happens twice fires both times;
  *   - otherwise the schedule names times of day, and each matching local time fires exactly once: one skipped by a
  *     transition fires at the instant of the transition (several skipped by one transition fire once, there), and
- *     one that happens twice fires at its first occurrence only.
+ *     one that happens twice fires at its first occurrence only. A real local time at the transition instant and
+ *     the times skipped there fire as one: `0,30 2,3 * * *` in America/New_York fires once at 03:00 on the day
+ *     clocks go forward, then at 03:30.
  */
 @Experimental
 final class CronExpression private (

@@ -109,6 +109,14 @@ class CronExpressionNextSpec extends AnyFlatSpec with Matchers with EitherValues
     fires("0 9 * * *", "2026-01-01T00:00:00Z", 1, ZoneOffset.ofHours(-5)) shouldBe Vector(at("2026-01-01T14:00:00Z"))
   }
 
+  it should "find a fire time on a local date before the UTC date of its argument" in {
+    // 2026-01-01T02:00Z is 21:00 EST on 31 December: 22:00 EST that evening is still to come
+    fires("0 22 * * *", "2026-01-01T02:00:00Z", 2, ZoneId.of("America/New_York")) shouldBe Vector(
+      at("2026-01-01T03:00:00Z"),
+      at("2026-01-02T03:00:00Z")
+    )
+  }
+
   it should "return without an exception at the ends of Instant" in {
     val daily = cron("0 0 * * *")
     daily.next(Instant.MAX, ZoneOffset.UTC) shouldBe Instant.MAX
