@@ -39,14 +39,13 @@ private[llm4s] object KnownSecrets {
 
   /** The matcher over the entries' forms, built on first scan so that a burst of registrations builds it once. */
   final private class Matcher(entries: Vector[Entry]) {
-    lazy val built: Option[ExactMatcher] = {
-      val forms = entries.iterator
-        .map(_.value)
-        .flatMap(v => Iterator(v, URLEncoder.encode(v, StandardCharsets.UTF_8), ExactMatcher.jsonEscaped(v)))
-        .toSeq
-        .distinct
-      if (forms.isEmpty) None else Some(ExactMatcher(forms))
-    }
+    private lazy val forms: Seq[String] = entries.iterator
+      .map(_.value)
+      .flatMap(v => Iterator(v, URLEncoder.encode(v, StandardCharsets.UTF_8), ExactMatcher.jsonEscaped(v)))
+      .toSeq
+      .distinct
+    lazy val built: Option[ExactMatcher] = if (forms.isEmpty) None else Some(ExactMatcher(forms))
+    lazy val longest: Int                = forms.iterator.map(_.length).maxOption.getOrElse(0)
   }
 
   /**
@@ -146,6 +145,12 @@ private[llm4s] object KnownSecrets {
   def scrub(text: String, placeholder: String): String =
     if (text == null || text.isEmpty) text
     else state.get().matcher.built.fold(text)(_.replaceAll(text, placeholder))
+
+  /**
+   * The length of the longest form (raw, URL-encoded or JSON-escaped) of any registered value, 0 when none is: how far
+   * past a cut a registered value that straddles it can reach (`Redaction.safeBody`).
+   */
+  private[llm4s] def longestForm: Int = state.get().matcher.longest
 
   private[llm4s] def size: Int             = state.get().entries.size
   private[security] def refusedCount: Long = state.get().refusals.get()

@@ -117,25 +117,6 @@ object JinaEmbeddingProvider extends EmbeddingProviderDescriptor {
     create(cfg, Some(task), httpClient)
 
   /**
-   * The response vectors in input order. Jina tags each item with the `index` of the input it
-   * answers and does not promise the array is sorted, so position in the array is not trusted
-   * when indices are present. A count or index set that does not match the inputs is an error:
-   * a short or duplicated result would otherwise pair vectors with the wrong texts.
-   */
-  private def alignedVectors(items: Seq[ujson.Value], expected: Int): Seq[Vector[Double]] = {
-    if (items.size != expected)
-      throw new IllegalStateException(s"expected $expected embeddings for $expected inputs but received ${items.size}")
-    val indices = items.map(_.obj.get("index").map(_.num.toInt))
-    val ordered =
-      if (indices.forall(_.isEmpty)) items
-      else if (indices.forall(_.isDefined) && indices.flatten.sorted == (0 until expected))
-        items.sortBy(_("index").num)
-      else
-        throw new IllegalStateException(s"response indices are not 0 until $expected: ${indices.flatten.mkString(",")}")
-    ordered.map(r => r("embedding").arr.map(_.num).toVector)
-  }
-
-  /**
    * The `task` to send for `model`, per Jina's published request schemas (api.jina.ai/openapi.json):
    * `jina-embeddings-v2-*` has no `task` field, so it is omitted; `jina-clip-v2` accepts only
    * `retrieval.query` ("Leave unset for documents"); `jina-embeddings-v4` accepts retrieval,
@@ -224,7 +205,7 @@ object JinaEmbeddingProvider extends EmbeddingProviderDescriptor {
             case 200 =>
               Try {
                 val json    = ujson.read(response.body)
-                val vectors = alignedVectors(json("data").arr.toSeq, input.size)
+                val vectors = EmbeddingVectors.aligned(json("data").arr.toSeq, input.size)
                 val metadata = Map(
                   "provider" -> "jina",
                   "model"    -> model,

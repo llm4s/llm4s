@@ -16,6 +16,19 @@ final class RecordingTracing(val extras: Map[String, String]) extends Tracing {
   override def close(): Unit                               = shutDown = true
 }
 
+object RecordingTracing {
+
+  /**
+   * The recording tracer a configured `Tracing` bean holds: `Tracing.fromSettings` hands back a third-party backend's
+   * tracer wrapped so that each event is scrubbed of registered credentials first (#1965).
+   */
+  def of(tracing: Tracing): RecordingTracing = tracing match {
+    case scrubbed: org.llm4s.trace.TraceScrubbing.Scrubbed => of(scrubbed.underlying)
+    case recording: RecordingTracing                       => recording
+    case other => throw new ClassCastException(s"${other.getClass.getName} is not a RecordingTracing")
+  }
+}
+
 /**
  * The `spring-recording` tracing mode, registered by this module's test `META-INF/services`: what the starter's
  * `llm4s.tracing.*` properties configure when a `TracingBackend` such as `llm4s-observability-otel`'s is present (#2279).

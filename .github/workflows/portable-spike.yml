@@ -5,20 +5,46 @@ name: Portable spike (JVM, Scala.js, Scala Native)
 # Scala.js and Scala Native, runs the cross-platform specs on each, and links both demos. The llm4s build never
 # loads that build, so no published module's build or CI changes.
 #
-# It runs only when the spike or this workflow changes (and by hand), not on every change to core: until the
-# design record's recommendation is accepted, a core change must not fail on a platform llm4s does not ship.
-# A by-hand run on main shows whether core has drifted from what the spike measured.
+# It runs when the spike, this workflow or a core source it compiles changes (the packages `portableCoreFiles` in
+# build.sbt draws from, Java annotations and llm4s-media included), weekly on main, and by hand, so drift is caught
+# where it happens (#3439): the build lists core's files by path, and a moved or renamed file breaks it. It is not a
+# required check: until the design record's recommendation is accepted, a core change that fails here is told so
+# rather than blocked, and the change updates `portableCoreFiles` (or the spike's own sources) to match.
 
 on:
   pull_request:
     paths:
       - docs/design/portable-spike/**
       - .github/workflows/portable-spike.yml
+      # the core sources build.sbt's portableCoreFiles lists, by package, and the annotations and media it adds
+      - modules/core/src/main/scala/org/llm4s/error/**
+      - modules/core/src/main/scala/org/llm4s/llmconnect/config/EmbeddingModelConfig.scala
+      - modules/core/src/main/scala/org/llm4s/llmconnect/model/**
+      - modules/core/src/main/scala/org/llm4s/reliability/RetryPolicy.scala
+      - modules/core/src/main/scala/org/llm4s/security/**
+      - modules/core/src/main/scala/org/llm4s/toolapi/**
+      - modules/core/src/main/scala/org/llm4s/types/**
+      - modules/core/src/main/scala/org/llm4s/util/**
+      - modules/core/src/main/java/**
+      - modules/media/src/main/scala/**
   push:
     branches: [main]
     paths:
       - docs/design/portable-spike/**
       - .github/workflows/portable-spike.yml
+      # the core sources build.sbt's portableCoreFiles lists, by package, and the annotations and media it adds
+      - modules/core/src/main/scala/org/llm4s/error/**
+      - modules/core/src/main/scala/org/llm4s/llmconnect/config/EmbeddingModelConfig.scala
+      - modules/core/src/main/scala/org/llm4s/llmconnect/model/**
+      - modules/core/src/main/scala/org/llm4s/reliability/RetryPolicy.scala
+      - modules/core/src/main/scala/org/llm4s/security/**
+      - modules/core/src/main/scala/org/llm4s/toolapi/**
+      - modules/core/src/main/scala/org/llm4s/types/**
+      - modules/core/src/main/scala/org/llm4s/util/**
+      - modules/core/src/main/java/**
+      - modules/media/src/main/scala/**
+  schedule:
+    - cron: '37 5 * * 2'   # weekly: Tuesday 05:37 UTC, on main
   workflow_dispatch:
 
 permissions:

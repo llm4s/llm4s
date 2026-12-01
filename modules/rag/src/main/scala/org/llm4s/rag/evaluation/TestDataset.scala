@@ -1,6 +1,6 @@
 package org.llm4s.rag.evaluation
 
-import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.{ JsonReply, LLMClient }
 import org.llm4s.llmconnect.model._
 import org.llm4s.syntax.toResult
 import org.llm4s.types.Result
@@ -264,8 +264,8 @@ Respond with ONLY a JSON array:"""
   private def parseQAPairs(response: String): Result[Seq[(String, String)]] =
     // The text is the model's: a document nested more than 512 levels deep is refused before it is
     // parsed, since a value that deep overflows the stack of whatever renders it (#1562).
-    Try(extractJsonArray(response)).toResult
-      .flatMap(jsonStr => BoundedJson.read(jsonStr))
+    BoundedJson
+      .read(JsonReply.extractOf(response, '['))
       .flatMap { json =>
         Try {
           json.arr.map { v =>
@@ -278,32 +278,6 @@ Respond with ONLY a JSON array:"""
       }
       .left
       .map(e => EvaluationError.parseError(s"Failed to parse QA pairs: ${e.message}"))
-
-  private def extractJsonArray(response: String): String = {
-    val trimmed = response.trim
-
-    val withoutCodeBlock = if (trimmed.startsWith("```")) {
-      val lines = trimmed.split("\n")
-      val start = 1
-      val end   = lines.lastIndexWhere(_.trim == "```")
-      if (end > start) {
-        lines.slice(start, end).mkString("\n")
-      } else {
-        trimmed.stripPrefix("```json").stripPrefix("```").stripSuffix("```")
-      }
-    } else {
-      trimmed
-    }
-
-    val startIdx = withoutCodeBlock.indexOf('[')
-    val endIdx   = withoutCodeBlock.lastIndexOf(']')
-
-    if (startIdx >= 0 && endIdx > startIdx) {
-      withoutCodeBlock.substring(startIdx, endIdx + 1)
-    } else {
-      withoutCodeBlock
-    }
-  }
 
   /**
    * Convert dataset to JSON string.

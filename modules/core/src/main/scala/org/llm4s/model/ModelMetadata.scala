@@ -209,7 +209,7 @@ object ModelMetadata {
       }
       .toResult
       .left
-      .map(e => ValidationError(s"Failed to parse model metadata for $modelId: ${e.message}", "modelId"))
+      .map(e => ValidationError("modelId", s"Failed to parse model metadata for $modelId: ${e.message}"))
   }
 }
 

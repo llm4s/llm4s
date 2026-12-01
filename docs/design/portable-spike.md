@@ -32,9 +32,11 @@ all if they do not.** Before 1.0, do nothing beyond keeping the record below up 
 | Native CLI | `build/demos/cli/chat.scala` | `llm4s-chat [--base-url URL] [--model NAME] PROMPT...`, built with Scala CLI or `sbt cliDemo/nativeLink`. |
 
 CI: [`.github/workflows/portable-spike.yml`](../../.github/workflows/portable-spike.yml) runs `test` on all three
-platforms and links both demos. It runs only when the spike or the workflow changes, or when started by hand.
-Until this recommendation is accepted, a change to core must not fail on a platform llm4s does not ship. The
-workflow also writes the artifact sizes to the run summary.
+platforms and links both demos. It runs when the spike, the workflow or a core source the spike compiles changes,
+weekly on main, and by hand, so a moved or renamed core file is caught where it happens
+([#3439](https://github.com/llm4s/llm4s/issues/3439)). It is not a required check: until this recommendation is
+accepted, a change to core is told, not blocked, when it fails on a platform llm4s does not ship. The workflow also
+writes the artifact sizes to the run summary.
 
 Results: JVM 32 tests, Scala.js 26 (and 2 in the Laminar demo), Scala Native 28, all passing.
 

@@ -1,7 +1,7 @@
 package org.llm4s.mcp
 
 import cats.implicits._
-import org.llm4s.error.{ CancelledError, LLMError, SimpleError }
+import org.llm4s.error.{ CancelledError, LLMError, SimpleError, TimeoutError }
 import org.llm4s.toolapi._
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
@@ -43,12 +43,16 @@ import scala.util.{ Failure, Success, Try }
  *
  * @param config Server configuration including transport type, URL/command, and timeout.
  */
-class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
+class MCPClientImpl private[mcp] (config: MCPServerConfig, pins: MCPClientImpl.ToolPins) extends MCPClient {
+
+  /** A client with pins of its own (#3405); an [[MCPToolRegistry]] passes one store per server, kept across clients. */
+  def this(config: MCPServerConfig) = this(config, new MCPClientImpl.ToolPins)
   private val logger                                      = LoggerFactory.getLogger(getClass)
   private[mcp] var transport: Option[MCPTransportImpl]    = None
   private val requestId                                   = new AtomicLong(0)
   private var initialized                                 = false
   @volatile private var toolHints: Map[String, ToolHints] = Map.empty
+  @volatile private var outputSchemas: Map[String, Value] = Map.empty
   private var negotiatedVersion: Option[String]           = None
   private var serverCaps: Option[Value]                   = None
 
@@ -202,13 +206,28 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
     transportImpl: MCPTransportImpl,
     newRequest: () => JsonRpcRequest
   ): Result[JsonRpcResponse] =
-    transportImpl.sendRequest(newRequest()) match {
+    sendCancelling(transportImpl, newRequest()) match {
       case Left(lost: MCPSessionLost) =>
         logger.warn(s"MCP server ${config.name}: ${lost.message}; running the handshake again and retrying once")
         initialized = false
-        initialize().flatMap(_ => transportImpl.sendRequest(newRequest()))
+        initialize().flatMap(_ => sendCancelling(transportImpl, newRequest()))
       case other => other
     }
+
+  /**
+   * Sends `request`; when the client gives up on it - it timed out, or the calling thread was interrupted - tells the
+   * server with `notifications/cancelled` (#3402), so a tool the client no longer waits for can stop. Never for
+   * `initialize`, which the specification says must not be cancelled.
+   */
+  private def sendCancelling(transportImpl: MCPTransportImpl, request: JsonRpcRequest): Result[JsonRpcResponse] = {
+    val result = transportImpl.sendRequest(request)
+    if (request.method != "initialize") result.left.foreach {
+      case _: CancelledError => transportImpl.cancelRequest(request.id, "The client's call was interrupted")
+      case _: TimeoutError   => transportImpl.cancelRequest(request.id, s"The client timed out after ${config.timeout}")
+      case _                 => ()
+    }
+    result
+  }
 
   /**
    * Retrieves all tools advertised by the MCP server, converting them to
@@ -319,7 +338,8 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
       val entries = value("tools").arr.toSeq
       val parsed = entries.zipWithIndex.flatMap { case (toolJson, index) =>
         Try((convertMCPToolToToolFunction(toolJson), MCPClientImpl.hintsOf(toolJson))) match {
-          case Success(tool) => Some(tool)
+          case Success(tool) =>
+            Some((tool, MCPClientImpl.definitionDigest(toolJson), MCPClientImpl.outputSchemaOf(toolJson)))
           case Failure(ex) =>
             val label = toolJson.objOpt.flatMap(_.get("name")).flatMap(_.strOpt).getOrElse(s"#$index")
             logger.warn("Skipping a malformed tool ({}) from {}: {}", label, config.name, ex.getClass.getSimpleName)
@@ -330,14 +350,17 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
       if (entries.nonEmpty && parsed.isEmpty) {
         throw new IllegalArgumentException(s"none of the ${entries.size} tool entries could be read")
       }
-      (parsed.map(_._1), parsed.map(_._2).toMap)
+      val kept = parsed.collect { case (tool, digest, schema) if pinned(tool._1.name, digest) => (tool, schema) }
+      (kept.map(_._1._1), kept.map(_._1._2).toMap, kept.flatMap { case (t, s) => s.map(t._1.name -> _) }.toMap)
     }
     result.fold(
       ex => {
         logger.error("Failed to parse tools from {}: {}", config.name, ex.getMessage)
         toolHints = Map.empty
+        outputSchemas = Map.empty
       },
-      { case (tools, hints) =>
+      { case (tools, hints, schemas) =>
+        outputSchemas = schemas
         // Annotations are the server's own claim about its tools: only a server the caller has chosen to
         // trust may relax how they are treated (see MCPServerConfig.trustAnnotations).
         toolHints = if (config.trustAnnotations) hints else Map.empty
@@ -349,7 +372,40 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
       .leftMap(ex => SimpleError(s"Failed to parse tools from ${config.name}: ${ex.getMessage}"): LLMError)
   }
 
+  /**
+   * Whether the tool `name`, whose definition has `digest`, is offered (#3405): its first listing pins the digest;
+   * a later one that differs is logged, naming the tool and never its text, and refused under
+   * [[ToolChangePolicy.Refuse]].
+   */
+  private def pinned(name: String, digest: String): Boolean =
+    pins.check(name, digest) match {
+      case MCPClientImpl.Pin.Same => true
+      case MCPClientImpl.Pin.Changed(firstSeen) =>
+        val refuse = config.onToolChange == ToolChangePolicy.Refuse
+        // once per new definition, so a changed tool does not warn again at every refresh
+        if (firstSeen)
+          logger.warn(
+            "MCP server {} changed the definition of tool {} since it was first listed; {}",
+            config.name,
+            name,
+            if (refuse) "leaving it out" else "using it"
+          )
+        !refuse
+      case MCPClientImpl.Pin.Unpinned(firstSeen) =>
+        val refuse = config.onToolChange == ToolChangePolicy.Refuse
+        if (firstSeen)
+          logger.warn(
+            "MCP server {} listed more than {} distinct tools; a tool first listed after that is not pinned and is {}",
+            config.name,
+            MCPClientImpl.MaxPinnedTools,
+            if (refuse) "left out" else "used unpinned"
+          )
+        !refuse
+    }
+
   override def getToolHints(): Map[String, ToolHints] = toolHints
+
+  override def getToolOutputSchemas(): Map[String, Value] = outputSchemas
 
   /**
    * Sends `ping` (#3080), running the handshake first if it has not run; a server that answers it with
@@ -372,6 +428,7 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
     transport = None
     initialized = false
     toolHints = Map.empty
+    outputSchemas = Map.empty
   }
 
   // Generates unique request IDs for JSON-RPC protocol
@@ -396,12 +453,16 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
       name = name,
       description = description,
       schema = schema,
-      handler = createMCPToolHandler(name).andThen(_.left.map(ToolHandlerError.failed))
+      handler = createMCPToolHandler(name, MCPClientImpl.outputSchemaOf(toolJson))
+        .andThen(_.left.map(ToolHandlerError.failed))
     )
   }
 
   // Creates tool execution handler that delegates to MCP server
-  private def createMCPToolHandler(toolName: String): SafeParameterExtractor => Either[String, Value] = { params =>
+  private def createMCPToolHandler(
+    toolName: String,
+    outputSchema: Option[Value]
+  ): SafeParameterExtractor => Either[String, Value] = { params =>
     transport match {
       case Some(transportImpl) =>
         def callRequest() = JsonRpcRequest(
@@ -442,7 +503,22 @@ class MCPClientImpl(config: MCPServerConfig) extends MCPClient {
                 } match {
                   case Success(parsed) if isToolError =>
                     Left(s"Tool call failed: ${parsed.str}")
-                  case Success(parsed) => Right(parsed)
+                  case Success(parsed) =>
+                    // A tool that declares an outputSchema must return structuredContent that matches it (#3406)
+                    outputSchema.fold[Either[String, Value]](Right(parsed)) { schema =>
+                      result.objOpt.flatMap(_.get("structuredContent")).filter(_ != ujson.Null) match {
+                        case None =>
+                          Left("Tool call failed: the tool declares an outputSchema but returned no structuredContent")
+                        case Some(structured) =>
+                          MCPOutputSchema
+                            .validate(structured, schema)
+                            .left
+                            .map(problems =>
+                              s"Tool call failed: structuredContent does not match the tool's outputSchema: ${problems.mkString("; ")}"
+                            )
+                            .map(_ => parsed)
+                      }
+                    }
                   case Failure(_) if isToolError =>
                     Left("Tool call failed: server reported an error")
                   case Failure(e) => Left(s"Failed to parse tool result: ${e.getMessage}")
@@ -511,11 +587,80 @@ object MCPClientImpl {
     }
   }
 
+  /** The `outputSchema` a tool declares (#3406), when it is an object; any other value is not a schema and is ignored. */
+  private[mcp] def outputSchemaOf(toolJson: Value): Option[Value] =
+    toolJson.objOpt.flatMap(_.get("outputSchema")).filter(_.objOpt.isDefined)
+
   /** A tool's name and the hints its MCP annotations declare (the specification's defaults when it has none). */
   private[mcp] def hintsOf(toolJson: Value): (String, ToolHints) =
     toolJson("name").str -> MCPToolAnnotations
       .fromJson(toolJson.objOpt.flatMap(_.get("annotations")).getOrElse(ujson.Null))
       .toToolHints
+
+  /** Whether a listed tool's definition is the one pinned for its name (#3405). */
+  private[mcp] enum Pin {
+    case Same
+
+    /** It differs; `firstSeen` the first time this definition was listed. */
+    case Changed(firstSeen: Boolean)
+
+    /** A new name the store has no room to pin; `firstSeen` the first time the store was found full. */
+    case Unpinned(firstSeen: Boolean)
+  }
+
+  /**
+   * Each tool's definition digest as first listed, by name, and the changed one last reported (#3405). One
+   * store outlives a client: [[MCPToolRegistry]] keeps one per server, so a client it replaces after a failed refresh
+   * keeps the pins and a server cannot reset them by failing a listing. The server chooses the names, so the store
+   * pins at most `maxPins` of them; a name beyond that is [[Pin.Unpinned]], never pinned, so a server that lists new
+   * names at every refresh cannot grow it without bound.
+   */
+  final private[mcp] class ToolPins(maxPins: Int = MaxPinnedTools) {
+    private val first = scala.collection.mutable.Map.empty[String, String]
+    // the changed definition last reported, by pinned name: at most one per pin, so a definition that keeps changing
+    // warns at each new value without the store growing
+    private val reported = scala.collection.mutable.Map.empty[String, String]
+    private var full     = false
+
+    def check(name: String, digest: String): Pin = synchronized {
+      first.get(name) match {
+        case Some(pinned) if pinned == digest => Pin.Same
+        case Some(_)                          => Pin.Changed(!reported.put(name, digest).contains(digest))
+        case None if first.size < maxPins =>
+          first.update(name, digest)
+          Pin.Same
+        case None =>
+          val firstSeen = !full
+          full = true
+          Pin.Unpinned(firstSeen)
+      }
+    }
+  }
+
+  /**
+   * The most tool names one server's [[ToolPins]] pin (#3405): far more than a real server lists, and a bound on the
+   * memory a server that invents names can take.
+   */
+  private[mcp] val MaxPinnedTools: Int = 10000
+
+  /** The parts of a tool's definition a change of which is reported (#3405). */
+  private val DefinitionFields: Seq[String] =
+    Seq("name", "title", "description", "inputSchema", "outputSchema", "annotations")
+
+  /**
+   * A SHA-256 of the tool's definition fields, with every object's keys sorted, so a server that sends the same
+   * definition with its keys in another order has not changed it.
+   */
+  private[mcp] def definitionDigest(toolJson: Value): String = {
+    def canonical(v: Value): Value = v match {
+      case o: ujson.Obj => ujson.Obj.from(o.value.toSeq.sortBy(_._1).map((k, x) => k -> canonical(x)))
+      case a: ujson.Arr => ujson.Arr.from(a.value.map(canonical))
+      case other        => other
+    }
+    val fields = toolJson.objOpt.map(o => DefinitionFields.flatMap(k => o.get(k).map(k -> canonical(_)))).getOrElse(Nil)
+    val bytes  = ujson.write(ujson.Obj.from(fields)).getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    java.security.MessageDigest.getInstance("SHA-256").digest(bytes).map("%02x".format(_)).mkString
+  }
 
   /** The most `tools/list` pages read from one server, a bound on a server that pages for ever (#3075). */
   val MaxToolPages: Int = 100

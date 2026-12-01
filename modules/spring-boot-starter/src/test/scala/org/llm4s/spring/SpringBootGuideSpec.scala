@@ -525,7 +525,7 @@ class SpringBootGuideSpec extends AnyWordSpec with Matchers {
       val recorded = propertyPairs(block).map(_.replace("opentelemetry", RecordingTracingBackend.Mode))
       runner.withUserConfiguration(classOf[RecordingClientConfig]).withPropertyValues(recorded*).run { ctx =>
         ctx.getStartupFailure shouldBe null
-        val extras = ctx.getBean(classOf[org.llm4s.trace.Tracing]).asInstanceOf[RecordingTracing].extras
+        val extras = RecordingTracing.of(ctx.getBean(classOf[org.llm4s.trace.Tracing])).extras
         extras("endpoint") shouldBe "http://localhost:4317"
         extras("serviceName") shouldBe "orders-service"
       }

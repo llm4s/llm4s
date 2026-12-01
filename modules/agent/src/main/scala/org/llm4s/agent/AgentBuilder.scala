@@ -393,8 +393,9 @@ final class AgentBuilder private (
           acc.flatMap(done => builder.loopAgent(graphRuntime, tracing, taskNames, bounds).map(done :+ _))
       }
       agents = compiled.map(_._1)
-      root      <- AgentId.of(id)
-      loop      <- ToolLoop.build(id, AgentBuilder.fingerprint(family), root, agents)
+      root <- AgentId.of(id)
+      // the run's spans, and its content to a tracer that captures it (#2950)
+      loop      <- ToolLoop.build(id, AgentBuilder.fingerprint(family), root, agents, tracing)
       installed <- effective
     yield new Agent(
       root,

@@ -1,6 +1,6 @@
 package org.llm4s.zio
 
-import org.llm4s.types.ProviderModelTypes.ModelName
+import org.llm4s.types.ProviderModelTypes.{ ModelName, ProviderName }
 import org.llm4s.agent.testkit.Fixtures
 import org.llm4s.error.{ CancelledError, SimpleError }
 import org.llm4s.llmconnect.LLMClient
@@ -51,6 +51,20 @@ object LLMClientZSpec extends ZIOSpecDefault {
 
   val spec =
     suite("LLMClientZ")(
+      // #3159: a client for a named provider section, not only the default (core's test application.conf)
+      test("layerFor acquires a client for the named provider section") {
+        ZIO
+          .serviceWith[LLMClientZ](_ => "acquired")
+          .provideLayer(LLMClientZ.layerFor(ProviderName("fixturechat-main")))
+          .map(r => assertTrue(r == "acquired"))
+      },
+      test("layerFor fails with the configuration's error for a section that does not exist") {
+        ZIO
+          .serviceWith[LLMClientZ](_ => ())
+          .provideLayer(LLMClientZ.layerFor(ProviderName("no-such-section")))
+          .flip
+          .map(e => assertTrue(e.message.contains("no-such-section")))
+      },
       test("complete returns the completion value") {
         for {
           c <- LLMClientZ(mockClient(testCompletion)).complete(testConversation)

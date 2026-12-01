@@ -6,6 +6,7 @@ search_title: "LLM4S data protection: what data leaves your process"
 parent: Operations
 nav_order: 703
 grand_parent: User Guide
+cites_closed_issues: [1965]
 ---
 
 # Data Protection
@@ -73,10 +74,16 @@ Each row is something a module does only when you use it. "Configured by" is whe
 | `console` tracing | On (`llm4s.tracing.mode = "console"`) | None unless `llm4s.tracing.console.captureContent = true`; then the query, model output (truncated to 200 characters), tool input and output (100 each), custom event data and error messages |
 | `noop` tracing | Off | None |
 | `langfuse` tracing | Off | The agent's query, completion content, tool input and output, and a finished run's messages; the run's `RunConfig.principal` as the trace's `userId`, when the run has one. Traces are sent `public: false` - readable only by members of your Langfuse project - unless `llm4s.tracing.langfuse.public = true`, which lets anyone holding a trace's URL read it without signing in |
-| `opentelemetry` tracing | Off | None unless `llm4s.tracing.opentelemetry.captureContent = true` (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`); then the query, prompts and completions (`gen_ai.input.messages` / `gen_ai.output.messages`) and tool input and output, secrets redacted and each truncated to 1000 characters. Custom event data is always recorded (an agent's carries no content) |
+| `opentelemetry` tracing | Off | None unless `llm4s.tracing.opentelemetry.captureContent = true` (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`); then the query, prompts and completions (`gen_ai.input.messages` / `gen_ai.output.messages`) and tool input and output, each truncated to 1000 characters. Custom event data is always recorded (an agent's carries no content) |
 | `file` tracing | Off | As `opentelemetry` tracing, with `llm4s.tracing.file.captureContent` (bound to the same variable): none unless it is `true`. The files are plain text on local disk, kept until you delete them |
 | Provider exchange logging | Off | Request and response bodies. The file sink redacts credentials by pattern, not personal data; a sink you write gets the bodies untouched. See [Provider Exchange Logging](observability/provider-exchange-logging) |
 | SLF4J logs from the OpenAI-compatible, Gemini and Vertex AI clients | At `DEBUG` only | Request and response bodies, truncated, with credentials redacted by pattern |
+
+Every tracer llm4s builds replaces each credential llm4s holds - a provider key, a token, a store password, in raw,
+JSON-escaped, URL-encoded or Basic form - with `[REDACTED]` in every field of every trace event, before any backend
+(console, Langfuse, OpenTelemetry, file, or a third-party one built by `Tracing.fromSettings`) sees it. Nothing else
+in trace content is masked: a value llm4s does not hold, such as a key a user pastes into a prompt, is exported as
+written ([#1965](https://github.com/llm4s/llm4s/issues/1965)).
 
 Keep `captureContent` off, and `DEBUG` off for `org.llm4s`, wherever stdout and logs are collected into a system with
 other retention or access rules than your conversation store. To set it explicitly in code:

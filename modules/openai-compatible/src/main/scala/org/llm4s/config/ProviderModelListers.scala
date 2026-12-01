@@ -68,7 +68,7 @@ object ProviderModelListers:
                 HttpResponse.serviceError(
                   response,
                   provider,
-                  Redaction.remoteBody(response.body)
+                  Redaction.safeBody(response.body, 512)
                 )
               )
           json   <- readBody(okResponse.body)

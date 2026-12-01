@@ -29,6 +29,10 @@ import org.llm4s.trace.TracingMode
  * @param version   SDK/integration version forwarded to Langfuse; defaults to `"1.0.0"`
  * @param publicTraces whether traces are sent `public`, which lets anyone holding a trace's URL read it without
  *                  signing in to Langfuse; `llm4s.tracing.langfuse.public`, false unless that is `true` (#2828)
+ * @param captureContent whether the content of an agent run - each traced model call's messages and each tool call's
+ *                  arguments and result, placed in the run's trace - is recorded (#2950);
+ *                  `llm4s.tracing.langfuse.captureContent`, bound to `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`
+ *                  as the OpenTelemetry and file backends' is, false unless that is `true`
  */
 case class LangfuseConfig(
   url: String = LangfuseConfig.DEFAULT_URL,
@@ -37,11 +41,12 @@ case class LangfuseConfig(
   env: String = LangfuseConfig.DEFAULT_ENV,
   release: String = LangfuseConfig.DEFAULT_RELEASE,
   version: String = LangfuseConfig.DEFAULT_VERSION,
-  publicTraces: Boolean = false
+  publicTraces: Boolean = false,
+  captureContent: Boolean = false
 ) {
   override def toString: String =
     s"LangfuseConfig(url=$url, publicKey=$publicKey, secretKey=$secretKey, " +
-      s"env=$env, release=$release, version=$version, publicTraces=$publicTraces)"
+      s"env=$env, release=$release, version=$version, publicTraces=$publicTraces, captureContent=$captureContent)"
 }
 
 object LangfuseConfig {
@@ -78,7 +83,8 @@ object LangfuseConfig {
       env = value("env").getOrElse(DEFAULT_ENV),
       release = value("release").getOrElse(DEFAULT_RELEASE),
       version = value("version").getOrElse(DEFAULT_VERSION),
-      publicTraces = value("public").exists(_.equalsIgnoreCase("true"))
+      publicTraces = value("public").exists(_.equalsIgnoreCase("true")),
+      captureContent = value("captureContent").exists(_.equalsIgnoreCase("true"))
     )
   }
 }

@@ -122,7 +122,7 @@ private object ProviderExchangeJson:
       "completed_at"   -> exchange.completedAt.toString,
       "duration_ms"    -> exchange.duration.toMillis,
       "outcome"        -> exchange.outcome.toString,
-      "request_body"   -> Redaction.redactForLogging(exchange.requestBody),
-      "response_body"  -> exchange.responseBody.map(body => Redaction.redactForLogging(body)).getOrElse(""),
-      "error_message"  -> exchange.errorMessage.map(message => Redaction.redactForLogging(message)).getOrElse("")
+      "request_body"   -> Redaction.safeBody(exchange.requestBody, 1000),
+      "response_body"  -> exchange.responseBody.map(body => Redaction.safeBody(body, 1000)).getOrElse(""),
+      "error_message"  -> exchange.errorMessage.map(message => Redaction.safeBody(message, 1000)).getOrElse("")
     )

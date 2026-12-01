@@ -4,7 +4,7 @@ import org.llm4s.config.{ DiscoveredModel, Llm4sConfig }
 import org.llm4s.llmconnect.config.{ OpenAIConfig, ProviderConfig }
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
-import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderName }
+import org.llm4s.types.ProviderModelTypes.{BaseUrl, ModelName, ProviderName}
 
 object ProviderConfigNewtypesTest {
   val openai = OpenAIConfig(

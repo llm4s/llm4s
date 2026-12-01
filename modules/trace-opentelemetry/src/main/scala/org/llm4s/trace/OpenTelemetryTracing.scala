@@ -22,7 +22,6 @@ import org.llm4s.llmconnect.model.{
 }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
-import org.llm4s.util.Redaction
 
 import java.time.Instant
 import java.util.concurrent.TimeUnit
@@ -39,7 +38,9 @@ import scala.util.Try
  * `chat <model>` (`agent.model_call_completed`), `execute_tool <tool>` (`agent.tool_executed`) and the run's other
  * events, and each delegated child's `invoke_agent` under the `execute_tool task` that started it, whichever process
  * ran it. An event without a placement becomes a span of its own, as before. The agent's spans carry no message
- * content (Stage 5 rule 10).
+ * content (Stage 5 rule 10); with `captureContent` (#2950) a run's content is in its trace as their children: a
+ * `TracingLLMClient`'s `chat <model>` span, with its messages, under the attempt's `chat` span, and each tool call's
+ * `execute_tool <tool>` span, with its arguments and result, under the call's.
  *
  * Model calls follow the OpenTelemetry GenAI semantic conventions, version
  * [[OpenTelemetryTracing.SemconvVersion]] (#2275): a completion - plain or streamed - is a `CLIENT` span
@@ -50,13 +51,14 @@ import scala.util.Try
  *
  * Message content - prompts, completions, an agent's query and tool input and output - is recorded only with
  * `captureContent` (`llm4s.tracing.opentelemetry.captureContent`, off by default), as the conventions'
- * `gen_ai.input.messages` / `gen_ai.output.messages`, with secrets redacted first.
+ * `gen_ai.input.messages` / `gen_ai.output.messages`, with every registered credential scrubbed (#1965).
  */
 class OpenTelemetryTracing private[trace] (
   serviceName: String,
   newProcessor: PlacedIds => SpanProcessor,
   captureContent: Boolean
-) extends Tracing {
+) extends Tracing
+    with TraceScrubbing.ScrubsKnownSecrets {
 
   def this(serviceName: String, endpoint: String, headers: Map[String, String], captureContent: Boolean = false) =
     this(
@@ -76,6 +78,9 @@ class OpenTelemetryTracing private[trace] (
       },
       captureContent
     )
+
+  // an agent run traces its tools' content to this backend only when it records content (#2950)
+  override def capturesContent: Boolean = captureContent
 
   // the ids of the placed span being started on this thread, which the SDK draws from its id generator
   private val ids = new PlacedIds
@@ -123,10 +128,16 @@ class OpenTelemetryTracing private[trace] (
       provider.shutdown().join(10, TimeUnit.SECONDS)
     }
 
-  override def traceEvent(event: TraceEvent): Result[Unit] =
+  // every registered credential is scrubbed from every field before the span is built (#1965)
+  override def traceEvent(event: TraceEvent): Result[Unit] = record(TraceScrubbing.event(event))
+
+  private def record(event: TraceEvent): Result[Unit] =
     tracer match {
       case Some(t) =>
-        val (spanName, attributes) = mapEventToAttributes(event)
+        // the span's name and attributes join event fields into strings no single field held: scrubbed again (#1965)
+        val (spanName, attributes) = mapEventToAttributes(event) match {
+          case (name, attrs) => (TraceScrubbing.text(name), OpenTelemetryTracing.scrubbed(attrs))
+        }
 
         val spanBuilder = t
           .spanBuilder(spanName)
@@ -181,12 +192,12 @@ class OpenTelemetryTracing private[trace] (
 
   /**
    * Records an error event's exception on its span, and an `ERROR` status for what [[failed]] names. A failed model
-   * call's status carries its error message, redacted.
+   * call's status carries its error message, with registered credentials scrubbed.
    */
   private def annotate(span: Span, spanName: String, event: TraceEvent): Unit = {
     event match {
       case e: TraceEvent.ErrorOccurred if e.operation.isDefined =>
-        span.setStatus(StatusCode.ERROR, Redaction.redact(e.message)): Unit
+        span.setStatus(StatusCode.ERROR, e.message): Unit
       // an LLMError is no exception: only an error that has one records it
       case e: TraceEvent.ErrorOccurred if spanName == "Error" => e.cause.foreach(span.recordException)
       case _                                                  =>
@@ -223,6 +234,7 @@ class OpenTelemetryTracing private[trace] (
         e.provider.foreach(p => builder.put(TraceAttributes.ProviderName, TraceAttributes.providerName(p.asString)))
         e.responseModel.foreach(m => builder.put(TraceAttributes.ResponseModel, m.asString))
         if (e.finishReasons.nonEmpty) builder.put(TraceAttributes.FinishReasons, e.finishReasons.asJava)
+        // an agent's model step leaves the usage off its traced client's completion: the run's `chat` span reports it
         e.usage.foreach { u =>
           builder.put(TraceAttributes.InputTokens, u.promptTokens.toLong)
           builder.put(TraceAttributes.OutputTokens, u.totalOutputTokens.toLong) // thinking included, as billed
@@ -468,9 +480,13 @@ class OpenTelemetryTracing private[trace] (
     }
   }
 
-  /** Message text as a span records it: secrets redacted, then cut to [[TraceAttributes.ContentLimit]] characters. */
+  /**
+   * Message text as a span records it: cut to [[TraceAttributes.ContentLimit]] characters. Registered credentials were
+   * scrubbed from the event already; nothing else is masked, since the content is what the user chose to export
+   * (#1965, decision 1).
+   */
   private def content(text: String): String =
-    Redaction.redact(Option(text).getOrElse("")).take(TraceAttributes.ContentLimit)
+    Option(text).getOrElse("").take(TraceAttributes.ContentLimit)
 
   /** The request parameters the GenAI conventions name, from the options a call was sent with. */
   private def requestParameters(builder: io.opentelemetry.api.common.AttributesBuilder, o: CompletionOptions): Unit = {
@@ -498,7 +514,7 @@ class OpenTelemetryTracing private[trace] (
       builder.put(TraceAttributes.OpenAIResponseServiceTier, name): Unit
   }
 
-  /** `gen_ai.input.messages`: the request's messages, as the conventions' JSON, their text redacted. */
+  /** `gen_ai.input.messages`: the request's messages, as the conventions' JSON. */
   private def inputMessages(messages: Seq[Message]): String =
     ujson
       .Arr(messages.map { m =>
@@ -523,7 +539,7 @@ class OpenTelemetryTracing private[trace] (
       }*)
       .render()
 
-  /** `gen_ai.output.messages`: the completion's text as one assistant message, redacted. */
+  /** `gen_ai.output.messages`: the completion's text as one assistant message. */
   private def outputMessage(text: String, finishReason: Option[String]): String = {
     val message = ujson.Obj("role" -> "assistant", "parts" -> ujson.Arr(textPart(text)))
     finishReason.foreach(r => message("finish_reason") = r)
@@ -642,6 +658,37 @@ final private[trace] class PlacedIds extends IdGenerator {
 }
 
 object OpenTelemetryTracing {
+
+  /**
+   * `attributes` with every registered credential scrubbed from each name, whatever its type - some names are built
+   * from event data, such as `stage_<stage>_ms` - and from each string and string-array value (#1965).
+   */
+  private[trace] def scrubbed(attributes: Attributes): Attributes = {
+    import io.opentelemetry.api.common.AttributeType
+    val builder = Attributes.builder()
+    attributes.asMap.asScala.foreach { case (key, value) =>
+      val name = TraceScrubbing.text(key.getKey)
+      def strings(values: Any): java.util.List[String] = values match {
+        case l: java.util.List[?] => l.asScala.map(v => TraceScrubbing.text(String.valueOf(v))).asJava
+        case other                => java.util.List.of(TraceScrubbing.text(String.valueOf(other)))
+      }
+      def list[A](values: Any): java.util.List[A] = values.asInstanceOf[java.util.List[A]]
+      key.getType match {
+        case AttributeType.STRING =>
+          builder.put(AttributeKey.stringKey(name), TraceScrubbing.text(String.valueOf(value)))
+        case AttributeType.STRING_ARRAY => builder.put(AttributeKey.stringArrayKey(name), strings(value))
+        case AttributeType.BOOLEAN => builder.put(AttributeKey.booleanKey(name), value.asInstanceOf[java.lang.Boolean])
+        case AttributeType.LONG    => builder.put(AttributeKey.longKey(name), value.asInstanceOf[java.lang.Long])
+        case AttributeType.DOUBLE  => builder.put(AttributeKey.doubleKey(name), value.asInstanceOf[java.lang.Double])
+        case AttributeType.BOOLEAN_ARRAY =>
+          builder.put(AttributeKey.booleanArrayKey(name), list[java.lang.Boolean](value))
+        case AttributeType.LONG_ARRAY   => builder.put(AttributeKey.longArrayKey(name), list[java.lang.Long](value))
+        case AttributeType.DOUBLE_ARRAY => builder.put(AttributeKey.doubleArrayKey(name), list[java.lang.Double](value))
+        case _                          => builder.put(key.asInstanceOf[AttributeKey[Any]], value)
+      }
+    }
+    builder.build()
+  }
 
   /**
    * The version of the OpenTelemetry semantic conventions the spans follow. The GenAI conventions are still in

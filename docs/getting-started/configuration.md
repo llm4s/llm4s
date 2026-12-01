@@ -1041,7 +1041,7 @@ OpenTelemetry tracing needs the `llm4s-observability-otel` module on the classpa
 | `llm4s.tracing.opentelemetry.serviceName` | `OTEL_SERVICE_NAME` | `llm4s-agent` | Service name for trace identification |
 | `llm4s.tracing.opentelemetry.endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4317` | OpenTelemetry Collector endpoint |
 | `llm4s.tracing.opentelemetry.headers` | (none) | (empty) | Headers sent with every export |
-| `llm4s.tracing.opentelemetry.captureContent` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `false` | Record prompts and completions, redacted, as `gen_ai.input.messages` / `gen_ai.output.messages` |
+| `llm4s.tracing.opentelemetry.captureContent` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `false` | Record prompts and completions as `gen_ai.input.messages` / `gen_ai.output.messages`, registered credentials scrubbed |
 
 llm4s builds the OTLP exporter itself, so the OpenTelemetry SDK's own
 `OTEL_EXPORTER_OTLP_HEADERS` variable is **not** read. Set headers in `application.conf`,
@@ -1148,15 +1148,15 @@ OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true    # optional: record pr
 
 **Message content is off by default** - the files are plain text on disk - and one setting turns it on:
 `llm4s.tracing.file.captureContent = true`, or the variable above. With it, model calls traced through
-`TracingLLMClient` carry their prompts and completions, and `ToolExecuted` events their input and output, redacted
-first, as in [OpenTelemetry](#opentelemetry). An agent run's own spans carry no message content in either mode.
+`TracingLLMClient` carry their prompts and completions, and `ToolExecuted` events their input and output, with every
+credential llm4s holds scrubbed, as in [OpenTelemetry](#opentelemetry). An agent run's own spans carry no message content in either mode.
 
 | Config key | Variable | Default | Description |
 |----------|----------|---------|-------------|
 | `llm4s.tracing.mode` | `TRACING_MODE` | `console` | Must be `file` |
 | `llm4s.tracing.file.dir` | `LLM4S_TRACE_DIR` | `llm4s-traces` (relative to the working directory) | The trace directory, created on demand |
 | `llm4s.tracing.file.serviceName` | `OTEL_SERVICE_NAME` | `llm4s-agent` | `service.name` on every span's resource |
-| `llm4s.tracing.file.captureContent` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `false` | Record message content, redacted |
+| `llm4s.tracing.file.captureContent` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `false` | Record message content, registered credentials scrubbed |
 
 **What goes where.** A placed trace - an agent run and everything under it, delegated child runs included - is
 appended to `<dir>/<trace-id>.jsonl`, named by its 32-hex-character trace id, one line per span as each span ends, so

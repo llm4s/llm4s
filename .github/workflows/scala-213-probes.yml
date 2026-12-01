@@ -67,7 +67,17 @@ jobs:
 
       - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
         with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+          disk-cache: false  # setup-sbt would save one on every run; ci.yml keeps its own per job kind (#3176, #3191)
+
+      # sbt 2's launcher runs its native client, which joins separate command arguments into one command line; on
+      # Linux and macOS, `--server` in the machine sbtopts runs `sbt a b c` one command after another, as sbt 1 did
+      # (#3191). Not .sbtopts: the Windows launcher passes that file's lines to the JVM, and its steps pass one command.
+      - name: Run sbt in server mode
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          dir="${XDG_CONFIG_HOME:-$HOME/.config}/sbt"
+          mkdir -p "$dir" && echo --server >> "$dir/sbtopts"
 
       - name: Publish the probed modules to the runner's ~/.ivy2/local
         # A fixed version, so the probes need not chase sbt-dynver's. llm4s-java-api's dependencies (the provider

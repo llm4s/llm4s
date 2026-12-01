@@ -55,10 +55,12 @@ class VoyageAIEmbeddingProviderSpec extends AnyFlatSpec with Matchers with MockF
 
   it should "post to <baseUrl>/embeddings, as the default base URL already ends in /v1" in {
     val mockHttp = stub[StubbedHttpCalls]
-    (mockHttp.onPost _).when(*, *, *, *).returns(Right(httpOk("""{"data":[{"embedding":[0.1]}]}""")))
+    (mockHttp.onPost _)
+      .when(*, *, *, *)
+      .returns(Right(httpOk("""{"data":[{"embedding":[0.1]},{"embedding":[0.2]}]}""")))
 
     val provider = VoyageAIEmbeddingProvider.forTest(cfg.withBaseUrl(BaseUrl("https://api.voyageai.com/v1")), mockHttp)
-    provider.embed(req)
+    provider.embed(req).map(_.embeddings) shouldBe Right(Seq(Vector(0.1), Vector(0.2)))
 
     (mockHttp.onPost _).verify("https://api.voyageai.com/v1/embeddings", *, *, *).once()
   }

@@ -480,7 +480,7 @@ object Doctor {
     error match {
       case _: AuthenticationError =>
         DoctorCheck
-          .fail(Live, s"the provider rejected the credentials: ${error.message}")
+          .fail(Live, s"the provider rejected the credentials (${error.message})")
           .withFix(s"check that the key for $path is valid and has access to the model")
       case _: RateLimitError =>
         DoctorCheck

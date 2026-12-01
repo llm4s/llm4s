@@ -19,7 +19,7 @@ It needs JDK 21 or newer and Maven 3.9 or newer.
 Maven repository. From the root of this repository:
 
 ```bash
-sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"' publishM2
+sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"; publishM2'
 (cd modules/quarkus && mvn install)
 ```
 

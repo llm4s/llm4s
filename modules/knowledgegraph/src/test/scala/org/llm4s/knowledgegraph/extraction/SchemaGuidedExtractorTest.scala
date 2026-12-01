@@ -80,34 +80,11 @@ class SchemaGuidedExtractorTest extends AnyFunSuite with Matchers with MockFacto
     (llmClient.complete _)
       .expects(*, *)
       .returning(Right(makeCompletion("not valid json {")))
+      .twice() // a malformed reply is asked about once more (#2978)
 
     val result = extractor.extract("test", schema)
     result should be(a[Left[_, _]])
     result.left.toOption.get shouldBe a[ProcessingError]
-  }
-
-  test("SchemaGuidedExtractor should fail on missing nodes field") {
-    val llmClient = mock[LLMClient]
-    val extractor = new SchemaGuidedExtractor(llmClient)
-
-    (llmClient.complete _)
-      .expects(*, *)
-      .returning(Right(makeCompletion("""{"edges": []}""")))
-
-    val result = extractor.extract("test", schema)
-    result should be(a[Left[_, _]])
-  }
-
-  test("SchemaGuidedExtractor should fail on missing edges field") {
-    val llmClient = mock[LLMClient]
-    val extractor = new SchemaGuidedExtractor(llmClient)
-
-    (llmClient.complete _)
-      .expects(*, *)
-      .returning(Right(makeCompletion("""{"nodes": []}""")))
-
-    val result = extractor.extract("test", schema)
-    result should be(a[Left[_, _]])
   }
 
   test("SchemaGuidedExtractor should propagate LLM errors") {

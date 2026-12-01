@@ -200,7 +200,7 @@ class Llm4sStarterBeansSpec extends AnyFlatSpec with Matchers {
       .run { ctx =>
         ctx.getStartupFailure shouldBe null
         ctx.getBeansOfType(classOf[Tracing]).keySet.asScala shouldBe Set("llm4sTracing")
-        val tracing = ctx.getBean(classOf[Tracing]).asInstanceOf[RecordingTracing]
+        val tracing = RecordingTracing.of(ctx.getBean(classOf[Tracing]))
         tracing.extras("serviceName") shouldBe "orders"
         tracing.extras.values should contain("t1")
         tracing.extras.keys.exists(_.contains("X-Team-Id")) shouldBe true
@@ -234,7 +234,7 @@ class Llm4sStarterBeansSpec extends AnyFlatSpec with Matchers {
         ctx.getStartupFailure shouldBe null
         ctx.getBeansOfType(classOf[Tracing]).keySet.asScala shouldBe Set("myTracing")
         ctx.getBean(classOf[JAgent]).run("Weather?").get()
-        runEnded(ctx.getBean(classOf[Tracing]).asInstanceOf[RecordingTracing]) should have size 1
+        runEnded(RecordingTracing.of(ctx.getBean(classOf[Tracing]))) should have size 1
       }
   }
 

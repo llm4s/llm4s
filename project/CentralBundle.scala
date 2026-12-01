@@ -94,7 +94,7 @@ object CentralBundle {
 
   /** Zips `staging` into `bundle` without the signatures' checksums, after checking what is left. */
   def make(staging: File, bundle: File, log: Logger): File = {
-    val all             = (staging ** -DirectoryFilter).get.flatMap(f => IO.relativize(staging, f).map(f -> _))
+    val all             = (staging ** -DirectoryFilter).get().flatMap(f => IO.relativize(staging, f).map(f -> _))
     val (dropped, kept) = all.partition { case (f, _) => leftOut(f.getName) }
     val found           = problems(kept.map(_._2))
     if (found.nonEmpty) {
@@ -125,7 +125,7 @@ object NoSbomInPublication extends AutoPlugin {
   override def requires = BomSbtPlugin
   override def trigger  = allRequirements
 
-  override lazy val projectSettings: Seq[Def.Setting[_]] = Seq(
-    packagedArtifacts := packagedArtifacts.value.filterNot { case (a, _) => a.`type` == "cyclonedx" }
+  override lazy val projectSettings: Seq[Def.Setting[?]] = Seq(
+    packagedArtifacts := Def.uncached(packagedArtifacts.value.filterNot { case (a, _) => a.`type` == "cyclonedx" })
   )
 }

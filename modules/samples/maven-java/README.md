@@ -21,7 +21,7 @@ Without `-Dllm4s.version` the build uses `0.1.0-SNAPSHOT`, the code in this chec
 local Maven repository first. From the root of this repository:
 
 ```bash
-sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"' publishM2
+sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"; publishM2'
 cd modules/samples/maven-java
 OPENAI_API_KEY=sk-... mvn -q compile exec:java
 ```

@@ -3,15 +3,8 @@ import scoverage.ScoverageKeys._
 import Common._
 import Coverage.{ coverageDisabled, coverageFloor, coveragePolicy }
 
-// sbt-git arrives transitively via sbt-ci-release, and its buildSettings eagerly evaluate
-// `gitUncommittedChanges` through JGit. JGit cannot read a *linked git worktree* -- there
-// `.git` is a file pointing into the main repo, and JGit raises
-// "NoWorkTreeException: Bare Repository" -- so sbt fails to load in any worktree, which
-// blocks running agents or parallel builds in worktrees. sbt-git labels the underlying key
-// its "Git worktree workaround". Shelling out to the git CLI for read-only ops is correct
-// everywhere and costs nothing here: the build reads no `git.*` settings, and versioning
-// goes through sbt-dynver, which already uses the git CLI.
-useReadableConsoleGit
+// sbt 2: sbt-ci-release no longer brings sbt-git (and its JGit worktree problem), so sbt 1's
+// `useReadableConsoleGit` workaround is gone; sbt-dynver uses the git CLI.
 
 inThisBuild(
   List(
@@ -21,15 +14,15 @@ inThisBuild(
     versionScheme    := Some("early-semver"),
     // The documentation site. The organization keeps the GitHub organization page, which the POM's
     // `<organization><url>` shows; both used to be the organization page.
-    homepage             := Some(url("https://llm4s.org")),
-    organizationHomepage := Some(url("https://github.com/llm4s/")),
-    licenses             := List("MIT" -> url("https://mit-license.org/")),
+    homepage             := Some(uri("https://llm4s.org")),
+    organizationHomepage := Some(uri("https://github.com/llm4s/")),
+    licenses             := List("MIT" -> uri("https://mit-license.org/")),
     developers := List(
       Developer(
         "rorygraves",
         "Rory Graves",
         "rory.graves@fieldmark.co.uk",
-        url("https://github.com/rorygraves")
+        uri("https://github.com/rorygraves")
       )
     ),
     // Publish to Sonatype Central Portal via staging
@@ -46,7 +39,7 @@ inThisBuild(
     // without a trailing slash is the form it parses most simply.
     scmInfo := Some(
       ScmInfo(
-        url("https://github.com/llm4s/llm4s"),
+        uri("https://github.com/llm4s/llm4s"),
         "scm:git:https://github.com/llm4s/llm4s.git"
       )
     ),
@@ -103,6 +96,8 @@ addCommandAlias(
   ";scalafmtAll;cleanTestAll"
 )
 addCommandAlias("compileAll", ";compile")
+// The layered redaction's differential corpus (#1965): leaks per layer, A and B1 must be zero. On demand, not a CI gate.
+addCommandAlias("redactionCorpus", "core/Test/runMain org.llm4s.util.RedactionCorpus")
 addCommandAlias("chatTuiDemo", "samples/runMain org.llm4s.samples.chat.tui.ChatTuiMain")
 // The local Jlama sample (#2284) in a forked JVM, which `samples / run / javaOptions` gives the flags Jlama's Vector API
 // needs. The other samples run in sbt's own JVM, so the fork is set for this run only.
@@ -228,6 +223,27 @@ lazy val commonSettings = Seq(
   // The Java sources (core's annotations, java-api's value types and enums) at the same JDK 21 bytecode level as the
   // Scala ones (`Common.javaRelease`, #1493), whichever JDK runs the build.
   javacOptions ++= Seq("--release", javaRelease),
+  // sbt 1's default: a forked JVM runs its suites one after another. sbt 2 runs them in parallel by default
+  // (`testForkedParallel` true), which put the LinearTime hang guards beside other suites and failed one (#3191);
+  // CI's parallelism is whole forked groups (TestConcurrency), as before.
+  Test / testForkedParallel := false,
+  // sbt 2 runs a forked test JVM as a worker (#3191): its `java.class.path` is the worker's own three jars, and the test
+  // classpath is a class loader's. A test that starts another JVM on the test classpath (a cross-process or stdio
+  // spec) reads it from this file, named by `llm4s.test.classpathFile`; a file, not a property holding the classpath,
+  // so the forked JVM's command line stays under Windows' limit. The option only names the file, so reading
+  // `Test / javaOptions` (generateCiGraph, dumpBuildModel) compiles nothing; the file is written when the test loader
+  // is built, which every test task (test, testFull, testOnly) does and which needs the classpath anyway.
+  Test / javaOptions += s"-Dllm4s.test.classpathFile=${(crossTarget.value / "test-classpath.txt").getAbsolutePath}",
+  Test / testLoader := Def.uncached {
+    val conv = fileConverter.value
+    IO.write(
+      crossTarget.value / "test-classpath.txt",
+      (Test / fullClasspath).value
+        .map(a => conv.toPath(a.data).toAbsolutePath.toString)
+        .mkString(java.io.File.pathSeparator)
+    )
+    (Test / testLoader).value
+  },
   // No `-Wconf` for `doc`: Scala 3's Scaladoc skips `-Wconf` and `-Werror` ("Skipping unused scalacOptions"), so
   // they can neither silence nor fail a Scaladoc warning. CI's ScalaDoc job fails on a warning in an llm4s source
   // with scripts/check-scaladoc-warnings.sh instead (#1967).
@@ -240,11 +256,16 @@ lazy val commonSettings = Seq(
   // `sbt docs/doc` still build the Scaladoc. `javadocJarCheck` fails CI when a published module's javadoc jar is
   // missing or is not the pointer. See project/JavadocPointer.scala.
   Compile / packageDoc / publishArtifact := true,
-  Compile / packageDoc / mappings := JavadocPointer.mappings(
-    target.value / "javadoc-pointer",
-    if (crossPaths.value) s"${moduleName.value}_${scalaBinaryVersion.value}" else moduleName.value,
-    version.value
-  ),
+  Compile / packageDoc / mappings := {
+    val conv = fileConverter.value
+    JavadocPointer
+      .mappings(
+        target.value / "javadoc-pointer",
+        if (crossPaths.value) s"${moduleName.value}_${scalaBinaryVersion.value}" else moduleName.value,
+        version.value
+      )
+      .map { case (f, n) => (conv.toVirtualFile(f.toPath): xsbti.HashedVirtualFileRef) -> n }
+  },
   // Disable test Scaladoc generation during publish (not needed, saves memory in CI)
   Test / packageDoc / publishArtifact := false,
   Test / doc / sources                := Seq.empty,
@@ -305,22 +326,30 @@ Global / excludeLintKeys += coveragePolicy
 // suites into that many JVMs (`TestConcurrency.split`).
 Global / concurrentRestrictions := TestConcurrency.restrictions
 
+// sbt 2's disk cache (#3191): CI restores and saves it per job kind (.github/actions/compiled-output), which points it
+// at a directory of its own with LLM4S_SBT_CACHE. Elsewhere it is sbt's default, the user's cache directory.
+Global / localCacheDirectory := sys.env
+  .get("LLM4S_SBT_CACHE")
+  .filter(_.nonEmpty)
+  .map(file)
+  .getOrElse((Global / localCacheDirectory).value)
+
 // ---- published artifact check ----
 // A module can ship without a stability tier or an install line, because nothing connects what the
 // build publishes to the docs that name it. See project/PublishedArtifacts.scala.
-lazy val publishedArtifactsCheck = taskKey[Unit](
+@transient lazy val publishedArtifactsCheck = taskKey[Unit](
   "Fail the build if a published llm4s-* artifact is not named in v1-scope.md and installation.md, or has no POM description of its own"
 )
 // The `docs` project's `docs/doc` is the site's one Scaladoc tree, from the sources it borrows (see `docs` below). A
 // published module missing from that list vanishes from the site silently; this fails instead. CI's ScalaDoc job used to
 // catch it by running `doc` on every module besides `docs/doc`.
-lazy val docsSourcesCheck = taskKey[Unit](
+@transient lazy val docsSourcesCheck = taskKey[Unit](
   "Fail the build if a published module's sources are not in the docs project's aggregate Scaladoc"
 )
 // What a release must put on Maven Central, one `artifact <id>`, `gradle <id>`, `bom <id>` or `stub <id>` per line,
 // for scripts/verify-release.sh. Run it with `sbt -error listPublishedArtifacts`. `gradle` lines are the artifacts
 // release.yml publishes from a Gradle build (llm4s-kotlin-api), see PublishedArtifacts.Gradle.
-lazy val listPublishedArtifacts = taskKey[Unit](
+@transient lazy val listPublishedArtifacts = taskKey[Unit](
   "Print the Maven coordinates a release must publish: artifact lines, then Gradle-built artifacts, the BOM and relocation stub lines"
 )
 // The BOM (`org.llm4s:llm4s-bom`) lists every published artifact. It is generated from the same project list
@@ -329,19 +358,19 @@ lazy val listPublishedArtifacts = taskKey[Unit](
 // (#2290): the first from the provider descriptors discovery finds (org.llm4s.samples.docs.CapabilityMatrix), the
 // second from `Versions`, `Common` and the CI workflow (project/CompatibilityMatrix.scala). CI runs it and fails when the
 // committed files differ.
-lazy val generateCompatibilityMatrix = taskKey[Unit](
+@transient lazy val generateCompatibilityMatrix = taskKey[Unit](
   "Write docs/_data/capabilities.yml (from the discovered provider descriptors) and docs/_data/tested-versions.yml (from the build)"
 )
 // Every published module's -javadoc.jar is the pointer to https://llm4s.org/scaladoc/. See project/JavadocPointer.scala.
-lazy val javadocJarCheck = taskKey[Unit](
+@transient lazy val javadocJarCheck = taskKey[Unit](
   "Fail the build if a published module ships no -javadoc.jar, or one that is not the small pointer to the site's Scaladoc"
 )
-lazy val bomCheck = taskKey[Unit](
+@transient lazy val bomCheck = taskKey[Unit](
   "Fail the build if the generated llm4s-bom does not list exactly the artifacts the build publishes"
 )
 // Every published POM carries what Maven Central requires (name, description, URL, licence, developer, SCM) and the
 // `<scm>` URL Scaladex associates artifacts with (#1455). It reads the generated POMs. See project/PomMetadata.scala.
-lazy val pomMetadataCheck = taskKey[Unit](
+@transient lazy val pomMetadataCheck = taskKey[Unit](
   "Fail the build if a published POM lacks a description, https URL, licence, developer or the llm4s/llm4s GitHub scm"
 )
 // The same check on POM files given by path, for example a released POM downloaded from Maven Central:
@@ -353,7 +382,7 @@ lazy val pomMetadataCheckFiles = inputKey[Unit]("Run pomMetadataCheck's rules on
 // relocation stubs and any POM-only artifact have none), collected into `target/sboms` of the root
 // project. The release workflow attaches them to the GitHub release and CI builds them on every pull
 // request, so generation cannot silently break. See docs/reference/sbom.md.
-lazy val publishedSboms = taskKey[Seq[File]](
+@transient lazy val publishedSboms = taskKey[Seq[File]](
   "Write a CycloneDX SBOM for every published llm4s-* module into target/sboms and return the files"
 )
 
@@ -363,20 +392,20 @@ lazy val publishedSboms = taskKey[Seq[File]](
 // release workflow attaches them next to the SBOMs. `licenseCheck` fails when one of those licences is denied or
 // unknown, naming the module and the path that pulled it in. See project/LicencePolicy.scala and
 // docs/reference/licences.md.
-lazy val licenceRows = taskKey[Seq[(String, String, Seq[LicencePolicy.Row])]](
+@transient lazy val licenceRows = taskKey[Seq[(String, String, Seq[LicencePolicy.Row])]](
   "The licence report rows of every published llm4s-* module: (name, version, rows)"
 )
-lazy val licenseReport = taskKey[Seq[File]](
+@transient lazy val licenseReport = taskKey[Seq[File]](
   "Write a licence report (CSV) for every published llm4s-* module into target/licences and return the files"
 )
-lazy val licenseCheck = taskKey[Unit](
+@transient lazy val licenseCheck = taskKey[Unit](
   "Fail the build if a published module's runtime dependency has a denied or unknown licence"
 )
 
 // ---- coverage policy check ----
 // Fails the build when a module has neither a coverage floor nor an explicit opt-out.
 // The absence of a decision must be an error, not a silent default.
-lazy val coveragePolicyCheck = taskKey[Unit](
+@transient lazy val coveragePolicyCheck = taskKey[Unit](
   "Fail the build if any module has not explicitly declared a coverage floor or opt-out"
 )
 
@@ -388,7 +417,7 @@ lazy val coveragePolicyCheck = taskKey[Unit](
 // `update` resolves all of a project's configurations at once (Compile, Test, Jmh, scala-tool, scala-doc-tool), so
 // `Test / update` is the same report. The compiler bridge and MiMa's previous artifacts are resolved separately, on
 // first use, so they are named here too.
-lazy val resolveAll = taskKey[Unit](
+@transient lazy val resolveAll = taskKey[Unit](
   "Resolve every dependency, compiler bridge and MiMa baseline of every project, for the CI dependency cache"
 )
 
@@ -397,14 +426,14 @@ lazy val resolveAll = taskKey[Unit](
 // observability-backend or foreign vendor-SDK dependency, directly or transitively: freezing it
 // would freeze that stack too. See project/FrozenDependencies.scala. The modules are the ones that
 // call `mimaFrozen`.
-lazy val frozenDependencyCheck = taskKey[Unit](
+@transient lazy val frozenDependencyCheck = taskKey[Unit](
   "Fail the build if a frozen module resolves a dependency the modularisation moved out of it"
 )
 
 // ---- integration tier check ----
 // Same principle one level down: an integration suite that declares no tier is run by no
 // command and no CI job, and says nothing about it. See project/ItTiers.scala.
-lazy val itTierCheck = taskKey[Unit](
+@transient lazy val itTierCheck = taskKey[Unit](
   "Fail the build if any suite in modules/it has not declared exactly one test tier"
 )
 
@@ -413,7 +442,7 @@ lazy val itTierCheck = taskKey[Unit](
 // `org.llm4s.annotation`), not only in docs/reference/v1-scope.md where it drifts. See
 // project/StabilityTiers.scala. The modules are the ones that call `mimaFrozen`; `llm4s-agent` joined
 // them in #2778.
-lazy val stabilityTierCheck = taskKey[Unit](
+@transient lazy val stabilityTierCheck = taskKey[Unit](
   "Fail the build if a top-level public type of a frozen module is not marked @Stable or @Experimental, or a " +
     "@Stable signature names an @Experimental or deny-listed third-party type, or a @Stable case class has a " +
     "public constructor or copy"
@@ -599,11 +628,12 @@ lazy val llm4s = (project in file("."))
         )
         .all(ScopeFilter(inAnyProject))
         .value
-      val refs   = modules.collect { case (ref, name, false, true) if name.startsWith("llm4s-") => ref }
-      val outDir = target.value / "sboms"
+      val refs = modules.collect { case (ref, name, false, true) if name.startsWith("llm4s-") => ref }
+      // The repository's target/, not the root project's (sbt 2 moved that under target/out, #3191): release.yml reads it
+      val outDir = (ThisBuild / baseDirectory).value / "target" / "sboms"
       Def.task {
         val log  = streams.value.log
-        val boms = makeBom.all(ScopeFilter(inProjects(refs: _*))).value
+        val boms = makeBom.all(ScopeFilter(inProjects(refs*))).value
         IO.delete(outDir)
         IO.createDirectory(outDir)
         // sbt-sbom lists a project that is a `% Test` dependency as a required component; SbomPrune drops those.
@@ -644,7 +674,7 @@ lazy val llm4s = (project in file("."))
               updateFull.value
             )
           )
-          .all(ScopeFilter(inProjects(refs: _*)))
+          .all(ScopeFilter(inProjects(refs*)))
           .value
         def key(m: ModuleID) = s"${m.organization}:${m.name}"
         val modules = reports.sortBy(_._1).map { case (name, version, self, report) =>
@@ -686,7 +716,7 @@ lazy val llm4s = (project in file("."))
     }.value,
     licenseReport / aggregate := false,
     licenseReport := {
-      val outDir = target.value / "licences"
+      val outDir = (ThisBuild / baseDirectory).value / "target" / "licences"
       IO.delete(outDir)
       IO.createDirectory(outDir)
       val files = licenceRows.value.map { case (name, version, rows) =>
@@ -728,7 +758,14 @@ lazy val llm4s = (project in file("."))
     pomMetadataCheck := Def.taskDyn {
       val projects = Def.task((thisProjectRef.value, (publish / skip).value)).all(ScopeFilter(inAnyProject)).value
       val refs     = projects.collect { case (ref, false) => ref }
-      Def.task(PomMetadata.check(makePom.all(ScopeFilter(inProjects(refs: _*))).value, streams.value.log))
+      Def.task {
+        val conv = fileConverter.value
+        PomMetadata
+          .check(
+            makePom.all(ScopeFilter(inProjects(refs*))).value.map(p => conv.toPath(p).toFile),
+            streams.value.log
+          )
+      }
     }.value,
     pomMetadataCheckFiles / aggregate := false,
     pomMetadataCheckFiles := {
@@ -769,9 +806,10 @@ lazy val llm4s = (project in file("."))
               (Compile / packageDoc).value
             )
           )
-          .all(ScopeFilter(inProjects(refs: _*)))
+          .all(ScopeFilter(inProjects(refs*)))
           .value
-        JavadocPointer.check(jars, streams.value.log)
+        val conv = fileConverter.value
+        JavadocPointer.check(jars.map { case (a, p, j) => (a, p, conv.toPath(j).toFile) }, streams.value.log)
       }
     }.value,
     bomCheck / aggregate := false,
@@ -782,7 +820,7 @@ lazy val llm4s = (project in file("."))
         )
         .all(ScopeFilter(inAnyProject))
         .value
-      val pom = (bom / makePom).value
+      val pom = fileConverter.value.toPath((bom / makePom).value).toFile
       PublishedArtifacts.checkBom(
         projects,
         (ThisBuild / scalaBinaryVersion).value,
@@ -830,7 +868,7 @@ lazy val llm4s = (project in file("."))
     resolveAll := {
       // The filter is written out each time: a val shared between `.all` calls breaks the task macro.
       val reports   = update.all(ScopeFilter(inAnyProject)).value
-      val bridges   = scalaCompilerBridgeBinaryJar.all(ScopeFilter(inAnyProject)).value
+      val bridges   = scalaCompilerBridgeBin.all(ScopeFilter(inAnyProject)).value
       val baselines = mimaPreviousClassfiles.all(ScopeFilter(inAnyProject)).value
       streams.value.log.info(
         s"Resolved ${reports.size} projects, ${bridges.flatten.distinct.size} compiler bridge(s) and " +
@@ -879,7 +917,7 @@ lazy val media = (project in file("modules/media"))
   .settings(
     name := "llm4s-media",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage media/test media/coverageReport`).
+    // Measured 100.00% statement coverage (`sbt "coverage; media/test; media/coverageReport"`).
     // A dependency-free vocabulary with no I/O has no excuse for less. Never lower it.
     coverageFloor(100),
     Test / fork                     := true,
@@ -897,7 +935,7 @@ lazy val llm4sEffect = (project in file("modules/llm4s-effect"))
   .settings(
     name := "llm4s-effect",
     commonSettings,
-    // Measured 65.22% statement coverage (`sbt coverage llm4sEffect/test llm4sEffect/coverageReport`).
+    // Measured 65.22% statement coverage (`sbt "coverage; llm4sEffect/test; llm4sEffect/coverageReport"`).
     // The uncovered rest is `LLMClientIO.resource`, which loads provider config from the environment.
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(65),
@@ -918,7 +956,7 @@ lazy val llm4sZio = (project in file("modules/llm4s-zio"))
   .settings(
     name := "llm4s-zio",
     commonSettings,
-    // Measured 65.91% statement coverage (`sbt coverage llm4sZio/test llm4sZio/coverageReport`).
+    // Measured 65.91% statement coverage (`sbt "coverage; llm4sZio/test; llm4sZio/coverageReport"`).
     // The uncovered rest is `LLMClientZ.layer`, which loads provider config from the environment.
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(65),
@@ -944,7 +982,7 @@ lazy val llm4sPekko = (project in file("modules/llm4s-pekko"))
   .settings(
     name := "llm4s-pekko",
     commonSettings,
-    // Measured 97.54% statement and 88.24% branch coverage (`sbt coverage llm4sPekko/test llm4sPekko/coverageReport`).
+    // Measured 97.54% statement and 88.24% branch coverage (`sbt "coverage; llm4sPekko/test; llm4sPekko/coverageReport"`).
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Compile / mainClass             := None,
@@ -989,13 +1027,18 @@ lazy val core = (project in file("modules/core"))
     name := "llm4s-core",
     commonSettings,
     mimaFrozen("llm4s-core"),
+    // `org.llm4s.util.Redaction` is `private[llm4s]`; #1965 deleted the `private` classes nested in it. They were
+    // never API (Scala emits them as public bytecode). This covers only that object's nested classes, never a
+    // `@Stable` type; approved by the maintainer on #1965.
+    mimaBinaryIssueFilters += com.typesafe.tools.mima.core.ProblemFilters
+      .exclude[com.typesafe.tools.mima.core.MissingClassProblem]("org.llm4s.util.Redaction$*"),
     // Measured 73.67% statement coverage after the `agent` carve took the agent runtime (80.80%
     // covered) out (#1242); 75.90% after the `agent-tools` carve took the built-in tools
     // (66.18% covered) out; 74.09% after the `observability-prometheus` carve took
     // `PrometheusMetrics`, `PrometheusEndpoint` and `MetricsConfigLoader` (70.56% covered) out
     // (#1133); 73.59% after the `observability` carve took Langfuse, the trace
     // collector and `CostTracker` (94.52% covered) out; 74.65% with every provider client
-    // gone - Mistral, Cohere and Voyage were the last (`sbt coverage core/test core/coverageReport`); it was 75.32% after
+    // gone - Mistral, Cohere and Voyage were the last (`sbt "coverage; core/test; core/coverageReport"`); it was 75.32% after
     // `openai-compatible`, 75.57% after `openai`, 75.15% after `anthropic`, 75.27% after `gemini`, 75.86%
     // after `ollama`, 74.33% with slice 3 complete, 74.89% after `image`, 74.05% after `mcp`,
     // 73.85% after slice 2 and 72.42% on main @ 5a62e2ac before any of them. A carve moves the
@@ -1058,13 +1101,14 @@ lazy val core = (project in file("modules/core"))
 // itself now lives in `rag`. Package names are unchanged on both sides: users of 0.4.x add a
 // dependency, they do not rewrite imports.
 
+// `prompt` fences the document and user text the extraction and query prompts carry (#2982).
 lazy val knowledgegraph = (project in file("modules/knowledgegraph"))
-  .dependsOn(core % "compile->compile;test->test")
+  .dependsOn(core % "compile->compile;test->test", prompt)
   .settings(
     name := "llm4s-knowledgegraph",
     commonSettings,
-    // Measured 89.49% statement coverage (`sbt coverage knowledgegraph/test
-    // knowledgegraph/coverageReport`) on the code as carved out of core.
+    // Measured 89.49% statement coverage (`sbt "coverage; knowledgegraph/test;
+    // knowledgegraph/coverageReport"`) on the code as carved out of core.
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(85),
     Test / fork := true
@@ -1082,6 +1126,7 @@ lazy val rag = (project in file("modules/rag"))
     media,
     core % "compile->compile;test->test",
     knowledgegraph,
+    prompt, // GraphRAG fences questions and graph text in its prompts (#2982)
     observability,
     openai          % "test->compile",
     providerTestkit % Test
@@ -1089,7 +1134,7 @@ lazy val rag = (project in file("modules/rag"))
   .settings(
     name := "llm4s-rag",
     commonSettings,
-    // Measured 65.62% statement coverage (`sbt coverage rag/test rag/coverageReport`) on the
+    // Measured 65.62% statement coverage (`sbt "coverage; rag/test; rag/coverageReport"`) on the
     // code as carved out of core. Floor is the measured value rounded down to the nearest 5.
     // Never lower it. The number is lower than core's because the mocked `vectorstore` and
     // `rag` suites that came with this code test less of it than their count suggests - see
@@ -1137,7 +1182,7 @@ lazy val ragTestkit = (project in file("modules/rag-testkit"))
   .settings(
     name := "llm4s-rag-testkit",
     commonSettings,
-    // Measured 94.47% statement coverage (`sbt coverage ragTestkit/test ragTestkit/coverageReport`) on its first
+    // Measured 94.47% statement coverage (`sbt "coverage; ragTestkit/test; ragTestkit/coverageReport"`) on its first
     // version: the suites run themselves against the SQLite stores. Floor is the measured value rounded down to the
     // nearest 5. Never lower it.
     coverageFloor(90),
@@ -1161,7 +1206,7 @@ lazy val vectorstoreElasticsearch = (project in file("modules/vectorstore-elasti
     name := "llm4s-vectorstore-elasticsearch",
     commonSettings,
     // Measured 99.40% statement coverage
-    // (`sbt coverage vectorstoreElasticsearch/test vectorstoreElasticsearch/coverageReport`) on its first version.
+    // (`sbt "coverage; vectorstoreElasticsearch/test; vectorstoreElasticsearch/coverageReport"`) on its first version.
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Compile / mainClass             := None,
@@ -1184,7 +1229,7 @@ lazy val vectorstoreRedis = (project in file("modules/vectorstore-redis"))
     name := "llm4s-vectorstore-redis",
     commonSettings,
     // Measured 97.38% statement coverage
-    // (`sbt coverage vectorstoreRedis/test vectorstoreRedis/coverageReport`) on its first version.
+    // (`sbt "coverage; vectorstoreRedis/test; vectorstoreRedis/coverageReport"`) on its first version.
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Compile / mainClass             := None,
@@ -1210,7 +1255,7 @@ lazy val memory = (project in file("modules/memory"))
   .settings(
     name := "llm4s-memory",
     commonSettings,
-    // Measured 81.10% statement coverage (`sbt coverage memory/test memory/coverageReport`)
+    // Measured 81.10% statement coverage (`sbt "coverage; memory/test; memory/coverageReport"`)
     // on the code as carved out of core; 91.76% with `TransactionalMemoryStore` (#1911), when the
     // floor was raised. Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(90),
@@ -1231,8 +1276,8 @@ lazy val memoryPostgres = (project in file("modules/memory-postgres"))
   .settings(
     name := "llm4s-memory-postgres",
     commonSettings,
-    // Measured 60.33% statement coverage (`sbt coverage memoryPostgres/test
-    // memoryPostgres/coverageReport`) on the code as carved out of core; 71.01% with the
+    // Measured 60.33% statement coverage (`sbt "coverage; memoryPostgres/test;
+    // memoryPostgres/coverageReport"`) on the code as carved out of core; 71.01% with the
     // `TransactionalMemoryStore` unit suite (#1911), when the floor was raised. Floor is the measured
     // value rounded down to the nearest 5. Never lower it. The in-module suite is mock-backed;
     // the real signal is `modules/it`'s `PostgresMemoryStoreSpec`, which runs on every PR
@@ -1263,7 +1308,7 @@ lazy val memoryTestkit = (project in file("modules/memory-testkit"))
   .settings(
     name := "llm4s-memory-testkit",
     commonSettings,
-    // Measured 98.97% statement coverage (`sbt coverage memoryTestkit/test memoryTestkit/coverageReport`) on its
+    // Measured 98.97% statement coverage (`sbt "coverage; memoryTestkit/test; memoryTestkit/coverageReport"`) on its
     // first version: the suites run themselves against the in-memory, SQLite and vector stores. Floor is the measured
     // value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
@@ -1285,7 +1330,7 @@ lazy val mcp = (project in file("modules/mcp"))
   .settings(
     name := "llm4s-mcp",
     commonSettings,
-    // Measured 70.79% statement coverage (`sbt coverage mcp/test mcp/coverageReport`) on the
+    // Measured 70.79% statement coverage (`sbt "coverage; mcp/test; mcp/coverageReport"`) on the
     // code as carved out of core. Floor is the measured value rounded down to the nearest 5.
     // Never lower it.
     coverageFloor(75),
@@ -1332,7 +1377,7 @@ lazy val speech = (project in file("modules/speech"))
   .settings(
     name := "llm4s-speech",
     commonSettings,
-    // Measured 80.68% statement coverage (`sbt coverage speech/test speech/coverageReport`) on
+    // Measured 80.68% statement coverage (`sbt "coverage; speech/test; speech/coverageReport"`) on
     // the code as carved out of core; 86.28% with the cloud providers (#1010) and their stubbed-HTTP
     // specs. Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(85),
@@ -1365,7 +1410,7 @@ lazy val image = (project in file("modules/image"))
   .settings(
     name := "llm4s-image",
     commonSettings,
-    // Measured 75.60% statement coverage (`sbt coverage image/test image/coverageReport`) with
+    // Measured 75.60% statement coverage (`sbt "coverage; image/test; image/coverageReport"`) with
     // the Gemini vision client and its stub-server spec (66.82% as carved out of core). Floor is
     // the measured value rounded down to the nearest 5. Never lower it. The two `@Local`
     // vision suites in `modules/it` are not counted here.
@@ -1400,7 +1445,7 @@ lazy val ollama = (project in file("modules/ollama"))
     name := "llm4s-ollama",
     commonSettings,
     mimaFrozen("llm4s-ollama"),
-    // Measured 97.22% statement coverage (`sbt coverage ollama/test ollama/coverageReport`) after
+    // Measured 97.22% statement coverage (`sbt "coverage; ollama/test; ollama/coverageReport"`) after
     // the `format` (structured output) wiring; 77.44% when carved out of core. Floor is the measured value rounded down to the nearest
     // 5. Never lower it. The `@Ollama` suite in `modules/it` is not counted here.
     coverageFloor(95),
@@ -1428,7 +1473,7 @@ lazy val gemini = (project in file("modules/gemini"))
     name := "llm4s-gemini",
     commonSettings,
     mimaFrozen("llm4s-gemini"),
-    // Measured 87.53% statement coverage (`sbt coverage gemini/test gemini/coverageReport`) on
+    // Measured 87.53% statement coverage (`sbt "coverage; gemini/test; gemini/coverageReport"`) on
     // the code as carved out of core. Floor is the measured value rounded down to the nearest
     // 5. Never lower it. The `@Cloud` Gemini smoke suite in `modules/it` is not counted here.
     coverageFloor(85),
@@ -1453,7 +1498,7 @@ lazy val anthropic = (project in file("modules/anthropic"))
     name := "llm4s-anthropic",
     commonSettings,
     mimaFrozen("llm4s-anthropic"),
-    // Measured 81.32% statement coverage (`sbt coverage anthropic/test anthropic/coverageReport`)
+    // Measured 81.32% statement coverage (`sbt "coverage; anthropic/test; anthropic/coverageReport"`)
     // on the code as carved out of core. Floor is the measured value rounded down to the nearest
     // 5. Never lower it. The `@Cloud` Anthropic smoke suite in `modules/it` is not counted here.
     coverageFloor(80),
@@ -1480,8 +1525,8 @@ lazy val openaiCompatible = (project in file("modules/openai-compatible"))
     name := "llm4s-openai-compatible",
     commonSettings,
     mimaFrozen("llm4s-openai-compatible"),
-    // Measured 92.92% statement coverage (`sbt coverage openaiCompatible/test
-    // openaiCompatible/coverageReport`) with Mistral and Cohere added as dialects; it was 92.68%
+    // Measured 92.92% statement coverage (`sbt "coverage; openaiCompatible/test;
+    // openaiCompatible/coverageReport"`) with Mistral and Cohere added as dialects; it was 92.68%
     // with the first three clients consolidated onto `OpenAICompatibleClient`, their suites moved
     // from core, and the generic provider's and dialects' own specs. Floor is the measured value
     // rounded down to the nearest 5. Never lower it. The `@Cloud` DeepSeek, OpenRouter and Cohere
@@ -1507,7 +1552,7 @@ lazy val voyage = (project in file("modules/providers/voyage"))
   .settings(
     name := "llm4s-voyage",
     commonSettings,
-    // Measured 89.69% statement coverage (`sbt coverage voyage/test voyage/coverageReport`)
+    // Measured 89.69% statement coverage (`sbt "coverage; voyage/test; voyage/coverageReport"`)
     // on the code as carved out of core. Floor is the measured value rounded down to the nearest
     // 5. Never lower it.
     coverageFloor(85),
@@ -1532,7 +1577,7 @@ lazy val bedrock = (project in file("modules/providers/bedrock"))
   .settings(
     name := "llm4s-bedrock",
     commonSettings,
-    // Measured 96.39% statement coverage (`sbt coverage bedrock/test bedrock/coverageReport`).
+    // Measured 96.39% statement coverage (`sbt "coverage; bedrock/test; bedrock/coverageReport"`).
     // Floor is the measured value rounded down to the nearest 5. Never lower it. The `@Cloud`
     // Bedrock smoke suite in `modules/it` is not counted here.
     coverageFloor(95),
@@ -1558,7 +1603,7 @@ lazy val jina = (project in file("modules/providers/jina"))
   .settings(
     name := "llm4s-jina",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage jina/test jina/coverageReport`). Floor is
+    // Measured 100.00% statement coverage (`sbt "coverage; jina/test; jina/coverageReport"`). Floor is
     // the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(100),
     Test / fork                     := true,
@@ -1582,7 +1627,7 @@ lazy val jev = (project in file("modules/providers/jev"))
   .settings(
     name := "llm4s-jev",
     commonSettings,
-    // Measured 98.72% statement coverage (`sbt coverage jev/test jev/coverageReport`). Floor is the
+    // Measured 98.72% statement coverage (`sbt "coverage; jev/test; jev/coverageReport"`). Floor is the
     // measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Test / fork                     := true,
@@ -1605,7 +1650,7 @@ lazy val cohere = (project in file("modules/providers/cohere"))
   .settings(
     name := "llm4s-cohere",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage cohere/test cohere/coverageReport`). Floor is
+    // Measured 100.00% statement coverage (`sbt "coverage; cohere/test; cohere/coverageReport"`). Floor is
     // the measured value rounded down to the nearest 5. Never lower it. The `@Cloud`
     // `CohereEmbeddingsSmokeSpec` in `modules/it` is not counted here.
     coverageFloor(100),
@@ -1629,7 +1674,7 @@ lazy val watsonx = (project in file("modules/providers/watsonx"))
   .settings(
     name := "llm4s-watsonx",
     commonSettings,
-    // Measured 99.24% statement coverage (`sbt coverage watsonx/test watsonx/coverageReport`).
+    // Measured 99.24% statement coverage (`sbt "coverage; watsonx/test; watsonx/coverageReport"`).
     // Floor is the measured value rounded down to the nearest 5. Never lower it. The live check is
     // the `@Cloud` probe suite `WatsonXAssumptionProbeSpec` in `modules/it`, which needs an IBM Cloud
     // account and has not been run yet (#1314).
@@ -1653,7 +1698,7 @@ lazy val perplexity = (project in file("modules/providers/perplexity"))
   .settings(
     name := "llm4s-perplexity",
     commonSettings,
-    // Measured 99.37% statement coverage (`sbt coverage perplexity/test perplexity/coverageReport`). Floor is
+    // Measured 99.37% statement coverage (`sbt "coverage; perplexity/test; perplexity/coverageReport"`). Floor is
     // the measured value rounded down to the nearest 5. Never lower it. The `@Cloud` `PerplexitySmokeSpec` in
     // `modules/it` is not counted here.
     coverageFloor(95),
@@ -1676,7 +1721,7 @@ lazy val jlama = (project in file("modules/providers/jlama"))
   .settings(
     name := "llm4s-jlama",
     commonSettings,
-    // Measured 87.34% statement coverage (`sbt coverage jlama/test jlama/coverageReport`). Floor is the measured
+    // Measured 87.34% statement coverage (`sbt "coverage; jlama/test; jlama/coverageReport"`). Floor is the measured
     // value rounded down to the nearest 5. Never lower it. The engine over a real model (`JlamaEngine.Loaded`) is
     // run only by the nightly sample, not counted here.
     coverageFloor(85),
@@ -1685,8 +1730,8 @@ lazy val jlama = (project in file("modules/providers/jlama"))
     Compile / discoveredMainClasses := Seq.empty,
     libraryDependencies ++= Seq(
       // findbugs annotations (LGPL-2.1, via jinjava) are compile-time only: no class of them is loaded at runtime.
-      Deps.jlamaCore.exclude("com.google.code.findbugs", "annotations"),
-      Deps.jlamaJinjava.exclude("com.google.code.findbugs", "annotations"),
+      Deps.jlamaCore.excludeAll(ExclusionRule("com.google.code.findbugs", "annotations")),
+      Deps.jlamaJinjava.excludeAll(ExclusionRule("com.google.code.findbugs", "annotations")),
       Deps.jlamaGuava,
       Deps.scalatest % Test
     )
@@ -1711,8 +1756,8 @@ lazy val providerTestkit = (project in file("modules/provider-testkit"))
   .settings(
     name := "llm4s-provider-testkit",
     commonSettings,
-    // Measured 92.10% statement coverage (`sbt coverage providerTestkit/test
-    // providerTestkit/coverageReport`). Floor is the measured value rounded down to the nearest
+    // Measured 92.10% statement coverage (`sbt "coverage; providerTestkit/test;
+    // providerTestkit/coverageReport"`). Floor is the measured value rounded down to the nearest
     // 5. Never lower it.
     coverageFloor(90),
     Test / fork                     := true,
@@ -1737,8 +1782,8 @@ lazy val schemaDerivation = (project in file("modules/schema-derivation"))
   .settings(
     name := "llm4s-schema-derivation",
     commonSettings,
-    // Measured 98.94% statement and 95.24% branch coverage (`sbt coverage schemaDerivation/test
-    // schemaDerivation/coverageReport`), up from 88.63% when the recursion check and the external-package and
+    // Measured 98.94% statement and 95.24% branch coverage (`sbt "coverage; schemaDerivation/test;
+    // schemaDerivation/coverageReport"`), up from 88.63% when the recursion check and the external-package and
     // tool specs were added, and from 98.62% / 93.33% when the case keys and the given-aware check were; 99.38% / 96.00% with the run-time recursion guard; 96.24% / 93.13% with sum types (#2327), whose new code is mostly compile-time checks scoverage cannot see; 96.91% / 91.79% with constant annotation arguments (#2951), read inside the compiler too. Floor is the measured value rounded down to the nearest 5. Never lower it. Macro
     // code runs inside the compiler, where scoverage cannot see all of it; `CompileErrorsSpec` and the golden
     // specs exercise it when they compile.
@@ -1759,7 +1804,7 @@ lazy val schemaIron = (project in file("modules/schema-iron"))
   .settings(
     name := "llm4s-schema-iron",
     commonSettings,
-    // Measured 96.00% statement and 89.04% branch coverage (`sbt coverage schemaIron/test schemaIron/coverageReport`).
+    // Measured 96.00% statement and 89.04% branch coverage (`sbt "coverage; schemaIron/test; schemaIron/coverageReport"`).
     // Floor is the measured value rounded down to the nearest 5. Never lower it. The constraint walk is a macro,
     // which runs inside the compiler where scoverage cannot see it; `IronCompileErrorsSpec` exercises it.
     coverageFloor(95),
@@ -1776,7 +1821,7 @@ lazy val prompt = (project in file("modules/prompt"))
   .settings(
     name := "llm4s-prompt",
     commonSettings,
-    // Measured 98.06% statement and 95.08% branch coverage (`sbt coverage prompt/test prompt/coverageReport`).
+    // Measured 98.06% statement and 95.08% branch coverage (`sbt "coverage; prompt/test; prompt/coverageReport"`).
     // Floor is the measured value rounded down to the nearest 5. Never lower it. The interpolator's macro runs inside
     // the compiler, where scoverage cannot see it; `PromptCompileErrorsSpec` and the golden specs exercise it.
     coverageFloor(95),
@@ -1794,8 +1839,8 @@ lazy val testkit = (project in file("modules/testkit"))
   .settings(
     name := "llm4s-testkit",
     commonSettings,
-    // Measured 100.00% statement and 100.00% branch coverage (`sbt coverage testkit/test
-    // testkit/coverageReport`). Floor is the measured value rounded down to the nearest 5. Never lower it.
+    // Measured 100.00% statement and 100.00% branch coverage (`sbt "coverage; testkit/test;
+    // testkit/coverageReport"`). Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(100),
     Compile / mainClass             := None,
     Compile / discoveredMainClasses := Seq.empty,
@@ -1816,8 +1861,8 @@ lazy val capabilities = (project in file("modules/capabilities"))
   .settings(
     name := "llm4s-capabilities",
     commonSettings,
-    // Measured 100.00% statement and 100.00% branch coverage (`sbt coverage capabilities/test
-    // capabilities/coverageReport`). Floor is the measured value rounded down to the nearest 5. Never lower it. The
+    // Measured 100.00% statement and 100.00% branch coverage (`sbt "coverage; capabilities/test;
+    // capabilities/coverageReport"`). Floor is the measured value rounded down to the nearest 5. Never lower it. The
     // `CapabilityCheck` macro runs inside the compiler, where scoverage cannot see it; `CapabilityCompileErrorsSpec`
     // exercises it when it compiles.
     coverageFloor(100),
@@ -1844,7 +1889,7 @@ lazy val openai = (project in file("modules/openai"))
     name := "llm4s-openai",
     commonSettings,
     mimaFrozen("llm4s-openai"),
-    // Measured 80.42% statement coverage (`sbt coverage openai/test openai/coverageReport`)
+    // Measured 80.42% statement coverage (`sbt "coverage; openai/test; openai/coverageReport"`)
     // after the move to `openai-java` (#1132), up from 62.34% at the carve and 73.72% at the
     // switch: `OpenAIClient` is at 85% with the streamed tool-call specs and
     // `OpenAIClientWireSpec`, which drives the real SDK transport against a local server. Floor is
@@ -1873,7 +1918,7 @@ lazy val azureIdentity = (project in file("modules/providers/azure-identity"))
   .settings(
     name := "llm4s-azure-identity",
     commonSettings,
-    // Measured 95.16% statement coverage (`sbt coverage azureIdentity/test azureIdentity/coverageReport`). Floor is
+    // Measured 95.16% statement coverage (`sbt "coverage; azureIdentity/test; azureIdentity/coverageReport"`). Floor is
     // the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Test / fork                     := true,
@@ -1893,7 +1938,7 @@ lazy val secretsVault = (project in file("modules/secrets-vault"))
   .settings(
     name := "llm4s-secrets-vault",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage secretsVault/test secretsVault/coverageReport`). Floor is the
+    // Measured 100.00% statement coverage (`sbt "coverage; secretsVault/test; secretsVault/coverageReport"`). Floor is the
     // measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(100),
     Test / fork                     := true,
@@ -1914,7 +1959,7 @@ lazy val secretsAws = (project in file("modules/secrets-aws"))
   .settings(
     name := "llm4s-secrets-aws",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage secretsAws/test secretsAws/coverageReport`). Floor is the
+    // Measured 100.00% statement coverage (`sbt "coverage; secretsAws/test; secretsAws/coverageReport"`). Floor is the
     // measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(100),
     Test / fork                     := true,
@@ -1990,7 +2035,7 @@ lazy val workspaceRunner = (project in file("modules/workspace/workspaceRunner")
     // here, by design: on Linux an unconfined command is refused, so the tests could not run.
     Test / resourceGenerators += Def.task {
       val log = streams.value.log
-      if (!sys.props.getOrElse("os.name", "").startsWith("Linux")) Nil
+      if (!sys.props.getOrElse("os.name", "").startsWith("Linux")) Seq.empty[File]
       else {
         val src = (Compile / sourceDirectory).value / "c" / "llm4s-confine.c"
         val out = target.value / "llm4s-confine"
@@ -2000,7 +2045,7 @@ lazy val workspaceRunner = (project in file("modules/workspace/workspaceRunner")
           if (scala.sys.process.Process(cmd).! != 0) sys.error(s"Could not compile ${src}: ${cmd.mkString(" ")}")
         }
         sys.props("llm4s.workspace.confine") = out.getAbsolutePath
-        Nil
+        Seq.empty[File]
       }
     }.taskValue,
     // Not measured: Docker entry point, excluded via ThisBuild / coverageExcludedPackages
@@ -2048,7 +2093,7 @@ lazy val deployService = (project in file("modules/deploy-service"))
     ),
     appLogging,
     publish / skip := true,
-    // Measured 94.33% statement coverage (`sbt coverage deployService/test deployService/coverageReport`),
+    // Measured 94.33% statement coverage (`sbt "coverage; deployService/test; deployService/coverageReport"`),
     // by unit tests plus the real routes on a real server on an ephemeral port, with the example agent service
     // (design 4.60) over the in-memory store. The entry point
     // (`DeployServiceMain`) is excluded via ThisBuild / coverageExcludedPackages. Floor is the measured
@@ -2109,13 +2154,13 @@ lazy val examplesHttp = (project in file("modules/examples-http"))
     // The Tapir app's documentation types: `derives Schema` expands there to Tapir's derivation code, hundreds of
     // synthetic statements that the OpenAPI tests exercise but statement coverage cannot attribute.
     coverageExcludedFiles := ".*examples/http/tapir/ChatSchemas\\.scala",
-    // Measured 98.77% statement coverage (`sbt coverage examplesHttp/test examplesHttp/coverageReport`), by the
+    // Measured 98.77% statement coverage (`sbt "coverage; examplesHttp/test; examplesHttp/coverageReport"`), by the
     // routes in memory and the servers on ephemeral ports. The entry points are excluded via
     // ThisBuild / coverageExcludedPackages. Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95)
   )
 
-lazy val docSnippetsReport = taskKey[Unit](
+@transient lazy val docSnippetsReport = taskKey[Unit](
   "List every Scala block of the documentation pages that are compile-checked, with its hash and whether it is skipped"
 )
 
@@ -2324,7 +2369,7 @@ lazy val doctor = (project in file("modules/doctor"))
   .settings(
     name := "llm4s-doctor",
     commonSettings,
-    // Measured 92.85% statement and 80.80% branch coverage (`sbt coverage doctor/test doctor/coverageReport`).
+    // Measured 92.85% statement and 80.80% branch coverage (`sbt "coverage; doctor/test; doctor/coverageReport"`).
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(90),
     Compile / mainClass := Some("org.llm4s.doctor.DoctorCli"),
@@ -2345,7 +2390,7 @@ lazy val repl = (project in file("modules/repl"))
   .settings(
     name := "llm4s-repl",
     commonSettings,
-    // Measured 96.06% statement and 93.33% branch coverage (`sbt coverage repl/test repl/coverageReport`). Floor is the
+    // Measured 96.06% statement and 93.33% branch coverage (`sbt "coverage; repl/test; repl/coverageReport"`). Floor is the
     // measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Compile / mainClass             := None,
@@ -2386,8 +2431,8 @@ lazy val observability = (project in file("modules/observability"))
   .settings(
     name := "llm4s-observability",
     commonSettings,
-    // Measured 94.52% statement coverage (`sbt coverage observability/test
-    // observability/coverageReport`) on the code as carved out of core. Floor is the measured
+    // Measured 94.52% statement coverage (`sbt "coverage; observability/test;
+    // observability/coverageReport"`) on the code as carved out of core. Floor is the measured
     // value rounded down to the nearest 5. Never lower it.
     coverageFloor(90),
     Test / fork                     := true,
@@ -2409,8 +2454,8 @@ lazy val observabilityPrometheus = (project in file("modules/observability-prome
   .settings(
     name := "llm4s-observability-prometheus",
     commonSettings,
-    // Measured 70.56% statement coverage (`sbt coverage observabilityPrometheus/test
-    // observabilityPrometheus/coverageReport`) on the code as carved out of core. Floor is the
+    // Measured 70.56% statement coverage (`sbt "coverage; observabilityPrometheus/test;
+    // observabilityPrometheus/coverageReport"`) on the code as carved out of core. Floor is the
     // measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(70),
     Test / fork                     := true,
@@ -2436,8 +2481,8 @@ lazy val observabilityMicrometer = (project in file("modules/observability-micro
   .settings(
     name := "llm4s-observability-micrometer",
     commonSettings,
-    // Measured 99.49% statement and 97.83% branch coverage (`sbt coverage observabilityMicrometer/test
-    // observabilityMicrometer/coverageReport`). Floor is the measured value rounded down to the nearest 5.
+    // Measured 99.49% statement and 97.83% branch coverage (`sbt "coverage; observabilityMicrometer/test;
+    // observabilityMicrometer/coverageReport"`). Floor is the measured value rounded down to the nearest 5.
     // Never lower it.
     coverageFloor(95),
     Compile / mainClass             := None,
@@ -2456,8 +2501,8 @@ lazy val traceOpentelemetry = (project in file("modules/trace-opentelemetry"))
   .settings(
     name := "llm4s-observability-otel",
     commonSettings,
-    // Measured 34.15% statement coverage (`sbt coverage traceOpentelemetry/test
-    // traceOpentelemetry/coverageReport`) from its in-module suites: OpenTelemetryTracingBackendSpec
+    // Measured 34.15% statement coverage (`sbt "coverage; traceOpentelemetry/test;
+    // traceOpentelemetry/coverageReport"`) from its in-module suites: OpenTelemetryTracingBackendSpec
     // (#1133), which covers the backend's registration and startup, and
     // OpenTelemetryTracingConfigSpec, which came with `OpenTelemetryConfig` and the
     // `llm4s.tracing.opentelemetry` block in the `observability` carve (29.20% before it). Span
@@ -2495,7 +2540,7 @@ lazy val agent = (project in file("modules/agent"))
     name := "llm4s-agent",
     commonSettings,
     mimaFrozen("llm4s-agent"),
-    // Measured 80.80% statement coverage (`sbt coverage agent/test agent/coverageReport`) on the
+    // Measured 80.80% statement coverage (`sbt "coverage; agent/test; agent/coverageReport"`) on the
     // code as carved out of core; 92.81% with run-claim leases and fencing (#1700), when the floor
     // was raised. Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(90),
@@ -2524,7 +2569,7 @@ lazy val agentTestkit = (project in file("modules/agent-testkit"))
   .settings(
     name := "llm4s-agent-testkit",
     commonSettings,
-    // Measured 98.26% statement coverage (`sbt coverage agentTestkit/test agentTestkit/coverageReport`)
+    // Measured 98.26% statement coverage (`sbt "coverage; agentTestkit/test; agentTestkit/coverageReport"`)
     // on its first version: the suite runs itself against `InMemoryCheckpointer`. Floor is the
     // measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
@@ -2551,7 +2596,7 @@ lazy val agentCheckpointSqlite = (project in file("modules/agent-checkpoint-sqli
     name := "llm4s-agent-checkpoint-sqlite",
     commonSettings,
     // Measured 97.96% statement coverage
-    // (`sbt coverage agentCheckpointSqlite/test agentCheckpointSqlite/coverageReport`) on its first version.
+    // (`sbt "coverage; agentCheckpointSqlite/test; agentCheckpointSqlite/coverageReport"`) on its first version.
     // Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Test / fork                     := true,
@@ -2577,8 +2622,8 @@ lazy val agentCheckpointPostgres = (project in file("modules/agent-checkpoint-po
   .settings(
     name := "llm4s-agent-checkpoint-postgres",
     commonSettings,
-    // Measured 32.11% statement coverage (`sbt coverage agentCheckpointPostgres/test
-    // agentCheckpointPostgres/coverageReport`) on its first version: the in-module suite is the server-free part. The
+    // Measured 32.11% statement coverage (`sbt "coverage; agentCheckpointPostgres/test;
+    // agentCheckpointPostgres/coverageReport"`) on its first version: the in-module suite is the server-free part. The
     // real signal is `modules/it`'s contract, concurrency, clock, schema and cross-process suites, which run on every
     // PR against the pgvector service container and are not counted here. Floor is the measured value rounded down
     // to the nearest 5. Raised to 40 with S2's change notification (#2131, measured 42.94%). Never lower it.
@@ -2611,7 +2656,7 @@ lazy val agentMemory = (project in file("modules/agent-memory"))
   .settings(
     name := "llm4s-agent-memory",
     commonSettings,
-    // Measured 99.51% statement coverage (`sbt coverage agentMemory/test agentMemory/coverageReport`) on its first
+    // Measured 99.51% statement coverage (`sbt "coverage; agentMemory/test; agentMemory/coverageReport"`) on its first
     // version. Floor is the measured value rounded down to the nearest 5. Never lower it.
     coverageFloor(95),
     Test / fork                     := true,
@@ -2641,7 +2686,7 @@ lazy val agentTools = (project in file("modules/agent-tools"))
   .settings(
     name := "llm4s-agent-tools",
     commonSettings,
-    // Measured 66.18% statement coverage (`sbt coverage agentTools/test agentTools/coverageReport`)
+    // Measured 66.18% statement coverage (`sbt "coverage; agentTools/test; agentTools/coverageReport"`)
     // on the code as carved out of core. Floor is the measured value rounded down to the nearest 5.
     // Never lower it.
     coverageFloor(65),
@@ -2708,7 +2753,7 @@ lazy val knowledgegraphNeo4j = (project in file("modules/knowledgegraph-neo4j"))
       Deps.neo4jDriver,
       Deps.scalatest % Test
     ),
-    // Enforce >=80% statement coverage when running with `sbt coverage test`
+    // Enforce >=80% statement coverage when running with `sbt "coverage; test"`
     // for the unit-test suite that ships with this module. Pre-existing gate, unchanged.
     coverageFloor(80)
   )
@@ -2741,6 +2786,8 @@ lazy val it = (project in file("modules/it"))
     memoryPostgres,
     // the MemoryStoreContract and TransactionalMemoryStoreContract suites of PostgresMemoryStore (#3329)
     memoryTestkit % Test,
+    // PostgresSemanticMemoryAgentSpec (#1002): SemanticMemoryMiddleware over PostgresMemoryStore in a full Agent run
+    agentMemory % Test,
     mcp,
     image,
     speech,
@@ -2814,14 +2861,21 @@ lazy val it = (project in file("modules/it"))
     Test / unmanagedSources +=
       (knowledgegraph / baseDirectory).value / "src" / "test" / "scala" / "org" / "llm4s" / "knowledgegraph" /
         "storage" / "GraphStoreContract.scala",
-    itTierCheck := ItTiers.check(
-      (Test / definedTests).value.map(_.name),
-      (Test / fullClasspath).value.map(_.data),
-      streams.value.log
-    ),
+    itTierCheck := {
+      val conv = fileConverter.value
+      ItTiers.check(
+        (Test / definedTests).value.map(_.name),
+        (Test / fullClasspath).value.map(a => conv.toPath(a.data).toFile),
+        streams.value.log
+      )
+      ItTiers.checkSearchTag((Test / sources).value, streams.value.log)
+    },
+    // One forked JVM per service group, run side by side when LLM4S_TEST_FORKS allows (Integration Tests sets it):
+    // the @Docker suites took 5.6 min one after another (#3209). See project/ItGroups.scala.
+    Test / testGrouping := ItGroups.grouping.value,
     // Any tier run proves its own membership first, so a mistagged suite fails where it is
     // noticed rather than by quietly running nothing.
-    Test / test := (Test / test).dependsOn(itTierCheck).value,
+    Test / test := (Test / test).dependsOn(itTierCheck).evaluated,
     libraryDependencies ++= Seq(
       Deps.scalatest    % Test,
       Deps.fs2Kafka     % Test,
@@ -3041,7 +3095,7 @@ lazy val javaApi = (project in file("modules/java-api"))
   .settings(
     name := "llm4s-java-api",
     commonSettings,
-    // Measured 100.00% statement coverage (with the integration spec) (`sbt coverage javaApi/test javaApi/coverageReport`);
+    // Measured 100.00% statement coverage (with the integration spec) (`sbt "coverage; javaApi/test; javaApi/coverageReport"`);
     // floor is the measured value rounded down to the nearest 5.
     coverageFloor(100),
     // JavaGuideSpec checks what the guide's snippets print by redirecting System.out and System.err, which are
@@ -3065,7 +3119,7 @@ lazy val javaRag = (project in file("modules/java-rag"))
   .settings(
     name := "llm4s-java-rag",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage javaRag/test javaRag/coverageReport`); floor is the measured
+    // Measured 100.00% statement coverage (`sbt "coverage; javaRag/test; javaRag/coverageReport"`); floor is the measured
     // value rounded down to the nearest 5.
     coverageFloor(100),
     // JavaRagGuideSpec checks what the guide's snippets print by redirecting System.out and System.err, which are
@@ -3091,7 +3145,7 @@ lazy val reactor = (project in file("modules/reactor"))
   .settings(
     name := "llm4s-reactor",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage reactor/test reactor/coverageReport`); floor is the measured
+    // Measured 100.00% statement coverage (`sbt "coverage; reactor/test; reactor/coverageReport"`); floor is the measured
     // value rounded down to the nearest 5.
     coverageFloor(100),
     // ReactorGuideSpec checks what the guide's snippets print by redirecting System.out, which is process-wide. Run
@@ -3136,8 +3190,8 @@ lazy val springBootStarter = (project in file("modules/spring-boot-starter"))
   .settings(
     name := "llm4s-spring-boot-starter",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage springBootStarter/test
-    // springBootStarter/coverageReport`); floor is the measured value rounded down to the
+    // Measured 100.00% statement coverage (`sbt "coverage; springBootStarter/test;
+    // springBootStarter/coverageReport"`); floor is the measured value rounded down to the
     // nearest 5.
     coverageFloor(100),
     // SpringBootGuideSpec captures System.err, which is process-wide: a JVM of its own, so another module's tests, run
@@ -3214,7 +3268,7 @@ lazy val springAi = (project in file("modules/spring-ai"))
   .settings(
     name := "llm4s-spring-ai",
     commonSettings,
-    // Measured 100.00% statement coverage (`sbt coverage springAi/test springAi/coverageReport`); floor is the measured
+    // Measured 100.00% statement coverage (`sbt "coverage; springAi/test; springAi/coverageReport"`); floor is the measured
     // value rounded down to the nearest 5.
     coverageFloor(100),
     Compile / mainClass             := None,
@@ -3239,8 +3293,8 @@ lazy val benchmarks = (project in file("modules/benchmarks"))
     name := "llm4s-benchmarks",
     commonSettings,
     publish / skip := true,
-    // Measured 100.00% statement/branch coverage (`sbt coverage benchmarks/test
-    // benchmarks/coverageReport`): BenchmarkSmokeTest deliberately instantiates and runs
+    // Measured 100.00% statement/branch coverage (`sbt "coverage; benchmarks/test;
+    // benchmarks/coverageReport"`): BenchmarkSmokeTest deliberately instantiates and runs
     // every JMH benchmark. Floor is the measured value rounded down to the nearest 5, i.e.
     // 100, which encodes exactly that policy - a new benchmark must be added to the smoke
     // test. (Codecov ignores modules/benchmarks; this is a build-side gate only.)
@@ -3258,7 +3312,7 @@ lazy val benchmarks = (project in file("modules/benchmarks"))
 // see them. One project per library, so each library's cold start and footprint are measured on its own classpath.
 // `sbt "benchmarksComparative/comparativeBenchmarks"` runs everything into target/comparative;
 // docs/reference/comparative-benchmarks.md has the method. Not measured for coverage: benchmark code, never tested.
-lazy val comparativeColdStart = taskKey[File](
+@transient lazy val comparativeColdStart = taskKey[File](
   "Time a fresh JVM's first chat call and count the jars, per compared library: target/comparative/coldstart.json"
 )
 lazy val comparativeColdStartRuns = settingKey[Int]("Fresh JVMs per library in comparativeColdStart")
@@ -3267,7 +3321,7 @@ lazy val comparativeBenchmarks = inputKey[Unit](
 )
 
 // The Java projects carry no Scala library, so it is not counted in LangChain4j's or Spring AI's footprint.
-lazy val comparativeJavaSettings: Seq[Def.Setting[_]] = Seq(
+lazy val comparativeJavaSettings: Seq[Def.Setting[?]] = Seq(
   publish / skip   := true,
   crossPaths       := false,
   autoScalaLibrary := false,
@@ -3322,9 +3376,17 @@ lazy val benchmarksComparative = (project in file("modules/benchmarks-comparativ
     comparativeColdStartRuns := 10,
     comparativeColdStart := {
       val java       = javaHome.value.getOrElse(file(sys.props("java.home"))) / "bin" / "java"
-      val harnessJar = (benchmarksComparativeHarness / Compile / packageBin).value
-      def library(name: String, version: String, mainClass: String, cp: Classpath, own: File) = {
-        val jars = cp.map(_.data)
+      val conv       = fileConverter.value
+      val harnessJar = conv.toPath((benchmarksComparativeHarness / Compile / packageBin).value).toFile
+      def library(
+        name: String,
+        version: String,
+        mainClass: String,
+        cp: Classpath,
+        ownRef: xsbti.HashedVirtualFileRef
+      ) = {
+        val own  = conv.toPath(ownRef).toFile
+        val jars = cp.map(a => conv.toPath(a.data).toFile)
         // The footprint is the library and what it pulls in: not the harness, not the adapter's own few classes.
         ComparativeColdStart.Library(name, version, mainClass, jars, jars.filterNot(j => j == harnessJar || j == own))
       }
@@ -3380,8 +3442,8 @@ lazy val gradleDemo = (project in file("modules/gradle-demo"))
     libraryDependencies ++= Seq(
       Deps.scalatest % Test
     ),
-    // Measured 100.00% statement coverage (`sbt coverage gradleDemo/test
-    // gradleDemo/coverageReport`); floor is the measured value rounded down to the nearest 5.
+    // Measured 100.00% statement coverage (`sbt "coverage; gradleDemo/test;
+    // gradleDemo/coverageReport"`); floor is the measured value rounded down to the nearest 5.
     coverageFloor(100)
   )
 
@@ -3407,14 +3469,15 @@ lazy val gradleDemo = (project in file("modules/gradle-demo"))
 // artifacts, with the expected output under `fix/v10`.
 // Neither input nor output is formatted
 // (.scalafmt.conf excludes them), because the rules' output is compared byte for byte.
-lazy val scalafixScala213 = "2.13.14"
-lazy val scalafixVersion  = "0.12.1"
-lazy val scalafixOldLlm4s = "0.4.1"
-lazy val scalafix05Llm4s  = "0.5.1"
-lazy val scalafix06Llm4s  = "0.6.0"
-lazy val scalafix07Llm4s  = "0.7.0"
-lazy val scalafix10Llm4s  = "1.0.0"
-lazy val scalafixTestLayout: Seq[Def.Setting[_]] = Seq(
+lazy val scalafixScala213 = "2.13.18"
+// The scalafix-core the rules compile against; sbt-scalafix 0.14 adds scalafix-testkit at its own version (#3191)
+lazy val rulesScalafixVersion = "0.12.1"
+lazy val scalafixOldLlm4s     = "0.4.1"
+lazy val scalafix05Llm4s      = "0.5.1"
+lazy val scalafix06Llm4s      = "0.6.0"
+lazy val scalafix07Llm4s      = "0.7.0"
+lazy val scalafix10Llm4s      = "1.0.0"
+lazy val scalafixTestLayout: Seq[Def.Setting[?]] = Seq(
   publish / skip       := true,
   mimaFailOnNoPrevious := false,
   // The fixtures keep `ToolFunction[_, _]` on purpose (the rules must rewrite it), and the release's publish job
@@ -3438,24 +3501,25 @@ lazy val scalafixRules = (project in file("modules/scalafix-rules/rules"))
     scalaVersion         := scalafixScala213,
     crossScalaVersions   := Seq(scalafixScala213),
     mimaFailOnNoPrevious := false,
-    // The build's SemanticDB plugin (4.15) has no Scala 2.13.14 artifact, and the only Scalafix rules the build runs
+    // The only Scalafix rules the build runs
     // on these sources are syntactic, so neither 2.13 project emits SemanticDB.
     semanticdbEnabled := false,
     scalacOptions ++= Seq("-deprecation", "-feature", "-unchecked", "-Xlint", "-Werror", "-release", javaRelease),
     // `Provided`: Scalafix loads a rule in a class loader whose parent is its own, so the `scalafix-core` (and the
     // scalameta and protobuf-java behind it) that runs is the one of the user's Scalafix, never one this POM names.
     // Declaring it would only make every user download a second, unused copy at the version this build compiles with.
-    libraryDependencies += "ch.epfl.scala" %% "scalafix-core" % scalafixVersion % Provided,
+    libraryDependencies += "ch.epfl.scala" %% "scalafix-core" % rulesScalafixVersion % Provided,
     // No Scaladoc of its own: the rules are documented in docs/reference/scalafix.md, and Scala 2.13 sources cannot
     // join the `docs` project's Scala 3 Scaladoc (`docsSourcesCheck` leaves this module out). Like every published
     // module its -javadoc.jar is the pointer (project/JavadocPointer.scala), which Maven Central requires.
     Compile / doc / sources                := Seq.empty,
     Compile / packageDoc / publishArtifact := true,
-    Compile / packageDoc / mappings := JavadocPointer.mappings(
-      target.value / "javadoc-pointer",
-      s"${moduleName.value}_${scalaBinaryVersion.value}",
-      version.value
-    ),
+    Compile / packageDoc / mappings := {
+      val conv = fileConverter.value
+      JavadocPointer
+        .mappings(target.value / "javadoc-pointer", s"${moduleName.value}_${scalaBinaryVersion.value}", version.value)
+        .map { case (f, n) => (conv.toVirtualFile(f.toPath): xsbti.HashedVirtualFileRef) -> n }
+    },
     Test / packageDoc / publishArtifact := false,
     // The rule code is measured by the golden files of `scalafixTests`, which run in another project; scoverage
     // cannot attribute those measurements here, so the module declares no floor of its own.
@@ -3540,16 +3604,22 @@ lazy val scalafixTests = (project in file("modules/scalafix-rules/tests"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      ("ch.epfl.scala" % "scalafix-testkit" % scalafixVersion % Test).cross(CrossVersion.full),
-      Deps.scalatest   % Test
+      Deps.scalatest % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := (scalafixInput / Compile / fullClasspath).value,
-    scalafixTestkitInputScalacOptions      := (scalafixInput / Compile / scalacOptions).value,
-    scalafixTestkitInputScalaVersion       := (scalafixInput / Compile / scalaVersion).value,
+    scalafixTestkitInputClasspath := {
+      // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
+      val conv = fileConverter.value
+      (scalafixInput / Compile / fullClasspath).value :+
+        Attributed.blank(
+          conv.toVirtualFile((scalafixInput / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef
+        )
+    },
+    scalafixTestkitInputScalacOptions := (scalafixInput / Compile / scalacOptions).value,
+    scalafixTestkitInputScalaVersion  := (scalafixInput / Compile / scalaVersion).value,
     // The output must compile against this checkout: that is what proves a rewrite lands on the new API.
-    Test / test     := (Test / test).dependsOn(scalafixOutput / Compile / compile).value,
+    Test / test     := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
     Test / testOnly := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
@@ -3562,16 +3632,23 @@ lazy val scalafixTests05 = (project in file("modules/scalafix-rules/tests-0.5"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      ("ch.epfl.scala" % "scalafix-testkit" % scalafixVersion % Test).cross(CrossVersion.full),
-      Deps.scalatest   % Test
+      Deps.scalatest % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput05 / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := (scalafixInput05 / Compile / fullClasspath).value,
-    scalafixTestkitInputScalacOptions      := (scalafixInput05 / Compile / scalacOptions).value,
-    scalafixTestkitInputScalaVersion       := (scalafixInput05 / Compile / scalaVersion).value,
-    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).value,
-    Test / testOnly                        := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
+    scalafixTestkitInputClasspath := {
+      // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
+      val conv = fileConverter.value
+      (scalafixInput05 / Compile / fullClasspath).value :+
+        Attributed.blank(
+          conv
+            .toVirtualFile((scalafixInput05 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef
+        )
+    },
+    scalafixTestkitInputScalacOptions := (scalafixInput05 / Compile / scalacOptions).value,
+    scalafixTestkitInputScalaVersion  := (scalafixInput05 / Compile / scalaVersion).value,
+    Test / test                       := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
+    Test / testOnly                   := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
 lazy val scalafixTests06 = (project in file("modules/scalafix-rules/tests-0.6"))
@@ -3583,16 +3660,23 @@ lazy val scalafixTests06 = (project in file("modules/scalafix-rules/tests-0.6"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      ("ch.epfl.scala" % "scalafix-testkit" % scalafixVersion % Test).cross(CrossVersion.full),
-      Deps.scalatest   % Test
+      Deps.scalatest % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput06 / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := (scalafixInput06 / Compile / fullClasspath).value,
-    scalafixTestkitInputScalacOptions      := (scalafixInput06 / Compile / scalacOptions).value,
-    scalafixTestkitInputScalaVersion       := (scalafixInput06 / Compile / scalaVersion).value,
-    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).value,
-    Test / testOnly                        := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
+    scalafixTestkitInputClasspath := {
+      // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
+      val conv = fileConverter.value
+      (scalafixInput06 / Compile / fullClasspath).value :+
+        Attributed.blank(
+          conv
+            .toVirtualFile((scalafixInput06 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef
+        )
+    },
+    scalafixTestkitInputScalacOptions := (scalafixInput06 / Compile / scalacOptions).value,
+    scalafixTestkitInputScalaVersion  := (scalafixInput06 / Compile / scalaVersion).value,
+    Test / test                       := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
+    Test / testOnly                   := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
 lazy val scalafixTests07 = (project in file("modules/scalafix-rules/tests-0.7"))
@@ -3604,16 +3688,23 @@ lazy val scalafixTests07 = (project in file("modules/scalafix-rules/tests-0.7"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      ("ch.epfl.scala" % "scalafix-testkit" % scalafixVersion % Test).cross(CrossVersion.full),
-      Deps.scalatest   % Test
+      Deps.scalatest % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput07 / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := (scalafixInput07 / Compile / fullClasspath).value,
-    scalafixTestkitInputScalacOptions      := (scalafixInput07 / Compile / scalacOptions).value,
-    scalafixTestkitInputScalaVersion       := (scalafixInput07 / Compile / scalaVersion).value,
-    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).value,
-    Test / testOnly                        := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
+    scalafixTestkitInputClasspath := {
+      // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
+      val conv = fileConverter.value
+      (scalafixInput07 / Compile / fullClasspath).value :+
+        Attributed.blank(
+          conv
+            .toVirtualFile((scalafixInput07 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef
+        )
+    },
+    scalafixTestkitInputScalacOptions := (scalafixInput07 / Compile / scalacOptions).value,
+    scalafixTestkitInputScalaVersion  := (scalafixInput07 / Compile / scalaVersion).value,
+    Test / test                       := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
+    Test / testOnly                   := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
 lazy val scalafixTests10 = (project in file("modules/scalafix-rules/tests-1.0"))
@@ -3625,16 +3716,23 @@ lazy val scalafixTests10 = (project in file("modules/scalafix-rules/tests-1.0"))
     crossScalaVersions := Seq(scalafixScala213),
     semanticdbEnabled  := false,
     libraryDependencies ++= Seq(
-      ("ch.epfl.scala" % "scalafix-testkit" % scalafixVersion % Test).cross(CrossVersion.full),
-      Deps.scalatest   % Test
+      Deps.scalatest % Test
     ),
     scalafixTestkitOutputSourceDirectories := (scalafixOutput / Compile / unmanagedSourceDirectories).value,
     scalafixTestkitInputSourceDirectories  := (scalafixInput10 / Compile / unmanagedSourceDirectories).value,
-    scalafixTestkitInputClasspath          := (scalafixInput10 / Compile / fullClasspath).value,
-    scalafixTestkitInputScalacOptions      := (scalafixInput10 / Compile / scalacOptions).value,
-    scalafixTestkitInputScalaVersion       := (scalafixInput10 / Compile / scalaVersion).value,
-    Test / test                            := (Test / test).dependsOn(scalafixOutput / Compile / compile).value,
-    Test / testOnly                        := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
+    scalafixTestkitInputClasspath := {
+      // sbt 2 writes SemanticDB under semanticdbTargetRoot, off the classpath the testkit searches
+      val conv = fileConverter.value
+      (scalafixInput10 / Compile / fullClasspath).value :+
+        Attributed.blank(
+          conv
+            .toVirtualFile((scalafixInput10 / Compile / semanticdbTargetRoot).value.toPath): xsbti.HashedVirtualFileRef
+        )
+    },
+    scalafixTestkitInputScalacOptions := (scalafixInput10 / Compile / scalacOptions).value,
+    scalafixTestkitInputScalaVersion  := (scalafixInput10 / Compile / scalaVersion).value,
+    Test / test                       := (Test / test).dependsOn(scalafixOutput / Compile / compile).evaluated,
+    Test / testOnly                   := (Test / testOnly).dependsOn(scalafixOutput / Compile / compile).evaluated
   )
 
 // ---- relocation stubs for the 0.4.0 artifact rename ----
@@ -3660,14 +3758,17 @@ lazy val bom = (project in file("modules/bom"))
     // Named here, not in Bom.settings: scripts/check-tier-drift.sh reads project names from this file.
     name                 := "llm4s-bom",
     mimaFailOnNoPrevious := false,
-    makePom := {
-      val pom      = makePom.value
+    // Uncached: the POM is edited in place after the plugin writes it, which sbt 2's cache of makePom would not see.
+    makePom := Def.uncached {
+      val conv     = fileConverter.value
+      val pom      = conv.toPath(makePom.value).toFile
       val projects = Def.task((name.value, (publish / skip).value)).all(ScopeFilter(inAnyProject)).value
-      Bom.writeManagedDependencies(
+      val written = Bom.writeManagedDependencies(
         pom,
         PublishedArtifacts.managed(projects, (ThisBuild / scalaBinaryVersion).value),
         version.value
       )
+      conv.toVirtualFile(written.toPath)
     }
   )
 

@@ -1,6 +1,6 @@
 # Layered redaction: design
 
-- **Status:** proposed.
+- **Status:** implemented (#1965), with one change: `ProviderExchange` is `@Stable` in frozen core, so its bodies stay `String` rather than becoming `Payload = Json | Text`. `Redaction.redact(text)` tries JSON first, so the exchange log gets B1 by parsing; clients that hold ujson for a debug log redact the value (`Redaction.redact(json)`) before rendering it. B2 also runs over every string leaf B1 does not mask, and its detectors include `Bearer`/`Basic` tokens, URL userinfo passwords and signed-URL query parameters.
 - **Issue:** [#1932](https://github.com/llm4s/llm4s/issues/1932).
 - **Supersedes:** PR [#1959](https://github.com/llm4s/llm4s/pull/1959), closed without merging.
 - **Implementation:** [#1965](https://github.com/llm4s/llm4s/issues/1965).

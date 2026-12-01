@@ -109,14 +109,14 @@ class RedactionScrubSpec extends AnyFlatSpec with Matchers {
 
   // An ordinary test with a generous hang guard; how the cost scales is measured by the PerformanceTest below, run by
   // `sbt testPerformance` (it was a 3 s bound on this one run, which a slow runner can exceed).
-  "Redaction.scrubRemote" should "scrub a megabyte body echoing 17,000 access tokens well inside the hang guard" in {
+  "Redaction.redact" should "scrub a megabyte body echoing 17,000 access tokens well inside the hang guard" in {
     val echoed = tokens(17000)
     val body   = echoing(echoed)
     body.length should be > 1000000
     val started = System.nanoTime()
     val scrubbed = KnownSecrets.isolated {
       KnownSecrets.registerIdentifier("configured-secret")
-      Redaction.scrubRemote(body)
+      Redaction.redact(body)
     }
     val elapsed = (System.nanoTime() - started).nanos
     echoed.foreach(t => (scrubbed should not).include(t))
@@ -129,7 +129,7 @@ class RedactionScrubSpec extends AnyFlatSpec with Matchers {
     LinearTime.assertLinear("access tokens, 2,000 vs 8,000", echoing(tokens(2000)), echoing(tokens(8000)))(body =>
       KnownSecrets.isolated {
         KnownSecrets.registerIdentifier("configured-secret")
-        Redaction.scrubRemote(body)
+        Redaction.redact(body)
       }
     )
   }

@@ -1,6 +1,6 @@
 package org.llm4s.mcp
 
-import org.llm4s.error.{ CancelledError, LLMError, SimpleError }
+import org.llm4s.error.{ CancelledError, LLMError, SimpleError, TimeoutError }
 import org.llm4s.types.Result
 import org.llm4s.util.Redaction
 import scala.util.Try
@@ -222,6 +222,38 @@ trait MCPTransportImpl {
    * `MCP-Protocol-Version` on every request after `initialize`. A no-op for a transport with no such header.
    */
   def useProtocolVersion(version: String): Unit = ()
+
+  /**
+   * Tells the server the client has given up on the request with id `requestId` (#3402): it timed out, or the
+   * calling thread was interrupted. Sends `notifications/cancelled`, so the server can stop the work, without
+   * blocking the caller: the default posts it with [[sendNotification]] on a virtual thread of its own, since the
+   * caller's thread may be interrupted, and a failure is only logged. Best effort: a server that never received the
+   * request ignores it, as the specification allows.
+   */
+  def cancelRequest(requestId: String, reason: String): Unit = {
+    val notification = MCPTransportImpl.cancelledNotification(requestId, reason)
+    val _ = Thread.ofVirtual().name(s"mcp-cancel-$name").start { () =>
+      sendNotification(notification).left.foreach { error =>
+        MCPTransportImpl.logger.debug(s"MCP transport $name could not cancel request $requestId: ${error.message}")
+      }
+    }
+  }
+}
+
+private[mcp] object MCPTransportImpl {
+  private[mcp] val logger: Logger = org.slf4j.LoggerFactory.getLogger(classOf[MCPTransportImpl])
+
+  /** `notifications/cancelled` for the request `requestId`, with why it was given up (MCP specification, cancellation). */
+  def cancelledNotification(requestId: String, reason: String): JsonRpcNotification =
+    JsonRpcNotification(
+      jsonrpc = "2.0",
+      method = "notifications/cancelled",
+      params = Some(ujson.Obj("requestId" -> ujson.Str(requestId), "reason" -> ujson.Str(reason)))
+    )
+
+  /** `timeout` with its message replaced, its type kept: the client cancels a request that timed out (#3402). */
+  def retitled(timeout: TimeoutError, message: String): TimeoutError =
+    TimeoutError(message, timeout.timeoutDuration, timeout.operation, timeout.cause, timeout.context)
 }
 
 /**
@@ -344,25 +376,15 @@ private[mcp] object HttpExchanges {
  * A tool argument or result can be megabytes, and logging it whole floods the log - a single 1 MB line stalled CI's
  * log processing for half an hour.
  *
- * A payload longer than [[RedactWholeLimit]] is not redacted whole to show its first [[MaxChars]] characters:
- * redaction costs about a second per megabyte, and a transport logs while its exchange's deadline is running, so
- * one skipped 1 MB SSE event at DEBUG could time the request out. `Redaction.safeBody` previews such a payload from
- * a prefix of it, at a cost that no longer grows with the payload, and shows nothing of one whose prefix it cannot
- * redact safely.
+ * `Redaction.safeBody` redacts a payload of up to 128 KiB whole; a longer one, which redaction would take time to
+ * read and a transport logs while its exchange's deadline is running, is previewed from a prefix of it, at a cost
+ * that does not grow with the payload.
  */
 private[mcp] object PayloadLog {
 
   val MaxChars: Int = 2048
 
-  /**
-   * The longest payload redacted whole: `Redaction.safeBody`'s own limit, so every longer payload takes its
-   * bounded path and a shorter one keeps the `[truncated, N chars omitted]` suffix.
-   */
-  val RedactWholeLimit: Int = 128 * 1024
-
-  def preview(payload: String): String =
-    if (payload.length <= RedactWholeLimit) Redaction.redactForLogging(payload, MaxChars)
-    else Redaction.safeBody(payload, MaxChars)
+  def preview(payload: String): String = Redaction.safeBody(payload, MaxChars)
 
   extension (logger: Logger)
     /** Logs `message` followed by a preview of `payload`, building the preview only when DEBUG is enabled. */

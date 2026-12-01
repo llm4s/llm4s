@@ -4,6 +4,9 @@ import java.util.concurrent.CountDownLatch
 
 import org.llm4s.agent.{ Agent, AgentBuilder }
 import org.llm4s.config.Llm4sConfig
+import org.llm4s.llmconnect.config.ProviderConfig
+import org.llm4s.types.ProviderModelTypes.ProviderName
+import org.llm4s.types.Result
 import org.llm4s.error.{ CancelledError, LLMError }
 import org.llm4s.llmconnect.{ LLMClient, LLMConnect }
 import org.llm4s.llmconnect.model.{ Completion, CompletionOptions, Conversation, StreamedChunk }
@@ -64,14 +67,22 @@ object LLMClientZ {
    * ZLayer that acquires an [[org.llm4s.llmconnect.LLMClient LLMClient]] from the environment (via [[org.llm4s.config.Llm4sConfig Llm4sConfig]])
    * on the blocking thread pool and finalises it on scope exit.
    */
-  val layer: ZLayer[Any, LLMError, LLMClientZ] =
+  val layer: ZLayer[Any, LLMError, LLMClientZ] = layerOf(Llm4sConfig.defaultProvider())
+
+  /**
+   * As [[layer]], for the provider section `llm4s.providers.<provider>` rather than the default (#3159), so an
+   * application holds a client per configured provider: `LLMClientZ.layerFor(ProviderName("anthropic-main"))`.
+   */
+  def layerFor(provider: ProviderName): ZLayer[Any, LLMError, LLMClientZ] = layerOf(Llm4sConfig.provider(provider))
+
+  private def layerOf(config: => Result[ProviderConfig]): ZLayer[Any, LLMError, LLMClientZ] =
     ZLayer.scoped {
       val acquireClient: ZIO[Any, LLMError, LLMClient] =
         ZIO.blocking {
           ZIO.fromEither {
             for {
               registry <- Llm4sConfig.modelRegistryService()
-              config   <- Llm4sConfig.defaultProvider()
+              config   <- config
               client   <- LLMConnect.getClient(config)(using registry)
             } yield client
           }

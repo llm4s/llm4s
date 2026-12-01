@@ -9,7 +9,7 @@ import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.model.{ ModelMetadata, ModelRegistryService }
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
-import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderId }
+import org.llm4s.types.ProviderModelTypes.{BaseUrl, ModelName, ProviderId}
 
 object ModelIdNewtypesTest {
   val named = Completion(id = "1", created = Instant.EPOCH, model = ModelName("gpt-4o"), message = AssistantMessage("hi"))

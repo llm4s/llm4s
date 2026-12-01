@@ -16,6 +16,9 @@
 #    each known one is listed, with the reason, in the allow-list. One that is not listed fails the check:
 #    it means a new class inherits a third-party doc comment Scaladoc cannot resolve, which is noise to remove
 #    (give the member a doc comment of its own) or, failing that, to list.
+#  - a path in the build definition (`build.sbt`, or a file directly in a `project/` directory) is not Scaladoc's: sbt 2
+#    compiles the build in Scala 3 at the start of the run, and that compiler's warnings (deprecated syntax in
+#    project/*.scala) land in the same log. They are ignored here; they are no Scaladoc warning (#3191).
 #  - `Flag -classpath set repeatedly` has no path. Scaladoc 3.7 prints it once per run whatever the build
 #    passes - it puts sbt's `-classpath` into its context and then hands it to its TASTy inspector again - so
 #    it is ignored.
@@ -41,6 +44,9 @@ import re, sys
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 HEADER = re.compile(r'^\[warn\] -- Warning: (\S+?):(\d+):(\d+)')
 LINK = re.compile(r"Couldn't resolve a member for the given link query: (.*)$")
+# The build definition: build.sbt, or a .scala/.sbt file directly in a project/ directory that is no source tree's
+# package (a path with no src/ in it) (#3191).
+BUILD_DEFINITION = re.compile(r'^(?!.*/src/)(?!modules/)(?:.*/)?(?:build\.sbt|project/[^/]+\.(?:scala|sbt))$')
 # A library's own source root, up to its package root: `.../src/main/scala/` or `.../src_managed/main/`.
 SOURCE_ROOT = re.compile(r'^.*?(?:src/main/scala|src_managed/main)/')
 
@@ -65,6 +71,9 @@ ours, theirs, current = [], [], None
 for raw in open(sys.argv[1], encoding="utf-8", errors="replace"):
     line = ANSI.sub("", raw.rstrip("\n"))
     h = HEADER.match(line)
+    if h and BUILD_DEFINITION.search(h.group(1)):
+        current = None
+        continue
     if h:
         current = {"where": f"{h.group(1)}:{h.group(2)}", "path": h.group(1), "link": None}
         (ours if h.group(1).startswith("modules/") else theirs).append(current)

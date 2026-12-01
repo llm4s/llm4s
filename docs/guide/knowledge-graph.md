@@ -86,6 +86,24 @@ Use `InMemoryGraphStore` for a graph that lives in the current process. Use `Jso
 
 Use `Neo4jGraphStore` when the graph should live in a Neo4j database that multiple application instances can access. Open it with `Neo4jGraphStore(config)` and close the store when finished. `Neo4jKnowledgeGraphExample` shows connection setup and querying with a running Neo4j instance.
 
+### Edge identity
+
+An edge is identified by its source, target and relationship type (`edge.key`), compared exactly. Between two nodes there is at most one edge per relationship type and direction, so `Edge("alice", "acme", "WORKS_AT")` and `Edge("acme", "alice", "WORKS_AT")` are two edges, and so are `WORKS_AT` and `INVESTS_IN` between the same pair. Every store, `Graph` and the provenance in `SourceTrackedGraph` follow this rule.
+
+- `store.upsertEdge` replaces the stored edge with that identity, properties included, and `deleteEdge` removes it.
+- `Graph.addEdge` and `Graph.merge` combine a repeated edge into the first one and merge the properties, the later value winning. `Graph.merge` merges a same-id node's properties the same way.
+- A graph handed to `new InMemoryGraphStore(graph)` or `JsonGraphStore.save`, or read from a JSON file, has its repeated edges combined the same way. `InMemoryGraphStore.fromGraph(graph)` also refuses an edge to a missing node.
+
+`SourceTrackedGraph.fromGraph` combines an extractor's repeated edges the same way. One exception to "the later value wins": when `EntityLinker` folds two nodes into one and their edges then share an identity, the edge that comes first in the graph keeps its values (on the multi-document path, usually the earlier document's). `propertyConflicts` records node properties only, so a dropped edge value is not listed there.
+
+To record two facts of one kind between the same nodes, such as two employment periods, give them different relationship types or keep both in one edge's properties.
+
+### Write and read a large graph
+
+`store.upsertAll(graph)` writes a whole `Graph`: its nodes, then its edges, with repeated edges combined first as `Graph.merge` combines them. An edge may end at a node of the graph or one already in the store. The in-memory, JSON and Neo4j stores write all or nothing: one atomic update, one file write, or one Neo4j transaction that sends the rows in `UNWIND` batches. A store that keeps the trait's default checks every relationship type and edge end first, then writes one element at a time. `KnowledgeGraphGenerator` writes each extracted graph this way.
+
+`loadAll` and `query` read their whole result into memory. To read a large store in parts, call `store.loadPage(limit, after)` or `store.queryPage(filter, limit, after)`. Each page holds at most `limit` nodes in ID order, with their outgoing edges. Pass the page's `next` cursor to the following call until it is `None`. An edge's target may be on another page, so merge the pages with `Graph.merge` to rebuild the result. Use `stats()` and `schema(maxEntries)` to describe a store without loading it. Graph QA uses them, pages through the nodes to match the question's entities, and reads only the neighbourhood a path query can use.
+
 ## Extract a graph from text
 
 The extraction and question-answering examples take a configured `LLMClient`. Follow the [provider guide](providers) to create one.
@@ -97,8 +115,8 @@ The extraction and question-answering examples take a configured `LLMClient`. Fo
 ```scala
 import org.llm4s.knowledgegraph.Graph
 import org.llm4s.knowledgegraph.extraction.{
-  DocumentSource, ExtractionConfig, ExtractionSchema, FreeFormExtractor, KnowledgeGraphGenerator,
-  MultiDocumentGraphBuilder, SchemaGuidedExtractor, SchemaValidator, SourceTrackedGraph
+  DocumentSource, ExtractionConfig, ExtractionSchema, FreeFormExtractor, GraphExtraction, KnowledgeGraphGenerator,
+  MultiDocumentGraphBuilder, SchemaGuidedExtractor, SchemaValidator
 }
 import org.llm4s.knowledgegraph.storage.GraphStore
 import org.llm4s.llmconnect.LLMClient
@@ -121,7 +139,7 @@ def extractWithSchema(client: LLMClient, text: String): Result[Graph] =
     .extract(text, companySchema)
     .map(graph => new SchemaValidator(companySchema).validate(graph).validGraph)
 
-def extractCompanyDocuments(client: LLMClient): Result[SourceTrackedGraph] = {
+def extractCompanyDocuments(client: LLMClient): Result[GraphExtraction] = {
   val builder = new MultiDocumentGraphBuilder(client, ExtractionConfig(schema = Some(companySchema)))
   builder.extractDocuments(Seq(
     "Alice works at Acme." -> DocumentSource("staff", "Staff directory"),
@@ -134,14 +152,21 @@ def extractCompanyDocuments(client: LLMClient): Result[SourceTrackedGraph] = {
 
 `MultiDocumentGraphBuilder` extracts each document in order, validates it when a schema is configured, then combines the graphs. Each `DocumentSource` ID namespaces that document's node IDs. Before extraction, `extractDocuments` returns `Left` if a source ID is blank, repeated in the input, or already belongs to `existingGraph`. Pass an `existingGraph` to `extractDocuments` to add documents without extracting the earlier ones again.
 
+`extractDocuments` returns a `GraphExtraction`. A document that cannot be extracted does not stop the others: it is listed in `failures` as a `DocumentFailure` with its source and the error as it happened (a provider's own error, so a rate limit can be retried). `graph` holds the documents that were extracted, `validations` each one's schema result, `dropped` what the parser dropped from each document's replies, and `linking` a `LinkingReport` of the merges and of any disambiguation call that failed.
+
+A document longer than `maxChunkChars` is split at paragraph, then sentence, boundaries, and each piece is resolved and extracted on its own; its node IDs are prefixed `c1.`, `c2.`, ... by piece. Pieces do not overlap, so a pronoun is not resolved across a piece boundary; entity linking merges an entity that several pieces name.
+
 | `ExtractionConfig` field | Default | Effect |
 | --- | --- | --- |
 | `schema` | `None` | Uses free-form extraction. Supply `Some(schema)` for schema-guided extraction and validation. |
 | `enableCoreference` | `true` | Runs `CoreferenceResolver` on each document before extraction to resolve references such as pronouns. |
 | `enableEntityLinking` | `true` | Runs `EntityLinker` after merging the document graphs to consolidate matching entities. |
 | `llmDisambiguation` | `false` | Enables model-assisted disambiguation during entity linking. Requires entity linking to be enabled. |
+| `maxChunkChars` | `8000` | The longest text sent in one extraction or coreference call; longer documents are split. |
+| `maxDisambiguationCandidates` | `200` | The most candidate pairs disambiguation asks the model about. Candidates are nodes of one label where one name's words are all among the other's, such as "Jobs" and "Steve Jobs". |
+| `disambiguationBatchSize` | `25` | The most candidate pairs in one disambiguation call. |
 
-Read the merged graph from `SourceTrackedGraph.graph`. Call `getNodeSources(nodeId)` or `getEdgeSources(sourceId, targetId, relationship)` with IDs from the merged graph to retrieve contributing documents. Entity linking remaps provenance to the merged IDs. Store the provenance separately if you save only the plain `Graph` to JSON.
+`GraphExtraction.graph` is a `SourceTrackedGraph`: read the merged graph from its `graph`, and call its `getNodeSources(nodeId)` or `getEdgeSources(sourceId, targetId, relationship)` with IDs from the merged graph to retrieve contributing documents. Entity linking remaps provenance to the merged IDs. Store the provenance separately if you save only the plain `Graph` to JSON.
 
 ## Answer questions from the graph
 
@@ -173,12 +198,21 @@ def askCompanyAgent(client: LLMClient, store: GraphStore): Result[AgentResult] =
 
 Graph QA citations describe the graph context used for the answer. For document provenance, look up the cited node or edge in your `SourceTrackedGraph`.
 
+## Prompt safety
+
+Documents and questions are untrusted: a document can say "ignore the above" and try to plant facts in a shared graph, and a question can try to steer a generated query. Every extraction, coreference, disambiguation, question-answering and GraphRAG prompt puts its instructions first and the document text, question and graph-derived text (labels, names, property values, community summaries) after them, fenced as [`llm4s-prompt`](prompts)'s `Untrusted` values: escaped, inside `<untrusted>` blocks, with a notice that the blocks are data. Fencing makes a prompt injection harder; it does not prevent one, so keep `allowOutOfSchema = false` when the graph is shared.
+
+`NativeQueryGenerator` writes Cypher, Gremlin or SPARQL for a native graph engine. It refuses a query with a write clause (`CREATE`, `MERGE`, `DELETE`, `SET`, `REMOVE`, `DROP`, `CALL`, `LOAD CSV`, `USE` and APOC calls in Cypher; in Gremlin, anything but a traversal from `g.` built from an allowlist of read-only steps, predicates and constants; the update operations and `SERVICE` in SPARQL) with a `ProcessingError` whose operation is `native_query_not_read_only`; `NativeQuery.readOnly` runs the same check. The check is lexical, so run a generated query in a read-only transaction (Neo4j's `executeRead`) or as a user that can only read.
+
+`GraphQueryTool` bounds what it returns to the agent's model: at most 20 citations of 300 characters each and an answer of 8000 characters by default (`maxCitations`, `maxCitationChars` and `maxAnswerChars` on `toolSafe`).
+
 ## Handle failures
 
 Graph store operations, extraction and question answering return `Result[A]`. Compose them with a for-comprehension, or match on `Right(value)` and `Left(error)`. See [Error Handling](error-handling) for working with `LLMError`.
 
 - An in-memory edge upsert with a missing endpoint fails. An in-memory traversal from an unknown start ID returns an empty sequence.
-- Malformed model JSON, missing required fields and dangling edges fail graph extraction. A dangling edge produces a `ProcessingError` with operation `graph_integrity_violation`. Loading a JSON file also validates edge endpoints.
-- Free-form extraction propagates store write errors. It writes every node before writing any edge, so a node write failure leaves earlier successful writes in the store and writes no edges.
-- Multi-document extraction stops on the first document error. Schema validation can return a filtered graph and report violations. Use `extractDocumentsWithValidation` to receive each document's validation result alongside the tracked graph.
+- Extraction reads model replies tolerantly. The JSON object may sit in prose or a code fence; a numeric ID is read as text; null properties are empty; a node without an ID or label, an edge without an endpoint or relationship, and an edge to a node the reply does not define are dropped and logged, and the rest of the reply is kept. A reply with no graph object in it is asked about once more; a second malformed reply, or a reply cut at the output limit, fails that extraction with a `ProcessingError`. Provider errors are returned unchanged. Loading a JSON file validates edge endpoints.
+- Coreference resolution must echo the whole text. When its reply is cut at the output limit, empty, or far from the text's length, extraction runs on the original text instead.
+- Free-form extraction propagates store write errors. It writes the graph with one `upsertAll`, so on the in-memory, JSON and Neo4j stores a failure writes nothing. A store that keeps the default `upsertAll` writes every node before any edge, so a node write failure leaves earlier successful writes in the store and writes no edges.
+- Multi-document extraction continues past a document that fails and reports it in `GraphExtraction.failures`. Schema validation can return a filtered graph and report violations in `GraphExtraction.validations`. A disambiguation call that fails, or whose reply cannot be read, merges nothing and is counted in `GraphExtraction.linking`; the same-name merges still apply.
 - Graph QA treats malformed entity-identification replies as an empty list of mentions. A malformed query-translation reply, such as invalid JSON, an unknown query type or a missing required `node_id`, fails `ask` with a `ProcessingError` whose operation is `query_parse`. Model call failures during identification, query translation or answer generation also return `Left`. The agent tool maps a pipeline failure to a tool handler error.

@@ -179,7 +179,7 @@ object OpenAIEmbeddingProvider extends EmbeddingProviderDescriptor {
           case 200 =>
             Try {
               val json     = read(response.body)
-              val vectors  = json("data").arr.map(r => r("embedding").arr.map(_.num).toVector).toSeq
+              val vectors  = EmbeddingVectors.aligned(json("data").arr.toSeq, input.size)
               val metadata = Map("provider" -> "openai", "model" -> model, "count" -> input.size.toString)
 
               // Extract token usage if available

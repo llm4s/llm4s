@@ -156,7 +156,7 @@ class MultiDocumentGraphBuilderTest extends AnyFunSuite with Matchers with MockF
       ("Bob works at Beta Inc", DocumentSource("doc-2", "Doc 2"))
     )
 
-    val result = builder.extractDocuments(documents)
+    val result = builder.extractDocuments(documents).map(_.graph)
 
     result should be(a[Right[_, _]])
     val tracked = result.toOption.get
@@ -197,10 +197,12 @@ class MultiDocumentGraphBuilderTest extends AnyFunSuite with Matchers with MockF
       .expects(*, *)
       .returning(Right(makeCompletion(newDocResponse)))
 
-    val result = builder.extractDocuments(
-      Seq(("Bob is a person.", DocumentSource("doc-2", "Doc 2"))),
-      existingGraph = Some(existingTracked)
-    )
+    val result = builder
+      .extractDocuments(
+        Seq(("Bob is a person.", DocumentSource("doc-2", "Doc 2"))),
+        existingGraph = Some(existingTracked)
+      )
+      .map(_.graph)
 
     result should be(a[Right[_, _]])
     val tracked = result.toOption.get
@@ -261,7 +263,7 @@ class MultiDocumentGraphBuilderTest extends AnyFunSuite with Matchers with MockF
     result should be(a[Left[_, _]])
   }
 
-  test("MultiDocumentGraphBuilder should stop on first document failure in multi-doc extraction") {
+  test("a document that fails is reported with its source and the error unchanged, and the others still run (#2978)") {
     val llmClient = mock[LLMClient]
     val config = ExtractionConfig(
       enableCoreference = false,
@@ -273,15 +275,23 @@ class MultiDocumentGraphBuilderTest extends AnyFunSuite with Matchers with MockF
     (llmClient.complete _)
       .expects(*, *)
       .returning(Left(error))
+      .once()
+    (llmClient.complete _)
+      .expects(*, *)
+      .returning(Right(makeCompletion("""{"nodes": [{"id": "1", "label": "X"}], "edges": []}""")))
+      .once()
 
     val documents = Seq(
       ("failing doc", DocumentSource("doc-1")),
-      ("should not run", DocumentSource("doc-2"))
+      ("still runs", DocumentSource("doc-2"))
     )
 
-    val result = builder.extractDocuments(documents)
+    val extraction = builder.extractDocuments(documents).fold(e => fail(e.message), identity)
 
-    result should be(a[Left[_, _]])
+    extraction.failures shouldBe Seq(DocumentFailure(DocumentSource("doc-1"), error))
+    extraction.allExtracted shouldBe false
+    extraction.graph.graph.nodes.keySet shouldBe Set("doc-2__1")
+    extraction.graph.sources.map(_.id) shouldBe Seq("doc-2")
   }
 
   test("MultiDocumentGraphBuilder should apply entity linking on merged result") {
@@ -330,7 +340,7 @@ class MultiDocumentGraphBuilderTest extends AnyFunSuite with Matchers with MockF
       ("Alice works at Beta Inc", DocumentSource("doc-2"))
     )
 
-    val result = builder.extractDocuments(documents)
+    val result = builder.extractDocuments(documents).map(_.graph)
 
     result should be(a[Right[_, _]])
     val tracked = result.toOption.get
@@ -382,7 +392,7 @@ class MultiDocumentGraphBuilderTest extends AnyFunSuite with Matchers with MockF
       ("Alice works at Acme.", doc2)
     )
 
-    val result = builder.extractDocuments(documents)
+    val result = builder.extractDocuments(documents).map(_.graph)
 
     result should be(a[Right[_, _]])
     val tracked = result.toOption.get
@@ -429,7 +439,7 @@ class MultiDocumentGraphBuilderTest extends AnyFunSuite with Matchers with MockF
   }
 
   test("MultiDocumentGraphBuilder should drop an in-schema edge whose endpoints break its type constraint (#2971)") {
-    // A strict schema keeps only what conforms; the violations reach the caller through extractDocumentsWithValidation
+    // A strict schema keeps only what conforms; the violations reach the caller through extractDocuments
     val typed = ExtractionSchema(
       entityTypes = Seq(EntityTypeDefinition("Person"), EntityTypeDefinition("Organization")),
       relationshipTypes = Seq(
@@ -456,7 +466,7 @@ class MultiDocumentGraphBuilderTest extends AnyFunSuite with Matchers with MockF
     (llmClient.complete _).expects(*, *).returning(Right(makeCompletion(backwards)))
     val config = ExtractionConfig(schema = Some(typed), enableCoreference = false, enableEntityLinking = false)
     val extraction = new MultiDocumentGraphBuilder(llmClient, config)
-      .extractDocumentsWithValidation(Seq(("text", DocumentSource("doc-1"))))
+      .extractDocuments(Seq(("text", DocumentSource("doc-1"))))
       .fold(e => fail(e.message), identity)
     extraction.graph.graph.edges shouldBe empty
     extraction.violations.map { case (doc, v) => (doc, v.violationType) } shouldBe Seq(
@@ -465,14 +475,14 @@ class MultiDocumentGraphBuilderTest extends AnyFunSuite with Matchers with MockF
     )
   }
 
-  test("extractDocumentsWithValidation has no validations when no schema is configured (#2971)") {
+  test("extractDocuments has no validations when no schema is configured (#2971)") {
     val llmClient = mock[LLMClient]
     (llmClient.complete _)
       .expects(*, *)
       .returning(Right(makeCompletion("""{"nodes": [{"id": "a", "label": "X", "properties": {}}], "edges": []}""")))
     val config = ExtractionConfig(enableCoreference = false, enableEntityLinking = false)
     val extraction = new MultiDocumentGraphBuilder(llmClient, config)
-      .extractDocumentsWithValidation(Seq(("text", DocumentSource("doc-1"))))
+      .extractDocuments(Seq(("text", DocumentSource("doc-1"))))
       .fold(e => fail(e.message), identity)
     extraction.validations shouldBe empty
     extraction.graph.graph.nodes.keySet shouldBe Set("doc-1__a")
@@ -492,7 +502,7 @@ class MultiDocumentGraphBuilderTest extends AnyFunSuite with Matchers with MockF
       (llmClient.complete _).expects(*, *).returning(Right(makeCompletion(reply)))
     }
     val documents = Seq(("Acme.", DocumentSource("doc-1")), ("Acme again.", DocumentSource("doc-2")))
-    new MultiDocumentGraphBuilder(llmClient, config).extractDocuments(documents).fold(e => fail(e.message), identity)
+    new MultiDocumentGraphBuilder(llmClient, config).extractDocuments(documents).fold(e => fail(e.message), _.graph)
   }
 
   test("MultiDocumentGraphBuilder should keep same-name entities apart when entity linking is off") {
@@ -544,7 +554,8 @@ class MultiDocumentGraphBuilderTest extends AnyFunSuite with Matchers with MockF
       .returning(Right(makeCompletion("""{"merges": [{"pair": 1, "merge": true}]}""")))
       .once()
 
-    val result = builder.extractDocuments(Seq(("Steve Jobs. Jobs founded Apple.", DocumentSource("doc-1"))))
+    val result =
+      builder.extractDocuments(Seq(("Steve Jobs. Jobs founded Apple.", DocumentSource("doc-1")))).map(_.graph)
 
     result should be(a[Right[_, _]])
     // The LLM said merge: the node with the longer name is kept
@@ -556,6 +567,7 @@ class MultiDocumentGraphBuilderTest extends AnyFunSuite with Matchers with MockF
     // Only the extraction call is expected: a disambiguation call would fail the test
     val result = builderExpectingExtraction(llmClient, llmDisambiguation = false)
       .extractDocuments(Seq(("Steve Jobs. Jobs founded Apple.", DocumentSource("doc-1"))))
+      .map(_.graph)
 
     result should be(a[Right[_, _]])
     result.toOption.get.graph.nodes.keySet shouldBe Set("doc-1__jobs", "doc-1__steve")

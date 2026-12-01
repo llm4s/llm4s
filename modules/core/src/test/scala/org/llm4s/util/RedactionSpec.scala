@@ -95,9 +95,9 @@ class RedactionSpec extends AnyFlatSpec with Matchers {
     Redaction.redact(input) shouldBe input
   }
 
-  "Redaction.redactForLogging" should "redact and truncate" in {
+  "Redaction.safeBody" should "redact and truncate" in {
     val input    = "Key: sk-proj-abc123def456ghi789jkl012mno345 " + "X" * 1000
-    val redacted = Redaction.redactForLogging(input, maxLength = 100)
+    val redacted = Redaction.safeBody(input, maxLength = 100)
     redacted should include("[REDACTED]")
     (redacted should not).include("sk-proj")
     redacted should include("truncated")

@@ -1,5 +1,6 @@
 package org.llm4s.knowledgegraph.query
 
+import org.llm4s.knowledgegraph.PromptFence
 import org.llm4s.knowledgegraph.storage.{ Direction, GraphStore }
 import org.llm4s.error.ProcessingError
 import org.llm4s.llmconnect.LLMClient
@@ -124,19 +125,22 @@ class GraphQueryTranslator(
       |Output ONLY the JSON object, nothing else.""".stripMargin
 
   private def buildPrompt(question: String, schemaContext: String, entities: Seq[IdentifiedEntity]): String = {
+    // The schema's labels and types come from documents, the mentions and the question from the user: all fenced,
+    // after the instructions (#2982)
     val known =
-      if (entities.isEmpty) "Known entities: none"
+      if (entities.isEmpty) Seq.empty
       else
-        "Known entities (use these node IDs):\n" + entities
-          .map(e => s"  - id: ${e.nodeId}, label: ${e.nodeLabel}, mentioned as: \"${e.mention}\"")
-          .mkString("\n")
-    s"""$schemaContext
-       |
-       |$known
-       |
-       |Question: $question
-       |
-       |Translate this question into a graph query JSON:""".stripMargin
+        Seq(
+          "Known entities (use these node IDs):" -> entities
+            .map(e => s"  - id: ${e.nodeId}, label: ${e.nodeLabel}, mentioned as: \"${e.mention}\"")
+            .mkString("\n")
+        )
+    PromptFence.render(
+      "Translate the question in the block below into a graph query JSON, using the graph schema" +
+        (if (entities.isEmpty) " (known entities: none)." else " and the known entities."),
+      Seq("Graph schema:" -> schemaContext) ++ known :+ ("Question:" -> question),
+      closing = "Translate this question into a graph query JSON:"
+    )
   }
 
   /**

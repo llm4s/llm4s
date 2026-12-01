@@ -6,7 +6,7 @@ import org.llm4s.llmconnect.model.{ AssistantMessage, Completion }
 import org.llm4s.toolapi.ToolExecutionConfig
 import java.time.Instant
 import org.llm4s.security.Secret
-import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName }
+import org.llm4s.types.ProviderModelTypes.{BaseUrl, ModelName}
 
 // The snippets of docs/reference/migration.md's notes since 0.5.1 that a rule rewrites, as 0.5.1 code.
 object Llm4sMigrateFrom_0_5Test {

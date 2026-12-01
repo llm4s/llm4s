@@ -97,6 +97,7 @@ jobs:
       docs: ${{ steps.diff.outputs.docs }}
       windows: ${{ steps.diff.outputs.windows }}
       integration: ${{ steps.diff.outputs.integration }}
+      integration_search: ${{ steps.diff.outputs.integration_search }}
       consumers: ${{ steps.diff.outputs.consumers }}
       workspace: ${{ steps.diff.outputs.workspace }}
       mcp: ${{ steps.diff.outputs.mcp }}
@@ -198,20 +199,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-      
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
-
-      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      # sbt 2's disk cache as the nightly run saved it for this job kind (.github/actions/compiled-output, #3191).
       - name: Restore the compiled output
         uses: ./.github/actions/compiled-output
         with:
@@ -353,12 +345,20 @@ jobs:
       # It also fails when a project's scalac/javac options or a Gradle build target a JDK other than the documented
       # minimum, the oldest JDK CI runs (#1493).
       - name: Write the build model
+        timeout-minutes: 8
         run: sbt --client "dumpBuildModel target/build-model.json"
 
       - name: Check the documented support matrix matches the build
         run: |
           scripts/test-check-doc-support.sh target/build-model.json
           scripts/check-doc-support.sh --model target/build-model.json
+
+      # Fails when a script, hook, dev container command or doc runs sbt with several commands as separate arguments:
+      # sbt 2's native client joins them into one command line, which fails on a contributor's machine (#3191).
+      - name: Check every sbt call passes its commands as one argument
+        run: |
+          scripts/test-check-sbt-invocations.sh
+          scripts/check-sbt-invocations.sh
 
       # Fails when a module with a coverage floor is in no leg of the `coverage-leg` job below (so nothing enforces
       # its floor), in two, or lacks its one Codecov upload step. It reads the build model, so a new module with
@@ -520,6 +520,8 @@ jobs:
       # the sources it borrows from other modules, as sbt loads them. scripts/ci-changes.sh reads the committed copy
       # without sbt, so it must match the build: a new module or dependency regenerates it in the same PR.
       - name: Check the CI project graph is up to date
+        # A hang fails here, naming the step, instead of at the job's limit (#3191: it once took the whole 20 minutes)
+        timeout-minutes: 8
         run: |
           sbt --client generateCiGraph
           if ! git diff --exit-code -- .github/ci-graph.json; then
@@ -600,7 +602,10 @@ jobs:
       - name: Check the deploy-service image definition
         run: |
           sbt --client deployService/Docker/stage
-          grep -qx 'USER 1001:0' modules/deploy-service/target/docker/stage/Dockerfile
+          # sbt 2 stages under target/out/...: ask the build where (#3191)
+          stage="$(sbt --client 'print deployService/Docker/stagingDirectory' | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | grep '^/' | tail -1)"
+          echo "staged in $stage"
+          grep -qx 'USER 1001:0' "$stage/Dockerfile"
 
       # Saved by the nightly run (and a manual run), never by a pull request or a push.
       - name: Save the compiled output
@@ -625,18 +630,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       - name: Generate ScalaDoc
         # `docs/doc` builds the single aggregate API tree that the docs site publishes (see the `docs` project in
@@ -659,7 +655,7 @@ jobs:
       # renamed type fails here rather than 404ing on the site.
       - name: Check the Scaladoc's cross-links and the guides' API links
         run: |
-          API_DIR=$(ls -d modules/docs/target/scala-3*/api)
+          API_DIR=$(ls -d target/out/jvm/scala-3*/llm4s-docs/api)
           REV=$(git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null || echo main)
           scripts/check-scaladoc-crosslinks.sh "$API_DIR" "$REV"
           scripts/check-api-links.sh "$API_DIR"
@@ -726,20 +722,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
-
-      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      # sbt 2's disk cache as the nightly run saved it for this job kind (.github/actions/compiled-output, #3191).
       - name: Restore the compiled output
         uses: ./.github/actions/compiled-output
         with:
@@ -789,7 +776,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/core/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-core/scoverage-report/scoverage.xml
           flags: core
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -800,7 +787,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/memory/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-memory/scoverage-report/scoverage.xml
           flags: memory
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -811,7 +798,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/memory-postgres/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-memory-postgres/scoverage-report/scoverage.xml
           flags: memory-postgres
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -822,7 +809,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/memory-testkit/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-memory-testkit/scoverage-report/scoverage.xml
           flags: memory-testkit
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -833,7 +820,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/schema-derivation/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-schema-derivation/scoverage-report/scoverage.xml
           flags: schema-derivation
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -844,7 +831,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/schema-iron/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-schema-iron/scoverage-report/scoverage.xml
           flags: schema-iron
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -855,7 +842,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/prompt/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-prompt/scoverage-report/scoverage.xml
           flags: prompt
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -866,7 +853,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/capabilities/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-capabilities/scoverage-report/scoverage.xml
           flags: capabilities
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -877,7 +864,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/testkit/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-testkit/scoverage-report/scoverage.xml
           flags: testkit
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -888,7 +875,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/doctor/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-doctor/scoverage-report/scoverage.xml
           flags: doctor
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -899,7 +886,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/repl/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-repl/scoverage-report/scoverage.xml
           flags: repl
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -910,7 +897,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/observability-micrometer/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-observability-micrometer/scoverage-report/scoverage.xml
           flags: observability-micrometer
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -921,7 +908,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/agent-tools/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-agent-tools/scoverage-report/scoverage.xml
           flags: agent-tools
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -932,7 +919,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/tapir/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-tapir/scoverage-report/scoverage.xml
           flags: tapir
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -943,7 +930,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/sttp/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-sttp/scoverage-report/scoverage.xml
           flags: sttp
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -954,7 +941,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/trace-opentelemetry/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-observability-otel/scoverage-report/scoverage.xml
           flags: trace-opentelemetry
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -965,7 +952,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/gradle-demo/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/gradle-demo/scoverage-report/scoverage.xml
           flags: gradle-demo
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -977,7 +964,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/rag/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-rag/scoverage-report/scoverage.xml
           flags: rag
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -988,7 +975,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/rag-testkit/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-rag-testkit/scoverage-report/scoverage.xml
           flags: rag-testkit
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -999,7 +986,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/vectorstore-elasticsearch/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-vectorstore-elasticsearch/scoverage-report/scoverage.xml
           flags: vectorstore-elasticsearch
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1010,7 +997,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/vectorstore-redis/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-vectorstore-redis/scoverage-report/scoverage.xml
           flags: vectorstore-redis
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1021,7 +1008,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/knowledgegraph/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-knowledgegraph/scoverage-report/scoverage.xml
           flags: knowledgegraph
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1032,7 +1019,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/mcp/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-mcp/scoverage-report/scoverage.xml
           flags: mcp
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1043,7 +1030,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/media/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-media/scoverage-report/scoverage.xml
           flags: media
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1054,7 +1041,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/image/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-image/scoverage-report/scoverage.xml
           flags: image
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1065,7 +1052,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/speech/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-speech/scoverage-report/scoverage.xml
           flags: speech
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1076,7 +1063,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/observability/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-observability/scoverage-report/scoverage.xml
           flags: observability
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1087,7 +1074,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/observability-prometheus/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-observability-prometheus/scoverage-report/scoverage.xml
           flags: observability-prometheus
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1099,7 +1086,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/ollama/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-ollama/scoverage-report/scoverage.xml
           flags: ollama
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1110,7 +1097,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/gemini/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-gemini/scoverage-report/scoverage.xml
           flags: gemini
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1121,7 +1108,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/anthropic/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-anthropic/scoverage-report/scoverage.xml
           flags: anthropic
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1132,7 +1119,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/openai/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-openai/scoverage-report/scoverage.xml
           flags: openai
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1143,7 +1130,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/openai-compatible/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-openai-compatible/scoverage-report/scoverage.xml
           flags: openai-compatible
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1154,7 +1141,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/providers/voyage/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-voyage/scoverage-report/scoverage.xml
           flags: voyage
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1165,7 +1152,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/providers/bedrock/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-bedrock/scoverage-report/scoverage.xml
           flags: bedrock
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1176,7 +1163,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/providers/azure-identity/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-azure-identity/scoverage-report/scoverage.xml
           flags: azure-identity
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1187,7 +1174,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/providers/jina/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-jina/scoverage-report/scoverage.xml
           flags: jina
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1198,7 +1185,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/providers/jev/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-jev/scoverage-report/scoverage.xml
           flags: jev
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1209,7 +1196,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/secrets-vault/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-secrets-vault/scoverage-report/scoverage.xml
           flags: secrets-vault
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1220,7 +1207,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/secrets-aws/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-secrets-aws/scoverage-report/scoverage.xml
           flags: secrets-aws
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1231,7 +1218,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/providers/cohere/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-cohere/scoverage-report/scoverage.xml
           flags: cohere
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1242,7 +1229,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/providers/watsonx/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-watsonx/scoverage-report/scoverage.xml
           flags: watsonx
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1253,7 +1240,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/providers/perplexity/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-perplexity/scoverage-report/scoverage.xml
           flags: perplexity
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1264,7 +1251,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/providers/jlama/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-jlama/scoverage-report/scoverage.xml
           flags: jlama
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1275,7 +1262,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/provider-testkit/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-provider-testkit/scoverage-report/scoverage.xml
           flags: provider-testkit
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1286,7 +1273,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/java-api/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-java-api/scoverage-report/scoverage.xml
           flags: java-api
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1297,7 +1284,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/java-rag/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-java-rag/scoverage-report/scoverage.xml
           flags: java-rag
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1308,7 +1295,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/reactor/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-reactor/scoverage-report/scoverage.xml
           flags: reactor
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1319,7 +1306,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/spring-boot-starter/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-spring-boot-starter/scoverage-report/scoverage.xml
           flags: spring-boot-starter
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1330,7 +1317,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/spring-ai/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-spring-ai/scoverage-report/scoverage.xml
           flags: spring-ai
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1341,7 +1328,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/deploy-service/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-deploy-service/scoverage-report/scoverage.xml
           flags: deploy-service
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1352,7 +1339,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/examples-http/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-examples-http/scoverage-report/scoverage.xml
           flags: examples-http
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1364,7 +1351,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/agent/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-agent/scoverage-report/scoverage.xml
           flags: agent
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1375,7 +1362,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/agent-testkit/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-agent-testkit/scoverage-report/scoverage.xml
           flags: agent-testkit
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1386,7 +1373,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/agent-checkpoint-sqlite/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-agent-checkpoint-sqlite/scoverage-report/scoverage.xml
           flags: agent-checkpoint-sqlite
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1397,7 +1384,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/agent-checkpoint-postgres/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-agent-checkpoint-postgres/scoverage-report/scoverage.xml
           flags: agent-checkpoint-postgres
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1408,7 +1395,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/agent-memory/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-agent-memory/scoverage-report/scoverage.xml
           flags: agent-memory
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1419,7 +1406,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/llm4s-effect/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-effect/scoverage-report/scoverage.xml
           flags: llm4s-effect
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1430,7 +1417,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/llm4s-zio/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-zio/scoverage-report/scoverage.xml
           flags: llm4s-zio
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1441,7 +1428,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/llm4s-pekko/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-pekko/scoverage-report/scoverage.xml
           flags: llm4s-pekko
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1452,7 +1439,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/llm4s-ox/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-ox/scoverage-report/scoverage.xml
           flags: llm4s-ox
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -1475,7 +1462,7 @@ jobs:
             mkdir -p "coverage-out/$dir"
             cp -R "$report" "$dir/scoverage-data" "coverage-out/$dir/"
             n=$((n + 1))
-          done < <(find modules -type d -path '*/target/scala-3.7.1/scoverage-report')
+          done < <(find target/out/jvm/scala-3.7.1 -mindepth 2 -maxdepth 2 -type d -name scoverage-report)
           read -ra owned <<< "$MODULES"
           expected=${#owned[@]}
           echo "collected $n module report(s); the leg owns $expected"
@@ -1527,21 +1514,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
         if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
-        if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
+        uses: ./.github/actions/setup-build
 
       - name: Download the legs' coverage data
         if: needs.changes.outputs.full == 'true' && github.event_name != 'pull_request'
@@ -1560,8 +1536,7 @@ jobs:
         with:
           name: coverage-report
           path: |
-            target/scala-3.7.1/scoverage-report/
-            modules/**/target/scala-3.7.1/scoverage-report/
+            target/out/jvm/scala-3.7.1/*/scoverage-report/
           retention-days: 14
 
   # The tests of the modules no coverage leg runs. Every module the root project aggregates is tested by exactly one of
@@ -1600,18 +1575,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
         with:
-          distribution: 'temurin'
           java-version: ${{ matrix.java }}
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
 
       # The MCP Python SDK, pinned, for samples' PythonToolBridgeExampleSpec (#2333): it starts sentiment_tool.py with
       # the `python3` first on the PATH, so the venv goes there. Without it the spec is cancelled, not run.
@@ -1621,7 +1589,7 @@ jobs:
           "$RUNNER_TEMP/mcp-venv/bin/pip" install --quiet -r modules/samples/src/main/python/requirements.txt
           echo "$RUNNER_TEMP/mcp-venv/bin" >> "$GITHUB_PATH"
 
-      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      # sbt 2's disk cache as the nightly run saved it for this job kind (.github/actions/compiled-output, #3191).
       - name: Restore the compiled output
         uses: ./.github/actions/compiled-output
         with:
@@ -1655,8 +1623,7 @@ jobs:
         with:
           name: test-reports-ubuntu
           path: |
-            **/target/test-reports/
-            **/target/scala-3.7.1/test-reports/
+            target/out/jvm/*/*/test-reports/
           retention-days: 5
 
   # Windows runs `sbt testPlatform`: only the tests of what differs between platforms - file paths, separators,
@@ -1689,20 +1656,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
-
-      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      # sbt 2's disk cache as the nightly run saved it for this job kind (.github/actions/compiled-output, #3191).
       - name: Restore the compiled output
         uses: ./.github/actions/compiled-output
         with:
@@ -1724,8 +1682,7 @@ jobs:
         with:
           name: test-reports-windows
           path: |
-            **/target/test-reports/
-            **/target/scala-3.7.1/test-reports/
+            target/out/jvm/*/*/test-reports/
           retention-days: 5
 
       # Saved by the nightly run (and a manual run), never by a pull request or a push.
@@ -1762,20 +1719,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
-
-      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      # sbt 2's disk cache as the nightly run saved it for this job kind (.github/actions/compiled-output, #3191).
       - name: Restore the compiled output
         uses: ./.github/actions/compiled-output
         with:
@@ -1797,8 +1745,7 @@ jobs:
         with:
           name: test-reports-performance
           path: |
-            **/target/test-reports/
-            **/target/scala-3.7.1/test-reports/
+            target/out/jvm/*/*/test-reports/
           retention-days: 5
 
       # Saved by the nightly run (and a manual run), never by a pull request or a push.
@@ -1845,8 +1792,11 @@ jobs:
           - 6333:6333
 
       # ElasticsearchVectorStoreSpec (#1469): one node, security off, a small heap.
+      # Elasticsearch and OpenSearch start only when the change reaches their stores (`integration_search`, #3188; an
+      # empty image skips a service container): together ~53 s of the containers' start. On every event that prints no
+      # decision (push, nightly, manual) the output is empty, so they start.
       elasticsearch:
-        image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+        image: ${{ needs.changes.outputs.integration_search != 'false' && 'docker.elastic.co/elasticsearch/elasticsearch:8.15.3' || '' }}
         env:
           discovery.type: single-node
           xpack.security.enabled: "false"
@@ -1857,7 +1807,7 @@ jobs:
       # OpenSearchVectorStoreSpec (#1469): one node with the k-NN plugin, the security plugin (and its demo
       # certificates and admin password) off, a small heap. Host port 9201: Elasticsearch has 9200.
       opensearch:
-        image: opensearchproject/opensearch:2.19.1
+        image: ${{ needs.changes.outputs.integration_search != 'false' && 'opensearchproject/opensearch:2.19.1' || '' }}
         env:
           discovery.type: single-node
           DISABLE_SECURITY_PLUGIN: "true"
@@ -1923,20 +1873,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
-
-      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      # sbt 2's disk cache as the nightly run saved it for this job kind (.github/actions/compiled-output, #3191).
       - name: Restore the compiled output
         uses: ./.github/actions/compiled-output
         with:
@@ -1948,6 +1889,7 @@ jobs:
       # rather than as a service container because it needs the checked-out config file. Same image as the overlay.
       - name: Start LiteLLM gateway
         run: |
+          scripts/docker-pull-with-retry.sh ghcr.io/berriai/litellm:main-v1.83.14-stable
           docker run -d --name litellm --add-host=host.docker.internal:host-gateway -p 4000:4000 \
             -e LITELLM_MASTER_KEY=sk-it-master-0001 -e UPSTREAM_API_KEY=sk-it-upstream-0001 \
             -e LITELLM_LOCAL_MODEL_COST_MAP=True \
@@ -1958,6 +1900,8 @@ jobs:
       # ship no shell tooling to health-check with, so poll them from the runner instead —
       # and fail the job if they never come up, rather than letting the suites skip.
       - name: Wait for Qdrant, Neo4j, Elasticsearch, OpenSearch, Vault, moto and LiteLLM
+        env:
+          SEARCH: ${{ needs.changes.outputs.integration_search != 'false' }}
         run: |
           wait_for() {
             for _ in $(seq 1 60); do
@@ -1969,8 +1913,12 @@ jobs:
           }
           wait_for Qdrant http://localhost:6333/readyz
           wait_for Neo4j http://localhost:7474
-          wait_for Elasticsearch "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s"
-          wait_for OpenSearch "http://localhost:9201/_cluster/health?wait_for_status=yellow&timeout=5s"
+          if [ "$SEARCH" = true ]; then
+            wait_for Elasticsearch "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s"
+            wait_for OpenSearch "http://localhost:9201/_cluster/health?wait_for_status=yellow&timeout=5s"
+          else
+            echo "Elasticsearch and OpenSearch not started: the change reaches neither store (integration_search)"
+          fi
           wait_for LiteLLM http://localhost:4000/health/liveliness || { docker logs litellm; exit 1; }
           wait_for Vault http://localhost:8200/v1/sys/health
           wait_for moto http://localhost:5000/moto-api/
@@ -2020,10 +1968,19 @@ jobs:
           VAULT_TEST_ADDR: http://localhost:8200
           VAULT_TEST_TOKEN: llm4s-it-root-token
           AWS_SECRETS_MANAGER_TEST_ENDPOINT: http://localhost:5000
+          # The five service groups of project/ItGroups.scala, each its own JVM, all at once (#3209)
+          LLM4S_TEST_FORKS: 5
+          SEARCH: ${{ needs.changes.outputs.integration_search != 'false' }}
         run: |
           # One `set Seq(...)`: each `set` reapplies every setting of the build (~9 s), once per setting (#3205).
           settings=()
           reports=()
+          # Without Elasticsearch and OpenSearch (#3188), the @SearchEngines suites are left out, and with them the
+          # only report of vectorstoreElasticsearch, which its coverage leg measures anyway.
+          if [ "$SEARCH" != true ]; then
+            COVERAGE_MODULES="$(tr ' ' '\n' <<< "$COVERAGE_MODULES" | grep -vx vectorstoreElasticsearch | tr '\n' ' ')"
+            settings+=('it / Test / test / testOptions += Tests.Argument(TestFrameworks.ScalaTest, "-l", "org.llm4s.it.tags.SearchEngines")')
+          fi
           for m in $COVERAGE_MODULES; do
             settings+=("$m / coverageEnabled := true" "$m / coverageFailOnMinimum := false"
                        "$m / coverageMinimumStmtTotal := 0")
@@ -2038,17 +1995,18 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/rag/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-rag/scoverage-report/scoverage.xml
           flags: rag
           slug: llm4s/llm4s
           fail_ci_if_error: false
           verbose: true
 
       - name: Upload vectorstore-elasticsearch integration coverage to Codecov
+        if: ${{ needs.changes.outputs.integration_search != 'false' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/vectorstore-elasticsearch/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-vectorstore-elasticsearch/scoverage-report/scoverage.xml
           flags: vectorstore-elasticsearch
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -2058,7 +2016,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/vectorstore-redis/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-vectorstore-redis/scoverage-report/scoverage.xml
           flags: vectorstore-redis
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -2068,7 +2026,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/memory-postgres/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-memory-postgres/scoverage-report/scoverage.xml
           flags: memory-postgres
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -2079,7 +2037,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/knowledgegraph-neo4j/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-knowledgegraph-neo4j/scoverage-report/scoverage.xml
           flags: knowledgegraph-neo4j
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -2089,7 +2047,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/agent-checkpoint-postgres/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-agent-checkpoint-postgres/scoverage-report/scoverage.xml
           flags: agent-checkpoint-postgres
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -2099,7 +2057,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/secrets-vault/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-secrets-vault/scoverage-report/scoverage.xml
           flags: secrets-vault
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -2109,7 +2067,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: modules/secrets-aws/target/scala-3.7.1/scoverage-report/scoverage.xml
+          files: target/out/jvm/scala-3.7.1/llm4s-secrets-aws/scoverage-report/scoverage.xml
           flags: secrets-aws
           slug: llm4s/llm4s
           fail_ci_if_error: false
@@ -2121,7 +2079,7 @@ jobs:
         with:
           name: test-reports-integration
           path: |
-            modules/it/target/**/test-reports/
+            target/out/jvm/scala-3.7.1/llm4s-it/test-reports/
           retention-days: 5
 
       - name: Show LiteLLM gateway logs
@@ -2162,20 +2120,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
-
-      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      # sbt 2's disk cache as the nightly run saved it for this job kind (.github/actions/compiled-output, #3191).
       - name: Restore the compiled output
         uses: ./.github/actions/compiled-output
         with:
@@ -2208,8 +2157,11 @@ jobs:
           PGP_PASSPHRASE=ci-dry-run sbt 'set ThisBuild / version := "0.1.0"' 'set ThisBuild / isSnapshot := false' \
             publishSigned sonaBundle 2>&1 | tee bundle.log | grep -E '\[error\]|Maven Central bundle'
 
+      # setup-gradle downloads the Gradle distribution; a transient failure is tried once more after a pause (#3225).
       - name: Setup Gradle
+        id: gradle
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        continue-on-error: true
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: '8.11.1'
@@ -2217,6 +2169,26 @@ jobs:
           # proprietary, under the Gradle Terms of Use. 'basic' is MIT-licensed, keeping
           # llm4s CI fully open source.
           cache-provider: basic
+
+      - name: Setup Gradle (second attempt)
+        if: ${{ !cancelled() && steps.gradle.outcome == 'failure' }}
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: '8.11.1'
+          cache-provider: basic
+
+      # Gradle and Maven resolve the consumers' dependencies themselves, outside sbt's retried step. Both already retry a
+      # failed download (Gradle 3 tries, Maven's resolver 3 retries, honouring 429 and 503); this gives them 5 and a
+      # longer first backoff, so one 5xx or a short 429 burst on Maven Central does not fail the job (#3225).
+      - name: Give Gradle and Maven more download retries
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        run: |
+          mkdir -p ~/.gradle
+          {
+            echo 'systemProp.org.gradle.internal.repository.max.tentatives=5'
+            echo 'systemProp.org.gradle.internal.repository.initial.backoff=2000'
+          } >> ~/.gradle/gradle.properties
+          echo 'MAVEN_ARGS=-Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000' >> "$GITHUB_ENV"
 
       - name: Build and test Kotlin API with coverage check
         id: kotlin
@@ -2285,7 +2257,7 @@ jobs:
 
       # The Quarkus extension (modules/quarkus), pinned in modules/quarkus/pom.xml. Its QuarkusUnitTest suites: the client
       # beans from properties, a misconfigured provider failing the build with a message naming the property, the
-      # readiness check UP and DOWN, a user's bean replacing the client.
+      # readiness check UP and DOWN, a user's bean replacing the client, the Micrometer metrics.
       - name: Build and test the Quarkus extension
         id: quarkus
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
@@ -2334,8 +2306,20 @@ jobs:
 
       # Last of the builds: scala-cli-setup installs a JVM of its own and points JAVA_HOME at it, so the Maven and Gradle
       # builds above would compile against that JVM ("release version 21 not supported") if they came after it.
-      - uses: VirtusLab/scala-cli-setup@9d61091a7d9d19f69faa59b31cdbc6ef2537eccc # v1.19.0
+      # It downloads coursier, a JVM index and Scala CLI; on 2026-11-27 a 504 on the JVM index failed a merge-queue run
+      # (#3225), so a failed attempt is tried once more after a pause.
+      - id: scala-cli
+        uses: VirtusLab/scala-cli-setup@9d61091a7d9d19f69faa59b31cdbc6ef2537eccc # v1.19.0
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        continue-on-error: true
+
+      - name: Wait before the second scala-cli-setup attempt
+        if: ${{ !cancelled() && steps.scala-cli.outcome == 'failure' }}
+        run: sleep 30
+
+      - name: Set up Scala CLI (second attempt)
+        uses: VirtusLab/scala-cli-setup@9d61091a7d9d19f69faa59b31cdbc6ef2537eccc # v1.19.0
+        if: ${{ !cancelled() && steps.scala-cli.outcome == 'failure' }}
 
       # examples/repl's Scala CLI script and Metals worksheet, run with `scala-cli run` against the llm4s-repl just
       # published and Session.offline, so with no API key (#2342).
@@ -2383,20 +2367,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
-
-      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      # sbt 2's disk cache as the nightly run saved it for this job kind (.github/actions/compiled-output, #3191).
       - name: Restore the compiled output
         uses: ./.github/actions/compiled-output
         with:
@@ -2444,20 +2419,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
-
-      # The target directories the nightly run saved for this job kind (.github/actions/compiled-output, #3179).
+      # sbt 2's disk cache as the nightly run saved it for this job kind (.github/actions/compiled-output, #3191).
       - name: Restore the compiled output
         uses: ./.github/actions/compiled-output
         with:
@@ -2477,8 +2443,7 @@ jobs:
         with:
           name: test-reports-docs
           path: |
-            **/target/test-reports/
-            **/target/scala-3.7.1/test-reports/
+            target/out/jvm/*/*/test-reports/
           retention-days: 5
 
       # Saved by the nightly run (and a manual run), never by a pull request or a push.
@@ -2643,18 +2608,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       - name: Wait for the Ollama server
         run: |
@@ -2715,18 +2671,9 @@ jobs:
           # is told to expect.
           fetch-depth: 0
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       - name: Build the workspace-runner image
         run: scripts/retry-on-transient-network.sh sbt workspaceRunner/Docker/publishLocal
@@ -2743,7 +2690,7 @@ jobs:
         with:
           name: test-reports-workspace
           path: |
-            modules/it/target/**/test-reports/
+            target/out/jvm/scala-3.7.1/llm4s-it/test-reports/
           retention-days: 5
 
   # Tier 2: the MCP client against the official MCP reference server (@McpReference,
@@ -2770,18 +2717,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       # The official MCP reference server (#1006). Started in a step rather than as a service
       # container because a service cannot be given a command, and the server picks its
@@ -2793,6 +2731,7 @@ jobs:
       # down, this step fails the job - which is why the job is not run on PRs.
       - name: Start the MCP reference server
         run: |
+          scripts/docker-pull-with-retry.sh node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402
           docker run -d --name mcp-everything -p 3001:3001 \
             -v "$GITHUB_WORKSPACE/modules/it/mcp-reference-server:/src:ro" \
             node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 \
@@ -2818,7 +2757,7 @@ jobs:
         with:
           name: test-reports-mcp-reference
           path: |
-            modules/it/target/**/test-reports/
+            target/out/jvm/scala-3.7.1/llm4s-it/test-reports/
           retention-days: 5
 
   # Tier 4: Cloud smoke tests — minimal sanity checks against real cloud APIs.
@@ -2834,18 +2773,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: 21
-          problem-matcher: true
-
-      - name: Restore the sbt dependency cache
-        uses: ./.github/actions/restore-sbt-deps
-
-      - uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
-        with:
-          disk-cache: false  # sbt 2.x only; this build is sbt 1, and each run saved ~57 MB (#3176)
+      # setup-java, the sbt dependency cache and setup-sbt, each download retried once (#3225).
+      - name: Set up the JDK, the dependency cache and sbt
+        uses: ./.github/actions/setup-build
 
       # VertexAISmokeSpec authenticates with Application Default Credentials: a service-account
       # JSON key, held as the VERTEX_CREDENTIALS_JSON secret, written to a file for

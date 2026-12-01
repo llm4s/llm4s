@@ -4,7 +4,7 @@
 #
 #   scripts/check-api-links.sh <scaladoc-dir> [docs-dir]
 #
-# <scaladoc-dir> is the output of `sbt docs/doc` (modules/docs/target/scala-*/api) or the site's copy of it;
+# <scaladoc-dir> is the output of `sbt docs/doc` (target/out/jvm/scala-*/llm4s-docs/api) or the site's copy of it;
 # [docs-dir] defaults to docs/. `t` is a fully qualified name, mapped to its page the way docs/_includes/api.html
 # maps it: dots to slashes, plus `.html` (an object-only type ends in `$`, as its page does).
 set -euo pipefail

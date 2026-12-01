@@ -174,7 +174,8 @@ The agent runtime (`org.llm4s.agent`, `org.llm4s.assistant`) is in `modules/agen
 
 ```bash
 sbt buildAll           # Clean, compile, test
-sbt test               # Run tests
+sbt test               # Run tests: incremental under sbt 2 (only what changed); CI and testFull run every suite
+sbt testFull           # Run every suite, whatever changed
 sbt scalafmtAll        # Format code
 sbt cov                # Run coverage
 sbt frozenDependencyCheck # no frozen module resolves a parsing, speech, cloud-storage, database, backend or foreign-SDK dependency

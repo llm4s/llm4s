@@ -2,7 +2,7 @@ package org.llm4s.knowledgegraph.query
 
 import org.llm4s.knowledgegraph.engine.GraphEngine
 import org.llm4s.error.ProcessingError
-import org.llm4s.knowledgegraph.{ Edge, Node }
+import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
 import org.llm4s.knowledgegraph.storage.{ Direction, GraphFilter, GraphStore }
 import org.llm4s.types.Result
 
@@ -96,13 +96,14 @@ class GraphQueryExecutor(
    * The nodes within `depth` hops of `seeds`, by breadth-first search over [[GraphStore.getNeighbors]], following
    * only edges of `relationshipType` when one is given, so every depth applies the filter the same way (#2974). The
    * seeds that exist come first, then each depth in id order; the edges are those the search followed. Depth 0 gives
-   * the seeds alone.
+   * the seeds alone. With `until`, the search stops after the level that reaches that node.
    */
   private[query] def neighborhood(
     seeds: Seq[String],
     depth: Int,
     direction: Direction,
-    relationshipType: Option[String]
+    relationshipType: Option[String],
+    until: Option[String] = None
   ): Result[(Seq[Node], Seq[Edge], Seq[String])] =
     seeds.distinct
       .foldLeft[Result[(Vector[Node], Vector[String])]](Right((Vector.empty, Vector.empty))) { case (acc, id) =>
@@ -114,6 +115,8 @@ class GraphQueryExecutor(
         }
       }
       .flatMap { case (seedNodes, missing) =>
+        // A loop, not recursion through flatMap: a long chain may have thousands of levels
+        @scala.annotation.tailrec
         def expand(
           frontier: Vector[String],
           level: Int,
@@ -121,20 +124,20 @@ class GraphQueryExecutor(
           nodes: Vector[Node],
           edges: Vector[Edge]
         ): Result[(Vector[Node], Vector[Edge])] =
-          if (frontier.isEmpty || level >= depth) Right((nodes, edges))
+          if (frontier.isEmpty || level >= depth || until.exists(seen.contains)) Right((nodes, edges))
           else
-            frontier
-              .foldLeft[Result[Vector[EdgeHop]]](Right(Vector.empty)) { (acc, id) =>
-                acc.flatMap(hops =>
-                  graphStore.getNeighbors(id, direction).map { pairs =>
-                    hops ++ pairs.filter(p => relationshipType.forall(_ == p.edge.relationship)).map(EdgeHop(_))
-                  }
-                )
-              }
-              .flatMap { hops =>
+            frontier.foldLeft[Result[Vector[EdgeHop]]](Right(Vector.empty)) { (acc, id) =>
+              acc.flatMap(hops =>
+                graphStore.getNeighbors(id, direction).map { pairs =>
+                  hops ++ pairs.filter(p => relationshipType.forall(_ == p.edge.relationship)).map(EdgeHop(_))
+                }
+              )
+            } match {
+              case Left(e) => Left(e)
+              case Right(hops) =>
                 val next = hops.filterNot(h => seen.contains(h.node.id)).map(_.node).distinctBy(_.id).sortBy(_.id)
                 expand(next.map(_.id), level + 1, seen ++ next.map(_.id), nodes ++ next, edges ++ hops.map(_.edge))
-              }
+            }
 
         expand(seedNodes.map(_.id), 0, seedNodes.map(_.id).toSet, seedNodes, Vector.empty).map { case (nodes, edges) =>
           (nodes, edges.distinctBy(e => (e.source, e.target, e.relationship)), missing)
@@ -185,33 +188,41 @@ class GraphQueryExecutor(
       }
     } yield result
 
-  private def findPaths(query: GraphQuery.FindPath): Result[GraphQueryResult] =
-    graphStore.loadAll().map { graph =>
-      val hops = clampDepth(query.maxHops)
-      val paths =
-        new GraphEngine(graph).findShortestPaths(query.fromNodeId, query.toNodeId, hops, query.direction, maxPaths)
+  /**
+   * Reads only the neighbourhood the shortest paths can use (#2976): breadth first from the start, level by level,
+   * stopping at the level that reaches the end or at the hop limit, then searches that subgraph. Every node nearer the
+   * start than the end has been expanded by then, so the subgraph holds every shortest path.
+   */
+  private def findPaths(query: GraphQuery.FindPath): Result[GraphQueryResult] = {
+    val hops = clampDepth(query.maxHops)
+    neighborhood(Seq(query.fromNodeId), hops, query.direction, None, until = Some(query.toNodeId)).map {
+      case (reachedNodes, reachedEdges, _) =>
+        val graph = Graph(reachedNodes.map(n => n.id -> n).toMap, reachedEdges.toList)
+        val paths =
+          new GraphEngine(graph).findShortestPaths(query.fromNodeId, query.toNodeId, hops, query.direction, maxPaths)
 
-      if (paths.isEmpty) {
-        GraphQueryResult(
-          nodes = Seq.empty,
-          edges = Seq.empty,
-          paths = Seq.empty,
-          summary = s"No path found between '${query.fromNodeId}' and '${query.toNodeId}' within $hops hop(s)"
-        )
-      } else {
-        // Collect all nodes and edges across all paths
-        val allEdges   = paths.flatten.distinct
-        val allNodeIds = allEdges.flatMap(e => Seq(e.source, e.target)).distinct
-        val allNodes   = allNodeIds.flatMap(graph.nodes.get)
+        if (paths.isEmpty) {
+          GraphQueryResult(
+            nodes = Seq.empty,
+            edges = Seq.empty,
+            paths = Seq.empty,
+            summary = s"No path found between '${query.fromNodeId}' and '${query.toNodeId}' within $hops hop(s)"
+          )
+        } else {
+          // Collect all nodes and edges across all paths
+          val allEdges   = paths.flatten.distinct
+          val allNodeIds = allEdges.flatMap(e => Seq(e.source, e.target)).distinct
+          val allNodes   = allNodeIds.flatMap(graph.nodes.get)
 
-        GraphQueryResult(
-          nodes = allNodes,
-          edges = allEdges,
-          paths = paths,
-          summary = s"Found ${paths.size} shortest path(s) between '${query.fromNodeId}' and '${query.toNodeId}'"
-        )
-      }
+          GraphQueryResult(
+            nodes = allNodes,
+            edges = allEdges,
+            paths = paths,
+            summary = s"Found ${paths.size} shortest path(s) between '${query.fromNodeId}' and '${query.toNodeId}'"
+          )
+        }
     }
+  }
 
   private def executeDescribeNode(query: GraphQuery.DescribeNode): Result[GraphQueryResult] =
     graphStore.getNode(query.nodeId).flatMap {

@@ -1,7 +1,7 @@
 // scalafix:off DisableSyntax.NoKeywordFinally
 package org.llm4s.mcp
 
-import org.llm4s.error.{ CancelledError, LLMError, SimpleError }
+import org.llm4s.error.{ CancelledError, LLMError, SimpleError, TimeoutError }
 import org.llm4s.types.Result
 import org.llm4s.util.Redaction
 import scala.util.{ Try, Success, Failure }
@@ -85,7 +85,11 @@ class StreamableHTTPTransportImpl(
     case cancelled: CancelledError => cancelled
     case other =>
       logger.error(s"StreamableHTTPTransport($name) transport error for $url: ${other.message}")
-      SimpleError(s"Transport error: ${other.message}")
+      other match {
+        // a timeout stays one, so the client tells the server it gave up on the request (#3402)
+        case timedOut: TimeoutError => MCPTransportImpl.retitled(timedOut, s"Transport error: ${other.message}")
+        case _                      => SimpleError(s"Transport error: ${other.message}")
+      }
   }
 
   private def handleResponse(

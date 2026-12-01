@@ -147,7 +147,32 @@ in the secret-store, speech, image and Jev modules,
 and, in the Beta `llm4s-image`, [image generation reports what the provider made, prices it, and sends working defaults](#image-generation-reports-what-the-provider-made-prices-it-and-sends-working-defaults-3150-3151-3152);
 and, in the same module, [the vision clients: an adapter over `LLMClient`, failed replies, sniffed media types and kept alpha](#vision-clients-an-adapter-over-llmclient-failed-replies-sniffed-media-types-and-kept-alpha-3147-3148-3149-3155);
 and, in `llm4s-agent`, [a tool's image on a text-only provider and the oldest media evicted first](#agent-media-a-tools-image-on-a-text-only-provider-the-oldest-media-evicted-first-3141-3142);
-and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `maxSearchBytes`](#one-grep-reads-at-most-maxsearchbytes-3371).
+and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `maxSearchBytes`](#one-grep-reads-at-most-maxsearchbytes-3371);
+and, in `llm4s-core` and the Beta `llm4s-observability-otel`, [traces scrub every credential llm4s holds, and only those](#traces-scrub-every-credential-llm4s-holds-and-only-those-1965);
+and, in core, [redaction is layered: JSON is read as JSON, free text by a stated contract](#redaction-is-layered-json-is-read-as-json-free-text-by-a-stated-contract-1965).
+
+## Contributors: the build runs on sbt 2 (#3191)
+
+Nothing changes for an application that uses llm4s: the published artifacts, their coordinates and their POMs are the
+same, and a project consuming llm4s keeps whatever sbt, Maven or Gradle it uses. For a contributor building llm4s
+itself, the build is sbt 2.1.2 (an sbt runner from 1.11 launches it). `sbt test` is incremental and `sbt testFull` runs
+every suite, and outputs, test reports and coverage reports are under `target/out/jvm/scala-<version>/<name>/`. See
+[CONTRIBUTING.md](https://github.com/llm4s/llm4s/blob/main/CONTRIBUTING.md#building-on-sbt-2).
+
+## Redaction is layered: JSON is read as JSON, free text by a stated contract (#1965)
+
+No signature changes; what error messages, the exchange log and the clients' debug logs show does
+([security reference](security#what-llm4s-redacts)).
+
+| Before | After |
+|---|---|
+| A JSON body was redacted by text heuristics: a prose `assertion` was kept, a value's exact boundaries were guessed, and a nested container's bare words were kept | The value under every sensitive key is masked at any depth, a string or number as `"[REDACTED]"`, a container leaf by leaf (empty strings, booleans and `null` kept); the JSON stays valid and keeps its layout, and a string leaf that is changed is rewritten as ujson writes it (`\/` becomes `/`) |
+| Free text was redacted by about fifty shape-specific readings that tried to mask exactly the value and keep JSON valid | One coarse rule: a sensitive key's value is masked to the end of its segment (newline, end of the string literal, or `&`, `;`, `,` outside quotes), at every escape level; it may over-mask, for example `password=a b c` to the end of the line |
+| Query parameters were masked by substring of their name (`?monkey=`, `?max_tokens=`) | Only sensitive key names and the named credential parameters (`key`, `sig`, `signature`, `X-Amz-Signature`, `code`, ...) |
+| A body over 128 KiB showed nothing when a probe of its prefix changed | Its 64 KiB prefix is redacted and shown; nothing is withheld unless no cut point exists |
+| Error messages ended `[truncated, N chars omitted]` where `redactForLogging` was used (OpenAI-compatible, Gemini, MCP, search tools, exchange log) | They end `... (truncated, original length: N)`, as `safeBody` writes |
+
+A test that pins a redacted error message or exchange-log line exactly may need its expectation updated.
 
 ## An `openai` section on api.openai.com uses the Responses API (#2900)
 
@@ -424,6 +449,22 @@ are `@Experimental`. Behaviour changes:
 A test that matches the exact compressor input or the `todos` section text needs its expected text updated. A custom
 `SummaryCompressor` is not affected.
 
+## Traces scrub every credential llm4s holds, and only those (#1965)
+
+Every tracer llm4s builds now replaces each credential llm4s holds (layer A of the
+layered redaction design, #1932) with `[REDACTED]` in every
+string field of every `TraceEvent` - content, messages, tool input and output, error messages and their cause chain,
+custom event data, ids and names - in raw, JSON-escaped, URL-encoded and Basic form. Console, Langfuse, the trace
+collector, OpenTelemetry and file tracing scrub in their own `traceEvent`, however they are built. Nothing else in a
+trace is masked.
+
+| Before | After |
+|---|---|
+| OpenTelemetry and file tracing ran the heuristic `Redaction.redact` over captured GenAI content and a failed call's status: an unregistered `sk-...`-shaped value, or the value after `api_key=`, was masked, and model text was sometimes mangled | Only credentials llm4s holds are masked, in every attribute; content is otherwise exported as written. A key a user pastes into a prompt is not one llm4s holds: keep `captureContent` off where that matters, or register the value with `Secret(...)` |
+| Langfuse and console tracing sent event fields as they were | Registered credentials are scrubbed from every field |
+| `Tracing.fromSettings` returned a third-party `TracingBackend`'s tracer itself | It returns that tracer wrapped so that each event is scrubbed before the backend sees it; code that downcast the result to its backend's class should keep its own reference to the tracer instead |
+| An `ErrorOccurred`'s cause reached the backend as thrown | When its chain's messages hold a credential, the backend gets a stand-in of the same shape: each message scrubbed, the stack trace kept, `toString` naming the original class. The cause is unchanged otherwise |
+
 ## One `grep` reads at most `maxSearchBytes` (#3371)
 
 `HostFileBackend` and `WorkspaceFileBackend` are Experimental. `HostFileBackend.open` and `WorkspaceFileBackend(...)`
@@ -436,6 +477,47 @@ its `StoreLimits`.
 |---|---|
 | A `grep` read every file under its path: on the host up to `maxScanEntries` entries of up to `maxFileBytes` each, in a workspace up to the runner's `maxDirectoryEntries` of up to its `maxFileSize` each | It reads at most `maxSearchBytes` plus one file; pass a larger `maxSearchBytes` to reach further |
 | Code compiled against the old `open` or `apply` | Recompile: the parameter has a default, so the source is unchanged |
+
+## An agent run's content in its own trace (#2950)
+
+`llm4s-core` and `llm4s-agent` are frozen, and no `@Stable` signature changed: `TraceEvent.CompletionReceived` and
+`TraceEvent.ToolExecuted` gain a last field, `span` (their 1.0 `apply` is kept), and `Tracing` a concrete
+`capturesContent` (default `false`). `llm4s-observability` is Beta: `LangfuseTracing` and `LangfuseConfig` gain
+`captureContent` (default `false`, `llm4s.tracing.langfuse.captureContent`, bound to
+`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`).
+
+| Before | After |
+|---|---|
+| `case TraceEvent.CompletionReceived(...)` with fifteen arguments, `case TraceEvent.ToolExecuted(...)` with six | Add a binder for `span`, or match on the fields you need; `Llm4sMigrateFrom_1_0` adds the `_` |
+| A `TracingLLMClient` wrapping an agent's client sent each call as a span of its own trace | Inside an agent run it is a child of the attempt's `chat` span, in the run's trace |
+| Langfuse recorded a wrapped agent client's completions with their content | Inside an agent run, only with `captureContent`; a completion traced outside any run is unchanged |
+| An agent's `chat` span was named by the event's sequence number | By the model task and attempt, so the call's content can be placed under it while the call runs |
+
+## An MCP client pins each tool's definition at its first listing (#3405)
+
+`llm4s-mcp` is Beta. `MCPServerConfig` gains two last fields, `onToolChange: ToolChangePolicy` (default
+`ToolChangePolicy.Report`) and, for a per-server tool-name prefix (#3404), `toolPrefix: Option[String]` (default
+`None`, names unchanged), so a pattern on it takes six arguments. Behaviour is unchanged unless you opt in: a tool
+whose description, title, input or output schema, or annotations differ from those of its first listing is logged once
+as a warning and used as before. `ToolChangePolicy.Refuse` leaves such a tool out of the listing until its definition is
+back as pinned.
+
+| Before | After |
+|---|---|
+| `case MCPServerConfig(name, transport, timeout, trust) =>` | Add a fifth and a sixth binder, or match on the fields you need |
+| A server could change an approved tool's definition unnoticed | The change is logged; `.copy(onToolChange = ToolChangePolicy.Refuse)` keeps the tool out |
+
+## MCP tools' `outputSchema` is checked and listed (#3406)
+
+`llm4s-mcp` is Beta. A tool that declares an `outputSchema` now has each result's `structuredContent` checked
+against it, as the MCP specification asks of a client. `MCPTool` gains a last field, `outputSchema`, and `MCPServer`
+a last constructor parameter, `outputSchemas` (both default to none).
+
+| Before | After |
+|---|---|
+| A result was returned whatever its `structuredContent` | A result with no `structuredContent`, or one that does not match the schema, is the call's failure, `Tool call failed: ...` naming the problems |
+| `case MCPTool(name, description, inputSchema, annotations) =>` | Add a fifth binder, or match on the fields you need |
+| Code compiled against `new MCPServer(options, tools, annotations)` | Recompile: the new parameter has a default |
 
 ## Provider errors map alike, and Anthropic and Bedrock requests change (#3132, #3133, #3128, #3129)
 
@@ -580,6 +662,78 @@ level should sort by its own key.
 A JSON file that already holds a blank-typed edge still loads; give the edge a type (or delete it with `deleteEdge`,
 which takes any type) before saving the graph back. Code that wrote a blank type to mean "related, kind unknown"
 should name that kind, such as `"RELATED_TO"`.
+
+## Knowledge graph extraction is tolerant and reports per document (#2978)
+
+`llm4s-knowledgegraph` is Experimental.
+
+| Before (1.0.0) | After |
+|---|---|
+| `extractDocuments` returned `Result[SourceTrackedGraph]` and stopped at the first failed document, discarding the others | It returns `Result[GraphExtraction]`: `graph` holds every document extracted, `failures` each `DocumentFailure(source, error)`; a `Left` only for the source ids. Use `.map(_.graph)` for the old value |
+| `extractDocumentsWithValidation` returned the validations too | Removed: `extractDocuments` returns them, with `dropped` and `linking` |
+| A numeric id, `"properties": null`, a missing `edges`, a dangling edge, a bad element or prose around the JSON failed the document | They are read, or dropped and reported (`GraphExtraction.dropped`, a WARN line); only a reply with no graph object, or a `nodes`/`edges` that is not an array, is malformed, and it is asked about once more before it fails |
+| Two nodes with one id in a reply: the last won | They merge, the first's label and values winning, and the merge is reported |
+| A reply cut at the output limit was parsed | It fails the extraction (`ProcessingError`); a cut, empty or far-off coreference rewrite falls back to the original text |
+| `CoreferenceResolver` wrapped every provider error in a `ProcessingError` | The provider's error is returned unchanged |
+| Every document went to the model whole | A document over `ExtractionConfig.maxChunkChars` (8000) is split; its node ids are prefixed `c1.`, `c2.`, ... by piece |
+| Disambiguation candidates were any two names one containing the other as a substring, all in one call, and a provider error failed the whole extraction | Names whose words are all among the other's, at most `maxDisambiguationCandidates` (200), `disambiguationBatchSize` (25) per call; a failed or unreadable call merges nothing and is reported in `GraphExtraction.linking` (`EntityLinker.linkWithReport`, `linkTrackedWithReport`) |
+| Extraction and disambiguation calls sent no response format | They ask for `ResponseFormat.Json`, which a provider without a JSON mode drops or turns into an instruction |
+
+## Knowledge graph prompts fence untrusted text, and generated native queries are read-only (#2982)
+
+`llm4s-knowledgegraph` and the GraphRAG code in `llm4s-rag` are Experimental. Document text, questions and text taken
+from the graph reach the model inside `llm4s-prompt`'s `Untrusted` fences, so `llm4s-knowledgegraph` now depends on
+`llm4s-prompt`.
+
+| Before (1.0.0) | After |
+|---|---|
+| Extraction, coreference, disambiguation, query and GraphRAG prompts held document and user text inline | It is fenced in `<untrusted>` blocks after the instructions, with `<`, `>` and `&` escaped; a test that matched a prompt's text sees `-&gt;` for `->` inside a block |
+| `NativeQueryGenerator.generate` returned any query the model wrote | A query with a write clause is a `Left` (`native_query_not_read_only`); `NativeQuery.readOnly` runs the same check. Still run a generated query in a read-only transaction |
+| `GraphQueryTool` returned every citation, each with the full property value | At most `maxCitations` (20) citations of `maxCitationChars` (300) characters, and an answer of at most `maxAnswerChars` (8000); `toolSafe` takes the three limits |
+| `GraphRAGConfig(...)` threw `IllegalArgumentException` for a value out of range | It is built unchecked; `validate` and `GraphRAGConfig.create(...)` return a `ValidationError`, as do every `GraphRAG` query and `RAG`'s build with an invalid one |
+| `GraphQAConfig`, `GraphRAGConfig` and `TraversalConfig` had a public constructor and `copy` | Both are private: build with named arguments (`GraphQAConfig(maxHops = 2)`, unchanged) and change with `with*` setters (`config.withMaxHops(2)` for `config.copy(maxHops = 2)`) |
+
+## An edge is identified by source, target and relationship (#2977)
+
+`llm4s-knowledgegraph` is Experimental. An edge's identity is `(source, target, relationship)`, compared exactly, in
+`Graph`, every `GraphStore` and `SourceTrackedGraph`'s provenance: between two nodes there is at most one edge per
+relationship type and direction. The stores already worked this way; `Graph` and the whole-graph entry points now do
+too. `Edge.key` returns the triple, and `InMemoryGraphStore.fromGraph` is new.
+
+| Before (1.0.0) | After |
+|---|---|
+| `Graph.addEdge` appended a second edge with the same triple | It replaces the first in place, the properties merged, the new edge's values winning |
+| `Graph.merge` removed only identical edges, so two with different properties were both kept | It keeps one edge per triple, first position, properties merged with `other`'s winning; repeated edges a `Graph(...)` was built with collapse too |
+| `Graph.merge` replaced a same-id node, dropping the first graph's properties | The properties are merged, `other`'s winning, and the label is `other`'s |
+| `new InMemoryGraphStore(graph)` and `JsonGraphStore.save(graph)` stored repeated edges, which a later `upsertEdge` or `deleteEdge` on that triple removed all at once | Repeated edges are collapsed as `Graph.merge` does before they are stored |
+| A JSON file holding repeated edges loaded them all | It loads one edge per triple, merged in file order; the file is rewritten that way at the next write. No field of the format changed |
+| `new InMemoryGraphStore(graph)` took a graph with an edge to a missing node | It still does; `InMemoryGraphStore.fromGraph(graph)` returns a `Left` for such a graph, or a blank relationship type, as `JsonGraphStore.save` does |
+
+`GraphStore.upsertEdge` still replaces the stored edge whole, so a re-upsert can remove a property. To keep two facts
+of one kind between the same nodes, such as two `EMPLOYED_AT` periods, give them different relationship types or
+hold both in one edge's properties (a `ujson.Arr`). An extraction that produced the same edge twice now yields one
+edge carrying both sets of properties, the later value winning, except where `EntityLinker` folds edges together, where
+the edge that comes first in the graph keeps its values.
+
+## `GraphStore` gains batch writes and paged reads (#2976)
+
+`llm4s-knowledgegraph` and `llm4s-knowledgegraph-neo4j` are Experimental. `GraphStore` gains `upsertAll(graph)`,
+`queryPage(filter, limit, after)` and `loadPage(limit, after)`, each with a default, so a store of your own still
+compiles; `GraphPage` is new.
+
+| Before (1.0.0) | After |
+|---|---|
+| `KnowledgeGraphGenerator.extract` called `upsertNode` per node and `upsertEdge` per edge | It calls `upsertAll` once. On the in-memory, JSON and Neo4j stores a failure writes nothing; the default checks every relationship type and edge end, then writes element by element as before |
+| A Neo4j extraction opened a session per element and ran three statements per edge | One transaction, with `UNWIND` batches of 1,000 rows |
+| `GraphQueryExecutor` read the whole graph with `loadAll` for a `FindPath` query | It reads the neighbourhood of the start node through `getNeighbors`, stopping at the level that reaches the end |
+| `GraphQAPipeline` read the whole graph with `loadAll` to match the question's entities | It reads the nodes a page at a time with `loadPage` |
+| `InMemoryGraphStore` and `Graph` found a node's edges by scanning every edge | They use adjacency indexes; `InMemoryGraphStore.loadAll().nodes` iterates in id order |
+| `Neo4jGraphStore.traverse` sent every id seen so far with each level, and `query` sent every matched id back | A level sends only its frontier; `query` filters both ends of an edge in Cypher, in the same transaction as the nodes |
+
+A test that mocks `GraphStore` and expects the generator's `upsertNode` and `upsertEdge` calls now sees one
+`upsertAll`: expect that instead, or pass a store that implements only the abstract methods. A store backed by a
+database should override `upsertAll` with one transaction and `queryPage` with bounded reads, since the defaults
+write element by element and cut each page from a full `query`.
 
 ## `EntityLinker` merges transitively and keeps provenance; schema extraction enforces the schema (#2967, #2962, #2971)
 

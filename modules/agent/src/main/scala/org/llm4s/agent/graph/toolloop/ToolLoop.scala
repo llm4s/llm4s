@@ -2,7 +2,7 @@ package org.llm4s.agent.graph.toolloop
 
 import org.llm4s.toolapi.IdempotencyKey
 import org.llm4s.annotation.Experimental
-import org.llm4s.agent.{ AgentId, AgentNode }
+import org.llm4s.agent.{ AgentId, AgentNode, AgentTraceSpans }
 import org.llm4s.agent.delegation.{
   ChildRef,
   CountedUpdate,
@@ -835,13 +835,28 @@ object ToolLoop:
    * do not form a valid set or declare a key the loop owns.
    */
   def build(id: String, version: String, root: AgentId, agents: Vector[LoopAgent]): Result[ToolLoop] =
+    build(id, version, root, agents, None)
+
+  /**
+   * [[build]] for an agent traced to `tracing` (#2950), which emits the run's spans: each model attempt then runs
+   * under its `chat` span ([[org.llm4s.trace.TraceScope]]), so a traced client's events join the run's trace, and -
+   * when `tracing` captures content ([[org.llm4s.trace.Tracing.capturesContent]]) - each tool call's arguments and
+   * result are traced to it under the call's `execute_tool` span. `None` sets no scope and traces no content.
+   */
+  def build(
+    id: String,
+    version: String,
+    root: AgentId,
+    agents: Vector[LoopAgent],
+    tracing: Option[org.llm4s.trace.Tracing]
+  ): Result[ToolLoop] =
     for
       _ <- familyValid(root, agents)
       prepared <- agents.foldLeft[Result[Vector[Prepared]]](Right(Vector.empty)) { (acc, agent) =>
         acc.flatMap(done => prepare(agent).map(done :+ _))
       }
       _    <- boundaryPlacements(root, prepared)
-      loop <- assemble(id, version, root, prepared)
+      loop <- assemble(id, version, root, prepared, tracing)
     yield loop
 
   /**
@@ -1319,7 +1334,13 @@ object ToolLoop:
           )
         )
 
-  private def assemble(id: String, version: String, root: AgentId, prepared: Vector[Prepared]): Result[ToolLoop] =
+  private def assemble(
+    id: String,
+    version: String,
+    root: AgentId,
+    prepared: Vector[Prepared],
+    tracing: Option[org.llm4s.trace.Tracing]
+  ): Result[ToolLoop] =
     val messages = Messages.key
     val b        = GraphBuilder(id, version)
     // the runtime's key on a child thread (design 4.42): written only by the child runner, never by a node
@@ -1333,7 +1354,8 @@ object ToolLoop:
     val preserves = prepared.flatMap(p => p.agent.handoffs.map(h => (p.agent.id, h.target) -> h.preserveContext)).toMap
     // every key a tool or middleware of the family may write: the input and the finish write them all
     val family = Family(agents.values.flatMap(_.harnessWrites).toSet)
-    val steps = prepared.map(p => p.agent.id -> implement(b, agents(p.agent.id), agents, root, preserves, family)).toMap
+    val steps =
+      prepared.map(p => p.agent.id -> implement(b, agents(p.agent.id), agents, root, preserves, family, tracing)).toMap
 
     // The turn's query was admitted before the turn was stored when its input records so (#2854): the step then counts
     // what the admission stages counted, and blocks the turn in the name of the stage that refused it, with no
@@ -1564,8 +1586,12 @@ object ToolLoop:
     family: Map[AgentId, AgentNodes],
     root: AgentId,
     preserves: Map[(AgentId, AgentId), Boolean],
-    harness: Family
+    harness: Family,
+    tracing: Option[org.llm4s.trace.Tracing]
   ): AgentSteps =
+    // the run's spans exist only when the agent traces its runs; tool content only to a tracer that records it
+    val traced   = tracing.isDefined
+    val content  = tracing.filter(_.capturesContent)
     val messages = Messages.key
     val agent    = nodes.agent
     val tools    = nodes.tools
@@ -1579,7 +1605,17 @@ object ToolLoop:
       nodes.queueKey.flatMap(key => state.get(key).toOption).getOrElse(LockSchedule.empty)
 
     val pipeline =
-      Pipeline(agent.id, agent.maxSteps, tools, stack, nodes.approval, nodes.askRefs, nodes.askedRefs, scheduledWith)
+      Pipeline(
+        agent.id,
+        agent.maxSteps,
+        tools,
+        stack,
+        nodes.approval,
+        nodes.askRefs,
+        nodes.askedRefs,
+        scheduledWith,
+        content
+      )
     val callWrites = nodes.callWrites
 
     b.implement(nodes.callTool, writes = callWrites) { (task, state, context) =>
@@ -1974,7 +2010,7 @@ object ToolLoop:
             // every call is checked against the token budget, also a wrapper's second one (#2084)
             hooks.admitted {
               val (called, took) =
-                ModelContext.timed(callModel(agent.model, agent.id, context, attempts, holdAnswer)(r))
+                ModelContext.timed(callModel(agent.model, agent.id, context, attempts, holdAnswer, traced)(r))
               called.map { (completion, attempt) =>
                 hooks.recordCall(
                   completion,
@@ -2248,7 +2284,8 @@ object ToolLoop:
     agent: AgentId,
     context: RunContext,
     attempts: AtomicInteger,
-    holdAnswer: Boolean
+    holdAnswer: Boolean,
+    traced: Boolean
   )(
     request: ModelRequest
   ): Result[(Completion, Int)] =
@@ -2258,14 +2295,29 @@ object ToolLoop:
         val n = attempts.incrementAndGet()
         AgentEvents.ModelCallStarted.progress(context, events.ModelCallStarted(agent.value, n))
         val call = ModelCall(context, agent, n, holdAnswer)
-        val result = attempt(model.next(request.sentMessages, request.tools, call)) match
-          case Right(result) => result
-          case Left(thrown) =>
-            CancelledError.fromThrowable(thrown, "model") match
-              case Some(cancellation) =>
-                Thread.currentThread().interrupt()
-                Left(cancellation)
-              case None => Failure[Completion](thrown).toResult
+        // under the attempt's `chat` span (#2950), when the agent traces its runs and so emits that span: a traced client
+        // places its event - the call's content - inside it, without the usage the `chat` span already reports. The span
+        // comes from the attempt's ModelCallCompleted, which only a completion has: a failed call's error goes under the
+        // run's own span. An agent that does not trace sets no scope, and a traced client's events stay its own
+        def next() = model.next(request.sentMessages, request.tools, call)
+        val placed = context.runSpan
+          .filter(_ => traced)
+          .map(run => (AgentTraceSpans.modelCall(run, context.position.taskId.value, n), run))
+        val result =
+          attempt(placed.fold(next()) { (span, run) =>
+            org.llm4s.trace.TraceScope.deferred(
+              span,
+              run,
+              AgentTraceSpans.pendingKey(context.position.threadId, context.position.runId)
+            )(next())
+          }) match
+            case Right(result) => result
+            case Left(thrown) =>
+              CancelledError.fromThrowable(thrown, "model") match
+                case Some(cancellation) =>
+                  Thread.currentThread().interrupt()
+                  Left(cancellation)
+                case None => Failure[Completion](thrown).toResult
         // a held answer is sent by finish once afterAgent passes it (#3231); text beside tool calls is not the answer
         result.foreach(completion => if completion.message.toolCalls.nonEmpty then call.release())
         result.map(_ -> n)
@@ -2306,7 +2358,8 @@ object ToolLoop:
     approval: ResumeRef[ApprovalRequest, ApprovalDecision],
     askRefs: Map[String, ResumeRef[ToolQuestionRequest, ujson.Value]],
     askedRefs: Map[(MiddlewareId, MiddlewareHook), AskedRef[?]],
-    scheduleOf: ThreadState => LockSchedule
+    scheduleOf: ThreadState => LockSchedule,
+    content: Option[org.llm4s.trace.Tracing]
   ):
 
     /**
@@ -2345,11 +2398,12 @@ object ToolLoop:
       isError: Boolean,
       context: RunContext,
       outcome: ToolExecutionOutcome,
-      duration: FiniteDuration
+      duration: FiniteDuration,
+      ran: Option[ToolCall] = None
     ): NodeResult =
       // a tool that bounds its errors (the task tools, design 4.44) has every error recorded for it cut to fit
       val stored = ToolErrors.recorded(tools.get(task.call.name), content, isError)
-      announce(task.call, task.idempotencyKey, stored, isError, context, outcome, duration)
+      announce(task.call, task.idempotencyKey, stored, isError, context, outcome, duration, ran)
       NodeResult.Continue(
         Command.empty
           .update(
@@ -2369,10 +2423,51 @@ object ToolLoop:
       isError: Boolean,
       context: RunContext,
       outcome: ToolExecutionOutcome,
-      duration: FiniteDuration
+      duration: FiniteDuration,
+      ran: Option[ToolCall] = None
     ): Unit =
       AgentEvents.ToolCallResult.progress(context, events.ToolCallResult(call.id, content, isError))
+      // the call as it ran: a reviewer's edit replaced its arguments
+      traceContent(ran.getOrElse(call), key, content, isError, context, duration)
       executed(call, key, context, outcome, duration)
+
+    /**
+     * The call's arguments and result as a [[org.llm4s.trace.TraceEvent.ToolExecuted]] (#2950), placed under the run's
+     * `execute_tool` span for the call, when the agent traces content: never stored, as durable events hold no
+     * content. A tracing failure is logged, never the call's.
+     */
+    private def traceContent(
+      call: ToolCall,
+      key: IdempotencyKey,
+      result: String,
+      isError: Boolean,
+      context: RunContext,
+      duration: FiniteDuration
+    ): Unit =
+      for
+        tracing <- this.content
+        run     <- context.runSpan
+      do
+        val parent = AgentTraceSpans.toolCall(run, key)
+        val at     = java.time.Instant.now()
+        val event = org.llm4s.trace.TraceEvent.ToolExecuted(
+          call.name,
+          call.arguments.render(),
+          result,
+          duration,
+          !isError,
+          at,
+          Some(
+            org.llm4s.trace
+              .TraceSpan(AgentTraceSpans.toolContent(parent), Some(parent), at.minusNanos(duration.toNanos))
+          )
+        )
+        Try(tracing.traceEvent(event)).toEither
+          .flatMap(_.left.map(e => new RuntimeException(e.message)))
+          .left
+          .foreach(e =>
+            ToolLoop.logger.warn(s"Tracing the content of tool call ${call.id.asString} failed: ${e.getMessage}")
+          )
 
     /**
      * A call of a mixed handoff batch, which runs nothing and gives every call `error` as its result:
@@ -2908,11 +3003,13 @@ object ToolLoop:
             // a tool that bounds its messages (the task tools, design 4.44) has its final result checked too: a wrapper
             // outside it may have replaced the result it checked
             resultParts(name, success.content).flatMap(parts => ToolErrors.overBound(tool, parts).toLeft(parts)) match
-              case Left(problem) => record(task, problem, isError = true, context, ToolExecutionOutcome.Errored, took)
-              case Right(parts)  =>
+              case Left(problem) =>
+                record(task, problem, isError = true, context, ToolExecutionOutcome.Errored, took, Some(call))
+              case Right(parts) =>
                 // live only, and the text view only: media is not put on the event bus
                 AgentEvents.ToolCallResult
                   .progress(context, events.ToolCallResult(call.id, ContentPart.text(parts), isError = false))
+                traceContent(call, task.idempotencyKey, ContentPart.text(parts), isError = false, context, took)
                 executed(task.call, task.idempotencyKey, context, ToolExecutionOutcome.Succeeded, took)
                 NodeResult.Continue(
                   Command(success.update, Nil)
@@ -2926,7 +3023,7 @@ object ToolLoop:
               )
             )
         case ToolOutcome.Error(message) =>
-          record(task, message, isError = true, context, outcomeOfError(message), took)
+          record(task, message, isError = true, context, outcomeOfError(message), took, Some(call))
         case ToolOutcome.NeedsApproval(reason) =>
           val (asker, source) = chain.raisedBy match
             case None     => (s"Tool '$name'", ApprovalSource.Tool)

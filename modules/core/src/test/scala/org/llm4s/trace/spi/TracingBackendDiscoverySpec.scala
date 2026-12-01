@@ -10,7 +10,7 @@ import org.llm4s.trace.spi.fixtures.{
   ModeClashTracingBackend,
   OtherFixtureTracingBackend
 }
-import org.llm4s.trace.{ ConsoleTracing, NoOpTracing, Tracing, TracingMode }
+import org.llm4s.trace.{ ConsoleTracing, NoOpTracing, TraceScrubbing, Tracing, TracingMode }
 import org.scalatest.EitherValues
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -31,6 +31,12 @@ import java.net.URLClassLoader
  * `OpenTelemetryTracingBackendSpec`).
  */
 class TracingBackendDiscoverySpec extends AnyWordSpec with Matchers with EitherValues:
+
+  // the fixture tracer inside the scrubbing wrapper `Tracing.fromSettings` puts round a third-party backend's
+  private def fixture(tracing: Tracing): FixtureTracing = tracing match {
+    case s: TraceScrubbing.Scrubbed => s.underlying.asInstanceOf[FixtureTracing]
+    case other                      => other.asInstanceOf[FixtureTracing]
+  }
 
   private def loaderFor(directory: String): ClassLoader =
     val parent = getClass.getClassLoader
@@ -182,7 +188,7 @@ class TracingBackendDiscoverySpec extends AnyWordSpec with Matchers with EitherV
       val backends = TracingBackends.of(new AliasedFixtureTracingBackend)
       val tracing  = Tracing.fromSettings(settings(TracingMode.fromString("Shorty")), backends).value
 
-      tracing.asInstanceOf[FixtureTracing].builtBy shouldBe "AliasedFixtureTracingBackend"
+      fixture(tracing).builtBy shouldBe "AliasedFixtureTracingBackend"
     }
 
     "know no alias of its own: otel is a Named mode like any other" in {
@@ -206,8 +212,9 @@ class TracingBackendDiscoverySpec extends AnyWordSpec with Matchers with EitherV
       val s       = settings(TracingMode.Named("fixture"))
       val tracing = Tracing.fromSettings(s, TracingBackends.discover(loaderFor("good"))).value
 
-      tracing shouldBe a[FixtureTracing]
-      tracing.asInstanceOf[FixtureTracing].settings shouldBe s
+      // a third-party backend's tracer, which does not scrub itself, comes wrapped once (#1965)
+      tracing shouldBe a[TraceScrubbing.Scrubbed]
+      fixture(tracing).settings shouldBe s
     }
 
     "fail with a ConfigurationError naming the artifact when OpenTelemetry has no backend" in {

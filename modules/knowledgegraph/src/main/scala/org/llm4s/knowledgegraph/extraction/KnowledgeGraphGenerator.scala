@@ -33,8 +33,9 @@ class KnowledgeGraphGenerator(llmClient: LLMClient, graphStore: GraphStore) {
   /**
    * Extracts entities and relationships from the given text and writes them to the configured GraphStore.
    *
-   * Every node is written before any edge, and no edge is written once a node write has failed. Writes that succeeded
-   * before a failure stay in the store.
+   * The graph is written with one `GraphStore.upsertAll` (#2976): on the in-memory, JSON and Neo4j stores a failure
+   * writes nothing. A store that keeps `upsertAll`'s default writes every node before any edge and no edge once a node
+   * write has failed, and the writes that succeeded before a failure stay in it.
    *
    * @param text The text to analyze
    * @param source The document the text comes from; its id namespaces the extracted node ids, and must not be blank
@@ -55,11 +56,7 @@ class KnowledgeGraphGenerator(llmClient: LLMClient, graphStore: GraphStore) {
       _ <- writeGraphToStore(graph)
     } yield graph
 
-  private def writeGraphToStore(graph: Graph): Result[Unit] = {
-    def writeAll[A](items: Iterable[A])(write: A => Result[Unit]): Result[Unit] =
-      items.foldLeft(Right(()): Result[Unit])((acc, item) => acc.flatMap(_ => write(item)))
-
-    // Edges only after every node write succeeded (#2963)
-    writeAll(graph.nodes.values)(graphStore.upsertNode).flatMap(_ => writeAll(graph.edges)(graphStore.upsertEdge))
-  }
+  // One batch write (#2976): all or nothing on the in-memory, JSON and Neo4j stores, and nodes before edges with no
+  // edge written after a failed node write on a store that keeps GraphStore's default (#2963)
+  private def writeGraphToStore(graph: Graph): Result[Unit] = graphStore.upsertAll(graph)
 }

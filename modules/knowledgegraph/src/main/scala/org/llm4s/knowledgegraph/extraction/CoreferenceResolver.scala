@@ -1,9 +1,9 @@
 package org.llm4s.knowledgegraph.extraction
 
+import org.llm4s.knowledgegraph.PromptFence
 import org.llm4s.llmconnect.LLMClient
-import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
+import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, FinishReason, SystemMessage, UserMessage }
 import org.llm4s.types.Result
-import org.llm4s.error.ProcessingError
 import org.slf4j.LoggerFactory
 
 /**
@@ -29,37 +29,61 @@ class CoreferenceResolver(llmClient: LLMClient) {
    * Resolves coreferences in the given text by replacing pronouns and indirect
    * references with their explicit referents.
    *
+   * The rewrite must echo the whole text, so it is checked (#2978): when the reply was cut at the output limit, is
+   * empty, or its length is far from the text's (under 70% of it, or over twice it plus 200 characters, as a refusal or
+   * a summary would be), the original text is returned, with a WARN line, and extraction runs on that. A provider error
+   * is returned unchanged, so a caller can tell a rate limit from a failure.
+   *
    * @param text The text to resolve coreferences in
-   * @return The resolved text with pronouns replaced, or the original text if no changes needed
+   * @return The resolved text with pronouns replaced, the original text when the rewrite cannot be trusted, or the
+   *         provider's error
    */
-  def resolve(text: String): Result[String] = {
-    val conversation = Conversation(
-      messages = List(
-        SystemMessage(SYSTEM_PROMPT),
-        UserMessage(buildUserPrompt(text))
+  def resolve(text: String): Result[String] =
+    if (text.trim.isEmpty) Right(text)
+    else {
+      val conversation = Conversation(
+        messages = List(
+          SystemMessage(SYSTEM_PROMPT),
+          UserMessage(buildUserPrompt(text))
+        )
       )
-    )
-
-    llmClient
-      .complete(conversation, CompletionOptions(temperature = Some(0.0)))
-      .map(_.content.trim)
-      .left
-      .map { error =>
-        logger.error(s"Coreference resolution failed: ${error.message}")
-        ProcessingError("coreference_resolution", s"Failed to resolve coreferences: ${error.message}")
+      llmClient.complete(conversation, CompletionOptions(temperature = Some(0.0))).map { completion =>
+        val rewrite = PromptFence.unescape(completion.content.trim, text)
+        CoreferenceResolver.distrust(text, rewrite, completion.finishReason) match {
+          case Some(why) =>
+            logger.warn(s"Coreference rewrite not used ($why); extracting from the original text")
+            text
+          case None => rewrite
+        }
       }
-  }
+    }
 
   private def buildUserPrompt(text: String): String =
-    s"""Rewrite the following text, replacing all pronouns and indirect references with the explicit entity names they refer to.
+    // The document is fenced after the instructions, so its text cannot pose as one (#2982)
+    PromptFence.render(
+      """Rewrite the text in the block below, replacing all pronouns and indirect references with the explicit entity names they refer to.
 
 Keep the meaning and structure identical. Only replace references — do not add, remove, or rephrase other content.
 
-If the text contains no pronouns or indirect references, return it unchanged.
-
-Text:
-$text"""
+If the text contains no pronouns or indirect references, return it unchanged. Return only the rewritten text, without the block's tags.""",
+      Seq("Text:" -> text)
+    )
 
   private val SYSTEM_PROMPT: String =
     """You are a coreference resolution assistant. Your task is to replace pronouns and indirect references in text with the explicit entity names they refer to. Return only the rewritten text with no additional commentary."""
+}
+
+private[extraction] object CoreferenceResolver {
+
+  /** Why a rewrite of `original` is not used, if it is not. */
+  def distrust(original: String, rewrite: String, finishReason: FinishReason): Option[String] = {
+    val expected = original.trim.length
+    if (finishReason == FinishReason.Length) Some("the reply was cut at the output limit")
+    else if (rewrite.isEmpty) Some("the reply was empty")
+    else if (rewrite.length < expected * 0.7)
+      Some(s"the reply is ${rewrite.length} characters for a $expected-character text")
+    else if (rewrite.length > expected * 2 + 200)
+      Some(s"the reply is ${rewrite.length} characters for a $expected-character text")
+    else None
+  }
 }

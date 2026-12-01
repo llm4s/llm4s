@@ -9,6 +9,10 @@
 #   docs         `ScalaDoc`, and, when `code` is false, `Docs tests` (the suites tagged DocsSpec, which read docs/):
 #                docs/, a top-level markdown file, or a script the ScalaDoc job runs
 #   integration  `Integration Tests`: modules/it, deploy/, config/, or a module the @Docker suites reach (INTEGRATION)
+#   integration_search
+#                whether Integration Tests starts Elasticsearch and OpenSearch and runs the @SearchEngines suites
+#                (#3188): an affected project in SEARCH_ROOTS, or a file of modules/it that is not another group's
+#                suite, or a project file of the it tiers and groups (SEARCH_PATHS)
 #   workspace    the @Workspace tier (scripts/workspace-tier-changes.sh, which has its own, narrower rules); always
 #                false in a merge group, where the queued pull request has already run it
 #   mcp          `MCP Reference Server Integration` (#3308): the MCP client's main sources, the agent's tool-schema checks
@@ -106,6 +110,7 @@ BUILD=(
   '^scripts/merge-group-labels\.sh$'
   '^scripts/merge-queue-tested\.sh$'
   '^scripts/retry-on-transient-network\.sh$'
+  '^scripts/docker-pull-with-retry\.sh$'
 )
 # Build files judged by the graph diff (above), not as BUILD.
 FINGERPRINTED=(
@@ -118,7 +123,7 @@ FINGERPRINTED=(
 # `job:integration`), or `-`: only Quick Checks, which runs on every pull request, uses it.
 PROJECT_FILES=(
   '^project/PlatformTests\.scala$ job:windows'
-  '^project/ItTiers\.scala$ it:test job:integration'
+  '^project/It(Tiers|Groups)\.scala$ it:test job:integration'
   '^project/DocSnippets\.scala$ samples:test'
   '^project/Relocation\.scala$ relocationCore:compile relocationWorkspaceClient:compile relocationWorkspaceShared:compile relocationTraceOpentelemetry:compile relocationKnowledgegraphNeo4j:compile'
   '^project/DeployServiceDocker\.scala$ deployService:compile job:integration'
@@ -178,7 +183,7 @@ INTEGRATION=(
   '^config/'
   '^modules/(media|core|rag|rag-testkit|vectorstore-elasticsearch|vectorstore-redis|knowledgegraph|knowledgegraph-neo4j)/'
   '^modules/(memory|memory-postgres|memory-testkit|observability|openai|openai-compatible|testkit|provider-testkit)/'
-  '^modules/(agent|agent-testkit|agent-checkpoint-sqlite|agent-checkpoint-postgres|deploy-service)/'
+  '^modules/(agent|agent-testkit|agent-memory|agent-checkpoint-sqlite|agent-checkpoint-postgres|deploy-service)/'
   '^modules/(secrets-vault|secrets-aws)/'
   # sources modules/it compiles into its own tests (`Test / unmanagedSources`): the Kafka pipeline sample
   '^modules/samples/src/main/scala/org/llm4s/samples/kafka/'
@@ -208,6 +213,18 @@ CONSUMER_PATHS=(
   '^docs/reference/doctor\.md$'
   '^scripts/check-(kotlin-publication|bom-consumers|doctor-launch|repl-scripts|quarkus-guide-snippets|framework-guide-snippets)\.sh$'
 )
+# The @SearchEngines suites (#3188) test the Elasticsearch and OpenSearch stores, against rag-testkit's contracts: a
+# change that reaches neither project, and touches no modules/it file they could use, leaves both services and those
+# suites out of Integration Tests (`integration_search=false`). Elasticsearch and OpenSearch are ~53 s of its container
+# start and their suites its longest group. A suite file of modules/it is another group's when its path says so; any
+# other file there (a helper, a resource, the build's tier and group lists) counts as theirs.
+SEARCH_ROOTS='vectorstoreElasticsearch ragTestkit'
+SEARCH_PATHS=(
+  '^modules/it/(?!src/test/scala/.+Specs?\.scala$)'
+  '^modules/it/src/test/scala/org/llm4s/vectorstore/(elasticsearch|opensearch)/'
+  '^modules/it/src/test/scala/org/llm4s/rag/RAGOverExternalStoresSpec\.scala$'
+  '^project/It(Tiers|Groups)\.scala$'
+)
 # The Spring job tests the starter against the latest Spring Boot 3.x and 4.x, and llm4s-spring-ai against the latest
 # Spring AI: those projects' own tests.
 SPRING_ROOTS='springBootStarter springBootStarterBoot4 springAi'
@@ -227,6 +244,7 @@ select_modules() {
   FULL_WHY="$1" CODE_FILES="$2" ALL_FILES="${3:-}" DECIDE="$([ $# -ge 3 ] && echo 1 || true)" \
   OUTSIDE_RE="$(re "${OUTSIDE_SBT[@]}")" READS_LIST="$(printf '%s\n' "${READS[@]}")" \
   ROOT="$ROOT" CONSUMER_ROOTS="$CONSUMER_ROOTS" CONSUMER_RE="$(re "${CONSUMER_PATHS[@]}")" SPRING_ROOTS="$SPRING_ROOTS" \
+  SEARCH_ROOTS="$SEARCH_ROOTS" SEARCH_RE="$(re "${SEARCH_PATHS[@]}")" \
   WINDOWS_VIA="$WINDOWS_VIA" EXTRA_NODES="${EXTRA_NODES:-}" FORCED_JOBS="${FORCED_JOBS:-}" \
   ruby -rjson -ryaml - "$GRAPH" "$LEGS" <<'RUBY'
 graph_file, legs_file = ARGV
@@ -426,6 +444,8 @@ if decide
   decide_on.("consumers", nil, known.("CONSUMER_ROOTS", ENV["CONSUMER_ROOTS"].split),
              consumer_re ? all_files.grep(consumer_re) : [])
   decide_on.("spring", nil, known.("SPRING_ROOTS", ENV["SPRING_ROOTS"].split))
+  decide_on.("integration_search", nil, known.("SEARCH_ROOTS", ENV["SEARCH_ROOTS"].split),
+             all_files.grep(Regexp.new(ENV.fetch("SEARCH_RE"))))
   perf = File.read(File.join(root, "build.sbt"))[/lazy val performanceTestProjects\s*=\s*Seq\(([^)]*)\)/, 1]
   abort "ci-changes.sh: cannot read performanceTestProjects from build.sbt" unless perf
   decide_on.("performance", "performance_modules", known.("performanceTestProjects", perf.scan(/"(\w+)"/).flatten))

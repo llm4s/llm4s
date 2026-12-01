@@ -28,12 +28,12 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Delete all but the newest compiled-v1 entry per job kind and branch
+      - name: Delete all but the newest compiled-v2 entry per job kind and branch
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          gh api --paginate "repos/$REPO/actions/caches?key=compiled-v1-&per_page=100" \
+          gh api --paginate "repos/$REPO/actions/caches?key=compiled-v2-&per_page=100" \
             --jq '.actions_caches[] | "\(.ref) \(.key | sub("-[0-9]+-[0-9]+$"; "")) \(.created_at) \(.id) \(.size_in_bytes) \(.key)"' |
             sort -k1,1 -k2,2 -k3,3r |
             awk '{ group = $1 " " $2; if (group == last) print; last = group }' |

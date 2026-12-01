@@ -82,7 +82,8 @@ object PlatformTests {
     "knowledgegraph" -> Seq(
       "org.llm4s.knowledgegraph.storage.JsonGraphStoreSpec",
       "org.llm4s.knowledgegraph.storage.JsonGraphStoreTest",
-      "org.llm4s.knowledgegraph.storage.JsonGraphStoreContractSpec"
+      "org.llm4s.knowledgegraph.storage.JsonGraphStoreContractSpec",
+      "org.llm4s.knowledgegraph.EdgeIdentitySpec"
     ),
     "mcp" -> Seq(
       "org.llm4s.mcp.StdioTransportConcurrencySpec",
@@ -93,7 +94,10 @@ object PlatformTests {
       "org.llm4s.mcp.MCPClientImplSpec",
       "org.llm4s.mcp.MCPSessionRecoverySpec",
       "org.llm4s.mcp.StdioEnvironmentSpec",
-      "org.llm4s.mcp.StdioProcessLifecycleSpec"
+      "org.llm4s.mcp.StdioProcessLifecycleSpec",
+      "org.llm4s.mcp.MCPStdioServerSpec",
+      "org.llm4s.mcp.MCPStdioServerProcessSpec",
+      "org.llm4s.mcp.MCPClientCancelNotificationSpec"
     ),
     "anthropic" -> Seq(
       "org.llm4s.llmconnect.provider.AnthropicWorkloadIdentitySpec",
@@ -146,7 +150,7 @@ object PlatformTests {
    * starts them, rather than one command after another. `excludeTag` is left out of the named suites as `sbt test`
    * leaves it out of every module (`testOnly` does not apply `Test / test / testOptions`).
    */
-  def settings(excludeTag: String): Seq[Def.Setting[_]] = Seq(
+  def settings(excludeTag: String): Seq[Def.Setting[?]] = Seq(
     testPlatform / aggregate := false,
     testPlatform := Def.inputTaskDyn {
       val only    = Def.spaceDelimited("<project>").parsed.distinct
@@ -164,12 +168,12 @@ object PlatformTests {
         .dependsOn(
           (checks ++ (wholeModules
             .filter(selected)
-            .map(m => (LocalProject(m) / Test / test): Def.Initialize[Task[Unit]]) ++
+            .map(m => (LocalProject(m) / Test / testFull).map(_ => ()): Def.Initialize[Task[Unit]]) ++
             chosen.map { case (m, names) =>
               // `it` is also restricted to its Local tier, so a suite retagged to Docker/Cloud drops out, not runs.
               val tier = if (m == "it") s" -n $itLocalTag" else ""
               (LocalProject(m) / Test / testOnly).toTask(names.mkString(" ", " ", s" -- -l $excludeTag$tier"))
-            })): _*
+            }))*
         )
     }.evaluated
   )
@@ -182,7 +186,8 @@ object PlatformTests {
   private def itTierCheck: Def.Initialize[Task[Unit]] = Def.task {
     val names   = suites.filter(_._1 == "it").flatMap(_._2)
     val defined = (LocalProject("it") / Test / definedTestNames).value
-    val urls    = (LocalProject("it") / Test / fullClasspath).value.map(_.data.toURI.toURL).toArray
+    val conv    = fileConverter.value
+    val urls    = (LocalProject("it") / Test / fullClasspath).value.map(a => conv.toPath(a.data).toUri.toURL).toArray
     val loader  = new java.net.URLClassLoader(urls, null)
     val listed  = defined.filter(d => names.exists(n => GlobFilter(n).accept(d)))
     try {
@@ -199,15 +204,12 @@ object PlatformTests {
 
   /** Fails when a name in [[suites]] matches none of its module's suites, which `testOnly` would run as nothing. */
   private def unmatchedSuitesCheck(chosen: Seq[(String, Seq[String])]): Def.Initialize[Task[Unit]] = {
-    val unmatched: Def.Initialize[Task[Seq[Seq[String]]]] = chosen
-      .map { case (m, names) =>
-        Def.task {
-          val defined = (LocalProject(m) / Test / definedTestNames).value
-          names.filterNot(n => defined.exists(GlobFilter(n).accept)).map(n => s"$m: $n")
-        }
+    val unmatched: Def.Initialize[Task[Seq[Seq[String]]]] = chosen.map { case (m, names) =>
+      Def.task {
+        val defined = (LocalProject(m) / Test / definedTestNames).value
+        names.filterNot(n => defined.exists(GlobFilter(n).accept)).map(n => s"$m: $n")
       }
-      .join
-      .apply(_.join)
+    }.join
     Def.task {
       val missing = unmatched.value.flatten
       if (missing.nonEmpty)

@@ -1,7 +1,7 @@
 // scalafix:off DisableSyntax.NoKeywordCatch, DisableSyntax.NoKeywordFinally
 package org.llm4s.mcp
 
-import org.llm4s.error.{ CancelledError, LLMError, SimpleError }
+import org.llm4s.error.{ CancelledError, LLMError, SimpleError, TimeoutError }
 import org.llm4s.http.{ HttpFailures, HttpMethod, HttpRequest, Llm4sHttpClient, StreamingHttpResponse }
 import org.llm4s.types.Result
 import org.llm4s.util.{ DurationRounding, Redaction }
@@ -319,7 +319,11 @@ class SSETransportImpl(
     case cancelled: CancelledError => cancelled
     case other =>
       logger.error(s"SSETransport($name) transport error for ${HttpFailures.safeEndpoint(url)}: ${other.message}")
-      SimpleError(s"Transport error: ${other.message}")
+      other match {
+        // a timeout stays one, so the client tells the server it gave up on the request (#3402)
+        case timedOut: TimeoutError => MCPTransportImpl.retitled(timedOut, s"Transport error: ${other.message}")
+        case _                      => SimpleError(s"Transport error: ${other.message}")
+      }
   }
 
   /** Waits for `future` until `deadline`: an interrupt is a `CancelledError` with the flag set again. */
@@ -329,7 +333,7 @@ class SSETransportImpl(
       case e: InterruptedException =>
         Thread.currentThread().interrupt()
         Left(CancelledError("mcp.sse.request", Some(e)))
-      case _: TimeoutException => Left(SimpleError(s"timed out after $timeout"))
+      case _: TimeoutException => Left(TimeoutError(s"timed out after $timeout", timeout, "mcp.sse.request"))
       case e: ExecutionException =>
         Left(SimpleError(Option(e.getCause).map(_.getMessage).getOrElse(e.getMessage)))
     }
@@ -358,12 +362,15 @@ class SSETransportImpl(
               case Left(cancelled: CancelledError) =>
                 s.pending.remove(request.id)
                 Left(cancelled)
+              case Left(timedOut: TimeoutError) =>
+                s.pending.remove(request.id)
+                val message = s"Transport error: no reply to request ${request.id}: ${timedOut.message}"
+                logger.error(s"SSETransport($name) $message")
+                // a TimeoutError, so the client tells the server it gave up on the request (#3402)
+                Left(MCPTransportImpl.retitled(timedOut, message))
               case Left(error) =>
                 s.pending.remove(request.id)
-                val message =
-                  if (error.message.startsWith("timed out"))
-                    s"Transport error: no reply to request ${request.id}: ${error.message}"
-                  else s"Transport error: ${error.message}"
+                val message = s"Transport error: ${error.message}"
                 logger.error(s"SSETransport($name) $message")
                 Left(SimpleError(message))
               case Right(json) => parseReply(json)

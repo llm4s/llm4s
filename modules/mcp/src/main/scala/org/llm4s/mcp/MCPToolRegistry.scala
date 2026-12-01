@@ -23,6 +23,11 @@ import scala.util.chaining.scalaUtilChainingOps
  * requested name is not found does it query MCP servers.  A tool defined
  * locally shadows any MCP tool with the same name.
  *
+ * == Tool names ==
+ * A server's tools are offered under the names it lists them by, unless its config sets
+ * [[MCPServerConfig.toolPrefix]] (#3404): then under the prefixed name, which `execute` and `toolHints` take,
+ * while the server is still called with its own name. Two servers' tools of the same name can then both be offered.
+ *
  * == Caching ==
  * Tool lists fetched from each MCP server are cached for `cacheTTL`
  * (default 10 minutes).  A stale cache entry is refreshed lazily on the
@@ -85,6 +90,8 @@ class MCPToolRegistry(
   // A server's last failures: how many in a row, and when it may be dialled again (#3080)
   private val failures: ConcurrentHashMap[String, FailedRefresh]     = new ConcurrentHashMap()
   private val refreshLocks: ConcurrentHashMap[String, ReentrantLock] = new ConcurrentHashMap()
+  // each server's pinned tool definitions (#3405), kept when its client is replaced or closed
+  private val toolPins: ConcurrentHashMap[String, MCPClientImpl.ToolPins] = new ConcurrentHashMap()
 
   /** The clock the cache TTL and the failure backoff read; a spec replaces it. */
   private[mcp] def nowMillis(): Long = System.currentTimeMillis()
@@ -149,9 +156,25 @@ class MCPToolRegistry(
   override def toolHints(name: String): Option[ToolHints] =
     if (localTools.exists(_.name == name)) None
     else
-      mcpServers
-        .find(server => getToolsFromServer(server).exists(_.name == name))
-        .flatMap(server => Option(mcpClients.get(server.name)).flatMap(_.getToolHints().get(name)))
+      mcpServers.view
+        .flatMap(server => currentEntry(server).flatMap(_.ownName(name)).map(server -> _))
+        .headOption
+        .flatMap { case (server, own) => Option(mcpClients.get(server.name)).flatMap(_.getToolHints().get(own)) }
+
+  /**
+   * The `outputSchema` the MCP server whose tool `name` is declares for it (#3406), found as [[toolHints]] finds the
+   * hints: `None` for a local tool, a tool no server offers, or one that declares no schema. The schema describes the
+   * `structuredContent` the tool returns, which the client checks against it.
+   */
+  def outputSchema(name: String): Option[ujson.Value] =
+    if (localTools.exists(_.name == name)) None
+    else
+      mcpServers.view
+        .flatMap(server => currentEntry(server).flatMap(_.ownName(name)).map(server -> _))
+        .headOption
+        .flatMap { case (server, own) =>
+          Option(mcpClients.get(server.name)).flatMap(_.getToolOutputSchemas().get(own))
+        }
 
   /**
    * All tools, local first, then each server's in configuration order. A name is listed once: a local tool
@@ -253,7 +276,8 @@ class MCPToolRegistry(
    * TTL instead of calling through the client of that moment for good.
    */
   private def followingReconnects[R](server: MCPServerConfig, tool: ToolFunction[R]): ToolFunction[R] =
-    tool.withHandler { params =>
+    offeredName(server, tool.name).fold(tool)(tool.withName).withHandler { params =>
+      // the client's tool has the server's own name: a prefix is the registry's, never sent (#3404)
       currentEntry(server).flatMap(_.raw.find(_.name == tool.name)) match {
         // The same server's tool of the same name, from the same client implementation: the same result type.
         case Some(current) => current.asInstanceOf[ToolFunction[R]].handler(params)
@@ -261,6 +285,10 @@ class MCPToolRegistry(
           Left(ToolHandlerError.failed(s"MCP server ${server.name} no longer offers the tool ${tool.name}"))
       }
     }
+
+  /** The name `own`, a tool of `server`, is offered under when the server has a [[MCPServerConfig.toolPrefix]]. */
+  private def offeredName(server: MCPServerConfig, own: String): Option[String] =
+    server.toolPrefix.map(MCPToolNames.prefixed(_, own))
 
   // Refresh tools from server and update cache
   private def refreshToolsFromServer(server: MCPServerConfig, timestamp: Long): Seq[ToolFunction[_]] = {
@@ -275,6 +303,7 @@ class MCPToolRegistry(
       logger.debug(s"Successfully refreshed ${raw.size} tools from server ${server.name}")
       val tools = raw.map(tool => followingReconnects(server, tool))
       toolCache.put(server.name, CachedTools(tools, raw, client, timestamp))
+      if (server.toolPrefix.isDefined) warnOnPrefixClashes(server, raw)
       failures.remove(server.name)
       tools
     }
@@ -296,6 +325,16 @@ class MCPToolRegistry(
     result.getOrElse(Option(toolCache.get(server.name)).map(_.tools).getOrElse(Seq.empty))
   }
 
+  // Two of a server's tools whose prefixed names are the same after shortening or replacing characters: only the
+  // first can be called. Warned once per pair.
+  private def warnOnPrefixClashes(server: MCPServerConfig, raw: Seq[ToolFunction[_]]): Unit =
+    raw.map(_.name).groupBy(offeredName(server, _).getOrElse("")).foreach { case (offered, owns) =>
+      if (owns.size > 1 && warnedSharedNames.add((server.name +: offered +: owns).mkString("\u0000")))
+        logger.warn(
+          s"MCP server '${server.name}' tools ${owns.mkString(", ")} are all offered as '$offered'; only ${owns.head} can be called"
+        )
+    }
+
   private def removeServerFromCache(server: MCPServerConfig): Unit =
     Option(mcpClients.remove(server.name)).foreach { failedClient =>
       Try(failedClient.close()).recover { case e =>
@@ -306,10 +345,14 @@ class MCPToolRegistry(
   // `private[mcp]` so a spec in this package can hand the registry a stub client.
   private[mcp] def createMCPClient(server: MCPServerConfig): MCPClient = {
     logger.info(s"Creating new MCP client for server: ${server.name}")
-    val client = new MCPClientImpl(server)
+    val client = clientWith(server, toolPins.computeIfAbsent(server.name, _ => new MCPClientImpl.ToolPins))
     logger.debug(s"MCP client created successfully for server: ${server.name}")
     client
   }
+
+  /** A client for `server` over the registry's pins for it; `private[mcp]` so a spec can give it a transport. */
+  private[mcp] def clientWith(server: MCPServerConfig, pins: MCPClientImpl.ToolPins): MCPClient =
+    new MCPClientImpl(server, pins)
 
   // Get or create MCP client for a server (thread-safe)
   private def getOrCreateClient(server: MCPServerConfig): MCPClient =
@@ -482,6 +525,14 @@ private case class CachedTools(
   client: MCPClient,
   timestamp: Long
 ) {
+
+  /** The server's own name for the tool offered as `offered` (#3404): the same index in `raw`. */
+  def ownName(offered: String): Option[String] =
+    tools.indexWhere(_.name == offered) match {
+      case -1 => None
+      case i  => Some(raw(i).name)
+    }
+
   def isExpired(now: Long, ttl: FiniteDuration): Boolean =
     (now - timestamp) >= ttl.toMillis
 }

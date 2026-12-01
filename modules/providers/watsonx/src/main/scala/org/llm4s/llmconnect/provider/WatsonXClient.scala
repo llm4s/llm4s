@@ -323,7 +323,7 @@ final class WatsonXClient private[provider] (
                   Left(
                     HttpErrorMapper.toError(
                       response.statusCode,
-                      Redaction.scrubRemote(response.body),
+                      Redaction.redact(response.body),
                       provider,
                       response.headers
                     )
@@ -357,7 +357,7 @@ final class WatsonXClient private[provider] (
               noteStatus(response.statusCode, token)
               Left(
                 HttpErrorMapper
-                  .toError(response.statusCode, Redaction.scrubRemote(err), provider, response.headers)
+                  .toError(response.statusCode, Redaction.redact(err), provider, response.headers)
               )
             }
           }

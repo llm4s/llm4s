@@ -114,6 +114,11 @@ How the registry behaves:
   them. The tools the agent did take find the server's current tool each time they run, so they follow a reconnect.
 - **Lookup order.** A call runs the local tool of that name if there is one, otherwise the tool of the first
   configured server that advertises the name. A local tool shadows a server's tool of the same name.
+- **Name prefixes.** When two servers offer a tool of the same name, give each a prefix with
+  `.withToolPrefix("github_")` on its `MCPServerConfig`. The registry then offers its tools as `github_search` and
+  so on, and calls the server with the tool's own name. A prefixed name is kept to letters, digits, `_` and `-`
+  (another character becomes `_`) and to 64 characters (a longer one ends in a hash), so every provider accepts it.
+  Without a prefix the names are as the server lists them.
 - **Caching.** A server's tool list is kept for `cacheTTL` (10 minutes by default) and fetched again on the next
   lookup after that. `refreshCache()` fetches again at once; `clearCache()` drops every cached list.
 - **A server that is down.** Its failure is logged and it contributes no tools, so the model is never offered a tool
@@ -153,6 +158,36 @@ val agent = Agent
 
 [Human review](agents/human-review) shows how a suspended run is approved, rejected or edited. `ApprovalMiddleware`
 and `withMiddleware` are `@Experimental`.
+
+## Structured results and `outputSchema`
+
+A tool can declare an `outputSchema`: the JSON Schema of the `structuredContent` its results carry. The client checks
+each result against it and fails a call whose `structuredContent` is missing or does not match, naming what is wrong,
+as `Tool call failed: ...`. `getToolOutputSchemas()` on the client, and `outputSchema(name)` on the registry, return
+the schemas. The check covers the keywords output schemas use (`type`, `properties`, `required`,
+`additionalProperties`, `items`, `enum`, `const`, the length and range bounds, `allOf`, `anyOf`, `oneOf`); a keyword
+it does not check, such as `$ref` or `format`, never fails a result.
+
+## A tool that changes after approval
+
+A server can change a tool's description or input schema after a person approved it. The client pins a digest of each
+tool's definition (its description, title, input and output schemas, and annotations, with their keys in any order)
+the first time it lists the tool. The pins last as long as the client, across reconnects; an `MCPToolRegistry` keeps
+them per server for its own lifetime, so a client it replaces after a failed listing keeps them too. They are held in
+memory only, and taken at the first listing, not at your approval: a server that is malicious from the start is
+pinned as it is. A later definition that differs is logged once per new definition, as a warning naming the server and
+the tool, never the text.
+
+By default the new definition is still used (`ToolChangePolicy.Report`). For a server you do not control, set
+`onToolChange = ToolChangePolicy.Refuse` on its `MCPServerConfig` (with `.copy`, after one of its factories): a changed
+tool is left out of the listing until its definition is back as pinned, and a registry refuses calls to it from its
+next listing on (see the cache above). A `ToolFunction` you took from an `MCPClientImpl` listing before the change
+still calls the server by name.
+
+There is no call that accepts a changed definition. Once you have reviewed the change, a new `MCPClientImpl` or
+`MCPToolRegistry` (a restart, for most applications) pins the definition the server lists then. One server's pins hold
+at most 10,000 tool names; a name first listed after that is not pinned, so it is left out under `Refuse` and used
+under `Report`, and a warning says so once.
 
 ## Using a server without an agent
 
@@ -197,12 +232,18 @@ val options = MCPServerOptions(
 // Advertise hints for the tools that only read; a tool without an entry is listed without annotations
 val annotations = Map("get_order" -> MCPToolAnnotations(readOnlyHint = Some(true)))
 
-val server = new MCPServer(options, myTools, annotations)
+// The JSON Schema of the structuredContent a tool returns; an object result is always sent as structuredContent
+val outputSchemas = Map("get_order" -> ujson.read("""{"type":"object","required":["id","status"]}"""))
+
+val server = new MCPServer(options, myTools, annotations, outputSchemas)
 server.start() match {
   case Right(())   => println(s"MCP server listening on port ${server.boundPort}")
   case Left(error) => println(s"MCP server did not start: ${error.getMessage}")
 }
 ```
+
+`MCPServer.fromRegistry(options, registry)` serves a `ToolRegistry`'s tools instead, and lists the annotations that
+state the `ToolHints` the registry reports for each one (`BuiltinTools.registry` reports them for the built-in tools).
 
 What the options control:
 
@@ -223,6 +264,27 @@ serves two tools with annotations on `localhost`, and
 [`AuthenticatedMCPServerSample`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/mcp/AuthenticatedMCPServerSample.scala)
 adds a bearer key, with the configuration for Claude Desktop, Cursor and VS Code in its Scaladoc.
 
+### Over stdio
+
+Desktop clients such as Claude Desktop launch an MCP server as a subprocess and talk to it over its standard input
+and output. `MCPStdioServer` serves your tools that way: give the client the command that runs your `main`.
+
+```scala
+import org.llm4s.mcp.MCPStdioServer
+
+object OrdersServer {
+  def main(args: Array[String]): Unit =
+    MCPStdioServer("orders", "1.0.0", myTools).serve() // returns when the client closes stdin
+}
+```
+
+Each line on standard input is one JSON-RPC message and each reply one line on standard output. While `serve()` runs,
+`System.out` and Scala's `Console` write to standard error, so a stray `println` cannot corrupt the stream; configure your logging to write
+to standard error or a file too. A `notifications/cancelled` interrupts the call it names. When standard input ends
+the session is over: the calls still running are cancelled, and `serve()` returns once they finish (or after `drain`,
+5 seconds). There is no authentication: only the client that started the process can reach it.
+`MCPStdioServer.fromRegistry` takes a `ToolRegistry`, as `MCPServer.fromRegistry` does.
+
 ## How failures surface
 
 Every call that talks to a server returns a `Result`; none throws.
@@ -242,6 +304,9 @@ Every call that talks to a server returns a `Result`; none throws.
   way may have run, and is never sent twice.
 - **Interrupts.** An interrupted `initialize()` or `getTools()` returns `Left(CancelledError)`, and an interrupted
   tool call is reported as `ToolCallError.Cancelled`, never as a failed tool. Either way the interrupt flag stays set.
+- **Giving up on a call.** When a request times out or its thread is interrupted, the client sends the server
+  `notifications/cancelled` for it, on every transport, so the server can stop the tool instead of running it to the
+  end for no one. llm4s's own `MCPServer` interrupts the call. The handshake is never cancelled.
 
 ## Safety
 

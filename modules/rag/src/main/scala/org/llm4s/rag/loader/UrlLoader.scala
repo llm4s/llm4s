@@ -2,7 +2,7 @@ package org.llm4s.rag.loader
 
 import org.llm4s.error.NetworkError
 import org.llm4s.rag.loader.internal.PinnedHttpClient
-import org.llm4s.util.Redaction
+import org.llm4s.util.{ Redaction, StructuredRedaction }
 import org.llm4s.security.Secret
 
 import java.time.ZonedDateTime
@@ -42,9 +42,7 @@ final case class UrlLoader(
 
   /** The case class's form, with each credential-named header's value (`Authorization`, `x-api-key`, ...) masked. */
   override def toString: String = {
-    val shownHeaders = headers.map { case (name, value) =>
-      name -> (if (Redaction.isCredentialName(name)) "***" else value)
-    }
+    val shownHeaders = StructuredRedaction.redactHeaders(headers, placeholder = "***")
     s"UrlLoader(${urls.map(Redaction.url)},$shownHeaders,$timeout,$metadata,$retryCount,$urlPolicy)"
   }
 

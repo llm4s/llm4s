@@ -205,7 +205,7 @@ if tier_line is not None:
 elif build:
     fatal.append(f"{BUILD}: `val stabilityTierModules = Seq(...)` not found")
 
-check_line = next((i for i, l in enumerate(build, 1) if re.match(r"^lazy val stabilityTierCheck\b", l)), None)
+check_line = next((i for i, l in enumerate(build, 1) if re.match(r"^(@transient )?lazy val stabilityTierCheck\b", l)), None)
 exceptions = set()
 if check_line is not None:
     j = check_line - 1

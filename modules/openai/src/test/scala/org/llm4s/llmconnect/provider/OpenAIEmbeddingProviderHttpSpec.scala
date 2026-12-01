@@ -85,10 +85,11 @@ class OpenAIEmbeddingProviderHttpSpec extends AnyFlatSpec with Matchers {
 
   it should "post to <baseUrl>/embeddings when the base URL is the versioned root, as the default is" in {
     OpenAIEmbeddingProvider.configSpec.defaultBaseUrl shouldBe Some("https://api.openai.com/v1")
-    val reply = """{"data":[{"embedding":[1.0]}]}"""
+    // one vector per input: `request` has two
+    val reply = """{"data":[{"embedding":[1.0]},{"embedding":[2.0]}]}"""
     Seq("/v1", "/v1/").foreach { suffix =>
       withServer("/v1/embeddings")(ex => sendJsonResponse(ex, 200, reply)) { baseUrl =>
-        provider(baseUrl + suffix).embed(request).map(_.embeddings) shouldBe Right(Seq(Vector(1.0)))
+        provider(baseUrl + suffix).embed(request).map(_.embeddings) shouldBe Right(Seq(Vector(1.0), Vector(2.0)))
       }
     }
   }
@@ -102,7 +103,8 @@ class OpenAIEmbeddingProviderHttpSpec extends AnyFlatSpec with Matchers {
   }
 
   "OpenAIEmbeddingProvider" should "leave usage empty when the reply has none" in {
-    withServer("/v1/embeddings")(ex => sendJsonResponse(ex, 200, """{"data":[{"embedding":[1.0]}]}""")) { baseUrl =>
+    val reply = """{"data":[{"embedding":[1.0]},{"embedding":[2.0]}]}"""
+    withServer("/v1/embeddings")(ex => sendJsonResponse(ex, 200, reply)) { baseUrl =>
       provider(baseUrl).embed(request).map(_.usage) shouldBe Right(None)
     }
   }

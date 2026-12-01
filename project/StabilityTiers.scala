@@ -71,7 +71,7 @@ object StabilityTiers {
   private val TopLevelAlias = "^(?:(?:private|protected)(?:\\[\\w+\\])?\\s+)?(?:opaque\\s+)?type\\s+[A-Za-z_]".r
 
   private def sources(dir: File): Seq[File] =
-    if (!dir.exists) Nil else (dir ** "*.scala").get.sortBy(_.getPath)
+    if (!dir.exists) Nil else (dir ** "*.scala").get().sortBy(_.getPath)
 
   private def read(file: File): Vector[String] =
     Using.resource(Source.fromFile(file, "UTF-8"))(_.getLines().toVector)
@@ -83,7 +83,7 @@ object StabilityTiers {
     }.flatten
 
   /** Top-level public types of one file, as (zero-based line, kind, name), Stable companions removed. */
-  private[this] def declarations(lines: Vector[String]): Seq[(Int, String, String)] = {
+  private def declarations(lines: Vector[String]): Seq[(Int, String, String)] = {
     val found = lines.zipWithIndex.collect {
       case (l, i)
           if l.nonEmpty && !l.head.isWhitespace && !l
@@ -97,7 +97,7 @@ object StabilityTiers {
   }
 
   /** Whether the annotation is on the declaration's own line or on the annotation lines just above it. */
-  private[this] def annotated(lines: Vector[String], at: Int, ann: scala.util.matching.Regex): Boolean = {
+  private def annotated(lines: Vector[String], at: Int, ann: scala.util.matching.Regex): Boolean = {
     def above(i: Int): Boolean =
       i >= 0 && lines(i).trim.startsWith("@") && (ann.findFirstIn(lines(i)).nonEmpty || above(i - 1))
     ann.findFirstIn(lines(at)).nonEmpty || above(at - 1)
@@ -174,7 +174,7 @@ object StabilityTiers {
    * `val`s, `var`s and `given`s. With `untiered`, a public top-level type with neither annotation counts as
    * `@Stable` too (the tier check reports it separately).
    */
-  private[this] def stableMembers(lines: Vector[String], untiered: Boolean = false): Seq[Found] = {
+  private def stableMembers(lines: Vector[String], untiered: Boolean = false): Seq[Found] = {
     val decls            = topLevel(lines)
     def tierless(i: Int) = untiered && !annotated(lines, i, StableAnn) && !annotated(lines, i, ExperimentalAnn)
     val stableT = decls.collect {
@@ -248,7 +248,7 @@ object StabilityTiers {
    * @param experimental the simple names of the frozen modules' `@Experimental` top-level types, each with the
    *                     packages that declare it
    */
-  private[this] def leaks(lines: Vector[String], experimental: Map[String, Set[String]]): Seq[(Int, String)] = {
+  private def leaks(lines: Vector[String], experimental: Map[String, Set[String]]): Seq[(Int, String)] = {
     import java.util.regex.Pattern.quote
     // a name visible unqualified matches alone; otherwise only written out with its package
     val visibleIn = visibility(lines)
@@ -374,7 +374,7 @@ object StabilityTiers {
    * and `import a.b.C as D` bind `D`, and `import a.b` binds `b` to the package. An import whose path starts with a
    * name an earlier import bound is resolved through it. Wildcards bind nothing (see `check`'s limitations).
    */
-  private[this] def imports(lines: Vector[String]): Map[String, String] = {
+  private def imports(lines: Vector[String]): Map[String, String] = {
     val bound = scala.collection.mutable.LinkedHashMap.empty[String, String]
     def resolve(path: String): String = {
       val p     = path.stripPrefix("_root_.")
@@ -422,7 +422,7 @@ object StabilityTiers {
    * Public members of `@Stable` types whose signatures name a deny-listed third-party type that no allow-list entry
    * covers, as (zero-based line, fully qualified reference, deny-listed package).
    */
-  private[this] def thirdParty(
+  private def thirdParty(
     file: File,
     lines: Vector[String],
     denied: Seq[Denied],
@@ -639,7 +639,7 @@ object StabilityTiers {
    * private and whose first parameter list is not empty, the cases with fields of such a type's enums, and public
    * `copy` methods defined in such a type's case classes, as (zero-based line, fully qualified type name, problem).
    */
-  private[this] def growthUnsafe(lines: Vector[String]): Seq[(Int, String, String)] = {
+  private def growthUnsafe(lines: Vector[String]): Seq[(Int, String, String)] = {
     val pkg                           = packageOf(lines)
     def qualified(names: Seq[String]) = (pkg +: names).filter(_.nonEmpty).mkString(".")
     stableMembers(lines, untiered = true).flatMap { f =>

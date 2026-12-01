@@ -179,7 +179,11 @@ final class VertexAIClient private[provider] (
         logger.debug(s"[VertexAI] Sending request to $url")
         // a plain slf4j logger builds the message first: redact only for a line that is logged (#2631)
         if (logger.isDebugEnabled)
-          logger.debug(s"[VertexAI] Request body: ${org.llm4s.util.Redaction.redactForLogging(requestText)}")
+          // the body is redacted as the JSON value it is (layer B1, #1965), then rendered and cut
+          logger.debug(
+            s"[VertexAI] Request body: ${org.llm4s.util.Redaction
+                .truncateForLog(org.llm4s.util.Redaction.redact(requestBody).render(), 1000)}"
+          )
 
         for {
           sent <- sendWithToken(auth =>

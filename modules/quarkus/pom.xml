@@ -63,6 +63,11 @@
       </dependency>
       <dependency>
         <groupId>org.llm4s</groupId>
+        <artifactId>llm4s-observability-micrometer_3</artifactId>
+        <version>${llm4s.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.llm4s</groupId>
         <artifactId>quarkus-llm4s</artifactId>
         <version>${project.version}</version>
       </dependency>

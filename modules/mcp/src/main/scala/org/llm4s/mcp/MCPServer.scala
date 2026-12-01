@@ -3,7 +3,7 @@ package org.llm4s.mcp
 import com.sun.net.httpserver.{ HttpExchange, HttpHandler, HttpServer }
 import org.llm4s.error.CancelledError
 import org.llm4s.security.Secret
-import org.llm4s.toolapi.ToolFunction
+import org.llm4s.toolapi.{ ToolFunction, ToolHintSource, ToolRegistry }
 import org.llm4s.util.DurationRounding
 import org.slf4j.LoggerFactory
 
@@ -116,12 +116,17 @@ case class MCPServerOptions(
  * @param options     Server configuration.
  * @param tools       List of tools to expose.
  * @param annotations The MCP tool annotations to advertise, by tool name (`readOnlyHint`, `destructiveHint`, ...);
- *                    a tool without an entry is listed without annotations
+ *                    a tool without an entry is listed without annotations. [[MCPServer.fromRegistry]] derives
+ *                    them from the `ToolHints` a registry reports
+ * @param outputSchemas The `outputSchema` to list, by tool name (#3406): the JSON Schema, an object, of the
+ *                      `structuredContent` the tool returns. A tool's object result is always sent as
+ *                      `structuredContent` too; a tool with no entry is listed without one
  */
 class MCPServer(
   options: MCPServerOptions,
   tools: Seq[ToolFunction[_]],
-  annotations: Map[String, MCPToolAnnotations] = Map.empty
+  annotations: Map[String, MCPToolAnnotations] = Map.empty,
+  outputSchemas: Map[String, ujson.Value] = Map.empty
 ) {
   private val logger                           = LoggerFactory.getLogger(getClass)
   private var server: Option[HttpServer]       = None
@@ -348,6 +353,7 @@ class MCPServer(
 
   private def channelOpen(channel: String): Boolean =
     if (channel.startsWith(SseChannel)) sseConnections.containsKey(channel.stripPrefix(SseChannel))
+    else if (channel.startsWith(StdioChannel)) stdioChannels.contains(channel)
     else SessionStore.contains(channel)
 
   /**
@@ -423,6 +429,86 @@ class MCPServer(
       case (None, _) => logger.debug("notifications/cancelled without a session: calls without one cannot be cancelled")
       case (_, None) => logger.debug("notifications/cancelled without a requestId")
     }
+
+  private def handleNotification(channel: Option[String], notification: JsonRpcNotification): Unit =
+    notification.method match {
+      case "notifications/initialized" => logger.info("Client initialized notification received")
+      case "notifications/cancelled"   => cancel(channel, notification)
+      case _                           => logger.debug(s"Received notification: ${notification.method}")
+    }
+
+  // ── Stdio transport (#3403) ──────────────────────────────────────────────
+
+  // A stdio client's channel is `stdio:<id>`, open while its input is
+  private val StdioChannel  = "stdio:"
+  private val stdioChannels = ConcurrentHashMap.newKeySet[String]()
+
+  /**
+   * Serves one client over `in` and `out` (#3403): newline-delimited JSON-RPC, one message per line, read until `in`
+   * ends. Nothing but JSON-RPC messages is written to `out`. Each `tools/call` runs on a virtual thread of its own, so
+   * a `notifications/cancelled` read while it runs interrupts it; at the end of `in` the session is over and the calls
+   * still running are cancelled, as when an HTTP session ends (#3330), and waited for up to `drain`. A line longer
+   * than the HTTP transports' 10 MiB body limit is refused unread.
+   */
+  private[mcp] def serveStdio(in: java.io.InputStream, out: java.io.OutputStream, drain: FiniteDuration): Unit = {
+    val channel = StdioChannel + UUID.randomUUID().toString
+    stdioChannels.add(channel)
+    val writer = new java.io.BufferedWriter(new java.io.OutputStreamWriter(out, StandardCharsets.UTF_8))
+    def send(message: String): Unit = writer.synchronized {
+      Try { writer.write(message); writer.write('\n'); writer.flush() }.failed.foreach { e =>
+        logger.warn(s"Could not write to the stdio client: ${e.getMessage}")
+      }
+    }
+    val calls  = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()
+    val reader = new MCPServer.LineReader(in, MCPServer.MaxMessageBytes)
+    logger.info(s"MCPServer '${options.name}' serving ${tools.size} tools over stdio")
+
+    // A handler that throws is answered with an internal error, so the client never waits out its timeout for a call
+    // that has already failed; a cancelled call is still answered with nothing
+    def answer(registration: Registration, request: JsonRpcRequest, id: ujson.Value): Unit =
+      Try(dispatch(registration, request, MCPServer.LatestVersion)) match {
+        case Success(reply) => reply.foreach(r => send(renderReply(id, r)))
+        case Failure(e) =>
+          logger.error(s"${request.method} ${request.id} failed: ${e.getClass.getSimpleName}")
+          send(errorReply(id, MCPErrorCodes.INTERNAL_ERROR, s"${request.method} failed"))
+      }
+
+    @scala.annotation.tailrec
+    def loop(): Unit = reader.next() match {
+      case MCPServer.Line.End => ()
+      case MCPServer.Line.TooLong =>
+        logger.warn("A stdio message exceeded the size limit and was skipped")
+        send(errorReply(ujson.Null, MCPErrorCodes.INVALID_REQUEST, "Payload too large"))
+        loop()
+      case MCPServer.Line.Text(text) =>
+        if (text.trim.nonEmpty) Try(ujson.read(text)) match {
+          case Failure(_) => send(errorReply(ujson.Null, MCPErrorCodes.PARSE_ERROR, "Parse error"))
+          case Success(json) =>
+            classify(json) match {
+              case Incoming.Request(request, id) if request.method == "tools/call" =>
+                // registered before it runs, so a cancel read next is never lost
+                val registration = register(Some(channel), id)
+                calls.execute(() => answer(registration, request, id))
+              case Incoming.Request(request, id)       => answer(None, request, id)
+              case Incoming.Notification(notification) => handleNotification(Some(channel), notification)
+              case Incoming.ClientResponse             => ()
+              case Incoming.Invalid(id, message)       => send(errorReply(id, MCPErrorCodes.INVALID_REQUEST, message))
+            }
+        }
+        loop()
+    }
+
+    loop()
+    // the client closed its end: the session is over, and no reply could reach it
+    stdioChannels.remove(channel)
+    cancelChannel(channel, "the stdio client closed its input")
+    calls.shutdown()
+    CancelledError.catchInterrupt(calls.awaitTermination(drain.toMillis, TimeUnit.MILLISECONDS)) match {
+      case Left(_)  => Thread.currentThread().interrupt()
+      case Right(_) => ()
+    }
+    logger.info(s"MCPServer '${options.name}' stdio session ended")
+  }
 
   // ── JSON-RPC 2.0 envelope, shared by both transports (#3071) ──────────────
 
@@ -500,7 +586,8 @@ class MCPServer(
         name = tool.name,
         description = tool.description,
         inputSchema = tool.toolDefinition(strict = false)("function")("parameters"),
-        annotations = annotations.get(tool.name)
+        annotations = annotations.get(tool.name),
+        outputSchema = outputSchemas.get(tool.name)
       )
     }
     JsonRpcResponse(id = request.id, result = Some(upickle.default.writeJs(ToolsListResponse(mcpTools))))
@@ -564,10 +651,17 @@ class MCPServer(
 
   // Dispatch a JSON-RPC request for the SSE transport (no HTTP session management); `None` for a cancelled call
   private def processSSERequest(registration: Registration, request: JsonRpcRequest): Option[JsonRpcResponse] =
+    dispatch(registration, request, "2024-11-05")
+
+  /**
+   * A request on a transport without HTTP sessions (HTTP+SSE, stdio): `initialize` answered with the client's version
+   * or `fallback`, `ping`, `tools/list` and a registered `tools/call`; `None` for a cancelled call.
+   */
+  private def dispatch(registration: Registration, request: JsonRpcRequest, fallback: String): Option[JsonRpcResponse] =
     request.method match {
       case "initialize" =>
-        val version = negotiate(request, "2024-11-05")
-        logger.info(s"SSE initialize: protocol $version")
+        val version = negotiate(request, fallback)
+        logger.info(s"initialize: protocol $version")
         Some(JsonRpcResponse(id = request.id, result = Some(initializeResult(version))))
       case "ping"       => Some(JsonRpcResponse(id = request.id, result = Some(ujson.Obj())))
       case "tools/list" => Some(handleToolsList(request))
@@ -741,9 +835,15 @@ class MCPServer(
                           throw e
                         case Success(()) =>
                           afterAcknowledged()
-                          processSSERequest(registration, request).foreach { reply =>
-                            conn.queue.put(Some(s"event: message\ndata: ${renderReply(id, reply)}\n\n"))
+                          // the POST is already answered 202: a handler that throws is answered on the stream with
+                          // an internal error, or the client would wait out its timeout for a call that has failed
+                          val reply = Try(processSSERequest(registration, request)) match {
+                            case Success(r) => r.map(renderReply(id, _))
+                            case Failure(e) =>
+                              logger.error(s"SSE ${request.method} ${request.id} failed: ${e.getClass.getSimpleName}")
+                              Some(errorReply(id, MCPErrorCodes.INTERNAL_ERROR, s"${request.method} failed"))
                           }
+                          reply.foreach(r => conn.queue.put(Some(s"event: message\ndata: $r\n\n")))
                       }
                     case Incoming.Notification(notification) =>
                       handleNotification(Some(SseChannel + sid), notification)
@@ -880,13 +980,6 @@ class MCPServer(
         case None          => serve(None)
       }
 
-    private def handleNotification(channel: Option[String], notification: JsonRpcNotification): Unit =
-      notification.method match {
-        case "notifications/initialized" => logger.info("Client initialized notification received")
-        case "notifications/cancelled"   => cancel(channel, notification)
-        case _                           => logger.debug(s"Received notification: ${notification.method}")
-      }
-
     private def handleInitialize(exchange: HttpExchange, request: JsonRpcRequest, id: ujson.Value): Unit = {
       val protocolVersion = negotiate(request)
       logger.info(s"Initializing with protocol: $protocolVersion")
@@ -971,11 +1064,77 @@ class MCPServer(
 
 object MCPServer {
 
+  /**
+   * A server for `registry`'s tools (#3406), each listed with the annotations that state the `ToolHints` the registry
+   * reports for it when it is a `ToolHintSource` (`BuiltinTools.registry`, an `MCPToolRegistry`); `annotations` given
+   * here win. A tool the registry has no hints for is listed without annotations.
+   *
+   * @param outputSchemas the `outputSchema` to list, by tool name
+   */
+  def fromRegistry(
+    options: MCPServerOptions,
+    registry: ToolRegistry,
+    annotations: Map[String, MCPToolAnnotations] = Map.empty,
+    outputSchemas: Map[String, ujson.Value] = Map.empty
+  ): MCPServer = {
+    val tools = registry.tools
+    new MCPServer(options, tools, annotationsFrom(registry, tools) ++ annotations, outputSchemas)
+  }
+
+  /** The annotations stating the hints `registry` reports for `tools`, when it is a `ToolHintSource`. */
+  private[mcp] def annotationsFrom(
+    registry: ToolRegistry,
+    tools: Seq[ToolFunction[_]]
+  ): Map[String, MCPToolAnnotations] =
+    registry match {
+      case source: ToolHintSource =>
+        tools.flatMap(t => source.toolHints(t.name).map(h => t.name -> MCPToolAnnotations.fromToolHints(h))).toMap
+      case _ => Map.empty
+    }
+
   /** The protocol versions the server speaks, newest first in [[LatestVersion]]. */
   val SupportedVersions: Set[String] = Set("2025-06-18", "2025-03-26", "2024-11-05")
 
   /** The version `initialize` answers with when the client offers one the server does not speak. */
   val LatestVersion: String = "2025-06-18"
+
+  /** The largest message read from a stdio client: the HTTP transports' body limit. */
+  private[mcp] val MaxMessageBytes: Int = 10 * 1024 * 1024
+
+  /** One line read from a stdio client. */
+  private[mcp] enum Line {
+    case Text(text: String)
+    case TooLong
+    case End
+  }
+
+  /**
+   * Reads `in` line by line, as UTF-8, a line at most `limit` bytes: a longer one is skipped to its end and reported
+   * [[Line.TooLong]], so a client cannot make the server hold an unbounded line. A read that fails is the end.
+   */
+  final private[mcp] class LineReader(in: java.io.InputStream, limit: Int) {
+    private val buffered = new java.io.BufferedInputStream(in)
+
+    def next(): Line = {
+      val line     = new java.io.ByteArrayOutputStream()
+      var tooLong  = false
+      var finished = false
+      var ended    = false
+      while (!finished) {
+        val b = Try(buffered.read()).getOrElse(-1)
+        if (b == -1) { finished = true; ended = true }
+        else if (b == '\n') finished = true
+        else if (line.size() < limit) line.write(b)
+        else tooLong = true
+      }
+      if (tooLong) Line.TooLong
+      else if (ended && line.size() == 0) Line.End
+      else {
+        val text = line.toString(StandardCharsets.UTF_8)
+        Line.Text(if (text.endsWith("\r")) text.dropRight(1) else text)
+      }
+    }
+  }
 
   /**
    * Maximum number of threads (and therefore concurrent connections) the server will service.

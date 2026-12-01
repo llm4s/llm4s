@@ -208,7 +208,8 @@ write_probe_sbt() { # PROJECT_DIR VERSION
 run_sbt() {
   local log="$WORK/$1.log"; shift
   local status=0
-  (cd "$TREE" && "$SBT_CMD" -batch -Dsbt.color=false "$@") < /dev/null > "$log" 2>&1 || status=$?
+  # --server: the commands are separate arguments, which sbt 2's native client would join into one (#3191)
+  (cd "$TREE" && "$SBT_CMD" --server -batch -Dsbt.color=false "$@") < /dev/null > "$log" 2>&1 || status=$?
   return "$status"
 }
 show_tail() { echo "---- last lines of $1.log"; tail -n 25 "$WORK/$1.log" | sed 's/^/     /'; }

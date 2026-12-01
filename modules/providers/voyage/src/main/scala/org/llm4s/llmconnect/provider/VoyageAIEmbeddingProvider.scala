@@ -148,7 +148,7 @@ object VoyageAIEmbeddingProvider extends EmbeddingProviderDescriptor {
               case 200 =>
                 Try {
                   val json    = ujson.read(response.body)
-                  val vectors = json("data").arr.map(r => r("embedding").arr.map(_.num).toVector).toSeq
+                  val vectors = EmbeddingVectors.aligned(json("data").arr.toSeq, input.size)
                   val metadata =
                     Map("provider" -> "voyage", "model" -> model, "count" -> input.size.toString)
                   EmbeddingResponse(embeddings = vectors, metadata = metadata)

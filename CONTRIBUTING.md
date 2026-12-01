@@ -26,9 +26,25 @@ Pull requests are checked for DCO sign-off automatically in CI. The [Legal and I
 
 ### 1. Prerequisites checklist
 - [ ] JDK 21+ installed (`java -version`)
-- [ ] sbt 1.9+ installed (`sbt -version`)
+- [ ] An sbt runner that can launch sbt 2 (`sbt --script-version` 1.11 or newer); the build itself is sbt 2.1.2,
+      pinned in `project/build.properties` (the sbt version a project needs to *use* llm4s is in the getting-started guide)
 - [ ] Git configured with your name and email
 - [ ] Fork and clone the repo
+
+### Building on sbt 2
+
+The build moved to sbt 2 in #3191. What a contributor notices:
+- sbt 2's launcher runs its native client, which joins separate arguments into one command line, so `sbt clean test` <!-- sbt-invocations: allow -->
+  fails with "Expected whitespace character" and exit status 1. Run `sbt "clean; test"`, or `sbt --server clean test`
+  (one JVM, as sbt 1 ran them). CI adds `--server` to the machine sbtopts on Linux and macOS
+  (`.github/actions/setup-build`); `scripts/check-sbt-invocations.sh` (Quick Checks) fails a multi-argument call in
+  the repository's scripts, hooks and docs.
+- Outputs are under the root's `target/out/jvm/scala-<version>/<name>/`, not each module's `target/`: classes, test
+  reports and scoverage reports alike.
+- `sbt test` re-runs only the suites whose code changed; `sbt testFull` runs them all, as CI does (`project/CiTests.scala`).
+  A suite that reads `docs/` or another file at run time is not re-run by `test` when only that file changed.
+- Compiled output is cached by content in sbt's disk cache (`~/.cache/sbt` on Linux), so switching branches and
+  `sbt clean` recompile little.
 
 ### 2. First build
 ```bash
@@ -138,7 +154,8 @@ and `scripts/check-workflow-security.sh` (Quick Checks) holds a pull request to 
    sbt scalafixAll        # Run scalafix checks (enforced in CI by Quick Checks)
    sbt scalafmtAll        # Format code
    sbt compile            # Compile (Scala 3 only)
-   sbt test               # Run all tests
+   sbt test               # Run the tests that changed (sbt 2 is incremental; CI runs every suite)
+   sbt testFull           # Run every suite
    sbt buildAll           # Full pipeline check
    ```
 
@@ -432,7 +449,7 @@ with `Tier.require(apiKey.isDefined, "<NAME>_API_KEY not set")` and run by `sbt 
 [#1213](https://github.com/llm4s/llm4s/issues/1213) tracks the providers that still lack one.
 
 Keep `openaiCompatible`'s coverage at or above its floor in `build.sbt`
-(`sbt coverage openaiCompatible/test openaiCompatible/coverageReport`).
+(`sbt "coverage; openaiCompatible/test; openaiCompatible/coverageReport"`).
 
 ### 6. Docs
 
@@ -450,7 +467,8 @@ See [AGENTS.md](AGENTS.md#build-test-and-development-commands) for complete list
 
 ```bash
 sbt compile           # Compile (the build is Scala 3 only)
-sbt test              # Run tests
+sbt test              # Run the tests that changed (incremental under sbt 2)
+sbt testFull          # Run every suite, as CI does
 sbt buildAll          # Full pipeline (clean, compile, test)
 sbt scalafixAll       # Run Scalafix rules
 sbt scalafmtAll       # Format code
@@ -472,7 +490,7 @@ sbt scalafmtAll       # Format code
   Checks that needs no sbt (links, `llms.txt`, search titles and descriptions, `nav_order`, versions, the support
   table, cited issues, ...) and lists the ones that failed. `--model FILE` adds the checks that read the build model
   (`sbt "dumpBuildModel FILE"`), `--online` the state of each cited issue. The code blocks need sbt:
-  `sbt samples/Test/compile testDocs`.
+  `sbt "samples/Test/compile; testDocs"`.
 - **Issue links:** a page that links an llm4s issue says in its front matter how it cites it:
   `cites_open_issues` ("tracked in", "not yet"), `cites_closed_issues` ("added in") or `cites_issues` (a pointer
   whose state the text does not rely on; `cites_issues: all` for a release post, a migration guide or an RFC).

@@ -117,6 +117,98 @@ final class Neo4jGraphStore private (
       }
     }
 
+  /**
+   * One write transaction, all or nothing (#2976): the ends that are not nodes of `graph` are checked first, then the
+   * nodes and the edges are written with `UNWIND`, [[Neo4jGraphStore.BatchSize]] rows per statement and one statement
+   * per relationship type per batch, instead of a session and three statements per edge. Properties and relationship
+   * types are checked before the transaction starts.
+   */
+  override def upsertAll(graph: Graph): Result[Unit] = {
+    val edges = Graph.distinctEdges(graph.edges)
+    def each[A, B](items: Seq[A])(f: A => Result[B]): Result[Vector[B]] =
+      items.foldLeft[Result[Vector[B]]](Right(Vector.empty))((acc, a) => acc.flatMap(bs => f(a).map(bs :+ _)))
+    val nodeRows = each(graph.nodes.values.toVector.sortBy(_.id)) { node =>
+      Neo4jProperties.encode(node.properties, s"Node(${node.id})").map { props =>
+        val row = new java.util.HashMap[String, AnyRef]()
+        row.put("id", node.id)
+        row.put("label", node.label)
+        row.put("props", props)
+        row: java.util.Map[String, AnyRef]
+      }
+    }
+    val edgeRows = each(edges) { edge =>
+      for {
+        relType <- validateRelType(edge.relationship)
+        props   <- Neo4jProperties.encode(edge.properties, s"Edge(${edge.source}->${edge.target})")
+      } yield {
+        val row = new java.util.HashMap[String, AnyRef]()
+        row.put("src", edge.source)
+        row.put("tgt", edge.target)
+        row.put("props", props)
+        relType -> (row: java.util.Map[String, AnyRef])
+      }
+    }
+    val outside =
+      edges.iterator.flatMap(e => Iterator(e.source, e.target)).filterNot(graph.nodes.contains).toVector.distinct.sorted
+
+    if (graph.nodes.isEmpty && edges.isEmpty) Right(())
+    else
+      for {
+        nodes   <- nodeRows
+        byType0 <- edgeRows
+        byType = byType0.groupMap(_._1)(_._2).toVector.sortBy(_._1)
+        _ <- withSession { session =>
+          def run(tx: TransactionContext, cypher: String, rows: Seq[java.util.Map[String, AnyRef]]): Unit =
+            rows.grouped(Neo4jGraphStore.BatchSize).foreach { batch =>
+              val params = new java.util.HashMap[String, AnyRef]()
+              params.put("rows", batch.asJava)
+              tx.run(cypher, params).consume()
+              ()
+            }
+          Try {
+            session.executeWriteWithoutResult { tx =>
+              val missing = outside
+                .grouped(Neo4jGraphStore.BatchSize)
+                .flatMap { batch =>
+                  val params = new java.util.HashMap[String, AnyRef]()
+                  params.put("ids", batch.asJava)
+                  tx.run(
+                    "UNWIND $ids AS id OPTIONAL MATCH (n:LLM4S {llm4s_id: id}) WITH id, n WHERE n IS NULL RETURN id",
+                    params
+                  ).list()
+                    .asScala
+                    .map(_.get("id").asString())
+                }
+                .toVector
+              GraphTraversal.checkEndpoints(missing).left.foreach(e => throw new Neo4jGraphStore.Abort(e))
+              // The identity is set after the properties, so nothing in them can replace it
+              run(
+                tx,
+                """UNWIND $rows AS row
+                  |MERGE (n:LLM4S {llm4s_id: row.id})
+                  |SET n = row.props
+                  |SET n.llm4s_id = row.id, n.llm4s_label = row.label""".stripMargin,
+                nodes
+              )
+              byType.foreach { case (relType, rows) =>
+                run(
+                  tx,
+                  s"""UNWIND $$rows AS row
+                     |MATCH (a:LLM4S {llm4s_id: row.src}), (b:LLM4S {llm4s_id: row.tgt})
+                     |MERGE (a)-[r:${Neo4jGraphStore.quote(relType)}]->(b)
+                     |SET r = row.props""".stripMargin,
+                  rows
+                )
+              }
+            }
+          }.toEither.left.map {
+            case abort: Neo4jGraphStore.Abort => abort.error
+            case e => ProcessingError("neo4j-store", s"Failed to upsert graph: ${Redaction.scrubKnown(e.getMessage)}")
+          }
+        }
+      } yield ()
+  }
+
   override def getNode(id: String): Result[Option[Node]] =
     withSession { session =>
       val params = new java.util.HashMap[String, AnyRef]()
@@ -162,54 +254,65 @@ final class Neo4jGraphStore private (
       })
     }
 
+  /**
+   * Nodes and edges in one read transaction. The filter is applied to both ends of an edge in Cypher, so no list of
+   * matched ids is sent back to the server (#2976).
+   */
   override def query(filter: GraphFilter): Result[Graph] =
-    buildWhereClause(filter).flatMap { case (whereClauses, params) =>
+    buildWhereClause(filter).flatMap { case (where, params) =>
       withSession { session =>
-        val nodeWhere = if (whereClauses.isEmpty) "" else s"WHERE ${whereClauses.mkString(" AND ")}"
-
-        val nodes: Map[String, Node] = session.executeRead { tx =>
-          val rs  = tx.run(s"MATCH (n:LLM4S) $nodeWhere RETURN n", params)
-          val buf = scala.collection.mutable.ArrayBuffer.empty[(String, Node)]
-          while (rs.hasNext) {
-            val n = recordToNode(rs.next().get("n").asNode())
-            buf += n.id -> n
-          }
-          buf.toMap
-        }
-
-        val edges: List[Edge] = if (nodes.isEmpty) {
-          List.empty
-        } else {
-          session.executeRead { tx =>
-            val edgeParams = new java.util.HashMap[String, AnyRef]()
-            edgeParams.put("nodeIds", nodes.keys.toList.asJava)
-            val relTypeClause = filter.relationshipType match {
-              case Some(rt) =>
-                edgeParams.put("filterRelType", rt)
-                " AND type(r) = $filterRelType"
-              case None =>
-                ""
-            }
-            val rs = tx.run(
-              s"MATCH (a:LLM4S)-[r]->(b:LLM4S) WHERE a.llm4s_id IN $$nodeIds AND b.llm4s_id IN $$nodeIds$relTypeClause RETURN a.llm4s_id AS src, b.llm4s_id AS tgt, type(r) AS relType, r",
-              edgeParams
-            )
-            val buf = scala.collection.mutable.ArrayBuffer.empty[Edge]
-            while (rs.hasNext) {
-              val rec      = rs.next()
-              val relProps = fromNeo4jRelProps(rec.get("r").asRelationship())
-              buf += Edge(
-                source = rec.get("src").asString(),
-                target = rec.get("tgt").asString(),
-                relationship = rec.get("relType").asString(),
-                properties = relProps
+        Right(session.executeRead { tx =>
+          val nodes = readNodes(tx, s"MATCH (n:LLM4S) ${whereOf(where("n"))} RETURN n", params)
+          val edges =
+            if (nodes.isEmpty) List.empty
+            else
+              readEdges(
+                tx,
+                s"MATCH (a:LLM4S)-[r]->(b:LLM4S) ${whereOf(where("a") ++ where("b") ++ relTypeClause(filter, params))}",
+                params
               )
-            }
-            buf.toList
-          }
-        }
+          Graph(nodes.map(n => n.id -> n).toMap, edges)
+        })
+      }
+    }
 
-        Right(Graph(nodes, edges))
+  /**
+   * Bounded reads in one read transaction (#2976): at most `limit + 1` nodes after `after`, in `llm4s_id` order
+   * (served by the `llm4s_id_unique` constraint's index), then the outgoing edges of the page's nodes whose target
+   * matches the filter.
+   */
+  override def queryPage(filter: GraphFilter, limit: Int, after: Option[String] = None): Result[GraphPage] =
+    GraphTraversal.checkPageLimit(limit).flatMap { _ =>
+      buildWhereClause(filter).flatMap { case (where, params) =>
+        withSession { session =>
+          Right(session.executeRead { tx =>
+            params.put("pageLimit", java.lang.Long.valueOf(limit + 1L))
+            val cursor = after.toList.map { a =>
+              params.put("pageAfter", a)
+              "n.llm4s_id > $pageAfter"
+            }
+            val found = readNodes(
+              tx,
+              s"MATCH (n:LLM4S) ${whereOf(cursor ++ where("n"))} RETURN n ORDER BY n.llm4s_id LIMIT $$pageLimit",
+              params
+            )
+            val kept = found.take(limit)
+            val edges =
+              if (kept.isEmpty) List.empty
+              else {
+                params.put("pageIds", kept.map(_.id).asJava)
+                readEdges(
+                  tx,
+                  s"MATCH (a:LLM4S)-[r]->(b:LLM4S) ${whereOf("a.llm4s_id IN $pageIds" :: where("b") ++ relTypeClause(filter, params))}",
+                  params
+                )
+              }
+            GraphPage(
+              Graph(kept.map(n => n.id -> n).toMap, edges),
+              if (found.size > limit) kept.lastOption.map(_.id) else None
+            )
+          })
+        }
       }
     }
 
@@ -217,12 +320,13 @@ final class Neo4jGraphStore private (
     withSession { session =>
       // Breadth-first, one query per level, rather than one variable-length pattern.
       //
-      // `MATCH p=(start)-[*0..]-(n)` enumerates every relationship-unique path before
+      // `MATCH p=(start)-[*1..d]-(n)` enumerates every relationship-unique path before
       // `min(length(p))` collapses them back to one row per node, so on a cyclic or densely
-      // connected graph the work grows exponentially in the number of edges - and
-      // TraversalConfig's default depth is unbounded, which is the worst case rather than a
-      // rare one. Expanding a whole frontier per level visits each node exactly once, at the
-      // cost of one round trip per level.
+      // connected graph the work grows exponentially with the depth, even a capped one. Expanding
+      // a whole frontier per level reads each edge at most twice, at the cost of one round trip per
+      // level. Only the frontier is sent: the ids already seen stay here and are filtered out here,
+      // so a level's request does not grow with everything reached before it (#2976), and only the
+      // nodes not seen before are read whole.
       //
       // Semantics follow GraphTraversal.bfs, which backs the in-memory store: nodes in
       // `visitedNodeIds` are skipped rather than traversed through, and the start node is
@@ -232,8 +336,7 @@ final class Neo4jGraphStore private (
         case Direction.Incoming => "MATCH (a:LLM4S)<-[]-(b:LLM4S)"
         case Direction.Both     => "MATCH (a:LLM4S)-[]-(b:LLM4S)"
       }
-      val expandCypher =
-        s"$expand WHERE a.llm4s_id IN $$frontier AND NOT b.llm4s_id IN $$seen RETURN DISTINCT b"
+      val expandCypher = s"$expand WHERE a.llm4s_id IN $$frontier RETURN DISTINCT b.llm4s_id AS id"
 
       Right(session.executeRead { tx =>
         val startParams = new java.util.HashMap[String, AnyRef]()
@@ -247,13 +350,14 @@ final class Neo4jGraphStore private (
           def expandLevel(frontier: Seq[String], seen: Set[String]): Seq[Node] = {
             val params = new java.util.HashMap[String, AnyRef]()
             params.put("frontier", frontier.asJava)
-            params.put("seen", seen.toList.asJava)
-            val rs  = tx.run(expandCypher, params)
-            val buf = scala.collection.mutable.ArrayBuffer.empty[Node]
-            while (rs.hasNext)
-              buf += recordToNode(rs.next().get("b").asNode())
-            // By id within a level, as GraphTraversal.bfs orders it; sorted here so ids compare as in Scala (#2970)
-            buf.toSeq.sortBy(_.id)
+            val fresh = tx.run(expandCypher, params).list().asScala.map(_.get("id").asString()).filterNot(seen.contains)
+            if (fresh.isEmpty) Seq.empty
+            else {
+              val nodeParams = new java.util.HashMap[String, AnyRef]()
+              nodeParams.put("ids", fresh.asJava)
+              // By id within a level, as GraphTraversal.bfs orders it; sorted here so ids compare as in Scala (#2970)
+              readNodes(tx, "MATCH (n:LLM4S) WHERE n.llm4s_id IN $ids RETURN n", nodeParams).sortBy(_.id)
+            }
           }
 
           @scala.annotation.tailrec
@@ -298,36 +402,15 @@ final class Neo4jGraphStore private (
       Right(())
     }
 
+  /** Nodes and edges in one read transaction, so the edges are those of the nodes read. */
   override def loadAll(): Result[Graph] =
     withSession { session =>
-      val nodes: Map[String, Node] = session.executeRead { tx =>
-        val rs  = tx.run("MATCH (n:LLM4S) RETURN n")
-        val buf = scala.collection.mutable.ArrayBuffer.empty[(String, Node)]
-        while (rs.hasNext) {
-          val n = recordToNode(rs.next().get("n").asNode())
-          buf += n.id -> n
-        }
-        buf.toMap
-      }
-
-      val edges: List[Edge] = session.executeRead { tx =>
-        val rs =
-          tx.run("MATCH (a:LLM4S)-[r]->(b:LLM4S) RETURN a.llm4s_id AS src, b.llm4s_id AS tgt, type(r) AS relType, r")
-        val buf = scala.collection.mutable.ArrayBuffer.empty[Edge]
-        while (rs.hasNext) {
-          val rec      = rs.next()
-          val relProps = fromNeo4jRelProps(rec.get("r").asRelationship())
-          buf += Edge(
-            source = rec.get("src").asString(),
-            target = rec.get("tgt").asString(),
-            relationship = rec.get("relType").asString(),
-            properties = relProps
-          )
-        }
-        buf.toList
-      }
-
-      Right(Graph(nodes, edges))
+      Right(session.executeRead { tx =>
+        val params = new java.util.HashMap[String, AnyRef]()
+        val nodes  = readNodes(tx, "MATCH (n:LLM4S) RETURN n", params)
+        val edges  = readEdges(tx, "MATCH (a:LLM4S)-[r]->(b:LLM4S)", params)
+        Graph(nodes.map(n => n.id -> n).toMap, edges)
+      })
     }
 
   override def stats(): Result[GraphStats] =
@@ -537,29 +620,59 @@ final class Neo4jGraphStore private (
       else Right(relType)
     }
 
-  private def buildWhereClause(filter: GraphFilter): Result[(List[String], java.util.Map[String, AnyRef])] =
+  /**
+   * The filter's node conditions for a Cypher variable (`n`, or `a` and `b` for an edge's ends), and their
+   * parameters, which every variable shares.
+   */
+  private def buildWhereClause(filter: GraphFilter): Result[(String => List[String], java.util.Map[String, AnyRef])] =
     GraphTraversal.checkFilter(filter).map { _ =>
-      val clauses = scala.collection.mutable.ListBuffer.empty[String]
-      val params  = new java.util.HashMap[String, AnyRef]()
-
-      filter.nodeLabel.foreach { lbl =>
-        clauses += "n.llm4s_label = $filterLabel"
-        params.put("filterLabel", lbl)
-      }
-
+      val params = new java.util.HashMap[String, AnyRef]()
+      filter.nodeLabel.foreach(lbl => params.put("filterLabel", lbl))
       filter.propertyKey.zip(filter.propertyValue).foreach { case (key, value) =>
-        // As the in-memory store compares: the value's text when it is an array or stored as JSON, else toString of
-        // the native value. CASE is evaluated lazily, so toString never sees a list. The key is a parameter, so any key
-        // a node can be written with can be filtered on (#2970).
-        clauses += "(CASE WHEN n[$filterTextKey] IS NOT NULL THEN n[$filterTextKey] = $filterPropValue " +
-          "ELSE toString(n[$filterPropKey]) = $filterPropValue END)"
         params.put("filterPropKey", key)
         params.put("filterTextKey", Neo4jProperties.textKey(key))
         params.put("filterPropValue", value)
       }
-
-      (clauses.toList, params)
+      def clauses(v: String): List[String] =
+        filter.nodeLabel.toList.map(_ => s"$v.llm4s_label = $$filterLabel") ++
+          filter.propertyKey.zip(filter.propertyValue).toList.map { _ =>
+            // As the in-memory store compares: the value's text when it is an array or stored as JSON, else toString
+            // of the native value. CASE is evaluated lazily, so toString never sees a list. The key is a parameter,
+            // so any key a node can be written with can be filtered on (#2970).
+            s"(CASE WHEN $v[$$filterTextKey] IS NOT NULL THEN $v[$$filterTextKey] = $$filterPropValue " +
+              s"ELSE toString($v[$$filterPropKey]) = $$filterPropValue END)"
+          }
+      (clauses, params)
     }
+
+  /** The relationship type condition on `r`, its parameter put in `params`. */
+  private def relTypeClause(filter: GraphFilter, params: java.util.Map[String, AnyRef]): List[String] =
+    filter.relationshipType.toList.map { rt =>
+      params.put("filterRelType", rt)
+      "type(r) = $filterRelType"
+    }
+
+  private def whereOf(clauses: List[String]): String =
+    if (clauses.isEmpty) "" else clauses.mkString("WHERE ", " AND ", "")
+
+  /** The nodes a query returning `n` reads. */
+  private def readNodes(tx: TransactionContext, cypher: String, params: java.util.Map[String, AnyRef]): List[Node] =
+    tx.run(cypher, params).list().asScala.map(r => recordToNode(r.get("n").asNode())).toList
+
+  /** The edges of a `MATCH (a:LLM4S)-[r]->(b:LLM4S) ...` pattern, with its RETURN appended here. */
+  private def readEdges(tx: TransactionContext, pattern: String, params: java.util.Map[String, AnyRef]): List[Edge] =
+    tx.run(s"$pattern RETURN a.llm4s_id AS src, b.llm4s_id AS tgt, type(r) AS relType, r", params)
+      .list()
+      .asScala
+      .map { rec =>
+        Edge(
+          source = rec.get("src").asString(),
+          target = rec.get("tgt").asString(),
+          relationship = rec.get("relType").asString(),
+          properties = fromNeo4jRelProps(rec.get("r").asRelationship())
+        )
+      }
+      .toList
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -637,6 +750,13 @@ object Neo4jGraphStore {
     val store = new Neo4jGraphStore(driver, database, ownsDriver = false)
     store.initializeSchema().map(_ => store)
   }
+
+  /** The most rows one `UNWIND` statement of [[Neo4jGraphStore.upsertAll]] sends. */
+  val BatchSize: Int = 1000
+
+  /** Ends an `upsertAll` transaction with `error`, rolling it back. */
+  final private class Abort(val error: org.llm4s.error.LLMError)
+      extends RuntimeException(error.message, null, false, false)
 
   /** The constraint and index the factories create. */
   private val SchemaNames = Seq("llm4s_id_unique", "llm4s_label_index")

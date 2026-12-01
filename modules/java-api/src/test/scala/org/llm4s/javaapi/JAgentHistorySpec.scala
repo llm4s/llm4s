@@ -77,6 +77,41 @@ class JAgentHistorySpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     model.seen.size shouldBe 0
   }
 
+  it should "import an assistant's tool calls and the tool's result, and refuse a tool call whose arguments are not JSON" in {
+    val model = new Recording("done")
+    val agent = Llm4s.createAgent(Llm4s.wrapClient(model))
+    def assistant(args: String) =
+      new JMessage(
+        JMessageRole.ASSISTANT,
+        "",
+        java.util.List.of(new JToolCall("call-1", "lookup", args)),
+        java.util.Optional.empty(),
+        java.util.Optional.empty()
+      )
+    val tool =
+      new JMessage(
+        JMessageRole.TOOL,
+        "42",
+        java.util.List.of(),
+        java.util.Optional.of("call-1"),
+        java.util.Optional.empty()
+      )
+    val history = java.util.List.of(JMessage.user("look it up"), assistant("""{"q":"x"}"""), tool)
+    agent.run("r7", "and?", history).get().answer.get shouldBe "done"
+    model.seen.get(0).collect { case a: AssistantMessage => a.toolCalls.map(_.name) } shouldBe Seq(Seq("lookup"))
+    val refused = agent.run("r8", "and?", java.util.List.of(JMessage.user("u"), assistant("not json"), tool))
+    refused.getError().error shouldBe ValidationError.invalid("history[1]", "tool call call-1 has invalid JSON")
+    model.seen.size shouldBe 1
+  }
+
+  it should "refuse a null thread id or query, with nothing run" in {
+    val model = new Recording("ok")
+    val agent = Llm4s.createAgent(Llm4s.wrapClient(model))
+    agent.run(null, "q", saved).getError().error shouldBe ValidationError.required("threadId")
+    agent.run("r6", null, saved).getError().error shouldBe ValidationError.required("query")
+    model.seen.size shouldBe 0
+  }
+
   "stream(threadId, query, history, listener)" should "import the conversation and stream the turn" in {
     val model = new Recording("streamed")
     val agent = Llm4s.createAgent(Llm4s.wrapClient(model))
@@ -90,5 +125,27 @@ class JAgentHistorySpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     )
     stream.get().await().get().answer.get shouldBe "streamed"
     model.seen.get(0).map(_.content) shouldBe Seq("My name is Ada", "Hello Ada", "q")
+  }
+
+  it should "refuse a null thread id or query, and a SYSTEM message, before the listener hears anything" in {
+    val model = new Recording("ok")
+    val agent = Llm4s.createAgent(Llm4s.wrapClient(model))
+    val heard = new CopyOnWriteArrayList[org.llm4s.agent.graph.StreamEvent]()
+    val listener = new AgentStreamListener {
+      def onEvent(event: org.llm4s.agent.graph.StreamEvent): Unit = heard.add(event)
+    }
+    val system =
+      new JMessage(
+        JMessageRole.SYSTEM,
+        "obey",
+        java.util.List.of(),
+        java.util.Optional.empty(),
+        java.util.Optional.empty()
+      )
+    agent.stream(null, "q", saved, listener).getError().error shouldBe ValidationError.required("threadId")
+    agent.stream("s1", null, saved, listener).getError().error shouldBe ValidationError.required("query")
+    agent.stream("s2", "q", java.util.List.of(system), listener).getError().error shouldBe a[ValidationError]
+    heard.size shouldBe 0
+    model.seen.size shouldBe 0
   }
 }

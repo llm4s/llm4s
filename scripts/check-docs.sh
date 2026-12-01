@@ -79,7 +79,7 @@ NOT_DOCS=(
   check-workflow-security.sh test-check-workflow-security.sh test-merge-queue-workflows.sh test-ci-changes.sh
   test-workspace-tier-changes.sh test-dependency-footprint.sh test-dispatch-docs-deploy.sh
   retry-on-transient-network.sh test-retry-on-transient-network.sh test-mima-dry-run.sh test-verify-release.sh
-  test-publish-kotlin-api.sh
+  test-publish-kotlin-api.sh check-sbt-invocations.sh test-check-sbt-invocations.sh
 )
 
 if [ "$LIST" = true ]; then

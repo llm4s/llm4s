@@ -6,7 +6,7 @@ search_title: "Use LLM4S with Quarkus: the quarkus-llm4s extension"
 parent: Java and Kotlin
 nav_order: 409
 grand_parent: User Guide
-cites_open_issues: [1463, 2280]
+cites_open_issues: [1463, 2280, 2725]
 cites_closed_issues: [1496]
 ---
 
@@ -31,7 +31,7 @@ builds and tests against the extension on every pull request.
 
 **Status.** The extension is new ([#2280](https://github.com/llm4s/llm4s/issues/2280)) and **not published**: it is outside the 1.0 scope
 (publishing it with each release comes after 1.0), so build it from this repository as below. It is built and tested against **Quarkus 3.40.1**, in JVM mode only. Dev Services,
-metrics, a Dev UI card and native images are not there yet ([What is not supported](#what-is-not-supported)).
+a Dev UI card and native images are not there yet ([What is not supported](#what-is-not-supported)).
 
 ## Run the sample
 
@@ -39,7 +39,7 @@ You need **JDK 21 or newer**, **sbt** and **Maven 3.9 or newer**. Install the ll
 local Maven repository, from the root of the repository:
 
 ```bash
-sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"' publishM2
+sbt 'set ThisBuild / version := "0.1.0-SNAPSHOT"; publishM2'
 (cd modules/quarkus && mvn install)
 ```
 
@@ -211,6 +211,24 @@ default client, at `/q/health/ready`:
 
 The check's data names the section, the provider and the model; a key-like string in an error is redacted.
 
+## Metrics
+
+With a Micrometer registry extension such as `quarkus-micrometer-registry-prometheus` and
+`org.llm4s:llm4s-observability-micrometer_3` on the classpath, the extension records every call of its `JLlmClient`
+beans in Quarkus's `MeterRegistry`: requests, their duration, tokens, cost and errors, under the names
+[Micrometer metrics](observability/micrometer#what-is-recorded) lists. With the Prometheus registry they are on
+`/q/metrics` as `llm4s_requests_total`, `llm4s_request_duration_seconds` and so on. Neither comes with the extension:
+adding `llm4s-observability-micrometer` is what turns the metrics on, as with the Spring Boot starter, and
+`quarkus.micrometer.enabled=false` turns them off with the rest of Micrometer.
+
+`quarkus-micrometer` alone is not enough: it has no registry of its own, so the meters are recorded nowhere until a
+registry extension, or a `MeterRegistry` bean of your own, is added.
+
+- A `MetricsCollector` bean of your own, with no qualifier, replaces the extension's, and each client reports to every
+  such bean the application has. Make it `@Singleton`: each client looks the collectors up when it is built, so a
+  `@Dependent` one would be made once per client.
+- The embedding client is not measured: `JEmbeddingClient` takes no `MetricsCollector`.
+
 ## Testing
 
 `@QuarkusTest` starts the application with the extension's real client, pointed at a stub. The sample's `OllamaStub`
@@ -238,10 +256,9 @@ The sample took that form before the extension; its last version is at commit
 - **Native image.** A native build (`-Dnative`) fails at once with a message: llm4s ships no GraalVM reachability
   metadata yet. That work is the spike in [#1463](https://github.com/llm4s/llm4s/issues/1463). Run the application on
   the JVM.
-- **Not yet in the extension** ([#2280](https://github.com/llm4s/llm4s/issues/2280)): Dev Services (an Ollama container
-  in dev and test mode), Micrometer metrics (meanwhile, record them with `llm4s-observability-micrometer` over Quarkus's
-  registry: [Micrometer metrics](observability/micrometer)), a Dev UI card, tracing settings, and publication to Maven
-  Central with an entry in `llm4s-bom`.
+- **Not yet in the extension** ([#2280](https://github.com/llm4s/llm4s/issues/2280),
+  [#2725](https://github.com/llm4s/llm4s/issues/2725)): Dev Services (an Ollama container in dev and test mode), a Dev
+  UI card, tracing settings, and publication to Maven Central with an entry in `llm4s-bom`.
 - **The agent API from Java.** This page uses `JLlmClient` and `ConversationBuilder` only; the Java agent API is
   still changing.
 
