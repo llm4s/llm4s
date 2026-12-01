@@ -224,6 +224,9 @@ final class CassetteHttpClient private (
       }
     }
 
+  private def replaysAs(interaction: Interaction, sent: Sent): Boolean =
+    interaction.request.method == sent.method && interaction.request.url == sent.url && matches(interaction, sent)
+
   private def matches(interaction: Interaction, sent: Sent): Boolean =
     interaction.request.body == sent.body && headerDifference(interaction.request, sent).isEmpty
 
@@ -280,12 +283,13 @@ final class CassetteHttpClient private (
 
   /**
    * Appends `interaction` to the shared tape and writes it; this instance counts it as played. With `replacing`, it
-   * takes the place of that recording instead, while the tape still holds the same request there.
+   * takes the place of that recording instead, while the tape still holds there a request this one replays as (the
+   * same method, URL and body, and matched headers; header-name case and unmatched headers aside).
    */
   private def append(interaction: Interaction, replacing: Option[Int]): Result[Unit] =
     tape.synchronized {
       val current    = tape.interactions
-      val stale      = replacing.filter(i => current.lift(i).exists(_.request == interaction.request))
+      val stale      = replacing.filter(i => current.lift(i).exists(replaysAs(_, interaction.request)))
       val (next, at) = stale.fold((current :+ interaction, current.size))(i => (current.updated(i, interaction), i))
       write(next).map { _ =>
         tape.interactions = next
@@ -453,7 +457,7 @@ object CassetteHttpClient {
       key,
       (_, tape) => {
         tape.holders -= 1
-        if (tape.holders <= 0) null else tape // scalafix:ok: null removes the entry from the map
+        if (tape.holders <= 0) null else tape // null removes the entry from the map
       }
     ): Unit
 
@@ -494,7 +498,8 @@ object CassetteHttpClient {
         )
       )
     else
-      writeAtomically(path, bytes, FilesMove).toResult.left
+      // the physical file, a symbolic link to it resolved, so the move replaces the file and keeps the link
+      writeAtomically(registryKey(path), bytes, FilesMove).toResult.left
         .map(e => ConfigurationError(s"cannot write the cassette $path: ${e.message}"))
   }
 

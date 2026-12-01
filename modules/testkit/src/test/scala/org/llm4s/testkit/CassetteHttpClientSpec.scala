@@ -1103,6 +1103,40 @@ class CassetteHttpClientSpec extends AnyFlatSpec with Matchers with EitherValues
     CassetteHttpClient.registered(real.resolve("c.json")) shouldBe false
   }
 
+  "CassetteHttpClient in RecordNew mode" should "replace a masked recording a request replays as, header-name case and unmatched headers aside" in {
+    val path = tempCassette()
+    recorder(path, answering("""{"access_token":"first-tok-0001"}"""))
+      .post(Url, Map("Content-Type" -> "application/json"), "{}")
+      .value
+
+    val live     = answering("""{"r":"fresh"}""")
+    val cassette = CassetteHttpClient(path, CassetteMode.RecordNew, live).value
+    cassette.post(Url, Map("content-type" -> "application/json", "X-Trace" -> "t-1"), "{}").value.body shouldBe
+      """{"r":"fresh"}"""
+    live.requests should have size 1
+
+    interactions(path) should have size 1
+    interactions(path).head("response")("body")("text").str shouldBe """{"r":"fresh"}"""
+  }
+
+  "A cassette path that is a symbolic link to a file" should "be written through, keeping the link" in {
+    val base   = Files.createTempDirectory("cassette-spec")
+    val target = base.resolve("real.json")
+    recorder(target, answering("{}")).close()
+    val link = base.resolve("link.json")
+    assume(Try(Files.createSymbolicLink(link, target)).isSuccess, "symbolic links need a privilege on Windows")
+
+    val viaLink   = recorder(link, answering("""{"from":"link"}"""))
+    val viaTarget = CassetteHttpClient(target, CassetteMode.RecordNew, answering("""{"from":"target"}""")).value
+    viaLink.post(Url, body = """{"via":"link"}""").value
+    viaTarget.post(Url, body = """{"via":"target"}""").value
+
+    Files.isSymbolicLink(link) shouldBe true
+    interactions(target) should have size 2
+    interactions(link) should have size 2
+    base.toFile.list().filter(_.endsWith(".tmp")) shouldBe empty
+  }
+
   "CassetteMismatchError" should "carry its fields into its context" in {
     val error = CassetteMismatchError("c.json", "GET u", "why")
     error.context shouldBe Map("cassette" -> "c.json", "request" -> "GET u")
