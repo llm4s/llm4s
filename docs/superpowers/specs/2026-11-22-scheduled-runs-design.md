@@ -218,7 +218,8 @@ names. *Deleting a fresh thread when its run completes*, LangGraph's default: op
 
 - **Dialect**: five fields, `minute hour day-of-month month day-of-week`. Each is `*`, a number, a range `a-b`, a
   list `a,b`, or a step `*/n` or `a-b/n`. Months and days may be three-letter English names, any case; day-of-week
-  is 0 to 7, 0 and 7 both Sunday. When both day fields are restricted, a day matches if either does, as Vixie cron.
+  is 0 to 7, 0 and 7 both Sunday. As in Vixie cron, when either day field starts with `*` (`*/2` included) a day
+  must match both; otherwise it matches if either does. So `0 0 */2 * MON` fires only on odd-dated Mondays.
   No seconds or year field, no `?`, `L`, `W`, `#`, and no `@daily` macros: anything else is a `ValidationError`
   naming the field. An expression that can never fire (`0 0 31 2 *`) is refused when parsed.
 - **Zone**: `Schedule.zone: java.time.ZoneId`, default `ZoneOffset.UTC`. It is stored by id. An instance whose JVM
