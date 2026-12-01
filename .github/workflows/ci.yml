@@ -726,12 +726,9 @@ jobs:
       - name: Set up the JDK, the dependency cache and sbt
         uses: ./.github/actions/setup-build
 
-      # sbt 2's disk cache as the nightly run saved it for this job kind (.github/actions/compiled-output, #3191).
-      - name: Restore the compiled output
-        uses: ./.github/actions/compiled-output
-        with:
-          kind: coverage-${{ matrix.leg }}
-          mode: restore
+      # No compiled-output cache here (#3191's disk cache): a cache hit materialises a module's instrumented classes
+      # without running scoverage's compile, which is what writes the module's scoverage-data directory, so the
+      # first class a test loads fails with FileNotFoundException.
 
       # `coverage` first: it adds scoverage's runtime to every project's dependencies.
       - name: Resolve the dependencies
@@ -758,13 +755,6 @@ jobs:
           # the tests, it ran slower than the tests saved.
           echo "sbt coverage \"all ${compiles[*]}\" \"all ${tests[*]}\" \"all ${reports[*]}\""
           sbt coverage "all ${compiles[*]}" "all ${tests[*]}" "all ${reports[*]}"
-
-      # Saved by the nightly run (and a manual run), never by a pull request or a push.
-      - name: Save the compiled output
-        uses: ./.github/actions/compiled-output
-        with:
-          kind: coverage-${{ matrix.leg }}
-          mode: save
 
       # One upload per measured module, each carrying that module's flag - Codecov attributes a file to a flag whose
       # `paths` contain it, so a module uploaded under someone else's flag is worse than not uploaded. Flags are
