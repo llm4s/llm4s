@@ -203,10 +203,11 @@ child of the parent's `execute_tool task` span, so its content is in the same tr
 The content of the agent's own model call carries no token usage, and in Langfuse it is a span rather than a
 generation: the run's `chat` span reports each call's usage, so it is counted once. That holds for each backend the
 agent's tracer reaches, which is the tracer itself and, through `TracingComposer` or scrubbing, its parts. A
-`TracingLLMClient` that traces elsewhere keeps the usage wherever the agent's tracer does not reach, and there the call
-is traced on its own, under no span, as it would be without `withTracing`: with the agent traced to OpenTelemetry and
-the client to `TracingComposer.combine(otelTracing, langfuseTracing)`, OpenTelemetry counts each call once and
-Langfuse still sees its tokens. A traced call a tool makes itself, inside `TraceScope.under(context.traceContext...)`,
+`TracingLLMClient` that traces elsewhere keeps the usage wherever the agent's tracer does not reach: with the agent
+traced to OpenTelemetry and the client to `TracingComposer.combine(otelTracing, langfuseTracing)`, OpenTelemetry
+counts each call once and Langfuse still sees its tokens. There the call still names the agent's `chat` span as its
+parent, a span that backend never receives, so it may show as orphaned; the placement is kept because it is what
+withholds the call's content from a backend that does not capture content. A traced call a tool makes itself, inside `TraceScope.under(context.traceContext...)`,
 keeps its usage: nothing else reports it. An agent built without `withTracing` sets no scope, and a traced client's
 events are traced on their own, as before.
 

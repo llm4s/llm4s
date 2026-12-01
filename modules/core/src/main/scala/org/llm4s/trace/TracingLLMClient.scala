@@ -73,8 +73,8 @@ final class TracingLLMClient private (
     FiniteDuration(math.max(0L, System.nanoTime() - startedAt), NANOSECONDS)
 
   /**
-   * Traces `event` placed and without its usage on each part of our tracer that `accountedBy` reaches, and unplaced
-   * with its usage on every other part, which never receives the agent's spans (#3438).
+   * Traces `event` without its usage on each part of our tracer that `accountedBy` reaches, and with it on every
+   * other part (#3438).
    */
   private def trace(event: TraceEvent, accountedBy: Tracing): Result[Unit] =
     UsageAccounting.trace(tracing, event, accountedBy)
@@ -151,8 +151,8 @@ final class TracingLLMClient private (
           span.spanId,
           committed =>
             Try(
-              // committed: under the step's chat span, whose tracer reports the usage - billed, unplaced, by every
-              // part of ours it does not reach (#3438); else under the run, billed here
+              // committed: under the step's chat span, whose tracer reports the usage - billed by every part of ours
+              // it does not reach (#3438); else under the run, billed here
               if (committed) accountedBy.fold(tracing.traceEvent(full.withUsage(None)))(by => trace(full, by))
               else
                 tracing.traceEvent(
