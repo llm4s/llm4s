@@ -22,8 +22,9 @@ per-case scores, aggregates, confidence intervals, and what the run used. A run 
 - **Nothing is rewritten.** The RAGAS metrics keep their API and become scorers through an adapter.
   `org.llm4s.eval.dataset` (#775, now in `llm4s-rag`) moves into `llm4s-eval` under the same package, keeps its Beta
   tier, and is the dataset type.
-- **Reproducible and offline.** The record pins what the run used. Target outputs are cached, so a scorer change
-  re-scores without calling the model; a full run, judge included, replays through the #459 cassette.
+- **Reproducible and offline.** The record pins what the run used. Prompt-target outputs are cached (other targets on
+  opt-in), so a scorer change re-scores without calling the model; a full run, judge included, replays through the #459
+  cassette.
 - **Seven small PRs**, (a) to (g).
 
 The type sketches below and the two usage examples were compiled, with no warning under the build's `-Werror`, as a
@@ -123,7 +124,8 @@ object DatasetVersion:
 record writer also uses: object keys sorted, a `Set` (such as `tags`) written as a sorted array, a `Map` (such as
 `metadata`) as an object with sorted keys, no whitespace, strings as UTF-8 with JSON's minimal escaping, and numbers
 with integral values written without a fraction and others in the shortest decimal form that reads back to the same
-`Double`. upickle's default output orders neither sets nor maps, so the hash never reads it directly.
+`Double` (deterministic, and lossless, so nothing is rounded). upickle's default output orders neither sets nor maps, so
+the hash never reads it directly.
 
 `Reader` and `Writer` are upickle's, as `AgentResult.decodeOutput[O: ReadWriter]` already exposes. `readJsonl` decodes
 `input` and `referenceOutput` to typed values, so a file of strings is a `Dataset[String, String]`.
@@ -159,8 +161,11 @@ metrics (they take an `LLMClient`) and `JudgeScorer`. `EmbeddingClient` is a fin
 level down: `Eval.meter(provider, meter)` wraps the `EmbeddingProvider` an `EmbeddingClient` is built from, which covers
 `AnswerRelevancy` and `EmbeddingSimilarity`. With a run meter set, `maxCalls` and `maxCost` read it, so they count RAGAS
 judge and embedding calls, RAG pipeline calls, and the calls of an agent run that ended in a `Left`. Without one, the
-limits read the sum of the case meters and miss those calls. A metered client is recognised, so a call that
-`Target.prompt` or `JudgeScorer` also records for its case is counted once in the run meter.
+limits read the sum of the case meters and miss those calls. No call is counted twice, because the two kinds never add
+up: with a run meter set, the limits and `RunCost` read only it, and the case meters, where `Target.prompt` and
+`JudgeScorer` also record a call made through a metered client, are attribution only. `Eval.meter` records a failed call
+(a `Left`, with no `Completion`) through a package-private path as one unpriced call, since `record(completion)` needs a
+`Completion`.
 
 **Case meters** are best effort. `Target.prompt` and `JudgeScorer` record each `Completion`; `AgentTarget` records
 `AgentResult.runUsage`, so a failed agent run has nothing in its case meter (its calls are in the run meter). A call
@@ -207,10 +212,11 @@ a case changes nothing for the others.
 
 **Targets whose prompt llm4s cannot see** (`fn`, `AgentTarget`, `RagTarget`) are **not cached by default**: their key
 can only be name, version and the input's JSON, and a changed system prompt, tool or model without a new `version` would
-replay old outputs. `Agent` exposes its id, delegation plan and tool loop but not its model or system prompt, so there
-is nothing reliable to fold into an agent fingerprint. A caller who keeps `version` honest opts in with
-`EvalOptions.cacheOpaqueTargets`. Every output read from the cache is flagged in `CaseResult.cached`, and the header
-counts the hits, so a baseline refreshed from cached outputs shows in review.
+replay old outputs. `Agent` exposes its id, delegation plan and tool loop, but not the root agent's model or system
+prompt, so its own prompt cannot be fingerprinted. (Its `DelegationPlan` lists each subagent's tools and client class,
+which an opt-in key could fold in later; it would still miss the root's changes.) A caller who keeps `version` honest
+opts in with `EvalOptions.cacheOpaqueTargets`. Every output read from the cache is flagged in `CaseResult.cached`, and
+the header counts the hits, so a baseline refreshed from cached outputs shows in review.
 
 `org.llm4s.eval.agent.AgentTarget` runs `Agent.run` on a fresh `ThreadId` per case, so `AgentResult.messages` is this
 case's run. A fresh thread does not isolate memory: a long-term store or semantic memory middleware recalls across
@@ -222,8 +228,8 @@ final case class AgentOutcome private (
   answer: Option[String],      // AgentResult.answer
   status: OutcomeStatus,
   toolCalls: Vector[ToolCall], // from the run's AssistantMessages, in order
-  steps: Int,                  // AssistantMessages the run added: the top-level agent's model turns
-  usage: UsageSummary          // AgentResult.runUsage; its requestCount is every model call, subagents included
+  steps: Int,                  // committed model turns in this thread (AssistantMessages the run added)
+  usage: UsageSummary          // AgentResult.runUsage: the committed calls, subagents included
 )
 enum OutcomeStatus:            // AgentStatus without its payloads; Blocked keeps the guardrail's name
   case Completed, Truncated, StepLimitReached, TokenLimitReached, Suspended
@@ -236,8 +242,10 @@ object AgentTarget:   // not compiled in the sketch: needs llm4s-agent
 ```
 
 `OutcomeStatus` mirrors `AgentStatus` rather than storing it: `AgentStatus` has no codec, `Suspended` carries a
-`Suspension`, and a `Blocked` reason is never stored (#2853). `steps` counts model turns, not graph steps (the graph
-runtime's steps are not on `AgentResult`); `maxSteps` reads it, and `maxTokens` and a call count read `usage`.
+`Suspension`, and a `Blocked` reason is never stored (#2853). `steps` counts committed model turns in this thread, of
+any agent a handoff moved it to, not graph steps (which are not on `AgentResult`). It is 0 for `Blocked`, since an
+output block removes the turn's messages. `usage` is `runUsage`, which leaves out the calls of an attempt that committed
+nothing (`AgentResult.scala:155`); the run meter has those. `maxSteps` reads `steps`, `maxTokens` reads `usage`.
 
 `RagTarget`, in `llm4s-rag`, returns `RagOutput(answer: String, contexts: Seq[String])`, with a `ReadWriter` too.
 
@@ -368,7 +376,7 @@ final case class CaseResult private (exampleId: ExampleId, promptHash: Option[St
 final case class MetricSummary private (name: String, n: Int, errors: Int, missing: Int, mean: Double,
     meanInterval: Option[Interval], passRate: Option[Double], passRateInterval: Option[Interval])
 final case class RunCost private (startedAt: Instant, finishedAt: Instant, usage: UsageSummary, calls: Long,
-    unpricedCalls: Long, cases: Vector[CaseCost])                       // per case: usage, unpriced calls, latency
+    embeddingCalls: Long, unpricedCalls: Long, cases: Vector[CaseCost]) // per case: usage, unpriced calls, latency
 
 object EvalRun:
   def read(path: Path): Result[EvalRun]
@@ -376,18 +384,20 @@ object EvalRun:
   def baselineOutput(run: EvalRun): ExampleId => Option[String]
 ```
 
+`RunCost`'s totals come from the run meter when one is set, otherwise from the sum of the case meters.
 `MetricSummary.n` counts the cases scored; `errors` the cases whose scorer returned a `Left`; `missing` the cases
 with no output to score, because the target failed or a limit stopped the run first.
 
 `EvalRun.write` stores one JSON file: `"llm4sEvalRun": 1`, the only version field, then header, metrics, cases and cost.
-Cases are sorted by id; map keys, model lists and sets are written sorted; numbers to 6 decimals. The volatile parts
-(times, usage, latency) are all in `cost`, at the end. In a diff, metrics and cases change only when a result did; the
-header also changes when the llm4s version or the caller's `labels` do, which is meant to show. With `repeats > 1`, a
-case's scores are listed per repeat, a metric's mean is over all repeats, and a case **passes** a pass/fail metric only
-if every repeat passed, so the pass rate is over cases. A repeat whose scorer erred counts under `errors` and makes the
-case neither pass nor fail: it is left out of the pass rate, not counted as a pass. A golden-file spec pins the format
-in slice (b). Format 1 may still change until `llm4s-eval` is first released; from then it is frozen, a change bumps the
-version, and a reader reads every older version and refuses a newer one.
+Cases are sorted by id; map keys, model lists and sets are written sorted; numbers in the canonical form above, at full
+precision (reports may round for display; the file never does). The volatile parts (times, usage, latency) are all in
+`cost`, at the end. In a diff, metrics and cases change only when a result did; the header also changes when the llm4s
+version or the caller's `labels` do, which is meant to show. With `repeats > 1`, a case's scores are listed per repeat,
+a metric's mean is over all repeats, and a case **passes** a pass/fail metric only if every repeat passed, so the pass
+rate is over cases. A repeat whose scorer erred counts under `errors` and makes the case neither pass nor fail: it is
+left out of the pass rate, not counted as a pass. A golden-file spec pins the format in slice (b). Format 1 may still
+change until `llm4s-eval` is first released; from then it is frozen, a change bumps the version, and a reader reads
+every older version and refuses a newer one.
 
 **Intervals where they are cheap.** A pass rate gets a 95% Wilson interval (closed form, sound at small `n` and at
 0% or 100%); a mean gets a 95% percentile bootstrap, 1,000 resamples drawn from the run's seed. Both cost
