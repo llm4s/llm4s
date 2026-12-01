@@ -222,10 +222,15 @@ assert fake.lastPrompt().orElseThrow().equals("Classify the sentiment of: Love i
 
 An enum answer is the object `{"value": "<CONSTANT>"}`, since structured output needs an object at the root.
 
+## In Spring Boot
+
+With `llm4s-spring-boot-starter`, annotate the interface with `@AiService` (`org.llm4s.spring`) and inject it: the
+starter finds it in your application's packages and registers it as a bean built with its `JLlmClient`, the `tools`
+beans the annotation names and an optional `memoryStore` bean. See [AI services](spring-boot#ai-services) in the Spring
+Boot guide.
+
 ## Not here yet
 
-- Spring Boot: the starter does not discover AI-service interfaces or register them as beans. Declare a `@Bean` that
-  calls `Llm4s.aiService(...).client(client).build()` with the starter's `JLlmClient`.
 - GraalVM native image needs proxy metadata for each AI-service interface (`proxy-config.json`).
 - A Scala equivalent is the subject of the [typed facade RFC](https://github.com/llm4s/llm4s/issues/1474).
 
