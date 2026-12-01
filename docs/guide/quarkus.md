@@ -213,13 +213,16 @@ The check's data names the section, the provider and the model; a key-like strin
 
 ## Metrics
 
-With a Micrometer extension (`quarkus-micrometer`, or a registry such as `quarkus-micrometer-registry-prometheus`) and
+With a Micrometer registry extension such as `quarkus-micrometer-registry-prometheus` and
 `org.llm4s:llm4s-observability-micrometer_3` on the classpath, the extension records every call of its `JLlmClient`
 beans in Quarkus's `MeterRegistry`: requests, their duration, tokens, cost and errors, under the names
 [Micrometer metrics](observability/micrometer#what-is-recorded) lists. With the Prometheus registry they are on
 `/q/metrics` as `llm4s_requests_total`, `llm4s_request_duration_seconds` and so on. Neither comes with the extension:
 adding `llm4s-observability-micrometer` is what turns the metrics on, as with the Spring Boot starter, and
 `quarkus.micrometer.enabled=false` turns them off with the rest of Micrometer.
+
+`quarkus-micrometer` alone is not enough: it has no registry of its own, so the meters are recorded nowhere until a
+registry extension, or a `MeterRegistry` bean of your own, is added.
 
 - A `MetricsCollector` bean of your own, with no qualifier, replaces the extension's, and each client reports to every
   such bean the application has. Make it `@Singleton`: each client looks the collectors up when it is built, so a

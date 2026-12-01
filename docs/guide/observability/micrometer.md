@@ -205,7 +205,8 @@ bean in the context. `llm4s.enabled=false` switches it off with the rest of the 
 
 ## Quarkus
 
-With the `quarkus-llm4s` extension, add this module next to a Micrometer extension (`quarkus-micrometer`, or a
-registry such as `quarkus-micrometer-registry-prometheus`): the extension registers a `MicrometerMetrics` over
+With the `quarkus-llm4s` extension, add this module next to a Micrometer registry extension such as
+`quarkus-micrometer-registry-prometheus` (or `quarkus-micrometer` with a `MeterRegistry` of your own: alone it has no
+registry, and the meters are recorded nowhere): the extension registers a `MicrometerMetrics` over
 Quarkus's `MeterRegistry` and its client beans report to it, so the meters above are on `/q/metrics` with the
 Prometheus registry. A `MetricsCollector` bean of your own, with no qualifier, replaces it. See [Quarkus](../quarkus#metrics).
