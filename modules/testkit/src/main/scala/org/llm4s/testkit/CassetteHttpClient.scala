@@ -10,7 +10,7 @@ import org.llm4s.util.{ Redaction, StructuredRedaction }
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
-import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.charset.StandardCharsets.{ ISO_8859_1, UTF_8 }
 import java.nio.file.{ AtomicMoveNotSupportedException, CopyOption, Files, Path, StandardCopyOption }
 import java.util.Base64
 import scala.util.{ Try, Using }
@@ -43,16 +43,22 @@ enum CassetteMode {
  *
  * '''What is masked before anything is written''' (to `[REDACTED]`):
  *
- *  - every value llm4s holds as a `Secret`, wherever it appears in the URL, the headers or a body;
- *  - the value of a request or response header whose name is a credential (`Authorization`, `x-api-key`,
- *    `x-goog-api-key`, `Cookie`, `Set-Cookie`, ...), and the userinfo (`user:password@`) of the URL;
+ *  - every value llm4s holds as a `Secret`, wherever it appears in the URL, the headers or a body (a body that is not
+ *    UTF-8 included, read byte for byte);
+ *  - the value of every request header except a few that carry no credential (`Accept`, `Accept-Encoding`,
+ *    `Content-Type`, `User-Agent`, `anthropic-version`, `anthropic-beta`, `openai-beta`, `x-goog-api-client`): a custom
+ *    header may carry a gateway's token under any name;
+ *  - the value of a response header whose name is a credential (`Set-Cookie`, ...), and the userinfo
+ *    (`user:password@`) of the URL;
  *  - the value of a query parameter whose name is a credential (`api_key`, `access_token`, ...) or is `key`;
  *  - in a JSON request or response body, the value under every credential-named key at any depth (`access_token`,
- *    `id_token`, `api_key`, `client_secret`, ...), and that value wherever else the body repeats it. This catches a
- *    token a token exchange returns before llm4s holds it as a `Secret`. The rest of a JSON body, prompts and the
- *    model's answers included, is written as it was;
+ *    `id_token`, `api_key`, `client_secret`, `password`, ...), tool-call arguments and tool schemas included, and that
+ *    value wherever else the same body repeats it, the model's text included. This catches a token a token exchange
+ *    returns before llm4s holds it as a `Secret`. The rest of a JSON body, prompts and answers included, is written as
+ *    it was;
  *  - in a request body that is text but not JSON (a form-encoded token request), what llm4s's log redaction masks:
- *    credential-named fields and values that look like vendor keys.
+ *    credential-named fields and values that look like vendor keys. A response that is not JSON (an SSE stream, plain
+ *    text) only has registered secrets removed.
  *
  * A secret in free text that matches none of these (a key pasted into a prompt) is written. Read a new cassette before
  * committing it.
@@ -299,7 +305,7 @@ object CassetteHttpClient {
     if (bytes.isEmpty) Body.Empty
     else
       utf8(bytes) match {
-        case None => Body.Binary(Base64.getEncoder.encodeToString(bytes))
+        case None => Body.Binary(Base64.getEncoder.encodeToString(scrubbedBinary(bytes)))
         case Some(text) =>
           keyMasked(Redaction.scrubKnown(text)).flatMap(masked => Try(ujson.read(masked)).toOption) match {
             case Some(json) => Body.Json(canonical(json))
@@ -308,10 +314,17 @@ object CassetteHttpClient {
       }
 
   private def redactResponseBody(bytes: Array[Byte]): Array[Byte] =
-    utf8(bytes).fold(bytes) { text =>
+    utf8(bytes).fold(scrubbedBinary(bytes)) { text =>
       val scrubbed = Redaction.scrubKnown(text)
       keyMasked(scrubbed).getOrElse(scrubbed).getBytes(UTF_8)
     }
+
+  /**
+   * `bytes` that are not UTF-8, with every registered secret removed: read as ISO-8859-1, one character per byte, so a
+   * secret written in ASCII inside them is found, and every other byte is written back as it was.
+   */
+  private def scrubbedBinary(bytes: Array[Byte]): Array[Byte] =
+    Redaction.scrubKnown(new String(bytes, ISO_8859_1)).getBytes(ISO_8859_1)
 
   /**
    * `text`, when it is a JSON object or array, with the value under every credential-named key masked (and every echo
@@ -362,9 +375,27 @@ object CassetteHttpClient {
   private def isCredentialParam(name: String): Boolean =
     Redaction.isCredentialName(name) || name.equalsIgnoreCase("key")
 
+  /**
+   * The request headers whose values a cassette writes: they say how the body is encoded and which API version is
+   * asked for, and carry no credential. Every other request header's value is written as `[REDACTED]`, since a custom
+   * header can carry a gateway's token under any name (`cf-aig-authorization`, `Helicone-Auth`). Request headers are
+   * not matched on replay, so masking them costs nothing.
+   */
+  private val WrittenRequestHeaders: Set[String] = Set(
+    "accept",
+    "accept-encoding",
+    "anthropic-beta",
+    "anthropic-version",
+    "content-type",
+    "openai-beta",
+    "user-agent",
+    "x-goog-api-client"
+  )
+
   private def redactHeaders(headers: Map[String, String]): Seq[(String, String)] =
     headers.toSeq.sortBy(_._1).map { (name, value) =>
-      name -> (if (Redaction.isCredentialName(name)) Redacted else Redaction.scrubKnown(value))
+      name -> (if (WrittenRequestHeaders(name.toLowerCase(java.util.Locale.ROOT))) Redaction.scrubKnown(value)
+               else Redacted)
     }
 
   private def redactResponseHeaders(headers: Map[String, Seq[String]]): Seq[(String, Seq[String])] =

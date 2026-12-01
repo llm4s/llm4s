@@ -295,6 +295,56 @@ class CassetteHttpClientSpec extends AnyFlatSpec with Matchers with EitherValues
     headers.obj.keys.toSeq shouldBe headers.obj.keys.toSeq.sorted
   }
 
+  it should "write only a few harmless request headers' values, and mask every other one, custom ones included" in {
+    val path = tempCassette()
+    recorder(path, answering("""{"r":3}"""))
+      .post(
+        Url,
+        Map(
+          "cf-aig-authorization" -> "Bearer gw-token-0001",
+          "Helicone-Auth"        -> "Bearer sk-helicone-0002",
+          "X-Org"                -> "org-0003",
+          "Content-Type"         -> "application/json",
+          "Accept"               -> "text/event-stream",
+          "User-Agent"           -> "llm4s/1.0",
+          "anthropic-version"    -> "2023-06-01"
+        ),
+        "{}"
+      )
+      .value
+
+    val text = Files.readString(path, UTF_8)
+    Seq("gw-token-0001", "sk-helicone-0002", "org-0003").foreach(v => (text should not).include(v))
+    val headers = interactions(path).head("request")("headers")
+    headers("cf-aig-authorization").str shouldBe "[REDACTED]"
+    headers("Helicone-Auth").str shouldBe "[REDACTED]"
+    headers("X-Org").str shouldBe "[REDACTED]"
+    headers("Content-Type").str shouldBe "application/json"
+    headers("Accept").str shouldBe "text/event-stream"
+    headers("User-Agent").str shouldBe "llm4s/1.0"
+    headers("anthropic-version").str shouldBe "2023-06-01"
+
+    replayer(path).post(Url, Map("cf-aig-authorization" -> "Bearer other"), "{}").value.body shouldBe """{"r":3}"""
+  }
+
+  it should "remove a registered secret from a body that is not UTF-8 too" in {
+    val secret = Secret("binary-secret-value-0001")
+    val path   = tempCassette()
+    val body   = Array[Byte](0xff.toByte, 0) ++ secret.reveal.getBytes(UTF_8) ++ Array[Byte](0xfe.toByte)
+    recorder(path, new StubLive(_ => bytesReply(body, 200, Map("content-type" -> Seq("application/octet-stream")))))
+      .sendRaw(HttpRequest(HttpMethod.Post, Url).withBytesBody(Array(0xff.toByte) ++ secret.reveal.getBytes(UTF_8)))
+      .value
+
+    val stored  = interactions(path).head
+    val decoder = java.util.Base64.getDecoder
+    val written = Seq(stored("request")("body")("base64").str, stored("response")("body")("base64").str)
+      .map(b => new String(decoder.decode(b), java.nio.charset.StandardCharsets.ISO_8859_1))
+    written.foreach { w =>
+      (w should not).include(secret.reveal)
+      w should include("[REDACTED]")
+    }
+  }
+
   it should "mask a credential-named query parameter and keep the others" in {
     val path = tempCassette()
     val c    = recorder(path, answering("{}"))
