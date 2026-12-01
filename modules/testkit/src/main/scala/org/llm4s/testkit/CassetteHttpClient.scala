@@ -58,7 +58,8 @@ enum CassetteMode {
  *    it was;
  *  - in a request body that is text but not JSON (a form-encoded token request), what llm4s's log redaction masks:
  *    credential-named fields and values that look like vendor keys. A response that is not JSON (an SSE stream, plain
- *    text) only has registered secrets removed.
+ *    text) only has registered secrets removed: a streamed reply's tool-call arguments are not masked by key;
+ *  - in a `Location` or `Content-Location` response header, the URL's credential query parameters and userinfo.
  *
  * A secret in free text that matches none of these (a key pasted into a prompt) is written. Read a new cassette before
  * committing it.
@@ -331,8 +332,21 @@ object CassetteHttpClient {
    * of such a value elsewhere in it), patched in place: every other string, number and space is kept as it was. `None`
    * for any other text. A JSON body's free text (a prompt, the model's answer) is left alone, so it is written and
    * matched exactly.
+   *
+   * A string inside it that holds JSON itself, as a tool call's `arguments` do in the chat-completions format, is
+   * masked the same way, to [[MaxNestedJson]] levels; a JSON string nested deeper is masked whole.
    */
-  private def keyMasked(text: String): Option[String] = StructuredRedaction.redactJsonText(text, Redacted)
+  private def keyMasked(text: String): Option[String] = keyMasked(text, 0)
+
+  private def keyMasked(text: String, depth: Int): Option[String] =
+    StructuredRedaction.redactJsonText(text, Redacted, leaf = nestedMasked(_, depth + 1))
+
+  /** How many levels of JSON held in a JSON string [[keyMasked]] unpacks before it masks the rest whole. */
+  private val MaxNestedJson = 8
+
+  private def nestedMasked(leaf: String, depth: Int): String =
+    if (depth < MaxNestedJson) keyMasked(leaf, depth).getOrElse(leaf)
+    else StructuredRedaction.redactJsonText(leaf, Redacted).fold(leaf)(_ => Redacted)
 
   /** `json` with every object's keys sorted, so two bodies that differ only in key order are equal and diff alike. */
   private def canonical(json: ujson.Value): ujson.Value = json match {
@@ -400,8 +414,15 @@ object CassetteHttpClient {
 
   private def redactResponseHeaders(headers: Map[String, Seq[String]]): Seq[(String, Seq[String])] =
     headers.toSeq.sortBy(_._1).map { (name, values) =>
-      name -> (if (Redaction.isCredentialName(name)) Seq(Redacted) else values.map(Redaction.scrubKnown))
+      name -> {
+        if (Redaction.isCredentialName(name)) Seq(Redacted)
+        else if (UrlResponseHeaders(name.toLowerCase(java.util.Locale.ROOT))) values.map(redactUrl)
+        else values.map(Redaction.scrubKnown)
+      }
     }
+
+  /** Response headers that hold a URL, which may carry a token in its query or a password in its userinfo. */
+  private val UrlResponseHeaders: Set[String] = Set("location", "content-location")
 
   private def counted(n: Int, noun: String): String = if (n == 1) s"1 $noun" else s"$n ${noun}s"
 

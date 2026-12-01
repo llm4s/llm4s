@@ -390,6 +390,56 @@ class CassetteHttpClientSpec extends AnyFlatSpec with Matchers with EitherValues
     replayed shouldBe """{"access_token": "[REDACTED]", "expires_in": 3600, "nested": [{"id_token": "[REDACTED]"}]}"""
   }
 
+  it should "mask credentials inside tool-call arguments sent and returned as a JSON-encoded string, and still match" in {
+    val path = tempCassette()
+    val sent =
+      """{"messages":[{"role":"assistant","tool_calls":[{"function":{"name":"login",""" +
+        """"arguments":"{\"password\":\"hunter2-secret\",\"api_key\":\"ak-args-0001\",\"user\":\"ann\"}"}}]}]}"""
+    val reply =
+      """{"choices":[{"message":{"tool_calls":[{"function":{"name":"login",""" +
+        """"arguments":"{\"password\":\"resp-pw-0002\",\"api_key\":\"resp-ak-0003\"}"}}]}}]}"""
+    recorder(path, answering(reply)).post(Url, body = sent).value
+
+    val text = Files.readString(path, UTF_8)
+    Seq("hunter2-secret", "ak-args-0001", "resp-pw-0002", "resp-ak-0003").foreach(v => (text should not).include(v))
+    val call      = interactions(path).head("request")("body")("json")("messages")(0)("tool_calls")(0)
+    val arguments = call("function")("arguments").str
+    ujson.read(arguments) shouldBe ujson.Obj("password" -> "[REDACTED]", "api_key" -> "[REDACTED]", "user" -> "ann")
+
+    val replayed = replayer(path).post(Url, body = sent).value.body
+    replayed should include("""\"password\":\"[REDACTED]\"""")
+  }
+
+  it should "mask a JSON string nested past the depth it unpacks as a whole" in {
+    val path      = tempCassette()
+    val innermost = """{"password":"deep-secret-0001"}"""
+    val nested    = (1 to 10).foldLeft(innermost)((inner, _) => ujson.write(ujson.Obj("next" -> inner)))
+    recorder(path, answering(nested)).post(Url, body = "{}").value
+
+    (Files.readString(path, UTF_8) should not).include("deep-secret-0001")
+    Files.readString(path, UTF_8) should include("[REDACTED]")
+  }
+
+  it should "mask a credential or userinfo in a Location header's URL" in {
+    val path = tempCassette()
+    val live = new StubLive(_ =>
+      textReply(
+        "",
+        302,
+        Map(
+          "location"         -> Seq("https://u:loc-pass-0001@cb.example.test/done?access_token=tok-loc-0002&state=s"),
+          "content-location" -> Seq("https://cb.example.test/r?key=loc-key-0003")
+        )
+      )
+    )
+    recorder(path, live).get(Url).value
+
+    val headers = interactions(path).head("response")("headers")
+    headers("location").arr.map(_.str) shouldBe
+      Seq("https://***@cb.example.test/done?access_token=[REDACTED]&state=s")
+    headers("content-location").arr.map(_.str) shouldBe Seq("https://cb.example.test/r?key=[REDACTED]")
+  }
+
   it should "leave the model's own words in a JSON response as they were" in {
     val path  = tempCassette()
     val reply = """{"choices":[{"message":{"content":"Your password: hunter2, and Bearer abc.def"}}]}"""
