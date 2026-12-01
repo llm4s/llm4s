@@ -294,4 +294,47 @@ class NativeQueryReadOnlySpec extends AnyFunSuite with Matchers {
     readOnly(QueryLanguage.SPARQL, "SELECT ?s WHERE { ?s ex:a\\-b ?o }") shouldBe false
     readOnly(QueryLanguage.SPARQL, "SELECT ?s WHERE { ?s ?p 'a\\'b' }") shouldBe true
   }
+
+  // ─── coordinator review: numbers, has*, Cypher 25 writes ─────────────────────────────────
+
+  test("a Gremlin number is a numeric literal only, so a member call on it is checked") {
+    Seq(
+      "g.V().has('x', 0.class.name.execute())",
+      "g.V().has('x', 0.sleep(99999999))",
+      "g.V().has('x', 0.class.forName('java.lang.Runtime'))",
+      "g.V().has('x', 1.5.toString())",
+      "g.V().has('x', 0x1F)"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Gremlin, q) shouldBe false))
+    Seq(
+      "g.V().has('x', 1.5)",
+      "g.V().has('x', 10L)",
+      "g.V().has('x', 1e3)",
+      "g.V().has('x', 2.5e-3d)",
+      "g.V().range(0, 10)",
+      "g.V().has('x', 1_000)"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Gremlin, q) shouldBe true))
+  }
+
+  test("only the six has steps are allowed, not any name starting with has") {
+    readOnly(QueryLanguage.Gremlin, "g.V().hashCode()") shouldBe false
+    readOnly(QueryLanguage.Gremlin, "g.V().hasProperty('x')") shouldBe false
+    readOnly(
+      QueryLanguage.Gremlin,
+      "g.V().has('a').hasLabel('L').hasId(1).hasNot('b').properties().hasKey('k').hasValue('v')"
+    ) shouldBe true
+  }
+
+  test("Cypher 25 INSERT and the ENABLE, DEALLOCATE and REALLOCATE admin writes are refused") {
+    Seq(
+      "INSERT (n:X)",
+      "MATCH (a) INSERT (a)-[:R]->(:B)",
+      "ENABLE SERVER 'x'",
+      "DEALLOCATE DATABASES FROM SERVER 'x'",
+      "REALLOCATE DATABASES"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Cypher, q) shouldBe false))
+    readOnly(
+      QueryLanguage.Cypher,
+      "MATCH (n) WHERE n.insert_date > 1 RETURN {insert: 1, enable: n.enable}"
+    ) shouldBe true
+  }
 }

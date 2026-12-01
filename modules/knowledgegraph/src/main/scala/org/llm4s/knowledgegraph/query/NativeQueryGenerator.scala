@@ -37,12 +37,12 @@ case class NativeQuery(
 
   /**
    * This query, or a `Left` naming its write clauses (#2982). Refused, conservatively:
-   *  - Cypher: `CREATE`, `MERGE`, `DELETE`, `DETACH`, `SET`, `REMOVE`, `DROP`, `CALL` (procedures and `CALL { }`
-   *    subqueries), `FOREACH`, `LOAD CSV`, `USE`, the admin commands, any `apoc.` call, and a backtick-quoted name
-   *    called or used as a namespace;
+   *  - Cypher: `CREATE`, `INSERT`, `MERGE`, `DELETE`, `DETACH`, `SET`, `REMOVE`, `DROP`, `CALL` (procedures and
+   *    `CALL { }` subqueries), `FOREACH`, `LOAD CSV`, `USE`, the admin commands, any `apoc.` call, and a
+   *    backtick-quoted name called or used as a namespace;
    *  - Gremlin: anything but read-only traversals. Each `;`-separated statement must start with `g.`, and every
-   *    name must be an allowed read-only step (`V`, `out`, `has*`, `values`, `valueMap`, `count`, `order`, `by`,
-   *    `repeat`, `select`, `toList`, `next`, ...), a predicate (`P.gt`, `within`, `TextP.containing`, ...) or a
+   *    name must be an allowed read-only step (`V`, `out`, `has`, `hasLabel`, `values`, `valueMap`, `count`, `order`,
+   *    `by`, `repeat`, `select`, `toList`, `next`, ...), a numeric literal, a predicate (`P.gt`, `within`, `TextP.containing`, ...) or a
    *    constant of `T`, `Order`, `Scope` or `Column`. So a write step, an element method (`next().remove()`), a
    *    closure, a quoted method call, a GString and any other name are refused;
    *  - SPARQL: the update operations (`INSERT`, `DELETE`, `LOAD`, `CLEAR`, `CREATE`, `DROP`, `COPY`, `MOVE`, `ADD`),

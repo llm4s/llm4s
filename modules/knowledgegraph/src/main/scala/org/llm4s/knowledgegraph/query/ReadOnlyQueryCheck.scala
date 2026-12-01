@@ -30,7 +30,7 @@ private[query] object ReadOnlyQueryCheck {
   /** Cypher's write clauses. A keyword followed by `:` is a map key (`{set: 1}`), not a clause. */
   private val CypherWrites: Regex =
     ("""(?i)(?<![\w.$:])(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|CALL|FOREACH|LOAD\s+CSV|USE|ALTER|GRANT|DENY|""" +
-      """REVOKE|RENAME|START|STOP|TERMINATE)\b(?!\s*:)""").r
+      """REVOKE|RENAME|START|STOP|TERMINATE|INSERT|ENABLE|DEALLOCATE|REALLOCATE)\b(?!\s*:)""").r
 
   /** APOC holds procedures and functions that write or run Cypher (`apoc.cypher.*`, `apoc.do.*`): all refused. */
   private val CypherCode: Regex = """(?i)(?<![\w$])apoc\s*\.""".r
@@ -41,8 +41,14 @@ private[query] object ReadOnlyQueryCheck {
   // Gremlin is checked against an allowlist (#2982): a blocklist over Groovy, which can call any JVM method, always
   // misses one (`g.V().next().remove()`). Every name must be a read-only step, a predicate or an enum constant.
 
-  /** The read-only traversal steps a `.name` may call. `has*` (has, hasLabel, hasId, hasKey, hasValue, hasNot) too. */
+  /** The read-only traversal steps a `.name` may call. */
   private val GremlinSteps: Set[String] = Set(
+    "has",
+    "hasLabel",
+    "hasId",
+    "hasKey",
+    "hasValue",
+    "hasNot",
     "V",
     "E",
     "out",
@@ -146,7 +152,10 @@ private[query] object ReadOnlyQueryCheck {
     GremlinPredicates ++ GremlinMembers.keySet ++ GremlinMembers.values.flatten ++
       Set("__", "true", "false", "null")
 
-  private val GremlinToken: Regex = """[A-Za-z_][\w]*|\d[\w.]*|\S""".r
+  // A number is a numeric literal only (digits, one fraction, an exponent, a type suffix), so `0.class.name` is the
+  // number 0 and then member calls, each checked, never one token
+  private val GremlinToken: Regex =
+    """[A-Za-z_][\w]*|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?[lLiIfFdDgG]?|\S""".r
 
   /**
    * What makes a Gremlin query more than a read: empty when it is one or more `;`-separated traversals from `g.`,
@@ -170,7 +179,7 @@ private[query] object ReadOnlyQueryCheck {
               val owner = tokens(i - 2)
               if (!isName) Some(if (t.head == StringMark) "a quoted method call" else s"'.$t'")
               else if (GremlinMembers.contains(owner)) Option.unless(GremlinMembers(owner).contains(t))(s"$owner.$t")
-              else Option.unless(GremlinSteps.contains(t) || t.startsWith("has"))(s".$t")
+              else Option.unless(GremlinSteps.contains(t))(s".$t")
             } else if (isName) Option.unless(GremlinBare.contains(t))(t)
             else if (isNumber || t.head == StringMark || ".(),[]-".contains(t.head)) None
             else if (t.head == Interpolate) Some("""a "..." string holding $ (a Groovy GString)""")
