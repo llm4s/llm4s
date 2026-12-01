@@ -23,9 +23,9 @@ private[query] object ReadOnlyQueryCheck {
 
   private val CypherWrites: Regex =
     ("""(?i)(?<![\w.$:])(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|CALL|FOREACH|LOAD\s+CSV|USE|ALTER|GRANT|DENY|""" +
-      """REVOKE|RENAME|START|STOP|TERMINATE)\b""").r
+      """REVOKE|RENAME|START|STOP|TERMINATE)\b(?!\s*:)""").r // `{set: 1}` is a map key
 
-  /** APOC holds procedures and functions that write or run Cypher (`apoc.cypher.*`, `apoc.do.*`): all refused. */
+    /** APOC holds procedures and functions that write or run Cypher (`apoc.cypher.*`, `apoc.do.*`): all refused. */
   private val CypherCode: Regex = """(?i)(?<![\w$])apoc\s*\.""".r
 
   /** A backtick-quoted name used as a namespace or called as a function. */
@@ -45,7 +45,13 @@ private[query] object ReadOnlyQueryCheck {
   private val GremlinQuotedCall: Regex = s"\\.\\s*$StringMark\\s*\\(".r
 
   private val SparqlWrites: Regex =
-    """(?i)(?<![\w?$:])(INSERT|DELETE|LOAD|CLEAR|CREATE|DROP|COPY|MOVE|ADD|SERVICE)\b(?!:)""".r
+    """(?i)(?<![\w?$:\-])(INSERT|DELETE|LOAD|CLEAR|CREATE|DROP|COPY|MOVE|ADD|SERVICE)\b(?![:\-])""".r
+
+  /**
+   * A prefixed name, `prefix:local` or `:local`, whose local part may hold `-`, `.`, `:` and `%xx` (SPARQL 1.1's
+   * PN_LOCAL): one token, never a keyword, so `ex:has-service` names no `SERVICE`.
+   */
+  private val SparqlPrefixedName: Regex = """(?<![\w?$])(?:[A-Za-z][\w.\-]*)?:[\w\-.:%]*""".r
 
   /** The write clauses found in `query`, as written, in order; empty for a query that only reads. */
   def writeClauses(language: QueryLanguage, query: String): Seq[String] = language match {
@@ -66,7 +72,8 @@ private[query] object ReadOnlyQueryCheck {
       // SPARQL reads \u and \U escapes anywhere in a query before it tokenizes it, so one can hide a keyword or end a
       // string early: refused wherever it appears
       val escapes = if ("""\\[uU]""".r.findFirstIn(query).isDefined) Seq("""a \u escape""") else Nil
-      escapes ++ SparqlWrites.findAllMatchIn(blankSparql(query)).map(_.group(1)).toSeq
+      val code    = SparqlPrefixedName.replaceAllIn(blankSparql(query), m => " " * m.matched.length)
+      escapes ++ SparqlWrites.findAllMatchIn(code).map(_.group(1)).toSeq
   }
 
   /**

@@ -153,4 +153,36 @@ class NativeQueryReadOnlySpec extends AnyFunSuite with Matchers {
     readOnly(QueryLanguage.Cypher, "MATCH (n:`Person Type`) WHERE n.`full name` = 'A' RETURN n") shouldBe true
     readOnly(QueryLanguage.SPARQL, "SELECT ?s WHERE { ?s <http://x/name> \"Alice\" }") shouldBe true
   }
+
+  // ─── Codex round 2: names that contain a write word are not write clauses ────────────────
+
+  test("SPARQL prefixed names and IRIs holding a write word are one token, and pass") {
+    Seq(
+      "PREFIX ex: <http://x/> SELECT ?s WHERE { ?s ex:has-service ?o }",
+      "SELECT ?s WHERE { ?s ex:delete-date ?d ; ex:add.on ?a ; :drop%20x ?y }",
+      "SELECT ?s WHERE { ?s ex:a:load ?o }",
+      "SELECT ?s WHERE { ?s <http://x/service-insert> ?o }"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.SPARQL, q) shouldBe true))
+    readOnly(QueryLanguage.SPARQL, "PREFIX ex: <http://x/> DELETE WHERE { ?s ex:p ?o }") shouldBe false
+    readOnly(QueryLanguage.SPARQL, "SELECT * WHERE { SERVICE ex:endpoint { ?s ?p ?o } }") shouldBe false
+  }
+
+  test("Cypher properties, labels and map keys named like write words pass") {
+    Seq(
+      "MATCH (n) WHERE n.delete_flag = false RETURN n",
+      "MATCH (n:`Create-Event`) RETURN n",
+      "MATCH (n) RETURN {set: 1, create: n.create_date, remove: 2} AS m",
+      "MATCH (n:Merge)-[:DELETED_BY]->(m) RETURN n.set"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Cypher, q) shouldBe true))
+    readOnly(QueryLanguage.Cypher, "MATCH (n) SET n:Admin") shouldBe false
+    readOnly(QueryLanguage.Cypher, "MATCH (n) SET n += {set: 1}") shouldBe false
+  }
+
+  test("Gremlin property names and values named like write steps pass") {
+    Seq(
+      "g.V().values('drop_date')",
+      "g.V().has('merge', 'yes').valueMap('property', 'drop')",
+      "g.V().hasLabel('addV').properties('io')"
+    ).foreach(q => withClue(q)(readOnly(QueryLanguage.Gremlin, q) shouldBe true))
+  }
 }
