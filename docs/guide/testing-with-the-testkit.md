@@ -7,6 +7,7 @@ parent: Core
 nav_order: 113
 grand_parent: User Guide
 cites_closed_issues: [1497]
+cites_issues: [459]
 ---
 
 # Testing with the Testkit
@@ -488,12 +489,48 @@ chunks.last.finishReason shouldBe Some(FinishReason.Stop)
 
 A reply can report token usage and a model name (`Reply.text("hi").withModel("gpt-test").withUsage(...)`), which is what code that tracks cost reads. The client reports a 128,000-token context window and reserves 4,096 tokens for the answer; `withContextWindow` and `withReserveCompletion` change that, which is how you test code that trims a conversation to fit.
 
+## Record and replay a provider's HTTP
+
+A scripted client sits above the provider, so it never sees the request the provider client builds. A `temperature` the model refuses, or a `max_tokens` over its limit, passes every scripted test and fails on the first real call. `CassetteHttpClient` records what a real provider client sends and gets back over HTTP, once, into a JSON file (a cassette), then replays it in every later run with no network and no API key. A request that no longer matches the recording fails the test and names the field that changed ([#459](https://github.com/llm4s/llm4s/issues/459)).
+
+```scala
+import org.llm4s.testkit.{ CassetteHttpClient, CassetteMismatchError, CassetteMode }
+import org.llm4s.http.Llm4sHttpClient
+import org.llm4s.llmconnect.{ LLMConnect, LlmClientOptions }
+```
+
+Pass it to the provider client as its HTTP client. With `RecordIfMissing`, the first run (with a real key in `providerConfig`) records the cassette; commit it, and every later run replays it. The live client, `Llm4sHttpClient.create()` here, is built only when a run records.
+
+```scala
+val client = for {
+  cassette <- CassetteHttpClient(cassettePath, CassetteMode.RecordIfMissing, Llm4sHttpClient.create())
+  client   <- LLMConnect.getClient(providerConfig, LlmClientOptions.default.withHttpClient(cassette))
+} yield client
+
+client.flatMap(_.complete(conversation)).map(_.content) shouldBe Right("Paris")
+```
+
+When your code changes what it sends, replay fails with a `CassetteMismatchError` instead of calling the provider:
+
+```scala
+val changed = client.flatMap(_.complete(conversation, CompletionOptions().withTemperature(0.2)))
+changed.swap.toOption.collect { case e: CassetteMismatchError => e.reason } shouldBe
+  Some("the body differs from the recorded one at $.temperature: recorded (absent), sent 0.2")
+```
+
+- **Modes.** `Replay` only reads the cassette and fails if it is missing. `Record` starts it over and sends every request through the live client. `RecordIfMissing` records when the file is absent and replays when it is there. `CassetteHttpClient.replay(path)` replays with no live client at all.
+- **Matching.** A request matches a recording with the same method, URL and body; a JSON body is compared as JSON, so key order does not matter. Headers are not compared, so a dummy key replays a recording made with a real one. Each recording plays once; a request made twice gets its two recordings in the order they were recorded. `unplayed` lists the ones no request asked for.
+- **Secrets.** Credential headers (`Authorization`, `x-api-key`, ...) and query parameters (`key`, `api_key`, ...) are written as `[REDACTED]`, the request body is redacted as llm4s redacts its logs, and every key llm4s holds as a `Secret` is removed from what is written. Read a new cassette before you commit it all the same.
+- **Streaming.** A streamed reply is recorded as the provider sent it and replayed to the provider's own parser, so `streamComplete` gets the same chunks. A recording run reads each reply whole before passing it on.
+- **Reach.** It works with every provider that sends through `Llm4sHttpClient`: `openai-compatible` and its dialects (DeepSeek, Mistral, Cohere, OpenRouter, xAI, Z.ai), Gemini, Vertex AI, Ollama, Perplexity and watsonx. The `openai`, `anthropic` and `bedrock` chat clients send through their vendors' SDKs and ignore it.
+- **Limits.** A body over 8 MiB, a cassette over 64 MiB and a multipart body are refused with an error that says so. A failure of the live client is returned as it is and not recorded.
+
 ## Good to know
 
 - The client is thread-safe: calls from several threads are recorded one at a time and each gets its own position in the script.
 - `withContextWindow`, `withReserveCompletion` and `withChunkSize` return a **fresh** client, with the same script and no recorded calls.
 - The kit registers no provider, so it never changes which provider `ProviderRegistry` or `Llm4sConfig` selects. You pass the client to the code under test yourself.
-- It does not contain a fake embedding client or a fake tracer, and it does not record and replay real provider traffic.
+- It does not contain a fake embedding client or a fake tracer. Real provider traffic is recorded and replayed with `CassetteHttpClient` ([above](#record-and-replay-a-providers-http)).
 - Its API is Scala. Java code tests with `FakeLlmClient` from `llm4s-java-api` instead ([A test with FakeLlmClient](java-migration#a-test-with-fakellmclient), [#1497](https://github.com/llm4s/llm4s/issues/1497)).
 - The hand-written mocks in the [Testing Guide](../getting-started/testing-guide) (`MockLLMClient`, `FailingMockClient` and the rest) do the same job with more code, and are still fine for a one-off.
 

@@ -29,7 +29,8 @@ import scala.annotation.tailrec
  *
  * Every `scala` block of the page is a run of lines of THIS file, word for word (indentation aside), or of one of
  * the [[TestingWithTestkitGuideSpec.otherSpecs]] - the `llm4s-effect` and `llm4s-zio` examples, which run in those
- * modules' own tests, and the MUnit, munit-cats-effect, weaver and ZIO Test suites beside this spec: the last test reads the page and fails if a block is not found in any of them, so the page
+ * modules' own tests, the cassette example, which runs in `llm4s-testkit`'s own tests (`CassetteGuideSpec`), and the
+ * MUnit, munit-cats-effect, weaver and ZIO Test suites beside this spec: the last test reads the page and fails if a block is not found in any of them, so the page
  * cannot show code that no longer compiles. Change the page and these specs together.
  */
 @org.llm4s.tags.DocsSpec
@@ -182,7 +183,8 @@ object TestingWithTestkitGuideSpec {
     "modules/samples/src/test/scala/org/llm4s/samples/guides/TestkitMUnitSuite.scala",
     "modules/samples/src/test/scala/org/llm4s/samples/guides/TestkitMUnitCatsEffectSuite.scala",
     "modules/samples/src/test/scala/org/llm4s/samples/guides/TestkitWeaverSuite.scala",
-    "modules/samples/src/test/scala/org/llm4s/samples/guides/TestkitZioSpec.scala"
+    "modules/samples/src/test/scala/org/llm4s/samples/guides/TestkitZioSpec.scala",
+    "modules/testkit/src/test/scala/org/llm4s/testkit/guides/CassetteGuideSpec.scala"
   )
 
   final case class Temperature(city: String, celsius: Double) derives ReadWriter

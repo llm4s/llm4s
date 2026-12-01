@@ -1,0 +1,507 @@
+package org.llm4s.testkit
+
+import org.llm4s.annotation.Experimental
+import org.llm4s.error.{ ConfigurationError, LLMError, ValidationError }
+import org.llm4s.http.{ HttpBody, HttpFailures, HttpMethod, HttpRequest, Llm4sHttpClient, StreamingHttpResponse }
+import org.llm4s.syntax.toResult
+import org.llm4s.types.Result
+import org.llm4s.util.Redaction
+
+import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{ Files, Path }
+import java.util.Base64
+import scala.util.{ Try, Using }
+
+/**
+ * How a [[CassetteHttpClient]] uses its cassette file.
+ *
+ *  - `Replay` answers every request from the cassette, and never builds or calls a live client.
+ *  - `Record` starts the cassette over, sends every request through the live client and writes each exchange.
+ *  - `RecordIfMissing` is `Record` when the cassette file does not exist and `Replay` when it does, so a run with
+ *    the cassette checked in never reaches the network.
+ */
+@Experimental
+enum CassetteMode {
+  case Replay, Record, RecordIfMissing
+}
+
+/**
+ * An [[org.llm4s.http.Llm4sHttpClient]] that records a provider's HTTP exchanges to a cassette file and replays them
+ * (#459), for testing code that calls a real provider client without a network or an API key.
+ *
+ * Pass it to the client as `LlmClientOptions.default.withHttpClient(cassette)`. It reaches every provider that sends
+ * through `Llm4sHttpClient` (openai-compatible and its dialects, Gemini, Vertex AI, Ollama, Perplexity, watsonx); the
+ * `openai`, `anthropic` and `bedrock` chat clients send through their vendors' SDKs and ignore it.
+ *
+ * '''The cassette''' is one JSON file: `"llm4sCassette": 1` and the `interactions` in the order they happened, each a
+ * `request` (`method`, `url`, `headers`, `body`) and a `response` (`status`, `headers`, `body`). A body is
+ * `{"json": ...}` (a JSON request body, keys sorted), `{"text": "..."}` or `{"base64": "..."}`, and absent when empty.
+ * A response body is kept as received, as text or base64, so a streamed (SSE) reply replays byte for byte.
+ *
+ * '''Nothing secret is written.''' A header or query parameter whose name is a credential (`Authorization`,
+ * `x-api-key`, `?key=`, ...) is kept as `[REDACTED]`, the request body is redacted as llm4s redacts its logs, and every
+ * value llm4s holds as a `Secret` is removed from the URL, headers and response body.
+ *
+ * '''Matching.''' On replay a request matches a recorded one with the same method, URL and body (after the same
+ * redaction; a JSON body compared as JSON). Headers are not compared, so a dummy key replays a recording made with a
+ * real one. Each recorded interaction plays once, the first unplayed match first. A request that matches none is a
+ * `Left(`[[CassetteMismatchError]]`)`, naming the first JSON path at which its body differs from the recording; it is
+ * never sent anywhere.
+ *
+ * In `Record` mode a response body is read whole before it is returned, so a recording run does not stream in real
+ * time. A body over [[CassetteHttpClient.MaxBodyBytes]], a multipart body, and an exchange that would make the cassette
+ * larger than [[CassetteHttpClient.MaxCassetteBytes]] are refused with a `ValidationError`. A failure of the live
+ * client is returned as it is and not recorded. The live client stays the caller's to close.
+ */
+@Experimental
+final class CassetteHttpClient private (
+  val path: Path,
+  val mode: CassetteMode,
+  live: Option[Llm4sHttpClient],
+  recorded: Vector[CassetteHttpClient.Interaction],
+  maxBodyBytes: Int,
+  maxCassetteBytes: Long
+) extends Llm4sHttpClient {
+  import CassetteHttpClient.*
+
+  private val lock                              = new Object
+  private var interactions: Vector[Interaction] = recorded
+  private var played: Set[Int]                  = Set.empty
+
+  /**
+   * The recorded interactions no request has played yet, as `METHOD url`, in the cassette's order. Empty when every
+   * recording was used; in `Record` mode, every interaction recorded so far.
+   */
+  def unplayed: Vector[String] = lock.synchronized {
+    interactions.indices.filterNot(played).map(i => interactions(i).request.describe).toVector
+  }
+
+  override def send(request: HttpRequest): Result[StreamingHttpResponse] =
+    for {
+      bytes <- requestBytes(request)
+      sent = Sent(request.method, redactUrl(request.fullUrl), redactHeaders(request.headers), requestBody(bytes))
+      response <- live.fold(replay(sent))(record(request, sent, _))
+    } yield response
+
+  private def requestBytes(request: HttpRequest): Result[Array[Byte]] =
+    request.body match {
+      case HttpBody.Multipart(_) =>
+        Left(
+          ValidationError("cassette", s"a multipart body (${request.method.name}) cannot be recorded or replayed yet")
+        )
+      case body =>
+        val bytes = body match {
+          case HttpBody.Text(text)   => text.getBytes(UTF_8)
+          case HttpBody.Bytes(value) => value
+          case _                     => Array.emptyByteArray
+        }
+        withinLimit(bytes, s"the request body of ${request.method.name} ${redactUrl(request.fullUrl)}")
+    }
+
+  private def withinLimit(bytes: Array[Byte], what: => String): Result[Array[Byte]] =
+    if (bytes.length > maxBodyBytes)
+      Left(ValidationError("cassette", s"$what is over $maxBodyBytes bytes, the cassette's limit for one body"))
+    else Right(bytes)
+
+  private def replay(sent: Sent): Result[StreamingHttpResponse] =
+    lock.synchronized {
+      val sameRoute = interactions.indices.filter { i =>
+        interactions(i).request.method == sent.method && interactions(i).request.url == sent.url
+      }
+      sameRoute.find(i => !played(i) && interactions(i).request.body == sent.body) match {
+        case Some(i) =>
+          played += i
+          val response = interactions(i).response
+          Right(StreamingHttpResponse(response.status, new ByteArrayInputStream(response.body), response.headers.toMap))
+        case None =>
+          Left(CassetteMismatchError(path.toString, sent.describe, mismatchReason(sent, sameRoute)))
+      }
+    }
+
+  private def mismatchReason(sent: Sent, sameRoute: IndexedSeq[Int]): String = {
+    val sameBody = sameRoute.count(i => interactions(i).request.body == sent.body)
+    if (sameRoute.isEmpty)
+      s"no recorded request has this method and URL (the cassette holds ${counted(interactions.size, "interaction")})"
+    else if (sameBody > 0) {
+      val (them, were) = if (sameBody == 1) ("interaction", "was") else ("interactions", "were")
+      s"the $sameBody recorded $them with this request $were already played"
+    } else {
+      val compared = sameRoute.find(i => !played(i)).getOrElse(sameRoute.head)
+      bodyDifference(interactions(compared).request.body, sent.body)
+    }
+  }
+
+  private def record(request: HttpRequest, sent: Sent, client: Llm4sHttpClient): Result[StreamingHttpResponse] =
+    for {
+      answered <- client.send(request)
+      bytes    <- readBounded(request, sent, answered)
+      response = Answer(answered.statusCode, redactResponseHeaders(answered.headers), redactResponseBody(bytes))
+      _ <- lock.synchronized {
+        val next = interactions :+ Interaction(sent, response)
+        write(next).map(_ => interactions = next)
+      }
+    } yield StreamingHttpResponse(answered.statusCode, new ByteArrayInputStream(bytes), answered.headers)
+
+  private def readBounded(request: HttpRequest, sent: Sent, response: StreamingHttpResponse): Result[Array[Byte]] =
+    HttpFailures
+      .attempt(request.method.name, request.url, request.idleTimeout)(
+        Using.resource(response.body)(_.readNBytes(maxBodyBytes + 1))
+      )
+      .flatMap(withinLimit(_, s"the response body of ${sent.describe}"))
+
+  /** Writes the cassette holding `next`, unless it would be over the limit: then the file keeps what it had. */
+  private[testkit] def write(next: Vector[Interaction]): Result[Unit] = {
+    val bytes = render(next).getBytes(UTF_8)
+    if (bytes.length > maxCassetteBytes)
+      Left(
+        ValidationError(
+          "cassette",
+          s"recording this exchange would make the cassette $path ${bytes.length} bytes, over the $maxCassetteBytes-byte limit"
+        )
+      )
+    else
+      Try {
+        Files.createDirectories(path.toAbsolutePath.getParent)
+        Files.write(path, bytes)
+      }.toResult.left.map(e => ConfigurationError(s"cannot write the cassette $path: ${e.message}")).map(_ => ())
+  }
+}
+
+object CassetteHttpClient {
+
+  /** The largest request or response body a cassette records: 8 MiB. */
+  val MaxBodyBytes: Int = 8 * 1024 * 1024
+
+  /** The largest cassette file read or written: 64 MiB. */
+  val MaxCassetteBytes: Long = 64L * 1024 * 1024
+
+  /**
+   * A cassette at `path` used in `mode`. `live` is the client a recording sends through, built only when the mode
+   * records: in `Replay`, and in `RecordIfMissing` with the cassette present, it is never evaluated.
+   *
+   * `Replay` fails when the file is missing, larger than [[MaxCassetteBytes]] or not a cassette; `Record` when the
+   * file cannot be written (it writes an empty cassette at once, so a run that records nothing leaves no stale
+   * recording). `RecordIfMissing` writes the file only with its first recorded exchange, so a first run whose live
+   * calls all fail leaves no cassette behind, and the next run records again.
+   */
+  def apply(path: Path, mode: CassetteMode, live: => Llm4sHttpClient): Result[CassetteHttpClient] =
+    open(path, mode, live, MaxBodyBytes, MaxCassetteBytes)
+
+  /** The cassette at `path`, replayed: no live client is involved. */
+  def replay(path: Path): Result[CassetteHttpClient] = replaying(path, MaxBodyBytes, MaxCassetteBytes)
+
+  /** [[apply]] with the limits given, for the specs. */
+  private[testkit] def open(
+    path: Path,
+    mode: CassetteMode,
+    live: => Llm4sHttpClient,
+    maxBodyBytes: Int,
+    maxCassetteBytes: Long
+  ): Result[CassetteHttpClient] =
+    mode match {
+      case CassetteMode.Replay => replaying(path, maxBodyBytes, maxCassetteBytes)
+      case CassetteMode.Record =>
+        val client = recording(path, live, maxBodyBytes, maxCassetteBytes)
+        client.write(Vector.empty).map(_ => client)
+      case CassetteMode.RecordIfMissing =>
+        if (Files.exists(path)) replaying(path, maxBodyBytes, maxCassetteBytes)
+        else Right(recording(path, live, maxBodyBytes, maxCassetteBytes))
+    }
+
+  private def replaying(path: Path, maxBodyBytes: Int, maxCassetteBytes: Long): Result[CassetteHttpClient] =
+    load(path, maxCassetteBytes).map(
+      new CassetteHttpClient(path, CassetteMode.Replay, None, _, maxBodyBytes, maxCassetteBytes)
+    )
+
+  private def recording(
+    path: Path,
+    live: Llm4sHttpClient,
+    maxBodyBytes: Int,
+    maxCassetteBytes: Long
+  ): CassetteHttpClient =
+    new CassetteHttpClient(path, CassetteMode.Record, Some(live), Vector.empty, maxBodyBytes, maxCassetteBytes)
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // The model: a request as recorded (redacted), and a response as recorded
+  // ---------------------------------------------------------------------------------------------------------------
+
+  /** A request body as a cassette keeps it, and compares it. */
+  private[testkit] enum Body {
+    case Empty
+    case Json(value: ujson.Value)
+    case Text(value: String)
+    case Binary(base64: String)
+  }
+
+  final private[testkit] case class Sent(method: HttpMethod, url: String, headers: Seq[(String, String)], body: Body) {
+    def describe: String = s"${method.name} $url"
+  }
+
+  final private[testkit] case class Answer(status: Int, headers: Seq[(String, Seq[String])], body: Array[Byte])
+
+  final private[testkit] case class Interaction(request: Sent, response: Answer)
+
+  private val Redacted = Redaction.RedactionPlaceholder
+
+  private def utf8(bytes: Array[Byte]): Option[String] =
+    Try(
+      UTF_8
+        .newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(bytes))
+        .toString
+    ).toOption
+
+  private def requestBody(bytes: Array[Byte]): Body =
+    if (bytes.isEmpty) Body.Empty
+    else
+      utf8(bytes) match {
+        case None => Body.Binary(Base64.getEncoder.encodeToString(bytes))
+        case Some(text) =>
+          Try(ujson.read(text)).toOption.filter(v => v.objOpt.isDefined || v.arrOpt.isDefined) match {
+            case Some(json) => Body.Json(canonical(Redaction.redact(json)))
+            case None       => Body.Text(Redaction.redact(text))
+          }
+      }
+
+  private def redactResponseBody(bytes: Array[Byte]): Array[Byte] =
+    utf8(bytes).fold(bytes)(text => Redaction.scrubKnown(text).getBytes(UTF_8))
+
+  /** `json` with every object's keys sorted, so two bodies that differ only in key order are equal and diff alike. */
+  private def canonical(json: ujson.Value): ujson.Value = json match {
+    case ujson.Obj(fields) => ujson.Obj.from(fields.toSeq.sortBy(_._1).map((k, v) => k -> canonical(v)))
+    case ujson.Arr(items)  => ujson.Arr.from(items.map(canonical))
+    case other             => other
+  }
+
+  /**
+   * `url` with the value of every credential-named query parameter masked, and every registered secret removed. A
+   * parameter named `key` counts as a credential: it is Google's API key parameter.
+   */
+  private[testkit] def redactUrl(url: String): String = {
+    val q = url.indexOf('?')
+    if (q < 0) Redaction.scrubKnown(url)
+    else Redaction.scrubKnown(url.take(q)) + "?" + url.drop(q + 1).split("&", -1).map(redactParam).mkString("&")
+  }
+
+  private def redactParam(param: String): String = {
+    val eq = param.indexOf('=')
+    if (eq >= 0 && isCredentialParam(param.take(eq))) s"${param.take(eq)}=$Redacted"
+    else Redaction.scrubKnown(param)
+  }
+
+  private def isCredentialParam(name: String): Boolean =
+    Redaction.isCredentialName(name) || name.equalsIgnoreCase("key")
+
+  private def redactHeaders(headers: Map[String, String]): Seq[(String, String)] =
+    headers.toSeq.sortBy(_._1).map { (name, value) =>
+      name -> (if (Redaction.isCredentialName(name)) Redacted else Redaction.scrubKnown(value))
+    }
+
+  private def redactResponseHeaders(headers: Map[String, Seq[String]]): Seq[(String, Seq[String])] =
+    headers.toSeq.sortBy(_._1).map { (name, values) =>
+      name -> (if (Redaction.isCredentialName(name)) Seq(Redacted) else values.map(Redaction.scrubKnown))
+    }
+
+  private def counted(n: Int, noun: String): String = if (n == 1) s"1 $noun" else s"$n ${noun}s"
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Why a request does not match
+  // ---------------------------------------------------------------------------------------------------------------
+
+  private val Absent = "(absent)"
+
+  private def bodyDifference(recorded: Body, sent: Body): String =
+    (recorded, sent) match {
+      case (Body.Json(r), Body.Json(s)) =>
+        val (at, was, is) = difference(r, s, "$")
+        s"the body differs from the recorded one at $at: recorded $was, sent $is"
+      case _ => s"the body differs from the recorded one (${kind(recorded)}, and ${kind(sent)} sent)"
+    }
+
+  private def kind(body: Body): String = body match {
+    case Body.Empty     => "no body"
+    case Body.Json(_)   => "a JSON body"
+    case Body.Text(_)   => "a text body"
+    case Body.Binary(_) => "a binary body"
+  }
+
+  /**
+   * The first path, in sorted key and index order, at which `r` and `s` differ, with the two values there. Only for
+   * values that are not equal: an object or array that differs has a key or index whose values differ, since ujson
+   * compares them member by member.
+   */
+  private def difference(r: ujson.Value, s: ujson.Value, at: String): (String, String, String) =
+    (r, s) match {
+      case (ujson.Obj(rf), ujson.Obj(sf)) =>
+        val key = (rf.keySet ++ sf.keySet).toSeq.sorted.filter(k => rf.get(k) != sf.get(k)).head
+        member(rf.get(key), sf.get(key), s"$at.$key")
+      case (ujson.Arr(ri), ujson.Arr(si)) =>
+        val index = (0 until math.max(ri.size, si.size)).filter(i => ri.lift(i) != si.lift(i)).head
+        member(ri.lift(index), si.lift(index), s"$at[$index]")
+      case _ => (at, shown(r), shown(s))
+    }
+
+  private def member(r: Option[ujson.Value], s: Option[ujson.Value], at: String): (String, String, String) =
+    (r, s) match {
+      case (Some(a), Some(b)) => difference(a, b, at)
+      case _                  => (at, r.fold(Absent)(shown), s.fold(Absent)(shown))
+    }
+
+  private def shown(value: ujson.Value): String = {
+    val written = ujson.write(value)
+    if (written.length > 80) written.take(80) + "..." else written
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // The file
+  // ---------------------------------------------------------------------------------------------------------------
+
+  private val Version = 1
+
+  private def render(interactions: Vector[Interaction]): String =
+    ujson.write(
+      ujson.Obj("llm4sCassette" -> Version, "interactions" -> ujson.Arr.from(interactions.map(interactionJson))),
+      indent = 2
+    ) + "\n"
+
+  private def interactionJson(interaction: Interaction): ujson.Value = {
+    val request = ujson.Obj(
+      "method"  -> interaction.request.method.name,
+      "url"     -> interaction.request.url,
+      "headers" -> ujson.Obj.from(interaction.request.headers.map((k, v) => k -> ujson.Str(v)))
+    )
+    requestBodyJson(interaction.request.body).foreach(request("body") = _)
+    val response = ujson.Obj(
+      "status"  -> interaction.response.status,
+      "headers" -> ujson.Obj.from(interaction.response.headers.map((k, v) => k -> ujson.Arr.from(v.map(ujson.Str(_)))))
+    )
+    responseBodyJson(interaction.response.body).foreach(response("body") = _)
+    ujson.Obj("request" -> request, "response" -> response)
+  }
+
+  private def requestBodyJson(body: Body): Option[ujson.Value] = body match {
+    case Body.Empty          => None
+    case Body.Json(value)    => Some(ujson.Obj("json" -> value))
+    case Body.Text(value)    => Some(ujson.Obj("text" -> value))
+    case Body.Binary(base64) => Some(ujson.Obj("base64" -> base64))
+  }
+
+  private def responseBodyJson(bytes: Array[Byte]): Option[ujson.Value] =
+    Option.when(bytes.nonEmpty)(
+      utf8(bytes).fold(ujson.Obj("base64" -> Base64.getEncoder.encodeToString(bytes)))(t => ujson.Obj("text" -> t))
+    )
+
+  private def load(path: Path, maxCassetteBytes: Long): Result[Vector[Interaction]] =
+    if (!Files.exists(path))
+      Left(
+        ConfigurationError(s"the cassette $path does not exist: record it with CassetteMode.Record or RecordIfMissing")
+      )
+    else
+      for {
+        size <- Try(Files.size(path)).toResult
+        _ <- Either.cond(
+          size <= maxCassetteBytes,
+          (),
+          ConfigurationError(s"the cassette $path is $size bytes, over the $maxCassetteBytes-byte limit")
+        )
+        text         <- Try(Files.readString(path, UTF_8)).toResult
+        interactions <- parse(path, text)
+      } yield interactions
+
+  private def parse(path: Path, text: String): Result[Vector[Interaction]] = {
+    def notACassette(why: String) = ConfigurationError(s"$path is not a cassette: $why")
+    for {
+      json    <- Try(ujson.read(text)).toOption.toRight(notACassette("it is not JSON"))
+      fields  <- json.objOpt.toRight(notACassette("it is not a JSON object"))
+      version <- fields.get("llm4sCassette").flatMap(_.numOpt).toRight(notACassette("it has no llm4sCassette version"))
+      _ <- Either.cond(
+        version == Version,
+        (),
+        ConfigurationError(s"the cassette $path is version ${ujson.write(version)}, and this llm4s reads version 1")
+      )
+      items <- fields.get("interactions").flatMap(_.arrOpt).toRight(notACassette("it has no interactions array"))
+      read <- items.zipWithIndex.foldLeft[Result[Vector[Interaction]]](Right(Vector.empty)) { case (acc, (item, i)) =>
+        acc.flatMap(done =>
+          interaction(item)
+            .map(done :+ _)
+            .toRight(ConfigurationError(s"the cassette $path is not readable: interaction ${i + 1} is malformed"))
+        )
+      }
+    } yield read
+  }
+
+  private def interaction(json: ujson.Value): Option[Interaction] =
+    for {
+      fields   <- json.objOpt
+      request  <- fields.get("request").flatMap(_.objOpt)
+      response <- fields.get("response").flatMap(_.objOpt)
+      method   <- request.get("method").flatMap(_.strOpt).flatMap(m => HttpMethod.values.find(_.name == m))
+      url      <- request.get("url").flatMap(_.strOpt)
+      headers  <- request.get("headers").flatMap(_.objOpt).flatMap(h => all(h.toSeq)((k, v) => v.strOpt.map(k -> _)))
+      body     <- readRequestBody(request.get("body"))
+      status   <- response.get("status").flatMap(_.numOpt).map(_.toInt)
+      answerHeaders <- response
+        .get("headers")
+        .flatMap(_.objOpt)
+        .flatMap(h => all(h.toSeq)((k, v) => v.arrOpt.flatMap(a => all(a.toSeq)(_.strOpt)).map(k -> _)))
+      answerBody <- readResponseBody(response.get("body"))
+    } yield Interaction(Sent(method, url, headers, body), Answer(status, answerHeaders, answerBody))
+
+  private def all[A, B](items: Seq[A])(f: A => Option[B]): Option[Seq[B]] = {
+    val out = items.map(f)
+    Option.when(out.forall(_.isDefined))(out.flatten)
+  }
+
+  private def readRequestBody(json: Option[ujson.Value]): Option[Body] =
+    json.fold(Option(Body.Empty))(
+      _.objOpt.map(_.toSeq).flatMap {
+        case Seq(("json", value)) => Some(Body.Json(canonical(value)))
+        case Seq(("text", value)) => value.strOpt.map(Body.Text(_))
+        case Seq(("base64", value)) =>
+          value.strOpt.filter(b => Try(Base64.getDecoder.decode(b)).isSuccess).map(Body.Binary(_))
+        case _ => None
+      }
+    )
+
+  private def readResponseBody(json: Option[ujson.Value]): Option[Array[Byte]] =
+    json.fold(Option(Array.emptyByteArray))(
+      _.objOpt.map(_.toSeq).flatMap {
+        case Seq(("text", value))   => value.strOpt.map(_.getBytes(UTF_8))
+        case Seq(("base64", value)) => value.strOpt.flatMap(b => Try(Base64.getDecoder.decode(b)).toOption)
+        case _                      => None
+      }
+    )
+}
+
+/**
+ * The error a [[CassetteHttpClient]] returns for a request no recorded interaction matches. It is never sent: replay
+ * makes no live call.
+ *
+ * It is a type of its own, so a test can tell "the code sent something the recording does not have" apart from every
+ * error a provider returns. It is not retryable.
+ *
+ * @param cassette the cassette file
+ * @param request  the request, as `METHOD url` with its credentials masked
+ * @param reason   why it matched nothing: no recording with its method and URL, every such recording already played,
+ *                 or the first JSON path at which its body differs from the recording (`$.temperature: recorded
+ *                 (absent), sent 0.2`)
+ */
+@Experimental
+final case class CassetteMismatchError private (cassette: String, request: String, reason: String) extends LLMError {
+
+  override def message: String = s"no recorded interaction in $cassette matches $request: $reason"
+
+  override def context: Map[String, String] = Map("cassette" -> cassette, "request" -> request)
+}
+
+object CassetteMismatchError {
+
+  /** Creates a [[CassetteMismatchError]]; [[CassetteHttpClient]] is what builds one in a test. */
+  def apply(cassette: String, request: String, reason: String): CassetteMismatchError =
+    new CassetteMismatchError(cassette, request, reason)
+}

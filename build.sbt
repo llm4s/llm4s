@@ -1831,9 +1831,10 @@ lazy val prompt = (project in file("modules/prompt"))
 // in their own tests (`% Test`) instead of copying the mocks out of this repository, whose test sources
 // are not published. It is a different audience from `llm4s-provider-testkit` above, which is for the
 // authors of provider modules. Depends on core only, registers no provider, and has no test framework
-// in its API, so it works with ScalaTest, MUnit and the rest.
+// in its API, so it works with ScalaTest, MUnit and the rest. `openaiCompatible % Test`: the cassette specs (#459)
+// record and replay a real provider client's HTTP through `CassetteHttpClient`.
 lazy val testkit = (project in file("modules/testkit"))
-  .dependsOn(core)
+  .dependsOn(core, openaiCompatible % Test)
   .settings(
     name := "llm4s-testkit",
     commonSettings,
