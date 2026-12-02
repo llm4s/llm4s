@@ -11,7 +11,7 @@ cites_issues: all
 # RFC 0013: llm4s-eval
 
 - **Status:** Proposed; lands with slice (a)
-- **Author(s):** llm4s maintainers
+- **Author(s):** @Somay-kousis, at the maintainers' request on #3445
 - **Tracking issue:** [#3431](https://github.com/llm4s/llm4s/issues/3431)
 - **Pull request:** this RFC's own; the design is [#3445](https://github.com/llm4s/llm4s/pull/3445)
   (`docs/design/llm4s-eval.md`)
@@ -65,14 +65,16 @@ trait Scorer[I, R, -O]:
 ```
 
 - **Passed as values**, not discovered through `META-INF/services`: an evaluation names its target and scorers in code.
-- **`@Experimental`** with the module. Until it is promoted, a member added to either trait gets a default, so an
+- **`@Experimental`** with the module. Proposed here, beyond what the tier requires: until it is promoted, a member
+  added to either trait gets a default, so an
   implementation outside llm4s keeps compiling; removing or changing a member is a breaking change with a migration
   note.
 - **The contract an implementation keeps**: a `Score.value` in [0, 1], refused otherwise; a failure is a `Left` (an
   error, counted and left out of the mean), never a zero; a fingerprint that changes when what is scored changes,
   because a changed scorer fingerprint makes a metric incomparable with its baseline.
-- **`llm4s-rag`'s implementations** (`RagasScorer`, `RagTarget`, slice (f)) are `@Experimental` in a Beta module,
-  since they cannot promise more than the SPI they implement.
+- **`llm4s-rag`'s implementations** (`RagasScorer`, `RagTarget`, slice (f)) are proposed `@Experimental` in a Beta
+  module,
+  since they cannot promise more than the SPI they implement (as `RAGQueryOptions.scala:37` already is in `llm4s-rag`).
 
 ### 3. Run-record format 1
 
@@ -109,7 +111,7 @@ tiers is allowed (`llm4s-agent` has three; `scripts/check-tier-drift.sh` accepts
 - **Discover scorers through `META-INF/services`**, as providers and tracing backends are. A scorer is chosen per
   evaluation, not per classpath. Rejected.
 - **Downgrade the dataset package to Experimental with the module.** It would loosen a promise users have had since
-  #775 for no gain. Rejected.
+  1.0.0 for no gain. Rejected.
 - **Leave the dataset package in `llm4s-rag`.** `llm4s-eval` would need `llm4s-rag` for its own case type, and every
   prompt or agent user would pull RAG's dependencies. Rejected.
 - **No version field until the format settles.** A file written before the field exists cannot be told apart later.
