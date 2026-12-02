@@ -10,7 +10,7 @@ cites_issues: all
 
 # RFC 0013: llm4s-eval
 
-- **Status:** Proposed; lands with slice (a)
+- **Status:** Proposed
 - **Author(s):** @Somay-kousis, at the maintainers' request on #3445
 - **Tracking issue:** [#3431](https://github.com/llm4s/llm4s/issues/3431)
 - **Pull request:** [#3467](https://github.com/llm4s/llm4s/pull/3467); the design is [#3445](https://github.com/llm4s/llm4s/pull/3445)
@@ -81,10 +81,17 @@ trait Scorer[I, R, -O]:
 `EvalRun.write` stores one JSON file whose first field, `"llm4sEvalRun": 1`, is the only version field, followed by
 `header`, `metrics`, `cases` and `cost` (design, "The run record").
 
-- **Canonical encoding**, shared with every hash the design defines: object keys sorted, sets as sorted arrays, maps
-  as objects with sorted keys, no whitespace, numbers in the shortest form that reads back to the same `Double`, never
-  rounded. Cases are sorted by id, and the volatile parts (times, usage, latency) are all in `cost`, so a diff shows
+- **Canonical encoding**, shared with every hash the design defines: object keys sorted, a `Set` (such as `tags`)
+  written as a sorted array, a `Map` (such as `metadata`) as an object with sorted keys, no whitespace, strings as
+  UTF-8 with JSON's minimal escaping, and numbers with integral values written without a fraction and others in the
+  shortest decimal form that reads back to the same `Double` (deterministic, and lossless, so nothing is rounded).
+  Cases are sorted by id, and the volatile parts (times, usage, latency) are all in `cost`, so a diff shows
   only what moved.
+- **Required fields**: the verdict and review read these from a committed baseline, so format 1 always carries them:
+  `RunHeader.outcome` (a `Partial` run fails the verdict), `RunHeader.cacheHits`, `MetricSummary.errors` and
+  `MetricSummary.missing` (the check fails when `errors + missing` grows over the baseline's), and `CaseResult.cached`,
+  one flag per repeat. An agent case's `OutcomeStatus` is written with its `ReadWriter[OutcomeStatus]`: the enum's
+  name as a string.
 - **When it freezes**: format 1 may still change until the first release that ships `llm4s-eval`, so slices (d) and
   (g) can add the intervals and the per-repeat layout. From that release it is frozen: a change bumps the version, a
   reader reads every older version and refuses a newer one with a `Left`.
@@ -96,7 +103,7 @@ trait Scorer[I, R, -O]:
 ### The dataset package: no tier change
 
 `org.llm4s.eval.dataset` (`Dataset`, `Example`, `DatasetStore`, `JsonlCodec`, `JsonSchemaValidator`) moves from
-`llm4s-rag` to `llm4s-eval` with `git mv`, package and names unchanged, and **stays Beta**. This is not a tier change:
+`llm4s-rag` to `llm4s-eval` with `git mv`, with its tests, package and names unchanged, and **stays Beta**. This is not a tier change:
 1.0 Scope lists the package as Beta today (`docs/reference/v1-scope.md:110`, the `rag, ..., eval` row of
 `llm4s-rag`), and it is Beta after. Only the module that ships it changes. Slice (a) splits that row: `eval.dataset`
 in `llm4s-eval` at Beta, beside a new Experimental row for the rest of `org.llm4s.eval`. A module with rows of two
@@ -128,7 +135,8 @@ tiers is allowed (`llm4s-agent` has three; `scripts/check-tier-drift.sh` accepts
 - **Source:** unchanged for users of `org.llm4s.eval.dataset`.
 - **Behaviour:** none. The RAGAS metrics, `RAGASEvaluator` and the RAG benchmark are untouched.
 - **Wire formats:** one new, the run record. `JsonlCodec`'s format is unchanged. No config key: the baseline update
-  switch is ScalaTest's config map (`-Dllm4s.eval.update=true`), not `application.conf`.
+  switch is a ScalaTest runner argument, read from its config map, not `application.conf` or a JVM system property:
+  `sbt "<project>/testOnly <Spec> -- -Dllm4s.eval.update=true"`.
 
 ## Migration
 
