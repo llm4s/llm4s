@@ -23,9 +23,9 @@ import scala.jdk.CollectionConverters._
  *
  * `a` reports each call's usage on the run's `chat` span and its `TokenUsageRecorded`, so the client's completion
  * reaches `a` without its usage, under that span. `b`, which the agent does not trace to, gets the completion with its
- * usage - and '''placed''' under the same `chat` span, which `b` never receives. #3454 tried handing `b` the event
- * unplaced and reverted it: placement is what tells a backend the event is an agent's content (Langfuse withholds a
- * placed completion's content unless it captures content; `LangfuseRunContentSpec` pins that).
+ * usage and '''unplaced''': it never receives the `chat` span. The event says its content is the run's
+ * (`agentContent`, RFC 0011), which is what a backend withholds it by (`LangfuseRunContentSpec`); until it did,
+ * placement had to, and `b` got the event under a span it did not have.
  */
 class AgentUsageAccountingSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
 
@@ -105,13 +105,13 @@ class AgentUsageAccountingSpec extends AnyFlatSpec with TestTimeLimit with Match
     a.recordedUsage should contain theSameElementsAs Seq(toolUsage, answerUsage)
   }
 
-  /** `b` got each call's completion with its usage, placed under the `chat` spans of `a`, none of which it holds. */
-  private def assertSecondBackendBilled(a: Recording, b: Recording): Unit = {
+  /** `b` got each call's completion with its usage, on its own: it holds none of the `chat` spans of `a`. */
+  private def assertSecondBackendBilled(b: Recording): Unit = {
     b.completions.map(c => c.id -> c.usage) should contain theSameElementsAs
       Seq("turn-1" -> Some(toolUsage), "turn-2" -> Some(answerUsage))
-    // placed, not unplaced: under the agent's chat spans, in the run's trace
-    b.completions.flatMap(_.span.flatMap(_.parent)) should contain theSameElementsAs a.chatSpans
-    b.completions.flatMap(_.span.map(_.context.traceId)).toSet shouldBe a.chatSpans.map(_.traceId).toSet
+    // unplaced, and marked as the run's content: a backend that does not capture content withholds it all the same
+    b.completions.flatMap(_.span) shouldBe empty
+    b.completions.foreach(_.agentContent shouldBe true)
     // the client's tracer is all that reaches b: no chat span, no usage record, nothing else of the run
     b.all.filterNot(_.isInstanceOf[TraceEvent.CompletionReceived]) shouldBe empty
   }
@@ -124,7 +124,7 @@ class AgentUsageAccountingSpec extends AnyFlatSpec with TestTimeLimit with Match
     assertAgentReportedUsage(a)
     // the client does not trace to a: the call's content is not there, and the usage only on a's own records
     a.completions shouldBe empty
-    assertSecondBackendBilled(a, b)
+    assertSecondBackendBilled(b)
   }
 
   "An agent whose client traces to its own backend and a second one" should
@@ -140,14 +140,15 @@ class AgentUsageAccountingSpec extends AnyFlatSpec with TestTimeLimit with Match
       a.completions.flatMap(_.span.flatMap(_.parent)) should contain theSameElementsAs a.chatSpans
     }
 
-  it should "keep the usage on the completion the second backend gets, placed under the same span" in {
+  it should "keep the usage on the completion the second backend gets, unplaced" in {
     val a = new Recording
     val b = new Recording
     run(agentTracing = a, clientTracing = TracingComposer.combine(a, b))
 
-    assertSecondBackendBilled(a, b)
-    // one event, two deliveries: the same span on both backends, the usage on b's only
-    b.completions.map(c => c.id -> c.span) should contain theSameElementsAs a.completions.map(c => c.id -> c.span)
+    assertSecondBackendBilled(b)
+    // one event, two deliveries: the span on a's only, the usage on b's only
+    b.completions.map(_.withUsage(None)) should contain theSameElementsAs a.completions.map(_.withSpan(None))
+    a.completions.foreach(_.agentContent shouldBe true)
   }
 
   "An agent that composes the backend its client traces to" should "leave the usage off the client's completion" in {

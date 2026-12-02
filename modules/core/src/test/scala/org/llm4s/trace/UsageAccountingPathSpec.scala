@@ -14,8 +14,9 @@ import scala.collection.mutable.ArrayBuffer
  * `traceEvent`, and [[UsageAccounting.trace]], which descends into each wrapper to leave an agent step's usage off
  * the parts the agent's tracer reaches (#3438). What a wrapper does to an event - a filter's predicate, a transform,
  * the scrubbing of registered credentials - holds on both, in the same order; the only difference the second route
- * may make is a completion's usage, on a reached part. A route that skipped a wrapper's step would hand a backend an
- * unscrubbed event.
+ * may make is a completion's usage, on a reached part, and a placed event's placement, on an unreached one - these
+ * events are unplaced; `TracingPartsSpec` has the placed ones. A route that skipped a wrapper's step would hand a
+ * backend an unscrubbed event.
  */
 class UsageAccountingPathSpec extends AnyFlatSpec with Matchers {
   import TraceLeakFixtures.*

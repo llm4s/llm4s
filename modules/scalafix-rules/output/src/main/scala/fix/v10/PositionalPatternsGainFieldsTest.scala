@@ -110,8 +110,8 @@ object PositionalPatternsGainFieldsTest {
 
   // TraceEvent.CompletionReceived and TraceEvent.ToolExecuted gained `span` (#2950)
   def completionModel(event: TraceEvent): Option[ModelName] = event match {
-    case TraceEvent.CompletionReceived(_, model, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => Some(model)
-    case TraceEvent.ToolExecuted(name, _, _, _, _, _, _) => Some(ModelName(name))
+    case TraceEvent.CompletionReceived(_, model, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => Some(model)
+    case TraceEvent.ToolExecuted(name, _, _, _, _, _, _, _) => Some(ModelName(name))
     case _ => None
   }
 }

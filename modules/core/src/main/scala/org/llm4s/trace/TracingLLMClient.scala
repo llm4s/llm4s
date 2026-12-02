@@ -73,8 +73,8 @@ final class TracingLLMClient private (
     FiniteDuration(math.max(0L, System.nanoTime() - startedAt), NANOSECONDS)
 
   /**
-   * Traces `event` without its usage on each part of our tracer that `accountedBy` reaches, and with it on every
-   * other part (#3438).
+   * Traces `event` placed and without its usage on each part of our tracer that `accountedBy` reaches, and unplaced
+   * and with it on every other part (#3438, #3459).
    */
   private def trace(event: TraceEvent, accountedBy: Tracing): Result[Unit] =
     UsageAccounting.trace(tracing, event, accountedBy)
@@ -119,7 +119,10 @@ final class TracingLLMClient private (
           options = Some(options),
           input = conversation.messages,
           servedTier = completion.servedTier,
-          span = placed
+          span = placed,
+          // a call made inside a scope is a run's: its content is recorded only by a backend that captures content,
+          // also where the event arrives unplaced (#3459)
+          agentContent = placed.isDefined
         )
       case Left(error) =>
         TraceEvent.ErrorOccurred(
@@ -152,14 +155,15 @@ final class TracingLLMClient private (
           committed =>
             Try(
               // committed: under the step's chat span, whose tracer reports the usage - billed by every part of ours
-              // it does not reach (#3438); else under the run, billed here
+              // it does not reach (#3438); else under the run, billed here. Either way a part the run's tracer does
+              // not reach never receives the span, and gets the event unplaced (#3459)
               if (committed) accountedBy.fold(tracing.traceEvent(full.withUsage(None)))(by => trace(full, by))
-              else
-                tracing.traceEvent(
-                  full.withSpan(
-                    full.span.map(s => TraceSpan(failure.spanFor(s.context.spanId), Some(failure), s.startedAt))
-                  )
+              else {
+                val underRun = full.withSpan(
+                  full.span.map(s => TraceSpan(failure.spanFor(s.context.spanId), Some(failure), s.startedAt))
                 )
+                accountedBy.fold(tracing.traceEvent(underRun))(UsageAccounting.route(tracing, underRun, _)(identity))
+              }
             ): Unit
         )
       case _ => Try(accountedBy.fold(tracing.traceEvent(event))(by => trace(event, by))): Unit

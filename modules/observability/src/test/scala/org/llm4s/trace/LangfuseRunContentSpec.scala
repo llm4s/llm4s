@@ -136,12 +136,24 @@ class LangfuseRunContentSpec extends AnyFlatSpec with Matchers {
     )
     TraceScope.Pending.release(key, step.spanId)
     TraceScope.Pending.deregister(key)
-    val observed = handed.toSeq
-      .collect { case e: TraceEvent.CompletionReceived => e }
-      .flatMap(
-        tracing(capture = false).observations
-      )
+    val events = handed.toSeq.collect { case e: TraceEvent.CompletionReceived => e }
+    // the part never receives the agent's chat span: the event is on its own, and says whose content it carries (#3459)
+    events should not be empty
+    events.foreach { e =>
+      e.span shouldBe None
+      e.agentContent shouldBe true
+    }
+    // with captureContent the same event's content is recorded: the request's messages and the reply
+    events.flatMap(tracing(capture = true).observations).foreach { o =>
+      o.input.map(_.render()).getOrElse("") should include("secret query")
+      o.output.map(_.render()).getOrElse("") should include("secret answer")
+    }
+    val observed = events.flatMap(tracing(capture = false).observations)
     observed should not be empty
+    observed.foreach { o =>
+      o.parentSpanId shouldBe None
+      o.kind shouldBe ObservationType.Generation
+    }
     observed.foreach { o =>
       o.input shouldBe None
       o.output shouldBe None
@@ -149,6 +161,20 @@ class LangfuseRunContentSpec extends AnyFlatSpec with Matchers {
     }
     // the part the agent does not reach still bills the call
     observed.flatMap(_.usage) should not be empty
+  }
+
+  it should "withhold an agent run's content by the event's marker, placed or not (#3459)" in {
+    val t        = tracing(capture = false)
+    val unplaced = Seq(completion.withSpan(None).withAgentContent(true), tool.withSpan(None).withAgentContent(true))
+    val marked   = Seq(completion.withAgentContent(true), tool.withAgentContent(true))
+    (unplaced ++ marked).flatMap(t.observations).foreach { o =>
+      o.input shouldBe None
+      o.output shouldBe None
+      ((o.metadata.render() + o.name) should not).include("secret")
+    }
+    // and still by placement alone: an event placed by an emitter that sets no marker, as before the marker
+    completion.agentContent shouldBe false
+    t.observations(completion).head.output shouldBe None
   }
 
   "LangfuseConfig.fromExtras" should "read captureContent, off unless it is true" in {
