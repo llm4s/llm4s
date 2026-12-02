@@ -253,6 +253,65 @@ class ConversationConvenienceMethodsSpec extends AnyFlatSpec with Matchers {
     userMessages should be(empty)
   }
 
+  it should "return each role's messages, tool messages included, in their original order" in {
+    val system    = SystemMessage("System")
+    val user1     = UserMessage("User 1")
+    val assistant = AssistantMessage(None, Seq(ToolCall(ToolCallId("call-1"), "get_weather", ujson.Obj())))
+    val tool      = ToolMessage("sunny", ToolCallId("call-1"))
+    val user2     = UserMessage("User 2")
+    val conv      = Conversation(Seq(system, user1, assistant, tool, user2))
+
+    conv.filterByRole(MessageRole.System) should be(Seq(system))
+    conv.filterByRole(MessageRole.User) should be(Seq(user1, user2))
+    conv.filterByRole(MessageRole.Assistant) should be(Seq(assistant))
+    conv.filterByRole(MessageRole.Tool) should be(Seq(tool))
+  }
+
+  // --- Conversation.addMessage tests (#2255) ---
+
+  "Conversation.addMessage" should "put the message last and leave the original conversation unchanged" in {
+    val original = Conversation(Seq(SystemMessage("System"), UserMessage("User")))
+
+    val added = original.addMessage(AssistantMessage(Some("Assistant")))
+
+    added.messages should be(Seq(SystemMessage("System"), UserMessage("User"), AssistantMessage(Some("Assistant"))))
+    original.messages should be(Seq(SystemMessage("System"), UserMessage("User")))
+    original.messageCount should be(2)
+  }
+
+  it should "add to an empty conversation" in {
+    val added = Conversation.empty.addMessage(UserMessage("Hello"))
+
+    added.messages should be(Seq(UserMessage("Hello")))
+    Conversation.empty.messageCount should be(0)
+  }
+
+  // --- Conversation.addMessages tests (#2255) ---
+
+  "Conversation.addMessages" should "append the messages in order after the existing ones" in {
+    val original = Conversation(Seq(SystemMessage("System"), UserMessage("User 1")))
+
+    val added = original.addMessages(Seq(AssistantMessage(Some("Assistant 1")), UserMessage("User 2")))
+
+    added.messages should be(
+      Seq(SystemMessage("System"), UserMessage("User 1"), AssistantMessage(Some("Assistant 1")), UserMessage("User 2"))
+    )
+    original.messageCount should be(2)
+  }
+
+  it should "return an equal conversation when given no messages" in {
+    val original = Conversation(Seq(SystemMessage("System"), UserMessage("User")))
+
+    original.addMessages(Seq.empty) should be(original)
+    Conversation.empty.addMessages(Seq.empty) should be(Conversation.empty)
+  }
+
+  it should "add to an empty conversation" in {
+    val messages = Seq(UserMessage("User"), AssistantMessage(Some("Assistant")))
+
+    Conversation.empty.addMessages(messages).messages should be(messages)
+  }
+
   // --- Integration tests ---
 
   "Convenience methods" should "work together for common workflow" in {

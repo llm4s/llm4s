@@ -84,4 +84,43 @@ class MessageValidationSpec extends AnyFlatSpec with Matchers {
     ToolMessage("sunny", ToolCallId("call-2")).findToolCallName(history) shouldBe None
     ToolMessage("sunny", ToolCallId("call-1")).findToolCallName(Seq.empty) shouldBe None
   }
+
+  it should "find a call in an earlier assistant message when a later one has other calls" in {
+    val history = Seq[Message](
+      UserMessage("weather and time?"),
+      AssistantMessage(None, Seq(ToolCall(ToolCallId("call-1"), "get_weather", ujson.Obj()))),
+      ToolMessage("sunny", ToolCallId("call-1")),
+      AssistantMessage(None, Seq(ToolCall(ToolCallId("call-2"), "get_time", ujson.Obj())))
+    )
+
+    ToolMessage("sunny", ToolCallId("call-1")).findToolCallName(history) shouldBe Some("get_weather")
+    ToolMessage("noon", ToolCallId("call-2")).findToolCallName(history) shouldBe Some("get_time")
+  }
+
+  it should "pick the call with the matching id among several calls of one message" in {
+    val history = Seq[Message](
+      AssistantMessage(
+        None,
+        Seq(
+          ToolCall(ToolCallId("call-1"), "get_weather", ujson.Obj()),
+          ToolCall(ToolCallId("call-2"), "get_time", ujson.Obj()),
+          ToolCall(ToolCallId("call-3"), "get_news", ujson.Obj())
+        )
+      )
+    )
+
+    ToolMessage("noon", ToolCallId("call-2")).findToolCallName(history) shouldBe Some("get_time")
+    ToolMessage("quiet", ToolCallId("call-3")).findToolCallName(history) shouldBe Some("get_news")
+  }
+
+  it should "look only at assistant messages: a user or tool message naming the id is not a call" in {
+    val history = Seq[Message](
+      SystemMessage("call-1"),
+      UserMessage("call-1"),
+      ToolMessage("sunny", ToolCallId("call-1")),
+      AssistantMessage("no calls here")
+    )
+
+    ToolMessage("sunny", ToolCallId("call-1")).findToolCallName(history) shouldBe None
+  }
 }
