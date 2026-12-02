@@ -44,10 +44,15 @@ private[llm4s] object TraceScrubbing {
   trait ScrubsKnownSecrets { self: Tracing => }
 
   /** A tracer that hands `underlying` each event scrubbed: for a backend that does not scrub itself. */
-  final class Scrubbed(val underlying: Tracing) extends Tracing with ScrubsKnownSecrets {
-    def traceEvent(event: TraceEvent): Result[Unit] = underlying.traceEvent(TraceScrubbing.event(event))
-    override def capturesContent: Boolean           = underlying.capturesContent
-    override def close(): Unit                      = underlying.close()
+  final class Scrubbed(val underlying: Tracing) extends RelayingTracing with ScrubsKnownSecrets {
+    private[trace] def relaysTo: Seq[Tracing] = Seq(underlying)
+
+    // the one place the wrapper scrubs: `traceEvent` and the usage-accounting route both come through it (#3459)
+    private[trace] def relay(event: TraceEvent)(deliver: (Tracing, TraceEvent) => Result[Unit]): Result[Unit] =
+      deliver(underlying, TraceScrubbing.event(event))
+
+    override def capturesContent: Boolean = underlying.capturesContent
+    override def close(): Unit            = underlying.close()
   }
 
   /** `tracer`, scrubbing every event: itself when it scrubs already, otherwise wrapped once. */

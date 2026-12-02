@@ -8,9 +8,11 @@ import org.llm4s.agent.graph.toolloop.{ AgentInput, LoopKeys, SettledTurn, ToolL
 import org.llm4s.error.{ CancelledError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ Message, SystemMessage, UserMessage }
-import org.llm4s.trace.Tracing
+import org.llm4s.trace.{ TraceScope, Tracing }
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
+
+import scala.util.control.Exception.ultimately
 
 /**
  * An agent family compiled onto the graph runtime: a model/tool loop whose conversations are
@@ -260,7 +262,9 @@ final class Agent private[agent] (
 
   /** [[recover]], returning at once with the running turn - to cancel it, or to await its result. */
   def startRecover(threadId: ThreadId, config: RunConfig = RunConfig()): Result[AgentRun] =
-    runtime.recover(threadId, loop.graph, configured(config)).map(agentRun(_, None, drain = false))
+    holdingContent(threadId, config)(
+      runtime.recover(threadId, loop.graph, configured(config)).map(agentRun(_, None, drain = false))
+    )
 
   /**
    * Closes `threadId`'s failed or interrupted run without continuing it
@@ -335,7 +339,9 @@ final class Agent private[agent] (
     config: RunConfig = RunConfig()
   ): Result[AgentRun] =
     routed(threadId, answers, config).flatMap(grouped =>
-      runtime.resume(threadId, loop.graph, grouped, configured(config)).map(agentRun(_, None, drain = false))
+      holdingContent(threadId, config)(
+        runtime.resume(threadId, loop.graph, grouped, configured(config)).map(agentRun(_, None, drain = false))
+      )
     )
 
   /**
@@ -492,9 +498,11 @@ final class Agent private[agent] (
   ): Result[AgentRun] =
     routed(threadId, answers, config).flatMap { grouped =>
       val (observer, scope) = observed(config, listening)
-      runtime
-        .resume(threadId, loop.graph, grouped, configured(config), observer = Some(observer))
-        .map(agentRun(_, Some(scope), listening.drain))
+      holdingContent(threadId, config)(
+        runtime
+          .resume(threadId, loop.graph, grouped, configured(config), observer = Some(observer))
+          .map(agentRun(_, Some(scope), listening.drain))
+      )
     }
 
   /**
@@ -514,9 +522,11 @@ final class Agent private[agent] (
 
   private def recoverWith(threadId: ThreadId, config: RunConfig, listening: Listening): Result[AgentRun] =
     val (observer, scope) = observed(config, listening)
-    runtime
-      .recover(threadId, loop.graph, configured(config), observer = Some(observer))
-      .map(agentRun(_, Some(scope), listening.drain))
+    holdingContent(threadId, config)(
+      runtime
+        .recover(threadId, loop.graph, configured(config), observer = Some(observer))
+        .map(agentRun(_, Some(scope), listening.drain))
+    )
 
   private def startWith(
     threadId: ThreadId,
@@ -569,23 +579,27 @@ final class Agent private[agent] (
       observer = watching.map(_._1)
       run <-
         if history.isEmpty then
-          runtime
-            .start(threadId, loop.graph, admitted.input, configured(config), observer = observer)
-            .map(agentRun(_, watching.map(_._2), listening.exists(_.drain), refused = admitted.refused))
+          holdingContent(threadId, config)(
+            runtime
+              .start(threadId, loop.graph, admitted.input, configured(config), observer = observer)
+              .map(agentRun(_, watching.map(_._2), listening.exists(_.drain), refused = admitted.refused))
+          )
         else
           admitted.refused match
             case Some(blocked) => refusedImport(threadId, admitted.input, config, watching, listening, blocked)
             case None =>
-              runtime
-                .startNew(
-                  threadId,
-                  loop.graph,
-                  admitted.input,
-                  configured(config),
-                  Agent.notNew,
-                  observer
-                )
-                .map(agentRun(_, watching.map(_._2), listening.exists(_.drain)))
+              holdingContent(threadId, config)(
+                runtime
+                  .startNew(
+                    threadId,
+                    loop.graph,
+                    admitted.input,
+                    configured(config),
+                    Agent.notNew,
+                    observer
+                  )
+                  .map(agentRun(_, watching.map(_._2), listening.exists(_.drain)))
+              )
     yield run
 
   /**
@@ -606,22 +620,24 @@ final class Agent private[agent] (
       case Some(_) => Left(Agent.notNew)
       case None =>
         val detached = GraphRuntime.inMemory()
-        detached
-          .start(threadId, loop.graph, input, configured(config), observer = watching.map(_._1))
-          .map { handle =>
-            AgentRun(
-              handle,
-              loop,
-              id,
-              detached,
-              tracing,
-              watching.map(_._2),
-              listening.exists(_.drain),
-              None,
-              handle.traceContext,
-              Some(blocked)
-            )
-          }
+        holdingContent(threadId, config)(
+          detached
+            .start(threadId, loop.graph, input, configured(config), observer = watching.map(_._1))
+            .map { handle =>
+              AgentRun(
+                handle,
+                loop,
+                id,
+                detached,
+                tracing,
+                watching.map(_._2),
+                listening.exists(_.drain),
+                None,
+                handle.traceContext,
+                Some(blocked)
+              )
+            }
+        )
     }
 
   /** [[start]] with an input a queue held (W2): admitted now unless its submitter admitted it. */
@@ -695,16 +711,18 @@ final class Agent private[agent] (
     else
       // admitted before it is stored, as any turn's query is (#2854); a new thread is with the root
       loop.admit(AgentInput(query), None, threadId, configured(config)).flatMap { admitted =>
-        runtime
-          .startNew(
-            threadId,
-            loop.graph,
-            admitted.input,
-            configured(config),
-            GraphError.ThreadExists(threadId.value),
-            amend = _ => Right(record)
-          )
-          .map(agentRun(_, None, drain = false, refused = admitted.refused))
+        holdingContent(threadId, config)(
+          runtime
+            .startNew(
+              threadId,
+              loop.graph,
+              admitted.input,
+              configured(config),
+              GraphError.ThreadExists(threadId.value),
+              amend = _ => Right(record)
+            )
+            .map(agentRun(_, None, drain = false, refused = admitted.refused))
+        )
       }
 
   /**
@@ -751,6 +769,22 @@ final class Agent private[agent] (
     if history.exists { case _: SystemMessage => true; case _ => false } then
       Left(ValidationError("history", "system messages are not imported; prompts belong to agents"))
     else Message.validateConversation(history.toList)
+
+  /**
+   * Runs `admit` - a run's start, and its tracing attaching to it ([[agentRun]]) - with the run's model-call content
+   * held from before its thread starts (#3459). The run's tracing registers the run for that content
+   * (`TraceScope.Pending`) only once it is built, after the start returned, and the run's thread may complete a model
+   * call first: unregistered, that call's completion was traced at once as a run's no one traces - under the run's
+   * span, with its usage, which the tracing's `chat` span then reported a second time. So the run is registered here,
+   * before the start, under the id it will run as (`config.runId`), and this registration ends when `admit` returns:
+   * by then the tracing holds its own, or nothing started. An agent that does not trace registers nothing.
+   */
+  private[agent] def holdingContent[A](threadId: ThreadId, config: RunConfig)(admit: => A): A =
+    if tracing.isEmpty then admit
+    else
+      val key = AgentTraceSpans.pendingKey(threadId, config.runId)
+      TraceScope.Pending.register(key)
+      ultimately(TraceScope.Pending.deregister(key))(admit)
 
   /**
    * The turn `handle` runs. Its tracing continues the trace context the run's admission settled

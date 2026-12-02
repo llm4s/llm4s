@@ -106,8 +106,8 @@ object TraceScope {
   /**
    * Completions held for their run's tracing, by run and by the span they go under once committed. Only a run whose
    * tracing is live in this JVM - it [[register registered]] the run and has not [[deregister deregistered]] it -
-   * holds anything: a model step of a run traced elsewhere, or not at all, emits at once, so nothing is held that no
-   * one will release.
+   * or is being started here by an agent that traces it, holds anything: a model step of a run traced elsewhere, or
+   * not at all, emits at once, so nothing is held that no one will release.
    */
   private[llm4s] object Pending {
 
@@ -118,11 +118,37 @@ object TraceScope {
     private val held =
       scala.collection.mutable.Map.empty[String, scala.collection.mutable.Map[String, Vector[Boolean => Unit]]]
 
-    /** The run's tracing is live here: its model steps' completions are held for it. */
-    def register(run: String): Unit = synchronized(held.getOrElseUpdate(run, scala.collection.mutable.Map.empty): Unit)
+    // how many registrations each run has: its tracing's, and that of whoever starts it, taken before its thread runs
+    private val registrations = scala.collection.mutable.Map.empty[String, Int]
 
-    /** The run's tracing has ended: what is still held is emitted uncommitted, and nothing is held for it again. */
-    def deregister(run: String): Unit = drain(run, forget = true)
+    /**
+     * The run's tracing is live here, or is about to be: its model steps' completions are held for it. Registrations
+     * count, each ended by one [[deregister]]: an agent registers a run before it starts it, so that a model step that
+     * completes before the run's tracing has attached is held for that tracing, not traced at once as a run's that no
+     * one traces - with its usage, which the tracing's `chat` span then reports a second time (#3459).
+     */
+    def register(run: String): Unit = synchronized {
+      registrations.update(run, registrations.getOrElse(run, 0) + 1)
+      held.getOrElseUpdate(run, scala.collection.mutable.Map.empty): Unit
+    }
+
+    /**
+     * Ends one registration of the run. With its last one the run's tracing has ended: what is still held is emitted
+     * uncommitted, and nothing is held for it again.
+     */
+    def deregister(run: String): Unit = {
+      val drained = synchronized {
+        val left = registrations.getOrElse(run, 0) - 1
+        if (left > 0) {
+          registrations.update(run, left)
+          Vector.empty
+        } else {
+          registrations.remove(run)
+          take(run, forget = true)
+        }
+      }
+      drained.foreach(emit => Try(emit(false)))
+    }
 
     /**
      * Holds `emit` - `true` when its step committed - for `span` of `run`. Emits it at once, uncommitted, when the run
@@ -145,16 +171,15 @@ object TraceScope {
       synchronized(held.get(run).flatMap(_.remove(span))).foreach(_.foreach(emit => Try(emit(true))))
 
     /** Emits everything still held for `run`, whose steps never committed; the run stays registered. */
-    def releaseAll(run: String): Unit = drain(run, forget = false)
+    def releaseAll(run: String): Unit =
+      synchronized(take(run, forget = false)).foreach(emit => Try(emit(false)))
 
-    private def drain(run: String, forget: Boolean): Unit = {
-      val drained = synchronized {
-        val forRun = held.get(run).toVector.flatMap(_.values.flatten)
-        if (forget) held.remove(run): Unit
-        else held.get(run).foreach(_.clear())
-        forRun
-      }
-      drained.foreach(emit => Try(emit(false)))
+    // what is held for `run`, no longer held; call it holding the lock
+    private def take(run: String, forget: Boolean): Vector[Boolean => Unit] = {
+      val forRun = held.get(run).toVector.flatMap(_.values.flatten)
+      if (forget) held.remove(run): Unit
+      else held.get(run).foreach(_.clear())
+      forRun
     }
 
     /** Whether `run` has a live tracing here, or anything held: for a spec. */

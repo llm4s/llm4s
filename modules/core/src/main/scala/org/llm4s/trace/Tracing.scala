@@ -293,6 +293,27 @@ object TracingComposer {
 }
 
 /**
+ * A tracer of llm4s's own that hands its events on to others: a composition, a filter, a transform, the scrubbing
+ * wrapper. What it does to an event on the way - which tracers get it, and as what - is written once, in [[relay]]:
+ * `traceEvent` is that with each tracer's own `traceEvent`, and [[UsageAccounting.trace]], which descends into a
+ * wrapper to treat its parts apart (#3438), is that with itself. So no route hands a tracer an event this one would
+ * have dropped, changed or scrubbed (#3459).
+ */
+private[llm4s] trait RelayingTracing extends Tracing {
+
+  /** The tracers this one hands events to. */
+  private[trace] def relaysTo: Seq[Tracing]
+
+  /**
+   * Hands `event`, as this tracer passes it on, to each tracer that is to get it, through `deliver`; the result is
+   * this tracer's own for the event.
+   */
+  private[trace] def relay(event: TraceEvent)(deliver: (Tracing, TraceEvent) => Result[Unit]): Result[Unit]
+
+  final def traceEvent(event: TraceEvent): Result[Unit] = relay(event)(_.traceEvent(_))
+}
+
+/**
  * Fans a single event out to multiple [[Tracing]] backends.
  *
  * `traceEvent` returns `Right(())` as long as at least one backend succeeds.
@@ -300,15 +321,15 @@ object TracingComposer {
  * a failure (the first error in the list).  Use this soft-failure behaviour to
  * prevent a single broken backend from silencing all observability.
  */
-private class CompositeTracing(val tracers: Vector[Tracing]) extends Tracing {
+private class CompositeTracing(tracers: Vector[Tracing]) extends RelayingTracing {
   // any part that records content: each part that does not drops the content it is handed (#2950)
   override def capturesContent: Boolean = tracers.exists(_.capturesContent)
 
-  def traceEvent(event: TraceEvent): Result[Unit] = fanOut(_.traceEvent(event))
+  private[trace] def relaysTo: Seq[Tracing] = tracers
 
-  /** Hands each part its event through `trace`: a failure only when every part fails, the first one's. */
-  def fanOut(trace: Tracing => Result[Unit]): Result[Unit] = {
-    val results = tracers.map(trace)
+  /** Hands each part the event: a failure only when every part fails, the first one's. */
+  private[trace] def relay(event: TraceEvent)(deliver: (Tracing, TraceEvent) => Result[Unit]): Result[Unit] = {
+    val results = tracers.map(deliver(_, event))
     val errors  = results.collect { case Left(error) => error }
     if (errors.size == results.size) Left(errors.head) else Right(())
   }
@@ -317,18 +338,24 @@ private class CompositeTracing(val tracers: Vector[Tracing]) extends Tracing {
   override def close(): Unit = tracers.foreach(t => scala.util.Try(t.close()))
 }
 
-private class FilteredTracing(val underlying: Tracing, val predicate: TraceEvent => Boolean) extends Tracing {
+private class FilteredTracing(underlying: Tracing, predicate: TraceEvent => Boolean) extends RelayingTracing {
   override def capturesContent: Boolean = underlying.capturesContent
-  def traceEvent(event: TraceEvent): Result[Unit] =
-    if (predicate(event)) underlying.traceEvent(event) else Right(())
+
+  private[trace] def relaysTo: Seq[Tracing] = Seq(underlying)
+
+  private[trace] def relay(event: TraceEvent)(deliver: (Tracing, TraceEvent) => Result[Unit]): Result[Unit] =
+    if (predicate(event)) deliver(underlying, event) else Right(())
 
   override def close(): Unit = underlying.close()
 }
 
-private class TransformedTracing(val underlying: Tracing, val transform: TraceEvent => TraceEvent) extends Tracing {
+private class TransformedTracing(underlying: Tracing, transform: TraceEvent => TraceEvent) extends RelayingTracing {
   override def capturesContent: Boolean = underlying.capturesContent
-  def traceEvent(event: TraceEvent): Result[Unit] =
-    underlying.traceEvent(transform(event))
+
+  private[trace] def relaysTo: Seq[Tracing] = Seq(underlying)
+
+  private[trace] def relay(event: TraceEvent)(deliver: (Tracing, TraceEvent) => Result[Unit]): Result[Unit] =
+    deliver(underlying, transform(event))
 
   override def close(): Unit = underlying.close()
 }
@@ -342,19 +369,17 @@ private class TransformedTracing(val underlying: Tracing, val transform: TraceEv
  * completion's content unless it captures content), so unplacing it would export content meant to be withheld.
  *
  * A tracer reaches a part when it is that part, or composes it through [[TracingComposer]] or
- * [[TraceScrubbing.wrap]]. A tracer of an application's own that wraps another is opaque: unless it is the agent's
- * tracer itself, its events keep their usage. A filter is taken to pass the `chat` span: its predicate is not asked.
+ * [[TraceScrubbing.wrap]]: a [[RelayingTracing]], whose own step each part's event goes through. A tracer of an
+ * application's own that wraps another is opaque: unless it is the agent's tracer itself, its events keep their usage.
+ * A filter is taken to pass the `chat` span: its predicate is not asked.
  */
 private[trace] object UsageAccounting {
 
   /** Whether an event traced to `tracer` reaches `part`: it is `part`, or composes it. */
   def reaches(tracer: Tracing, part: Tracing): Boolean =
     (tracer eq part) || (tracer match {
-      case c: CompositeTracing        => c.tracers.exists(reaches(_, part))
-      case f: FilteredTracing         => reaches(f.underlying, part)
-      case t: TransformedTracing      => reaches(t.underlying, part)
-      case s: TraceScrubbing.Scrubbed => reaches(s.underlying, part)
-      case _                          => false
+      case relaying: RelayingTracing => relaying.relaysTo.exists(reaches(_, part))
+      case _                         => false
     })
 
   /**
@@ -364,11 +389,9 @@ private[trace] object UsageAccounting {
     if (reaches(accountedBy, tracing)) tracing.traceEvent(withoutUsage(event))
     else
       tracing match {
-        case c: CompositeTracing   => c.fanOut(trace(_, event, accountedBy))
-        case f: FilteredTracing    => if (f.predicate(event)) trace(f.underlying, event, accountedBy) else Right(())
-        case t: TransformedTracing => trace(t.underlying, t.transform(event), accountedBy)
-        case s: TraceScrubbing.Scrubbed => trace(s.underlying, TraceScrubbing.event(event), accountedBy)
-        case _                          => tracing.traceEvent(event)
+        // the wrapper's own step, the one `traceEvent` takes: its parts get what it would have handed them
+        case relaying: RelayingTracing => relaying.relay(event)(trace(_, _, accountedBy))
+        case _                         => tracing.traceEvent(event)
       }
 
   private def withoutUsage(event: TraceEvent): TraceEvent = event match {
