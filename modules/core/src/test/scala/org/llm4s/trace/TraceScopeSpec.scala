@@ -135,6 +135,49 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
     TraceScope.Pending.tracks("run-key") shouldBe false
   }
 
+  it should "hold a completion made before the run's tracing registered, for whoever registered the run first (#3459)" in {
+    val tracing = new Recording
+    val run     = TraceContext.rootFor("run-early")
+    val span    = run.spanFor("a1")
+    // the agent, before it starts the run: the run's thread may finish a model call before its tracing is built
+    TraceScope.Pending.register("run-early")
+    TraceScope.deferred(span, run, "run-early", tracing)(
+      TracingLLMClient(billing, tracing).complete(Conversation(Seq(UserMessage("q"))))
+    )
+    tracing.events shouldBe empty
+    // the run's tracing attaches, and the agent's registration ends: the tracing's own keeps the completion held
+    TraceScope.Pending.register("run-early")
+    TraceScope.Pending.deregister("run-early")
+    tracing.events shouldBe empty
+    TraceScope.Pending.tracks("run-early") shouldBe true
+    // the step commits: under its chat span, without the usage that span reports
+    TraceScope.Pending.release("run-early", span.spanId)
+    val event = tracing.events.asScala.collect { case e: TraceEvent.CompletionReceived => e }.toSeq.loneElement
+    event.span.flatMap(_.parent) shouldBe Some(span)
+    event.usage shouldBe None
+    TraceScope.Pending.deregister("run-early")
+    TraceScope.Pending.tracks("run-early") shouldBe false
+    tracing.events.size shouldBe 1
+  }
+
+  it should "emit what a run holds, uncommitted, when its only registration ends without a tracing (#3459)" in {
+    val tracing = new Recording
+    val run     = TraceContext.rootFor("run-unstarted")
+    TraceScope.Pending.register("run-unstarted")
+    TraceScope.deferred(run.spanFor("a1"), run, "run-unstarted", tracing)(
+      TracingLLMClient(billing, tracing).complete(Conversation(Seq(UserMessage("q"))))
+    )
+    tracing.events shouldBe empty
+    TraceScope.Pending.deregister("run-unstarted")
+    val event = tracing.events.asScala.collect { case e: TraceEvent.CompletionReceived => e }.toSeq.loneElement
+    event.span.flatMap(_.parent) shouldBe Some(run)
+    event.usage shouldBe Some(billedUsage)
+    TraceScope.Pending.tracks("run-unstarted") shouldBe false
+    // a registration that was never taken ends nothing
+    TraceScope.Pending.deregister("run-unstarted")
+    TraceScope.Pending.tracks("run-unstarted") shouldBe false
+  }
+
   it should "hold nothing for a run with no live tracing here: it emits at once, uncommitted, and leaves nothing behind" in {
     val tracing = new Recording
     val run     = TraceContext.rootFor("run-elsewhere")

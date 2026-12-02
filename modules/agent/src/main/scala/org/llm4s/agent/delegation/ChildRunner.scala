@@ -395,24 +395,25 @@ private[agent] object ChildRunner:
           val run                = fresh(granted(origin.startedAt, first = true), 0L)
           val (observer, events) = forwarder(run.runId)
           admitted(
-            runtime.startChild(
-              childId,
-              graph,
-              input,
-              origin,
-              run,
-              observer = Some(observer),
-              notAfter = ctx.run.deadline,
-              amend = _ =>
-                Right(
-                  StateUpdate
-                    .update(DelegationKeys.input, Some(inputDigest))
-                    .combine(recorded(granted(origin.startedAt, first = true)))
-                ),
-              // the child is registered only while the parent run still holds its claim (#2071)
-              parentClaim = parentClaim
-            ),
-            events
+            traced(run, events)(
+              runtime.startChild(
+                childId,
+                graph,
+                input,
+                origin,
+                run,
+                observer = Some(observer),
+                notAfter = ctx.run.deadline,
+                amend = _ =>
+                  Right(
+                    StateUpdate
+                      .update(DelegationKeys.input, Some(inputDigest))
+                      .combine(recorded(granted(origin.startedAt, first = true)))
+                  ),
+                // the child is registered only while the parent run still holds its claim (#2071)
+                parentClaim = parentClaim
+              )
+            )
           )
         // a thread at the child's id that is not this call's child - a top-level thread named like one, or a child of
         // another origin - is never adopted: its answer is not this call's
@@ -510,25 +511,26 @@ private[agent] object ChildRunner:
         val run                = fresh(grant, consumed)
         val (observer, events) = forwarder(run.runId)
         resumeWith(
-          runtime.resumeChild(
-            childId,
-            graph,
-            pending,
-            run,
-            observer = Some(observer),
-            notAfter = ctx.run.deadline,
-            parentClaim = parentClaim,
-            amend = _ => Right(recorded(grant))
-          ),
-          events
+          traced(run, events)(
+            runtime.resumeChild(
+              childId,
+              graph,
+              pending,
+              run,
+              observer = Some(observer),
+              notAfter = ctx.run.deadline,
+              parentClaim = parentClaim,
+              amend = _ => Right(recorded(grant))
+            )
+          )
         )
       }
 
-    private def resumeWith(handle: Result[RunHandle[TurnOutput]], events: RunScope): Step =
+    private def resumeWith(handle: Result[AgentRun]): Step =
       handle match
         case handle @ Right(_) =>
           applied = true
-          admitted(handle, events)
+          admitted(handle)
         case Left(invalid: GraphError.InvalidResume) =>
           applied = true
           logger.warn(
@@ -536,7 +538,7 @@ private[agent] object ChildRunner:
               s"${invalid.problems.mkString("; ")}; its interrupts are asked again"
           )
           Step.Again
-        case refused => admitted(refused, events)
+        case refused => admitted(refused)
 
     /** What a `Running` child calls for (design 4.45): a recovery, under [[continued]]. */
     private def recovered(checkpoint: Checkpoint, exec: Execution): Step =
@@ -544,16 +546,17 @@ private[agent] object ChildRunner:
         val run                = fresh(grant, consumed)
         val (observer, events) = forwarder(run.runId)
         admitted(
-          runtime.recoverChild(
-            childId,
-            graph,
-            run,
-            observer = Some(observer),
-            amend = state => foldLostUsage(state).map(_.combine(recorded(grant))),
-            notAfter = ctx.run.deadline,
-            parentClaim = parentClaim
-          ),
-          events
+          traced(run, events)(
+            runtime.recoverChild(
+              childId,
+              graph,
+              run,
+              observer = Some(observer),
+              amend = state => foldLostUsage(state).map(_.combine(recorded(grant))),
+              notAfter = ctx.run.deadline,
+              parentClaim = parentClaim
+            )
+          )
         )
       }
 
@@ -636,15 +639,25 @@ private[agent] object ChildRunner:
       checkpoint.origin.exists(o => o.parent == origin.parent && o.call == origin.call && o.agent == origin.agent)
 
     /**
-     * What an admission of the child calls for: its run awaited - with its forwarder `events` drained, so its terminal
+     * An admission of the child, `run`, as the child agent's run: traced as the agent traces its runs, with the run's
+     * model-call content held from before its thread starts ([[Agent.holdingContent]], #3459), and with the forwarder
+     * `events` drained when it is awaited.
+     */
+    private def traced(run: RunConfig, events: RunScope)(
+      admit: => Result[RunHandle[TurnOutput]]
+    ): Result[AgentRun] =
+      val parent = Some(origin.parent -> ctx.run.position.runId)
+      agent.holdingContent(childId, run)(admit.map(agent.agentRun(_, Some(events), drain = true, parent = parent)))
+
+    /**
+     * What an admission of the child calls for: its run awaited - with its forwarder's events drained, so its terminal
      * event reaches the parent's subscribers before the call's result - or a refusal that reads the child again.
      */
-    private def admitted(handle: Result[RunHandle[TurnOutput]], events: RunScope): Step = handle match
+    private def admitted(handle: Result[AgentRun]): Step = handle match
       // awaited even if the interrupt came after the admission: an admitted child is always cancelled with its parent
-      case Right(h) =>
-        streamed += h.runId
-        val parent = Some(origin.parent -> ctx.run.position.runId)
-        ended(Agent.awaitBlocking(agent.agentRun(h, Some(events), drain = true, parent = parent)))
+      case Right(run) =>
+        streamed += run.runId
+        ended(Agent.awaitBlocking(run))
       // another runtime started it, settled it, or moved it on between the read and the admission
       case Left(
             _: GraphError.ThreadExists | _: GraphError.NothingToRecover | _: GraphError.IncompleteRun |
