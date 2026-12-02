@@ -13,7 +13,7 @@ cites_issues: all
 - **Status:** Proposed; to be accepted before slice U0 merges
 - **Author(s):** @Somay-kousis, at the maintainers' request on #3449
 - **Tracking issue:** [#2451](https://github.com/llm4s/llm4s/issues/2451)
-- **Pull request:** this RFC's own; the design is [#3449](https://github.com/llm4s/llm4s/pull/3449)
+- **Pull request:** [#3466](https://github.com/llm4s/llm4s/pull/3466); the design is [#3449](https://github.com/llm4s/llm4s/pull/3449)
   (`docs/superpowers/specs/2026-12-01-agui-protocol-design.md`)
 
 ## Summary
