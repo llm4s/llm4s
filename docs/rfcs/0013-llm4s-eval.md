@@ -10,7 +10,7 @@ cites_issues: all
 
 # RFC 0013: llm4s-eval
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-02)
 - **Author(s):** @Somay-kousis, at the maintainers' request on #3445
 - **Tracking issue:** [#3431](https://github.com/llm4s/llm4s/issues/3431)
 - **Pull request:** [#3467](https://github.com/llm4s/llm4s/pull/3467); the design is [#3445](https://github.com/llm4s/llm4s/pull/3445)
@@ -90,8 +90,8 @@ trait Scorer[I, R, -O]:
 - **Required fields**: the verdict and review read these from a committed baseline, so format 1 always carries them:
   `RunHeader.outcome` (a `Partial` run fails the verdict), `RunHeader.cacheHits`, `MetricSummary.errors` and
   `MetricSummary.missing` (the check fails when `errors + missing` grows over the baseline's), and `CaseResult.cached`,
-  one flag per repeat. An agent case's `OutcomeStatus` is written with its `ReadWriter[OutcomeStatus]`: the enum's
-  name as a string.
+  one flag per repeat. An agent case's `OutcomeStatus` is written with its `ReadWriter[OutcomeStatus]`: each
+  case as its name, a string (`"Completed"`), and `Blocked` as `{"blocked": "<guardrail>"}`.
 - **When it freezes**: format 1 may still change until the first release that ships `llm4s-eval`, so slices (d) and
   (g) can add the intervals and the per-repeat layout. From that release it is frozen: a change bumps the version, a
   reader reads every older version and refuses a newer one with a `Left`.
