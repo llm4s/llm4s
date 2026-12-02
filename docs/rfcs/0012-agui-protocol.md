@@ -10,7 +10,7 @@ cites_issues: all
 
 # RFC 0012: AG-UI protocol support
 
-- **Status:** Proposed; to be accepted before slice U0 merges
+- **Status:** Accepted (2026-12-02)
 - **Author(s):** @Somay-kousis, at the maintainers' request on #3449
 - **Tracking issue:** [#2451](https://github.com/llm4s/llm4s/issues/2451)
 - **Pull request:** [#3466](https://github.com/llm4s/llm4s/pull/3466); the design is
