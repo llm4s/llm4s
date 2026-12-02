@@ -13,7 +13,7 @@ cites_issues: all
 - **Status:** Proposed; lands with slice (a)
 - **Author(s):** @Somay-kousis, at the maintainers' request on #3445
 - **Tracking issue:** [#3431](https://github.com/llm4s/llm4s/issues/3431)
-- **Pull request:** this RFC's own; the design is [#3445](https://github.com/llm4s/llm4s/pull/3445)
+- **Pull request:** [#3467](https://github.com/llm4s/llm4s/pull/3467); the design is [#3445](https://github.com/llm4s/llm4s/pull/3445)
   (`docs/design/llm4s-eval.md`)
 
 ## Summary
