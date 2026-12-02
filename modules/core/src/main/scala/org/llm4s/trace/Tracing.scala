@@ -47,7 +47,9 @@ import scala.util.control.NonFatal
  *
  * `traceEvent(event: TraceEvent)` is the only abstract method: every other method
  * builds a [[TraceEvent]] and passes it there, and is `final`, so whatever a tracer does to an event - export it,
- * filter it, transform it - it does to all of them (#2799). A tracer that holds resources overrides [[close]].
+ * filter it, transform it - it does to all of them (#2799). A tracer that holds resources overrides [[close]]; one
+ * that wraps other tracers overrides [[parts]] to name them; and a backend that records message content only on
+ * request ([[capturesContent]]) withholds the content of an event marked [[TraceEvent.agentContent]] otherwise.
  *
  * == Agent state ==
  *
@@ -88,6 +90,29 @@ trait Tracing extends AutoCloseable {
    * backend that does not is never handed it. `false` unless a backend says otherwise; off by default everywhere.
    */
   def capturesContent: Boolean = false
+
+  /**
+   * The tracers this one hands its events to, when it is a wrapper: the tracers it composes, or the one it filters,
+   * transforms or decorates (RFC 0011, #3459). `Nil`, the default, says this tracer is a backend: what it is handed
+   * ends here. The tracers [[TracingComposer]] builds declare theirs.
+   *
+   * '''Override it in a tracer of your own that wraps another''' - `override def parts: Seq[Tracing] = Seq(underlying)`
+   * - and nothing else changes: `traceEvent` still does the forwarding. llm4s reads it to work out which backends two
+   * tracers share, comparing tracers by identity (`eq`): an agent traced to one tracer whose client is traced to
+   * another reports each model call's usage once per backend, and places the call's content under the run's span only
+   * on a backend that receives that span. A wrapper that leaves `parts` at `Nil` is taken for a backend of its own,
+   * sharing nothing with any other tracer: a model call's completion then reaches it with its usage and unplaced, so
+   * a backend behind it that the agent also traces to counts that usage twice.
+   *
+   * A wrapper of your own is handed each event whole, for all of its parts at once. When the agent's tracer reaches
+   * every part, it gets an agent step's completion without the usage, placed; when it reaches none, with the usage,
+   * unplaced; when it reaches only some, with the usage, placed - so a part the agent traces to counts that call
+   * twice, rather than a part it does not trace to losing it. Compose with [[TracingComposer.combine]] instead to
+   * have each part treated on its own.
+   *
+   * Must not include this tracer, directly or through a part's own parts.
+   */
+  def parts: Seq[Tracing] = Nil
 
   /**
    * Records a tool call: a [[TraceEvent.ToolExecuted]] passed to `traceEvent`.
@@ -311,6 +336,8 @@ private[llm4s] trait RelayingTracing extends Tracing {
   private[trace] def relay(event: TraceEvent)(deliver: (Tracing, TraceEvent) => Result[Unit]): Result[Unit]
 
   final def traceEvent(event: TraceEvent): Result[Unit] = relay(event)(_.traceEvent(_))
+
+  final override def parts: Seq[Tracing] = relaysTo
 }
 
 /**
@@ -361,41 +388,88 @@ private class TransformedTracing(underlying: Tracing, transform: TraceEvent => T
 }
 
 /**
- * A completion whose usage another tracer reports (#3438): an agent's model step runs under the run's `chat` span,
- * which the agent's tracer emits with the call's usage. The completion's own event is billed once per backend: each
- * part of the client's tracer the agent's tracer reaches gets it without its usage, and every other part - a second
- * backend the agent does not trace to - gets it with its usage. It stays placed under the `chat` span, which that part
- * never receives: placement is also what tells a backend the event is an agent's content (Langfuse withholds a placed
- * completion's content unless it captures content), so unplacing it would export content meant to be withheld.
+ * An event of an agent's model step, routed to each part of the client's tracer by what the agent's tracer reaches
+ * (#3438, #3459, RFC 0011). The step runs under one of the run's spans, which the agent's tracer emits - a committed
+ * step's `chat` span with the call's usage. So a part the agent's tracer '''reaches''' has that span: it gets the
+ * event placed under it, and a committed completion without its usage, which the span reports. Every other part - a
+ * second backend the agent does not trace to - never receives the span: it gets the event unplaced, with its usage.
+ * The event's content is an agent run's either way ([[TraceEvent.agentContent]]), which is what a backend withholds
+ * content by; placement no longer has to say it.
  *
- * A tracer reaches a part when it is that part, or composes it through [[TracingComposer]] or
- * [[TraceScrubbing.wrap]]: a [[RelayingTracing]], whose own step each part's event goes through. A tracer of an
- * application's own that wraps another is opaque: unless it is the agent's tracer itself, its events keep their usage.
- * A filter is taken to pass the `chat` span: its predicate is not asked.
+ * A tracer reaches a part when it is that part or, through any depth of [[Tracing.parts]], wraps it. llm4s's own
+ * wrappers ([[TracingComposer]]'s, [[TraceScrubbing.wrap]]'s) are [[RelayingTracing]]s: each part's event goes through
+ * the wrapper's own step, one part at a time. A wrapper of an application's own has no such step: it is handed one
+ * event for all its parts ([[whole]]). A filter is taken to pass the run's span: its predicate is not asked.
  */
 private[trace] object UsageAccounting {
 
-  /** Whether an event traced to `tracer` reaches `part`: it is `part`, or composes it. */
-  def reaches(tracer: Tracing, part: Tracing): Boolean =
-    (tracer eq part) || (tracer match {
-      case relaying: RelayingTracing => relaying.relaysTo.exists(reaches(_, part))
-      case _                         => false
-    })
+  /** Whether an event traced to `tracer` reaches `part`: it is `part`, or wraps it ([[Tracing.parts]]). */
+  def reaches(tracer: Tracing, part: Tracing): Boolean = reaches(tracer, part, Nil)
+
+  // `seen` ends a walk through a tracer that lists itself among its parts
+  private def reaches(tracer: Tracing, part: Tracing, seen: List[Tracing]): Boolean =
+    (tracer eq part) ||
+      (!seen.exists(_ eq tracer) && tracer.parts.exists(reaches(_, part, tracer :: seen)))
+
+  /** The tracers `tracer`'s events end in: itself when it declares no parts, else its parts' own. */
+  private def ends(tracer: Tracing, seen: List[Tracing]): Seq[Tracing] =
+    if (seen.exists(_ eq tracer)) Nil
+    else
+      tracer.parts match {
+        case Seq() => Seq(tracer)
+        case parts => parts.flatMap(ends(_, tracer :: seen))
+      }
 
   /**
-   * Traces `event` to `tracing`, placed: without its usage on each part `accountedBy` reaches, with it on every other.
+   * Traces a committed step's `event` to `tracing`: placed and without its usage on each part `accountedBy` reaches,
+   * unplaced and with it on every other.
    */
   def trace(tracing: Tracing, event: TraceEvent, accountedBy: Tracing): Result[Unit] =
-    if (reaches(accountedBy, tracing)) tracing.traceEvent(withoutUsage(event))
+    route(tracing, event, accountedBy)(withoutUsage)
+
+  /**
+   * Traces `event` to `tracing`: as `reached` makes it on each part `accountedBy` reaches, which has the span the
+   * event is placed under, and unplaced on every other.
+   */
+  def route(tracing: Tracing, event: TraceEvent, accountedBy: Tracing)(
+    reached: TraceEvent => TraceEvent
+  ): Result[Unit] =
+    if (reaches(accountedBy, tracing)) tracing.traceEvent(reached(event))
     else
       tracing match {
         // the wrapper's own step, the one `traceEvent` takes: its parts get what it would have handed them
-        case relaying: RelayingTracing => relaying.relay(event)(trace(_, _, accountedBy))
-        case _                         => tracing.traceEvent(event)
+        case relaying: RelayingTracing => relaying.relay(event)(route(_, _, accountedBy)(reached))
+        case other                     => other.traceEvent(whole(other, event, accountedBy)(reached))
       }
+
+  /**
+   * The one event a tracer that is not llm4s's own is handed for everything behind it. A backend, or a wrapper that
+   * declares no parts, has nothing the agent's tracer reaches: unplaced. A wrapper whose every end the agent's tracer
+   * reaches: as a reached part's. One with some ends reached and some not cannot be given both: it gets the event as
+   * emitted - placed, with its usage - which is what 1.0 handed every wrapper of an application's own. A reached end
+   * then counts a committed call twice (its `chat` span, and this event), and an unreached one shows the event under a
+   * span it never received; the other way, without the usage, an unreached end would lose the call's usage with no
+   * other record of it (RFC 0011).
+   */
+  private def whole(tracer: Tracing, event: TraceEvent, accountedBy: Tracing)(
+    reached: TraceEvent => TraceEvent
+  ): TraceEvent = {
+    val behind = ends(tracer, Nil).filterNot(_ eq tracer)
+    val has    = behind.count(reaches(accountedBy, _))
+    if (has == 0) unplaced(event)
+    else if (has == behind.size) reached(event)
+    else event
+  }
 
   private def withoutUsage(event: TraceEvent): TraceEvent = event match {
     case completion: TraceEvent.CompletionReceived => completion.withUsage(None)
+    case other                                     => other
+  }
+
+  /** `event` on its own, for a tracer that never receives the span it was placed under. */
+  private def unplaced(event: TraceEvent): TraceEvent = event match {
+    case completion: TraceEvent.CompletionReceived => completion.withSpan(None)
+    case error: TraceEvent.ErrorOccurred           => error.withSpan(None)
     case other                                     => other
   }
 }

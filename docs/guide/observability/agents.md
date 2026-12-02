@@ -202,25 +202,31 @@ child of the parent's `execute_tool task` span, so its content is in the same tr
 
 The content of the agent's own model call carries no token usage, and in Langfuse it is a span rather than a
 generation: the run's `chat` span reports each call's usage, so it is counted once. That holds for each backend the
-agent's tracer reaches, which is the tracer itself and, through `TracingComposer` or scrubbing, its parts. A
+agent's tracer reaches, which is the tracer itself and, through any depth of `Tracing.parts`, the tracers it wraps:
+the parts of a `TracingComposer.combine`, the tracer behind a `filter`, a `transform` or scrubbing. A
 `TracingLLMClient` that traces elsewhere keeps the usage wherever the agent's tracer does not reach: with the agent
 traced to OpenTelemetry and the client to `TracingComposer.combine(otelTracing, langfuseTracing)`, OpenTelemetry
-counts each call once and Langfuse still sees its tokens. There the call still names the agent's `chat` span as its
-parent, a span that backend never receives, so it may show as orphaned; the placement is kept because it is what
-withholds the call's content from a backend that does not capture content. A traced call a tool makes itself, inside `TraceScope.under(context.traceContext...)`,
+counts each call once and Langfuse still sees its tokens. Langfuse never receives the agent's `chat` span, so the call
+arrives there on its own, outside the run's trace. Its content is still withheld unless Langfuse captures content:
+the event says it carries an agent run's content (`TraceEvent.agentContent`), wherever it sits. A traced call a tool makes itself, inside `TraceScope.under(context.traceContext...)`,
 keeps its usage: nothing else reports it. An agent built without `withTracing` sets no scope, and a traced client's
 events are traced on their own, as before.
 
 **Give the agent and its client the same `Tracing` instance**, as the example below does. Tracers are matched by
 identity, not by backend: two instances of one backend, such as `Tracing.fromSettings` called twice, count each
-call's tokens twice, and so does a tracer class of your own that wraps another, which is not looked inside unless it
-is the agent's tracer itself. And if the agent's tracer filters out its `chat` spans (`TracingComposer.filter`), the
+call's tokens twice. So does a tracer class of your own that wraps another without saying so: declare what it wraps
+with `override def parts: Seq[Tracing] = Seq(underlying)`. A wrapper of your own is handed one event for all its
+parts, so if the agent's tracer reaches only some of them, those count the call twice;
+`TracingComposer.combine` treats each part on its own
+([RFC 0011](../../rfcs/0011-tracer-parts-and-agent-content#the-mixed-case-an-applications-wrapper-with-some-parts-reached)).
+And if the agent's tracer filters out its `chat` spans (`TracingComposer.filter`), the
 client's events on the same backend still leave their usage off, so the call's tokens are billed nowhere.
 
 A model call's content is traced once its step has committed, since the `chat` span it goes under comes from the
 step's stored event. A call whose step never committed (a wrapper or the loop refused its answer, the run was
 cancelled, or it failed) still has its content traced when the run ends, under the run's own span and with its usage,
-since no `chat` span reports it. A call that failed is placed under the run's span at once.
+since no `chat` span reports it. A call that failed is placed under the run's span at once. A backend the agent's
+tracer does not reach never receives the run's span, and gets both on their own.
 
 ```scala
 import org.llm4s.agent.Agent

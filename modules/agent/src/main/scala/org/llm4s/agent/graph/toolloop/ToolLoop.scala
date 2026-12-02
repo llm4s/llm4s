@@ -2462,7 +2462,9 @@ object ToolLoop:
           Some(
             org.llm4s.trace
               .TraceSpan(AgentTraceSpans.toolContent(parent), Some(parent), at.minusNanos(duration.toNanos))
-          )
+          ),
+          // the run's content: a part of the tracer that does not capture content withholds it (#3459)
+          agentContent = true
         )
         Try(tracing.traceEvent(event)).toEither
           .flatMap(_.left.map(e => new RuntimeException(e.message)))

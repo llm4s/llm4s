@@ -254,13 +254,14 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
       Seq(None)
     val transformed = new Recording
     committedUsage(TracingComposer.transform(transformed)(identity), transformed, transformed) shouldBe Seq(None)
-    // a wrapper of the application's own is opaque: its parts keep the usage, as a separate backend's do
+    // a wrapper of the application's own that declares no parts (Tracing.parts) is opaque: what is behind it keeps
+    // the usage, as a separate backend's does. TracingPartsSpec has the wrapper that declares them
     val opaque  = new Recording
     val wrapped = new Tracing { def traceEvent(event: TraceEvent): Result[Unit] = opaque.traceEvent(event) }
     committedUsage(opaque, wrapped, opaque) shouldBe Seq(Some(billedUsage))
   }
 
-  it should "reach a part the agent does not trace to placed, with its usage, and a reached part without it" in {
+  it should "reach a part the agent does not trace to unplaced, with its usage, and a reached part without it" in {
     val agent = new Recording
     val cost  = new Recording
     val run   = TraceContext.rootFor("run-placed")
@@ -274,11 +275,13 @@ class TraceScopeSpec extends AnyFlatSpec with Matchers with LoneElement {
     val reached = agent.events.asScala.collect { case e: TraceEvent.CompletionReceived => e }.toSeq.loneElement
     reached.usage shouldBe None
     reached.span.flatMap(_.parent) shouldBe Some(span)
-    // `cost` never receives the agent's `chat` span, but the placement stays: it is what withholds the content from a
-    // backend that does not capture it
+    // `cost` never receives the agent's `chat` span: the event is on its own there, and the marker, not the placement,
+    // is what withholds the content from a backend that does not capture it (#3459)
     val unreached = cost.events.asScala.collect { case e: TraceEvent.CompletionReceived => e }.toSeq.loneElement
     unreached.usage shouldBe Some(billedUsage)
-    unreached.span shouldBe reached.span
+    unreached.span shouldBe None
+    unreached.agentContent shouldBe true
+    reached.agentContent shouldBe true
   }
 
   it should "keep its usage on every part when its step never committed" in {

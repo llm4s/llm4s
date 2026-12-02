@@ -89,8 +89,12 @@ class LangfuseTracing(
   // an agent run traces its tools' content to this backend only when it records content (#2950)
   override def capturesContent: Boolean = captureContent
 
-  /** Whether `event`'s content is left out: an event placed in an agent run's trace, without `captureContent`. */
-  private def withheld(event: TraceEvent): Boolean = event.span.isDefined && !captureContent
+  /**
+   * Whether `event`'s content is left out, without `captureContent`: an agent run's content
+   * ([[TraceEvent.agentContent]], #3459), placed in the run's trace or not, and any other event placed in a trace,
+   * which was the rule before events said whose content they carry.
+   */
+  private def withheld(event: TraceEvent): Boolean = (event.agentContent || event.span.isDefined) && !captureContent
   private val deployment                           = LangfuseOtlp.Deployment(environment, release, version)
 
   /** Posts one OTLP export request to Langfuse's OpenTelemetry endpoint. */
@@ -284,7 +288,7 @@ class LangfuseTracing(
           if (contentOnly) ObservationType.Span else ObservationType.Generation,
           input =
             if (withheld(e)) ujson.Null
-            else if (e.span.isDefined) LangfuseTracing.messagesJson(e.input)
+            else if (e.span.isDefined || e.agentContent) LangfuseTracing.messagesJson(e.input)
             else ujson.Arr(ujson.Obj("role" -> "system", "content" -> "LLM4S completion request")),
           output = if (withheld(e)) ujson.Null else ujson.Obj("role" -> "assistant", "content" -> e.content),
           metadata = metadata,

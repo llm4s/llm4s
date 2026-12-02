@@ -5,7 +5,7 @@ description: "How the LLM4S agent runtime compares with LangGraph Platform and D
 search_title: "LLM4S vs LangGraph Platform and Deep Agents"
 parent: Reference
 nav_order: 23
-cites_open_issues: [410, 2446, 2447, 2448, 2450, 2451, 2452, 2454]
+cites_open_issues: [2446, 2447, 2448, 2450, 2451, 2452, 2454, 3431]
 cites_closed_issues: [876, 2129, 2449, 2453]
 ---
 
@@ -71,7 +71,7 @@ marked *deferred* are the Stage 5 spec's Decision 11 ("deferred, as later issues
 | Metrics | Prometheus `GET /metrics`; Datadog ([metrics](https://docs.langchain.com/langsmith/self-hosted-agent-server-metrics)) | Inherits | Runs, claims, commits, child tasks, queue and sweep metrics through Prometheus or Micrometer | Parity |
 | Cron / scheduled runs | Thread-bound or stateless cron jobs ([cron](https://docs.langchain.com/langsmith/cron-jobs)) | Inherits | None | *Deferred*: cron ([#2446](https://github.com/llm4s/llm4s/issues/2446); [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-11-22-scheduled-runs-design.md)) |
 | Webhooks on completion | `webhook` on runs and crons ([webhooks](https://docs.langchain.com/langsmith/use-webhooks)) | Inherits | None (a caller can `await` a ticket) | *Deferred*: webhooks ([#2447](https://github.com/llm4s/llm4s/issues/2447); [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-11-22-run-completion-webhooks-design.md)) |
-| Evaluation | LangSmith datasets and experiments; trajectory evaluators in `agentevals` ([trajectory evals](https://docs.langchain.com/langsmith/trajectory-evals)) | The same tooling | None in the runtime | **Stage 6**: agent evaluation ([#410](https://github.com/llm4s/llm4s/issues/410)) |
+| Evaluation | LangSmith datasets and experiments; trajectory evaluators in `agentevals` ([trajectory evals](https://docs.langchain.com/langsmith/trajectory-evals)) | The same tooling | None in the runtime | **Stage 6**: agent evaluation ([#3431](https://github.com/llm4s/llm4s/issues/3431)) |
 
 ## Serving and deployment
 

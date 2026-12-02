@@ -628,6 +628,19 @@ val recording = new Tracing {
 }
 ```
 
+A tracer that wraps another also says what it wraps, so that llm4s can tell which backends two tracers share
+(an agent's and its client's, to [count each model call once](agents#content)):
+
+```scala
+final class Tagged(underlying: Tracing) extends Tracing {
+  def traceEvent(event: TraceEvent): Result[Unit] = underlying.traceEvent(event)
+  override def parts: Seq[Tracing]                = Seq(underlying)
+}
+```
+
+A backend that records message content only on request withholds the content of an event whose `agentContent` is
+true unless it captures content (`capturesContent`).
+
 `Tracing` is `AutoCloseable`. `close()` does nothing unless a backend holds resources: OpenTelemetry's flushes and
 stops its exporter, and a composed tracer closes the ones it wraps. Close the tracer once, when the application stops.
 

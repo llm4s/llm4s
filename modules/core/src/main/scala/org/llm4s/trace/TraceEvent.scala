@@ -68,8 +68,20 @@ sealed trait TraceEvent {
    * parent and when it started; the event's `timestamp` is its end. `None` for an event traced on its own. Only
    * [[TraceEvent.CustomEvent]], [[TraceEvent.TokenUsageRecorded]], [[TraceEvent.ErrorOccurred]],
    * [[TraceEvent.AgentRunEnded]], [[TraceEvent.CompletionReceived]] and [[TraceEvent.ToolExecuted]] carry one.
+   * Placement says only where the event sits: whether its content is an agent run's is [[agentContent]].
    */
   def span: Option[TraceSpan] = None
+
+  /**
+   * Whether the message content this event carries is an agent run's (RFC 0011, #3459): prompts, replies, tool
+   * arguments and results that the run's emitter did not choose to publish. A backend records the content of such an
+   * event only when it captures content ([[Tracing.capturesContent]]), wherever the event sits: placed under one of
+   * the run's spans ([[span]]), or on its own, as a tracer that never receives the run's spans is handed it. The rest
+   * of the event - ids, model, usage, timings - is recorded either way. `false` for an event traced outside a run,
+   * whose content a backend treats as it always has. Only [[TraceEvent.CompletionReceived]] and
+   * [[TraceEvent.ToolExecuted]] carry one; it is no part of [[toJson]].
+   */
+  def agentContent: Boolean = false
 }
 
 object TraceEvent {
@@ -96,6 +108,8 @@ object TraceEvent {
    *                      reported one
    * @param span          where the call sits in a trace (#2950): a [[TracingLLMClient]] called inside a [[TraceScope]] -
    *                      an agent's model call - places it under the scope's span, the run's `chat` span
+   * @param agentContent  whether `content` and `input` are an agent run's ([[TraceEvent.agentContent]], #3459): a
+   *                      backend records them only when it captures content, placed or not
    */
   final case class CompletionReceived private (
     id: String,
@@ -113,7 +127,8 @@ object TraceEvent {
     options: Option[CompletionOptions],
     input: Seq[Message],
     servedTier: Option[ServiceTier],
-    override val span: Option[TraceSpan]
+    override val span: Option[TraceSpan],
+    override val agentContent: Boolean
   ) extends TraceEvent {
     def withId(id: String): CompletionReceived                               = copy(id = id)
     def withModel(model: ModelName): CompletionReceived                      = copy(model = model)
@@ -139,6 +154,7 @@ object TraceEvent {
     def withServedTier(servedTier: Option[ServiceTier]): CompletionReceived     = copy(servedTier = servedTier)
     def withSpan(span: TraceSpan): CompletionReceived                           = copy(span = Some(span))
     def withSpan(span: Option[TraceSpan]): CompletionReceived                   = copy(span = span)
+    def withAgentContent(agentContent: Boolean): CompletionReceived             = copy(agentContent = agentContent)
 
     def eventType: String = "completion_received"
     def toJson: ujson.Value = {
@@ -183,7 +199,8 @@ object TraceEvent {
       options: Option[CompletionOptions] = None,
       input: Seq[Message] = Seq.empty,
       servedTier: Option[ServiceTier] = None,
-      span: Option[TraceSpan] = None
+      span: Option[TraceSpan] = None,
+      agentContent: Boolean = false
     ): CompletionReceived =
       new CompletionReceived(
         id,
@@ -201,10 +218,11 @@ object TraceEvent {
         options,
         input,
         servedTier,
-        span
+        span,
+        agentContent
       )
 
-    /** The 1.0 signature, kept for binary compatibility: [[apply]] with no `span`. */
+    /** The 1.0 signature, kept for binary compatibility: [[apply]] with no `span` and no `agentContent`. */
     def apply(
       id: String,
       model: ModelName,
@@ -238,14 +256,16 @@ object TraceEvent {
         options,
         input,
         servedTier,
-        None
+        None,
+        false
       )
 
   }
 
   /**
    * A tool ran. `input` and `output` are message content, which backends record only when told to. An agent run that
-   * captures content (#2950) traces each tool call as one, placed under the run's `execute_tool` span (`span`).
+   * captures content (#2950) traces each tool call as one, placed under the run's `execute_tool` span (`span`) and
+   * marked as the run's content (`agentContent`, [[TraceEvent.agentContent]], #3459).
    */
   final case class ToolExecuted private (
     name: String,
@@ -254,16 +274,18 @@ object TraceEvent {
     duration: FiniteDuration,
     success: Boolean,
     timestamp: Instant,
-    override val span: Option[TraceSpan]
+    override val span: Option[TraceSpan],
+    override val agentContent: Boolean
   ) extends TraceEvent {
-    def withName(name: String): ToolExecuted                 = copy(name = name)
-    def withInput(input: String): ToolExecuted               = copy(input = input)
-    def withOutput(output: String): ToolExecuted             = copy(output = output)
-    def withDuration(duration: FiniteDuration): ToolExecuted = copy(duration = duration)
-    def withSuccess(success: Boolean): ToolExecuted          = copy(success = success)
-    def withTimestamp(timestamp: Instant): ToolExecuted      = copy(timestamp = timestamp)
-    def withSpan(span: TraceSpan): ToolExecuted              = copy(span = Some(span))
-    def withSpan(span: Option[TraceSpan]): ToolExecuted      = copy(span = span)
+    def withName(name: String): ToolExecuted                  = copy(name = name)
+    def withInput(input: String): ToolExecuted                = copy(input = input)
+    def withOutput(output: String): ToolExecuted              = copy(output = output)
+    def withDuration(duration: FiniteDuration): ToolExecuted  = copy(duration = duration)
+    def withSuccess(success: Boolean): ToolExecuted           = copy(success = success)
+    def withTimestamp(timestamp: Instant): ToolExecuted       = copy(timestamp = timestamp)
+    def withSpan(span: TraceSpan): ToolExecuted               = copy(span = Some(span))
+    def withSpan(span: Option[TraceSpan]): ToolExecuted       = copy(span = span)
+    def withAgentContent(agentContent: Boolean): ToolExecuted = copy(agentContent = agentContent)
 
     def eventType: String = "tool_executed"
     def toJson: ujson.Value = TraceSpan.annotate(
@@ -288,11 +310,12 @@ object TraceEvent {
       duration: FiniteDuration,
       success: Boolean,
       timestamp: Instant = Instant.now(),
-      span: Option[TraceSpan] = None
+      span: Option[TraceSpan] = None,
+      agentContent: Boolean = false
     ): ToolExecuted =
-      new ToolExecuted(name, input, output, duration, success, timestamp, span)
+      new ToolExecuted(name, input, output, duration, success, timestamp, span, agentContent)
 
-    /** The 1.0 signature, kept for binary compatibility: [[apply]] with no `span`. */
+    /** The 1.0 signature, kept for binary compatibility: [[apply]] with no `span` and no `agentContent`. */
     def apply(
       name: String,
       input: String,
@@ -301,7 +324,7 @@ object TraceEvent {
       success: Boolean,
       timestamp: Instant
     ): ToolExecuted =
-      new ToolExecuted(name, input, output, duration, success, timestamp, None)
+      new ToolExecuted(name, input, output, duration, success, timestamp, None, false)
   }
 
   /**

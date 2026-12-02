@@ -84,8 +84,8 @@ object PositionalPatternsGainFields {
     "org/llm4s/toolapi/builtin/filesystem/ReadFileResult" -> 6,
     "org/llm4s/toolapi/builtin/core/DateTimeResult"       -> 7,
     "org/llm4s/toolapi/builtin/http/HTTPResult"           -> 11,
-    "org/llm4s/trace/TraceEvent.CompletionReceived"       -> 16,
-    "org/llm4s/trace/TraceEvent.ToolExecuted"             -> 7
+    "org/llm4s/trace/TraceEvent.CompletionReceived"       -> 17,
+    "org/llm4s/trace/TraceEvent.ToolExecuted"             -> 8
   )
 
   /** `old` (a type's arity in some release) as `(old, current)` pairs. */
@@ -135,7 +135,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/toolapi/SafeParameterExtractor"                      -> (1  -> 2),
     "org/llm4s/toolapi/ToolRetryPolicy"                             -> (3  -> 5),
     "org/llm4s/trace/TraceEvent.AgentRunEnded"                      -> (7  -> 14),
-    "org/llm4s/trace/TraceEvent.CompletionReceived"                 -> (5  -> 16),
+    "org/llm4s/trace/TraceEvent.CompletionReceived"                 -> (5  -> 17),
     "org/llm4s/trace/TraceEvent.CustomEvent"                        -> (3  -> 4),
     "org/llm4s/trace/TraceEvent.EmbeddingUsageRecorded"             -> (5  -> 7),
     "org/llm4s/trace/TraceEvent.TokenUsageRecorded"                 -> (4  -> 5),
@@ -156,7 +156,7 @@ object PositionalPatternsGainFields {
    */
   val arity06: Map[String, (Int, Int)] = Map(
     "org/llm4s/agent/events/ModelCallCompleted"     -> (8  -> 11),
-    "org/llm4s/trace/TraceEvent.CompletionReceived" -> (14 -> 16)
+    "org/llm4s/trace/TraceEvent.CompletionReceived" -> (14 -> 17)
   ) ++ toCurrent(Map("org/llm4s/llmconnect/config/OpenAIConfig" -> 11, "org/llm4s/agent/graph/Commit" -> 8))
 
   /**
@@ -169,7 +169,7 @@ object PositionalPatternsGainFields {
    * `EvalSummary` `failures` (#3017), `Commit` `id`
    * (#3262), `ClaimRequest` `id` (#3338), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
    * (#3065), `HTTPResult` `binary` (#3057), `ChunkMetadata` `sectionHeadings` (#3010), and `TraceEvent.CompletionReceived`
-   * and `TraceEvent.ToolExecuted` `span` (#2950). 0.7.0 had the same arities, so
+   * and `TraceEvent.ToolExecuted` `span` (#2950) and `agentContent` (#3459). 0.7.0 had the same arities, so
    * [[Llm4sMigrateFrom_0_7]] and [[Llm4sMigrateFrom_1_0]] both run this map.
    */
   val arity10: Map[String, (Int, Int)] = toCurrent(
