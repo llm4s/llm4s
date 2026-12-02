@@ -488,10 +488,24 @@ its `StoreLimits`.
 
 | Before | After |
 |---|---|
-| `case TraceEvent.CompletionReceived(...)` with fifteen arguments, `case TraceEvent.ToolExecuted(...)` with six | Add a binder for `span`, or match on the fields you need; `Llm4sMigrateFrom_1_0` adds the `_` |
+| `case TraceEvent.CompletionReceived(...)` with fifteen arguments, `case TraceEvent.ToolExecuted(...)` with six | Add binders for `span` and `agentContent` ([#3459](#what-a-tracer-wraps-and-whose-content-an-event-carries-3459)), or match on the fields you need; `Llm4sMigrateFrom_1_0` adds the `_`s |
 | A `TracingLLMClient` wrapping an agent's client sent each call as a span of its own trace | Inside an agent run it is a child of the attempt's `chat` span, in the run's trace |
 | Langfuse recorded a wrapped agent client's completions with their content | Inside an agent run, only with `captureContent`; a completion traced outside any run is unchanged |
 | An agent's `chat` span was named by the event's sequence number | By the model task and attempt, so the call's content can be placed under it while the call runs |
+
+## What a tracer wraps, and whose content an event carries (#3459)
+
+`llm4s-core` is frozen, and no `@Stable` signature changed: `Tracing` gains a concrete `parts` (default `Nil`),
+`TraceEvent` a concrete `agentContent` (default `false`), and `TraceEvent.CompletionReceived` and
+`TraceEvent.ToolExecuted` a last field `agentContent` with `withAgentContent` (their 1.0 `apply` is kept).
+[RFC 0011](../rfcs/0011-tracer-parts-and-agent-content) has the design.
+
+| Before | After |
+|---|---|
+| A tracer class of your own that wraps another was not looked inside: an agent traced through it, with a client traced to the backend behind it, counted each model call twice there | Add `override def parts: Seq[Tracing] = Seq(underlying)` to the wrapper and the call is counted once |
+| A part of a `TracingLLMClient`'s tracer that the agent's tracer does not reach got an agent step's completion, or a failed call's error, placed under a span it never received | It gets the event unplaced (`span = None`), with its usage. A wrapper of your own that declares no `parts` is such a part |
+| A backend of your own withheld an agent's content by `event.span.isDefined` | Withhold by `event.agentContent`, which is also set on the unplaced event; Langfuse withholds on either |
+| `case TraceEvent.CompletionReceived(...)`, `case TraceEvent.ToolExecuted(...)` by position | One more binder, for `agentContent`; `Llm4sMigrateFrom_1_0` adds the `_` |
 
 ## An MCP client pins each tool's definition at its first listing (#3405)
 
