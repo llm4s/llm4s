@@ -11,7 +11,7 @@ cites_issues: all
 # RFC 0012: AG-UI protocol support
 
 - **Status:** Proposed; to be accepted before slice U0 merges
-- **Author(s):** llm4s maintainers
+- **Author(s):** @Somay-kousis, at the maintainers' request on #3449
 - **Tracking issue:** [#2451](https://github.com/llm4s/llm4s/issues/2451)
 - **Pull request:** this RFC's own; the design is [#3449](https://github.com/llm4s/llm4s/pull/3449)
   (`docs/superpowers/specs/2026-12-01-agui-protocol-design.md`)
@@ -23,7 +23,7 @@ with no llm4s-specific client code. The design on [#3449](https://github.com/llm
 mapping, interrupts, state and input, and splits the work into slices U0 to U4. This RFC decides only what the RFC
 process asks for, which the review of #3449 named:
 
-1. **A change to a Frozen module's public API**: three `@Experimental` additions to `Agent` in `llm4s-agent` (slice U0).
+1. **A change to a Frozen module's public API**: three `@Experimental` additions to `llm4s-agent` (slice U0).
 2. **A module's tier**: a new module, `llm4s-agent-agui`, at the Experimental tier (slice U1).
 
 It also covers a third trigger the review did not name: `AguiStateView`, a trait applications implement, is a new SPI.
@@ -32,7 +32,7 @@ It also covers a third trigger the review did not name: `AguiStateView`, a trait
 
 The mapping has to answer a resume and a reloaded client from what the thread holds, not from the run that suspended.
 Today nothing public reads a suspended thread's pending interrupts: `Agent.delegatedPending` is `private`
-(`Agent.scala:362`), and `GraphRuntime.suspendedResult` is `private[agent]` (`GraphRuntime.scala:925`). A module in
+(`Agent.scala:368`), and `GraphRuntime.suspendedResult` is `private[agent]` (`GraphRuntime.scala:925`). A module in
 `org.llm4s.agent.agui` could reach the second, but MiMa does not guard it, so any internal change would break the
 module silently. And `Agent.stream` with a `UserMessage` passes no `history` (`Agent.scala:398-402`), so a new thread
 cannot be seeded from a client's earlier messages with content parts kept.
@@ -62,7 +62,7 @@ segment of each delegated composite id to the root thread's `task` call it goes 
 that id, and for a nested interrupt (`p~c~g`) `ChildRef.toolCallId` names the child's own `task` call instead
 (design, "What exists today"). The AG-UI mapping needs it to send only the result of a resumed call.
 
-All three stay `@Experimental` until a later RFC promotes them. The design's decision 4 says how they are used.
+All three stay `@Experimental` until a later RFC promotes them. The design's decisions 4 and 7 say how they are used.
 
 ### 2. `llm4s-agent-agui`, Experimental (slice U1)
 
@@ -76,8 +76,8 @@ All three stay `@Experimental` until a later RFC promotes them. The design's dec
   the design lists. They belong to the module's Experimental API, not to a persisted format: the mapper stores
   nothing.
 - **Coupling**: the module calls `AgentRun`'s `private[llm4s]` `cancelAndAwaitEnd` and `awaitEnded` to free a thread
-  when the client goes away. Both modules build together, so a change to either fails to compile here, not at a
-  user's runtime.
+  when the client goes away. Both modules build together, so a change to either fails to compile here when both
+  come from one release (the BOM pins them); a mismatched pair could fail at runtime.
 
 ### 3. `AguiStateView`, an Experimental SPI
 
@@ -91,7 +91,7 @@ object AguiStateView:
 
 An application implements it to choose which part of a thread's state a front end may see. It is passed as a value,
 not discovered through `META-INF/services`. It is `@Experimental` with the module, so a member may be added in a minor
-release; until it is promoted, a new member gets a default.
+release. Proposed here, beyond what the tier requires: until it is promoted, a new member gets a default.
 
 ## Alternatives
 
