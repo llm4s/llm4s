@@ -13,7 +13,7 @@ cites_issues: all
 - **Status:** Proposed; the pull request that proposes it also implements it, for review as one change
 - **Author(s):** llm4s maintainers
 - **Tracking issue:** [#3459](https://github.com/llm4s/llm4s/issues/3459)
-- **Pull request:** [#3465](https://github.com/llm4s/llm4s/pull/3465), stacked on [#3461](https://github.com/llm4s/llm4s/pull/3461)
+- **Pull request:** [#3465](https://github.com/llm4s/llm4s/pull/3465), which follows [#3461](https://github.com/llm4s/llm4s/pull/3461)
 
 ## Summary
 
