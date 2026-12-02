@@ -29,7 +29,7 @@ document follows.
    `Abandon`. A reload during a suspension gets the pending interrupt outcome again (decision 7).
 6. **An RFC is required before U0 merges.** `docs/rfcs/README.md` requires one for any change to a Frozen module's
    public API, `@Experimental` included (`:25-26`), and for a module's tier (`:27`). U0's new `Agent` members and
-   `PendingTurn`, and U1's new Experimental module, trigger both; one short RFC covers them, and it must be accepted
+   `Suspension.taskCalls`, and U1's new Experimental module, trigger both; one short RFC covers them, and it must be accepted
    before U0 merges.
 
 ## Intent
@@ -163,7 +163,7 @@ Where the sources disagree or are silent (P1 to P5 are checked again in slice U1
   unchanged (`delegation/DelegatedSuspension.scala:97-104`), so for `p~c~g` the request's `ChildRef.toolCallId` is the
   `task` call inside the child's thread (`DelegatedSuspensionSpec.scala:156-189`: `c1` at the root, `g1` in the child,
   and the request names the grandchild). The root's `task` call id is `request.call.id` before flattening, and
-  `Suspension` does not keep it.
+  `Suspension` does not keep it (slice U0 adds `Suspension.taskCalls`, decision 4).
 - **Messages carry no id.** `UserMessage`, `AssistantMessage`, `ToolMessage` (`core/.../model/Message.scala:349`,
   `:469`, `:625`) have no id field; an AG-UI message requires one.
 - **State**: a checkpoint's `snapshot.state` maps key ids to versioned JSON, messages included (the example service
@@ -177,7 +177,7 @@ Where the sources disagree or are silent (P1 to P5 are checked again in slice U1
 
 | What | Where |
 |---|---|
-| `Agent.pending` (a read of the pending `Suspension`) and its result type `PendingTurn` | `llm4s-agent`, `org.llm4s.agent`, `@Experimental` member and type |
+| `Agent.pending` (a read of the pending `Suspension`) and a new field `Suspension.taskCalls` | `llm4s-agent`, `org.llm4s.agent`, `@Experimental` member and field (`Suspension` is `@Experimental` already) |
 | `AguiEvent`, `AguiInput`, `AguiMapper`, `AguiStateView`, `AguiOptions`, `AguiScope`, `AguiRun`, `AguiSse`, `JsonPatch` | new `llm4s-agent-agui`, `org.llm4s.agent.agui`, Experimental tier |
 | Example route `POST /agui/threads/{threadId}` | `modules/deploy-service` (unpublished) |
 | HTTP transport for production, auth, CORS | the HTTP server project |
@@ -283,7 +283,7 @@ outcome when it began committing before the cancel reached it, and `RUN_ERROR` `
 interrupt that names one: approvals, tool questions, middleware questions raised around a tool call
 (`MiddlewareQuestionRequest.call`, `ToolLoop.scala:252`), before-call breakpoints (`BreakpointRequest.call`,
 `:644-650`), and for a delegated interrupt the root thread's `task` call it goes through, from
-`PendingTurn.taskCalls` (U0; not `ChildRef.toolCallId`, which names the child's own `task` call when nested). The
+`Suspension.taskCalls` (U0; not `ChildRef.toolCallId`, which names the child's own `task` call when nested). The
 protocol's tool-bound rule says the resumed run sends only `TOOL_CALL_RESULT` against the original id, and for an id
 in `answering` that holds whatever the call does next:
 
@@ -334,7 +334,7 @@ boundary"), so the state snapshot is sent here even with no state view: the view
 | `questions` | `input_required` | the call's | none | none: `ToolQuestion` holds only codecs (`graph/tool/AgentTool.scala:227`), so there is no schema to send; the interrupts page says it should be set, and #3456 gives `ToolQuestion` an optional schema | `llm4s`: `question` (the tool's JSON) |
 | `middlewareQuestions` | `llm4s:middleware_question` | the call's, for one raised around a tool call | none | none | `llm4s`: the middleware id, `question` |
 | `breakpoints` | `llm4s:breakpoint` | the call's, for a before-call breakpoint | none | none | `llm4s`: node, phase |
-| `delegated` approval | `llm4s:delegated_approval` | none | the child request's `reason` | as for `approvals` | `llm4s`: the child call's id, tool name and arguments, the child's thread and agent, the root `task` call id (`PendingTurn.taskCalls`); no `ag-ui:tool-execution` marker |
+| `delegated` approval | `llm4s:delegated_approval` | none | the child request's `reason` | as for `approvals` | `llm4s`: the child call's id, tool name and arguments, the child's thread and agent, the root `task` call id (`Suspension.taskCalls`); no `ag-ui:tool-execution` marker |
 | other `delegated` | as for the child request's kind, without its `toolCallId` | none | as above | as above | as above, plus `llm4s`: the child's thread and agent, the root `task` call id |
 
 A delegated interrupt's `subagentRunId` is its `ChildRef.runId`. A root approval's arguments are not repeated in its
@@ -347,8 +347,8 @@ reruns (`answered` to `timed`, `ToolLoop.scala:1656-1660`, `:2616`, `:2507`), an
 depth.
 
 A `RunAgentInput` with `resume` is answered with `Agent.streamResume`, after `Agent.pending` (new, slice U0) reads
-the thread's `PendingTurn` (its `Suspension`, and for each delegated interrupt the root `task` call it goes
-through): every pending id must be addressed and no other, else `RUN_ERROR`
+the thread's pending `Suspension`, whose `taskCalls` (new, slice U0) names for each delegated interrupt the root `task`
+call it goes through: every pending id must be addressed and no other, else `RUN_ERROR`
 (`llm4s:resume_incomplete`, `llm4s:interrupt_not_pending`). Input with no `resume` on a suspended thread (a client
 that reloaded during a suspension has lost the interrupts) runs nothing and does not take the new message: it is
 answered with `RUN_STARTED`, the snapshots and the pending interrupt outcome, built again from `Agent.pending`, so the
@@ -500,15 +500,18 @@ A refusal before the run starts is `RUN_STARTED` then `RUN_ERROR`, so a client a
 
 ## Public API
 
-All `@Experimental`. All in `org.llm4s.agent.agui`, except the `Agent` members and `PendingTurn`, which are in
+All `@Experimental`. All in `org.llm4s.agent.agui`, except the `Agent` members and `Suspension.taskCalls`, which are in
 `org.llm4s.agent`.
 
 ```scala
 // llm4s-agent, on Agent: None when the thread is not suspended
-@Experimental def pending(threadId: ThreadId, config: RunConfig = RunConfig()): Result[Option[PendingTurn]]
-// llm4s-agent: `taskCalls` maps the first segment of each delegated composite id (the root interrupt) to the root
-// thread's `task` call it goes through, read from that call's ToolQuestionRequest before flattening
-@Experimental final case class PendingTurn private (suspension: Suspension, taskCalls: Map[InterruptId, ToolCallId])
+@Experimental def pending(threadId: ThreadId, config: RunConfig = RunConfig()): Result[Option[Suspension]]
+// llm4s-agent, a new field of the @Experimental Suspension (final case class private, growth-prone): `taskCalls` maps
+// the first segment of each delegated composite id (the root interrupt) to the root thread's `task` call it goes
+// through, read from that call's ToolQuestionRequest before flattening. `Map.empty` by default in `apply`, set with
+// `withTaskCalls`; `AgentRun.status` fills it from `delegatedOf` (`AgentRun.scala:336-375`), so the suspending run's
+// `AgentResult` carries it too
+final case class Suspension private (/* the existing fields */, taskCalls: Map[InterruptId, ToolCallId])
 // llm4s-agent, on Agent: the UserMessage turn with a history for a new thread
 @Experimental def stream(threadId: ThreadId, message: UserMessage, config: RunConfig, history: Seq[Message],
                          nested: Boolean)(listener: StreamEvent => Unit): Result[AgentRun]
@@ -600,7 +603,7 @@ Each slice is one PR. U0 and U1 are independent; U2 needs both; U3 needs U2; U4 
 
 | Slice | Delivers | Tested by |
 |---|---|---|
-| **U0** `Agent` additions | First, the RFC (settled point 6), accepted before this slice merges. Then `Agent.pending` and `PendingTurn`, the public read of a suspended thread's `Suspension` and of each delegated interrupt's root `task` call, sharing `delegatedPending`'s path; `Agent.stream(threadId, message: UserMessage, config, history, nested)`. A `changelog.d/agent-runtime/2451.md` fragment. | `pending`: `None` on idle, running, completed and new threads; each `Suspension` field for a thread suspended on it; delegated composite ids; `taskCalls` names the root `task` call at depth 1 and at `maxDepth = 2` (`p~c~g` maps `p` to `c1`, not the child's `g1`); another tenant's thread is `TenantMismatch`. The overload: history seeded on a new thread, a `ValidationError` on an existing one, media parts kept. |
+| **U0** `Agent` additions | First, the RFC (settled point 6), accepted before this slice merges. Then `Agent.pending`, the public read of a suspended thread's `Suspension`, sharing `delegatedPending`'s path, and `Suspension.taskCalls` (each delegated interrupt's root `task` call, `Map.empty` in `apply`, `withTaskCalls`), filled by `AgentRun.status` from `delegatedOf`; a migration note, a `PositionalPatternsGainFields` entry (`modules/scalafix-rules`) and a *Breaking changes* line in the fragment (see Breaking changes below); `Agent.stream(threadId, message: UserMessage, config, history, nested)`. A `changelog.d/agent-runtime/2451.md` fragment. | `pending`: `None` on idle, running, completed and new threads; each `Suspension` field for a thread suspended on it; delegated composite ids; `taskCalls` names the root `task` call at depth 1 and at `maxDepth = 2` (`p~c~g` maps `p` to `c1`, not the child's `g1`), the same in `pending` and in the suspending run's `AgentResult`, and empty with no delegated interrupt; another tenant's thread is `TenantMismatch`. The overload: history seeded on a new thread, a `ValidationError` on an existing one, media parts kept. |
 | **U1** module and output | `llm4s-agent-agui` with the "Adding a module" checklist: coverage floor, codecov flag (`codecov.yml`) and CI upload step (`.github/workflows/ci.yml`), a coverage leg (`.github/coverage-legs.json`, checked by `scripts/check-coverage-legs.sh`), a `project/PomDescriptions.scala` entry and the generated BOM (`bomCheck`), the `docs` project, `hooks/pre-commit`, a `changelog.d` fragment and a migration note. `AguiEvent`, `AguiOutcome`, `AguiInterrupt`, `AguiSse`, `AguiMapper` for live and durable events and its `finished`, which builds the terminal event from an `AgentResult`, interrupt outcomes included (decisions 2, 3, 4's table, 6). P1 to P5 rechecked. | A table test per row of decision 2; the ordering checker over generated sequences (text, then a tool call, then text; two attempts; a `LiveGap`; reasoning between texts; empty deltas dropped); nothing after a `RUN_ERROR`; `parentMessageId` the current model call's text message, absent when that call wrote none (cleared on `ModelCallStarted`); for an id in `answering`, `ToolCallStarted` yields nothing and a `ToolCallResult` without one yields only `TOOL_CALL_RESULT`, never a made-up start; every `Suspension` field to its `Interrupt`, with `subagentRunId` and no marker on a delegated approval; an interrupt ending is `STATE_SNAPSHOT` (`{}` with no view), `MESSAGES_SNAPSHOT`, `RUN_FINISHED`; `HandedOff` to `CUSTOM` `llm4s.handed_off`; `llm4s:failed` without the error's message unless `exposeErrors`, and with `raw` the `RAW` `TaskFailed` and `RunFailed` likewise; each `Disconnected` reason; fixtures validated against the 1.0 schema; a durable event never yields a content field. |
 | **U2** input and interrupts | `AguiInput`, `AguiRun`, resume answers, `answering` from `Agent.pending` (decisions 4, 7; the interrupt outcome itself is U1's). | A scripted model (`FixtureChatProvider`): a plain answer; an approval approved (`{approved: true}`), edited (`editedArgs`), rejected with and without `reason`, cancelled, and given an invalid payload; across the two requests, each call's `TOOL_CALL_START` appears once, in the suspending run, and only its `TOOL_CALL_RESULT` in the resumed one, for an approval approved, edited, rejected, an edit refused for its locks, and edited arguments that fail validation; a middleware question raised around a tool call, the same; a before-call breakpoint: no start in either run, its result in the second; a tool question resolved; a cancelled question and a cancelled breakpoint each `RUN_ERROR` `llm4s:cancel_unsupported` with the thread still suspended; a breakpoint; a delegated approval by composite id, at depth 1 and at `maxDepth = 2` (`p~c~g`, the root's `task` call `c1` in `answering`, so its `TOOL_CALL_START` appears once): `subagentRunId` set, no `toolCallId` or marker, the child's arguments in `metadata.llm4s`, and after the resume only the parent `task` call's `TOOL_CALL_RESULT`; incomplete, unknown and replayed resumes each a `RUN_ERROR` with no run started; input with no `resume` on a suspended thread: no run, the new message not taken, the snapshots and the same interrupt outcome again, and with `strictInterrupts` `RUN_ERROR` `llm4s:resume_required`; a client `runId` echoed, an invalid one `llm4s:invalid_run_id`, the llm4s run id never the client's, and no `metadata.llm4s.runId` on a refusal before the run or on a suspended thread's interrupts sent again; `Unscoped` and `Tenant` runs (another tenant's thread `TenantMismatch`, and a `Tenant` run's resubscription after a lag passing its tenant); an incomplete thread: `llm4s:incomplete_run` with `Refuse`, the turn run after `Abandon`, `llm4s:thread_busy` when a run still holds it; `tools`, `context` and `forwardedProps` absent, `null` and present; history ignored by default; with `seedHistory`, seeded on a new thread (user, assistant, tool), `llm4s:unsupported_role` for system and developer, and ignored on an old thread; a cancel, a deadline and a step limit each mapped as decision 6; a client gone mid-run (a failing `emit`): the run cancelled and the thread freed; a lagging subscription (a blocked writer): `CUSTOM` `llm4s.live_gap`, the turn not cancelled, durable events continue from `lastSeq`, the last `STATE_DELTA` and a durable `CUSTOM` committed at the end are written before the terminal event, a second lag resubscribes again up to `maxResubscribes`, and the closing `MESSAGES_SNAPSHOT` has the full text; no checkpoint read on the listener thread; an interrupted `await`: the run cancelled and awaited, then exactly one terminal event (`RUN_FINISHED` `cancelled`, the turn's own outcome, or `RUN_ERROR` `llm4s:cancel_timeout` when `cancelAndAwaitEnd` returns `false`); a listener failure: nothing written after its `RUN_ERROR`, the turn cancelled and the thread freed; a guarded answer blocked: no text event, `RUN_ERROR` naming the guardrail only. |
 | **U3** state and messages | `AguiStateView`, `JsonPatch`, `STATE_SNAPSHOT`/`STATE_DELTA`, `MESSAGES_SNAPSHOT` (decision 5). | `JsonPatch.diff` applied to its input gives its target (a property test over random JSON); no state events without a view, except the `{}` snapshot of an interrupt ending; with a view and a burst of commits, one checkpoint read per writer batch, each passed to `stateDelta`, and `STATE_DELTA` only when the view changed; snapshot ids and roles; a blocked turn absent from the snapshot. |
@@ -625,8 +628,11 @@ protocol's behaviour.
 
 ## Breaking changes
 
-None. `Agent.pending` and the `Agent.stream` overload are new `@Experimental` members of `Agent`, and `PendingTurn` a
-new `@Experimental` type (growth-prone, so `private` with `apply`), all binary-compatible additions, made under the
-RFC that settled point 6 requires. The module calls `AgentRun`'s `private[llm4s]` `cancelAndAwaitEnd` and
+One, to an `@Experimental` type. `Suspension` gains `taskCalls`, so a positional pattern on `Suspension` (`case
+Suspension(a, q, m, b, d) =>`) stops compiling. `Suspension` is `@Experimental`, so a minor release may make the
+change with a migration note, a `PositionalPatternsGainFields` entry and a CHANGELOG *Breaking changes* line
+(slice U0). Its constructor is private and `apply` gives `taskCalls` a default, so construction is unchanged.
+`Agent.pending` and the `Agent.stream` overload are new `@Experimental` members of `Agent`, binary-compatible
+additions. All are made under the RFC that settled point 6 requires. The module calls `AgentRun`'s `private[llm4s]` `cancelAndAwaitEnd` and
 `awaitEnded`, so a change to them must keep `llm4s-agent-agui` compiling. `llm4s-agent-agui` is a new Experimental
 module, so it may change with the protocol in a minor release, with a CHANGELOG line.
