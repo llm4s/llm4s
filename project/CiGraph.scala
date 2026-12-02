@@ -26,8 +26,9 @@ import scoverage.ScoverageKeys
 object CiGraph {
 
   val command: Command = Command.args("generateCiGraph", "[file]") { (state, args) =>
-    val extracted = Project.extract(state)
-    val structure = extracted.structure
+    // the session as it stands: only the projects and their declared dependencies are read from it
+    val session   = Project.extract(state)
+    val structure = session.structure
     val root      = file(".").getCanonicalFile
     val out       = args.headOption.map(file).getOrElse(root / ".github" / "ci-graph.json")
 
@@ -42,14 +43,6 @@ object CiGraph {
     def norm(s: String): String = prefixes.foldLeft(s.replace('\\', '/')) { case (acc, (p, to)) =>
       acc.replace(p.replace('\\', '/'), to)
     }
-    // the version is dynver's, so it differs with every commit: in a test's JVM options and environment (`it` names
-    // the workspace image by it) it is a placeholder; nowhere else, where a release's `1.2.0` could be a library's
-    val version = extracted.get(ThisBuild / Keys.version)
-    // (also as a Docker tag, `+` made `-`: WorkspaceRunnerDocker)
-    def unversioned(s: Seq[String]): String =
-      s.map { v =>
-        if (version.isEmpty) v else v.replace(version, "$VERSION").replace(version.replace('+', '-'), "$VERSION")
-      }.mkString(" ")
     def hash(parts: Seq[String]): String = {
       val md = java.security.MessageDigest.getInstance("SHA-256")
       md.digest(parts.map(norm).mkString("\n").getBytes("UTF-8")).take(8).map("%02x".format(_)).mkString
@@ -82,9 +75,24 @@ object CiGraph {
     val wanted = refs.flatMap(keysOf)
     val inputs = TaskKey[Seq[Any]]("llm4sCiGraphInputs", "The task values generateCiGraph reads, in one evaluation")
     val all: Def.Initialize[Task[Seq[Any]]] = wanted.map(_.asInstanceOf[Def.Initialize[Task[Any]]]).join
-    val withInputs = extracted.appendWithoutSession(Seq(Global / inputs := Def.uncached(all.value)), state)
-    val values     = Project.extract(withInputs).runTask(Global / inputs, withInputs)._2
-    val byKey      = wanted.map(_.scopedKey).zip(values).toMap[Def.ScopedKey[?], Any]
+    val withInputs = session.appendWithoutSession(Seq(Global / inputs := Def.uncached(all.value)), state)
+    // Every setting and task below is read from this ONE evaluation of the build's own settings (#3455), never from
+    // the session's. `appendWithoutSession` evaluates the build definition again, without the session's `set`s: in a
+    // long-lived server (`sbt --client`) that gives the version of the commit checked out now, while the session still
+    // holds the one of the commit it was loaded at. Reading the version from the session and the tasks from here left
+    // `it`'s workspace image tag unreplaced, so its fingerprint differed from a fresh process's after any commit; and
+    // a `set` left behind (`testIntegration`, an interrupted `coverage`) changed the settings but not the tasks.
+    val extracted = Project.extract(withInputs)
+    val values    = extracted.runTask(Global / inputs, withInputs)._2
+    // the version is dynver's, so it differs with every commit: in a test's JVM options and environment (`it` names
+    // the workspace image by it) it is a placeholder; nowhere else, where a release's `1.2.0` could be a library's
+    val version = extracted.get(ThisBuild / Keys.version)
+    // (also as a Docker tag, `+` made `-`: WorkspaceRunnerDocker)
+    def unversioned(s: Seq[String]): String =
+      s.map { v =>
+        if (version.isEmpty) v else v.replace(version, "$VERSION").replace(version.replace('+', '-'), "$VERSION")
+      }.mkString(" ")
+    val byKey                              = wanted.map(_.scopedKey).zip(values).toMap[Def.ScopedKey[?], Any]
     def task[A](key: TaskKey[A]): A        = byKey(key.scopedKey).asInstanceOf[A]
     val current                            = state
     def opt[A](key: SettingKey[A]): String = extracted.getOpt(key).map(_.toString).getOrElse("-")

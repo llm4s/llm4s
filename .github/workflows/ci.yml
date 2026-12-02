@@ -521,11 +521,23 @@ jobs:
       # without sbt, so it must match the build: a new module or dependency regenerates it in the same PR.
       - name: Check the CI project graph is up to date
         # A hang fails here, naming the step, instead of at the job's limit (#3191: it once took the whole 20 minutes)
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
           sbt --client generateCiGraph
           if ! git diff --exit-code -- .github/ci-graph.json; then
             echo "::error::.github/ci-graph.json is stale: run 'sbt generateCiGraph' and commit it."
+            exit 1
+          fi
+          # The graph must not depend on the session that writes it (#3455): this server loaded the build at the
+          # checked-out commit, so a commit made now leaves it holding a version that is no longer the build's, and a
+          # `set` stays in its session. Both once changed a fingerprint. HEAD and the session are put back afterwards.
+          git -c user.name=ci -c user.email=ci@example.com -c commit.gpgsign=false commit -q --allow-empty -m 'moves HEAD'
+          sbt --client 'set it / Test / fork := false'
+          sbt --client generateCiGraph
+          git reset -q --soft HEAD~1
+          sbt --client 'session clear'
+          if ! git diff --exit-code -- .github/ci-graph.json; then
+            echo "::error::generateCiGraph wrote a different graph after a commit and a 'set' in the same sbt server: project/CiGraph.scala reads something from the session (#3455)."
             exit 1
           fi
 
