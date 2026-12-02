@@ -92,7 +92,7 @@ object CiGraph {
       s.map { v =>
         if (version.isEmpty) v else v.replace(version, "$VERSION").replace(version.replace('+', '-'), "$VERSION")
       }.mkString(" ")
-    val byKey      = wanted.map(_.scopedKey).zip(values).toMap[Def.ScopedKey[?], Any]
+    val byKey                              = wanted.map(_.scopedKey).zip(values).toMap[Def.ScopedKey[?], Any]
     def task[A](key: TaskKey[A]): A        = byKey(key.scopedKey).asInstanceOf[A]
     val current                            = state
     def opt[A](key: SettingKey[A]): String = extracted.getOpt(key).map(_.toString).getOrElse("-")
