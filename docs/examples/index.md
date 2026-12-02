@@ -1062,6 +1062,28 @@ sbt "samples/runMain org.llm4s.samples.guardrails.PromptInjectionExample"
 
 ---
 
+### PIIMaskerExample {#pii-masker}
+
+**File:** [`PIIMaskerExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/guardrails/PIIMaskerExample.scala)
+
+Replaces emails, phone numbers, SSNs and card numbers with `[REDACTED_*]` placeholders using the built-in `PIIMasker`, which matches regular expressions and needs no model call.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.guardrails.PIIMaskerExample"
+```
+
+**What it demonstrates:**
+- The default masker on a few messages, with `containsPII` and `summarizePII`
+- The presets `contactInfo`, `financial`, `identity` and `all`, each masking only its own types
+- Masking a model's reply, as an output guardrail does
+- The masker as an agent's input guardrail (`.withInputGuardrails(PIIMasker())`): a scripted model is sent the masked question, never the original
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/guardrails/PIIMaskerExample.scala)
+
+---
+
 ### JSONOutputValidationExample
 
 **File:** [`JSONOutputValidationExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/guardrails/JSONOutputValidationExample.scala)
@@ -1133,6 +1155,28 @@ sbt "samples/runMain org.llm4s.samples.guardrails.LLMJudgeGuardrailExample"
 ## Handoff Examples
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/handoff/`
+
+### OfflineHandoffExample {#offline-handoff}
+
+**File:** [`OfflineHandoffExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/handoff/OfflineHandoffExample.scala)
+
+A `triage` agent hands a billing question to a `billing` specialist, with both models scripted, so the output is the same on every run.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.handoff.OfflineHandoffExample"
+```
+
+**What it demonstrates:**
+- A general question answered by triage, the billing model never called
+- A billing question handed off with a `handoff_to_billing` tool call, the only tool call in its message
+- A `continueConversation` follow-up that stays with the billing agent
+- `preserveContext = false`: the specialist is sent only the user's last question, not the earlier turn
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/handoff/OfflineHandoffExample.scala)
+
+---
 
 ### SimpleTriageHandoffExample
 
