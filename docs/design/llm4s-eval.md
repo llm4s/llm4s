@@ -158,14 +158,15 @@ object Eval:
 **The run meter.** The caller creates one `Meter`, wraps every client the evaluation uses with `Eval.meter`, and passes
 the meter in `EvalOptions.meter`: the agent's builder gets the metered client, and so do a RAG pipeline, the RAGAS
 metrics (they take an `LLMClient`) and `JudgeScorer`. `EmbeddingClient` is a final class, so embeddings are metered one
-level down: `Eval.meter(provider, meter)` wraps the `EmbeddingProvider` an `EmbeddingClient` is built from, which covers
-`AnswerRelevancy` and `EmbeddingSimilarity`. With a run meter set, `maxCalls` and `maxCost` read it, so they count RAGAS
+level down: an `EmbeddingClient` is itself an `EmbeddingProvider`, so `EmbeddingClient(Eval.meter(client, meter))`
+(which needs a given `ModelRegistryService`) wraps any one, built `from` config or not, and covers `AnswerRelevancy` and
+`EmbeddingSimilarity`. With a run meter set, `maxCalls` and `maxCost` read it, so they count RAGAS
 judge and embedding calls, RAG pipeline calls, and the calls of an agent run that ended in a `Left`. Without one, the
 limits read the sum of the case meters and miss those calls. No call is counted twice, because the two kinds never add
 up: with a run meter set, the limits and `RunCost` read only it, and the case meters, where `Target.prompt` and
 `JudgeScorer` also record a call made through a metered client, are attribution only. `Eval.meter` records a failed call
-(a `Left`, with no `Completion`) through a package-private path as one unpriced call, since `record(completion)` needs a
-`Completion`.
+(a `Left`, with no `Completion`) through a package-private path as one call in `calls`, not as an unpriced one: a
+failed call has no cost to be unknown, so one transient error never ends a `maxCost` run.
 
 **Case meters** are best effort. `Target.prompt` and `JudgeScorer` record each `Completion`; `AgentTarget` records
 `AgentResult.runUsage`, so a failed agent run has nothing in its case meter (its calls are in the run meter). A call
@@ -234,6 +235,8 @@ final case class AgentOutcome private (
 enum OutcomeStatus:            // AgentStatus without its payloads; Blocked keeps the guardrail's name
   case Completed, Truncated, StepLimitReached, TokenLimitReached, Suspended
   case Blocked(guardrail: String)
+object OutcomeStatus:          // the case's name as a string; Blocked as {"blocked": "<guardrail>"}
+  given ReadWriter[OutcomeStatus] = readwriter[ujson.Value].bimap(...)
 object AgentOutcome:
   given ReadWriter[AgentOutcome] = macroRW
 
@@ -244,7 +247,8 @@ object AgentTarget:   // not compiled in the sketch: needs llm4s-agent
 `OutcomeStatus` mirrors `AgentStatus` rather than storing it: `AgentStatus` has no codec, `Suspended` carries a
 `Suspension`, and a `Blocked` reason is never stored (#2853). `steps` counts committed model turns in this thread, of
 any agent a handoff moved it to, not graph steps (which are not on `AgentResult`). It is 0 for `Blocked`, since an
-output block removes the turn's messages. `usage` is `runUsage`, which leaves out the calls of an attempt that committed
+output block removes the turn's messages. `OutcomeStatus` is written as its case's name (`"Completed"`), and `Blocked`
+as `{"blocked": "<guardrail>"}`; it is part of record format 1, so slice (b)'s golden spec pins it. `usage` is `runUsage`, which leaves out the calls of an attempt that committed
 nothing (`AgentResult.scala:155`); the run meter has those. `maxSteps` reads `steps`, `maxTokens` reads `usage`.
 
 `RagTarget`, in `llm4s-rag`, returns `RagOutput(answer: String, contexts: Seq[String])`, with a `ReadWriter` too.
@@ -315,7 +319,9 @@ judge at it: `JudgeScorer.graded(judge, rubric).on[AgentOutcome](_.answer.getOrE
 **Embedding**: `EmbeddingSimilarity(client: EmbeddingClient, passAt: Option[Double])`, cosine similarity of output
 and reference mapped to [0, 1]. **Trajectory** (`org.llm4s.eval.agent.Trajectory`): `calledTools(expected, order)`
 with `ToolOrder.InOrder | Exact | AnyOrder`, `neverCalled(forbidden)`, `maxSteps`, `maxTokens`, `status`, each
-`[I, R] => Scorer[I, R, AgentOutcome]`.
+`[I, R] => Scorer[I, R, AgentOutcome]`. The tool-call checks (`calledTools`, `neverCalled`) and `maxSteps` score a
+`Blocked` outcome as an error, not a pass: an output block removes the turn's tool calls, so a forbidden call that
+already ran would otherwise pass.
 
 **RAG metrics** (slice f, in `llm4s-rag`): `RagasScorer(metric: RAGASMetric): Scorer[String, String, RagOutput]`.
 It builds the sample with `EvalSample.of` (`RAGASTypes.scala:40`), which returns a `Left` for an empty question or
@@ -329,7 +335,7 @@ final case class EvalOptions private (
   concurrency: Int,             // 4
   caseTimeout: FiniteDuration,  // 2.minutes: target and scorers for one case
   repeats: Int,                 // 1
-  maxCalls: Option[Long],       // target and judge calls together
+  maxCalls: Option[Long],       // target, judge and embedding calls together
   maxCost: Option[BigDecimal],  // USD
   seed: Long,                   // 0
   outputCache: Option[Path],
@@ -356,7 +362,8 @@ own `cacheKey` hashes inputs). `ReadWriter[O]` stores outputs in the record and 
 - **Limits**, read from the run meter: when `maxCalls` or `maxCost` is reached, no new case starts, cases in flight
   finish, and the run ends `Partial(reason)`. So a run can overshoot a limit by up to `concurrency` cases' calls. An
   unpriced call adds no cost (`UsageSummary.totalCost` would stay 0), so with `maxCost` set, the first unpriced call
-  ends the run `Partial("cost unknown")`; for a model with no price, use `maxCalls`.
+  ends the run `Partial("cost unknown")`; for a model with no price, use `maxCalls`. A failed call is not unpriced
+  (above): it counts toward `maxCalls` only.
 - **Output cache**: with `outputCache` set, outputs are stored under (cache key, repeat), and judge scores under (scorer
   fingerprint, example id, hash of the example's input and reference, output hash), plus, for `pairwise`, the baseline
   output's hash and the display order drawn from the case seed. An edited case or reference misses the cache. A scorer
@@ -472,9 +479,9 @@ reads no environment variable or system property.
 - **Pinned in the record**: dataset hash, target fingerprint, prompt hash, every model that answered, scorer
   fingerprints, seed, llm4s version, labels.
 - **Offline**: a scorer or threshold change re-scores from the output cache. A full replay, target and judge, runs
-  through the cassette proposed for #459 (`CassetteHttpClient` in `RecordIfMissing` mode), which fails on a changed
-  request instead of replaying a stale answer. It is not merged yet, and covers only clients that send through
-  `Llm4sHttpClient`; until then the sample and specs use `ScriptedLLMClient`.
+  through `llm4s-testkit`'s `CassetteHttpClient` (#459) in `CassetteMode.RecordIfMissing`: with the cassette checked
+  in it replays, and fails on a changed request instead of replaying a stale answer. It covers only clients that send
+  through `Llm4sHttpClient`; for the others the sample and specs use `ScriptedLLMClient`.
 
 A live re-run still differs, since provider sampling is not deterministic; `repeats`, the intervals and `MaxDrop`
 are for that.
@@ -547,12 +554,12 @@ One PR per slice, each with tests and its guide section, so the epic's docs item
 - **(b) Runner and record.** `Target.fn`, `Target.prompt`, `Scorer`, `Score`, `Scorers.exactMatch` only, `Meter` and
   `Eval.meter`, `Eval.run` with limits, `EvalRun` and its golden spec, `ConsoleReport`, an offline sample on
   `ScriptedLLMClient`.
-- **(c) Scorers and cache.** The other `Scorers`, `JudgeScorer`, `EmbeddingSimilarity`, the output and judge caches.
+- **(c) Scorers and cache.** The other `Scorers`, `JudgeScorer`, `EmbeddingSimilarity`, the output and judge caches,
+  and the cassette replay of a full run, target and judge (#459).
 - **(d) Baselines and CI.** `Regression`, `Threshold`, intervals, `JUnitReport`, `EvalSuite`.
 - **(e) Agents.** `AgentTarget`, `Trajectory`, a cookbook recipe.
 - **(f) RAG.** `RagasScorer`, `RagTarget`, `TestDataset` to `Dataset`.
-- **(g) The rest.** Tracing events, `repeats` with a self-consistency scorer for #428, the cassette path once #459
-  merges.
+- **(g) The rest.** Tracing events, `repeats` with a self-consistency scorer for #428.
 
 Order: (b) needs (a); (c), (d), (e) and (f) each need (b); (e) needs (c) only to judge answers. (d) adds the
 intervals and (g) the per-repeat layout to format 1, which freezes at the first release that ships `llm4s-eval`, so
