@@ -580,17 +580,17 @@ object RunEvent:
     case Wire.RunStarted(tenantId, principal) => RunStarted(RunStartedDetails(tenantId, principal))
     case Wire.RunRecovered(from, tenantId, principal, takenOverFrom) =>
       RunRecovered(RunRecoveredDetails(from, tenantId, principal, takenOverFrom))
-    case Wire.TaskCompleted                           => TaskCompleted
-    case Wire.TaskFailed(message)                     => TaskFailed(message)
-    case Wire.TaskSuspended(interrupt)                => TaskSuspended(interrupt)
-    case Wire.CheckpointCommitted(n)                  => CheckpointCommitted(n)
-    case Wire.RunCompleted                            => RunCompleted
-    case Wire.RunSuspended(interrupts)                => RunSuspended(interrupts)
+    case Wire.TaskCompleted            => TaskCompleted
+    case Wire.TaskFailed(message)      => TaskFailed(message)
+    case Wire.TaskSuspended(interrupt) => TaskSuspended(interrupt)
+    case Wire.CheckpointCommitted(n)   => CheckpointCommitted(n)
+    case Wire.RunCompleted             => RunCompleted
+    case Wire.RunSuspended(interrupts) => RunSuspended(interrupts)
     case Wire.RunResumed(answered, tenant, principal, skipped, edited) =>
       RunResumed(RunResumedDetails(answered, tenant, principal, skipped, edited))
-    case Wire.RunFailed(message, usage, steps)        => RunFailed(RunFailedDetails(message, usage, steps))
-    case Wire.RunCancelled(usage, steps)              => RunCancelled(RunStoppedDetails(usage, steps))
-    case Wire.RunTimedOut(usage, steps)               => RunTimedOut(RunStoppedDetails(usage, steps))
+    case Wire.RunFailed(message, usage, steps) => RunFailed(RunFailedDetails(message, usage, steps))
+    case Wire.RunCancelled(usage, steps)       => RunCancelled(RunStoppedDetails(usage, steps))
+    case Wire.RunTimedOut(usage, steps)        => RunTimedOut(RunStoppedDetails(usage, steps))
     case Wire.StateUpdated(from, asNode, tenantId, principal) =>
       StateUpdated(StateUpdatedDetails(from, asNode, tenantId, principal))
     case Wire.ThreadForked(thread, from, tenantId, principal) =>

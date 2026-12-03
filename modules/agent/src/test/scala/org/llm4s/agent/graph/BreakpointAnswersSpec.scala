@@ -83,7 +83,8 @@ class BreakpointAnswersSpec extends AnyFlatSpec with TestTimeLimit with Matchers
     val config  = RunConfig(interruptBefore = nodes("middle"))
     runtime.start(thread, chain.graph, 1, config).awaited.value.suspended
 
-    val (_, output) = runtime.resume(thread, chain.graph, answer("1.0", Breakpoint.skip), config).awaited.value.completed
+    val (_, output) =
+      runtime.resume(thread, chain.graph, answer("1.0", Breakpoint.skip), config).awaited.value.completed
     // `middle` neither logged nor went to `end`; its static edge to `tail` was made
     output shouldBe Vector("start:1", "tail")
     (chain.runsOf("middle"), chain.runsOf("end"), chain.runsOf("tail")) shouldBe ((0, 0, 1))
@@ -106,7 +107,8 @@ class BreakpointAnswersSpec extends AnyFlatSpec with TestTimeLimit with Matchers
     val config  = RunConfig(interruptAfter = nodes("middle"))
     runtime.start(thread, chain.graph, 2, config).awaited.value.suspended
 
-    val (_, output) = runtime.resume(thread, chain.graph, answer("1.0", Breakpoint.skip), config).awaited.value.completed
+    val (_, output) =
+      runtime.resume(thread, chain.graph, answer("1.0", Breakpoint.skip), config).awaited.value.completed
     output shouldBe Vector("start:2", "middle", "tail")
     (chain.runsOf("middle"), chain.runsOf("end")) shouldBe ((1, 0))
   }
@@ -180,7 +182,8 @@ class BreakpointAnswersSpec extends AnyFlatSpec with TestTimeLimit with Matchers
     edited should not be proceeded
     edited shouldBe again // taken from the answer as given: the same edit is the same resume
 
-    val resumed = f.graph.resume(held.execution, answer(id, Breakpoint.edit(ujson.Obj("question" -> "ask", "answer" -> "no"))))
+    val resumed =
+      f.graph.resume(held.execution, answer(id, Breakpoint.edit(ujson.Obj("question" -> "ask", "answer" -> "no"))))
     drive(f.graph, resumed.value, config).completed._2 shouldBe Vector("ask:no")
   }
 
@@ -242,7 +245,9 @@ class BreakpointAnswersSpec extends AnyFlatSpec with TestTimeLimit with Matchers
     Seq(Breakpoint.skip, Breakpoint.edit(ujson.Num(2))).foreach { refused =>
       runtime.resume(thread, graph, answer("0.0", refused), config).left.value shouldBe GraphError.InvalidResume(
         "chain",
-        List("the answer to breakpoint '0.0' must be Breakpoint.proceed (null): graph 'chain' does not skip or edit a held task")
+        List(
+          "the answer to breakpoint '0.0' must be Breakpoint.proceed (null): graph 'chain' does not skip or edit a held task"
+        )
       )
     }
     runtime.resume(thread, graph, answer("0.0", Breakpoint.proceed), config).awaited.value.completed._2 shouldBe
@@ -264,6 +269,6 @@ class BreakpointAnswersSpec extends AnyFlatSpec with TestTimeLimit with Matchers
     val resumed = cp.eventsAfter(thread, 0L, 100).value.map(_.event).collect { case RunEvent.RunResumed(d) => d }
     resumed.map(d => (d.answered, d.skipped, d.edited)) shouldBe
       Vector((Vector("1.0", "1.1", "1.2"), Vector("1.0"), Vector("1.1")))
-    upickle.default.write(RunEvent.RunResumed(resumed.head)) should not include "secret"
+    (upickle.default.write(RunEvent.RunResumed(resumed.head)) should not).include("secret")
   }
 }
