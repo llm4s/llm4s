@@ -22,9 +22,9 @@ Each has a recommendation, and the rest of the document assumes it. None could b
 3. **One channel per schema, not per thread.** Recommended: follow design record 4.51, which rejected per-thread
    channels for the checkpointer's notifications (`LISTEN`/`UNLISTEN` churn on one connection, a channel name that
    carries the thread). Every listening instance then receives every frame of the schema and drops the ones whose
-   thread hash it does not follow, before opening them. The cost is fan-out: N instances each receive all frames.
+   route it does not follow, before opening them. The cost is fan-out: N instances each receive all frames.
 4. **A subscriber that joins mid-run gets a `LiveGap`.** A late local `subscribe` misses earlier live events silently
-   (`streaming.md`, "`stream*` vs `subscribe`"). A relayed run numbers its frames, so the receiver knows how many it
+   (`streaming.md`, "`stream*` vs `subscribe`"). A relayed run numbers its events, so the receiver knows how many it
    missed. Recommended: report them as `LiveGap(n)`, as the issue's tests ask, and say in the guide that this is
    stricter than the local case.
 5. **The RFC.** `LiveRelay` is a new SPI and changes `GraphRuntime`'s constructor in the frozen `llm4s-agent`; both
@@ -39,11 +39,12 @@ the same store, as a subscriber in the run's own process does, without any of th
 ### Goals
 
 1. A `GraphRuntime.subscribe` on a runtime with a relay receives another runtime's live events for the thread, as
-   `StreamEvent.Live`, placed after the durable events committed before each was sent.
+   `StreamEvent.Live`, never before the durable events committed before each was sent (decision 2 states the weaker
+   upper bound).
 2. Live events stay never stored by llm4s. What PostgreSQL holds in transit is ciphertext unless the deployment names
    `Plaintext` (open question 2).
-3. Lost frames are reported as `LiveGap(n)` with an exact count where the receiver can know it; a relay that is down
-   costs live detail, never a durable event, a run or a commit.
+3. Lost events are reported as `LiveGap(n)`, `n` an event count, except a run's tail when its last frame is lost; a
+   relay that is down costs live detail, never a durable event, a run or a commit.
 4. Tenancy holds as it does for local live events: a relayed event reaches only subscriptions of the run's tenant.
 5. No broker beyond the one database (Stage 5 anti-goals, `2026-10-20-stage-5-production-design.md:65-66`).
 
@@ -63,7 +64,8 @@ the same store, as a subscriber in the run's own process does, without any of th
 - A table, a log line, a metric label or a trace attribute that holds relayed content.
 - A run that slows, fails or loses its claim because the relay is slow, full or down.
 - A checkpoint commit that fails because relay traffic filled PostgreSQL's notification queue.
-- A forged or replayed frame shown to a subscriber as the run's own output.
+- A replayed frame, or one from a claim that lost the thread, shown as the run's own output; with `Sealed`, a forged
+  or altered frame too (with `Plaintext` a role that can `pg_notify` can forge one, which the guide says).
 
 ## What exists today (checked against the code, 2026-12-03)
 
@@ -71,34 +73,38 @@ Paths are under `modules/agent/src/main/scala/org/llm4s/agent` unless named othe
 
 - **Live events are offered in process only.** A node's `progress` calls `hub.live(threadId, ...)`
   (`graph/GraphRuntime.scala:4128-4129`), and `EventHub.live` offers the event to the thread's dispatchers in that
-  runtime, under `hubLock`, only while the run still holds its claim (`graph/EventHub.scala:535-539`). Nothing else
-  receives it.
+  runtime, under `hubLock`, only while `current()` holds: the run has neither found its claim lost nor released it
+  (`graph/EventHub.scala:535-539`). Nothing else receives it.
 - **`LiveEvent`** (`graph/RunEvent.scala:426-435`): `threadId`, `runId`, `token: FencingToken`, `taskId`, `nodeId`,
   `name`, `version`, `payload`. The agent's live events (`events/AgentEvents.scala:18-34`) are `ModelCallStarted`
   (no content), `TextDelta`, `ThinkingDelta`, `ToolCallStarted`, `ToolCallResult` (content).
-- **Each dispatcher filters live events by claim**: `offerLive` drops an event of an older claim than the run it
-  observes (`superseded(token)`, `EventHub.scala:695`, `:933-946`), and queues one only while two live slots are
-  free, else counts it for the next `LiveGap`.
+- **Only run-scoped observers filter live events by claim.** `offerLive` drops an event when `superseded(token)`
+  (`EventHub.scala:695`, `:933-946`), but `observing` is set only through `Observation.claimed`, for a run's own
+  observer (`hub.observe`, `GraphRuntime.scala:2400-2404`). A thread-scoped `GraphRuntime.subscribe` goes through
+  `hub.subscribe` (`:455-458`) with `observing = None`, so `superseded` is always false there. In one runtime the
+  `current()` check at send time is what keeps a lost run's progress out; it cannot see another runtime's claims.
+- **The local ordering promise**: a live event is delivered "after the durable events committed before it and
+  before those committed after it" (`GraphRuntime.scala:376-380`).
 - **The hub knows how far each thread has been handed over**: `handed`, the highest `seq` per thread a run holds
   (`EventHub.scala:276-280`). A run's claim commit is handed over before any of its live events is sent.
+  `EventRecord` carries the committing claim's `token` (`graph/RunEvent.scala:292`).
 - **Durable events already cross runtimes** through the subscription's store watch (`WatchPolicy`,
   `graph/WatchPolicy.scala:38`; `Checkpointer.awaitEventsAfter`, `graph/Checkpointer.scala:348`). Live ones never do
   (`docs/guide/agents/streaming.md`, "Subscriptions across runtimes" and Limits).
 - **PostgreSQL already uses `LISTEN`/`NOTIFY`**, as a hint only: `ChangeNotifier`
-  (`modules/agent-checkpoint-postgres/.../ChangeNotifier.scala:20-37`) holds one dedicated connection per store,
-  channel `llm4s_checkpoint_<schema>` (`:221-223`), payload a 64-bit hash of the thread id (`:229`), sent by
-  `SELECT pg_notify(?, ?)` (`:264`) inside the commit's transaction (`PostgresCheckpointer.scala:306`, `:821-822`).
-  Design record 4.51 sets the rules: a notification carries nothing of the thread, a missed one changes only when a
-  waiter reads, the payload stays under `NOTIFY`'s 8000 bytes.
-- **Sealing**: `PayloadCipher` (`encryption/PayloadCipher.scala:22-30`, `private[encryption]`) is AES-256-GCM bound to a
-  `place`, keyed per thread through `EncryptionKeySource` (`ofThread`, `:119`). `EncryptingRunQueue`
-  (`encryption/EncryptingRunQueue.scala:5-42`) is the precedent for sealing another SPI beside the checkpointer: inputs
-  sealed under the tenant's key, ids and the tenant left in plain.
+  (`modules/agent-checkpoint-postgres/.../ChangeNotifier.scala:20-37`, `private[postgres]`) holds one dedicated
+  connection per store, channel `llm4s_checkpoint_<schema>` (`:221-223`), payload a 64-bit hash of the thread id
+  (`:229`), sent by `SELECT pg_notify(?, ?)` (`:264`) inside the commit's transaction (`PostgresCheckpointer.scala:306`,
+  `:821-822`). Design record 4.51 sets the rules: a notification carries nothing of the thread, a missed one changes
+  only when a waiter reads, the payload stays under `NOTIFY`'s 8000 bytes. Behind a transaction-pooling proxy such as
+  PgBouncer, `LISTEN` succeeds but nothing arrives (`docs/guide/agents/durable-checkpointers.md:627`).
+- **Sealing**: `PayloadCipher` (`encryption/PayloadCipher.scala:22-30`, `private[encryption]`) is AES-256-GCM bound
+  to a `place`, keyed per thread through `EncryptionKeySource` (`ofThread`, `:119`); a sealed value names its key id,
+  which `EncryptionKeySource.key(keyId)` resolves (`encryption/EncryptionKeySource.scala:31`). `EncryptingRunQueue`
+  (`encryption/EncryptingRunQueue.scala:5-42`) is the precedent for sealing another SPI beside the checkpointer.
 - **The example service follows a queued run from the store**, not from a subscription: `RunSubmitter.follow`
   (`service/RunSubmitter.scala:174`) pages `eventsAfter`, and `AgentRoutes` writes them as SSE
   (`modules/deploy-service/.../AgentRoutes.scala:138-149`).
-- **Ordering across runtimes** is only by durable `seq`; live events have none (`streaming.md`, "Ordering across
-  runtimes"; `GraphRuntime.scala:234-246`).
 - `Agent.StreamCapacity` is 1024 (`Agent.scala:862`); an agent's runtime is set with `AgentBuilder.withRuntime`
   (`AgentBuilder.scala:324`).
 
@@ -106,7 +112,7 @@ Paths are under `modules/agent/src/main/scala/org/llm4s/agent` unless named othe
 
 | What | Where |
 |---|---|
-| `LiveRelay` SPI, `RelayFrame`, `LiveRelay.none`, `InMemoryLiveRelay`, the `GraphRuntime` parameter, `EventHub` changes | `llm4s-agent`, `org.llm4s.agent.graph`, all `@Experimental` (RFC, open question 5) |
+| `LiveRelay` SPI, `RelayFrame`, `RelayBody`, `RelayRoute`, `RelayOrigin`, `RelaySettings`, `LiveRelay.none`, `InMemoryLiveRelay`, the `GraphRuntime` parameter, `EventHub` changes | `llm4s-agent`, `org.llm4s.agent.graph`, all `@Experimental` (RFC, open question 5) |
 | `EncryptingLiveRelay` | `llm4s-agent`, `org.llm4s.agent.encryption`, beside `EncryptingRunQueue` |
 | `LiveRelayContract` | `llm4s-agent-testkit` |
 | `PostgresLiveRelay`, `RelayProtection` | `llm4s-agent-checkpoint-postgres` |
@@ -122,7 +128,8 @@ Core changes: none. `llm4s-agent` gains no dependency.
 
 **Decision.** `LiveRelay` is its own SPI: `publish(frame)` and `subscribe(threadId)(onFrame)`. A `GraphRuntime` takes
 one (`LiveRelay.none` by default). A runtime with a relay publishes the live events its own runs send and merges
-relayed frames into its subscriptions to the thread.
+relayed frames into its subscriptions to the thread. Settings belong to the relay (`LiveRelay.settings`), so runtimes
+that share one relay batch and hold alike.
 
 **Reasoning.** Durable events cross runtimes because the store holds them. Live events must not be stored, so their
 transport is not part of the store's contract, and a store wrapper (`EncryptingCheckpointer`, `MeteredCheckpointer`)
@@ -131,119 +138,157 @@ publish.
 
 **Rejected.** *A `Checkpointer` method* (as `awaitEventsAfter` is): every store and wrapper would carry a transport
 for data it must never store. *A relay table with a short TTL*: stores content, which the content rule forbids
-(`streaming.md`, "Durable vs live"). *No relay* (open question 1): queued runs stay without text.
+(`streaming.md`, "Durable vs live"). *No relay* (open question 1): queued runs stay without text. *Settings on
+`GraphRuntime`*: two runtimes sharing one relay could disagree on frame sizes and hold bounds.
 
-### 2. Frames: batched, numbered, placed by `afterSeq`
+### 2. Frames: batched, counted, placed, fenced
 
-**Decision.** The publishing runtime batches each run's live events into frames. A `RelayFrame` carries, in plain:
-the thread hash (as `ChangeNotifier.payload`), the tenant id, the run's `FencingToken`, an `origin` (the runtime's
-random id), `relaySeq` (1, 2, ... per run claim), `afterSeq` (the hub's `handed` mark for the thread when the
-frame's first event was sent) and `dropped` (events the publisher lost since the previous frame). Its `body` holds the
-events and the thread id, sealed or not (decision 4). A frame is sent when it reaches `RelaySettings.maxFrameBytes`
-(4 KiB by default) or `flushEvery` (50 ms) after its first event, whichever is first.
+**Decision.** A `RelayFrame` is a `route` and an `envelope`, nothing else. The route is a `RelayRoute`, the first
+64 bits of the SHA-256 of the thread id in hex, computed in `llm4s-agent` (`ChangeNotifier.payload` is
+`private[postgres]`). The envelope is a `RelayBody` as JSON, sealed whole under `Sealed` (decision 4):
 
-On receipt, the runtime drops a frame whose `origin` is its own (it delivered those events locally), whose thread it
-does not follow, or whose `relaySeq` is not above the last one seen for that claim (a replay). It opens the rest and
-gives each event to the thread's dispatchers, where a dispatcher holds it until it has delivered the durable events
-up to `afterSeq`, then offers it through `offerLive` with the frame's token, so the claim filter applies unchanged.
+- `threadId`, `tenantId`, the run's `FencingToken`, `origin` (a `RelayOrigin`, the runtime's random id);
+- `relaySeq`, 1, 2, ... per claim, for replay detection;
+- `afterSeq`, the hub's `handed` mark for the thread when the frame opened;
+- `firstIndex`, how many live events the run had published under the claim before this frame's first one, those the
+  publisher dropped included, so every loss is counted in events;
+- `last`, set on the frame closed at the run's terminal hand-over;
+- `events`, the `LiveEvent`s.
 
-**Reasoning.** A live event is sent after the durable events its run committed before it, and local subscribers see
-it there. `afterSeq` keeps that placement across runtimes without giving live events a `seq`: the other runtime's
-commits arrive through the watch, possibly after the frame, and the hold waits for them. The token filter needs the
-run's claim commit delivered first, which `afterSeq` also ensures. Batching turns one notification per token into at
-most twenty per second per streaming run.
+The publisher closes a run's open frame when it reaches `RelaySettings.maxFrameBytes` (4 KiB), `flushEvery` (50 ms)
+after its first event, or at any hand-over of a commit on the thread, so no frame straddles a commit. At the run's
+terminal hand-over it sends the closing frame with `last = true`, even when empty.
+
+On receipt the runtime drops, and counts, a frame that does not open, whose `origin` is its own (delivered locally),
+whose `threadId` or `tenantId` is not the subscription's, whose `relaySeq` is not above the last seen for the claim (a
+replay), or whose token is below the **highest `FencingToken` the runtime has delivered on the thread**, kept per
+thread from each delivered `EventRecord.token` and accepted frame (`reason="superseded"`). That last check is new: no
+filter applies to thread-scoped subscriptions today ("What exists today"). A dispatcher holds an accepted frame's
+events until it has delivered the durable events up to `afterSeq`, then offers them in order.
+
+**Placement, both bounds.** A relayed event is never delivered before the durable events committed before it was
+sent. It can be delivered after durable events committed after it: the next commit's events can reach the receiver
+through the store watch before the frame. Such an event is delivered late, in its frame's order, not dropped: the
+gap would cost text at every superstep. The guide states this weaker bound beside `GraphRuntime.scala:376-380`. One
+case is held instead: a dispatcher that has accepted a frame of a claim holds that run's terminal durable event until
+the claim's `last` frame is delivered, at most `RelaySettings.holdFor` (2 seconds). Past that it delivers the terminal
+event, and the tail is lost uncounted (decision 3), since a run-scoped subscription ends at its terminal event.
+
+**Reasoning.** `afterSeq` keeps the lower bound across runtimes without giving live events a `seq`. The highest-token
+check is the cross-runtime form of `current()`: when a worker loses its lease mid-pause and another claims the
+thread with a higher token, the old worker's deltas are refused once the new claim's commit has been delivered,
+instead of appearing inside the new run. Batching turns one notification per token into at most twenty a second per
+streaming run.
 
 **Rejected.** *A `seq` on live events*: they are not in the log, and two runtimes would race for numbers. *Deliver on
-arrival*: a delta could come before the `RunStarted` of its own run. *One notification per event*: a 50
-token-per-second answer is 50 database commits per second per run.
+arrival*: a delta could come before its own run's `RunStarted`. *Drop late frames as a gap*: keeps the local upper
+bound, loses text whenever the commit's notification wins the race. *Hold durable events for frames in general*: a
+slow relay would delay durable delivery. *A plain header*: decision 4.
 
 ### 3. Gaps, backpressure and failure
 
 **Decision.**
 
 - **Publisher.** `publish` never blocks a run: frames go to a bounded outbound queue (`RelaySettings.outboundFrames`,
-  1024) drained by one thread per relay. A frame that does not fit is dropped and its events counted in the next
-  frame's `dropped`. A failed send drops the frame the same way. The run never sees either.
-- **Receiver gaps.** A jump in `relaySeq` for a claim, or a `dropped` above zero, is a `LiveGap(n)` with the exact
-  count where both are known (events in the missing frames are counted from the next frame's `dropped` only when the
-  publisher knew them; otherwise frames, not events). A subscriber's first frame for a claim with `relaySeq > 1` is a
-  `LiveGap` (open question 4).
-- **Hold bound.** A held event waits at most `RelaySettings.holdFor` (2 seconds, above the 250 ms default poll) for
-  its `afterSeq`. Past that, or beyond the dispatcher's live capacity, it is dropped and counted in the next `LiveGap`.
-- **Trailing loss.** Frames lost after the last one received, at the end of a run, cannot be counted: the run's
-  terminal durable event ends a run-scoped subscription first. The final answer is in the `AgentResult` and the
-  closing checkpoint; the guide says so.
-- **Relay down.** Subscriptions keep their durable events from the watch. When the relay's listener reconnects, the
-  next frame of each run shows the jump. Nothing falls back to polling for content, since nothing is stored.
+  1024) drained by one thread per relay. A frame that does not fit, or fails to send, is dropped; the next frame's
+  `firstIndex` counts its events. The run never sees either.
+- **Receiver gaps.** For a claim, `firstIndex` above the events delivered so far is `LiveGap(firstIndex - delivered)`,
+  an event count as `RunEvent.scala:395-397` defines it. A subscriber's first frame of a claim with `firstIndex > 0`
+  is that gap (open question 4). Events the receiver drops itself (a full dispatcher, a hold past `holdFor`) are
+  counted as local gaps are today.
+- **Trailing loss.** If the `last` frame is lost, events after the last frame received cannot be counted. The final
+  answer is in the `AgentResult` and the closing checkpoint; the guide says so.
+- **`onFrame` never blocks.** A relay calls `onFrame` on its listener thread. The runtime copies the frame into a
+  bounded per-thread inbox and returns; a full inbox drops the frame, counted, and the next frame's `firstIndex` shows
+  the gap. On PostgreSQL this matters beyond one process: a listener that stops reading holds the tail of the
+  cluster-wide notification queue (decision 5).
+- **Relay down.** Subscriptions keep their durable events from the watch. When the listener reconnects, the next frame
+  of each run shows the gap. Nothing falls back to polling for content, since nothing is stored.
 - **`Disconnected(lastSeq, Lagging)`.** Unchanged: resubscribe from `lastSeq` for durable events; live events lost
   meanwhile are a gap.
 
 **Reasoning.** Locally, a slow listener loses live detail, never the turn (`streaming.md`, "Falling behind"). The
-relay keeps that rule at every hop. Counting from `relaySeq` and `dropped` gives exact numbers in the common cases at
-the cost of two integers per frame.
+relay keeps that rule at every hop, and a running index makes every count an event count.
 
-**Rejected.** *Blocking the publisher*: a slow database would slow every run on the instance. *A gap marker of
-unknown size (`LiveGap(0)`) on every listener reconnect*: `0` already means a nested child's events were unreachable
-(`RunEvent.scala:395-401`), and the next frame gives the real count.
+**Rejected.** *Blocking the publisher*: a slow database would slow every run on the instance. *Counting dropped
+frames, not events*: `LiveGap(n)` is defined as events. *A gap of unknown size (`LiveGap(0)`) on every reconnect*:
+`0` already means a nested child's events were unreachable (`RunEvent.scala:395-401`), and the next frame gives the
+real count.
 
 ### 4. Content on the wire: tenancy, sealing, retention
 
 **Decision.**
 
-- **Tenancy.** A frame names its run's tenant. A runtime gives relayed events only to dispatchers of that thread,
-  each already checked against the thread's tenant at subscribe and screened on every durable event
-  (`GraphRuntime.scala:385-398`). A frame whose tenant differs from the thread's, as the subscription last confirmed
-  it, is dropped and counted (`llm4s.relay.rejected{reason="tenant"}`).
-- **Sealing.** `EncryptingLiveRelay(inner, keys, settings)` seals each frame's `body` with `PayloadCipher`, under the
-  tenant's key, bound to the place `relay / tenant / thread / token / relaySeq`, and opens it on receipt. A frame that
-  does not open is dropped and counted (`reason="seal"`): forged and altered frames never reach a listener, and a
-  replayed one is caught by `relaySeq` (decision 2). The plain header carries ids and counts only, as
-  `EncryptingRunQueue` leaves ids and the tenant in plain.
+- **What is in plain.** Only the route (a hash, nothing of the thread) and, under `Sealed`, the key id the envelope
+  names. The tenant id is inside the envelope: the receiver opens it with `EncryptionKeySource.key(keyId)` and then
+  checks `tenantId` and `threadId` against its subscription. A key id names a key, not a tenant, unless an operator
+  names keys after tenants; the guide says so.
+- **Sealing.** `EncryptingLiveRelay(inner, keys, settings)` seals the whole envelope with `PayloadCipher`, bound to the
+  place `relay / <threadId>`, and opens it in the subscription's `onFrame`, which knows the thread it follows. Every
+  field, `afterSeq`, `firstIndex`, `origin` and `last` included, is under the tag. PostgreSQL's part numbers
+  (decision 5) are outside it, but parts are cut from the sealed envelope, so a tampered or reordered part makes the
+  joined envelope fail to open.
+- **Tenancy.** Relayed events go only to dispatchers of the thread, each checked against the thread's tenant at
+  subscribe and screened on every durable event (`GraphRuntime.scala:385-398`); a frame whose `tenantId` is not the
+  subscription's is dropped and counted (`reason="tenant"`).
 - **PostgreSQL.** `PostgresLiveRelay` takes `RelayProtection.Sealed(keys, settings)` or `Plaintext`, no default (open
-  question 2). `Sealed` wraps the relay in `EncryptingLiveRelay`, so `PayloadCipher` stays `private[encryption]`. With `Plaintext`, content passes through PostgreSQL's notification queue and, with statement logging
-  on, its server log; the guide says so.
-- **Retention.** llm4s keeps nothing: the outbound queue and the receiver's hold are memory, bounded above.
-  PostgreSQL keeps a notification in its queue until every listener has read it, typically milliseconds; with
-  `Sealed`, that is ciphertext.
+  question 2). `Sealed` wraps the relay in `EncryptingLiveRelay`, so `PayloadCipher` stays `private[encryption]`. With
+  `Plaintext`, content and the tenant id pass through PostgreSQL's notification queue and, with statement logging on,
+  its server log, and any role that can `pg_notify` can forge a frame; the guide says so.
+- **Retention.** llm4s keeps nothing: the outbound queue, the inbox and the hold are memory, bounded above. PostgreSQL
+  keeps a notification in its queue until every listener has read it, typically milliseconds; under `Sealed`, that
+  is ciphertext.
 
-**Reasoning.** On PostgreSQL, the channel is not access-controlled: any connected role can listen and notify. Sealing
-covers both reading and forging with the key source operators already run for the store, and the thread id stays out
-of the plain header as design 4.51 keeps it out of the checkpointer's payload. In process, `InMemoryLiveRelay` has no
-wire and needs no sealing.
+**Reasoning.** On PostgreSQL the channel is not access-controlled: any connected role can listen and notify. Sealing
+the whole envelope covers reading, forging and header tampering with the key source operators already run for the
+store, and keeps the tenant and thread off the wire as design 4.51 keeps the thread off the checkpointer's payload.
+In process, `InMemoryLiveRelay` has no wire and needs no sealing.
 
-**Rejected.** *Content in a frame that only names the run, read back from the store*: there is nothing stored to read.
-*TLS alone*: protects the connection, not the channel, which every role on the database shares.
+**Rejected.** *Sealing only the events, ids in plain*: a reader learns tenants and run timing, and a writer could move
+`afterSeq` or counts to misplace or hide text. *Content read back from the store*: nothing is stored. *TLS alone*:
+protects the connection, not the channel, which every role on the database shares.
 
 ### 5. PostgreSQL: one channel, its own connections, a queue guard
 
-**Decision.** `PostgresLiveRelay` uses the channel `llm4s_live_<schema>` (hashed past 63 bytes, as `channelFor` does)
-and two dedicated connections, neither from the checkpointer's pool: one `LISTEN`s, opened with the first relayed
-subscription and kept until `close`, reconnecting with backoff as `ChangeNotifier` does; one sends, in autocommit.
-A frame is a JSON envelope; a frame over 7000 bytes after sealing and encoding is split into numbered parts sent in
-order and joined on receipt (a lost part drops the frame, counted). A single event over `maxEventBytes` (256 KiB) is
-not sent and is counted in `dropped`. Before each batch of sends, at most once a second, the sender reads
-`pg_notification_queue_usage()`; above `RelaySettings.queueGuard` (0.25) it drops frames, counted, until usage falls.
+**Decision.** `PostgresLiveRelay` uses the channel `llm4s_live_<schema>` (hashed past 63 bytes, as `channelFor`
+does) and two dedicated connections, neither from the checkpointer's pool: one `LISTEN`s, opened with the first
+relayed subscription and kept until `close`, reconnecting with backoff as `ChangeNotifier` does; one sends, in
+autocommit. A frame over 7000 bytes after sealing and encoding is split into numbered parts sent in order and joined
+on receipt (a lost part loses the frame, and the next frame counts it). A single event over `maxEventBytes`
+(256 KiB) is not sent and is counted in the next `firstIndex`. Before each batch of sends, at most once a second, the
+sender reads `pg_notification_queue_usage()`; above `RelaySettings.queueGuard` (0.25) it drops frames, counted, until
+usage falls.
 
-**Reasoning.** PostgreSQL's notification queue is shared by the whole database, and the checkpointer's own `NOTIFY`
-runs inside each commit (`PostgresCheckpointer.scala:306`). A queue filled by relay traffic would make commits fail,
-which the anti-goals forbid; the guard keeps the relay well below that. Separate connections keep a burst of frames
-from delaying commit hints or holding a pooled connection. One channel follows design 4.51 (open question 3). The
-envelope stays under the 8000-byte payload limit with room for the header.
+**Caveats, each failing silently** (no frame arrives, so no `LiveGap` either; durable events are unaffected):
+
+- A hot standby refuses `LISTEN` and `NOTIFY`; the relay must connect to the primary.
+- A pgjdbc multi-host URL that fails over opens a new connection; notifications in flight to the old one are lost.
+- Behind a transaction-pooling PgBouncer, `LISTEN` succeeds and nothing arrives (`durable-checkpointers.md:627`).
+
+So the listener checks its own echo: each instance receives its own frames back on the channel (and drops them by
+`origin`). An instance that has published frames and received none of its own for `RelaySettings.silenceWarn`
+(60 seconds) logs a warning naming these causes, at most once a minute, and counts `llm4s.relay.silent`.
+
+**Reasoning.** PostgreSQL's notification queue is one for the whole cluster, 8 GB by default and sized by
+`max_notify_queue_pages` from PostgreSQL 17 (PostgreSQL docs, `NOTIFY`; to be checked in slice R3), and the
+checkpointer's own `NOTIFY` runs inside each commit (`PostgresCheckpointer.scala:306`). A queue filled by relay
+traffic would make commits fail, which the anti-goals forbid; the guard keeps the relay well below that. Separate
+connections keep a burst of frames from delaying commit hints or holding a pooled connection. One channel follows
+design 4.51 (open question 3).
 
 **Rejected.** *Reusing `ChangeNotifier`'s connection*: its notifications are hints, read by waiters that must never
-wait on data; mixing frames in makes a slow frame handler delay commit hints. *A channel per thread*: design 4.51's
-reasons. *Dropping every event over 8000 bytes*: tool results are often larger, and a client would lose them all.
+wait on data. *A channel per thread*: design 4.51's reasons. *Dropping every event over 8000 bytes*: tool results are
+often larger, and a client would lose them all.
 
 ### 6. What AG-UI does with it
 
 **Decision.** Nothing changes in `AguiMapper`: a relayed event is a `StreamEvent.Live`, and a gap a `LiveGap`, which
-map to the content events and `CUSTOM` `llm4s.live_gap` as today (AG-UI design, decision 2). The in-process mode
-stays the default (settled point 1). The queued follow mode of slice U4 subscribes through `GraphRuntime.subscribe`
-on a runtime with a relay, with the scope's `RunConfig`, and so streams text, reasoning and tool calls; without a
-relay it stays at durable fidelity. The closing `MESSAGES_SNAPSHOT` still repairs whatever a gap lost.
-
-**Reasoning.** The mapper was designed over `StreamEvent`, not over where an event came from. Keeping the default
-means a deployment with no relay behaves exactly as RFC 0012 accepted.
+map to the content events and `CUSTOM` `llm4s.live_gap` as today (AG-UI design, decision 2). A relayed delta that
+lands after a later durable event is harmless to it: content comes from live events, and the durable events it maps
+carry no text. The in-process mode stays the default (settled point 1). The queued follow mode of slice U4 subscribes
+through `GraphRuntime.subscribe` on a runtime with a relay, with the scope's `RunConfig`, and so streams text,
+reasoning and tool calls; without a relay it stays at durable fidelity. The closing `MESSAGES_SNAPSHOT` still
+repairs whatever a gap lost.
 
 **Rejected.** *Making relayed follow the AG-UI default*: it would make the protocol's quality depend on an optional
 transport.
@@ -251,8 +296,9 @@ transport.
 ### 7. Metrics
 
 `llm4s.relay.published`, `llm4s.relay.received`, `llm4s.relay.dropped` (`reason`: `outbound_full`, `send_failed`,
-`too_large`, `queue_guard`, `hold_expired`), `llm4s.relay.rejected` (`reason`: `tenant`, `seal`, `replay`), and a
-gauge of the outbound queue's depth. No thread, run or tenant id as a label (Stage 5 rule 10).
+`too_large`, `queue_guard`, `inbox_full`, `hold_expired`), `llm4s.relay.rejected` (`reason`: `seal`, `tenant`,
+`replay`, `superseded`), `llm4s.relay.silent`, and a gauge of the outbound queue's depth. No thread, run or tenant id
+as a label (Stage 5 rule 10).
 
 ## Public API
 
@@ -261,7 +307,9 @@ All `@Experimental`.
 ```scala
 // llm4s-agent, org.llm4s.agent.graph
 trait LiveRelay:
-  def publish(frame: RelayFrame): Unit                                  // never blocks; drops and counts instead
+  def settings: RelaySettings
+  def publish(frame: RelayFrame): Unit                       // never blocks; drops and counts instead
+  // onFrame must hand off and return at once: it runs on the relay's listener thread
   def subscribe(threadId: ThreadId)(onFrame: RelayFrame => Unit): Result[RelaySubscription]
   def close(): Unit
 object LiveRelay:
@@ -270,18 +318,25 @@ object LiveRelay:
 trait RelaySubscription:
   def cancel(): Unit
 
-// growth-prone; body: the events and the thread id, or a sealed envelope (EncryptingLiveRelay)
-final case class RelayFrame private (threadHash: String, tenantId: Option[TenantId], token: FencingToken,
-  origin: String, relaySeq: Long, afterSeq: Long, dropped: Int, body: ujson.Value)
+opaque type RelayRoute = String                              // 16 hex digits of SHA-256(thread id)
+object RelayRoute:
+  def of(threadId: ThreadId): RelayRoute
+opaque type RelayOrigin = String                             // a runtime's random id
+
+// public apply and ReadWriter, so other modules and transports build and carry frames
+final case class RelayFrame private (route: RelayRoute, envelope: ujson.Value)       // growth-prone
+final case class RelayBody private (threadId: ThreadId, tenantId: Option[TenantId], token: FencingToken,
+  origin: RelayOrigin, relaySeq: Long, afterSeq: Long, firstIndex: Long, last: Boolean,
+  events: Vector[LiveEvent])                                                           // growth-prone
 
 final case class RelaySettings private (maxFrameBytes: Int, flushEvery: FiniteDuration, outboundFrames: Int,
-  holdFor: FiniteDuration, maxEventBytes: Int, queueGuard: Double)          // growth-prone
+  holdFor: FiniteDuration, maxEventBytes: Int, queueGuard: Double, silenceWarn: FiniteDuration)  // growth-prone
 
-final class InMemoryLiveRelay() extends LiveRelay                    // several runtimes in one process; tests
+final class InMemoryLiveRelay(settings: RelaySettings = RelaySettings.default) extends LiveRelay
 
 // a new GraphRuntime constructor parameter, last, defaulted, with a Java-friendly overload
 final class GraphRuntime(checkpointer: Checkpointer, clock: Clock, claims: ClaimPolicy, watch: WatchPolicy,
-                         relay: LiveRelay = LiveRelay.none, relaySettings: RelaySettings = RelaySettings.default)
+                         relay: LiveRelay = LiveRelay.none)
 
 // llm4s-agent, org.llm4s.agent.encryption
 final class EncryptingLiveRelay private (inner: LiveRelay, keys: EncryptionKeySource, settings: EncryptionSettings)
@@ -292,7 +347,8 @@ enum RelayProtection:
   case Sealed(keys: EncryptionKeySource, settings: EncryptionSettings)
   case Plaintext
 object PostgresLiveRelay:
-  def open(config: PostgresCheckpointerConfig, protection: RelayProtection): Result[LiveRelay]
+  def open(config: PostgresCheckpointerConfig, protection: RelayProtection,
+           settings: RelaySettings = RelaySettings.default): Result[LiveRelay]
 ```
 
 ## Slice plan
@@ -301,10 +357,10 @@ Each slice is one PR. R1 needs R0; R2 and R3 need R1; R4 needs R3.
 
 | Slice | Delivers | Tested by |
 |---|---|---|
-| **R0** RFC | The RFC (open question 5): the SPI, the `GraphRuntime` parameter, `StreamEvent` docs for relayed gaps. | Review only. |
-| **R1** SPI and in-memory | `LiveRelay`, `RelayFrame`, `RelaySettings`, `InMemoryLiveRelay`; publishing from `EventHub.live`; receipt, `afterSeq` hold, origin and replay drops, gap counting; `LiveRelayContract` in the testkit; guide sections; metrics; a `changelog.d` fragment. | Two runtimes over one `InMemoryCheckpointer` and one relay: a run on one, a subscriber on the other gets its `TextDelta`s, each after the durable events committed before it; a subscriber that joins mid-run gets `LiveGap(n)` with the right `n`; a dropped frame (a relay double that loses one) gives the exact gap; a frame from a superseded claim is dropped; a replayed frame is dropped; the publisher's own frames are not delivered twice; a full outbound queue drops and counts, and the run's result is unchanged; a held event past `holdFor` is a gap; another tenant's thread receives nothing; `LiveRelay.none` changes nothing (the existing streaming suites pass unchanged). |
-| **R2** sealing | `EncryptingLiveRelay`, bound to its place; rotation through `KeyRotation` as for the run queue. | Round trip; a frame altered in body or header refused (`seal`); a frame moved to another thread, run or `relaySeq` refused; an unknown key counted, not thrown into the run; `KeyRotationContract`-style rotation. |
-| **R3** PostgreSQL | `PostgresLiveRelay`, `RelayProtection`, parts, the queue guard, reconnect. | Unit: envelope and parts round trip, a lost part, an oversize event, guard on and off (a fake usage reader). `modules/it` (`@Docker`): two runtimes over one database, text deltas cross; a killed listener backend reconnects and the next frame reports the gap; `Plaintext` and `Sealed`; a raw `LISTEN` session on the channel sees no plaintext with `Sealed`; a forged `pg_notify` is refused; with the guard forced low, checkpoint commits keep succeeding. |
+| **R0** RFC | The RFC (open question 5): the SPI, the `GraphRuntime` parameter, `StreamEvent` docs for relayed gaps and the weaker upper bound. | Review only. |
+| **R1** SPI and in-memory | `LiveRelay`, `RelayFrame`, `RelayBody`, `RelayRoute`, `RelaySettings`, `InMemoryLiveRelay`; publishing from `EventHub.live`, frames closed at hand-overs; receipt, the per-thread highest-token check, `afterSeq` hold, origin and replay drops, `firstIndex` gaps, the terminal hold; `LiveRelayContract`; guide sections; metrics; a `changelog.d` fragment. | Two runtimes over one `InMemoryCheckpointer` and one relay: a run on one, a subscriber on the other gets its `TextDelta`s, none before the durable events committed before it; no frame spans a commit; a late frame after a later durable event is delivered, not dropped; the answer's tail arrives before the terminal event, and with the `last` frame withheld the terminal comes after `holdFor`; a mid-run join gets `LiveGap(n)`, `n` the events missed; a lost frame and publisher drops give exact event counts; **a superseded claim**: worker A (token T) keeps sending after B claims with T+1, and the subscriber shows none of A's events after B's claim commit; a replayed frame dropped; own frames not delivered twice; a full outbound queue and a full inbox drop and count, and the run's result is unchanged; a blocking listener does not stall `onFrame`; another tenant's thread receives nothing; `LiveRelay.none` changes nothing (the streaming suites pass unchanged). |
+| **R2** sealing | `EncryptingLiveRelay`, the whole envelope sealed, tenant inside; rotation through `KeyRotation` as for the run queue. | Round trip; a change to any envelope field (`afterSeq`, `firstIndex`, `origin`, `last`, `tenantId`) refused (`seal`); an envelope moved to another thread refused; an unknown key counted, never thrown into the run; rotation. |
+| **R3** PostgreSQL | `PostgresLiveRelay`, `RelayProtection`, parts, the queue guard, reconnect, the echo check. | Unit: parts round trip, a lost part, a tampered part fails to open, an oversize event, guard on and off (a fake usage reader), the silence warning (a listener double that receives nothing). `modules/it` (`@Docker`): two runtimes over one database, text deltas cross; a killed listener backend reconnects and the next frame reports the gap; `Plaintext` and `Sealed`; a raw `LISTEN` session on the channel sees neither content nor tenant id under `Sealed`; a forged `pg_notify` refused; with the guard forced low, checkpoint commits keep succeeding; the queue size and `max_notify_queue_pages` facts checked against the server version used. |
 | **R4** service and AG-UI | `modules/deploy-service` wires a relay into worker and route runtimes and follows a queued run by subscription; the AG-UI follow mode uses it (AG-UI slice U4); guide updates. | A route test: a queued run on one worker, SSE on another instance carries text before the run ends; the AG-UI follow mode emits `TEXT_MESSAGE_*` for a queued run, `llm4s.live_gap` on a gap, and a closing `MESSAGES_SNAPSHOT` with the full text. |
 
 ## Prior art
@@ -322,8 +378,8 @@ These were read from their public documentation, not their code; claims about th
 
 ## Breaking changes
 
-None. `GraphRuntime` gains a last, defaulted constructor parameter and a Java-friendly overload; `LiveRelay`,
-`RelayFrame`, `RelaySettings`, `InMemoryLiveRelay` and `EncryptingLiveRelay` are new `@Experimental` types in the
-frozen `llm4s-agent`, made under the RFC of open question 5. With `LiveRelay.none`, behaviour is unchanged. The
-documented meaning of `LiveGap` gains the relayed case (a count of events missed on another runtime). The PostgreSQL
-module is Beta and gains new types only; no schema step, no config key.
+None. `GraphRuntime` gains a last, defaulted constructor parameter and a Java-friendly overload; the relay types are
+new `@Experimental` types in the frozen `llm4s-agent`, made under the RFC of open question 5. With `LiveRelay.none`,
+behaviour is unchanged. The documented meaning of `LiveGap` gains the relayed case (events missed on another runtime),
+and the guide states the weaker upper bound for relayed events. The PostgreSQL module is Beta and gains new types
+only; no schema step, no config key.
