@@ -36,7 +36,20 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
 
   // ---- submissions ----
 
-  def submit(submission: Submission): Result[Ticket] = store.writing("queue.submit") { c =>
+  // this store keeps no webhook outbox yet (#2447, slice H2): a submission naming a webhook is refused rather than
+  // queued without its delivery
+  def submit(submission: Submission): Result[Ticket] =
+    submission.webhook match
+      case Some(name) =>
+        Left(
+          ValidationError(
+            "webhook",
+            s"the PostgreSQL run queue keeps no webhook outbox yet, so it cannot queue webhook '${name.value}'"
+          )
+        )
+      case None => submitted(submission)
+
+  private def submitted(submission: Submission): Result[Ticket] = store.writing("queue.submit") { c =>
     val scope = keyScope(submission.tenantId)
     submission.submissionKey.foreach(key => lock(c, s"key:$scope:${key.value}"))
     lock(c, s"thread:${submission.threadId.value}")

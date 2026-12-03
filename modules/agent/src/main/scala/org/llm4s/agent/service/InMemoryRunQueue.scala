@@ -23,6 +23,7 @@ import scala.concurrent.duration.FiniteDuration
 final class InMemoryRunQueue private[agent] (
   clock: Clock,
   lock: ReentrantLock,
+  outbox: InMemoryWebhookOutbox,
   runCommitted: (ThreadId, RunId) => Boolean,
   lastEvent: ThreadId => Long,
   liveClaim: (ThreadId, Option[String]) => Boolean
@@ -53,7 +54,8 @@ final class InMemoryRunQueue private[agent] (
     crashes: Int = 0,
     attemptOpen: Boolean = false,
     priority: Int = Submission.DefaultPriority,
-    taken: Option[Long] = None
+    taken: Option[Long] = None,
+    webhook: Option[WebhookName] = None
   ):
     def open: Boolean = outcome.isEmpty
 
@@ -151,6 +153,7 @@ final class InMemoryRunQueue private[agent] (
       )
       .withAccounting(row.crashes, row.retryAt)
       .withPriority(row.priority)
+      .withWebhook(row.webhook)
 
   private def live(row: Row, now: Instant): Boolean = row.lease.exists(l => now.isBefore(l.expiresAt))
 
@@ -211,7 +214,8 @@ final class InMemoryRunQueue private[agent] (
       None,
       None,
       None,
-      priority = submission.priority
+      priority = submission.priority,
+      webhook = submission.webhook
     )
     rows.update(id, row)
     openByThread.getOrElseUpdate(row.threadId, mutable.Set.empty) += id
@@ -224,7 +228,8 @@ final class InMemoryRunQueue private[agent] (
 
   private def same(row: Row, submission: Submission): Boolean =
     row.threadId == submission.threadId && row.agentId == submission.agentId && row.tenantId == submission.tenantId &&
-      row.input == QueuedInput.toJson(submission.input) && row.policy == submission.policy
+      row.input == QueuedInput.toJson(submission.input) && row.policy == submission.policy &&
+      row.webhook == submission.webhook
 
   // ---- reads ----
 
@@ -474,6 +479,8 @@ final class InMemoryRunQueue private[agent] (
     val done =
       row.copy(lease = None, outcome = Some(outcome), closedAt = Some(at), closedAtSeq = Some(lastEvent(row.threadId)))
     rows.update(row.id, done)
+    // the delivery is written under the lock the close is made under, so the close never stands without it (#2447)
+    outbox.closed(view(done))
     if row.policy == BusyThreadPolicy.Interrupt && row.attempts.isEmpty then
       val asked = Some(StopRequest.Interrupt(EntryId.unsafe(row.id)))
       openByThread
