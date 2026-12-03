@@ -3,7 +3,7 @@ rule = Llm4sMigrateFrom_1_0
 */
 package fix.v10
 
-import org.llm4s.agent.graph.{ ClaimRequest, Commit, FencingToken, RunId }
+import org.llm4s.agent.graph.{ ClaimRequest, Commit, FencingToken, RunId, RunResumedDetails }
 import org.llm4s.agent.memory.{ ConsolidationConfig, MemoryBounds, PostgresMemoryStore }
 import org.llm4s.chunking.ChunkMetadata
 import org.llm4s.llmconnect.config.OpenAIConfig
@@ -101,6 +101,11 @@ object PositionalPatternsGainFieldsTest {
   // ClaimRequest gained `id` (#3338)
   def holderOf(request: ClaimRequest): RunId = request match {
     case ClaimRequest(holder, _, _) => holder
+  }
+
+  // RunResumedDetails gained `skipped` and `edited` (#1749)
+  def answeredOf(details: RunResumedDetails): Vector[String] = details match {
+    case RunResumedDetails(answered, _, _) => answered
   }
 
   // Not positional patterns: left as they are.

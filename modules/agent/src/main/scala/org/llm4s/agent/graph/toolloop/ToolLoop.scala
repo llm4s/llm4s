@@ -1522,7 +1522,7 @@ object ToolLoop:
         active  <- state.get(LoopKeys.activeAgent)
         outcome <- turn.outcome.toRight(ValidationError("tool loop", "the run ended without an outcome"))
       yield TurnOutput(outcome, active.getOrElse(root))
-    }.map(_.withOutcome(ToolLoop.settled))
+    }.map(_.withOutcome(ToolLoop.settled).withProceedOnlyBreakpoints)
       .map { graph =>
         val all = agents.values.toVector
         def asked(owner: AgentNodes, hook: MiddlewareHook): Set[NodeId] =

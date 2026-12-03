@@ -31,6 +31,8 @@ class RunEventWireSpec extends AnyFlatSpec with Matchers {
     RunEvent.RunSuspended(Vector("i")) -> """{"$type":"RunSuspended","interrupts":["i"]}""",
     RunEvent.RunResumed(RunResumedDetails(Vector("i"), Some("t"), Some("p"))) ->
       """{"$type":"RunResumed","answered":["i"],"tenantId":"t","principal":"p"}""",
+    RunEvent.RunResumed(RunResumedDetails(Vector("i", "j", "k"), None, None, Vector("j"), Vector("k"))) ->
+      """{"$type":"RunResumed","answered":["i","j","k"],"tenantId":null,"principal":null,"skipped":["j"],"edited":["k"]}""",
     RunEvent.RunFailed(RunFailedDetails("boom")) -> """{"$type":"RunFailed","message":"boom"}""",
     RunEvent.RunFailed(RunFailedDetails("boom", Some(usage), 2L)) ->
       s"""{"$$type":"RunFailed","message":"boom","usage":$usageJson,"steps":2}""",

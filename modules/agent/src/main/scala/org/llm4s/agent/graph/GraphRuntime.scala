@@ -131,7 +131,8 @@ object GraphRuntime:
  *
  * Each call's [[RunConfig]] brings the run's static breakpoints; one on a node the graph does not have
  * is refused with a `ValidationError` before the thread is read. A task they hold parks like a task
- * that suspended, so the thread ends `Suspended` and `resume` answers it with [[Breakpoint.proceed]].
+ * that suspended, so the thread ends `Suspended` and `resume` answers it with a [[Breakpoint]] answer:
+ * proceed, skip, or edit its input.
  *
  * Any other call is refused ([[GraphError.IncompleteRun]], [[GraphError.PendingInterrupts]],
  * [[GraphError.NothingToRecover]], [[GraphError.NotSuspended]]) without changing the thread. A
@@ -804,7 +805,9 @@ final class GraphRuntime(
                         RunResumedDetails(
                           suspended.parked.map(_.interrupt).filter(answers.contains).map(_.value),
                           config.tenantId.map(_.value),
-                          config.principal.map(_.value)
+                          config.principal.map(_.value),
+                          heldAnswered(suspended, answers) { case Breakpoint.Answer.Skip => },
+                          heldAnswered(suspended, answers) { case Breakpoint.Answer.Edit(_) => }
                         )
                       ),
                     fence = parentFenceOf(stored, parentClaim),
@@ -814,6 +817,14 @@ final class GraphRuntime(
           }
     }
   }
+
+  /** The held tasks of `suspended` that `answers` answers with a breakpoint answer `kind` matches, in parked order. */
+  private def heldAnswered(suspended: Execution, answers: Map[InterruptId, ujson.Value])(
+    kind: PartialFunction[Breakpoint.Answer, Unit]
+  ): Vector[String] =
+    suspended.parked
+      .filter(p => p.hold.isDefined && answers.get(p.interrupt).flatMap(Breakpoint.read).exists(kind.isDefinedAt))
+      .map(_.interrupt.value)
 
   /**
    * `config` for a continuation - a recover or resume - of the work `stored` records (design 4.58): an explicit

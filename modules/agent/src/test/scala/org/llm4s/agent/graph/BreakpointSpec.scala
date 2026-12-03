@@ -241,7 +241,7 @@ class BreakpointSpec extends AnyFlatSpec with TestTimeLimit with Matchers with E
     chain.runsOf("middle") shouldBe 1
   }
 
-  "Resuming a breakpoint" should "refuse an answer other than null, changing nothing" in {
+  "Resuming a breakpoint" should "refuse an answer that is not a breakpoint answer, changing nothing" in {
     val chain   = new Chain
     val cp      = new InMemoryCheckpointer
     val runtime = new GraphRuntime(cp)
@@ -252,7 +252,7 @@ class BreakpointSpec extends AnyFlatSpec with TestTimeLimit with Matchers with E
     val refused = runtime.resume(thread, chain.graph, Map(InterruptId("1.0") -> ujson.Str("go")), config)
     refused.left.value shouldBe GraphError.InvalidResume(
       "chain",
-      List("the answer to breakpoint '1.0' must be null (Breakpoint.proceed)")
+      List("the answer to breakpoint '1.0' must be Breakpoint.proceed (null), Breakpoint.skip or Breakpoint.edit")
     )
     cp.latest(thread).value.get.checkpoint.id shouldBe before
     chain.runsOf("middle") shouldBe 0

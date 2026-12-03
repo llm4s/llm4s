@@ -97,6 +97,10 @@ class EnumCasePayloadsSpec extends AnyFlatSpec with Matchers {
     base.withPrincipal("p").principal shouldBe Some("p")
     base.withPrincipal(Some("p")).withPrincipal(None).principal shouldBe None
     base.withPrincipal("p").answered shouldBe Vector("i")
+    base.withSkipped(Vector("s")).skipped shouldBe Vector("s")
+    base.withEdited(Vector("e")).edited shouldBe Vector("e")
+    RunResumedDetails(Vector("i"), Some("t"), Some("p")) shouldBe
+      RunResumedDetails(Vector("i"), Some("t"), Some("p"), Vector.empty, Vector.empty)
   }
 
   "RunFailedDetails" should "set each field through its own setter" in {

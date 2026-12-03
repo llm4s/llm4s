@@ -136,6 +136,40 @@ Cancelling a run is unaffected: a cancelled run leaves its thread for `recover`,
 breakpoint would hold, and runs a continuation that already passed its breakpoint without holding it
 again.
 
+#### Skipping or editing a held task
+
+A graph's breakpoint takes two more answers:
+
+- `Breakpoint.skip` passes over the held task. Held before, its node does not run; held after, its update
+  stays committed but the routes it returned are dropped. Either way it counts as completed: its node's
+  static edges fire and its join arrivals are made, so a barrier waiting for it is not left waiting.
+- `Breakpoint.edit(input)` runs a task held before with another input, the JSON its node's codec reads
+  (the `question` it was held with is the input it had); `Breakpoint.edit(nodeRef, value)` writes a typed
+  value with the node's codec. An input that does not decode is refused. A task held after already ran,
+  so it is not edited: change what it wrote with `updateState`.
+
+```scala
+val config = RunConfig(interruptBefore = Set(NodeId("worker")))
+for
+  held    <- runtime.start(threadId, graph, Vector("a", "b"), config).flatMap(_.await())
+  resumed <- runtime.resume(
+               threadId,
+               graph,
+               Map(InterruptId("1.0") -> Breakpoint.skip, InterruptId("1.1") -> Breakpoint.edit(worker, "c")),
+               config
+             )
+  done    <- resumed.await()
+yield done
+```
+
+Neither commits an event of its own: the run's `RunResumed` lists the interrupts it answered, and of those
+the ones it skipped (`skipped`) and edited (`edited`) - never the edited input. An edited task's effects
+are keyed as the held task's were, since the held task did nothing; an edited resume node's continuation
+is a different resume, so its tool calls' keys differ from those of the answer it was held with.
+
+An agent's breakpoints take only `Breakpoint.proceed`: skipping a model or tool step would leave the
+conversation without its reply. To stop a held tool call, reject it with an approval gate instead.
+
 ## Questions from middleware
 
 A middleware that needs a person - to review an answer, to edit it, or to supply missing information -
