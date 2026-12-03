@@ -220,7 +220,8 @@ private[graph] object ResumeRef:
 /**
  * A parked continuation, as reported by a suspended run. For a task a static breakpoint holds,
  * `breakpoint` is its phase, `resumeNode` is the held task's own node, and `question` is the task's
- * input before it ran, or JSON `null` after; answer it with [[Breakpoint.proceed]].
+ * input before it ran, or JSON `null` after; answer it with [[Breakpoint.proceed]], [[Breakpoint.skip]] or
+ * (before) [[Breakpoint.edit]].
  */
 @Experimental
 final case class PendingInterrupt private (

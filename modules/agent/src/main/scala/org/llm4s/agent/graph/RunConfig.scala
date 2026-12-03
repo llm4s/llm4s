@@ -94,8 +94,8 @@ object RunBudgets:
  *
  * `interruptBefore` and `interruptAfter` are the run's static breakpoints ([[BreakpointPhase]]): a
  * task of a node in `interruptBefore` is held before it runs, and one of a node in `interruptAfter`
- * after it ran, each as an interrupt of its own that [[GraphRuntime.resume]] answers with
- * [[Breakpoint.proceed]]. They belong to the run, like its budgets: a resume or recover brings its
+ * after it ran, each as an interrupt of its own that [[GraphRuntime.resume]] answers with a
+ * [[Breakpoint]] answer. They belong to the run, like its budgets: a resume or recover brings its
  * own, and a continuation already past a breakpoint is not held by it again. Admission refuses a
  * node the graph does not have with a `ValidationError`.
  */

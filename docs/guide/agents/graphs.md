@@ -310,7 +310,8 @@ no join arrival: its continuation stands in for it, so a join it belongs to stay
 completes.
 
 To pause at a node without changing its code, use a static breakpoint: `RunConfig(interruptBefore = ...)` or
-`interruptAfter`, answered with `Breakpoint.proceed`. See [breakpoints on any graph](human-review#on-any-graph).
+`interruptAfter`, answered with `Breakpoint.proceed`, `Breakpoint.skip` or (held before) `Breakpoint.edit`. See
+[breakpoints on any graph](human-review#on-any-graph).
 
 ## Failures and retries
 

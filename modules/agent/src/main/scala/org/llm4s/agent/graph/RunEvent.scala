@@ -112,27 +112,41 @@ object RunRecoveredDetails:
   ): RunRecoveredDetails =
     new RunRecoveredDetails(fromCheckpoint, tenantId, principal, takenOverFrom)
 
-/** What [[RunEvent.RunResumed]] records: the interrupts the run began by answering, and the run's identity. */
+/**
+ * What [[RunEvent.RunResumed]] records: the interrupts the run began by answering, and the run's identity. Of the
+ * answered breakpoints, `skipped` names those answered with [[Breakpoint.skip]] and `edited` those answered with
+ * [[Breakpoint.edit]] (#1749); never the edited input, since a durable event carries no content.
+ */
 @Experimental
 final case class RunResumedDetails private (
   answered: Vector[String],
   tenantId: Option[String],
-  principal: Option[String]
+  principal: Option[String],
+  skipped: Vector[String],
+  edited: Vector[String]
 ):
   def withAnswered(value: Vector[String]): RunResumedDetails  = copy(answered = value)
   def withTenantId(value: String): RunResumedDetails          = copy(tenantId = Some(value))
   def withTenantId(value: Option[String]): RunResumedDetails  = copy(tenantId = value)
   def withPrincipal(value: String): RunResumedDetails         = copy(principal = Some(value))
   def withPrincipal(value: Option[String]): RunResumedDetails = copy(principal = value)
+  def withSkipped(value: Vector[String]): RunResumedDetails   = copy(skipped = value)
+  def withEdited(value: Vector[String]): RunResumedDetails    = copy(edited = value)
 
 @Experimental
 object RunResumedDetails:
   def apply(
     answered: Vector[String],
     tenantId: Option[String] = None,
-    principal: Option[String] = None
+    principal: Option[String] = None,
+    skipped: Vector[String] = Vector.empty,
+    edited: Vector[String] = Vector.empty
   ): RunResumedDetails =
-    new RunResumedDetails(answered, tenantId, principal)
+    new RunResumedDetails(answered, tenantId, principal, skipped, edited)
+
+  /** The 1.0 signature, kept for binary compatibility. */
+  def apply(answered: Vector[String], tenantId: Option[String], principal: Option[String]): RunResumedDetails =
+    new RunResumedDetails(answered, tenantId, principal, Vector.empty, Vector.empty)
 
 /**
  * What [[RunEvent.RunFailed]] records: the run failed with `message`. `usage` is the model usage of the attempts of
@@ -521,7 +535,13 @@ object RunEvent:
     case CheckpointCommitted(superstep: Int)
     case RunCompleted
     case RunSuspended(interrupts: Vector[String])
-    case RunResumed(answered: Vector[String], tenantId: Option[String], principal: Option[String])
+    case RunResumed(
+      answered: Vector[String],
+      tenantId: Option[String],
+      principal: Option[String],
+      skipped: Vector[String] = Vector.empty,
+      edited: Vector[String] = Vector.empty
+    )
     case RunFailed(message: String, usage: Option[UsageSummary] = None, steps: Long = 0L)
     case RunCancelled(usage: Option[UsageSummary] = None, steps: Long = 0L)
     case RunTimedOut(usage: Option[UsageSummary] = None, steps: Long = 0L)
@@ -548,7 +568,7 @@ object RunEvent:
     case CheckpointCommitted(n)   => Wire.CheckpointCommitted(n)
     case RunCompleted             => Wire.RunCompleted
     case RunSuspended(interrupts) => Wire.RunSuspended(interrupts)
-    case RunResumed(d)            => Wire.RunResumed(d.answered, d.tenantId, d.principal)
+    case RunResumed(d)            => Wire.RunResumed(d.answered, d.tenantId, d.principal, d.skipped, d.edited)
     case RunFailed(d)             => Wire.RunFailed(d.message, d.usage, d.steps)
     case RunCancelled(d)          => Wire.RunCancelled(d.usage, d.steps)
     case RunTimedOut(d)           => Wire.RunTimedOut(d.usage, d.steps)
@@ -566,7 +586,8 @@ object RunEvent:
     case Wire.CheckpointCommitted(n)                  => CheckpointCommitted(n)
     case Wire.RunCompleted                            => RunCompleted
     case Wire.RunSuspended(interrupts)                => RunSuspended(interrupts)
-    case Wire.RunResumed(answered, tenant, principal) => RunResumed(RunResumedDetails(answered, tenant, principal))
+    case Wire.RunResumed(answered, tenant, principal, skipped, edited) =>
+      RunResumed(RunResumedDetails(answered, tenant, principal, skipped, edited))
     case Wire.RunFailed(message, usage, steps)        => RunFailed(RunFailedDetails(message, usage, steps))
     case Wire.RunCancelled(usage, steps)              => RunCancelled(RunStoppedDetails(usage, steps))
     case Wire.RunTimedOut(usage, steps)               => RunTimedOut(RunStoppedDetails(usage, steps))

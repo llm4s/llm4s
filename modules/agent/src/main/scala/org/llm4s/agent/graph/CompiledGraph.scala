@@ -35,7 +35,8 @@ import scala.util.Try
  * A run's static breakpoints ([[RunConfig.interruptBefore]], [[RunConfig.interruptAfter]]) park a
  * task the same way: before its node runs, it is parked instead of run; after it ran, its update
  * commits and its routes, static edges and join arrivals wait in its continuation. Either way the run
- * pauses after the superstep, and the task's interrupt is answered with [[Breakpoint.proceed]].
+ * pauses after the superstep, and the task's interrupt is answered with a [[Breakpoint]] answer:
+ * proceed, skip, or (held before) edit its input.
  *
  * When the frontier is empty the run completes - unless a join is still waiting. A join waiting
  * only for arrivals that parked continuations can make keeps the run suspended; a join waiting for
@@ -59,7 +60,8 @@ final class CompiledGraph[I, O] private[graph] (
   executorOverride: Option[TaskExecutor],
   sleeper: FiniteDuration => Unit = CompiledGraph.sleepThread,
   ticker: () => Long = () => System.nanoTime(),
-  settles: O => RunOutcome = (_: O) => RunOutcome.Answered
+  settles: O => RunOutcome = (_: O) => RunOutcome.Answered,
+  proceedOnly: Boolean = false
 ):
 
   /**
@@ -104,10 +106,13 @@ final class CompiledGraph[I, O] private[graph] (
    * Answers some of `execution`'s parked continuations. Each answer is decoded with its resume
    * node's answer codec; each answered continuation is scheduled after the ready frontier, in the
    * order it was parked, with its suspended task's join slot. Unanswered continuations stay
-   * parked. A task a breakpoint holds takes [[Breakpoint.proceed]] (JSON `null`): held before it ran,
-   * its continuation runs it; held after, its continuation makes its routes and arrivals. Fails
-   * without changing anything if `answers` is empty, names an interrupt that is not parked, or holds
-   * an answer that does not decode, or a breakpoint answer that is not `null`.
+   * parked. A task a breakpoint holds takes a [[Breakpoint]] answer: [[Breakpoint.proceed]] continues
+   * it (held before it ran, its continuation runs it; held after, its continuation makes its routes and
+   * arrivals); [[Breakpoint.skip]] continues it with no routes and without running its node, so only
+   * its static edges and arrivals are made; [[Breakpoint.edit]] runs a task held before with another
+   * input. Fails without changing anything if `answers` is empty, names an interrupt that is not
+   * parked, or holds an answer that does not decode, a breakpoint answer that is not one of these, an
+   * edit of a task held after it ran, or an edited input that does not decode for the held node.
    */
   def resume(execution: Execution, answers: Map[InterruptId, ujson.Value]): Result[Execution] =
     if execution.owner ne owner then Left(GraphError.ForeignExecution(id))
@@ -116,12 +121,7 @@ final class CompiledGraph[I, O] private[graph] (
       val parkedIds = execution.parked.map(_.interrupt).toSet
       val unknown   = answers.keys.filterNot(parkedIds.contains).map(i => s"interrupt '${i.value}' is not pending")
       val decoded = execution.parked.filter(p => answers.contains(p.interrupt)).map { p =>
-        if p.hold.isDefined then
-          Either.cond(
-            answers(p.interrupt) == Breakpoint.proceed,
-            p -> (),
-            s"the answer to breakpoint '${p.interrupt.value}' must be null (Breakpoint.proceed)"
-          )
+        if p.hold.isDefined then heldAnswer(p, answers(p.interrupt)).map(p -> _)
         else
           resumes(p.resumeNode)
             .decodeAnswer(answers(p.interrupt))
@@ -135,8 +135,22 @@ final class CompiledGraph[I, O] private[graph] (
         val continuations =
           decoded.collect { case Right((p, answer)) => p -> answer }.zipWithIndex.map { case ((p, answer), i) =>
             val taskId = TaskId(s"${execution.superstep}.${execution.frontier.size + i}")
-            p.hold match
-              case Some(Hold.Before(input)) =>
+            (p.hold, answer) match
+              case (Some(_), HeldAnswer.Skip) =>
+                // nothing runs and no route is made: the held task counts as completed for its edges and joins
+                Task(taskId, p.resumeNode, (), p.slot, Some(p.origin), replay = Some(Nil))
+              case (Some(_), HeldAnswer.Edit(input, asGiven)) =>
+                Task(
+                  taskId,
+                  p.resumeNode,
+                  input,
+                  p.slot,
+                  Some(p.origin),
+                  passedBefore = true,
+                  // a resume node's continuation is another resume once its input is edited (design §4.24)
+                  resumeDigest = p.resumeDigest.map(CompiledGraph.editedDigest(_, asGiven))
+                )
+              case (Some(Hold.Before(input)), _) =>
                 Task(
                   taskId,
                   p.resumeNode,
@@ -146,9 +160,9 @@ final class CompiledGraph[I, O] private[graph] (
                   passedBefore = true,
                   resumeDigest = p.resumeDigest
                 )
-              case Some(Hold.After(routes)) =>
+              case (Some(Hold.After(routes)), _) =>
                 Task(taskId, p.resumeNode, (), p.slot, Some(p.origin), replay = Some(routes))
-              case None =>
+              case (None, _) =>
                 // the continuation's identity is taken now, from the question as first encoded and the answer as
                 // given, and kept with the task: never recomputed from what a later run decodes (design §4.24)
                 val digest = CompiledGraph.resumeDigest(p.questionDigest, answers(p.interrupt))
@@ -168,6 +182,32 @@ final class CompiledGraph[I, O] private[graph] (
             paused = false
           )
         )
+
+  /**
+   * The answer `json` to `held`, a task a breakpoint holds, as its continuation takes it; `Left` says why it is
+   * refused. An edit's input is decoded with the held node's codec, at its current version, as its question was
+   * written ([[pendingInterrupts]]).
+   */
+  private def heldAnswer(held: Parked, json: ujson.Value): Either[String, HeldAnswer] =
+    val name = s"breakpoint '${held.interrupt.value}'"
+    Breakpoint.read(json) match
+      case None =>
+        Left(s"the answer to $name must be Breakpoint.proceed (null), Breakpoint.skip or Breakpoint.edit")
+      case Some(Breakpoint.Answer.Proceed) => Right(HeldAnswer.Proceed)
+      case Some(_) if proceedOnly =>
+        Left(s"the answer to $name must be Breakpoint.proceed (null): graph '$id' does not skip or edit a held task")
+      case Some(Breakpoint.Answer.Skip) => Right(HeldAnswer.Skip)
+      case Some(Breakpoint.Answer.Edit(input)) =>
+        held.hold match
+          case Some(Hold.Before(_)) =>
+            val node = nodes(held.resumeNode)
+            node
+              .decode(VersionedJson(node.ref.inputVersion.current, input))
+              .left
+              .map(e => s"the edited input of $name does not decode for node '${held.resumeNode.value}': ${e.message}")
+              .map(HeldAnswer.Edit(_, input))
+          case _ =>
+            Left(s"$name holds a task after it ran: skip or proceed, and change its update with updateState")
 
   /** Encodes `execution` as data, using each key's, node's and resume node's codec. */
   def snapshot(execution: Execution): Result[GraphSnapshot] =
@@ -362,7 +402,14 @@ final class CompiledGraph[I, O] private[graph] (
         )
       )
 
-  private[graph] def withExecutor(next: TaskExecutor): CompiledGraph[I, O] =
+  /** A copy with some of its run-time parts replaced; its structure, and so its fingerprint, unchanged. */
+  private def rebuilt(
+    executor: Option[TaskExecutor] = this.executorOverride,
+    sleeper: FiniteDuration => Unit = this.sleeper,
+    ticker: () => Long = this.ticker,
+    settles: O => RunOutcome = this.settles,
+    proceedOnly: Boolean = this.proceedOnly
+  ): CompiledGraph[I, O] =
     new CompiledGraph(
       id,
       version,
@@ -377,80 +424,37 @@ final class CompiledGraph[I, O] private[graph] (
       resumes,
       keys,
       output,
-      Some(next),
+      executor,
       sleeper,
       ticker,
-      settles
+      settles,
+      proceedOnly
     )
+
+  private[graph] def withExecutor(next: TaskExecutor): CompiledGraph[I, O] =
+    rebuilt(executor = Some(next))
 
   /** A copy that waits between a node's attempts with `next`, so a spec need not sleep. */
   private[graph] def withSleeper(next: FiniteDuration => Unit): CompiledGraph[I, O] =
-    new CompiledGraph(
-      id,
-      version,
-      shape,
-      legacy,
-      owner,
-      entry,
-      nodes,
-      edges,
-      staticJoins,
-      dynamicJoins,
-      resumes,
-      keys,
-      output,
-      executorOverride,
-      next,
-      ticker,
-      settles
-    )
+    rebuilt(sleeper = next)
 
   /** A copy, with empty caches, that reads time from `next` (monotonic nanoseconds), so a spec can expire entries. */
   private[graph] def withTicker(next: () => Long): CompiledGraph[I, O] =
-    new CompiledGraph(
-      id,
-      version,
-      shape,
-      legacy,
-      owner,
-      entry,
-      nodes,
-      edges,
-      staticJoins,
-      dynamicJoins,
-      resumes,
-      keys,
-      output,
-      executorOverride,
-      sleeper,
-      next,
-      settles
-    )
+    rebuilt(ticker = next)
 
   /**
    * A copy whose completed runs settle as `next` says ([[RunOutcome]], recorded on the run's terminal checkpoint);
    * the default is [[RunOutcome.Answered]]. The agent loop's graph maps its turn's outcome.
    */
   private[agent] def withOutcome(next: O => RunOutcome): CompiledGraph[I, O] =
-    new CompiledGraph(
-      id,
-      version,
-      shape,
-      legacy,
-      owner,
-      entry,
-      nodes,
-      edges,
-      staticJoins,
-      dynamicJoins,
-      resumes,
-      keys,
-      output,
-      executorOverride,
-      sleeper,
-      ticker,
-      next
-    )
+    rebuilt(settles = next)
+
+  /**
+   * A copy whose static breakpoints take only [[Breakpoint.proceed]]: [[Breakpoint.skip]] and [[Breakpoint.edit]]
+   * are refused with [[GraphError.InvalidResume]]. The agent loop's graph is one: a skipped model or tool step would
+   * leave its conversation without the step's reply.
+   */
+  private[agent] def withProceedOnlyBreakpoints: CompiledGraph[I, O] = rebuilt(proceedOnly = true)
 
   /** How a run that completed with `output` settled. */
   private[graph] def outcomeOf(output: O): RunOutcome = settles(output)
@@ -1152,6 +1156,12 @@ private[graph] enum TaskResult:
     case Blocked(update, _)   => update
     case Held                 => StateUpdate.empty
 
+/** A breakpoint's answer as [[CompiledGraph.resume]] applies it; an edit carries its input decoded and as given. */
+private enum HeldAnswer:
+  case Proceed
+  case Skip
+  case Edit(input: Any, asGiven: ujson.Value)
+
 private[graph] object CompiledGraph:
 
   /** The digest of a task a breakpoint holds before it runs: it did nothing. */
@@ -1180,6 +1190,13 @@ private[graph] object CompiledGraph:
       "llm4s-resume-v1",
       ujson.Arr(questionDigest.getOrElse(s"unrecorded:${java.util.UUID.randomUUID()}"), answer)
     )
+
+  /**
+   * The resume digest of a resume node's continuation whose held input was edited at a breakpoint: of the held
+   * continuation's digest and the input as given, so it is never the same resume as the one it was held as.
+   */
+  def editedDigest(heldDigest: String, input: ujson.Value): String =
+    digestOf("llm4s-breakpoint-edit-v1", ujson.Arr(heldDigest, input))
 
   /** The resume digest of a continuation saved without one: of its input as stored. */
   def storedDigest(input: VersionedJson): String = digestOf("llm4s-resumed-v1", upickle.default.writeJs(input))

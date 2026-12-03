@@ -6,7 +6,16 @@ import org.llm4s.agent.graph.middleware.{ ModelContext, ModelResponse }
 import org.llm4s.agent.AgentFixture._
 import org.llm4s.agent.AgentMiddlewareQuestionSpec.{ Info, Need, Review }
 import org.llm4s.agent.SpecTools.{ call, calling, Text }
-import org.llm4s.agent.graph.{ BreakpointPhase, GraphError, GraphRuntime, InterruptId, NodeId, RunConfig, ThreadId }
+import org.llm4s.agent.graph.{
+  Breakpoint,
+  BreakpointPhase,
+  GraphError,
+  GraphRuntime,
+  InterruptId,
+  NodeId,
+  RunConfig,
+  ThreadId
+}
 import org.llm4s.agent.graph.middleware.{
   AgentMiddleware,
   ApprovalMiddleware,
@@ -20,6 +29,7 @@ import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.LoneElement
 import org.scalatest.matchers.should.Matchers
 
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
@@ -27,7 +37,7 @@ import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, TimeUnit }
 import scala.jdk.CollectionConverters._
 
 /** Static breakpoints on an agent's nodes (#1704): `withInterruptBefore`/`withInterruptAfter` and a run's `RunConfig`. */
-class AgentBreakpointSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
+class AgentBreakpointSpec extends AnyFlatSpec with TestTimeLimit with Matchers with LoneElement {
 
   private val ran = new CopyOnWriteArrayList[String]()
 
@@ -97,6 +107,24 @@ class AgentBreakpointSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     val done = agent.resume(parked.threadId, Map(partly.proceed(held.head._1))).value
     done.answer shouldBe Some("both deployed")
     ran.asScala.toVector shouldBe Vector("two", "one")
+  }
+
+  "An agent's breakpoint" should "take only proceed: a skip or an edit is refused, the thread unchanged (#1749)" in {
+    ran.clear()
+    val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "one")), CompletionFixture.simple("deployed"))
+    val agent  = built(builder(client).withInterruptBefore(AgentNode.Tool))
+    val parked = agent.run("deploy").value
+    val id     = breakpointsOf(parked).head._1
+    Seq(Breakpoint.skip, Breakpoint.edit(ujson.Obj())).foreach { answer =>
+      agent.resume(parked.threadId, Map(id -> answer)) match {
+        case Left(GraphError.InvalidResume(_, problems)) =>
+          problems.loneElement should include("must be Breakpoint.proceed (null)")
+        case other => fail(s"expected InvalidResume, got $other")
+      }
+    }
+    ran.size shouldBe 0
+    agent.resume(parked.threadId, Map(parked.proceed(id))).value.answer shouldBe Some("deployed")
+    ran.asScala.toVector shouldBe Vector("one")
   }
 
   "A breakpoint after the model" should "store its message and hold its tool calls until answered" in {

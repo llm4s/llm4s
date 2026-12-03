@@ -158,6 +158,7 @@ guide/agents/guardrails.md | 76b11bed33 | with | import org.llm4s.agent.AgentSta
 guide/agents/guardrails.md | 8f11dfd07b | with | import org.llm4s.agent.Agent; import org.llm4s.agent.guardrails.builtin._
 guide/agents/guardrails.md | fcab15ce3f | with | import org.llm4s.agent.guardrails.builtin._
 guide/agents/human-review.md | 25590550c3 | skip | runtime, graph and input stand for the reader's own GraphRuntime, compiled graph and input
+guide/agents/human-review.md | 47bb680384 | with | import org.llm4s.agent.graph.*; val runtime: GraphRuntime = ???; val graph: CompiledGraph[Vector[String], String] = ???; val worker: NodeRef[String] = ???
 guide/agents/index.md | 32e48b77f6 | skip | sbt build definition, not Scala source
 guide/agents/middleware.md | 7316ca7315 | skip | sbt build definition, not Scala source
 guide/agents/index.md | 8f4ed128d4 | with | import org.llm4s.agent.Agent; import org.llm4s.config.Llm4sConfig; import org.llm4s.llmconnect.LLMConnect; import org.llm4s.model.ModelRegistryService
