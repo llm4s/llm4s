@@ -24,15 +24,25 @@ Each has a recommendation, and the rest of the document assumes it. None could b
    application continues the thread is its own decision" (generated schema, `RunFinishedSuccessOutcome`). llm4s's
    thread is suspended. Refusing (`RUN_ERROR` `llm4s:client_result_missing`) can lock the thread: a reloaded client
    that no longer has the tool's handler, or another client on the same thread, gets the error on every input, and
-   only a server-side `Agent.resume` frees it. Recommended: `AguiOptions.onUnanswered = Decline` by default, which
-   answers each missing call with an error result ("the client returned no result for this call"), finishes the
-   resumed turn (one more model call) and then runs the new message (decision 5); `Refuse` stays a setting for
-   servers that would rather fail loudly.
+   only a server-side `Agent.resume` frees it. Recommended: `AguiOptions.onUnanswered = Decline` by default, applied
+   only when the input brings a new user message and no result: each missing call is answered with an error result
+   ("the client returned no result for this call"), the resumed turn runs (one more model call) as this AG-UI run,
+   and the new message is not taken (`CUSTOM` `llm4s.message_not_taken`): the client sends it again, to a thread no
+   longer suspended. `Refuse` stays a setting for servers that would rather fail loudly. Input with neither results
+   nor a new message is never declined (decision 5).
 4. **Schemas the validator cannot check.** `ToolSet.of` refuses a schema keyword `ToolArgumentValidator` does not
    support (`ToolSet.scala:86-91`), and front-end schemas often carry `$schema` or `additionalProperties`.
    Recommended: drop `$schema` and annotation-only keywords, then refuse the rest with `RUN_ERROR`
    `llm4s:invalid_client_tool` naming the keyword (`ClientToolPolicy.strict`, the default); a `lenient` policy keeps
    what the validator checks and leaves the rest unchecked. The client validates its own arguments in either case.
+5. **Two llm4s turns in one AG-UI run?** Results followed by a new user message could run the resumed turn and then
+   the new message's, as one AG-UI run. The merged AG-UI design is one llm4s run per AG-UI run, so slice U2 would
+   change: `AguiRun` would drive a second `AguiMapper` or carry its state (open messages, `answering`) across turns;
+   `RUN_STARTED`'s `metadata.llm4s.runId` names one run, so it would need a list; an admission refusal of the second
+   turn (an input guardrail's `RUN_ERROR` `llm4s:blocked`) would follow a first turn already streamed as completed;
+   and another request can claim the thread between the turns (`ThreadBusy`). Recommended: not now. The default
+   refuses that input (`RUN_ERROR` `llm4s:unsupported_input`); CopilotKit sends results alone and runs the agent
+   again.
 
 ## Intent
 
@@ -225,7 +235,8 @@ rather than instead of it").
   its approval interrupt carries no `toolCallId` and no server marker, with the tool name and arguments in
   `metadata.llm4s`, as the AG-UI design does for a call the client has not seen (its decision 4, delegated approvals).
   The closing `MESSAGES_SNAPSHOT` leaves that call out of its assistant message's `toolCalls` until it is approved, in
-  case a client acts on calls it finds there. A rejected client call never reaches the client as a call.
+  case a client acts on calls it finds there. A rejected client call is never sent for the client to run; a later
+  `MESSAGES_SNAPSHOT` shows it with its error result.
 - **Ending.** A suspension with only `clientCalls` ends with those `TOOL_CALL_*` events, `MESSAGES_SNAPSHOT`, then
   `RUN_FINISHED` `outcome: success`, `pendingToolCallIds` in call order. A suspension that also holds interrupts ends
   with the interrupt outcome (a success carries none) for the interrupts only, after the same `TOOL_CALL_*` events,
@@ -241,11 +252,18 @@ rather than instead of it").
   again as the AG-UI design does for input on a suspended thread (with `strictInterrupts`, `RUN_ERROR`
   `llm4s:resume_required` and nothing resumed). With `resume` entries too, all answers go to one `Agent.streamResume`,
   and the AG-UI design's rule that a `resume` covers every interrupt applies to the interrupts.
-- **Missing results and new messages.** A pending client call with no result is open question 3: with `Decline`, it
-  is answered with an error result. When the input also brings a user message after the results (or instead of
-  them), `AguiRun` runs two llm4s turns in one AG-UI run: the resumed turn, then, if it completed, the new message's.
-  It writes one `RUN_STARTED`, both turns' events, one closing snapshot and one `RUN_FINISHED`; if the resumed turn
-  suspends or fails, its ending is the AG-UI run's and the message is not taken (`CUSTOM` `llm4s.message_not_taken`).
+- **One llm4s run per AG-UI run**, as the merged design has it. Per input on a thread with pending client calls:
+  - results and no new user message: resumed, as above; with results for only some calls, a partial resume, and
+    the rest are sent again at the run's end;
+  - results and a new user message: `RUN_ERROR` `llm4s:unsupported_input`, nothing resumed (open question 5);
+  - a new user message and no result: `onUnanswered` (open question 3). `Decline` answers each missing call with an
+    error result and resumes; the message is not taken (`CUSTOM` `llm4s.message_not_taken`). `Refuse` answers
+    `RUN_ERROR` `llm4s:client_result_missing`. Results for only some calls with a new message are the same, the
+    rest declined;
+  - neither results nor a new message (a reconnect, resent history): nothing runs; the run is answered with
+    `RUN_STARTED`, the pending calls' `TOOL_CALL_*` again, the snapshots and the same ending (`pendingToolCallIds`,
+    or the interrupt outcome when interrupts are also pending), as the merged design's "interrupts again" rule does
+    for interrupts, and with `strictInterrupts` its `RUN_ERROR` `llm4s:resume_required`.
 - **The resumed run.** Each answered client call's id joins `answering`. The mapper drops its `ToolCallStarted` and
   its `ToolCallResult`: the client wrote that tool message, and a `TOOL_CALL_RESULT` would add a second copy to its
   list. The closing `MESSAGES_SNAPSHOT` carries the stored result.
@@ -287,9 +305,10 @@ object ClientToolSpec:
   def of(name: String, description: String, parameters: ujson.Obj): Result[ClientToolSpec]   // name and object checks
 final case class ClientToolResult private (content: ToolContent, error: Option[String]) derives ReadWriter
 
-// llm4s-agent, RunConfig (@Stable, growth-prone): an eleventh field, Vector.empty in apply; the ten-field apply kept
-// as a forwarding overload; PositionalPatternsGainFields 10 -> 11; accessor and setter @Experimental defs
-@Experimental def clientTools: Vector[ClientToolSpec]
+// llm4s-agent, RunConfig (@Stable, growth-prone): an eleventh constructor parameter, itself @Experimental,
+// Vector.empty in apply; the ten-field apply kept as a forwarding overload; PositionalPatternsGainFields 10 -> 11
+final case class RunConfig private (/* the ten existing fields */,
+  @Experimental clientTools: Vector[ClientToolSpec])
 @Experimental def withClientTools(tools: Vector[ClientToolSpec]): RunConfig
 // llm4s-agent, on AgentBuilder: declares the shared ask-client node; without it, client tools are a ValidationError
 @Experimental def withClientTools(): AgentBuilder
@@ -304,7 +323,7 @@ object ClientToolPolicy:
   val none: ClientToolPolicy                         // the AguiOptions default: tools ignored and counted
   val strict: ClientToolPolicy                       // any name, the limits of decision 3, unknown keywords refused
 enum AguiUnanswered:
-  case Decline                                       // the default: an error result, then the new message
+  case Decline                                       // the default: error results; the new message not taken
   case Refuse                                        // RUN_ERROR llm4s:client_result_missing
 // AguiOptions gains clientTools: ClientToolPolicy and onUnanswered: AguiUnanswered;
 // AguiInput gains clientTools and clientResults
@@ -318,7 +337,7 @@ Each slice is one PR. C1 needs the RFC; C2 needs C1 and the AG-UI design's U2; C
 |---|---|---|
 | **C0** RFC | The RFC (open question 1): `RunConfig.clientTools` on a `@Stable` type, `AgentBuilder.withClientTools`, `Suspension.clientCalls`, `ClientToolSpec`, `ClientToolResult`, and the eleven lookup sites. | Review only. |
 | **C1** runtime | The shared node, the resolver at every lookup site, offering, `Suspension.clientCalls`, the answer rule; `RunConfig`'s eleventh field with the forwarding `apply` and the arity table at `10 -> 11`; a `changelog.d/agent-runtime/3457.md` fragment, migration notes and `PositionalPatternsGainFields` entries for `RunConfig` and `Suspension`. | A scripted model (`FixtureChatProvider`) calls a client tool: the run suspends with it in `clientCalls`, not `questions`; `ToolExecuted` names the client tool, not `<unknown>`; `Agent.resume` with a result completes the turn and the model reads the content; with `error`, a tool error with error then content; resumed with no tool in `RunConfig`; `recover` of a run that crashed before the call suspended records `Unknown tool`; a client tool named like a server tool, a middleware tool or `handoff_to_x` of any family agent fails before the first model call; after a handoff to an agent without `withClientTools()`, no client tool is offered; a delegated child is offered none; without `withClientTools()`, a `ValidationError`; arguments that fail the client's schema are a tool error and nothing suspends; an `ApprovalMiddleware` holds a client call, and after approval it lands in `clientCalls` with the approved arguments; two client calls in one batch answered in two resumes; an agent without client tools has an unchanged `GraphShape`; a ten-field `RunConfig.apply` call still compiles. |
-| **C2** AG-UI | `ClientToolPolicy`, `AguiUnanswered`, decoding of `tools` and `tool` messages, decision 5's sending, ending and resume rules, metrics. | One request calls a client tool: `TOOL_CALL_START/ARGS/END` before `MESSAGES_SNAPSHOT`, no result, `RUN_FINISHED` success with `pendingToolCallIds`; **an approval on a client call gives no `TOOL_CALL_*` for it before approval**, an interrupt with no `toolCallId` and the arguments in metadata, and no such call in the snapshot's `toolCalls`; approved, the resumed run sends its `TOOL_CALL_*` and ends with it pending; rejected, the client never gets the call; the next input's tool message resumes it, with no `TOOL_CALL_START` or `TOOL_CALL_RESULT` for it in the resumed run; resent history skipped without counting; a tool message for a server tool's call ignored and counted; mixed approval and client call: a tool message alone resumes the client call and sends the approval interrupt again, `strictInterrupts` refuses it, and one input with both answers resumes both; a missing result with `Decline` becomes an error result and the new message runs after, with `Refuse` `llm4s:client_result_missing`; results then a user message: two turns in one AG-UI run, one `RUN_STARTED` and one `RUN_FINISHED`, and `llm4s.message_not_taken` when the resumed turn suspends; each limit, the total size and the allow-list refused; `strict` refuses `additionalProperties`, `lenient` keeps it unchecked, `$schema` dropped in both; `ClientToolPolicy.none` ignores `tools` as today; another tenant's thread `TenantMismatch`. |
+| **C2** AG-UI | `ClientToolPolicy`, `AguiUnanswered`, decoding of `tools` and `tool` messages, decision 5's sending, ending and resume rules, metrics. | One request calls a client tool: `TOOL_CALL_START/ARGS/END` before `MESSAGES_SNAPSHOT`, no result, `RUN_FINISHED` success with `pendingToolCallIds`; **an approval on a client call gives no `TOOL_CALL_*` for it before approval**, an interrupt with no `toolCallId` and the arguments in metadata, and no such call in the snapshot's `toolCalls`; approved, the resumed run sends its `TOOL_CALL_*` and ends with it pending; rejected, the client never gets the call; the next input's tool message resumes it, with no `TOOL_CALL_START` or `TOOL_CALL_RESULT` for it in the resumed run; resent history skipped without counting; a tool message for a server tool's call ignored and counted; mixed approval and client call: a tool message alone resumes the client call and sends the approval interrupt again, `strictInterrupts` refuses it, and one input with both answers resumes both; a new message with no result: with `Decline` an error result, the resumed turn only, and `llm4s.message_not_taken`, then the resent message runs on a thread no longer suspended; with `Refuse` `llm4s:client_result_missing`; results and a user message `llm4s:unsupported_input` with nothing resumed; neither results nor a message: nothing runs, the `TOOL_CALL_*` and `pendingToolCallIds` sent again (the interrupt outcome when interrupts are also pending), and `strictInterrupts` gives `llm4s:resume_required`; a rejected client call never sent as a call, shown with its error result in a later snapshot; each limit, the total size and the allow-list refused; `strict` refuses `additionalProperties`, `lenient` keeps it unchecked, `$schema` dropped in both; `ClientToolPolicy.none` ignores `tools` as today; another tenant's thread `TenantMismatch`. |
 | **C3** example and docs | The example route allows `ClientToolPolicy.strict`; a guide section; the protocol and CopilotKit's behaviour rechecked. | A route test: two requests, a client tool answered; an approval round trip for a client tool; the guide's code compiled. |
 
 ## Prior art
@@ -338,10 +357,11 @@ would shadow a server tool.
 ## Breaking changes
 
 - **`RunConfig` (`@Stable`, growth-prone) gains a field**, added as CLAUDE.md's rule for growth-prone types says: a
-  default in `apply`, the ten-field `apply` kept as a forwarding overload so the binary signature stays, `@Experimental`
-  `def` accessor and setter, and `PositionalPatternsGainFields` moved from `10` to `11`. A positional pattern on
-  `RunConfig` (`case RunConfig(a, b, ...)`) stops compiling; the Scalafix rule rewrites it. Whether that is within
-  1.x's promise for a `@Stable` growth-prone type, as the arity table's `8 -> 10` suggests, is for the RFC to confirm.
+  default in `apply`, the ten-field `apply` kept as a forwarding overload so the binary signature stays, the new
+  constructor parameter and its setter `@Experimental`, and `PositionalPatternsGainFields` moved from `10` to `11`.
+  A positional pattern on `RunConfig` (`case RunConfig(a, b, ...)`) stops compiling; the Scalafix rule rewrites it.
+  Whether that is within 1.x's promise for a `@Stable` growth-prone type, as the arity table's `8 -> 10` suggests, is
+  for the RFC to confirm.
 - **`Suspension` (`@Experimental`) gains `clientCalls`**: a positional pattern stops compiling; a minor release may
   make the change with a migration note, a `PositionalPatternsGainFields` entry and a CHANGELOG *Breaking changes*
   line, as RFC 0012 did for `taskCalls`.
