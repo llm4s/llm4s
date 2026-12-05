@@ -173,6 +173,17 @@ class RAGGraphLifecycleSpec extends AnyFunSuite with Matchers {
     sourcesOf(store, "Globex") shouldBe Set("doc1")
   }
 
+  test("re-ingesting a document as empty text takes it out of the graph without a model call") {
+    val store = new InMemoryGraphStore()
+    val llm   = new GraphLLM()
+    val rag   = build(store, llm = llm)
+    ok(rag.ingestText(AliceText, "doc1"))
+    llm.prompts.clear()
+    ok(rag.ingestText("   ", "doc1"))
+    graph(store).nodes shouldBe empty
+    llm.prompts shouldBe empty
+  }
+
   test("ingesting through a loader extracts each document too") {
     val store = new InMemoryGraphStore()
     val rag   = build(store)

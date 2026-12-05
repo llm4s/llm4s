@@ -1061,7 +1061,7 @@ final class RAG private (
     (graphBuilder, config.graphStore) match {
       case (Some(builder), Some(store)) =>
         graphLock.synchronized {
-          val linkAgainst: Result[Option[SourceTrackedGraph]] =
+          def linkAgainst: Result[Option[SourceTrackedGraph]] =
             if (config.graphExtraction.exists(_.enableEntityLinking))
               store.loadAll().map(g => Some(SourceTrackedGraph.fromStamped(g)))
             else Right(None)
