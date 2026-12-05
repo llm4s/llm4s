@@ -51,22 +51,22 @@ and is run in CI:
 | [Playground](#playground) | Offline demo — no API key needed |
 | [Jupyter Notebooks](#jupyter-notebooks) | Almond notebooks, offline: completion, streaming, structured output, a tool, RAG |
 | [Java Offline Example](#java-offline-example) | Test application code with a scripted model |
-| [Basic Examples](#basic-examples) | Getting started, streaming, tracing, structured output, named providers, model listing |
-| [Agent Examples](#agent-examples) | Multi-turn agents, persistence, built-in tools, adaptive windowing, restart recovery |
+| [Basic Examples](#basic-examples) | Getting started, streaming, tracing collection, structured output, named providers, model listing |
+| [Agent Examples](#agent-examples) | Multi-turn agents, persistence, human review, permission rules, built-in tools, adaptive windowing, restart recovery |
 | [Tool Examples](#tool-examples) | Tool calling, built-in tools, parallel execution, typed tools |
 | [Guardrails Examples](#guardrails-examples) | Input/output validation, LLM-as-Judge |
 | [Handoff Examples](#handoff-examples) | Agent-to-agent delegation |
 | [Memory Examples](#memory-examples) | Short/long-term memory, vector search, RAG |
-| [Streaming Examples](#streaming-examples) | Real-time responses, agent event streams |
+| [Streaming Examples](#streaming-examples) | Real-time responses, streamed structured output, agent event streams |
 | [Reasoning Examples](#reasoning-examples) | Extended thinking modes |
 | [Context Management](#context-management) | Token windows, compression, history digests, tool-output externalization |
-| [Embeddings](#embeddings) | Vector search, RAG, document extraction |
+| [Embeddings](#embeddings) | Vector search, RAG, query transformation, document loading |
 | [RAG in a Box](#rag-in-a-box) | Production RAG server (external project) |
 | [MCP Examples](#mcp-examples) | Model Context Protocol |
-| [Model Examples](#model-examples) | Model metadata and capabilities |
-| [Effect Systems](#effect-systems) | Agents from cats-effect, ZIO and Pekko Streams |
+| [Model Examples](#model-examples) | Model metadata, capability-typed clients, and provider comparison |
+| [Effect Systems](#effect-systems) | Ox direct style and agents from cats-effect, ZIO and Pekko Streams |
 | [Reliability and Caching](#reliability-and-caching) | Retries, circuit breakers, semantic and embedding caches |
-| [Other Examples](#other-examples) | Speech, actions, metrics, image generation and processing, Jev, a terminal chat client |
+| [Other Examples](#other-examples) | Knowledge graphs, speech, actions, metrics, image generation and processing, Jev, a terminal chat client |
 
 ---
 
@@ -146,6 +146,25 @@ sbt "samples/runMain org.llm4s.samples.playground.CliPlaygroundDemo"
 ## Basic Examples
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/basic/`
+
+### TraceCollectorExample {#trace-collector}
+
+**File:** [`TraceCollectorExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/TraceCollectorExample.scala)
+
+Records hand-written trace events in an in-memory `TraceStore` and queries them in the same process. No model call, API key, trace server, or network access is needed.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.TraceCollectorExample"
+```
+
+**What it demonstrates:**
+- `TraceCollectorTracing` recording custom events, a tool call, completion data, token usage, and an error
+- Reading spans for a trace and querying `TraceStore` pages
+- Combining collectors with `TracingComposer` and comparing the spans added by a second event
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/TraceCollectorExample.scala)
+
+---
 
 ### BasicLLMCallingExample {#basic-llm-calling}
 
@@ -561,6 +580,46 @@ sbt "samples/runMain org.llm4s.samples.basic.VertexAIExample"
 ## Agent Examples
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/agent/`
+
+### HumanReviewOfflineExample {#human-review-offline}
+
+**File:** [`HumanReviewOfflineExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/HumanReviewOfflineExample.scala)
+
+Approves, rejects, and edits three payment tool calls during a suspended agent run. A scripted model and in-memory tool make the whole review-and-resume flow offline: no API key, network, or keyboard input is needed.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.agent.HumanReviewOfflineExample"
+```
+
+**What it demonstrates:**
+- `ApprovalMiddleware` suspending a run for tool-call review
+- Matching approve, reject, and edited decisions to their call IDs and resuming the thread
+- The tool results visible to the model after review and the payments actually executed
+
+See the [human-in-the-loop guide](../guide/agents/human-review) for the approval model.
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/HumanReviewOfflineExample.scala)
+
+---
+
+### PermissionRulesExample {#permission-rules}
+
+**File:** [`PermissionRulesExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/PermissionRulesExample.scala)
+
+Runs allow, deny, and ask permission rules against an in-memory file tool and a scripted model. It needs no API key and never writes to a real filesystem.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.agent.PermissionRulesExample"
+```
+
+**What it demonstrates:**
+- `PermissionRule.allow`, `deny`, and `ask` for tool resources and operations
+- Matching write paths such as `/src/**`, `/etc/**`, and `/deploy/**`
+- Denied tool results, approval decisions, and the final agent answer
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/PermissionRulesExample.scala)
+
+---
 
 ### SingleStepAgentExample {#single-step}
 
@@ -1400,6 +1459,49 @@ sbt "samples/runMain org.llm4s.samples.context.tokens.TokenWindowExample"
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/embeddingsupport/`
 
+### QueryTransformerExample {#query-transformer}
+
+**File:** [`QueryTransformerExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/rag/QueryTransformerExample.scala)
+
+Compares retrieval results before and after abbreviation expansion and a scripted LLM query rewrite, then chains transformers and propagates an intentional failure. It runs offline with scripted embeddings and model responses, so no API key is needed.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.rag.QueryTransformerExample"
+```
+
+**What it demonstrates:**
+- `QueryTransformer` implementations and transformed-query inspection
+- Abbreviation expansion, LLM rewriting, and chained transformers around the same document set
+- Ranking differences and deterministic error propagation
+
+See [RAG query transformers](../guide/rag-query-transformers) for the pipeline model.
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/rag/QueryTransformerExample.scala)
+
+---
+
+### DocumentLoaderExample {#document-loader}
+
+**File:** [`DocumentLoaderExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/rag/DocumentLoaderExample.scala)
+
+Explores text, file, and directory loaders, loader composition, filtering, and the places where ingestion fits into RAG. The runnable local demonstrations need no API key; provider-backed `RAG.builder()` ingestion is included only as commented code.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.rag.DocumentLoaderExample"
+```
+
+**What it demonstrates:**
+- Building a `TextLoader` from in-memory documents
+- `FileLoader` and recursive `DirectoryLoader` extension filtering
+- Combining loaders with `++` and filtering documents
+- Where build-time and ingest-time RAG loading would be used
+
+See the [document loader guide](../guide/document-loaders) for supported sources and ingestion behavior.
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/rag/DocumentLoaderExample.scala)
+
+---
+
 ### EmbeddingExample {#embedding-example}
 
 Complete embedding pipeline with similarity search and visualization.
@@ -1602,6 +1704,27 @@ sbt "samples/runMain org.llm4s.samples.mcp.MCPToolExample"
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/streaming/`
 
+### StreamingStructuredOutputExample {#streaming-structured-output}
+
+**File:** [`StreamingStructuredOutputExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/StreamingStructuredOutputExample.scala)
+
+Streams a fixed invoice reply in 8-character chunks and prints each partial structured value before the complete `Invoice` is returned. `ScriptedLLMClient` makes it offline and repeatable: no API key or network access is needed.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.StreamingStructuredOutputExample"
+```
+
+**What it demonstrates:**
+- `streamStructuredOf[Invoice]` and its partial-value callback
+- Optional named-tuple fields becoming available as JSON arrives
+- Deriving `SchemaOf` and `ReadWriter` for nested line items
+
+See [streaming structured output](../guide/structured-output#10-streaming-structured-output) for the API details.
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/StreamingStructuredOutputExample.scala)
+
+---
+
 ### BasicStreamingExample
 
 Fundamental streaming with chunk processing.
@@ -1659,6 +1782,27 @@ sbt "samples/runMain org.llm4s.samples.reasoning.ReasoningModesExample"
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/model/`
 
+### CapabilityTypedClientExample {#capability-typed-client}
+
+**File:** [`CapabilityTypedClientExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/capability/CapabilityTypedClientExample.scala)
+
+Checks at the edge that a client supports both vision and structured output, then captions an image and extracts a structured `Caption`. The model is scripted, so the sample needs no API key even though its model literal is `openai/gpt-4o`.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.capability.CapabilityTypedClientExample"
+```
+
+**What it demonstrates:**
+- The checked `model"openai/gpt-4o"` literal and runtime registry validation
+- Requiring `Vision & StructuredOutput` capabilities with `requireCapabilities`
+- Passing a `Capable[Vision]` or `Capable[StructuredOutput]` to focused helper methods
+
+See [capability-typed clients](../guide/capabilities) for the type-safety model.
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/capability/CapabilityTypedClientExample.scala)
+
+---
+
 ### ModelMetadataExample
 
 **File:** [`ModelMetadataExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/model/ModelMetadataExample.scala)
@@ -1710,6 +1854,27 @@ sbt "samples/runMain org.llm4s.samples.basic.MultiProviderComparisonExample open
 ## Effect Systems
 
 The same agent from cats-effect, ZIO and Apache Pekko Streams, through `llm4s-effect`, `llm4s-zio` and `llm4s-pekko`.
+
+### DirectStyleExample {#direct-style}
+
+**File:** [`DirectStyleExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/direct/DirectStyleExample.scala)
+
+Uses `llm4s-ox` direct style for streamed replies, bounded fan-out, a provider race, and a rate-limit-aware retry. Every client is a `ScriptedLLMClient`, so this example needs no API key or model server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.direct.DirectStyleExample"
+```
+
+**What it demonstrates:**
+- Streaming a completion as an Ox `Flow` and stopping after a fixed number of chunks
+- Running four summarizations with `parComplete` and combining results in an `either` block
+- Racing providers under a timeout and retrying after a rate-limit `retry-after` duration
+
+See [direct style](../guide/direct-style) for setup and the surrounding API.
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/direct/DirectStyleExample.scala)
+
+---
 
 ### CatsEffectAgentExample {#cats-effect-agent}
 
@@ -1818,6 +1983,27 @@ sbt "samples/runMain org.llm4s.samples.cache.EmbeddingCacheExample"
 ---
 
 ## Other Examples
+
+### InMemoryKnowledgeGraphExample {#in-memory-knowledge-graph}
+
+**File:** [`InMemoryKnowledgeGraphExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/knowledge/InMemoryKnowledgeGraphExample.scala)
+
+Builds a small company graph, explores neighbors and traversals, queries nodes by label and properties, and saves and reloads the graph as JSON. It needs no API key, model, database, or container.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.knowledge.InMemoryKnowledgeGraphExample"
+```
+
+**What it demonstrates:**
+- Upserting nodes and directed edges with `InMemoryGraphStore`
+- Directional neighbors, bounded breadth-first traversal, and filtered subgraph queries
+- Graph statistics and a JSON save/reload round trip with `JsonGraphStore`
+
+See the [knowledge graph guide](../guide/knowledge-graph) for store and query semantics.
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/knowledge/InMemoryKnowledgeGraphExample.scala)
+
+---
 
 ### Interactive Assistant
 
