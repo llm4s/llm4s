@@ -805,6 +805,17 @@ libraryDependencies += "org.llm4s" %% "llm4s-knowledgegraph-neo4j" % llm4sVersio
 `Neo4jGraphStore`, a graph store for `llm4s-knowledgegraph` backed by Neo4j. It depends on `llm4s-core`
 and `llm4s-knowledgegraph` and brings the Neo4j driver.
 
+### For PostgreSQL (knowledge graph store)
+
+```sbt
+// same version as llm4s-core
+libraryDependencies += "org.llm4s" %% "llm4s-knowledgegraph-postgres" % llm4sVersion
+```
+
+`PostgresGraphStore`, a durable graph store for `llm4s-knowledgegraph` in plain PostgreSQL, with no extension, so it
+can share a database with pgvector RAG, agent memory and checkpoints (Experimental). It depends on `llm4s-core` and
+`llm4s-knowledgegraph` and brings the PostgreSQL JDBC driver and HikariCP.
+
 ### Structured output from a case class
 
 ```scala
