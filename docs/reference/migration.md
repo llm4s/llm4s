@@ -151,6 +151,17 @@ and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `m
 and, in `llm4s-core` and the Beta `llm4s-observability-otel`, [traces scrub every credential llm4s holds, and only those](#traces-scrub-every-credential-llm4s-holds-and-only-those-1965);
 and, in core, [redaction is layered: JSON is read as JSON, free text by a stated contract](#redaction-is-layered-json-is-read-as-json-free-text-by-a-stated-contract-1965).
 
+## `Suspension` gains `taskCalls`, and `Agent` gains `pending` (#2451)
+
+`Suspension` is experimental. Nothing changes for code that builds a `Suspension` with `apply` or reads its fields by
+name. The additions are the groundwork for AG-UI support ([RFC 0012](../rfcs/0012-agui-protocol)).
+
+| Before (1.0.0) | After |
+|---|---|
+| `Suspension` had five fields | It gains `taskCalls: Map[InterruptId, ToolCallId]`, for each delegated interrupt's first segment the root thread's `task` call it goes through (empty when nothing is delegated), and `withTaskCalls`. `apply` gives it a default and the five-argument `apply` stays. A positional pattern `case Suspension(a, q, m, b, d)` needs one more `_` (`PositionalPatternsGainFields`) |
+| A suspended thread's pending interrupts were only on the `AgentResult` of the run that suspended | `Agent.pending(threadId, config)` reads them: `Some(suspension)` on a suspended thread, `None` otherwise, `GraphError.TenantMismatch` for another tenant's thread |
+| `Agent.stream` took a `history` only with a `String` query | `stream(threadId, message: UserMessage, config, history, nested)(listener)` seeds a new thread; a `history` on an existing thread is a `ValidationError`, as for the `String` overload |
+
 ## A held breakpoint can be skipped or edited (#1749)
 
 `Breakpoint`, `RunResumedDetails` and `GraphRuntime` are experimental. Nothing changes for a caller that answers with
