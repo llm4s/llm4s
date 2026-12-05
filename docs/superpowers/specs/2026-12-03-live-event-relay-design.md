@@ -174,11 +174,12 @@ not only at receipt.
 store watch delivers in steady state (`WatchPolicy`, `graph/WatchPolicy.scala:38`; a hand-over's gap read and the
 initial replay are the other two paths, `GraphRuntime.scala:239-241`). With `WatchPolicy.disabled` (`:68`) a subscription
 never sees another runtime's commits, so every frame after the first superstep would wait until the inbox overflowed,
-and the terminal hold would expire on every run. So a `GraphRuntime` given a `LiveRelay` together with a disabled watch
-is refused when it is built: the constructor throws `IllegalArgumentException` naming both settings, as
+and the terminal hold would expire on every run. So a `GraphRuntime` given a relay other than `LiveRelay.none` together with a
+disabled watch is refused when it is built: the constructor throws `IllegalArgumentException` naming both settings, as
 `WatchPolicy.apply` does for a bad interval. The check is per runtime, not per relayed subscription, because the watch
 is fixed per runtime: every relayed subscription would fail the same way, and checking at build time surfaces it at
-startup. *Rejected*: holding such frames (they overflow); delivering them without the hold (relayed text would land
+startup. A runtime that only publishes is refused too: any runtime can be subscribed to, and the relay delivers to
+every subscription it serves. *Rejected*: holding such frames (they overflow); delivering them without the hold (relayed text would land
 before the commits it follows); dropping them as a `LiveGap` (a relay that silently delivers nothing).
 
 **The claim bar** is new: no filter applies to thread-scoped subscriptions today ("What exists today"). Each
