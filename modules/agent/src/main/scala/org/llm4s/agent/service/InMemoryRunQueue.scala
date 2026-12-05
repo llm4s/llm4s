@@ -478,9 +478,10 @@ final class InMemoryRunQueue private[agent] (
   private def closeRow(row: Row, outcome: EntryOutcome, at: Instant = clock.instant()): Row =
     val done =
       row.copy(lease = None, outcome = Some(outcome), closedAt = Some(at), closedAtSeq = Some(lastEvent(row.threadId)))
-    rows.update(row.id, done)
-    // the delivery is written under the lock the close is made under, so the close never stands without it (#2447)
+    // the delivery is written under the lock the close is made under, first, so the close never stands without it
+    // (#2447)
     outbox.closed(view(done))
+    rows.update(row.id, done)
     if row.policy == BusyThreadPolicy.Interrupt && row.attempts.isEmpty then
       val asked = Some(StopRequest.Interrupt(EntryId.unsafe(row.id)))
       openByThread

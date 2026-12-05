@@ -220,9 +220,11 @@ trait WebhookOutboxContract extends AnyFlatSpecLike with Matchers with EitherVal
   }
 
   it should "hold a retried delivery back until `after` has passed by the store's clock, keeping its failure" in {
-    val c       = Case()
-    val entry   = c.closed()
-    val leased  = c.takeOne(entry)
+    val c      = Case()
+    val entry  = c.closed()
+    val leased = c.takeOne(entry)
+    // the attempt takes a while: `after` runs from the settle, not from the take
+    c.advance(3.seconds)
     val settled = c.now
     val retried = c.outbox.settle(leased.lease, DeliveryResult.Retry(10.seconds, "status 503")).value
     retried.state shouldBe DeliveryState.Pending
@@ -304,21 +306,27 @@ trait WebhookOutboxContract extends AnyFlatSpecLike with Matchers with EitherVal
     val after  = c.outbox.depth.value
     after.waiting - before.waiting shouldBe 2L
     after.leased shouldBe before.leased
-    after.oldestWaiting.value should be >= 0.seconds
-    // a take leases every due delivery it reaches: both of these
-    val leased = c.take(Set(c.deliveryOf(first).id, c.deliveryOf(second).id))
-    leased should have size 2
+    // the oldest waiting is `first`, closed five seconds ago, when nothing else waits
+    if before.waiting == 0L && exactExpiry then after.oldestWaiting shouldBe Some(5.seconds)
+    else after.oldestWaiting.value should be >= 0.seconds
+    // a take leases every due delivery it reaches, store-wide: count all of them, ours among them
+    val all  = c.outbox.take("dispatcher-1", ttl, 10_000).value
+    val mine = all.filter(l => l.delivery.entryId == first.id || l.delivery.entryId == second.id)
+    mine should have size 2
     val taken = c.outbox.depth.value
-    taken.waiting shouldBe before.waiting
-    taken.leased - before.leased shouldBe 2L
-    val byEntry = leased.map(l => l.delivery.entryId -> l.lease).toMap
+    after.waiting - taken.waiting shouldBe all.size.toLong
+    taken.leased - after.leased shouldBe all.size.toLong
+    val byEntry = mine.map(l => l.delivery.entryId -> l.lease).toMap
     c.outbox.settle(byEntry(second.id), DeliveryResult.Delivered).value
     c.outbox.settle(byEntry(first.id), DeliveryResult.Retry(1.minute, "status 503")).value
     // the delivered one is no longer pending; the retried one waits again, unleased
     val settled = c.outbox.depth.value
-    settled.leased shouldBe before.leased
-    settled.waiting - before.waiting shouldBe 1L
+    taken.leased - settled.leased shouldBe 2L
+    settled.waiting - taken.waiting shouldBe 1L
     c.deliveryOf(first).state shouldBe DeliveryState.Pending
+    // a retried delivery's age still runs from its entry's close, not from when it is next due
+    c.advance(1.minute)
+    if before.waiting == 0L && exactExpiry then c.outbox.depth.value.oldestWaiting shouldBe Some(1.minute + 5.seconds)
   }
 
   it should "reclaim settled deliveries once their lifetime has passed, oldest first, never a pending one" in {

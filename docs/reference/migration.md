@@ -162,6 +162,7 @@ In the Experimental run queue of `llm4s-agent` (`org.llm4s.agent.service`), the 
 | `Submission(threadId, agentId, input, ..., priority)` and `Submission.of(...)` | Both take a last parameter `webhook: Option[WebhookName] = None`; `withWebhook` sets it. A call by name or with defaults compiles unchanged; code that matches `Submission` or `QueueEntry` by position gains a field |
 | A keyed retry was the same submission whatever else it named | `Submission.sameAs` also compares `webhook`: a retry under a held key naming another webhook, or none, is `QueueError.SubmissionKeyReused` |
 | `QueueEntry` had no webhook | `QueueEntry.webhook` is the one its submission named |
+| `RunQueue.requeue` made a new entry of the same thread, agent, tenant, trace context and priority | It also keeps the dead letter's webhook, so the caller told the entry failed is told how the re-drive ends |
 | A `RunQueue` closed an entry and nothing else | A `RunQueue` writes one webhook delivery, in the transaction (or under the lock) that closes an entry whose submission named a webhook, on every path that closes one. `InMemoryCheckpointer.webhookOutbox` holds the in-memory store's |
 
 A `RunQueue` implemented outside llm4s that cannot yet keep deliveries should refuse a submission naming a webhook,
