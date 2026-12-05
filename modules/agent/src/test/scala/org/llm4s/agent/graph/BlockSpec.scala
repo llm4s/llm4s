@@ -195,7 +195,7 @@ class BlockSpec extends AnyFlatSpec with Matchers with EitherValues with OptionV
     val checkpoint = store.latest(thread).value.value.checkpoint
 
     checkpoint.formatVersion shouldBe Checkpoint.CurrentFormat
-    Checkpoint.CurrentFormat shouldBe 9
+    Checkpoint.CurrentFormat shouldBe 10
     checkpoint.outcome shouldBe defined
     Checkpoint.fromJson(Checkpoint.toJson(checkpoint)).value shouldBe checkpoint
   }
@@ -216,7 +216,7 @@ class BlockSpec extends AnyFlatSpec with Matchers with EitherValues with OptionV
 
     val read = Checkpoint.fromJson(written).value
     read shouldBe current
-    read.formatVersion shouldBe 9
+    read.formatVersion shouldBe Checkpoint.CurrentFormat
     (ujson.write(Checkpoint.toJson(read)) should not).include("SECRET-42")
   }
 }
