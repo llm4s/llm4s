@@ -1,7 +1,20 @@
 package org.llm4s.agent.graph.postgres
 
 import org.llm4s.agent.graph.{ ClaimRequest, EffectKey, FencingToken, RunContext, RunId, TenantId, ThreadId }
-import org.llm4s.agent.harness.{ BackendRefused, LongTermStore, Namespace, StoreChange, StoreLimits, StoreView }
+import org.llm4s.agent.harness.{
+  BackendRefused,
+  LongTermStore,
+  Namespace,
+  StoreChange,
+  StoreIndex,
+  StoreLimits,
+  StoreView
+}
+import org.llm4s.llmconnect.config.EmbeddingModelConfig
+import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse }
+import org.llm4s.llmconnect.provider.EmbeddingProvider
+import org.llm4s.types.ProviderModelTypes.ModelName
+import org.llm4s.types.Result
 import org.llm4s.error.ProcessingError
 import org.scalatest.{ EitherValues, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpec
@@ -349,6 +362,55 @@ class PostgresLongTermStoreUnitSpec extends AnyFlatSpec with Matchers with Eithe
     // a claim, which may drop an empty row of its own, never touches the long-term store
     script.store().claim(ThreadId("other"), ClaimRequest(RunId("r"), None, 30.seconds)): Unit
     statements(script).filter(_.contains("checkpoint_store_")) shouldBe empty
+  }
+
+  // #2771
+  "The vector schema step" should "add one table to a version-11 schema, its rows going with their items" in {
+    PostgresSchema.plan("s", 11, 12, PostgresSchema.steps).value shouldBe Vector(11)
+    val ddl = PostgresSchema.steps(11)(PostgresSchema.Tables("s"))
+    ddl should have size 1
+    ddl.head should startWith("""CREATE TABLE "s".checkpoint_store_vectors (""")
+    ddl.head should include("""REFERENCES "s".checkpoint_store_items (namespace_id, item_key) ON DELETE CASCADE""")
+  }
+
+  "A kept vector" should "read back as it was written, four bytes a float" in {
+    val vector = Array(1.5f, -0.0f, Float.MinPositiveValue, Float.MaxValue, Float.NaN)
+    val stored = PostgresLongTermStore.bytes(vector)
+    (stored should have).length(20)
+    PostgresLongTermStore.floats(stored).map(java.lang.Float.floatToRawIntBits) shouldBe
+      vector.map(java.lang.Float.floatToRawIntBits)
+    (PostgresLongTermStore.floats(stored :+ 1.toByte) should have).length(5)
+  }
+
+  "semanticSearch" should "read the namespace and its vectors in one snapshot, then keep only the vectors it embedded" in {
+    final class Ab extends EmbeddingProvider {
+      @volatile var documents: Vector[String] = Vector.empty
+      def embed(request: EmbeddingRequest): Result[EmbeddingResponse] = {
+        if (request.purpose == org.llm4s.llmconnect.model.InputPurpose.Document) documents ++= request.input
+        Right(EmbeddingResponse(request.input.map(t => Seq(t.count(_ == 'a').toDouble, t.count(_ == 'b').toDouble))))
+      }
+    }
+    val embedder = new Ab
+    val index    = StoreIndex(embedder, EmbeddingModelConfig(ModelName("ab"), 2))
+    val kept     = PostgresLongTermStore.bytes(Array(1f, 0f))
+    val script = scripted {
+      case (sql, _) if sql == Sql.storeItemsFirst(t) =>
+        Vector(Vector[Any]("x", "\"aa\"", now), Vector[Any]("y", "\"b\"", now), Vector[Any]("z", "7", now))
+      case (sql, params) if sql == Sql.storeVectors(t) && params == Vector(id) =>
+        Vector(Vector[Any]("x", StoreIndex.digest("aa"), "ab/2", kept), Vector[Any]("y", "stale", "ab/2", kept))
+    }
+    val store = script.store().longTermStore(StoreLimits.default, index)
+    val found = store.semanticSearch(ns, "b", 10).value
+    found.items.map(_.entry.key) shouldBe Vector("y", "x")
+    found.items.map(_.score) shouldBe Vector(1.0, 0.0)
+    embedder.documents shouldBe Vector("b")
+    statements(script) shouldBe Vector(Sql.storeItemsFirst(t), Sql.storeVectors(t), Sql.putStoreVector(t))
+    val written = script.madeWith(Sql.putStoreVector(t)).head
+    written.take(4) shouldBe Vector(id, "y", StoreIndex.digest("b"), "ab/2")
+    written(4).asInstanceOf[Array[Byte]] shouldBe PostgresLongTermStore.bytes(Array(0f, 1f))
+    written.drop(5) shouldBe Vector(id, "y")
+    store.semanticSearch(ns, "a", 0).left.value shouldBe a[BackendRefused]
+    script.store().longTermStore().semanticSearch(ns, "a", 10).left.value.message should include("no semantic index")
   }
 
   "The long-term store's limits" should "be the ones it was opened with, the default unless given" in {

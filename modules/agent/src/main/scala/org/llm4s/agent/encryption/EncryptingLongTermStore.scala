@@ -3,8 +3,11 @@ package org.llm4s.agent.encryption
 import org.llm4s.agent.graph.{ EffectKey, FencingToken, ReplayGuard, TenantId }
 import org.llm4s.agent.harness.*
 import org.llm4s.annotation.Experimental
+import org.llm4s.error.ValidationError
 import org.llm4s.types.Result
 import upickle.default.ReadWriter
+
+import scala.annotation.unused
 
 /**
  * A [[org.llm4s.agent.harness.LongTermStore LongTermStore]] that encrypts the values `inner` stores, with keys from
@@ -37,6 +40,8 @@ import upickle.default.ReadWriter
  * results are those of an unencrypted `InMemoryLongTermStore` or Postgres store over the same items; the cost is the
  * whole namespace read into memory, which the store's limits bound, and a decryption per item reached. A store with
  * another `search` of its own loses it under this wrapper.
+ *
+ * '''`semanticSearch`''' is refused (#2771): a vector of a value's plaintext, kept beside it, would reveal it.
  *
  * '''`modify`''' runs in `inner`'s transaction, fenced and made idempotent by `inner` exactly as without
  * encryption: an applied key is answered with its recorded outcome, opened, and the change is not run. Otherwise the
@@ -109,6 +114,18 @@ final class EncryptingLongTermStore private (
         }
       }
     yield Listing(hits.take(limit), hits.size > limit)
+
+  /**
+   * Refused, whatever `inner` has (#2771): `inner`'s index would embed ciphertext, and a vector of the plaintext kept
+   * beside the sealed value would give away what the value says (#2449).
+   */
+  override def semanticSearch(ns: Namespace, @unused query: String, @unused limit: Int): Result[Listing[ScoredEntry]] =
+    Left(
+      ValidationError(
+        "index",
+        s"an EncryptingLongTermStore has no semantic search: a vector of its plaintext would reveal it (${ns.render})"
+      )
+    )
 
   /** `inner`'s transaction, its change deciding over plaintext, and what it decides stored sealed. */
   def modify[A: ReadWriter](ns: Namespace, key: String, effect: EffectKey, token: FencingToken)(

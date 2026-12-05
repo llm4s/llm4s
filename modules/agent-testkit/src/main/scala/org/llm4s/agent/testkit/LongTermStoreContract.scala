@@ -13,6 +13,10 @@ import org.llm4s.agent.graph.{
 import org.llm4s.agent.harness.*
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.ValidationError
+import org.llm4s.llmconnect.config.EmbeddingModelConfig
+import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse, InputPurpose }
+import org.llm4s.llmconnect.provider.EmbeddingProvider
+import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.types.Result
 import org.scalatest.{ EitherValues, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpecLike
@@ -52,6 +56,12 @@ import scala.util.Using
  *  - '''Concurrency.''' Increments from many threads all counted, and a namespace's item limit exact under
  *    concurrent writers, through two instances of the store when it has them ([[sibling]]).
  *
+ * '''Semantic search''' (#2771). A store without an index refuses it. One with an index ([[newIndexedStore]]) ranks a
+ * namespace by the cosine similarity of each item's text to the query's, best first, ties in key order, through
+ * [[LongTermStoreContract.WordEmbedder]], a deterministic provider: only the index's fields embedded, an item with no
+ * text left out, an item embedded once and again only when its text changes - by no other instance either - and a
+ * provider's failure or wrong answer a `Left`.
+ *
  * How a store matches a `search` is its own to document, so the substring cases run only for a store that matches
  * as the shipped ones do ([[matchesSubstrings]]). Replay across a crash is [[ReplayContract]]'s: run it too, with
  * [[LongTermStoreContract.CounterSubject]] as the subject.
@@ -76,6 +86,13 @@ trait LongTermStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
    * of any string in the value, in key order. A store that documents another match overrides this to `false`.
    */
   protected def matchesSubstrings: Boolean = true
+
+  /**
+   * A fresh, empty store with `limits` and `LongTermStore.semanticSearch` over `index` (#2771); `None`, the default,
+   * for a store that has no semantic search, whose semantic cases are then cancelled. Its [[sibling]] must be opened
+   * with the same index.
+   */
+  protected def newIndexedStore(limits: StoreLimits, index: StoreIndex): Option[LongTermStore] = None
 
   /** How long a case waits for its concurrent writers before it fails rather than hangs. */
   protected def contractWait: FiniteDuration = 60.seconds
@@ -627,6 +644,125 @@ trait LongTermStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     s.list(ns, "", 100).value.items should have size 5
   }
 
+  // ---- semantic search (#2771) ----
+
+  private def words: Vector[String] = Vector("cat", "dog", "stock", "rain")
+
+  /** A store indexed by a fresh [[WordEmbedder]] over `fields`, and the embedder; the case is cancelled without one. */
+  private def indexed(fields: Vector[String] = Vector.empty): (LongTermStore, WordEmbedder) =
+    val embedder = new WordEmbedder(words)
+    val s        = newIndexedStore(StoreLimits.default, embedder.index(fields))
+    assume(s.isDefined, "the store has no semantic search")
+    (s.get, embedder)
+
+  private def similar(s: LongTermStore, query: String, limit: Int = 10, in: Namespace = ns): Listing[ScoredEntry] =
+    s.semanticSearch(in, query, limit).value
+
+  "A long-term store's semantic search" should "be refused by a store opened without an index" in {
+    store().semanticSearch(ns, "cat", 10).left.value shouldBe a[ValidationError]
+  }
+
+  it should "rank a namespace by meaning, best first and ties in key order, cut at the limit and saying so" in {
+    val (s, _) = indexed()
+    put(s, "pets/cat", ujson.Obj("text" -> "the cat chased another cat")).value
+    put(s, "pets/dog", ujson.Str("a dog barked")).value
+    put(s, "news/markets", ujson.Arr("stocks fell", ujson.Obj("why" -> "rain"))).value
+    put(s, "misc/number", ujson.Num(42)).value
+    val found = similar(s, "cat cat dog")
+    found.truncated shouldBe false
+    found.items.map(_.entry.key) shouldBe Vector("pets/cat", "pets/dog", "news/markets")
+    found.items.map(_.score) shouldBe found.items.map(_.score).sorted(using Ordering.Double.TotalOrdering.reverse)
+    found.items.head.score shouldBe (2.0 * 2 / (2 * math.sqrt(5.0))) +- 1e-6
+    found.items.last.score shouldBe 0.0
+    found.items.head.entry.item.value shouldBe ujson.Obj("text" -> "the cat chased another cat")
+    // a tie is in key order
+    similar(s, "rain stock").items.map(_.entry.key).take(1) shouldBe Vector("news/markets")
+    similar(s, "nothing known").items.map(_.entry.key) shouldBe Vector("news/markets", "pets/cat", "pets/dog")
+    val cut = similar(s, "dog", limit = 1)
+    cut.items.map(_.entry.key) shouldBe Vector("pets/dog")
+    cut.truncated shouldBe true
+    // what it hands out is a copy
+    found.items.head.entry.item.value("text") = "dog"
+    similar(s, "cat").items.head.entry.item.value shouldBe ujson.Obj("text" -> "the cat chased another cat")
+  }
+
+  it should "embed only an index's fields, leaving out an item with no text in them" in {
+    val (s, _) = indexed(Vector("body", "tags"))
+    put(s, "a", ujson.Obj("title" -> "dog", "body" -> "cat", "tags" -> ujson.Arr("rain"))).value
+    put(s, "b", ujson.Obj("title" -> "cat cat cat")).value
+    put(s, "c", ujson.Str("cat")).value
+    val found = similar(s, "dog")
+    found.items.map(_.entry.key) shouldBe Vector("a")
+    found.items.head.score shouldBe 0.0
+    similar(s, "cat rain").items.head.score shouldBe 1.0 +- 1e-6
+  }
+
+  it should "embed an item once, and again only when its text changes, on any instance" in {
+    val (s, embedder) = indexed()
+    put(s, "a", ujson.Obj("text" -> "cat", "n" -> 1)).value
+    put(s, "b", ujson.Str("dog")).value
+    put(s, "c", ujson.Str("rain")).value
+    similar(s, "cat").items should have size 3
+    embedder.documentsEmbedded shouldBe 3
+    embedder.queriesEmbedded shouldBe 1
+    similar(s, "dog").items.head.entry.key shouldBe "b"
+    embedder.documentsEmbedded shouldBe 3
+    // another instance, as another machine opens it, uses the vectors this one kept
+    similar(sibling(s), "rain").items.head.entry.key shouldBe "c"
+    embedder.documentsEmbedded shouldBe 3
+    // the same text, another number: not embedded again; new text is
+    put(s, "a", ujson.Obj("text" -> "cat", "n" -> 2)).value
+    put(s, "b", ujson.Str("stock")).value
+    similar(s, "stock").items.head.entry.key shouldBe "b"
+    embedder.documentsEmbedded shouldBe 4
+    // a deleted item is gone from the ranking, a namespace's delete takes every vector with it
+    change[Unit](s, "c")(_ => Right(StoreChange.Remove(()))).value
+    similar(s, "rain").items.map(_.entry.key) shouldBe Vector("a", "b")
+    s.deleteNamespace(ns).value shouldBe 2
+    similar(s, "cat").items shouldBe empty
+    put(s, "a", ujson.Str("cat")).value
+    similar(s, "cat").items.map(_.entry.key) shouldBe Vector("a")
+    embedder.documentsEmbedded shouldBe 5
+  }
+
+  it should "rank only its own namespace, the tenant included" in {
+    val (s, _) = indexed()
+    val tenant = Some(org.llm4s.agent.graph.TenantId(s"t-${java.util.UUID.randomUUID()}"))
+    val theirs = Namespace(tenant, ns.path)
+    put(s, "mine", ujson.Str("cat")).value
+    put(s, "theirs", ujson.Str("cat"), theirs).value
+    similar(s, "cat").items.map(_.entry.key) shouldBe Vector("mine")
+    similar(s, "cat", in = theirs).items.map(_.entry.key) shouldBe Vector("theirs")
+    similar(s, "cat", in = Namespace(None, Vector("empty"))) shouldBe Listing(Vector.empty, truncated = false)
+    s.deleteTenant(tenant).value shouldBe 1
+    similar(s, "cat", in = theirs).items shouldBe empty
+  }
+
+  it should "refuse an over-long query and a limit below 1, embedding nothing" in {
+    val (s, embedder) = indexed()
+    s.semanticSearch(ns, "x" * (LongTermStore.MaxKeyBytes + 1), 10).left.value shouldBe a[BackendRefused]
+    s.semanticSearch(ns, "cat", 0).left.value shouldBe a[BackendRefused]
+    embedder.queriesEmbedded shouldBe 0
+  }
+
+  it should "fail when its provider fails, or answers with the wrong number or length of vectors" in {
+    val failing = new WordEmbedder(words):
+      override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] =
+        Left(ValidationError("provider", "down"))
+    val short = new WordEmbedder(words):
+      override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] =
+        Right(EmbeddingResponse(request.input.map(_ => Seq(1.0))))
+    val missing = new WordEmbedder(words):
+      override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] =
+        Right(EmbeddingResponse(request.input.drop(1).map(vector)))
+    Seq(failing -> "down", short -> "dimensions", missing -> "vectors for").foreach { (embedder, says) =>
+      val s = newIndexedStore(StoreLimits.default, embedder.index())
+      assume(s.isDefined, "the store has no semantic search")
+      put(s.get, "a", ujson.Str("cat")).value
+      s.get.semanticSearch(ns, "cat", 10).left.value.message should include(says)
+    }
+  }
+
   /** `body` on `workers` threads at once, each given its index; every thread's result, or the case fails. */
   private def together[A](workers: Int)(body: Int => A): Vector[A] =
     val pool  = Executors.newFixedThreadPool(workers)
@@ -644,6 +780,42 @@ trait LongTermStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
 
 @Experimental
 object LongTermStoreContract:
+
+  /**
+   * The contract's embedding provider (#2771): deterministic and offline, so a store's semantic ranking can be pinned.
+   * A text's vector counts, for each word of `vocabulary`, how often it occurs in the text, case-insensitively, as a
+   * substring (`stocks` counts `stock`). It counts the texts it embeds as documents and as queries.
+   */
+  class WordEmbedder(val vocabulary: Vector[String]) extends EmbeddingProvider:
+    private val documents = new AtomicInteger()
+    private val queries   = new AtomicInteger()
+
+    /** How many texts it has embedded as documents: the items a store indexed. */
+    def documentsEmbedded: Int = documents.get()
+
+    /** How many texts it has embedded as queries. */
+    def queriesEmbedded: Int = queries.get()
+
+    /** Its model: one dimension per word. */
+    def model: EmbeddingModelConfig = EmbeddingModelConfig(ModelName("contract-words"), vocabulary.size)
+
+    /** An index over this embedder, embedding `fields` (every string, with none). */
+    def index(fields: Vector[String] = Vector.empty): StoreIndex = StoreIndex(this, model, fields)
+
+    /** `text`'s vector. */
+    def vector(text: String): Seq[Double] =
+      val lower = text.toLowerCase(java.util.Locale.ROOT)
+      vocabulary.map { word =>
+        Iterator
+          .iterate(lower.indexOf(word))(at => lower.indexOf(word, at + word.length))
+          .takeWhile(_ >= 0)
+          .size
+          .toDouble
+      }
+
+    def embed(request: EmbeddingRequest): Result[EmbeddingResponse] =
+      (if request.purpose == InputPurpose.Query then queries else documents).addAndGet(request.input.size): Unit
+      Right(EmbeddingResponse(request.input.map(vector)))
 
   private def freshThread(): ThreadId = ThreadId(s"store-contract-${UUID.randomUUID()}")
 
