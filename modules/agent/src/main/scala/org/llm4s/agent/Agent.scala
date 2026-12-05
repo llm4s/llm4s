@@ -326,12 +326,12 @@ final class Agent private[agent] (
    *    messages, but not its external effects; the turn's records stay, so this undoes them;
    *  - a run that failed or was cancelled: [[abandon]] it first, which settles the turn without running anything,
    *    then compensate. A thread with an incomplete run is refused (`ValidationError`), since [[recover]] may still
-   *    continue it, and a suspended one is [[GraphError.PendingInterrupts]];
-   *  - a turn that completed but should not stand, or a thread being rewound with [[GraphRuntime.fork]]: a fork
+   *    continue it, and a suspended one is `GraphError.PendingInterrupts`;
+   *  - a turn that completed but should not stand, or a thread being rewound with `GraphRuntime.fork`: a fork
    *    copies the records as they are at its checkpoint and changes nothing, and an undo of the same call from the
    *    source and the fork sends the same key.
    *
-   * Each compensation's outcome is committed to the thread as soon as it returns ([[GraphRuntime.updateState]], with
+   * Each compensation's outcome is committed to the thread as soon as it returns (`GraphRuntime.updateState`, with
    * its `StateUpdated` event), so a call compensated is never compensated again, by this runtime or another sharing
    * the store. A process that dies between an undo and its commit runs that undo again at the next call, with the
    * same key (`ToolCompensation.idempotencyKey`): compensations run at least once, as tools do. A compensation that
@@ -341,9 +341,9 @@ final class Agent private[agent] (
    *
    * The records are the latest turn's only: a new turn clears them, so compensate before the thread's next turn.
    * A thread with nothing recorded returns its records unchanged; one that does not exist is
-   * [[GraphError.NothingToRecover]], another tenant's [[GraphError.TenantMismatch]], a child thread a
+   * `GraphError.NothingToRecover`, another tenant's `GraphError.TenantMismatch`, a child thread a
    * `ValidationError`. Do not start a turn on the thread meanwhile: an update that finds it moved on is refused
-   * ([[GraphError.CheckpointConflict]] or [[GraphError.ThreadBusy]]), after the compensation it would have recorded ran.
+   * (`GraphError.CheckpointConflict` or `GraphError.ThreadBusy`), after the compensation it would have recorded ran.
    */
   @Experimental
   def compensate(
