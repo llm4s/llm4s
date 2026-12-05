@@ -55,6 +55,8 @@ import scala.util.{ Try, Using }
  *    order a take's heads (#3370).
  *  - from version 12, the meta table's `last_child`: the highest place a child thread has taken, so a new child's
  *    place is drawn from it rather than from a scan of every thread (#3101).
+ *  - the schedules of scheduled runs (version 18, #2446, [[addSchedules]]): `llm4s_checkpoint_schedules`,
+ *    `llm4s_checkpoint_schedule_firings` and `llm4s_checkpoint_schedule_tombstones`.
  *
  * Opening a store brings the file to [[Current]] in one transaction, applying each step `n -> n + 1` in turn, and
  * refuses a file whose version is newer than this build knows. Version 0 is a file with none of these tables.
@@ -64,7 +66,7 @@ private[sqlite] object SqliteSchema:
   private val logger = LoggerFactory.getLogger(getClass)
 
   /** The schema version this build writes. */
-  val Current: Int = 17
+  val Current: Int = 18
 
   /** A migration from the version it is keyed by to the next. */
   type Step = Connection => Unit
@@ -92,9 +94,86 @@ private[sqlite] object SqliteSchema:
     14 -> addEventCheckpoints,
     // reads only the threads table (#3338)
     15 -> addClaimRequests,
-    // the newest step, keyed off Current so it renumbers with it; it reads only version 10's queue table (#3370)
-    (Current - 1) -> addTakeOrder
+    // reads only version 10's queue table (#3370)
+    16 -> addTakeOrder,
+    // the newest step, keyed off Current so it renumbers with it; it adds tables and reads none (#2446)
+    (Current - 1) -> addSchedules
   )
+
+  /**
+   * Version 18: the schedules of scheduled runs (#2446, `SqliteCheckpointer.scheduleStore`). It adds tables and changes
+   * none, so a version-17 file's threads and queue are untouched.
+   *
+   *  - `llm4s_checkpoint_schedules`: one row per schedule, keyed by `(key_scope, schedule_id)` - `key_scope` the
+   *    tenant as the queue's submission keys scope it (`t:` and the tenant, or `-` for none) - with its tenant, agent,
+   *    cron expression (its normalised text) and zone id; its target, `thread_id` for a thread-bound schedule (NULL
+   *    for a fresh thread each firing) and `keep_for_micros` for a fresh thread's `keepFor` (NULL for none); its input
+   *    as ASCII JSON, as a queue entry's; its busy-thread and missed-firing policies (`late_after_micros` for `Skip`);
+   *    `webhook`, NULL until the schedule carries one (#2447); whether it is paused; its revision; and its created,
+   *    updated and next fire times in epoch nanoseconds by the store's clock. Indexed by `next_fire_nanos` for the
+   *    schedules not paused, which `due` reads.
+   *  - `llm4s_checkpoint_schedule_firings`: one row per fire time claimed, keyed by `(key_scope, schedule_id,
+   *    fire_nanos)` - so a fire time is claimed once - with the firing's agent and thread, when it was claimed, how many
+   *    fire times it passed over, its outcome as JSON with the entry it submitted (`entry_id`), when it was settled
+   *    and when its fresh thread is to be deleted. Indexed by claim time for the unsettled ones (re-drive), by deletion
+   *    deadline, and by settle time for the ones `reclaim` may remove.
+   *  - `llm4s_checkpoint_schedule_tombstones`: the last revision of each deleted schedule's key, so a schedule created
+   *    again under it starts above it: a key's revisions never repeat. A create removes its key's tombstone.
+   */
+  private def addSchedules(connection: Connection): Unit =
+    statements(
+      connection,
+      """CREATE TABLE llm4s_checkpoint_schedules (
+        |  key_scope         TEXT NOT NULL,
+        |  schedule_id       TEXT NOT NULL,
+        |  tenant_id         TEXT,
+        |  agent_id          TEXT NOT NULL,
+        |  cron              TEXT NOT NULL,
+        |  zone              TEXT NOT NULL,
+        |  thread_id         TEXT,
+        |  keep_for_micros   INTEGER,
+        |  input_json        TEXT NOT NULL,
+        |  busy_policy       TEXT NOT NULL,
+        |  missed_policy     TEXT NOT NULL,
+        |  late_after_micros INTEGER,
+        |  webhook           TEXT,
+        |  paused            INTEGER NOT NULL,
+        |  revision          INTEGER NOT NULL,
+        |  created_nanos     INTEGER NOT NULL,
+        |  updated_nanos     INTEGER NOT NULL,
+        |  next_fire_nanos   INTEGER NOT NULL,
+        |  PRIMARY KEY (key_scope, schedule_id)
+        |) WITHOUT ROWID""".stripMargin,
+      """CREATE INDEX llm4s_checkpoint_schedules_due
+        |ON llm4s_checkpoint_schedules (next_fire_nanos) WHERE paused = 0""".stripMargin,
+      """CREATE TABLE llm4s_checkpoint_schedule_firings (
+        |  key_scope          TEXT NOT NULL,
+        |  schedule_id        TEXT NOT NULL,
+        |  fire_nanos         INTEGER NOT NULL,
+        |  agent_id           TEXT NOT NULL,
+        |  thread_id          TEXT NOT NULL,
+        |  claimed_nanos      INTEGER NOT NULL,
+        |  missed             INTEGER NOT NULL,
+        |  outcome_json       TEXT,
+        |  entry_id           INTEGER,
+        |  settled_nanos      INTEGER,
+        |  delete_thread_nanos INTEGER,
+        |  PRIMARY KEY (key_scope, schedule_id, fire_nanos)
+        |) WITHOUT ROWID""".stripMargin,
+      """CREATE INDEX llm4s_checkpoint_schedule_firings_unsettled
+        |ON llm4s_checkpoint_schedule_firings (claimed_nanos) WHERE outcome_json IS NULL""".stripMargin,
+      """CREATE INDEX llm4s_checkpoint_schedule_firings_delete
+        |ON llm4s_checkpoint_schedule_firings (delete_thread_nanos) WHERE delete_thread_nanos IS NOT NULL""".stripMargin,
+      """CREATE INDEX llm4s_checkpoint_schedule_firings_settled
+        |ON llm4s_checkpoint_schedule_firings (settled_nanos)
+        |WHERE outcome_json IS NOT NULL AND delete_thread_nanos IS NULL""".stripMargin,
+      """CREATE TABLE llm4s_checkpoint_schedule_tombstones (
+        |  key_scope   TEXT NOT NULL,
+        |  schedule_id TEXT NOT NULL,
+        |  revision    INTEGER NOT NULL,
+        |  PRIMARY KEY (key_scope, schedule_id)
+        |) WITHOUT ROWID""".stripMargin
+    )
 
   /**
    * Version 17: the take order (#3370). Each queue entry gains its submission's `priority` (`0` for an entry of a
