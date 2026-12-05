@@ -703,11 +703,19 @@ cosine similarity of the item's text to the query's, ties in key order. A store 
 string of the value when none are named):
 
 ```scala
-import org.llm4s.agent.harness.{ Namespace, StoreIndex, StoreLimits }
+import org.llm4s.agent.graph.TenantId
+import org.llm4s.agent.graph.postgres.PostgresCheckpointer
+import org.llm4s.agent.harness.{ Listing, Namespace, ScoredEntry, StoreIndex, StoreLimits }
+import org.llm4s.llmconnect.config.EmbeddingModelConfig
+import org.llm4s.llmconnect.provider.EmbeddingProvider
+import org.llm4s.types.ProviderModelTypes.ModelName
+import org.llm4s.types.Result
 
-val index    = StoreIndex(embeddings, EmbeddingModelConfig(ModelName("text-embedding-3-small"), 1536), Vector("content"))
-val memories = store.longTermStore(StoreLimits.default, index)   // or InMemoryLongTermStore(index)
-memories.semanticSearch(Namespace(tenant, Vector("memories")), "what does the user prefer?", 5)
+def recall(postgres: PostgresCheckpointer, embeddings: EmbeddingProvider, tenant: TenantId): Result[Listing[ScoredEntry]] =
+  val model    = EmbeddingModelConfig(ModelName("text-embedding-3-small"), 1536)
+  val index    = StoreIndex(embeddings, model, Vector("content"))
+  val memories = postgres.longTermStore(StoreLimits.default, index) // or InMemoryLongTermStore(index)
+  memories.semanticSearch(Namespace(Some(tenant), Vector("memories")), "what does the user prefer?", 5)
 ```
 
 - **An item is embedded when a search first reaches it**, not when it is written: a write runs in a transaction that
