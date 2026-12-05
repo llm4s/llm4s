@@ -244,6 +244,10 @@ flags:
     paths:
       - modules/agent-memory/src/main/scala
     carryforward: true
+  agent-a2a:
+    paths:
+      - modules/agent-a2a/src/main/scala
+    carryforward: true
   java-api:
     paths:
       - modules/java-api/src/main/scala

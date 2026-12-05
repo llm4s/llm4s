@@ -500,6 +500,7 @@ lazy val llm4s = (project in file("."))
     agentCheckpointSqlite,
     agentCheckpointPostgres,
     agentMemory,
+    agentA2a,
     llm4sEffect,
     llm4sZio,
     llm4sPekko,
@@ -2231,6 +2232,8 @@ lazy val samples = (project in file("modules//samples"))
     secretsAws   % Test,
     // Test scope: docs/reference/doctor.md's `Doctor.run` snippet is compiled (#2283).
     doctor % Test,
+    // Test scope: docs/guide/agents/a2a.md's snippet is compiled (#2450).
+    agentA2a % Test,
     // Test scope: docs/guide/reference-architecture.md's gateway policy is compiled and checked against the
     // enterprise overlay's application.conf (#2315), whose gateway section is driven against provider-testkit's
     // local server.
@@ -2670,6 +2673,27 @@ lazy val agentMemory = (project in file("modules/agent-memory"))
     )
   )
 
+// `llm4s-agent-a2a` (#2450, design docs/superpowers/specs/2026-12-05-a2a-protocol-design.md, RFC 0014): an agent as an
+// A2A (Agent2Agent) 1.0 agent over the JSON-RPC binding - the agent card, tasks mapped onto threads, runs and
+// `StreamEvent`s, input-required onto suspensions. Transport-free, like AG-UI's adapter: a server passes request
+// bodies in and writes the replies out. Experimental, its own module so the frozen `llm4s-agent` does not move with
+// the protocol. Test scope: the agent's scripted clients and tools.
+lazy val agentA2a = (project in file("modules/agent-a2a"))
+  .dependsOn(agent % "compile->compile;test->test")
+  .settings(
+    name := "llm4s-agent-a2a",
+    commonSettings,
+    // Measured 94.40% statement coverage (`sbt "coverage; agentA2a/test; agentA2a/coverageReport"`) on its first
+    // version. Floor is the measured value rounded down to the nearest 5. Never lower it.
+    coverageFloor(90),
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.ujson,
+      Deps.scalatest % Test
+    )
+  )
+
 // `llm4s-agent-tools` carries the ready-made tools: `org.llm4s.toolapi.builtin` (core utilities,
 // filesystem, HTTP, shell, and the Brave, DuckDuckGo and Exa search clients) and the demo
 // `toolapi.tools.WeatherTool`. They are integrations with third-party APIs, so they leave the
@@ -2950,6 +2974,7 @@ lazy val docs = (project in file("modules/docs"))
     agentCheckpointSqlite,
     agentCheckpointPostgres,
     agentMemory,
+    agentA2a,
     agentTools,
     llm4sTapir,
     llm4sSttp,
@@ -3028,6 +3053,7 @@ lazy val docs = (project in file("modules/docs"))
       (agentCheckpointSqlite / Compile / sources).value,
       (agentCheckpointPostgres / Compile / sources).value,
       (agentMemory / Compile / sources).value,
+      (agentA2a / Compile / sources).value,
       (agentTools / Compile / sources).value,
       (llm4sTapir / Compile / sources).value,
       (llm4sSttp / Compile / sources).value,

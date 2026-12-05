@@ -1,0 +1,321 @@
+package org.llm4s.agent.a2a
+
+import org.llm4s.agent.{ Agent, AgentFixture, CompletionFixture, FailingLLMClient, ScriptedLLMClient, SpecTools }
+import org.llm4s.agent.SpecTools.{ call, calling, Text }
+import org.llm4s.agent.graph.{ Principal, TenantId }
+import org.llm4s.agent.graph.middleware.{ ApprovalMiddleware, GuardrailMiddleware }
+import org.llm4s.agent.graph.tool.{ AgentTool, ToolContent, ToolContext, ToolOutcome }
+import org.llm4s.agent.guardrails.builtin.LengthCheck
+import org.llm4s.error.ValidationError
+import org.llm4s.llmconnect.model.{ ToolMessage, UserMessage }
+import org.llm4s.testutil.TestTimeLimit
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+import upickle.default.ReadWriter
+
+import java.util.concurrent.CopyOnWriteArrayList
+import scala.jdk.CollectionConverters._
+
+/** Tasks over `SendMessage`, `GetTask` and `CancelTask`: answers, input-required and resume, failures, tenancy. */
+class A2aTaskSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
+
+  import A2aTestSupport._
+
+  final case class Confirm(prompt: String) derives ReadWriter
+  final case class Answer(ok: Boolean) derives ReadWriter
+
+  private val ran = new CopyOnWriteArrayList[String]()
+
+  private val deploy = SpecTools.tool("deploy") { (a, _) =>
+    ran.add(a.text)
+    ToolOutcome.success(ToolContent.Json(ujson.Str(s"deployed ${a.text}")))
+  }
+
+  private def approving(client: ScriptedLLMClient): Agent =
+    AgentFixture.built(
+      Agent
+        .builder("assistant", client)
+        .withToolSet(SpecTools.set(deploy))
+        .withMiddleware(new ApprovalMiddleware(request => Some(s"review ${request.call.id}")))
+    )
+
+  private def toolResults(client: ScriptedLLMClient): Vector[String] =
+    client.sent.lastOption.toVector.flatten.collect { case t: ToolMessage => t.content }
+
+  "A message" should "start a task on a new context that completes with the answer as an artifact" in {
+    val client = ScriptedLLMClient.of(CompletionFixture.simple("Paris"))
+    val s      = server(AgentFixture.plain(client))
+    val t      = task(s.send(userMessage(Seq(text("Capital of France?")))))
+
+    state(t) shouldBe "TASK_STATE_COMPLETED"
+    answerText(t) shouldBe "Paris"
+    t("artifacts")(0)("name").str shouldBe "answer"
+    t("contextId").str should not be empty
+    t.obj.contains("history") shouldBe false
+    client.sent.head.collect { case u: UserMessage => u.content } shouldBe Vector("Capital of France?")
+    s.rpcCall("GetTask", ujson.Obj("id" -> t("id")))("result") shouldBe t
+  }
+
+  it should "continue its context's thread, and join text and data parts into the turn's query" in {
+    val client = ScriptedLLMClient.of(CompletionFixture.simple("one"), CompletionFixture.simple("two"))
+    val s      = server(AgentFixture.plain(client))
+    val first  = task(s.send(userMessage(Seq(text("first")), contextId = Some("ctx-1"))))
+    val second =
+      task(
+        s.send(userMessage(Seq(text("second"), ujson.Obj("data" -> ujson.Obj("k" -> 1))), contextId = Some("ctx-1")))
+      )
+
+    first("contextId").str shouldBe "ctx-1"
+    second("contextId").str shouldBe "ctx-1"
+    second("id") should not be first("id")
+    answerText(second) shouldBe "two"
+    val users = client.sent(1).collect { case u: UserMessage => u.content }
+    users shouldBe Vector("first", "second\n{\"k\":1}")
+  }
+
+  "A suspended turn" should "be input-required, listing its approval, and complete once a message approves it" in {
+    ran.clear()
+    val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("shipped"))
+    val s      = server(approving(client))
+    val parked = task(s.send(userMessage(Seq(text("deploy")))))
+
+    state(parked) shouldBe "TASK_STATE_INPUT_REQUIRED"
+    val Vector(interrupt) = interrupts(parked)
+    interrupt("kind").str shouldBe "approval"
+    interrupt("tool").str shouldBe "deploy"
+    interrupt("toolCallId").str shouldBe "c1"
+    interrupt("arguments") shouldBe ujson.Obj("text" -> "prod")
+    interrupt("reason").str shouldBe "review c1"
+    parked("status")("message")("role").str shouldBe "ROLE_AGENT"
+    parked("status")("message")("taskId") shouldBe parked("id")
+    s.rpcCall("GetTask", ujson.Obj("id" -> parked("id")))("result") shouldBe parked
+
+    val id = interrupt("id").str
+    val done = task(
+      s.send(
+        userMessage(
+          Seq(answers(id -> ujson.Obj("decision" -> "approve"))),
+          contextId = Some(parked("contextId").str),
+          taskId = Some(parked("id").str)
+        )
+      )
+    )
+    done("id") shouldBe parked("id")
+    state(done) shouldBe "TASK_STATE_COMPLETED"
+    answerText(done) shouldBe "shipped"
+    ran.asScala.toVector shouldBe Vector("prod")
+  }
+
+  it should "run a rejection with its reason, and an edit with its arguments" in {
+    ran.clear()
+    val rejecting = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("ok"))
+    val s1        = server(approving(rejecting))
+    val p1        = task(s1.send(userMessage(Seq(text("deploy")))))
+    val r1 = s1.send(
+      userMessage(
+        Seq(answers(interrupts(p1).head("id").str -> ujson.Obj("decision" -> "reject", "reason" -> "Friday"))),
+        taskId = Some(p1("id").str)
+      )
+    )
+    state(task(r1)) shouldBe "TASK_STATE_COMPLETED"
+    toolResults(rejecting).head should include("Friday")
+    ran.size shouldBe 0
+
+    val editing = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("ok"))
+    val s2      = server(approving(editing))
+    val p2      = task(s2.send(userMessage(Seq(text("deploy")))))
+    val edit    = ujson.Obj("decision" -> "edit", "arguments" -> ujson.Obj("text" -> "canary"))
+    state(
+      task(s2.send(userMessage(Seq(answers(interrupts(p2).head("id").str -> edit)), taskId = Some(p2("id").str))))
+    ) shouldBe
+      "TASK_STATE_COMPLETED"
+    ran.asScala.toVector shouldBe Vector("canary")
+  }
+
+  it should "give a rejection without a reason a default one" in {
+    val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("ok"))
+    val s      = server(approving(client))
+    val p      = task(s.send(userMessage(Seq(text("deploy")))))
+    s.send(
+      userMessage(
+        Seq(answers(interrupts(p).head("id").str -> ujson.Obj("decision" -> "reject"))),
+        taskId = Some(p("id").str)
+      )
+    )
+    toolResults(client).head should include("rejected by the client")
+  }
+
+  it should "refuse a bad answer and stay input-required, so a good one still resumes it" in {
+    val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("shipped"))
+    val s      = server(approving(client))
+    val p      = task(s.send(userMessage(Seq(text("deploy")))))
+    val id     = interrupts(p).head("id").str
+    def answering(parts: ujson.Value*) = s.send(userMessage(parts, taskId = Some(p("id").str)))
+
+    errorCode(answering(answers(id -> ujson.Obj("decision" -> "maybe")))) shouldBe -32602
+    errorCode(answering(answers(id -> ujson.Obj("decision" -> "edit")))) shouldBe -32602
+    errorCode(answering(answers(id -> ujson.Str("yes")))) shouldBe -32602
+    errorCode(answering(answers("not-pending" -> ujson.Obj("decision" -> "approve")))) shouldBe -32602
+    errorCode(answering(ujson.Obj("data" -> ujson.Obj("answers" -> ujson.Arr())))) shouldBe -32602
+    errorCode(answering(ujson.Obj("data" -> ujson.Obj("answers" -> ujson.Obj())))) shouldBe -32602
+    errorCode(answering(text("approve please"))) shouldBe -32602
+    errorCode(
+      s.send(userMessage(Seq(answers(id -> ujson.Obj("decision" -> "approve"))), Some("other"), Some(p("id").str)))
+    ) shouldBe
+      -32602
+    state(s.rpcCall("GetTask", ujson.Obj("id" -> p("id")))("result")) shouldBe "TASK_STATE_INPUT_REQUIRED"
+
+    state(task(answering(answers(id -> ujson.Obj("decision" -> "approve"))))) shouldBe "TASK_STATE_COMPLETED"
+  }
+
+  it should "refuse a new task on its context, naming the task that waits" in {
+    val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")))
+    val s      = server(approving(client))
+    val p      = task(s.send(userMessage(Seq(text("deploy")))))
+    val r      = s.send(userMessage(Seq(text("something else")), contextId = Some(p("contextId").str)))
+    errorCode(r) shouldBe -32602
+    r("error")("message").str should include(p("id").str)
+  }
+
+  it should "stay input-required with the rest pending when only some are answered" in {
+    ran.clear()
+    val client = ScriptedLLMClient.of(
+      calling(call("c1", "deploy", "one"), call("c2", "deploy", "two")),
+      CompletionFixture.simple("both")
+    )
+    val s       = server(approving(client))
+    val p       = task(s.send(userMessage(Seq(text("deploy twice")))))
+    val ids     = interrupts(p).map(_("id").str)
+    val approve = ujson.Obj("decision" -> "approve")
+    ids should have size 2
+
+    val partial = task(s.send(userMessage(Seq(answers(ids.head -> approve)), taskId = Some(p("id").str))))
+    state(partial) shouldBe "TASK_STATE_INPUT_REQUIRED"
+    interrupts(partial).map(_("id").str) shouldBe ids.tail
+
+    val done = task(s.send(userMessage(Seq(answers(ids(1) -> approve)), taskId = Some(p("id").str))))
+    answerText(done) shouldBe "both"
+  }
+
+  "A tool's question" should "be answered by the text of a message on its task" in {
+    val asker = new AgentTool.Asking[Text, Confirm, Answer](SpecTools.spec("confirm")) {
+      def execute(args: Text, context: ToolContext): ToolOutcome = ask(Confirm(s"really ${args.text}?"))
+      def resume(args: Text, question: Confirm, answer: Answer, context: ToolContext): ToolOutcome =
+        ToolOutcome.success(ToolContent.Json(ujson.Str(s"${question.prompt} ${answer.ok}")))
+    }
+    val asking = new AgentTool.Asking[Text, Confirm, String](SpecTools.spec("name")) {
+      def execute(args: Text, context: ToolContext): ToolOutcome = ask(Confirm("your name?"))
+      def resume(args: Text, question: Confirm, answer: String, context: ToolContext): ToolOutcome =
+        ToolOutcome.success(ToolContent.Json(ujson.Str(s"hello $answer")))
+    }
+    val client = ScriptedLLMClient.of(
+      calling(call("c1", "confirm", "go")),
+      CompletionFixture.simple("confirmed"),
+      calling(call("c2", "name", "x")),
+      CompletionFixture.simple("greeted")
+    )
+    val s = server(AgentFixture.built(Agent.builder("assistant", client).withToolSet(SpecTools.set(asker, asking))))
+
+    val p         = task(s.send(userMessage(Seq(text("ask me")), contextId = Some("q"))))
+    val Vector(q) = interrupts(p)
+    q("kind").str shouldBe "question"
+    q("question") shouldBe ujson.Obj("prompt" -> "really go?")
+    val done =
+      task(s.send(userMessage(Seq(answers(q("id").str -> ujson.Obj("ok" -> true))), taskId = Some(p("id").str))))
+    answerText(done) shouldBe "confirmed"
+
+    val p2 = task(s.send(userMessage(Seq(text("greet me")), contextId = Some("q"))))
+    answerText(task(s.send(userMessage(Seq(text("Ada")), taskId = Some(p2("id").str))))) shouldBe "greeted"
+    toolResults(client).last should include("hello Ada")
+  }
+
+  "A finished task" should "take no further message, and not be cancelable" in {
+    val s    = server(AgentFixture.plain(ScriptedLLMClient.of(CompletionFixture.simple("done"))))
+    val done = task(s.send(userMessage(Seq(text("hi")))))
+    val r    = s.send(userMessage(Seq(text("more")), taskId = Some(done("id").str)))
+    errorCode(r) shouldBe -32004
+    errorCode(s.send(userMessage(Seq(text("more")), taskId = Some("unknown")))) shouldBe -32001
+    errorCode(s.rpcCall("CancelTask", ujson.Obj("id" -> done("id")))) shouldBe -32002
+  }
+
+  "An input-required task" should "not be cancelable" in {
+    val s = server(approving(ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")))))
+    val p = task(s.send(userMessage(Seq(text("deploy")))))
+    val r = s.rpcCall("CancelTask", ujson.Obj("id" -> p("id")))
+    errorCode(r) shouldBe -32002
+    r("error")("message").str should include("waiting for input")
+  }
+
+  "A failed run" should "fail the task, hiding the error unless exposeErrors, and leave the context usable" in {
+    val failing = new FailingLLMClient(ValidationError("model", "secret upstream detail"))
+    val hidden  = task(server(AgentFixture.plain(failing)).send(userMessage(Seq(text("hi")))))
+    state(hidden) shouldBe "TASK_STATE_FAILED"
+    hidden("status")("message")("parts")(0)("text").str shouldBe "The task failed."
+
+    val shown =
+      task(server(AgentFixture.plain(failing), A2aOptions(exposeErrors = true)).send(userMessage(Seq(text("hi")))))
+    shown("status")("message")("parts")(0)("text").str should include("secret upstream detail")
+
+    val client = new org.llm4s.agent.ScriptedLLMClient(
+      Left(ValidationError("model", "boom")),
+      Right(CompletionFixture.simple("recovered"))
+    )
+    val s = server(AgentFixture.plain(client))
+    state(task(s.send(userMessage(Seq(text("one")), contextId = Some("f"))))) shouldBe "TASK_STATE_FAILED"
+    answerText(task(s.send(userMessage(Seq(text("two")), contextId = Some("f"))))) shouldBe "recovered"
+  }
+
+  "A guardrail block" should "reject the task, naming the guardrail" in {
+    val agent = AgentFixture.built(
+      Agent
+        .builder("assistant", ScriptedLLMClient.of(CompletionFixture.simple("never")))
+        .withMiddleware(new GuardrailMiddleware(input = Seq(LengthCheck(1, 3)), output = Nil))
+    )
+    val t = task(server(agent).send(userMessage(Seq(text("far too long")))))
+    state(t) shouldBe "TASK_STATE_REJECTED"
+    t("status")("message")("parts")(0)("text").str should include("blocked")
+    t.obj.contains("artifacts") shouldBe false
+  }
+
+  "A truncated answer" should "complete with the partial text and say it was cut off" in {
+    val cut = CompletionFixture
+      .simple("partial")
+      .withFinishReason(org.llm4s.llmconnect.model.FinishReason.Length)
+    val t = task(server(AgentFixture.plain(ScriptedLLMClient.of(cut))).send(userMessage(Seq(text("hi")))))
+    state(t) shouldBe "TASK_STATE_COMPLETED"
+    answerText(t) shouldBe "partial"
+    t("status")("message")("parts")(0)("text").str should include("cut off")
+  }
+
+  "Tasks" should "be visible only in the scope that created them, and a tenant's context only to it" in {
+    val client = ScriptedLLMClient.of(CompletionFixture.simple("a"), CompletionFixture.simple("b"))
+    val s      = server(AgentFixture.plain(client))
+    val acme   = A2aScope.Tenant(TenantId("acme"), Principal("alice"))
+    val other  = A2aScope.Tenant(TenantId("other"), Principal("bob"))
+    val t      = task(s.send(userMessage(Seq(text("hi")), contextId = Some("shared")), acme))
+
+    state(s.rpcCall("GetTask", ujson.Obj("id" -> t("id")), acme)("result")) shouldBe "TASK_STATE_COMPLETED"
+    errorCode(s.rpcCall("GetTask", ujson.Obj("id" -> t("id")), other)) shouldBe -32001
+    errorCode(s.rpcCall("GetTask", ujson.Obj("id" -> t("id")))) shouldBe -32001
+    errorCode(s.rpcCall("CancelTask", ujson.Obj("id" -> t("id")), other)) shouldBe -32001
+    val refused = s.send(userMessage(Seq(text("hi")), contextId = Some("shared")), other)
+    errorCode(refused) shouldBe -32602
+    refused("error")("message").str should include("unknown contextId")
+  }
+
+  "maxTasks" should "forget the oldest finished task" in {
+    val client = ScriptedLLMClient.of(CompletionFixture.simple("a"), CompletionFixture.simple("b"))
+    val s      = server(AgentFixture.plain(client), A2aOptions(maxTasks = 1))
+    val first  = task(s.send(userMessage(Seq(text("one")))))
+    val second = task(s.send(userMessage(Seq(text("two")))))
+    errorCode(s.rpcCall("GetTask", ujson.Obj("id" -> first("id")))) shouldBe -32001
+    state(s.rpcCall("GetTask", ujson.Obj("id" -> second("id")))("result")) shouldBe "TASK_STATE_COMPLETED"
+  }
+
+  it should "never forget a task that waits for input" in {
+    val client  = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("b"))
+    val s       = server(approving(client), A2aOptions(maxTasks = 1))
+    val waiting = task(s.send(userMessage(Seq(text("deploy")))))
+    task(s.send(userMessage(Seq(text("other")))))
+    state(s.rpcCall("GetTask", ujson.Obj("id" -> waiting("id")))("result")) shouldBe "TASK_STATE_INPUT_REQUIRED"
+  }
