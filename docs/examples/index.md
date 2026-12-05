@@ -1661,6 +1661,18 @@ sbt "samples/runMain org.llm4s.samples.streaming.StreamingWithProgressExample"
 sbt "samples/runMain org.llm4s.samples.streaming.StreamingAgentExample"
 ```
 
+### OfflineEventStreamExample {#offline-event-stream}
+
+**File:** [`OfflineEventStreamExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/streaming/OfflineEventStreamExample.scala)
+
+Live versus durable events with a scripted model. The agent calls a `get_time` tool, then answers in several text deltas; a listener built with `EventHandlers` hears `ToolCallStarted` and each `TextDelta` live, and a replay of the thread with `runtime.subscribe(threadId, afterSeq = 0)` shows only the durable events, such as `agent.model_call_completed` and `agent.tool_executed`, with no text.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.streaming.OfflineEventStreamExample"
+```
+
 ---
 
 ## Reasoning Examples
