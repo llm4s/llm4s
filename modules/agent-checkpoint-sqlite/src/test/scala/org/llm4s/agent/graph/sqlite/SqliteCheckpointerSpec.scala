@@ -46,8 +46,19 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       "UPDATE llm4s_checkpoint_schema SET version = 1"
     )
 
+  /** The file as a version-17 build left it: no schedules of scheduled runs (#2446). */
+  private def asVersionSeventeen(path: Path): Unit =
+    exec(
+      path,
+      "DROP TABLE llm4s_checkpoint_schedule_tombstones",
+      "DROP TABLE llm4s_checkpoint_schedule_firings",
+      "DROP TABLE llm4s_checkpoint_schedules",
+      "UPDATE llm4s_checkpoint_schema SET version = 17"
+    )
+
   /** The file as a version-16 build left it: no priority or latest take on queue entries (#3370). */
   private def asVersionSixteen(path: Path): Unit =
+    asVersionSeventeen(path)
     exec(
       path,
       "DROP INDEX llm4s_checkpoint_queue_entries_turn",
@@ -1432,6 +1443,37 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       steps.exists(_.contains("USING INDEX llm4s_checkpoint_history_run")) shouldBe true
       steps.exists(_.contains("TEMP B-TREE")) shouldBe false
     }
+  }
+
+  "A version-17 file" should "open at the current version, its queue untouched and schedules kept from then on (#2446)" in {
+    import org.llm4s.agent.service.*
+    val db     = SqliteFiles.fresh()
+    val agent  = org.llm4s.agent.AgentId.unsafe("upgraded-v17")
+    val first  = SqliteCheckpointer.open(db).value
+    val queued = first.runQueue.submit(Submission(ThreadId("v17-thread"), agent, QueuedInput.query("q"))).value
+    first.close()
+    asVersionSeventeen(db)
+    scalar(db, "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'llm4s_checkpoint_schedule%'")(
+      _.getInt(1)
+    ) shouldBe 0
+
+    val reopened = SqliteCheckpointer.open(db).value
+    scalar(db, "SELECT version FROM llm4s_checkpoint_schema")(_.getInt(1)) shouldBe SqliteSchema.Current
+    // the version-17 file's queue is as it was
+    reopened.runQueue.entry(None, queued.entryId).value.isOpen shouldBe true
+    // and its schedules are kept from now on, claimed and read back through a restart
+    val schedules = reopened.scheduleStore
+    val hourly    = CronExpression.parse("0 * * * *").value
+    val id        = ScheduleId.of("nightly").value
+    val created   = schedules.create(Schedule(id, agent, hourly, QueuedInput.query("report")), start, 10).value
+    created.revision shouldBe 1L
+    val claimed = schedules.claim(created, start, start.plusSeconds(3600), ThreadId("fresh"), 0).value.value
+    claimed.schedule.nextFireAt shouldBe Some(start.plusSeconds(3600))
+    reopened.close()
+    val again = SqliteCheckpointer.open(db).value
+    again.scheduleStore.firings(None, id, 10).value shouldBe Vector(claimed.firing)
+    again.scheduleStore.schedule(None, id).value shouldBe claimed.schedule
+    again.close()
   }
 
   "A version-16 file" should "open at the current version, its entries at priority 0 and a leased one served (#3370)" in {

@@ -37,6 +37,8 @@ class SqliteCheckpointerBackendSpec extends AnyFlatSpec with Matchers with Eithe
     store.checkpointer.latest(ThreadId("t")).value shouldBe None
     // the file's queue, on the store's own connection
     store.runQueue.value shouldBe theSameInstanceAs(sqlite.runQueue)
+    // and its schedules (#2446)
+    store.scheduleStore.value shouldBe theSameInstanceAs(sqlite.scheduleStore)
     Files.exists(file) shouldBe true
     store.close()
     sqlite.isClosed shouldBe true

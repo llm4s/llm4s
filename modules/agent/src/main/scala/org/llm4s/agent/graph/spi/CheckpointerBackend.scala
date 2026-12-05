@@ -33,7 +33,9 @@ import org.llm4s.types.Result
  *       url     <- settings.string("url")
  *       timeout <- settings.duration("callTimeout", 5.seconds)
  *       store   <- MyStore.open(url, timeout)
- *     yield CheckpointStore(kind, store, () => store.close()).withRunQueue(store.runQueue) // if it has one
+ *     yield CheckpointStore(kind, store, () => store.close())
+ *       .withRunQueue(store.runQueue)           // if it has one
+ *       .withScheduleStore(store.scheduleStore) // if it has one
  * }}}
  */
 @Experimental
