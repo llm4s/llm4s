@@ -161,6 +161,24 @@ and, in core, [redaction is layered: JSON is read as JSON, free text by a stated
 | A breakpoint took only `Breakpoint.proceed`; any other answer was refused with `the answer to breakpoint 'id' must be null (Breakpoint.proceed)` | A graph's breakpoint also takes `Breakpoint.skip` and, held before its node runs, `Breakpoint.edit(input)` or `Breakpoint.edit(nodeRef, input)` ([guide](../guide/agents/human-review#skipping-or-editing-a-held-task)). Another answer is refused with `the answer to breakpoint 'id' must be Breakpoint.proceed (null), Breakpoint.skip or Breakpoint.edit`; a test that pins the old message needs it updated. An agent's breakpoints still take only `proceed` |
 | `RunResumedDetails` had three fields | It gains `skipped` and `edited` (`Vector[String]`, default empty, the interrupt ids answered with a skip or an edit) and `withSkipped`/`withEdited`; the three-argument `apply` stays, and a stored `RunResumed` reads as before. A positional pattern on `RunResumedDetails` needs two more `_` (`PositionalPatternsGainFields`) |
 
+## `org.llm4s.eval.dataset` ships in `llm4s-eval` (#3431)
+
+Nothing to change for most builds. `org.llm4s.eval.dataset` (`Dataset`, `Example`, `DatasetStore`, `JsonlCodec`,
+`JsonSchemaValidator`) moved from `llm4s-rag` to the new module `llm4s-eval`, with the same package, names and Beta
+tier, and `llm4s-rag` now depends on `llm4s-eval`, so a build that depends on `llm4s-rag` still has it, in source and
+in binary.
+
+**Who is affected:** a build that uses the dataset package and excludes `llm4s-rag`'s transitive dependencies. Add
+`llm4s-eval` at the same version (the BOM pins both):
+
+```scala
+libraryDependencies += "org.llm4s" %% "llm4s-eval" % llm4sVersion
+```
+
+A build that uses only the datasets can depend on `llm4s-eval` alone, which needs `llm4s-core` and none of RAG's
+dependencies. Mixing an older `llm4s-rag` with `llm4s-eval` puts the classes on the classpath twice; keep the two at
+one version. See [RFC 0013](../rfcs/0013-llm4s-eval).
+
 ## Contributors: the build runs on sbt 2 (#3191)
 
 Nothing changes for an application that uses llm4s: the published artifacts, their coordinates and their POMs are the
