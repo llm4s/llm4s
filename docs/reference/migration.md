@@ -1549,6 +1549,18 @@ A custom `RunQueue` implements two new methods, `allDepths()` and `closeUntaken(
 `RunQueueContract.spoilInput`, so the new contract case runs. `Submission`, `RunQueueSettings` and `TakeRequest` gain
 fields with defaults: `apply`, `of` and the setters keep compiling.
 
+## Durable stores keep schedules of scheduled runs (#2446)
+
+`llm4s-agent-checkpoint-sqlite` and `llm4s-agent-checkpoint-postgres` are experimental. The SQLite store's schema
+moves from 17 to 18 and the PostgreSQL store's from 11 to 12: three new tables hold scheduled runs' schedules, their
+firings and the last revision of each deleted schedule. No existing table changes. This is a full stop upgrade, as
+every store schema change is ([Upgrades](../guide/agents/multiple-machines#upgrades)): an older build refuses the
+migrated file or schema.
+
+`CheckpointStore` (experimental) gains `scheduleStore` and `withScheduleStore`, beside `runQueue` and `withRunQueue`.
+A custom `CheckpointerBackend` that gives its store no schedule store keeps working; its `scheduleStore` answers a
+`ConfigurationError`, as `runQueue` does for a store without a queue.
+
 ## The run queue takes by priority and tenants in turn (#3370)
 
 The run queue (`RunQueue`, `RunSubmitter`, `AgentWorker`, the in-memory, SQLite and PostgreSQL queues) is
