@@ -41,7 +41,7 @@ object PositionalPatternsGainFieldsTest {
   }
 
   // RAGConfig gained `legFailurePolicy` (#2995), `embeddingBatching` (#3001), `answerContext` (#3024), `vectorStore`
-  // and `keywordIndex` (#3023), and `graphExtraction` (#2980)
+  // and `keywordIndex` (#3023)
   def topK(config: RAGConfig): Int = config match {
     case RAGConfig(_, _, _, _, _, _, topK, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => topK
   }
