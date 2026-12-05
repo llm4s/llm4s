@@ -13,7 +13,7 @@ cites_issues: all
 - **Status:** Proposed (implemented in the proposing pull request)
 - **Author(s):** kannupriyakalra
 - **Tracking issue:** [#2450](https://github.com/llm4s/llm4s/issues/2450)
-- **Pull request:** the one that adds this file; the design is
+- **Pull request:** [#3554](https://github.com/llm4s/llm4s/pull/3554); the design is
   [`docs/superpowers/specs/2026-12-05-a2a-protocol-design.md`][design]
 
 ## Summary
