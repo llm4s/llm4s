@@ -778,6 +778,14 @@ final class SqliteCheckpointer private (
    */
   lazy val webhookOutbox: org.llm4s.agent.service.WebhookOutbox = new SqliteWebhookOutbox(this, clock)
 
+  /**
+   * The store's schedules of scheduled runs and their firings (#2446, schema 19), in the same file and over the same
+   * connection as its run queue, judged by the same clock. Each call is one transaction - a claim, a create's count and
+   * a settle hold the file's write lock - so of any number of claims of one fire time, from any number of processes,
+   * exactly one succeeds. Closing the store closes it.
+   */
+  lazy val scheduleStore: org.llm4s.agent.service.ScheduleStore = new SqliteScheduleStore(this, clock)
+
   def compactEvents(threadId: ThreadId, beforeSeq: Long): Result[Unit] = writing("compactEvents") { c =>
     readRow(c, threadId).foreach { current =>
       val floor = math.max(current.earliestSeq, math.min(beforeSeq, current.nextSeq))

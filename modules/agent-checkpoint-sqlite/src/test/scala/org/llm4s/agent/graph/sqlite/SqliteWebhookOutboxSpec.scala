@@ -119,8 +119,25 @@ class SqliteWebhookOutboxSpec extends AnyFlatSpec with Matchers with EitherValue
 
 object SqliteWebhookOutboxSpec {
 
-  /** Turns a closed file back into one a version-17 build wrote: no webhook outbox, no webhook on queue entries. */
+  /** Turns a closed file back into one a version-18 build wrote: no schedules of scheduled runs (#2446). */
+  def asVersionEighteen(path: Path): Unit =
+    Using.resource(DriverManager.getConnection(SqliteCheckpointer.jdbcUrl(path))) { c =>
+      Using.resource(c.createStatement()) { s =>
+        Vector(
+          "DROP TABLE llm4s_checkpoint_schedule_tombstones",
+          "DROP TABLE llm4s_checkpoint_schedule_firings",
+          "DROP TABLE llm4s_checkpoint_schedules",
+          "UPDATE llm4s_checkpoint_schema SET version = 18"
+        ).foreach(s.executeUpdate(_): Unit)
+      }
+    }
+
+  /**
+   * Turns a closed file back into one a version-17 build wrote: no webhook outbox, no webhook on queue entries, and
+   * none of what later versions add ([[asVersionEighteen]]).
+   */
   def asVersionSeventeen(path: Path): Unit =
+    asVersionEighteen(path)
     Using.resource(DriverManager.getConnection(SqliteCheckpointer.jdbcUrl(path))) { c =>
       Using.resource(c.createStatement()) { s =>
         Vector(
