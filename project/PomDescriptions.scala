@@ -46,6 +46,8 @@ object PomDescriptions {
       "Setup checker for LLM4S applications: JDK, configuration, provider module, API key and an optional live call.",
     "llm4s-effect" ->
       "cats-effect integration for LLM4S: the LLM client and agent calls as IO.",
+    "llm4s-eval" ->
+      "Evaluation for LLM4S: datasets of cases with stable ids, read and written as JSONL and versioned by content.",
     "llm4s-gemini" ->
       "Google chat providers for LLM4S: the Gemini API and Vertex AI.",
     "llm4s-image" ->

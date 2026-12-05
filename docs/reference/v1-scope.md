@@ -5,7 +5,7 @@ description: "Which parts of the LLM4S API are safe to build on ahead of 1.0: ma
 search_title: "LLM4S 1.0 scope: stable, beta and experimental APIs"
 parent: Reference
 nav_order: 6
-cites_open_issues: [2280]
+cites_open_issues: [2280, 3431]
 cites_closed_issues: [1023, 1126, 1128, 1129, 1130, 1131, 1132, 1133, 1141, 1242, 1281, 1493, 1582, 2274, 2479, 2778, 2785, 2818]
 ---
 
@@ -107,7 +107,9 @@ Every top-level package of the published modules, the module that ships it, and 
 | `agent/testkit` — `CheckpointerContract`, the contract every `Checkpointer` must pass (commits, event numbering, compaction, run-claim leases and fencing, two runtimes over one store), `ManualClock`, and `MiddlewareTestKit`, which calls a middleware's hooks with no agent or model — **new** | `llm4s-agent-testkit` (`modules/agent-testkit`), a test-scope dependency; requires JDK 21 (virtual threads) | Beta |
 | build — the bill of materials that pins every published artifact to one version (no code) — **new** | `llm4s-bom` (`modules/bom`) | Beta |
 | build — the [Scalafix migration rules](scalafix#migration-rules): one umbrella rule per starting version (`Llm4sMigrateFrom_0_7`, ...) that rewrites application code across the breaking changes. The rule names and the rewrites the page lists are the contract; the rule classes (`org.llm4s.scalafix`) are not an API. A Scala 2.13 build-tool artifact that Scalafix loads, never on an application's classpath and not in the BOM — **new** | `llm4s-scalafix` (`modules/scalafix-rules/rules`), published as `llm4s-scalafix_2.13` | Beta |
-| `rag`, `vectorstore`, `chunking`, `reranker`, `eval` — **carved** | `llm4s-rag` | Beta |
+| `rag`, `vectorstore`, `chunking`, `reranker` — **carved** | `llm4s-rag` | Beta |
+| `eval.dataset` — `Dataset`, `Example`, `DatasetStore`, `JsonlCodec`, `JsonSchemaValidator`; carved into `llm4s-rag`, then moved to `llm4s-eval` with its package unchanged ([#3431](https://github.com/llm4s/llm4s/issues/3431)), and `llm4s-rag` depends on it — **carved** | `llm4s-eval` (`modules/eval`); depends on `llm4s-core` | Beta |
+| `eval`, the rest — evaluation of prompts, agents and RAG pipelines over a dataset ([RFC 0013](../rfcs/0013-llm4s-eval)); so far `DatasetFile`, a golden set as a JSONL file, and `DatasetVersion`, its content hash — **new** | `llm4s-eval` (`modules/eval`) | Experimental |
 | `extract` (consolidated from `rag/extract` + `llmconnect/extractors`) and `rag/embed` (from `llmconnect/encoding`) — **carved** | `llm4s-rag` | Beta |
 | `vectorstore.elasticsearch` — `ElasticsearchVectorStore`, a `VectorStore` over the Elasticsearch REST API (`dense_vector` kNN, metadata filters, `_bulk`), with `ElasticsearchConfig` and `ElasticsearchVectorStoreConfigLoader`; no Elasticsearch client library — **new** | `llm4s-vectorstore-elasticsearch` (`modules/vectorstore-elasticsearch`) | Experimental |
 | `vectorstore.opensearch` — `OpenSearchVectorStore`, the OpenSearch dialect of the same store (`knn_vector` with the k-NN plugin, the `knn` query, efficient or post-filtering per engine), with `OpenSearchConfig` and `OpenSearchVectorStoreConfigLoader` — **new** | `llm4s-vectorstore-elasticsearch` (`modules/vectorstore-elasticsearch`) | Experimental |
