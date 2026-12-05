@@ -15,7 +15,7 @@ import scala.collection.mutable.ArrayBuffer
 import scala.util.{ Failure, Success, Try, Using }
 
 /**
- * A [[GraphStore]] in plain PostgreSQL (#2985): durable, shared by every instance that opens the same schema, and in
+ * A [[org.llm4s.knowledgegraph.storage.GraphStore]] in plain PostgreSQL (#2985): durable, shared by every instance that opens the same schema, and in
  * the same database as pgvector RAG (`PgVectorStore`), agent memory and checkpoints, so the graph lives beside the
  * vectors with no system beyond the database.
  *
