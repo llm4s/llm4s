@@ -161,6 +161,14 @@ and, in core, [redaction is layered: JSON is read as JSON, free text by a stated
 | A breakpoint took only `Breakpoint.proceed`; any other answer was refused with `the answer to breakpoint 'id' must be null (Breakpoint.proceed)` | A graph's breakpoint also takes `Breakpoint.skip` and, held before its node runs, `Breakpoint.edit(input)` or `Breakpoint.edit(nodeRef, input)` ([guide](../guide/agents/human-review#skipping-or-editing-a-held-task)). Another answer is refused with `the answer to breakpoint 'id' must be Breakpoint.proceed (null), Breakpoint.skip or Breakpoint.edit`; a test that pins the old message needs it updated. An agent's breakpoints still take only `proceed` |
 | `RunResumedDetails` had three fields | It gains `skipped` and `edited` (`Vector[String]`, default empty, the interrupt ids answered with a skip or an edit) and `withSkipped`/`withEdited`; the three-argument `apply` stays, and a stored `RunResumed` reads as before. A positional pattern on `RunResumedDetails` needs two more `_` (`PositionalPatternsGainFields`) |
 
+## Serving an agent over A2A: `llm4s-agent-a2a` (#2450)
+
+Nothing changes for existing code: `llm4s-agent-a2a` is a new, Experimental module over `llm4s-agent`, and no other
+module changes. To serve an agent to A2A (Agent2Agent) clients, add `"org.llm4s" %% "llm4s-agent-a2a"` at the same
+version, build an `A2aServer` over the agent and an `A2aAgentCard`, and pass each request body to `handle` from your
+HTTP route ([A2A (Agent2Agent)](../guide/agents/a2a), [RFC 0014](../rfcs/0014-a2a-protocol)). It speaks A2A 1.0 over
+JSON-RPC only; a 0.3 client's `message/send` is answered `MethodNotFound`.
+
 ## Contributors: the build runs on sbt 2 (#3191)
 
 Nothing changes for an application that uses llm4s: the published artifacts, their coordinates and their POMs are the

@@ -735,6 +735,16 @@ libraryDependencies += "org.llm4s" %% "llm4s-agent-memory" % llm4sVersion // sam
 records the turn after it, on an `llm4s-memory` store. It depends on `llm4s-agent` and `llm4s-memory`. See
 [Semantic Memory Middleware](../guide/agents/memory#semantic-memory-middleware).
 
+### For serving an agent over A2A (Agent2Agent)
+
+```scala
+libraryDependencies += "org.llm4s" %% "llm4s-agent-a2a" % llm4sVersion // same version as llm4s-agent
+```
+
+`A2aServer` (`org.llm4s.agent.a2a`, experimental) serves an agent over the A2A 1.0 JSON-RPC binding: its agent card,
+tasks on threads, streamed answers, input-required for approvals and questions. It depends on `llm4s-agent` only;
+your HTTP server passes it request bodies. See [A2A (Agent2Agent)](../guide/agents/a2a).
+
 ### For built-in tools (web search, HTTP, filesystem, shell)
 
 ```scala

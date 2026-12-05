@@ -1,0 +1,158 @@
+---
+layout: page
+title: A2A (Agent2Agent)
+description: "Serve an LLM4S agent over the A2A (Agent2Agent) protocol: the agent card, tasks on threads, streamed answers, input-required for approvals and questions, cancel."
+search_title: "Serve a Scala agent over A2A (Agent2Agent)"
+nav_order: 9.8
+parent: Agents
+grand_parent: User Guide
+cites_open_issues: [2450]
+---
+
+# A2A (Agent2Agent)
+{: .no_toc }
+
+Let any [A2A](https://a2a-protocol.org) client call your agent: another agent, an orchestrator, the A2A inspector.
+`llm4s-agent-a2a` (Experimental) speaks A2A 1.0 over its JSON-RPC binding; your HTTP server passes it request bodies
+and writes back what it returns.
+
+1. TOC
+{:toc}
+
+---
+
+## Add the module
+
+```scala
+libraryDependencies += "org.llm4s" %% "llm4s-agent-a2a" % llm4sVersion
+```
+
+It depends on `llm4s-agent` only, and on no HTTP library.
+
+## Serve an agent
+
+Describe the agent in an `A2aAgentCard`, build an `A2aServer` over it, and route two things to it: `GET
+/.well-known/agent-card.json` answers `card.toJson`, and `POST` on the card's `url` answers `handle`.
+
+```scala
+import org.llm4s.agent.Agent
+import org.llm4s.agent.a2a._
+import org.llm4s.agent.graph.{ Principal, TenantId }
+import org.llm4s.types.Result
+
+def a2aServer(agent: Agent): Result[A2aServer] =
+  A2aServer(
+    agent,
+    A2aAgentCard("Orders", "Answers questions about orders", "https://agents.example.com/a2a")
+      .withSkills(Vector(A2aSkill("status", "Order status", "Looks up an order's status", tags = Vector("orders"))))
+  )
+
+/** What your HTTP framework gives a route to write with. */
+trait Response:
+  def json(body: String): Unit         // 200, application/json
+  def openEvents(): Unit               // 200, text/event-stream
+  def write(frame: String): Unit       // one SSE frame, flushed
+
+// POST /a2a, after your server has authenticated the caller
+def route(server: A2aServer, body: String, tenant: String, user: String, response: Response): Unit =
+  server.handle(body, A2aScope.Tenant(TenantId(tenant), Principal(user))) match
+    case A2aReply.Single(json) => response.json(json)
+    case A2aReply.Events(write) =>
+      response.openEvents()
+      write(json => response.write(A2aSse.frame(json)))
+```
+
+`A2aServer` validates the card (absolute http(s) URLs, no blank field, unique skill ids). The card advertises one
+interface, the card's `url` over `JSONRPC` at protocol version `1.0`, with streaming and without push notifications.
+
+**Authentication is the server's.** The adapter reads no credential. Pass the caller's tenant and principal as
+`A2aScope.Tenant` (each run gets them in its `RunConfig`, so the agent's tenant checks apply), or `A2aScope.Unscoped`
+for a single-tenant server. A task is visible only in the scope that created it.
+
+## How A2A maps onto an agent
+
+| A2A | LLM4S |
+|---|---|
+| context (`contextId`) | a thread (`ThreadId`); a message without one starts a new thread |
+| task | one turn on the thread, from the user's message to its answer, across the runs that answer its interrupts |
+| `SendMessage` | runs the turn here and answers the task when it ends or needs input |
+| `SendStreamingMessage` | the task, then the answer's text as artifact updates, then the final status |
+| `TASK_STATE_INPUT_REQUIRED` | the turn is `Suspended`: approvals, questions, breakpoints, a subagent's interrupts |
+| a message with the task's `taskId` | `Agent.resume` with the answers it carries |
+| `CancelTask` | `AgentRun.cancel`, then the turn is abandoned so the context takes its next message |
+| `GetTask` | the task as this server remembers it; the history stays in the thread |
+
+A message's text parts, and its data parts as JSON, joined by newlines, are the turn's query. File parts (`raw`,
+`url`) are refused with `ContentTypeNotSupported`.
+
+How a turn ends:
+
+| Turn | Task state | Artifact `answer` |
+|---|---|---|
+| completed | `TASK_STATE_COMPLETED` | the answer |
+| truncated at the output limit | `TASK_STATE_COMPLETED`, the status message says so | the partial answer |
+| blocked by a guardrail | `TASK_STATE_REJECTED`, the status message names the guardrail | none |
+| step or token limit reached | `TASK_STATE_FAILED` | none |
+| suspended | `TASK_STATE_INPUT_REQUIRED` | none |
+| canceled | `TASK_STATE_CANCELED` | none |
+| failed | `TASK_STATE_FAILED`, "The task failed." | none |
+
+An error's own message is shown only with `A2aOptions(exposeErrors = true)`, because it can name internals.
+
+## Streaming
+
+A streamed task writes the `task` (working), then an `artifactUpdate` per chunk of the answer on the artifact
+`<taskId>-answer`, then the whole answer once more (`append: false`, `lastChunk: true`), then the final
+`statusUpdate`. When the agent calls the model again (after a tool call, or on a retry), the next chunk replaces the
+artifact (`append: false`), so a client that follows A2A's append rules always shows the current answer. Build the
+agent `.withStreaming()` for chunks; without it the answer comes once, at the end. With an output guardrail the
+answer is held until it passes, as for [any listener](streaming#guarded-answers).
+
+If the client goes away (your `write` throws), the turn is cancelled.
+
+## Answering approvals and questions
+
+A suspended turn's task is input-required. Its status message has a data part listing what it waits on:
+
+```json
+{"interrupts": [
+  {"id": "...", "kind": "approval", "toolCallId": "c1", "tool": "refund", "arguments": {"order": "42"}, "reason": "..."},
+  {"id": "...", "kind": "question", "toolCallId": "c2", "tool": "confirm", "question": {"prompt": "Which card?"}}
+]}
+```
+
+Answer with a message on the task (its `taskId`) carrying a data part:
+
+```json
+{"answers": {
+  "<approval id>": {"decision": "approve"},
+  "<question id>": {"card": "visa"}
+}}
+```
+
+| `kind` | Answer |
+|---|---|
+| `approval` | `{"decision": "approve"}`, `{"decision": "reject", "reason": "..."}` or `{"decision": "edit", "arguments": {...}}` |
+| `question` | the value the tool's answer type reads |
+| `breakpoint` | anything: an agent's breakpoint only proceeds |
+| `delegated` (a subagent's) | the value the subagent's interrupt takes |
+
+A task that waits on a single question also takes a plain text reply as its answer. Answering some interrupts leaves
+the rest pending, and the task input-required again. A bad answer is refused (`InvalidParams`) before anything runs,
+and the task keeps waiting. See [Human Review](human-review) for where interrupts come from.
+
+A task waiting for input cannot be canceled: no call closes a suspended turn without answering it.
+
+## What the server remembers
+
+Tasks are held in the `A2aServer`, up to `A2aOptions.maxTasks` (10,000): past that the oldest finished task is
+forgotten. A task working or waiting for input is never forgotten. A restart forgets the tasks; the threads, in the
+agent's checkpointer, remain.
+
+## Not yet supported
+
+This is the first slice of [#2450](https://github.com/llm4s/llm4s/issues/2450). `ListTasks`, `SubscribeToTask` and
+`returnImmediately` answer `UnsupportedOperation`; push notifications, the extended card, file parts and the REST and
+gRPC bindings are not supported; and calling a remote A2A agent from an llm4s agent is a later slice. The
+[design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-a2a-protocol-design.md) has the
+plan.

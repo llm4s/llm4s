@@ -1,0 +1,176 @@
+package org.llm4s.agent.a2a
+
+import org.llm4s.agent.{ Agent, AgentFixture, CompletionFixture, ScriptedLLMClient, SpecTools }
+import org.llm4s.agent.SpecTools.{ call, calling }
+import org.llm4s.agent.graph.middleware.ApprovalMiddleware
+import org.llm4s.agent.graph.tool.{ ToolContent, ToolOutcome }
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.model._
+import org.llm4s.testutil.TestTimeLimit
+import org.llm4s.types.ProviderModelTypes.ModelName
+import org.llm4s.types.Result
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import java.time.Instant
+import java.util.concurrent.{ CopyOnWriteArrayList, CountDownLatch, TimeUnit }
+import java.util.concurrent.atomic.AtomicInteger
+import scala.jdk.CollectionConverters._
+
+/** `SendStreamingMessage`: the task, the answer's text as artifact updates, the final status; and `CancelTask`. */
+class A2aStreamingSpec extends AnyFlatSpec with TestTimeLimit with Matchers:
+
+  import A2aTestSupport._
+
+  private def streamed(s: A2aServer, message: ujson.Obj, id: ujson.Value = ujson.Num(1)) =
+    events(s.handle(rpc("SendStreamingMessage", sendParams(message), id), A2aScope.Unscoped))
+
+  private def kind(response: ujson.Value): String = response("result").obj.keys.head
+
+  "A streamed message" should "write the task, then each text chunk, the whole answer and the final status" in {
+    val agent = AgentFixture.built(Agent.builder("assistant", new StreamingClient("Hel", "lo")).withStreaming())
+    val out   = streamed(server(agent), userMessage(Seq(text("greet"))), ujson.Str("req-1"))
+
+    out.map(kind) shouldBe Vector("task", "artifactUpdate", "artifactUpdate", "artifactUpdate", "statusUpdate")
+    out.foreach(_("id") shouldBe ujson.Str("req-1"))
+    out.foreach(_("jsonrpc") shouldBe ujson.Str("2.0"))
+    val t = out.head("result")("task")
+    state(t) shouldBe "TASK_STATE_WORKING"
+
+    val updates = out.slice(1, 4).map(_("result")("artifactUpdate"))
+    updates.map(u => (u("artifact")("parts")(0)("text").str, u("append").bool, u("lastChunk").bool)) shouldBe Vector(
+      ("Hel", false, false),
+      ("lo", true, false),
+      ("Hello", false, true)
+    )
+    updates.foreach { u =>
+      u("taskId") shouldBe t("id")
+      u("contextId") shouldBe t("contextId")
+      u("artifact")("artifactId").str shouldBe s"${t("id").str}-answer"
+    }
+    val status = out.last("result")("statusUpdate")
+    status("taskId") shouldBe t("id")
+    status("status")("state").str shouldBe "TASK_STATE_COMPLETED"
+  }
+
+  it should "replace the text of an earlier model call when the next one starts" in {
+    val client = new TwoCalls
+    val agent = AgentFixture.built(
+      Agent
+        .builder("assistant", client)
+        .withToolSet(SpecTools.set(SpecTools.tool("look") { (_, _) =>
+          ToolOutcome.success(ToolContent.Json(ujson.Str("found")))
+        }))
+        .withStreaming()
+    )
+    val out     = streamed(server(agent), userMessage(Seq(text("go"))))
+    val updates = out.filter(kind(_) == "artifactUpdate").map(_("result")("artifactUpdate"))
+    updates.map(u => (u("artifact")("parts")(0)("text").str, u("append").bool)) shouldBe Vector(
+      ("Let me look", false),
+      ("Done", false),
+      ("Done", false)
+    )
+  }
+
+  it should "end with an input-required status when the turn suspends, and resume on a streamed answer" in {
+    val client = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("shipped"))
+    val agent = AgentFixture.built(
+      Agent
+        .builder("assistant", client)
+        .withToolSet(
+          SpecTools.set(SpecTools.tool("deploy")((_, _) => ToolOutcome.success(ToolContent.Json(ujson.Str("ok")))))
+        )
+        .withMiddleware(new ApprovalMiddleware(_ => Some("review")))
+    )
+    val s      = server(agent)
+    val parked = streamed(s, userMessage(Seq(text("deploy"))))
+    parked.map(kind) shouldBe Vector("task", "statusUpdate")
+    val status = parked.last("result")("statusUpdate")("status")
+    status("state").str shouldBe "TASK_STATE_INPUT_REQUIRED"
+    val taskId = parked.head("result")("task")("id").str
+    val id     = status("message")("parts")(1)("data")("interrupts")(0)("id").str
+
+    val resumed =
+      streamed(s, userMessage(Seq(answers(id -> ujson.Obj("decision" -> "approve"))), taskId = Some(taskId)))
+    resumed.map(kind) shouldBe Vector("task", "artifactUpdate", "statusUpdate")
+    resumed.head("result")("task")("id").str shouldBe taskId
+    resumed.last("result")("statusUpdate")("status")("state").str shouldBe "TASK_STATE_COMPLETED"
+  }
+
+  "CancelTask" should "cancel a running task, end its stream canceled, and leave the context usable" in {
+    val entered = new CountDownLatch(1)
+    val slow = SpecTools.tool("slow") { (_, _) =>
+      entered.countDown()
+      Thread.sleep(60_000) // interrupted by the cancel
+      ToolOutcome.success(ToolContent.Json(ujson.Str("never")))
+    }
+    val client = ScriptedLLMClient.of(calling(call("c1", "slow")), CompletionFixture.simple("after"))
+    val s      = server(AgentFixture.built(Agent.builder("assistant", client).withToolSet(SpecTools.set(slow))))
+    val seen   = new CopyOnWriteArrayList[String]()
+    val reply =
+      s.handle(rpc("SendStreamingMessage", sendParams(userMessage(Seq(text("go")), Some("c")))), A2aScope.Unscoped)
+    val writer = Thread.ofVirtual().start { () =>
+      reply match
+        case A2aReply.Events(write) =>
+          write { json =>
+            val _ = seen.add(json)
+          }
+        case _ => ()
+    }
+    entered.await(10, TimeUnit.SECONDS) shouldBe true
+    val taskId = ujson.read(seen.get(0))("result")("task")("id")
+
+    val canceled = s.rpcCall("CancelTask", ujson.Obj("id" -> taskId))("result")
+    state(canceled) shouldBe "TASK_STATE_CANCELED"
+    writer.join(10_000)
+    val last = ujson.read(seen.asScala.last)
+    last("result")("statusUpdate")("status")("state").str shouldBe "TASK_STATE_CANCELED"
+    errorCode(s.rpcCall("CancelTask", ujson.Obj("id" -> taskId))) shouldBe -32002
+
+    answerText(task(s.send(userMessage(Seq(text("again")), Some("c"))))) shouldBe "after"
+  }
+
+  "A client that goes away" should "cancel the task's run, and nothing more is written" in {
+    val entered = new CountDownLatch(1)
+    val slow = SpecTools.tool("slow") { (_, _) =>
+      entered.countDown()
+      Thread.sleep(60_000)
+      ToolOutcome.success(ToolContent.Json(ujson.Str("never")))
+    }
+    val client  = ScriptedLLMClient.of(calling(call("c1", "slow")))
+    val s       = server(AgentFixture.built(Agent.builder("assistant", client).withToolSet(SpecTools.set(slow))))
+    val written = new AtomicInteger(0)
+    val first   = new CopyOnWriteArrayList[String]()
+    s.handle(rpc("SendStreamingMessage", sendParams(userMessage(Seq(text("go"))))), A2aScope.Unscoped) match
+      case A2aReply.Events(write) =>
+        write { json =>
+          written.incrementAndGet()
+          first.add(json)
+          throw new java.io.IOException("connection reset")
+        }
+      case other => fail(s"expected a stream, got $other")
+    written.get shouldBe 1
+    val taskId = ujson.read(first.get(0))("result")("task")("id")
+    state(s.rpcCall("GetTask", ujson.Obj("id" -> taskId))("result")) shouldBe "TASK_STATE_CANCELED"
+  }
+
+  /** Streams "Let me look" with a tool call, then "Done". */
+  final private class TwoCalls extends LLMClient:
+    private val calls = new AtomicInteger(0)
+    private def completion(text: String, tools: List[ToolCall]) =
+      Completion("c", Instant.EPOCH, ModelName("m"), AssistantMessage(Some(text), tools), None)
+    override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] =
+      Left(org.llm4s.error.ValidationError("complete", "streaming only"))
+    override def streamComplete(conversation: Conversation, options: CompletionOptions)(
+      onChunk: StreamedChunk => Unit
+    ): Result[Completion] =
+      if calls.getAndIncrement() == 0 then
+        val tool = ToolCall(ToolCallId("t1"), "look", ujson.Obj("text" -> "x"))
+        onChunk(StreamedChunk("c", Some("Let me look")))
+        onChunk(StreamedChunk("c", None, toolCallDelta = Some(tool)))
+        Right(completion("Let me look", List(tool)))
+      else
+        onChunk(StreamedChunk("c", Some("Done")))
+        Right(completion("Done", Nil))
+    override def contextWindow: Int     = 4096
+    override def reserveCompletion: Int = 1024

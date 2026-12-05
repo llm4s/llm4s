@@ -39,6 +39,7 @@ object DocSnippets {
     "getting-started/ollama-quickstart.md",
     "getting-started/repl.md",
     "getting-started/testing-guide.md",
+    "guide/agents/a2a.md",
     "guide/agents/contract-suites.md",
     "guide/agents/delegation.md",
     "guide/agents/durable-checkpointers.md",

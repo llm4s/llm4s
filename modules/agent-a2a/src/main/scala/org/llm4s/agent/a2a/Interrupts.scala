@@ -1,0 +1,136 @@
+package org.llm4s.agent.a2a
+
+import org.llm4s.agent.Suspension
+import org.llm4s.agent.graph.{ Breakpoint, InterruptId }
+import org.llm4s.agent.graph.toolloop.ApprovalDecision
+
+/** What kind of answer a pending interrupt takes. */
+private[a2a] enum InterruptKind(val wire: String):
+  case Approval   extends InterruptKind("approval")
+  case Question   extends InterruptKind("question")
+  case Breakpoint extends InterruptKind("breakpoint")
+  case Delegated  extends InterruptKind("delegated")
+
+/** One interrupt a suspended task waits on, and how the input-required status describes it. */
+final private[a2a] case class PendingInterrupt(id: InterruptId, kind: InterruptKind, description: ujson.Obj)
+
+/**
+ * A `Suspension` as A2A input: the interrupts an input-required status lists in its data part, and the answers a
+ * client's next message on the task gives them.
+ */
+private[a2a] object Interrupts:
+
+  val AnswersField = "answers"
+
+  /** Every interrupt of `suspension`, in the order the agent lists them. */
+  def pending(suspension: Suspension): Vector[PendingInterrupt] =
+    def entry(id: InterruptId, kind: InterruptKind, fields: (String, ujson.Value)*): PendingInterrupt =
+      PendingInterrupt(
+        id,
+        kind,
+        ujson.Obj.from(Seq("id" -> ujson.Str(id.value), "kind" -> ujson.Str(kind.wire)) ++ fields)
+      )
+    suspension.approvals.map { (id, r) =>
+      entry(
+        id,
+        InterruptKind.Approval,
+        "toolCallId" -> r.call.id.asString,
+        "tool"       -> r.call.name,
+        "arguments"  -> r.call.arguments,
+        "reason"     -> r.reason
+      )
+    } ++ suspension.questions.map { (id, r) =>
+      entry(
+        id,
+        InterruptKind.Question,
+        "toolCallId" -> r.call.id.asString,
+        "tool"       -> r.call.name,
+        "question"   -> r.question
+      )
+    } ++ suspension.middlewareQuestions.map { (id, r) =>
+      entry(id, InterruptKind.Question, "question" -> r.question)
+    } ++ suspension.breakpoints.map { (id, r) =>
+      val call = r.call.toSeq.flatMap(c => Seq("toolCallId" -> ujson.Str(c.id.asString), "tool" -> ujson.Str(c.name)))
+      entry(
+        id,
+        InterruptKind.Breakpoint,
+        (Seq("node" -> ujson.Str(r.node.value), "phase" -> ujson.Str(r.phase.toString)) ++ call)*
+      )
+    } ++ suspension.delegated.map { (id, r) =>
+      entry(id, InterruptKind.Delegated, "agent" -> r.child.agent.value, "request" -> upickle.default.writeJs(r))
+    }
+
+  /** The status message's parts for a task waiting on `pending`: a line of text and the interrupts as data. */
+  def parts(pending: Vector[PendingInterrupt]): Vector[ujson.Obj] =
+    val noun = if pending.size == 1 then "interrupt" else "interrupts"
+    Vector(
+      Wire.text(s"The agent needs input: answer ${pending.size} pending $noun."),
+      Wire.data(ujson.Obj("interrupts" -> ujson.Arr.from(pending.map(_.description))))
+    )
+
+  /**
+   * The answers in a message's `parts` to some of `pending`, as `Agent.resume` takes them. A data part
+   * `{"answers": {"<interrupt id>": <answer>}}` answers by id; with no such part, a message whose only pending
+   * interrupt is a question answers it with its text. An approval's answer is `{"decision": "approve"}`,
+   * `{"decision": "reject", "reason": "..."}` or `{"decision": "edit", "arguments": {...}}`; a question's is its
+   * value; a breakpoint's value is ignored, because an agent's breakpoint only proceeds; a delegated interrupt's is the
+   * value the child's interrupt takes.
+   */
+  def answers(
+    pending: Vector[PendingInterrupt],
+    parts: Vector[ujson.Value]
+  ): Either[RpcError, Map[InterruptId, ujson.Value]] =
+    val byId = pending.map(p => p.id.value -> p).toMap
+    val supplied = parts.collectFirst {
+      case part if part.objOpt.flatMap(_.get("data")).flatMap(_.objOpt).exists(_.contains(AnswersField)) =>
+        part("data")(AnswersField)
+    }
+    supplied match
+      case Some(answers) =>
+        answers.objOpt match
+          case None => Left(RpcError.invalidParams(s"'$AnswersField' must be an object of interrupt id to answer"))
+          case Some(obj) if obj.isEmpty => Left(RpcError.invalidParams(s"'$AnswersField' answers no interrupt"))
+          case Some(obj) =>
+            obj.toVector
+              .map { (id, value) =>
+                byId.get(id) match
+                  case None    => Left(RpcError.invalidParams(s"interrupt '$id' is not pending on this task"))
+                  case Some(p) => answer(p, value).map(p.id -> _)
+              }
+              .foldLeft[Either[RpcError, Map[InterruptId, ujson.Value]]](Right(Map.empty)) { (acc, next) =>
+                acc.flatMap(m => next.map(m + _))
+              }
+      case None =>
+        val text = parts.flatMap(_.objOpt.flatMap(_.get("text")).flatMap(_.strOpt)).mkString("\n")
+        pending match
+          case Vector(p) if p.kind == InterruptKind.Question && text.trim.nonEmpty =>
+            Right(Map(p.id -> ujson.Str(text)))
+          case _ =>
+            Left(
+              RpcError.invalidParams(
+                s"the task is waiting on ${pending.size} interrupt(s): answer them with a data part " +
+                  s"""{"$AnswersField": {"<interrupt id>": <answer>}}"""
+              )
+            )
+
+  private def answer(p: PendingInterrupt, value: ujson.Value): Either[RpcError, ujson.Value] = p.kind match
+    case InterruptKind.Approval                           => decision(p.id, value).map(upickle.default.writeJs(_))
+    case InterruptKind.Breakpoint                         => Right(Breakpoint.proceed)
+    case InterruptKind.Question | InterruptKind.Delegated => Right(value)
+
+  private def decision(id: InterruptId, value: ujson.Value): Either[RpcError, ApprovalDecision] =
+    val obj = value.objOpt.getOrElse(ujson.Obj().value)
+    def bad = RpcError.invalidParams(
+      s"""the answer to approval '${id.value}' must be {"decision": "approve"}, """ +
+        """{"decision": "reject", "reason": "..."} or {"decision": "edit", "arguments": {...}}"""
+    )
+    obj.get("decision").flatMap(_.strOpt) match
+      case Some("approve") => Right(ApprovalDecision.Approve)
+      case Some("reject") =>
+        val reason = obj.get("reason").flatMap(_.strOpt).filter(_.trim.nonEmpty).getOrElse("rejected by the client")
+        Right(ApprovalDecision.Reject(reason))
+      case Some("edit") =>
+        obj.get("arguments").filter(_.objOpt.isDefined) match
+          case Some(arguments) => Right(ApprovalDecision.Edit(arguments))
+          case None            => Left(bad)
+      case _ => Left(bad)

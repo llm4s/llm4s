@@ -1403,6 +1403,17 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload agent-a2a coverage to Codecov
+        if: contains(matrix.reports, 'agentA2a')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-agent-a2a/scoverage-report/scoverage.xml
+          flags: agent-a2a
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload llm4s-effect coverage to Codecov
         if: contains(matrix.reports, 'llm4sEffect')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
