@@ -19,7 +19,7 @@ import scalafix.v1._
  * `longCacheCreationTokens` and `ModelPricing`'s fifteen `cacheCreationInputTokenCostAbove1hr` (#2115),
  * `CompletionOptions`'s nine gain `promptCache` (#2115) and `serviceTier` (#2726; its eighth, `budgetTokens`, is now
  * `thinking`, which `ThinkingReplacesBudgetTokens` reports), `TurnState` gains `cut` (#2613) and `RAGConfig`
- * `completionOptions` (#2715), `documentRegistry` (#2714), `questionCondenser` (#2733), `legFailurePolicy` (#2995), `embeddingBatching` (#3001) and `answerContext` (#3024). `AgentResult`'s six, the same in
+ * `completionOptions` (#2715), `documentRegistry` (#2714), `questionCondenser` (#2733), `legFailurePolicy` (#2995), `embeddingBatching` (#3001), `answerContext` (#3024), `vectorStore` and `keywordIndex` (#3023) and `graphExtraction` (#2980). `AgentResult`'s six, the same in
  * 0.5.1 and 0.6.0, gain `runUsage` (#2922). A pattern with any other number of arguments is left
  * alone.
  *
@@ -27,7 +27,7 @@ import scalafix.v1._
  * `api`, `reasoningSummary` and `keepReasoning` and `ModelMetadata` `supportedEndpoints` (#2900), `MemoryBounds`
  * `owner`, `PostgresMemoryStore.Config` `tenant` and `embeddingDimensions` (#3032, #3034, #3037) and `RAGConfig`
  * `legFailurePolicy` (#2995), `embeddingBatching` (#3001), `answerContext` (#3024), `vectorStore` and `keywordIndex`
- * (#3023), `RAGAnswerResult` `citations`, `droppedForBudget` and `droppedAsDuplicates` (#3024), `DirectoryLoader`
+ * (#3023) and `graphExtraction` (#2980), `RAGAnswerResult` `citations`, `droppedForBudget` and `droppedAsDuplicates` (#3024), `DirectoryLoader`
  * `includeHidden`, `excludedDirectories` and `relativeIdPrefix` (#3027), and `EvalResult` and `EvalSummary`
  * `failedMetrics` and `failures` (#3017).
  */
@@ -74,7 +74,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/memory/ConsolidationConfig"          -> 3,
     "org/llm4s/agent/harness/memory/MemoryRecall"         -> 4,
     "org/llm4s/agent/harness/memory/MemoryConsolidation"  -> 3,
-    "org/llm4s/rag/RAGConfig"                             -> 33,
+    "org/llm4s/rag/RAGConfig"                             -> 34,
     "org/llm4s/rag/loader/DirectoryLoader"                -> 9,
     "org/llm4s/rag/RAGAnswerResult"                       -> 8,
     "org/llm4s/chunking/ChunkMetadata"                    -> 7,
