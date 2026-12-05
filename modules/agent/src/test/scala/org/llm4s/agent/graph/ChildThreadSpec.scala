@@ -24,6 +24,7 @@ class ChildThreadSpec extends AnyFlatSpec with TestTimeLimit with Matchers with 
 
   private val log     = StateKey.appending[String]("log")
   private val worker  = AgentId.unsafe("worker")
+  private val lead    = AgentId.unsafe("lead")
   private val failing = new AtomicBoolean(false)
 
   /**
@@ -765,10 +766,145 @@ class ChildThreadSpec extends AnyFlatSpec with TestTimeLimit with Matchers with 
     )
   }
 
+  // ---- background children (#2452, slice B1) ----
+
+  private def backgroundOrigin(parent: ThreadId, n: Int): RunOrigin = origin(parent, n).withBackground(lead)
+
+  /** Takes the at-rest parent's claim, as a parent run holds it while its call registers a background child. */
+  private def parentClaim(store: Checkpointer, parent: ThreadId): RunClaim =
+    store.claim(parent, ClaimRequest(RunId("parent-run"), None, 1.minute)).value
+
+  /** Registers background child `n` of `parent` under the parent's claim, then gives that claim back. */
+  private def registered(store: Checkpointer, runtime: GraphRuntime, parent: ThreadId, n: Int, input: String = "go") =
+    val held = parentClaim(store, parent)
+    val id   = childOf(parent, n)
+    runtime.registerChild(id, graph, input, backgroundOrigin(parent, n), RunConfig(), Some(held.token)).value
+    store.release(parent, held.token).value
+    id
+
+  "A background child" should "be registered under the parent's claim with nothing run, its own claim given back" in {
+    val (store, runtime, parent) = fresh()
+    val child                    = registered(store, runtime, parent, 1)
+
+    val latest = store.latest(child).value.value.checkpoint
+    latest.status shouldBe CheckpointStatus.Running
+    latest.origin.value shouldBe backgroundOrigin(parent, 1)
+    latest.origin.value.isBackground shouldBe true
+    // its first checkpoint only: the run that registered it executed no superstep
+    store.history(child, None, 10).value.map(_.id) shouldBe Vector(latest.id)
+    runtime.heldLocally(child) shouldBe false
+    runtime.children(parent).value.map(c => (c.threadId, c.origin.background)) shouldBe Vector(child -> Some(lead))
+  }
+
+  it should "be continued with no parent claim after the run that registered it has ended" in {
+    val (store, runtime, parent) = fresh()
+    val child                    = registered(store, runtime, parent, 1, "research")
+    // the parent's next run has the thread: the child's continuation does not depend on it
+    val next = parentClaim(store, parent)
+
+    runtime.recoverChild(child, graph, RunConfig()).awaited.value.completed._2 shouldBe Vector("research")
+
+    val latest = store.latest(child).value.value.checkpoint
+    latest.status shouldBe CheckpointStatus.Completed
+    latest.outcome shouldBe Some(RunOutcome.Answered)
+    store.history(child, None, 100).value.map(_.origin) should contain only Some(backgroundOrigin(parent, 1))
+    store.release(parent, next.token).value
+  }
+
+  it should "register nothing when the parent is taken over before its first commit (#2071)" in {
+    val store   = InMemoryCheckpointer()
+    val parent  = ThreadId("background-taken-over")
+    val taking  = TakingOver(store, parent)
+    val runtime = GraphRuntime(taking, clock)
+    runtime.start(parent, graph, "go").awaited.value.completed
+    val held = taking.claim(parent, ClaimRequest(RunId("parent-run"), None, 1.minute)).value
+    taking.armed = _ == "child-commit"
+    val child = childOf(parent, 1)
+
+    runtime.registerChild(child, graph, "go", backgroundOrigin(parent, 1), RunConfig(), Some(held.token)) match
+      case Left(lost: GraphError.ClaimLost) => lost.threadId shouldBe parent.value
+      case other                            => fail(s"expected ClaimLost on the parent, got $other")
+
+    store.latest(child).value shouldBe None
+    runtime.children(parent).value shouldBe empty
+    runtime.heldLocally(child) shouldBe false
+    store.claim(child, ClaimRequest(RunId("next"), None, 1.minute)).isRight shouldBe true
+  }
+
+  it should "refuse a second registration of the same child, and every public drive of it (rule 19)" in {
+    val (store, runtime, parent) = fresh()
+    val child                    = registered(store, runtime, parent, 1)
+    val held                     = parentClaim(store, parent)
+    runtime
+      .registerChild(child, graph, "go", backgroundOrigin(parent, 1), RunConfig(), Some(held.token))
+      .left
+      .value shouldBe GraphError.ThreadExists(child.value)
+    store.release(parent, held.token).value
+    runtime.start(child, graph, "go").left.value shouldBe GraphError.ChildThread(child.value, parent.value)
+    runtime.recover(child, graph).left.value shouldBe GraphError.ChildThread(child.value, parent.value)
+    store.history(child, None, 10).value should have size 1
+  }
+
+  "Child retention" should "neither abandon, prune nor count a background child, running or settled (#2452)" in {
+    val (store, runtime, parent) = fresh()
+    val running                  = registered(store, runtime, parent, 1)
+    val settled                  = registered(store, runtime, parent, 2)
+    runtime.recoverChild(settled, graph, RunConfig()).awaited.value.completed
+    val tasks = Vector(3, 4, 5).map(n => startChild(runtime, parent, n))
+
+    runtime.start(parent, graph, "next", RunConfig().withChildRetention(1)).awaited.value.completed
+
+    // the task children are pruned to the newest; both background children stay, as they were
+    runtime.children(parent).value.map(_.threadId) shouldBe Vector(running, settled, tasks(2))
+    store.latest(running).value.value.checkpoint.status shouldBe CheckpointStatus.Running
+    store.latest(running).value.value.checkpoint.outcome shouldBe None
+    store.latest(settled).value.value.checkpoint.outcome shouldBe Some(RunOutcome.Answered)
+    // and the running one is still continued to rest afterwards
+    runtime.recoverChild(running, graph, RunConfig()).awaited.value.completed
+  }
+
+  "deleteThread" should "delete a parent's background children with it" in {
+    val (store, runtime, parent) = fresh()
+    val child                    = registered(store, runtime, parent, 1)
+    runtime.deleteThread(parent).value
+    store.latest(child).value shouldBe None
+    store.latest(parent).value shouldBe None
+  }
+
+  "A format-9 child checkpoint" should "read as a child its call waited for, and a background origin round-trip" in {
+    val (store, runtime, parent) = fresh()
+    val child                    = startChild(runtime, parent, 1)
+    val current                  = store.latest(child).value.value.checkpoint
+    val written                  = Checkpoint.toJson(current)
+    // format 9 wrote no `background`; neither does format 10 for a child its call waited for
+    written("formatVersion") = 9
+    val originJson = written("origin") match
+      case ujson.Arr(items) => items.head
+      case other            => other
+    originJson.obj.keySet should not contain "background"
+    val read = Checkpoint.fromJson(written).value
+    read shouldBe current
+    read.formatVersion shouldBe Checkpoint.CurrentFormat
+    read.origin.value.background shouldBe None
+
+    val background = current.withOrigin(Some(backgroundOrigin(parent, 1)))
+    Checkpoint.fromJson(Checkpoint.toJson(background)).value.origin.value.background shouldBe Some(lead)
+  }
+
   "RunOrigin" should "round-trip through JSON and refuse a depth below 1" in {
     val o = RunOrigin(ThreadId("p"), key(1), worker, clock.instant(), 2)
     upickle.default.read[RunOrigin](upickle.default.write(o)) shouldBe o
     o.withDepth(3).depth shouldBe 3
     an[IllegalArgumentException] should be thrownBy RunOrigin(ThreadId("p"), key(1), worker, clock.instant(), 0)
+  }
+
+  it should "carry the agent that started a background child, through JSON and every setter" in {
+    val o = RunOrigin(ThreadId("p"), key(1), worker, clock.instant(), 1, None, Some(lead))
+    o.isBackground shouldBe true
+    upickle.default.read[RunOrigin](upickle.default.write(o)) shouldBe o
+    o.withDepth(2).background shouldBe Some(lead)
+    o.withBackground(None).isBackground shouldBe false
+    RunOrigin(ThreadId("p"), key(1), worker, clock.instant(), 1, None) shouldBe o.withBackground(None)
+    RunOrigin(ThreadId("p"), key(1), worker, clock.instant()).withBackground(lead) shouldBe o
   }
 }

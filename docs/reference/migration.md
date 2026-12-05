@@ -151,6 +151,16 @@ and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `m
 and, in `llm4s-core` and the Beta `llm4s-observability-otel`, [traces scrub every credential llm4s holds, and only those](#traces-scrub-every-credential-llm4s-holds-and-only-those-1965);
 and, in core, [redaction is layered: JSON is read as JSON, free text by a stated contract](#redaction-is-layered-json-is-read-as-json-free-text-by-a-stated-contract-1965).
 
+## Checkpoint format 10: a child's origin names a background start (#2452)
+
+`RunOrigin` and `Checkpoint` are experimental. Nothing changes for an application that reads them.
+
+| Before (1.0.0) | After |
+|---|---|
+| Checkpoint format 9 | Format 10: a child's `RunOrigin` may record `background`, the agent whose call started it without waiting for it. A format-9 checkpoint loads unchanged, its child read as one its call waited for; a build from before this change refuses a format-10 checkpoint, so stop every instance of the old build before the first new one writes (no rolling upgrade across it). Neither SQL store's schema changes |
+| `RunOrigin` had six fields | It gains `background: Option[AgentId]` (default `None`), `withBackground` and `isBackground`; the six-argument `apply` stays. A positional pattern on `RunOrigin` needs one more `_` |
+| Child retention abandoned or pruned any child of an earlier run | It leaves a child whose origin has `background` set, settled or not, and does not count it against `childRetention`: no agent starts one yet |
+
 ## A held breakpoint can be skipped or edited (#1749)
 
 `Breakpoint`, `RunResumedDetails` and `GraphRuntime` are experimental. Nothing changes for a caller that answers with

@@ -233,6 +233,10 @@ So rules on the parent are the whole policy for the subagents below it too: allo
 child's history through the runtime by its id. A child thread cannot be run, resumed or forgotten directly; forgetting
 its parent forgets it.
 
+An origin whose `background` names an agent is a background child, one its parent does not wait for: background
+subagents ([#2452](https://github.com/llm4s/llm4s/issues/2452)) are being built in slices, and no agent starts one
+yet. Child retention leaves a background child alone, settled or not, and does not count it against `childRetention`.
+
 ## Following children
 
 Every `task` call sends the parent's live `SubagentEvents.TaskStarted` as its child starts, and commits one durable
