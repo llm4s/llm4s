@@ -1237,6 +1237,13 @@ store renames those indexes once to their fitted names (`ALTER INDEX ... RENAME`
 
 Retry a `SQLiteMemoryStore.update` that fails with `OptimisticLockFailure`, as for `PostgresMemoryStore`.
 
+## `llm4s-knowledgegraph-postgres`, a new module (#2985)
+
+Nothing to change: `llm4s-knowledgegraph-postgres` is a new, experimental module over `llm4s-knowledgegraph`, and no
+published module depends on it. To keep a knowledge graph in the PostgreSQL database your RAG store already uses, add
+it and open a `PostgresGraphStore`; its first open creates the schema's graph tables. See
+[Knowledge Graph](../guide/knowledge-graph#store-the-graph-in-postgresql).
+
 ## `llm4s-memory-testkit`, a new module (#3329)
 
 Nothing to change: `llm4s-memory-testkit` is a new, experimental test library over `llm4s-memory`, and no published

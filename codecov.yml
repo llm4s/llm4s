@@ -200,6 +200,10 @@ flags:
     paths:
       - modules/knowledgegraph-neo4j/src/main/scala
     carryforward: true
+  knowledgegraph-postgres:
+    paths:
+      - modules/knowledgegraph-postgres/src/main/scala
+    carryforward: true
   observability:
     paths:
       - modules/observability/src/main/scala
