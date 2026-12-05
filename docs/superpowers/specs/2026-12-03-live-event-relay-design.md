@@ -86,7 +86,7 @@ Paths are under `modules/agent/src/main/scala/org/llm4s/agent` unless named othe
   `hub.subscribe` (`:455-458`) with `observing = None`, so `superseded` is always false there. In one runtime the
   `current()` check at send time is what keeps a lost run's progress out; it cannot see another runtime's claims.
 - **The local ordering promise**: a live event is delivered "after the durable events committed before it and
-  before those committed after it" (`GraphRuntime.scala:376-380`).
+  before those committed after it" (`GraphRuntime.scala:376-381`).
 - **The hub knows how far each thread has been handed over**: `handed`, the highest `seq` per thread a run holds
   (`EventHub.scala:276-280`). A run's claim commit is handed over before any of its live events is sent.
   `EventRecord` carries the committing claim's `token` (`graph/RunEvent.scala:292`).
@@ -161,11 +161,13 @@ after its first event, or at any hand-over of a commit on the thread, so no fram
 terminal hand-over it sends the closing frame with `last = true`, even when empty.
 
 On receipt the runtime drops, and counts, a frame that does not open, whose `origin` is its own (delivered locally),
-whose `threadId` or `tenantId` is not the subscription's, whose `sentAt` is more than `RelaySettings.maxAge`
-(30 seconds, clock skew included) in the past or the future, or whose `relaySeq` is not above the last seen for the
-claim (a replay). Each dispatcher then holds an accepted frame's events until **its replay is done** and it has
-delivered the durable events up to `afterSeq`, as local live events wait for the replay (`GraphRuntime.scala:376-381`),
-and checks the token **when it offers them**, not only at receipt.
+whose `threadId` or `tenantId` is not the subscription's, whose `sentAt` is more than `RelaySettings.maxAge` (30
+seconds, clock skew included) in the past or the future, or whose `relaySeq` is not above the last seen for the claim (a
+replay; that `relaySeq` is kept per dispatcher beside the bar below and ends with it). Hosts need clocks within `maxAge`
+of each other (NTP); a host past it has all its frames refused as `stale`, which the metrics show. Each dispatcher then
+holds an accepted frame's events until **its replay is done** and it has delivered the durable events up to `afterSeq`,
+as local live events wait for the replay (`GraphRuntime.scala:376-381`), and checks the token **when it offers them**,
+not only at receipt.
 
 **The claim bar** is new: no filter applies to thread-scoped subscriptions today ("What exists today"). Each
 dispatcher keeps the highest `FencingToken` among the `EventRecord`s it has delivered, raised only by durable events,
@@ -178,7 +180,7 @@ from its replay again.
 **Placement, both bounds.** A relayed event is never delivered before the durable events committed before it was
 sent. It can be delivered after durable events committed after it: the next commit's events can reach the receiver
 through the store watch before the frame. Such an event is delivered late, in its frame's order, not dropped: the
-gap would cost text at every superstep. The guide states this weaker bound beside `GraphRuntime.scala:376-380`. One
+gap would cost text at every superstep. The guide states this weaker bound beside `GraphRuntime.scala:376-381`. One
 case is held instead: a dispatcher that has accepted a frame of a claim holds that run's terminal durable event until
 the claim's `last` frame is delivered, at most `RelaySettings.holdFor` (2 seconds). Past that it delivers the terminal
 event, since a run-scoped subscription ends there; what happens to the tail is decision 3's "Trailing loss".
@@ -204,16 +206,17 @@ slow relay would delay durable delivery. *A plain header*: decision 4.
 - **Publisher.** `publish` never blocks a run: frames go to a bounded outbound queue (`RelaySettings.outboundFrames`,
   1024) drained by one thread per relay. A frame that does not fit, or fails to send, is dropped; the next frame's
   `firstIndex` counts its events. The run never sees either.
-- **Receiver gaps.** Per claim, each dispatcher keeps `accounted`: the events it has delivered plus those it has
-  already reported in a `LiveGap`, its own drops (a full dispatcher, a frame refused at offer) included. A frame with
-  `firstIndex > accounted` is preceded by `LiveGap(firstIndex - accounted)`, an event count as
+- **Receiver gaps.** Per claim, each dispatcher keeps `accounted`: the events it has delivered plus those it has already
+  reported in a `LiveGap`, its own drops (a full dispatcher) included; events of a frame refused at offer (superseded)
+  are added to `accounted` with no `LiveGap`, so a lost claim's events never show as a gap inside the new run. A frame
+  with `firstIndex > accounted` is preceded by `LiveGap(firstIndex - accounted)`, an event count as
   `RunEvent.scala:395-397` defines it, so nothing is counted twice. A subscriber's first frame of a claim with
   `firstIndex > 0` is that gap (open question 4).
-- **Trailing loss.** Two cases. The `last` frame never arrives: events after the last frame received cannot be
-  counted, and the terminal event is delivered after `holdFor` with no gap for them. The `last` frame arrives after
-  `holdFor`: it is dropped, its events and any before it counted in `llm4s.relay.dropped{reason="hold_expired"}`,
-  but no `LiveGap` follows a run-scoped subscription's terminal event. The final answer is in the `AgentResult` and
-  the closing checkpoint; the guide says so.
+- **Trailing loss.** Two cases. The `last` frame never arrives: events after the last frame received cannot be counted,
+  and the terminal event is delivered after `holdFor` with no gap for them. The `last` frame arrives after `holdFor`: it
+  is dropped, its events and any before it counted in `llm4s.relay.dropped{reason="hold_expired"}`, but no `LiveGap`
+  follows a run-scoped subscription's terminal event. The final answer is in the `AgentResult` and the closing
+  checkpoint; the guide says so.
 - **`onFrame` never blocks.** A relay calls `onFrame` on its listener thread. The runtime copies the frame into a
   bounded per-thread inbox and returns; a full inbox drops the frame, counted, and the next frame's `firstIndex` shows
   the gap. On PostgreSQL this matters beyond one process: a listener that stops reading holds the tail of the
@@ -317,9 +320,9 @@ repairs whatever a gap lost.
 ### 7. Metrics
 
 `llm4s.relay.published`, `llm4s.relay.received`, `llm4s.relay.dropped` (`reason`: `outbound_full`, `send_failed`,
-`too_large`, `queue_guard`, `inbox_full`, `hold_expired`), `llm4s.relay.rejected` (`reason`: `seal`, `tenant`,
-`replay`, `superseded`), `llm4s.relay.silent`, and a gauge of the outbound queue's depth. No thread, run or tenant id
-as a label (Stage 5 rule 10).
+`too_large`, `queue_guard`, `inbox_full`, `hold_expired`), `llm4s.relay.rejected` (`reason`: `seal`, `tenant`, `replay`,
+`superseded`, `stale`), `llm4s.relay.silent`, and a gauge of the outbound queue's depth. No thread, run or tenant id as
+a label (Stage 5 rule 10).
 
 ## Public API
 
