@@ -1580,6 +1580,18 @@ RAG in a Box is a production-ready RAG server built on the LLM4S framework. It p
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/mcp/`
 
+### OfflineMCPRoundTripExample {#offline-mcp-round-trip}
+
+**File:** [`OfflineMCPRoundTripExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/mcp/OfflineMCPRoundTripExample.scala)
+
+An MCP round trip in one command. It starts `DemonstrationMCPServer`'s tools on a free loopback port, lists them through an `MCPToolRegistry`, calls `currency_convert` directly, then hands the registry to an agent whose scripted model calls the same tool. The registry and the server are closed however the run ends.
+
+**Needs:** nothing: no API key, no other process.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.mcp.OfflineMCPRoundTripExample"
+```
+
 ### MCPToolExample {#mcp-tool}
 
 Basic MCP tool usage with automatic protocol fallback.
