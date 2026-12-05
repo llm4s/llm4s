@@ -8,8 +8,9 @@ import upickle.default.{ Reader, Writer }
 
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
-import java.nio.file.{ Files, Path }
+import java.nio.file.{ AtomicMoveNotSupportedException, Files, Path, StandardCopyOption, StandardOpenOption }
 import java.time.Instant
+import java.util.UUID
 import scala.util.Try
 
 /**
@@ -25,8 +26,16 @@ object DatasetFile {
   /**
    * Reads the dataset in `path`. Every line must decode, its `input` as `I` and its `referenceOutput` as `R`, and ids
    * must be unique; a failure names the file and the line. A blank line is skipped (it still counts in line
-   * numbers), and `\r\n` line endings are read as `\n`. A missing or `null` `referenceOutput` is `None`; missing
-   * `tags` and `metadata` are empty, but present ones must be an array of strings and an object of strings.
+   * numbers), and `\r\n` line endings are read as `\n`. A file that starts with a byte order mark is refused, with a
+   * message that says so. A missing or `null` `referenceOutput` is `None`; missing `tags` and `metadata` are empty,
+   * but present ones must be an array of strings and an object of strings.
+   *
+   * A `null` `input` is refused, since upickle would read it as a Java `null` (a `String`) or as `0` (an `Int`): a
+   * case with no input. An `I` that is an `Option` reads it as `None`, which is kept.
+   *
+   * Decoding is upickle's `Reader`, as lenient as upickle is: a JSON number or boolean reads into a `String`
+   * (`5` as `"5"`), and a numeric string into a number (`"5"` as `5`). A file that must hold one JSON type per field
+   * declares `I` and `R` as `ujson.Value` and checks it.
    *
    * The dataset gets a fresh id, an empty description and the current time; its examples, and so its
    * [[DatasetVersion]], come from the file alone.
@@ -54,6 +63,9 @@ object DatasetFile {
    * Writes `dataset`'s examples to `path`, replacing it: one line per example in the dataset's order, each in the
    * canonical form [[DatasetVersion]] hashes and ending in `\n` on every platform. A dataset with a repeated id is
    * refused before anything is written, since `readJsonl` would refuse the file.
+   *
+   * The text goes to a temporary file in `path`'s directory first, which is then moved onto `path` (atomically where
+   * the file system can), so a failed write leaves an existing golden file as it was, never half written.
    */
   def writeJsonl[I: Writer, R: Writer](dataset: Dataset[I, R], path: Path): Result[Unit] = {
     val repeated = dataset.examples.groupBy(_.id.value).collect { case (id, es) if es.size > 1 => id }.toSeq.sorted
@@ -61,13 +73,47 @@ object DatasetFile {
       Left(ValidationError("dataset", s"ids must be unique; repeated: ${repeated.mkString(", ")}"))
     else {
       val text = dataset.examples.map(e => DatasetVersion.canonicalLine(e) + "\n").mkString
-      Try(Files.write(path, text.getBytes(StandardCharsets.UTF_8))).toEither.left
+      replaceAtomically(path, text.getBytes(StandardCharsets.UTF_8)).left
         .map(e => ProcessingError("eval-dataset-write", s"cannot write $path: ${e.getMessage}", Some(e)))
-        .map(_ => ())
     }
   }
 
-  private def decodeLines[I: Reader, R: Reader](path: Path, text: String): Result[List[Example[I, R]]] = {
+  /**
+   * Writes `bytes` to a new file beside `path`, then moves it onto `path`; the new file never outlives a failure. It is
+   * created as `Files.write` creates a file, so the golden file gets the permissions a plain write would give it (a
+   * `Files.createTempFile` would make it readable by its owner only).
+   */
+  private def replaceAtomically(path: Path, bytes: Array[Byte]): Either[Throwable, Unit] = {
+    val target = path.toAbsolutePath
+    val tmp    = target.resolveSibling(s".${target.getFileName}.${UUID.randomUUID()}.tmp")
+    Try(Files.write(tmp, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))
+      .flatMap(_ => moveOnto(tmp, target))
+      .toEither
+      .left
+      .map { e =>
+        val _ = Try(Files.deleteIfExists(tmp))
+        e
+      }
+  }
+
+  private def moveOnto(tmp: Path, target: Path): Try[Unit] =
+    Try(Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING))
+      .recoverWith { case _: AtomicMoveNotSupportedException =>
+        Try(Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING))
+      }
+      .map(_ => ())
+
+  private def decodeLines[I: Reader, R: Reader](path: Path, text: String): Result[List[Example[I, R]]] =
+    if (text.startsWith("\uFEFF"))
+      Left(
+        ValidationError(
+          s"$path line 1",
+          "the file starts with a UTF-8 byte order mark (U+FEFF); save it as UTF-8 without one"
+        )
+      )
+    else decodeText[I, R](path, text)
+
+  private def decodeText[I: Reader, R: Reader](path: Path, text: String): Result[List[Example[I, R]]] = {
     val numbered = text
       .split("\n", -1)
       .toList
@@ -102,6 +148,8 @@ object DatasetFile {
       inJs <- obj.get("input").toRight("no 'input'")
       input <- Try(upickle.default.read[I](inJs)).toEither.left
         .map(e => s"'input' does not decode: ${e.getMessage}")
+        // `I` is erased here, so an Int that upickle read from null is still a null box, not yet 0
+        .filterOrElse(_ != null, "'input' is null; a case needs an input")
       reference <- obj.get("referenceOutput").filterNot(_.isNull) match {
         case None => Right(None)
         case Some(js) =>

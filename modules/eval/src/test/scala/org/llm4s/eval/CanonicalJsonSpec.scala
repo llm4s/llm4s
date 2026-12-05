@@ -57,6 +57,20 @@ class CanonicalJsonSpec extends AnyFlatSpec with Matchers {
     CanonicalJson.write(ujson.Str("é/ü   日本")) shouldBe "\"é/ü   日本\""
   }
 
+  // A lone surrogate has no UTF-8 encoding: written raw, `getBytes(UTF_8)` turns it into '?', so two different strings
+  // would hash alike. Escaped, the text stays ASCII there and reads back as the same string. The assertions compare
+  // UTF-16 code units in hex, so a failure message holds no lone surrogate (sbt's JUnit XML report cannot write one).
+  private def units(s: String): String = s.map(c => f"${c.toInt}%04x").mkString(" ")
+
+  it should "escape a lone surrogate as \\uXXXX and keep a surrogate pair as it is" in {
+    units(CanonicalJson.write(ujson.Str("a\uD800b"))) shouldBe units("\"a\\ud800b\"")
+    units(CanonicalJson.write(ujson.Str("\uDC00"))) shouldBe units("\"\\udc00\"")
+    units(CanonicalJson.write(ujson.Str("x\uD83D"))) shouldBe units("\"x\\ud83d\"")
+    units(CanonicalJson.write(ujson.Str("\uD83D\uDE00"))) shouldBe units("\"\uD83D\uDE00\"")
+    units(CanonicalJson.write(ujson.Str("\uDE00\uD83D"))) shouldBe units("\"\\ude00\\ud83d\"")
+    units(ujson.read(CanonicalJson.write(ujson.Str("a\uD800b"))).str) shouldBe units("a\uD800b")
+  }
+
   it should "write what ujson reads back as the same value" in {
     val v = ujson.Obj(
       "s"   -> "quote \" back \\ nl \n ctl \u0002 é",

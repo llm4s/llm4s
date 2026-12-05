@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.{ Files, Path }
 import java.time.Instant
 import java.util.Comparator
+import scala.jdk.CollectionConverters.*
 
 /**
  * `DatasetFile` (docs/design/llm4s-eval.md, "Datasets"): a golden set on disk as JSONL. Unlike
@@ -77,6 +78,27 @@ class DatasetFileSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach 
     DatasetFile.writeJsonl(ds(two), p) shouldBe Right(())
     (read(p) should not).include("old content")
     DatasetFile.readJsonl[String, String](p, "golden").map(_.examples) shouldBe Right(List(two))
+  }
+
+  it should "leave only the target file in its directory: the temporary file it writes first is moved into place" in {
+    val p = file("golden.jsonl", "old content\n")
+    DatasetFile.writeJsonl(ds(one, two), p) shouldBe Right(())
+    DatasetFile.writeJsonl(ds(two), p) shouldBe Right(())
+    val listing = Files.list(dir)
+    val names   = listing.iterator().asScala.map(_.getFileName.toString).toList
+    listing.close()
+    names shouldBe List("golden.jsonl")
+    DatasetFile.readJsonl[String, String](p, "golden").map(_.examples) shouldBe Right(List(two))
+  }
+
+  it should "write to a relative path, whose parent is the working directory" in {
+    val name = s"dataset-file-spec-${java.util.UUID.randomUUID()}.jsonl"
+    val p    = Path.of(name)
+    val res  = DatasetFile.writeJsonl(ds(two), p)
+    val back = DatasetFile.readJsonl[String, String](p, "golden").map(_.examples)
+    Files.deleteIfExists(p)
+    res shouldBe Right(())
+    back shouldBe Right(List(two))
   }
 
   it should "write an empty dataset as an empty file" in {
@@ -176,6 +198,40 @@ class DatasetFileSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach 
     // upickle's String reader also takes a JSON number (5 reads as "5"), so the refused input is an object
     failure("""{"id":"a","input":{"k":5}}""" + "\n") should include("line 1")
     failure(good + "\n" + """{"id":"b","input":"y","referenceOutput":[1]}""" + "\n") should include("line 2")
+  }
+
+  // upickle reads a JSON null as a Java null for String and as a null that unboxes to 0 for Int, so a null input
+  // would be a case with no question in it: the silent hole DatasetFile exists to refuse.
+  it should "refuse an input that is null, for a String and for an Int input" in {
+    failure("""{"id":"a","input":null}""" + "\n") should include("line 1")
+    failure(good + "\n" + """{"id":"b","input":null,"referenceOutput":"y"}""" + "\n") should include("line 2")
+    val p = file("int.jsonl", """{"id":"a","input":1}""" + "\n" + """{"id":"b","input":null}""" + "\n")
+    DatasetFile.readJsonl[Int, Int](p, "ints") match {
+      case Left(err) => err.message should include("line 2")
+      case Right(d)  => fail(s"expected a Left, read ${d.examples}")
+    }
+  }
+
+  it should "read a null input as None when the input type is an Option, and a null referenceOutput as no reference" in {
+    val p = file("opt.jsonl", """{"id":"a","input":null,"referenceOutput":null}""" + "\n")
+    DatasetFile.readJsonl[Option[String], Int](p, "opt").map(_.examples) shouldBe
+      Right(List(Example[Option[String], Int](ExampleId("a"), None, None)))
+  }
+
+  // A decision, not an accident: decoding is upickle's, which reads a JSON number or boolean into a String and a
+  // numeric string into an Int.
+  it should "decode leniently, as upickle's readers do" in {
+    val p = file("lenient.jsonl", """{"id":"a","input":5,"referenceOutput":true}""" + "\n")
+    DatasetFile.readJsonl[String, String](p, "l").map(_.examples) shouldBe
+      Right(List(Example[String, String](ExampleId("a"), "5", Some("true"))))
+    val q = file("lenient-int.jsonl", """{"id":"a","input":"5"}""" + "\n")
+    DatasetFile.readJsonl[Int, Int](q, "l").map(_.examples.map(_.input)) shouldBe Right(List(5))
+  }
+
+  it should "refuse a file that starts with a byte order mark, saying so" in {
+    val msg = failure("﻿" + good + "\n")
+    msg should include("line 1")
+    msg should include("byte order mark")
   }
 
   it should "refuse tags that are not an array of strings, and metadata that is not an object of strings" in {

@@ -6,8 +6,9 @@ package org.llm4s.eval
  *
  *  - object keys sorted (by `String.compareTo`, UTF-16 code units), at every depth; array order kept;
  *  - no whitespace;
- *  - strings with JSON's minimal escaping: `"`, `\` and the control characters below U+0020 only, so the text is
- *    UTF-8 when encoded as such;
+ *  - strings with JSON's minimal escaping: `"`, `\` and the control characters below U+0020, plus a lone surrogate
+ *    (one that is not half of a pair), which has no UTF-8 encoding, as `\uXXXX`; so the text is UTF-8 when encoded
+ *    as such, and two different strings never encode alike;
  *  - a number with an integral value below 1e21 in magnitude written without a fraction or exponent (`2`, not `2.0`),
  *    any other in the shortest decimal form that reads back to the same `Double` (the JDK's `Double.toString`, with a
  *    `.0` mantissa shortened: `1E-7`). Lossless, so nothing is rounded. `NaN` and the infinities, which JSON has no
@@ -63,17 +64,28 @@ private[eval] object CanonicalJson {
 
   private def writeString(s: String, sb: java.lang.StringBuilder): Unit = {
     sb.append('"')
-    s.foreach {
-      case '"'          => sb.append("\\\"")
-      case '\\'         => sb.append("\\\\")
-      case '\n'         => sb.append("\\n")
-      case '\r'         => sb.append("\\r")
-      case '\t'         => sb.append("\\t")
-      case '\b'         => sb.append("\\b")
-      case '\f'         => sb.append("\\f")
-      case c if c < ' ' => sb.append(f"\\u${c.toInt}%04x")
-      case c            => sb.append(c)
+    s.indices.foreach { i =>
+      s.charAt(i) match {
+        case '"'                        => sb.append("\\\"")
+        case '\\'                       => sb.append("\\\\")
+        case '\n'                       => sb.append("\\n")
+        case '\r'                       => sb.append("\\r")
+        case '\t'                       => sb.append("\\t")
+        case '\b'                       => sb.append("\\b")
+        case '\f'                       => sb.append("\\f")
+        case c if c < ' '               => sb.append(f"\\u${c.toInt}%04x")
+        case c if isLoneSurrogate(s, i) => sb.append(f"\\u${c.toInt}%04x")
+        case c                          => sb.append(c)
+      }
     }
     sb.append('"')
+  }
+
+  /** A surrogate that is not half of a high-then-low pair, which UTF-8 cannot encode. */
+  private def isLoneSurrogate(s: String, i: Int): Boolean = {
+    val c = s.charAt(i)
+    if (Character.isHighSurrogate(c)) !(i + 1 < s.length && Character.isLowSurrogate(s.charAt(i + 1)))
+    else if (Character.isLowSurrogate(c)) !(i > 0 && Character.isHighSurrogate(s.charAt(i - 1)))
+    else false
   }
 }
