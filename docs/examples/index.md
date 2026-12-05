@@ -656,6 +656,20 @@ val config = ContextWindowConfig(
 
 ---
 
+### OfflineContextWindowExample {#offline-context-window}
+
+**File:** [`OfflineContextWindowExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/OfflineContextWindowExample.scala)
+
+What `ContextWindowMiddleware` sends versus what the thread stores. The same eight-turn conversation runs against a scripted model under `OldestFirst`, `MiddleOut` and `RecentTurnsOnly(2)` with `maxMessages = 6`; for each, the sample prints how many messages the thread stores, how many the last model call received, and the first user message the model still saw.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.agent.OfflineContextWindowExample"
+```
+
+---
+
 ### ConversationPersistenceExample {#persistence}
 
 **File:** [`ConversationPersistenceExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/ConversationPersistenceExample.scala)
