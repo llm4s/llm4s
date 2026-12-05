@@ -166,6 +166,15 @@ class JsonGraphStore(path: Path) extends GraphStore {
       ()
     }
 
+  /** One file write: a `Left` leaves the file and the store as they were (#2979). */
+  override def removeDocument(documentId: String): Result[DocumentRemoval] =
+    for {
+      _     <- DocumentRemovals.checkId(documentId)
+      graph <- ensureLoaded()
+      plan = DocumentRemovals.plan(graph.nodes.values, graph.edges, documentId).resolved
+      _ <- if (plan.isEmpty) Right(()) else replaceWith(DocumentRemovals.applyTo(graph, plan))
+    } yield plan.report(documentId)
+
   override def loadAll(): Result[Graph] =
     ensureLoaded()
 

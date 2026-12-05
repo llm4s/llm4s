@@ -1,7 +1,8 @@
 package org.llm4s.knowledgegraph.extraction
 
 import org.llm4s.error.LLMError
-import org.llm4s.knowledgegraph.Graph
+import org.llm4s.knowledgegraph.{ DocumentProvenance, Edge, Graph, Node }
+import org.llm4s.knowledgegraph.storage.{ Direction, DocumentRemoval, GraphStore }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
@@ -103,12 +104,21 @@ final case class GraphExtraction(
  * val result = builder.extractDocuments(docs) // Result[GraphExtraction]
  * }}}
  *
+ * With a `store`, the builder persists what it builds (#2979): after linking, [[extractDocuments]] and
+ * [[replaceDocument]] write every node and edge the call's documents contributed, each recording its source document
+ * ids in [[org.llm4s.knowledgegraph.DocumentProvenance.SourcesKey]], so `GraphStore.removeDocument` can later take a
+ * document out and Graph QA can cite it. Linking sees only `existingGraph`: to link new documents against everything
+ * the store holds, pass `SourceTrackedGraph.fromStamped` of it. To extract a document the store already holds again,
+ * use [[replaceDocument]]; [[extractDocuments]] would leave the old version's elements beside the new.
+ *
  * @param llmClient The LLM client used by all pipeline components
  * @param config Configuration controlling which pipeline stages are enabled
+ * @param store The store to write each extraction to, after linking; `None` (the default) keeps results in memory
  */
 class MultiDocumentGraphBuilder(
   llmClient: LLMClient,
-  config: ExtractionConfig = ExtractionConfig()
+  config: ExtractionConfig = ExtractionConfig(),
+  store: Option[GraphStore] = None
 ) {
   private val logger = LoggerFactory.getLogger(getClass)
 
@@ -195,31 +205,113 @@ class MultiDocumentGraphBuilder(
    *
    * @param documents Sequence of (text, source) pairs to extract from
    * @param existingGraph Optional existing graph to build upon incrementally
+   * With a store, the documents extracted are then written to it, with their provenance; a store error is a `Left`.
+   *
    * @return The graph of the documents extracted, each document's validation, failures and dropped elements, and the
-   *         linking report; a `Left` only for the source ids
+   *         linking report; a `Left` only for the source ids or a store error
    */
   def extractDocuments(
     documents: Seq[(String, DocumentSource)],
     existingGraph: Option[SourceTrackedGraph] = None
   ): Result[GraphExtraction] = {
     val base = existingGraph.getOrElse(SourceTrackedGraph.empty)
-    DocumentSource.validateIds(base.sources ++ documents.map(_._2)).flatMap { _ =>
-      val extracted = documents.foldLeft(GraphExtraction(base, Map.empty)) { case (acc, (text, source)) =>
-        extractValidated(text) match {
-          case Left(error) =>
-            logger.warn(s"Document ${source.id} was not extracted: ${error.message}")
-            acc.copy(failures = acc.failures :+ DocumentFailure(source, error))
-          case Right(doc) =>
-            acc.copy(
-              graph = doc.chunks.foldLeft(acc.graph)((g, chunk) => g.addDocument(chunk, source)),
-              validations = acc.validations ++ doc.validation.map(source.id -> _),
-              dropped = if (doc.dropped.isEmpty) acc.dropped else acc.dropped + (source.id -> doc.dropped)
-            )
-        }
-      }
-      linked(extracted.graph, base).map { case (graph, report) => extracted.copy(graph = graph, linking = report) }
-    }
+    for {
+      _          <- DocumentSource.validateIds(base.sources ++ documents.map(_._2))
+      extraction <- build(documents.map { case (text, source) => (source, extractValidated(text)) }, base, Set.empty)
+      _          <- persist(extraction, documents.map(_._2.id).toSet)
+    } yield extraction
   }
+
+  /**
+   * Replaces a document with a new version of it (#2979): extracts `text`, then takes the old version out of
+   * `existingGraph` and of the store, if the builder has one, and adds the new one. The old version goes as
+   * [[SourceTrackedGraph.removeDocument]] and `GraphStore.removeDocument` take a document out: an element only it
+   * contributed is deleted, and an element other documents also contributed keeps them. A document neither holds is
+   * simply added.
+   *
+   * The text is extracted first, so a failed extraction is a `Left` and leaves the old version where it was. The new
+   * version's node ids are namespaced afresh (`<id>#2__`, `#3__`, ...) when nodes of the old version survive under
+   * the source id, so a new entity never takes the id of an old one another document still cites. Entity linking runs
+   * against `existingGraph`; with only a store, the new version is linked within itself.
+   *
+   * With a store, the old version is removed and the new one written in two steps; a store failure in between leaves
+   * the document out of the store until the call is repeated.
+   *
+   * @param text The new version's text
+   * @param source The document; its id names the version to replace, and a blank id is a `Left`
+   * @param existingGraph The graph holding the old version, if it is held in memory
+   * @return The graph with the new version in place of the old, its validation, what the parser dropped and the
+   *         linking report; a `Left` for the source id, a failed extraction or a store error
+   */
+  def replaceDocument(
+    text: String,
+    source: DocumentSource,
+    existingGraph: Option[SourceTrackedGraph] = None
+  ): Result[GraphExtraction] = {
+    val base = existingGraph.getOrElse(SourceTrackedGraph.empty).removeDocument(source.id)
+    for {
+      _          <- DocumentSource.validateIds(base.sources :+ source)
+      doc        <- extractValidated(text)
+      removed    <- store.fold[Result[Option[DocumentRemoval]]](Right(None))(_.removeDocument(source.id).map(Some(_)))
+      extraction <- build(Seq(source -> Right(doc)), base, removed.fold(Set.empty[String])(_.keptNodeIds.toSet))
+      _          <- persist(extraction, Set(source.id))
+    } yield extraction
+  }
+
+  /**
+   * Adds each extracted document to `base` and links the result. A document is namespaced by its source id, or by
+   * the first `<id>#n` under which no node of `base` or of `taken` lies.
+   */
+  private def build(
+    documents: Seq[(DocumentSource, Result[DocumentGraph])],
+    base: SourceTrackedGraph,
+    taken: Set[String]
+  ): Result[GraphExtraction] = {
+    val extracted = documents.foldLeft(GraphExtraction(base, Map.empty)) { case (acc, (source, result)) =>
+      result match {
+        case Left(error) =>
+          logger.warn(s"Document ${source.id} was not extracted: ${error.message}")
+          acc.copy(failures = acc.failures :+ DocumentFailure(source, error))
+        case Right(doc) =>
+          val namespace = MultiDocumentGraphBuilder.namespaceFor(source.id, acc.graph.graph.nodes.keySet ++ taken)
+          acc.copy(
+            graph = doc.chunks.foldLeft(acc.graph)((g, chunk) => g.addDocument(chunk, source, namespace)),
+            validations = acc.validations ++ doc.validation.map(source.id -> _),
+            dropped = if (doc.dropped.isEmpty) acc.dropped else acc.dropped + (source.id -> doc.dropped)
+          )
+      }
+    }
+    linked(extracted.graph, base).map { case (graph, report) => extracted.copy(graph = graph, linking = report) }
+  }
+
+  /**
+   * Writes to the store, if there is one, every node and edge the documents in `documentIds` contributed, with its
+   * sources, and the ends of those edges (#2979). An element the store already holds keeps the sources and the
+   * properties it has there, the new ones added, so a write never drops another document's provenance.
+   */
+  private def persist(extraction: GraphExtraction, documentIds: Set[String]): Result[Unit] =
+    store.fold[Result[Unit]](Right(())) { target =>
+      val tracked = extraction.graph
+      val written = documentIds.intersect(tracked.sources.map(_.id).toSet)
+      val stamped = tracked.stamped
+      val edges   = stamped.edges.filter(e => tracked.edgeSources.getOrElse(e.key, Set.empty).exists(written.contains))
+      val nodeIds = (stamped.nodes.keysIterator.filter { id =>
+        tracked.nodeSources.getOrElse(id, Set.empty).exists(written.contains)
+      } ++ edges.iterator.flatMap(e => Iterator(e.source, e.target))).toVector.distinct.sorted
+      def each[A, B](items: Seq[A])(f: A => Result[B]): Result[Vector[B]] =
+        items.foldLeft[Result[Vector[B]]](Right(Vector.empty))((acc, a) => acc.flatMap(done => f(a).map(done :+ _)))
+      if (nodeIds.isEmpty) Right(())
+      else
+        for {
+          nodes <- each(nodeIds.flatMap(stamped.nodes.get)) { node =>
+            target.getNode(node.id).map(stored => stored.fold(node)(MultiDocumentGraphBuilder.combined(_, node)))
+          }
+          stored <- each(edges.map(_.source).distinct)(id => target.getNeighbors(id, Direction.Outgoing))
+          storedEdges   = stored.flatten.map(p => p.edge.key -> p.edge).toMap
+          combinedEdges = edges.map(e => storedEdges.get(e.key).fold(e)(MultiDocumentGraphBuilder.combined(_, e)))
+          _ <- target.upsertAll(Graph(nodes.map(n => n.id -> n).toMap, combinedEdges))
+        } yield ()
+    }
 
   private def linked(
     tracked: SourceTrackedGraph,
@@ -275,4 +367,31 @@ class MultiDocumentGraphBuilder(
         (result.validGraph, Some(result))
       case None => (graph, None)
     }
+}
+
+private[knowledgegraph] object MultiDocumentGraphBuilder {
+
+  /**
+   * The namespace for a document's node ids: its id, or the first `<id>#n` (from 2) under which none of `taken` lies,
+   * so a new version never reuses the id of an old version's node that survived its removal (#2979).
+   */
+  def namespaceFor(documentId: String, taken: Set[String]): String = {
+    def free(ns: String): Boolean = !taken.exists(_.startsWith(s"${ns}__"))
+    if (free(documentId)) documentId
+    else Iterator.from(2).map(n => s"$documentId#$n").find(free).getOrElse(documentId)
+  }
+
+  /** A stored node with a new version written over it: properties merged, the new ones winning; sources combined. */
+  def combined(stored: Node, fresh: Node): Node =
+    DocumentProvenance.withSources(
+      fresh.copy(properties = stored.properties ++ fresh.properties),
+      DocumentProvenance.sources(stored) ++ DocumentProvenance.sources(fresh)
+    )
+
+  /** A stored edge with a new version written over it, as [[combined]] combines nodes. */
+  def combined(stored: Edge, fresh: Edge): Edge =
+    DocumentProvenance.withSources(
+      fresh.copy(properties = stored.properties ++ fresh.properties),
+      DocumentProvenance.sources(stored) ++ DocumentProvenance.sources(fresh)
+    )
 }
