@@ -1130,6 +1130,20 @@ sbt "samples/runMain org.llm4s.samples.guardrails.LLMJudgeGuardrailExample"
 
 ---
 
+### OfflineToolGuardrailExample {#offline-tool-guardrail}
+
+**File:** [`OfflineToolGuardrailExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/guardrails/OfflineToolGuardrailExample.scala)
+
+Guardrails on tool calls and tool results with `ToolGuardrailMiddleware`, with a scripted model. A `fetch_page` tool reads three pages: a card number in one is masked before the model sees it, a prompt injection in another is refused, and a call to a blocked host is refused before the tool runs. Each refusal is an error the model reads, and every run still ends with an answer.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.guardrails.OfflineToolGuardrailExample"
+```
+
+---
+
 ## Handoff Examples
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/handoff/`
