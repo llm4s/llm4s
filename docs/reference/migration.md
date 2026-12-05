@@ -151,6 +151,18 @@ and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `m
 and, in `llm4s-core` and the Beta `llm4s-observability-otel`, [traces scrub every credential llm4s holds, and only those](#traces-scrub-every-credential-llm4s-holds-and-only-those-1965);
 and, in core, [redaction is layered: JSON is read as JSON, free text by a stated contract](#redaction-is-layered-json-is-read-as-json-free-text-by-a-stated-contract-1965).
 
+## `ContentPart` gains an `Audio` case (#3154)
+
+A 2.0 change ([RFC 0010](../rfcs/0010-audio-and-large-media)): `ContentPart`, `@Stable` in `llm4s-core`, is
+`Text | Image | Document | Audio`. It is binary compatible; the break is in source.
+
+| Before | After |
+|---|---|
+| An exhaustive `match` on `ContentPart` covered `Text`, `Image` and `Document` | It is non-exhaustive (an error under `-Werror`) until it adds `case a: ContentPart.Audio => ...`, or a wildcard. No Scalafix rule writes that case: what audio should do in your match is yours to decide |
+| Stored JSON held `"type"` `text`, `image` or `document` | It may also hold `"type": "audio"`, which a reader before this change refuses: a thread or checkpoint written with audio cannot be read by an older llm4s |
+| `ContentPartCase` (`llm4s-provider-testkit`) had nine cases | It gains `UserAudioInline` and `UserAudioFile`. `assertContentParts` expects every case your client does not declare to be refused, so a client that takes audio adds them to its declared cases; one that takes none needs no change |
+| A `PartialFunction[ContentPart, _]` encoder in a provider covered every part llm4s had | Audio is not covered, so it is refused with `UnsupportedContentPartError`, as any part your encoder does not take is |
+
 ## A held breakpoint can be skipped or edited (#1749)
 
 `Breakpoint`, `RunResumedDetails` and `GraphRuntime` are experimental. Nothing changes for a caller that answers with

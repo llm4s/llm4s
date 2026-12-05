@@ -116,12 +116,19 @@ class Llm4sGeminiModuleSpec extends AnyWordSpec with Matchers with MockFactory w
     ContentPartCase.UserImageFile,
     ContentPartCase.UserPdfInline,
     ContentPartCase.UserPdfFile,
-    ContentPartCase.UserTextDocumentInline
+    ContentPartCase.UserTextDocumentInline,
+    ContentPartCase.UserAudioInline,
+    ContentPartCase.UserAudioFile
   )
 
   // Vertex AI takes Cloud Storage references only: the contract's https URLs and provider files are refused
   private val vertexParts =
-    Seq(ContentPartCase.UserImageInline, ContentPartCase.UserPdfInline, ContentPartCase.UserTextDocumentInline)
+    Seq(
+      ContentPartCase.UserImageInline,
+      ContentPartCase.UserPdfInline,
+      ContentPartCase.UserTextDocumentInline,
+      ContentPartCase.UserAudioInline
+    )
 
   private def vertexConfig: VertexAIConfig =
     VertexAIProvider.buildConfig(

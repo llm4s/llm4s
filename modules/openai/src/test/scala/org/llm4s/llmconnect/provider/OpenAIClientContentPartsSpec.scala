@@ -78,6 +78,31 @@ final class OpenAIClientContentPartsSpec extends AnyFlatSpec with Matchers with 
     )
   }
 
+  it should "send WAV and MP3 audio inline as input_audio (#3154)" in {
+    val wav = ContentPart.audio(MediaSource.Inline(bytes), MediaType.Wav).value
+    val mp3 = ContentPart.audio(MediaSource.Inline(bytes), MediaType.Mp3).value
+    sent(Conversation(Seq(UserMessage(Vector(ContentPart.Text("transcribe"), wav, mp3))))).value(0)("content") shouldBe
+      ujson.Arr(
+        ujson.Obj("type" -> "text", "text"               -> "transcribe"),
+        ujson.Obj("type" -> "input_audio", "input_audio" -> ujson.Obj("data" -> "AQID", "format" -> "wav")),
+        ujson.Obj("type" -> "input_audio", "input_audio" -> ujson.Obj("data" -> "AQID", "format" -> "mp3"))
+      )
+  }
+
+  it should "refuse, without sending, FLAC or Ogg audio, audio by URL or file, and audio in a tool result (#3154)" in {
+    val flac = ContentPart.audio(MediaSource.Inline(bytes), MediaType.Flac).value
+    val ogg  = ContentPart.audio(MediaSource.Inline(bytes), MediaType.Ogg).value
+    val url  = ContentPart.audio(MediaSource.Url(URI.create("https://x.example/a.wav")), MediaType.Wav).value
+    val file = ContentPart.audio(MediaSource.ProviderFile("openai", "file-a"), MediaType.Wav).value
+    val wav  = ContentPart.audio(MediaSource.Inline(bytes), MediaType.Wav).value
+    Seq(flac, ogg, url, file).foreach { part =>
+      sent(Conversation(Seq(UserMessage(Vector(part))))).left.value shouldBe
+        UnsupportedContentPartError(ProviderId("openai"), part.kind, "user")
+    }
+    sent(toolResult(ToolMessage(Vector(wav), ToolCallId("c1")))).left.value shouldBe
+      UnsupportedContentPartError(ProviderId("openai"), wav.kind, "tool")
+  }
+
   it should "send a tool result's text parts as an array of text parts" in {
     val messages =
       sent(toolResult(ToolMessage(Vector(ContentPart.Text("a"), ContentPart.Text("b")), ToolCallId("c1")))).value

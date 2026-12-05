@@ -534,6 +534,22 @@ class SummarizationMiddlewareSpec extends AnyFlatSpec with Matchers with EitherV
     SummaryCompressor.digest(counter).compress(None, busy, 31, context).left.value shouldBe a[ValidationError]
   }
 
+  it should "digest audio as audio, named and counted, never as a document (#3154)" in {
+    val counter = ConversationTokenCounter.cl100k().value
+    val audio   = ContentPart.audio(MediaSource.Inline(IArray[Byte](1, 2, 3)), MediaType.Wav).value
+    val context = new ModelContext(testRunContext(), ThreadState.empty(Map.empty), agentA)
+    val named = SummaryCompressor
+      .digest(counter)
+      .compress(None, Vector(UserMessage(Vector(audio)), AssistantMessage("heard")), 500, context)
+      .value
+    named should include("Media: [audio (inline, audio/wav)]")
+    val busy = (1 to 20).toVector.flatMap(i =>
+      Vector(UserMessage(Vector(ContentPart.Text(s"step id: K$i must be kept. " * 5), audio)), AssistantMessage("ok"))
+    )
+    SummaryCompressor.digest(counter).compress(Some(named), busy, 32, context).value should
+      startWith("Media: counted 21 audio")
+  }
+
   it should "give the compressor the stored summary clamped to the bound, as the request carries it (rule 12)" in {
     given store: InMemoryCheckpointer = new InMemoryCheckpointer
     given thread: ThreadId            = ThreadId("clamped-previous")
