@@ -245,6 +245,20 @@ sbt "samples/runMain org.llm4s.samples.basic.EnhancedTracingExample"
 
 ---
 
+### OfflineAgentTracingExample {#offline-agent-tracing}
+
+**File:** [`OfflineAgentTracingExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/OfflineAgentTracingExample.scala)
+
+The trace events an agent run emits, recorded by a small `Tracing` of your own. With a scripted model, one run completes and one is blocked by an input guardrail; each ends with one `TraceEvent.AgentRunEnded`, and the sample prints its status, the guardrail that blocked it and the recorded token usage.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.OfflineAgentTracingExample"
+```
+
+---
+
 ### LangfuseSampleTraceRunner
 
 **File:** [`LangfuseSampleTraceRunner.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/LangfuseSampleTraceRunner.scala)
