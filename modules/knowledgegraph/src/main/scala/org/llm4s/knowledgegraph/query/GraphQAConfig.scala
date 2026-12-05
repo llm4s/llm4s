@@ -28,6 +28,8 @@ package org.llm4s.knowledgegraph.query
  * @param maxPropertyChars The longest property value the context shows; a longer one is cut and marked
  * @param maxContextTokens An optional budget for the whole context, counted with the `cl100k_base` tokenizer; lines
  *                         past it are left out
+ * @param maxNodeCitations The most nodes cited, in the order the context shows them (#2979)
+ * @param maxEdgeCitations The most edges cited, in the order the context shows them, then those of its paths (#2979)
  *
  * Build one with `GraphQAConfig(...)` and named arguments, and change it with the `with*` setters; the constructor and
  * `copy` are private, so a new field never breaks callers (#2982).
@@ -45,7 +47,9 @@ final case class GraphQAConfig private (
   maxPaths: Int,
   maxEntities: Int,
   maxPropertyChars: Int,
-  maxContextTokens: Option[Int]
+  maxContextTokens: Option[Int],
+  maxNodeCitations: Int,
+  maxEdgeCitations: Int
 ) {
 
   def withMaxHops(maxHops: Int): GraphQAConfig = copy(maxHops = maxHops)
@@ -76,6 +80,10 @@ final case class GraphQAConfig private (
   def withMaxContextTokens(maxContextTokens: Int): GraphQAConfig = copy(maxContextTokens = Some(maxContextTokens))
 
   def withMaxContextTokens(maxContextTokens: Option[Int]): GraphQAConfig = copy(maxContextTokens = maxContextTokens)
+
+  def withMaxNodeCitations(maxNodeCitations: Int): GraphQAConfig = copy(maxNodeCitations = maxNodeCitations)
+
+  def withMaxEdgeCitations(maxEdgeCitations: Int): GraphQAConfig = copy(maxEdgeCitations = maxEdgeCitations)
 }
 
 object GraphQAConfig {
@@ -94,7 +102,9 @@ object GraphQAConfig {
     maxPaths: Int = GraphQueryExecutor.DefaultMaxPaths,
     maxEntities: Int = 10,
     maxPropertyChars: Int = 500,
-    maxContextTokens: Option[Int] = None
+    maxContextTokens: Option[Int] = None,
+    maxNodeCitations: Int = 20,
+    maxEdgeCitations: Int = 20
   ): GraphQAConfig =
     new GraphQAConfig(
       maxHops,
@@ -109,7 +119,9 @@ object GraphQAConfig {
       maxPaths,
       maxEntities,
       maxPropertyChars,
-      maxContextTokens
+      maxContextTokens,
+      maxNodeCitations,
+      maxEdgeCitations
     )
 }
 
@@ -138,24 +150,37 @@ case class GraphQAResult(
   citations: Seq[Citation],
   entities: Seq[IdentifiedEntity],
   queryResult: GraphQueryResult
-)
+) {
+
+  /** The ids of the documents the citations name, sorted: the sources of what the answer was given (#2979). */
+  def sourceDocuments: Seq[String] = citations.flatMap(_.documents).distinct.sorted
+}
 
 /**
- * A citation tracking which graph element contributed to the answer.
+ * A node or edge the answer was given, and the documents it came from (#2979).
  *
- * @param nodeId The ID of the contributing node
- * @param nodeLabel The label of the contributing node
- * @param relationship Optional relationship that connected this information
- * @param property The specific property that was cited
- * @param value The cited value
+ * A node citation names the node; an edge citation names its source node, its `relationship` and its `targetId`.
+ * `documents` are the ids of the `DocumentSource`s that contributed the element, as
+ * [[org.llm4s.knowledgegraph.DocumentProvenance]] records them; empty when the element records none, as for a graph
+ * written without `MultiDocumentGraphBuilder`'s store or `SourceTrackedGraph.stamped`.
+ *
+ * @param nodeId The cited node, or the edge's source node
+ * @param nodeLabel The label of that node
+ * @param relationship The edge's relationship type; `None` for a node
+ * @param targetId The edge's target node; `None` for a node
+ * @param documents The ids of the documents that contributed the element, sorted
  */
-case class Citation(
+final case class Citation(
   nodeId: String,
   nodeLabel: String,
   relationship: Option[String] = None,
-  property: String = "",
-  value: String = ""
-)
+  targetId: Option[String] = None,
+  documents: Seq[String] = Seq.empty
+) {
+
+  /** Whether this cites an edge rather than a node. */
+  def isEdge: Boolean = relationship.isDefined
+}
 
 /**
  * An entity identified from the user's question and matched to a graph node.

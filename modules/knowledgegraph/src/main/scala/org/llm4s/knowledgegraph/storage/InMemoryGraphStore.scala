@@ -143,6 +143,23 @@ class InMemoryGraphStore(initialGraph: Graph = Graph.empty) extends GraphStore {
   override def deleteEdge(source: String, target: String, relationship: String): Result[Unit] =
     atomicUpdate(state => Right(state.withoutEdge((source, target, relationship))))
 
+  /** In one atomic update: concurrent readers see the document whole or gone (#2979). */
+  override def removeDocument(documentId: String): Result[DocumentRemoval] = {
+    @tailrec
+    def loop(): DocumentRemoval = {
+      val current = stateRef.get()
+      val graph   = current.graph
+      val plan    = DocumentRemovals.plan(graph.nodes.values, graph.edges, documentId).resolved
+      val next = plan.deleteNodes.foldLeft(
+        plan.keepEdges.foldLeft(
+          plan.keepNodes.foldLeft(plan.deleteEdges.foldLeft(current)((s, e) => s.withoutEdge(e.key)))(_.withNode(_))
+        )(_.withEdge(_))
+      )(_.withoutNode(_))
+      if (plan.isEmpty || stateRef.compareAndSet(current, next)) plan.report(documentId) else loop()
+    }
+    DocumentRemovals.checkId(documentId).map(_ => loop())
+  }
+
   override def loadAll(): Result[Graph] =
     Right(stateRef.get().graph)
 

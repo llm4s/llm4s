@@ -143,6 +143,8 @@ object GraphSchema {
  *   a `Left` from [[upsertEdge]]; deleting a missing node or edge is `Right(())`.
  * - [[upsertAll]] writes a whole graph, combining repeated edges first; [[queryPage]] and [[loadPage]] page a read
  *   by node id, and their pages together equal the unpaged read (#2976).
+ * - A node's or edge's [[org.llm4s.knowledgegraph.DocumentProvenance.SourcesKey]] property reads back as written, and
+ *   [[removeDocument]] removes a document by it: an element whose last source goes is deleted (#2979).
  * - Implementations are thread-safe or document that they are not.
  *
  * This trait is designed to be engine-agnostic, allowing implementations
@@ -329,4 +331,45 @@ trait GraphStore {
    */
   def schema(maxEntries: Int): Result[GraphSchema] =
     GraphTraversal.checkSchemaLimit(maxEntries).flatMap(_ => loadAll().map(GraphTraversal.schema(_, maxEntries)))
+
+  /**
+   * Removes a document by the provenance its elements record (#2979): every node and edge whose
+   * [[org.llm4s.knowledgegraph.DocumentProvenance.SourcesKey]] lists `documentId` loses it, and an element it was the
+   * last source of is deleted. Deleting a node deletes the edges it ends, as [[deleteNode]] does. An element with no
+   * recorded provenance is never touched, and a kept element's properties stay as they are: provenance is recorded
+   * per element, not per property.
+   *
+   * This default reads the graph a page at a time with [[loadPage]], then deletes edges, rewrites the kept elements
+   * with one [[upsertAll]] and deletes nodes, so a store failure part way through leaves the steps before it done.
+   * [[InMemoryGraphStore]] and [[JsonGraphStore]] override it to remove all or nothing.
+   *
+   * @param documentId The id of the document, its `DocumentSource.id`; a blank one is a `Left`
+   * @return What was deleted and what was kept; empty when the store holds nothing from the document
+   */
+  def removeDocument(documentId: String): Result[DocumentRemoval] = {
+    // A loop, not recursion through flatMap: a graph may have any number of pages
+    @scala.annotation.tailrec
+    def scan(after: Option[String], acc: DocumentRemovals.Plan): Result[DocumentRemovals.Plan] =
+      loadPage(DocumentRemovals.ScanPageSize, after) match {
+        case Left(e) => Left(e)
+        case Right(page) =>
+          val next = acc ++ DocumentRemovals.plan(page.graph.nodes.values, page.graph.edges, documentId)
+          page.next match {
+            case None    => Right(next)
+            case Some(c) => scan(Some(c), next)
+          }
+      }
+    def each[A](items: Iterable[A])(f: A => Result[Unit]): Result[Unit] =
+      items.foldLeft[Result[Unit]](Right(()))((acc, a) => acc.flatMap(_ => f(a)))
+    for {
+      _     <- DocumentRemovals.checkId(documentId)
+      found <- scan(None, DocumentRemovals.empty)
+      plan = found.resolved
+      _ <- each(plan.deleteEdges)(e => deleteEdge(e.source, e.target, e.relationship))
+      _ <-
+        if (plan.keepNodes.isEmpty && plan.keepEdges.isEmpty) Right(())
+        else upsertAll(Graph(plan.keepNodes.map(n => n.id -> n).toMap, plan.keepEdges.toList))
+      _ <- each(plan.deleteNodes)(deleteNode)
+    } yield plan.report(documentId)
+  }
 }

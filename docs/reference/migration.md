@@ -687,6 +687,20 @@ A JSON file that already holds a blank-typed edge still loads; give the edge a t
 which takes any type) before saving the graph back. Code that wrote a blank type to mean "related, kind unknown"
 should name that kind, such as `"RELATED_TO"`.
 
+## Knowledge graph provenance is persisted, and Graph QA cites documents (#2979)
+
+`llm4s-knowledgegraph` is Experimental. Nothing changes for a graph built and queried without a store; Graph QA's
+citations change shape.
+
+| Before (1.0.0) | After |
+|---|---|
+| `Citation(nodeId, nodeLabel, relationship, property, value)`, one per property of every context node, then one per edge, all cut to `maxContextNodes + maxContextEdges`, so a context of 50 nodes with 4 properties cited no relationship | `Citation(nodeId, nodeLabel, relationship, targetId, documents)`, one per node and one per edge (a path's edges included), at most `GraphQAConfig.maxNodeCitations` (20) nodes and `maxEdgeCitations` (20) edges. Read a property from `GraphQAResult.queryResult`; `documents` lists the element's source document ids, and `GraphQAResult.sourceDocuments` all of them |
+| An edge citation put `Label(source) -> Label(target)` in `value` | It has `relationship` and `targetId`; `isEdge` tells the kinds apart |
+| `graph_query` citations read `[Label] id (key: value)` and `[Label] id via [REL] (relationship: ...)` | They read `[Label] id` and `[Label] source -[REL]-> target`, each followed by ` (documents: ...)` when the element records its documents |
+| `GraphQAConfig` had 13 fields | It has 15 (`maxNodeCitations`, `maxEdgeCitations`); named arguments and the `with*` setters are unaffected |
+| Provenance lived only in a `SourceTrackedGraph`; writing its `graph` to a store lost it | `SourceTrackedGraph.stamped` writes each element's document ids into the reserved property `_llm4s_sources` (`DocumentProvenance.SourcesKey`), and `SourceTrackedGraph.fromStamped` reads them back; `new MultiDocumentGraphBuilder(client, config, Some(store))` writes stamped elements after linking. Do not use `_llm4s_sources` as a property of your own |
+| Re-extracting a document left its old nodes and edges in place | `MultiDocumentGraphBuilder.replaceDocument`, `SourceTrackedGraph.removeDocument` and `GraphStore.removeDocument` delete what only that document contributed and keep what other documents also contributed. A store that implements `GraphStore` itself inherits a `removeDocument` that pages through the graph; override it to remove all or nothing |
+
 ## Knowledge graph extraction is tolerant and reports per document (#2978)
 
 `llm4s-knowledgegraph` is Experimental.

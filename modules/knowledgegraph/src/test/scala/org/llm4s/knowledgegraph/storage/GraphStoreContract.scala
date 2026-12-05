@@ -1,6 +1,7 @@
 package org.llm4s.knowledgegraph.storage
 
-import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
+import org.llm4s.knowledgegraph.{ DocumentProvenance, Edge, Graph, Node }
+import org.llm4s.knowledgegraph.extraction.SourceTrackedGraph
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 
@@ -775,5 +776,89 @@ abstract class GraphStoreContract extends AnyFunSuite with Matchers {
     val filtered = ok(store.queryPage(GraphFilter(nodeLabel = Some("Odd")), Int.MaxValue))
     filtered.next shouldBe None
     filtered.graph.nodes shouldBe ok(store.query(GraphFilter(nodeLabel = Some("Odd")))).nodes
+  }
+
+  // --- Document provenance (#2979) ---
+
+  private def cited(n: Node, docs: String*): Node = DocumentProvenance.withSources(n, docs.toSet)
+  private def cited(e: Edge, docs: String*): Edge = DocumentProvenance.withSources(e, docs.toSet)
+
+  /** a and b are doc1's alone, acme is shared, bob and the untracked n are no document's. */
+  private def seedDocuments(store: GraphStore): Unit =
+    ok(
+      store.upsertAll(
+        graphOf(
+          Seq(
+            cited(Node("a", "Person", Map("name" -> ujson.Str("Alice"))), "doc1"),
+            cited(Node("b", "Person"), "doc1"),
+            cited(Node("acme", "Org", Map("name" -> ujson.Str("Acme"))), "doc1", "doc2"),
+            cited(Node("bob", "Person"), "doc2"),
+            Node("n", "Note")
+          ),
+          Seq(
+            cited(Edge("a", "acme", "WORKS_FOR"), "doc1"),
+            cited(Edge("bob", "acme", "WORKS_FOR"), "doc1", "doc2"),
+            cited(Edge("a", "b", "KNOWS"), "doc1", "doc2"),
+            Edge("n", "acme", "ABOUT"),
+            Edge("n", "b", "ABOUT")
+          )
+        )
+      )
+    )
+
+  contract("Provenance: the sources property is read back as written") { store =>
+    seedDocuments(store)
+    ok(store.getNode("acme")).map(DocumentProvenance.sources) shouldBe Some(Set("doc1", "doc2"))
+    val tracked = SourceTrackedGraph.fromStamped(ok(store.loadAll()))
+    tracked.nodeSources shouldBe Map(
+      "a"    -> Set("doc1"),
+      "b"    -> Set("doc1"),
+      "acme" -> Set("doc1", "doc2"),
+      "bob"  -> Set("doc2")
+    )
+    tracked.edgeSources(("bob", "acme", "WORKS_FOR")) shouldBe Set("doc1", "doc2")
+    tracked.graph.nodes("acme").properties shouldBe Map("name" -> ujson.Str("Acme"))
+  }
+
+  contract("RemoveDocument: deletes what only the document cites and keeps what others cite, without it") { store =>
+    seedDocuments(store)
+    val removal = ok(store.removeDocument("doc1"))
+    removal shouldBe DocumentRemoval(
+      "doc1",
+      deletedNodeIds = Seq("a", "b"),
+      keptNodeIds = Seq("acme"),
+      deletedEdges = Seq(("a", "acme", "WORKS_FOR"), ("a", "b", "KNOWS")),
+      keptEdges = Seq(("bob", "acme", "WORKS_FOR"))
+    )
+    val after = ok(store.loadAll())
+    after.nodes.keySet shouldBe Set("acme", "bob", "n")
+    after.nodes("acme") shouldBe cited(Node("acme", "Org", Map("name" -> ujson.Str("Acme"))), "doc2")
+    // The untracked edge to a deleted node went with it, as deleteNode takes it; the other untracked one stays
+    edgeSet(after).map(_.key) shouldBe Set(("bob", "acme", "WORKS_FOR"), ("n", "acme", "ABOUT"))
+    edgeSet(after).find(_.relationship == "WORKS_FOR").map(DocumentProvenance.sources) shouldBe Some(Set("doc2"))
+  }
+
+  contract("RemoveDocument: removing the last document leaves only untracked elements") { store =>
+    seedDocuments(store)
+    ok(store.removeDocument("doc1"))
+    ok(store.removeDocument("doc2")).deletedNodeIds shouldBe Seq("acme", "bob")
+    val after = ok(store.loadAll())
+    after.nodes.keySet shouldBe Set("n")
+    after.edges shouldBe empty
+  }
+
+  contract("RemoveDocument: a document the store does not hold changes nothing") { store =>
+    seedDocuments(store)
+    val before = ok(store.loadAll())
+    ok(store.removeDocument("doc9")).isEmpty shouldBe true
+    val after = ok(store.loadAll())
+    after.nodes shouldBe before.nodes
+    edgeSet(after) shouldBe edgeSet(before)
+  }
+
+  contract("RemoveDocument: a blank document id is a Left") { store =>
+    seedDocuments(store)
+    store.removeDocument(" ") shouldBe a[Left[_, _]]
+    ok(store.stats()).nodeCount shouldBe 5L
   }
 }
