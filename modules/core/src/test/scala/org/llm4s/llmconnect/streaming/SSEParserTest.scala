@@ -55,6 +55,41 @@ class SSEParserTest extends AnyFunSuite with Matchers {
     event.data shouldBe Some("line 1\nline 2\nline 3")
   }
 
+  test("parseEvent should keep an empty first data line as an empty line") {
+    SSEParser.parseEvent("data:\ndata: x\n").data shouldBe Some("\nx")
+    SSEParser.parseEvent("data:\ndata:\ndata: x\n").data shouldBe Some("\n\nx")
+  }
+
+  test("parseEvent should keep an empty data line between two others") {
+    SSEParser.parseEvent("data: a\ndata:\ndata: b\n").data shouldBe Some("a\n\nb")
+  }
+
+  test("parseEvent should read a lone empty data line as empty data") {
+    SSEParser.parseEvent("data:\n").data shouldBe Some("")
+  }
+
+  test("parseEvent should keep empty data lines with CRLF line endings") {
+    SSEParser.parseEvent("data:\r\ndata: x\r\n").data shouldBe Some("\nx")
+    SSEParser.parseEvent("data: a\r\ndata:\r\ndata: b\r\n").data shouldBe Some("a\n\nb")
+    SSEParser.parseEvent("data:\r\n").data shouldBe Some("")
+  }
+
+  test("StreamingParser should keep an empty first data line when the event arrives in two chunks") {
+    val parser = SSEParser.createStreamingParser()
+    parser.addChunk("data:\nda")
+    parser.hasEvents shouldBe false
+    parser.addChunk("ta: x\n\n")
+    parser.nextEvent().flatMap(_.data) shouldBe Some("\nx")
+    parser.hasEvents shouldBe false
+
+    // the same block with CRLF line endings, split between the CR and LF of the first one
+    val crlf = SSEParser.createStreamingParser()
+    crlf.addChunk("data:\r")
+    crlf.addChunk("\ndata: x\r\n\r\n")
+    crlf.nextEvent().flatMap(_.data) shouldBe Some("\nx")
+    crlf.hasEvents shouldBe false
+  }
+
   test("StreamingParser should accumulate chunks") {
     val parser = SSEParser.createStreamingParser()
 
