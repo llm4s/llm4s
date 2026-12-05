@@ -63,6 +63,36 @@ The graph question-answering pipeline (`GraphQAPipeline`, `GraphQueryTranslator`
 (`maxSchemaEntries`), saying when it cut a list, so the prompt stays bounded on a large graph. A store backed by a
 database overrides `schema` with bounded reads, as `Neo4jGraphStore` does; the default loads the graph.
 
+### Build the graph at ingest and keep it in step with the documents
+
+`withGraphStore` alone does not build the graph: ingest writes nothing to the store, so either fill it yourself (with
+`MultiDocumentGraphBuilder`, using the RAG document ids as the `DocumentSource` ids) or turn on graph extraction,
+which is off by default because it costs model calls for every document:
+
+```scala
+import org.llm4s.knowledgegraph.extraction.ExtractionConfig
+
+val config = RAGConfig.default
+  .withGraphStore(graphStore)
+  .withGraphExtraction(ExtractionConfig()) // the LLM client given with .withLLM extracts each document
+```
+
+Each document `ingestText`, `ingestBytes`, `ingest`, `sync` or `refresh` takes in then has its entities and relations
+extracted into the graph store, each node and edge recording the document in its
+[provenance](knowledge-graph#remove-or-replace-a-document). Ingesting a document again replaces what its earlier
+version contributed. With entity linking on (the default), a document is linked against the whole stored graph, read
+once per document, so an entity two documents mention is one node citing both. A failed extraction fails that
+document's ingest, so the next `sync` tries it again. `ingestChunks` extracts nothing, and graph extraction is refused
+on a pipeline with a search index, because GraphRAG does not filter the graph by collection or principal yet.
+
+Whether or not ingest built the graph, the document lifecycle keeps it in step by provenance:
+
+- `deleteDocument(id)`, and the documents `sync` deletes, remove what only that document contributed; an entity other
+  documents also mention stays, citing them. An element with no recorded provenance is never touched.
+- `clear()` (and `refresh`, which clears first) deletes every element that records provenance, and keeps the rest.
+- GraphRAG caches the graph and its communities on the first query. Each of these changes drops that cache, so the
+  next query sees the graph as it now is. After writing to the graph store some other way, call `rag.refreshGraph()`.
+
 ## Data pipelines
 
 Calling a model from a batch or streaming job rather than a request handler:

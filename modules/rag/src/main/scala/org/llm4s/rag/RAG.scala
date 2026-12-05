@@ -6,6 +6,8 @@ import org.llm4s.error.Safety
 import org.llm4s.error.{ ConfigurationError, LLMError, ProcessingError, ValidationError }
 import org.llm4s.security.Secret
 import org.llm4s.knowledgegraph.graphrag.{ GraphRAG, GraphRAGAnswer, GraphRAGMode }
+import org.llm4s.knowledgegraph.{ DocumentProvenance, Edge }
+import org.llm4s.knowledgegraph.extraction.{ DocumentSource, MultiDocumentGraphBuilder, SourceTrackedGraph }
 import org.llm4s.llmconnect.{ EmbeddingClient, LLMClient }
 import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, EmbeddingProviderConfig }
 import org.llm4s.llmconnect.model.*
@@ -25,6 +27,7 @@ import org.slf4j.LoggerFactory
 
 import java.io.{ Closeable, File }
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.{ ExecutionContext, Future }
 
 /**
@@ -80,10 +83,28 @@ final class RAG private (
   private val llmClient: Option[LLMClient],
   private val tracer: Option[Tracing],
   private val registry: DocumentRegistry,
-  private val graphRAG: Option[GraphRAG],
+  // builds a GraphRAG engine over the configured graph store; a fresh one reads the graph again (#2980)
+  private val newGraphRAG: Option[() => GraphRAG],
   // closes the stores this pipeline built, never one the caller supplied (#3023)
   private val closeOwnedStores: () => Unit
 ) extends Closeable {
+
+  // The GraphRAG engine queries use. It caches the graph and its communities on first use, so it is replaced by a
+  // fresh one whenever this pipeline changes the graph, and by refreshGraph (#2980).
+  private val graphEngine = new AtomicReference[Option[GraphRAG]](newGraphRAG.map(_()))
+
+  private def graphRAG: Option[GraphRAG] = graphEngine.get()
+
+  // What ingest extracts the graph with: only with withGraphExtraction, a graph store and an LLM client (#2980)
+  private lazy val graphBuilder: Option[MultiDocumentGraphBuilder] =
+    for {
+      extraction <- config.graphExtraction
+      store      <- config.graphStore
+      client     <- llmClient
+    } yield new MultiDocumentGraphBuilder(client, extraction, Some(store))
+
+  // Serialises this pipeline's writes to the graph store: each reads the stored graph, then writes what it changed
+  private val graphLock = new Object
 
   // Traced embedding client
   private lazy val tracedEmbeddingClient: EmbeddingClient = tracer match {
@@ -180,6 +201,10 @@ final class RAG private (
    * atomic across the two stores, so concurrent re-ingests of the SAME document id are not supported: serialise
    * them in the caller. Different documents may be ingested concurrently.
    *
+   * With `RAGConfig.withGraphExtraction`, the document's entities and relations are then extracted into the graph
+   * store, replacing what an earlier version of it contributed (#2980); a failed extraction is the `Left`, with the
+   * chunks already indexed.
+   *
    * @param content The text content to ingest
    * @param documentId Unique identifier for this document
    * @param metadata Additional metadata
@@ -190,7 +215,10 @@ final class RAG private (
     documentId: String,
     metadata: Map[String, String] = Map.empty
   ): Result[Int] =
-    indexChunks(documentId, chunk(content), metadata).map(_.size)
+    for {
+      chunks <- indexChunks(documentId, chunk(content), metadata)
+      _      <- extractGraph(documentId, content)
+    } yield chunks.size
 
   /**
    * Split text into chunks with this pipeline's chunker and chunking config: the chunks [[ingestText]] and
@@ -586,7 +614,7 @@ final class RAG private (
       registry.documentIds(sourceId) match {
         case Right(registeredIds) =>
           val outcomes = (registeredIds -- seenIds -- keptIds).toSeq.sorted.map { id =>
-            deleteDocumentChunks(id).flatMap(_ => registry.unregister(id)) match {
+            deleteDocumentChunks(id).flatMap(_ => removeFromGraph(id)).flatMap(_ => registry.unregister(id)) match {
               case Right(_)    => None
               case Left(error) => Some(RAG.syncFailure(operation, Some(id), error))
             }
@@ -693,6 +721,11 @@ final class RAG private (
    * are named differently. It returns `Right` only once both kinds are gone; if either delete fails it returns that
    * error, and the document stays registered so that the delete can be retried.
    *
+   * With a graph store it also removes the document from the graph by the provenance its elements record
+   * (`GraphStore.removeDocument`, #2980): an entity or relation only this document contributed is deleted, one other
+   * documents also contributed keeps them, and an element with no recorded provenance is never touched. GraphRAG
+   * then reads the graph afresh.
+   *
    * @param docId Document ID to delete
    * @return Unit on success
    */
@@ -700,6 +733,7 @@ final class RAG private (
     for {
       _ <- deleteDocumentChunks(docId)
       _ <- config.searchIndex.fold[Result[Long]](Right(0L))(_.deleteDocumentFromAllCollections(docId))
+      _ <- removeFromGraph(docId)
       _ <- registry.unregister(docId)
     } yield ()
 
@@ -989,7 +1023,9 @@ final class RAG private (
     }
 
     val chunks = effectiveChunker.chunk(doc.content, effectiveConfig)
-    val result = indexChunks(doc.id, chunks, doc.metadata).map(_.size)
+    val result = indexChunks(doc.id, chunks, doc.metadata).flatMap(indexed =>
+      extractGraph(doc.id, doc.content).map(_ => indexed.size)
+    )
 
     // Register version if enabled - only once it is indexed: a document that failed keeps its previous
     // version, and registering the new one would make the next sync skip it as unchanged.
@@ -1011,6 +1047,94 @@ final class RAG private (
     } yield ()
 
   private def chunkId(docId: String, index: Int): String = s"$docId-chunk-$index"
+
+  // ========== Graph lifecycle (#2980) ==========
+
+  /**
+   * With `withGraphExtraction`, extracts the document's entities and relations into the graph store in place of what
+   * an earlier version of it contributed (`MultiDocumentGraphBuilder.replaceDocument`), each element recording the
+   * document in its provenance. With entity linking on, the new version is linked against the whole stored graph,
+   * read once per document. A document with no text is only taken out of the graph. Without graph extraction this
+   * does nothing.
+   */
+  private def extractGraph(docId: String, text: String): Result[Unit] =
+    (graphBuilder, config.graphStore) match {
+      case (Some(builder), Some(store)) =>
+        graphLock.synchronized {
+          val linkAgainst: Result[Option[SourceTrackedGraph]] =
+            if (config.graphExtraction.exists(_.enableEntityLinking))
+              store.loadAll().map(g => Some(SourceTrackedGraph.fromStamped(g)))
+            else Right(None)
+          val written =
+            if (text.trim.isEmpty) store.removeDocument(docId).map(_ => ())
+            else
+              linkAgainst
+                .flatMap(existing => builder.replaceDocument(text, DocumentSource(docId), existing))
+                .map(_ => ())
+          // even a failure may have changed the store part way
+          invalidateGraph()
+          written
+        }
+      case _ => Right(())
+    }
+
+  /**
+   * Removes a document from the graph store by provenance (`GraphStore.removeDocument`): what only it contributed is
+   * deleted, and shared elements lose it. GraphRAG reads the graph afresh when anything changed. No graph store, or a
+   * blank id, changes nothing.
+   */
+  private def removeFromGraph(docId: String): Result[Unit] =
+    config.graphStore match {
+      case Some(store) if docId.trim.nonEmpty =>
+        graphLock.synchronized {
+          val removal = store.removeDocument(docId)
+          if (removal.forall(!_.isEmpty)) invalidateGraph()
+          removal.map(_ => ())
+        }
+      case _ => Right(())
+    }
+
+  /**
+   * Deletes every node and edge of the graph store that records provenance: everything ingest extracted, and anything
+   * else written with document provenance. Elements with none, written outside the document lifecycle, are kept, but
+   * an edge between them and a deleted node goes with the node.
+   */
+  private def clearGraph(): Result[Unit] =
+    config.graphStore.fold[Result[Unit]](Right(())) { store =>
+      graphLock.synchronized {
+        // A loop, not recursion through flatMap: a graph may have any number of pages
+        @scala.annotation.tailrec
+        def scan(
+          after: Option[String],
+          nodes: Vector[String],
+          edges: Vector[Edge]
+        ): Result[(Vector[String], Vector[Edge])] =
+          store.loadPage(RAG.GraphScanPageSize, after) match {
+            case Left(error) => Left(error)
+            case Right(page) =>
+              val tracked = page.graph.nodes.values.filter(n => DocumentProvenance.isTracked(n.properties)).map(_.id)
+              val trackedEdges = page.graph.edges.filter(e => DocumentProvenance.isTracked(e.properties))
+              page.next match {
+                case None         => Right((nodes ++ tracked, edges ++ trackedEdges))
+                case Some(cursor) => scan(Some(cursor), nodes ++ tracked, edges ++ trackedEdges)
+              }
+          }
+        def each[A](items: Seq[A])(f: A => Result[Unit]): Result[Unit] =
+          items.foldLeft[Result[Unit]](Right(()))((acc, a) => acc.flatMap(_ => f(a)))
+        val cleared = for {
+          found <- scan(None, Vector.empty, Vector.empty)
+          (nodeIds, edges) = found
+          _ <- each(edges.distinctBy(_.key))(e => store.deleteEdge(e.source, e.target, e.relationship))
+          _ <- each(nodeIds.distinct)(store.deleteNode)
+        } yield ()
+        invalidateGraph()
+        cleared
+      }
+    }
+
+  /** Replaces the GraphRAG engine with a fresh one, whose first query reads the graph store again. */
+  private def invalidateGraph(): Unit =
+    newGraphRAG.foreach(build => graphEngine.set(Some(build())))
 
   // ========== Query API ==========
 
@@ -1309,6 +1433,23 @@ final class RAG private (
 
   /** Check if GraphRAG is available for this pipeline. */
   def hasGraphRAG: Boolean = graphRAG.isDefined
+
+  /**
+   * Makes GraphRAG read the graph store afresh (#2980). GraphRAG caches the graph and its communities on the first
+   * query; this pipeline's own changes to the graph (graph extraction at ingest, [[deleteDocument]], sync's deletions,
+   * [[clear]]) already drop that cache, so call this after writing to the graph store some other way. The next
+   * GraphRAG query then reloads the graph and detects and summarises its communities again.
+   *
+   * @return a `ConfigurationError` when GraphRAG is not configured
+   */
+  def refreshGraph(): Result[Unit] =
+    if (newGraphRAG.isEmpty)
+      Left(
+        ConfigurationError(
+          "GraphRAG not configured. Use .withGraphStore(graphStore) and .withLLM(client) when building RAG."
+        )
+      )
+    else Right(invalidateGraph())
 
   // ========== Permission-Aware API ==========
 
@@ -1865,6 +2006,9 @@ final class RAG private (
    * would delete every collection's documents, outside the permission API. Clear a collection with
    * `searchIndex.clearCollection(path)`, delete a document everywhere with [[deleteDocument]], or reset the whole
    * index with `searchIndex.dropSchema()` and `initializeSchema()`.
+   *
+   * With a graph store it also deletes every graph element that records document provenance, as ingest's graph
+   * extraction writes them (#2980); elements written without provenance are kept.
    */
   def clear(): Result[Unit] =
     config.searchIndex match {
@@ -1884,6 +2028,7 @@ final class RAG private (
     for {
       _ <- hybridSearcher.vectorStore.clear()
       _ <- hybridSearcher.keywordIndex.clear()
+      _ <- clearGraph()
     } yield ()
 
   /**
@@ -2273,6 +2418,9 @@ object RAG {
 
   private val logger = LoggerFactory.getLogger(classOf[RAG])
 
+  /** The nodes read per page while `RAG.clear` looks for the graph elements that record provenance (#2980). */
+  private val GraphScanPageSize: Int = 1000
+
   /** A sync failure, logged at WARN as it is recorded (#3002). */
   private def syncFailure(operation: String, documentId: Option[String], error: LLMError): SyncFailure = {
     logger.warn(s"$operation: ${documentId.fold("the deletion pass")(id => s"document $id")} failed: ${error.message}")
@@ -2441,9 +2589,9 @@ object RAG {
     backend: Backend
   ): Result[RAG] =
     for {
-      reranker <- createReranker(config, resolveRerankerConfig)
-      registry <- createRegistry(config)
-      graphRAG <- createGraphRAG(config)
+      reranker    <- createReranker(config, resolveRerankerConfig)
+      registry    <- createRegistry(config)
+      newGraphRAG <- createGraphRAG(config)
       rag = new RAG(
         config = config,
         embeddingClient = embeddingClient,
@@ -2454,7 +2602,7 @@ object RAG {
         llmClient = config.llmClient,
         tracer = config.tracer,
         registry = registry,
-        graphRAG = graphRAG,
+        newGraphRAG = newGraphRAG,
         closeOwnedStores = backend.closeOwned
       )
       // Process any pre-configured document loaders
@@ -2485,14 +2633,30 @@ object RAG {
   private def createRegistry(config: RAGConfig): Result[DocumentRegistry] =
     Right(config.documentRegistry.getOrElse(InMemoryDocumentRegistry()))
 
-  private def createGraphRAG(config: RAGConfig): Result[Option[GraphRAG]] =
+  /** How the pipeline builds its GraphRAG engine; it builds a fresh one each time the graph changes (#2980). */
+  private def createGraphRAG(config: RAGConfig): Result[Option[() => GraphRAG]] =
     config.graphStore match {
-      case None => Right(None)
+      case None =>
+        if (config.graphExtraction.isDefined)
+          Left(
+            ConfigurationError(
+              "Graph extraction needs a graph store to write to. Use .withGraphStore(graphStore) with " +
+                ".withGraphExtraction(...)."
+            )
+          )
+        else Right(None)
+      case Some(_) if config.graphExtraction.isDefined && config.searchIndex.isDefined =>
+        Left(
+          ConfigurationError(
+            "Graph extraction is not available on a RAG built with .withSearchIndex: GraphRAG does not yet filter " +
+              "the graph by collection or principal, so it is refused on a permissioned pipeline (#2980)."
+          )
+        )
       case Some(store) =>
         config.llmClient match {
           case Some(client) =>
             // An invalid GraphRAGConfig fails the build, not the first query (#2982)
-            config.graphRAGConfig.validate.map(graphConfig => Some(new GraphRAG(store, client, graphConfig)))
+            config.graphRAGConfig.validate.map(graphConfig => Some(() => new GraphRAG(store, client, graphConfig)))
           case None =>
             Left(
               ConfigurationError(

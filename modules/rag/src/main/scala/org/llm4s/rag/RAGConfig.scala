@@ -1,6 +1,7 @@
 package org.llm4s.rag
 
 import org.llm4s.chunking.{ ChunkerFactory, ChunkingConfig }
+import org.llm4s.knowledgegraph.extraction.ExtractionConfig
 import org.llm4s.knowledgegraph.graphrag.GraphRAGConfig
 import org.llm4s.knowledgegraph.storage.GraphStore
 import org.llm4s.llmconnect.LLMClient
@@ -106,7 +107,9 @@ final case class RAGConfig(
   answerContext: RAGAnswerContext = RAGAnswerContext.default,
   // Stores the caller built and owns: Qdrant, Elasticsearch, OpenSearch, Redis or any other (#3023)
   vectorStore: Option[VectorStore] = None,
-  keywordIndex: Option[KeywordIndex] = None
+  keywordIndex: Option[KeywordIndex] = None,
+  // Extract each ingested document's entities and relations into the graph store; None = off (#2980)
+  graphExtraction: Option[ExtractionConfig] = None
 ) {
 
   /**
@@ -576,9 +579,31 @@ final case class RAGConfig(
    * Enable GraphRAG by attaching a GraphStore.
    *
    * GraphRAG queries require an LLM client for summary generation and synthesis.
+   *
+   * '''This alone does not build the graph''': ingest writes nothing to the store unless [[withGraphExtraction]] is
+   * also set; otherwise populate the store yourself, for example with `MultiDocumentGraphBuilder`, using the RAG
+   * document ids as the `DocumentSource` ids. Either way the document lifecycle keeps the graph in step (#2980):
+   * `deleteDocument` and sync's deletions remove a document's graph elements by the provenance they record, and
+   * `clear` deletes every element that records provenance.
    */
   def withGraphStore(store: GraphStore): RAGConfig =
     copy(graphStore = Some(store))
+
+  /**
+   * Build the graph at ingest (#2980): each document ingested by `ingestText`, `ingestBytes`, `ingest`, `sync` or
+   * `refresh` then has its entities and relations extracted by the LLM client into the graph store, each element
+   * recording the document in its provenance, in place of what an earlier version of the document contributed.
+   * `ingestChunks` extracts nothing, having no whole text. Off by default: it costs model calls for every document,
+   * and with entity linking on (the default) it reads the whole stored graph once per document to link against.
+   *
+   * Needs [[withGraphStore]] and an LLM client; the build fails without a graph store, and on a pipeline with a
+   * search index, because GraphRAG does not filter the graph by collection or principal yet. A failed extraction
+   * fails that document's ingest, so sync retries it. Graph writes are serialised within one `RAG`.
+   *
+   * @param extraction how the documents are extracted: schema, coreference, entity linking and chunk size
+   */
+  def withGraphExtraction(extraction: ExtractionConfig = ExtractionConfig()): RAGConfig =
+    copy(graphExtraction = Some(extraction))
 
   /** Override GraphRAG tuning parameters. */
   def withGraphRAG(config: GraphRAGConfig): RAGConfig =
