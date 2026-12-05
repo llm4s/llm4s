@@ -1,0 +1,466 @@
+package org.llm4s.knowledgegraph.postgres
+
+import com.zaxxer.hikari.{ HikariConfig, HikariDataSource }
+import org.llm4s.annotation.Experimental
+import org.llm4s.error.ProcessingError
+import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
+import org.llm4s.knowledgegraph.storage._
+import org.llm4s.security.Secret
+import org.llm4s.types.Result
+import org.llm4s.util.{ DurationRounding, Redaction }
+
+import java.sql.{ Connection, PreparedStatement, ResultSet, SQLException }
+import javax.sql.DataSource
+import scala.collection.mutable.ArrayBuffer
+import scala.util.{ Failure, Success, Try, Using }
+
+/**
+ * A [[GraphStore]] in plain PostgreSQL (#2985): durable, shared by every instance that opens the same schema, and in
+ * the same database as pgvector RAG (`PgVectorStore`), agent memory and checkpoints, so the graph lives beside the
+ * vectors with no system beyond the database.
+ *
+ * '''Tables.''' `kg_nodes` (id, label, properties) and `kg_edges` (source, target, relationship, properties), the
+ * properties as JSONB so every `ujson` value round-trips, with a GIN index for property filters. An edge is unique on
+ * its `Edge.key`, `(source, target, relationship)`, and goes with either end node. `kg_node_sources` and
+ * `kg_edge_sources` hold provenance (element to document source id, many to many); this version creates them but
+ * does not write them. Ids, labels, relationship types and property keys are data, bound as parameters, never written
+ * into SQL. The schema is versioned in `kg_schema_version` and created on first use, under an advisory lock, so any
+ * number of instances may open it at once; it needs no extension, so it runs on any managed PostgreSQL.
+ *
+ * '''Reads.''' [[getNeighbors]] is one query and [[traverse]] one recursive query with the depth cap, the direction
+ * and the cycle guard in the database. [[query]], [[queryPage]], [[loadAll]], [[stats]] and [[schema]] read in one
+ * repeatable-read snapshot. Every call runs in one transaction bounded on the server by `callTimeout`
+ * ([[PostgresGraphStoreConfig]]); a call that passes it fails, changing nothing.
+ *
+ * '''Writes.''' [[upsertAll]] writes a whole graph in one transaction: an extraction lands whole or not at all.
+ *
+ * Text containing the NUL character (`\u0000`) cannot be stored in PostgreSQL; a node, edge or property holding one
+ * is a `Left`. Thread-safe: every call takes its own connection from the pool.
+ */
+@Experimental
+final class PostgresGraphStore private (
+  dataSource: DataSource,
+  ownsDataSource: Boolean,
+  val config: PostgresGraphStoreConfig
+) extends GraphStore
+    with AutoCloseable {
+
+  import PostgresGraphStore._
+
+  private val sql = new PostgresGraphSql(config.schema)
+
+  override def upsertNode(node: Node): Result[Unit] =
+    write("upsert node") { c =>
+      Using.resource(c.prepareStatement(sql.upsertNode)) { st =>
+        bindNode(st, node)
+        st.executeUpdate()
+      }
+      Right(())
+    }
+
+  override def upsertEdge(edge: Edge): Result[Unit] =
+    GraphTraversal.checkRelationshipType(edge.relationship).flatMap { _ =>
+      write("upsert edge") { c =>
+        Using.resource(c.prepareStatement(sql.upsertEdge)) { st =>
+          bindEdge(st, edge)
+          st.executeUpdate()
+        }
+        Right(())
+      }.left.map {
+        case e: ProcessingError if e.cause.exists(t => sqlState(t).contains(ForeignKeyViolation)) =>
+          ProcessingError(
+            "postgres-graph-store",
+            s"Source or target node does not exist: '${edge.source}' -[${edge.relationship}]-> '${edge.target}'"
+          )
+        case other => other
+      }
+    }
+
+  /**
+   * Writes `graph` in one transaction (#2976): every relationship type and every edge end outside the graph is
+   * checked first, then the nodes and the combined edges are written in batches. A failure anywhere writes nothing.
+   */
+  override def upsertAll(graph: Graph): Result[Unit] = {
+    val edges = Graph.distinctEdges(graph.edges)
+    val outside =
+      edges.iterator.flatMap(e => Iterator(e.source, e.target)).filterNot(graph.nodes.contains).toVector.distinct.sorted
+    val checked = edges.foldLeft[Result[Unit]](Right(())) { (acc, e) =>
+      acc.flatMap(_ => GraphTraversal.checkRelationshipType(e.relationship))
+    }
+    checked.flatMap { _ =>
+      if (graph.nodes.isEmpty && edges.isEmpty) Right(())
+      else
+        write("upsert graph") { c =>
+          val found   = if (outside.isEmpty) Set.empty[String] else existing(c, outside)
+          val missing = outside.filterNot(found.contains)
+          GraphTraversal.checkEndpoints(missing).map { _ =>
+            batch(c, sql.upsertNode, graph.nodes.values.toVector.sortBy(_.id))(bindNode)
+            batch(c, sql.upsertEdge, edges)(bindEdge)
+          }
+        }
+    }
+  }
+
+  override def getNode(id: String): Result[Option[Node]] =
+    read("get node", snapshot = false)(c => Right(select(c, sql.getNode, Seq(id))(readNode(_, 1)).headOption))
+
+  override def getNeighbors(nodeId: String, direction: Direction = Direction.Both): Result[Seq[EdgeNodePair]] =
+    read("get neighbors", snapshot = false) { c =>
+      val params = Seq.fill(sql.neighborsParameters(direction))(nodeId)
+      Right(select(c, sql.neighbors(direction), params)(rs => EdgeNodePair(readEdge(rs, 1), readNode(rs, 5))))
+    }
+
+  override def query(filter: GraphFilter): Result[Graph] =
+    GraphTraversal.checkFilter(filter).flatMap { _ =>
+      read("query", snapshot = true) { c =>
+        val (nodeSql, nodeParams) = sql.queryNodes(filter)
+        val (edgeSql, edgeParams) = sql.queryEdges(filter)
+        val nodes                 = select(c, nodeSql, nodeParams)(readNode(_, 1))
+        val edges                 = select(c, edgeSql, edgeParams)(readEdge(_, 1))
+        Right(Graph(nodes.map(n => n.id -> n).toMap, edges.toList))
+      }
+    }
+
+  /** One page by node id, read with a bounded query rather than cut from the whole result (#2976). */
+  override def queryPage(filter: GraphFilter, limit: Int, after: Option[String] = None): Result[GraphPage] =
+    for {
+      _ <- GraphTraversal.checkPageLimit(limit)
+      _ <- GraphTraversal.checkFilter(filter)
+      page <- read("query page", snapshot = true) { c =>
+        val (nodeSql, nodeParams) = sql.pageNodes(filter, after.isDefined)
+        val rows = Using.resource(c.prepareStatement(nodeSql)) { st =>
+          val next = bindStrings(st, 1, nodeParams ++ after.toSeq)
+          st.setLong(next, limit.toLong + 1)
+          Using.resource(st.executeQuery())(rs => collect(rs)(readNode(_, 1)))
+        }
+        val kept = rows.take(limit)
+        val edges =
+          if (kept.isEmpty) Vector.empty
+          else {
+            val (edgeSql, edgeParams) = sql.pageEdges(filter)
+            Using.resource(c.prepareStatement(edgeSql)) { st =>
+              st.setArray(1, c.createArrayOf("text", kept.map(_.id).toArray[AnyRef]))
+              bindStrings(st, 2, edgeParams)
+              Using.resource(st.executeQuery())(rs => collect(rs)(readEdge(_, 1)))
+            }
+          }
+        Right(
+          GraphPage(
+            Graph(kept.map(n => n.id -> n).toMap, edges.toList),
+            if (rows.size > limit) kept.lastOption.map(_.id) else None
+          )
+        )
+      }
+    } yield page
+
+  /** Breadth-first in one recursive query: by depth, and by id within a depth, as the contract orders it. */
+  override def traverse(startId: String, config: TraversalConfig = TraversalConfig()): Result[Seq[Node]] =
+    read("traverse", snapshot = true) { c =>
+      val visited = config.visitedNodeIds.toArray[AnyRef]
+      val nodes = Using.resource(c.prepareStatement(sql.traverse(config.direction))) { st =>
+        st.setArray(1, c.createArrayOf("text", visited))
+        st.setString(2, startId)
+        st.setArray(3, c.createArrayOf("text", visited))
+        st.setInt(4, config.maxDepth)
+        Using.resource(st.executeQuery())(rs => collect(rs)(readNode(_, 2)))
+      }
+      Right(nodes)
+    }
+
+  override def deleteNode(id: String): Result[Unit] =
+    write("delete node") { c =>
+      Using.resource(c.prepareStatement(sql.deleteNode)) { st =>
+        st.setString(1, id)
+        st.executeUpdate()
+      }
+      Right(())
+    }
+
+  override def deleteEdge(source: String, target: String, relationship: String): Result[Unit] =
+    write("delete edge") { c =>
+      Using.resource(c.prepareStatement(sql.deleteEdge)) { st =>
+        bindStrings(st, 1, Seq(source, target, relationship))
+        st.executeUpdate()
+      }
+      Right(())
+    }
+
+  override def loadAll(): Result[Graph] =
+    read("load graph", snapshot = true) { c =>
+      val nodes = select(c, sql.allNodes, Nil)(readNode(_, 1))
+      val edges = select(c, sql.allEdges, Nil)(readEdge(_, 1))
+      Right(Graph(nodes.map(n => n.id -> n).toMap, edges.toList))
+    }
+
+  override def stats(): Result[GraphStats] =
+    read("stats", snapshot = true) { c =>
+      val (nodeCount, edgeCount, densest) =
+        select(c, sql.stats, Nil)(rs => (rs.getLong(1), rs.getLong(2), Option(rs.getString(3)))).head
+      val average = if (nodeCount > 0) edgeCount * 2.0 / nodeCount else 0.0
+      Right(GraphStats(nodeCount, edgeCount, average, densest))
+    }
+
+  /** Answered by bounded queries rather than by loading the graph (#3336). */
+  override def schema(maxEntries: Int): Result[GraphSchema] =
+    GraphTraversal.checkSchemaLimit(maxEntries).flatMap { _ =>
+      read("schema", snapshot = true) { c =>
+        val bound     = maxEntries.toLong + 1
+        val allLabels = selectLimited(c, sql.schemaLabels, bound)
+        val labels    = allLabels.take(maxEntries)
+        val samples =
+          selectWithArray(c, sql.schemaSampleNodes, labels)(rs => rs.getString(1) -> readProperties(rs.getString(2)))
+        val propertyKeys = samples.map { case (label, props) => label -> props.keys.toVector.sorted.take(maxEntries) }
+        val allTypes     = selectLimited(c, sql.schemaRelationships, bound)
+        val types        = allTypes.take(maxEntries)
+        val patterns = selectWithArray(c, sql.schemaPatterns, types) { rs =>
+          rs.getString(1) -> EdgePattern(rs.getString(2), rs.getString(1), rs.getString(3))
+        }.toMap
+        Right(
+          GraphSchema(
+            labels,
+            types,
+            propertyKeys.toMap,
+            types.flatMap(patterns.get),
+            labelsTruncated = allLabels.size > maxEntries,
+            relationshipTypesTruncated = allTypes.size > maxEntries
+          )
+        )
+      }
+    }
+
+  /** Closes the store's own pool ([[PostgresGraphStore.open]]); a caller-supplied one is left open. */
+  override def close(): Unit = if (ownsDataSource) closeDataSource(dataSource)
+
+  // ---- calls ----
+
+  private def write[A](operation: String)(body: Connection => Result[A]): Result[A] =
+    transaction(dataSource, operation, begin(readOnly = false, config))(body)
+
+  private def read[A](operation: String, snapshot: Boolean)(body: Connection => Result[A]): Result[A] =
+    transaction(dataSource, operation, begin(readOnly = snapshot, config))(body)
+
+  private def existing(c: Connection, ids: Seq[String]): Set[String] =
+    selectWithArray(c, sql.existingIds, ids)(_.getString(1)).toSet
+
+  private def selectLimited(c: Connection, query: String, limit: Long): Vector[String] =
+    Using.resource(c.prepareStatement(query)) { st =>
+      st.setLong(1, limit)
+      Using.resource(st.executeQuery())(rs => collect(rs)(_.getString(1)))
+    }
+
+  private def selectWithArray[A](c: Connection, query: String, values: Seq[String])(row: ResultSet => A): Vector[A] =
+    if (values.isEmpty) Vector.empty
+    else
+      Using.resource(c.prepareStatement(query)) { st =>
+        st.setArray(1, c.createArrayOf("text", values.toArray[AnyRef]))
+        Using.resource(st.executeQuery())(rs => collect(rs)(row))
+      }
+}
+
+object PostgresGraphStore {
+
+  /** The schema version this build writes; a newer one is refused, changing nothing. */
+  val SchemaVersion: Int = 1
+
+  /** The SQLSTATE of a foreign-key violation: an edge whose end is not a stored node. */
+  private[postgres] val ForeignKeyViolation = "23503"
+
+  /**
+   * Opens the store over a HikariCP pool of its own to `jdbcUrl` (`jdbc:postgresql://host:port/database`), sized and
+   * timed out by `config`, and creates or checks its schema (see [[create]]). The pool is closed with the store.
+   */
+  def open(
+    jdbcUrl: String,
+    user: String,
+    password: Secret,
+    config: PostgresGraphStoreConfig = PostgresGraphStoreConfig.default
+  ): Result[PostgresGraphStore] =
+    Try {
+      val hikari = new HikariConfig()
+      hikari.setJdbcUrl(jdbcUrl)
+      hikari.setUsername(user)
+      hikari.setPassword(password.reveal)
+      hikari.setMaximumPoolSize(config.maxPoolSize)
+      hikari.setMinimumIdle(0)
+      hikari.setConnectionTimeout(DurationRounding.ceilMillis(config.connectionTimeout))
+      hikari.setPoolName(s"llm4s-knowledgegraph-${config.schema}")
+      // the driver's socket timeout, a last resort behind the server-side statement timeout
+      hikari.addDataSourceProperty("socketTimeout", (DurationRounding.ceilSeconds(config.callTimeout) + 30).toString)
+      hikari.addDataSourceProperty("tcpKeepAlive", "true")
+      hikari.addDataSourceProperty("ApplicationName", "llm4s-knowledgegraph-postgres")
+      new HikariDataSource(hikari)
+    }.toEither.left
+      .map(e => failure("open", e))
+      .flatMap(pool => create(pool, ownsDataSource = true, config))
+
+  /**
+   * The store over `dataSource`, a pool the caller already has (the one a `PgVectorStore` or `PostgresMemoryStore`
+   * uses, say), closed with the store only if `ownsDataSource`. The schema `config` names is created if it is missing,
+   * in one transaction under a transaction-scoped advisory lock. A database that cannot be reached, a user that may
+   * not create the schema, or a schema a newer build wrote is a `Left`, and an owned `dataSource` is then closed.
+   */
+  def create(
+    dataSource: DataSource,
+    ownsDataSource: Boolean,
+    config: PostgresGraphStoreConfig = PostgresGraphStoreConfig.default
+  ): Result[PostgresGraphStore] = {
+    val created = migrate(dataSource, config).map(_ => new PostgresGraphStore(dataSource, ownsDataSource, config))
+    if (created.isLeft && ownsDataSource) closeDataSource(dataSource)
+    created
+  }
+
+  /** Creates the schema at [[SchemaVersion]] when it has no version yet; refuses a newer one. */
+  private def migrate(dataSource: DataSource, config: PostgresGraphStoreConfig): Result[Unit] = {
+    val sql = new PostgresGraphSql(config.schema)
+    transaction(dataSource, "create schema", begin(readOnly = false, config)) { c =>
+      Using.resource(c.prepareStatement("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))")) { st =>
+        st.setString(1, sql.lockKey)
+        Using.resource(st.executeQuery())(_.next())
+      }
+      execute(c, sql.createSchema)
+      execute(c, sql.createVersionTable)
+      select(c, sql.readVersion, Nil)(_.getInt(1)).headOption match {
+        case Some(v) if v > SchemaVersion =>
+          Left(
+            ProcessingError(
+              "postgres-graph-store",
+              s"Schema '${config.schema}' holds graph tables at version $v, newer than this build's $SchemaVersion: " +
+                "upgrade llm4s-knowledgegraph-postgres"
+            )
+          )
+        case Some(_) => Right(())
+        case None =>
+          sql.createV1.foreach(execute(c, _))
+          Using.resource(c.prepareStatement(sql.writeVersion)) { st =>
+            st.setInt(1, SchemaVersion)
+            st.executeUpdate()
+          }
+          Right(())
+      }
+    }
+  }
+
+  // ---- transactions ----
+
+  /**
+   * The statement that opens a call's transaction: the call timeout as `statement_timeout`, `lock_timeout` and
+   * `idle_in_transaction_session_timeout`, all `SET LOCAL` so they end with the transaction, and for a read a
+   * repeatable-read, read-only snapshot.
+   */
+  private[postgres] def begin(readOnly: Boolean, config: PostgresGraphStoreConfig): String = {
+    val millis = DurationRounding.ceilMillis(config.callTimeout)
+    val bounds = Vector("statement_timeout", "lock_timeout", "idle_in_transaction_session_timeout")
+      .map(name => s"SET LOCAL $name = $millis")
+    val mode = if (readOnly) Vector("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY") else Vector.empty
+    (mode ++ bounds).mkString("; ")
+  }
+
+  /**
+   * Runs `body` in one transaction on a connection of `dataSource`: committed when it returns a `Right`, rolled back
+   * when it returns a `Left` or throws, and the connection given back with auto-commit restored either way.
+   */
+  private[postgres] def transaction[A](dataSource: DataSource, operation: String, opening: String)(
+    body: Connection => Result[A]
+  ): Result[A] =
+    Try {
+      Using.resource(dataSource.getConnection()) { c =>
+        c.setAutoCommit(false)
+        val outcome = Try {
+          execute(c, opening)
+          body(c)
+        }.flatMap {
+          case right @ Right(_) => Try(c.commit()).map(_ => right)
+          case left             => Success(left)
+        }
+        if (!outcome.toOption.exists(_.isRight)) Try(c.rollback()): Unit
+        Try(c.setAutoCommit(true)): Unit
+        outcome
+      }
+    }.flatten match {
+      case Success(result) => result
+      case Failure(e)      => Left(failure(operation, e))
+    }
+
+  private[postgres] def failure(operation: String, e: Throwable): ProcessingError = {
+    val detail = sqlState(e) match {
+      case Some("57014") => "the call timed out (callTimeout) and was cancelled"
+      case _             => Option(e.getMessage).map(Redaction.scrubKnown).getOrElse(e.getClass.getSimpleName)
+    }
+    ProcessingError("postgres-graph-store", s"Failed to $operation: $detail", Some(e))
+  }
+
+  private[postgres] def sqlState(e: Throwable): Option[String] =
+    Iterator.iterate(e)(_.getCause).takeWhile(_ != null).take(8).collectFirst {
+      case s: SQLException if s.getSQLState != null => s.getSQLState
+    }
+
+  private def closeDataSource(dataSource: DataSource): Unit = dataSource match {
+    case closeable: AutoCloseable => Try(closeable.close()): Unit
+    case _                        => ()
+  }
+
+  // ---- rows ----
+
+  private def execute(c: Connection, statement: String): Unit =
+    Using.resource(c.createStatement())(_.execute(statement)): Unit
+
+  private def bindStrings(st: PreparedStatement, from: Int, values: Seq[String]): Int = {
+    values.zipWithIndex.foreach { case (v, i) => st.setString(from + i, v) }
+    from + values.size
+  }
+
+  private def select[A](c: Connection, query: String, params: Seq[String])(row: ResultSet => A): Vector[A] =
+    Using.resource(c.prepareStatement(query)) { st =>
+      bindStrings(st, 1, params)
+      Using.resource(st.executeQuery())(rs => collect(rs)(row))
+    }
+
+  private def collect[A](rs: ResultSet)(row: ResultSet => A): Vector[A] = {
+    val out = ArrayBuffer.empty[A]
+    while (rs.next()) out += row(rs)
+    out.toVector
+  }
+
+  private def batch[A](c: Connection, statement: String, items: Seq[A])(bind: (PreparedStatement, A) => Unit): Unit =
+    if (items.nonEmpty)
+      Using.resource(c.prepareStatement(statement)) { st =>
+        items.grouped(BatchSize).foreach { group =>
+          group.foreach { item =>
+            bind(st, item)
+            st.addBatch()
+          }
+          st.executeBatch()
+        }
+      }
+
+  /** Rows sent to the server per JDBC batch in [[PostgresGraphStore.upsertAll]]. */
+  private val BatchSize = 1000
+
+  private[postgres] def renderProperties(properties: Map[String, ujson.Value]): String =
+    ujson.Obj.from(properties).render()
+
+  private[postgres] def readProperties(json: String): Map[String, ujson.Value] =
+    ujson.read(json) match {
+      case obj: ujson.Obj => obj.value.toMap
+      case _              => Map.empty
+    }
+
+  private def bindNode(st: PreparedStatement, node: Node): Unit = {
+    st.setString(1, node.id)
+    st.setString(2, node.label)
+    st.setString(3, renderProperties(node.properties))
+  }
+
+  private def bindEdge(st: PreparedStatement, edge: Edge): Unit = {
+    st.setString(1, edge.source)
+    st.setString(2, edge.target)
+    st.setString(3, edge.relationship)
+    st.setString(4, renderProperties(edge.properties))
+  }
+
+  private def readNode(rs: ResultSet, from: Int): Node =
+    Node(rs.getString(from), rs.getString(from + 1), readProperties(rs.getString(from + 2)))
+
+  private def readEdge(rs: ResultSet, from: Int): Edge =
+    Edge(rs.getString(from), rs.getString(from + 1), rs.getString(from + 2), readProperties(rs.getString(from + 3)))
+}
