@@ -26,6 +26,7 @@ import com.openai.models.chat.completions.{
   ChatCompletionChunk,
   ChatCompletionContentPart,
   ChatCompletionContentPartImage,
+  ChatCompletionContentPartInputAudio,
   ChatCompletionContentPartText,
   ChatCompletionCreateParams,
   ChatCompletionMessage,
@@ -929,7 +930,8 @@ final class OpenAIClient private[provider] (
   /**
    * The user parts Chat Completions takes: text, an image by URL or inline (`image_url`, inline as a
    * `data:` URL), and a PDF inline (`file`, `file_data`) or uploaded to this client's own provider
-   * (`file_id`). Anything else fails the request with an `UnsupportedContentPartError`.
+   * (`file_id`), and WAV or MP3 audio inline (`input_audio`, which the audio models take). Anything else fails the
+   * request with an `UnsupportedContentPartError`, as audio does on the Responses API, which takes none.
    */
   private val userPart: PartialFunction[ContentPart, ChatCompletionContentPart] = {
     case ContentPart.Text(text) =>
@@ -942,7 +944,28 @@ final class OpenAIClient private[provider] (
       pdfFile(_.filename("document.pdf").fileData(PartEncoding.dataUrl(inline, MediaType.Pdf)))
     case ContentPart.Document(MediaSource.ProviderFile(owner, id), MediaType.Pdf) if owner == providerName =>
       pdfFile(_.fileId(id))
+    case ContentPart.Audio(inline: MediaSource.Inline, MediaType.Wav) =>
+      inputAudio(inline, ChatCompletionContentPartInputAudio.InputAudio.Format.WAV)
+    case ContentPart.Audio(inline: MediaSource.Inline, MediaType.Mp3) =>
+      inputAudio(inline, ChatCompletionContentPartInputAudio.InputAudio.Format.MP3)
   }
+
+  private def inputAudio(
+    inline: MediaSource.Inline,
+    format: ChatCompletionContentPartInputAudio.InputAudio.Format
+  ): ChatCompletionContentPart =
+    ChatCompletionContentPart.ofInputAudio(
+      ChatCompletionContentPartInputAudio
+        .builder()
+        .inputAudio(
+          ChatCompletionContentPartInputAudio.InputAudio
+            .builder()
+            .data(PartEncoding.base64(inline))
+            .format(format)
+            .build()
+        )
+        .build()
+    )
 
   private def imageUrl(url: String): ChatCompletionContentPart =
     ChatCompletionContentPart.ofImageUrl(

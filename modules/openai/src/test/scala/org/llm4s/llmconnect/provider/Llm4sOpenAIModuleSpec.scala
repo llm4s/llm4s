@@ -227,7 +227,8 @@ class Llm4sOpenAIModuleSpec extends AnyWordSpec with Matchers with LLMClientCont
         ContentPartCase.UserImageUrl,
         ContentPartCase.UserImageInline,
         ContentPartCase.UserPdfInline,
-        ContentPartCase.UserPdfFile
+        ContentPartCase.UserPdfFile,
+        ContentPartCase.UserAudioInline
       )
       val respond = LocalProviderTestServer.sendJsonResponse(_, 200, LocalProviderTestServer.openAICompletion("done"))
       // a provider's 400 or 413 - a vendor limit llm4s leaves to it - is a typed error with its message

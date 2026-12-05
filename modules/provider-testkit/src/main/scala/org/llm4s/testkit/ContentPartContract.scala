@@ -46,6 +46,12 @@ enum ContentPartCase(val role: MessageRole):
   /** A plain-text document, inline, in a user message. */
   case UserTextDocumentInline extends ContentPartCase(MessageRole.User)
 
+  /** WAV audio, inline, in a user message. */
+  case UserAudioInline extends ContentPartCase(MessageRole.User)
+
+  /** WAV audio uploaded to the client's own provider, in a user message. */
+  case UserAudioFile extends ContentPartCase(MessageRole.User)
+
   /** An image, inline, in a tool result. */
   case ToolImageInline extends ContentPartCase(MessageRole.Tool)
 
@@ -63,8 +69,10 @@ enum ContentPartCase(val role: MessageRole):
       case UserPdfInline   => built(ContentPart.document(MediaSource.Inline(PdfBytes), MediaType.Pdf))
       case UserPdfFile => built(ContentPart.document(MediaSource.ProviderFile(providerId, PdfFileId), MediaType.Pdf))
       case UserTextDocumentInline => built(ContentPart.document(MediaSource.Inline(TextBytes), MediaType.PlainText))
-      case ToolImageInline        => built(ContentPart.image(MediaSource.Inline(ImageBytes), MediaType.Png))
-      case ToolPdfInline          => built(ContentPart.document(MediaSource.Inline(PdfBytes), MediaType.Pdf))
+      case UserAudioInline        => built(ContentPart.audio(MediaSource.Inline(AudioBytes), MediaType.Wav))
+      case UserAudioFile   => built(ContentPart.audio(MediaSource.ProviderFile(providerId, AudioFileId), MediaType.Wav))
+      case ToolImageInline => built(ContentPart.image(MediaSource.Inline(ImageBytes), MediaType.Png))
+      case ToolPdfInline   => built(ContentPart.document(MediaSource.Inline(PdfBytes), MediaType.Pdf))
 
   /**
    * What a request that carries the part contains, any one of: the URL, the file id, the bytes
@@ -80,6 +88,8 @@ enum ContentPartCase(val role: MessageRole):
       case UserPdfInline | ToolPdfInline     => Seq(base64(PdfBytes))
       case UserPdfFile                       => Seq(PdfFileId)
       case UserTextDocumentInline            => Seq(base64(TextBytes), TextDocument)
+      case UserAudioInline                   => Seq(base64(AudioBytes))
+      case UserAudioFile                     => Seq(AudioFileId)
 
   /** A conversation that carries the part, with `providerId` as the owner of a provider file. */
   def conversation(providerId: String): Conversation =
@@ -100,9 +110,11 @@ object ContentPartContract:
   private[testkit] val PdfUrl: URI   = URI.create("https://llm4s.example/contract/report.pdf")
   private[testkit] val ImageFileId   = "file-contract-image"
   private[testkit] val PdfFileId     = "file-contract-pdf"
+  private[testkit] val AudioFileId   = "file-contract-audio"
   private[testkit] val ImageBytes    = IArray[Byte](-119, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3)
   private[testkit] val PdfBytes      = IArray.from("%PDF-1.4 llm4s contract".getBytes(StandardCharsets.US_ASCII))
   private[testkit] val TextBytes     = IArray.from(TextDocument.getBytes(StandardCharsets.UTF_8))
+  private[testkit] val AudioBytes    = IArray.from("RIFF llm4s contract WAVE".getBytes(StandardCharsets.US_ASCII))
   private[testkit] def base64(bytes: IArray[Byte]): String =
     Base64.getEncoder.encodeToString(bytes.asInstanceOf[Array[Byte]])
 
