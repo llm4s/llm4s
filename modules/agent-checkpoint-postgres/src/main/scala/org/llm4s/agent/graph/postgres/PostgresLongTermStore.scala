@@ -29,7 +29,13 @@ import scala.util.Using
  *  - '''`search`''' matches as the in-memory store does - the query, case-insensitively, as a substring of the key or
  *    of any string in the value - by reading the namespace in key order, a page at a time, and matching in this JVM,
  *    so the match does not depend on the database's collation. A namespace is bounded by [[limits]], and so is the
- *    read. It is a keyword match, not a semantic one: the SPI's `search` takes text, and no embedding.
+ *    read. It is a keyword match, not a semantic one.
+ *  - '''`semanticSearch`''' (#2771), with a [[org.llm4s.agent.harness.StoreIndex StoreIndex]]: the namespace and its
+ *    kept vectors (`checkpoint_store_vectors`) read in one snapshot; the query, and every item whose kept vector does
+ *    not embed its current text with this index's model, embedded outside any transaction; the new vectors written in
+ *    a transaction of their own, each only if its item is still there; the namespace ranked in this JVM, as the
+ *    in-memory store ranks it. Writing the vectors is a cache's write: if it fails, the search still answers, and the
+ *    next one embeds those items again. A vector goes with its item (a cascading foreign key).
  *  - '''Time''' is the database's: `StoreItem.updated` is its clock at the write, to the microsecond.
  *  - '''Keys''' are compared and ordered byte by byte, in UTF-8. Text in PostgreSQL holds neither NUL nor an
  *    unpaired surrogate, so a key, or a namespace's tenant, with either is refused by `modify` with a
@@ -41,8 +47,11 @@ import scala.util.Using
  * block, and it must return within the store's call timeout. A `modify` or `forget` it makes on this store is
  * refused, as the in-memory store refuses it.
  */
-final private[postgres] class PostgresLongTermStore(store: PostgresCheckpointer, val limits: StoreLimits)
-    extends LongTermStore:
+final private[postgres] class PostgresLongTermStore(
+  store: PostgresCheckpointer,
+  val limits: StoreLimits,
+  index: Option[StoreIndex] = None
+) extends LongTermStore:
 
   import PostgresCheckpointer.*
   import PostgresLongTermStore.*
@@ -104,6 +113,54 @@ final private[postgres] class PostgresLongTermStore(store: PostgresCheckpointer,
           scan(None, Vector.empty).map(found => Listing.of(found.iterator, limit))
         }
     }
+
+  override def semanticSearch(ns: Namespace, query: String, limit: Int): Result[Listing[ScoredEntry]] =
+    index.fold(super.semanticSearch(ns, query, limit)) { idx =>
+      LongTermStore.checked("search", ns, query).flatMap(_ => Text.checkLimit("search", query, limit)).flatMap { _ =>
+        if unstorable(ns) then Right(Listing(Vector.empty, truncated = false))
+        else
+          val nsId = id(ns)
+          for
+            read <- store.reading("store.semanticSearch") { c =>
+              namespace(c, "store.semanticSearch", nsId).map(all => (all, vectors(c, nsId)))
+            }
+            (all, kept) = read
+            found <- StoreIndex.search(idx, query, all, kept.get, limit)
+          yield
+            if found.fresh.nonEmpty then keep(nsId, found.fresh)
+            found.listing
+      }
+    }
+
+  /** Every item of a namespace, in key order, read a page at a time. */
+  private def namespace(c: Connection, operation: String, nsId: String): Result[Vector[StoreEntry]] =
+    @tailrec def scan(after: Option[String], read: Vector[StoreEntry]): Result[Vector[StoreEntry]] =
+      val page = after match
+        case None      => entries(c, operation, Sql.storeItemsFirst(t), nsId, SearchPage)
+        case Some(key) => entries(c, operation, Sql.storeItemsAfter(t), nsId, key, SearchPage)
+      page match
+        case Left(error) => Left(error)
+        case Right(rows) =>
+          if rows.size < SearchPage then Right(read ++ rows) else scan(Some(rows.last.key), read ++ rows)
+    scan(None, Vector.empty)
+
+  /** The vectors kept for a namespace's items, by key. */
+  private def vectors(c: Connection, nsId: String): Map[String, StoreIndex.Indexed] =
+    query(c, Sql.storeVectors(t), nsId)(r =>
+      r.getString(1) -> StoreIndex.Indexed(r.getString(2), r.getString(3), floats(r.getBytes(4)))
+    ).toMap
+
+  /** Keeps `fresh` vectors, each only if its item is still there; a failure is logged, as the next search mends it. */
+  private def keep(nsId: String, fresh: Vector[(String, StoreIndex.Indexed)]): Unit =
+    store
+      .writing("store.semanticSearch") { c =>
+        fresh.foreach { (key, indexed) =>
+          update(c, Sql.putStoreVector(t), nsId, key, indexed.digest, indexed.model, bytes(indexed.vector), nsId, key)
+        }
+        Right(())
+      }
+      .left
+      .foreach(error => logger.warn(s"the long-term store kept no vectors of this search: ${error.message}"))
 
   // ---- writes ----
 
@@ -229,6 +286,19 @@ final private[postgres] class PostgresLongTermStore(store: PostgresCheckpointer,
       }
 
 private[postgres] object PostgresLongTermStore:
+
+  private val logger = org.slf4j.LoggerFactory.getLogger(classOf[PostgresLongTermStore])
+
+  /** A vector as its column holds it: big-endian 4-byte floats. */
+  def bytes(vector: Array[Float]): Array[Byte] =
+    val buffer = java.nio.ByteBuffer.allocate(vector.length * 4)
+    vector.foreach(buffer.putFloat)
+    buffer.array()
+
+  /** A vector read back from its column; trailing bytes short of a float are dropped. */
+  def floats(bytes: Array[Byte]): Array[Float] =
+    val buffer = java.nio.ByteBuffer.wrap(bytes)
+    Array.fill(bytes.length / 4)(buffer.getFloat)
 
   /** How many items `search` reads at a time. */
   val SearchPage: Int = 256
