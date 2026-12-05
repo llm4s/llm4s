@@ -121,13 +121,23 @@ class ContextContentLossSpec extends AnyFlatSpec with Matchers with EitherValues
   it should "fail when nothing but the pinned messages fits, instead of returning them alone" in {
     val conv = Conversation(Seq(SystemMessage("sys"), UserMessage("u" * 400)))
 
-    TokenWindow.trimToBudget(conv, counter, 20, headroom = HeadroomPercent.Zero).left.value shouldBe a[ContextError]
+    val error = TokenWindow.trimToBudget(conv, counter, 20, headroom = HeadroomPercent.Zero).left.value
+    error shouldBe a[ContextError]
+    error.context shouldBe Map("contextType" -> "trimming")
   }
 
   it should "fail when the pinned messages alone exceed the budget" in {
-    val conv = Conversation(Seq(SystemMessage("s" * 400), UserMessage("hi")))
+    val system = SystemMessage("s" * 400)
+    val conv   = Conversation(Seq(system, UserMessage("hi")))
 
-    TokenWindow.trimToBudget(conv, counter, 20, headroom = HeadroomPercent.Zero).left.value shouldBe a[ContextError]
+    // 15% headroom on 100 leaves 85: the error names the budget it trimmed to, not the one asked for.
+    val error = TokenWindow.trimToBudget(conv, counter, 100, headroom = HeadroomPercent.Conservative).left.value
+    error shouldBe a[ContextError]
+    error.context shouldBe Map(
+      "contextType"   -> "tokenBudget",
+      "currentTokens" -> counter.countMessage(system).toString,
+      "budget"        -> "85"
+    )
   }
 
   // ============ User messages are never modified ============
