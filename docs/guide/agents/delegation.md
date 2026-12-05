@@ -6,6 +6,7 @@ search_title: "Subagent delegation in Scala with typed reports"
 nav_order: 8
 parent: Agents
 grand_parent: User Guide
+cites_open_issues: [2452]
 ---
 
 # Delegation to subagents
