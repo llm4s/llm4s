@@ -5,7 +5,8 @@ description: "How the LLM4S agent runtime compares with LangGraph Platform and D
 search_title: "LLM4S vs LangGraph Platform and Deep Agents"
 parent: Reference
 nav_order: 23
-cites_open_issues: [2446, 2447, 2448, 2450, 2451, 2452, 2454, 3431]
+cites_open_issues: [2446, 2447, 2448, 2450, 2451, 2452, 3431]
+cites_issues: [2454]
 cites_closed_issues: [876, 2129, 2449, 2453]
 ---
 
@@ -92,12 +93,12 @@ marked *deferred* are the Stage 5 spec's Decision 11 ("deferred, as later issues
 | Background (async) subagents | - | Async subagents (beta) over Agent Protocol ([async subagents](https://docs.langchain.com/oss/python/deepagents/async-subagents)) | None: a `task` call waits for its child | *Deferred*: async subagents ([#2452](https://github.com/llm4s/llm4s/issues/2452)); design: [background subagents spec](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-11-22-background-subagents-design.md) |
 | Planning, files, context, skills, memory, sandbox | - | Todos, virtual filesystem backends, summarisation and offload, skills, `AGENTS.md`, sandboxed `execute` ([backends](https://docs.langchain.com/oss/python/deepagents/backends.md), [context](https://docs.langchain.com/oss/python/deepagents/context-engineering.md), [skills](https://docs.langchain.com/oss/python/deepagents/skills.md), [sandboxes](https://docs.langchain.com/oss/python/deepagents/sandboxes.md)) | The Deep Agents harness profile (Stage 3): todos, virtual files and composite backends, summarisation and offload, Agent Skills, instruction memory, workspace sandbox `execute` | Parity |
 | Long-term memory store | Postgres-backed `Store` with semantic search ([semantic search](https://docs.langchain.com/langsmith/semantic-search)) | `StoreBackend` for files across threads | A shared Postgres `LongTermStore` in the checkpoint database (`PostgresCheckpointer.longTermStore`, [#2453](https://github.com/llm4s/llm4s/issues/2453)): namespaced, tenant-scoped JSON items and `/memories/` files across threads and machines, keyword `search`; semantic memory is separate, `SemanticMemoryMiddleware` over `llm4s-memory-postgres` (pgvector) | Parity for the store and files; semantic search is over agent memory, not over store items |
-| Compensating tool actions | No | No | No (idempotency keys guard re-execution) | *Deferred*: compensating tool actions ([#2454](https://github.com/llm4s/llm4s/issues/2454)) |
+| Compensating tool actions | No | No | A tool declares how to undo a successful call (`withCompensation`); the loop records each call with its commit, and `Agent.compensate` undoes the latest turn newest first, recording each outcome in the thread so nothing is undone twice ([#2454](https://github.com/llm4s/llm4s/issues/2454)) | Beyond both (neither offers it); design: [compensating tool actions spec](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-compensating-tool-actions-design.md) |
 
 ## Summary
 
 On durable execution and scale-out, llm4s matches LangGraph Platform's capabilities with one database and no Redis,
 and is a library you run rather than a server you license. The gaps are the server product (HTTP API, auth,
 protocol endpoints: a separate project), platform conveniences the spec deferred (cron, webhooks, versioned
-assistants, A2A, AG-UI, async subagents, compensating actions),
+assistants, A2A, AG-UI, async subagents),
 `rollback` on cancel and double texting, and evaluation, which is Stage 6.

@@ -7,6 +7,7 @@ nav_order: 200
 parent: User Guide
 has_children: true
 cites_closed_issues: [1750]
+cites_issues: [2454]
 ---
 
 # Agent Framework
@@ -789,7 +790,45 @@ rules a caller relies on:
 - **A Block does not undo an external effect.** A guardrail that blocks a turn restores every state
   key the turn wrote, its messages included (§4.22), but a file the turn wrote outside thread state, a
   command it ran or a record it stored stays as it is. The turn's replay evidence goes with its
-  closing commit, so nothing replays it either.
+  closing commit, so nothing replays it either. To undo such an effect, declare a compensation (below).
+
+**Compensating actions: undoing a turn's effects.** A tool can declare how to undo a successful call
+([#2454](https://github.com/llm4s/llm4s/issues/2454)). The agent records each successful call of such a tool in the
+thread, in the same commit as the call's result. `agent.compensate(threadId)` then runs the compensations of the
+thread's latest turn, newest call first:
+
+```scala
+val book = AgentTool(
+  bookSpec.withCompensation { (args, undo) =>
+    // undo.call is the call being undone; undo.result its result; undo.idempotencyKey the key of this undo
+    bookings.cancel(args.seat, idempotencyKey = undo.idempotencyKey.asString)
+  }
+)((args, context) => bookings.book(args.seat, context.idempotencyKey.asString))
+
+agent.run(thread, "Book 12A and tell me the code") match
+  case Right(result) if result.status.isInstanceOf[AgentStatus.Blocked] =>
+    agent.compensate(thread) // Right(records), each Compensated, Failed(message) or Pending
+  case other => other
+```
+
+A core `ToolFunction` gets one when it is adapted: `AgentTool.fromToolFunction(function, undo => ...)`, where
+`undo` is the same `ToolCompensation` with the call's JSON result. The rules:
+
+- **The caller decides when.** Nothing compensates on its own. A guardrail that blocks a turn leaves the turn's
+  records in place, so `compensate` undoes what the block could not. A run that failed or was cancelled must be
+  closed with `abandon` first, since `recover` may still continue it: `compensate` refuses a thread with an
+  incomplete run, and a suspended one. A completed turn can be undone too.
+- **Only calls whose result was stored are recorded.** A call cut short by a cancel or a crash has no record.
+- **Each undo's outcome is committed as soon as it returns**, so a compensated call is never undone again, by this
+  process or by another sharing the store. An undo runs at least once: pass `undo.idempotencyKey` to the system you
+  call, as a tool passes its own key.
+- **A failed undo stops the pass.** It is recorded `Failed`, earlier calls are left standing, and the next
+  `compensate` runs it again.
+- **The records are the latest turn's.** A new turn clears them, so compensate before the next turn. A `fork`
+  copies them with the source calls' keys, so undoing a call from either thread sends the same key.
+
+The decisions behind these rules are in the
+[compensating tool actions spec](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-compensating-tool-actions-design.md).
 
 ### Harness File Backends
 

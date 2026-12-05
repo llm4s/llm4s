@@ -33,6 +33,7 @@ import scala.concurrent.duration.{ Duration, FiniteDuration }
  * @param timeout how long one run of the tool may take; see [[withTimeout]]
  * @param resourcesOf what a call touches, from its decoded arguments; see [[withResources]]
  * @param locksOf the locks a call holds, from its decoded arguments, when the tool declares any; see [[withLocks]]
+ * @param compensation how to undo a successful call's side effect, when the tool declares it; see [[withCompensation]]
  */
 @Experimental
 final case class AgentToolSpec[A] private (
@@ -44,7 +45,8 @@ final case class AgentToolSpec[A] private (
   hints: ToolHints,
   timeout: Option[FiniteDuration],
   resourcesOf: A => Vector[ToolResource],
-  locksOf: Option[A => Set[LockKey]]
+  locksOf: Option[A => Set[LockKey]],
+  compensation: Option[(A, ToolCompensation) => Result[Unit]]
 )(using val codec: ReadWriter[A]):
 
   /**
@@ -119,6 +121,22 @@ final case class AgentToolSpec[A] private (
   /** Declares the locks a call holds as the function-taking `withLocks` does, or with `None` declares none. */
   def withLocks(locks: Option[A => Set[LockKey]]): AgentToolSpec[A] = copy(locksOf = locks)(using codec)
 
+  /**
+   * Declares how to undo a successful call's side effect (#2454), replacing any earlier compensation: `compensate`
+   * receives the call's decoded arguments and its [[ToolCompensation]] - the call, its arguments and result as JSON,
+   * and the undo's own idempotency key - and returns `Left` when the undo failed.
+   *
+   * The loop records each call of the tool that succeeds in the thread, with the call's commit, and `Agent.compensate`
+   * runs the records of the thread's latest turn, newest first; nothing runs them on its own. A compensation runs at
+   * least once: one with an external side effect passes `compensation.idempotencyKey` to the system it calls.
+   */
+  def withCompensation(compensate: (A, ToolCompensation) => Result[Unit]): AgentToolSpec[A] =
+    withCompensation(Some(compensate))
+
+  /** Declares the compensation as the function-taking `withCompensation` does, or with `None` declares none. */
+  def withCompensation(compensate: Option[(A, ToolCompensation) => Result[Unit]]): AgentToolSpec[A] =
+    copy(compensation = compensate)(using codec)
+
   /** The resource a call of this tool touches when it declares none: invoking the tool. */
   def defaultResource: ToolResource = ToolResource(Operation.Invoke, name)
 
@@ -182,6 +200,7 @@ object AgentToolSpec:
       ToolHints.default,
       None,
       InvokeResource[A](name),
+      None,
       None
     )
 
@@ -433,6 +452,22 @@ object AgentTool:
     new FromToolFunction(tool, hints)
 
   /**
+   * As `fromToolFunction(tool)`, with `compensate` as the undo of a successful call (#2454; see
+   * [[AgentToolSpec.withCompensation]]): it receives the call, its arguments and its JSON result as a
+   * [[ToolCompensation]], and returns `Left` when the undo failed.
+   */
+  def fromToolFunction(tool: ToolFunction[?], compensate: ToolCompensation => Result[Unit]): AgentTool[ujson.Value] =
+    new FromToolFunction(tool, ToolHints.default, Some(compensate))
+
+  /** As `fromToolFunction(tool, hints)`, with `compensate` as the undo of a successful call. */
+  def fromToolFunction(
+    tool: ToolFunction[?],
+    hints: ToolHints,
+    compensate: ToolCompensation => Result[Unit]
+  ): AgentTool[ujson.Value] =
+    new FromToolFunction(tool, hints, Some(compensate))
+
+  /**
    * `tool` with each run bounded by `timeout` ([[AgentToolSpec.withTimeout]]) when its spec declares no timeout of its
    * own, and `tool` itself when it does. The bounded tool writes the same keys, and asks and takes the same questions.
    */
@@ -461,8 +496,11 @@ object AgentTool:
     tool.resumeErased(args, question, answer, context)
 
   /** Keeps the original function, so [[ToolSet.toolFunctions]] hands it back unchanged. */
-  final private[tool] class FromToolFunction(val function: ToolFunction[?], hints: ToolHints = ToolHints.default)
-      extends AgentTool[ujson.Value]:
+  final private[tool] class FromToolFunction(
+    val function: ToolFunction[?],
+    hints: ToolHints = ToolHints.default,
+    compensation: Option[ToolCompensation => Result[Unit]] = None
+  ) extends AgentTool[ujson.Value]:
     val spec: AgentToolSpec[ujson.Value] = AgentToolSpec
       .unchecked[ujson.Value](
         function.name,
@@ -470,6 +508,8 @@ object AgentTool:
         function.schema.asInstanceOf[SchemaDefinition[ujson.Value]]
       )
       .withHints(hints)
+      // the undo given with the function, which receives the call as JSON, as the function does (#2454)
+      .withCompensation(compensation.map(undo => (_: ujson.Value, call: ToolCompensation) => undo(call)))
 
     // the call's id and idempotency key reach the handler as `SafeParameterExtractor.call` (#1740)
     def execute(args: ujson.Value, context: ToolContext): ToolOutcome =

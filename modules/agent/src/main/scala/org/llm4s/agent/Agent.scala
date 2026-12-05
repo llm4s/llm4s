@@ -314,6 +314,98 @@ final class Agent private[agent] (
       )
 
   /**
+   * Undoes the side effects of `threadId`'s latest turn ([[https://github.com/llm4s/llm4s/issues/2454 #2454]]): runs
+   * the compensation of each call the turn recorded - a successful call of a tool that declares one
+   * (`AgentToolSpec.withCompensation`, `ToolFunction.withCompensation`) - newest call first, and returns the turn's
+   * records, in the order the calls committed, each with its [[org.llm4s.agent.graph.toolloop.CompensationStatus]].
+   *
+   * Nothing compensates on its own: the caller decides, since the runtime cannot tell a failure that will be
+   * recovered from one that will not, nor a blocked turn the caller accepts from one it rolls back. The usual moments:
+   *
+   *  - a turn a guardrail blocked after a tool ran (`AgentStatus.Blocked`): the block retracts the turn's state and
+   *    messages, but not its external effects; the turn's records stay, so this undoes them;
+   *  - a run that failed or was cancelled: [[abandon]] it first, which settles the turn without running anything,
+   *    then compensate. A thread with an incomplete run is refused (`ValidationError`), since [[recover]] may still
+   *    continue it, and a suspended one is [[GraphError.PendingInterrupts]];
+   *  - a turn that completed but should not stand, or a thread being rewound with [[GraphRuntime.fork]]: a fork
+   *    copies the records as they are at its checkpoint and changes nothing, and an undo of the same call from the
+   *    source and the fork sends the same key.
+   *
+   * Each compensation's outcome is committed to the thread as soon as it returns ([[GraphRuntime.updateState]], with
+   * its `StateUpdated` event), so a call compensated is never compensated again, by this runtime or another sharing
+   * the store. A process that dies between an undo and its commit runs that undo again at the next call, with the
+   * same key (`ToolCompensation.idempotencyKey`): compensations run at least once, as tools do. A compensation that
+   * fails - returns `Left`, throws, or whose tool no longer declares one - is recorded `Failed` and stops the pass,
+   * so no earlier call is undone while a later one still stands; the next call runs it again. An interrupt stops the
+   * pass with `CancelledError`, recording nothing for the compensation it cut short.
+   *
+   * The records are the latest turn's only: a new turn clears them, so compensate before the thread's next turn.
+   * A thread with nothing recorded returns its records unchanged; one that does not exist is
+   * [[GraphError.NothingToRecover]], another tenant's [[GraphError.TenantMismatch]], a child thread a
+   * `ValidationError`. Do not start a turn on the thread meanwhile: an update that finds it moved on is refused
+   * ([[GraphError.CheckpointConflict]] or [[GraphError.ThreadBusy]]), after the compensation it would have recorded ran.
+   */
+  @Experimental
+  def compensate(
+    threadId: ThreadId,
+    config: RunConfig = RunConfig()
+  ): Result[Vector[org.llm4s.agent.graph.toolloop.CompensationRecord]] =
+    import org.llm4s.agent.graph.toolloop.{ CompensationRecord, CompensationStatus, CompensationUpdate, Compensations }
+    val settled = configured(config)
+    def latest: Result[Checkpoint] =
+      runtime
+        .history(threadId, None, 1, settled)
+        .flatMap(
+          _.headOption.toRight(GraphError.NothingToRecover(threadId.value))
+        )
+    def records(checkpoint: Checkpoint): Result[Vector[CompensationRecord]] =
+      if !loop.compensates then Right(Vector.empty)
+      else loop.graph.restore(checkpoint.snapshot).flatMap(_.state.get(Compensations.journal))
+    def atRest(checkpoint: Checkpoint): Result[Unit] =
+      checkpoint.status match
+        case CheckpointStatus.Completed | CheckpointStatus.Failed if checkpoint.origin.isEmpty => Right(())
+        case CheckpointStatus.Completed | CheckpointStatus.Failed =>
+          Left(ValidationError("threadId", s"'${threadId.value}' is a child thread: compensate its parent's turn"))
+        case CheckpointStatus.Suspended =>
+          Left(GraphError.PendingInterrupts(threadId.value, checkpoint.snapshot.parked.map(_.interruptId).toList))
+        case CheckpointStatus.Running =>
+          Left(
+            ValidationError(
+              "threadId",
+              s"'${threadId.value}' has an incomplete run: abandon it before compensating its turn, or recover it"
+            )
+          )
+    // the newest pending or failed record, its compensation run, and its outcome committed; until none is left
+    def pass(checkpoint: Checkpoint): Result[Vector[CompensationRecord]] =
+      records(checkpoint).flatMap { journal =>
+        journal.reverseIterator.find(_.status != CompensationStatus.Compensated) match
+          case None => Right(journal)
+          case Some(record) =>
+            val undone = loop
+              .toolOf(record.agent, record.tool)
+              .fold[Result[Unit]](
+                Left(ValidationError("compensation", s"agent '${record.agent.value}' has no tool '${record.tool}'"))
+              )(tool => Compensations.undo(tool, record))
+            undone match
+              case Left(cancelled: CancelledError) => Left(cancelled)
+              case outcome =>
+                val status =
+                  outcome.fold(e => CompensationStatus.Failed(e.message), _ => CompensationStatus.Compensated)
+                val update =
+                  StateUpdate.update(Compensations.journal, CompensationUpdate.Settled(record.idempotencyKey, status))
+                runtime.updateState(threadId, loop.graph, checkpoint.id, update, None, settled).flatMap { next =>
+                  status match
+                    case CompensationStatus.Compensated => pass(next)
+                    case _                              => records(next)
+                }
+      }
+    for
+      checkpoint <- latest
+      _          <- atRest(checkpoint)
+      done       <- pass(checkpoint)
+    yield done
+
+  /**
    * Answers some of `threadId`'s pending approvals, questions and breakpoints - built with
    * [[AgentResult.approve]], [[AgentResult.reject]], [[AgentResult.edit]], [[AgentResult.reply]] and
    * [[AgentResult.proceed]] - and continues. Unanswered ones stay pending. Interrupting the calling
