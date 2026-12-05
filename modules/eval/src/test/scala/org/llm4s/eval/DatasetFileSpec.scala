@@ -1,0 +1,204 @@
+package org.llm4s.eval
+
+import org.llm4s.eval.dataset.{ Dataset, DatasetId, Example, ExampleId }
+import org.scalatest.BeforeAndAfterEach
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import java.nio.charset.StandardCharsets
+import java.nio.file.{ Files, Path }
+import java.time.Instant
+import java.util.Comparator
+
+/**
+ * `DatasetFile` (docs/design/llm4s-eval.md, "Datasets"): a golden set on disk as JSONL. Unlike
+ * `DatasetStore.importJsonl`, which skips a bad line, a read refuses the file and names the line.
+ * Runs on Windows too (project/PlatformTests.scala): it writes files and reads CRLF line endings.
+ */
+class DatasetFileSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach {
+
+  private var dir: Path = _
+
+  override def beforeEach(): Unit = dir = Files.createTempDirectory("dataset-file-spec")
+
+  override def afterEach(): Unit = {
+    val paths = Files.walk(dir)
+    paths.sorted(Comparator.reverseOrder[Path]()).forEach(p => Files.deleteIfExists(p))
+    paths.close()
+  }
+
+  private def file(name: String, text: String): Path = {
+    val p = dir.resolve(name)
+    Files.write(p, text.getBytes(StandardCharsets.UTF_8))
+    p
+  }
+
+  private def read(p: Path): String = new String(Files.readAllBytes(p), StandardCharsets.UTF_8)
+
+  private def ds[I, R](examples: Example[I, R]*): Dataset[I, R] =
+    Dataset[I, R](
+      id = DatasetId("d"),
+      name = "golden",
+      description = "",
+      examples = examples.toList,
+      createdAt = Instant.EPOCH
+    )
+
+  private val one = Example[String, String](
+    ExampleId("q1"),
+    "What is 2+2?",
+    Some("4"),
+    Set("math", "easy"),
+    Map("source" -> "hand")
+  )
+  private val two = Example[String, String](ExampleId("q0"), "Say \"hi\"\n", None)
+
+  private def failure(text: String): String = {
+    val p = file("bad.jsonl", text)
+    DatasetFile.readJsonl[String, String](p, "bad") match {
+      case Left(err) => err.message
+      case Right(d)  => fail(s"expected a Left, read $d")
+    }
+  }
+
+  private val good = """{"id":"ok","input":"x"}"""
+
+  "DatasetFile.writeJsonl" should "write one canonical line per example, in the dataset's order, each ending in \\n" in {
+    val p = dir.resolve("out.jsonl")
+    DatasetFile.writeJsonl(ds(one, two), p) shouldBe Right(())
+    read(p) shouldBe
+      """{"id":"q1","input":"What is 2+2?","metadata":{"source":"hand"},"referenceOutput":"4","tags":["easy","math"]}""" +
+      "\n" +
+      """{"id":"q0","input":"Say \"hi\"\n","metadata":{},"referenceOutput":null,"tags":[]}""" + "\n"
+  }
+
+  it should "replace an existing file" in {
+    val p = file("out.jsonl", "old content\n")
+    DatasetFile.writeJsonl(ds(two), p) shouldBe Right(())
+    (read(p) should not).include("old content")
+    DatasetFile.readJsonl[String, String](p, "golden").map(_.examples) shouldBe Right(List(two))
+  }
+
+  it should "write an empty dataset as an empty file" in {
+    val p = dir.resolve("empty.jsonl")
+    DatasetFile.writeJsonl(ds[String, String](), p) shouldBe Right(())
+    read(p) shouldBe ""
+  }
+
+  it should "refuse a dataset with a repeated id, and write nothing" in {
+    val p      = dir.resolve("dup.jsonl")
+    val result = DatasetFile.writeJsonl(ds(one, two, one.copy(input = "other")), p)
+    result.isLeft shouldBe true
+    result.left.map(_.message).swap.toOption.get should include("q1")
+    Files.exists(p) shouldBe false
+  }
+
+  it should "return a Left when the directory does not exist" in {
+    val p = dir.resolve("missing").resolve("out.jsonl")
+    DatasetFile.writeJsonl(ds(one), p).isLeft shouldBe true
+  }
+
+  "DatasetFile.readJsonl" should "read back what writeJsonl wrote, under the given name" in {
+    val p = dir.resolve("rt.jsonl")
+    DatasetFile.writeJsonl(ds(one, two), p) shouldBe Right(())
+    val read = DatasetFile.readJsonl[String, String](p, "support")
+    read.map(_.name) shouldBe Right("support")
+    read.map(_.examples) shouldBe Right(List(one, two))
+  }
+
+  it should "keep the version: a written and re-read dataset has the same DatasetVersion" in {
+    val p = dir.resolve("v.jsonl")
+    DatasetFile.writeJsonl(ds(one, two), p) shouldBe Right(())
+    DatasetFile.readJsonl[String, String](p, "golden").map(DatasetVersion.of(_)) shouldBe
+      Right(DatasetVersion.of(ds(one, two)))
+  }
+
+  it should "decode input and referenceOutput to typed values" in {
+    final case class Q(text: String, n: Int)
+    implicit val qrw: upickle.default.ReadWriter[Q] = upickle.default.macroRW
+    val p = file(
+      "typed.jsonl",
+      """{"id":"a","input":{"text":"hi","n":2},"referenceOutput":3}""" + "\n"
+    )
+    DatasetFile.readJsonl[Q, Int](p, "t").map(_.examples) shouldBe
+      Right(List(Example[Q, Int](ExampleId("a"), Q("hi", 2), Some(3))))
+  }
+
+  it should "read a missing or null referenceOutput, tags and metadata as empty" in {
+    val p = file(
+      "opt.jsonl",
+      """{"id":"a","input":"x"}""" + "\n" + """{"id":"b","input":"y","referenceOutput":null}""" + "\n"
+    )
+    DatasetFile.readJsonl[String, String](p, "o").map(_.examples) shouldBe Right(
+      List(
+        Example[String, String](ExampleId("a"), "x", None),
+        Example[String, String](ExampleId("b"), "y", None)
+      )
+    )
+  }
+
+  it should "accept CRLF line endings, blank lines and a file without a final newline" in {
+    val p = file(
+      "crlf.jsonl",
+      "{\"id\":\"a\",\"input\":\"x\"}\r\n\r\n   \n{\"id\":\"b\",\"input\":\"y\"}"
+    )
+    DatasetFile.readJsonl[String, String](p, "c").map(_.examples.map(_.id.value)) shouldBe Right(List("a", "b"))
+  }
+
+  it should "read an empty file as an empty dataset" in {
+    DatasetFile.readJsonl[String, String](file("e.jsonl", ""), "e").map(_.examples) shouldBe Right(Nil)
+  }
+
+  it should "refuse a line that is not JSON, naming the file and the line" in {
+    val msg = failure(good + "\n" + good.replace("ok", "ok2") + "\n{not json\n")
+    msg should include("bad.jsonl")
+    msg should include("line 3")
+  }
+
+  it should "count blank lines when it names a line" in {
+    failure(good + "\n\n" + "[1,2]\n") should include("line 3")
+  }
+
+  it should "refuse a line that is not an object" in {
+    failure("\"just a string\"\n") should include("line 1")
+  }
+
+  it should "refuse a missing id, or an id that is not a string" in {
+    failure("""{"input":"x"}""" + "\n") should include("line 1")
+    failure("""{"id":7,"input":"x"}""" + "\n") should include("line 1")
+  }
+
+  it should "refuse a missing input" in {
+    failure(good + "\n" + """{"id":"b"}""" + "\n") should include("line 2")
+  }
+
+  it should "refuse an input or a referenceOutput that does not decode as the type asked for" in {
+    // upickle's String reader also takes a JSON number (5 reads as "5"), so the refused input is an object
+    failure("""{"id":"a","input":{"k":5}}""" + "\n") should include("line 1")
+    failure(good + "\n" + """{"id":"b","input":"y","referenceOutput":[1]}""" + "\n") should include("line 2")
+  }
+
+  it should "refuse tags that are not an array of strings, and metadata that is not an object of strings" in {
+    failure("""{"id":"a","input":"x","tags":"t"}""" + "\n") should include("line 1")
+    failure("""{"id":"a","input":"x","tags":["t",1]}""" + "\n") should include("line 1")
+    failure("""{"id":"a","input":"x","metadata":[]}""" + "\n") should include("line 1")
+    failure("""{"id":"a","input":"x","metadata":{"k":1}}""" + "\n") should include("line 1")
+  }
+
+  it should "refuse a repeated id, naming both lines" in {
+    val msg = failure(good + "\n" + """{"id":"b","input":"y"}""" + "\n" + good + "\n")
+    msg should include("ok")
+    msg should include("line 1")
+    msg should include("line 3")
+  }
+
+  it should "return a Left for a file that does not exist" in {
+    DatasetFile.readJsonl[String, String](dir.resolve("nope.jsonl"), "n").isLeft shouldBe true
+  }
+
+  it should "return a Left for a file that is not UTF-8" in {
+    val p = dir.resolve("latin1.jsonl")
+    Files.write(p, Array[Byte](0x7b, 0xff.toByte, 0xfe.toByte, 0x7d, 0x0a))
+    DatasetFile.readJsonl[String, String](p, "l").isLeft shouldBe true
+  }
+}
