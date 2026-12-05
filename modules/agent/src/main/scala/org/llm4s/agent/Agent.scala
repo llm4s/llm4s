@@ -364,19 +364,30 @@ final class Agent private[agent] (
         grouped <- DelegatedAnswers.group(answers)
       yield grouped
 
+  /**
+   * What the suspended thread `threadId` waits on: the [[Suspension]] its last run ended with, rebuilt from the thread's
+   * latest checkpoint as that run's [[AgentResult]] had it, `taskCalls` included (#2451). `None` for a thread that is
+   * not suspended - new, running, completed, blocked or failed. Another tenant's thread is
+   * `GraphError.TenantMismatch`. It reads the latest checkpoint without claiming the thread, so a resume that has
+   * begun but not yet committed a checkpoint still reads as suspended.
+   */
+  @Experimental
+  def pending(threadId: ThreadId, config: RunConfig = RunConfig()): Result[Option[Suspension]] =
+    runtime.childAtRest(threadId, loop.graph, configured(config)).flatMap {
+      case Some((checkpoint, exec)) if checkpoint.status == CheckpointStatus.Suspended =>
+        AgentRun.status(runtime.suspendedResult(loop.graph, exec), isBlock = false, loop).map {
+          case AgentStatus.Suspended(suspension) => Some(suspension)
+          case _                                 => None
+        }
+      case _ => Right(None)
+    }
+
   /** The suspended thread's delegated interrupts; `None` when it is not suspended, which the runtime then refuses. */
   private def delegatedPending(
     threadId: ThreadId,
     config: RunConfig
   ): Result[Option[Vector[(InterruptId, DelegatedRequest)]]] =
-    runtime.childAtRest(threadId, loop.graph, configured(config)).flatMap {
-      case Some((checkpoint, exec)) if checkpoint.status == CheckpointStatus.Suspended =>
-        AgentRun.status(runtime.suspendedResult(loop.graph, exec), isBlock = false, loop).map {
-          case AgentStatus.Suspended(suspension) => Some(suspension.delegated)
-          case _                                 => None
-        }
-      case _ => Right(None)
-    }
+    pending(threadId, config).map(_.map(_.delegated))
 
   /**
    * Starts a turn on `threadId` as [[run]] does, returning at once with the running turn - to
@@ -400,6 +411,17 @@ final class Agent private[agent] (
     listener: StreamEvent => Unit
   ): Result[AgentRun] =
     startMessage(threadId, message, config, Nil, Some(Listening(listener, NoEnd, drain = true, nested)))
+
+  /**
+   * [[stream]] with `message` as the turn's user message and a `history` that seeds a new thread (#2451), as
+   * `stream(threadId, query, config, history, nested)` takes one for a `String` query. A `history` for a thread that
+   * exists is a `ValidationError`, and the listener hears nothing; an empty one is the four-argument overload.
+   */
+  @Experimental
+  def stream(threadId: ThreadId, message: UserMessage, config: RunConfig, history: Seq[Message], nested: Boolean)(
+    listener: StreamEvent => Unit
+  ): Result[AgentRun] =
+    startMessage(threadId, message, config, history, Some(Listening(listener, NoEnd, drain = true, nested)))
 
   /**
    * [[start]], with `listener` subscribed before the turn begins, so it receives every event of the

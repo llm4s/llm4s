@@ -1,5 +1,6 @@
 package fix.v10
 
+import org.llm4s.agent.Suspension
 import org.llm4s.agent.graph.{ ClaimRequest, Commit, FencingToken, RunId, RunResumedDetails }
 import org.llm4s.agent.memory.{ ConsolidationConfig, MemoryBounds, PostgresMemoryStore }
 import org.llm4s.chunking.ChunkMetadata
@@ -103,6 +104,11 @@ object PositionalPatternsGainFieldsTest {
   // RunResumedDetails gained `skipped` and `edited` (#1749)
   def answeredOf(details: RunResumedDetails): Vector[String] = details match {
     case RunResumedDetails(answered, _, _, _, _) => answered
+  }
+
+  // Suspension gained `taskCalls` (#2451)
+  def approvalCount(suspension: Suspension): Int = suspension match {
+    case Suspension(approvals, _, _, _, _, _) => approvals.size
   }
 
   // Not positional patterns: left as they are.
