@@ -55,6 +55,35 @@ class SSEParserTest extends AnyFunSuite with Matchers {
     event.data shouldBe Some("line 1\nline 2\nline 3")
   }
 
+  test("parseEvent should keep an empty first data line") {
+    // The spec appends each data line's value and a line feed, then removes only the
+    // last one, so an empty `data:` line is a real first line of the payload.
+    SSEParser.parseEvent("data:\ndata: x").data shouldBe Some("\nx")
+    SSEParser.parseEvent("data:\r\ndata: x").data shouldBe Some("\nx")
+    SSEParser.parseEvent("data:\rdata: x").data shouldBe Some("\nx")
+  }
+
+  test("parseEvent should keep an empty middle data line") {
+    SSEParser.parseEvent("data: a\ndata:\ndata: b").data shouldBe Some("a\n\nb")
+    SSEParser.parseEvent("data: a\r\ndata:\r\ndata: b").data shouldBe Some("a\n\nb")
+  }
+
+  test("parseEvent should read an empty payload as data, not as none") {
+    SSEParser.parseEvent("data:").data shouldBe Some("")
+    SSEParser.parseEvent("data:\r\n").data shouldBe Some("")
+  }
+
+  test("StreamingParser should keep an empty first data line across chunks") {
+    val parser = SSEParser.createStreamingParser()
+
+    parser.addChunk("data:\nda")
+    parser.hasEvents shouldBe false
+    parser.addChunk("ta: x\n\n")
+    parser.hasEvents shouldBe true
+
+    parser.nextEvent().get.data shouldBe Some("\nx")
+  }
+
   test("StreamingParser should accumulate chunks") {
     val parser = SSEParser.createStreamingParser()
 

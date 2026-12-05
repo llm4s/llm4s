@@ -83,9 +83,11 @@ object SSEParser {
 
           field match {
             case "data" =>
-              // Accumulate data fields (SSE joins multiple data lines with newlines)
-              val prev   = event.data.getOrElse("")
-              val joined = if (prev.isEmpty) value else s"$prev\n$value"
+              // Accumulate data fields (SSE joins multiple data lines with newlines).
+              // "No data yet" is an absent field, not an empty string: an empty `data:`
+              // line is real data (the spec appends its value and a line feed), so the
+              // next line stays separated from it.
+              val joined = event.data.fold(value)(prev => s"$prev\n$value")
               event = event.withData(joined)
             case "event" =>
               event = event.withEvent(value)
