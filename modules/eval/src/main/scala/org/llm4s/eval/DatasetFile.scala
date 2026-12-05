@@ -8,10 +8,11 @@ import upickle.default.{ Reader, Writer }
 
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.nio.channels.FileChannel
 import java.nio.file.{ AtomicMoveNotSupportedException, Files, Path, StandardCopyOption, StandardOpenOption }
 import java.time.Instant
 import java.util.UUID
-import scala.util.Try
+import scala.util.{ Try, Using }
 
 /**
  * A golden set on disk, as JSONL: one example per line, the format `JsonlCodec` reads and writes (`id`, `input`,
@@ -31,11 +32,12 @@ object DatasetFile {
    * but present ones must be an array of strings and an object of strings.
    *
    * A `null` `input` is refused, since upickle would read it as a Java `null` (a `String`) or as `0` (an `Int`): a
-   * case with no input. An `I` that is an `Option` reads it as `None`, which is kept.
+   * case with no input. An `I` that is an `Option` reads it as `None`, and an `I` that is `ujson.Value` as
+   * `ujson.Null`; both are kept.
    *
    * Decoding is upickle's `Reader`, as lenient as upickle is: a JSON number or boolean reads into a `String`
    * (`5` as `"5"`), and a numeric string into a number (`"5"` as `5`). A file that must hold one JSON type per field
-   * declares `I` and `R` as `ujson.Value` and checks it.
+   * declares `I` and `R` as `ujson.Value` and checks it; such an input also accepts a JSON `null`.
    *
    * The dataset gets a fresh id, an empty description and the current time; its examples, and so its
    * [[DatasetVersion]], come from the file alone.
@@ -64,8 +66,10 @@ object DatasetFile {
    * canonical form [[DatasetVersion]] hashes and ending in `\n` on every platform. A dataset with a repeated id is
    * refused before anything is written, since `readJsonl` would refuse the file.
    *
-   * The text goes to a temporary file in `path`'s directory first, which is then moved onto `path` (atomically where
-   * the file system can), so a failed write leaves an existing golden file as it was, never half written.
+   * The text goes to a new file beside the target first, is forced to disk, and is then moved onto the target
+   * (atomically where the file system can), so a write that fails leaves an existing golden file as it was. If `path`
+   * is a symbolic link, the file it points to is replaced and the link is kept; an existing file keeps its POSIX
+   * permissions. The directory itself is not forced, so after a crash the file may still hold the old content.
    */
   def writeJsonl[I: Writer, R: Writer](dataset: Dataset[I, R], path: Path): Result[Unit] = {
     val repeated = dataset.examples.groupBy(_.id.value).collect { case (id, es) if es.size > 1 => id }.toSeq.sorted
@@ -79,22 +83,39 @@ object DatasetFile {
   }
 
   /**
-   * Writes `bytes` to a new file beside `path`, then moves it onto `path`; the new file never outlives a failure. It is
-   * created as `Files.write` creates a file, so the golden file gets the permissions a plain write would give it (a
-   * `Files.createTempFile` would make it readable by its owner only).
+   * Writes `bytes` to a new file beside the file `path` names, forces them to disk, then moves the new file onto it;
+   * the new file never outlives a failure.
+   *
+   *  - A `path` that exists is resolved with `toRealPath` first, so a symbolic link stays a link and the file it points
+   *    to gets the content. (A link whose target does not exist yet is replaced by a regular file.)
+   *  - An existing file's POSIX permissions are copied onto the new file, where the file system has them. A new file
+   *    is created as `Files.write` creates one, so it gets the permissions a plain write would give it (a
+   *    `Files.createTempFile` would make it readable by its owner only). Owner and group are not copied.
    */
-  private def replaceAtomically(path: Path, bytes: Array[Byte]): Either[Throwable, Unit] = {
-    val target = path.toAbsolutePath
-    val tmp    = target.resolveSibling(s".${target.getFileName}.${UUID.randomUUID()}.tmp")
-    Try(Files.write(tmp, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))
-      .flatMap(_ => moveOnto(tmp, target))
-      .toEither
-      .left
-      .map { e =>
-        val _ = Try(Files.deleteIfExists(tmp))
-        e
-      }
-  }
+  private def replaceAtomically(path: Path, bytes: Array[Byte]): Either[Throwable, Unit] =
+    (for {
+      target <- Try(if (Files.exists(path)) path.toRealPath() else path.toAbsolutePath)
+      tmp = target.resolveSibling(s".${target.getFileName}.${UUID.randomUUID()}.tmp")
+      _ <- writeForced(tmp, bytes)
+        .flatMap(_ => copyPosixPermissions(target, tmp))
+        .flatMap(_ => moveOnto(tmp, target))
+        .recoverWith { case e =>
+          val _ = Try(Files.deleteIfExists(tmp))
+          scala.util.Failure(e)
+        }
+    } yield ()).toEither
+
+  private def writeForced(file: Path, bytes: Array[Byte]): Try[Unit] =
+    Using(FileChannel.open(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) { channel =>
+      val buffer = ByteBuffer.wrap(bytes)
+      while (buffer.hasRemaining) { val _ = channel.write(buffer) }
+      channel.force(true)
+    }
+
+  private def copyPosixPermissions(from: Path, to: Path): Try[Unit] =
+    if (Files.exists(from) && from.getFileSystem.supportedFileAttributeViews.contains("posix"))
+      Try(Files.setPosixFilePermissions(to, Files.getPosixFilePermissions(from))).map(_ => ())
+    else scala.util.Success(())
 
   private def moveOnto(tmp: Path, target: Path): Try[Unit] =
     Try(Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING))

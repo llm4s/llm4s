@@ -91,6 +91,33 @@ class DatasetFileSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach 
     DatasetFile.readJsonl[String, String](p, "golden").map(_.examples) shouldBe Right(List(two))
   }
 
+  private def posix: Boolean = dir.getFileSystem.supportedFileAttributeViews.contains("posix")
+
+  // Symbolic links and POSIX modes: skipped where the file system has no POSIX view (Windows).
+  it should "write through a symbolic link: the link stays a link and the file it points to gets the new content" in {
+    assume(posix, "no POSIX file system")
+    val real = file("real.jsonl", "old content\n")
+    val link = Files.createSymbolicLink(dir.resolve("golden.jsonl"), Path.of("real.jsonl"))
+    DatasetFile.writeJsonl(ds(two), link) shouldBe Right(())
+    Files.isSymbolicLink(link) shouldBe true
+    Files.readSymbolicLink(link) shouldBe Path.of("real.jsonl")
+    DatasetFile.readJsonl[String, String](real, "golden").map(_.examples) shouldBe Right(List(two))
+    val listing = Files.list(dir)
+    val names   = listing.iterator().asScala.map(_.getFileName.toString).toList.sorted
+    listing.close()
+    names shouldBe List("golden.jsonl", "real.jsonl")
+  }
+
+  it should "keep an existing file's POSIX permissions" in {
+    assume(posix, "no POSIX file system")
+    val p    = file("golden.jsonl", "old content\n")
+    val mode = java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw-r--")
+    Files.setPosixFilePermissions(p, mode)
+    DatasetFile.writeJsonl(ds(two), p) shouldBe Right(())
+    Files.getPosixFilePermissions(p) shouldBe mode
+    DatasetFile.readJsonl[String, String](p, "golden").map(_.examples) shouldBe Right(List(two))
+  }
+
   it should "write to a relative path, whose parent is the working directory" in {
     val name = s"dataset-file-spec-${java.util.UUID.randomUUID()}.jsonl"
     val p    = Path.of(name)
@@ -207,9 +234,16 @@ class DatasetFileSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach 
     failure(good + "\n" + """{"id":"b","input":null,"referenceOutput":"y"}""" + "\n") should include("line 2")
     val p = file("int.jsonl", """{"id":"a","input":1}""" + "\n" + """{"id":"b","input":null}""" + "\n")
     DatasetFile.readJsonl[Int, Int](p, "ints") match {
-      case Left(err) => err.message should include("line 2")
-      case Right(d)  => fail(s"expected a Left, read ${d.examples}")
+      case Left(err) =>
+        err.message should include("line 2")
+        err.message should include("null")
+      case Right(d) => fail(s"expected a Left, read ${d.examples}")
     }
+  }
+
+  it should "read a null input as ujson.Null when the input type is ujson.Value" in {
+    val p = file("raw.jsonl", """{"id":"a","input":null}""" + "\n")
+    DatasetFile.readJsonl[ujson.Value, String](p, "raw").map(_.examples.map(_.input)) shouldBe Right(List(ujson.Null))
   }
 
   it should "read a null input as None when the input type is an Option, and a null referenceOutput as no reference" in {
@@ -229,7 +263,8 @@ class DatasetFileSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach 
   }
 
   it should "refuse a file that starts with a byte order mark, saying so" in {
-    val msg = failure("﻿" + good + "\n")
+    val bom = 0xfeff.toChar.toString // U+FEFF, written as a number so the source holds no invisible character
+    val msg = failure(bom + good + "\n")
     msg should include("line 1")
     msg should include("byte order mark")
   }
