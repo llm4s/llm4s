@@ -20,7 +20,8 @@ import scala.concurrent.duration.FiniteDuration
  * two entries of one thread, tenant and agent, and nothing else.
  *
  * '''What stays in plain''': everything the queue orders, leases, scopes and reports by - entry, thread, agent, tenant
- * and run ids, the submission key, the policy, attempts and lease holders, timestamps, trace contexts, an input's kind
+ * and run ids, the submission key, the policy, the webhook name (#2447), attempts and lease holders, timestamps, trace
+ * contexts, an input's kind
  * and its interrupt ids - and an entry's outcome, with the failure message or cancel note it carries: `close` and
  * `cancel` name an entry by its lease or id alone, without the tenant a key is chosen by.
  *
@@ -112,7 +113,7 @@ final class EncryptingRunQueue private (val inner: RunQueue, keys: EncryptionKey
   private def same(held: QueueEntry, submission: Submission): Boolean =
     held.threadId == submission.threadId && held.agentId == submission.agentId &&
       held.tenantId == submission.tenantId && held.policy == submission.policy &&
-      held.submissionKey == submission.submissionKey &&
+      held.submissionKey == submission.submissionKey && held.webhook == submission.webhook &&
       QueuedInput.toJson(held.input) == QueuedInput.toJson(submission.input)
 
   /** The entry, with its input decrypted. */
