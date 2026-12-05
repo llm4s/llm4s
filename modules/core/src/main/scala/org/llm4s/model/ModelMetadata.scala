@@ -1,6 +1,7 @@
 package org.llm4s.model
 
 import org.llm4s.types.ProviderModelTypes.ProviderId
+import java.util.Locale
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.annotation.Stable
 import org.llm4s.llmconnect.model.ReasoningEffort
@@ -68,7 +69,7 @@ final case class ModelMetadata private (
   /**
    * Check if this model supports a specific capability.
    */
-  def supports(capability: String): Boolean = capability.toLowerCase match {
+  def supports(capability: String): Boolean = capability.toLowerCase(Locale.ROOT) match {
     case "function_calling" | "tools"     => capabilities.supportsFunctionCalling.getOrElse(false)
     case "parallel_function_calling"      => capabilities.supportsParallelFunctionCalling.getOrElse(false)
     case "vision" | "images"              => capabilities.supportsVision.getOrElse(false)
@@ -234,7 +235,7 @@ object ModelMode {
   case object Responses          extends ModelMode { val name = "responses"           }
   case object Unknown            extends ModelMode { val name = "unknown"             }
 
-  def fromString(s: String): ModelMode = s.toLowerCase match {
+  def fromString(s: String): ModelMode = s.toLowerCase(Locale.ROOT) match {
     case "chat"                => Chat
     case "embedding"           => Embedding
     case "completion"          => Completion
