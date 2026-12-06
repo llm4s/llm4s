@@ -48,7 +48,8 @@ import scala.jdk.CollectionConverters.*
  *    latest checkpoint; effect records (design §4.24) -
  *    upserted by key and fenced like any commit, released at a commit with a checkpoint exactly as
  *    `Commit.releasesEffect` says, kept by `prune` and across a reopen, removed by `deleteThread`; child threads (design
- *    4.41) - a checkpoint's `origin` (its trace context included, design 4.58) and `outcome` read back, a format-7
+ *    4.41) - a checkpoint's `origin` (its trace context and a background child's starting agent included, designs 4.58
+ *    and #2452) and `outcome` read back, a format-7
  *    checkpoint read with neither, and `children`
  *    listing a parent's children oldest first, paged, without a tenant, never one deleted or one whose latest
  *    checkpoint names another parent; the thread registry (design 4.52) - metadata kept and replaced only by a fenced
@@ -2273,6 +2274,22 @@ trait CheckpointerContract extends AnyFlatSpecLike with Matchers with EitherValu
       on = child
     ).value
     s.store.latest(child).value.value.checkpoint.outcome shouldBe Some(invalid)
+  }
+
+  it should "read back a background child's origin, on the latest and in its parent's children, across a reopen (#2452)" in {
+    val s          = Store()
+    val lead       = org.llm4s.agent.AgentId.unsafe("lead")
+    val background = originOf(s.thread, 1).withBackground(lead)
+    val child      = ThreadId(s"${s.thread.value}/~task/worker/1")
+    val waited     = ThreadId(s"${s.thread.value}/~task/worker/2")
+    childCommitted(s, child, Some(background), status = CheckpointStatus.Running)
+    childCommitted(s, waited, Some(originOf(s.thread, 2)))
+    s.reopened()
+    s.store.latest(child).value.value.checkpoint.origin shouldBe Some(background)
+    s.store.children(s.thread, None, 10).value.map(c => (c.threadId, c.origin.background)) shouldBe Vector(
+      child  -> Some(lead),
+      waited -> None
+    )
   }
 
   it should "list a thread's children oldest first, paged, without a tenant, and never one deleted" in {

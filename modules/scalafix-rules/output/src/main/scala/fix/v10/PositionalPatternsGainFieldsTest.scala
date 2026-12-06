@@ -101,6 +101,11 @@ object PositionalPatternsGainFieldsTest {
     case ClaimRequest(holder, _, _, _) => holder
   }
 
+  // RunOrigin gained `background` (#2452)
+  def parentOf(origin: org.llm4s.agent.graph.RunOrigin): org.llm4s.agent.graph.ThreadId = origin match {
+    case org.llm4s.agent.graph.RunOrigin(parent, _, _, _, _, _, _) => parent
+  }
+
   // RunResumedDetails gained `skipped` and `edited` (#1749)
   def answeredOf(details: RunResumedDetails): Vector[String] = details match {
     case RunResumedDetails(answered, _, _, _, _) => answered
