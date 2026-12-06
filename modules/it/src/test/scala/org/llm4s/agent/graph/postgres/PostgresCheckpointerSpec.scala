@@ -335,12 +335,12 @@ class PostgresCheckpointerSpec
     val store  = PgCheckpointerDb.store(config)
     val agent  = org.llm4s.agent.AgentId.unsafe("upgraded-v11")
     val hook   = org.llm4s.agent.service.WebhookName.of("orders.closed").value
-    def submit(thread: String, webhook: Option[org.llm4s.agent.service.WebhookName]) =
-      store.runQueue
+    def submit(on: PostgresCheckpointer, thread: String, webhook: Option[org.llm4s.agent.service.WebhookName]) =
+      on.runQueue
         .submit(Submission(ThreadId(thread), agent, QueuedInput.query("q")).withWebhook(webhook))
         .value
         .entryId
-    val old = submit("v11-a", None)
+    val old = submit(store, "v11-a", None)
     store.close()
     asVersionEleven(config)
     val q        = s""""${config.schema}""""
@@ -355,7 +355,7 @@ class PostgresCheckpointerSpec
     }
     closeNext().id shouldBe old
     reopened.webhookOutbox.delivery(None, old).value shouldBe None
-    val named = submit("v11-b", Some(hook))
+    val named = submit(reopened, "v11-b", Some(hook))
     reopened.runQueue.entry(None, named).value.webhook shouldBe Some(hook)
     closeNext().id shouldBe named
     reopened.webhookOutbox.delivery(None, named).value.value.webhook shouldBe hook
