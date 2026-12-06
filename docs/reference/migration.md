@@ -146,6 +146,7 @@ in the secret-store, speech, image and Jev modules,
 [rotating keys, stale-on-error and a Vault token function](#secret-stores-rotating-keys-stale-on-error-a-vault-token-function-speech-image-and-jev-keys-rotate-3103-3104-3105-3107-3108);
 and, in the Beta `llm4s-image`, [image generation reports what the provider made, prices it, and sends working defaults](#image-generation-reports-what-the-provider-made-prices-it-and-sends-working-defaults-3150-3151-3152);
 and, in the same module, [the vision clients: an adapter over `LLMClient`, failed replies, sniffed media types and kept alpha](#vision-clients-an-adapter-over-llmclient-failed-replies-sniffed-media-types-and-kept-alpha-3147-3148-3149-3155);
+and, in `llm4s-agent`, [a submission can name a webhook, and a run queue writes its delivery at close](#a-submission-can-name-a-webhook-and-a-run-queue-writes-its-delivery-at-close-2447);
 and, in `llm4s-agent`, [a tool's image on a text-only provider and the oldest media evicted first](#agent-media-a-tools-image-on-a-text-only-provider-the-oldest-media-evicted-first-3141-3142);
 and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `maxSearchBytes`](#one-grep-reads-at-most-maxsearchbytes-3371);
 and, in `llm4s-core` and the Beta `llm4s-observability-otel`, [traces scrub every credential llm4s holds, and only those](#traces-scrub-every-credential-llm4s-holds-and-only-those-1965);
@@ -161,6 +162,47 @@ and, in core, [redaction is layered: JSON is read as JSON, free text by a stated
 | `RunOrigin` had six fields | It gains `background: Option[AgentId]` (default `None`), `withBackground` and `isBackground`; the six-argument `apply` stays. A positional pattern on `RunOrigin` needs one more `_` |
 | Child retention abandoned or pruned any child of an earlier run | It leaves a child whose origin has `background` set, settled or not, and does not count it against `childRetention`: no agent starts one yet |
 
+## The PostgreSQL long-term store keeps item vectors, schema 12 (#2771)
+
+`LongTermStore`, `InMemoryLongTermStore`, `PostgresCheckpointer.longTermStore` and `LongTermStoreContract` are
+experimental. The PostgreSQL store's schema moves from 11 to 12: it gains `checkpoint_store_vectors`, a table with a
+foreign key to `checkpoint_store_items`, and changes no row. This is a full stop upgrade, as every store schema change
+is ([Upgrades](../guide/agents/multiple-machines#upgrades)): a build from before refuses a version-12 schema.
+
+| Before | After |
+|---|---|
+| `LongTermStore` had only the keyword `search` | It gains `semanticSearch(ns, query, limit)`, with a default that answers it has none, so a store of your own still compiles; open a shipped store with a `StoreIndex` to have it ([guide](../guide/agents/durable-checkpointers#semantic-search-over-the-long-term-store)) |
+| A test that drops `checkpoint_store_items` to rebuild an older schema | Drop `checkpoint_store_vectors` first, which references it |
+
+## A submission can name a webhook, and a run queue writes its delivery at close (#2447)
+
+In the Experimental run queue of `llm4s-agent` (`org.llm4s.agent.service`), the first slice of run-completion webhooks
+([design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-11-22-run-completion-webhooks-design.md)):
+
+| Before | After |
+|---|---|
+| `Submission(threadId, agentId, input, ..., priority)` and `Submission.of(...)` | Both take a last parameter `webhook: Option[WebhookName] = None`; `withWebhook` sets it. A call by name or with defaults compiles unchanged; code that matches `Submission` or `QueueEntry` by position gains a field |
+| A keyed retry was the same submission whatever else it named | `Submission.sameAs` also compares `webhook`: a retry under a held key naming another webhook, or none, is `QueueError.SubmissionKeyReused` |
+| `QueueEntry` had no webhook | `QueueEntry.webhook` is the one its submission named |
+| `RunQueue.requeue` made a new entry of the same thread, agent, tenant, trace context and priority | It also keeps the dead letter's webhook, so the caller told the entry failed is told how the re-drive ends |
+| A `RunQueue` closed an entry and nothing else | A `RunQueue` writes one webhook delivery, in the transaction (or under the lock) that closes an entry whose submission named a webhook, on every path that closes one. `InMemoryCheckpointer.webhookOutbox` holds the in-memory store's |
+
+A `RunQueue` implemented outside llm4s that cannot yet keep deliveries should refuse a submission naming a webhook,
+as the SQLite and PostgreSQL queues do until their outboxes land, rather than drop it. `RunQueueContract` checks this
+(override `webhookOutbox` when the store keeps an outbox), and `WebhookOutboxContract` is the outbox's own suite.
+Nothing sends deliveries yet: the dispatcher is a later slice of #2447.
+
+## `Suspension` gains `taskCalls`, and `Agent` gains `pending` (#2451)
+
+`Suspension` is experimental. Nothing changes for code that builds a `Suspension` with `apply` or reads its fields by
+name. The additions are the groundwork for AG-UI support ([RFC 0012](../rfcs/0012-agui-protocol)).
+
+| Before (1.0.0) | After |
+|---|---|
+| `Suspension` had five fields | It gains `taskCalls: Map[InterruptId, ToolCallId]`, for each delegated interrupt's first segment the root thread's `task` call it goes through (empty when nothing is delegated), and `withTaskCalls`. `apply` gives it a default and the five-argument `apply` stays. A positional pattern `case Suspension(a, q, m, b, d)` needs one more `_` (`PositionalPatternsGainFields`) |
+| A suspended thread's pending interrupts were only on the `AgentResult` of the run that suspended | `Agent.pending(threadId, config)` reads them: `Some(suspension)` on a suspended thread, `None` otherwise, `GraphError.TenantMismatch` for another tenant's thread |
+| `Agent.stream` took a `history` only with a `String` query | `stream(threadId, message: UserMessage, config, history, nested)(listener)` seeds a new thread; a `history` on an existing thread is a `ValidationError`, as for the `String` overload |
+
 ## A held breakpoint can be skipped or edited (#1749)
 
 `Breakpoint`, `RunResumedDetails` and `GraphRuntime` are experimental. Nothing changes for a caller that answers with
@@ -170,6 +212,24 @@ and, in core, [redaction is layered: JSON is read as JSON, free text by a stated
 |---|---|
 | A breakpoint took only `Breakpoint.proceed`; any other answer was refused with `the answer to breakpoint 'id' must be null (Breakpoint.proceed)` | A graph's breakpoint also takes `Breakpoint.skip` and, held before its node runs, `Breakpoint.edit(input)` or `Breakpoint.edit(nodeRef, input)` ([guide](../guide/agents/human-review#skipping-or-editing-a-held-task)). Another answer is refused with `the answer to breakpoint 'id' must be Breakpoint.proceed (null), Breakpoint.skip or Breakpoint.edit`; a test that pins the old message needs it updated. An agent's breakpoints still take only `proceed` |
 | `RunResumedDetails` had three fields | It gains `skipped` and `edited` (`Vector[String]`, default empty, the interrupt ids answered with a skip or an edit) and `withSkipped`/`withEdited`; the three-argument `apply` stays, and a stored `RunResumed` reads as before. A positional pattern on `RunResumedDetails` needs two more `_` (`PositionalPatternsGainFields`) |
+
+## `org.llm4s.eval.dataset` ships in `llm4s-eval` (#3431)
+
+Nothing to change for most builds. `org.llm4s.eval.dataset` (`Dataset`, `Example`, `DatasetStore`, `JsonlCodec`,
+`JsonSchemaValidator`) moved from `llm4s-rag` to the new module `llm4s-eval`, with the same package, names and Beta
+tier, and `llm4s-rag` now depends on `llm4s-eval`, so a build that depends on `llm4s-rag` still has it, in source and
+in binary.
+
+**Who is affected:** a build that uses the dataset package and excludes `llm4s-rag`'s transitive dependencies. Add
+`llm4s-eval` at the same version (the BOM pins both):
+
+```scala
+libraryDependencies += "org.llm4s" %% "llm4s-eval" % llm4sVersion
+```
+
+A build that uses only the datasets can depend on `llm4s-eval` alone, which needs `llm4s-core` and none of RAG's
+dependencies. Mixing an older `llm4s-rag` with `llm4s-eval` puts the classes on the classpath twice; keep the two at
+one version. See [RFC 0013](../rfcs/0013-llm4s-eval).
 
 ## Contributors: the build runs on sbt 2 (#3191)
 
@@ -600,6 +660,25 @@ GraphRAG has no permission-filtered form yet: on a permission-aware `RAG`, answe
 `queryWithPermissionsAndAnswer`, or run a separate `GraphRAG` over a graph store that holds only what every caller
 of it may read.
 
+## GraphRAG summarises in parallel, resumes, and reuses unchanged summaries (#2981)
+
+`llm4s-rag` is Beta. `GraphRAGConfig` gains two last fields, `summaryConcurrency` (`Int`, default 4) and
+`summaryStore` (`Option[CommunitySummaryStore]`, default `None`), 8 fields to 10, and `RAG` gains
+`summarizeGraphCommunities()`. One source change follows: a positional pattern on `GraphRAGConfig(...)` needs two
+more `_`, or match on the type and read the fields by name (`case c: GraphRAGConfig`). A call to
+`GraphRAGConfig(...)` or `GraphRAGConfig.create(...)` compiles unchanged, with named or positional arguments,
+because both new parameters have defaults; set them there or with `withSummaryConcurrency` and `withSummaryStore`.
+The rest of what changes is how `GraphRAG` summarises:
+
+- Summaries are made at most `summaryConcurrency` at a time, not one after another, so an `LLMClient` given to
+  `GraphRAG` is called from several threads at once. Set `summaryConcurrency = 1` for one call at a time.
+- A Local or Hybrid search summarises only the communities it sends to the model, not every community.
+- A failure part way keeps the summaries already made, and the next call asks only for the rest.
+- A blank summary counts as made and is not asked for again. Global search skips it, as before.
+- `summarizeCommunities(forceRefresh = true)` reloads the graph and detects the communities again, but reuses the
+  summary of every community whose members and their content are unchanged; it used to summarise every community
+  again. Use a new `GraphRAG` with no `summaryStore`, or a new store, to summarise everything again.
+
 ## GraphRAG no longer writes community nodes into your graph store (#2965)
 
 `llm4s-rag` is Beta, and no signature changed. `GraphRAG` only reads its `GraphStore` now. It used to write a
@@ -613,8 +692,8 @@ store is treated as your data, whatever its label or id.
 A store that an earlier version queried still holds those artefacts, and GraphRAG now reads them as ordinary nodes.
 Delete them once: the nodes whose id starts with `community:`, whose label is `Community` and which carry the
 `communityId`, `level`, `summary` and `edgeCount` properties GraphRAG wrote (`deleteNode` removes their edges).
-Summaries are recomputed per `GraphRAG` instance; storing them outside the graph is tracked in
-[#2981](https://github.com/llm4s/llm4s/issues/2981).
+Summaries are held per `GraphRAG` instance, and kept beyond it in a `CommunitySummaryStore`, never the graph store
+([#2981](#graphrag-summarises-in-parallel-resumes-and-reuses-unchanged-summaries-2981)).
 
 ## `KnowledgeGraphGenerator.extract` takes a `DocumentSource` and namespaces node ids (#2966, #2963)
 

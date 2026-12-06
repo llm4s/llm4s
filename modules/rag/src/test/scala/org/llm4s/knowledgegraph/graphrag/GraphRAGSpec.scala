@@ -45,10 +45,12 @@ class GraphRAGSpec extends AnyFunSuite with Matchers with LoneElement {
     override def reserveCompletion: Int = 1024
   }
 
+  // Summaries are made several at once (#2981), so the count is atomic
   private class CountingLLM extends DeterministicLLM {
-    var completeCalls: Int = 0
+    private val calls      = new java.util.concurrent.atomic.AtomicInteger()
+    def completeCalls: Int = calls.get()
     override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] = {
-      completeCalls += 1
+      calls.incrementAndGet(): Unit
       super.complete(conversation, options)
     }
   }

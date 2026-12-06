@@ -70,6 +70,7 @@ object PositionalPatternsGainFields {
     "org/llm4s/agent/graph/RunOrigin"                     -> 7,
     "org/llm4s/agent/graph/ClaimRequest"                  -> 4,
     "org/llm4s/agent/graph/RunResumedDetails"             -> 5,
+    "org/llm4s/agent/Suspension"                          -> 6,
     "org/llm4s/agent/memory/MemoryBounds"                 -> 3,
     "org/llm4s/agent/memory/PostgresMemoryStore.Config"   -> 9,
     "org/llm4s/agent/memory/ConsolidationConfig"          -> 3,
@@ -169,7 +170,7 @@ object PositionalPatternsGainFields {
    * `interval` (#3040), `RAGConfig` `legFailurePolicy` (#2995), `embeddingBatching` (#3001) and `answerContext` (#3024), `RAGAnswerResult`
    * `citations`, `droppedForBudget` and `droppedAsDuplicates` (#3024), `EvalResult` `failedMetrics` and
    * `EvalSummary` `failures` (#3017), `Commit` `id`
-   * (#3262), `ClaimRequest` `id` (#3338), `RunResumedDetails` `skipped` and `edited` (#1749), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
+   * (#3262), `ClaimRequest` `id` (#3338), `RunResumedDetails` `skipped` and `edited` (#1749), `Suspension` `taskCalls` (#2451), `WriteConfig` `blockedPaths` and `blockedNames` (#3055), `DateTimeResult` `rfc3339` and `epochSeconds`
    * (#3065), `HTTPResult` `binary` (#3057), `ChunkMetadata` `sectionHeadings` (#3010), and `TraceEvent.CompletionReceived`
    * and `TraceEvent.ToolExecuted` `span` (#2950) and `agentContent` (#3459), and `RunOrigin` `background` (#2452). 0.7.0 had the same arities, so
    * [[Llm4sMigrateFrom_0_7]] and [[Llm4sMigrateFrom_1_0]] both run this map.
@@ -182,6 +183,7 @@ object PositionalPatternsGainFields {
       "org/llm4s/agent/graph/RunOrigin"                     -> 6,
       "org/llm4s/agent/graph/ClaimRequest"                  -> 3,
       "org/llm4s/agent/graph/RunResumedDetails"             -> 3,
+      "org/llm4s/agent/Suspension"                          -> 5,
       "org/llm4s/agent/memory/MemoryBounds"                 -> 2,
       "org/llm4s/agent/memory/PostgresMemoryStore.Config"   -> 7,
       "org/llm4s/agent/memory/ConsolidationConfig"          -> 2,

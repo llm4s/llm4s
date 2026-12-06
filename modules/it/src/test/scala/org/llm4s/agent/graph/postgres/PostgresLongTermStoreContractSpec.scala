@@ -1,6 +1,6 @@
 package org.llm4s.agent.graph.postgres
 
-import org.llm4s.agent.harness.{ LongTermStore, StoreLimits }
+import org.llm4s.agent.harness.{ LongTermStore, StoreIndex, StoreLimits }
 import org.llm4s.agent.testkit.LongTermStoreContract
 import org.llm4s.it.tags.Docker
 import org.scalatest.BeforeAndAfterAll
@@ -22,6 +22,8 @@ class PostgresLongTermStoreContractSpec extends AnyFlatSpec with BeforeAndAfterA
   protected def newStore(limits: StoreLimits): LongTermStore          = stores.fresh(limits)
   protected def appliedKeys(store: LongTermStore): Int                = stores.appliedKeys(store)
   override protected def sibling(store: LongTermStore): LongTermStore = stores.sibling(store)
+  override protected def newIndexedStore(limits: StoreLimits, index: StoreIndex): Option[LongTermStore] =
+    Some(stores.fresh(limits, Some(index)))
 
   override def afterAll(): Unit = {
     stores.close()

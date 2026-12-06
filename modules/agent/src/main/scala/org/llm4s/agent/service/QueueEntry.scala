@@ -244,6 +244,8 @@ object EntryOutcome:
  *   no take hands the entry out; `None` once it may be taken
  * @param priority the submission's priority ([[Submission.priority]], #3370): a take hands out a higher-priority head
  *   before a lower one; `0` for an entry submitted with none, or stored before the queue kept priorities
+ * @param webhook the webhook the submission named ([[Submission.webhook]], #2447): when the entry closes, its store
+ *   writes one delivery to it ([[WebhookOutbox]]); `None` when it named none
  */
 @Experimental
 final case class QueueEntry private (
@@ -268,7 +270,8 @@ final case class QueueEntry private (
   stopRequest: Option[StopRequest],
   crashes: Int = 0,
   retryAt: Option[Instant] = None,
-  priority: Int = Submission.DefaultPriority
+  priority: Int = Submission.DefaultPriority,
+  webhook: Option[WebhookName] = None
 ):
   /** Whether the entry is still to run or running: it has no outcome. */
   def isOpen: Boolean = outcome.isEmpty
@@ -279,6 +282,9 @@ final case class QueueEntry private (
 
   /** The entry with the priority its store keeps ([[priority]]). */
   private[llm4s] def withPriority(priority: Int): QueueEntry = copy(priority = priority)
+
+  /** The entry with the webhook its store keeps ([[webhook]]). */
+  private[llm4s] def withWebhook(webhook: Option[WebhookName]): QueueEntry = copy(webhook = webhook)
 
   /** The entry with `input` in place of its own: a wrapping queue's view of what it stored. */
   private[llm4s] def withInput(input: QueuedInput): QueueEntry = copy(input = input)

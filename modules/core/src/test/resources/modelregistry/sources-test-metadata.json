@@ -1,0 +1,7 @@
+{
+  "sources-test-model": {
+    "litellm_provider": "custom",
+    "mode": "chat",
+    "max_input_tokens": 4096
+  }
+}

@@ -159,7 +159,7 @@ final class OllamaClient private[provider] (
     discoveredThink.getOrElse {
       val headers = Map("Content-Type" -> "application/json")
       val body    = ujson.Obj("model" -> config.model.asString).render()
-      http.post(s"${config.baseUrl}/api/show", headers, body, timeout = requestTimeout) match {
+      http.post(OllamaUrls.endpoint(config.baseUrl, "/api/show"), headers, body, timeout = requestTimeout) match {
         case Right(response) if response.statusCode >= 200 && response.statusCode < 300 =>
           val controls = Try(ujson.read(response.body)).toOption
             .flatMap(OllamaThink.fromShow(config.model.asString, _))
@@ -180,7 +180,7 @@ final class OllamaClient private[provider] (
 
   private def send(requestBody: ujson.Obj, options: CompletionOptions): Result[Completion] = {
     val requestText = requestBody.render()
-    val url         = s"${config.baseUrl}/api/chat"
+    val url         = OllamaUrls.endpoint(config.baseUrl, "/api/chat")
     val headers     = Map("Content-Type" -> "application/json")
     val startedAt   = Instant.now()
     http.post(url, headers, requestText, timeout = requestTimeout) match {
@@ -287,7 +287,7 @@ final class OllamaClient private[provider] (
     onChunk: StreamedChunk => Unit
   ): Result[Completion] = {
     val requestText = requestBody.render()
-    val url         = s"${config.baseUrl}/api/chat"
+    val url         = OllamaUrls.endpoint(config.baseUrl, "/api/chat")
     val headers     = Map("Content-Type" -> "application/json")
     val startedAt   = Instant.now()
     val rawResponse = new StringBuilder
@@ -516,7 +516,12 @@ final class OllamaClient private[provider] (
     val headers = Map("Content-Type" -> "application/json")
     val body    = ujson.Obj("model" -> config.model.asString).render()
     http
-      .post(s"${config.baseUrl}/api/show", headers, body, timeout = requestTimeout.min(OllamaClient.ValidationTimeout))
+      .post(
+        OllamaUrls.endpoint(config.baseUrl, "/api/show"),
+        headers,
+        body,
+        timeout = requestTimeout.min(OllamaClient.ValidationTimeout)
+      )
       .left
       .map(OllamaClient.notRunningHint)
       .flatMap { response =>

@@ -326,7 +326,8 @@ class PostgresCheckpointerSpec
   private def asVersionFour(config: PostgresCheckpointerConfig): Unit = {
     val q = s""""${config.schema}""""
     PgCheckpointerDb.execute(
-      s"""ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
+      s"""DROP TABLE $q.checkpoint_store_vectors;
+         |ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
          |DROP TABLE $q.checkpoint_store_items, $q.checkpoint_store_applied, $q.checkpoint_store_fences;
          |ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN stop_json;
          |ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN not_before, DROP COLUMN crashes, DROP COLUMN attempt_open;
@@ -360,7 +361,8 @@ class PostgresCheckpointerSpec
     store.close()
     val q = s""""${config.schema}""""
     PgCheckpointerDb.execute(
-      s"""ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
+      s"""DROP TABLE $q.checkpoint_store_vectors;
+         |ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
          |UPDATE $q.checkpoint_schema SET version = 10""".stripMargin
     )
     val reopened = PgCheckpointerDb.store(config)
@@ -385,7 +387,8 @@ class PostgresCheckpointerSpec
     store.close()
     val q = s""""${config.schema}""""
     PgCheckpointerDb.execute(
-      s"""ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
+      s"""DROP TABLE $q.checkpoint_store_vectors;
+         |ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
          |ALTER TABLE $q.checkpoint_threads DROP COLUMN claim_request_id, DROP COLUMN claim_taken_over_from;
          |UPDATE $q.checkpoint_schema SET version = 9""".stripMargin
     )
@@ -409,7 +412,8 @@ class PostgresCheckpointerSpec
     store.close()
     val q = s""""${config.schema}""""
     PgCheckpointerDb.execute(
-      s"""ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
+      s"""DROP TABLE $q.checkpoint_store_vectors;
+         |ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
          |ALTER TABLE $q.checkpoint_threads DROP COLUMN last_commit_id, DROP COLUMN last_commit_token,
          |  DROP COLUMN last_commit_first_seq, DROP COLUMN last_commit_events;
          |ALTER TABLE $q.checkpoint_threads DROP COLUMN claim_request_id, DROP COLUMN claim_taken_over_from;
@@ -434,7 +438,8 @@ class PostgresCheckpointerSpec
     store.close()
     val q = s""""${config.schema}""""
     PgCheckpointerDb.execute(
-      s"""ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
+      s"""DROP TABLE $q.checkpoint_store_vectors;
+         |ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN priority, DROP COLUMN taken_token;
          |ALTER TABLE $q.checkpoint_queue_entries DROP COLUMN not_before, DROP COLUMN crashes, DROP COLUMN attempt_open;
          |DROP INDEX IF EXISTS $q.checkpoint_store_items_tenant;
          |ALTER TABLE $q.checkpoint_threads DROP COLUMN last_commit_id, DROP COLUMN last_commit_token,
@@ -487,7 +492,8 @@ class PostgresCheckpointerSpec
   private def asVersionThree(config: PostgresCheckpointerConfig): Unit = {
     val q = s""""${config.schema}""""
     PgCheckpointerDb.execute(
-      s"""DROP TABLE $q.checkpoint_store_items, $q.checkpoint_store_applied, $q.checkpoint_store_fences;
+      s"""DROP TABLE $q.checkpoint_store_vectors;
+         |DROP TABLE $q.checkpoint_store_items, $q.checkpoint_store_applied, $q.checkpoint_store_fences;
          |DROP TABLE $q.checkpoint_queue_attempts, $q.checkpoint_queue_entries;
          |DROP SEQUENCE $q.checkpoint_queue_entry_ids, $q.checkpoint_queue_lease_tokens;
          |DROP INDEX $q.checkpoint_history_run;

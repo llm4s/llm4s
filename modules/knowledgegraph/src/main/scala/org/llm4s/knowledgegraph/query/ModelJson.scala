@@ -53,17 +53,18 @@ private[knowledgegraph] object ModelJson {
       case None | Some(ujson.Null)          => Right(None)
       case Some(ujson.Str(s)) if s.nonEmpty => Right(Some(s))
       case Some(ujson.Str(_))               => Right(None)
-      case Some(n: ujson.Num) =>
-        Right(Some(if (n.value.isWhole) n.value.toLong.toString else n.value.toString))
+      case Some(n: ujson.Num)               =>
+        // through BigDecimal, not toLong, which saturates: 1e20 would read as the id 9223372036854775807
+        Right(Some(if (n.value.isWhole) BigDecimal(n.value).toBigInt.toString else n.value.toString))
       case Some(other) => Left(ProcessingError("query_parse", s"$context: '$key' must be a string, got $other"))
     }
 
   /** An optional whole-number field; a numeric string such as `"2"` is accepted. */
   def optInt(json: ujson.Value, key: String, context: String): Result[Option[Int]] =
     json.objOpt.flatMap(_.get(key)) match {
-      case None | Some(ujson.Null)                                  => Right(None)
-      case Some(ujson.Num(n)) if n.isWhole && n.abs <= Int.MaxValue => Right(Some(n.toInt))
-      case Some(ujson.Str(s)) if s.trim.toIntOption.isDefined       => Right(s.trim.toIntOption)
+      case None | Some(ujson.Null)                                                   => Right(None)
+      case Some(ujson.Num(n)) if n.isWhole && n >= Int.MinValue && n <= Int.MaxValue => Right(Some(n.toInt))
+      case Some(ujson.Str(s)) if s.trim.toIntOption.isDefined                        => Right(s.trim.toIntOption)
       case Some(other) => Left(ProcessingError("query_parse", s"$context: '$key' must be a whole number, got $other"))
     }
 

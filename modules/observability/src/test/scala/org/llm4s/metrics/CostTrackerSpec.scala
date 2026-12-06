@@ -147,6 +147,42 @@ class CostTrackerSpec extends AnyFlatSpec with Matchers {
     snap.totalCost shouldBe snap.byModel.values.map(_.totalCost).sum
   }
 
+  it should "ignore a cost that is NaN, infinite or negative, without throwing" in {
+    val tracker = mkTracker()
+    tracker.recordCost("openai", "gpt-4o", 0.01)
+    val before = (tracker.totalCost, tracker.byModel, tracker.snapshot)
+
+    Seq(Double.NaN, Double.PositiveInfinity, Double.NegativeInfinity, -1.0).foreach { cost =>
+      withClue(s"cost $cost: ") {
+        noException should be thrownBy tracker.recordCost("openai", "gpt-4o", cost)
+        (tracker.totalCost, tracker.byModel, tracker.snapshot) shouldBe before
+      }
+    }
+  }
+
+  it should "not add a model it has only been given an invalid cost for" in {
+    val tracker = mkTracker()
+    tracker.recordCost("openai", "gpt-4o", Double.NaN)
+    tracker.byModel shouldBe empty
+  }
+
+  it should "ignore a negative token count and keep the other one" in {
+    val tracker = mkTracker()
+    tracker.addTokens("openai", "gpt-4o", -5L, 7L)
+    tracker.totalInputTokens shouldBe 0L
+    tracker.totalOutputTokens shouldBe 7L
+
+    tracker.addTokens("openai", "gpt-4o", 3L, -2L)
+    tracker.totalInputTokens shouldBe 3L
+    tracker.totalOutputTokens shouldBe 7L
+  }
+
+  it should "ignore two negative token counts without adding the model" in {
+    val tracker = mkTracker()
+    tracker.addTokens("openai", "gpt-4o", -1L, -1L)
+    tracker.byModel shouldBe empty
+  }
+
   "MetricsCollector.compose" should "fan out to all collectors" in {
     val tracker1 = mkTracker()
     val tracker2 = mkTracker()
@@ -183,5 +219,18 @@ class CostTrackerSpec extends AnyFlatSpec with Matchers {
     tracker.totalRequests shouldBe 1L
     tracker.totalTokens shouldBe 150L
     tracker.totalCost shouldBe BigDecimal.decimal(0.01)
+  }
+
+  it should "keep recording valid events after an invalid one" in {
+    val tracker  = mkTracker()
+    val composed = MetricsCollector.compose(tracker)
+
+    composed.recordCost("openai", "gpt-4o", Double.NaN)
+    composed.addTokens("openai", "gpt-4o", -5L, -5L)
+    composed.recordCost("openai", "gpt-4o", 0.02)
+    composed.addTokens("openai", "gpt-4o", 10L, 4L)
+
+    tracker.totalCost shouldBe BigDecimal.decimal(0.02)
+    tracker.totalTokens shouldBe 14L
   }
 }

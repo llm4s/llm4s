@@ -1,6 +1,7 @@
 package org.llm4s.model
 
 import org.llm4s.types.ProviderModelTypes.ProviderId
+import java.util.Locale
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.annotation.Stable
 import org.llm4s.error.{ ConfigurationError, ValidationError }
@@ -145,8 +146,11 @@ final private[model] class DefaultModelRegistryService(
     }
 
   override def search(query: String): List[ModelMetadata] =
-    val needle = query.trim.toLowerCase
-    metadata.collect { case (id, model) if id.toLowerCase.contains(needle) => model }.toList.sortBy(_.modelId)
+    val needle = query.trim.toLowerCase(Locale.ROOT)
+    metadata
+      .collect { case (id, model) if id.toLowerCase(Locale.ROOT).contains(needle) => model }
+      .toList
+      .sortBy(_.modelId)
 
 object ModelRegistryService:
   private val logger = LoggerFactory.getLogger(getClass)

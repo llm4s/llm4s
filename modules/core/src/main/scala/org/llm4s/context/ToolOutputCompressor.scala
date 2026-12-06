@@ -1,6 +1,7 @@
 package org.llm4s.context
 
 import org.llm4s.annotation.Experimental
+import java.util.Locale
 import org.llm4s.error.ContextError
 import org.llm4s.llmconnect.model.{ ContentPart, Message, ToolMessage }
 import org.llm4s.types.{ ArtifactKey, ContentSize, Result }
@@ -386,7 +387,7 @@ object ToolOutputCompressor {
   }
 
   private def createContentPointer(externalized: ExternalizedContent): String =
-    s"[EXTERNALIZED: ${externalized.key} | ${externalized.contentType.toUpperCase} | ${externalized.summary}]"
+    s"[EXTERNALIZED: ${externalized.key} | ${externalized.contentType.toUpperCase(Locale.ROOT)} | ${externalized.summary}]"
 }
 
 /**

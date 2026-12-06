@@ -1,7 +1,9 @@
 package org.llm4s.agent.graph.postgres
 
 import org.llm4s.agent.graph.*
-import org.llm4s.agent.harness.{ BackendRefused, LongTermStore, Namespace, StoreChange }
+import org.llm4s.agent.harness.{ BackendRefused, FileContext, LongTermStore, Namespace, StoreChange }
+import org.llm4s.agent.testkit.LongTermStoreContract
+import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.it.tags.Docker
 import org.llm4s.types.Result
 import org.scalatest.{ BeforeAndAfterAll, EitherValues, OptionValues }
@@ -279,6 +281,37 @@ class PostgresLongTermStoreSpec
     count(schema, "checkpoint_store_fences") shouldBe 0
     count(schema, "checkpoint_store_applied") shouldBe 0
     store.list(ns, "item-", 10).value.items should have size 1
+  }
+
+  // #2771: the vectors are the schema's, shared, kept with their model, and deleted with their items
+  "A long-term store with an index" should "keep one vector per item, embed again for a new model, and drop it with the item" in {
+    val embedder = new LongTermStoreContract.WordEmbedder(Vector("cat", "dog"))
+    val store    = stores.fresh(index = Some(embedder.index()))
+    val schema   = stores.schemaOf(store)
+    def models: String =
+      PgCheckpointerDb.scalar(s"""SELECT string_agg(DISTINCT model, ',') FROM "$schema".checkpoint_store_vectors""")(
+        _.getString(1)
+      )
+    put(store, "a", "cat").value
+    put(store, "b", "dog").value
+    store.semanticSearch(ns, "cat", 10).value.items.map(_.entry.key) shouldBe Vector("a", "b")
+    count(schema, "checkpoint_store_vectors") shouldBe 2
+    models shouldBe "contract-words/2"
+    embedder.documentsEmbedded shouldBe 2
+
+    val renamed = embedder.index().withModel(embedder.model.withName(ModelName("other-words")))
+    stores.reindexed(store, renamed).semanticSearch(ns, "dog", 10).value.items.head.entry.key shouldBe "b"
+    embedder.documentsEmbedded shouldBe 4
+    models shouldBe "other-words/2"
+
+    store.delete(ns, "a", FileContext.withoutState(RunContext.outsideRuntime(thread()))).value shouldBe true
+    count(schema, "checkpoint_store_vectors") shouldBe 1
+    store.deleteTenant(None).value shouldBe 1
+    count(schema, "checkpoint_store_vectors") shouldBe 0
+  }
+
+  it should "answer with no index, as the in-memory store does" in {
+    stores.fresh().semanticSearch(ns, "cat", 10).left.value shouldBe a[org.llm4s.error.ValidationError]
   }
 
   override def afterAll(): Unit = {
