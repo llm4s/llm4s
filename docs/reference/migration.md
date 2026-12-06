@@ -650,6 +650,25 @@ GraphRAG has no permission-filtered form yet: on a permission-aware `RAG`, answe
 `queryWithPermissionsAndAnswer`, or run a separate `GraphRAG` over a graph store that holds only what every caller
 of it may read.
 
+## GraphRAG summarises in parallel, resumes, and reuses unchanged summaries (#2981)
+
+`llm4s-rag` is Beta. `GraphRAGConfig` gains two last fields, `summaryConcurrency` (`Int`, default 4) and
+`summaryStore` (`Option[CommunitySummaryStore]`, default `None`), 8 fields to 10, and `RAG` gains
+`summarizeGraphCommunities()`. One source change follows: a positional pattern on `GraphRAGConfig(...)` needs two
+more `_`, or match on the type and read the fields by name (`case c: GraphRAGConfig`). A call to
+`GraphRAGConfig(...)` or `GraphRAGConfig.create(...)` compiles unchanged, with named or positional arguments,
+because both new parameters have defaults; set them there or with `withSummaryConcurrency` and `withSummaryStore`.
+The rest of what changes is how `GraphRAG` summarises:
+
+- Summaries are made at most `summaryConcurrency` at a time, not one after another, so an `LLMClient` given to
+  `GraphRAG` is called from several threads at once. Set `summaryConcurrency = 1` for one call at a time.
+- A Local or Hybrid search summarises only the communities it sends to the model, not every community.
+- A failure part way keeps the summaries already made, and the next call asks only for the rest.
+- A blank summary counts as made and is not asked for again. Global search skips it, as before.
+- `summarizeCommunities(forceRefresh = true)` reloads the graph and detects the communities again, but reuses the
+  summary of every community whose members and their content are unchanged; it used to summarise every community
+  again. Use a new `GraphRAG` with no `summaryStore`, or a new store, to summarise everything again.
+
 ## GraphRAG no longer writes community nodes into your graph store (#2965)
 
 `llm4s-rag` is Beta, and no signature changed. `GraphRAG` only reads its `GraphStore` now. It used to write a
@@ -663,8 +682,8 @@ store is treated as your data, whatever its label or id.
 A store that an earlier version queried still holds those artefacts, and GraphRAG now reads them as ordinary nodes.
 Delete them once: the nodes whose id starts with `community:`, whose label is `Community` and which carry the
 `communityId`, `level`, `summary` and `edgeCount` properties GraphRAG wrote (`deleteNode` removes their edges).
-Summaries are recomputed per `GraphRAG` instance; storing them outside the graph is tracked in
-[#2981](https://github.com/llm4s/llm4s/issues/2981).
+Summaries are held per `GraphRAG` instance, and kept beyond it in a `CommunitySummaryStore`, never the graph store
+([#2981](#graphrag-summarises-in-parallel-resumes-and-reuses-unchanged-summaries-2981)).
 
 ## `KnowledgeGraphGenerator.extract` takes a `DocumentSource` and namespaces node ids (#2966, #2963)
 

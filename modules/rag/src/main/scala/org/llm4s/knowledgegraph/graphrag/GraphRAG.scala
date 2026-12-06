@@ -5,9 +5,16 @@ import org.llm4s.knowledgegraph.storage.GraphStore
 import org.llm4s.knowledgegraph.{ Edge, Graph, Node, PromptFence }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
+import org.llm4s.rag.BoundedParallel
 import org.llm4s.types.Result
 import org.llm4s.vectorstore.HybridSearchResult
+import org.slf4j.{ Logger, LoggerFactory }
 
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.concurrent.atomic.AtomicBoolean
+import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
 
 /**
@@ -28,6 +35,9 @@ import scala.collection.mutable
  * @param routeToHybrid Let `GraphRAG.route` choose Hybrid for a question that is not broad when the caller can run a
  *                      vector search, as `RAG.queryWithGraphRAG` can. Off by default, because it adds a query
  *                      embedding and a vector search to each such question (#3336).
+ * @param summaryConcurrency The most community summaries asked of the model at once; at least 1 (#2981)
+ * @param summaryStore Where summaries are kept beyond one `GraphRAG`, such as `CommunitySummaryStore.json(path)`, so a
+ *                     restart reuses them; `None` keeps them in the `GraphRAG` instance only (#2981)
  */
 final case class GraphRAGConfig private (
   maxCommunityLevels: Int,
@@ -37,7 +47,9 @@ final case class GraphRAGConfig private (
   localTraversalDepth: Int,
   hybridVectorWeight: Double,
   hybridGraphWeight: Double,
-  routeToHybrid: Boolean
+  routeToHybrid: Boolean,
+  summaryConcurrency: Int,
+  summaryStore: Option[CommunitySummaryStore]
 ) {
 
   def withMaxCommunityLevels(maxCommunityLevels: Int): GraphRAGConfig = copy(maxCommunityLevels = maxCommunityLevels)
@@ -59,6 +71,12 @@ final case class GraphRAGConfig private (
 
   def withRouteToHybrid(routeToHybrid: Boolean): GraphRAGConfig = copy(routeToHybrid = routeToHybrid)
 
+  def withSummaryConcurrency(summaryConcurrency: Int): GraphRAGConfig = copy(summaryConcurrency = summaryConcurrency)
+
+  def withSummaryStore(summaryStore: CommunitySummaryStore): GraphRAGConfig = copy(summaryStore = Some(summaryStore))
+
+  def withSummaryStore(summaryStore: Option[CommunitySummaryStore]): GraphRAGConfig = copy(summaryStore = summaryStore)
+
   /** This configuration, or a `ValidationError` naming the first field out of range. */
   def validate: Result[GraphRAGConfig] = {
     def atLeastOne(field: String, value: Int): Option[ValidationError] =
@@ -72,6 +90,7 @@ final case class GraphRAGConfig private (
       .orElse(atLeastOne("minCommunitySize", minCommunitySize))
       .orElse(atLeastOne("globalTopCommunities", globalTopCommunities))
       .orElse(atLeastOne("localTraversalDepth", localTraversalDepth))
+      .orElse(atLeastOne("summaryConcurrency", summaryConcurrency))
       .orElse(finiteNotNegative("hybridVectorWeight", hybridVectorWeight))
       .orElse(finiteNotNegative("hybridGraphWeight", hybridGraphWeight))
       .orElse(
@@ -94,7 +113,9 @@ object GraphRAGConfig {
     localTraversalDepth: Int = 2,
     hybridVectorWeight: Double = 0.6,
     hybridGraphWeight: Double = 0.4,
-    routeToHybrid: Boolean = false
+    routeToHybrid: Boolean = false,
+    summaryConcurrency: Int = 4,
+    summaryStore: Option[CommunitySummaryStore] = None
   ): GraphRAGConfig =
     new GraphRAGConfig(
       maxCommunityLevels,
@@ -104,7 +125,9 @@ object GraphRAGConfig {
       localTraversalDepth,
       hybridVectorWeight,
       hybridGraphWeight,
-      routeToHybrid
+      routeToHybrid,
+      summaryConcurrency,
+      summaryStore
     )
 
   /** [[apply]], validated: the configuration, or a `ValidationError` naming the first field out of range. */
@@ -116,7 +139,9 @@ object GraphRAGConfig {
     localTraversalDepth: Int = 2,
     hybridVectorWeight: Double = 0.6,
     hybridGraphWeight: Double = 0.4,
-    routeToHybrid: Boolean = false
+    routeToHybrid: Boolean = false,
+    summaryConcurrency: Int = 4,
+    summaryStore: Option[CommunitySummaryStore] = None
   ): Result[GraphRAGConfig] =
     apply(
       maxCommunityLevels,
@@ -126,7 +151,9 @@ object GraphRAGConfig {
       localTraversalDepth,
       hybridVectorWeight,
       hybridGraphWeight,
-      routeToHybrid
+      routeToHybrid,
+      summaryConcurrency,
+      summaryStore
     ).validate
 }
 
@@ -193,9 +220,21 @@ final case class GraphRAGAnswer(
  * GraphRAG pipeline: hierarchical community detection, LLM summaries,
  * global and local graph retrieval, and hybrid vector+graph retrieval.
  *
- * GraphRAG only reads `graphStore`. Communities and their summaries are held by this instance, so every node and edge
- * in the store is the caller's data, whatever its label or id, and other readers of the store see the same graph
- * before and after a query (#2965). Concurrent first queries share one summarisation.
+ * GraphRAG only reads `graphStore`. Communities are held by this instance, so every node and edge in the store is the
+ * caller's data, whatever its label or id, and other readers of the store see the same graph before and after a
+ * query (#2965).
+ *
+ * Summaries are made when first needed, and kept (#2981). Call [[summarizeCommunities]] at ingest time to summarise every
+ * community before the first query, or let each query summarise only what it reads: a Global search every community,
+ * a Local or Hybrid search only the communities it sends to the model. At most `GraphRAGConfig.summaryConcurrency`
+ * summaries are asked of the model at once. Each summary is kept as soon as it is made, so a failure part way loses
+ * nothing already made and the next call resumes; a blank summary counts as made. With `GraphRAGConfig.summaryStore`
+ * the summaries are also written there, under a hash of each community's content, and read back by any `GraphRAG` given the same
+ * store, so a restart pays only for the communities that changed. Concurrent callers share one summarisation.
+ *
+ * @param graphStore The graph, read and never written
+ * @param llmClient The model that summarises communities and answers questions
+ * @param config The settings, `summaryStore` among them
  */
 final class GraphRAG(
   graphStore: GraphStore,
@@ -203,61 +242,46 @@ final class GraphRAG(
   config: GraphRAGConfig = GraphRAGConfig()
 ) {
 
-  @volatile private var hierarchyCache: Option[GraphCommunityHierarchy] = None
-  @volatile private var graphCache: Option[Graph]                       = None
+  private val summaryStore: Option[CommunitySummaryStore] = config.summaryStore
 
-  /** Held while the graph is loaded or communities are built, so concurrent first queries build them once. */
+  @volatile private var communitiesCache: Option[GraphRAG.Communities] = None
+  @volatile private var graphCache: Option[Graph]                      = None
+
+  /** Summaries by community key, blank ones included. A `forceRefresh` keeps them: a changed community has a new key. */
+  private val summaries = TrieMap.empty[String, String]
+
+  /** Summaries not yet written to `summaryStore`; the next call that summarises writes them first. */
+  private val unsaved = TrieMap.empty[String, String]
+
+  /** Held while the graph is loaded, communities are built or summarised, so concurrent callers do each once. */
   private val buildLock = new Object
 
+  /** The community hierarchy, without the summaries the model makes. */
   def detectCommunities(forceRefresh: Boolean = false): Result[GraphCommunityHierarchy] =
-    hierarchyCache match {
-      case Some(h) if !forceRefresh => Right(h)
-      case _ =>
-        buildLock.synchronized {
-          hierarchyCache match {
-            case Some(h) if !forceRefresh => Right(h)
-            case _ =>
-              if (forceRefresh) graphCache = None
-              loadBaseGraph().map { graph =>
-                val hierarchy = GraphRAG.buildHierarchy(graph, config)
-                hierarchyCache = Some(hierarchy)
-                hierarchy
-              }
-          }
-        }
-    }
+    communitiesOf(forceRefresh).map(_.hierarchy)
 
+  /**
+   * Summarises every community not yet summarised and returns the hierarchy with every summary: the step to run at
+   * ingest time, so that no query waits for summaries (#2981).
+   *
+   * It resumes. Summaries made earlier by this instance, by a query, or read from `summaryStore` are reused; a failure
+   * part way returns the first error and keeps every summary made, so calling it again asks the model only for the
+   * rest. Unlike a query, which goes on without the summary store when the store fails, this returns the store's error.
+   *
+   * @param forceRefresh Reload the graph and detect the communities again first; the summary of a community whose
+   *                     members and their content are unchanged is reused
+   */
   def summarizeCommunities(forceRefresh: Boolean = false): Result[GraphCommunityHierarchy] =
-    hierarchyCache match {
-      case Some(cached) if !forceRefresh && GraphRAG.hasSummaries(cached) =>
-        Right(cached)
-      case _ =>
-        buildLock.synchronized {
-          hierarchyCache match {
-            // Another caller summarised while this one waited for the lock
-            case Some(cached) if !forceRefresh && GraphRAG.hasSummaries(cached) =>
-              Right(cached)
-            case _ =>
-              for {
-                hierarchy <- detectCommunities(forceRefresh)
-                graph     <- loadBaseGraph()
-                summarized <- GraphRAG.summarizeHierarchy(
-                  graph = graph,
-                  hierarchy = hierarchy,
-                  llmClient = llmClient
-                )
-              } yield {
-                hierarchyCache = Some(summarized)
-                summarized
-              }
-          }
-        }
-    }
+    for {
+      communities <- communitiesOf(forceRefresh)
+      _           <- ensureSummaries(communities, communities.hierarchy.allCommunities, strict = true)
+    } yield withSummaries(communities)
 
   def globalSearch(query: String, topK: Int = config.globalTopCommunities): Result[GraphGlobalSearchResult] =
     for {
-      hierarchy <- summarizeCommunities(forceRefresh = false)
-      scored = hierarchy.allCommunities
+      communities <- communitiesOf(forceRefresh = false)
+      _           <- ensureSummaries(communities, communities.hierarchy.allCommunities, strict = false)
+      scored = withSummaries(communities).allCommunities
         .filter(_.summary.exists(_.trim.nonEmpty))
         .map(c => c -> GraphRAG.lexicalScore(query, c.summary.getOrElse("")))
         .sortBy { case (_, score) => -score }
@@ -281,8 +305,8 @@ final class GraphRAG(
 
   def localSearch(query: String, maxDepth: Int = config.localTraversalDepth): Result[GraphLocalSearchResult] =
     for {
-      graph     <- loadBaseGraph()
-      hierarchy <- summarizeCommunities(forceRefresh = false)
+      communities <- communitiesOf(forceRefresh = false)
+      graph = communities.graph
       seeds = GraphRAG.findSeedNodes(query, graph).take(3).map(_.id)
       _ <-
         if (seeds.nonEmpty) Right(())
@@ -294,10 +318,13 @@ final class GraphRAG(
         else
           Left(ProcessingError("local_search_no_traversal", "No traversable neighborhood found for local search seeds"))
       traversal = ordered.toSet
-      supportingCommunities = hierarchy.allCommunities
+      chosen = communities.hierarchy.allCommunities
         .filter(c => c.nodeIds.exists(traversal.contains))
         .sortBy(c => -c.nodeIds.count(traversal.contains))
         .take(config.globalTopCommunities)
+      // only the communities this answer reads are summarised
+      _ <- ensureSummaries(communities, chosen, strict = false)
+      supportingCommunities = chosen.map(withSummary(communities, _))
       answer <- GraphRAG.answerLocal(query, graph, seeds, ordered, depths, supportingCommunities, llmClient)
     } yield GraphLocalSearchResult(
       query = query,
@@ -313,18 +340,20 @@ final class GraphRAG(
     maxDepth: Int = config.localTraversalDepth
   ): Result[GraphHybridSearchResult] =
     for {
-      graph     <- loadBaseGraph()
-      hierarchy <- summarizeCommunities(forceRefresh = false)
+      communities <- communitiesOf(forceRefresh = false)
+      graph    = communities.graph
       seedIds  = GraphRAG.resolveSeedsFromVector(vectorResults, graph)
       expanded = GraphRAG.traverseWithDepth(graph, seedIds, maxDepth)
       hits     = GraphRAG.rankHybridHits(graph, expanded, vectorResults, config)
       hitIds   = hits.map(_.node.id).toSet
-      communities = hierarchy.allCommunities
+      chosen = communities.hierarchy.allCommunities
         .filter(c => c.nodeIds.exists(hitIds.contains))
         .sortBy(c => -c.nodeIds.count(hitIds.contains))
         .take(config.globalTopCommunities)
-      answer <- GraphRAG.answerHybrid(query, graph, hits, vectorResults, communities, llmClient)
-    } yield GraphHybridSearchResult(query, answer, seedIds.toSeq.sorted, hits, communities)
+      _ <- ensureSummaries(communities, chosen, strict = false)
+      used = chosen.map(withSummary(communities, _))
+      answer <- GraphRAG.answerHybrid(query, graph, hits, vectorResults, used, llmClient)
+    } yield GraphHybridSearchResult(query, answer, seedIds.toSeq.sorted, hits, used)
 
   /**
    * Chooses Global or Local for a query from the graph alone: Global for a broad question ("overall", "themes",
@@ -418,12 +447,135 @@ final class GraphRAG(
           }
         }
     }
+
+  private def communitiesOf(forceRefresh: Boolean): Result[GraphRAG.Communities] =
+    communitiesCache match {
+      case Some(c) if !forceRefresh => Right(c)
+      case _ =>
+        buildLock.synchronized {
+          communitiesCache match {
+            case Some(c) if !forceRefresh => Right(c)
+            case _ =>
+              if (forceRefresh) graphCache = None
+              loadBaseGraph().map { graph =>
+                val hierarchy   = GraphRAG.buildHierarchy(graph, config)
+                val communities = GraphRAG.Communities(graph, hierarchy, GraphRAG.summaryKeys(graph, hierarchy))
+                communitiesCache = Some(communities)
+                communities
+              }
+          }
+        }
+    }
+
+  private def withSummaries(communities: GraphRAG.Communities): GraphCommunityHierarchy =
+    GraphCommunityHierarchy(communities.hierarchy.levels.map(_.map(withSummary(communities, _))))
+
+  private def withSummary(communities: GraphRAG.Communities, community: GraphCommunity): GraphCommunity =
+    if (community.summary.isDefined) community
+    else community.copy(summary = communities.keys.get(community.id).flatMap(summaries.get))
+
+  /** The keys and communities among `wanted` with no summary yet, one community per key. */
+  private def missingSummaries(
+    communities: GraphRAG.Communities,
+    wanted: Seq[GraphCommunity]
+  ): Seq[(String, GraphCommunity)] =
+    wanted
+      .filter(_.summary.isEmpty)
+      .flatMap(c => communities.keys.get(c.id).map(_ -> c))
+      .distinctBy(_._1)
+      .filterNot { case (key, _) => summaries.contains(key) }
+
+  /**
+   * Makes the summaries of `wanted` that are missing: from `summaryStore` when it holds them, else from the model.
+   * With `strict` false a failure of `summaryStore` is logged and the call goes on without it.
+   */
+  private def ensureSummaries(
+    communities: GraphRAG.Communities,
+    wanted: Seq[GraphCommunity],
+    strict: Boolean
+  ): Result[Unit] =
+    if (missingSummaries(communities, wanted).isEmpty && unsaved.isEmpty) Right(())
+    else
+      buildLock.synchronized {
+        for {
+          _ <- storeCall(strict, "write", saveUnsaved())
+          _ <- storeCall(strict, "read", readStored(missingSummaries(communities, wanted).map(_._1).toSet))
+          _ <- summarise(communities.graph, missingSummaries(communities, wanted).toList, strict)
+        } yield ()
+      }
+
+  /** Summarises `todo` in batches, keeping each batch's summaries before the next starts; stops after a failure. */
+  @scala.annotation.tailrec
+  private def summarise(graph: Graph, todo: List[(String, GraphCommunity)], strict: Boolean): Result[Unit] =
+    if (todo.isEmpty) Right(())
+    else {
+      val (batch, rest) = todo.splitAt(math.max(config.summaryConcurrency, GraphRAG.MinSummaryBatch))
+      // after a failure, such as a rate limit, no further call of the batch is started: None is "not started"
+      val failed = new AtomicBoolean(false)
+      val outcome = BoundedParallel.map(batch, config.summaryConcurrency, "graphrag-community-summary") {
+        case (_, community) =>
+          if (failed.get()) Right(None)
+          else {
+            val summary = GraphRAG.summarizeCommunity(graph, community, llmClient)
+            if (summary.isLeft) failed.set(true)
+            summary.map(Some(_))
+          }
+      } { case ((_, community), t) =>
+        failed.set(true)
+        ProcessingError("community_summary", s"summarising community ${community.id} threw", Some(t))
+      }
+      outcome match {
+        case Left(cancelled) => Left(cancelled)
+        case Right(results) =>
+          val made = batch.zip(results).collect { case ((key, _), Right(Some(summary))) => key -> summary }
+          summaries.addAll(made)
+          if (summaryStore.isDefined) unsaved.addAll(made)
+          val saved    = storeCall(strict, "write", saveUnsaved())
+          val failures = results.collect { case Left(error) => error }
+          failures.headOption match {
+            case Some(first) =>
+              val notStarted = results.count(_ == Right(None)) + rest.size
+              GraphRAG.logger.warn(
+                s"GraphRAG: ${failures.size} community summaries failed and $notStarted were not started; " +
+                  s"${summaries.size} are kept and the next call resumes. First failure: ${first.message}"
+              )
+              Left(first)
+            case None =>
+              saved match {
+                case Left(error) => Left(error)
+                case Right(_)    => summarise(graph, rest, strict)
+              }
+          }
+      }
+    }
+
+  private def readStored(keys: Set[String]): Result[Unit] =
+    summaryStore match {
+      case Some(store) if keys.nonEmpty => store.get(keys).map(found => summaries.addAll(found): Unit)
+      case _                            => Right(())
+    }
+
+  private def saveUnsaved(): Result[Unit] =
+    summaryStore match {
+      case Some(store) if unsaved.nonEmpty =>
+        val pending = unsaved.readOnlySnapshot().toMap
+        store.putAll(pending).map(_ => pending.keys.foreach(unsaved.remove))
+      case _ => Right(())
+    }
+
+  /** A store failure: returned when `strict`, else logged, as the summaries stay in this instance. */
+  private def storeCall(strict: Boolean, action: String, result: Result[Unit]): Result[Unit] =
+    result match {
+      case Left(error) if !strict =>
+        GraphRAG.logger.warn(
+          s"GraphRAG: could not $action community summaries; going on without the store: ${error.message}"
+        )
+        Right(())
+      case other => other
+    }
 }
 
 private[graphrag] object GraphRAG {
-
-  def hasSummaries(hierarchy: GraphCommunityHierarchy): Boolean =
-    hierarchy.allCommunities.forall(_.summary.exists(_.trim.nonEmpty))
 
   private val SummaryModelTemp       = CompletionOptions(temperature = Some(0.0), maxTokens = Some(512))
   private val AnswerModelTemp        = CompletionOptions(temperature = Some(0.0), maxTokens = Some(1024))
@@ -431,6 +583,55 @@ private[graphrag] object GraphRAG {
   private val ProvenancePropertyKeys = Seq("source", "docId", "documentId", "path")
   private val EntityMetadataKeys     = Seq("entityId", "entity", "entity_id", "nodeId")
   private val UnclusteredKey         = "__small_merged__"
+
+  private[graphrag] val logger: Logger = LoggerFactory.getLogger(classOf[GraphRAG])
+
+  /** A summarisation batch: its summaries are kept, and written to the store, before the next batch starts. */
+  private[graphrag] val MinSummaryBatch = 32
+
+  /** Part of every community key: changing what a summary is made from changes this, so no old summary is reused. */
+  private val SummaryKeyVersion = "llm4s-graphrag-community-summary-v1"
+
+  /** The graph a hierarchy was built from, the hierarchy, and the key of each community the model summarises. */
+  final private[graphrag] case class Communities(
+    graph: Graph,
+    hierarchy: GraphCommunityHierarchy,
+    keys: Map[String, String]
+  )
+
+  /** The key of each community the model summarises, by community id; the unclustered lump has none. */
+  def summaryKeys(graph: Graph, hierarchy: GraphCommunityHierarchy): Map[String, String] = {
+    val outgoing = graph.edges.groupBy(_.source)
+    hierarchy.allCommunities.collect {
+      case c if c.summary.isEmpty => c.id -> communityKey(graph, c.nodeIds, outgoing)
+    }.toMap
+  }
+
+  /**
+   * A SHA-256 of the members, their labels and properties, and the edges among them, in a canonical order: the same
+   * for the same content, whatever the community's id or level (#2981).
+   */
+  def communityKey(graph: Graph, nodeIds: Set[String], outgoing: Map[String, List[Edge]]): String = {
+    val members = nodeIds.toSeq.sorted
+    val nodes =
+      members.flatMap(graph.nodes.get).map(n => ujson.Arr(n.id, n.label, canonical(ujson.Obj.from(n.properties))))
+    val edges = members
+      .flatMap(id => outgoing.getOrElse(id, Nil))
+      .filter(e => nodeIds.contains(e.target))
+      .map(e => (e.source, e.relationship, e.target, canonical(ujson.Obj.from(e.properties)).render()))
+      .sorted
+      .map { case (source, relationship, target, properties) => ujson.Arr(source, relationship, target, properties) }
+    val content = ujson.Arr(SummaryKeyVersion, ujson.Arr.from(nodes), ujson.Arr.from(edges)).render()
+    HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content.getBytes(StandardCharsets.UTF_8)))
+  }
+
+  /** `value` with the keys of every object in it sorted. */
+  private def canonical(value: ujson.Value): ujson.Value =
+    value match {
+      case o: ujson.Obj => ujson.Obj.from(o.value.toSeq.sortBy(_._1).map { case (k, v) => k -> canonical(v) })
+      case a: ujson.Arr => ujson.Arr.from(a.value.map(canonical))
+      case other        => other
+    }
 
   /** Nodes and relationships sent in a Local or Hybrid prompt. */
   private val MaxPromptNodes = 30
@@ -530,31 +731,6 @@ private[graphrag] object GraphRAG {
     GraphCommunityHierarchy(levels)
   }
 
-  def summarizeHierarchy(
-    graph: Graph,
-    hierarchy: GraphCommunityHierarchy,
-    llmClient: LLMClient
-  ): Result[GraphCommunityHierarchy] = {
-    val summarizedLevels =
-      hierarchy.levels.foldLeft[Result[Vector[Vector[GraphCommunity]]]](Right(Vector.empty)) { (acc, level) =>
-        for {
-          built <- acc
-          summarizedLevel <- level.foldLeft[Result[Vector[GraphCommunity]]](Right(Vector.empty)) {
-            (levelAcc, community) =>
-              for {
-                running <- levelAcc
-                summary <- community.summary.filter(_.trim.nonEmpty) match {
-                  case Some(listed) => Right(listed)
-                  case None         => summarizeCommunity(graph, community, llmClient)
-                }
-              } yield running :+ community.copy(summary = Some(summary))
-          }
-        } yield built :+ summarizedLevel
-      }
-
-    summarizedLevels.map(GraphCommunityHierarchy.apply)
-  }
-
   def mapPartials(
     query: String,
     rankedCommunities: Seq[(GraphCommunity, Double)],
@@ -616,7 +792,7 @@ private[graphrag] object GraphRAG {
     val shown          = orderedNodeIds.flatMap(graph.nodes.get).take(MaxPromptNodes)
     val nodeLines      = shown.map(renderNode).mkString("\n")
     val edgeLines      = edgesAmong(graph, shown.map(_.id).toSet, depths).map(renderEdge).mkString("\n")
-    val communityLines = communities.flatMap(_.summary).take(8).mkString("\n\n")
+    val communityLines = communities.flatMap(_.summary).filter(_.trim.nonEmpty).take(8).mkString("\n\n")
 
     val convo = Conversation(
       Seq(
@@ -663,7 +839,7 @@ private[graphrag] object GraphRAG {
       }
       .mkString("\n")
     val edgeLines = edgesAmong(graph, topHits.map(_.node.id).toSet, Map.empty).map(renderEdge).mkString("\n")
-    val summaries = communities.flatMap(_.summary).take(8).mkString("\n\n")
+    val summaries = communities.flatMap(_.summary).filter(_.trim.nonEmpty).take(8).mkString("\n\n")
 
     val convo = Conversation(
       Seq(
