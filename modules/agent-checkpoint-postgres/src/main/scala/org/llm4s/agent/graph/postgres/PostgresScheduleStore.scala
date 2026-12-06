@@ -112,9 +112,9 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
       case Some(revision) =>
         PostgresCheckpointer.update(
           c,
-          s"""INSERT INTO ${t.scheduleTombstones} (key_scope, schedule_id, revision) VALUES (?, ?, ?)
+          s"""INSERT INTO ${t.scheduleTombstones} AS tomb (key_scope, schedule_id, revision) VALUES (?, ?, ?)
              |ON CONFLICT (key_scope, schedule_id)
-             |DO UPDATE SET revision = GREATEST(${t.scheduleTombstones}.revision, EXCLUDED.revision)""".stripMargin,
+             |DO UPDATE SET revision = GREATEST(tomb.revision, EXCLUDED.revision)""".stripMargin,
           scope,
           id.value,
           revision
