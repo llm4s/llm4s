@@ -436,8 +436,8 @@ private[postgres] object Sql:
   def insertQueueEntry(t: Tables): String =
     s"""INSERT INTO ${t.queueEntries}
        |(entry_id, thread_id, agent_id, tenant_id, input_json, policy, is_interrupt, key_scope, submission_key,
-       | max_attempts, attempt_count, submitted_at, thread_deleted, admitted, state, trace_parent, priority)
-       |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, false, false, 'open', ?, ?)""".stripMargin
+       | max_attempts, attempt_count, submitted_at, thread_deleted, admitted, state, trace_parent, priority, webhook)
+       |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, false, false, 'open', ?, ?, ?)""".stripMargin
 
   /**
    * Candidate heads for `take` past entry id `?` (the agents twice, the time twice, that id, then the time again): each thread
@@ -593,6 +593,87 @@ private[postgres] object Sql:
 
   def deleteQueueEntries(t: Tables): String =
     s"DELETE FROM ${t.queueEntries} WHERE entry_id = ANY(?::text[]::bigint[])"
+
+  /** The webhook entry `?` names, if any (schema 13, #2447): whether its close writes a delivery. */
+  def queueEntryWebhook(t: Tables): String = s"SELECT webhook FROM ${t.queueEntries} WHERE entry_id = ?"
+
+  // ---- the webhook outbox (schema 13, #2447) ----
+
+  private def deliveryColumns: String = PostgresWebhookOutbox.Columns
+
+  def nextDeliveryId(t: Tables): String = s"SELECT nextval('${t.webhookDeliveryIds}')"
+
+  /** Writes a closed entry's delivery, pending and due at its close (the close time bound twice). */
+  def insertDelivery(t: Tables): String =
+    s"""INSERT INTO ${t.webhookDeliveries}
+       |(delivery_id, entry_id, thread_id, agent_id, tenant_id, webhook, payload_json, trace_parent, closed_at, state,
+       | attempt_count, next_attempt_at)
+       |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)""".stripMargin
+
+  def delivery(t: Tables): String = s"SELECT $deliveryColumns FROM ${t.webhookDeliveries} WHERE delivery_id = ?"
+
+  /** The delivery of entry `?` of tenant `?` (twice, for `NULL`). */
+  def deliveryOfEntry(t: Tables): String =
+    s"""SELECT $deliveryColumns FROM ${t.webhookDeliveries}
+       |WHERE entry_id = ? AND $TenantIs""".stripMargin
+
+  /** The state of delivery `?` of tenant `?` (twice, for `NULL`), its row locked. */
+  def lockedDeliveryState(t: Tables): String =
+    s"SELECT state FROM ${t.webhookDeliveries} WHERE delivery_id = ? AND $TenantIs FOR UPDATE"
+
+  /**
+   * Leases up to `?` pending deliveries due at the time bound, unleased or with an expired lease (the time bound twice
+   * first), the earliest due first, to holder `?` until the time bound last, each with a fresh token from the queue's
+   * lease-token sequence and its attempt counted; rows another take holds are skipped, never waited for.
+   */
+  def takeDeliveries(t: Tables): String =
+    s"""UPDATE ${t.webhookDeliveries} d
+       |SET lease_holder = ?, lease_token = nextval('${t.queueLeaseTokens}'), lease_expires_at = ?,
+       |  attempt_count = d.attempt_count + 1
+       |FROM (SELECT delivery_id FROM ${t.webhookDeliveries}
+       |      WHERE state = 'pending' AND next_attempt_at <= ? AND (lease_token IS NULL OR lease_expires_at <= ?)
+       |      ORDER BY next_attempt_at, delivery_id LIMIT ? FOR UPDATE SKIP LOCKED) due
+       |WHERE d.delivery_id = due.delivery_id
+       |RETURNING ${deliveryColumns.split(",").map(c => s"d.${c.trim}").mkString(", ")}, d.lease_token""".stripMargin
+
+  /** Whether lease `?` (its delivery, then its token) is its delivery's current one, the row locked. */
+  def currentDeliveryLease(t: Tables): String =
+    s"SELECT 1 FROM ${t.webhookDeliveries} WHERE delivery_id = ? AND lease_token = ? FOR UPDATE"
+
+  /** Settles delivery `?` delivered at the time bound first. */
+  def settleDelivered(t: Tables): String =
+    s"""UPDATE ${t.webhookDeliveries} SET state = 'delivered', next_attempt_at = NULL, lease_holder = NULL,
+       |  lease_token = NULL, lease_expires_at = NULL, settled_at = ?
+       |WHERE delivery_id = ?""".stripMargin
+
+  /** Makes delivery `?` due again at the time bound first, with failure `?`, its lease ended. */
+  def settleRetry(t: Tables): String =
+    s"""UPDATE ${t.webhookDeliveries} SET next_attempt_at = ?, last_failure = ?, lease_holder = NULL, lease_token = NULL,
+       |  lease_expires_at = NULL
+       |WHERE delivery_id = ?""".stripMargin
+
+  /** Settles delivery `?` dead with reason `?` at the time bound. */
+  def settleDead(t: Tables): String =
+    s"""UPDATE ${t.webhookDeliveries} SET state = 'dead', next_attempt_at = NULL, last_failure = ?, lease_holder = NULL,
+       |  lease_token = NULL, lease_expires_at = NULL, settled_at = ?
+       |WHERE delivery_id = ?""".stripMargin
+
+  /** Makes dead delivery `?` pending again, due at the time bound first. */
+  def redeliver(t: Tables): String =
+    s"UPDATE ${t.webhookDeliveries} SET state = 'pending', next_attempt_at = ?, settled_at = NULL WHERE delivery_id = ?"
+
+  /** The pending deliveries waiting and leased at the time bound three times, and the oldest waiting one's close. */
+  def deliveryDepth(t: Tables): String =
+    s"""SELECT COUNT(*) FILTER (WHERE NOT (lease_token IS NOT NULL AND lease_expires_at > ?)),
+       |  COUNT(*) FILTER (WHERE lease_token IS NOT NULL AND lease_expires_at > ?),
+       |  MIN(closed_at) FILTER (WHERE NOT (lease_token IS NOT NULL AND lease_expires_at > ?))
+       |FROM ${t.webhookDeliveries} WHERE state = 'pending'""".stripMargin
+
+  /** Deletes up to `?` deliveries settled at or before the time bound first, oldest first; never a pending one. */
+  def reclaimDeliveries(t: Tables): String =
+    s"""DELETE FROM ${t.webhookDeliveries} WHERE delivery_id IN (
+       |  SELECT delivery_id FROM ${t.webhookDeliveries} WHERE state <> 'pending' AND settled_at <= ?
+       |  ORDER BY settled_at, delivery_id LIMIT ? FOR UPDATE SKIP LOCKED)""".stripMargin
 
   // ---- the long-term store (schema 6, #2453) ----
 

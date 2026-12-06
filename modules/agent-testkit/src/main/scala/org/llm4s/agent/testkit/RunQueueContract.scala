@@ -51,7 +51,8 @@ import scala.jdk.CollectionConverters.*
  * [[advanceStoreClock]] and sets [[exactExpiry]] to `false`, as for `CheckpointerContract`. A durable store overrides
  * [[reopen]] and [[sibling]].
  *
- * Cases may share one database: each uses thread ids and agent ids of its own, and takes only its own agents' entries.
+ * Cases may share one database: each uses thread ids and agent ids of its own, and takes only its own agents' entries;
+ * such a store overrides [[deliveryIdsOf]], so a case reads only its own entries' webhook deliveries.
  */
 trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues with OptionValues:
   import RunQueueContract.Stores
@@ -86,6 +87,14 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
    * that names a webhook. The default keeps none.
    */
   protected def webhookOutbox(@unused stores: Stores): Option[WebhookOutbox] = None
+
+  /**
+   * The ids of every delivery the store holds for entry `entryId` (#2447), read without leasing any: what the cases
+   * check "exactly one delivery" by. `None`, the default, has a case lease every due delivery of the outbox to count
+   * them, which suits only a store each case has to itself; a store whose cases share a database overrides it, so no
+   * case leases another case's deliveries.
+   */
+  protected def deliveryIdsOf(@unused stores: Stores, @unused entryId: EntryId): Option[Vector[DeliveryId]] = None
 
   /** Whether lease expiries and close times are exactly the injected clock's; `false` for a store's own clock. */
   protected def exactExpiry: Boolean = true
@@ -1654,9 +1663,14 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
         .withWebhook(webhook)
     )
 
-  /** The deliveries `outbox` holds for `entry`, as many as a take finds: what "exactly one" is checked by. */
-  private def deliveriesOf(outbox: WebhookOutbox, entry: EntryId): Vector[WebhookDelivery] =
-    outbox.take(s"contract-${unique()}", ttl, 10_000).value.map(_.delivery).filter(_.entryId == entry)
+  /**
+   * The ids of the deliveries `outbox` holds for `entry`, read by [[deliveryIdsOf]], or else as many as a take finds:
+   * what "exactly one" is checked by.
+   */
+  private def deliveriesOf(c: Case, outbox: WebhookOutbox, entry: EntryId): Vector[DeliveryId] =
+    deliveryIdsOf(c.stores, entry).getOrElse(
+      outbox.take(s"contract-${unique()}", ttl, 10_000).value.map(_.delivery).filter(_.entryId == entry).map(_.id)
+    )
 
   /** Checks that `entry`, closed with `outcome`, has exactly one delivery to `hook`, carrying that outcome. */
   private def deliveredOnce(c: Case, outbox: WebhookOutbox, entry: EntryId, outcome: EntryOutcome): Assertion =
@@ -1666,7 +1680,7 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
     read.webhook shouldBe hook
     read.closedAt shouldBe closed.closedAt.value
     read.payload("data")("outcome") shouldBe EntryOutcome.toJson(outcome)
-    deliveriesOf(outbox, entry).map(_.id) shouldBe Vector(read.id)
+    deliveriesOf(c, outbox, entry) shouldBe Vector(read.id)
 
   it should "keep the webhook a submission names with its entry" in {
     val c = Case()
@@ -1735,7 +1749,7 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
     Vector(closed, cancelled, earlier).foreach { id =>
       c.entry(id).isOpen shouldBe false
       outbox.delivery(None, id).value shouldBe None
-      deliveriesOf(outbox, id) shouldBe empty
+      deliveriesOf(c, outbox, id) shouldBe empty
     }
   }
 

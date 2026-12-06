@@ -739,6 +739,14 @@ final class PostgresCheckpointer private (
   lazy val runQueue: org.llm4s.agent.service.RunQueue = new PostgresRunQueue(this)
 
   /**
+   * The store's webhook outbox (#2447), in the same schema and over the same pool as [[runQueue]], whose closes write
+   * its deliveries in their own transactions, so an entry never closes without its delivery. Dispatchers on every
+   * machine take from it, skipping each other's deliveries; its leases expire by the same database clock as claims.
+   * Closing the store closes it.
+   */
+  lazy val webhookOutbox: org.llm4s.agent.service.WebhookOutbox = new PostgresWebhookOutbox(this)
+
+  /**
    * The store's long-term store (#2453), in the same schema and over the same pool as its checkpoints, so every
    * machine of an agent service shares `/memories/` files (`StoreFileBackend`) and whatever else it keeps by
    * `(Namespace, key)`. It passes `llm4s-agent-testkit`'s `LongTermStoreContract`, as `InMemoryLongTermStore` does:

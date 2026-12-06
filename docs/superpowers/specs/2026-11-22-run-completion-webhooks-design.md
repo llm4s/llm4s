@@ -263,7 +263,8 @@ private.
 submission whose name the resolver does not know for the submission's tenant (`ValidationError("webhook", ...)`), and
 any submission that names a webhook when it has no resolver. The resolver is asked with the tenant, so a tenant cannot
 name another's endpoint. `webhook` is part of `Submission.sameAs`: a retry under a held submission key with a
-different webhook is `SubmissionKeyReused`.
+different webhook is `SubmissionKeyReused`. `RunQueue.requeue` carries the dead letter's webhook over to the entry it
+makes, so a caller told that the entry failed is also told how the re-drive ends.
 
 **Reasoning.** Per submission is the primitive: a per-agent or per-tenant default is one line in the caller that
 builds submissions, and the resolver already scopes by tenant. Validation at submit catches a typo while the caller
@@ -278,9 +279,11 @@ in the store*: an endpoints table and its CRUD belong to the server project.
   `checkpoint_webhook_deliveries`: `delivery_id` (a sequence), `entry_id`, `thread_id`, `agent_id`, `tenant_id`,
   `webhook`, `payload_json`, `trace_parent`, `closed_at`, `state` (`pending`, `delivered`, `dead`), `attempt_count`,
   `next_attempt_at`, `last_failure`, `lease_holder`, `lease_token`, `lease_expires_at`, `settled_at`; indexed on
-  `(next_attempt_at, delivery_id) WHERE state = 'pending'`, on `entry_id`, and on `(settled_at, delivery_id) WHERE
-  state <> 'pending'`. SQLite goes 11 to 12. PostgreSQL takes the next free version when the slice merges: 6 today,
-  7 once #2757 has merged. Processes sharing a database upgrade together (Stage 5 Decision 9).
+  `(next_attempt_at, delivery_id) WHERE state = 'pending'`, uniquely on `entry_id` (one delivery per entry, so a
+  second insert fails and rolls its close back), and on `(settled_at, delivery_id) WHERE state <> 'pending'`. Each
+  store takes the next free version when the slice merges: as H2 was built, SQLite 17 to 18 and PostgreSQL 12 to 13.
+  A dead delivery's reason is its `last_failure`; lease tokens come from the queue's own lease counter. Processes
+  sharing a database upgrade together (Stage 5 Decision 9).
 - **Retention**: a pending delivery is never reclaimed. `WebhookOutbox.reclaim(lifetime, limit)` removes settled rows
   older than `deliveryLifetime`, oldest first; the dispatcher calls it on its own interval. A delivery outlives its
   entry: the row is self-contained. `deleteThread` does not remove deliveries; the `cancelled` (`threadDeleted`)

@@ -48,6 +48,8 @@ import scala.util.Using
  *  - from version 11, each queue entry's priority and latest take (`priority`, `taken_token`, [[addTakeOrder]]), which
  *    order a take's heads (#3370).
  *  - from version 12, the long-term store's item vectors (`checkpoint_store_vectors`, [[addStoreVectors]], #2771).
+ *  - from version 13, the webhook outbox (#2447, [[addWebhookOutbox]]): a queue entry's `webhook`, and
+ *    `checkpoint_webhook_deliveries`, one row per closed entry that named one, with the sequence its ids come from.
  *
  * Opening a store brings the schema to [[Current]] in one transaction under a transaction-scoped advisory lock on the
  * schema's name, so instances that start together migrate it once; it refuses a schema whose version is newer than
@@ -58,7 +60,7 @@ import scala.util.Using
 private[postgres] object PostgresSchema:
 
   /** The schema version this build writes. */
-  val Current: Int = 12
+  val Current: Int = 13
 
   /** A migration from the version it is keyed by to the next, given the tables' names. */
   type Step = Tables => Vector[String]
@@ -77,7 +79,8 @@ private[postgres] object PostgresSchema:
       8  -> addLastCommit,
       9  -> addClaimRequests,
       10 -> addTakeOrder,
-      11 -> addStoreVectors
+      11 -> addStoreVectors,
+      12 -> addWebhookOutbox
     )
 
   /**
@@ -98,6 +101,47 @@ private[postgres] object PostgresSchema:
          |  PRIMARY KEY (namespace_id, item_key),
          |  FOREIGN KEY (namespace_id, item_key) REFERENCES ${t.storeItems} (namespace_id, item_key) ON DELETE CASCADE
          |)""".stripMargin
+    )
+
+  /**
+   * Version 13: the webhook outbox (#2447, run-completion webhooks design, Decision 7). Each queue entry gains the
+   * `webhook` its submission named (`NULL` for none, as every entry of a version-12 schema has), and
+   * `checkpoint_webhook_deliveries` holds one delivery per closed entry that named one, written in the transaction that
+   * closes it: self-contained (ids, the payload built at the close, the trace context, the close time), so it outlives
+   * the entry. Unique by `entry_id`, so a second delivery of one entry fails its close; indexed by
+   * `(next_attempt_at, delivery_id)` over pending rows, which a take reads skip-locked from the front of, and by
+   * `(settled_at, delivery_id)` over settled ones, which reclamation does. Ids come from
+   * `checkpoint_webhook_delivery_ids`, lease tokens from the queue's lease-token sequence. Text compared for equality
+   * (`webhook`, the ids and the tenant) is compared byte by byte (`COLLATE "C"`), whatever the database's collation.
+   */
+  private def addWebhookOutbox(t: Tables): Vector[String] =
+    Vector(
+      s"""ALTER TABLE ${t.queueEntries} ADD COLUMN webhook text COLLATE "C"""",
+      s"CREATE SEQUENCE ${t.webhookDeliveryIds} AS bigint MINVALUE 1 NO CYCLE",
+      s"""CREATE TABLE ${t.webhookDeliveries} (
+         |  delivery_id      bigint PRIMARY KEY,
+         |  entry_id         bigint NOT NULL,
+         |  thread_id        text COLLATE "C" NOT NULL,
+         |  agent_id         text COLLATE "C" NOT NULL,
+         |  tenant_id        text COLLATE "C",
+         |  webhook          text COLLATE "C" NOT NULL,
+         |  payload_json     text NOT NULL,
+         |  trace_parent     text,
+         |  closed_at        timestamptz NOT NULL,
+         |  state            text NOT NULL,
+         |  attempt_count    integer NOT NULL,
+         |  next_attempt_at  timestamptz,
+         |  last_failure     text,
+         |  lease_holder     text,
+         |  lease_token      bigint,
+         |  lease_expires_at timestamptz,
+         |  settled_at       timestamptz
+         |)""".stripMargin,
+      s"CREATE UNIQUE INDEX checkpoint_webhook_deliveries_entry ON ${t.webhookDeliveries} (entry_id)",
+      s"""CREATE INDEX checkpoint_webhook_deliveries_due ON ${t.webhookDeliveries} (next_attempt_at, delivery_id)
+         |WHERE state = 'pending'""".stripMargin,
+      s"""CREATE INDEX checkpoint_webhook_deliveries_settled ON ${t.webhookDeliveries} (settled_at, delivery_id)
+         |WHERE state <> 'pending'""".stripMargin
     )
 
   /**
@@ -365,6 +409,8 @@ private[postgres] object PostgresSchema:
     val queueLeaseTokens: String        = q("checkpoint_queue_lease_tokens")
     val queueEntries: String            = q("checkpoint_queue_entries")
     val queueAttempts: String           = q("checkpoint_queue_attempts")
+    val webhookDeliveryIds: String      = q("checkpoint_webhook_delivery_ids")
+    val webhookDeliveries: String       = q("checkpoint_webhook_deliveries")
     val reclaimed: String               = q("checkpoint_reclaimed")
     val storeItems: String              = q("checkpoint_store_items")
     val storeApplied: String            = q("checkpoint_store_applied")
