@@ -77,6 +77,33 @@ class HttpNetworkSettingsSpec extends AnyFlatSpec with Matchers with EitherValue
     (https should not).include("hunter2")
   }
 
+  // The fallback for a host java.net.URI rejects reads only a plain name: these were malformed before it existed and
+  // must stay so at load time, rather than fail when the proxy is first connected to.
+  it should "refuse a URL java.net.URI gives no host for unless the host is a plain name" in {
+    Seq(
+      "http://host:3128:99",
+      "http://::1:3128",
+      "http://a_b%2Fc:80",
+      "http://-foo:80",
+      "http://foo_:80:",
+      "http://my_proxy.:80",
+      "http://.my_proxy:80",
+      "http://a_b%2Dc:80",
+      "http://a%40b_c:80",
+      "http://bob:hunter2@a_b c:80"
+    ).foreach { url =>
+      withClue(url) {
+        val message = HttpProxy.fromUrl(url).left.value.message
+        message should include("expected http://host:port")
+        (message should not).include("hunter2")
+      }
+    }
+    val dotted = HttpProxy.fromUrl("http://my_proxy.internal:3128").value
+    (dotted.host, dotted.port) shouldBe (("my_proxy.internal", 3128))
+    val hyphen = HttpProxy.fromUrl("http://my_proxy-1:3128").value
+    (hyphen.host, hyphen.port) shouldBe (("my_proxy-1", 3128))
+  }
+
   it should "read a host java.net.URI accepts exactly as before" in {
     val proxy = HttpProxy.fromUrl("http://proxy.corp:3128").value
     (proxy.host, proxy.port, proxy.username, proxy.password) shouldBe (("proxy.corp", 3128, None, None))

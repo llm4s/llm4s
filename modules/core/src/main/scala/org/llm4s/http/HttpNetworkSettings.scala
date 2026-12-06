@@ -128,7 +128,9 @@ object HttpProxy:
     /**
      * The URI's own host, port and user info; or, when it has no host because the name is not one it accepts
      * (`squid_proxy`), the same read from its decoded authority: the user info up to the last `@`, the port (digits
-     * only) after the last `:`. `None` when there is no host at all.
+     * only) after the last `:`. Only a plain name is read this way ([[isHostName]]), written without percent escapes:
+     * anything else the URI gave no host for (`host:3128:99`, `::1:3128`, `a_b%2Fc:80`, `-foo:80`) stays malformed.
+     * `None` when there is no such host.
      */
     def of(uri: URI): Option[UrlParts] =
       if uri.getHost != null then Some(UrlParts(uri.getScheme, uri.getHost, uri.getPort, Option(uri.getUserInfo)))
@@ -141,8 +143,16 @@ object HttpProxy:
           val host     = if colon >= 0 then hostPort.substring(0, colon) else hostPort
           val port =
             if colon >= 0 then digitsOnly(hostPort.substring(colon + 1)).flatMap(_.toIntOption).getOrElse(-1) else -1
-          Option.when(host.nonEmpty && uri.getScheme != null)(UrlParts(uri.getScheme, host, port, userInfo))
+          val rawAuthority = Option(uri.getRawAuthority).getOrElse("")
+          val unescaped    = rawAuthority.substring(rawAuthority.lastIndexOf('@') + 1) == hostPort
+          Option.when(isHostName(host) && unescaped && uri.getScheme != null)(
+            UrlParts(uri.getScheme, host, port, userInfo)
+          )
         }
+
+    /** Letters, digits, `.`, `_` and `-`, neither starting nor ending with `-` or `.`: `squid_proxy`, `my_proxy.internal`. */
+    private def isHostName(host: String): Boolean =
+      host.matches("[A-Za-z0-9._-]+") && !Seq("-", ".").exists(edge => host.startsWith(edge) || host.endsWith(edge))
 
     private def digitsOnly(text: String): Option[String] =
       Option.when(text.nonEmpty && text.forall(c => c >= '0' && c <= '9'))(text)
