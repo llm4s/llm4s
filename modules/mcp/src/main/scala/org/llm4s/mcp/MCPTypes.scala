@@ -245,26 +245,72 @@ case class ResourceReference(
 )
 
 /**
- * Standard JSON-RPC and MCP-specific error codes.
+ * Standard JSON-RPC and MCP-specific error codes, the messages [[getErrorMessage]] gives for them, and helpers that
+ * build a [[JsonRpcError]] with one.
+ *
+ * The first five are JSON-RPC 2.0's own; the rest are MCP's, in the range JSON-RPC leaves to servers (-32000 to
+ * -32099).
  */
 object MCPErrorCodes {
-  // Standard JSON-RPC 2.0 error codes
-  val PARSE_ERROR      = -32700
-  val INVALID_REQUEST  = -32600
+
+  /** The request body is not valid JSON. `MCPServer` answers an unreadable body with it. */
+  val PARSE_ERROR = -32700
+
+  /**
+   * The JSON is not a valid JSON-RPC request. On stdio `MCPServer` also answers a message over its size limit with it;
+   * over HTTP that gets a plain 413.
+   */
+  val INVALID_REQUEST = -32600
+
+  /** The request names a method the server does not handle. */
   val METHOD_NOT_FOUND = -32601
-  val INVALID_PARAMS   = -32602
-  val INTERNAL_ERROR   = -32603
 
-  // MCP-specific error codes (range -32000 to -32099)
+  /** The parameters do not fit the method. `MCPServer` answers a `tools/call` naming an unknown tool with it. */
+  val INVALID_PARAMS = -32602
+
+  /** The server failed while handling the request, for example a tool call that threw or was interrupted. */
+  val INTERNAL_ERROR = -32603
+
+  /** The request's `MCP-Protocol-Version` is one the server does not support. */
   val INVALID_PROTOCOL_VERSION = -32000
-  val TOOL_NOT_FOUND           = -32001
-  val TOOL_EXECUTION_ERROR     = -32002
-  val SESSION_EXPIRED          = -32003
-  val UNAUTHORIZED             = -32004
-  val RESOURCE_NOT_FOUND       = -32005
-  val TRANSPORT_ERROR          = -32006
-  val TIMEOUT_ERROR            = -32007
 
+  /**
+   * No tool has the requested name; [[toolNotFound]] builds this error. `MCPServer` does not use it: it answers an
+   * unknown tool with [[INVALID_PARAMS]].
+   */
+  val TOOL_NOT_FOUND = -32001
+
+  /**
+   * A tool ran and failed; [[toolExecutionError]] builds this error. `MCPServer` does not use it: it reports a failed
+   * tool as a result with `isError` set.
+   */
+  val TOOL_EXECUTION_ERROR = -32002
+
+  /**
+   * The `mcp-session-id` names no live session. `MCPServer` answers with it as an HTTP 404, and llm4s's client then
+   * starts a new session.
+   */
+  val SESSION_EXPIRED = -32003
+
+  /**
+   * The request has no valid credentials. Not raised by llm4s's server, which answers bad credentials with a plain
+   * HTTP 401.
+   */
+  val UNAUTHORIZED = -32004
+
+  /** The requested resource does not exist. Not raised by llm4s's server or client. */
+  val RESOURCE_NOT_FOUND = -32005
+
+  /**
+   * The transport could not deliver a request or its response; [[transportError]] builds this error. Not raised by
+   * llm4s's server or client.
+   */
+  val TRANSPORT_ERROR = -32006
+
+  /** No response arrived in time; [[timeoutError]] builds this error. Not raised by llm4s's server or client. */
+  val TIMEOUT_ERROR = -32007
+
+  /** A short description of `code`, or `Unknown error (<code>)` for a code not defined here. */
   def getErrorMessage(code: Int): String = code match {
     case PARSE_ERROR              => "Parse error"
     case INVALID_REQUEST          => "Invalid Request"
@@ -282,20 +328,29 @@ object MCPErrorCodes {
     case _                        => s"Unknown error ($code)"
   }
 
-  // Create a proper JSON-RPC error response
+  /**
+   * A JSON-RPC error object.
+   *
+   * @param code    the error code, one of the constants here or another
+   * @param message the message the peer sees
+   * @param data    extra detail for the peer, if any
+   */
   def createError(code: Int, message: String, data: Option[ujson.Value] = None): JsonRpcError =
     JsonRpcError(code, message, data)
 
-  // Helper methods for common errors
+  /** A [[TRANSPORT_ERROR]] with `message`. */
   def transportError(message: String): JsonRpcError =
     createError(TRANSPORT_ERROR, message)
 
+  /** A [[TIMEOUT_ERROR]] with `message`. */
   def timeoutError(message: String): JsonRpcError =
     createError(TIMEOUT_ERROR, message)
 
+  /** A [[TOOL_NOT_FOUND]] naming `toolName`: `Tool not found: <toolName>`. */
   def toolNotFound(toolName: String): JsonRpcError =
     createError(TOOL_NOT_FOUND, s"Tool not found: $toolName")
 
+  /** A [[TOOL_EXECUTION_ERROR]] naming the tool and its error: `Tool execution failed: <toolName> - <error>`. */
   def toolExecutionError(toolName: String, error: String): JsonRpcError =
     createError(TOOL_EXECUTION_ERROR, s"Tool execution failed: $toolName - $error")
 }
