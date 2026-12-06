@@ -932,6 +932,18 @@ final class GraphRuntime(
       }
     }
 
+  /**
+   * `threadId`'s latest checkpoint, with no restore; `None` for a thread with none. Tenant-checked as [[storedGraphId]]
+   * is. For `Assistants.agentFor` (#2448), to find the assistant version whose graph can take the thread on.
+   */
+  private[agent] def storedCheckpoint(threadId: ThreadId, config: RunConfig): Result[Option[Checkpoint]] =
+    admission(threadId) {
+      checkpointer.latest(threadId).flatMap {
+        case None         => Right(None)
+        case Some(stored) => checkTenant(threadId, stored, config).map(_ => Some(stored.checkpoint))
+      }
+    }
+
   /** A suspended `execution` of `graph` as the run result a live run that suspended there returned. */
   private[agent] def suspendedResult[I, O](graph: CompiledGraph[I, O], execution: Execution): RunResult[O] =
     RunResult.Suspended(execution.state, graph.pendingInterrupts(execution), execution)
