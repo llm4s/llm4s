@@ -146,6 +146,30 @@ class AgentPendingSpec extends AnyFlatSpec with TestTimeLimit with Matchers {
     pendingOf(agent, thread) shouldBe None
   }
 
+  it should "be None for a failed thread, not the suspension the failure ended" in {
+    // one scripted reply: the approved call runs, then the next model call has nothing scripted and fails
+    val agent  = approving(ScriptedLLMClient.of(calling(call("c1", "deploy", "one"))))
+    val thread = ThreadId("failed")
+    val parked = agent.run(thread, "deploy one").value
+    val id     = suspensionOf(parked).approvals.map(_._1).head
+    pendingOf(agent, thread) should not be empty
+
+    agent.resume(thread, Map(parked.approve(id))) shouldBe a[Left[?, ?]]
+    pendingOf(agent, thread) shouldBe None
+  }
+
+  it should "be None for a blocked thread" in {
+    val refusing = new AgentMiddleware {
+      val id: MiddlewareId = MiddlewareId("refusing")
+      override def admit(query: String, context: org.llm4s.agent.graph.middleware.AdmissionContext): Result[String] =
+        block("not today")
+    }
+    val agent  = built(Agent.builder("assistant", ScriptedLLMClient.of()).withMiddleware(refusing))
+    val thread = ThreadId("blocked")
+    agent.run(thread, "hello").value.status shouldBe AgentStatus.Blocked("refusing", Some("not today"))
+    pendingOf(agent, thread) shouldBe None
+  }
+
   it should "refuse another tenant's suspended thread with TenantMismatch" in {
     val agent   = approving(ScriptedLLMClient.of(calling(call("c1", "deploy", "prod"))))
     val thread  = ThreadId("tenant-a")
