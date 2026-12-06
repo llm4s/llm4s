@@ -67,6 +67,10 @@ object Eval {
       onChunk: StreamedChunk => Unit
     ): Result[Completion] = recorded(underlying.streamComplete(conversation, options)(onChunk))
 
+    // completeStructured is not overridden: core's default calls this wrapper's `complete`, so a structured call is
+    // metered with its cost and tokens. Forwarding to the client's own would lose both (no provider overrides it, so
+    // the forward would land in the same default, unmetered); see docs/design/llm4s-eval.md, slice (c).
+
     def contextWindow: Int                      = underlying.contextWindow
     def reserveCompletion: Int                  = underlying.reserveCompletion
     override def validate(): Result[Unit]       = underlying.validate()

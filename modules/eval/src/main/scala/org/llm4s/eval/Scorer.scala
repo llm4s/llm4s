@@ -47,7 +47,20 @@ trait Scorer[I, R, -O] { self =>
     def score(example: Example[I, R], output: O2, context: CaseContext): Result[Score] =
       self.score(example, f(output), context)
     def named(n: String): Scorer[I, R, O2] = self.named(n).on(f)
+    // Not cached: the key holds the whole output's hash but not `f`, so a view changed to another part of the same
+    // output would hit the score of the old part.
   }
+
+  /**
+   * Whether [[Eval.run]] may keep this scorer's scores in the output cache (`EvalOptions.outputCache`): true for
+   * llm4s's judge and embedding scorers, whose fingerprint pins all they depend on beyond the case and the output. A
+   * scorer of your own is never cached, since its key may need what llm4s cannot see, and neither is an [[on]] view,
+   * since its key cannot see the function.
+   */
+  private[eval] def cacheable: Boolean = false
+
+  /** What a cached score depends on beyond fingerprint, case and output: for `pairwise`, baseline and order. */
+  private[eval] def cacheExtra(example: Example[I, R], context: CaseContext): ujson.Value = ujson.Null
 }
 
 /** The kinds of scorer. */

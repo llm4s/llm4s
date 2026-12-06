@@ -190,6 +190,22 @@ class EvalRunGoldenSpec extends AnyFlatSpec with Matchers with EitherValues {
     written(partial) shouldBe resource("run-format-1-partial.json")
   }
 
+  // #3678 merge review: an exception with no message was written as "cannot write <path>: null".
+  it should "name the exception's class when a write failure has no message" in {
+    val path    = java.nio.file.Paths.get("target/eval/run.json")
+    val message = RunRecord.cannotWrite(path, new java.nio.file.AccessDeniedException(null)).message
+    message should include("java.nio.file.AccessDeniedException")
+    (message should not).endWith("null")
+    RunRecord.cannotWrite(path, new java.io.IOException("disk full")).message should endWith("disk full")
+  }
+
+  it should "say why it cannot write into a directory that is a file" in {
+    val file = Files.createTempFile("eval-run", ".json")
+    val e    = EvalRun.write(partial, file.resolve("run.json")).left.value
+    e.message should include("cannot write")
+    (e.message should not).endWith("null")
+  }
+
   it should "create the directories the file goes in" in {
     val path = Files.createTempDirectory("eval-run").resolve("target/eval/run.json")
     EvalRun.write(partial, path).value
@@ -256,6 +272,22 @@ class EvalRunGoldenSpec extends AnyFlatSpec with Matchers with EitherValues {
       .value
       .message should
       include("cost.cases: example id 'a' is repeated")
+  }
+
+  // #3678 merge review: `cost.cases` must list exactly the cases' ids.
+  it should "refuse a cost entry for a case the record does not have" in {
+    EvalRun
+      .read(edited("\"calls\":0,\"exampleId\":\"c\",", "\"calls\":0,\"exampleId\":\"z\","))
+      .left
+      .value
+      .message should include("example id 'z'")
+  }
+
+  it should "refuse a case with no cost entry" in {
+    val entry = ",{\"calls\":0,\"exampleId\":\"c\",\"latencyMillis\":[],\"unpricedCalls\":0," +
+      "\"usage\":{\"byModel\":{},\"cacheCreationTokens\":0,\"cachedTokens\":0,\"inputTokens\":0," +
+      "\"outputTokens\":0,\"requestCount\":0,\"thinkingTokens\":0,\"totalCost\":\"0\"}}]"
+    EvalRun.read(edited(entry, "]")).left.value.message should include("example id 'c'")
   }
 
   it should "refuse a negative count in the header or the cost" in {
