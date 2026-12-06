@@ -171,10 +171,18 @@ final case class WordTimestamp(
     confidence.forall(_ >= minConfidence)
 
   /**
-   * Create a new WordTimestamp with adjusted times (e.g., trimming silence)
+   * Create a new WordTimestamp with adjusted times (e.g., trimming silence).
+   *
+   * The result is always valid and this never throws: the new start is clamped at 0, and the new end at no less
+   * than the new start, so a word trimmed to nothing has zero duration. A `NaN` or infinite offset is read as 0.
    */
-  def withTimeAdjustment(startOffset: Double = 0.0, endOffset: Double = 0.0): WordTimestamp =
-    copy(startSec = Math.max(0, startSec + startOffset), endSec = endSec + endOffset)
+  def withTimeAdjustment(startOffset: Double = 0.0, endOffset: Double = 0.0): WordTimestamp = {
+    def finite(offset: Double): Double = if (offset.isNaN || offset.isInfinite) 0.0 else offset
+
+    val start = math.max(0.0, startSec + finite(startOffset))
+    val end   = math.max(start, endSec + finite(endOffset))
+    copy(startSec = start, endSec = end)
+  }
 }
 
 object WordTimestamp {

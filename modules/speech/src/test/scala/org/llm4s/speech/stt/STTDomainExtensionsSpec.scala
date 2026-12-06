@@ -235,6 +235,33 @@ class STTDomainExtensionsSpec extends AnyFlatSpec with Matchers {
     adjusted.startSec should be >= 0.0
   }
 
+  it should "clamp the end at the start when the end offset moves it before the start" in {
+    val adjusted = WordTimestamp("hi", 1.0, 1.5).withTimeAdjustment(endOffset = -1.0)
+    adjusted.startSec shouldBe 1.0
+    adjusted.endSec shouldBe 1.0
+    adjusted.duration shouldBe 0.0
+  }
+
+  it should "clamp the end at the new start when the start offset moves it past the end" in {
+    val adjusted = WordTimestamp("hi", 1.0, 1.5).withTimeAdjustment(startOffset = 1.0)
+    adjusted.startSec shouldBe 2.0
+    adjusted.endSec shouldBe 2.0
+  }
+
+  it should "clamp an end offset that would move the end below 0" in {
+    val adjusted = WordTimestamp("hi", 0.2, 0.7).withTimeAdjustment(startOffset = -1.0, endOffset = -5.0)
+    adjusted.startSec shouldBe 0.0
+    adjusted.endSec shouldBe 0.0
+    WordTimestamp("hi", 1.0, 1.5).withTimeAdjustment(endOffset = -5.0).endSec shouldBe 1.0
+  }
+
+  it should "read a NaN or infinite offset as 0" in {
+    val ts = WordTimestamp("hi", 1.0, 1.5)
+    ts.withTimeAdjustment(startOffset = Double.NaN) shouldBe ts
+    ts.withTimeAdjustment(endOffset = Double.NaN) shouldBe ts
+    ts.withTimeAdjustment(startOffset = Double.PositiveInfinity, endOffset = Double.NegativeInfinity) shouldBe ts
+  }
+
   // ===== Transcription Enhancement Tests =====
   "Transcription.wordCount" should "return timestamp count when available" in {
     val trans = Transcription(
