@@ -147,10 +147,27 @@ in the secret-store, speech, image and Jev modules,
 and, in the Beta `llm4s-image`, [image generation reports what the provider made, prices it, and sends working defaults](#image-generation-reports-what-the-provider-made-prices-it-and-sends-working-defaults-3150-3151-3152);
 and, in the same module, [the vision clients: an adapter over `LLMClient`, failed replies, sniffed media types and kept alpha](#vision-clients-an-adapter-over-llmclient-failed-replies-sniffed-media-types-and-kept-alpha-3147-3148-3149-3155);
 and, in `llm4s-agent`, [a submission can name a webhook, and a run queue writes its delivery at close](#a-submission-can-name-a-webhook-and-a-run-queue-writes-its-delivery-at-close-2447);
+and, in `llm4s-agent`, [a submission key beginning `llm4s:` is refused, and a scheduler fires schedules](#a-submission-key-beginning-llm4s-is-refused-and-a-scheduler-fires-schedules-2446);
 and, in `llm4s-agent`, [a tool's image on a text-only provider and the oldest media evicted first](#agent-media-a-tools-image-on-a-text-only-provider-the-oldest-media-evicted-first-3141-3142);
 and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `maxSearchBytes`](#one-grep-reads-at-most-maxsearchbytes-3371);
 and, in `llm4s-core` and the Beta `llm4s-observability-otel`, [traces scrub every credential llm4s holds, and only those](#traces-scrub-every-credential-llm4s-holds-and-only-those-1965);
 and, in core, [redaction is layered: JSON is read as JSON, free text by a stated contract](#redaction-is-layered-json-is-read-as-json-free-text-by-a-stated-contract-1965).
+
+## A submission key beginning `llm4s:` is refused, and a scheduler fires schedules (#2446)
+
+In the Experimental run queue of `llm4s-agent` (`org.llm4s.agent.service`), slice C4 of scheduled runs
+([design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-11-22-scheduled-runs-design.md)):
+
+| Before | After |
+|---|---|
+| `RunSubmitter.submit` took any submission key | A key beginning `llm4s:` is a `ValidationError`: a scheduled firing submits under `llm4s:schedule:<id>:<fire time>`, and a caller holding such a key could keep the firing out of the queue. Rename any key of your own that begins `llm4s:`; `RunQueue.submit` itself is unchanged |
+| Nothing fired a schedule | `RunScheduler(store, submitter, settings, metrics)` creates, edits, pauses and lists schedules and, once `start()`ed, fires them; `SchedulerSettings` holds its tick, batch, re-drive, lifetime and limits |
+
+For a `ScheduleStore` of your own (the SPI came after 1.0.0, so this breaks no released code): `DueSchedules` has an
+`unreadable` field, empty by default. Answer there, as an `UnreadableSchedule`, a due row your store holds but cannot
+read back (a zone id the JVM does not know, say), rather than fail `due`, and do not count such rows against `limit`:
+one bad row then never stops every schedule from firing. `ScheduleStoreContract` checks it once you override
+`corruptSchedule`.
 
 ## The PostgreSQL long-term store keeps item vectors, schema 12 (#2771)
 
