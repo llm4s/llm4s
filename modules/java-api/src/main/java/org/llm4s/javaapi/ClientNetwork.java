@@ -1,6 +1,8 @@
 package org.llm4s.javaapi;
 
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.StringJoiner;
 
@@ -16,7 +18,7 @@ final class ClientNetwork {
   final String proxyUrl;
   final String proxyUsername;
   final String proxyPassword;
-  /** Unmodifiable; {@code null} keeps the default, the loopback addresses. */
+  /** Unmodifiable, may hold {@code null}; {@code null} itself keeps the default, the loopback addresses. */
   final List<String> nonProxyHosts;
   final Path trustStore;
   final String trustStorePassword;
@@ -53,7 +55,8 @@ final class ClientNetwork {
   }
 
   ClientNetwork nonProxyHosts(String... hosts) {
-    List<String> list = hosts == null ? null : List.of(hosts);
+    // Kept as given, null entries too: ClientBuilds refuses a null or blank host at build(), so this never throws
+    List<String> list = hosts == null ? null : Collections.unmodifiableList(Arrays.asList(hosts.clone()));
     return new ClientNetwork(proxyUrl, proxyUsername, proxyPassword, list, trustStore, trustStorePassword, keyStore,
         keyStorePassword);
   }

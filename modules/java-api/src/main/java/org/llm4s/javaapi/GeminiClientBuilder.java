@@ -100,6 +100,7 @@ public final class GeminiClientBuilder {
   /**
    * The hosts reached directly, not through the proxy: a name ({@code localhost}), a domain suffix
    * ({@code *.internal}), a prefix ({@code 10.*}) or {@code *}. Replaces the default, the loopback addresses.
+   * A {@code null} or blank host makes {@code build()} fail with VALIDATION naming {@code nonProxyHosts}.
    */
   public GeminiClientBuilder nonProxyHosts(String... hosts) {
     return new GeminiClientBuilder(settings.network(settings.network.nonProxyHosts(hosts)));

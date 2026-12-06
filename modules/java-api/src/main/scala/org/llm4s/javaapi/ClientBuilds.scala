@@ -209,10 +209,13 @@ private[javaapi] object ClientBuilds {
 
   /**
    * The proxy and TLS settings the builder was given, as `llm4s.http` gives them to a configured provider: a proxy URL
-   * it cannot use, or a store it cannot read, is a `ValidationError` naming the builder's field.
+   * it cannot use, a null or blank non-proxy host, or a store it cannot read, is a `ValidationError` naming the builder's field.
    */
   private[javaapi] def network(n: ClientNetwork): Result[HttpNetworkSettings] =
     for {
+      _ <- Option(n.nonProxyHosts)
+        .filter(_.asScala.exists(present(_).isEmpty))
+        .fold[Result[Unit]](Right(()))(_ => Left(ValidationError.invalid("nonProxyHosts", "a host is null or blank")))
       proxy <- present(n.proxyUrl).fold[Result[Option[HttpProxy]]](Right(None)) { url =>
         HttpProxy.fromUrl(url).left.map(e => ValidationError.invalid("proxy", e.message)).map { parsed =>
           Some(

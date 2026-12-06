@@ -77,6 +77,42 @@ class ClientNetworkSpec extends AnyFlatSpec with Matchers with EitherValues {
     error(Llm4s.openAi().model("gpt-4o").proxy("socks5://p:1").build())._2 shouldBe "Field 'apiKey' is required"
   }
 
+  it should "take a null or blank non-proxy host without throwing, and refuse it at build() as VALIDATION" in {
+    // Each builder with the fields it needs, so the network settings are what build() reports on (#3652).
+    val builds: Seq[(String, () => LlmResult[JLlmClient])] = Seq(
+      "openAi" -> (() => Llm4s.openAi().apiKey("k").model("gpt-4o").nonProxyHosts("localhost", null).build()),
+      "azureOpenAi" -> (() =>
+        Llm4s
+          .azureOpenAi()
+          .endpoint("https://my-resource.openai.azure.com")
+          .apiKey("k")
+          .model("d")
+          .nonProxyHosts("localhost", null)
+          .build()
+      ),
+      "anthropic" -> (() =>
+        Llm4s.anthropic().apiKey("k").model("claude-sonnet-4-20250514").nonProxyHosts("localhost", null).build()
+      ),
+      "gemini" -> (() => Llm4s.gemini().apiKey("k").model("gemini-2.0-flash").nonProxyHosts("localhost", null).build()),
+      "ollama" -> (() => Llm4s.ollama().model("llama3.2").nonProxyHosts("localhost", null).build()),
+      "openAiCompatible" -> (() =>
+        Llm4s
+          .openAiCompatible()
+          .baseUrl("http://llm.gateway.test/v1")
+          .model("m")
+          .nonProxyHosts("localhost", null)
+          .build()
+      )
+    )
+    builds.foreach { case (name, build) =>
+      withClue(name) {
+        error(build()) shouldBe (LlmErrorKind.VALIDATION, "Field 'nonProxyHosts' is invalid: a host is null or blank")
+      }
+    }
+    error(Llm4s.ollama().model("llama3.2").nonProxyHosts("localhost", " ").build())._2 should include("'nonProxyHosts'")
+    Llm4s.ollama().model("llama3.2").nonProxyHosts("localhost", "*.internal").build().isSuccess shouldBe true
+  }
+
   it should "show the network settings in toString, never a password" in {
     val described = Llm4s
       .azureOpenAi()
