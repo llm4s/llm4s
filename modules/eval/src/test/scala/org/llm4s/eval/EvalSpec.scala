@@ -480,6 +480,68 @@ class EvalSpec extends AnyFlatSpec with Matchers with EitherValues {
     Runner.caseSeed(-3L, ExampleId("case-é")) shouldBe -4910477467664410487L
   }
 
+  // Eval.run's contract: a Left only for what it can refuse before any call; the dataset's version is pinned in the
+  // header, so a dataset that cannot be hashed is such a refusal.
+  it should "refuse a dataset whose writer throws before any target call" in {
+    import EvalSpec.Picky
+    val calls = new AtomicInteger
+    val target = Target.fn[Picky, String]("t", "1") { p =>
+      calls.incrementAndGet(); Right(p.text)
+    }
+    val data = Dataset[Picky, String](
+      id = DatasetId("d"),
+      name = "picky",
+      description = "",
+      examples = List(Example(ExampleId("a"), Picky("ok"), None), Example(ExampleId("b"), Picky("boom"), None)),
+      createdAt = Instant.EPOCH
+    )
+    val scorer = new Scorer[Picky, String, String] {
+      def name: String                                    = "s"
+      def kind: ScorerKind                                = ScorerKind.Deterministic
+      def fingerprint: ScorerFingerprint                  = ScorerFingerprint(name, "1")
+      def named(n: String): Scorer[Picky, String, String] = this
+      def score(example: Example[Picky, String], output: String, context: CaseContext): Result[Score] = Score.of(1.0)
+    }
+    Eval.run(data, target, Seq(scorer)).left.value.message should include("boom")
+    calls.get shouldBe 0
+  }
+
+  // The design ("The runner"): a case past caseTimeout is interrupted and recorded as timed out. Its scorers, which in
+  // slice (c) may be paid judge calls, must not run for it afterwards, outside the run's totals and limits.
+  it should "not score a timed-out case whose target ignores the interrupt and returns late" in {
+    val returned = new java.util.concurrent.CountDownLatch(1)
+    val target = Target.fn[String, String]("late", "1") { s =>
+      val until = System.nanoTime() + 600.millis.toNanos
+      while (System.nanoTime() < until) {}
+      returned.countDown()
+      Right(s)
+    }
+    val scored = new AtomicInteger
+    val counting = scorer("counting") { (_, _, _) =>
+      scored.incrementAndGet(); Score.of(1.0)
+    }
+    val run = Eval
+      .run(dataset(("a", "x", None)), target, Seq(counting, new Length()), EvalOptions().withCaseTimeout(100.millis))
+      .value
+    run.cases.head.error.get should include("timed out")
+    returned.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+    Thread.sleep(300)
+    scored.get shouldBe 0
+  }
+
+  // RFC 0013 item 3: a Set is written as a sorted array, in an output as anywhere in the record.
+  it should "write an output's Set as a sorted array, whatever its iteration order" in {
+    val target = Target.fn[String, Set[String]]("sets", "1")(s => Right(if (s == "a") Set("y", "x") else Set("x", "y")))
+    val run = Eval
+      .run(
+        dataset(("a", "a", None), ("b", "b", None)),
+        target,
+        Seq(scorer("any")((_, _, _) => Score.of(1.0)).on[Set[String]](_.mkString))
+      )
+      .value
+    run.cases.map(_.outputs) shouldBe Vector(Vector(ujson.Arr("x", "y")), Vector(ujson.Arr("x", "y")))
+  }
+
   it should "give each case a seed drawn from the run seed and its id, whatever the concurrency" in {
     def seeds(options: EvalOptions): Map[String, Long] = {
       val seen = new ConcurrentHashMap[String, Long]()
@@ -506,5 +568,19 @@ class EvalSpec extends AnyFlatSpec with Matchers with EitherValues {
     }
     Eval.run(five, echo, Seq(checking), tracing = tracing).value
     seen.get shouldBe 5
+  }
+}
+
+object EvalSpec {
+
+  /** An input whose writer throws for the text `boom`, as a custom `Writer` may. */
+  final case class Picky(text: String)
+  object Picky {
+    given upickle.default.ReadWriter[Picky] = upickle.default
+      .readwriter[String]
+      .bimap[Picky](
+        p => if (p.text == "boom") throw new IllegalArgumentException("cannot write boom") else p.text,
+        Picky(_)
+      )
   }
 }

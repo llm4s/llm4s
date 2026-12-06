@@ -226,6 +226,69 @@ class EvalRunGoldenSpec extends AnyFlatSpec with Matchers with EitherValues {
     EvalRun.read(Files.createTempDirectory("eval-run").resolve("absent.json")).isLeft shouldBe true
   }
 
+  it should "refuse a format version of 0 or below as unknown" in {
+    Seq("0", "-1").foreach { version =>
+      val text = resource("run-format-1-partial.json").replaceFirst("\"llm4sEvalRun\":1", s"\"llm4sEvalRun\":$version")
+      EvalRun.read(tempFile(text)).left.value.message should include(s"unknown format $version")
+    }
+  }
+
+  /** The partial golden file with `from` replaced by `to` once; the edit must change the file. */
+  private def edited(from: String, to: String): Path = {
+    val original = resource("run-format-1-partial.json")
+    val changed =
+      original.replaceFirst(java.util.regex.Pattern.quote(from), java.util.regex.Matcher.quoteReplacement(to))
+    changed should not be original
+    tempFile(changed)
+  }
+
+  // A record's parts agree with each other: one entry per case, one output, cache flag and score per repeat, scores
+  // only for the scorers the header names, and counts that are not negative.
+  it should "refuse two cases with one example id" in {
+    EvalRun.read(edited("\"exampleId\":\"b\",\"outputs\"", "\"exampleId\":\"a\",\"outputs\"")).left.value.message should
+      include("a")
+  }
+
+  it should "refuse a case whose outputs and cache flags differ in number" in {
+    EvalRun
+      .read(
+        edited(
+          "\"cached\":[false],\"error\":null,\"exampleId\":\"a\"",
+          "\"cached\":[false,false],\"error\":null,\"exampleId\":\"a\""
+        )
+      )
+      .left
+      .value
+      .message should include("cached")
+  }
+
+  it should "refuse a case whose scores differ in number from its outputs" in {
+    val twoOutputs = edited(
+      "\"cached\":[false],\"error\":null,\"exampleId\":\"a\",\"outputs\":[{\"answer\":\"Héllo \\\"x\\\"\\n\",\"steps\":2}]",
+      "\"cached\":[false,false],\"error\":null,\"exampleId\":\"a\",\"outputs\":[{\"answer\":\"Héllo \\\"x\\\"\\n\",\"steps\":2},1]"
+    )
+    EvalRun.read(twoOutputs).left.value.message should include("judge.helpfulness")
+  }
+
+  it should "refuse a score under a name no scorer in the header has" in {
+    EvalRun.read(edited("\"scores\":{\"judge.helpfulness\"", "\"scores\":{\"judge.other\"")).left.value.message should
+      include("judge.other")
+  }
+
+  it should "refuse a negative count in a metric" in {
+    EvalRun.read(edited("\"n\":2", "\"n\":-1")).left.value.message should include("n")
+    EvalRun.read(edited("\"errors\":0", "\"errors\":-1")).left.value.message should include("errors")
+    EvalRun.read(edited("\"missing\":1", "\"missing\":-1")).left.value.message should include("missing")
+  }
+
+  "EvalRun.write" should "write the metrics sorted by name, whatever their order in the run" in {
+    val a = MetricSummary("a.first", 1, 0, 0, Some(1.0), None)
+    val z = MetricSummary("z.last", 1, 0, 0, Some(0.5), Some(1.0))
+    written(partial.withMetrics(Vector(z, a))) shouldBe written(partial.withMetrics(Vector(a, z)))
+    written(partial.withMetrics(Vector(z, a))).indexOf("a.first") should be < written(partial.withMetrics(Vector(z, a)))
+      .indexOf("z.last")
+  }
+
   "EvalRun.baselineOutput" should "give each case's first output when it is a string, and nothing otherwise" in {
     val run      = EvalRun.read(tempFile(resource("run-format-1.json"))).value
     val baseline = EvalRun.baselineOutput(run)

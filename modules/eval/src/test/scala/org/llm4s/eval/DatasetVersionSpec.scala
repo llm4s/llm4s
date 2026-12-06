@@ -122,4 +122,13 @@ class DatasetVersionSpec extends AnyFlatSpec with Matchers {
     val two = exB.copy(input = ujson.Str("2"))
     DatasetVersion.of(ds(one, two)) shouldBe DatasetVersion.of(ds(two, one))
   }
+
+  // RFC 0013 item 3: a Set inside an input or a reference output is written as a sorted array, so the version does
+  // not depend on the Set's iteration order. The expected line is written by hand from that rule.
+  it should "not depend on the iteration order of a Set inside an input or a reference output" in {
+    def ex(in: Set[String], ref: Set[String]) = Example[Set[String], Set[String]](ExampleId("s"), in, Some(ref))
+    val expected = """{"id":"s","input":["a","b","c"],"metadata":{},"referenceOutput":["x","y"],"tags":[]}""" + "\n"
+    DatasetVersion.of(ds(ex(Set("c", "b", "a"), Set("y", "x")))).value shouldBe sha256Hex(expected)
+    DatasetVersion.of(ds(ex(Set("a", "b", "c"), Set("x", "y")))).value shouldBe sha256Hex(expected)
+  }
 }

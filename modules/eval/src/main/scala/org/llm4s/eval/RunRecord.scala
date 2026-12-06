@@ -51,7 +51,7 @@ private[eval] object RunRecord {
       else items.map(CanonicalJson.write).mkString(s""""$name":[\n""", ",\n", "\n]")
     "{\"llm4sEvalRun\":" + EvalRun.FormatVersion + ",\n" +
       "\"header\":" + CanonicalJson.write(header(run.header)) + ",\n" +
-      list("metrics", run.metrics.map(metric)) + ",\n" +
+      list("metrics", run.metrics.sortBy(_.name).map(metric)) + ",\n" +
       list("cases", run.cases.sortBy(_.exampleId.value).map(caseResult)) + ",\n" +
       "\"cost\":" + CanonicalJson.write(cost(run.cost)) + "}\n"
   }
@@ -194,7 +194,32 @@ private[eval] object RunRecord {
       metrics <- field(root, "metrics", "").flatMap(arrOf(_, "metrics")(readMetric))
       cases   <- field(root, "cases", "").flatMap(arrOf(_, "cases")(readCase))
       cost    <- field(root, "cost", "").flatMap(readCost(_, "cost"))
+      _       <- consistent(header, cases)
     } yield EvalRun(header, metrics, cases, cost)).left.map(f => ParseError(f.at, f.reason))
+
+  /**
+   * What the field types alone do not say: one entry per example id, one output, cache flag and score per repeat, and
+   * scores only under the names of the header's scorers.
+   */
+  private def consistent(header: RunHeader, cases: Vector[CaseResult]): D[Unit] = {
+    val scorerNames = header.scorers.map(_.name).toSet
+    val repeated    = cases.groupBy(_.exampleId.value).collect { case (id, cs) if cs.size > 1 => id }.toSeq.sorted
+    val problems = repeated.map(id => Failure("cases", s"example id '$id' is repeated")) ++
+      cases.zipWithIndex.flatMap { case (c, i) =>
+        val at = s"cases[$i]"
+        val cached =
+          if (c.cached.size == c.outputs.size) None
+          else Some(Failure(s"$at.cached", s"has ${c.cached.size} entries for ${c.outputs.size} outputs"))
+        val scores = c.scores.toSeq.sortBy(_._1).flatMap { case (name, perRepeat) =>
+          if (!scorerNames.contains(name)) Some(Failure(s"$at.scores.$name", "no scorer in the header has this name"))
+          else if (perRepeat.size != c.outputs.size)
+            Some(Failure(s"$at.scores.$name", s"has ${perRepeat.size} entries for ${c.outputs.size} outputs"))
+          else None
+        }
+        cached.toSeq ++ scores
+      }
+    problems.headOption.toLeft(())
+  }
 
   private def sub(at: String, name: String): String = if (at.isEmpty) name else s"$at.$name"
 
@@ -218,6 +243,8 @@ private[eval] object RunRecord {
 
   private def int(v: ujson.Value, at: String): D[Int] =
     long(v, at).filterOrElse(_.isValidInt, Failure(at, "out of range")).map(_.toInt)
+
+  private def count(v: ujson.Value, at: String): D[Int] = int(v, at).filterOrElse(_ >= 0, Failure(at, "negative"))
 
   private def bool(v: ujson.Value, at: String): D[Boolean] = v.boolOpt.toRight(Failure(at, "not a boolean"))
 
@@ -316,9 +343,9 @@ private[eval] object RunRecord {
     for {
       o        <- obj(v, at)
       name     <- get(o, at, "name")(str)
-      n        <- get(o, at, "n")(int)
-      errors   <- get(o, at, "errors")(int)
-      missing  <- get(o, at, "missing")(int)
+      n        <- get(o, at, "n")(count)
+      errors   <- get(o, at, "errors")(count)
+      missing  <- get(o, at, "missing")(count)
       mean     <- get(o, at, "mean")(nullable(_, _)(double))
       passRate <- get(o, at, "passRate")(nullable(_, _)(double))
     } yield MetricSummary(name, n, errors, missing, mean, passRate)

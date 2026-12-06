@@ -43,10 +43,13 @@ private[eval] object Runner {
     tracing: Tracing
   ): Result[EvalRun] =
     for {
-      _   <- checkOptions(options)
-      _   <- checkScorers(scorers)
-      _   <- checkIds(dataset)
-      run <- execute(dataset, target, scorers.toVector, options, tracing)
+      _ <- checkOptions(options)
+      _ <- checkScorers(scorers)
+      _ <- checkIds(dataset)
+      // Before any call: the header pins it, and a Writer that throws is a refusal, not a run lost after every call.
+      version <- Try(DatasetVersion.of(dataset)).toEither.left
+        .map(e => ValidationError("dataset", s"cannot compute the dataset's version: ${describe(e)}"))
+      run <- execute(dataset, version, target, scorers.toVector, options, tracing)
     } yield run
 
   private def failed(e: Throwable): LLMError =
@@ -96,6 +99,8 @@ private[eval] object Runner {
     val promptHash = new AtomicReference[Option[String]](None)
     val output     = new AtomicReference[Option[Either[String, TargetOutput[O]]]](None)
     val scores     = new ConcurrentHashMap[String, Either[String, Score]]()
+    // Set when the case times out: a worker that outlives its case scores nothing more for it.
+    val cancelled = new java.util.concurrent.atomic.AtomicBoolean(false)
   }
 
   final private case class Ran[O](result: CaseResult, output: Option[TargetOutput[O]])
@@ -109,8 +114,9 @@ private[eval] object Runner {
     }
   }
 
-  private def execute[I: Writer, R: Writer, O: ReadWriter](
+  private def execute[I, R, O: ReadWriter](
     dataset: Dataset[I, R],
+    version: DatasetVersion,
     target: Target[I, O],
     scorers: Vector[Scorer[I, R, O]],
     options: EvalOptions,
@@ -190,14 +196,15 @@ private[eval] object Runner {
       }
       .flatMap { ran =>
         Try(
-          record(dataset, target, scorers, options, examples, caseMeters, ran, stopped, totals, startedAt)
+          record(dataset, version, target, scorers, options, examples, caseMeters, ran, stopped, totals, startedAt)
         ).toEither.left
           .map(failed)
       }
   }
 
-  private def record[I: Writer, R: Writer, O](
+  private def record[I, R, O](
     dataset: Dataset[I, R],
+    version: DatasetVersion,
     target: Target[I, O],
     scorers: Vector[Scorer[I, R, O]],
     options: EvalOptions,
@@ -218,7 +225,7 @@ private[eval] object Runner {
     EvalRun(
       header = RunHeader(
         llm4sVersion = llm4sVersion,
-        dataset = DatasetRef(dataset.name, DatasetVersion.of(dataset), examples.size),
+        dataset = DatasetRef(dataset.name, version, examples.size),
         target = target.fingerprint,
         models = outputs.flatMap(_.models).distinct.sorted,
         scorers = scorers.map(_.fingerprint).sortBy(_.name),
@@ -270,7 +277,7 @@ private[eval] object Runner {
         }
         state.output.set(Some(output))
         output.foreach { out =>
-          scorers.foreach { scorer =>
+          scorers.iterator.takeWhile(_ => !state.cancelled.get).foreach { scorer =>
             val scored = Try(scorer.score(example, out.value, context)) match {
               case Success(result) => result.left.map(_.message)
               case Failure(e)      => Left(s"the scorer threw ${describe(e)}")
@@ -283,6 +290,7 @@ private[eval] object Runner {
     val ended = Try(work.get(options.caseTimeout.toNanos, TimeUnit.NANOSECONDS))
     val timedOut = ended match {
       case Failure(_: TimeoutException) =>
+        state.cancelled.set(true)
         work.cancel(true)
         true
       case _ => false
@@ -331,7 +339,7 @@ private[eval] object Runner {
    */
   private def writeOutput[O: ReadWriter](value: O): Either[Throwable, ujson.Value] =
     // scalafix:off DisableSyntax.NoKeywordCatch
-    try Right(upickle.default.writeJs(value))
+    try Right(CanonicalJson.writeJs(value))
     catch {
       case e: StackOverflowError => Left(e)
       case NonFatal(e)           => Left(e)

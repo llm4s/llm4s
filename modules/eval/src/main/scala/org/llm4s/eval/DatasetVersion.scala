@@ -16,8 +16,8 @@ import java.security.MessageDigest
  * order, the order of their tags, metadata or object keys, nor on the dataset's id, name, description, schemas or
  * timestamps. Numbers are read by value, so an `Int` 2 and a `Double` 2.0 give one version.
  *
- * A `Set` inside an input or reference output is hashed in the order upickle writes it, which is its iteration
- * order; give such a field a sorted collection for a version that is independent of it.
+ * A `Set` inside an input or reference output is written as an array sorted by its elements' canonical text
+ * ([[CanonicalJson.writeJs]]), so the version does not depend on its iteration order.
  *
  * @param value the 64-character lowercase hex digest
  */
@@ -42,9 +42,9 @@ object DatasetVersion {
     CanonicalJson.write(
       ujson.Obj(
         "id"              -> ujson.Str(example.id.value),
-        "input"           -> upickle.default.writeJs(example.input),
+        "input"           -> CanonicalJson.writeJs(example.input),
         "metadata"        -> ujson.Obj.from(example.metadata.map { case (k, v) => k -> ujson.Str(v) }),
-        "referenceOutput" -> example.referenceOutput.fold[ujson.Value](ujson.Null)(r => upickle.default.writeJs(r)),
+        "referenceOutput" -> example.referenceOutput.fold[ujson.Value](ujson.Null)(r => CanonicalJson.writeJs(r)),
         "tags"            -> ujson.Arr.from(example.tags.toSeq.sorted.map(ujson.Str(_)))
       )
     )

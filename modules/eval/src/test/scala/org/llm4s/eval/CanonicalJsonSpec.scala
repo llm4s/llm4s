@@ -82,4 +82,47 @@ class CanonicalJsonSpec extends AnyFlatSpec with Matchers {
     )
     ujson.read(CanonicalJson.write(v)) shouldBe v
   }
+
+  // RFC 0013 item 3 and the design's "Canonical form": a `Set` is written as a sorted array. The order is the
+  // elements' canonical text, by `String.compareTo`; these expected texts are written by hand from that rule.
+  "CanonicalJson.writeJs" should "write a Set as an array sorted by its elements' canonical text" in {
+    CanonicalJson.write(CanonicalJson.writeJs(Set("b", "a", "c"))) shouldBe """["a","b","c"]"""
+    CanonicalJson.write(CanonicalJson.writeJs(Set(10, 9, 2))) shouldBe "[10,2,9]"
+  }
+
+  it should "give one text for equal Sets built in different orders, at any depth" in {
+    import CanonicalJsonSpec.Labelled
+    val one  = Labelled("x", Set("b", "a"), Some(Set(3, 1)), List(Set("q", "p")), Map("k" -> Set("z", "y")))
+    val two  = Labelled("x", Set("a", "b"), Some(Set(1, 3)), List(Set("p", "q")), Map("k" -> Set("y", "z")))
+    val text = CanonicalJson.write(CanonicalJson.writeJs(one))
+    text shouldBe CanonicalJson.write(CanonicalJson.writeJs(two))
+    text shouldBe """{"labels":["a","b"],"lists":[["p","q"]],"name":"x","ranks":[1,3],"tagged":{"k":["y","z"]}}"""
+  }
+
+  it should "sort a Set of more than four elements, which a HashSet iterates in hash order" in {
+    val letters = ('a' to 'k').map(_.toString)
+    CanonicalJson.write(CanonicalJson.writeJs(letters.reverse.toSet)) shouldBe letters
+      .map(l => s""""$l"""")
+      .mkString("[", ",", "]")
+  }
+
+  it should "sort a Map with keys that are not strings, which upickle writes as an array of pairs" in {
+    CanonicalJson.write(CanonicalJson.writeJs(Map(2 -> "b", 1 -> "a"))) shouldBe
+      CanonicalJson.write(CanonicalJson.writeJs(Map(1 -> "a", 2 -> "b")))
+  }
+
+  it should "keep a List's and a Vector's order" in {
+    CanonicalJson.write(CanonicalJson.writeJs(List("b", "a"))) shouldBe """["b","a"]"""
+    CanonicalJson.write(CanonicalJson.writeJs(Vector(3, 1, 2))) shouldBe "[3,1,2]"
+  }
+}
+
+object CanonicalJsonSpec {
+  final case class Labelled(
+    name: String,
+    labels: Set[String],
+    ranks: Option[Set[Int]],
+    lists: List[Set[String]],
+    tagged: Map[String, Set[String]]
+  ) derives upickle.default.ReadWriter
 }

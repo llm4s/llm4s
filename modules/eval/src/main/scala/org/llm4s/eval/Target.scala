@@ -72,7 +72,7 @@ object Target {
 
     def cacheKey(input: I): String =
       Hashing.sha256Hex(
-        ujson.Obj("kind" -> "fn", "name" -> name, "version" -> version, "input" -> upickle.default.writeJs(input))
+        ujson.Obj("kind" -> "fn", "name" -> name, "version" -> version, "input" -> CanonicalJson.writeJs(input))
       )
 
     def promptHash(input: I): Option[String] = None
