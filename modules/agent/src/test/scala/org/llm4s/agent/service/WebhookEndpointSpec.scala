@@ -166,6 +166,20 @@ class WebhookEndpointSpec extends AnyFlatSpec with TestTimeLimit with Matchers w
       (message should not).include(value.stripPrefix("whsec_"))
   }
 
+  it should "name both readings for a missing file whose path has the shape of a secret" in {
+    val path = "/run/secrets/llm4s/webhooks/orders/signingKey1" // valid base64 of 34 bytes
+    val config = ConfigFactory.parseString(
+      s"""llm4s.agent.webhooks.endpoints.orders {
+         |  url = "https://hooks.example.com/orders"
+         |  secretFiles = ["$path"]
+         |}""".stripMargin
+    )
+    val message = WebhookEndpoints.from(config).left.value.message
+    message should include("names no file")
+    message should include("if it is one, put it under secrets")
+    (message should not).include("is a secret, not a path")
+  }
+
   it should "refuse a secret file that cannot be read, naming the path and not the content" in {
     val config = ConfigFactory.parseString(
       """llm4s.agent.webhooks.endpoints.orders {

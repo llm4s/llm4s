@@ -3,7 +3,15 @@ package org.llm4s.agent.service
 import org.llm4s.agent.metrics.WebhookMetrics
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.{ CancelledError, ConfigurationError, LLMError, NetworkError, ValidationError }
-import org.llm4s.http.{ HttpFailures, HttpHeaders, HttpMethod, HttpRequest, Llm4sHttpClient, StreamingHttpResponse }
+import org.llm4s.http.{
+  HttpClientOptions,
+  HttpFailures,
+  HttpHeaders,
+  HttpMethod,
+  HttpRequest,
+  Llm4sHttpClient,
+  StreamingHttpResponse
+}
 import org.llm4s.metrics.MetricsCollector
 import org.llm4s.security.NetworkSecurity
 import org.llm4s.types.Result
@@ -53,9 +61,8 @@ import scala.util.Try
  *             dead, and a client that follows one sends the delivery wherever the receiver points it, past the
  *             address check. Clients made by `Llm4sHttpClient.create` (the JDK's) follow none; an
  *             `SttpLlm4sHttpClient` over a default sttp backend follows them. Left out, the dispatcher makes its own
- *             with `Llm4sHttpClient.create()` and closes it on [[shutdown]]; pass
- *             `Llm4sHttpClient.create(HttpClientOptions(network))`, with `Llm4sConfig.httpNetwork()`, for the
- *             application's proxy and trust store.
+ *             with `Llm4sHttpClient.create(HttpClientOptions(settings.network))` - the application's `llm4s.http` proxy
+ *             and trust store when the settings came from `WebhookConfigLoader` - and closes it on [[shutdown]].
  */
 @Experimental
 final class WebhookDispatcher(
@@ -70,13 +77,19 @@ final class WebhookDispatcher(
   /** The lease holder this dispatcher takes deliveries as. */
   val holder: String = s"webhooks-${java.util.UUID.randomUUID().toString.take(8)}"
 
-  private val meter    = new WebhookMetrics(metrics)
-  private val owned    = http eq OwnClient
-  private val client   = if owned then Llm4sHttpClient.create() else http
-  private val state    = new AtomicReference[State](State.NotStarted)
-  private val stopping = new CountDownLatch(1)
-  private val permits  = new Semaphore(settings.concurrency)
-  private val threads  = new AtomicReference[Vector[Thread]](Vector.empty)
+  private val meter  = new WebhookMetrics(metrics)
+  private val owned  = http eq OwnClient
+  private val client = if owned then Llm4sHttpClient.create(HttpClientOptions(settings.network)) else http
+
+  @volatile private var closedOwn = false
+
+  /** Whether the dispatcher made its client itself, and has closed it: for tests. */
+  private[service] def ownsClient: Boolean   = owned
+  private[service] def clientClosed: Boolean = closedOwn
+  private val state                          = new AtomicReference[State](State.NotStarted)
+  private val stopping                       = new CountDownLatch(1)
+  private val permits                        = new Semaphore(settings.concurrency)
+  private val threads                        = new AtomicReference[Vector[Thread]](Vector.empty)
 
   /** The share of a backoff its jitter takes off, from 0 to 1 (of the 20% at most); random, a seam for tests. */
   @volatile private[service] var jitter: () => Double = () => ThreadLocalRandom.current().nextDouble()
@@ -99,7 +112,9 @@ final class WebhookDispatcher(
    * Stops taking deliveries and waits up to the attempt timeout (plus a second) for the attempts in flight. One that
    * has not finished by then keeps its lease, which expires, and its delivery is taken again. Returns at once on a
    * dispatcher never started or already stopped; a stopped dispatcher does not start again. A client the dispatcher
-   * made itself is closed; a supplied one stays the caller's.
+   * made itself is closed; a supplied one stays the caller's. On JDK 21 and later, closing the JDK client waits for its
+   * exchanges in flight, so a shutdown can run past the attempt timeout plus a second, by up to the attempt timeout
+   * again.
    */
   def shutdown(): Unit =
     if state.compareAndSet(State.NotStarted, State.Stopped) then closeOwned()
@@ -114,7 +129,10 @@ final class WebhookDispatcher(
       closeOwned()
       logger.info(s"Webhook dispatcher $holder stopped")
 
-  private def closeOwned(): Unit = if owned then Try(client.close()): Unit
+  private def closeOwned(): Unit =
+    if owned then
+      Try(client.close()): Unit
+      closedOwn = true
 
   private def takeLoop(): Unit =
     while stopping.getCount > 0 do

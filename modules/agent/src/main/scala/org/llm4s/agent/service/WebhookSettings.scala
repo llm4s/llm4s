@@ -2,6 +2,7 @@ package org.llm4s.agent.service
 
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.ValidationError
+import org.llm4s.http.HttpNetworkSettings
 import org.llm4s.types.Result
 
 import scala.concurrent.duration.*
@@ -23,6 +24,9 @@ import scala.concurrent.duration.*
  *    last failure instead (default 24 hours): how long a receiver may be down.
  *  - `deliveryLifetime`: how long a delivered or dead delivery is kept before the dispatcher reclaims it (default 7
  *    days). A pending one is never reclaimed.
+ *  - `network`: the proxy and TLS settings of the client a dispatcher makes when it is given none: the loader reads
+ *    the application's `llm4s.http` block into it, as `Llm4sConfig.httpNetwork()` does, so deliveries take the route
+ *    and trust store the application's provider calls do (default: none, the JDK's own).
  *
  * Every duration must be positive, `maxBackoff` at least `initialBackoff` and `concurrency` at least 1: `apply` and
  * the `with*` setters throw `IllegalArgumentException` otherwise, and [[WebhookSettings.of]] returns a
@@ -36,7 +40,8 @@ final case class WebhookSettings private (
   initialBackoff: FiniteDuration,
   maxBackoff: FiniteDuration,
   retryFor: FiniteDuration,
-  deliveryLifetime: FiniteDuration
+  deliveryLifetime: FiniteDuration,
+  network: HttpNetworkSettings
 ):
   private def changed(
     concurrency: Int = concurrency,
@@ -45,9 +50,19 @@ final case class WebhookSettings private (
     initialBackoff: FiniteDuration = initialBackoff,
     maxBackoff: FiniteDuration = maxBackoff,
     retryFor: FiniteDuration = retryFor,
-    deliveryLifetime: FiniteDuration = deliveryLifetime
+    deliveryLifetime: FiniteDuration = deliveryLifetime,
+    network: HttpNetworkSettings = network
   ): WebhookSettings =
-    WebhookSettings(concurrency, pollInterval, attemptTimeout, initialBackoff, maxBackoff, retryFor, deliveryLifetime)
+    WebhookSettings(
+      concurrency,
+      pollInterval,
+      attemptTimeout,
+      initialBackoff,
+      maxBackoff,
+      retryFor,
+      deliveryLifetime,
+      network
+    )
 
   def withConcurrency(n: Int): WebhookSettings                 = changed(concurrency = n)
   def withPollInterval(d: FiniteDuration): WebhookSettings     = changed(pollInterval = d)
@@ -56,6 +71,7 @@ final case class WebhookSettings private (
   def withMaxBackoff(d: FiniteDuration): WebhookSettings       = changed(maxBackoff = d)
   def withRetryFor(d: FiniteDuration): WebhookSettings         = changed(retryFor = d)
   def withDeliveryLifetime(d: FiniteDuration): WebhookSettings = changed(deliveryLifetime = d)
+  def withNetwork(n: HttpNetworkSettings): WebhookSettings     = changed(network = n)
 
   /** How long a take leases a delivery: the attempt timeout plus 20 seconds (Decision 5). */
   private[service] def leaseTtl: FiniteDuration = attemptTimeout + WebhookSettings.LeaseMargin
@@ -118,7 +134,8 @@ object WebhookSettings:
     initialBackoff: FiniteDuration = DefaultInitialBackoff,
     maxBackoff: FiniteDuration = DefaultMaxBackoff,
     retryFor: FiniteDuration = DefaultRetryFor,
-    deliveryLifetime: FiniteDuration = DefaultDeliveryLifetime
+    deliveryLifetime: FiniteDuration = DefaultDeliveryLifetime,
+    network: HttpNetworkSettings = HttpNetworkSettings.default
   ): WebhookSettings =
     val found =
       problems(concurrency, pollInterval, attemptTimeout, initialBackoff, maxBackoff, retryFor, deliveryLifetime)
@@ -130,7 +147,8 @@ object WebhookSettings:
       initialBackoff,
       maxBackoff,
       retryFor,
-      deliveryLifetime
+      deliveryLifetime,
+      network
     )
 
   def of(
@@ -140,7 +158,8 @@ object WebhookSettings:
     initialBackoff: FiniteDuration = DefaultInitialBackoff,
     maxBackoff: FiniteDuration = DefaultMaxBackoff,
     retryFor: FiniteDuration = DefaultRetryFor,
-    deliveryLifetime: FiniteDuration = DefaultDeliveryLifetime
+    deliveryLifetime: FiniteDuration = DefaultDeliveryLifetime,
+    network: HttpNetworkSettings = HttpNetworkSettings.default
   ): Result[WebhookSettings] =
     problems(concurrency, pollInterval, attemptTimeout, initialBackoff, maxBackoff, retryFor, deliveryLifetime) match
       case Nil =>
@@ -152,7 +171,8 @@ object WebhookSettings:
             initialBackoff,
             maxBackoff,
             retryFor,
-            deliveryLifetime
+            deliveryLifetime,
+            network
           )
         )
       case found => Left(ValidationError("webhooks", found))
