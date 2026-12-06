@@ -86,7 +86,9 @@ running a dispatcher, surviving a crash of any of them.
 - **`Submission.sameAs`** decides whether a retry under a held submission key is the same submission; it compares
   everything but `maxAttempts` and `traceContext` (`Submission.scala`).
 - **HTTP client**: core's `Llm4sHttpClient` (`http/Llm4sHttpClient.scala`), JDK-backed, returning `Result`, a non-2xx
-  status as a `Right`. It never sets a redirect policy, so the JDK default applies and it follows none.
+  status as a `Right`. The JDK-backed client (`Llm4sHttpClient.create`) never sets a redirect policy, so the JDK
+  default applies and it follows none; `llm4s-sttp`'s `SttpLlm4sHttpClient` over a default sttp backend does follow
+  them (found in H3's review), and neither takes a per-request redirect option.
   `HttpHeaders.retryAfter` (`private[llm4s]`) reads `Retry-After`. `Llm4sConfig.httpNetwork()` supplies proxy and
   TLS trust settings.
 - **URL safety**: `NetworkSecurity.validateUrl(url, additionalBlockedHostnames, allowedProtocols)`
@@ -244,12 +246,16 @@ webhook. *Storing the answer in the row behind a flag*: content at rest in a sec
   library user is often its own service inside the cluster. URLs with user-info are refused when configured. The
   rebinding gap `NetworkSecurity` documents is accepted because the operator, not a submitter, chose the host (open
   question 1).
-- **Redirects** are not followed: a 3xx settles `Dead` with the status. `Llm4sHttpClient` follows none today; the
-  dispatcher's tests pin it.
+- **Redirects** are not followed: a 3xx settles `Dead` with the status. That holds for a client that follows none:
+  the dispatcher's own (`Llm4sHttpClient.create()`, made when none is supplied) and any JDK-backed one, which its tests
+  pin. A supplied client must not follow redirects, or a receiver could bounce a delivery past the address check; an
+  sttp-backed client follows them by default, so a per-request no-redirect option on `Llm4sHttpClient` is an open
+  question for the maintainer.
 - **Timeouts**: 10 seconds per attempt (connect, send, response headers). The response body is not read. The lease
   ttl is the attempt timeout plus 20 seconds, so no renewal exists.
-- **TLS**: the client is built from `Llm4sConfig.httpNetwork()`, so the application's trust store and proxy apply.
-  There is no per-endpoint trust setting.
+- **TLS**: the client the dispatcher makes when it is given none is built from `WebhookSettings.network`, which
+  `WebhookConfigLoader` reads from the application's `llm4s.http` block as `Llm4sConfig.httpNetwork()` does, so the
+  application's trust store and proxy apply. There is no per-endpoint trust setting.
 - A `traceparent` header continues the entry's trace (`QueueEntry.trace`), when it has one.
 
 **Rejected.** *A token in the URL's query*, LangGraph's advice: a secret in a URL reaches access logs. *An
