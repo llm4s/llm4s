@@ -1,6 +1,6 @@
 package org.llm4s.agent.service
 
-import org.llm4s.agent.graph.{ TenantId, ThreadId, withLock }
+import org.llm4s.agent.graph.{ GraphError, TenantId, ThreadId, withLock }
 import org.llm4s.annotation.Experimental
 import org.llm4s.types.Result
 
@@ -27,6 +27,24 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
 
   /** The last revision of each deleted schedule's key: a schedule created again under it starts above it. */
   private val retired = mutable.Map.empty[Key, Long]
+
+  /**
+   * The schedules made unreadable by [[corrupt]], with why: [[due]] answers them in `unreadable` and [[schedule]]
+   * refuses them, as a durable store does a row it cannot decode, until an update replaces or a delete removes them.
+   */
+  private val corrupted = mutable.Map.empty[Key, String]
+
+  /**
+   * Makes the tenant's schedule `id` read as a durable store reads a row it cannot decode, for `problem`: a test's way
+   * to reach [[DueSchedules.unreadable]] (`ScheduleStoreContract.corruptSchedule`), which this store never produces
+   * on its own, since it holds schedules as values.
+   */
+  private[llm4s] def corrupt(tenantId: Option[TenantId], id: ScheduleId, problem: String): Unit = withLock(lock) {
+    if schedules.contains(tenantId -> id) then corrupted.update(tenantId -> id, problem)
+  }
+
+  private def unreadable(key: Key, operation: String): GraphError =
+    GraphError.StoreCorrupt("in-memory", operation, s"schedule '${key._2.value}'", corrupted.getOrElse(key, ""))
 
   /**
    * `s` with an input of its own: the JSON inside a `QueuedInput` is mutable, so the store keeps a copy of what it is
@@ -72,6 +90,7 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
           )
         )
         schedules.update(keyOf(schedule), stored)
+        corrupted.remove(keyOf(schedule))
         Right(isolated(stored))
   }
 
@@ -82,12 +101,16 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
   def delete(tenantId: Option[TenantId], id: ScheduleId): Result[Unit] = withLock(lock) {
     schedules
       .remove(tenantId -> id)
-      .map(removed => retired.update(tenantId -> id, removed.revision))
+      .map { removed =>
+        corrupted.remove(tenantId -> id)
+        retired.update(tenantId   -> id, removed.revision)
+      }
       .toRight(ScheduleError.NotFound(id))
   }
 
   def schedule(tenantId: Option[TenantId], id: ScheduleId): Result[Schedule] = withLock(lock) {
-    schedules.get(tenantId -> id).map(isolated).toRight(ScheduleError.NotFound(id))
+    if corrupted.contains(tenantId -> id) then Left(unreadable(tenantId -> id, "schedule"))
+    else schedules.get(tenantId -> id).map(isolated).toRight(ScheduleError.NotFound(id))
   }
 
   def schedules(
@@ -119,19 +142,22 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
 
   def due(redriveAfter: FiniteDuration, limit: Int): Result[DueSchedules] = withLock(lock) {
     val at = clock.instant()
-    val dueNow = schedules.valuesIterator
+    val (broken, readable) = schedules.valuesIterator
       .filter(s => !s.paused && s.nextFireAt.exists(!_.isAfter(at)))
       .toVector
       .sortBy(s => (s.nextFireAt.getOrElse(Instant.MIN), s.tenantId.map(_.value).getOrElse(""), s.id.value))
+      .partition(s => corrupted.contains(keyOf(s)))
+    val dueNow = readable.take(bounded(limit)).map(isolated)
+    val unreadableNow = broken
       .take(bounded(limit))
-      .map(isolated)
+      .map(s => UnreadableSchedule(s.tenantId, s.id, corrupted.getOrElse(keyOf(s), "")))
     val cutoff = ago(redriveAfter, at)
     val stale = firings.valuesIterator
       .filter(f => f.outcome.isEmpty && f.claimedAt.isBefore(cutoff))
       .toVector
       .sortBy(f => (f.claimedAt, f.tenantId.map(_.value).getOrElse(""), f.scheduleId.value, f.fireAt))
       .take(bounded(limit))
-    Right(DueSchedules(at, dueNow, stale))
+    Right(DueSchedules(at, dueNow, stale, unreadableNow))
   }
 
   def claim(
