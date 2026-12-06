@@ -618,7 +618,9 @@ show the result); format 1 is what `EvalRunGoldenSpec` pins.
   and other collections. `DatasetVersion` (slice (a)) does the same, so the version of a dataset whose inputs or
   references hold a `Set`, or a `Map` with tuple or case-class keys (written as pairs), changed with this slice; one of
   strings or JSON did not. Limit: a case-class field is matched by name, so one renamed with `@upickle.implicits.key`
-  is not walked and a `Set` inside it keeps its iteration order.
+  is not walked and a `Set` inside it keeps its iteration order. (Slice (c) closed a second gap: an `Option` directly
+  inside an `Option`, which upickle writes as a one-element array, was not unwrapped, so `Some(Some(set))` kept its
+  order. It is now unwrapped at every depth.)
 - **The reader checks consistency** as well as types: one case and one cost entry per example id, as many cache flags
   and scores per scorer as outputs, scores only under the header's scorer names, and no negative count (`n`,
   `errors`, `missing`, `repeats`, `cacheHits`, the dataset's `cases`, calls, tokens and latencies).
@@ -631,3 +633,67 @@ show the result); format 1 is what `EvalRunGoldenSpec` pins.
   and `toolCalls` (assistant; empty text is `null`), `toolCallId` (tool); a part is `{"text"}`, or a media type with
   the bytes' `sha256`, its `url` or its `providerFile`. `Target.prompt`'s fingerprint options list only the options set.
 - **`llm4sVersion`** is the `Implementation-Version` of core's jar, or `unknown` when classes come from a directory.
+
+## Choices made in slice (c)
+
+Where the sections above are silent, or this slice changed them, slice (c) chose as follows.
+
+- **A judge takes its model.** `JudgeScorer.graded(client, model, rubric, options)` and `pairwise(client, model,
+  rubric, baseline, options)` take the `ModelName` the client was built for, as `Target.prompt` does: an `LLMClient`
+  does not expose it, and the fingerprint (`JudgeRecord.model`) must be known before any call, since the header pins
+  it. Each score's `judge` records the model the completion says answered, so a moved alias shows per score.
+- **The judge's reply.** Graded and pass/fail ask for `{"reasoning", "score"}` (reasoning first, so a model that
+  writes in order reasons before it scores), the score's schema an `enum` of the allowed integers (1..points, or 0 and
+  1). Pairwise asks for `{"reasoning", "winner"}`, `winner` one of `"A"`, `"B"` and `"tie"`. A score that is not a JSON
+  number (`"3"`), not whole, or off the scale is an error. `reasoning` is optional on read. A graded score is
+  `(grade - 1) / (points - 1)`, with `details` `{"score", "points"}`; a pass/fail score has the pass flag; a pairwise
+  score has `details` `{"order": "output_first" | "baseline_first", "winner": "output" | "baseline" | "tie"}` and no
+  pass flag. A graded scale of fewer than 2 points is an error on every case, with no call. The question, reference
+  and answers are fenced in tags (`<question>`, `<reference_answer>`, `<answer>`, `<answer_a>`, `<answer_b>`) that the
+  instructions call data; a case with no reference shows none. The prompt text is not pinned: the fingerprint's
+  version (`graded-1`, `pairwise-1`) changes when it does.
+- **Judge names and hashes.** Graded is `judge.<rubric>`, pairwise `pairwise.<rubric>`, so both fit in one run.
+  `rubricHash` is the sha-256 of the canonical `{"criteria", "name", "scale"}`, a scale written `"pass_fail"` or
+  `{"graded": n}`. `JudgeRecord.options` lists only the caller's options that are set, as `Target.prompt`'s do; the
+  response format the judge adds is not among them. Pairwise ignores the rubric's scale.
+- **Pairwise order**: the output is answer A when the case seed is even. A run's case seeds are the first 8 bytes of a
+  sha-256, so either order is equally likely and the same on every JVM; `java.util.Random(seed).nextBoolean()` was
+  tried and gives the same order for every small seed, as a caller's own `CaseContext` seeds may be.
+- **Deterministic scorers.** `containsReference[I]` (`contains_reference`) and `numericTolerance[I](tolerance)` are
+  `Scorer[I, String, String]`, so they apply to `Target.prompt`'s output and a dataset of strings directly; numbers are
+  read as decimals (`BigDecimal`, trimmed) and compared exactly, ends included. `regex` passes when the pattern is
+  found anywhere (anchor it to match the whole output). `jsonSchema` reads the output's JSON as core's `JsonReply`
+  does, past a fence or prose, and checks it with the module's `JsonSchemaValidator`. A parameter the scorer cannot use
+  (a pattern that does not compile, a negative tolerance) is an error on every case rather than a `Left` from the
+  factory, so the signatures stay those of the sketch. Each parameterised scorer's fingerprint version is `1-` and the
+  first 8 hex digits of the sha-256 of its parameter (the needle, the pattern, the canonical schema, the tolerance's
+  canonical number), so a renamed scorer whose parameter changes is still a new fingerprint.
+- **`EmbeddingSimilarity[I](client, model, passAt)`** takes the `EmbeddingModelConfig` each request names, which an
+  `EmbeddingRequest` needs and an `EmbeddingClient` does not hold. It embeds output and reference in one call, recorded
+  in the case meter (`embeddingCalls`). A vector of zeros or two of different lengths is an error; a cosine rounding
+  puts past +-1 is read as +-1. It is named `embedding.<model>`, with `details` `{"cosine"}`; its version pins model,
+  dimensions and `passAt`.
+- **The caches.** `EvalOptions.outputCache` is a directory, created before any call (a `Left` if it cannot be). One
+  file per entry, `<dir>/outputs|scores/<2 hex>/<sha-256 of the key>.json`, holding
+  `{"key", "llm4sEvalCache": 1, "value"}` in the canonical encoding and written atomically. An output entry holds the
+  output's JSON and the models that answered, read back with `Reader[O]`; one that no longer reads, a damaged file or
+  another key's entry is a miss (logged), and the run writes it again. Only an output the record keeps is stored: a
+  failed or unwritable one is asked again next run, as is a scorer's error. A cached output's latency is the time the
+  read took. "Opaque" means the target's `promptHash` is `None`, so a target of your own that exposes its prompt hash
+  is cached by default. Scores are cached only for llm4s's judge and embedding scorers: a scorer of your own may depend
+  on what its fingerprint does not say, so it is never cached (deterministic ones are cheap to rerun anyway). The
+  score key is the scorer's fingerprint, the example id, the sha-256 of the canonical `{"input", "reference"}`, the
+  sha-256 of the output's canonical JSON and, for pairwise, the baseline output's sha-256 and the display order. An
+  `on` view is not cached: its key would hold the whole output's hash but not the function, so a view moved to another
+  part of the same output would hit the old part's score. So a judge of an agent's answer
+  (`.on[AgentOutcome](_.answer...)`) is asked again each run until a later slice gives views a key. The key has no
+  repeat, as the design's has none: with `repeats` (slice (g)), repeats with the same output share one judge score.
+  The judge reads its reply's first `{...}` block (`JsonReply.extractOf`), so a bracketed list in prose before the
+  object does not hide it. `cacheHits` counts outputs read from the cache; a
+  cached score is not flagged, since it is the same score.
+- **The cassette replay** is `CassetteReplaySpec`: the SDK-free `OpenAICompatibleClient` (a test dependency of the
+  module) records a run's target and judge exchanges to one cassette in `RecordIfMissing`, and the same run replays
+  them with no live client and the same header, metrics and cases; an edited rubric fails each judge call with the
+  cassette's mismatch instead of replaying a stale answer. No cassette is checked in: the spec records its own, so the
+  judge's prompt can change without a refreshed fixture.
+

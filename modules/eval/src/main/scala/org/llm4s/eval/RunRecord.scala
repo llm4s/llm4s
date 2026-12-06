@@ -85,7 +85,7 @@ private[eval] object RunRecord {
     case RunOutcome.Partial(reason) => ujson.Obj("partial" -> reason)
   }
 
-  private def scorerFingerprint(f: ScorerFingerprint): ujson.Value =
+  private[eval] def scorerFingerprint(f: ScorerFingerprint): ujson.Value =
     ujson.Obj("name" -> f.name, "version" -> f.version, "judge" -> opt(f.judge)(judge))
 
   private def judge(j: JudgeRecord): ujson.Value =
@@ -111,7 +111,8 @@ private[eval] object RunRecord {
     "error" -> opt(c.error)(ujson.Str(_))
   )
 
-  private def score(s: Score): ujson.Value = ujson.Obj(
+  /** A score as the record writes it, for the output cache too. */
+  private[eval] def score(s: Score): ujson.Value = ujson.Obj(
     "value"   -> ujson.Num(s.value),
     "passed"  -> opt(s.passed)(ujson.Bool(_)),
     "reason"  -> opt(s.reason)(ujson.Str(_)),
@@ -369,6 +370,10 @@ private[eval] object RunRecord {
       scores     <- get(o, at, "scores")(mapOf(_, _)(arrOf(_, _)(readScoreEntry)))
       error      <- get(o, at, "error")(nullable(_, _)(str))
     } yield CaseResult(ExampleId(id), promptHash, outputs, cached, scores, error)
+
+  /** A score as [[score]] writes it, or `None`: what the output cache reads back. */
+  private[eval] def readScore(v: ujson.Value): Option[Score] =
+    readScoreEntry(v, "score").toOption.flatMap(_.toOption)
 
   private def readScoreEntry(v: ujson.Value, at: String): D[Either[String, Score]] =
     obj(v, at).flatMap { o =>
