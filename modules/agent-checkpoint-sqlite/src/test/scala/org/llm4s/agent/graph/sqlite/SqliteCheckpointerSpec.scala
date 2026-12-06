@@ -48,6 +48,7 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
 
   /** The file as a version-16 build left it: no priority or latest take on queue entries (#3370). */
   private def asVersionSixteen(path: Path): Unit =
+    SqliteWebhookOutboxSpec.asVersionSeventeen(path)
     exec(
       path,
       "DROP INDEX llm4s_checkpoint_queue_entries_turn",
@@ -236,9 +237,10 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
           _ == 1,
           s"round $round: not exactly one schema version row"
         ),
-        // one row each: the last token, the reclamation mark, the last entry and lease issued, and the last child place
+        // one row each: the last token, the reclamation mark, the last entry and lease issued, the last child place
+        // and the last webhook delivery issued (#2447)
         read("SELECT COUNT(*) FROM llm4s_checkpoint_meta")(_.getInt(1)).filterOrElse(
-          _ == 5,
+          _ == 6,
           s"round $round: not exactly one row per meta key"
         ),
         read("PRAGMA journal_mode")(_.getString(1)).filterOrElse(_ == "wal", s"round $round: not in WAL mode")

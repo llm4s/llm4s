@@ -11,6 +11,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import java.time.{ Clock, Instant }
+import java.util.concurrent.{ CountDownLatch, CyclicBarrier, Executors, TimeUnit }
 import scala.annotation.unused
 import scala.concurrent.duration.*
 
@@ -32,14 +33,17 @@ import scala.concurrent.duration.*
  * ([[org.llm4s.agent.service.QueueError.DeliveryLeaseLost]]), and one under the current lease accepted even once it
  * expired; `Delivered`, `Retry` (due again `after` from the settle, by the store's clock) and `Dead` (the give-up:
  * never taken again); `redeliver` of a dead delivery under the same id; tenant scoping of `delivery` and `redeliver`;
- * `depth`; and reclamation of settled deliveries by age, never a pending one.
+ * `depth`; reclamation of settled deliveries by age, never a pending one; and two takes raced at once, from as many
+ * outboxes over the storage ([[sibling]]), leasing disjoint deliveries.
  *
  * Lease expiry and attempt times are judged by the store's clock. By default the store must use the `clock` it is
  * given, and the suite moves a [[ManualClock]]; a store that judges time by a database server's clock overrides
  * [[advanceStoreClock]] and sets [[exactExpiry]] to `false`, as for `RunQueueContract`.
  *
  * Cases may share one database: each uses agent and thread ids of its own and looks only at its own deliveries; the
- * operator's store-wide calls (`take`, `depth`, `reclaim`) are asserted only about those.
+ * operator's store-wide calls (`take`, `depth`, `reclaim`) are asserted only about those. The `depth` case first moves
+ * its clock past every lease and retry an earlier case can have left, so between its reads the counts move by its own
+ * deliveries only.
  */
 trait WebhookOutboxContract extends AnyFlatSpecLike with Matchers with EitherValues with OptionValues:
   import WebhookOutboxContract.Stores
@@ -47,12 +51,18 @@ trait WebhookOutboxContract extends AnyFlatSpecLike with Matchers with EitherVal
   /** A store's checkpointer, run queue and webhook outbox for one case, judging time by `clock`. */
   protected def newStores(clock: Clock): Stores
 
+  /** Other stores over the same storage, as another process would open; the default hands `stores` back. */
+  protected def sibling(stores: Stores, @unused clock: ManualClock): Stores = stores
+
   /** Makes the store's time move forward by `by`; the default moves `clock`. */
   protected def advanceStoreClock(@unused stores: Stores, clock: ManualClock, by: FiniteDuration): Unit =
     clock.advance(by)
 
   /** Whether lease expiries and attempt times are exactly the injected clock's; `false` for a store's own clock. */
   protected def exactExpiry: Boolean = true
+
+  /** How long a case waits for a background step before it fails rather than hangs. */
+  protected def contractWait: FiniteDuration = 10.seconds
 
   private val start = Instant.parse("2026-11-22T10:15:00Z")
   private val ttl   = 30.seconds
@@ -298,7 +308,10 @@ trait WebhookOutboxContract extends AnyFlatSpecLike with Matchers with EitherVal
   }
 
   it should "count pending deliveries as waiting or leased, and the oldest waiting one's age since its close" in {
-    val c      = Case()
+    val c = Case()
+    // past every lease and retry an earlier case over the same database can have left (the longest case moves its
+    // clock a few hours): none of theirs changes state between the reads below, which then count this case's own
+    c.advance(7.days)
     val before = c.outbox.depth.value
     val first  = c.closed()
     c.advance(5.seconds)
@@ -362,6 +375,38 @@ trait WebhookOutboxContract extends AnyFlatSpecLike with Matchers with EitherVal
     second.delivery.id shouldBe first.delivery.id
     second.delivery.payload shouldBe first.delivery.payload
     second.delivery.payload("id").str shouldBe first.delivery.id.value.toString
+  }
+
+  it should "lease disjoint deliveries to two takes raced at once from two outboxes over the storage" in {
+    val c        = Case()
+    val entries  = Vector.fill(8)(c.closed())
+    val ours     = entries.map(c.deliveryOf(_).id).toSet
+    val other    = sibling(c.stores, c.clock)
+    val outboxes = Vector(c.outbox, other.outbox)
+    val barrier  = new CyclicBarrier(outboxes.size)
+    val pool     = Executors.newFixedThreadPool(outboxes.size)
+    val answers  = new java.util.concurrent.ConcurrentHashMap[Int, Result[Vector[LeasedDelivery]]]()
+    val finished = new CountDownLatch(outboxes.size)
+    outboxes.zipWithIndex.foreach { (outbox, i) =>
+      pool.execute { () =>
+        scala.util.Try(barrier.await(contractWait.toSeconds, TimeUnit.SECONDS))
+        scala.util.Try(outbox.take(s"racer-$i", ttl, 10_000)).foreach(answers.put(i, _))
+        finished.countDown()
+      }
+    }
+    val allDone = finished.await(contractWait.toSeconds, TimeUnit.SECONDS)
+    pool.shutdownNow()
+    if !(other eq c.stores) then
+      other.checkpointer match
+        case closeable: AutoCloseable => closeable.close()
+        case _                        => ()
+    allDone shouldBe true
+    val taken = outboxes.indices.toVector.map(i => Option(answers.get(i)).getOrElse(fail(s"racer $i threw")).value)
+    val mine  = taken.map(_.map(_.delivery.id).filter(ours))
+    // no delivery leased twice, and every one of ours, all due and unleased, leased by one of the two
+    mine(0).toSet.intersect(mine(1).toSet) shouldBe empty
+    (mine(0) ++ mine(1)).sorted shouldBe ours.toVector.sorted
+    taken.flatten.filter(l => ours(l.delivery.id)).foreach(_.delivery.attempts shouldBe 1)
   }
 
 object WebhookOutboxContract:

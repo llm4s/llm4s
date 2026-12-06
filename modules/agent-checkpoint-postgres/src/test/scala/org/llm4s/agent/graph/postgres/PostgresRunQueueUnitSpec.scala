@@ -50,7 +50,8 @@ class PostgresRunQueueUnitSpec extends AnyFlatSpec with Matchers with EitherValu
     outcome: String = null,
     admitted: Boolean = false,
     trace: String = null,
-    stop: String = null
+    stop: String = null,
+    webhook: String = null
   ): Vector[Any] =
     Vector(
       id,
@@ -76,7 +77,8 @@ class PostgresRunQueueUnitSpec extends AnyFlatSpec with Matchers with EitherValu
       stop,
       null,
       0,
-      0
+      0,
+      webhook
     )
 
   private def leased(id: Long, token: Long) = Lease(EntryId.unsafe(id), LeaseToken(token), "w", later.toInstant)
@@ -126,9 +128,22 @@ class PostgresRunQueueUnitSpec extends AnyFlatSpec with Matchers with EitherValu
         RunQueueSettings.DefaultMaxAttempts,
         now,
         null,
-        0
+        0,
+        null
       )
     )
+  }
+
+  it should "store the webhook a submission names as its entry's, bound last (#2447)" in {
+    val s = script {
+      case (sql, _) if sql == Sql.nextQueueEntryId(t)    => Vector(Vector(7L))
+      case (sql, Vector(7L)) if sql == Sql.queueEntry(t) => Vector(entry(7, webhook = "orders.closed"))
+    }
+    val queue = s.store().runQueue
+    val hook  = WebhookName.of("orders.closed").value
+    queue.submit(Submission(thread, agent, QueuedInput.query("q")).withWebhook(hook)).value
+    s.madeWith(Sql.insertQueueEntry(t)).map(_.last) shouldBe Vector("orders.closed")
+    queue.entry(None, EntryId.unsafe(7)).value.webhook shouldBe Some(hook)
   }
 
   it should "store the submitter's trace context as its traceparent, and read it back onto the entry" in {
@@ -143,7 +158,7 @@ class PostgresRunQueueUnitSpec extends AnyFlatSpec with Matchers with EitherValu
         Submission(thread, agent, QueuedInput.query("q"), policy = BusyThreadPolicy.Enqueue).withTraceContext(context)
       )
       .value
-    s.madeWith(Sql.insertQueueEntry(t)).map(_.init.last) shouldBe Vector(context.traceParent)
+    s.madeWith(Sql.insertQueueEntry(t)).map(_.dropRight(2).last) shouldBe Vector(context.traceParent)
     queue.entry(None, EntryId.unsafe(7)).value.trace shouldBe Some(context)
   }
 
@@ -424,6 +439,43 @@ class PostgresRunQueueUnitSpec extends AnyFlatSpec with Matchers with EitherValu
     // each of the five calls so far locked the entry's row before deciding
     s.madeWith(Sql.lockedQueueEntry(t)).size shouldBe 5
     queue.close(leased(5, 41), EntryOutcome.Done(None, None)).left.value shouldBe a[QueueError.LeaseLost]
+  }
+
+  "PostgresRunQueue.close" should "write the delivery of an entry naming a webhook after the close, in its transaction (#2447)" in {
+    @volatile var closed = false
+    val done             = ujson.write(EntryOutcome.toJson(EntryOutcome.Done(None, None)))
+    val open             = entry(5, attempts = 1, holder = "w", token = 42L, expires = later, webhook = "orders.closed")
+    val s = leaseScript(
+      open,
+      {
+        // read after the close's update: from then on the entry reads closed
+        case (sql, Vector(5L)) if sql == Sql.queueEntryWebhook(t) =>
+          closed = true
+          Vector(Vector("orders.closed"))
+        case (sql, Vector(5L)) if sql == Sql.queueEntry(t) && closed =>
+          Vector(entry(5, attempts = 1, outcome = done, webhook = "orders.closed"))
+        case (sql, _) if sql == Sql.nextDeliveryId(t) => Vector(Vector(77L))
+      }
+    )
+    s.store().runQueue.close(leased(5, 42), EntryOutcome.Done(None, None)).value.isOpen shouldBe false
+    val inserted = s.madeWith(Sql.insertDelivery(t))
+    inserted.map(_.take(6)) shouldBe Vector(Vector(77L, 5L, "t1", "a", null, "orders.closed"))
+    val payload = ujson.read(inserted.head(6).toString)
+    payload("id").str shouldBe "77"
+    payload("data")("entryId").num shouldBe 5
+    payload("data")("outcome") shouldBe EntryOutcome.toJson(EntryOutcome.Done(None, None))
+    // due at its close
+    inserted.head(8) shouldBe now
+    inserted.head(9) shouldBe now
+    s.made.indexWhere(_._1 == Sql.closeQueueEntry(t)) should be < s.made.indexWhere(_._1 == Sql.insertDelivery(t))
+  }
+
+  it should "write no delivery for an entry that names no webhook" in {
+    val s = leaseScript(entry(5, attempts = 1, holder = "w", token = 42L, expires = later))
+    s.store().runQueue.close(leased(5, 42), EntryOutcome.Done(None, None)).value
+    s.madeWith(Sql.closeQueueEntry(t)) should have size 1
+    s.madeWith(Sql.nextDeliveryId(t)) shouldBe empty
+    s.madeWith(Sql.insertDelivery(t)) shouldBe empty
   }
 
   it should "refuse every call on a closed entry with EntryClosed, release included, and a missing one as LeaseLost" in {

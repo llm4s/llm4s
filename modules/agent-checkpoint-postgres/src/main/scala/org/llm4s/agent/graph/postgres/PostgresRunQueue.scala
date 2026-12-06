@@ -16,7 +16,8 @@ import scala.util.Using
  * The [[org.llm4s.agent.service.RunQueue RunQueue]] of a [[PostgresCheckpointer]] (`PostgresCheckpointer.runQueue`,
  * design 4.55): entries and attempts in the store's schema (version 4, and 5 for W3's stop requests), each call one transaction on a pooled
  * connection, bounded as the store's calls are (rule 2). Leases expire, and closes are stamped, by the database's clock
- * - the one claims expire by - never a host's (rule 1).
+ * - the one claims expire by - never a host's (rule 1). Closing an entry whose submission named a webhook writes its
+ * delivery to the store's webhook outbox in the same transaction (schema version 12, #2447).
  *
  * Concurrency: a submission takes a transaction-scoped advisory lock on its submission key, if any, and then on its
  * thread, so the key's lookup-or-insert and the thread's run order are decided one submission at a time; recording an
@@ -36,20 +37,7 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
 
   // ---- submissions ----
 
-  // this store keeps no webhook outbox yet (#2447, slice H2): a submission naming a webhook is refused rather than
-  // queued without its delivery
-  def submit(submission: Submission): Result[Ticket] =
-    submission.webhook match
-      case Some(name) =>
-        Left(
-          ValidationError(
-            "webhook",
-            s"the PostgreSQL run queue keeps no webhook outbox yet, so it cannot queue webhook '${name.value}'"
-          )
-        )
-      case None => submitted(submission)
-
-  private def submitted(submission: Submission): Result[Ticket] = store.writing("queue.submit") { c =>
+  def submit(submission: Submission): Result[Ticket] = store.writing("queue.submit") { c =>
     val scope = keyScope(submission.tenantId)
     submission.submissionKey.foreach(key => lock(c, s"key:$scope:${key.value}"))
     lock(c, s"thread:${submission.threadId.value}")
@@ -94,43 +82,58 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
           // runs - only while it still has no attempt, which a concurrent recordAttempt may have recorded meanwhile
           // the entries closed here - the update changed the row - are answered in the ticket: only this submit has
           // closed them, under the thread's lock
-          val interrupted =
-            if submission.policy != BusyThreadPolicy.Interrupt then Vector.empty
+          val closing =
+            if submission.policy != BusyThreadPolicy.Interrupt then Right(Vector.empty)
             else
-              queued
-                .filter(r => r.interrupt && r.attempts == 0)
-                .filter(r =>
-                  closeRow(c, r.id, EntryOutcome.Interrupted(Some(EntryId.unsafe(id))), now, unstarted = true)
-                )
-                .map(_.id)
-          if submission.policy == BusyThreadPolicy.Interrupt then
-            // an entry that has started is asked to stop at its next safe point for this one, unless it is cancelled;
-            // decided under the thread's lock, which recording an attempt takes too
-            queued.filter(r => r.attempts > 0 && !DecodedEntry.cancelling(r.stop)).foreach { r =>
-              setStop(c, r.id, StopRequest.Interrupt(EntryId.unsafe(id)))
-            }
-          update(
-            c,
-            Sql.insertQueueEntry(t),
-            id,
-            submission.threadId.value,
-            submission.agentId.value,
-            submission.tenantId.map(_.value),
-            ujson.write(QueuedInput.toJson(submission.input), escapeUnicode = true),
-            submission.policy.toString,
-            java.lang.Boolean.valueOf(submission.policy == BusyThreadPolicy.Interrupt),
-            scope,
-            submission.submissionKey.map(_.value),
-            submission.maxAttempts,
-            micros(now),
-            submission.traceContext.map(_.traceParent),
-            submission.priority
-          )
-          val position = positionOf(c, rowOf(c, id).get)
-          sequence(interrupted.map(i => view(c, rowOf(c, i).get))).map { closed =>
-            Ticket(EntryId.unsafe(id), submission.threadId, Some(position), existing = false, closed)
-          }
+              sequence(
+                queued
+                  .filter(r => r.interrupt && r.attempts == 0)
+                  .map(r =>
+                    closeRow(c, r.id, EntryOutcome.Interrupted(Some(EntryId.unsafe(id))), now, unstarted = true)
+                      .map(closed => Option.when(closed)(r.id))
+                  )
+              ).map(_.flatten)
+          closing.flatMap(interrupted => inserted(c, submission, id, now, scope, queued, interrupted))
   }
+
+  /** The rest of a new submission's insert, once the entries it interrupts are closed. */
+  private def inserted(
+    c: Connection,
+    submission: Submission,
+    id: Long,
+    now: Instant,
+    scope: String,
+    queued: Vector[Light],
+    interrupted: Vector[Long]
+  ): Result[Ticket] =
+    if submission.policy == BusyThreadPolicy.Interrupt then
+      // an entry that has started is asked to stop at its next safe point for this one, unless it is cancelled;
+      // decided under the thread's lock, which recording an attempt takes too
+      queued.filter(r => r.attempts > 0 && !DecodedEntry.cancelling(r.stop)).foreach { r =>
+        setStop(c, r.id, StopRequest.Interrupt(EntryId.unsafe(id)))
+      }
+    update(
+      c,
+      Sql.insertQueueEntry(t),
+      id,
+      submission.threadId.value,
+      submission.agentId.value,
+      submission.tenantId.map(_.value),
+      ujson.write(QueuedInput.toJson(submission.input), escapeUnicode = true),
+      submission.policy.toString,
+      java.lang.Boolean.valueOf(submission.policy == BusyThreadPolicy.Interrupt),
+      scope,
+      submission.submissionKey.map(_.value),
+      submission.maxAttempts,
+      micros(now),
+      submission.traceContext.map(_.traceParent),
+      submission.priority,
+      submission.webhook.map(_.value)
+    )
+    val position = positionOf(c, rowOf(c, id).get)
+    sequence(interrupted.map(i => view(c, rowOf(c, i).get))).map { closed =>
+      Ticket(EntryId.unsafe(id), submission.threadId, Some(position), existing = false, closed)
+    }
 
   private def setStop(c: Connection, id: Long, request: StopRequest): Unit =
     update(c, Sql.setQueueStop(t), ujson.write(StopRequest.toJson(request), escapeUnicode = true), id)
@@ -138,7 +141,7 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
   private def same(row: Raw, submission: Submission): Boolean =
     row.threadId == submission.threadId.value && row.agentId == submission.agentId.value &&
       row.tenantId == submission.tenantId.map(_.value) && row.policy == submission.policy.toString &&
-      DecodedEntry.sameInput(row.input, submission)
+      DecodedEntry.sameInput(row.input, submission) && row.webhook == submission.webhook.map(_.value)
 
   /** Takes the transaction-scoped advisory lock `name`, in this store's schema, waiting for it. */
   private def lock(c: Connection, name: String): Unit =
@@ -249,8 +252,9 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
             case Some((id, thread)) =>
               entryOf(c, rowOf(c, id).get, None) match
                 case Right(decoded) if !decoded.readable && closed < MaxClosedPerTake =>
-                  closeRow(c, id, decoded.unrunnable, now): Unit
-                  readable(closed + 1)
+                  closeRow(c, id, decoded.unrunnable, now) match
+                    case Left(error) => Left(error)
+                    case Right(_)    => readable(closed + 1)
                 case Right(decoded) if !decoded.readable => Right(None)
                 case Right(_)                            => Right(Some(id -> thread))
                 case Left(error)                         => Left(error)
@@ -329,23 +333,25 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
       targeted.flatMap { rows =>
         val now = store.clockNow(c)
         // an entry is closed by this call when its update changed the row: decided in the closing transaction
-        val closed = rows.flatMap { row =>
+        val closing = sequence(rows.map { row =>
           // never started: closed now, so no worker runs it; started: asked to stop, a cancel replacing an interrupt
           if row.outcome.isEmpty && row.attempts == 0 then
-            Option.when(closeRow(c, row.id, EntryOutcome.Cancelled(reason), now, unstarted = true))(
-              EntryId.unsafe(row.id)
-            )
+            closeRow(c, row.id, EntryOutcome.Cancelled(reason), now, unstarted = true)
+              .map(closed => Option.when(closed)(EntryId.unsafe(row.id)))
           else
             if row.outcome.isEmpty && !DecodedEntry.cancelling(row.stop) then
               setStop(c, row.id, StopRequest.Cancel(reason))
-            None
+            Right(None)
+        })
+        closing.flatMap { closedNow =>
+          val closed = closedNow.flatten
+          // read back in one pass, each position from one reading of the thread's order (#3095)
+          val after = rowsOf(c, rows.map(_.id))
+          val positions =
+            rows.headOption.fold(Map.empty[Long, Int])(r => positionsOf(c, ThreadId(r.threadId), r.tenantId))
+          sequence(after.map(r => entryOf(c, r, Option.when(r.outcome.isEmpty)(positions.getOrElse(r.id, 0)))))
+            .map(entries => Cancellation(entries.map(_.entry), closed.toSet))
         }
-        // read back in one pass, each position from one reading of the thread's order (#3095)
-        val after = rowsOf(c, rows.map(_.id))
-        val positions =
-          rows.headOption.fold(Map.empty[Long, Int])(r => positionsOf(c, ThreadId(r.threadId), r.tenantId))
-        sequence(after.map(r => entryOf(c, r, Option.when(r.outcome.isEmpty)(positions.getOrElse(r.id, 0)))))
-          .map(entries => Cancellation(entries.map(_.entry), closed.toSet))
       }
     }
 
@@ -413,8 +419,9 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
             )
           )
         else if row.threadDeleted then
-          closeRow(c, row.id, EntryOutcome.Cancelled(CancelReason.ThreadDeleted), store.clockNow(c)): Unit
-          view(c, rowOf(c, row.id).get).map(e => Some(AttemptStart.ThreadDeleted(e)))
+          closeRow(c, row.id, EntryOutcome.Cancelled(CancelReason.ThreadDeleted), store.clockNow(c))
+            .flatMap(_ => view(c, rowOf(c, row.id).get))
+            .map(e => Some(AttemptStart.ThreadDeleted(e)))
         else if row.attempts >= row.maxAttempts then view(c, row).map(e => Some(AttemptStart.Exhausted(e)))
         else
           update(
@@ -435,14 +442,14 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
 
   def close(lease: Lease, outcome: EntryOutcome): Result[QueueEntry] = store.writing("queue.close") { c =>
     leased(c, lease).flatMap { row =>
-      closeRow(c, row.id, outcome, store.clockNow(c)): Unit
-      view(c, rowOf(c, row.id).get)
+      closeRow(c, row.id, outcome, store.clockNow(c)).flatMap(_ => view(c, rowOf(c, row.id).get))
     }
   }
 
   /**
    * Closes entry `id`; with `unstarted`, only if it is still open with no attempt (checked on the locked row). Answers
-   * whether this update closed it.
+   * whether this update closed it. An entry whose submission named a webhook has its delivery written here, in the
+   * closing transaction (#2447): the close never commits without it.
    */
   private def closeRow(
     c: Connection,
@@ -451,7 +458,7 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
     at: Instant,
     unstarted: Boolean = false,
     untaken: Option[Instant] = None
-  ): Boolean =
+  ): Result[Boolean] =
     // an Interrupt entry that never started withdraws the stop it asked of its thread's other entries (#3094)
     val withdrawing = query(c, Sql.unstartedInterruptThread(t), id)(_.getString(1)).headOption
     val sql =
@@ -473,7 +480,16 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
       }
       // a waiter on the entry, in any store over the schema, wakes when this commits (#3092)
       store.notifyClosed(c, EntryId.unsafe(id))
-    closed
+    val delivered: Result[Unit] =
+      if !closed then Right(())
+      else
+        query(c, Sql.queueEntryWebhook(t), id)(r => Option(r.getString(1))).headOption.flatten match
+          case None => Right(())
+          case Some(_) =>
+            rowOf(c, id) match
+              case None      => Right(())
+              case Some(row) => view(c, row).map(PostgresWebhookOutbox.write(c, t, _))
+    delivered.map(_ => closed)
 
   def depth(agents: Set[AgentId]): Result[Map[AgentId, QueueDepth]] =
     if agents.isEmpty then Right(Map.empty) else depthOf(Some(agents))
@@ -509,10 +525,10 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
           query(c, Sql.queueStillUntaken(t), id, now)(_ => ()).nonEmpty &&
           query(c, Sql.queueThreadClaimed(t), thread, tenant, tenant, now)(_ => ()).isEmpty
         }
-        val closed = untaken.filter((id, _, _, agent) =>
+        sequence(untaken.map { (id, _, _, agent) =>
           closeRow(c, id, RunQueue.untakenOutcome(AgentId.unsafe(agent), age), now, untaken = Some(now))
-        )
-        sequence(closed.map((id, _, _, _) => view(c, rowOf(c, id).get)))
+            .map(closed => Option.when(closed)(id))
+        }).flatMap(closed => sequence(closed.flatten.map(id => view(c, rowOf(c, id).get))))
       }
 
   def openRuns(threads: Vector[ThreadId]): Result[Map[ThreadId, Set[RunId]]] =
@@ -615,7 +631,14 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
         position,
         row.stop
       )
-    }.map(d => d.copy(entry = d.entry.withAccounting(row.crashes, row.notBefore).withPriority(row.priority)))
+    }.map(d =>
+      d.copy(entry =
+        d.entry
+          .withAccounting(row.crashes, row.notBefore)
+          .withPriority(row.priority)
+          .withWebhook(row.webhook.map(WebhookName.unsafe))
+      )
+    )
 
   private def sequence[A](results: Vector[Result[A]]): Result[Vector[A]] =
     results.foldLeft[Result[Vector[A]]](Right(Vector.empty))((acc, r) => acc.flatMap(as => r.map(as :+ _)))
@@ -647,7 +670,8 @@ final private[postgres] class PostgresRunQueue(store: PostgresCheckpointer) exte
       Option(r.getString(21)),
       at(22),
       r.getInt(23),
-      r.getInt(24)
+      r.getInt(24),
+      Option(r.getString(25))
     )
 
 private[postgres] object PostgresRunQueue:
@@ -670,7 +694,7 @@ private[postgres] object PostgresRunQueue:
   val Columns: String =
     """entry_id, thread_id, agent_id, tenant_id, input_json, policy, is_interrupt, submission_key, max_attempts,
       |attempt_count, submitted_at, thread_deleted, lease_holder, lease_token, lease_expires_at, outcome_json,
-      |closed_at, closed_seq, admitted, trace_parent, stop_json, not_before, crashes, priority""".stripMargin
+      |closed_at, closed_seq, admitted, trace_parent, stop_json, not_before, crashes, priority, webhook""".stripMargin
 
   final case class Raw(
     id: Long,
@@ -696,7 +720,8 @@ private[postgres] object PostgresRunQueue:
     stop: Option[String],
     notBefore: Option[Instant],
     crashes: Int,
-    priority: Int
+    priority: Int,
+    webhook: Option[String] = None
   )
 
   /** The scope a submission key is unique in: its tenant (`t:` and its id), or `-` for none. */
