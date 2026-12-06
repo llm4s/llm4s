@@ -972,6 +972,17 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload eval coverage to Codecov
+        if: contains(matrix.reports, 'llm4sEval')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-eval/scoverage-report/scoverage.xml
+          flags: eval
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload rag-testkit coverage to Codecov
         if: contains(matrix.reports, 'ragTestkit')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1

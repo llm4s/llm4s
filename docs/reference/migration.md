@@ -146,10 +146,29 @@ in the secret-store, speech, image and Jev modules,
 [rotating keys, stale-on-error and a Vault token function](#secret-stores-rotating-keys-stale-on-error-a-vault-token-function-speech-image-and-jev-keys-rotate-3103-3104-3105-3107-3108);
 and, in the Beta `llm4s-image`, [image generation reports what the provider made, prices it, and sends working defaults](#image-generation-reports-what-the-provider-made-prices-it-and-sends-working-defaults-3150-3151-3152);
 and, in the same module, [the vision clients: an adapter over `LLMClient`, failed replies, sniffed media types and kept alpha](#vision-clients-an-adapter-over-llmclient-failed-replies-sniffed-media-types-and-kept-alpha-3147-3148-3149-3155);
+and, in `llm4s-agent`, [a submission can name a webhook, and a run queue writes its delivery at close](#a-submission-can-name-a-webhook-and-a-run-queue-writes-its-delivery-at-close-2447);
 and, in `llm4s-agent`, [a tool's image on a text-only provider and the oldest media evicted first](#agent-media-a-tools-image-on-a-text-only-provider-the-oldest-media-evicted-first-3141-3142);
 and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `maxSearchBytes`](#one-grep-reads-at-most-maxsearchbytes-3371);
 and, in `llm4s-core` and the Beta `llm4s-observability-otel`, [traces scrub every credential llm4s holds, and only those](#traces-scrub-every-credential-llm4s-holds-and-only-those-1965);
 and, in core, [redaction is layered: JSON is read as JSON, free text by a stated contract](#redaction-is-layered-json-is-read-as-json-free-text-by-a-stated-contract-1965).
+
+## A submission can name a webhook, and a run queue writes its delivery at close (#2447)
+
+In the Experimental run queue of `llm4s-agent` (`org.llm4s.agent.service`), the first slice of run-completion webhooks
+([design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-11-22-run-completion-webhooks-design.md)):
+
+| Before | After |
+|---|---|
+| `Submission(threadId, agentId, input, ..., priority)` and `Submission.of(...)` | Both take a last parameter `webhook: Option[WebhookName] = None`; `withWebhook` sets it. A call by name or with defaults compiles unchanged; code that matches `Submission` or `QueueEntry` by position gains a field |
+| A keyed retry was the same submission whatever else it named | `Submission.sameAs` also compares `webhook`: a retry under a held key naming another webhook, or none, is `QueueError.SubmissionKeyReused` |
+| `QueueEntry` had no webhook | `QueueEntry.webhook` is the one its submission named |
+| `RunQueue.requeue` made a new entry of the same thread, agent, tenant, trace context and priority | It also keeps the dead letter's webhook, so the caller told the entry failed is told how the re-drive ends |
+| A `RunQueue` closed an entry and nothing else | A `RunQueue` writes one webhook delivery, in the transaction (or under the lock) that closes an entry whose submission named a webhook, on every path that closes one. `InMemoryCheckpointer.webhookOutbox` holds the in-memory store's |
+
+A `RunQueue` implemented outside llm4s that cannot yet keep deliveries should refuse a submission naming a webhook,
+as the SQLite and PostgreSQL queues do until their outboxes land, rather than drop it. `RunQueueContract` checks this
+(override `webhookOutbox` when the store keeps an outbox), and `WebhookOutboxContract` is the outbox's own suite.
+Nothing sends deliveries yet: the dispatcher is a later slice of #2447.
 
 ## A held breakpoint can be skipped or edited (#1749)
 
@@ -160,6 +179,24 @@ and, in core, [redaction is layered: JSON is read as JSON, free text by a stated
 |---|---|
 | A breakpoint took only `Breakpoint.proceed`; any other answer was refused with `the answer to breakpoint 'id' must be null (Breakpoint.proceed)` | A graph's breakpoint also takes `Breakpoint.skip` and, held before its node runs, `Breakpoint.edit(input)` or `Breakpoint.edit(nodeRef, input)` ([guide](../guide/agents/human-review#skipping-or-editing-a-held-task)). Another answer is refused with `the answer to breakpoint 'id' must be Breakpoint.proceed (null), Breakpoint.skip or Breakpoint.edit`; a test that pins the old message needs it updated. An agent's breakpoints still take only `proceed` |
 | `RunResumedDetails` had three fields | It gains `skipped` and `edited` (`Vector[String]`, default empty, the interrupt ids answered with a skip or an edit) and `withSkipped`/`withEdited`; the three-argument `apply` stays, and a stored `RunResumed` reads as before. A positional pattern on `RunResumedDetails` needs two more `_` (`PositionalPatternsGainFields`) |
+
+## `org.llm4s.eval.dataset` ships in `llm4s-eval` (#3431)
+
+Nothing to change for most builds. `org.llm4s.eval.dataset` (`Dataset`, `Example`, `DatasetStore`, `JsonlCodec`,
+`JsonSchemaValidator`) moved from `llm4s-rag` to the new module `llm4s-eval`, with the same package, names and Beta
+tier, and `llm4s-rag` now depends on `llm4s-eval`, so a build that depends on `llm4s-rag` still has it, in source and
+in binary.
+
+**Who is affected:** a build that uses the dataset package and excludes `llm4s-rag`'s transitive dependencies. Add
+`llm4s-eval` at the same version (the BOM pins both):
+
+```scala
+libraryDependencies += "org.llm4s" %% "llm4s-eval" % llm4sVersion
+```
+
+A build that uses only the datasets can depend on `llm4s-eval` alone, which needs `llm4s-core` and none of RAG's
+dependencies. Mixing an older `llm4s-rag` with `llm4s-eval` puts the classes on the classpath twice; keep the two at
+one version. See [RFC 0013](../rfcs/0013-llm4s-eval).
 
 ## Contributors: the build runs on sbt 2 (#3191)
 
