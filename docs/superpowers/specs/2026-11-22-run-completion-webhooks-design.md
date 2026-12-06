@@ -253,8 +253,9 @@ webhook. *Storing the answer in the row behind a flag*: content at rest in a sec
   question for the maintainer.
 - **Timeouts**: 10 seconds per attempt (connect, send, response headers). The response body is not read. The lease
   ttl is the attempt timeout plus 20 seconds, so no renewal exists.
-- **TLS**: the client is built from `Llm4sConfig.httpNetwork()`, so the application's trust store and proxy apply.
-  There is no per-endpoint trust setting.
+- **TLS**: the client the dispatcher makes when it is given none is built from `WebhookSettings.network`, which
+  `WebhookConfigLoader` reads from the application's `llm4s.http` block as `Llm4sConfig.httpNetwork()` does, so the
+  application's trust store and proxy apply. There is no per-endpoint trust setting.
 - A `traceparent` header continues the entry's trace (`QueueEntry.trace`), when it has one.
 
 **Rejected.** *A token in the URL's query*, LangGraph's advice: a secret in a URL reaches access logs. *An

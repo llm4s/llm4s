@@ -16,7 +16,8 @@ import scala.util.Try
 /**
  * Loads a webhook dispatcher's settings (#2447, run-completion webhooks design) from `llm4s.agent.webhooks`:
  * `concurrency`, `pollInterval`, `attemptTimeout`, the `backoff` block (`initial`, `max`), `retryFor` and
- * `deliveryLifetime`, with the defaults of `llm4s-agent`'s `reference.conf`. The endpoints beside them
+ * `deliveryLifetime`, with the defaults of `llm4s-agent`'s `reference.conf`, and the application's proxy and TLS
+ * settings from `llm4s.http` (as `Llm4sConfig.httpNetwork()` reads them) for the client a dispatcher makes itself. The endpoints beside them
  * (`llm4s.agent.webhooks.endpoints`) are `WebhookEndpoints.from`'s.
  */
 @Experimental
@@ -47,8 +48,9 @@ object WebhookConfigLoader:
       maxBackoff       <- duration(c, "backoff.max")
       retryFor         <- duration(c, "retryFor")
       deliveryLifetime <- duration(c, "deliveryLifetime")
+      network          <- Llm4sConfig.httpNetwork(source)
       settings <- WebhookSettings
-        .of(concurrency, pollInterval, attemptTimeout, initialBackoff, maxBackoff, retryFor, deliveryLifetime)
+        .of(concurrency, pollInterval, attemptTimeout, initialBackoff, maxBackoff, retryFor, deliveryLifetime, network)
         .left
         .map(e => ConfigurationError(s"Invalid $Path: ${e.message}", List(Path)))
     yield settings

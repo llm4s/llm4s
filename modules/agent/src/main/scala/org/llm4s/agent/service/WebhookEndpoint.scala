@@ -171,16 +171,16 @@ object WebhookEndpoints:
     yield name -> endpoint
 
   /**
-   * The secret in `file`, the `index`th entry of `secretFiles`. An entry that is itself a secret - `whsec_`, or base64
-   * of 24 to 64 bytes naming no file - is refused without echoing it: a `${?VAR}` meant for `secrets` would otherwise
-   * reach the error as a path.
+   * The secret in `file`, the `index`th entry of `secretFiles`. An entry with the shape of a secret - `whsec_`, or
+   * base64 of 24 to 64 bytes naming no file - is refused without echoing it: a `${?VAR}` meant for `secrets` would
+   * otherwise reach the error as a path. A real path can have that shape too, so the message names both readings.
    */
   private def secretFile(file: String, index: Int): Either[String, Secret] =
     val path      = Try(Paths.get(file)).toOption
     val missing   = path.forall(p => !Try(Files.exists(p)).getOrElse(false))
     val secretish = WebhookSigning.key(Secret.unregistered(file)).isRight
     if file.startsWith(WebhookSigning.Prefix) || (secretish && missing) then
-      Left(s"entry ${index + 1} is a secret, not a path to a file holding one; put it under secrets")
+      Left(s"entry ${index + 1} names no file and has the shape of a secret; if it is one, put it under secrets")
     else
       path match
         case None    => Left(s"entry ${index + 1} is not a path")

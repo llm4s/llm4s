@@ -7,7 +7,14 @@ import com.sun.net.httpserver.HttpServer
 import org.llm4s.agent.AgentId
 import org.llm4s.agent.graph.{ CheckpointStatus, TenantId, ThreadId }
 import org.llm4s.error.{ NetworkError, ProcessingError, TimeoutError }
-import org.llm4s.http.{ HttpRequest, HttpResponse, Llm4sHttpClient, StreamingHttpResponse }
+import org.llm4s.http.{
+  HttpNetworkSettings,
+  HttpProxy,
+  HttpRequest,
+  HttpResponse,
+  Llm4sHttpClient,
+  StreamingHttpResponse
+}
 import org.llm4s.llmconnect.auth.MutableClock
 import org.llm4s.metrics.{ Metric, MetricsCollector }
 import org.llm4s.security.Secret
@@ -63,8 +70,9 @@ class WebhookDispatcherSpec
 
   final private class ScriptedHttp(script: HttpRequest => Result[StreamingHttpResponse]) extends Llm4sHttpClient:
     val requests                                                  = new ConcurrentLinkedQueue[HttpRequest]()
+    @volatile var closed                                          = false
     def send(request: HttpRequest): Result[StreamingHttpResponse] = { requests.add(request); script(request) }
-    override def close(): Unit                                    = ()
+    override def close(): Unit                                    = closed = true
     def sent: Vector[HttpRequest]                                 = requests.asScala.toVector
 
   private def status(code: Int, headers: Map[String, Seq[String]] = Map.empty): Result[StreamingHttpResponse] =
@@ -457,6 +465,53 @@ class WebhookDispatcherSpec
     f.delivery(entry).state shouldBe DeliveryState.Pending
     f.delivery(entry).lastFailure.value should include("lookup")
     http.sent shouldBe empty
+  }
+
+  it should "send through the application's proxy when it makes its own client" in {
+    val proxy   = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+    val proxied = new CopyOnWriteArrayList[String]()
+    proxy.createContext(
+      "/",
+      exchange =>
+        proxied.add(exchange.getRequestURI.toString): Unit
+        exchange.getRequestBody.readAllBytes(): Unit
+        exchange.sendResponseHeaders(204, -1)
+        exchange.close()
+    )
+    proxy.start()
+    val network = HttpNetworkSettings().withProxy(HttpProxy("127.0.0.1", proxy.getAddress.getPort))
+    val f       = Fixture(always(500), endpointsOf())
+    // 192.0.2.1 is TEST-NET-1: nothing answers there, so only the proxy can deliver it
+    val url = "http://192.0.2.1:9/hooks/orders"
+    val dispatcher =
+      new WebhookDispatcher(
+        f.outbox,
+        endpointsOf(url, allowPrivate = true),
+        settings = WebhookSettings.default.withNetwork(network)
+      )
+    val entry = f.close()
+    dispatcher.dispatchOnce().value shouldBe 1
+    dispatcher.shutdown()
+    proxy.stop(0)
+    f.delivery(entry).state shouldBe DeliveryState.Delivered
+    proxied.asScala.toVector shouldBe Vector(url)
+  }
+
+  it should "leave a client it was given open on shutdown, started or not, and close the one it made" in {
+    val neverStarted = always(200)
+    Fixture(neverStarted, endpointsOf()).dispatcher.shutdown()
+    neverStarted.closed shouldBe false
+
+    val started = always(200)
+    val f       = Fixture(started, endpointsOf(), WebhookSettings.default.withPollInterval(10.millis))
+    f.dispatcher.start()
+    f.dispatcher.shutdown()
+    started.closed shouldBe false
+
+    val own = new WebhookDispatcher(f.outbox, endpointsOf())
+    own.ownsClient shouldBe true
+    own.shutdown()
+    own.clientClosed shouldBe true
   }
 
   // ---- secrets and URLs stay out ----
