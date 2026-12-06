@@ -48,6 +48,9 @@ final class RunSubmitter(
    * whose latest checkpoint is another tenant's is refused first, `GraphError.TenantMismatch` (#3085).
    * `traceContext` is the submitter's trace position, which every attempt continues ([[Submission.traceContext]]).
    * `priority` orders the entry among other threads' heads, higher first ([[Submission.priority]], #3370).
+   * A `submissionKey` beginning `llm4s:` is refused with a `ValidationError`: llm4s's own submissions use those keys
+   * (a scheduled firing's is `llm4s:schedule:<scheduleId>:<fire time>`, #2446), and a caller holding one could stop a
+   * firing from ever being queued.
    */
   def submit(
     threadId: ThreadId,
@@ -58,6 +61,30 @@ final class RunSubmitter(
     submissionKey: Option[SubmissionKey] = None,
     traceContext: Option[TraceContext] = None,
     priority: Int = Submission.DefaultPriority
+  ): Result[Ticket] =
+    submissionKey.filter(_.value.startsWith(RunScheduler.ReservedKeyPrefix)) match
+      case Some(key) =>
+        Left(
+          ValidationError(
+            "submissionKey",
+            s"'${key.value}' begins '${RunScheduler.ReservedKeyPrefix}', which llm4s reserves for its own submissions"
+          )
+        )
+      case None => queued(threadId, agentId, input, tenantId, policy, submissionKey, traceContext, priority)
+
+  /**
+   * [[submit]] without its refusal of a reserved key: llm4s's own submissions, a scheduled firing's
+   * ([[RunScheduler]]), queue under keys beginning `llm4s:` through it.
+   */
+  private[service] def queued(
+    threadId: ThreadId,
+    agentId: AgentId,
+    input: QueuedInput,
+    tenantId: Option[TenantId],
+    policy: BusyThreadPolicy,
+    submissionKey: Option[SubmissionKey],
+    traceContext: Option[TraceContext],
+    priority: Int
   ): Result[Ticket] =
     // the worker's own thread ids are never queued (#3239): a run on one would hold the retention sweep's claim
     if ThreadId.isReserved(threadId) then Left(ThreadId.reservedError(threadId))
