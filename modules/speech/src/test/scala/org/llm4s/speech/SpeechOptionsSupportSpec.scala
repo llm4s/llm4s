@@ -133,4 +133,25 @@ class SpeechOptionsSupportSpec extends AnyFlatSpec with Matchers with EitherValu
     )
     http.requests shouldBe empty
   }
+
+  it should "refuse a speaking rate of 0 or below with a ValidationError, never running the engine" in {
+    val http     = new StubHttpClient(body = Array[Byte](1, 2))
+    val azureCfg = tts.copy(provider = "azure", voice = "en-US-JennyNeural")
+    val engines = Seq(
+      new AzureTTSClient(azureCfg, http),
+      new OpenAITTSClient(tts, http),
+      new ElevenLabsTTSClient(tts, http),
+      new org.llm4s.speech.tts.Tacotron2TextToSpeech(Seq("llm4s-no-such-tts-cli"))
+    )
+    for {
+      engine <- engines
+      bad    <- Seq(0.0, -0.0, -1.0)
+    } withClue(s"${engine.name} speakingRate=$bad") {
+      val e = engine.synthesize("hi", TTSOptions(speakingRate = Some(bad))).left.value
+      e shouldBe a[ValidationError]
+      e.message should include("speakingRate")
+      e.message should include("greater than 0")
+    }
+    http.requests shouldBe empty
+  }
 }
