@@ -1,6 +1,7 @@
 package org.llm4s.config
 
 import org.llm4s.error.ConfigurationError
+import java.util.Locale
 import org.llm4s.llmconnect.auth.ApiKeyProvider
 import org.llm4s.llmconnect.config.{ EmbeddingProviderConfig, ProviderTimeouts }
 import org.llm4s.llmconnect.spi.{
@@ -126,7 +127,7 @@ private[config] object EmbeddingsConfigLoader {
   private def unified(modelSpec: String, origin: Option[String]): Result[Selection] =
     modelSpec.trim.split("/", 2) match {
       case Array(provider, model) if provider.nonEmpty && model.nonEmpty =>
-        Right(Selection(provider.toLowerCase, Some(model), origin))
+        Right(Selection(provider.toLowerCase(Locale.ROOT), Some(model), origin))
       case _ =>
         Left(
           ConfigurationError(

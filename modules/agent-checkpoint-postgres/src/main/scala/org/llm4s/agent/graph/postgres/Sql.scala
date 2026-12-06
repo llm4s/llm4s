@@ -662,3 +662,17 @@ private[postgres] object Sql:
 
   def removeStoreItem(t: Tables): String =
     s"DELETE FROM ${t.storeItems} WHERE namespace_id = ? AND item_key = ?"
+
+  /** A namespace's item vectors (#2771): key, text digest, model and vector. */
+  def storeVectors(t: Tables): String =
+    s"SELECT item_key, text_digest, model, vector FROM ${t.storeVectors} WHERE namespace_id = ?"
+
+  /**
+   * Keeps an item's vector - namespace, key, digest, model, vector, then the namespace and key again - if the item is
+   * still there: a vector of an item deleted since the search read it is not written.
+   */
+  def putStoreVector(t: Tables): String =
+    s"""INSERT INTO ${t.storeVectors} (namespace_id, item_key, text_digest, model, vector)
+       |SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM ${t.storeItems} WHERE namespace_id = ? AND item_key = ?)
+       |ON CONFLICT (namespace_id, item_key) DO UPDATE SET
+       |  text_digest = excluded.text_digest, model = excluded.model, vector = excluded.vector""".stripMargin

@@ -1,6 +1,7 @@
 package org.llm4s.config
 
 import org.llm4s.error.ConfigurationError
+import java.util.Locale
 import org.llm4s.types.Result
 import org.llm4s.util.Redaction
 
@@ -44,7 +45,7 @@ private[llm4s] object BaseUrlValidation:
       Try(new URI(value)).toEither match
         case Left(_) => Some("it is not a valid URI")
         case Right(uri) =>
-          Option(uri.getScheme).map(_.toLowerCase) match
+          Option(uri.getScheme).map(_.toLowerCase(Locale.ROOT)) match
             case None                             => Some("it has no scheme")
             case Some(scheme) if !Schemes(scheme) => Some(s"scheme '$scheme' is not http or https")
             case Some(_) if !hasHost(uri)         => Some("it has no host")

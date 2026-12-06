@@ -245,6 +245,20 @@ sbt "samples/runMain org.llm4s.samples.basic.EnhancedTracingExample"
 
 ---
 
+### OfflineAgentTracingExample {#offline-agent-tracing}
+
+**File:** [`OfflineAgentTracingExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/OfflineAgentTracingExample.scala)
+
+The trace events an agent run emits, recorded by a small `Tracing` of your own. With a scripted model, one run completes and one is blocked by an input guardrail; each ends with one `TraceEvent.AgentRunEnded`, and the sample prints its status, the guardrail that blocked it and the recorded token usage.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.basic.OfflineAgentTracingExample"
+```
+
+---
+
 ### LangfuseSampleTraceRunner
 
 **File:** [`LangfuseSampleTraceRunner.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/LangfuseSampleTraceRunner.scala)
@@ -656,6 +670,20 @@ val config = ContextWindowConfig(
 
 ---
 
+### OfflineContextWindowExample {#offline-context-window}
+
+**File:** [`OfflineContextWindowExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/OfflineContextWindowExample.scala)
+
+What `ContextWindowMiddleware` sends versus what the thread stores. The same eight-turn conversation runs against a scripted model under `OldestFirst`, `MiddleOut` and `RecentTurnsOnly(2)` with `maxMessages = 6`; for each, the sample prints how many messages the thread stores, how many the last model call received, and the first user message the model still saw.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.agent.OfflineContextWindowExample"
+```
+
+---
+
 ### ConversationPersistenceExample {#persistence}
 
 **File:** [`ConversationPersistenceExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/ConversationPersistenceExample.scala)
@@ -822,6 +850,20 @@ Restart and recovery with the SQLite checkpointer. A run fetching three reports 
 
 ```bash
 sbt "samples/runMain org.llm4s.samples.durable.SqliteRestartRecoveryExample"
+```
+
+---
+
+### OfflineRecoverExample {#offline-recover}
+
+**File:** [`OfflineRecoverExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/OfflineRecoverExample.scala)
+
+Continuing a failed run with `agent.recover`. A scripted model calls `read_config` and `deploy` in one turn; `deploy` returns `ToolOutcome.Fatal`, so the run fails with `GraphError.ToolFailed`. Once the target is reachable, `recover` finishes the same thread: `read_config` is not run again and the model is not asked again for that turn.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.agent.OfflineRecoverExample"
 ```
 
 ---
@@ -1127,6 +1169,20 @@ sbt "samples/runMain org.llm4s.samples.guardrails.LLMJudgeGuardrailExample"
 ```
 
 [View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/guardrails/LLMJudgeGuardrailExample.scala)
+
+---
+
+### OfflineToolGuardrailExample {#offline-tool-guardrail}
+
+**File:** [`OfflineToolGuardrailExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/guardrails/OfflineToolGuardrailExample.scala)
+
+Guardrails on tool calls and tool results with `ToolGuardrailMiddleware`, with a scripted model. A `fetch_page` tool reads three pages: a card number in one is masked before the model sees it, a prompt injection in another is refused, and a call to a blocked host is refused before the tool runs. Each refusal is an error the model reads, and every run still ends with an answer.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.guardrails.OfflineToolGuardrailExample"
+```
 
 ---
 
@@ -1580,6 +1636,18 @@ RAG in a Box is a production-ready RAG server built on the LLM4S framework. It p
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/mcp/`
 
+### OfflineMCPRoundTripExample {#offline-mcp-round-trip}
+
+**File:** [`OfflineMCPRoundTripExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/mcp/OfflineMCPRoundTripExample.scala)
+
+An MCP round trip in one command. It starts `DemonstrationMCPServer`'s tools on a free loopback port, lists them through an `MCPToolRegistry`, calls `currency_convert` directly, then hands the registry to an agent whose scripted model calls the same tool. The registry and the server are closed however the run ends.
+
+**Needs:** nothing: no API key, no other process.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.mcp.OfflineMCPRoundTripExample"
+```
+
 ### MCPToolExample {#mcp-tool}
 
 Basic MCP tool usage with automatic protocol fallback.
@@ -1633,6 +1701,18 @@ sbt "samples/runMain org.llm4s.samples.streaming.StreamingWithProgressExample"
 
 ```bash
 sbt "samples/runMain org.llm4s.samples.streaming.StreamingAgentExample"
+```
+
+### OfflineEventStreamExample {#offline-event-stream}
+
+**File:** [`OfflineEventStreamExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/streaming/OfflineEventStreamExample.scala)
+
+Live versus durable events with a scripted model. The agent calls a `get_time` tool, then answers in several text deltas; a listener built with `EventHandlers` hears `ToolCallStarted` and each `TextDelta` live, and a replay of the thread with `runtime.subscribe(threadId, afterSeq = 0)` shows only the durable events, such as `agent.model_call_completed` and `agent.tool_executed`, with no text.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.streaming.OfflineEventStreamExample"
 ```
 
 ---
