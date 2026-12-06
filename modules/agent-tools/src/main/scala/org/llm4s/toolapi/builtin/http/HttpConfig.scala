@@ -123,10 +123,17 @@ case class HttpConfig(
       }
 
   /**
-   * Check if a method is allowed.
+   * Check if a method is allowed. The method and each `allowedMethods` entry are trimmed and compared ignoring case,
+   * as `BuiltinToolHints.http` reads them; a blank method is never allowed.
    */
-  def isMethodAllowed(method: String): Boolean =
-    allowedMethods.map(_.toUpperCase(Locale.ROOT)).contains(method.toUpperCase(Locale.ROOT))
+  def isMethodAllowed(method: String): Boolean = {
+    val requested = method.trim.toUpperCase(Locale.ROOT)
+    requested.nonEmpty && normalizedAllowedMethods.contains(requested)
+  }
+
+  /** `allowedMethods` as [[isMethodAllowed]] reads them: trimmed, upper case, without blank entries. */
+  private[http] def normalizedAllowedMethods: Seq[String] =
+    allowedMethods.map(_.trim.toUpperCase(Locale.ROOT)).filter(_.nonEmpty)
 
   /**
    * Create a copy with all HTTP methods enabled.
