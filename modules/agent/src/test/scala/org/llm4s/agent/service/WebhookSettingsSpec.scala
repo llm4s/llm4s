@@ -55,8 +55,14 @@ class WebhookSettingsSpec extends AnyFlatSpec with TestTimeLimit with Matchers w
   }
 
   "WebhookConfigLoader" should "read the defaults from reference.conf" in {
-    WebhookConfigLoader.load(ConfigSource.default).value shouldBe WebhookSettings.default
-    WebhookConfigLoader.load(ConfigFactory.defaultReference()).value shouldBe WebhookSettings.default
+    // reference.conf binds llm4s.http to environment variables (HTTPS_PROXY, ...), so the network part depends on the
+    // machine: check it is what core reads from the same source, and every other setting against the defaults
+    val sources = Vector(ConfigSource.default, ConfigSource.fromConfig(ConfigFactory.defaultReference()))
+    sources.foreach { source =>
+      val loaded = WebhookConfigLoader.load(source).value
+      loaded.network shouldBe org.llm4s.config.Llm4sConfig.httpNetwork(source).value
+      loaded.withNetwork(WebhookSettings.default.network) shouldBe WebhookSettings.default
+    }
   }
 
   it should "read an application's overrides from its Config, and refuse an invalid value naming the path" in {
