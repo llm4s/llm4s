@@ -47,7 +47,8 @@ import scala.util.Using
  *    `claim_taken_over_from`, [[addClaimRequests]]), for a claim sent again (#3338).
  *  - from version 11, each queue entry's priority and latest take (`priority`, `taken_token`, [[addTakeOrder]]), which
  *    order a take's heads (#3370).
- *  - from version 12, the webhook outbox (#2447, [[addWebhookOutbox]]): a queue entry's `webhook`, and
+ *  - from version 12, the long-term store's item vectors (`checkpoint_store_vectors`, [[addStoreVectors]], #2771).
+ *  - from version 13, the webhook outbox (#2447, [[addWebhookOutbox]]): a queue entry's `webhook`, and
  *    `checkpoint_webhook_deliveries`, one row per closed entry that named one, with the sequence its ids come from.
  *
  * Opening a store brings the schema to [[Current]] in one transaction under a transaction-scoped advisory lock on the
@@ -59,7 +60,7 @@ import scala.util.Using
 private[postgres] object PostgresSchema:
 
   /** The schema version this build writes. */
-  val Current: Int = 12
+  val Current: Int = 13
 
   /** A migration from the version it is keyed by to the next, given the tables' names. */
   type Step = Tables => Vector[String]
@@ -78,12 +79,33 @@ private[postgres] object PostgresSchema:
       8  -> addLastCommit,
       9  -> addClaimRequests,
       10 -> addTakeOrder,
-      11 -> addWebhookOutbox
+      11 -> addStoreVectors,
+      12 -> addWebhookOutbox
     )
 
   /**
-   * Version 12: the webhook outbox (#2447, run-completion webhooks design, Decision 7). Each queue entry gains the
-   * `webhook` its submission named (`NULL` for none, as every entry of a version-11 schema has), and
+   * Version 12: the long-term store's item vectors (#2771), for `LongTermStore.semanticSearch`.
+   * `checkpoint_store_vectors` holds one row per indexed item, keyed as its item is and deleted with it (a foreign key
+   * that cascades): the digest of the text it embeds, the model (name and dimensions) that embedded it, and the vector
+   * as big-endian 4-byte floats. A row is a cache: one whose digest or model no longer matches is embedded again. Adds
+   * a table and changes no row, and needs no extension: a namespace is ranked in the JVM.
+   */
+  private def addStoreVectors(t: Tables): Vector[String] =
+    Vector(
+      s"""CREATE TABLE ${t.storeVectors} (
+         |  namespace_id text COLLATE "C" NOT NULL,
+         |  item_key     text COLLATE "C" NOT NULL,
+         |  text_digest  text NOT NULL,
+         |  model        text NOT NULL,
+         |  vector       bytea NOT NULL,
+         |  PRIMARY KEY (namespace_id, item_key),
+         |  FOREIGN KEY (namespace_id, item_key) REFERENCES ${t.storeItems} (namespace_id, item_key) ON DELETE CASCADE
+         |)""".stripMargin
+    )
+
+  /**
+   * Version 13: the webhook outbox (#2447, run-completion webhooks design, Decision 7). Each queue entry gains the
+   * `webhook` its submission named (`NULL` for none, as every entry of a version-12 schema has), and
    * `checkpoint_webhook_deliveries` holds one delivery per closed entry that named one, written in the transaction that
    * closes it: self-contained (ids, the payload built at the close, the trace context, the close time), so it outlives
    * the entry. Unique by `entry_id`, so a second delivery of one entry fails its close; indexed by
@@ -393,6 +415,7 @@ private[postgres] object PostgresSchema:
     val storeItems: String              = q("checkpoint_store_items")
     val storeApplied: String            = q("checkpoint_store_applied")
     val storeFences: String             = q("checkpoint_store_fences")
+    val storeVectors: String            = q("checkpoint_store_vectors")
 
   /** Version 1: every table, as the store's Scaladoc describes them. */
   private def createTables(t: Tables): Vector[String] = Vector(

@@ -17,7 +17,7 @@ import scala.util.Using
  * design 4.55): entries and attempts in the store's schema (version 4, and 5 for W3's stop requests), each call one transaction on a pooled
  * connection, bounded as the store's calls are (rule 2). Leases expire, and closes are stamped, by the database's clock
  * - the one claims expire by - never a host's (rule 1). Closing an entry whose submission named a webhook writes its
- * delivery to the store's webhook outbox in the same transaction (schema version 12, #2447).
+ * delivery to the store's webhook outbox in the same transaction (schema version 13, #2447).
  *
  * Concurrency: a submission takes a transaction-scoped advisory lock on its submission key, if any, and then on its
  * thread, so the key's lookup-or-insert and the thread's run order are decided one submission at a time; recording an

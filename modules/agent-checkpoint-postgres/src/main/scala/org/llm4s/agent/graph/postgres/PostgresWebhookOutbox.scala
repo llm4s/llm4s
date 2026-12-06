@@ -13,7 +13,7 @@ import scala.concurrent.duration.{ Duration, FiniteDuration }
 
 /**
  * The [[org.llm4s.agent.service.WebhookOutbox WebhookOutbox]] of a [[PostgresCheckpointer]]
- * (`PostgresCheckpointer.webhookOutbox`, #2447): deliveries in the store's schema (version 12), which its run queue
+ * (`PostgresCheckpointer.webhookOutbox`, #2447): deliveries in the store's schema (version 13), which its run queue
  * writes in the transaction that closes an entry ([[PostgresWebhookOutbox.write]]), so a close never commits without
  * its delivery. Each call is one transaction on a pooled connection, bounded as the store's calls are. Leases expire,
  * and settles are stamped, by the database's clock (rule 1). A take leases its rows `FOR UPDATE SKIP LOCKED`, so

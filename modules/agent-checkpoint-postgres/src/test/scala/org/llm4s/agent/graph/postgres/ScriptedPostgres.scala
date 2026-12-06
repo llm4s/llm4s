@@ -170,6 +170,7 @@ final private[postgres] case class ScriptedPostgres(
             case n: Number => Integer.valueOf(n.intValue)
             case other     => throw new SQLException(s"not a number: $other")
           }
+        case "getBytes"   => value(args(0)).asInstanceOf[Array[Byte]]
         case "getBoolean" => java.lang.Boolean.valueOf(value(args(0)) == true)
         case "getObject"  => value(args(0)).asInstanceOf[AnyRef]
         case "wasNull"    => java.lang.Boolean.valueOf(lastNull)

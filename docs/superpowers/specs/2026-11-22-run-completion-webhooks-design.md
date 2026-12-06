@@ -281,7 +281,7 @@ in the store*: an endpoints table and its CRUD belong to the server project.
   `next_attempt_at`, `last_failure`, `lease_holder`, `lease_token`, `lease_expires_at`, `settled_at`; indexed on
   `(next_attempt_at, delivery_id) WHERE state = 'pending'`, uniquely on `entry_id` (one delivery per entry, so a
   second insert fails and rolls its close back), and on `(settled_at, delivery_id) WHERE state <> 'pending'`. Each
-  store takes the next free version when the slice merges: as H2 was built, SQLite 17 to 18 and PostgreSQL 11 to 12.
+  store takes the next free version when the slice merges: as H2 was built, SQLite 17 to 18 and PostgreSQL 12 to 13.
   A dead delivery's reason is its `last_failure`; lease tokens come from the queue's own lease counter. Processes
   sharing a database upgrade together (Stage 5 Decision 9).
 - **Retention**: a pending delivery is never reclaimed. `WebhookOutbox.reclaim(lifetime, limit)` removes settled rows

@@ -23,8 +23,8 @@ import scala.collection.mutable
  * @param minCommunitySize The smallest community that is summarised; at least 1
  * @param globalTopCommunities How many communities a global search reads; at least 1
  * @param localTraversalDepth How far a local search walks from its seeds; at least 1
- * @param hybridVectorWeight The vector score's weight in a hybrid search; not negative
- * @param hybridGraphWeight The graph score's weight in a hybrid search; not negative, and not 0 with the vector weight
+ * @param hybridVectorWeight The vector score's weight in a hybrid search; finite and not negative
+ * @param hybridGraphWeight The graph score's weight in a hybrid search; finite and not negative, and not 0 with the vector weight
  * @param routeToHybrid Let `GraphRAG.route` choose Hybrid for a question that is not broad when the caller can run a
  *                      vector search, as `RAG.queryWithGraphRAG` can. Off by default, because it adds a query
  *                      embedding and a vector search to each such question (#3336).
@@ -63,15 +63,17 @@ final case class GraphRAGConfig private (
   def validate: Result[GraphRAGConfig] = {
     def atLeastOne(field: String, value: Int): Option[ValidationError] =
       Option.when(value < 1)(ValidationError(field, s"must be at least 1, was $value"))
-    def notNegative(field: String, value: Double): Option[ValidationError] =
-      Option.when(!(value >= 0.0))(ValidationError(field, s"must not be negative, was $value"))
+    def finiteNotNegative(field: String, value: Double): Option[ValidationError] =
+      Option.when(!(value >= 0.0) || value.isInfinite)(
+        ValidationError(field, s"must be a finite number of at least 0, was $value")
+      )
     atLeastOne("maxCommunityLevels", maxCommunityLevels)
       .orElse(atLeastOne("communityIterations", communityIterations))
       .orElse(atLeastOne("minCommunitySize", minCommunitySize))
       .orElse(atLeastOne("globalTopCommunities", globalTopCommunities))
       .orElse(atLeastOne("localTraversalDepth", localTraversalDepth))
-      .orElse(notNegative("hybridVectorWeight", hybridVectorWeight))
-      .orElse(notNegative("hybridGraphWeight", hybridGraphWeight))
+      .orElse(finiteNotNegative("hybridVectorWeight", hybridVectorWeight))
+      .orElse(finiteNotNegative("hybridGraphWeight", hybridGraphWeight))
       .orElse(
         Option.when(hybridVectorWeight + hybridGraphWeight <= 0.0)(
           ValidationError("hybridGraphWeight", "hybridVectorWeight and hybridGraphWeight cannot both be 0")
