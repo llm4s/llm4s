@@ -105,6 +105,23 @@ class TargetSpec extends AnyFlatSpec with Matchers with EitherValues {
     failing.unpricedCalls shouldBe 0
   }
 
+  // #3678 merge review: a client that throws, rather than returning a Left, was not recorded in the case meter.
+  it should "record a client that throws as a failed call, and return a Left, not the exception" in {
+    val throwing = new org.llm4s.llmconnect.LLMClient {
+      def complete(conversation: Conversation, options: CompletionOptions) = throw new IllegalStateException("socket")
+      def streamComplete(conversation: Conversation, options: CompletionOptions)(
+        onChunk: org.llm4s.llmconnect.model.StreamedChunk => Unit
+      ) = complete(conversation, options)
+      def contextWindow: Int     = 1000
+      def reserveCompletion: Int = 100
+    }
+    val meter  = new Meter
+    val result = Target.prompt[String]("qa", "1", throwing, model, CompletionOptions())(render).run("q", context(meter))
+    result.left.value.message should include("socket")
+    meter.calls shouldBe 1
+    meter.unpricedCalls shouldBe 0
+  }
+
   it should "fingerprint name, version, model and the options that are set" in {
     val options = CompletionOptions().withTemperature(0.0).withMaxTokens(16)
     val fp      = prompt(ScriptedLLMClient.always(Reply.text("x")), options).fingerprint

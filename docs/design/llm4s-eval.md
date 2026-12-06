@@ -696,4 +696,9 @@ Where the sections above are silent, or this slice changed them, slice (c) chose
   them with no live client and the same header, metrics and cases; an edited rubric fails each judge call with the
   cassette's mismatch instead of replaying a stale answer. No cassette is checked in: the spec records its own, so the
   judge's prompt can change without a refreshed fixture.
-
+- **Follow-ups from the slice (b) merge review** (#3678): a case that ends with a fatal error (an output writer's)
+  stops dispatch, so no case starts after it; `Target.prompt` records a client that throws as a failed call and
+  returns a `Left`; `Eval.meter`'s client forwards `completeStructured` to the client's own, metered as one call of
+  unknown cost (its completion is not seen, so a `maxCost` run that uses it ends `Partial("cost unknown")`) or, on a
+  `Left`, a failed call; a write or read failure with no message names the exception's class; and `EvalRun.read`
+  refuses a record whose `cost.cases` ids are not exactly its cases' ids.

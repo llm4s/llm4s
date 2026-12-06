@@ -12,6 +12,7 @@ import org.llm4s.llmconnect.model.{
   StreamedChunk
 }
 import org.llm4s.llmconnect.provider.EmbeddingProvider
+import org.llm4s.toolapi.ObjectSchema
 import org.llm4s.trace.{ NoOpTracing, Tracing }
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
@@ -66,6 +67,21 @@ object Eval {
     def streamComplete(conversation: Conversation, options: CompletionOptions)(
       onChunk: StreamedChunk => Unit
     ): Result[Completion] = recorded(underlying.streamComplete(conversation, options)(onChunk))
+
+    /**
+     * The client's own `completeStructured`, so a native override is used rather than bypassed. Its completion is not
+     * seen, so an answer counts as one call of unknown cost (unpriced; a `maxCost` run ends `Partial("cost unknown")`)
+     * and a `Left` as a failed call.
+     */
+    override def completeStructured[A](
+      conversation: Conversation,
+      schema: ObjectSchema[A],
+      options: CompletionOptions
+    )(implicit reader: upickle.default.Reader[A]): Result[A] = {
+      val result = underlying.completeStructured(conversation, schema, options)
+      result.fold(_ => meter.recordFailedCall(), _ => meter.recordUnpricedCall())
+      result
+    }
 
     def contextWindow: Int                      = underlying.contextWindow
     def reserveCompletion: Int                  = underlying.reserveCompletion

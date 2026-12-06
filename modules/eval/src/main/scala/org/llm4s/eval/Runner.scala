@@ -153,35 +153,44 @@ private[eval] object Runner {
     val submitted = Vector.newBuilder[java.util.concurrent.Future[Ran[O]]]
     var stopped   = Option.empty[String]
     var next      = 0
+    // Set by a case that ends with a fatal error (an output writer's, say): the run will be a `Left`, so no case starts
+    // after it and pays for calls whose results are thrown away. Set before the case's slot is released.
+    val fatal = new AtomicReference[Option[Throwable]](None)
     def dispatch(): Vector[Ran[O]] = {
-      while (stopped.isEmpty && next < examples.size) {
+      while (stopped.isEmpty && fatal.get.isEmpty && next < examples.size) {
         slots.acquire()
-        limitReached match {
-          case Some(reason) =>
-            slots.release()
-            stopped = Some(reason)
-          case None =>
-            val i = next
-            val context = CaseContext(
-              examples(i).id,
-              repeat = 0,
-              seed = caseSeed(options.seed, examples(i).id),
-              meter = caseMeters(i),
-              tracing = tracing
-            )
-            submitted += supervisors.submit(new Callable[Ran[O]] {
-              // The slot is released even when a fatal error (which `Try` does not catch, and which a target's output
-              // writer can throw) ends the case, or the next `acquire` would wait forever.
-              // scalafix:off DisableSyntax.NoKeywordFinally
-              def call(): Ran[O] =
-                try
-                  runCase(examples(i), target, scorers, context, options, workers, cache)
-                finally
-                  slots.release()
-              // scalafix:on DisableSyntax.NoKeywordFinally
-            })
-            next += 1
-        }
+        if (fatal.get.isDefined) slots.release()
+        else
+          limitReached match {
+            case Some(reason) =>
+              slots.release()
+              stopped = Some(reason)
+            case None =>
+              val i = next
+              val context = CaseContext(
+                examples(i).id,
+                repeat = 0,
+                seed = caseSeed(options.seed, examples(i).id),
+                meter = caseMeters(i),
+                tracing = tracing
+              )
+              submitted += supervisors.submit(new Callable[Ran[O]] {
+                // The slot is released even when a fatal error (which `Try` does not catch, and which a target's output
+                // writer can throw) ends the case, or the next `acquire` would wait forever.
+                // scalafix:off DisableSyntax.NoKeywordFinally, DisableSyntax.NoKeywordCatch
+                def call(): Ran[O] =
+                  try
+                    runCase(examples(i), target, scorers, context, options, workers, cache)
+                  catch {
+                    case e: Throwable =>
+                      fatal.compareAndSet(None, Some(e))
+                      throw e
+                  } finally
+                    slots.release()
+                // scalafix:on DisableSyntax.NoKeywordFinally, DisableSyntax.NoKeywordCatch
+              })
+              next += 1
+          }
       }
       submitted.result().map(_.get())
     }
