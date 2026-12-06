@@ -1471,6 +1471,23 @@ sbt "samples/runMain org.llm4s.samples.embeddingsupport.EmbeddingExample"
 - Result visualization
 - Chunking and preprocessing
 
+---
+
+### OfflineEmbeddingExample {#offline-embedding-example}
+
+**File:** [`OfflineEmbeddingExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/embeddingsupport/OfflineEmbeddingExample.scala)
+
+Embeds five short documents (`InputPurpose.Document`) and a query (`InputPurpose.Query`) with the cookbook's
+`BagOfWordsEmbeddings` stand-in, then prints each document's rank and cosine similarity to the query. The output is
+the same on every run. The stand-in scores shared words, not meaning, so "The Eiffel Tower is in Paris." ranks below a
+sentence about cats; with a real embedding model it would rank second.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.embeddingsupport.OfflineEmbeddingExample"
+```
+
 [View all embedding examples →](#embeddings)
 
 ---
