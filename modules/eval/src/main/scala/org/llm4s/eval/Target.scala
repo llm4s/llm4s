@@ -1,6 +1,7 @@
 package org.llm4s.eval
 
 import org.llm4s.annotation.Experimental
+import org.llm4s.error.{ LLMError, ProcessingError }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation }
 import org.llm4s.types.ProviderModelTypes.ModelName
@@ -112,8 +113,14 @@ object Target {
     def run(input: I, context: CaseContext): Result[TargetOutput[String]] = {
       val conversation = render(input)
       val startedAt    = System.nanoTime()
-      val result       = client.complete(conversation, options)
-      val latency      = elapsedSince(startedAt)
+      // a client that throws is a failed call too, recorded and returned as a Left, never the exception
+      val result = scala.util
+        .Try(client.complete(conversation, options))
+        .toEither
+        .left
+        .map(e => ProcessingError("target", s"the client threw ${LLMError.describeCause(e)}", Some(e)))
+        .flatten
+      val latency = elapsedSince(startedAt)
       result.fold(_ => context.meter.recordFailedCall(), context.meter.record)
       result.map(completion => TargetOutput(completion.content, latency, Set(completion.model)))
     }

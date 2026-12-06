@@ -459,6 +459,26 @@ class EvalSpec extends AnyFlatSpec with Matchers with EitherValues {
     result.getOrElse(fail("Eval.run did not return")).left.value.message should include("writer linkage")
   }
 
+  // #3678 merge review: a fatal writer error used to surface only after every remaining case had run (and paid).
+  it should "start no case after an output writer's fatal error, and return a Left" in {
+    given upickle.default.ReadWriter[Fragile] = fragile(() => new NoClassDefFoundError("writer linkage"))
+    val calls                                 = new AtomicInteger
+    val target = Target.fn[String, Fragile]("fragile", "1") { s =>
+      calls.incrementAndGet()
+      Right(Fragile(s))
+    }
+    val result = runAside(
+      Eval.run(
+        dataset(("a", "bad", None), ("b", "good", None), ("c", "good", None), ("d", "good", None)),
+        target,
+        Seq(fragileScorer),
+        EvalOptions().withConcurrency(1)
+      )
+    )
+    result.getOrElse(fail("Eval.run did not return")).left.value.message should include("writer linkage")
+    calls.get shouldBe 1
+  }
+
   it should "run no case when maxCalls or maxCost is 0" in {
     val client  = ScriptedLLMClient.always(Reply.text("x"))
     val byCalls = Eval.run(five, promptOn(client), Seq(exact), EvalOptions().withMaxCalls(0L)).value

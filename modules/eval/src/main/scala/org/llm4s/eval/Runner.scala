@@ -49,7 +49,8 @@ private[eval] object Runner {
       // Before any call: the header pins it, and a Writer that throws is a refusal, not a run lost after every call.
       version <- Try(DatasetVersion.of(dataset)).toEither.left
         .map(e => ValidationError("dataset", s"cannot compute the dataset's version: ${describe(e)}"))
-      run <- execute(dataset, version, target, scorers.toVector, options, tracing)
+      cache <- options.outputCache.fold[Result[Option[EvalCache]]](Right(None))(dir => EvalCache.open(dir).map(Some(_)))
+      run   <- execute(dataset, version, target, scorers.toVector, options, tracing, cache)
     } yield run
 
   private def failed(e: Throwable): LLMError =
@@ -99,6 +100,9 @@ private[eval] object Runner {
     val promptHash = new AtomicReference[Option[String]](None)
     val output     = new AtomicReference[Option[Either[String, TargetOutput[O]]]](None)
     val scores     = new ConcurrentHashMap[String, Either[String, Score]]()
+    // The output cache's key for this case, when its output may be cached, and whether the output came from there.
+    val outputKey = new AtomicReference[Option[ujson.Value]](None)
+    val hit       = new java.util.concurrent.atomic.AtomicBoolean(false)
     // Set when the case times out: a worker that outlives its case scores nothing more for it.
     val cancelled = new java.util.concurrent.atomic.AtomicBoolean(false)
   }
@@ -114,13 +118,14 @@ private[eval] object Runner {
     }
   }
 
-  private def execute[I, R, O: ReadWriter](
+  private def execute[I: Writer, R: Writer, O: ReadWriter](
     dataset: Dataset[I, R],
     version: DatasetVersion,
     target: Target[I, O],
     scorers: Vector[Scorer[I, R, O]],
     options: EvalOptions,
-    tracing: Tracing
+    tracing: Tracing,
+    cache: Option[EvalCache]
   ): Result[EvalRun] = {
     val startedAt  = Instant.now()
     val examples   = dataset.examples.toVector.sortBy(_.id.value)
@@ -148,35 +153,44 @@ private[eval] object Runner {
     val submitted = Vector.newBuilder[java.util.concurrent.Future[Ran[O]]]
     var stopped   = Option.empty[String]
     var next      = 0
+    // Set by a case that ends with a fatal error (an output writer's, say): the run will be a `Left`, so no case starts
+    // after it and pays for calls whose results are thrown away. Set before the case's slot is released.
+    val fatal = new AtomicReference[Option[Throwable]](None)
     def dispatch(): Vector[Ran[O]] = {
-      while (stopped.isEmpty && next < examples.size) {
+      while (stopped.isEmpty && fatal.get.isEmpty && next < examples.size) {
         slots.acquire()
-        limitReached match {
-          case Some(reason) =>
-            slots.release()
-            stopped = Some(reason)
-          case None =>
-            val i = next
-            val context = CaseContext(
-              examples(i).id,
-              repeat = 0,
-              seed = caseSeed(options.seed, examples(i).id),
-              meter = caseMeters(i),
-              tracing = tracing
-            )
-            submitted += supervisors.submit(new Callable[Ran[O]] {
-              // The slot is released even when a fatal error (which `Try` does not catch, and which a target's output
-              // writer can throw) ends the case, or the next `acquire` would wait forever.
-              // scalafix:off DisableSyntax.NoKeywordFinally
-              def call(): Ran[O] =
-                try
-                  runCase(examples(i), target, scorers, context, options, workers)
-                finally
-                  slots.release()
-              // scalafix:on DisableSyntax.NoKeywordFinally
-            })
-            next += 1
-        }
+        if (fatal.get.isDefined) slots.release()
+        else
+          limitReached match {
+            case Some(reason) =>
+              slots.release()
+              stopped = Some(reason)
+            case None =>
+              val i = next
+              val context = CaseContext(
+                examples(i).id,
+                repeat = 0,
+                seed = caseSeed(options.seed, examples(i).id),
+                meter = caseMeters(i),
+                tracing = tracing
+              )
+              submitted += supervisors.submit(new Callable[Ran[O]] {
+                // The slot is released even when a fatal error (which `Try` does not catch, and which a target's output
+                // writer can throw) ends the case, or the next `acquire` would wait forever.
+                // scalafix:off DisableSyntax.NoKeywordFinally, DisableSyntax.NoKeywordCatch
+                def call(): Ran[O] =
+                  try
+                    runCase(examples(i), target, scorers, context, options, workers, cache)
+                  catch {
+                    case e: Throwable =>
+                      fatal.compareAndSet(None, Some(e))
+                      throw e
+                  } finally
+                    slots.release()
+                // scalafix:on DisableSyntax.NoKeywordFinally, DisableSyntax.NoKeywordCatch
+              })
+              next += 1
+          }
       }
       submitted.result().map(_.get())
     }
@@ -232,7 +246,7 @@ private[eval] object Runner {
         seed = options.seed,
         repeats = 1,
         outcome = stopped.fold[RunOutcome](RunOutcome.Complete)(RunOutcome.Partial(_)),
-        cacheHits = 0,
+        cacheHits = cases.count(_.cached.contains(true)),
         labels = options.labels
       ),
       metrics = scorers.map(_.name).sorted.map(summarise(_, cases)),
@@ -259,28 +273,79 @@ private[eval] object Runner {
   }
 
   /** One case: its work runs on `workers`, and is interrupted if it outlasts the case timeout. */
-  private def runCase[I, R, O: ReadWriter](
+  private def runCase[I: Writer, R: Writer, O: ReadWriter](
     example: Example[I, R],
     target: Target[I, O],
     scorers: Vector[Scorer[I, R, O]],
     context: CaseContext,
     options: EvalOptions,
-    workers: ExecutorService
+    workers: ExecutorService,
+    cache: Option[EvalCache]
   ): Ran[O] = {
     val state = new CaseState[O]
     val work = workers.submit(new Runnable {
       def run(): Unit = {
-        state.promptHash.set(Try(target.promptHash(example.input)).toOption.flatten)
-        val output = Try(target.run(example.input, context)) match {
-          case Success(result) => result.left.map(_.message)
-          case Failure(e)      => Left(s"the target threw ${describe(e)}")
+        val promptHash = Try(target.promptHash(example.input)).toOption.flatten
+        state.promptHash.set(promptHash)
+        // A target whose prompt llm4s cannot see (no prompt hash) is cached only when the caller opts in.
+        val outputKey = cache
+          .filter(_ => promptHash.isDefined || options.cacheOpaqueTargets)
+          .flatMap(_ => Try(outputCacheKey(target.cacheKey(example.input), context.repeat)).toOption)
+        state.outputKey.set(outputKey)
+        val fromCache = for {
+          c   <- cache
+          key <- outputKey
+          out <- cachedOutput[O](c, key)
+        } yield out
+        fromCache.foreach(_ => state.hit.set(true))
+        val output = fromCache.map(Right(_)).getOrElse {
+          Try(target.run(example.input, context)) match {
+            case Success(result) => result.left.map(_.message)
+            case Failure(e)      => Left(s"the target threw ${describe(e)}")
+          }
         }
         state.output.set(Some(output))
         output.foreach { out =>
+          // what a cached score is keyed on besides the scorer: computed once, only if a scorer is cached
+          lazy val caseKey: Option[Seq[(String, ujson.Value)]] =
+            for {
+              hashes <- Try(
+                Hashing.sha256Hex(
+                  ujson.Obj(
+                    "input"     -> CanonicalJson.writeJs(example.input),
+                    "reference" -> example.referenceOutput.fold[ujson.Value](ujson.Null)(CanonicalJson.writeJs(_))
+                  )
+                )
+              ).toOption
+              outputJson <- writeOutput(out.value).toOption
+            } yield Seq(
+              "exampleId" -> ujson.Str(example.id.value),
+              "case"      -> ujson.Str(hashes),
+              "output"    -> ujson.Str(Hashing.sha256Hex(outputJson))
+            )
           scorers.iterator.takeWhile(_ => !state.cancelled.get).foreach { scorer =>
-            val scored = Try(scorer.score(example, out.value, context)) match {
+            def scoreNow(): Either[String, Score] = Try(scorer.score(example, out.value, context)) match {
               case Success(result) => result.left.map(_.message)
               case Failure(e)      => Left(s"the scorer threw ${describe(e)}")
+            }
+            val scoreKey = for {
+              c     <- cache.filter(_ => scorer.cacheable)
+              k     <- caseKey
+              extra <- Try(scorer.cacheExtra(example, context)).toOption
+            } yield (
+              c,
+              ujson.Obj.from(Seq("scorer" -> RunRecord.scorerFingerprint(scorer.fingerprint), "extra" -> extra) ++ k)
+            )
+            val scored = scoreKey match {
+              case None => scoreNow()
+              case Some((c, key)) =>
+                c.get(EvalCache.Scores, key).flatMap(RunRecord.readScore) match {
+                  case Some(cached) => Right(cached)
+                  case None =>
+                    val fresh = scoreNow()
+                    fresh.foreach(s => c.put(EvalCache.Scores, key, RunRecord.score(s)))
+                    fresh
+                }
             }
             state.scores.put(scorer.name, scored)
           }
@@ -311,6 +376,21 @@ private[eval] object Runner {
       case Some(Right(_)) => written.flatMap(_.left.toOption).map(e => s"the output cannot be written: ${describe(e)}")
     }
     val kept = if (error.isEmpty) output.flatMap(_.toOption) else None
+    val hit  = kept.isDefined && state.hit.get
+    // a fresh output that the record keeps is stored for the next run; a failed or unwritable one never is
+    for {
+      c    <- cache
+      key  <- state.outputKey.get
+      out  <- kept if !hit
+      json <- written.flatMap(_.toOption)
+    } c.put(
+      EvalCache.Outputs,
+      key,
+      ujson.Obj(
+        "output" -> json,
+        "models" -> ujson.Arr.from(out.models.toVector.map(_.asString).sorted.map(ujson.Str(_)))
+      )
+    )
     val scores =
       if (kept.isEmpty) Map.empty[String, Vector[Either[String, Score]]]
       else
@@ -324,11 +404,30 @@ private[eval] object Runner {
         exampleId = example.id,
         promptHash = state.promptHash.get,
         outputs = written.flatMap(_.toOption).filter(_ => kept.isDefined).toVector,
-        cached = kept.map(_ => false).toVector,
+        cached = kept.map(_ => hit).toVector,
         scores = scores,
         error = error
       ),
       kept
+    )
+  }
+
+  /** The output cache's key: the target's cache key and the repeat. */
+  private def outputCacheKey(targetKey: String, repeat: Int): ujson.Value =
+    ujson.Obj("target" -> targetKey, "repeat" -> repeat)
+
+  /** A cached output read back with `Reader[O]`, and the models that gave it; `None` if it no longer reads. */
+  private def cachedOutput[O: ReadWriter](cache: EvalCache, key: ujson.Value): Option[TargetOutput[O]] = {
+    val startedAt = System.nanoTime()
+    for {
+      entry  <- cache.get(EvalCache.Outputs, key).flatMap(_.objOpt)
+      json   <- entry.get("output")
+      value  <- Try(upickle.default.read[O](json)).toOption
+      models <- entry.get("models").flatMap(_.arrOpt).map(_.toVector.flatMap(_.strOpt))
+    } yield TargetOutput(
+      value,
+      scala.concurrent.duration.FiniteDuration(math.max(0L, System.nanoTime() - startedAt), TimeUnit.NANOSECONDS),
+      models.map(org.llm4s.types.ProviderModelTypes.ModelName(_)).toSet
     )
   }
 

@@ -1,6 +1,6 @@
 package org.llm4s.eval
 
-import org.llm4s.error.{ ProcessingError, ValidationError }
+import org.llm4s.error.{ LLMError, ProcessingError, ValidationError }
 import org.llm4s.eval.dataset.ExampleId
 import org.llm4s.llmconnect.model.{ ModelUsage, UsageSummary }
 import org.llm4s.types.ProviderModelTypes.ModelName
@@ -42,8 +42,12 @@ private[eval] object RunRecord {
     Try(Option(path.toAbsolutePath.getParent).foreach(Files.createDirectories(_))).toEither
       .flatMap(_ => DatasetFile.replaceAtomically(path, bytes))
       .left
-      .map(e => ProcessingError("eval-run-write", s"cannot write $path: ${e.getMessage}", Some(e)))
+      .map(cannotWrite(path, _))
   }
+
+  /** Why `path` cannot be written; an exception with no message is named by its class, never as `null`. */
+  private[eval] def cannotWrite(path: Path, e: Throwable): LLMError =
+    ProcessingError("eval-run-write", s"cannot write $path: ${LLMError.describeCause(e)}", Some(e))
 
   def render(run: EvalRun): String = {
     def list(name: String, items: Vector[ujson.Value]): String =
@@ -85,7 +89,7 @@ private[eval] object RunRecord {
     case RunOutcome.Partial(reason) => ujson.Obj("partial" -> reason)
   }
 
-  private def scorerFingerprint(f: ScorerFingerprint): ujson.Value =
+  private[eval] def scorerFingerprint(f: ScorerFingerprint): ujson.Value =
     ujson.Obj("name" -> f.name, "version" -> f.version, "judge" -> opt(f.judge)(judge))
 
   private def judge(j: JudgeRecord): ujson.Value =
@@ -111,7 +115,8 @@ private[eval] object RunRecord {
     "error" -> opt(c.error)(ujson.Str(_))
   )
 
-  private def score(s: Score): ujson.Value = ujson.Obj(
+  /** A score as the record writes it, for the output cache too. */
+  private[eval] def score(s: Score): ujson.Value = ujson.Obj(
     "value"   -> ujson.Num(s.value),
     "passed"  -> opt(s.passed)(ujson.Bool(_)),
     "reason"  -> opt(s.reason)(ujson.Str(_)),
@@ -169,7 +174,7 @@ private[eval] object RunRecord {
 
   def read(path: Path): Result[EvalRun] =
     Try(new String(Files.readAllBytes(path), StandardCharsets.UTF_8)).toEither.left
-      .map(e => ProcessingError("eval-run-read", s"cannot read $path: ${e.getMessage}", Some(e)))
+      .map(e => ProcessingError("eval-run-read", s"cannot read $path: ${LLMError.describeCause(e)}", Some(e)))
       .flatMap(text => parse(text).left.map(e => ValidationError(s"$path ${e.field}", e.reason)))
 
   /** A parse failure, before the file name is added. */
@@ -194,16 +199,23 @@ private[eval] object RunRecord {
       metrics <- field(root, "metrics", "").flatMap(arrOf(_, "metrics")(readMetric))
       cases   <- field(root, "cases", "").flatMap(arrOf(_, "cases")(readCase))
       cost    <- field(root, "cost", "").flatMap(readCost(_, "cost"))
-      _       <- consistent(header, cases)
+      _       <- consistent(header, cases, cost)
     } yield EvalRun(header, metrics, cases, cost)).left.map(f => ParseError(f.at, f.reason))
 
   /**
    * What the field types alone do not say: one entry per example id, one output, cache flag and score per repeat, and
    * scores only under the names of the header's scorers.
    */
-  private def consistent(header: RunHeader, cases: Vector[CaseResult]): D[Unit] = {
+  private def consistent(header: RunHeader, cases: Vector[CaseResult], cost: RunCost): D[Unit] = {
     val scorerNames = header.scorers.map(_.name).toSet
-    val repeated    = cases.groupBy(_.exampleId.value).collect { case (id, cs) if cs.size > 1 => id }.toSeq.sorted
+    val caseIds     = cases.map(_.exampleId.value).toSet
+    val costIds     = cost.cases.map(_.exampleId.value).toSet
+    // `cost.cases` lists exactly the cases: one entry each (checked as it is read), none for an unknown case
+    val unknownCost =
+      (costIds -- caseIds).toSeq.sorted.map(id => Failure("cost.cases", s"example id '$id' has no case"))
+    val missingCost =
+      (caseIds -- costIds).toSeq.sorted.map(id => Failure("cost.cases", s"example id '$id' has no entry"))
+    val repeated = cases.groupBy(_.exampleId.value).collect { case (id, cs) if cs.size > 1 => id }.toSeq.sorted
     val problems = repeated.map(id => Failure("cases", s"example id '$id' is repeated")) ++
       cases.zipWithIndex.flatMap { case (c, i) =>
         val at = s"cases[$i]"
@@ -218,7 +230,7 @@ private[eval] object RunRecord {
         }
         cached.toSeq ++ scores
       }
-    problems.headOption.toLeft(())
+    (problems ++ unknownCost ++ missingCost).headOption.toLeft(())
   }
 
   private def sub(at: String, name: String): String = if (at.isEmpty) name else s"$at.$name"
@@ -369,6 +381,10 @@ private[eval] object RunRecord {
       scores     <- get(o, at, "scores")(mapOf(_, _)(arrOf(_, _)(readScoreEntry)))
       error      <- get(o, at, "error")(nullable(_, _)(str))
     } yield CaseResult(ExampleId(id), promptHash, outputs, cached, scores, error)
+
+  /** A score as [[score]] writes it, or `None`: what the output cache reads back. */
+  private[eval] def readScore(v: ujson.Value): Option[Score] =
+    readScoreEntry(v, "score").toOption.flatMap(_.toOption)
 
   private def readScoreEntry(v: ujson.Value, at: String): D[Either[String, Score]] =
     obj(v, at).flatMap { o =>
