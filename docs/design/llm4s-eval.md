@@ -608,7 +608,8 @@ show the result); format 1 is what `EvalRunGoldenSpec` pins.
 - **Timeouts** interrupt the case's worker thread; a target or scorer that ignores interrupts keeps running after its
   case is recorded, so `concurrency` bounds the cases being recorded, not such stragglers.
 - **An output its writer cannot write** is that case's error, a `StackOverflowError` from the writer included. Any other
-  fatal error from the writer ends the run with a `Left`; a fatal error from a target or scorer is still that case's error.
+  fatal error from the writer ends the run with a `Left`. A fatal error from a target is that case's error; one from a
+  scorer is that scorer's error and the error of every scorer after it, and the case keeps its output.
 - **The prompt hash's minimal form**: per message `role` and, by role, `content` (system), `parts` (user, tool), `text`
   and `toolCalls` (assistant; empty text is `null`), `toolCallId` (tool); a part is `{"text"}`, or a media type with
   the bytes' `sha256`, its `url` or its `providerFile`. `Target.prompt`'s fingerprint options list only the options set.
