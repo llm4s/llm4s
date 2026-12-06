@@ -111,6 +111,8 @@ class PostgresCheckpointerUnitSpec extends AnyFlatSpec with Matchers with Either
     // ids compare as bytes whatever the database's collation: the order ScheduleStore.schedules pages in
     ddl.filter(_.startsWith("CREATE TABLE")).foreach { table =>
       withClue(table)((table should include).regex("""schedule_id\s+text COLLATE "C" NOT NULL"""))
+      // the tenant half of every key too: `due` orders by it
+      withClue(table)((table should include).regex("""key_scope\s+text COLLATE "C" NOT NULL"""))
     }
     // the store's times are the database's
     (ddl.mkString should not).include("_nanos")
