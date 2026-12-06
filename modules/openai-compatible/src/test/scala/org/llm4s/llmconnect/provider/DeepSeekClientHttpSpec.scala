@@ -59,7 +59,34 @@ class DeepSeekClientHttpSpec extends AnyFlatSpec with Matchers {
       completion.usage.get.totalTokens shouldBe 15
     }
 
-  it should "record a provider exchange when logging is enabled" in
+  it should "post to /chat/completions when the base URL ends in a slash" in {
+    val paths = ListBuffer.empty[String]
+    withServer("/") { exchange =>
+      paths.synchronized(paths += exchange.getRequestURI.getPath)
+      sendJsonResponse(exchange, 200, openAICompletion("Hello from DeepSeek!", "deepseek-chat"))
+    } { baseUrl =>
+      val client = new DeepSeekClient(localConfig(baseUrl + "/"))
+      val result = client.complete(conversation, CompletionOptions())
+
+      result.map(_.content) shouldBe Right("Hello from DeepSeek!")
+      paths.synchronized(paths.toList) shouldBe List("/chat/completions")
+    }
+  }
+
+  "DeepSeekClient.validate" should "send its GET to /models when the base URL ends in a slash" in {
+    val paths = ListBuffer.empty[String]
+    withServer("/") { exchange =>
+      paths.synchronized(paths += exchange.getRequestURI.getPath)
+      sendJsonResponse(exchange, 200, """{"object":"list","data":[]}""")
+    } { baseUrl =>
+      val client = new DeepSeekClient(localConfig(baseUrl + "/"))
+
+      client.validate() shouldBe Right(())
+      paths.synchronized(paths.toList) shouldBe List("/models")
+    }
+  }
+
+  "DeepSeekClient.complete" should "record a provider exchange when logging is enabled" in
     withServer("/chat/completions") { exchange =>
       sendJsonResponse(exchange, 200, openAICompletion("DeepSeek logged response", "deepseek-chat"))
     } { baseUrl =>
