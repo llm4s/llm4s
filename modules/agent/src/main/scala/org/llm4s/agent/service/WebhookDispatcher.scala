@@ -2,15 +2,16 @@ package org.llm4s.agent.service
 
 import org.llm4s.agent.metrics.WebhookMetrics
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.{ CancelledError, LLMError, NetworkError, ValidationError }
-import org.llm4s.http.{ HttpFailures, HttpHeaders, HttpMethod, HttpRequest, Llm4sHttpClient }
+import org.llm4s.error.{ CancelledError, ConfigurationError, LLMError, NetworkError, ValidationError }
+import org.llm4s.http.{ HttpFailures, HttpHeaders, HttpMethod, HttpRequest, Llm4sHttpClient, StreamingHttpResponse }
 import org.llm4s.metrics.MetricsCollector
 import org.llm4s.security.NetworkSecurity
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 
 import java.time.{ Clock, ZoneOffset }
-import java.util.concurrent.{ CountDownLatch, Semaphore, ThreadLocalRandom, TimeUnit }
+import java.net.InetAddress
+import java.util.concurrent.{ CompletableFuture, CountDownLatch, Semaphore, ThreadLocalRandom, TimeUnit }
 import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.duration.*
 import scala.util.Try
@@ -44,13 +45,23 @@ import scala.util.Try
  * schedule, and with a `MetricsCollector` the outbox's depth is sampled for its gauges.
  *
  * The rebinding gap `NetworkSecurity` documents (a host whose DNS answer changes between the check and the connection)
- * is accepted: the operator, not a submitter, chose the host.
+ * is accepted: the operator, not a submitter, chose the host. The address check's name lookup cannot be interrupted, so
+ * the dispatcher stops waiting for it after the attempt timeout (at most 10 seconds) and retries the delivery, leaving
+ * the lookup's thread to the system resolver's own timeout; the attempt then still fits its lease.
+ *
+ * @param http the client deliveries are sent with. '''It must not follow redirects''': the dispatcher settles a 3xx
+ *             dead, and a client that follows one sends the delivery wherever the receiver points it, past the
+ *             address check. Clients made by `Llm4sHttpClient.create` (the JDK's) follow none; an
+ *             `SttpLlm4sHttpClient` over a default sttp backend follows them. Left out, the dispatcher makes its own
+ *             with `Llm4sHttpClient.create()` and closes it on [[shutdown]]; pass
+ *             `Llm4sHttpClient.create(HttpClientOptions(network))`, with `Llm4sConfig.httpNetwork()`, for the
+ *             application's proxy and trust store.
  */
 @Experimental
 final class WebhookDispatcher(
   outbox: WebhookOutbox,
   endpoints: WebhookEndpoints,
-  http: Llm4sHttpClient,
+  http: Llm4sHttpClient = WebhookDispatcher.OwnClient,
   settings: WebhookSettings = WebhookSettings.default,
   metrics: MetricsCollector = MetricsCollector.noop
 ):
@@ -60,6 +71,8 @@ final class WebhookDispatcher(
   val holder: String = s"webhooks-${java.util.UUID.randomUUID().toString.take(8)}"
 
   private val meter    = new WebhookMetrics(metrics)
+  private val owned    = http eq OwnClient
+  private val client   = if owned then Llm4sHttpClient.create() else http
   private val state    = new AtomicReference[State](State.NotStarted)
   private val stopping = new CountDownLatch(1)
   private val permits  = new Semaphore(settings.concurrency)
@@ -67,6 +80,10 @@ final class WebhookDispatcher(
 
   /** The share of a backoff its jitter takes off, from 0 to 1 (of the 20% at most); random, a seam for tests. */
   @volatile private[service] var jitter: () => Double = () => ThreadLocalRandom.current().nextDouble()
+
+  /** The address check of an endpoint's URL: `NetworkSecurity.validateUrl`, `https` only; a seam for tests. */
+  @volatile private[service] var lookup: String => Result[Seq[InetAddress]] =
+    url => NetworkSecurity.validateUrl(url, Set.empty, Set("https"))
 
   // ---- life ----
 
@@ -81,10 +98,11 @@ final class WebhookDispatcher(
   /**
    * Stops taking deliveries and waits up to the attempt timeout (plus a second) for the attempts in flight. One that
    * has not finished by then keeps its lease, which expires, and its delivery is taken again. Returns at once on a
-   * dispatcher never started or already stopped; a stopped dispatcher does not start again.
+   * dispatcher never started or already stopped; a stopped dispatcher does not start again. A client the dispatcher
+   * made itself is closed; a supplied one stays the caller's.
    */
   def shutdown(): Unit =
-    if state.compareAndSet(State.NotStarted, State.Stopped) then ()
+    if state.compareAndSet(State.NotStarted, State.Stopped) then closeOwned()
     else if state.compareAndSet(State.Running, State.Stopped) then
       stopping.countDown()
       threads.get.foreach(t => Try(t.join(java.time.Duration.ofNanos(settings.pollInterval.toNanos + OneSecond))))
@@ -93,7 +111,10 @@ final class WebhookDispatcher(
       ).getOrElse(false)
       if waited then permits.release(settings.concurrency)
       else logger.info(s"Webhook dispatcher $holder stopped with attempts in flight; their leases will expire")
+      closeOwned()
       logger.info(s"Webhook dispatcher $holder stopped")
+
+  private def closeOwned(): Unit = if owned then Try(client.close()): Unit
 
   private def takeLoop(): Unit =
     while stopping.getCount > 0 do
@@ -218,6 +239,7 @@ final class WebhookDispatcher(
             "taken over, so another dispatcher settles it"
         )
       case Left(error) =>
+        meter.attempted(delivery.agentId, name, tried.status, took)
         logger.warn(
           s"Webhook delivery ${delivery.id.value} to endpoint '${delivery.webhook.value}': ${tried.what}; " +
             s"could not settle it: ${error.message}"
@@ -260,18 +282,35 @@ final class WebhookDispatcher(
   private def addressRefusal(endpoint: WebhookEndpoint): Option[Either[String, String]] =
     if endpoint.allowPrivateAddresses then None
     else
-      NetworkSecurity.validateUrl(endpoint.url.toString, Set.empty, Set("https")) match
-        case Right(_) => None
+      lookupWithin(endpoint.url.toString, settings.attemptTimeout.min(MaxLookupWait)) match
+        case None           => Some(Right("the endpoint's host lookup did not answer within the attempt timeout"))
+        case Some(Right(_)) => None
         // the message names the host and its address; the failure is stored, so it says only what kind of refusal
-        case Left(_: ValidationError) =>
+        case Some(Left(_: ValidationError)) =>
           Some(
             Left(
               "the endpoint's address is refused: not https, or it resolves to a private, loopback, link-local or " +
                 "otherwise not globally reachable address (set allowPrivateAddresses on the endpoint to allow it)"
             )
           )
-        case Left(_: NetworkError) => Some(Right("the endpoint's host could not be resolved"))
-        case Left(other) => Some(Right(s"the endpoint's address could not be checked: ${other.getClass.getSimpleName}"))
+        case Some(Left(_: NetworkError)) => Some(Right("the endpoint's host could not be resolved"))
+        case Some(Left(other)) =>
+          Some(Right(s"the endpoint's address could not be checked: ${other.getClass.getSimpleName}"))
+
+  /**
+   * [[lookup]] of `url`, or `None` when it has not answered within `wait`: the lookup cannot be interrupted, so it runs
+   * on a thread of its own, which is left to finish when the system resolver gives up.
+   */
+  private def lookupWithin(url: String, wait: FiniteDuration): Option[Result[Seq[InetAddress]]] =
+    val answer = new CompletableFuture[Result[Seq[InetAddress]]]()
+    Thread
+      .ofVirtual()
+      .name(s"llm4s-$holder-lookup")
+      .start { () =>
+        val checked = Try(lookup(url)).fold(e => Left(NetworkError(e.getClass.getSimpleName, Some(e), "")), identity)
+        answer.complete(checked): Unit
+      }: Unit
+    Try(answer.get(wait.toNanos, TimeUnit.NANOSECONDS)).toOption
 
   private def post(leased: LeasedDelivery, endpoint: WebhookEndpoint): Tried =
     val delivery  = leased.delivery
@@ -292,7 +331,7 @@ final class WebhookDispatcher(
         val request = HttpRequest(HttpMethod.Post, endpoint.url.toString, headers)
           .withTextBody(body)
           .withTimeout(settings.attemptTimeout)
-        http.send(request) match
+        client.send(request) match
           case Left(_: CancelledError) =>
             // interrupted: the dispatcher is going; the lease expires and the delivery is taken again
             retry(leased, "the attempt was interrupted")
@@ -340,6 +379,18 @@ object WebhookDispatcher:
   private val HousekeepingEvery: FiniteDuration = 15.seconds
 
   private val OneSecond: Long = 1.second.toNanos
+
+  /** The longest the address check's name lookup is waited for: half the lease's margin over the attempt timeout. */
+  private val MaxLookupWait: FiniteDuration = 10.seconds
+
+  /**
+   * The default of the `http` parameter, meaning "make a client of your own", so the dispatcher knows the client is its
+   * to close. Never sent through.
+   */
+  private[service] object OwnClient extends Llm4sHttpClient:
+    def send(request: HttpRequest): Result[StreamingHttpResponse] =
+      Left(ConfigurationError("WebhookDispatcher.OwnClient marks a dispatcher's own client; it sends nothing"))
+    override def close(): Unit = ()
 
   /** A URL path this long or longer is taken out of a stored failure; a shorter one is no capability. */
   private val MinScrubbedPath: Int = 8

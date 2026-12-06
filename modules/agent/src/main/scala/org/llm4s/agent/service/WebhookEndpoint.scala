@@ -11,7 +11,7 @@ import org.llm4s.types.Result
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
-import java.nio.file.Paths
+import java.nio.file.{ Files, Paths }
 import java.util.{ Base64, Locale }
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -158,13 +158,8 @@ object WebhookEndpoints:
       files <-
         if c.hasPath("secretFiles") then read("secretFiles")(c.getStringList("secretFiles").asScala.toVector)
         else Right(Vector.empty)
-      fromFiles <- files.foldLeft[Result[Vector[Secret]]](Right(Vector.empty)) { (read, file) =>
-        read.flatMap(got =>
-          Try(Paths.get(file)).toEither.left
-            .map[LLMError](_ => invalid(s"secretFiles: '$file' is not a path"))
-            .flatMap(p => ApiKeyProvider.file(p).current().left.map(e => invalid(s"secretFiles: ${e.message}")))
-            .map(key => got :+ Secret(key.asKey))
-        )
+      fromFiles <- files.zipWithIndex.foldLeft[Result[Vector[Secret]]](Right(Vector.empty)) { case (read, (file, i)) =>
+        read.flatMap(got => secretFile(file, i).left.map(reason => invalid(s"secretFiles: $reason")).map(got :+ _))
       }
       allow <-
         if c.hasPath("allowPrivateAddresses") then read("allowPrivateAddresses")(c.getBoolean("allowPrivateAddresses"))
@@ -174,6 +169,22 @@ object WebhookEndpoints:
         .left
         .map(e => invalid(e.message))
     yield name -> endpoint
+
+  /**
+   * The secret in `file`, the `index`th entry of `secretFiles`. An entry that is itself a secret - `whsec_`, or base64
+   * of 24 to 64 bytes naming no file - is refused without echoing it: a `${?VAR}` meant for `secrets` would otherwise
+   * reach the error as a path.
+   */
+  private def secretFile(file: String, index: Int): Either[String, Secret] =
+    val path      = Try(Paths.get(file)).toOption
+    val missing   = path.forall(p => !Try(Files.exists(p)).getOrElse(false))
+    val secretish = WebhookSigning.key(Secret.unregistered(file)).isRight
+    if file.startsWith(WebhookSigning.Prefix) || (secretish && missing) then
+      Left(s"entry ${index + 1} is a secret, not a path to a file holding one; put it under secrets")
+    else
+      path match
+        case None    => Left(s"entry ${index + 1} is not a path")
+        case Some(p) => ApiKeyProvider.file(p).current().left.map(_.message).map(key => Secret(key.asKey))
 
   final private class Fixed(endpoints: Map[WebhookName, WebhookEndpoint]) extends WebhookEndpoints:
     def endpoint(tenantId: Option[TenantId], name: WebhookName): Result[Option[WebhookEndpoint]] =

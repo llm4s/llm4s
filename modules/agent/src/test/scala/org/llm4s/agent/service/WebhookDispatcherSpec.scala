@@ -411,6 +411,54 @@ class WebhookDispatcherSpec
       server.stop(0)
   }
 
+  it should "build a JDK client of its own when none is supplied, which does not follow a redirect either" in {
+    val server     = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+    val redirected = new AtomicInteger()
+    server.createContext(
+      "/hook",
+      exchange =>
+        exchange.getRequestBody.readAllBytes(): Unit
+        exchange.getResponseHeaders.add("Location", "/elsewhere")
+        exchange.sendResponseHeaders(302, -1)
+        exchange.close()
+    )
+    server.createContext(
+      "/elsewhere",
+      exchange =>
+        redirected.incrementAndGet(): Unit
+        exchange.sendResponseHeaders(200, -1)
+        exchange.close()
+    )
+    server.start()
+    val f          = Fixture(always(200), endpointsOf())
+    val url        = s"http://127.0.0.1:${server.getAddress.getPort}/hook"
+    val dispatcher = new WebhookDispatcher(f.outbox, endpointsOf(url, allowPrivate = true))
+    val entry      = f.close()
+    dispatcher.dispatchOnce().value shouldBe 1
+    dispatcher.shutdown()
+    server.stop(0)
+    f.delivery(entry).state shouldBe a[DeliveryState.Dead]
+    f.delivery(entry).lastFailure.value should include("302")
+    redirected.get shouldBe 0
+  }
+
+  it should "give up waiting for a host lookup after the attempt timeout, retrying the delivery without sending it" in {
+    val http  = always(200)
+    val f     = Fixture(http, endpointsOf(), WebhookSettings.default.withAttemptTimeout(200.millis))
+    val entry = f.close()
+    val gate  = new java.util.concurrent.CountDownLatch(1)
+    f.dispatcher.lookup = _ =>
+      gate.await(10, java.util.concurrent.TimeUnit.SECONDS)
+      Right(Seq.empty)
+    val started = System.nanoTime()
+    f.dispatcher.dispatchOnce().value shouldBe 1
+    gate.countDown()
+    (System.nanoTime() - started).nanos should be < 5.seconds
+    f.delivery(entry).state shouldBe DeliveryState.Pending
+    f.delivery(entry).lastFailure.value should include("lookup")
+    http.sent shouldBe empty
+  }
+
   // ---- secrets and URLs stay out ----
 
   it should "put no secret and no URL path in a log line or a stored failure, whatever happened" in {
@@ -496,6 +544,19 @@ class WebhookDispatcherSpec
       Vector(Seq("assistant") -> 3.seconds)
     val labels = (m.counts.asScala.flatMap(_._2) ++ m.timings.asScala.flatMap(_._2)).toSet
     labels should contain noneOf ("orders", "acme", PublicUrl)
+  }
+
+  it should "count an attempt whose settle the store failed" in {
+    val m = new Recording
+    val f = Fixture(always(200), endpointsOf())
+    val failing = new WebhookOutbox:
+      export f.outbox.{ delivery, redeliver, depth, reclaim, take }
+      def settle(lease: DeliveryLease, result: DeliveryResult): Result[WebhookDelivery] =
+        Left(ProcessingError("outbox", "the store is read-only"))
+    val dispatcher = new WebhookDispatcher(failing, endpointsOf(), always(200), WebhookSettings.default, m)
+    f.close()
+    dispatcher.dispatchOnce().value shouldBe 1
+    m.counts.asScala.toVector shouldBe Vector("llm4s.agent.webhook.attempts" -> Seq("assistant", "delivered", "2xx"))
   }
 
   it should "count an attempt that got no response with the status class none" in {

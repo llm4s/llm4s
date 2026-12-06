@@ -9,6 +9,7 @@ import org.llm4s.types.Result
 import pureconfig.ConfigSource
 
 import scala.concurrent.duration.FiniteDuration
+import scala.jdk.CollectionConverters.*
 import scala.jdk.DurationConverters.*
 import scala.util.Try
 
@@ -38,6 +39,7 @@ object WebhookConfigLoader:
         .load[Config]
         .left
         .map(failures => ConfigurationError(s"Failed to read $Path: ${failures.prettyPrint()}", List(Path)))
+      _                <- known(c)
       concurrency      <- field("concurrency")(c.getInt("concurrency"))
       pollInterval     <- duration(c, "pollInterval")
       attemptTimeout   <- duration(c, "attemptTimeout")
@@ -50,6 +52,27 @@ object WebhookConfigLoader:
         .left
         .map(e => ConfigurationError(s"Invalid $Path: ${e.message}", List(Path)))
     yield settings
+
+  /** The keys the block takes; `endpoints` is `WebhookEndpoints.from`'s, which checks its own. */
+  private val Keys: Set[String] =
+    Set("concurrency", "pollInterval", "attemptTimeout", "backoff", "retryFor", "deliveryLifetime", "endpoints")
+
+  private val BackoffKeys: Set[String] = Set("initial", "max")
+
+  /** Refuses a key the block does not take, as the endpoints loader does: a misspelt setting would be ignored. */
+  private def known(c: Config): Result[Unit] =
+    val top = c.root.keySet.asScala.toVector.filterNot(Keys.contains)
+    val backoff =
+      Try(c.getObject("backoff").keySet.asScala.toVector).getOrElse(Vector.empty).filterNot(BackoffKeys.contains)
+    (top ++ backoff.map(k => s"backoff.$k")).sorted match
+      case Vector() => Right(())
+      case unknown =>
+        Left(
+          ConfigurationError(
+            s"Invalid $Path: unknown key(s) ${unknown.mkString(", ")}; it takes ${Keys.toVector.sorted.mkString(", ")}",
+            unknown.map(k => s"$Path.$k")
+          )
+        )
 
   private def duration(c: Config, name: String): Result[FiniteDuration] = field(name)(c.getDuration(name).toScala)
 
