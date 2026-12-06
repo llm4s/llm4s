@@ -501,6 +501,7 @@ lazy val llm4s = (project in file("."))
     agentCheckpointSqlite,
     agentCheckpointPostgres,
     agentMemory,
+    agentAgui,
     llm4sEffect,
     llm4sZio,
     llm4sPekko,
@@ -2693,6 +2694,29 @@ lazy val agentMemory = (project in file("modules/agent-memory"))
     )
   )
 
+// `llm4s-agent-agui` (#2451, design docs/superpowers/specs/2026-12-01-agui-protocol-design.md, RFC 0012): AG-UI
+// protocol support, so a front end that speaks AG-UI drives an llm4s agent. Experimental, as it follows the protocol
+// in minor releases. Depends on `llm4s-agent` only (ujson comes through it): no HTTP library and no AG-UI SDK, so
+// every server can use it; the route lives in the server (`modules/deploy-service` in a later slice). Test scope:
+// the agent's test fixtures, and a JSON Schema validator that checks the events against AG-UI's published 1.0 schema.
+lazy val agentAgui = (project in file("modules/agent-agui"))
+  .dependsOn(agent % "compile->compile;test->test")
+  .settings(
+    name := "llm4s-agent-agui",
+    commonSettings,
+    // Measured 96.83% statement coverage (`set agentAgui/coverageEnabled := true; agentAgui/test; agentAgui/coverageReport`)
+    // on its first version. Floor is the measured value rounded down to the nearest 5. Never lower it.
+    coverageFloor(95),
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.ujson,
+      Deps.scalatest               % Test,
+      Deps.scalatestplusScalacheck % Test,
+      Deps.jsonSchemaValidator     % Test
+    )
+  )
+
 // `llm4s-agent-tools` carries the ready-made tools: `org.llm4s.toolapi.builtin` (core utilities,
 // filesystem, HTTP, shell, and the Brave, DuckDuckGo and Exa search clients) and the demo
 // `toolapi.tools.WeatherTool`. They are integrations with third-party APIs, so they leave the
@@ -2974,6 +2998,7 @@ lazy val docs = (project in file("modules/docs"))
     agentCheckpointSqlite,
     agentCheckpointPostgres,
     agentMemory,
+    agentAgui,
     agentTools,
     llm4sTapir,
     llm4sSttp,
@@ -3053,6 +3078,7 @@ lazy val docs = (project in file("modules/docs"))
       (agentCheckpointSqlite / Compile / sources).value,
       (agentCheckpointPostgres / Compile / sources).value,
       (agentMemory / Compile / sources).value,
+      (agentAgui / Compile / sources).value,
       (agentTools / Compile / sources).value,
       (llm4sTapir / Compile / sources).value,
       (llm4sSttp / Compile / sources).value,

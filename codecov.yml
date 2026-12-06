@@ -248,6 +248,10 @@ flags:
     paths:
       - modules/agent-memory/src/main/scala
     carryforward: true
+  agent-agui:
+    paths:
+      - modules/agent-agui/src/main/scala
+    carryforward: true
   java-api:
     paths:
       - modules/java-api/src/main/scala

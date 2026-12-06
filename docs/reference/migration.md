@@ -193,6 +193,20 @@ name. The additions are the groundwork for AG-UI support ([RFC 0012](../rfcs/001
 | A suspended thread's pending interrupts were only on the `AgentResult` of the run that suspended | `Agent.pending(threadId, config)` reads them: `Some(suspension)` on a suspended thread, `None` otherwise, `GraphError.TenantMismatch` for another tenant's thread |
 | `Agent.stream` took a `history` only with a `String` query | `stream(threadId, message: UserMessage, config, history, nested)(listener)` seeds a new thread; a `history` on an existing thread is a `ValidationError`, as for the `String` overload |
 
+## AG-UI support ships in `llm4s-agent-agui` (#2451)
+
+Nothing to change: `llm4s-agent-agui` is a new module, and no existing API moves into it. Add it to drive an agent
+from an AG-UI front end:
+
+```scala
+libraryDependencies += "org.llm4s" %% "llm4s-agent-agui" % llm4sVersion // same version as llm4s-agent
+```
+
+It is experimental: it follows the AG-UI protocol, so a minor release may change its types, the `CUSTOM` event names
+(`llm4s.live_gap`, `llm4s.attempt_discarded`, `llm4s.handed_off`), the `RUN_ERROR` codes (`llm4s:*`) and the
+`metadata.llm4s` fields, each change with a CHANGELOG line and a note here. Keep it at the same version as
+`llm4s-agent` (the BOM pins both): its later slices call `AgentRun` internals. See [RFC 0012](../rfcs/0012-agui-protocol).
+
 ## A held breakpoint can be skipped or edited (#1749)
 
 `Breakpoint`, `RunResumedDetails` and `GraphRuntime` are experimental. Nothing changes for a caller that answers with
