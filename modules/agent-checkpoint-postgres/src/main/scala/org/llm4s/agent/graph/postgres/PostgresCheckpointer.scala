@@ -739,6 +739,14 @@ final class PostgresCheckpointer private (
   lazy val runQueue: org.llm4s.agent.service.RunQueue = new PostgresRunQueue(this)
 
   /**
+   * The store's schedules of scheduled runs and their firings (#2446, schema 12), in the same schema and over the same
+   * pool as its run queue, judged by the same database clock. A claim is one conditional update of the schedule's row,
+   * so of any number of claims of one fire time, from any number of instances, exactly one succeeds. Closing the store
+   * closes it.
+   */
+  lazy val scheduleStore: org.llm4s.agent.service.ScheduleStore = new PostgresScheduleStore(this)
+
+  /**
    * The store's long-term store (#2453), in the same schema and over the same pool as its checkpoints, so every
    * machine of an agent service shares `/memories/` files (`StoreFileBackend`) and whatever else it keeps by
    * `(Namespace, key)`. It passes `llm4s-agent-testkit`'s `LongTermStoreContract`, as `InMemoryLongTermStore` does:

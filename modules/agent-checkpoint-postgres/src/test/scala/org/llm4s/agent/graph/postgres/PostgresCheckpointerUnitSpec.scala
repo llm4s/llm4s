@@ -101,6 +101,23 @@ class PostgresCheckpointerUnitSpec extends AnyFlatSpec with Matchers with Either
     PostgresSchema.description("agents") shouldBe "PostgreSQL schema \"agents\""
   }
 
+  it should "keep the schedules (version 12, #2446) in the schema, their ids ordered byte by byte" in {
+    val t = PostgresSchema.Tables("agents")
+    Vector(t.schedules, t.scheduleFirings, t.scheduleTombstones).foreach(_ should startWith("\"agents\".checkpoint_"))
+    PostgresSchema.plan("s", 11, 12, PostgresSchema.steps).value shouldBe Vector(11)
+    val ddl = PostgresSchema.steps(11)(t)
+    ddl.filter(_.startsWith("CREATE TABLE")) should have size 3
+    ddl.foreach(statement => withClue(statement)(statement should include("\"agents\".checkpoint_schedule")))
+    // ids compare as bytes whatever the database's collation: the order ScheduleStore.schedules pages in
+    ddl.filter(_.startsWith("CREATE TABLE")).foreach { table =>
+      withClue(table)((table should include).regex("""schedule_id\s+text COLLATE "C" NOT NULL"""))
+      // the tenant half of every key too: `due` orders by it
+      withClue(table)((table should include).regex("""key_scope\s+text COLLATE "C" NOT NULL"""))
+    }
+    // the store's times are the database's
+    (ddl.mkString should not).include("_nanos")
+  }
+
   "Every statement the store runs" should "reach only tables of its own schema" in {
     val t          = PostgresSchema.Tables("agents")
     val statements = sqlStatements(t)
