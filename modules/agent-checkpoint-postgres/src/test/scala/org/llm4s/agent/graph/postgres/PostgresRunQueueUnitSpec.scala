@@ -470,6 +470,51 @@ class PostgresRunQueueUnitSpec extends AnyFlatSpec with Matchers with EitherValu
     s.made.indexWhere(_._1 == Sql.closeQueueEntry(t)) should be < s.made.indexWhere(_._1 == Sql.insertDelivery(t))
   }
 
+  it should "write no delivery when a cancel's close of an unstarted entry changes no row, a concurrent close having won (#2447)" in {
+    val done = ujson.write(EntryOutcome.toJson(EntryOutcome.Done(None, None)))
+    val s = script {
+      case (sql, Vector(5L)) if sql == Sql.queueEntryThread(t) => Vector(Vector("t1"))
+      case (sql, Vector(5L)) if sql == Sql.lockedQueueEntry(t) => Vector(entry(5, webhook = "orders.closed"))
+      // the winner's close is what every later read sees: closed, naming the webhook it already wrote a delivery for
+      case (sql, Vector(5L)) if sql == Sql.queueEntry(t) => Vector(entry(5, outcome = done, webhook = "orders.closed"))
+      case (sql, _) if sql == Sql.queueEntriesOf(t)      => Vector(entry(5, outcome = done, webhook = "orders.closed"))
+      case (sql, Vector(5L)) if sql == Sql.queueEntryWebhook(t) => Vector(Vector("orders.closed"))
+      case (sql, _) if sql == Sql.nextDeliveryId(t)             => Vector(Vector(77L))
+    }
+    s.unchanged = Set(Sql.closeUnstartedQueueEntry(t))
+    val cancelled =
+      s.store().runQueue.cancel(None, CancelTarget.Entry(EntryId.unsafe(5)), CancelReason.Requested(None)).value
+    cancelled.closed shouldBe empty
+    s.madeWith(Sql.closeUnstartedQueueEntry(t)) should have size 1
+    s.madeWith(Sql.queueEntryWebhook(t)) shouldBe empty
+    s.madeWith(Sql.insertDelivery(t)) shouldBe empty
+  }
+
+  it should "write no delivery when a submission's close of an earlier Interrupt entry changes no row (#2447)" in {
+    val done = ujson.write(EntryOutcome.toJson(EntryOutcome.Done(None, None)))
+    val s = script {
+      case (sql, _) if sql == Sql.nextQueueEntryId(t)                             => Vector(Vector(7L))
+      case (sql, Vector("t1", null, null)) if sql == Sql.openQueueEntriesLight(t) => Vector(light(5, "Interrupt"))
+      case (sql, Vector(5L)) if sql == Sql.queueEntry(t) =>
+        Vector(entry(5, policy = "Interrupt", outcome = done, webhook = "orders.closed"))
+      case (sql, Vector(7L)) if sql == Sql.queueEntry(t)        => Vector(entry(7, policy = "Interrupt"))
+      case (sql, Vector(5L)) if sql == Sql.queueEntryWebhook(t) => Vector(Vector("orders.closed"))
+      case (sql, _) if sql == Sql.nextDeliveryId(t)             => Vector(Vector(77L))
+    }
+    s.unchanged = Set(Sql.closeUnstartedQueueEntry(t))
+    val ticket = s
+      .store()
+      .runQueue
+      .submit(Submission(thread, agent, QueuedInput.query("q"), policy = BusyThreadPolicy.Interrupt))
+      .value
+    ticket.entryId shouldBe EntryId.unsafe(7)
+    ticket.interrupted shouldBe empty
+    s.madeWith(Sql.closeUnstartedQueueEntry(t)) should have size 1
+    s.madeWith(Sql.insertQueueEntry(t)) should have size 1
+    s.madeWith(Sql.queueEntryWebhook(t)) shouldBe empty
+    s.madeWith(Sql.insertDelivery(t)) shouldBe empty
+  }
+
   it should "write no delivery for an entry that names no webhook" in {
     val s = leaseScript(entry(5, attempts = 1, holder = "w", token = 42L, expires = later))
     s.store().runQueue.close(leased(5, 42), EntryOutcome.Done(None, None)).value

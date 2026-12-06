@@ -721,7 +721,7 @@ private[postgres] object PostgresRunQueue:
     notBefore: Option[Instant],
     crashes: Int,
     priority: Int,
-    webhook: Option[String] = None
+    webhook: Option[String]
   )
 
   /** The scope a submission key is unique in: its tenant (`t:` and its id), or `-` for none. */

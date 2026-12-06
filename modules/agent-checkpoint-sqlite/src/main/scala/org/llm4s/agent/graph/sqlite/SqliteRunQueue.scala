@@ -737,7 +737,7 @@ private[sqlite] object SqliteRunQueue:
     notBefore: Option[Long],
     crashes: Int,
     priority: Int,
-    webhook: Option[String] = None
+    webhook: Option[String]
   )
 
   def raw(r: ResultSet): Raw =
