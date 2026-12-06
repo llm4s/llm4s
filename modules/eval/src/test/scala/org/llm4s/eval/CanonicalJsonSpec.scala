@@ -135,6 +135,34 @@ class CanonicalJsonSpec extends AnyFlatSpec with Matchers {
     field shouldBe """{"xs":[["a","b"]]}"""
   }
 
+  // upickle writes a plain Some(x) as x but an Option directly inside an Option as a one-element array (`[x]`, and
+  // Some(None) as `[]`), so Some(None) and None stay apart; the Set inside must be sorted at either depth.
+  it should "sort a Set inside a doubly or triply nested Option, at the top and in a field" in {
+    import CanonicalJsonSpec.DeepOption
+    def text[A: upickle.default.Writer](a: A): String = CanonicalJson.write(CanonicalJson.writeJs(a))
+    val twice                                         = text(Some(Some(Set("b", "a"))))
+    twice shouldBe text(Some(Some(Set("a", "b"))))
+    (twice should not).include("""["b","a"]""")
+    val thrice = text(Some(Some(Some(Set("b", "a")))))
+    thrice shouldBe text(Some(Some(Some(Set("a", "b")))))
+    (thrice should not).include("""["b","a"]""")
+    val field = text(DeepOption(Some(Some(Set("b", "a")))))
+    field shouldBe text(DeepOption(Some(Some(Set("a", "b")))))
+    (field should not).include("""["b","a"]""")
+    val five = text(Some(Some(Set("e", "d", "c", "b", "a"))))
+    five shouldBe text(Some(Some(Set("a", "b", "c", "d", "e"))))
+    five should include(""""a","b","c","d","e"""")
+  }
+
+  it should "keep Some(None) and None apart, and a Some of a one-element Set as it is" in {
+    def text[A: upickle.default.Writer](a: A): String = CanonicalJson.write(CanonicalJson.writeJs(a))
+    text[Option[Option[Int]]](Some(None)) should not be text[Option[Option[Int]]](None)
+    text[Option[Option[Set[String]]]](Some(Some(Set("a")))) shouldBe text[Option[Option[Set[String]]]](
+      Some(Some(Set("a")))
+    )
+    text(Some(Set("b", "a"))) shouldBe """["a","b"]"""
+  }
+
   it should "sort a Set inside a Left or a Right" in {
     val right = CanonicalJson.write(CanonicalJson.writeJs[Either[Int, Set[String]]](Right(Set("b", "a"))))
     right shouldBe CanonicalJson.write(CanonicalJson.writeJs[Either[Int, Set[String]]](Right(Set("a", "b"))))
@@ -162,4 +190,6 @@ object CanonicalJsonSpec {
   final case class Point(x: Int) derives upickle.default.ReadWriter
 
   final case class Nested(xs: Option[List[Set[String]]]) derives upickle.default.ReadWriter
+
+  final case class DeepOption(xs: Option[Option[Set[String]]]) derives upickle.default.ReadWriter
 }

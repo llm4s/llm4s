@@ -24,11 +24,16 @@ private[eval] object CanonicalJson {
   /**
    * `value` as upickle writes it, with each `Set`, and each `Map` written as an array of `[key, value]` pairs, sorted by
    * its elements' canonical text. The JSON is walked beside the value: inside a case class field by field, an `Option`,
-   * an `Either`, a tuple, a `Map` and any other collection. Limits: a case-class field is matched by its name, so a
+   * an `Either`, a tuple, a `Map` and any other collection; an `Option` nested in an `Option`, which upickle writes as
+   * a one-element array, is unwrapped at every depth. Limits: a case-class field is matched by its name, so a
    * field renamed with `@upickle.implicits.key` is not walked and a `Set` inside it keeps its iteration order; and a
    * value written by a custom `Writer` whose JSON does not mirror its shape is left as written.
    */
   private lazy val optionAsArray: Boolean = upickle.default.writeJs[Option[Int]](Some(0)).isInstanceOf[ujson.Arr]
+
+  // upickle 4 writes an Option holding an Option as `[x]`; checked, like `optionAsArray`, rather than assumed.
+  private lazy val nestedOptionAsArray: Boolean =
+    upickle.default.writeJs[Option[Option[Int]]](Some(Some(0))) == ujson.Arr(ujson.Num(0))
 
   def writeJs[A: upickle.default.Writer](value: A): ujson.Value = sorted(value, upickle.default.writeJs(value))
 
@@ -36,6 +41,10 @@ private[eval] object CanonicalJson {
     case (_: ujson.Value, _) => json // JSON already: it holds no Set
     // upickle 4 writes Some(x) as x; `[x]` is unwrapped only if this upickle writes an Option that way.
     case (Some(inner), arr: ujson.Arr) if optionAsArray && arr.value.size == 1 =>
+      ujson.Arr(sorted(inner, arr.value.head))
+    // An Option whose value is itself an Option is written as a one-element array, so Some(None) and None differ:
+    // unwrap it, then walk the inner Option (bare again, unless it too holds an Option).
+    case (Some(inner: Option[?]), arr: ujson.Arr) if nestedOptionAsArray && arr.value.size == 1 =>
       ujson.Arr(sorted(inner, arr.value.head))
     case (Some(inner), j) => sorted(inner, j)
     // Left(x) as [0, x], Right(x) as [1, x]
