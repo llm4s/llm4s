@@ -177,10 +177,16 @@ In the Experimental run queue of `llm4s-agent` (`org.llm4s.agent.service`), the 
 | `RunQueue.requeue` made a new entry of the same thread, agent, tenant, trace context and priority | It also keeps the dead letter's webhook, so the caller told the entry failed is told how the re-drive ends |
 | A `RunQueue` closed an entry and nothing else | A `RunQueue` writes one webhook delivery, in the transaction (or under the lock) that closes an entry whose submission named a webhook, on every path that closes one. `InMemoryCheckpointer.webhookOutbox` holds the in-memory store's |
 
-A `RunQueue` implemented outside llm4s that cannot yet keep deliveries should refuse a submission naming a webhook,
-as the SQLite and PostgreSQL queues do until their outboxes land, rather than drop it. `RunQueueContract` checks this
-(override `webhookOutbox` when the store keeps an outbox), and `WebhookOutboxContract` is the outbox's own suite.
-Nothing sends deliveries yet: the dispatcher is a later slice of #2447.
+A `RunQueue` implemented outside llm4s that cannot yet keep deliveries should refuse a submission naming a webhook
+rather than drop it. `RunQueueContract` checks this (override `webhookOutbox` when the store keeps an outbox, and
+`deliveryIdsOf` when its cases share a database), and `WebhookOutboxContract` is the outbox's own suite.
+
+The SQLite and PostgreSQL stores keep their outboxes in the same database as their queues
+(`SqliteCheckpointer.webhookOutbox`, `PostgresCheckpointer.webhookOutbox`, and `CheckpointStore.webhookOutbox` for a
+store opened from configuration), and queue a submission naming a webhook. Opening a store upgrades it in place: a
+SQLite file to schema version 18, a PostgreSQL schema to version 13, adding `webhook` to queue entries and a
+`checkpoint_webhook_deliveries` table. An older build refuses the upgraded database, so processes sharing one upgrade
+together. Nothing sends deliveries yet: the dispatcher is a later slice of #2447.
 
 ## `Suspension` gains `taskCalls`, and `Agent` gains `pending` (#2451)
 

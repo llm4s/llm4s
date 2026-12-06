@@ -13,7 +13,8 @@ import scala.concurrent.duration.FiniteDuration
 /**
  * The [[org.llm4s.agent.service.RunQueue RunQueue]] of a [[SqliteCheckpointer]] (`SqliteCheckpointer.runQueue`,
  * design 4.55): entries and attempts in the store's file (schema version 10, and 11 for W3's stop requests), over its connection and in its write
- * transactions, so each call is atomic and bounded as the store's calls are. Leases expire, and closes are stamped,
+ * transactions, so each call is atomic and bounded as the store's calls are. Closing an entry whose submission named a
+ * webhook writes its delivery to the store's webhook outbox in the same transaction (schema version 18, #2447). Leases expire, and closes are stamped,
  * by the store's clock. A write transaction holds the file's lock, so two queues over one file never take one entry.
  * `awaitClosed` polls, as the store's change notification does.
  */
@@ -26,20 +27,7 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
 
   // ---- submissions ----
 
-  // this store keeps no webhook outbox yet (#2447, slice H2): a submission naming a webhook is refused rather than
-  // queued without its delivery
-  def submit(submission: Submission): Result[Ticket] =
-    submission.webhook match
-      case Some(name) =>
-        Left(
-          ValidationError(
-            "webhook",
-            s"the SQLite run queue keeps no webhook outbox yet, so it cannot queue webhook '${name.value}'"
-          )
-        )
-      case None => submitted(submission)
-
-  private def submitted(submission: Submission): Result[Ticket] = store.writing("queue.submit") { c =>
+  def submit(submission: Submission): Result[Ticket] = store.writing("queue.submit") { c =>
     val scope = keyScope(submission.tenantId)
     val held = submission.submissionKey.flatMap { key =>
       query(
@@ -71,43 +59,56 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
           // an Interrupt reaches only its own tenant's entries of the thread (rule 9)
           // of two Interrupt entries the later goes first: an earlier one that has not started is closed before it runs
           // the entries closed here are answered in the ticket, in this transaction, so only this submit reports them
-          val interrupted =
-            if submission.policy != BusyThreadPolicy.Interrupt then Vector.empty
+          val closing =
+            if submission.policy != BusyThreadPolicy.Interrupt then Right(Vector.empty)
             else
-              queued.filter(r => r.interrupt && r.attempts == 0).map { r =>
-                closeRow(c, r.id, EntryOutcome.Interrupted(Some(EntryId.unsafe(id))), now)
-                r.id
-              }
-          if submission.policy == BusyThreadPolicy.Interrupt then
-            // an entry that has started is asked to stop at its next safe point for this one, unless it is cancelled
-            queued.filter(r => r.attempts > 0 && !DecodedEntry.cancelling(r.stop)).foreach { r =>
-              setStop(c, r.id, StopRequest.Interrupt(EntryId.unsafe(id)))
-            }
-          update(
-            c,
-            """INSERT INTO llm4s_checkpoint_queue_entries
-              |(entry_id, thread_id, agent_id, tenant_id, input_json, policy, is_interrupt, key_scope, submission_key,
-              | max_attempts, attempt_count, submitted_nanos, thread_deleted, admitted, state, trace_parent, priority)
-              |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, 'open', ?, ?)""".stripMargin,
-            id,
-            submission.threadId.value,
-            submission.agentId.value,
-            submission.tenantId.map(_.value),
-            ujson.write(QueuedInput.toJson(submission.input), escapeUnicode = true),
-            submission.policy.toString,
-            if submission.policy == BusyThreadPolicy.Interrupt then 1 else 0,
-            scope,
-            submission.submissionKey.map(_.value),
-            submission.maxAttempts,
-            now,
-            submission.traceContext.map(_.traceParent),
-            submission.priority
-          )
-          val position = positionOf(c, rowOf(c, id).get)
-          sequence(interrupted.map(i => view(c, rowOf(c, i).get))).map { closed =>
-            Ticket(EntryId.unsafe(id), submission.threadId, Some(position), existing = false, closed)
-          }
+              sequence(queued.filter(r => r.interrupt && r.attempts == 0).map { r =>
+                closeRow(c, r.id, EntryOutcome.Interrupted(Some(EntryId.unsafe(id))), now).map(_ => r.id)
+              })
+          closing.flatMap(interrupted => inserted(c, submission, id, now, scope, queued, interrupted))
   }
+
+  /** The rest of a new submission's insert, once the entries it interrupts are closed. */
+  private def inserted(
+    c: Connection,
+    submission: Submission,
+    id: Long,
+    now: Long,
+    scope: String,
+    queued: Vector[Light],
+    interrupted: Vector[Long]
+  ): Result[Ticket] =
+    if submission.policy == BusyThreadPolicy.Interrupt then
+      // an entry that has started is asked to stop at its next safe point for this one, unless it is cancelled
+      queued.filter(r => r.attempts > 0 && !DecodedEntry.cancelling(r.stop)).foreach { r =>
+        setStop(c, r.id, StopRequest.Interrupt(EntryId.unsafe(id)))
+      }
+    update(
+      c,
+      """INSERT INTO llm4s_checkpoint_queue_entries
+              |(entry_id, thread_id, agent_id, tenant_id, input_json, policy, is_interrupt, key_scope, submission_key,
+              | max_attempts, attempt_count, submitted_nanos, thread_deleted, admitted, state, trace_parent, priority,
+              | webhook)
+              |VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, 'open', ?, ?, ?)""".stripMargin,
+      id,
+      submission.threadId.value,
+      submission.agentId.value,
+      submission.tenantId.map(_.value),
+      ujson.write(QueuedInput.toJson(submission.input), escapeUnicode = true),
+      submission.policy.toString,
+      if submission.policy == BusyThreadPolicy.Interrupt then 1 else 0,
+      scope,
+      submission.submissionKey.map(_.value),
+      submission.maxAttempts,
+      now,
+      submission.traceContext.map(_.traceParent),
+      submission.priority,
+      submission.webhook.map(_.value)
+    )
+    val position = positionOf(c, rowOf(c, id).get)
+    sequence(interrupted.map(i => view(c, rowOf(c, i).get))).map { closed =>
+      Ticket(EntryId.unsafe(id), submission.threadId, Some(position), existing = false, closed)
+    }
 
   /**
    * Whether a live claim of `tenantId` holds `threadId`, by the store's clock: one that recorded its tenant, and it is
@@ -138,7 +139,7 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
   private def same(row: Raw, submission: Submission): Boolean =
     row.threadId == submission.threadId.value && row.agentId == submission.agentId.value &&
       row.tenantId == submission.tenantId.map(_.value) && row.policy == submission.policy.toString &&
-      DecodedEntry.sameInput(row.input, submission)
+      DecodedEntry.sameInput(row.input, submission) && row.webhook == submission.webhook.map(_.value)
 
   // ---- reads ----
 
@@ -204,8 +205,9 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
               val row = rowOf(c, id).get
               entryOf(c, row, None) match
                 case Right(decoded) if !decoded.readable && closed < MaxClosedPerTake =>
-                  closeRow(c, id, decoded.unrunnable, epochNanos(clock.instant()))
-                  readable(closed + 1)
+                  closeRow(c, id, decoded.unrunnable, epochNanos(clock.instant())) match
+                    case Left(error) => Left(error)
+                    case Right(_)    => readable(closed + 1)
                 case Right(decoded) if !decoded.readable => Right(None)
                 case Right(_)                            => Right(Some(id -> expired))
                 case Left(error)                         => Left(error)
@@ -304,10 +306,9 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
         // a direct run holding the thread is what it waits for, not a missing worker
         val untaken =
           candidates.filterNot((_, thread, tenant, _) => claimed(c, ThreadId(thread), tenant.map(TenantId(_))))
-        untaken.foreach { (id, _, _, agent) =>
+        sequence(untaken.map { (id, _, _, agent) =>
           closeRow(c, id, RunQueue.untakenOutcome(AgentId.unsafe(agent), age), epochNanos(now))
-        }
-        sequence(untaken.map((id, _, _, _) => view(c, rowOf(c, id).get)))
+        }).flatMap(_ => sequence(untaken.map((id, _, _, _) => view(c, rowOf(c, id).get))))
       }
 
   /** `lease`'s entry, if `lease` is its current lease and it is open. */
@@ -336,22 +337,25 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
         case CancelTarget.Thread(t) => Right(openOf(c, t, tenantId.map(_.value)))
       targeted.flatMap { rows =>
         // the rows are read in this write transaction, so the entries closed here are closed by this call only
-        val closed = rows.flatMap { row =>
+        val closing = sequence(rows.map { row =>
           // never started: closed now, so no worker runs it; started: asked to stop, a cancel replacing an interrupt
           if row.outcome.isEmpty && row.attempts == 0 then
             closeRow(c, row.id, EntryOutcome.Cancelled(reason), epochNanos(clock.instant()))
-            Some(EntryId.unsafe(row.id))
+              .map(_ => Some(EntryId.unsafe(row.id)))
           else
             if row.outcome.isEmpty && !DecodedEntry.cancelling(row.stop) then
               setStop(c, row.id, StopRequest.Cancel(reason))
-            None
+            Right(None)
+        })
+        closing.flatMap { closedNow =>
+          val closed = closedNow.flatten
+          // read back in one pass, each position from one reading of the thread's order (#3095)
+          val after = rowsOf(c, rows.map(_.id))
+          val positions =
+            rows.headOption.fold(Map.empty[Long, Int])(r => positionsOf(c, ThreadId(r.threadId), r.tenantId))
+          sequence(after.map(r => entryOf(c, r, Option.when(r.outcome.isEmpty)(positions.getOrElse(r.id, 0)))))
+            .map(entries => Cancellation(entries.map(_.entry), closed.toSet))
         }
-        // read back in one pass, each position from one reading of the thread's order (#3095)
-        val after = rowsOf(c, rows.map(_.id))
-        val positions =
-          rows.headOption.fold(Map.empty[Long, Int])(r => positionsOf(c, ThreadId(r.threadId), r.tenantId))
-        sequence(after.map(r => entryOf(c, r, Option.when(r.outcome.isEmpty)(positions.getOrElse(r.id, 0)))))
-          .map(entries => Cancellation(entries.map(_.entry), closed.toSet))
       }
     }
 
@@ -449,7 +453,8 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
         else if used then Left(runIdUsed(row.threadId, runId))
         else if row.threadDeleted then
           closeRow(c, row.id, EntryOutcome.Cancelled(CancelReason.ThreadDeleted), epochNanos(clock.instant()))
-          view(c, rowOf(c, row.id).get).map(e => Some(AttemptStart.ThreadDeleted(e)))
+            .flatMap(_ => view(c, rowOf(c, row.id).get))
+            .map(e => Some(AttemptStart.ThreadDeleted(e)))
         else if row.attempts >= row.maxAttempts then view(c, row).map(e => Some(AttemptStart.Exhausted(e)))
         else
           update(
@@ -475,16 +480,16 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
 
   def close(lease: Lease, outcome: EntryOutcome): Result[QueueEntry] = store.writing("queue.close") { c =>
     leased(c, lease).flatMap { row =>
-      closeRow(c, row.id, outcome, epochNanos(clock.instant()))
-      view(c, rowOf(c, row.id).get)
+      closeRow(c, row.id, outcome, epochNanos(clock.instant())).flatMap(_ => view(c, rowOf(c, row.id).get))
     }
   }
 
   /**
    * Closes entry `id`; an `Interrupt` entry that never started withdraws the stop it asked of its thread's other open
-   * entries (#3094), so a cancelled or superseded interruption stops nothing.
+   * entries (#3094), so a cancelled or superseded interruption stops nothing. An entry whose submission named a webhook
+   * has its delivery written here, in the closing transaction (#2447): the close never commits without it.
    */
-  private def closeRow(c: Connection, id: Long, outcome: EntryOutcome, at: Long): Unit =
+  private def closeRow(c: Connection, id: Long, outcome: EntryOutcome, at: Long): Result[Unit] =
     query(
       c,
       "SELECT thread_id FROM llm4s_checkpoint_queue_entries WHERE entry_id = ? AND is_interrupt = 1 AND attempt_count = 0",
@@ -513,6 +518,14 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
       at,
       id
     )
+    query(c, "SELECT webhook FROM llm4s_checkpoint_queue_entries WHERE entry_id = ?", id)(r =>
+      Option(r.getString(1))
+    ).headOption.flatten match
+      case None => Right(())
+      case Some(_) =>
+        rowOf(c, id) match
+          case None      => Right(())
+          case Some(row) => view(c, row).map(SqliteWebhookOutbox.write(c, _))
 
   def reclaim(ticketLifetime: FiniteDuration, limit: Int): Result[Int] =
     if limit <= 0 then Right(0)
@@ -650,7 +663,12 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
         row.stop
       )
     }.map(d =>
-      d.copy(entry = d.entry.withAccounting(row.crashes, row.notBefore.map(fromEpochNanos)).withPriority(row.priority))
+      d.copy(entry =
+        d.entry
+          .withAccounting(row.crashes, row.notBefore.map(fromEpochNanos))
+          .withPriority(row.priority)
+          .withWebhook(row.webhook.map(WebhookName.unsafe))
+      )
     )
 
   /** The meta counter `key`, moved on by one, inside the caller's write transaction. */
@@ -691,7 +709,8 @@ private[sqlite] object SqliteRunQueue:
   val Columns: String =
     """entry_id, thread_id, agent_id, tenant_id, input_json, policy, is_interrupt, submission_key, max_attempts,
       |attempt_count, submitted_nanos, thread_deleted, lease_holder, lease_token, lease_expires_nanos, outcome_json,
-      |closed_nanos, closed_seq, admitted, trace_parent, stop_json, not_before_nanos, crashes, priority""".stripMargin
+      |closed_nanos, closed_seq, admitted, trace_parent, stop_json, not_before_nanos, crashes, priority,
+      |webhook""".stripMargin
 
   final case class Raw(
     id: Long,
@@ -717,7 +736,8 @@ private[sqlite] object SqliteRunQueue:
     stop: Option[String],
     notBefore: Option[Long],
     crashes: Int,
-    priority: Int
+    priority: Int,
+    webhook: Option[String]
   )
 
   def raw(r: ResultSet): Raw =
@@ -746,7 +766,8 @@ private[sqlite] object SqliteRunQueue:
       Option(r.getString(21)),
       long(22),
       r.getInt(23),
-      r.getInt(24)
+      r.getInt(24),
+      Option(r.getString(25))
     )
 
   def runIdUsed(threadId: String, runId: RunId): ValidationError =
