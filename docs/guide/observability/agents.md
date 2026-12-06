@@ -286,7 +286,8 @@ change.
 
 `MeteredCheckpointer` records what each call to the store did, so every run is counted once, by the process that ran it.
 `AgentWorker` records the queue and its own work; `RunSubmitter` records the entries it closes (a cancel, an
-interrupt). The names below are Micrometer's; Prometheus writes `_` for `.`, adds `_total` to a counter and
+interrupt); a `WebhookDispatcher` given the collector records its webhook deliveries. The names below are
+Micrometer's; Prometheus writes `_` for `.`, adds `_total` to a counter and
 `_seconds` to a timer.
 
 | Metric | Type | Labels | Meaning | Recorded by |
@@ -315,6 +316,11 @@ interrupt). The names below are Micrometer's; Prometheus writes `_` for `.`, add
 | `llm4s.agent.sweep.tombstones.reclaimed` | counter | none | Tombstones reclaimed | worker |
 | `llm4s.agent.sweep.entries.reclaimed` | counter | none | Closed entries past their ticket lifetime reclaimed | worker |
 | `llm4s.agent.worker.drained` | counter | `result` (`finished`, `cancelled`, `abandoned`) | Runs of a draining worker, by how they ended | worker |
+| `llm4s.agent.webhook.attempts` | counter | `agent`, `result` (`delivered`, `retry`, `dead`), `status` (`1xx` to `5xx`, `none`) | Webhook delivery attempts; `none` when there was no response | dispatcher |
+| `llm4s.agent.webhook.attempt.duration` | timer, 10 ms to 30 s | `agent`, `result` | One webhook attempt, to the response's headers | dispatcher |
+| `llm4s.agent.webhook.lag` | timer, 100 ms to 24 h | `agent` | From an entry's close to its webhook's delivery | dispatcher |
+| `llm4s.agent.webhook.pending` | gauge | `state` (`waiting`, `leased`) | Pending webhook deliveries, store-wide | dispatcher |
+| `llm4s.agent.webhook.oldest.seconds` | gauge | none | Age of the oldest waiting webhook delivery since its entry closed; 0 when none waits | dispatcher |
 
 - **Statuses are the trace's.** `runs.ended` and `run.duration` report the status the run's `AgentRunEnded` does: a
   guardrail block is `blocked`, not `failed`, and a step- or token-limited turn is `step_limit_reached` or
@@ -322,7 +328,8 @@ interrupt). The names below are Micrometer's; Prometheus writes `_` for `.`, add
   is not an agent turn ends `completed`, `suspended`, `failed`, `cancelled` or `timed_out`.
 - **A run that dies** without a terminal event ends nothing; its recovery counts as `runs.started{trigger="recover"}`.
 - **The queue gauges are store-wide**, sampled every `llm4s.agent.worker.metrics.queueDepthEvery` (15 seconds): every
-  worker reports the same numbers, so aggregate with `max`, not `sum`.
+  worker reports the same numbers, so aggregate with `max`, not `sum`. The webhook gauges are too, sampled every 15
+  seconds by each dispatcher.
 - **Labels are bounded.** `graph` and `agent` are ids your code fixes; no thread, run, entry or tenant id is ever a
   label, and no metric carries content. Each backend records a label's values past `MetricsCollector.MaxLabelValues`
   (256) as `other`.
