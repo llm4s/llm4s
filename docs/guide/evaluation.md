@@ -100,8 +100,8 @@ def classify(ticket: String): Result[String] = Right(if (ticket.contains("refund
 val triage = Target.fn[String, String]("ticket-triage", "3")(classify)
 ```
 
-A failed target (a `Left`, an exception, or a case that runs past `caseTimeout`) is that case's error. The case counts
-as **missing** for every metric and is left out of every mean.
+A failed target (a `Left`, an exception, a case that runs past `caseTimeout`, or an output its writer cannot write) is
+that case's error. The case counts as **missing** for every metric and is left out of every mean.
 
 ## Scorers
 

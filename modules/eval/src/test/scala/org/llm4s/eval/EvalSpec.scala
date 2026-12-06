@@ -415,6 +415,8 @@ class EvalSpec extends AnyFlatSpec with Matchers with EitherValues {
   private def runAside(run: => Result[EvalRun]): Option[Result[EvalRun]] = {
     val result = new AtomicReference[Option[Result[EvalRun]]](None)
     val caller = new Thread(() => result.set(Some(run)))
+    // a daemon: a run that hangs must not keep sbt's JVM alive
+    caller.setDaemon(true)
     caller.start()
     caller.join(10000)
     result.get
