@@ -77,7 +77,8 @@ class JsonlCodecPropertySpec extends AnyFlatSpec with Matchers with ScalaCheckPr
     }
   }
 
-  it should "return Some with empty tags when the 'tags' field is not a JSON array" in {
+  // A present but malformed field refuses the line, as DatasetFile does (#3642)
+  it should "return None when the 'tags' field is not a JSON array" in {
     forAll(genNonEmptyString, genRoundTripValue) { (id, input) =>
       val line = ujson.write(
         ujson.Obj(
@@ -87,9 +88,7 @@ class JsonlCodecPropertySpec extends AnyFlatSpec with Matchers with ScalaCheckPr
           "tags"            -> ujson.Str("not-an-array")
         )
       )
-      val decoded = JsonlCodec.decode(line)
-      decoded shouldBe defined
-      decoded.get.tags shouldBe empty
+      JsonlCodec.decode(line) shouldBe None
     }
   }
 
@@ -110,7 +109,7 @@ class JsonlCodecPropertySpec extends AnyFlatSpec with Matchers with ScalaCheckPr
     }
   }
 
-  it should "return Some with empty metadata when the 'metadata' field is not a JSON object" in {
+  it should "return None when the 'metadata' field is not a JSON object" in {
     forAll(genNonEmptyString, genRoundTripValue) { (id, input) =>
       val line = ujson.write(
         ujson.Obj(
@@ -121,9 +120,7 @@ class JsonlCodecPropertySpec extends AnyFlatSpec with Matchers with ScalaCheckPr
           "metadata"        -> ujson.Str("not-an-object")
         )
       )
-      val decoded = JsonlCodec.decode(line)
-      decoded shouldBe defined
-      decoded.get.metadata shouldBe empty
+      JsonlCodec.decode(line) shouldBe None
     }
   }
 

@@ -45,11 +45,16 @@ object JsonlCodec {
    *  - `line` is not valid JSON
    *  - the top-level value is not a JSON object
    *  - the required `id` or `input` fields are absent or have the wrong type
+   *  - `tags` is present but is not an array of strings
+   *  - `metadata` is present but is not an object whose values are all strings
+   *
+   * These are the rules `DatasetFile` applies, so a line it refuses is not imported with its
+   * metadata or tags changed (#3642).
    *
    * Optional-field behaviour:
    *  - `referenceOutput`: JSON `null` → `None`; any other value → `Some(value)`
-   *  - `tags`: absent or non-array → empty `Set`
-   *  - `metadata`: absent or non-object → empty `Map`; non-string values coerced to `""`
+   *  - `tags`: absent → empty `Set`
+   *  - `metadata`: absent → empty `Map`
    *
    * Never throws; all parse errors are caught and collapsed to `None`.
    */
@@ -58,18 +63,13 @@ object JsonlCodec {
     // structural extraction below uses Option combinators and never throws.
     Try(ujson.read(line)).toOption.flatMap { json =>
       for {
-        obj   <- json.objOpt
-        idStr <- obj.value.get("id").flatMap(_.strOpt)
-        input <- obj.value.get("input")
+        obj      <- json.objOpt
+        idStr    <- obj.value.get("id").flatMap(_.strOpt)
+        input    <- obj.value.get("input")
+        tags     <- tagsOf(obj.value.get("tags"))
+        metadata <- metadataOf(obj.value.get("metadata"))
       } yield {
         val referenceOutput = obj.value.get("referenceOutput").flatMap(v => if (v.isNull) None else Some(v))
-        val tags =
-          obj.value.get("tags").flatMap(_.arrOpt).map(arr => arr.value.flatMap(_.strOpt).toSet).getOrElse(Set.empty)
-        val metadata = obj.value
-          .get("metadata")
-          .flatMap(_.objOpt)
-          .map(mObj => mObj.value.map { case (k, v) => k -> v.strOpt.getOrElse("") }.toMap)
-          .getOrElse(Map.empty)
         Example[ujson.Value, ujson.Value](
           id = ExampleId(idStr),
           input = input,
@@ -79,4 +79,19 @@ object JsonlCodec {
         )
       }
     }
+
+  /** Absent is empty; present must be an array of strings, else the line is refused. */
+  private def tagsOf(js: Option[ujson.Value]): Option[Set[String]] = js match {
+    case None                                                         => Some(Set.empty)
+    case Some(ujson.Arr(values)) if values.forall(_.strOpt.isDefined) => Some(values.flatMap(_.strOpt).toSet)
+    case Some(_)                                                      => None
+  }
+
+  /** Absent is empty; present must be an object whose values are all strings, else the line is refused. */
+  private def metadataOf(js: Option[ujson.Value]): Option[Map[String, String]] = js match {
+    case None => Some(Map.empty)
+    case Some(ujson.Obj(values)) if values.values.forall(_.strOpt.isDefined) =>
+      Some(values.map { case (k, v) => k -> v.str }.toMap)
+    case Some(_) => None
+  }
 }
