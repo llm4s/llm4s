@@ -1,0 +1,77 @@
+package org.llm4s.agent.service
+
+import com.typesafe.config.ConfigFactory
+import org.llm4s.config.WebhookConfigLoader
+import org.llm4s.testutil.TestTimeLimit
+import org.scalatest.EitherValues
+import pureconfig.ConfigSource
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import scala.concurrent.duration.*
+
+/**
+ * How a webhook dispatcher runs (#2447, run-completion webhooks design, Decisions 2, 5 and 7): the design's defaults,
+ * the backoff it states (doubling from `initialBackoff`, capped at `maxBackoff`, up to 20% jitter), the lease ttl of
+ * the attempt timeout plus 20 seconds, and the loader of `llm4s.agent.webhooks`.
+ */
+class WebhookSettingsSpec extends AnyFlatSpec with TestTimeLimit with Matchers with EitherValues {
+
+  "WebhookSettings" should "default to the design's values" in {
+    val s = WebhookSettings.default
+    s.concurrency shouldBe 4
+    s.pollInterval shouldBe 1.second
+    s.attemptTimeout shouldBe 10.seconds
+    s.initialBackoff shouldBe 10.seconds
+    s.maxBackoff shouldBe 1.hour
+    s.retryFor shouldBe 24.hours
+    s.deliveryLifetime shouldBe 7.days
+  }
+
+  it should "lease an attempt for its timeout plus 20 seconds" in {
+    WebhookSettings.default.leaseTtl shouldBe 30.seconds
+    WebhookSettings.default.withAttemptTimeout(5.seconds).leaseTtl shouldBe 25.seconds
+  }
+
+  it should "back off 10 seconds, doubling, capped at an hour, less up to 20% jitter" in {
+    val s = WebhookSettings.default
+    (1 to 4).map(s.backoff(_, 0.0)) shouldBe Vector(10.seconds, 20.seconds, 40.seconds, 80.seconds)
+    s.backoff(9, 0.0) shouldBe 2560.seconds
+    s.backoff(10, 0.0) shouldBe 1.hour
+    s.backoff(10000, 0.0) shouldBe 1.hour
+    s.backoff(1, 1.0) shouldBe 8.seconds
+    s.backoff(10, 1.0) shouldBe 48.minutes
+  }
+
+  it should "refuse settings that make no sense, as a ValidationError from of and an exception from apply" in {
+    WebhookSettings.of(concurrency = 0).isLeft shouldBe true
+    WebhookSettings.of(pollInterval = Duration.Zero).isLeft shouldBe true
+    WebhookSettings.of(attemptTimeout = -1.second).isLeft shouldBe true
+    WebhookSettings.of(initialBackoff = 2.hours).left.value.message should include("maxBackoff")
+    WebhookSettings.of(retryFor = Duration.Zero).isLeft shouldBe true
+    WebhookSettings.of(deliveryLifetime = Duration.Zero).isLeft shouldBe true
+    an[IllegalArgumentException] should be thrownBy WebhookSettings(concurrency = 0)
+    an[IllegalArgumentException] should be thrownBy WebhookSettings.default.withMaxBackoff(1.second)
+  }
+
+  "WebhookConfigLoader" should "read the defaults from reference.conf" in {
+    WebhookConfigLoader.load(ConfigSource.default).value shouldBe WebhookSettings.default
+    WebhookConfigLoader.load(ConfigFactory.defaultReference()).value shouldBe WebhookSettings.default
+  }
+
+  it should "read an application's overrides from its Config, and refuse an invalid value naming the path" in {
+    val overridden = ConfigFactory
+      .parseString("""llm4s.agent.webhooks { concurrency = 8, backoff.initial = 5 seconds, retryFor = 2 hours }""")
+      .withFallback(ConfigFactory.defaultReference())
+    val s = WebhookConfigLoader.load(overridden).value
+    (s.concurrency, s.initialBackoff, s.retryFor) shouldBe ((8, 5.seconds, 2.hours))
+
+    val invalid =
+      ConfigFactory.parseString("llm4s.agent.webhooks.concurrency = 0").withFallback(ConfigFactory.defaultReference())
+    WebhookConfigLoader.load(invalid).left.value.message should include("llm4s.agent.webhooks")
+    val mistyped = ConfigFactory
+      .parseString("llm4s.agent.webhooks.retryFor = soon")
+      .withFallback(ConfigFactory.defaultReference())
+    WebhookConfigLoader.load(mistyped).left.value.message should include("llm4s.agent.webhooks.retryFor")
+  }
+}
