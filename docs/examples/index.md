@@ -1475,6 +1475,19 @@ sbt "samples/runMain org.llm4s.samples.embeddingsupport.EmbeddingExample"
 
 ---
 
+### OfflineEmbeddingExample {#offline-embedding-example}
+
+**File:** [`OfflineEmbeddingExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/embeddingsupport/OfflineEmbeddingExample.scala)
+
+Embeds five short documents (`InputPurpose.Document`) and a query (`InputPurpose.Query`) with the cookbook's
+`BagOfWordsEmbeddings` stand-in, then prints each document's rank and cosine similarity to the query. No API key or
+network is needed, and the output is the same on every run. The stand-in scores shared words, not meaning, so "The
+Eiffel Tower is in Paris." ranks below a sentence about cats; with a real embedding model it would rank second.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.embeddingsupport.OfflineEmbeddingExample"
+```
+
 ### EvalDatasetExample
 
 [EvalDatasetExample.scala](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/rag/EvalDatasetExample.scala) builds a golden set of evaluation questions without an API key. It validates inputs before storing them, selects questions by tag and ID, and shows how a snapshot stays fixed as the dataset grows. A JSONL round trip ends with five imported examples and one skipped line.
