@@ -158,7 +158,7 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
   ): Result[Option[ClaimedFiring]] =
     if !schedule.nextFireAt.contains(fireAt) then Left(ScheduleStore.notNextFireAt(schedule, fireAt))
     else
-      ScheduleStore.unless(ScheduleStore.tooLate(nextFireAt))(store.writing("schedules.claim") { c =>
+      ScheduleStore.unless(ScheduleStore.unkept(nextFireAt))(store.writing("schedules.claim") { c =>
         val scope             = keyScope(schedule.tenantId)
         val (thread, keepFor) = ScheduleStore.targetColumns(schedule.target)
         // one conditional update: the caller chose `threadId` under the target it read, and computed `nextFireAt` from

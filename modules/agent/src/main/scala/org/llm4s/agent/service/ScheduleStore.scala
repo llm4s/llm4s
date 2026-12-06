@@ -82,10 +82,10 @@ final case class ClaimedFiring(schedule: Schedule, firing: Firing)
  *    unsettled, nor one whose thread is still to be deleted;
  *  - '''keep what they are given exactly''', refusing up front with a `ValidationError` what they could not: a
  *    `keepFor` or `Skip(lateAfter)` that is not a whole number of microseconds (the unit SQL stores keep durations
- *    in), in [[create]] or [[update]]; and a next fire time after 2262-04-11T23:47:16.854775Z, the latest whole
- *    microsecond epoch nanoseconds in a `Long` hold, in [[create]], [[update]] or [[claim]]. A fresh thread whose
- *    `keepFor` reaches past that time is to be deleted at it ([[Firing.deleteThreadAt]]), so a long `keepFor` can
- *    stand for "keep for ever".
+ *    in), in [[create]] or [[update]]; and a next fire time that is not a whole microsecond, or is outside
+ *    1677-09-21T00:12:43.145225Z to 2262-04-11T23:47:16.854775Z (the whole microseconds epoch nanoseconds in a `Long`
+ *    hold), in [[create]], [[update]] or [[claim]]. A fresh thread whose `keepFor` reaches past the latest of those
+ *    times is to be deleted at it ([[Firing.deleteThreadAt]]), so a long `keepFor` can stand for "keep for ever".
  *
  * `ScheduleStoreContract` in `llm4s-agent-testkit` is the executable form of this contract.
  */
@@ -202,6 +202,9 @@ private[llm4s] object ScheduleStore:
    */
   private[llm4s] val LatestTime: Instant = Instant.parse("2262-04-11T23:47:16.854775Z")
 
+  /** The earliest time a store keeps: the first whole microsecond that epoch nanoseconds in a `Long` hold. */
+  private[llm4s] val EarliestTime: Instant = Instant.parse("1677-09-21T00:12:43.145225Z")
+
   /**
    * Why `schedule`, to be stored with next fire time `nextFireAt` (the stored one when `None`), cannot be stored
    * exactly: every store refuses it before it writes.
@@ -216,17 +219,27 @@ private[llm4s] object ScheduleStore:
       case MissedFirings.Skip(late) if notWhole(late) =>
         Some(ValidationError("lateAfter", s"$late is not a whole number of microseconds"))
       case _ => None
-    keepFor.orElse(lateAfter).orElse(nextFireAt.flatMap(tooLate))
+    keepFor.orElse(lateAfter).orElse(nextFireAt.flatMap(unkept))
 
   /** `body`, unless `refused` is set: then the refusal, and nothing written. */
   private[llm4s] def unless[A](refused: Option[ValidationError])(body: => Result[A]): Result[A] =
     refused.fold(body)(Left(_))
 
-  /** The refusal of a next fire time after [[LatestTime]]: every store answers it. */
-  private[llm4s] def tooLate(nextFireAt: Instant): Option[ValidationError] =
-    Option.when(nextFireAt.isAfter(LatestTime))(
-      ValidationError("nextFireAt", s"$nextFireAt is after $LatestTime, the latest time a schedule store keeps")
-    )
+  /**
+   * The refusal of a next fire time a store cannot keep exactly - not a whole microsecond, or outside [[EarliestTime]]
+   * to [[LatestTime]] - which every store answers.
+   */
+  private[llm4s] def unkept(nextFireAt: Instant): Option[ValidationError] =
+    if nextFireAt.getNano % 1000 != 0 then
+      Some(ValidationError("nextFireAt", s"$nextFireAt is not a whole microsecond, as a schedule store keeps times"))
+    else if nextFireAt.isBefore(EarliestTime) || nextFireAt.isAfter(LatestTime) then
+      Some(
+        ValidationError(
+          "nextFireAt",
+          s"$nextFireAt is outside $EarliestTime to $LatestTime, the times a schedule store keeps"
+        )
+      )
+    else None
 
   /** The refusal of a claim of `fireAt`, which is not `schedule`'s next fire time as read: every store answers it. */
   private[llm4s] def notNextFireAt(schedule: Schedule, fireAt: Instant): ValidationError =

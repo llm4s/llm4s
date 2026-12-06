@@ -179,7 +179,7 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
   ): Result[Option[ClaimedFiring]] =
     if !schedule.nextFireAt.contains(fireAt) then Left(ScheduleStore.notNextFireAt(schedule, fireAt))
     else
-      ScheduleStore.unless(ScheduleStore.tooLate(nextFireAt))(store.writing("schedules.claim") { c =>
+      ScheduleStore.unless(ScheduleStore.unkept(nextFireAt))(store.writing("schedules.claim") { c =>
         val scope = keyScope(schedule.tenantId)
         val at    = epochNanos(fireAt)
         // the caller chose `threadId` under the target it read, and computed `nextFireAt` from the cron expression and

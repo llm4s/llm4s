@@ -175,7 +175,7 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
   ): Result[Option[ClaimedFiring]] =
     if !schedule.nextFireAt.contains(fireAt) then Left(ScheduleStore.notNextFireAt(schedule, fireAt))
     else
-      ScheduleStore.unless(ScheduleStore.tooLate(nextFireAt))(withLock(lock) {
+      ScheduleStore.unless(ScheduleStore.unkept(nextFireAt))(withLock(lock) {
         val claimable = schedules
           .get(keyOf(schedule))
           // the caller chose `threadId` under the target it read, and computed `nextFireAt` from the cron expression
