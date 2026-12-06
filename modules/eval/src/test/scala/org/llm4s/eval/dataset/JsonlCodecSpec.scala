@@ -89,6 +89,31 @@ class JsonlCodecSpec extends AnyFlatSpec with Matchers {
     JsonlCodec.decode(line) shouldBe None
   }
 
+  // DatasetFile refuses these lines; decode must not import them with their values changed (#3642).
+  it should "return None when metadata has a value that is not a string" in {
+    JsonlCodec.decode("""{"id":"m1","input":"q","metadata":{"split":1}}""") shouldBe None
+    JsonlCodec.decode("""{"id":"m2","input":"q","metadata":{"ok":"yes","verified":true}}""") shouldBe None
+    JsonlCodec.decode("""{"id":"m3","input":"q","metadata":{"k":null}}""") shouldBe None
+  }
+
+  it should "return None when metadata is present but not an object" in {
+    JsonlCodec.decode("""{"id":"m4","input":"q","metadata":["a"]}""") shouldBe None
+    JsonlCodec.decode("""{"id":"m5","input":"q","metadata":null}""") shouldBe None
+  }
+
+  it should "return None when tags has an element that is not a string, or is not an array" in {
+    JsonlCodec.decode("""{"id":"t1","input":"q","tags":["easy",3]}""") shouldBe None
+    JsonlCodec.decode("""{"id":"t2","input":"q","tags":"easy"}""") shouldBe None
+    JsonlCodec.decode("""{"id":"t3","input":"q","tags":null}""") shouldBe None
+  }
+
+  it should "decode string-only metadata and tags as before, and missing ones as empty" in {
+    val full = JsonlCodec.decode("""{"id":"s1","input":"q","tags":["easy","qa"],"metadata":{"split":"test"}}""")
+    full.map(e => (e.tags, e.metadata)) shouldBe Some((Set("easy", "qa"), Map("split" -> "test")))
+    val bare = JsonlCodec.decode("""{"id":"s2","input":"q"}""")
+    bare.map(e => (e.tags, e.metadata)) shouldBe Some((Set.empty[String], Map.empty[String, String]))
+  }
+
   "JsonlCodec round-trip" should "preserve example data" in {
     val original = Example[ujson.Value, ujson.Value](
       id = ExampleId("rt-123"),
