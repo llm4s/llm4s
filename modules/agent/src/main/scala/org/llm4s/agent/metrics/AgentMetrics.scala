@@ -210,3 +210,37 @@ object AgentMetrics:
    */
   val DrainedRuns: Metric.Counter =
     Metric.counter("llm4s.agent.worker.drained", "Runs of a draining worker, by how they ended", "result")
+
+  // ---- scheduled runs (RunScheduler, #2446) ----
+
+  /**
+   * Fire times settled by a scheduler: `agent`, `outcome` (`submitted`, `skipped_busy` - a thread-bound schedule's
+   * thread was busy under `Reject` - `skipped_missed` - later than `Skip(lateAfter)` allows - `abandoned` - left
+   * unsubmitted past half the ticket lifetime, or its schedule deleted first - or `refused` by the queue).
+   */
+  val ScheduleFirings: Metric.Counter =
+    Metric.counter("llm4s.agent.schedule.firings", "Scheduled fire times settled, by outcome", "agent", "outcome")
+
+  /** Fire times passed over after an outage, each counted on the one firing that ran or was skipped for them: `agent`. */
+  val ScheduleMissed: Metric.Counter =
+    Metric.counter("llm4s.agent.schedule.missed", "Scheduled fire times passed over after an outage", "agent")
+
+  /** How late each submitted firing was queued, from its fire time, by the store's clock: `agent`. */
+  val ScheduleLateness: Metric.Timer =
+    Metric.timer("llm4s.agent.schedule.lateness", "Lateness of submitted scheduled firings", RunBuckets, "agent")
+
+  /** Firings a scheduler took up after their claimant left them unsettled for `redriveAfter`: `agent`. */
+  val ScheduleRedrives: Metric.Counter =
+    Metric.counter("llm4s.agent.schedule.redrives", "Unsettled scheduled firings taken up again", "agent")
+
+  /** Scheduler ticks: `result` (`done`, or `failed` - the read of the due schedules failed). */
+  val ScheduleTicks: Metric.Counter =
+    Metric.counter("llm4s.agent.schedule.ticks", "Scheduler ticks, by result", "result")
+
+  /**
+   * Due schedules a tick skipped because the store could not read them back - a zone id this JVM does not know, an
+   * expression or input this build cannot parse. Each stays due, and is counted on every tick, until an instance that
+   * can read it fires it or it is deleted or replaced.
+   */
+  val ScheduleUnreadable: Metric.Counter =
+    Metric.counter("llm4s.agent.schedule.unreadable", "Due schedules skipped because they could not be read")
