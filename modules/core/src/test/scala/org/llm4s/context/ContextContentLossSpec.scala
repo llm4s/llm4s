@@ -135,7 +135,7 @@ class ContextContentLossSpec extends AnyFlatSpec with Matchers with EitherValues
     error shouldBe a[ContextError]
     error.context shouldBe Map(
       "contextType"   -> "tokenBudget",
-      "currentTokens" -> counter.countMessage(system).toString,
+      "currentTokens" -> counter.countConversation(Conversation(Seq(system))).toString,
       "budget"        -> "85"
     )
   }
