@@ -196,6 +196,19 @@ class InMemoryDatasetStoreSpec extends AnyFlatSpec with Matchers with BeforeAndA
     skipped shouldBe 1
   }
 
+  it should "skip a line with non-string metadata, keeping only the good example" in {
+    val datasetId = store.create("import-metadata", "Test")
+    val lines = Iterator(
+      """{"id":"good","input":"q1","referenceOutput":"a1","tags":["easy"],"metadata":{"split":"test"}}""",
+      """{"id":"bad","input":"q2","referenceOutput":"a2","tags":[],"metadata":{"split":1}}"""
+    )
+
+    store.importJsonl(datasetId, lines) shouldBe ((1, 1))
+    val examples = store.getExamples(datasetId, ExampleSelector.All)
+    examples.map(_.id) shouldBe Seq(ExampleId("good"))
+    examples.head.metadata shouldBe Map("split" -> "test")
+  }
+
   it should "import empty iterator" in {
     val datasetId           = store.create("empty-import", "Test")
     val (imported, skipped) = store.importJsonl(datasetId, Iterator.empty)
