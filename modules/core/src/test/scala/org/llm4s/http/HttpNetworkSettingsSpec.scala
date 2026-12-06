@@ -48,6 +48,40 @@ class HttpNetworkSettingsSpec extends AnyFlatSpec with Matchers with EitherValue
     HttpProxy.fromUrl("http://").left.value.message should include("expected http://host:port")
   }
 
+  it should "read a host name with an underscore, which java.net.URI gives no host for" in {
+    val proxy = HttpProxy.fromUrl("http://squid_proxy:3128").value
+    (proxy.host, proxy.port, proxy.username, proxy.password) shouldBe (("squid_proxy", 3128, None, None))
+    val bare = HttpProxy.fromUrl("squid_proxy:3128").value
+    (bare.host, bare.port) shouldBe (("squid_proxy", 3128))
+  }
+
+  it should "read the credentials of a URL whose host has an underscore, never printing the password" in {
+    val proxy = HttpProxy.fromUrl("http://alice:s3cret@squid_proxy:3128").value
+    (proxy.host, proxy.port) shouldBe (("squid_proxy", 3128))
+    proxy.username shouldBe Some("alice")
+    proxy.password shouldBe Some(Secret("s3cret"))
+    (proxy.toString should not).include("s3cret")
+    val escaped = HttpProxy.fromUrl("http://alice:p%40ss@squid_proxy:3128").value
+    (escaped.username, escaped.password) shouldBe ((Some("alice"), Some(Secret("p@ss"))))
+  }
+
+  it should "still refuse a host with an underscore but no port, or another scheme, never repeating a password" in {
+    val noPort = HttpProxy.fromUrl("http://bob:hunter2@squid_proxy").left.value.message
+    noPort should include("the port is missing")
+    (noPort should not).include("hunter2")
+    HttpProxy.fromUrl("http://squid_proxy").left.value.message should include("the port is missing")
+    HttpProxy.fromUrl("http://squid_proxy:abc").left.value.message should include("the port is missing")
+    HttpProxy.fromUrl("http://squid_proxy:+3128").left.value.message should include("the port is missing")
+    val https = HttpProxy.fromUrl("https://bob:hunter2@squid_proxy:443").left.value.message
+    https should include("scheme must be http")
+    (https should not).include("hunter2")
+  }
+
+  it should "read a host java.net.URI accepts exactly as before" in {
+    val proxy = HttpProxy.fromUrl("http://proxy.corp:3128").value
+    (proxy.host, proxy.port, proxy.username, proxy.password) shouldBe (("proxy.corp", 3128, None, None))
+  }
+
   "HttpProxy.bypasses" should "match exact names, suffixes, prefixes, IPv6 literals and *, ignoring case" in {
     val proxy = HttpProxy("proxy", 3128).withNonProxyHosts(
       Seq("Ollama.Local", "*.internal", ".corp.example", "10.*", "[::1]", " ")
