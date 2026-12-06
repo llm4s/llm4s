@@ -9,8 +9,9 @@ import org.llm4s.annotation.Experimental
  * an optional field is left out rather than written `null`, and no `timestamp` is set. [[AguiSse.frame]] wraps it for
  * an SSE response.
  *
- * Ids are the client's or llm4s's own strings: `runId` on [[RunStarted]] and [[RunFinished]] is the client's label,
- * and `llm4sRunId` the llm4s run, sent as `metadata.llm4s.runId` when a run started (design, decision 7).
+ * Ids are the client's or llm4s's own strings: `runId` on [[AguiEvent.RunStarted]] and [[AguiEvent.RunFinished]] is
+ * the client's label, and `llm4sRunId` the llm4s run, sent as `metadata.llm4s.runId` when a run started (design,
+ * decision 7).
  */
 @Experimental
 enum AguiEvent:
