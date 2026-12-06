@@ -128,8 +128,12 @@ case class HttpConfig(
    */
   def isMethodAllowed(method: String): Boolean = {
     val requested = method.trim.toUpperCase(Locale.ROOT)
-    requested.nonEmpty && allowedMethods.exists(_.trim.toUpperCase(Locale.ROOT) == requested)
+    requested.nonEmpty && normalizedAllowedMethods.contains(requested)
   }
+
+  /** `allowedMethods` as [[isMethodAllowed]] reads them: trimmed, upper case, without blank entries. */
+  private[http] def normalizedAllowedMethods: Seq[String] =
+    allowedMethods.map(_.trim.toUpperCase(Locale.ROOT)).filter(_.nonEmpty)
 
   /**
    * Create a copy with all HTTP methods enabled.
