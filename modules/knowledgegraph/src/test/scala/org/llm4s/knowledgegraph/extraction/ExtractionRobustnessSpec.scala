@@ -114,6 +114,23 @@ class ExtractionRobustnessSpec extends AnyFunSuite with Matchers with LoneElemen
     TextChunks.split(word, 100).mkString shouldBe word
   }
 
+  test("TextChunks never cuts a surrogate pair in half") {
+    def lone(piece: String): Boolean =
+      piece.nonEmpty && (Character.isLowSurrogate(piece.head) || Character.isHighSurrogate(piece.last))
+
+    val emoji  = "\uD83D\uDE00" * 50 // 50 emoji, 100 UTF-16 units, no spaces
+    val pieces = TextChunks.split(emoji, 7)
+    pieces.filter(lone) shouldBe empty
+    all(pieces.map(_.length)) should be <= 7
+    pieces.mkString shouldBe emoji
+
+    val single = TextChunks.split(emoji, 1)
+    single should have size 50
+    all(single) shouldBe "\uD83D\uDE00"
+
+    TextChunks.split("x" * 25, 7) shouldBe Vector("x" * 7, "x" * 7, "x" * 7, "x" * 4)
+  }
+
   test("a long document is extracted piece by piece, each piece's ids kept apart, through addDocument") {
     val llm = replies(OneNode)
     val config =
