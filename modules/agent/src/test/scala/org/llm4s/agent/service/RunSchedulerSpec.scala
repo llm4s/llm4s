@@ -19,7 +19,7 @@ import org.scalatest.time.{ Millis, Seconds, Span }
 
 import java.time.{ Clock, Instant, ZoneId, ZoneOffset }
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
+import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
@@ -328,12 +328,13 @@ class RunSchedulerSpec
   }
 
   it should "leave a firing unsettled when its submit fails for a retryable reason, and submit it on the re-drive" in {
-    val failing = new AtomicBoolean(true)
+    // the claimant's submit and the first re-drive's both fail
+    val failures = new AtomicInteger(2)
     val f = Fixture(wrapQueue =
       q =>
         new ForwardingRunQueue(q) {
           override def submit(s: Submission): Result[Ticket] =
-            if (failing.getAndSet(false)) Left(GraphError.StoreUnavailable("test", "submit", "connection reset"))
+            if (failures.getAndDecrement() > 0) Left(GraphError.StoreUnavailable("test", "submit", "connection reset"))
             else super.submit(s)
         }
     )
@@ -343,6 +344,11 @@ class RunSchedulerSpec
     val unsettled = f.firings("blip").loneElement
     unsettled.outcome shouldBe None
     f.clock.set(at("12:01:31"))
+    f.tick()
+    // a re-drive that settled nothing is not counted
+    f.firings("blip").loneElement.outcome shouldBe None
+    f.metrics.count(ScheduleRedrives, "assistant") shouldBe 0.0
+    f.clock.set(at("12:01:45"))
     f.tick()
     val firing = f.firings("blip").find(_.fireAt == at("12:01:00")).value
     f.entriesOn(firing) should have size 1
@@ -471,6 +477,34 @@ class RunSchedulerSpec
     f.clock.set(at("12:04:00"))
     f.tick()
     f.entryOf(f.firings("minutely").head).input shouldBe QueuedInput.query("new report")
+  }
+
+  it should "pass the store no next fire time for an edit that keeps the cadence, and the first after now for one that changes it" in {
+    val passed = new ConcurrentLinkedQueue[Option[Instant]]()
+    val f = Fixture(wrapStore =
+      s =>
+        new ForwardingScheduleStore(s) {
+          override def update(schedule: Schedule, next: Option[Instant]): Result[Schedule] = {
+            passed.add(next)
+            super.update(schedule, next)
+          }
+        }
+    )
+    val created = f.create(f.schedule("edited", "*/5 * * * *"))
+    // the 12:05 fire time is due and not yet fired: an input edit must not move it on
+    f.clock.set(at("12:05:10"))
+    val edited = f.scheduler.update(created.withInput(QueuedInput.query("edited report"))).value
+    passed.asScala.toVector shouldBe Vector(None)
+    edited.nextFireAt.value shouldBe at("12:05:00")
+    f.tick()
+    val firing = f.firings("edited").loneElement
+    firing.fireAt shouldBe at("12:05:00")
+    f.entryOf(firing).input shouldBe QueuedInput.query("edited report")
+    // a cron change: the first fire time strictly after the store's now, which is itself a fire time
+    f.clock.set(at("12:10:00"))
+    val current = f.scheduler.schedule(tenant, id("edited")).value
+    f.scheduler.update(current.withCron(cron("*/10 * * * *"))).value.nextFireAt.value shouldBe at("12:20:00")
+    passed.asScala.toVector shouldBe Vector(None, Some(at("12:20:00")))
   }
 
   it should "move the next fire time when the expression or zone changes, never to or before the store's now" in {
@@ -629,9 +663,12 @@ class RunSchedulerSpec
     started.add(() => f.scheduler.shutdown())
     eventually(f.firings("looped").loneElement.outcome.value shouldBe a[FiringOutcome.Submitted])
     f.scheduler.shutdown()
+    val loop = f.scheduler.loopThread.value
+    loop.join(10000)
+    loop.isAlive shouldBe false
     val ticks = f.metrics.count(ScheduleTicks, "done")
-    Thread.sleep(100)
-    f.metrics.count(ScheduleTicks, "done") shouldBe ticks
+    f.tick() // by hand, after the loop has ended: the only tick counted from here
+    f.metrics.count(ScheduleTicks, "done") shouldBe ticks + 1
   }
 
   // ---- the submission key prefix ----

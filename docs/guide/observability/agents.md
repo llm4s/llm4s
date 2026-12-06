@@ -327,6 +327,8 @@ Prometheus writes `_` for `.`, adds `_total` to a counter and `_seconds` to a ti
   `token_limit_reached`, not `completed`. No label names the guardrail; that is the trace's `blocked_by`. A graph that
   is not an agent turn ends `completed`, `suspended`, `failed`, `cancelled` or `timed_out`.
 - **A run that dies** without a terminal event ends nothing; its recovery counts as `runs.started{trigger="recover"}`.
+- **Schedule counts are close, not exact.** When a claimant stalls past `redriveAfter` and another scheduler re-drives
+  its firing, both may settle it alike and both count it. A fire time still makes at most one run.
 - **The queue gauges are store-wide**, sampled every `llm4s.agent.worker.metrics.queueDepthEvery` (15 seconds): every
   worker reports the same numbers, so aggregate with `max`, not `sum`.
 - **Labels are bounded.** `graph` and `agent` are ids your code fixes; no thread, run, entry or tenant id is ever a

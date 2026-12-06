@@ -161,8 +161,13 @@ In the Experimental run queue of `llm4s-agent` (`org.llm4s.agent.service`), slic
 | Before | After |
 |---|---|
 | `RunSubmitter.submit` took any submission key | A key beginning `llm4s:` is a `ValidationError`: a scheduled firing submits under `llm4s:schedule:<id>:<fire time>`, and a caller holding such a key could keep the firing out of the queue. Rename any key of your own that begins `llm4s:`; `RunQueue.submit` itself is unchanged |
-| `DueSchedules(now, schedules, unsettled)` | It gains `unreadable: Vector[UnreadableSchedule]`, with a default, for the due schedules a store holds but cannot read back (a zone id the JVM does not know, say). A call by position with three arguments compiles unchanged; a positional pattern needs one more `_`. A `ScheduleStore` of your own should answer such a row there rather than fail `due`, so one bad row never stops every schedule firing |
 | Nothing fired a schedule | `RunScheduler(store, submitter, settings, metrics)` creates, edits, pauses and lists schedules and, once `start()`ed, fires them; `SchedulerSettings` holds its tick, batch, re-drive, lifetime and limits |
+
+For a `ScheduleStore` of your own (the SPI came after 1.0.0, so this breaks no released code): `DueSchedules` has an
+`unreadable` field, empty by default. Answer there, as an `UnreadableSchedule`, a due row your store holds but cannot
+read back (a zone id the JVM does not know, say), rather than fail `due`, and do not count such rows against `limit`:
+one bad row then never stops every schedule from firing. `ScheduleStoreContract` checks it once you override
+`corruptSchedule`.
 
 ## The PostgreSQL long-term store keeps item vectors, schema 12 (#2771)
 

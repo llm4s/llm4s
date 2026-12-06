@@ -60,6 +60,9 @@ final class RunScheduler(
   private val stopping = new CountDownLatch(1)
   private val loop     = new AtomicReference[Option[Thread]](None)
 
+  /** The unreadable schedules this scheduler has warned of: each is logged once, and counted on every tick. */
+  private val warnedUnreadable = java.util.concurrent.ConcurrentHashMap.newKeySet[(Option[TenantId], ScheduleId)]()
+
   // a firing is re-driven only while younger than half the ticket lifetime: past that, every dead claimant's firing
   // would be abandoned unrun
   if settings.redriveAfter >= submitter.settings.ticketLifetime / 2 then
@@ -192,6 +195,9 @@ final class RunScheduler(
     stopping.countDown()
     loop.get.foreach(t => Try(t.join(JDuration.ofNanos(settings.tickInterval.toNanos))))
 
+  /** The loop's thread once [[start]] has run: a test joins it after [[shutdown]]. */
+  private[service] def loopThread: Option[Thread] = loop.get
+
   private def stopRequested: Boolean = stopping.getCount == 0
 
   private def ticking(): Unit =
@@ -210,10 +216,13 @@ final class RunScheduler(
     val pass = store.due(settings.redriveAfter, settings.batchSize).map { due =>
       due.unreadable.foreach { u =>
         meter.unreadable()
-        logger.warn(
-          s"Skipped schedule '${u.id.value}' of tenant ${u.tenantId.fold("(none)")(_.value)}: it cannot be read " +
-            s"(${u.problem}); an instance that can read it will fire it"
-        )
+        // logged once per schedule by this scheduler: it stays due, and is counted, on every tick
+        if warnedUnreadable.add(u.tenantId -> u.id) then
+          logger.warn(
+            s"Skipped schedule '${u.id.value}' of tenant ${u.tenantId.fold("(none)")(_.value)}: it cannot be read " +
+              s"(${u.problem}); an instance that can read it will fire it. Counted on every tick " +
+              "(llm4s.agent.schedule.unreadable), logged once"
+          )
       }
       due.schedules.iterator.takeWhile(_ => !stopRequested).foreach(fire(_, due.now))
       due.unsettled.iterator.takeWhile(_ => !stopRequested).foreach(redrive(_, due.now))
@@ -240,8 +249,8 @@ final class RunScheduler(
         case Right(None) => ()
         case Right(Some(ClaimedFiring(current, firing))) =>
           meter.missed(firing.agentId, firing.missed)
-          if tooLate(current, firing) then settle(firing, FiringOutcome.SkippedMissed)
-          else submit(current, firing)
+          if tooLate(current, firing) then settle(firing, FiringOutcome.SkippedMissed): Unit
+          else submit(current, firing): Unit
     }
 
   /**
@@ -267,23 +276,28 @@ final class RunScheduler(
    */
   private def redrive(firing: Firing, now: Instant): Unit =
     val age = JDuration.between(firing.claimedAt, now).toNanos
-    if age >= (submitter.settings.ticketLifetime / 2).toNanos then settle(firing, FiringOutcome.Abandoned)
+    if age >= (submitter.settings.ticketLifetime / 2).toNanos then settle(firing, FiringOutcome.Abandoned): Unit
     else
-      meter.redriven(firing.agentId)
-      store.schedule(firing.tenantId, firing.scheduleId) match
+      // counted once the re-drive has settled the firing: one that failed and is left for the next is not
+      val redriven = store.schedule(firing.tenantId, firing.scheduleId) match
         // a claimant that died between its claim and settling a too-late firing skipped leaves it to be skipped here
         case Right(schedule) if tooLate(schedule, firing) => settle(firing, FiringOutcome.SkippedMissed)
         case Right(schedule)                              => submit(schedule, firing)
-        case Left(_: ScheduleError.NotFound)              => settle(firing, FiringOutcome.Abandoned)
+        // nothing to re-drive: the input went with the schedule
+        case Left(_: ScheduleError.NotFound) =>
+          settle(firing, FiringOutcome.Abandoned)
+          false
         case Left(error) =>
           logger.warn(s"Re-driving a firing of schedule '${firing.scheduleId.value}' failed: ${error.message}")
+          false
+      if redriven then meter.redriven(firing.agentId)
 
   /**
    * Submits `firing` with `schedule`'s input under the firing's key, on the firing's thread, as its agent and tenant,
    * and settles it with what the queue answered - or leaves it unsettled, for a re-drive, when the queue failed in a
-   * way a later call may not.
+   * way a later call may not. Answers whether this call settled it.
    */
-  private def submit(schedule: Schedule, firing: Firing): Unit =
+  private def submit(schedule: Schedule, firing: Firing): Boolean =
     val policy = schedule.target match
       case ScheduleTarget.Thread(_)      => schedule.busy
       case ScheduleTarget.FreshThread(_) => BusyThreadPolicy.Reject
@@ -306,14 +320,25 @@ final class RunScheduler(
         logger.warn(
           s"Submitting a firing of schedule '${firing.scheduleId.value}' failed; it will be re-driven: ${error.message}"
         )
+        false
       case Left(error) => settle(firing, FiringOutcome.Refused(error.message))
 
   /**
-   * Settles `firing` with `outcome`, counting it when the store answers it settled with `outcome`. A store answers a
-   * firing settled already as it stands, so two schedulers settling one firing alike - a slow claimant and its
-   * re-drive - may both count it: the metrics are a close count, the firings themselves exact.
+   * Settles `firing` with `outcome`, counting it when the store answers it settled with `outcome`, and answers whether
+   * the store did.
+   *
+   * Two known limits of a claimant that stalls past `settings.redriveAfter` while another scheduler re-drives its
+   * firing. Neither makes more than one run of a fire time, since both submit under its one key:
+   *
+   *  - '''Metrics.''' A store answers a firing settled already as it stands, so the two settling it alike (the
+   *    stalled claimant's submit finding the re-driver's entry, `Ticket.existing`) may both count it: the metrics are
+   *    a close count, the firings themselves exact.
+   *  - '''The record.''' The first settle wins, so the stalled claimant's outcome can stand for a run the re-driver
+   *    queued: a thread-bound `Reject` schedule whose claimant found the thread busy, then settles `SkippedBusy`
+   *    after the re-driver found it free and submitted, has one run and a `SkippedBusy` record. A settle that reports
+   *    whether it won is an SPI change, left to the durable stores' slice.
    */
-  private def settle(firing: Firing, outcome: FiringOutcome): Unit =
+  private def settle(firing: Firing, outcome: FiringOutcome): Boolean =
     store.settle(firing, outcome) match
       case Right(stored) if stored.outcome.contains(outcome) =>
         meter.settled(stored.agentId, outcome)
@@ -321,11 +346,13 @@ final class RunScheduler(
           case (_: FiringOutcome.Submitted, Some(at)) =>
             meter.lateness(stored.agentId, math.max(0L, JDuration.between(stored.fireAt, at).toNanos).nanos)
           case _ => ()
-      case Right(_) => ()
+        true
+      case Right(_) => false
       case Left(error) =>
         logger.warn(
           s"Settling a firing of schedule '${firing.scheduleId.value}' failed; it will be re-driven: ${error.message}"
         )
+        false
 
   /** Reclaims settled firings past `settings.firingLifetime`, a batch at a time. */
   private def reclaim(): Unit =
