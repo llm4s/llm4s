@@ -40,6 +40,11 @@ For:
   if the change is large or contested; nothing forbids one.
 - A purely additive change that follows a pattern an accepted RFC already settled, for example a new field on a
   growth-prone data type added as [RFC 0002](#index) prescribes. Say which RFC it follows in the pull request.
+- A new **version** of a checkpoint format or store schema that reads everything earlier versions wrote and is
+  rolled out as [Upgrades](../guide/agents/multiple-machines#upgrades) already documents (a full stop: every
+  instance stopped before the new release starts). It needs a *Breaking changes* line in the CHANGELOG and a
+  migration note saying the release changes the format. The RFC is for changing that upgrade rule, or for a version
+  that can no longer read an older one.
 
 When in doubt, ask on the issue; a maintainer says whether an RFC is needed.
 
