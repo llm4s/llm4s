@@ -122,6 +122,8 @@ class PostgresCheckpointerUnitSpec extends AnyFlatSpec with Matchers with Either
     val t          = PostgresSchema.Tables("agents")
     val statements = sqlStatements(t)
     statements.size should be > 30
+    // the schedule store's statements are among them (#2446): none of its SQL is built outside `Sql`
+    statements.count(_.contains("\"agents\".checkpoint_schedule")) should be >= 20
     // `FOR UPDATE SKIP LOCKED` / `FOR UPDATE OF e` is a row lock, not a table; a set-returning function in FROM (the
     // run-id lookup's `unnest` of its parameter) reads no table, nor does a lateral join: its subquery names its own
     val tableRef = """(?i)\b(?:FROM|INTO|UPDATE|JOIN)\s+(?!SET\b|SKIP\b|OF\b)(?!unnest\()(?!LATERAL\b)([^\s(]+)""".r

@@ -46,6 +46,16 @@ class SqliteScheduleStoreContractSpec extends AnyFlatSpec with ScheduleStoreCont
   ): ScheduleStoreContract.Stores =
     open(fileOf(current), clock)
 
+  "The SQLite schedule store" should "fail every call, now included, with StoreClosed once its store is closed" in {
+    val store     = SqliteFiles.opened(SqliteFiles.fresh(), Clock.systemUTC())
+    val schedules = store.scheduleStore
+    schedules.now.isRight shouldBe true
+    store.close()
+    schedules.now.left.value shouldBe a[org.llm4s.agent.graph.GraphError.StoreClosed]
+    schedules.due(scala.concurrent.duration.Duration(1, "minute"), 10).left.value shouldBe
+      a[org.llm4s.agent.graph.GraphError.StoreClosed]
+  }
+
   override def withFixture(test: NoArgTest): Outcome = {
     val outcome = super.withFixture(test)
     Iterator.continually(opened.poll()).takeWhile(_ != null).foreach(_.close())

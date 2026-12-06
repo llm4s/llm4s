@@ -43,7 +43,7 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
   // ---- schedules ----
 
   def create(schedule: Schedule, nextFireAt: Instant, maxPerTenant: Int): Result[Schedule] =
-    store.writing("schedules.create") { c =>
+    ScheduleStore.unless(ScheduleStore.refusal(schedule, Some(nextFireAt)))(store.writing("schedules.create") { c =>
       val scope = keyScope(schedule.tenantId)
       // the tenant's creates one at a time, so its count is the count the insert lands on
       lock(c, s"tenant:$scope")
@@ -52,28 +52,18 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
       else
         val at = store.clockNow(c)
         // a key's revisions never repeat: one deleted before leaves its last revision behind
-        val last = query(
-          c,
-          s"SELECT revision FROM ${t.scheduleTombstones} WHERE key_scope = ? AND schedule_id = ?",
-          scope,
-          schedule.id.value
-        )(_.getLong(1)).headOption.getOrElse(0L)
+        val last = query(c, Sql.scheduleTombstone(t), scope, schedule.id.value)(_.getLong(1)).headOption.getOrElse(0L)
         PostgresCheckpointer.update(
           c,
-          s"INSERT INTO ${t.schedules} ($Columns) VALUES (${Columns.split(",").map(_ => "?").mkString(", ")})",
+          Sql.insertSchedule(t),
           (fields(schedule) ++ Vector(last + 1L, at, at, nextFireAt))*
         )
-        PostgresCheckpointer.update(
-          c,
-          s"DELETE FROM ${t.scheduleTombstones} WHERE key_scope = ? AND schedule_id = ?",
-          scope,
-          schedule.id.value
-        )
+        PostgresCheckpointer.update(c, Sql.deleteScheduleTombstone(t), scope, schedule.id.value)
         found(c, scope, schedule.id)
-    }
+    })
 
   def update(schedule: Schedule, nextFireAt: Option[Instant]): Result[Schedule] =
-    store.writing("schedules.update") { c =>
+    ScheduleStore.unless(ScheduleStore.refusal(schedule, nextFireAt))(store.writing("schedules.update") { c =>
       val scope = keyScope(schedule.tenantId)
       rowOf(c, scope, schedule.id, lock = true) match
         case None => Left(ScheduleError.NotFound(schedule.id))
@@ -85,10 +75,7 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
         case Some(current) =>
           PostgresCheckpointer.update(
             c,
-            s"""UPDATE ${t.schedules} SET agent_id = ?, cron = ?, zone = ?, thread_id = ?, keep_for_micros = ?,
-               |  input_json = ?, busy_policy = ?, missed_policy = ?, late_after_micros = ?, paused = ?, revision = ?,
-               |  updated_at = ?, next_fire_at = ?
-               |WHERE key_scope = ? AND schedule_id = ?""".stripMargin,
+            Sql.updateSchedule(t),
             (written(schedule) ++ Vector(
               current.revision + 1L,
               store.clockNow(c),
@@ -98,27 +85,14 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
             ))*
           )
           found(c, scope, schedule.id)
-    }
+    })
 
   def delete(tenantId: Option[TenantId], id: ScheduleId): Result[Unit] = store.writing("schedules.delete") { c =>
     val scope = keyScope(tenantId)
-    query(
-      c,
-      s"DELETE FROM ${t.schedules} WHERE key_scope = ? AND schedule_id = ? RETURNING revision",
-      scope,
-      id.value
-    )(_.getLong(1)).headOption match
+    query(c, Sql.deleteSchedule(t), scope, id.value)(_.getLong(1)).headOption match
       case None => Left(ScheduleError.NotFound(id))
       case Some(revision) =>
-        PostgresCheckpointer.update(
-          c,
-          s"""INSERT INTO ${t.scheduleTombstones} AS tomb (key_scope, schedule_id, revision) VALUES (?, ?, ?)
-             |ON CONFLICT (key_scope, schedule_id)
-             |DO UPDATE SET revision = GREATEST(tomb.revision, EXCLUDED.revision)""".stripMargin,
-          scope,
-          id.value,
-          revision
-        )
+        PostgresCheckpointer.update(c, Sql.upsertScheduleTombstone(t), scope, id.value, revision)
         Right(())
   }
 
@@ -131,13 +105,15 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
     after: Option[ScheduleId],
     limit: Int
   ): Result[Vector[Schedule]] = store.reading("schedules.schedules") { c =>
-    val afterClause  = if after.isDefined then " AND schedule_id > ?" else ""
-    val threadClause = if thread.isDefined then " AND thread_id = ?" else ""
+    val statement = (after.isDefined, thread.isDefined) match
+      case (false, false) => Sql.schedulesPage(t)
+      case (true, false)  => Sql.schedulesPageAfter(t)
+      case (false, true)  => Sql.schedulesPageOnThread(t)
+      case (true, true)   => Sql.schedulesPageAfterOnThread(t)
     sequence(
       query(
         c,
-        s"""SELECT $Columns FROM ${t.schedules} WHERE key_scope = ?$afterClause$threadClause
-           |ORDER BY schedule_id LIMIT ?""".stripMargin,
+        statement,
         (Vector[Any](keyScope(tenantId)) ++ after.map(_.value) ++ thread.map(_.value) :+ bounded(limit))*
       )(raw).map(decoded)
     )
@@ -148,8 +124,7 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
       sequence(
         query(
           c,
-          s"""SELECT $FiringColumns FROM ${t.scheduleFirings} WHERE key_scope = ? AND schedule_id = ?
-             |ORDER BY fire_at DESC LIMIT ?""".stripMargin,
+          Sql.scheduleFirings(t),
           keyScope(tenantId),
           id.value,
           bounded(limit)
@@ -160,18 +135,11 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
   // ---- the scheduler's ----
 
   def due(redriveAfter: FiniteDuration, limit: Int): Result[DueSchedules] = store.reading("schedules.due") { c =>
-    val at = store.clockNow(c)
-    val schedules = query(
-      c,
-      s"""SELECT $Columns FROM ${t.schedules} WHERE NOT paused AND next_fire_at <= ?
-         |ORDER BY next_fire_at, key_scope, schedule_id LIMIT ?""".stripMargin,
-      at,
-      bounded(limit)
-    )(raw)
+    val at        = store.clockNow(c)
+    val schedules = query(c, Sql.dueSchedules(t), at, bounded(limit))(raw)
     val unsettled = query(
       c,
-      s"""SELECT $FiringColumns FROM ${t.scheduleFirings} WHERE outcome_json IS NULL AND claimed_at < ?
-         |ORDER BY claimed_at, key_scope, schedule_id, fire_at LIMIT ?""".stripMargin,
+      Sql.unsettledFirings(t),
       clamped(at.minusNanos(redriveAfter.toNanos)),
       bounded(limit)
     )(firingRaw)
@@ -190,7 +158,7 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
   ): Result[Option[ClaimedFiring]] =
     if !schedule.nextFireAt.contains(fireAt) then Left(ScheduleStore.notNextFireAt(schedule, fireAt))
     else
-      store.writing("schedules.claim") { c =>
+      ScheduleStore.unless(ScheduleStore.tooLate(nextFireAt))(store.writing("schedules.claim") { c =>
         val scope             = keyScope(schedule.tenantId)
         val (thread, keepFor) = ScheduleStore.targetColumns(schedule.target)
         // one conditional update: the caller chose `threadId` under the target it read, and computed `nextFireAt` from
@@ -198,13 +166,7 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
         // moves the next fire time only, never the revision or updatedAt: a person's edit never loses to the scheduler
         val moved = query(
           c,
-          s"""UPDATE ${t.schedules} s SET next_fire_at = ?
-             |WHERE s.key_scope = ? AND s.schedule_id = ? AND NOT s.paused AND s.next_fire_at = ?
-             |  AND s.cron = ? AND s.zone = ?
-             |  AND s.thread_id IS NOT DISTINCT FROM ? AND s.keep_for_micros IS NOT DISTINCT FROM ?
-             |  AND NOT EXISTS (SELECT 1 FROM ${t.scheduleFirings} f
-             |                  WHERE f.key_scope = s.key_scope AND f.schedule_id = s.schedule_id AND f.fire_at = ?)
-             |RETURNING ${Columns.split(",").map(col => s"s.${col.trim}").mkString(", ")}""".stripMargin,
+          Sql.claimSchedule(t),
           nextFireAt,
           scope,
           schedule.id.value,
@@ -222,9 +184,7 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
               val firing = Firing.claimed(current, fireAt, threadId, store.clockNow(c), missed)
               PostgresCheckpointer.update(
                 c,
-                s"""INSERT INTO ${t.scheduleFirings}
-                   |(key_scope, schedule_id, fire_at, agent_id, thread_id, claimed_at, missed, delete_thread_at)
-                   |VALUES (?, ?, ?, ?, ?, ?, ?, ?)""".stripMargin,
+                Sql.insertFiring(t),
                 scope,
                 schedule.id.value,
                 fireAt,
@@ -236,17 +196,12 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
               )
               Some(ClaimedFiring(current, firing))
             }
-      }
+      })
 
   def settle(firing: Firing, outcome: FiringOutcome): Result[Firing] = store.writing("schedules.settle") { c =>
     val key = keyOf(firing)
     // locked, so of settles raced from many instances the first one's outcome is kept
-    query(
-      c,
-      s"""SELECT $FiringColumns FROM ${t.scheduleFirings}
-         |WHERE key_scope = ? AND schedule_id = ? AND fire_at = ? FOR UPDATE""".stripMargin,
-      key*
-    )(firingRaw).headOption match
+    query(c, Sql.lockedFiring(t), key*)(firingRaw).headOption match
       case None => Left(ScheduleError.NotFound(firing.scheduleId))
       case Some(row) =>
         firingOf(row).map { stored =>
@@ -255,9 +210,7 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
             val settled = stored.settled(outcome, store.clockNow(c))
             PostgresCheckpointer.update(
               c,
-              s"""UPDATE ${t.scheduleFirings}
-                 |SET outcome_json = ?, entry_id = ?, settled_at = ?, delete_thread_at = ?
-                 |WHERE key_scope = ? AND schedule_id = ? AND fire_at = ?""".stripMargin,
+              Sql.settleFiring(t),
               (Vector[Any](
                 ScheduleStore.outcomeJson(outcome),
                 entryOf(outcome),
@@ -271,73 +224,38 @@ final private[postgres] class PostgresScheduleStore(store: PostgresCheckpointer)
 
   def threadsToDelete(limit: Int): Result[Vector[Firing]] = store.reading("schedules.threadsToDelete") { c =>
     sequence(
-      query(
-        c,
-        s"""SELECT $FiringColumns FROM ${t.scheduleFirings}
-           |WHERE outcome_json IS NOT NULL AND delete_thread_at <= ?
-           |ORDER BY delete_thread_at, key_scope, schedule_id, fire_at LIMIT ?""".stripMargin,
-        store.clockNow(c),
-        bounded(limit)
-      )(firingRaw).map(firingOf)
+      query(c, Sql.threadsToDelete(t), store.clockNow(c), bounded(limit))(firingRaw).map(firingOf)
     )
   }
 
   def threadDeleted(firing: Firing): Result[Unit] = store.writing("schedules.threadDeleted") { c =>
-    PostgresCheckpointer.update(
-      c,
-      s"""UPDATE ${t.scheduleFirings} SET delete_thread_at = NULL
-         |WHERE key_scope = ? AND schedule_id = ? AND fire_at = ?""".stripMargin,
-      keyOf(firing)*
-    )
+    PostgresCheckpointer.update(c, Sql.firingThreadDeleted(t), keyOf(firing)*)
     Right(())
   }
 
   def reclaim(lifetime: FiniteDuration, limit: Int): Result[Int] = store.writing("schedules.reclaim") { c =>
     val cutoff = clamped(store.clockNow(c).minusNanos(lifetime.toNanos))
     // rows another reclaim holds are skipped rather than waited for: it removes them
-    Right(
-      updated(
-        c,
-        s"""DELETE FROM ${t.scheduleFirings} WHERE (key_scope, schedule_id, fire_at) IN (
-           |  SELECT key_scope, schedule_id, fire_at FROM ${t.scheduleFirings}
-           |  WHERE outcome_json IS NOT NULL AND delete_thread_at IS NULL AND settled_at <= ?
-           |  ORDER BY settled_at LIMIT ? FOR UPDATE SKIP LOCKED)""".stripMargin,
-        cutoff,
-        bounded(limit)
-      )
-    )
+    Right(updated(c, Sql.reclaimFirings(t), cutoff, bounded(limit)))
   }
 
   // ---- rows ----
 
   /** Takes the transaction-scoped advisory lock `name`, in this store's schema, waiting for it. */
   private def lock(c: Connection, name: String): Unit =
-    query(c, "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", s"llm4s.agent.schedules:${t.quotedSchema}:$name")(
-      _ => ()
-    ): Unit
+    query(c, Sql.lockScheduleTenant, s"llm4s.agent.schedules:${t.quotedSchema}:$name")(_ => ()): Unit
 
   private def rowOf(c: Connection, scope: String, id: ScheduleId, lock: Boolean): Option[Raw] =
-    query(
-      c,
-      s"SELECT $Columns FROM ${t.schedules} WHERE key_scope = ? AND schedule_id = ?${if lock then " FOR UPDATE" else ""}",
-      scope,
-      id.value
-    )(raw).headOption
+    query(c, if lock then Sql.lockedSchedule(t) else Sql.schedule(t), scope, id.value)(raw).headOption
 
   private def found(c: Connection, scope: String, id: ScheduleId): Result[Schedule] =
     rowOf(c, scope, id, lock = false).toRight(ScheduleError.NotFound(id)).flatMap(decoded)
 
   private def count(c: Connection, scope: String): Long =
-    query(c, s"SELECT COUNT(*) FROM ${t.schedules} WHERE key_scope = ?", scope)(_.getLong(1)).head
+    query(c, Sql.countSchedules(t), scope)(_.getLong(1)).head
 
   private def firedFrom(c: Connection, scope: String, id: ScheduleId, from: Instant): Boolean =
-    query(
-      c,
-      s"SELECT 1 FROM ${t.scheduleFirings} WHERE key_scope = ? AND schedule_id = ? AND fire_at >= ? LIMIT 1",
-      scope,
-      id.value,
-      from
-    )(_ => ()).nonEmpty
+    query(c, Sql.scheduleFiredFrom(t), scope, id.value, from)(_ => ()).nonEmpty
 
   private def decoded(row: Raw): Result[Schedule] =
     decoding("schedules", "schedule")(

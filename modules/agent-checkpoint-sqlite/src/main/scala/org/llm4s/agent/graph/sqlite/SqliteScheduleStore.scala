@@ -26,12 +26,13 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
 
   private given SqliteCheckpointer.ErrorContext = store.errorContext
 
-  def now: Result[Instant] = Right(clock.instant())
+  /** The store's clock, through the store's guard: like every other call, a `StoreClosed` once it is closed. */
+  def now: Result[Instant] = store.reading("schedules.now")(_ => Right(clock.instant()))
 
   // ---- schedules ----
 
   def create(schedule: Schedule, nextFireAt: Instant, maxPerTenant: Int): Result[Schedule] =
-    store.writing("schedules.create") { c =>
+    ScheduleStore.unless(ScheduleStore.refusal(schedule, Some(nextFireAt)))(store.writing("schedules.create") { c =>
       val scope = keyScope(schedule.tenantId)
       if rowOf(c, scope, schedule.id).isDefined then Left(ScheduleError.Exists(schedule.id))
       else if count(c, scope) >= maxPerTenant then Left(ScheduleError.TooMany(maxPerTenant))
@@ -56,10 +57,10 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
           schedule.id.value
         )
         found(c, scope, schedule.id)
-    }
+    })
 
   def update(schedule: Schedule, nextFireAt: Option[Instant]): Result[Schedule] =
-    store.writing("schedules.update") { c =>
+    ScheduleStore.unless(ScheduleStore.refusal(schedule, nextFireAt))(store.writing("schedules.update") { c =>
       val scope = keyScope(schedule.tenantId)
       rowOf(c, scope, schedule.id) match
         case None => Left(ScheduleError.NotFound(schedule.id))
@@ -84,7 +85,7 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
             ))*
           )
           found(c, scope, schedule.id)
-    }
+    })
 
   def delete(tenantId: Option[TenantId], id: ScheduleId): Result[Unit] = store.writing("schedules.delete") { c =>
     val scope = keyScope(tenantId)
@@ -178,7 +179,7 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
   ): Result[Option[ClaimedFiring]] =
     if !schedule.nextFireAt.contains(fireAt) then Left(ScheduleStore.notNextFireAt(schedule, fireAt))
     else
-      store.writing("schedules.claim") { c =>
+      ScheduleStore.unless(ScheduleStore.tooLate(nextFireAt))(store.writing("schedules.claim") { c =>
         val scope = keyScope(schedule.tenantId)
         val at    = epochNanos(fireAt)
         // the caller chose `threadId` under the target it read, and computed `nextFireAt` from the cron expression and
@@ -216,7 +217,7 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
               )
               Some(ClaimedFiring(current.claimedUpTo(nextFireAt), firing))
             }
-      }
+      })
 
   def settle(firing: Firing, outcome: FiringOutcome): Result[Firing] = store.writing("schedules.settle") { c =>
     val key = keyOf(firing)

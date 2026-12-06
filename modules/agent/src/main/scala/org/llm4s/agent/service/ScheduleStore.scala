@@ -79,7 +79,13 @@ final case class ClaimedFiring(schedule: Schedule, firing: Firing)
  *    passed or was answered changes nothing stored;
  *  - '''settle''' a firing once: the first settle's outcome is kept and later ones change nothing;
  *  - '''keep firings''' until [[reclaim]] removes them, after their schedule is deleted too: never one that is
- *    unsettled, nor one whose thread is still to be deleted.
+ *    unsettled, nor one whose thread is still to be deleted;
+ *  - '''keep what they are given exactly''', refusing up front with a `ValidationError` what they could not: a
+ *    `keepFor` or `Skip(lateAfter)` that is not a whole number of microseconds (the unit SQL stores keep durations
+ *    in), in [[create]] or [[update]]; and a next fire time after 2262-04-11T23:47:16.854775Z, the latest whole
+ *    microsecond epoch nanoseconds in a `Long` hold, in [[create]], [[update]] or [[claim]]. A fresh thread whose
+ *    `keepFor` reaches past that time is to be deleted at it ([[Firing.deleteThreadAt]]), so a long `keepFor` can
+ *    stand for "keep for ever".
  *
  * `ScheduleStoreContract` in `llm4s-agent-testkit` is the executable form of this contract.
  */
@@ -190,20 +196,54 @@ trait ScheduleStore:
 
 private[llm4s] object ScheduleStore:
 
+  /**
+   * The latest time a store keeps: the last whole microsecond that epoch nanoseconds in a `Long` hold, so the SQLite
+   * store's nanoseconds and the PostgreSQL store's microseconds both keep it exactly.
+   */
+  private[llm4s] val LatestTime: Instant = Instant.parse("2262-04-11T23:47:16.854775Z")
+
+  /**
+   * Why `schedule`, to be stored with next fire time `nextFireAt` (the stored one when `None`), cannot be stored
+   * exactly: every store refuses it before it writes.
+   */
+  private[llm4s] def refusal(schedule: Schedule, nextFireAt: Option[Instant]): Option[ValidationError] =
+    def notWhole(d: FiniteDuration) = d.toNanos % 1000L != 0L
+    val keepFor = schedule.target match
+      case ScheduleTarget.FreshThread(Some(keep)) if notWhole(keep) =>
+        Some(ValidationError("keepFor", s"$keep is not a whole number of microseconds"))
+      case _ => None
+    val lateAfter = schedule.missed match
+      case MissedFirings.Skip(late) if notWhole(late) =>
+        Some(ValidationError("lateAfter", s"$late is not a whole number of microseconds"))
+      case _ => None
+    keepFor.orElse(lateAfter).orElse(nextFireAt.flatMap(tooLate))
+
+  /** `body`, unless `refused` is set: then the refusal, and nothing written. */
+  private[llm4s] def unless[A](refused: Option[ValidationError])(body: => Result[A]): Result[A] =
+    refused.fold(body)(Left(_))
+
+  /** The refusal of a next fire time after [[LatestTime]]: every store answers it. */
+  private[llm4s] def tooLate(nextFireAt: Instant): Option[ValidationError] =
+    Option.when(nextFireAt.isAfter(LatestTime))(
+      ValidationError("nextFireAt", s"$nextFireAt is after $LatestTime, the latest time a schedule store keeps")
+    )
+
   /** The refusal of a claim of `fireAt`, which is not `schedule`'s next fire time as read: every store answers it. */
   private[llm4s] def notNextFireAt(schedule: Schedule, fireAt: Instant): ValidationError =
     val read = schedule.nextFireAt.fold("none")(_.toString)
     ValidationError("fireAt", s"$fireAt is not schedule '${schedule.id.value}''s next fire time as read ($read)")
 
   /**
-   * A firing's outcome as the SQL stores keep it (`outcome_json`), ASCII JSON: `{"kind": "submitted", "entryId": n}`,
+   * A firing's outcome as the SQL stores keep it (`outcome_json`), ASCII JSON: `{"kind": "submitted", "entryId": "n"}`
+   * (the id in decimal, a string),
    * `{"kind": "skippedBusy"}`, `{"kind": "skippedMissed"}`, `{"kind": "abandoned"}` or
    * `{"kind": "refused", "message": text}`.
    */
   private[llm4s] def outcomeJson(outcome: FiringOutcome): String =
     val json = outcome match
       case FiringOutcome.Submitted(entryId) =>
-        ujson.Obj("kind" -> "submitted", "entryId" -> ujson.Num(entryId.value.toDouble))
+        // a string: a JSON number past 2^53 is not read back exactly
+        ujson.Obj("kind" -> "submitted", "entryId" -> entryId.value.toString)
       case FiringOutcome.SkippedBusy      => ujson.Obj("kind" -> "skippedBusy")
       case FiringOutcome.SkippedMissed    => ujson.Obj("kind" -> "skippedMissed")
       case FiringOutcome.Abandoned        => ujson.Obj("kind" -> "abandoned")
@@ -289,9 +329,10 @@ private[llm4s] object ScheduleStore:
           case Some("submitted") =>
             fields
               .get("entryId")
-              .flatMap(_.numOpt)
-              .filter(n => n.isWhole && n >= 1)
-              .map(n => FiringOutcome.Submitted(EntryId.unsafe(n.toLong)))
+              .flatMap(_.strOpt)
+              .filter(text => text.nonEmpty && text.forall(_.isDigit))
+              .flatMap(text => EntryId.parse(text).toOption)
+              .map(FiringOutcome.Submitted(_))
               .toRight("a submitted outcome has no entry id")
           case Some("skippedBusy")   => Right(FiringOutcome.SkippedBusy)
           case Some("skippedMissed") => Right(FiringOutcome.SkippedMissed)
