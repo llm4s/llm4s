@@ -1,7 +1,7 @@
 package org.llm4s.eval
 
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.ValidationError
+import org.llm4s.error.{ LLMError, ValidationError }
 import org.llm4s.eval.dataset.{ Example, JsonSchemaValidator }
 import org.llm4s.llmconnect.JsonReply
 import org.llm4s.types.Result
@@ -44,7 +44,7 @@ object Scorers {
   def regex[I, R](pattern: String): Scorer[I, R, String] = {
     val compiled = Try(Pattern.compile(pattern)).toEither.left.map {
       case e: PatternSyntaxException => e.getDescription
-      case e                         => String.valueOf(e.getMessage)
+      case e                         => LLMError.describeCause(e)
     }
     val hash = ScorerNames.shortHash(pattern)
     new Check[I, R](

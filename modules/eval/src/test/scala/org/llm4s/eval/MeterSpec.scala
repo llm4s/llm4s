@@ -150,48 +150,37 @@ class MeterSpec extends AnyFlatSpec with Matchers {
     meter.usage.requestCount shouldBe 0
   }
 
-  // #3678 merge review: MeteredClient did not forward completeStructured, so a native override was bypassed.
-  it should "forward completeStructured to the client's own override, and meter it as a call of unknown cost" in {
-    import org.llm4s.toolapi.{ ObjectSchema, Schema }
-    final class Native extends org.llm4s.llmconnect.LLMClient {
-      val structured = new java.util.concurrent.atomic.AtomicInteger
-      def complete(conversation: Conversation, options: CompletionOptions) =
-        Right(completion(m1, None, Some(BigDecimal(1))))
-      def streamComplete(conversation: Conversation, options: CompletionOptions)(
-        onChunk: org.llm4s.llmconnect.model.StreamedChunk => Unit
-      ) = complete(conversation, options)
-      def contextWindow: Int     = 1000
-      def reserveCompletion: Int = 100
-      override def completeStructured[A](
-        conversation: Conversation,
-        schema: ObjectSchema[A],
-        options: CompletionOptions
-      )(implicit reader: upickle.default.Reader[A]): org.llm4s.types.Result[A] = {
-        structured.incrementAndGet()
-        Right(upickle.default.read[A]("""{"city": "Paris"}"""))
-      }
-    }
+  // #3678 merge review, item 3: no provider in the repo overrides completeStructured, so the metered client keeps
+  // core's default, which calls the wrapper's own complete: the structured call is metered with its cost and tokens.
+  it should "meter completeStructured with the real cost and tokens of the complete call it makes" in {
+    import org.llm4s.toolapi.Schema
     import MeterSpec.City
-    val schema = Schema.`object`[City]("A city").withProperty(Schema.property("city", Schema.string("The city")))
-    val native = new Native
-    val meter  = new Meter
-    Eval.meter(native, meter).completeStructured[City](conversation, schema) shouldBe Right(City("Paris"))
-    native.structured.get shouldBe 1
-    meter.calls shouldBe 1
-    meter.unpricedCalls shouldBe 1 // its completion is the client's own, so its cost is unknown
-
-    final class Failing extends org.llm4s.llmconnect.LLMClient {
-      def complete(conversation: Conversation, options: CompletionOptions) = Left(ValidationError("x", "boom"))
+    final class Priced extends org.llm4s.llmconnect.LLMClient {
+      def complete(conversation: Conversation, options: CompletionOptions) =
+        Right(
+          Completion(
+            id = "c",
+            created = Instant.EPOCH,
+            model = m1,
+            message = AssistantMessage("""{"city": "Paris"}"""),
+            usage = Some(TokenUsage(7, 3, 10)),
+            estimatedCost = Some(BigDecimal("0.002"))
+          )
+        )
       def streamComplete(conversation: Conversation, options: CompletionOptions)(
         onChunk: org.llm4s.llmconnect.model.StreamedChunk => Unit
       ) = complete(conversation, options)
       def contextWindow: Int     = 1000
       def reserveCompletion: Int = 100
     }
-    val failed = new Meter
-    Eval.meter(new Failing, failed).completeStructured[City](conversation, schema).isLeft shouldBe true
-    failed.calls shouldBe 1
-    failed.unpricedCalls shouldBe 0
+    val schema = Schema.`object`[City]("A city").withProperty(Schema.property("city", Schema.string("The city")))
+    val meter  = new Meter
+    Eval.meter(new Priced, meter).completeStructured[City](conversation, schema) shouldBe Right(City("Paris"))
+    meter.calls shouldBe 1
+    meter.unpricedCalls shouldBe 0
+    meter.usage.totalCost shouldBe BigDecimal("0.002")
+    meter.usage.inputTokens shouldBe 7
+    meter.usage.outputTokens shouldBe 3
   }
 
   it should "pass the context window and reserve through" in {

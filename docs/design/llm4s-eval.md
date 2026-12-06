@@ -654,8 +654,9 @@ Where the sections above are silent, or this slice changed them, slice (c) chose
   version (`graded-1`, `pairwise-1`) changes when it does.
 - **Judge names and hashes.** Graded is `judge.<rubric>`, pairwise `pairwise.<rubric>`, so both fit in one run.
   `rubricHash` is the sha-256 of the canonical `{"criteria", "name", "scale"}`, a scale written `"pass_fail"` or
-  `{"graded": n}`. `JudgeRecord.options` lists only the caller's options that are set, as `Target.prompt`'s do; the
-  response format the judge adds is not among them. Pairwise ignores the rubric's scale.
+  `{"graded": n}`; pairwise, which ignores the scale, hashes `{"criteria", "name"}` only, so a scale change is not a
+  new pairwise fingerprint. `JudgeRecord.options` lists only the caller's options that are set, as `Target.prompt`'s
+  do, without a response format: the judge sets its own on every call, replacing one the caller passed.
 - **Pairwise order**: the output is answer A when the case seed is even. A run's case seeds are the first 8 bytes of a
   sha-256, so either order is equally likely and the same on every JVM; `java.util.Random(seed).nextBoolean()` was
   tried and gives the same order for every small seed, as a caller's own `CaseContext` seeds may be.
@@ -679,7 +680,8 @@ Where the sections above are silent, or this slice changed them, slice (c) chose
   output's JSON and the models that answered, read back with `Reader[O]`; one that no longer reads, a damaged file or
   another key's entry is a miss (logged), and the run writes it again. Only an output the record keeps is stored: a
   failed or unwritable one is asked again next run, as is a scorer's error. A cached output's latency is the time the
-  read took. "Opaque" means the target's `promptHash` is `None`, so a target of your own that exposes its prompt hash
+  read took. The output key holds no seed, so with `cacheOpaqueTargets` a target that reads `CaseContext.seed` replays
+  its first run's output under another seed. "Opaque" means the target's `promptHash` is `None`, so a target of your own that exposes its prompt hash
   is cached by default. Scores are cached only for llm4s's judge and embedding scorers: a scorer of your own may depend
   on what its fingerprint does not say, so it is never cached (deterministic ones are cheap to rerun anyway). The
   score key is the scorer's fingerprint, the example id, the sha-256 of the canonical `{"input", "reference"}`, the
@@ -698,7 +700,10 @@ Where the sections above are silent, or this slice changed them, slice (c) chose
   judge's prompt can change without a refreshed fixture.
 - **Follow-ups from the slice (b) merge review** (#3678): a case that ends with a fatal error (an output writer's)
   stops dispatch, so no case starts after it; `Target.prompt` records a client that throws as a failed call and
-  returns a `Left`; `Eval.meter`'s client forwards `completeStructured` to the client's own, metered as one call of
-  unknown cost (its completion is not seen, so a `maxCost` run that uses it ends `Partial("cost unknown")`) or, on a
-  `Left`, a failed call; a write or read failure with no message names the exception's class; and `EvalRun.read`
-  refuses a record whose `cost.cases` ids are not exactly its cases' ids.
+  returns a `Left`; a write or read failure with no message names the exception's class; and `EvalRun.read`
+  refuses a record whose `cost.cases` ids are not exactly its cases' ids. `Eval.meter`'s client does **not** forward
+  `completeStructured`: no provider in the repository overrides it, so a forward would land in core's default on the
+  inner client and lose the call's cost and tokens, while the default run on the metered client calls its `complete`
+  (the provider's own) and is metered. If a provider gains a native `completeStructured`, an explicit opt-in can
+  forward to it then. Judge and embedding clients that throw are recorded as failed calls and returned as a `Left`,
+  as `Target.prompt`'s are, so `maxCalls` counts them.

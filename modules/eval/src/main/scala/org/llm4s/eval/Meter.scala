@@ -70,12 +70,6 @@ final class Meter {
   /** A failed chat call: one call, no usage, not unpriced. */
   private[eval] def recordFailedCall(): Unit = lock.synchronized(callCount += 1)
 
-  /** A call that answered but whose completion is not seen (a client's own `completeStructured`): unpriced. */
-  private[eval] def recordUnpricedCall(): Unit = lock.synchronized {
-    callCount += 1
-    unpriced += 1
-  }
-
   /** A failed embedding call. */
   private[eval] def recordFailedEmbedding(): Unit = lock.synchronized(embeddingCount += 1)
 

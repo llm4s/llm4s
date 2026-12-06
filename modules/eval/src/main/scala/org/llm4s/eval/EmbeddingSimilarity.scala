@@ -1,12 +1,14 @@
 package org.llm4s.eval
 
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.{ ProcessingError, ValidationError }
+import org.llm4s.error.{ LLMError, ProcessingError, ValidationError }
 import org.llm4s.eval.dataset.Example
 import org.llm4s.llmconnect.EmbeddingClient
 import org.llm4s.llmconnect.config.EmbeddingModelConfig
 import org.llm4s.llmconnect.model.EmbeddingRequest
 import org.llm4s.types.Result
+
+import scala.util.Try
 
 /**
  * The cosine similarity of an output and the case's reference, mapped from [-1, 1] to [0, 1] as (cosine + 1) / 2
@@ -66,7 +68,10 @@ object EmbeddingSimilarity {
           ValidationError("referenceOutput", "the case has no reference output")
         )
         response <- {
-          val result = client.embed(EmbeddingRequest(Seq(output, reference), model))
+          // a provider that throws made a call too: recorded as a failed one, returned as a Left
+          val result = Try(client.embed(EmbeddingRequest(Seq(output, reference), model))).toEither.left
+            .map(e => ProcessingError("embedding", s"the embedding client threw ${LLMError.describeCause(e)}", Some(e)))
+            .flatten
           result.fold(_ => context.meter.recordFailedEmbedding(), context.meter.recordEmbedding)
           result
         }

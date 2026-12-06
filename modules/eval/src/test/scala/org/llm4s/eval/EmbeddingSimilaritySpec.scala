@@ -87,6 +87,19 @@ class EmbeddingSimilaritySpec extends AnyFlatSpec with Matchers with EitherValue
     meter.embeddingCalls shouldBe 2
   }
 
+  it should "record a provider that throws as a failed embedding call, and return a Left" in {
+    val throwing = new EmbeddingProvider {
+      def embed(request: EmbeddingRequest): Result[EmbeddingResponse] = throw new IllegalStateException("socket")
+    }
+    val meter = new Meter
+    scorer(provider = throwing)
+      .score(example(Some("y")), "x", CaseContext(ExampleId("a")).withMeter(meter))
+      .left
+      .value
+      .message should include("socket")
+    meter.embeddingCalls shouldBe 1
+  }
+
   it should "be an error, not a zero, for no reference, a zero vector, mismatched lengths or a failed call" in {
     scorer().score(example(None), "x", CaseContext(ExampleId("a"))).isLeft shouldBe true
     score("zero", "x").isLeft shouldBe true

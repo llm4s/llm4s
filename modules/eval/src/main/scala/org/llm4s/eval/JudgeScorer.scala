@@ -1,7 +1,7 @@
 package org.llm4s.eval
 
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.{ LLMError, ValidationError }
+import org.llm4s.error.{ LLMError, ProcessingError, ValidationError }
 import org.llm4s.eval.dataset.{ Example, ExampleId }
 import org.llm4s.llmconnect.{ JsonReply, LLMClient }
 import org.llm4s.llmconnect.model.{
@@ -73,7 +73,7 @@ object JudgeScorer {
    * @param model   the model the client was built for, which an `LLMClient` does not expose; it is pinned in the
    *                scorer's fingerprint, and each score records the model that answered
    * @param rubric  what the judge checks
-   * @param options the options of every judge call; the judge adds the response format
+   * @param options the options of every judge call; the judge sets the response format, replacing one given here
    */
   def graded(
     client: LLMClient,
@@ -102,15 +102,19 @@ object JudgeScorer {
 
   // ---- shared ----
 
-  /** The sha-256 of the rubric's canonical `{"criteria", "name", "scale"}`; a scale is `"pass_fail"` or `{"graded": n}`. */
-  private[eval] def rubricHash(rubric: Rubric): String = Hashing.sha256Hex(
-    ujson.Obj(
-      "name"     -> rubric.name,
-      "criteria" -> rubric.criteria,
-      "scale" -> (rubric.scale match {
-        case JudgeScale.PassFail       => ujson.Str("pass_fail")
-        case JudgeScale.Graded(points) => ujson.Obj("graded" -> points)
-      })
+  /**
+   * The sha-256 of the rubric's canonical `{"criteria", "name", "scale"}`, a scale `"pass_fail"` or `{"graded": n}`;
+   * without `"scale"` for pairwise, which does not use it.
+   */
+  private[eval] def rubricHash(rubric: Rubric, withScale: Boolean = true): String = Hashing.sha256Hex(
+    ujson.Obj.from(
+      Seq[(String, ujson.Value)]("name" -> rubric.name, "criteria" -> rubric.criteria) ++
+        Option.when(withScale)(
+          "scale" -> (rubric.scale match {
+            case JudgeScale.PassFail       => ujson.Str("pass_fail")
+            case JudgeScale.Graded(points) => ujson.Obj("graded" -> points)
+          })
+        )
     )
   )
 
@@ -143,7 +147,10 @@ object JudgeScorer {
     meter: Meter
   ): Result[Completion] = {
     def call(o: CompletionOptions): Result[Completion] = {
-      val result = client.complete(conversation, o)
+      // a client that throws made a call too: recorded as a failed one, returned as a Left
+      val result = Try(client.complete(conversation, o)).toEither.left
+        .map(e => ProcessingError("judge", s"the judge's client threw ${LLMError.describeCause(e)}", Some(e)))
+        .flatten
       result.fold(_ => meter.recordFailedCall(), meter.record)
       result
     }
@@ -170,10 +177,12 @@ object JudgeScorer {
     model: ModelName,
     rubric: Rubric,
     options: CompletionOptions,
-    version: String
+    version: String,
+    usesScale: Boolean
   ) extends Scorer[String, String, String] {
-    protected val optionsJson: ujson.Obj = Hashing.options(options)
-    private val hash                     = rubricHash(rubric)
+    // the judge sets its own response format on every call, so a caller's is not part of what is pinned
+    protected val optionsJson: ujson.Obj = Hashing.options(options.withResponseFormat(None))
+    private val hash                     = rubricHash(rubric, withScale = usesScale)
     val kind: ScorerKind                 = ScorerKind.Judge
     val fingerprint: ScorerFingerprint =
       ScorerFingerprint(name, version, Some(JudgeRecord(model, hash, optionsJson)))
@@ -189,7 +198,7 @@ object JudgeScorer {
     model: ModelName,
     rubric: Rubric,
     options: CompletionOptions
-  ) extends JudgeBase(name, model, rubric, options, "graded-1") {
+  ) extends JudgeBase(name, model, rubric, options, "graded-1", usesScale = true) {
 
     def named(n: String): Scorer[String, String, String] = new Graded(n, client, model, rubric, options)
 
@@ -260,7 +269,7 @@ object JudgeScorer {
     rubric: Rubric,
     baseline: ExampleId => Option[String],
     options: CompletionOptions
-  ) extends JudgeBase(name, model, rubric, options, "pairwise-1") {
+  ) extends JudgeBase(name, model, rubric, options, "pairwise-1", usesScale = false) {
 
     def named(n: String): Scorer[String, String, String] = new Pairwise(n, client, model, rubric, baseline, options)
 
@@ -289,7 +298,7 @@ object JudgeScorer {
     def score(example: Example[String, String], output: String, context: CaseContext): Result[Score] =
       for {
         other <- Try(baseline(context.exampleId)).toEither.left
-          .map(e => ValidationError("baseline", s"the baseline function failed: ${e.getMessage}"))
+          .map(e => ValidationError("baseline", s"the baseline function failed: ${LLMError.describeCause(e)}"))
           .flatMap(
             _.toRight(ValidationError("baseline", s"the baseline has no output for case ${context.exampleId.value}"))
           )

@@ -199,6 +199,38 @@ class JudgeScorerSpec extends AnyFlatSpec with Matchers with EitherValues {
     meter.calls shouldBe 2
   }
 
+  // A judge that throws, rather than returning a Left, is still a paid call: it counts toward maxCalls.
+  it should "record a client that throws as a failed call, and return a Left" in {
+    val throwing = new org.llm4s.llmconnect.LLMClient {
+      def complete(conversation: Conversation, options: CompletionOptions) = throw new IllegalStateException("socket")
+      def streamComplete(conversation: Conversation, options: CompletionOptions)(
+        onChunk: org.llm4s.llmconnect.model.StreamedChunk => Unit
+      ) = complete(conversation, options)
+      def contextWindow: Int     = 1000
+      def reserveCompletion: Int = 100
+    }
+    val meter = new Meter
+    JudgeScorer
+      .graded(throwing, JudgeModel, helpfulness)
+      .score(example(), "Paris", context(meter))
+      .left
+      .value
+      .message should include("socket")
+    meter.calls shouldBe 1
+  }
+
+  // The judge sets its own response format, so a caller's is replaced on the call and is not part of the fingerprint.
+  it should "replace a response format in the caller's options, leaving it out of the fingerprint" in {
+    val client     = ScriptedLLMClient.always(reply("""{"reasoning": "r", "score": 2}"""))
+    val withFormat = graded(client, options = CompletionOptions().withResponseFormat(ResponseFormat.Json))
+    withFormat.fingerprint shouldBe graded(client).fingerprint
+    withFormat.score(example(), "Paris", context()).value
+    client.lastCall.get.options.responseFormat match {
+      case Some(_: ResponseFormat.JsonSchema) => succeed
+      case other                              => fail(s"expected the judge's schema, got $other")
+    }
+  }
+
   it should "judge part of a richer output through `on`" in {
     final case class Answer(text: String)
     val client = ScriptedLLMClient.always(reply("""{"reasoning": "r", "score": 5}"""))
@@ -244,6 +276,26 @@ class JudgeScorerSpec extends AnyFlatSpec with Matchers with EitherValues {
     val client = preferGood()
     pairwise(client, _ => None).score(example(), "GOOD", context()).left.value.message should include("baseline")
     client.callCount shouldBe 0
+  }
+
+  // Pairwise does not use the scale, so its rubric hash is the sha-256 of the canonical {"criteria", "name"}
+  // (Python's hashlib), and two rubrics that differ only in scale are one fingerprint.
+  it should "hash the rubric without the scale it does not use" in {
+    val s = pairwise(preferGood(), _ => None)
+    s.fingerprint.judge.get.rubricHash shouldBe "717b475cc0116e811d9448532291e07a1e00801b620d707493bdbd4269c8f68f"
+    JudgeScorer
+      .pairwise(preferGood(), JudgeModel, helpfulness.withScale(JudgeScale.PassFail), _ => None)
+      .fingerprint shouldBe s.fingerprint
+  }
+
+  it should "name the exception's class when the baseline function throws one with no message" in {
+    val message = pairwise(preferGood(), _ => throw new RuntimeException())
+      .score(example(), "GOOD", context())
+      .left
+      .value
+      .message
+    message should include("java.lang.RuntimeException")
+    (message should not).endWith("null")
   }
 
   it should "be named pairwise.<rubric>, kind Judge, version pairwise-1" in {

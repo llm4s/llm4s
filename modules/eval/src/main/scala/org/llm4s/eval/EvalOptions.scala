@@ -21,7 +21,8 @@ import scala.concurrent.duration._
  *                    them instead of calling the model again. Created if missing; a run refuses one it cannot create
  * @param cacheOpaqueTargets also cache the outputs of targets whose prompt llm4s cannot see (`Target.fn`, an agent, a
  *                    RAG pipeline: any whose `promptHash` is `None`), keyed only on name, version and input; set it
- *                    only if you bump the target's `version` whenever what it runs changes
+ *                    only if you bump the target's `version` whenever what it runs changes. The key holds no seed,
+ *                    so a target that reads `CaseContext.seed` replays its first run's output under any other seed
  * @param meter       the run meter the limits and the run's totals read; `None` reads the sum of the case meters, which
  *                    misses calls a target or scorer does not record there
  * @param labels      written to the record and read from nowhere, e.g. a git sha
