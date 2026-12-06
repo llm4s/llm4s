@@ -248,8 +248,8 @@ case class ResourceReference(
  * Standard JSON-RPC and MCP-specific error codes, the messages [[getErrorMessage]] gives for them, and helpers that
  * build a [[JsonRpcError]] with one.
  *
- * The first five are JSON-RPC 2.0's own; the rest are MCP's, in the range JSON-RPC leaves to servers (-32000 to
- * -32099).
+ * The first five are JSON-RPC 2.0's own (-32700 and -32600 to -32603). The rest are llm4s's own, not the MCP
+ * specification's, in JSON-RPC's range for implementation-defined server errors, -32000 to -32099.
  */
 object MCPErrorCodes {
 
