@@ -116,7 +116,7 @@ final private[postgres] class PostgresLongTermStore(
 
   override def semanticSearch(ns: Namespace, query: String, limit: Int): Result[Listing[ScoredEntry]] =
     index.fold(super.semanticSearch(ns, query, limit)) { idx =>
-      LongTermStore.checked("search", ns, query).flatMap(_ => Text.checkLimit("search", query, limit)).flatMap { _ =>
+      StoreIndex.checkQuery(ns, query, limit).flatMap { _ =>
         if unstorable(ns) then Right(Listing(Vector.empty, truncated = false))
         else
           val nsId = id(ns)

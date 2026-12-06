@@ -12,11 +12,11 @@ import org.llm4s.agent.graph.{
 }
 import org.llm4s.agent.harness.*
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.ValidationError
+import org.llm4s.error.{ EmbeddingError, ValidationError }
 import org.llm4s.llmconnect.config.EmbeddingModelConfig
 import org.llm4s.llmconnect.model.{ EmbeddingRequest, EmbeddingResponse, InputPurpose }
 import org.llm4s.llmconnect.provider.EmbeddingProvider
-import org.llm4s.types.ProviderModelTypes.ModelName
+import org.llm4s.types.ProviderModelTypes.{ ModelName, ProviderId }
 import org.llm4s.types.Result
 import org.scalatest.{ EitherValues, OptionValues }
 import org.scalatest.flatspec.AnyFlatSpecLike
@@ -59,8 +59,9 @@ import scala.util.Using
  * '''Semantic search''' (#2771). A store without an index refuses it. One with an index ([[newIndexedStore]]) ranks a
  * namespace by the cosine similarity of each item's text to the query's, best first, ties in key order, through
  * [[LongTermStoreContract.WordEmbedder]], a deterministic provider: only the index's fields embedded, an item with no
- * text left out, an item embedded once and again only when its text changes - by no other instance either - and a
- * provider's failure or wrong answer a `Left`.
+ * text left out, an item embedded once and again only when its text changes - by no other instance either - a
+ * provider's failure or wrong answer a `Left`, a blank query refused, and an item the provider refuses to embed left
+ * out of a search that still answers.
  *
  * How a store matches a `search` is its own to document, so the substring cases run only for a store that matches
  * as the shipped ones do ([[matchesSubstrings]]). Replay across a crash is [[ReplayContract]]'s: run it too, with
@@ -743,6 +744,35 @@ trait LongTermStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     s.semanticSearch(ns, "x" * (LongTermStore.MaxKeyBytes + 1), 10).left.value shouldBe a[BackendRefused]
     s.semanticSearch(ns, "cat", 0).left.value shouldBe a[BackendRefused]
     embedder.queriesEmbedded shouldBe 0
+  }
+
+  it should "refuse an empty or blank query, embedding nothing" in {
+    val (s, embedder) = indexed()
+    put(s, "a", ujson.Str("cat")).value
+    Seq("", " ", "\n\t ").foreach(query => s.semanticSearch(ns, query, 10).left.value shouldBe a[BackendRefused])
+    embedder.queriesEmbedded shouldBe 0
+    embedder.documentsEmbedded shouldBe 0
+  }
+
+  it should "leave out an item its provider refuses to embed, and rank the rest, at every search" in {
+    val embedder = new WordEmbedder(words):
+      override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] =
+        if request.input.exists(_.length > 64) then
+          Left(EmbeddingError(Some("400"), "the input is too long", ProviderId("contract-words")))
+        else super.embed(request)
+    val opened = newIndexedStore(StoreLimits.default, embedder.index())
+    assume(opened.isDefined, "the store has no semantic search")
+    val s = opened.get
+    put(s, "a", ujson.Str("cat")).value
+    put(s, "huge", ujson.Str("cat " * 17)).value
+    put(s, "b", ujson.Str("dog")).value
+    similar(s, "cat").items.map(_.entry.key) shouldBe Vector("a", "b")
+    embedder.documentsEmbedded shouldBe 2
+    // the two embedded are kept; the refused one is asked for again, and the search still answers
+    similar(sibling(s), "dog").items.map(_.entry.key) shouldBe Vector("b", "a")
+    embedder.documentsEmbedded shouldBe 2
+    put(s, "huge", ujson.Str("cat cat")).value
+    similar(s, "cat").items.map(_.entry.key) shouldBe Vector("a", "huge", "b")
   }
 
   it should "fail when its provider fails, or answers with the wrong number or length of vectors" in {

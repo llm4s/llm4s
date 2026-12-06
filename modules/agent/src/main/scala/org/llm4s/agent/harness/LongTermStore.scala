@@ -128,6 +128,10 @@ trait LongTermStore extends AppliedKeys:
    * embeds, until the item's text or the model changes. A search therefore embeds the query, and every item of `ns`
    * written since the last search, outside any transaction, and ranks the namespace - which [[limits]] bound - in
    * this JVM, exactly: every store ranks one namespace alike. It is a read, neither fenced nor guarded.
+   *
+   * A blank `query` is refused, as an over-long one and a `limit` below 1 are. An item whose text the provider refuses
+   * to embed - one longer than the model's input - is left out, as an item with no text is, and the rest ranked; any
+   * other failure of the provider fails the search ([[StoreIndex]]).
    */
   def semanticSearch(ns: Namespace, @unused query: String, @unused limit: Int): Result[Listing[ScoredEntry]] =
     Left(ValidationError("index", s"${getClass.getSimpleName} has no semantic index (${ns.render})"))
@@ -490,7 +494,7 @@ final class InMemoryLongTermStore private (val limits: StoreLimits, clock: Clock
    */
   override def semanticSearch(ns: Namespace, query: String, limit: Int): Result[Listing[ScoredEntry]] =
     index.fold(super.semanticSearch(ns, query, limit)) { idx =>
-      LongTermStore.checked("search", ns, query).flatMap(_ => Text.checkLimit("search", query, limit)).flatMap { _ =>
+      StoreIndex.checkQuery(ns, query, limit).flatMap { _ =>
         val (all, kept) = synchronized((items(ns), vectors.getOrElse(ns, Map.empty)))
         val entries     = all.toVector.sortBy(_._1)(LongTermStore.KeyOrder).map((k, i) => StoreEntry(k, detached(i)))
         StoreIndex.search(idx, query, entries, kept.get, limit).map { found =>

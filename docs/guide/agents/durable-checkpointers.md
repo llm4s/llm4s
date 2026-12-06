@@ -725,6 +725,13 @@ def recall(postgres: PostgresCheckpointer, embeddings: EmbeddingProvider, tenant
   the text and the model (name and dimensions) that embedded it: an item whose text changed, or a store opened with
   another model, is embedded again. A vector is deleted with its item. No `pgvector` extension is needed.
 - **Give every machine the same index**, as the same limits.
+- **An item the provider refuses to embed is left out**, not the search failed. An item's text is sent whole, so one
+  longer than the model's input is refused by the provider: the batch is then sent again a text at a time, an item
+  refused alone is left out of the ranking and its key logged at WARN, and the rest are ranked. Each later search asks
+  once more for it, until the item is rewritten to fit. A failure worth sending again (a rate limit, a timeout, a
+  5xx) still fails the search, as does a failure to embed the query.
+- **A blank query is refused** (`BackendRefused`), as an over-long one and a `limit` below 1 are. An item whose score
+  is not a number, because the provider's vector held one, ranks last.
 - **A store opened without an index**, and `EncryptingLongTermStore` whatever it wraps, answer that they have no
   semantic search: a vector of an item's plaintext, kept beside its sealed value, would give the value away.
 
