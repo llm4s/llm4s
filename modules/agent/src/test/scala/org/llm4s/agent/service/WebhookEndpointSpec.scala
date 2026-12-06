@@ -151,6 +151,21 @@ class WebhookEndpointSpec extends AnyFlatSpec with TestTimeLimit with Matchers w
     refused("""orders = "https://h.example.com/x"""") should include("orders")
   }
 
+  it should "refuse a secret put under secretFiles by mistake, never echoing it" in {
+    val raw = Base64.getEncoder.encodeToString(Array.tabulate[Byte](32)(i => (i * 5 + 1).toByte))
+    for value <- Vector(SecretText, raw) do
+      val config = ConfigFactory.parseString(
+        s"""llm4s.agent.webhooks.endpoints.orders {
+           |  url = "https://hooks.example.com/orders"
+           |  secretFiles = ["$value"]
+           |}""".stripMargin
+      )
+      val message = WebhookEndpoints.from(config).left.value.message
+      message should include("secretFiles")
+      message should include("secrets")
+      (message should not).include(value.stripPrefix("whsec_"))
+  }
+
   it should "refuse a secret file that cannot be read, naming the path and not the content" in {
     val config = ConfigFactory.parseString(
       """llm4s.agent.webhooks.endpoints.orders {

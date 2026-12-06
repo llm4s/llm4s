@@ -74,4 +74,13 @@ class WebhookSettingsSpec extends AnyFlatSpec with TestTimeLimit with Matchers w
       .withFallback(ConfigFactory.defaultReference())
     WebhookConfigLoader.load(mistyped).left.value.message should include("llm4s.agent.webhooks.retryFor")
   }
+
+  it should "refuse a key it does not know, as the endpoints loader does, and accept the endpoints block" in {
+    def load(text: String) =
+      WebhookConfigLoader.load(ConfigFactory.parseString(text).withFallback(ConfigFactory.defaultReference()))
+
+    load("llm4s.agent.webhooks.concurency = 8").left.value.message should include("concurency")
+    load("llm4s.agent.webhooks.backoff.maximum = 2 hours").left.value.message should include("backoff.maximum")
+    load("""llm4s.agent.webhooks.endpoints.orders { url = "https://h.example.com/x" }""").isRight shouldBe true
+  }
 }

@@ -17,7 +17,7 @@ import javax.crypto.spec.SecretKeySpec
  *
  * The vector is Standard Webhooks' own, not one made here: `test_sign_function` in
  * https://github.com/standard-webhooks/standard-webhooks/blob/d897a9ffdcbb694d8b7fcfbbe18aba43fe0dbddf/libraries/python/tests/test_webhooks.py
- * (lines 252-261), repeated by the Go library's `TestSign` in `libraries/go/webhook_test.go` (lines 234-238) at the
+ * (lines 252-261), repeated by the Go library's `TestWebhookSign` in `libraries/go/webhook_test.go` (lines 233-238) at the
  * same commit, d897a9ffdcbb694d8b7fcfbbe18aba43fe0dbddf (2026-12-04). The signed content `msg_id.timestamp.payload`,
  * the space-separated `v1,<base64>` list and the `whsec_`-prefixed base64 secret of 24 to 64 bytes are from the spec,
  * `spec/standard-webhooks.md` at that commit, "Signature scheme".
