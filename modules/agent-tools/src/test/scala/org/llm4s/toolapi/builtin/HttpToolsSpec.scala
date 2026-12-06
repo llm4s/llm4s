@@ -147,6 +147,24 @@ class HttpToolsSpec extends AnyFlatSpec with Matchers {
     readOnlyConfig.isMethodAllowed("DELETE") shouldBe false
   }
 
+  it should "trim the configured methods, as the tool's hints do" in {
+    val config = HttpConfig(allowedMethods = Seq("GET", " POST "))
+
+    config.isMethodAllowed("POST") shouldBe true
+    config.isMethodAllowed("post") shouldBe true
+    config.isMethodAllowed(" POST ") shouldBe true
+    config.isMethodAllowed("PUT") shouldBe false
+  }
+
+  it should "allow no blank method, even with a blank entry" in {
+    val config = HttpConfig(allowedMethods = Seq("GET", "   "))
+
+    config.isMethodAllowed("") shouldBe false
+    config.isMethodAllowed(" ") shouldBe false
+    config.isMethodAllowed("GET") shouldBe true
+    HttpConfig().isMethodAllowed("") shouldBe false
+  }
+
   "HTTPTool" should "reject blocked domains" in {
     val config = HttpConfig()
     HTTPTool
