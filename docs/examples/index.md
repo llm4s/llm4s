@@ -840,6 +840,20 @@ sbt "samples/runMain org.llm4s.samples.durable.SqliteRestartRecoveryExample"
 
 ---
 
+### OfflineRecoverExample {#offline-recover}
+
+**File:** [`OfflineRecoverExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/OfflineRecoverExample.scala)
+
+Continuing a failed run with `agent.recover`. A scripted model calls `read_config` and `deploy` in one turn; `deploy` returns `ToolOutcome.Fatal`, so the run fails with `GraphError.ToolFailed`. Once the target is reachable, `recover` finishes the same thread: `read_config` is not run again and the model is not asked again for that turn.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.agent.OfflineRecoverExample"
+```
+
+---
+
 ## Tool Examples
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/toolapi/`
