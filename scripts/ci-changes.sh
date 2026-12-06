@@ -181,7 +181,7 @@ INTEGRATION=(
   '^modules/it/'
   '^deploy/'
   '^config/'
-  '^modules/(media|core|rag|rag-testkit|vectorstore-elasticsearch|vectorstore-redis|knowledgegraph|knowledgegraph-neo4j)/'
+  '^modules/(media|core|rag|rag-testkit|vectorstore-elasticsearch|vectorstore-redis|knowledgegraph|knowledgegraph-neo4j|knowledgegraph-postgres)/'
   '^modules/(memory|memory-postgres|memory-testkit|observability|openai|openai-compatible|testkit|provider-testkit)/'
   '^modules/(agent|agent-testkit|agent-memory|agent-checkpoint-sqlite|agent-checkpoint-postgres|deploy-service)/'
   '^modules/(secrets-vault|secrets-aws)/'

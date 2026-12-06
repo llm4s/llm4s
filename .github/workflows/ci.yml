@@ -1027,6 +1027,17 @@ jobs:
           fail_ci_if_error: false
           verbose: true
 
+      - name: Upload knowledgegraph-postgres coverage to Codecov
+        if: contains(matrix.reports, 'knowledgegraphPostgres')
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-knowledgegraph-postgres/scoverage-report/scoverage.xml
+          flags: knowledgegraph-postgres
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
       - name: Upload mcp coverage to Codecov
         if: contains(matrix.reports, 'mcp')
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -1949,7 +1960,7 @@ jobs:
 
       - name: Run containerised integration tests
         env:
-          COVERAGE_MODULES: rag vectorstoreElasticsearch vectorstoreRedis memoryPostgres knowledgegraphNeo4j agentCheckpointPostgres secretsVault secretsAws
+          COVERAGE_MODULES: rag vectorstoreElasticsearch vectorstoreRedis memoryPostgres knowledgegraphNeo4j knowledgegraphPostgres agentCheckpointPostgres secretsVault secretsAws
           LLM4S_IT_STRICT: "true"
           PGVECTOR_TEST_URL: jdbc:postgresql://localhost:5432/postgres
           PGVECTOR_USER: postgres
@@ -2048,6 +2059,16 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: target/out/jvm/scala-3.7.1/llm4s-knowledgegraph-neo4j/scoverage-report/scoverage.xml
           flags: knowledgegraph-neo4j
+          slug: llm4s/llm4s
+          fail_ci_if_error: false
+          verbose: true
+
+      - name: Upload knowledgegraph-postgres integration coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: target/out/jvm/scala-3.7.1/llm4s-knowledgegraph-postgres/scoverage-report/scoverage.xml
+          flags: knowledgegraph-postgres
           slug: llm4s/llm4s
           fail_ci_if_error: false
           verbose: true

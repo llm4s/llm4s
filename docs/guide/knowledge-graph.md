@@ -26,6 +26,12 @@ Add this dependency if you use `Neo4jGraphStore`.
 libraryDependencies += "org.llm4s" %% "llm4s-knowledgegraph-neo4j" % llm4sVersion
 ```
 
+Add this dependency if you use `PostgresGraphStore`.
+
+```sbt
+libraryDependencies += "org.llm4s" %% "llm4s-knowledgegraph-postgres" % llm4sVersion
+```
+
 ## Build and query a graph
 
 A `Node` has an ID, a label and optional JSON properties. A directed `Edge` has source and target node IDs, a relationship type and optional JSON properties. A `Graph` is an immutable collection of nodes and edges. `GraphStore` provides operations to update and query stored graphs.
@@ -86,6 +92,35 @@ Use `InMemoryGraphStore` for a graph that lives in the current process. Use `Jso
 
 Use `Neo4jGraphStore` when the graph should live in a Neo4j database that multiple application instances can access. Open it with `Neo4jGraphStore(config)` and close the store when finished. `Neo4jKnowledgeGraphExample` shows connection setup and querying with a running Neo4j instance.
 
+### Store the graph in PostgreSQL
+
+Use `PostgresGraphStore` (`llm4s-knowledgegraph-postgres`, Experimental) for a durable graph in the PostgreSQL database you already run for pgvector RAG, agent memory or checkpoints. It needs no extension, so it runs on RDS, Cloud SQL, Supabase and Neon, and every application instance that opens the same schema shares the graph. Give it the connection pool your RAG store uses, and the graph lives beside the vectors:
+
+```scala
+import com.zaxxer.hikari.{ HikariConfig, HikariDataSource }
+import org.llm4s.knowledgegraph.Node
+import org.llm4s.knowledgegraph.postgres.{ PostgresGraphStore, PostgresGraphStoreConfig }
+import org.llm4s.vectorstore.PgVectorStore
+
+val pool = {
+  val config = new HikariConfig()
+  config.setJdbcUrl("jdbc:postgresql://localhost:5432/app")
+  config.setUsername("app")
+  config.setPassword("app-password")
+  new HikariDataSource(config)
+}
+
+val stores = for {
+  vectors <- PgVectorStore.create(pool, "documents")
+  graph   <- PostgresGraphStore.create(pool, ownsDataSource = false, PostgresGraphStoreConfig(schema = "llm4s"))
+  _       <- graph.upsertNode(Node("alice", "Person"))
+} yield (vectors, graph)
+```
+
+`PostgresGraphStore.open(jdbcUrl, user, password)` opens a pool of its own instead, closed with the store. The first open creates the schema (`llm4s` by default) and its tables in one transaction: `kg_nodes` and `kg_edges`, with properties as JSONB, and `kg_node_sources` and `kg_edge_sources` for document provenance. A user that may not create them, or a schema a newer version wrote, is a `Left` from the factory. Only that first open runs DDL: once the tables exist, a role with `USAGE` on the schema and `SELECT`, `INSERT`, `UPDATE` and `DELETE` on its tables can open the store, so the application need not run as the role that owns them. Deleting a node deletes its edges.
+
+`getNeighbors` is one query, and `traverse` one recursive query with the depth limit and the cycle check in the database. The traversal reaches each node once and stops when a level finds no new node, so a cycle cannot make it loop. Its cost still grows with the edges it follows times the nodes it reaches, so set `maxDepth` (unlimited by default) on a large or dense graph: a traversal that covers much of one runs until the call timeout and fails. `query`, the paged reads, `stats` and `schema` read one consistent snapshot. Every call runs in a transaction that `PostgresGraphStoreConfig.callTimeout` bounds (30 seconds by default), and a call that passes it fails without changing anything. PostgreSQL cannot store the NUL character, so a node or edge whose text holds one is a `Left`. The database sorts ids by code point and Scala sorts a `String` by UTF-16 code unit; the two differ only between a character above U+FFFF (an emoji, say) and one in U+E000 to U+FFFF. `traverse` and `schema` return `String` order as every store does, but ids that mix those ranges can fall on different pages of `queryPage` than they would in another store. Use Neo4j instead for deep path-finding or graph analytics.
+
 ### Edge identity
 
 An edge is identified by its source, target and relationship type (`edge.key`), compared exactly. Between two nodes there is at most one edge per relationship type and direction, so `Edge("alice", "acme", "WORKS_AT")` and `Edge("acme", "alice", "WORKS_AT")` are two edges, and so are `WORKS_AT` and `INVESTS_IN` between the same pair. Every store, `Graph` and the provenance in `SourceTrackedGraph` follow this rule.
@@ -100,7 +135,7 @@ To record two facts of one kind between the same nodes, such as two employment p
 
 ### Write and read a large graph
 
-`store.upsertAll(graph)` writes a whole `Graph`: its nodes, then its edges, with repeated edges combined first as `Graph.merge` combines them. An edge may end at a node of the graph or one already in the store. The in-memory, JSON and Neo4j stores write all or nothing: one atomic update, one file write, or one Neo4j transaction that sends the rows in `UNWIND` batches. A store that keeps the trait's default checks every relationship type and edge end first, then writes one element at a time. `KnowledgeGraphGenerator` writes each extracted graph this way.
+`store.upsertAll(graph)` writes a whole `Graph`: its nodes, then its edges, with repeated edges combined first as `Graph.merge` combines them. An edge may end at a node of the graph or one already in the store. The in-memory, JSON, Neo4j and PostgreSQL stores write all or nothing: one atomic update, one file write, one Neo4j transaction that sends the rows in `UNWIND` batches, or one PostgreSQL transaction that sends them in JDBC batches. A store that keeps the trait's default checks every relationship type and edge end first, then writes one element at a time. `KnowledgeGraphGenerator` writes each extracted graph this way.
 
 `loadAll` and `query` read their whole result into memory. To read a large store in parts, call `store.loadPage(limit, after)` or `store.queryPage(filter, limit, after)`. Each page holds at most `limit` nodes in ID order, with their outgoing edges. Pass the page's `next` cursor to the following call until it is `None`. An edge's target may be on another page, so merge the pages with `Graph.merge` to rebuild the result. Use `stats()` and `schema(maxEntries)` to describe a store without loading it. Graph QA uses them, pages through the nodes to match the question's entities, and reads only the neighbourhood a path query can use.
 
@@ -213,6 +248,6 @@ Graph store operations, extraction and question answering return `Result[A]`. Co
 - An in-memory edge upsert with a missing endpoint fails. An in-memory traversal from an unknown start ID returns an empty sequence.
 - Extraction reads model replies tolerantly. The JSON object may sit in prose or a code fence; a numeric ID is read as text; null properties are empty; a node without an ID or label, an edge without an endpoint or relationship, and an edge to a node the reply does not define are dropped and logged, and the rest of the reply is kept. A reply with no graph object in it is asked about once more; a second malformed reply, or a reply cut at the output limit, fails that extraction with a `ProcessingError`. Provider errors are returned unchanged. Loading a JSON file validates edge endpoints.
 - Coreference resolution must echo the whole text. When its reply is cut at the output limit, empty, or far from the text's length, extraction runs on the original text instead.
-- Free-form extraction propagates store write errors. It writes the graph with one `upsertAll`, so on the in-memory, JSON and Neo4j stores a failure writes nothing. A store that keeps the default `upsertAll` writes every node before any edge, so a node write failure leaves earlier successful writes in the store and writes no edges.
+- Free-form extraction propagates store write errors. It writes the graph with one `upsertAll`, so on the in-memory, JSON, Neo4j and PostgreSQL stores a failure writes nothing. A store that keeps the default `upsertAll` writes every node before any edge, so a node write failure leaves earlier successful writes in the store and writes no edges.
 - Multi-document extraction continues past a document that fails and reports it in `GraphExtraction.failures`. Schema validation can return a filtered graph and report violations in `GraphExtraction.validations`. A disambiguation call that fails, or whose reply cannot be read, merges nothing and is counted in `GraphExtraction.linking`; the same-name merges still apply.
 - Graph QA treats malformed entity-identification replies as an empty list of mentions. A malformed query-translation reply, such as invalid JSON, an unknown query type or a missing required `node_id`, fails `ask` with a `ProcessingError` whose operation is `query_parse`. Model call failures during identification, query translation or answer generation also return `Left`. The agent tool maps a pipeline failure to a tool handler error.

@@ -68,6 +68,8 @@ object PomDescriptions {
       "Knowledge graph model, storage, query and LLM-based extraction for LLM4S.",
     "llm4s-knowledgegraph-neo4j" ->
       "Neo4j graph store for the LLM4S knowledge graph.",
+    "llm4s-knowledgegraph-postgres" ->
+      "PostgreSQL graph store for the LLM4S knowledge graph, beside pgvector RAG in the same database.",
     "llm4s-mcp" ->
       "Model Context Protocol (MCP) client, server and transports for LLM4S.",
     "llm4s-media" ->
