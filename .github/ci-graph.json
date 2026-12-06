@@ -3,7 +3,7 @@
   "global": "817817e593033d5c",
   "projects": {
     "agent": {"base":"modules/agent","deps":[["anthropic","test"],["core","compile->compile;test->test"],["openai","test"],["providerTestkit","test"]],"borrowed":[],"fp":{"compile":"cb664f7046c869ae","test":"9f1b24c9f0531308"}},
-    "agentAgui": {"base":"modules/agent-agui","deps":[["agent","compile->compile;test->test"]],"borrowed":[],"fp":{"compile":"0000000000000000","test":"0000000000000000"}},
+    "agentAgui": {"base":"modules/agent-agui","deps":[["agent","compile->compile;test->test"]],"borrowed":[],"fp":{"compile":"8a5f05d056e969bf","test":"7d1a2eac08ee077d"}},
     "agentCheckpointPostgres": {"base":"modules/agent-checkpoint-postgres","deps":[["agent","compile->compile"]],"borrowed":[],"fp":{"compile":"edd566f27e32de4e","test":"c0e15d5accf59522"}},
     "agentCheckpointSqlite": {"base":"modules/agent-checkpoint-sqlite","deps":[["agent","compile->compile;test->test"],["agentTestkit","test->compile;test->test"]],"borrowed":[],"fp":{"compile":"28a75d6510eae9eb","test":"ba04a0419044f7af"}},
     "agentMemory": {"base":"modules/agent-memory","deps":[["agent","compile->compile;test->test"],["agentCheckpointSqlite","test->test"],["agentTestkit","test"],["memory","compile->compile"],["prompt","compile->compile"]],"borrowed":[],"fp":{"compile":"02e814aa023bf794","test":"e6c70e060eac7bd5"}},

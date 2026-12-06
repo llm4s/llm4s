@@ -168,8 +168,8 @@ class AguiEventGoldenSpec extends AnyFlatSpec with Matchers:
 
   "CUSTOM and RAW" should "carry name and value, and event with source llm4s" in {
     golden(
-      AguiEvent.Custom("llm4s.live_gap", ujson.Obj("dropped" -> 2)),
-      """{"type":"CUSTOM","name":"llm4s.live_gap","value":{"dropped":2}}"""
+      AguiEvent.Custom("llm4s.live_gap", ujson.Obj("dropped" -> 2, "lagging" -> false)),
+      """{"type":"CUSTOM","name":"llm4s.live_gap","value":{"dropped":2,"lagging":false}}"""
     )
     golden(
       AguiEvent.Raw(ujson.Obj("seq" -> 1)),

@@ -22,7 +22,10 @@ import org.llm4s.types.Result
  *  - [[finished]] closes it from the run's result: the closing `MESSAGES_SNAPSHOT`, and for an interrupt a
  *    `STATE_SNAPSHOT` before it, then the terminal `RUN_FINISHED` or `RUN_ERROR`.
  *
- * Nothing is written after a `RUN_ERROR` or after [[finished]]: later calls answer no events.
+ * Call order: [[started]] once, then [[onEvent]] for each subscription event, then [[finished]] once. Before
+ * [[started]], [[onEvent]] and [[finished]] answer no events, so nothing can precede `RUN_STARTED`; a second
+ * [[started]] answers none either. Nothing is written after a `RUN_ERROR` or after [[finished]]: later calls answer no
+ * events.
  *
  * Ids (decision 3): a text message is `<llm4s run>.<task>.<attempt>`, its reasoning the same with `r` appended, and a
  * tool result `<llm4s run>.<tool call>.result`. A model call whose text is interrupted by reasoning or a tool call
@@ -69,7 +72,7 @@ final class AguiMapper(
 
   /** The events for one event of the run's subscription. */
   def onEvent(event: StreamEvent): Vector[AguiEvent] =
-    if ended then Vector.empty
+    if ended || !begun then Vector.empty
     else
       event match
         case StreamEvent.Live(live) =>
@@ -88,11 +91,11 @@ final class AguiMapper(
         case StreamEvent.Durable(record) => durable(record)
         case StreamEvent.LiveGap(dropped) =>
           parentText = None
-          close() :+ AguiEvent.Custom(LiveGap, ujson.Obj("dropped" -> dropped))
+          close() :+ AguiEvent.Custom(LiveGap, ujson.Obj("dropped" -> dropped, "lagging" -> false))
         case StreamEvent.Nested(_, _) => Vector.empty
         case StreamEvent.Disconnected(_, DisconnectReason.Lagging) =>
           parentText = None
-          close() :+ AguiEvent.Custom(LiveGap, ujson.Obj("lagging" -> true))
+          close() :+ AguiEvent.Custom(LiveGap, ujson.Obj("dropped" -> ujson.Null, "lagging" -> true))
         case StreamEvent.Disconnected(_, DisconnectReason.ListenerFailed(_)) =>
           val out = close() :+ AguiEvent.RunError("the event stream failed", Some(Codes.StreamFailed))
           ended = true
@@ -108,7 +111,7 @@ final class AguiMapper(
    * that decision 6 names is left to the caller that does (`AguiRun`, slice U2).
    */
   def finished(result: Result[AgentResult], closing: Option[Checkpoint]): Vector[AguiEvent] =
-    if ended then Vector.empty
+    if ended || !begun then Vector.empty
     else
       val closed   = close()
       val messages = AguiMessages.snapshot(threadId, closing, result.toOption.map(_.messages)).toVector
@@ -243,7 +246,11 @@ final class AguiMapper(
         StreamEvent.Durable(record) match
           case AgentEvents.HandedOff(h) =>
             close() :+ AguiEvent.Custom(HandedOff, ujson.Obj("from" -> h.from, "to" -> h.to))
-          case _ => Vector.empty
+          case _ =>
+            logger.warn(
+              s"A durable ${AgentEvents.HandedOff.name} event (seq ${record.seq}) did not decode; it is not sent"
+            )
+            Vector.empty
       case RunEvent.Custom(name, version, payload) =>
         close() :+ AguiEvent.Custom(name, ujson.Obj("version" -> version, "payload" -> ujson.copy(payload)))
       case RunEvent.CheckpointCommitted(_) => Vector.empty
@@ -275,7 +282,12 @@ object AguiMapper:
     val TimedOut: String     = "llm4s:timed_out"
     val StreamFailed: String = "llm4s:stream_failed"
 
-  /** `CUSTOM` `llm4s.live_gap`: live events were lost; the closing `MESSAGES_SNAPSHOT` repairs the text. */
+  /**
+   * `CUSTOM` `llm4s.live_gap`: live events were lost; the closing `MESSAGES_SNAPSHOT` repairs the text. Its value is
+   * always `{dropped, lagging}`: `{dropped: n, lagging: false}` when the subscription's queue dropped `n` live events,
+   * `{dropped: null, lagging: true}` when the subscription fell behind on a durable event and ended (how many were
+   * lost is unknown).
+   */
   val LiveGap: String = "llm4s.live_gap"
 
   /** `CUSTOM` `llm4s.attempt_discarded`: a model call was retried, and the text message `messageId` is void. */
@@ -289,6 +301,8 @@ object AguiMapper:
 
   /** The message an error is shown with unless `AguiOptions.exposeErrors` is set. */
   val FailedMessage: String = "the run failed"
+
+  private val logger = org.slf4j.LoggerFactory.getLogger(classOf[AguiMapper])
 
   private enum Open:
     case Text(id: String, key: (String, Int))

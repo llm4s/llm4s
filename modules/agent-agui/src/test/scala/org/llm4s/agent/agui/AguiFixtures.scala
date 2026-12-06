@@ -25,10 +25,20 @@ object AguiFixtures:
   val Run: String      = "client-run"
   val Llm4sRun: RunId  = RunId("r1")
 
-  def mapper(
+  /** A mapper whose run has not been started: it answers nothing but `started`. */
+  def fresh(
     options: AguiOptions = AguiOptions.default,
     answering: Set[ToolCallId] = Set.empty
   ): AguiMapper = new AguiMapper(Thread, Run, Some(Llm4sRun), options, answering)
+
+  /** A mapper whose `started` has been called (its events dropped), ready for `onEvent` and `finished`. */
+  def mapper(
+    options: AguiOptions = AguiOptions.default,
+    answering: Set[ToolCallId] = Set.empty
+  ): AguiMapper =
+    val m = fresh(options, answering)
+    m.started(None)
+    m
 
   def live(name: String, payload: ujson.Value, task: String = "task-1", run: String = Llm4sRun.value): StreamEvent =
     StreamEvent.Live(LiveEvent(Thread.value, run, FencingToken(1), task, "agent/model", name, 1, payload))

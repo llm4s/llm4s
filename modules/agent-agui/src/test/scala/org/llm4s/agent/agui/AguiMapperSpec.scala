@@ -6,6 +6,7 @@ import org.llm4s.agent.Suspension
 import org.llm4s.agent.agui.AguiEvent.*
 import org.llm4s.agent.agui.AguiFixtures.*
 import org.llm4s.agent.delegation.{ ChildInterrupt, ChildRef, DelegatedRequest }
+import org.llm4s.agent.events.AgentEvents
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.middleware.MiddlewareId
 import org.llm4s.agent.graph.toolloop.*
@@ -52,21 +53,30 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
   // ---- the run's start ----
 
   "started" should "write RUN_STARTED with the client's runId and the llm4s run in metadata" in {
-    valid(mapper().started(None)) shouldBe Vector(RunStarted("t1", Run, Some("r1")))
+    valid(fresh().started(None)) shouldBe Vector(RunStarted("t1", Run, Some("r1")))
   }
 
   it should "follow it with STATE_SNAPSHOT when a state is given" in {
-    valid(mapper().started(Some(ujson.Obj("a" -> 1)))) shouldBe
+    valid(fresh().started(Some(ujson.Obj("a" -> 1)))) shouldBe
       Vector(RunStarted("t1", Run, Some("r1")), StateSnapshot(ujson.Obj("a" -> 1)))
   }
 
   it should "write nothing when called again" in {
-    val m = mapper()
+    val m = fresh()
     m.started(None) should have size 1
     m.started(None) shouldBe empty
   }
 
-  it should "send no llm4s run when none starts" in {
+  "onEvent and finished" should "answer nothing before started, so no event precedes RUN_STARTED" in {
+    val m = fresh()
+    m.onEvent(textDelta("early")) shouldBe empty
+    m.onEvent(toolStarted("c1")) shouldBe empty
+    m.finished(Right(result(AgentStatus.Completed("x"))), None) shouldBe empty
+    m.started(None) shouldBe Vector(RunStarted("t1", Run, Some("r1")))
+    m.onEvent(textDelta("now")) shouldBe Vector(TextMessageStart(text1), TextMessageContent(text1, "now"))
+  }
+
+  "started" should "send no llm4s run when none starts" in {
     new AguiMapper(Thread, Run, None, AguiOptions.default, Set.empty).started(None) shouldBe
       Vector(RunStarted("t1", Run, None))
   }
@@ -124,7 +134,7 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
   "A delta of a higher attempt whose ModelCallStarted was lost" should "discard the earlier attempt's text" in {
     mapper().on(textDelta("draft"), StreamEvent.LiveGap(1), textDelta("final", attempt = 2)).drop(2) shouldBe Vector(
       TextMessageEnd(text1),
-      Custom(AguiMapper.LiveGap, ujson.Obj("dropped" -> 1)),
+      Custom(AguiMapper.LiveGap, ujson.Obj("dropped" -> 1, "lagging" -> false)),
       Custom(AguiMapper.AttemptDiscarded, ujson.Obj("messageId" -> text1)),
       TextMessageStart("r1.task-1.2"),
       TextMessageContent("r1.task-1.2", "final")
@@ -212,7 +222,7 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
 
   "A LiveGap" should "be CUSTOM llm4s.live_gap with the count dropped, after closing the open message" in {
     mapper().on(textDelta("a"), StreamEvent.LiveGap(3)).drop(2) shouldBe
-      Vector(TextMessageEnd(text1), Custom(AguiMapper.LiveGap, ujson.Obj("dropped" -> 3)))
+      Vector(TextMessageEnd(text1), Custom(AguiMapper.LiveGap, ujson.Obj("dropped" -> 3, "lagging" -> false)))
   }
 
   "A Nested event" should "give nothing" in {
@@ -222,7 +232,7 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
 
   "Disconnected" should "be CUSTOM llm4s.live_gap when the subscription lagged" in {
     mapper().on(StreamEvent.Disconnected(4, DisconnectReason.Lagging)) shouldBe
-      Vector(Custom(AguiMapper.LiveGap, ujson.Obj("lagging" -> true)))
+      Vector(Custom(AguiMapper.LiveGap, ujson.Obj("dropped" -> ujson.Null, "lagging" -> true)))
   }
 
   it should "be RUN_ERROR llm4s:stream_failed when the listener failed, and nothing is written after it" in {
@@ -253,6 +263,10 @@ class AguiMapperSpec extends AnyFlatSpec with Matchers:
   "A durable HandedOff" should "be CUSTOM llm4s.handed_off with the two agent ids" in {
     mapper().on(handedOff("triage", "physics")) shouldBe
       Vector(Custom(AguiMapper.HandedOff, ujson.Obj("from" -> "triage", "to" -> "physics")))
+  }
+
+  "A durable agent.handed_off that does not decode" should "give nothing, not a CUSTOM with its payload" in {
+    mapper().on(durable(RunEvent.Custom(AgentEvents.HandedOff.name, 1, ujson.Str("not an object")))) shouldBe empty
   }
 
   "CheckpointCommitted" should "give nothing (state deltas are the writer's, slice U3)" in {

@@ -47,7 +47,7 @@ class AguiOrderingSpec extends AnyFlatSpec with Matchers with ScalaCheckProperty
     )
 
   private def run(events: Seq[StreamEvent], answering: Set[String]): Vector[AguiEvent] =
-    val m = mapper(answering = answering.map(ToolCallId(_)))
+    val m = fresh(answering = answering.map(ToolCallId(_)))
     m.started(None) ++ events.flatMap(m.onEvent) ++ m.finished(Right(result(AgentStatus.Completed("done"))), None)
 
   private def ordered(events: Seq[StreamEvent], answering: Set[String] = Set.empty) =
@@ -125,7 +125,7 @@ class AguiOrderingSpec extends AnyFlatSpec with Matchers with ScalaCheckProperty
   }
 
   "An interrupt ending" should "be well ordered" in {
-    val m = mapper()
+    val m = fresh()
     import org.llm4s.agent.Suspension
     import org.llm4s.agent.graph.InterruptId
     import org.llm4s.agent.graph.toolloop.{ ApprovalRequest, ApprovalSource }
@@ -144,7 +144,7 @@ class AguiOrderingSpec extends AnyFlatSpec with Matchers with ScalaCheckProperty
   }
 
   "Nothing" should "follow a RUN_ERROR" in {
-    val m = mapper()
+    val m = fresh()
     val out = m.started(None) ++ Seq(
       textDelta("a"),
       StreamEvent.Disconnected(1, DisconnectReason.ListenerFailed(new RuntimeException)),

@@ -204,7 +204,9 @@ libraryDependencies += "org.llm4s" %% "llm4s-agent-agui" % llm4sVersion // same 
 
 It is experimental: it follows the AG-UI protocol, so a minor release may change its types, the `CUSTOM` event names
 (`llm4s.live_gap`, `llm4s.attempt_discarded`, `llm4s.handed_off`), the `RUN_ERROR` codes (`llm4s:*`) and the
-`metadata.llm4s` fields, each change with a CHANGELOG line and a note here. Keep it at the same version as
+`metadata.llm4s` fields, each change with a CHANGELOG line and a note here. `llm4s.live_gap`'s value is always
+`{dropped, lagging}`: `{dropped: n, lagging: false}` when `n` live events were dropped, `{dropped: null, lagging:
+true}` when the subscription fell behind and ended. Keep it at the same version as
 `llm4s-agent` (the BOM pins both): its later slices call `AgentRun` internals. See [RFC 0012](../rfcs/0012-agui-protocol).
 
 ## A held breakpoint can be skipped or edited (#1749)
