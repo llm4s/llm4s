@@ -146,6 +146,7 @@ map_file_to_project() {
     modules/agent-checkpoint-sqlite/*)    echo "agentCheckpointSqlite" ;;
     modules/agent-checkpoint-postgres/*)  echo "agentCheckpointPostgres" ;;
     modules/agent-memory/*)               echo "agentMemory" ;;
+    modules/agent-agui/*)                 echo "agentAgui" ;;
     modules/benchmarks/*)                 echo "benchmarks" ;;
     # The comparative benchmarks (#2288): not in the root aggregate, so only a change to them compiles them.
     modules/benchmarks-comparative/llm4s/*) echo "benchmarksComparativeLlm4s" ;;
@@ -334,6 +335,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE agentCheckpointSqlite
       set_add DOWNSTREAM_COMPILE agentCheckpointPostgres
       set_add DOWNSTREAM_COMPILE agentMemory
+      set_add DOWNSTREAM_COMPILE agentAgui
       set_add DOWNSTREAM_COMPILE agentTools
       set_add DOWNSTREAM_COMPILE llm4sTapir
       set_add DOWNSTREAM_COMPILE llm4sSttp
@@ -591,6 +593,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE agentCheckpointSqlite
       set_add DOWNSTREAM_COMPILE agentCheckpointPostgres
       set_add DOWNSTREAM_COMPILE agentMemory
+      set_add DOWNSTREAM_COMPILE agentAgui
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE workspaceClient
       set_add DOWNSTREAM_COMPILE samples

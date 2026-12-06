@@ -14,6 +14,9 @@ object Versions {
   val reactor                 = "3.8.8"
   // MIT. Test-only, llm4s-mcp: the official MCP Java SDK's client drives MCPServer as a reference client (#3200)
   val mcpJavaSdk = "2.2.0"
+  // Apache-2.0. Test-only, llm4s-agent-agui: validates the mapper's events against AG-UI's published 1.0 JSON Schema
+  // (draft 2020-12), copied into its test resources (#2451). 2.x, on Jackson 2.
+  val jsonSchemaValidator = "2.0.8"
   // Apache-2.0. Only llm4s-schema-iron (#2294). Pinned: Iron 3.4 and later are built with Scala 3.9, whose TASTy the
   // 3.7 compiler cannot read; 3.3.x is built with Scala 3.3 LTS.
   val iron     = "3.3.2"
@@ -188,8 +191,10 @@ object Deps {
   val scalatest    = "org.scalatest"           %% "scalatest"       % Versions.scalatest
   val scalamock    = "org.scalamock"           %% "scalamock"       % Versions.scalamock
   // Test-only (llm4s-mcp): the official MCP Java SDK, as a reference client for MCPServer (#3200)
-  val mcpJavaSdk              = "io.modelcontextprotocol.sdk" % "mcp"             % Versions.mcpJavaSdk
-  val scalatestplusScalacheck = "org.scalatestplus"          %% "scalacheck-1-18" % Versions.scalatestplusScalacheck
+  val mcpJavaSdk = "io.modelcontextprotocol.sdk" % "mcp" % Versions.mcpJavaSdk
+  // Test-only (llm4s-agent-agui): JSON Schema 2020-12 validation of the AG-UI events against the published schema
+  val jsonSchemaValidator     = "com.networknt"      % "json-schema-validator" % Versions.jsonSchemaValidator
+  val scalatestplusScalacheck = "org.scalatestplus" %% "scalacheck-1-18"       % Versions.scalatestplusScalacheck
   // Only the annotations and assertions, so the Java guide's JUnit 5 example compiles; ScalaTest runs it (#1497)
   val junitJupiterApi = "org.junit.jupiter" % "junit-jupiter-api" % Versions.junitJupiter
   val fansi           = "com.lihaoyi"      %% "fansi"             % Versions.fansi

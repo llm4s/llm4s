@@ -219,15 +219,17 @@ text message of the run, the tool calls seen, and, in a resumed run, the tool ca
 | Live `ToolCallResult(id, content, isError)` | `TOOL_CALL_RESULT` (`role: "tool"`, `messageId` decision 3); `isError` in `metadata` |
 | Live `ToolCallResult`, `id` in `answering` | `TOOL_CALL_RESULT` only, whether or not the call ran again (a reject, an edit refused, edited arguments that fail validation all record a result with no `ToolCallStarted`) |
 | Live `ToolCallResult`, `id` not in `answering`, no `ToolCallStarted` before it | `TOOL_CALL_START` (`toolCallName: "<unknown>"`), empty `TOOL_CALL_ARGS`, `TOOL_CALL_END`, then the result |
-| Live `ModelCallStarted` with a higher `attempt` in a task | `TEXT_MESSAGE_END` for the old attempt if still open, then `CUSTOM` `llm4s.attempt_discarded` (`messageId`). AG-UI has no event that retracts text: a client shows the discarded attempt's text until it acts on this event or the closing `MESSAGES_SNAPSHOT` replaces it |
+| Live `ModelCallStarted` with a higher `attempt` in a task | `TEXT_MESSAGE_END` for the old attempt if still open, then `CUSTOM` `llm4s.attempt_discarded` (`messageId`), one per text message the earlier attempts wrote, each said once. AG-UI has no event that retracts text: a client shows the discarded attempt's text until it acts on this event or the closing `MESSAGES_SNAPSHOT` replaces it |
+| Live `TextDelta` or `ThinkingDelta` whose `attempt` is above the highest seen for its task (its `ModelCallStarted` was lost in a `LiveGap`) | as a `ModelCallStarted` of that attempt first (the row above), then the delta (U1) |
+| Live `TextDelta` or `ThinkingDelta` whose `attempt` is below the highest seen for its task | nothing: a later attempt replaced it, as the runtime discards it (U1) |
 | Any other live event (a node's `RunContext.progress`) | `CUSTOM` (`name`, `value`: the payload) |
 | Durable `Custom(name, version, payload)`, any name but `agent.handed_off` | `CUSTOM` (`name`, `value`: `{version, payload}`) |
 | Durable `Custom` named `agent.handed_off` (`HandedOff(from, to)`, `events/AgentEvents.scala:27`, emitted at `ToolLoop.scala:1750`); replaces the row above for that name | `CUSTOM` `llm4s.handed_off` (`{from, to}`, agent ids, no content), so a change of active agent shows |
 | Durable `CheckpointCommitted` | `STATE_DELTA` when a state view is set and the view changed (decision 5) |
 | Other durable events | nothing; with `AguiOptions.raw`, `RAW` (`source: "llm4s"`, `event`: the `EventRecord` JSON), in which the error message of `TaskFailed` and `RunFailed` is replaced by `the run failed` unless `AguiOptions.exposeErrors` is set (decision 7) |
-| `LiveGap(dropped)` | `CUSTOM` `llm4s.live_gap` (`dropped`); the closing `MESSAGES_SNAPSHOT` repairs the text |
+| `LiveGap(dropped)` | `CUSTOM` `llm4s.live_gap` (`{dropped, lagging: false}`), and the remembered parent text message is cleared, since the gap may have lost a `ModelCallStarted`; the closing `MESSAGES_SNAPSHOT` repairs the text |
 | `Nested(child, event)` | nothing (subscriptions are made with `nested = false`) |
-| `Disconnected(_, Lagging)` | `CUSTOM` `llm4s.live_gap`, then `AguiRun` resubscribes from `lastSeq`; see "Buffers" below |
+| `Disconnected(_, Lagging)` | `CUSTOM` `llm4s.live_gap` (`{dropped: null, lagging: true}`: how many were lost is unknown), the remembered parent cleared, then `AguiRun` resubscribes from `lastSeq`; see "Buffers" below |
 | `Disconnected(_, ListenerFailed)` (a bug in the mapper) | `RUN_ERROR` `llm4s:stream_failed`, the last event written; the turn is then cancelled and the thread freed as when the client goes away (below) |
 | `Disconnected` for `ReplayFailed`, `ThreadDeleted`, `TenantMismatch` (`graph/RunEvent.scala:447-470`) | nothing; the terminal event comes from `await` |
 
@@ -312,7 +314,10 @@ nothing. *`STEP_STARTED`/`STEP_FINISHED` per model call or task*: there is no li
 ### 3. Ids: derived, stable within a run, repaired by a snapshot
 
 **Decision.** A live text message's id is `<runId>.<taskId>.<attempt>`, its reasoning `...r`, a tool result's
-`<runId>.<toolCallId>.result`. `MESSAGES_SNAPSHOT` ids are `<threadId>.<index>` over the thread's message list,
+`<runId>.<toolCallId>.result`, `<runId>` the llm4s run of the live event. When reasoning or a tool call interrupts one
+model call's text, its text continues in a new message `<runId>.<taskId>.<attempt>.<n>` for the n-th (n from 2), and
+likewise its reasoning `<runId>.<taskId>.<attempt>r.<n>`, so no id is started twice (U1). A second result for one tool
+call in a run (a tool task run again) mints another tool message, `<runId>.<toolCallId>.result.<n>` (U1). `MESSAGES_SNAPSHOT` ids are `<threadId>.<index>` over the thread's message list,
 and tool calls keep their own ids. A snapshot replaces the client's list, so the two schemes need not agree.
 
 **Reasoning.** Core messages have no id, and giving them one changes stored JSON, which is a separate decision.
