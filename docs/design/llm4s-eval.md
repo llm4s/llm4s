@@ -302,9 +302,9 @@ enum JudgeScale:
 final case class Rubric private (name: String, criteria: String, scale: JudgeScale)
 
 object JudgeScorer:
-  def graded(client: LLMClient, rubric: Rubric, options: CompletionOptions = CompletionOptions())
-    : Scorer[String, String, String]
-  def pairwise(client: LLMClient, rubric: Rubric, baseline: ExampleId => Option[String],
+  def graded(client: LLMClient, model: ModelName, rubric: Rubric,
+             options: CompletionOptions = CompletionOptions()): Scorer[String, String, String]
+  def pairwise(client: LLMClient, model: ModelName, rubric: Rubric, baseline: ExampleId => Option[String],
                options: CompletionOptions = CompletionOptions()): Scorer[String, String, String]
 ```
 
@@ -314,7 +314,7 @@ One call per case, asking for `{"score", "reasoning"}` with a strict `ResponseFo
 `temperature` is forced, because some models refuse one (#2909). Pairwise shows output and baseline output in an order
 drawn from the case seed and scores 1, 0.5 or 0. The baseline function returns the output to compare with; for a
 baseline run with repeats, `EvalRun.baselineOutput(run)` picks repeat 0. To judge an agent's answer, point the string
-judge at it: `JudgeScorer.graded(judge, rubric).on[AgentOutcome](_.answer.getOrElse(""))`.
+judge at it: `JudgeScorer.graded(judge, model, rubric).on[AgentOutcome](_.answer.getOrElse(""))`.
 
 **Embedding**: `EmbeddingSimilarity(client: EmbeddingClient, passAt: Option[Double])`, cosine similarity of output
 and reference mapped to [0, 1]. **Trajectory** (`org.llm4s.eval.agent.Trajectory`): `calledTools(expected, order)`

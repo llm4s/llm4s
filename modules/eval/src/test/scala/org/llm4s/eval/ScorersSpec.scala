@@ -127,6 +127,17 @@ class ScorersSpec extends AnyFlatSpec with Matchers with EitherValues {
     s.score(example(None), "42", context).isLeft shouldBe true
   }
 
+  it should "fail an output with a huge exponent with a short reason, never the number written out in full" in {
+    // `1e999999999` written without an exponent is a billion characters: the reason keeps the scientific form.
+    val s    = Scorers.numericTolerance[String](0.5)
+    val huge = s.score(example(Some("42")), "1e999999999", context).value
+    huge.passed shouldBe Some(false)
+    huge.reason.get.length should be < 200
+    val tiny = s.score(example(Some("42")), "1e-999999999", context).value
+    tiny.passed shouldBe Some(false)
+    tiny.reason.get.length should be < 200
+  }
+
   it should "be an error on every case for a tolerance that is negative or not a number" in {
     Scorers.numericTolerance[String](-0.1).score(example(Some("1")), "1", context).isLeft shouldBe true
     Scorers.numericTolerance[String](Double.NaN).score(example(Some("1")), "1", context).isLeft shouldBe true

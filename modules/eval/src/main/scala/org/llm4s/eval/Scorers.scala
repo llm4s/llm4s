@@ -106,7 +106,7 @@ object Scorers {
       (number(output), e.referenceOutput.flatMap(number), usable.toOption) match {
         case (None, _, _) => Some(s"the output '$output' is not a number")
         case (Some(o), Some(r), Some(t)) =>
-          if ((o - r).abs <= t) None else Some(s"${o.bigDecimal.toPlainString} is not within $text of $r")
+          if ((o - r).abs <= t) None else Some(s"$o is not within $text of $r")
         case _ => Some("unreachable: checked before scoring")
       }
     )
