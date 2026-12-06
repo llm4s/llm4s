@@ -509,10 +509,12 @@ class EvalSpec extends AnyFlatSpec with Matchers with EitherValues {
   // The design ("The runner"): a case past caseTimeout is interrupted and recorded as timed out. Its scorers, which in
   // slice (c) may be paid judge calls, must not run for it afterwards, outside the run's totals and limits.
   it should "not score a timed-out case whose target ignores the interrupt and returns late" in {
-    val returned = new java.util.concurrent.CountDownLatch(1)
+    // The target returns only once Eval.run has returned, so the supervisor has certainly acted on the timeout.
+    val runReturned = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val returned    = new java.util.concurrent.CountDownLatch(1)
     val target = Target.fn[String, String]("late", "1") { s =>
-      val until = System.nanoTime() + 600.millis.toNanos
-      while (System.nanoTime() < until) {}
+      val cap = System.nanoTime() + 30.seconds.toNanos
+      while (!runReturned.get && System.nanoTime() < cap) {}
       returned.countDown()
       Right(s)
     }
@@ -520,12 +522,22 @@ class EvalSpec extends AnyFlatSpec with Matchers with EitherValues {
     val counting = scorer("counting") { (_, _, _) =>
       scored.incrementAndGet(); Score.of(1.0)
     }
-    val run = Eval
-      .run(dataset(("a", "x", None)), target, Seq(counting, new Length()), EvalOptions().withCaseTimeout(100.millis))
-      .value
+    val run =
+      // scalafix:off DisableSyntax.NoKeywordFinally
+      try
+        Eval
+          .run(
+            dataset(("a", "x", None)),
+            target,
+            Seq(counting, new Length()),
+            EvalOptions().withCaseTimeout(100.millis)
+          )
+          .value
+      finally runReturned.set(true)
+      // scalafix:on DisableSyntax.NoKeywordFinally
     run.cases.head.error.get should include("timed out")
-    returned.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
-    Thread.sleep(300)
+    returned.await(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+    Thread.sleep(1000)
     scored.get shouldBe 0
   }
 

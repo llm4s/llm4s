@@ -614,10 +614,14 @@ show the result); format 1 is what `EvalRunGoldenSpec` pins.
 - **A `Set` is written as an array sorted by its elements' canonical text** (`String.compareTo`), wherever it sits in
   an output, an input or a reference output, and so is a `Map` upickle writes as an array of `[key, value]` pairs:
   the canonical encoding above says a `Set` is a sorted array, and JSON alone cannot tell a `Set`'s array from a
-  `List`'s, so the writer walks the value beside its JSON. `DatasetVersion` (slice (a)) does the same, so the version
-  of a dataset whose inputs or references hold a `Set` changed with this slice; one of strings or JSON did not.
-- **The reader checks consistency** as well as types: one case per example id, as many cache flags and scores per
-  scorer as outputs, scores only under the header's scorer names, and no negative `n`, `errors` or `missing`.
+  `List`'s, so the writer walks the value beside its JSON, through case-class fields, `Option`, `Either`, tuples, maps
+  and other collections. `DatasetVersion` (slice (a)) does the same, so the version of a dataset whose inputs or
+  references hold a `Set`, or a `Map` with tuple or case-class keys (written as pairs), changed with this slice; one of
+  strings or JSON did not. Limit: a case-class field is matched by name, so one renamed with `@upickle.implicits.key`
+  is not walked and a `Set` inside it keeps its iteration order.
+- **The reader checks consistency** as well as types: one case and one cost entry per example id, as many cache flags
+  and scores per scorer as outputs, scores only under the header's scorer names, and no negative count (`n`,
+  `errors`, `missing`, `repeats`, `cacheHits`, the dataset's `cases`, calls, tokens and latencies).
 - **`OutcomeStatus`'s encoding is pinned by slice (e)**, which adds `AgentTarget` and so the type; slice (b) has no
   agent output to pin.
 - **An output its writer cannot write** is that case's error, a `StackOverflowError` from the writer included. Any other

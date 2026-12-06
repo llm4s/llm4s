@@ -246,7 +246,35 @@ class EvalRunGoldenSpec extends AnyFlatSpec with Matchers with EitherValues {
   // only for the scorers the header names, and counts that are not negative.
   it should "refuse two cases with one example id" in {
     EvalRun.read(edited("\"exampleId\":\"b\",\"outputs\"", "\"exampleId\":\"a\",\"outputs\"")).left.value.message should
-      include("a")
+      include("example id 'a' is repeated")
+  }
+
+  it should "refuse two cost entries with one example id" in {
+    EvalRun
+      .read(edited("\"exampleId\":\"b\",\"latencyMillis\"", "\"exampleId\":\"a\",\"latencyMillis\""))
+      .left
+      .value
+      .message should
+      include("cost.cases: example id 'a' is repeated")
+  }
+
+  it should "refuse a negative count in the header or the cost" in {
+    Seq(
+      ("\"repeats\":1", "\"repeats\":-1", "header.repeats"),
+      ("\"cacheHits\":0", "\"cacheHits\":-1", "header.cacheHits"),
+      ("\"cases\":3,\"name\":\"support\"", "\"cases\":-3,\"name\":\"support\"", "header.dataset.cases"),
+      ("\"embeddingCalls\":1", "\"embeddingCalls\":-1", "cost.embeddingCalls"),
+      ("\"calls\":2,\"cases\"", "\"calls\":-2,\"cases\"", "cost.calls"),
+      ("\"calls\":1,\"exampleId\":\"a\"", "\"calls\":-1,\"exampleId\":\"a\"", "cost.cases[0].calls"),
+      ("\"inputTokens\":50", "\"inputTokens\":-50", "cost.cases[0].usage"),
+      ("\"latencyMillis\":[1500]", "\"latencyMillis\":[-1500]", "cost.cases[0].latencyMillis[0]")
+    ).foreach { case (from, to, at) =>
+      withClue(at) {
+        val message = EvalRun.read(edited(from, to)).left.value.message
+        message should include(at)
+        message should include("negative")
+      }
+    }
   }
 
   it should "refuse a case whose outputs and cache flags differ in number" in {
@@ -276,9 +304,12 @@ class EvalRunGoldenSpec extends AnyFlatSpec with Matchers with EitherValues {
   }
 
   it should "refuse a negative count in a metric" in {
-    EvalRun.read(edited("\"n\":2", "\"n\":-1")).left.value.message should include("n")
-    EvalRun.read(edited("\"errors\":0", "\"errors\":-1")).left.value.message should include("errors")
-    EvalRun.read(edited("\"missing\":1", "\"missing\":-1")).left.value.message should include("missing")
+    EvalRun.read(edited("\"n\":2", "\"n\":-1")).left.value.message should include("metrics[0].n: negative")
+    EvalRun.read(edited("\"errors\":0", "\"errors\":-1")).left.value.message should include(
+      "metrics[0].errors: negative"
+    )
+    EvalRun.read(edited("\"missing\":1", "\"missing\":-1")).left.value.message should
+      include("metrics[0].missing: negative")
   }
 
   "EvalRun.write" should "write the metrics sorted by name, whatever their order in the run" in {

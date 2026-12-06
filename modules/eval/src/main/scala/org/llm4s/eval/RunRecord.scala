@@ -246,6 +246,15 @@ private[eval] object RunRecord {
 
   private def count(v: ujson.Value, at: String): D[Int] = int(v, at).filterOrElse(_ >= 0, Failure(at, "negative"))
 
+  private def countLong(v: ujson.Value, at: String): D[Long] =
+    long(v, at).filterOrElse(_ >= 0, Failure(at, "negative"))
+
+  private def unique(ids: Vector[String], at: String): D[Unit] =
+    ids.groupBy(identity).collect { case (id, all) if all.size > 1 => id }.toSeq.sorted.headOption match {
+      case Some(id) => Left(Failure(at, s"example id '$id' is repeated"))
+      case None     => Right(())
+    }
+
   private def bool(v: ujson.Value, at: String): D[Boolean] = v.boolOpt.toRight(Failure(at, "not a boolean"))
 
   private def nullable[A](v: ujson.Value, at: String)(f: (ujson.Value, String) => D[A]): D[Option[A]] =
@@ -282,9 +291,9 @@ private[eval] object RunRecord {
       seed <- get(o, at, "seed")((s, p) =>
         str(s, p).flatMap(x => x.toLongOption.toRight(Failure(p, "not a whole number")))
       )
-      repeats   <- get(o, at, "repeats")(int)
+      repeats   <- get(o, at, "repeats")(count)
       outcome   <- get(o, at, "outcome")(readOutcome)
-      cacheHits <- get(o, at, "cacheHits")(int)
+      cacheHits <- get(o, at, "cacheHits")(count)
       labels    <- get(o, at, "labels")(mapOf(_, _)(str))
     } yield RunHeader(
       version,
@@ -304,7 +313,7 @@ private[eval] object RunRecord {
       o       <- obj(v, at)
       name    <- get(o, at, "name")(str)
       version <- get(o, at, "version")(str)
-      cases   <- get(o, at, "cases")(int)
+      cases   <- get(o, at, "cases")(count)
     } yield DatasetRef(name, DatasetVersion(version), cases)
 
   private def readTarget(v: ujson.Value, at: String): D[TargetFingerprint] =
@@ -384,20 +393,21 @@ private[eval] object RunRecord {
       startedAt      <- get(o, at, "startedAt")(instant)
       finishedAt     <- get(o, at, "finishedAt")(instant)
       usage          <- get(o, at, "usage")(readUsage)
-      calls          <- get(o, at, "calls")(long)
-      embeddingCalls <- get(o, at, "embeddingCalls")(long)
-      unpricedCalls  <- get(o, at, "unpricedCalls")(long)
+      calls          <- get(o, at, "calls")(countLong)
+      embeddingCalls <- get(o, at, "embeddingCalls")(countLong)
+      unpricedCalls  <- get(o, at, "unpricedCalls")(countLong)
       cases          <- get(o, at, "cases")(arrOf(_, _)(readCaseCost))
+      _              <- unique(cases.map(_.exampleId.value), sub(at, "cases"))
     } yield RunCost(startedAt, finishedAt, usage, calls, embeddingCalls, unpricedCalls, cases)
 
   private def readCaseCost(v: ujson.Value, at: String): D[CaseCost] =
     for {
       o             <- obj(v, at)
       id            <- get(o, at, "exampleId")(str)
-      calls         <- get(o, at, "calls")(long)
+      calls         <- get(o, at, "calls")(countLong)
       usage         <- get(o, at, "usage")(readUsage)
-      unpricedCalls <- get(o, at, "unpricedCalls")(long)
-      latencies     <- get(o, at, "latencyMillis")(arrOf(_, _)(long))
+      unpricedCalls <- get(o, at, "unpricedCalls")(countLong)
+      latencies     <- get(o, at, "latencyMillis")(arrOf(_, _)(countLong))
     } yield CaseCost(ExampleId(id), calls, usage, unpricedCalls, latencies.map(_.millis))
 
   private def instant(v: ujson.Value, at: String): D[Instant] =
@@ -418,12 +428,12 @@ private[eval] object RunRecord {
 
   private def readCounts(o: ujson.Obj, at: String): D[Counts] =
     for {
-      requests      <- get(o, at, "requestCount")(long)
-      input         <- get(o, at, "inputTokens")(long)
-      output        <- get(o, at, "outputTokens")(long)
-      thinking      <- get(o, at, "thinkingTokens")(long)
-      cached        <- get(o, at, "cachedTokens")(long)
-      cacheCreation <- get(o, at, "cacheCreationTokens")(long)
+      requests      <- get(o, at, "requestCount")(countLong)
+      input         <- get(o, at, "inputTokens")(countLong)
+      output        <- get(o, at, "outputTokens")(countLong)
+      thinking      <- get(o, at, "thinkingTokens")(countLong)
+      cached        <- get(o, at, "cachedTokens")(countLong)
+      cacheCreation <- get(o, at, "cacheCreationTokens")(countLong)
       cost          <- get(o, at, "totalCost")(bigDecimal)
     } yield Counts(requests, input, output, thinking, cached, cacheCreation, cost)
 
