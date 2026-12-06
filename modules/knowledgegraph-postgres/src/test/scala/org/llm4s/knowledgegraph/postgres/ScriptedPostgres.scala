@@ -145,11 +145,12 @@ final class ScriptedPostgres(
         case "next" =>
           index += 1
           java.lang.Boolean.valueOf(index < rows.size)
-        case "getString" => value(args(0)).asInstanceOf[String]
-        case "getLong"   => java.lang.Long.valueOf(value(args(0)).asInstanceOf[Number].longValue)
-        case "getInt"    => Integer.valueOf(value(args(0)).asInstanceOf[Number].intValue)
-        case "close"     => null
-        case other       => throw new SQLException(s"$other is not scripted")
+        case "getString"  => value(args(0)).asInstanceOf[String]
+        case "getLong"    => java.lang.Long.valueOf(value(args(0)).asInstanceOf[Number].longValue)
+        case "getInt"     => Integer.valueOf(value(args(0)).asInstanceOf[Number].intValue)
+        case "getBoolean" => java.lang.Boolean.valueOf(value(args(0)).asInstanceOf[Boolean])
+        case "close"      => null
+        case other        => throw new SQLException(s"$other is not scripted")
       }
     Proxy
       .newProxyInstance(getClass.getClassLoader, Array(classOf[ResultSet]), handler)

@@ -5,7 +5,7 @@ import org.llm4s.it.tags.Docker
 import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
 import org.llm4s.knowledgegraph.extraction.{ DocumentSource, KnowledgeGraphGenerator }
 import org.llm4s.knowledgegraph.query.{ GraphQAConfig, GraphQAPipeline }
-import org.llm4s.knowledgegraph.storage.{ Direction, TraversalConfig }
+import org.llm4s.knowledgegraph.storage.{ Direction, InMemoryGraphStore, TraversalConfig }
 import org.llm4s.security.Secret
 import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
 import org.scalatest.BeforeAndAfterAll
@@ -17,16 +17,25 @@ import scala.util.Using
 
 /**
  * What [[PostgresGraphStore]] promises beyond the shared contract (#2985), against a live PostgreSQL: the versioned
- * schema, durability across stores, schema isolation, all-or-nothing batches, the call timeout, cascades into the
- * provenance tables, and the knowledge-graph pipelines running on it unchanged. Tier 2 (`@Docker`): see
+ * schema, opening it without DDL rights, durability across stores, schema isolation, all-or-nothing batches, the call
+ * timeout, cascades into the provenance tables, `String` order where the database's differs, and the knowledge-graph
+ * pipelines running on it unchanged. Tier 2 (`@Docker`): see
  * `PgCheckpointerDb`; the tests cancel unless `POSTGRES_TEST_ENABLED=true`.
  */
 @Docker
 class PostgresGraphStoreSpec extends AnyFunSuite with Matchers with BeforeAndAfterAll {
 
   private val schemas = new java.util.concurrent.ConcurrentLinkedQueue[String]()
+  private val roles   = new java.util.concurrent.ConcurrentLinkedQueue[String]()
 
-  override def afterAll(): Unit = schemas.forEach(s => PgCheckpointerDb.dropSchema(s))
+  override def afterAll(): Unit = {
+    schemas.forEach(s => PgCheckpointerDb.dropSchema(s))
+    // a role is not in any schema: its grants went with the schemas above, and it is dropped by name
+    roles.forEach { r =>
+      scala.util.Try(PgCheckpointerDb.execute(s"DROP OWNED BY $r")): Unit
+      scala.util.Try(PgCheckpointerDb.execute(s"DROP ROLE IF EXISTS $r")): Unit
+    }
+  }
 
   private def ok[A](r: org.llm4s.types.Result[A]): A = r.fold(e => fail(s"expected Right, got Left($e)"), identity)
 
@@ -80,6 +89,31 @@ class PostgresGraphStoreSpec extends AnyFunSuite with Matchers with BeforeAndAft
         config
       )
     refused.left.map(_.message).swap.toOption.get should include("version 99")
+  }
+
+  test("a role with only DML rights opens a schema that is already current, and cannot create one") {
+    val config = freshConfig()
+    open(config).close()
+    val role     = s"llm4s_it_dml_${java.util.UUID.randomUUID().toString.replace("-", "").take(16)}"
+    val password = "dml-only"
+    roles.add(role)
+    PgCheckpointerDb.execute(s"CREATE ROLE $role LOGIN PASSWORD '$password'")
+    PgCheckpointerDb.execute(s"GRANT USAGE ON SCHEMA ${config.schema} TO $role")
+    PgCheckpointerDb.execute(
+      s"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ${config.schema} TO $role"
+    )
+    def openAs(c: PostgresGraphStoreConfig) =
+      PostgresGraphStore.open(PgCheckpointerDb.jdbcUrl, role, Secret(password), c)
+
+    Using.resource(ok(openAs(config))) { store =>
+      ok(store.upsertAll(Graph(Map("a" -> Node("a", "P"), "b" -> Node("b", "P")), List(Edge("a", "b", "R")))))
+      ok(store.traverse("a")).map(_.id) shouldBe Seq("a", "b")
+      ok(store.deleteNode("a"))
+      ok(store.stats()).nodeCount shouldBe 1L
+    }
+    // the role really has no DDL rights: a schema that does not exist yet is refused, not created
+    val refused = openAs(freshConfig())
+    refused.left.map(_.message).swap.toOption.get should include("permission denied")
   }
 
   test("several stores opening one new schema at once all succeed") {
@@ -156,6 +190,40 @@ class PostgresGraphStoreSpec extends AnyFunSuite with Matchers with BeforeAndAft
       ok(store.traverse("c000", TraversalConfig(maxDepth = 2, direction = Direction.Incoming))).map(_.id) shouldBe
         Seq("c000", "c299", "c298")
       ok(store.traverse("c000", TraversalConfig(maxDepth = 1))).map(_.id) shouldBe Seq("c000", "c001", "c299")
+    }
+  }
+
+  test("traverse and schema are in String order, as in every store, where the database's code-point order differs") {
+    // U+1F600 is two UTF-16 code units (D83D DE00), so a String sorts it before U+FF21; by code point it sorts after
+    val emoji     = "\uD83D\uDE00"
+    val fullwidth = "\uFF21"
+    emoji.compareTo(fullwidth) should be < 0
+    withStore { (store, _) =>
+      val graph = Graph(
+        Map(
+          "r"       -> Node("r", "Root"),
+          emoji     -> Node(emoji, emoji, Map("k" -> ujson.Num(1))),
+          fullwidth -> Node(fullwidth, fullwidth, Map("k" -> ujson.Num(2)))
+        ),
+        List(Edge("r", emoji, emoji), Edge("r", fullwidth, fullwidth))
+      )
+      val memory = new InMemoryGraphStore()
+      ok(memory.upsertAll(graph))
+      ok(store.upsertAll(graph))
+
+      ok(store.traverse("r")).map(_.id) shouldBe Seq("r", emoji, fullwidth)
+      ok(store.traverse("r")) shouldBe ok(memory.traverse("r"))
+      ok(store.schema(10)) shouldBe ok(memory.schema(10))
+      ok(store.schema(10)).nodeLabels shouldBe Seq("Root", emoji, fullwidth)
+      ok(store.loadAll()).nodes shouldBe graph.nodes
+
+      // pages are cut in the database's order, and still hold every node once
+      val pages = Iterator
+        .iterate(ok(store.loadPage(1)))(page => ok(store.loadPage(1, page.next)))
+        .take(3)
+        .toVector
+      pages.flatMap(_.graph.nodes.keys) should contain theSameElementsAs graph.nodes.keys
+      pages.last.next shouldBe None
     }
   }
 

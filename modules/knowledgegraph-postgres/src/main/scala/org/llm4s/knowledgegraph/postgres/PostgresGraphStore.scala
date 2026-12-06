@@ -25,7 +25,16 @@ import scala.util.{ Failure, Success, Try, Using }
  * `kg_edge_sources` hold provenance (element to document source id, many to many); this version creates them but
  * does not write them. Ids, labels, relationship types and property keys are data, bound as parameters, never written
  * into SQL. The schema is versioned in `kg_schema_version` and created on first use, under an advisory lock, so any
- * number of instances may open it at once; it needs no extension, so it runs on any managed PostgreSQL.
+ * number of instances may open it at once; it needs no extension, so it runs on any managed PostgreSQL. Only that
+ * first open runs DDL: once the schema is at this build's version, a role with `USAGE` on the schema and `SELECT`,
+ * `INSERT`, `UPDATE` and `DELETE` on its tables can open the store.
+ *
+ * '''Order.''' The database sorts ids, labels and relationship types by code point (`COLLATE "C"`), a Scala `String`
+ * by UTF-16 code unit. The two differ only between a supplementary character (U+10000 and above) and one in
+ * U+E000..U+FFFF. [[traverse]] and the lists of [[schema]] are sorted here, so they are in `String` order as in every
+ * other store. The database's order still decides three things when ids or names mix those two ranges: which nodes
+ * share a page of [[queryPage]] (the pages still cover every node once), which `maxEntries` names [[schema]] lists
+ * of a longer vocabulary, and which of two equally connected nodes is [[stats]]' `densestNodeId`.
  *
  * '''Reads.''' [[getNeighbors]] is one query and [[traverse]] one recursive query with the depth cap, the direction
  * and the cycle guard in the database. [[query]], [[queryPage]], [[loadAll]], [[stats]] and [[schema]] read in one
@@ -153,7 +162,13 @@ final class PostgresGraphStore private (
       }
     } yield page
 
-  /** Breadth-first in one recursive query: by depth, and by id within a depth, as the contract orders it. */
+  /**
+   * Breadth-first in one recursive query: by depth, and by id within a depth, as the contract orders it. The ids of
+   * a depth are sorted here, as `String`s, because the database sorts by code point (see [[PostgresGraphStore]]).
+   * The query reaches each node once and ends on a cycle, but its cost grows with (edges followed) x (nodes reached),
+   * so a traversal that reaches much of a large, dense graph runs until `callTimeout` and is then a `Left`: bound
+   * it with `TraversalConfig.maxDepth`.
+   */
   override def traverse(startId: String, config: TraversalConfig = TraversalConfig()): Result[Seq[Node]] =
     read("traverse", snapshot = true) { c =>
       val visited = config.visitedNodeIds.toArray[AnyRef]
@@ -162,9 +177,9 @@ final class PostgresGraphStore private (
         st.setString(2, startId)
         st.setArray(3, c.createArrayOf("text", visited))
         st.setInt(4, config.maxDepth)
-        Using.resource(st.executeQuery())(rs => collect(rs)(readNode(_, 2)))
+        Using.resource(st.executeQuery())(rs => collect(rs)(row => (row.getInt(1), readNode(row, 2))))
       }
-      Right(nodes)
+      Right(nodes.sortBy { case (depth, node) => (depth, node.id) }.map(_._2))
     }
 
   override def deleteNode(id: String): Result[Unit] =
@@ -200,18 +215,21 @@ final class PostgresGraphStore private (
       Right(GraphStats(nodeCount, edgeCount, average, densest))
     }
 
-  /** Answered by bounded queries rather than by loading the graph (#3336). */
+  /**
+   * Answered by bounded queries rather than by loading the graph (#3336). The lists are sorted as `String`s; which
+   * `maxEntries` of a longer vocabulary are listed is decided by the database's order (see [[PostgresGraphStore]]).
+   */
   override def schema(maxEntries: Int): Result[GraphSchema] =
     GraphTraversal.checkSchemaLimit(maxEntries).flatMap { _ =>
       read("schema", snapshot = true) { c =>
         val bound     = maxEntries.toLong + 1
         val allLabels = selectLimited(c, sql.schemaLabels, bound)
-        val labels    = allLabels.take(maxEntries)
+        val labels    = allLabels.take(maxEntries).sorted
         val samples =
           selectWithArray(c, sql.schemaSampleNodes, labels)(rs => rs.getString(1) -> readProperties(rs.getString(2)))
         val propertyKeys = samples.map { case (label, props) => label -> props.keys.toVector.sorted.take(maxEntries) }
         val allTypes     = selectLimited(c, sql.schemaRelationships, bound)
-        val types        = allTypes.take(maxEntries)
+        val types        = allTypes.take(maxEntries).sorted
         val patterns = selectWithArray(c, sql.schemaPatterns, types) { rs =>
           rs.getString(1) -> EdgePattern(rs.getString(2), rs.getString(1), rs.getString(3))
         }.toMap
@@ -296,8 +314,9 @@ object PostgresGraphStore {
   /**
    * The store over `dataSource`, a pool the caller already has (the one a `PgVectorStore` or `PostgresMemoryStore`
    * uses, say), closed with the store only if `ownsDataSource`. The schema `config` names is created if it is missing,
-   * in one transaction under a transaction-scoped advisory lock. A database that cannot be reached, a user that may
-   * not create the schema, or a schema a newer build wrote is a `Left`, and an owned `dataSource` is then closed.
+   * in one transaction under a transaction-scoped advisory lock; a schema already at [[SchemaVersion]] is only read,
+   * so opening it needs no right to create anything. A database that cannot be reached, a missing schema the user
+   * may not create, or a schema a newer build wrote is a `Left`, and an owned `dataSource` is then closed.
    */
   def create(
     dataSource: DataSource,
@@ -309,7 +328,12 @@ object PostgresGraphStore {
     created
   }
 
-  /** Creates the schema at [[SchemaVersion]] when it has no version yet; refuses a newer one. */
+  /**
+   * Creates the schema at [[SchemaVersion]] when it has no version yet; refuses a newer one. The stored version is
+   * read first and DDL runs only when there is none, as `PostgresSchema.migrate` of `llm4s-agent-checkpoint-postgres`
+   * does: `CREATE SCHEMA IF NOT EXISTS` and `CREATE TABLE IF NOT EXISTS` check the right to create before they look
+   * for the object, so running them on every open would refuse a role that may only read and write the tables.
+   */
   private def migrate(dataSource: DataSource, config: PostgresGraphStoreConfig): Result[Unit] = {
     val sql = new PostgresGraphSql(config.schema)
     transaction(dataSource, "create schema", begin(readOnly = false, config)) { c =>
@@ -317,9 +341,10 @@ object PostgresGraphStore {
         st.setString(1, sql.lockKey)
         Using.resource(st.executeQuery())(_.next())
       }
-      execute(c, sql.createSchema)
-      execute(c, sql.createVersionTable)
-      select(c, sql.readVersion, Nil)(_.getInt(1)).headOption match {
+      val stored =
+        if (exists(c, sql.versionTableExists, sql.version)) select(c, sql.readVersion, Nil)(_.getInt(1)).headOption
+        else None
+      stored match {
         case Some(v) if v > SchemaVersion =>
           Left(
             ProcessingError(
@@ -330,6 +355,8 @@ object PostgresGraphStore {
           )
         case Some(_) => Right(())
         case None =>
+          if (!exists(c, sql.schemaExists, config.schema)) execute(c, sql.createSchema)
+          execute(c, sql.createVersionTable)
           sql.createV1.foreach(execute(c, _))
           Using.resource(c.prepareStatement(sql.writeVersion)) { st =>
             st.setInt(1, SchemaVersion)
@@ -403,6 +430,12 @@ object PostgresGraphStore {
 
   private def execute(c: Connection, statement: String): Unit =
     Using.resource(c.createStatement())(_.execute(statement)): Unit
+
+  private def exists(c: Connection, query: String, param: String): Boolean =
+    Using.resource(c.prepareStatement(query)) { st =>
+      st.setString(1, param)
+      Using.resource(st.executeQuery())(rs => rs.next() && rs.getBoolean(1))
+    }
 
   private def bindStrings(st: PreparedStatement, from: Int, values: Seq[String]): Int = {
     values.zipWithIndex.foreach { case (v, i) => st.setString(from + i, v) }
