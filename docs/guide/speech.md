@@ -233,7 +233,7 @@ threshold in [0, 1]); diarization is supported by no backend.
 | TTS option | OpenAI | ElevenLabs | Azure | Tacotron2 |
 |---|---|---|---|---|
 | `language` | refused | `language_code` | `xml:lang` | `--lang=` |
-| `speakingRate` | `speed` (0.25-4.0) | `voice_settings.speed` (0.7-1.2) | prosody `rate` (0.5-2.0) | `--rate=` |
+| `speakingRate` (must be positive) | `speed` (0.25-4.0) | `voice_settings.speed` (0.7-1.2) | prosody `rate` (0.5-2.0) | `--rate=` (any positive value) |
 | `pitchSemitones` | refused | refused | prosody `pitch` (`+2st`) | `--pitch=` |
 | `volumeGainDb` | refused | refused | prosody `volume` (as a relative %) | `--gain=` |
 

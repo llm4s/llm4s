@@ -51,8 +51,9 @@ private[speech] object OptionChecks {
   val MaxVolumeGainDb: Double = 40.0
 
   /**
-   * The numeric options are finite and in range, for every backend alike: a NaN or infinite value is a
-   * `ValidationError`, never sent nor turned into an exception.
+   * The numeric options are finite and in range, for every backend alike: a NaN or infinite value, or a speaking rate
+   * that is not positive (it is a multiplier, 1.0 = normal), is a `ValidationError`, never sent nor turned into an
+   * exception.
    */
   def ttsValues(options: TTSOptions): Result[Unit] = {
     def check(name: String, value: Option[Double], max: Option[Double]): Option[ValidationError] =
@@ -60,8 +61,11 @@ private[speech] object OptionChecks {
         if (v.isNaN || v.isInfinite) Some(ValidationError(name, s"must be a finite number, got $v"))
         else max.filter(m => math.abs(v) > m).map(m => ValidationError(name, s"must be between -$m and $m, got $v"))
       }
+    val rate = check("speakingRate", options.speakingRate, None).orElse(
+      options.speakingRate.filter(_ <= 0.0).map(v => ValidationError("speakingRate", s"must be positive, got $v"))
+    )
     Seq(
-      check("speakingRate", options.speakingRate, None),
+      rate,
       check("pitchSemitones", options.pitchSemitones, Some(MaxPitchSemitones)),
       check("volumeGainDb", options.volumeGainDb, Some(MaxVolumeGainDb))
     ).flatten.headOption.toLeft(())
