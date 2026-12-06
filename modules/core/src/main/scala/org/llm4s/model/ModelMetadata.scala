@@ -495,26 +495,22 @@ object ModelCapabilities {
     def getBool(key: String): Option[Boolean] =
       obj.get(key).flatMap(v => if (v.isNull) None else Some(v.bool))
 
+    // Like getBool, these throw on a present value of the wrong shape, so ModelMetadata.fromJson
+    // reports the entry as invalid instead of loading it as if the field were absent.
     def getStringList(key: String): Option[List[String]] =
-      obj.get(key).flatMap { v =>
-        if (v.isNull) None
-        else scala.util.Try(v.arr.map(_.str).toList).toOption
-      }
+      obj.get(key).flatMap(v => if (v.isNull) None else Some(v.arr.map(_.str).toList))
 
     def getStringSet(key: String): Option[Set[String]] =
-      obj.get(key).flatMap { v =>
-        if (v.isNull) None
-        else scala.util.Try(v.arr.map(_.str).toSet).toOption
-      }
+      obj.get(key).flatMap(v => if (v.isNull) None else Some(v.arr.map(_.str).toSet))
 
     def getDoubleRange(key: String): Option[(Double, Double)] =
       obj.get(key).flatMap { v =>
         if (v.isNull) None
         else
-          scala.util.Try {
-            val arr = v.arr
-            (arr(0).num, arr(1).num)
-          }.toOption
+          v.arr.toList match {
+            case List(lower, upper) => Some((lower.num, upper.num))
+            case _                  => throw ujson.Value.InvalidData(v, s"Expected $key to be exactly two numbers")
+          }
       }
 
     ModelCapabilities(
