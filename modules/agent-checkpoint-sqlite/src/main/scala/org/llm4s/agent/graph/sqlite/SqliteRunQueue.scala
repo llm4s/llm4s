@@ -26,7 +26,20 @@ final private[sqlite] class SqliteRunQueue(store: SqliteCheckpointer, clock: Clo
 
   // ---- submissions ----
 
-  def submit(submission: Submission): Result[Ticket] = store.writing("queue.submit") { c =>
+  // this store keeps no webhook outbox yet (#2447, slice H2): a submission naming a webhook is refused rather than
+  // queued without its delivery
+  def submit(submission: Submission): Result[Ticket] =
+    submission.webhook match
+      case Some(name) =>
+        Left(
+          ValidationError(
+            "webhook",
+            s"the SQLite run queue keeps no webhook outbox yet, so it cannot queue webhook '${name.value}'"
+          )
+        )
+      case None => submitted(submission)
+
+  private def submitted(submission: Submission): Result[Ticket] = store.writing("queue.submit") { c =>
     val scope = keyScope(submission.tenantId)
     val held = submission.submissionKey.flatMap { key =>
       query(

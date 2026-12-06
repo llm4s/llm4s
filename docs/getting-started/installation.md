@@ -830,6 +830,18 @@ The `prompt"..."` and `system"..."` interpolators: each value is rendered by a `
 and `Untrusted` input is fenced. It is experimental, and depends on `llm4s-core` only. See
 [Typed Prompts](../guide/prompts).
 
+### Evaluation
+
+```scala
+// same version as llm4s-core
+libraryDependencies += "org.llm4s" %% "llm4s-eval" % llm4sVersion
+```
+
+Evaluation of prompts, agents and RAG pipelines over a dataset of cases. For now it holds the datasets:
+`org.llm4s.eval.dataset` (beta), which used to ship in `llm4s-rag` and still comes with it, and `DatasetFile` and
+`DatasetVersion` (experimental), which read and write a golden set as a JSONL file and version it by its content. It
+depends on `llm4s-core` only. See [RFC 0013](../rfcs/0013-llm4s-eval).
+
 ### Capability-typed clients
 
 ```scala
