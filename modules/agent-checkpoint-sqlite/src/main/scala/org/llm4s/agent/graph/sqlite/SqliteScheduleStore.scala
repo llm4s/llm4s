@@ -12,7 +12,7 @@ import scala.concurrent.duration.*
 /**
  * The [[org.llm4s.agent.service.ScheduleStore ScheduleStore]] of a [[SqliteCheckpointer]]
  * (`SqliteCheckpointer.scheduleStore`, #2446): schedules, their firings and the tombstones of deleted schedules' last
- * revisions in the store's file (schema version 18), over its connection and in its transactions, so each call is
+ * revisions in the store's file (schema version 19), over its connection and in its transactions, so each call is
  * atomic and bounded as the store's calls are. Every write runs in a write transaction, which holds the file's lock:
  * a claim's checks, the firing's insert and the move of the schedule's next fire time are one step, so of the claims
  * of one fire time from any number of stores over the file exactly one succeeds, and a create counts the tenant's

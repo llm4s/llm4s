@@ -215,6 +215,20 @@ SQLite file to schema version 18, a PostgreSQL schema to version 13, adding `web
 `checkpoint_webhook_deliveries` table. An older build refuses the upgraded database, so processes sharing one upgrade
 together. Nothing sends deliveries yet: the dispatcher is a later slice of #2447.
 
+## Durable stores keep schedules of scheduled runs (#2446)
+
+`llm4s-agent-checkpoint-sqlite` and `llm4s-agent-checkpoint-postgres` are experimental. Opening a store upgrades it in
+place, after the webhook outbox's step: a SQLite file from schema version 18 to 19, a PostgreSQL schema from 13 to 14.
+Three new tables hold scheduled runs' schedules, their firings and the last revision of each deleted schedule (a
+tombstone, so a key's revisions never repeat). No existing table changes. This is a full stop upgrade, as every store
+schema change is ([Upgrades](../guide/agents/multiple-machines#upgrades)): an older build refuses the migrated file or
+schema. A tombstone is removed only when a schedule is created again under its id, so an application that deletes
+many schedules under ids it never reuses keeps one small row for each.
+
+`CheckpointStore` (experimental) gains `scheduleStore` and `withScheduleStore`, beside `runQueue` and `withRunQueue`.
+A custom `CheckpointerBackend` that gives its store no schedule store keeps working; its `scheduleStore` answers a
+`ConfigurationError`, as `runQueue` does for a store without a queue.
+
 ## `Suspension` gains `taskCalls`, and `Agent` gains `pending` (#2451)
 
 `Suspension` is experimental. Nothing changes for code that builds a `Suspension` with `apply` or reads its fields by
@@ -1676,18 +1690,6 @@ A custom `RunQueue` implements two new methods, `allDepths()` and `closeUntaken(
 `TakeRequest.after` and the submission's bounds; a store that can write an entry it cannot read overrides
 `RunQueueContract.spoilInput`, so the new contract case runs. `Submission`, `RunQueueSettings` and `TakeRequest` gain
 fields with defaults: `apply`, `of` and the setters keep compiling.
-
-## Durable stores keep schedules of scheduled runs (#2446)
-
-`llm4s-agent-checkpoint-sqlite` and `llm4s-agent-checkpoint-postgres` are experimental. The SQLite store's schema
-moves from 17 to 18 and the PostgreSQL store's from 11 to 12: three new tables hold scheduled runs' schedules, their
-firings and the last revision of each deleted schedule. No existing table changes. This is a full stop upgrade, as
-every store schema change is ([Upgrades](../guide/agents/multiple-machines#upgrades)): an older build refuses the
-migrated file or schema.
-
-`CheckpointStore` (experimental) gains `scheduleStore` and `withScheduleStore`, beside `runQueue` and `withRunQueue`.
-A custom `CheckpointerBackend` that gives its store no schedule store keeps working; its `scheduleStore` answers a
-`ConfigurationError`, as `runQueue` does for a store without a queue.
 
 ## The run queue takes by priority and tenants in turn (#3370)
 

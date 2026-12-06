@@ -313,7 +313,8 @@ restart, and wrong on every instance but one. *PostgreSQL `pg_cron` or `LISTEN`*
   schedule id or tenant.
 - **Tracing**: a firing has no submitter, so its entry starts a trace of its own (`Submission.traceContext` is
   `None`). No new `TraceEvent`.
-- **Schema**: one step per store, the next version after the webhook outbox's. `checkpoint_schedules`
+- **Schema**: one step per store, the next version after the webhook outbox's: SQLite 18 -> 19, PostgreSQL
+  13 -> 14 (the long-term store's vectors took PostgreSQL 12). `checkpoint_schedules`
   (`key_scope`, `schedule_id`, `tenant_id`, `agent_id`, `cron`, `zone`, `thread_id`, `keep_for_micros`, `input_json`,
   `busy_policy`, `missed_policy`, `late_after_micros`, `webhook`, `paused`, `revision`, `created_at`, `updated_at`,
   `next_fire_at`; primary key `(key_scope, schedule_id)`; index on `next_fire_at WHERE NOT paused`) and

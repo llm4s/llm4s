@@ -12,7 +12,7 @@ import scala.concurrent.duration.FiniteDuration
 /**
  * The [[org.llm4s.agent.service.ScheduleStore ScheduleStore]] of a [[PostgresCheckpointer]]
  * (`PostgresCheckpointer.scheduleStore`, #2446): schedules, their firings and the tombstones of deleted schedules' last
- * revisions in the store's schema (version 12), each call one transaction on a pooled connection, bounded as the
+ * revisions in the store's schema (version 14), each call one transaction on a pooled connection, bounded as the
  * store's calls are. Every time is the database's clock - the one claims and leases expire by - never a host's.
  *
  * Concurrency, across every instance over the schema:
