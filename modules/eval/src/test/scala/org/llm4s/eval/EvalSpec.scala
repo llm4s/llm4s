@@ -350,11 +350,13 @@ class EvalSpec extends AnyFlatSpec with Matchers with EitherValues {
     most.get shouldBe 1
   }
 
-  it should "return a Left, stop its threads and keep the interrupt flag when the calling thread is interrupted" in {
-    val started = new java.util.concurrent.CountDownLatch(1)
+  it should "return a Left, interrupt its case's worker and keep the interrupt flag when the caller is interrupted" in {
+    val started       = new java.util.concurrent.CountDownLatch(1)
+    val workerStopped = new java.util.concurrent.CountDownLatch(1)
     val target = Target.fn[String, String]("blocks", "1") { s =>
       started.countDown()
-      Thread.sleep(30000)
+      while (!Thread.currentThread().isInterrupted) java.util.concurrent.locks.LockSupport.parkNanos(10000000L)
+      workerStopped.countDown()
       Right(s)
     }
     val result      = new AtomicReference[Option[Result[EvalRun]]](None)
@@ -370,6 +372,70 @@ class EvalSpec extends AnyFlatSpec with Matchers with EitherValues {
     caller.isAlive shouldBe false
     result.get.map(_.isLeft) shouldBe Some(true)
     interrupted.get shouldBe true
+    workerStopped.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+  }
+
+  it should "end a case whose target ignores interrupts at caseTimeout, and return" in {
+    val target = Target.fn[String, String]("busy", "1") { s =>
+      val until = System.nanoTime() + 3.seconds.toNanos
+      while (System.nanoTime() < until) {}
+      Right(s)
+    }
+    val started = System.nanoTime()
+    val run = Eval
+      .run(dataset(("a", "x", None)), target, Seq(new Length()), EvalOptions().withCaseTimeout(200.millis))
+      .value
+    (System.nanoTime() - started).nanos should be < 2.seconds
+    run.cases.head.error.get should include("timed out")
+    run.metric("length").get.missing shouldBe 1
+  }
+
+  it should "return, not hang, when a case ends in a fatal error, with concurrency 1" in {
+    final case class Boom(text: String)
+    given upickle.default.ReadWriter[Boom] =
+      upickle.default.readwriter[String].bimap[Boom](_ => throw new StackOverflowError("writer"), Boom(_))
+    val boom = new Scorer[String, String, Boom] {
+      def name: String                   = "boom"
+      def kind: ScorerKind               = ScorerKind.Deterministic
+      def fingerprint: ScorerFingerprint = ScorerFingerprint(name, "1")
+      def named(n: String)               = this
+      def score(example: Example[String, String], output: Boom, context: CaseContext): Result[Score] = Score.of(1.0)
+    }
+    val target = Target.fn[String, Boom]("boom", "1")(s => Right(Boom(s)))
+    val result = new AtomicReference[Option[Result[EvalRun]]](None)
+    val caller = new Thread(() =>
+      result.set(
+        Some(Eval.run(dataset(("a", "x", None), ("b", "y", None)), target, Seq(boom), EvalOptions().withConcurrency(1)))
+      )
+    )
+    caller.start()
+    caller.join(10000)
+    caller.isAlive shouldBe false
+    result.get.map(_.left.value.message) match {
+      case Some(message) => message should include("writer")
+      case None          => fail("Eval.run did not return")
+    }
+  }
+
+  it should "run no case when maxCalls or maxCost is 0" in {
+    val client  = ScriptedLLMClient.always(Reply.text("x"))
+    val byCalls = Eval.run(five, promptOn(client), Seq(exact), EvalOptions().withMaxCalls(0L)).value
+    byCalls.header.outcome shouldBe RunOutcome.Partial("maxCalls 0 reached")
+    val byCost = Eval.run(five, promptOn(client), Seq(exact), EvalOptions().withMaxCost(BigDecimal(0))).value
+    byCost.header.outcome shouldBe RunOutcome.Partial("maxCost 0 reached")
+    client.callCount shouldBe 0
+    Seq(byCalls, byCost).foreach { run =>
+      run.cases.flatMap(_.outputs) shouldBe Vector.empty
+      run.metric("exact_match").get.missing shouldBe 5
+    }
+  }
+
+  // Expected values from the design's formula ("Reproducibility": the first 8 bytes, big-endian, of the sha-256 of
+  // "<run seed>\u0000<example id>"), computed with Python's hashlib, not with this code.
+  it should "draw a case's seed from the sha-256 of the run seed and the example id" in {
+    Runner.caseSeed(0L, ExampleId("a")) shouldBe 6852966567523245171L
+    Runner.caseSeed(7L, ExampleId("fr")) shouldBe 7219897509903975444L
+    Runner.caseSeed(-3L, ExampleId("case-é")) shouldBe -4910477467664410487L
   }
 
   it should "give each case a seed drawn from the run seed and its id, whatever the concurrency" in {

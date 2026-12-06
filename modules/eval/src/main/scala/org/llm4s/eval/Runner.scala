@@ -158,11 +158,15 @@ private[eval] object Runner {
               tracing = tracing
             )
             submitted += supervisors.submit(new Callable[Ran[O]] {
-              def call(): Ran[O] = {
-                val ran = Try(runCase(examples(i), target, scorers, context, options, workers))
-                slots.release()
-                ran.get
-              }
+              // The slot is released even when a fatal error (which `Try` does not catch, and which a target's output
+              // writer can throw) ends the case, or the next `acquire` would wait forever.
+              // scalafix:off DisableSyntax.NoKeywordFinally
+              def call(): Ran[O] =
+                try
+                  runCase(examples(i), target, scorers, context, options, workers)
+                finally
+                  slots.release()
+              // scalafix:on DisableSyntax.NoKeywordFinally
             })
             next += 1
         }

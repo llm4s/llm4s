@@ -379,8 +379,9 @@ final case class RunHeader private (llm4sVersion: String, dataset: DatasetRef, t
     repeats: Int, outcome: RunOutcome, cacheHits: Int, labels: Map[String, String])
 final case class DatasetRef(name: String, version: DatasetVersion, cases: Int)
 final case class CaseResult private (exampleId: ExampleId, promptHash: Option[String], outputs: Vector[ujson.Value],
-    cached: Vector[Boolean], scores: Map[String, Vector[Score]], error: Option[String])  // one entry per repeat
-final case class MetricSummary private (name: String, n: Int, errors: Int, missing: Int, mean: Double,
+    cached: Vector[Boolean], scores: Map[String, Vector[Either[String, Score]]],  // one entry per repeat; Left: error
+    error: Option[String])
+final case class MetricSummary private (name: String, n: Int, errors: Int, missing: Int, mean: Option[Double],
     meanInterval: Option[Interval], passRate: Option[Double], passRateInterval: Option[Interval])
 final case class RunCost private (startedAt: Instant, finishedAt: Instant, usage: UsageSummary, calls: Long,
     embeddingCalls: Long, unpricedCalls: Long, cases: Vector[CaseCost]) // per case: usage, unpriced calls, latency
@@ -581,7 +582,8 @@ Settled on #3445 by the maintainer; these were the open questions.
 
 ## Choices made in slice (b)
 
-Where the sections above are silent, slice (b) chose as follows; format 1 is what `EvalRunGoldenSpec` pins.
+Where the sections above are silent, or this slice changed them, slice (b) chose as follows (the sketches above
+show the result); format 1 is what `EvalRunGoldenSpec` pins.
 
 - **Record layout.** `"llm4sEvalRun": 1`, then `header`, `metrics` and `cases` one per line, then `cost`, each line in
   the canonical encoding, and a final newline: one JSON document that still diffs line by line. An empty `Option` is
