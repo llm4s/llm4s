@@ -1,0 +1,250 @@
+package org.llm4s.eval
+
+import org.llm4s.error.ValidationError
+import org.llm4s.eval.dataset.{ Dataset, DatasetId, Example, ExampleId }
+import org.llm4s.llmconnect.model.{
+  CompletionOptions,
+  Conversation,
+  ModelUsage,
+  SystemMessage,
+  TokenUsage,
+  UsageSummary,
+  UserMessage
+}
+import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
+import org.llm4s.types.ProviderModelTypes.ModelName
+import org.llm4s.types.Result
+import org.scalatest.EitherValues
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import java.nio.charset.StandardCharsets
+import java.nio.file.{ Files, Path }
+import java.time.Instant
+import scala.concurrent.duration._
+
+/**
+ * Run-record format 1 (docs/design/llm4s-eval.md, "The run record"; RFC 0013, item 3), pinned byte for byte.
+ *
+ * The two golden files under `src/test/resources/org/llm4s/eval/` were written from the format's description before
+ * the writer existed, by an independent script: canonical JSON (keys sorted, no whitespace, integral numbers without a
+ * fraction) for each part, `"llm4sEvalRun": 1` first, then `header`, `metrics` (one per line), `cases` (one per line,
+ * sorted by id) and `cost`, and a final newline. A change to either file is a change to format 1: until llm4s-eval is
+ * first released it may change; after that it bumps the version.
+ */
+class EvalRunGoldenSpec extends AnyFlatSpec with Matchers with EitherValues {
+
+  private def resource(name: String): String = {
+    val in = getClass.getResourceAsStream(s"/org/llm4s/eval/$name")
+    new String(in.readAllBytes(), StandardCharsets.UTF_8)
+  }
+
+  private def written(run: EvalRun): String = {
+    val path = Files.createTempDirectory("eval-golden").resolve("run.json")
+    EvalRun.write(run, path).value
+    new String(Files.readAllBytes(path), StandardCharsets.UTF_8)
+  }
+
+  private def tempFile(content: String): Path = {
+    val path = Files.createTempFile("eval-run", ".json")
+    Files.write(path, content.getBytes(StandardCharsets.UTF_8))
+    path
+  }
+
+  // ---- format 1 from a real run: four capitals, one wrong, one with no reference, one the model fails on ----
+
+  private val capitals = Dataset[String, String](
+    id = DatasetId("ignored"),
+    name = "capitals",
+    description = "",
+    examples = List(
+      Example(ExampleId("zz"), "Atlantis", Some("Nowhere")),
+      Example(ExampleId("fr"), "France", Some("Paris")),
+      Example(ExampleId("it"), "Italy", Some("Rome")),
+      Example(ExampleId("jp"), "Japan", None)
+    ),
+    createdAt = Instant.EPOCH
+  )
+
+  private def asked(conversation: Conversation, country: String): Boolean =
+    conversation.messages.lastOption.exists(_.content.contains(country))
+
+  private val client = ScriptedLLMClient.respondingTo {
+    case c if asked(c, "France")   => Reply.text("Paris").withUsage(TokenUsage(10, 1, 11))
+    case c if asked(c, "Italy")    => Reply.text("Milan").withUsage(TokenUsage(10, 1, 11))
+    case c if asked(c, "Japan")    => Reply.text("Tokyo").withUsage(TokenUsage(10, 1, 11))
+    case c if asked(c, "Atlantis") => Reply.failure(ValidationError("place", "no such place"))
+  }
+
+  private val target =
+    Target.prompt[String]("capitals", "1", client, ModelName("scripted-model"), CompletionOptions().withMaxTokens(16)) {
+      country =>
+        Conversation(
+          Seq(SystemMessage("Answer with the capital city only."), UserMessage(s"What is the capital of $country?"))
+        )
+    }
+
+  /** The run with what changes between runs set to fixed values: the llm4s version, the times and the latencies. */
+  private def normalised(run: EvalRun): EvalRun =
+    run
+      .withHeader(run.header.withLlm4sVersion("test"))
+      .withCost(
+        run.cost
+          .withStartedAt(Instant.EPOCH)
+          .withFinishedAt(Instant.EPOCH)
+          .withCases(run.cost.cases.map(c => c.withLatencies(c.latencies.map(_ => Duration.Zero))))
+      )
+
+  // ---- format 1 from a hand-built record: a partial run, a judge, a large seed, a JSON output, priced usage ----
+
+  private val judge = JudgeRecord(ModelName("judge-model"), "r1", ujson.Obj("temperature" -> 0))
+
+  private def judged(value: Double, reason: String): Score =
+    Score.of(value, reason = Some(reason), details = ujson.Obj("raw" -> "4/5"), judge = Some(judge)).value
+
+  private def priced(requests: Long, in: Long, out: Long, cost: String): UsageSummary =
+    UsageSummary(
+      requestCount = requests,
+      inputTokens = in,
+      outputTokens = out,
+      totalCost = BigDecimal(cost),
+      byModel = Map(
+        ModelName("m1") -> ModelUsage(
+          requestCount = requests,
+          inputTokens = in,
+          outputTokens = out,
+          totalCost = BigDecimal(cost)
+        )
+      )
+    )
+
+  private val partial = EvalRun(
+    header = RunHeader(
+      llm4sVersion = "1.1.0",
+      dataset = DatasetRef("support", DatasetVersion("ab" * 32), 3),
+      target = TargetFingerprint("triage", "2024-12"),
+      models = Vector.empty,
+      scorers = Vector(ScorerFingerprint("judge.helpfulness", "1", Some(judge))),
+      seed = 9007199254740993L,
+      repeats = 1,
+      outcome = RunOutcome.Partial("maxCalls 2 reached"),
+      cacheHits = 0,
+      labels = Map("git" -> "abc", "branch" -> "main")
+    ),
+    metrics =
+      Vector(MetricSummary("judge.helpfulness", n = 2, errors = 0, missing = 1, mean = Some(0.75), passRate = None)),
+    cases = Vector(
+      CaseResult(
+        exampleId = ExampleId("a"),
+        promptHash = None,
+        outputs = Vector(ujson.Obj("steps" -> 2, "answer" -> "Héllo \"x\"\n")),
+        cached = Vector(false),
+        scores = Map("judge.helpfulness" -> Vector(Right(judged(0.8, "polite")))),
+        error = None
+      ),
+      CaseResult(
+        exampleId = ExampleId("b"),
+        promptHash = None,
+        outputs = Vector(ujson.Obj("answer" -> "Bye", "steps" -> 1)),
+        cached = Vector(false),
+        scores = Map("judge.helpfulness" -> Vector(Right(judged(0.7, "terse")))),
+        error = None
+      ),
+      CaseResult(
+        exampleId = ExampleId("c"),
+        promptHash = None,
+        outputs = Vector.empty,
+        cached = Vector.empty,
+        scores = Map.empty,
+        error = Some("not run: maxCalls 2 reached")
+      )
+    ),
+    cost = RunCost(
+      startedAt = Instant.parse("2026-12-06T10:00:00Z"),
+      finishedAt = Instant.parse("2026-12-06T10:00:01.500Z"),
+      usage = priced(2, 100, 20, "0.0125"),
+      calls = 2,
+      embeddingCalls = 1,
+      unpricedCalls = 0,
+      cases = Vector(
+        CaseCost(ExampleId("a"), 1, priced(1, 50, 10, "0.00625"), 0, Vector(1500.millis)),
+        CaseCost(ExampleId("b"), 1, priced(1, 50, 10, "0.00625"), 0, Vector(250.millis)),
+        CaseCost(ExampleId("c"), 0, UsageSummary(), 0, Vector.empty)
+      )
+    )
+  )
+
+  "EvalRun.write" should "write a run as format 1 pins it, byte for byte" in {
+    val run = Eval
+      .run(
+        capitals,
+        target,
+        Seq(EvalRunGoldenSpec.Length, Scorers.exactMatch[String]),
+        EvalOptions().withLabels(Map("git" -> "abc123"))
+      )
+      .value
+    written(normalised(run)) shouldBe resource("run-format-1.json")
+  }
+
+  it should "write a partial run with a judge, a seed past 2^53, a JSON output and priced usage as pinned" in {
+    written(partial) shouldBe resource("run-format-1-partial.json")
+  }
+
+  it should "create the directories the file goes in" in {
+    val path = Files.createTempDirectory("eval-run").resolve("target/eval/run.json")
+    EvalRun.write(partial, path).value
+    Files.exists(path) shouldBe true
+  }
+
+  "EvalRun.read" should "read a pinned file back to the run it was written from" in {
+    EvalRun.read(tempFile(resource("run-format-1-partial.json"))).value shouldBe partial
+  }
+
+  it should "read every pinned file back to a run that writes the same bytes" in {
+    Seq("run-format-1.json", "run-format-1-partial.json").foreach { name =>
+      written(EvalRun.read(tempFile(resource(name))).value) shouldBe resource(name)
+    }
+  }
+
+  it should "refuse a newer format, naming the version" in {
+    val newer = resource("run-format-1-partial.json").replaceFirst("\"llm4sEvalRun\":1", "\"llm4sEvalRun\":2")
+    EvalRun.read(tempFile(newer)).left.value.message should include("2")
+  }
+
+  it should "refuse a file with no format version" in {
+    EvalRun.read(tempFile("""{"header":{}}""")).isLeft shouldBe true
+  }
+
+  it should "refuse a file that is not JSON, or misses a field, naming what is wrong" in {
+    EvalRun.read(tempFile("not json")).isLeft shouldBe true
+    val noCost = resource("run-format-1-partial.json").replaceFirst(",\n\"cost\":\\{.*\\}\\}\n$", "}\n")
+    noCost should not be resource("run-format-1-partial.json")
+    EvalRun.read(tempFile(noCost)).left.value.message should include("cost")
+  }
+
+  it should "refuse a missing file" in {
+    EvalRun.read(Files.createTempDirectory("eval-run").resolve("absent.json")).isLeft shouldBe true
+  }
+
+  "EvalRun.baselineOutput" should "give each case's first output when it is a string, and nothing otherwise" in {
+    val run      = EvalRun.read(tempFile(resource("run-format-1.json"))).value
+    val baseline = EvalRun.baselineOutput(run)
+    baseline(ExampleId("fr")) shouldBe Some("Paris")
+    baseline(ExampleId("zz")) shouldBe None
+    baseline(ExampleId("absent")) shouldBe None
+    EvalRun.baselineOutput(partial)(ExampleId("a")) shouldBe None
+  }
+}
+
+object EvalRunGoldenSpec {
+
+  /** A deterministic scorer with no pass flag: the output's length over 10, capped at 1. */
+  object Length extends Scorer[String, String, String] {
+    val name: String                                     = "length"
+    def kind: ScorerKind                                 = ScorerKind.Deterministic
+    def fingerprint: ScorerFingerprint                   = ScorerFingerprint(name, "1")
+    def named(n: String): Scorer[String, String, String] = this
+    def score(example: Example[String, String], output: String, context: CaseContext): Result[Score] =
+      Score.of(math.min(1.0, output.length / 10.0))
+  }
+}

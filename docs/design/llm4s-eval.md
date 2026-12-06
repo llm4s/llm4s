@@ -578,3 +578,34 @@ Settled on #3445 by the maintainer; these were the open questions.
    callers of `JsonReply`; a shared engine would have to sit in core, which is frozen. Moving `rag.evaluation.Judge`
    onto `JudgeScorer` after slice (f) is a follow-up.
 3. **Run records go under `target/eval/`, baselines in `src/test/resources`.**
+
+## Choices made in slice (b)
+
+Where the sections above are silent, slice (b) chose as follows; format 1 is what `EvalRunGoldenSpec` pins.
+
+- **Record layout.** `"llm4sEvalRun": 1`, then `header`, `metrics` and `cases` one per line, then `cost`, each line in
+  the canonical encoding, and a final newline: one JSON document that still diffs line by line. An empty `Option` is
+  `null`, never left out. The seed is a decimal string (a JSON number loses a `Long` past 2^53), a cost a decimal string
+  (`BigDecimal`), times ISO-8601, latencies whole milliseconds (`latencyMillis`). `RunOutcome` is `"Complete"` or
+  `{"partial": "<reason>"}`, as `OutcomeStatus` writes `Blocked`. `UsageSummary` is written field by field, not with its
+  `macroRW`, so the record does not change when that codec does.
+- **A scorer's error is kept per repeat**: `CaseResult.scores` is `Map[String, Vector[Either[String, Score]]]`, written
+  `{"error": "<message>"}` in place of a score, so an error is in the record and not only counted.
+- **`MetricSummary.mean` is an `Option`**: no score, no mean, rather than `NaN`. `meanInterval` and
+  `passRateInterval` come with slice (d).
+- **The per-repeat shape is in format 1 now** (`outputs`, `cached`, `scores` and `CaseCost.latencies` are vectors,
+  `repeats` is 1), so slice (g) adds the `repeats` option without changing the format. `EvalOptions` has no
+  `repeats`, `outputCache` or `cacheOpaqueTargets` yet; `cacheHits` is always 0.
+- **Every dataset case is in `cases`**: one a limit stopped the run before is listed with the error
+  `not run: <reason>`. Cases start in id order, so which cases a limit leaves out does not depend on the dataset's order.
+- **Errors are stored as `LLMError.message`**, without the class name and context `formatted` adds.
+- **Limits** are checked before each case starts: `maxCalls` against chat plus embedding calls, `maxCost` against the
+  total cost (`maxCost N reached`) after the unpriced check (`cost unknown`). A limit of 0 runs no case.
+- **Case meters** also record a failed call of `Target.prompt`, so the limits see it without a run meter.
+- **A case's seed** is the first 8 bytes of the sha-256 of `"<run seed>\u0000<example id>"`.
+- **Timeouts** interrupt the case's worker thread; a target or scorer that ignores interrupts keeps running after its
+  case is recorded, so `concurrency` bounds the cases being recorded, not such stragglers.
+- **The prompt hash's minimal form**: per message `role` and, by role, `content` (system), `parts` (user, tool), `text`
+  and `toolCalls` (assistant; empty text is `null`), `toolCallId` (tool); a part is `{"text"}`, or a media type with
+  the bytes' `sha256`, its `url` or its `providerFile`. `Target.prompt`'s fingerprint options list only the options set.
+- **`llm4sVersion`** is the `Implementation-Version` of core's jar, or `unknown` when classes come from a directory.
