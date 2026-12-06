@@ -7,8 +7,12 @@ import org.llm4s.knowledgegraph.storage.{ Direction, GraphFilter }
  * SQL, quoted, and only after [[PostgresGraphStoreConfig]] has checked it is a plain lower-case identifier; ids,
  * labels, relationship types, property keys and values are always bound parameters.
  *
- * Ids, labels and relationship types are `COLLATE "C"`: they compare and sort by code point, as `String` does, and the
- * primary-key indexes serve the by-id order of a page and of a traversal level.
+ * Ids, labels and relationship types are `COLLATE "C"`: they compare and sort by their UTF-8 bytes, which is by code
+ * point, whatever the database's locale, and the primary-key indexes serve the by-id order of a page. That is the
+ * order of a Scala `String` (UTF-16 code units) except between a supplementary character (U+10000 and above, an emoji
+ * say) and one in U+E000..U+FFFF: PostgreSQL puts the supplementary character last, `String` puts it first. So
+ * [[PostgresGraphStore]] sorts in Scala what the `GraphStore` contract returns in id order, and documents where the
+ * database's order shows.
  */
 final private[postgres] class PostgresGraphSql(schema: String) {
 
@@ -28,6 +32,15 @@ final private[postgres] class PostgresGraphSql(schema: String) {
   val createVersionTable: String =
     s"CREATE TABLE IF NOT EXISTS $version (" +
       "singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton), version integer NOT NULL)"
+
+  /**
+   * Whether the relation `?` (bind [[version]]) exists: read before [[readVersion]], so opening a schema that is
+   * already current runs no DDL and needs no right to create anything.
+   */
+  val versionTableExists: String = "SELECT to_regclass(?) IS NOT NULL"
+
+  /** Whether the schema `?` (bind the unquoted name) exists. */
+  val schemaExists: String = "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = ?)"
 
   val readVersion: String = s"SELECT version FROM $version"
 
@@ -123,7 +136,14 @@ final private[postgres] class PostgresGraphSql(schema: String) {
    * Breadth-first traversal in one recursive query: each step is one row holding the level's ids (`frontier`) and every
    * id seen so far (`seen`), so a node is reached once, at its least depth, and a cycle ends the walk instead of
    * repeating it. Parameters: the visited ids (`text[]`), the start id, the visited ids again, and the depth cap.
-   * Rows come by depth, then by id.
+   * Rows come by depth, then by id in the database's order.
+   *
+   * It never enumerates paths: the walk is one row per level, and ends at the level that reaches no new node, so the
+   * default depth cap of `Int.MaxValue` is not a risk on a cyclic graph. Its cost is not linear, though. A candidate
+   * (an edge end of the level) is checked against `seen` by scanning that array, and `seen` is copied at each level:
+   * about (edges followed) x (nodes reached) comparisons, plus (levels) x (nodes reached) for the copies. A traversal
+   * that reaches much of a dense graph, or walks a very long chain, is therefore quadratic, and is ended by the
+   * statement timeout, not by this query.
    */
   def traverse(direction: Direction): String = {
     val step = direction match {

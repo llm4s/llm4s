@@ -31,9 +31,17 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
     store
   }
 
-  private def current: PartialFunction[(String, Vector[Any]), Vector[Vector[Any]]] = {
-    case (q, _) if q == sql.readVersion => Vector(Vector(PostgresGraphStore.SchemaVersion))
+  private def atVersion(version: Int): PartialFunction[(String, Vector[Any]), Vector[Vector[Any]]] = {
+    case (q, Vector(table)) if q == sql.versionTableExists && table == sql.version => Vector(Vector(true))
+    case (q, _) if q == sql.readVersion                                            => Vector(Vector(version))
   }
+
+  private def current: PartialFunction[(String, Vector[Any]), Vector[Vector[Any]]] =
+    atVersion(PostgresGraphStore.SchemaVersion)
+
+  /** A supplementary character (U+1F600) and one in U+E000..U+FFFF (U+FF21): `String` and code-point order differ. */
+  private val emoji     = "\uD83D\uDE00"
+  private val fullwidth = "\uFF21"
 
   private def ok[A](r: org.llm4s.types.Result[A]): A = r.fold(e => fail(s"expected Right, got Left($e)"), identity)
 
@@ -54,15 +62,36 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
     events.last shouldBe "COMMIT"
   }
 
-  test("opening a schema at the current version creates nothing") {
+  test("opening a schema at the current version runs no DDL: it reads the version and nothing else") {
     val db = new ScriptedPostgres(current)
     ok(PostgresGraphStore.create(db.dataSource, ownsDataSource = false, config))
-    db.eventLog should not contain sql.createV1.head
-    db.made.map(_._1) should not contain sql.writeVersion
+    db.eventLog shouldBe Vector(PostgresGraphStore.begin(readOnly = false, config), "COMMIT")
+    db.made shouldBe Vector(
+      "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))" -> Vector("llm4s-knowledgegraph:kg_unit"),
+      sql.versionTableExists                                 -> Vector(sql.version),
+      sql.readVersion                                        -> Vector.empty
+    )
+  }
+
+  test("the version table is looked for before it is read, so a schema without one is not an error") {
+    val db =
+      new ScriptedPostgres(failing = Map(sql.readVersion -> new SQLException("relation does not exist", "42P01")))
+    ok(PostgresGraphStore.create(db.dataSource, ownsDataSource = false, config))
+    db.made.map(_._1) should contain(sql.versionTableExists)
+    db.made.map(_._1) should not contain sql.readVersion
+    db.eventLog should contain(sql.createVersionTable)
+  }
+
+  test("a schema that exists without graph tables gets the tables, and is not created again") {
+    val db = new ScriptedPostgres({ case (q, Vector("kg_unit")) if q == sql.schemaExists => Vector(Vector(true)) })
+    ok(PostgresGraphStore.create(db.dataSource, ownsDataSource = false, config))
+    db.eventLog should not contain sql.createSchema
+    db.eventLog should contain allElementsOf (sql.createVersionTable +: sql.createV1)
+    db.made.find(_._1 == sql.writeVersion).map(_._2) shouldBe Some(Vector(1))
   }
 
   test("a schema a newer build wrote is refused, rolled back, and an owned pool closed") {
-    val db      = new ScriptedPostgres({ case (q, _) if q == sql.readVersion => Vector(Vector(2)) })
+    val db      = new ScriptedPostgres(atVersion(2))
     val refused = PostgresGraphStore.create(db.dataSource, ownsDataSource = true, config)
     refused.left.map(_.message).swap.toOption.get should include("version 2, newer than this build's 1")
     db.eventLog.last shouldBe "ROLLBACK"
@@ -226,7 +255,7 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
     ok(store.getNeighbors("a")).map(p => (p.edge, p.node)) shouldBe Seq((Edge("a", "b", "KNOWS"), Node("b", "Person")))
   }
 
-  test("traverse binds the visited ids, the start and the depth cap, and keeps the database's order") {
+  test("traverse binds the visited ids, the start and the depth cap, and returns the rows by depth") {
     val q = sql.traverse(Direction.Outgoing)
     val db = new ScriptedPostgres(current.orElse { case (`q`, _) =>
       Vector(Vector(0, "a", "P", "{}"), Vector(1, "b", "P", "{}"), Vector(1, "c", "P", "{}"))
@@ -236,6 +265,23 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
       ok(store.traverse("a", TraversalConfig(maxDepth = 2, direction = Direction.Outgoing, visitedNodeIds = Set("x"))))
     nodes.map(_.id) shouldBe Seq("a", "b", "c")
     db.made.find(_._1 == q).map(_._2) shouldBe Some(Vector(Vector("x"), "a", Vector("x"), 2))
+  }
+
+  test("traverse orders a depth's ids as Strings, where the database's code-point order differs") {
+    emoji.compareTo(fullwidth) should be < 0
+    emoji.codePointAt(0) should be > fullwidth.codePointAt(0)
+    val q = sql.traverse(Direction.Both)
+    // by depth, then by code point: what `ORDER BY b.depth, n.id` returns under COLLATE "C"
+    val db = new ScriptedPostgres(current.orElse { case (`q`, _) =>
+      Vector(
+        Vector(0, "z", "P", "{}"),
+        Vector(1, "a", "P", "{}"),
+        Vector(1, fullwidth, "P", "{}"),
+        Vector(1, emoji, "P", "{}"),
+        Vector(2, "b", "P", "{}")
+      )
+    })
+    ok(storeOver(db).traverse("z")).map(_.id) shouldBe Seq("z", "a", emoji, fullwidth, "b")
   }
 
   test("query checks its filter first, then reads nodes and edges in one snapshot") {
@@ -300,6 +346,19 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
       relationshipTypesTruncated = false
     )
     storeOver(db).schema(0) shouldBe a[Left[_, _]]
+  }
+
+  test("schema lists labels, relationship types and their patterns in String order") {
+    val db = new ScriptedPostgres(current.orElse {
+      case (q, _) if q == sql.schemaLabels        => Vector(Vector(fullwidth), Vector(emoji))
+      case (q, _) if q == sql.schemaRelationships => Vector(Vector(fullwidth), Vector(emoji))
+      case (q, _) if q == sql.schemaPatterns =>
+        Vector(Vector(fullwidth, fullwidth, emoji), Vector(emoji, emoji, fullwidth))
+    })
+    val schema = ok(storeOver(db).schema(5))
+    schema.nodeLabels shouldBe Seq(emoji, fullwidth)
+    schema.relationshipTypes shouldBe Seq(emoji, fullwidth)
+    schema.edgePatterns shouldBe Seq(EdgePattern(emoji, emoji, fullwidth), EdgePattern(fullwidth, fullwidth, emoji))
   }
 
   test("an empty store's schema runs no sample queries") {
