@@ -272,7 +272,8 @@ final class RunScheduler(
 
   /**
    * Takes up `firing`, left unsettled: submits it again under its key, with its schedule's current input, while it
-   * is younger than half the ticket lifetime; settles it `Abandoned` when it is older, or its schedule is gone.
+   * is younger than half the ticket lifetime; settles it `Abandoned` when it is older, or its schedule is gone or was
+   * created again under its id since the claim.
    */
   private def redrive(firing: Firing, now: Instant): Unit =
     val age = JDuration.between(firing.claimedAt, now).toNanos
@@ -280,6 +281,11 @@ final class RunScheduler(
     else
       // counted once the re-drive has settled the firing: one that failed and is left for the next is not
       val redriven = store.schedule(firing.tenantId, firing.scheduleId) match
+        // deleted and created again under the same id since the claim: another schedule, whose input is not this
+        // firing's to run
+        case Right(schedule) if schedule.createdAt.exists(_.isAfter(firing.claimedAt)) =>
+          settle(firing, FiringOutcome.Abandoned)
+          false
         // a claimant that died between its claim and settling a too-late firing skipped leaves it to be skipped here
         case Right(schedule) if tooLate(schedule, firing) => settle(firing, FiringOutcome.SkippedMissed)
         case Right(schedule)                              => submit(schedule, firing)

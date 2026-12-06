@@ -437,6 +437,25 @@ class RunSchedulerSpec
     f.entriesOn(firing) shouldBe empty
   }
 
+  it should "abandon an unsettled firing whose schedule was deleted and created again under its id" in {
+    val f     = Fixture()
+    val sched = f.create(f.schedule("again", "0 13 * * *"))
+    f.clock.set(sched.nextFireAt.value)
+    val firing = f.claimAndDie("again")
+    f.scheduler.delete(tenant, id("again")).value
+    f.clock.advance(1.second)
+    val recreated = f.create(f.schedule("again", "0 13 * * *", input = QueuedInput.query("another report")))
+    recreated.createdAt.value.isAfter(firing.claimedAt) shouldBe true
+    f.clock.advance(31.seconds)
+    f.tick()
+    f.firings("again").loneElement.outcome shouldBe Some(FiringOutcome.Abandoned)
+    f.entriesOn(firing) shouldBe empty
+    f.metrics.count(ScheduleFirings, "assistant", "abandoned") shouldBe 1.0
+    f.metrics.count(ScheduleRedrives, "assistant") shouldBe 0.0
+    // the re-drive wrote nothing to the new schedule
+    f.scheduler.schedule(tenant, id("again")).value shouldBe recreated
+  }
+
   // ---- edits (decisions 1 and 2) ----
 
   it should "run a firing with an input edited between the tick's read and its claim" in {
@@ -669,6 +688,17 @@ class RunSchedulerSpec
     val ticks = f.metrics.count(ScheduleTicks, "done")
     f.tick() // by hand, after the loop has ended: the only tick counted from here
     f.metrics.count(ScheduleTicks, "done") shouldBe ticks + 1
+  }
+
+  it should "end its loop when the loop's thread is interrupted" in {
+    val f = Fixture(settings = SchedulerSettings(tickInterval = 1.hour))
+    f.scheduler.start()
+    started.add(() => f.scheduler.shutdown())
+    val loop = f.scheduler.loopThread.value
+    eventually(f.metrics.count(ScheduleTicks, "done") shouldBe 1.0)
+    loop.interrupt()
+    loop.join(10000)
+    loop.isAlive shouldBe false
   }
 
   // ---- the submission key prefix ----
