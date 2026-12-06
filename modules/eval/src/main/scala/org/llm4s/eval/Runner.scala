@@ -23,6 +23,7 @@ import java.util.concurrent.{
   TimeUnit,
   TimeoutException
 }
+import scala.util.control.NonFatal
 import scala.util.{ Failure, Success, Try }
 
 /** `Eval.run`'s implementation (docs/design/llm4s-eval.md, "The runner"). */
@@ -295,7 +296,7 @@ private[eval] object Runner {
 
     val output = state.output.get
     // An output upickle cannot write is the case's error, as a failed target is.
-    val written = output.flatMap(_.toOption).map(o => Try(upickle.default.writeJs(o.value)).toEither)
+    val written = output.flatMap(_.toOption).map(o => writeOutput(o.value))
     val error = output match {
       case None           => crashed.orElse(Some(timeout))
       case Some(Left(e))  => Some(e)
@@ -322,6 +323,20 @@ private[eval] object Runner {
       kept
     )
   }
+
+  /**
+   * The output as JSON, or why it cannot be written. A `StackOverflowError` (a writer recursing on a deep or cyclic
+   * value) is fatal and escapes `Try`, but it is this case's failure, not the run's, so it is caught too. Other fatal
+   * errors still end the run; the supervisor releases the case's slot either way.
+   */
+  private def writeOutput[O: ReadWriter](value: O): Either[Throwable, ujson.Value] =
+    // scalafix:off DisableSyntax.NoKeywordCatch
+    try Right(upickle.default.writeJs(value))
+    catch {
+      case e: StackOverflowError => Left(e)
+      case NonFatal(e)           => Left(e)
+    }
+  // scalafix:on DisableSyntax.NoKeywordCatch
 
   /** One metric over the cases (docs/design/llm4s-eval.md, "The run record"). */
   private def summarise(name: String, cases: Vector[CaseResult]): MetricSummary = {

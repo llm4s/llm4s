@@ -376,45 +376,85 @@ class EvalSpec extends AnyFlatSpec with Matchers with EitherValues {
   }
 
   it should "end a case whose target ignores interrupts at caseTimeout, and return" in {
+    val release = new java.util.concurrent.atomic.AtomicBoolean(false)
     val target = Target.fn[String, String]("busy", "1") { s =>
-      val until = System.nanoTime() + 3.seconds.toNanos
-      while (System.nanoTime() < until) {}
+      val cap = System.nanoTime() + 30.seconds.toNanos
+      while (!release.get && System.nanoTime() < cap) {}
       Right(s)
     }
     val started = System.nanoTime()
-    val run = Eval
-      .run(dataset(("a", "x", None)), target, Seq(new Length()), EvalOptions().withCaseTimeout(200.millis))
-      .value
-    (System.nanoTime() - started).nanos should be < 2.seconds
+    val run =
+      // scalafix:off DisableSyntax.NoKeywordFinally
+      try
+        Eval
+          .run(dataset(("a", "x", None)), target, Seq(new Length()), EvalOptions().withCaseTimeout(200.millis))
+          .value
+      finally release.set(true)
+      // scalafix:on DisableSyntax.NoKeywordFinally
+    (System.nanoTime() - started).nanos should be < 10.seconds
     run.cases.head.error.get should include("timed out")
     run.metric("length").get.missing shouldBe 1
   }
 
-  it should "return, not hang, when a case ends in a fatal error, with concurrency 1" in {
-    final case class Boom(text: String)
-    given upickle.default.ReadWriter[Boom] =
-      upickle.default.readwriter[String].bimap[Boom](_ => throw new StackOverflowError("writer"), Boom(_))
-    val boom = new Scorer[String, String, Boom] {
-      def name: String                   = "boom"
-      def kind: ScorerKind               = ScorerKind.Deterministic
-      def fingerprint: ScorerFingerprint = ScorerFingerprint(name, "1")
-      def named(n: String)               = this
-      def score(example: Example[String, String], output: Boom, context: CaseContext): Result[Score] = Score.of(1.0)
-    }
-    val target = Target.fn[String, Boom]("boom", "1")(s => Right(Boom(s)))
+  /** A string output whose writer throws `error` for the input `"bad"`, and writes any other. */
+  final private case class Fragile(text: String)
+  private def fragile(error: () => Throwable): upickle.default.ReadWriter[Fragile] =
+    upickle.default
+      .readwriter[String]
+      .bimap[Fragile](f => if (f.text == "bad") throw error() else f.text, Fragile(_))
+
+  private def fragileScorer: Scorer[String, String, Fragile] = new Scorer[String, String, Fragile] {
+    def name: String                                      = "fragile"
+    def kind: ScorerKind                                  = ScorerKind.Deterministic
+    def fingerprint: ScorerFingerprint                    = ScorerFingerprint(name, "1")
+    def named(n: String): Scorer[String, String, Fragile] = this
+    def score(example: Example[String, String], output: Fragile, context: CaseContext): Result[Score] = Score.of(1.0)
+  }
+
+  /** Runs on a thread of its own, so a run that hangs fails the spec instead of blocking it. */
+  private def runAside(run: => Result[EvalRun]): Option[Result[EvalRun]] = {
     val result = new AtomicReference[Option[Result[EvalRun]]](None)
-    val caller = new Thread(() =>
-      result.set(
-        Some(Eval.run(dataset(("a", "x", None), ("b", "y", None)), target, Seq(boom), EvalOptions().withConcurrency(1)))
-      )
-    )
+    val caller = new Thread(() => result.set(Some(run)))
     caller.start()
     caller.join(10000)
-    caller.isAlive shouldBe false
-    result.get.map(_.left.value.message) match {
-      case Some(message) => message should include("writer")
-      case None          => fail("Eval.run did not return")
-    }
+    result.get
+  }
+
+  it should "record an output whose writer overflows the stack as that case's error, and score the others" in {
+    given upickle.default.ReadWriter[Fragile] = fragile(() => new StackOverflowError("writer recursed"))
+    val target                                = Target.fn[String, Fragile]("fragile", "1")(s => Right(Fragile(s)))
+    val run = runAside(
+      Eval.run(
+        dataset(("a", "bad", None), ("b", "good", None)),
+        target,
+        Seq(fragileScorer),
+        EvalOptions().withConcurrency(1)
+      )
+    ).getOrElse(fail("Eval.run did not return")).value
+    run.header.outcome shouldBe RunOutcome.Complete
+    val a = run.cases.find(_.exampleId.value == "a").get
+    a.error.get should include("cannot be written")
+    a.error.get should include("writer recursed")
+    a.outputs shouldBe Vector.empty
+    val b = run.cases.find(_.exampleId.value == "b").get
+    b.outputs shouldBe Vector(ujson.Str("good"))
+    b.scores("fragile").head.isRight shouldBe true
+    val m = run.metric("fragile").get
+    (m.n, m.missing) shouldBe ((1, 1))
+  }
+
+  it should "release a case's slot when another fatal error ends it, so the run returns instead of hanging" in {
+    given upickle.default.ReadWriter[Fragile] = fragile(() => new NoClassDefFoundError("writer linkage"))
+    val target                                = Target.fn[String, Fragile]("fragile", "1")(s => Right(Fragile(s)))
+    val result = runAside(
+      Eval.run(
+        dataset(("a", "bad", None), ("b", "good", None)),
+        target,
+        Seq(fragileScorer),
+        EvalOptions().withConcurrency(1)
+      )
+    )
+    result.getOrElse(fail("Eval.run did not return")).left.value.message should include("writer linkage")
   }
 
   it should "run no case when maxCalls or maxCost is 0" in {
