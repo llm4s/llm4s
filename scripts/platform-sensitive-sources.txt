@@ -29,6 +29,7 @@ modules/core/src/main/scala/org/llm4s/util/process/CommandTokenizer.scala       
 modules/core/src/main/scala/org/llm4s/util/process/ProgramResolver.scala                           core:org.llm4s.util.process.ProgramResolverSpec
 modules/doctor/src/main/scala/org/llm4s/doctor/Doctor.scala                                        doctor:org.llm4s.doctor.DoctorSpec
 modules/eval/src/main/scala/org/llm4s/eval/DatasetFile.scala                                       llm4sEval:org.llm4s.eval.DatasetFileSpec
+modules/eval/src/main/scala/org/llm4s/eval/RunRecord.scala                                         llm4sEval:org.llm4s.eval.EvalRunGoldenSpec
 modules/gemini/src/main/scala/org/llm4s/llmconnect/provider/GcloudAdcLocation.scala                  gemini:org.llm4s.llmconnect.provider.GcloudAdcLocationSpec
 modules/gemini/src/main/scala/org/llm4s/config/VertexAIAdcConfigLoader.scala                         gemini:org.llm4s.llmconnect.provider.GcloudAdcLocationSpec
 modules/gemini/src/main/scala/org/llm4s/llmconnect/provider/VertexAIAuthProvider.scala             gemini:org.llm4s.llmconnect.provider.VertexAIAuthProviderSpec

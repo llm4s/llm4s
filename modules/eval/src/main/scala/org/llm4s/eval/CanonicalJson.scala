@@ -14,11 +14,50 @@ package org.llm4s.eval
  *    `.0` mantissa shortened: `1E-7`). Lossless, so nothing is rounded. `NaN` and the infinities, which JSON has no
  *    number for, are written as the strings upickle writes for them.
  *
- * upickle's own output orders neither a `Set` nor a `Map` with non-string keys, and this encoding cannot tell an
- * array that was a `Set` from one that was a `List`: a caller sorts a set before it gets here, as `DatasetVersion`
- * does with an example's tags.
+ * upickle's own output orders neither a `Set` nor a `Map` with non-string keys, and JSON alone cannot tell an array
+ * that was a `Set` from one that was a `List`, so a value is turned into JSON with [[writeJs]], which knows the value:
+ * it writes every `Set` (RFC 0013 item 3) and every `Map` upickle writes as an array of pairs as an array sorted by
+ * its elements' canonical text (`String.compareTo`).
  */
 private[eval] object CanonicalJson {
+
+  /**
+   * `value` as upickle writes it, with each `Set`, and each `Map` written as an array of `[key, value]` pairs, sorted by
+   * its elements' canonical text. The JSON is walked beside the value: inside a case class field by field, an `Option`,
+   * an `Either`, a tuple, a `Map` and any other collection. Limits: a case-class field is matched by its name, so a
+   * field renamed with `@upickle.implicits.key` is not walked and a `Set` inside it keeps its iteration order; and a
+   * value written by a custom `Writer` whose JSON does not mirror its shape is left as written.
+   */
+  private lazy val optionAsArray: Boolean = upickle.default.writeJs[Option[Int]](Some(0)).isInstanceOf[ujson.Arr]
+
+  def writeJs[A: upickle.default.Writer](value: A): ujson.Value = sorted(value, upickle.default.writeJs(value))
+
+  private def sorted(value: Any, json: ujson.Value): ujson.Value = (value, json) match {
+    case (_: ujson.Value, _) => json // JSON already: it holds no Set
+    // upickle 4 writes Some(x) as x; `[x]` is unwrapped only if this upickle writes an Option that way.
+    case (Some(inner), arr: ujson.Arr) if optionAsArray && arr.value.size == 1 =>
+      ujson.Arr(sorted(inner, arr.value.head))
+    case (Some(inner), j) => sorted(inner, j)
+    // Left(x) as [0, x], Right(x) as [1, x]
+    case (Left(inner), arr: ujson.Arr) if arr.value.size == 2  => ujson.Arr(arr.value.head, sorted(inner, arr.value(1)))
+    case (Right(inner), arr: ujson.Arr) if arr.value.size == 2 => ujson.Arr(arr.value.head, sorted(inner, arr.value(1)))
+    case (set: scala.collection.Set[?], arr: ujson.Arr) if arr.value.size == set.size =>
+      ujson.Arr.from(set.toSeq.zip(arr.value).map { case (v, j) => sorted(v, j) }.sortBy(write))
+    case (map: scala.collection.Map[?, ?], obj: ujson.Obj) =>
+      val byKey = map.iterator.map { case (k, v) => String.valueOf(k) -> v }.toMap
+      ujson.Obj.from(obj.value.map { case (k, j) => k -> byKey.get(k).fold(j)(sorted(_, j)) })
+    case (map: scala.collection.Map[?, ?], arr: ujson.Arr) if arr.value.size == map.size =>
+      ujson.Arr.from(map.toSeq.zip(arr.value).map { case (pair, j) => sorted(pair, j) }.sortBy(write))
+    case (items: Iterable[?], arr: ujson.Arr) if arr.value.size == items.size =>
+      ujson.Arr.from(items.toSeq.zip(arr.value).map { case (v, j) => sorted(v, j) })
+    case (tuple: Product, arr: ujson.Arr)
+        if tuple.productPrefix.startsWith("Tuple") && arr.value.size == tuple.productArity =>
+      ujson.Arr.from(tuple.productIterator.toSeq.zip(arr.value).map { case (v, j) => sorted(v, j) })
+    case (product: Product, obj: ujson.Obj) =>
+      val fields = product.productElementNames.zip(product.productIterator).toMap
+      ujson.Obj.from(obj.value.map { case (k, j) => k -> fields.get(k).fold(j)(sorted(_, j)) })
+    case _ => json
+  }
 
   /** The canonical text of `value`. */
   def write(value: ujson.Value): String = {

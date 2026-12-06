@@ -63,6 +63,7 @@ object DocSnippets {
     "guide/document-loaders.md",
     "guide/embeddings.md",
     "guide/error-handling.md",
+    "guide/evaluation.md",
     "guide/for-python-developers.md",
     "guide/http-transport.md",
     "guide/image-generation.md",

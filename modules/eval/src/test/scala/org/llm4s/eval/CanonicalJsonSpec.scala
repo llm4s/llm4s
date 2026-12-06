@@ -82,4 +82,84 @@ class CanonicalJsonSpec extends AnyFlatSpec with Matchers {
     )
     ujson.read(CanonicalJson.write(v)) shouldBe v
   }
+
+  // RFC 0013 item 3 and the design's "Canonical form": a `Set` is written as a sorted array. The order is the
+  // elements' canonical text, by `String.compareTo`; these expected texts are written by hand from that rule.
+  "CanonicalJson.writeJs" should "write a Set as an array sorted by its elements' canonical text" in {
+    CanonicalJson.write(CanonicalJson.writeJs(Set("b", "a", "c"))) shouldBe """["a","b","c"]"""
+    CanonicalJson.write(CanonicalJson.writeJs(Set(10, 9, 2))) shouldBe "[10,2,9]"
+  }
+
+  it should "give one text for equal Sets built in different orders, at any depth" in {
+    import CanonicalJsonSpec.Labelled
+    val one  = Labelled("x", Set("b", "a"), Some(Set(3, 1)), List(Set("q", "p")), Map("k" -> Set("z", "y")))
+    val two  = Labelled("x", Set("a", "b"), Some(Set(1, 3)), List(Set("p", "q")), Map("k" -> Set("y", "z")))
+    val text = CanonicalJson.write(CanonicalJson.writeJs(one))
+    text shouldBe CanonicalJson.write(CanonicalJson.writeJs(two))
+    text shouldBe """{"labels":["a","b"],"lists":[["p","q"]],"name":"x","ranks":[1,3],"tagged":{"k":["y","z"]}}"""
+  }
+
+  it should "sort a Set of more than four elements, which a HashSet iterates in hash order" in {
+    val letters = ('a' to 'k').map(_.toString)
+    CanonicalJson.write(CanonicalJson.writeJs(letters.reverse.toSet)) shouldBe letters
+      .map(l => s""""$l"""")
+      .mkString("[", ",", "]")
+  }
+
+  it should "sort a Map with keys that are not strings, which upickle writes as an array of pairs" in {
+    CanonicalJson.write(CanonicalJson.writeJs(Map(2 -> "b", 1 -> "a"))) shouldBe
+      CanonicalJson.write(CanonicalJson.writeJs(Map(1 -> "a", 2 -> "b")))
+  }
+
+  // upickle writes the key of a Map whose keys are tuples or case classes as JSON, so the map as [key, value] pairs.
+  it should "sort a Map with tuple or case-class keys, which upickle writes as an array of pairs" in {
+    import CanonicalJsonSpec.Point
+    val tuples = CanonicalJson.write(CanonicalJson.writeJs(Map((2, 2) -> "b", (1, 1) -> "a")))
+    tuples shouldBe CanonicalJson.write(CanonicalJson.writeJs(Map((1, 1) -> "a", (2, 2) -> "b")))
+    upickle.default.writeJs(Map((2, 2) -> "b", (1, 1) -> "a")) shouldBe a[ujson.Arr]
+    val points = CanonicalJson.write(CanonicalJson.writeJs(Map(Point(2) -> Set("b", "a"), Point(1) -> Set("d", "c"))))
+    points shouldBe CanonicalJson.write(
+      CanonicalJson.writeJs(Map(Point(1) -> Set("c", "d"), Point(2) -> Set("a", "b")))
+    )
+    (points should not).include("""["b","a"]""")
+  }
+
+  // upickle writes Some(x) as x, so a one-element collection inside an Option is that collection's own array.
+  it should "sort a Set inside an Option of a one-element collection, at the top and in a field" in {
+    import CanonicalJsonSpec.Nested
+    val one = CanonicalJson.write(CanonicalJson.writeJs(Option(List(Set("b", "a")))))
+    one shouldBe CanonicalJson.write(CanonicalJson.writeJs(Option(List(Set("a", "b")))))
+    one shouldBe """[["a","b"]]"""
+    val field = CanonicalJson.write(CanonicalJson.writeJs(Nested(Some(List(Set("b", "a"))))))
+    field shouldBe CanonicalJson.write(CanonicalJson.writeJs(Nested(Some(List(Set("a", "b"))))))
+    field shouldBe """{"xs":[["a","b"]]}"""
+  }
+
+  it should "sort a Set inside a Left or a Right" in {
+    val right = CanonicalJson.write(CanonicalJson.writeJs[Either[Int, Set[String]]](Right(Set("b", "a"))))
+    right shouldBe CanonicalJson.write(CanonicalJson.writeJs[Either[Int, Set[String]]](Right(Set("a", "b"))))
+    (right should not).include("""["b","a"]""")
+    val left = CanonicalJson.write(CanonicalJson.writeJs[Either[Set[String], Int]](Left(Set("b", "a"))))
+    left shouldBe CanonicalJson.write(CanonicalJson.writeJs[Either[Set[String], Int]](Left(Set("a", "b"))))
+    (left should not).include("""["b","a"]""")
+  }
+
+  it should "keep a List's and a Vector's order" in {
+    CanonicalJson.write(CanonicalJson.writeJs(List("b", "a"))) shouldBe """["b","a"]"""
+    CanonicalJson.write(CanonicalJson.writeJs(Vector(3, 1, 2))) shouldBe "[3,1,2]"
+  }
+}
+
+object CanonicalJsonSpec {
+  final case class Labelled(
+    name: String,
+    labels: Set[String],
+    ranks: Option[Set[Int]],
+    lists: List[Set[String]],
+    tagged: Map[String, Set[String]]
+  ) derives upickle.default.ReadWriter
+
+  final case class Point(x: Int) derives upickle.default.ReadWriter
+
+  final case class Nested(xs: Option[List[Set[String]]]) derives upickle.default.ReadWriter
 }

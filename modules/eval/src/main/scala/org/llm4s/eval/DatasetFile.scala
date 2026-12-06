@@ -92,7 +92,7 @@ object DatasetFile {
    *    is created as `Files.write` creates one, so it gets the permissions a plain write would give it (a
    *    `Files.createTempFile` would make it readable by its owner only). Owner and group are not copied.
    */
-  private def replaceAtomically(path: Path, bytes: Array[Byte]): Either[Throwable, Unit] =
+  private[eval] def replaceAtomically(path: Path, bytes: Array[Byte]): Either[Throwable, Unit] =
     (for {
       target <- Try(if (Files.exists(path)) path.toRealPath() else path.toAbsolutePath)
       tmp = target.resolveSibling(s".${target.getFileName}.${UUID.randomUUID()}.tmp")

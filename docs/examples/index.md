@@ -1899,6 +1899,20 @@ sbt "samples/runMain org.llm4s.samples.cache.EmbeddingCacheExample"
 
 ## Other Examples
 
+### OfflineEvalExample {#offline-eval}
+
+**File:** [`OfflineEvalExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/eval/OfflineEvalExample.scala)
+
+An evaluation of a prompt over a three-case golden set with `llm4s-eval`, with a scripted model: `Eval.run` scores every answer with `Scorers.exactMatch`, a run meter counts the calls, and the run record is written to `target/eval/capitals.json` and printed with `ConsoleReport`. The model gets one capital wrong, so the pass rate is 2 of 3. See [Evaluation](../guide/evaluation).
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.eval.OfflineEvalExample"
+```
+
+---
+
 ### Interactive Assistant
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/assistant/`

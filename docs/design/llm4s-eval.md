@@ -379,8 +379,9 @@ final case class RunHeader private (llm4sVersion: String, dataset: DatasetRef, t
     repeats: Int, outcome: RunOutcome, cacheHits: Int, labels: Map[String, String])
 final case class DatasetRef(name: String, version: DatasetVersion, cases: Int)
 final case class CaseResult private (exampleId: ExampleId, promptHash: Option[String], outputs: Vector[ujson.Value],
-    cached: Vector[Boolean], scores: Map[String, Vector[Score]], error: Option[String])  // one entry per repeat
-final case class MetricSummary private (name: String, n: Int, errors: Int, missing: Int, mean: Double,
+    cached: Vector[Boolean], scores: Map[String, Vector[Either[String, Score]]],  // one entry per repeat; Left: error
+    error: Option[String])
+final case class MetricSummary private (name: String, n: Int, errors: Int, missing: Int, mean: Option[Double],
     meanInterval: Option[Interval], passRate: Option[Double], passRateInterval: Option[Interval])
 final case class RunCost private (startedAt: Instant, finishedAt: Instant, usage: UsageSummary, calls: Long,
     embeddingCalls: Long, unpricedCalls: Long, cases: Vector[CaseCost]) // per case: usage, unpriced calls, latency
@@ -578,3 +579,55 @@ Settled on #3445 by the maintainer; these were the open questions.
    callers of `JsonReply`; a shared engine would have to sit in core, which is frozen. Moving `rag.evaluation.Judge`
    onto `JudgeScorer` after slice (f) is a follow-up.
 3. **Run records go under `target/eval/`, baselines in `src/test/resources`.**
+
+## Choices made in slice (b)
+
+Where the sections above are silent, or this slice changed them, slice (b) chose as follows (the sketches above
+show the result); format 1 is what `EvalRunGoldenSpec` pins.
+
+- **Record layout.** `"llm4sEvalRun": 1`, then `header`, `metrics` and `cases` one per line, then `cost`, each line in
+  the canonical encoding, and a final newline: one JSON document that still diffs line by line. An empty `Option` is
+  `null`, never left out. The seed is a decimal string (a JSON number loses a `Long` past 2^53), a cost a decimal string
+  (`BigDecimal`), times ISO-8601, latencies whole milliseconds (`latencyMillis`). `RunOutcome` is `"Complete"` or
+  `{"partial": "<reason>"}`, as `OutcomeStatus` writes `Blocked`. `UsageSummary` is written field by field, not with its
+  `macroRW`, so the record does not change when that codec does.
+- **A scorer's error is kept per repeat**: `CaseResult.scores` is `Map[String, Vector[Either[String, Score]]]`, written
+  `{"error": "<message>"}` in place of a score, so an error is in the record and not only counted.
+- **`MetricSummary.mean` is an `Option`**: no score, no mean, rather than `NaN`. `meanInterval` and
+  `passRateInterval` come with slice (d).
+- **The per-repeat shape is in format 1 now** (`outputs`, `cached`, `scores` and `CaseCost.latencies` are vectors,
+  `repeats` is 1), so slice (g) adds the `repeats` option without changing the format. `EvalOptions` has no
+  `repeats`, `outputCache` or `cacheOpaqueTargets` yet; `cacheHits` is always 0.
+- **Every dataset case is in `cases`**: one a limit stopped the run before is listed with the error
+  `not run: <reason>`. Cases start in id order, so which cases a limit leaves out does not depend on the dataset's order.
+- **Errors are stored as `LLMError.message`**, without the class name and context `formatted` adds.
+- **Limits** are checked before each case starts: `maxCalls` against chat plus embedding calls, `maxCost` against the
+  total cost (`maxCost N reached`) after the unpriced check (`cost unknown`). A limit of 0 runs no case.
+- **Case meters** also record a failed call of `Target.prompt`, so the limits see it without a run meter.
+- **A case's seed** is the first 8 bytes of the sha-256 of `"<run seed>\u0000<example id>"`.
+- **Timeouts** interrupt the case's worker thread; a target or scorer that ignores interrupts keeps running after its
+  case is recorded, so `concurrency` bounds the cases being recorded, not such stragglers. Such a worker scores nothing
+  more for its case: a flag set at the timeout is checked before the first scorer and between scorers, so no scorer
+  (a paid judge, from slice (c)) runs outside the run's totals and limits.
+- **The dataset's version is computed before any call**, beside the id check: a `Writer[I]` or `Writer[R]` that throws
+  is a `Left` before the first target call, not a run lost after every call.
+- **A `Set` is written as an array sorted by its elements' canonical text** (`String.compareTo`), wherever it sits in
+  an output, an input or a reference output, and so is a `Map` upickle writes as an array of `[key, value]` pairs:
+  the canonical encoding above says a `Set` is a sorted array, and JSON alone cannot tell a `Set`'s array from a
+  `List`'s, so the writer walks the value beside its JSON, through case-class fields, `Option`, `Either`, tuples, maps
+  and other collections. `DatasetVersion` (slice (a)) does the same, so the version of a dataset whose inputs or
+  references hold a `Set`, or a `Map` with tuple or case-class keys (written as pairs), changed with this slice; one of
+  strings or JSON did not. Limit: a case-class field is matched by name, so one renamed with `@upickle.implicits.key`
+  is not walked and a `Set` inside it keeps its iteration order.
+- **The reader checks consistency** as well as types: one case and one cost entry per example id, as many cache flags
+  and scores per scorer as outputs, scores only under the header's scorer names, and no negative count (`n`,
+  `errors`, `missing`, `repeats`, `cacheHits`, the dataset's `cases`, calls, tokens and latencies).
+- **`OutcomeStatus`'s encoding is pinned by slice (e)**, which adds `AgentTarget` and so the type; slice (b) has no
+  agent output to pin.
+- **An output its writer cannot write** is that case's error, a `StackOverflowError` from the writer included. Any other
+  fatal error from the writer ends the run with a `Left`. A fatal error from a target is that case's error; one from a
+  scorer is that scorer's error and the error of every scorer after it, and the case keeps its output.
+- **The prompt hash's minimal form**: per message `role` and, by role, `content` (system), `parts` (user, tool), `text`
+  and `toolCalls` (assistant; empty text is `null`), `toolCallId` (tool); a part is `{"text"}`, or a media type with
+  the bytes' `sha256`, its `url` or its `providerFile`. `Target.prompt`'s fingerprint options list only the options set.
+- **`llm4sVersion`** is the `Implementation-Version` of core's jar, or `unknown` when classes come from a directory.
