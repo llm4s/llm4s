@@ -871,21 +871,39 @@ class ChildThreadSpec extends AnyFlatSpec with TestTimeLimit with Matchers with 
     store.latest(parent).value shouldBe None
   }
 
+  /**
+   * `fixtures/format-9-child-threads.json` was written by the build at main commit b4dd6ce2d, the last before
+   * checkpoint format 10 (#2452): the latest checkpoints of two children this spec's `startChild` started and waited
+   * for, `traced` with a trace context on its origin and a depth of 2. It is what a 1.0.x build stores, and must never
+   * be regenerated from current code.
+   */
+  private lazy val format9Children: ujson.Value =
+    scala.util.Using.resource(scala.io.Source.fromResource("fixtures/format-9-child-threads.json"))(source =>
+      ujson.read(source.mkString)
+    )
+
   "A format-9 child checkpoint" should "read as a child its call waited for, and a background origin round-trip" in {
-    val (store, runtime, parent) = fresh()
-    val child                    = startChild(runtime, parent, 1)
-    val current                  = store.latest(child).value.value.checkpoint
-    val written                  = Checkpoint.toJson(current)
-    // format 9 wrote no `background`; neither does format 10 for a child its call waited for
-    written("formatVersion") = 9
-    val originJson = written("origin") match
-      case ujson.Arr(items) => items.head
-      case other            => other
-    originJson.obj.keySet should not contain "background"
-    val read = Checkpoint.fromJson(written).value
-    read shouldBe current
-    read.formatVersion shouldBe Checkpoint.CurrentFormat
-    read.origin.value.background shouldBe None
+    val parent = ThreadId("parent-format-9")
+    val trace  = org.llm4s.trace.TraceContext("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", sampled = true)
+    val read = Vector("waited" -> origin(parent, 1), "traced" -> origin(parent, 2, depth = 2).withTrace(trace)).map {
+      (name, expected) =>
+        val stored = format9Children(name)
+        stored("formatVersion").num shouldBe 9
+        // format 9 wrote no `background`; neither does format 10 for a child its call waited for
+        stored("origin").obj.keySet should not contain "background"
+        val checkpoint = Checkpoint.fromJson(stored).value
+        checkpoint.formatVersion shouldBe Checkpoint.CurrentFormat
+        checkpoint.origin.value shouldBe expected
+        checkpoint.origin.value.background shouldBe None
+        checkpoint.origin.value.isBackground shouldBe false
+        checkpoint.outcome shouldBe Some(RunOutcome.Answered)
+        // the format number is the one field format 10 changes for such a child: the rest is written back as stored
+        val expectedJson = ujson.copy(stored)
+        expectedJson("formatVersion") = Checkpoint.CurrentFormat
+        Checkpoint.toJson(checkpoint) shouldBe expectedJson
+        checkpoint
+    }
+    val current = read.head
 
     val background = current.withOrigin(Some(backgroundOrigin(parent, 1)))
     Checkpoint.fromJson(Checkpoint.toJson(background)).value.origin.value.background shouldBe Some(lead)
