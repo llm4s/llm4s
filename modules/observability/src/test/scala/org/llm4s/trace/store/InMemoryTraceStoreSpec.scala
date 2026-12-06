@@ -163,6 +163,35 @@ class InMemoryTraceStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAft
     store.deleteTrace(TraceId("nonexistent")) shouldBe false
   }
 
+  it should "remove spans saved without a trace when deleting their trace id" in {
+    val traceId = TraceId("orphan")
+    store.saveSpan(makeSpan("span-1", traceId))
+
+    store.deleteTrace(traceId) shouldBe false
+    store.getSpans(traceId) shouldBe empty
+  }
+
+  it should "leave the spans of another trace untouched when deleting a trace" in {
+    val kept = TraceId("trace-2")
+    store.saveTrace(makeTrace("trace-1", t1, SpanStatus.Ok))
+    store.saveTrace(makeTrace("trace-2", t2, SpanStatus.Ok))
+    store.saveSpan(makeSpan("span-1", TraceId("trace-1")))
+    store.saveSpan(makeSpan("span-2", kept))
+
+    store.deleteTrace(TraceId("trace-1")) shouldBe true
+    store.getSpans(kept).map(_.spanId.value) shouldBe List("span-2")
+    store.getTrace(kept) should not be empty
+  }
+
+  it should "return true then false when the same trace is deleted twice" in {
+    val traceId = TraceId("trace-1")
+    store.saveTrace(makeTrace("trace-1", t1, SpanStatus.Ok))
+    store.saveSpan(makeSpan("span-1", traceId))
+
+    store.deleteTrace(traceId) shouldBe true
+    store.deleteTrace(traceId) shouldBe false
+  }
+
   it should "clear all data" in {
     store.saveTrace(makeTrace("trace-1", t1, SpanStatus.Ok))
     store.saveTrace(makeTrace("trace-2", t2, SpanStatus.Ok))
