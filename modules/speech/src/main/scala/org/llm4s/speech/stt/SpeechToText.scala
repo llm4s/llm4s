@@ -29,13 +29,13 @@ object STTOptions {
 
   /**
    * Validate BCP 47 language tag format.
-   * Accepts standard tags like "en", "en-US", "zh", etc.
+   * Accepts standard tags like "en", "en-US", "zh", "fil-PH", "es-419", etc.
    * Rejects full English words like "english" or invalid formats.
    *
    * BCP 47 format:
-   * - Language (2 letters, lowercase): en, fr, de
-   * - Region (2 letters, uppercase): US, GB, FR
+   * - Language (2 or 3 letters, lowercase): en, fr, fil, yue
    * - Script (4 letters, title case): Hans (for zh-Hans)
+   * - Region (2 letters, uppercase, or a 3-digit UN M.49 code): US, GB, FR, 419
    *
    * @param tag Language tag to validate
    * @return Right(tag) if valid, Left(error) if invalid
@@ -50,9 +50,9 @@ object STTOptions {
       // Pattern for BCP 47 tags: language[-script][-region]
       // Language: 2-3 lowercase letters
       // Script: 4 letters (title case: first uppercase, rest lowercase)
-      // Region: 2 uppercase letters
+      // Region: 2 uppercase letters, or 3 digits (UN M.49, as in es-419)
       val bcp47Pattern =
-        """^[a-z]{2}(?:-[A-Z][a-z]{3})?(?:-[A-Z]{2})?$""".r
+        """^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|[0-9]{3}))?$""".r
 
       if (bcp47Pattern.matches(tag)) {
         Right(tag)
