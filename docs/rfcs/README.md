@@ -25,8 +25,9 @@ For:
 - Any change to the public API of a **Frozen** module ([API Stability](../reference/api-stability)): a new, changed
   or removed public type or member, whether or not MiMa would flag it.
 - A module's **tier**: making a module Frozen, Beta or Experimental, or moving it between tiers.
-- A new **SPI**, something users or other modules implement (`ProviderDescriptor` and `TracingBackend` are the
-  existing ones).
+- A new **SPI**, something users or other modules implement, that is `@Stable`: part of a Frozen module's promised
+  API (`ProviderDescriptor` and `TracingBackend` are the existing ones). Making an `@Experimental` SPI `@Stable`
+  later needs one too.
 - A change to a **published wire format**: a checkpoint or session format, a persisted schema, a config key that
   existing `application.conf` files use.
 
@@ -38,6 +39,9 @@ For:
 - Internals: anything `private`, `private[llm4s]` or in a non-public package.
 - **Beta** and **Experimental** APIs. Their changes need only a migration note in the CHANGELOG. Write an RFC anyway
   if the change is large or contested; nothing forbids one.
+- A new SPI introduced as `@Experimental`. It needs what any Experimental API needs, and a merged design record
+  (under `docs/design/` or `docs/superpowers/specs/`) that the pull request links, because implementers outside the
+  repository will build on it.
 - A purely additive change that follows a pattern an accepted RFC already settled, for example a new field on a
   growth-prone data type added as [RFC 0002](#index) prescribes. Say which RFC it follows in the pull request.
 - A new **version** of a checkpoint format or store schema that reads everything earlier versions wrote and is
