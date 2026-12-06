@@ -169,6 +169,10 @@ fencing by token, and concurrent writers. Two hooks fit it to a store:
 - **`matchesSubstrings`** says whether `search` matches as the shipped stores do: the query, case-insensitively, as
   a substring of the key or of any string in the value, in key order. A store that documents another match sets it
   to `false`, and the substring cases are not run.
+- **`newIndexedStore(limits, index)`** returns a fresh store with `semanticSearch` over `index` (#2771); the semantic
+  cases rank through `LongTermStoreContract.WordEmbedder`, a deterministic provider, so they pin the ranking, the
+  fields embedded, an item embedded once (by no sibling either) and again only when its text changes. It defaults to
+  `None`, and then only the refusal of a store without an index is checked.
 
 [Long-term memory on the same database](durable-checkpointers#long-term-memory-on-the-same-database) describes the
 PostgreSQL store that passes it.

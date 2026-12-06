@@ -152,6 +152,18 @@ and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `m
 and, in `llm4s-core` and the Beta `llm4s-observability-otel`, [traces scrub every credential llm4s holds, and only those](#traces-scrub-every-credential-llm4s-holds-and-only-those-1965);
 and, in core, [redaction is layered: JSON is read as JSON, free text by a stated contract](#redaction-is-layered-json-is-read-as-json-free-text-by-a-stated-contract-1965).
 
+## The PostgreSQL long-term store keeps item vectors, schema 12 (#2771)
+
+`LongTermStore`, `InMemoryLongTermStore`, `PostgresCheckpointer.longTermStore` and `LongTermStoreContract` are
+experimental. The PostgreSQL store's schema moves from 11 to 12: it gains `checkpoint_store_vectors`, a table with a
+foreign key to `checkpoint_store_items`, and changes no row. This is a full stop upgrade, as every store schema change
+is ([Upgrades](../guide/agents/multiple-machines#upgrades)): a build from before refuses a version-12 schema.
+
+| Before | After |
+|---|---|
+| `LongTermStore` had only the keyword `search` | It gains `semanticSearch(ns, query, limit)`, with a default that answers it has none, so a store of your own still compiles; open a shipped store with a `StoreIndex` to have it ([guide](../guide/agents/durable-checkpointers#semantic-search-over-the-long-term-store)) |
+| A test that drops `checkpoint_store_items` to rebuild an older schema | Drop `checkpoint_store_vectors` first, which references it |
+
 ## A submission can name a webhook, and a run queue writes its delivery at close (#2447)
 
 In the Experimental run queue of `llm4s-agent` (`org.llm4s.agent.service`), the first slice of run-completion webhooks
