@@ -592,9 +592,13 @@ of it may read.
 
 ## GraphRAG summarises in parallel, resumes, and reuses unchanged summaries (#2981)
 
-`llm4s-rag` is Beta. No call changes: `GraphRAGConfig` gains `summaryConcurrency` (default 4) and `summaryStore`
-(default `None`), so a call naming `GraphRAGConfig`'s arguments is unchanged, and `RAG` gains
-`summarizeGraphCommunities()`. What changes is how `GraphRAG` summarises:
+`llm4s-rag` is Beta. `GraphRAGConfig` gains two last fields, `summaryConcurrency` (`Int`, default 4) and
+`summaryStore` (`Option[CommunitySummaryStore]`, default `None`), 8 fields to 10, and `RAG` gains
+`summarizeGraphCommunities()`. One source change follows: a positional pattern on `GraphRAGConfig(...)` needs two
+more `_`, or match on the type and read the fields by name (`case c: GraphRAGConfig`). A call to
+`GraphRAGConfig(...)` or `GraphRAGConfig.create(...)` compiles unchanged, with named or positional arguments,
+because both new parameters have defaults; set them there or with `withSummaryConcurrency` and `withSummaryStore`.
+The rest of what changes is how `GraphRAG` summarises:
 
 - Summaries are made at most `summaryConcurrency` at a time, not one after another, so an `LLMClient` given to
   `GraphRAG` is called from several threads at once. Set `summaryConcurrency = 1` for one call at a time.
