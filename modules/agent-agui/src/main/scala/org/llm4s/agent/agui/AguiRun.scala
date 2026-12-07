@@ -1,0 +1,389 @@
+package org.llm4s.agent.agui
+
+import org.llm4s.agent.{ Agent, AgentResult, AgentRun, AgentStatus, Suspension }
+import org.llm4s.agent.graph.*
+import org.llm4s.annotation.Experimental
+import org.llm4s.error.LLMError
+import org.llm4s.llmconnect.model.{ Message, ToolCallId, UsageSummary, UserMessage }
+import org.llm4s.types.Result
+
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import scala.collection.mutable
+import scala.util.{ Failure, Try, Using }
+
+/**
+ * The in-process glue a route calls for one AG-UI request (design `docs/superpowers/specs/2026-12-01-agui-protocol-design.md`,
+ * decisions 2, 4, 6 and 7): it checks the [[AguiInput]], runs the agent's turn in this process (`Agent.stream`, or
+ * `Agent.streamResume` for a `resume`, checked first against `Agent.pending`), maps the run with an [[AguiMapper]]
+ * and hands each event to `emit`, ending with exactly one terminal event.
+ *
+ * Threads: the run's listener only maps, appending to an outbound buffer of [[AguiOptions.outboundBytes]], and waits
+ * for room when it is full; a writer, one virtual thread per request, calls `emit` with each event in order. A client
+ * slower than that makes the subscription lag: `CUSTOM` `llm4s.live_gap` is written and the writer resubscribes from
+ * the last event delivered, under the run's tenant, at most [[AguiOptions.maxResubscribes]] times; the turn is never
+ * cancelled for it, and the closing `MESSAGES_SNAPSHOT` repairs the lost text. No checkpoint is read on a listener.
+ *
+ * A failed `emit` (the client went away) cancels the run, waits for it to end and frees the thread, writing nothing
+ * more. An interrupt of the calling thread while it awaits the run cancels the run too, then writes one terminal
+ * event: the run's own (`RUN_FINISHED` `cancelled` for a cancelled turn), or `RUN_ERROR` `llm4s:cancel_timeout` when it
+ * does not end within [[AguiOptions.drainTimeout]]. The interrupt flag is set again on return.
+ */
+@Experimental
+object AguiRun:
+
+  /**
+   * Runs `input` on `agent` for `scope`, calling `emit` with each AG-UI event, from a writer thread; returns once the
+   * terminal event has been emitted, or once the client has gone. `config` gives the run's budgets and metadata;
+   * its tenant and principal are replaced by `scope`'s, and its run id by a new one (the client's `runId` is never an
+   * llm4s run id). The server checks that the caller owns `input.threadId` within the tenant before calling this.
+   */
+  def stream(
+    agent: Agent,
+    input: AguiInput,
+    scope: AguiScope,
+    options: AguiOptions = AguiOptions.default,
+    config: RunConfig = RunConfig()
+  )(emit: AguiEvent => Unit): Unit =
+    new Session(agent, input, scope, options, config, Probe(), emit).run()
+
+  /** [[stream]] with test hooks: `onListen` runs first on every listener call, `onRead` on every store read. */
+  private[agui] def probed(
+    agent: Agent,
+    input: AguiInput,
+    scope: AguiScope,
+    options: AguiOptions,
+    config: RunConfig,
+    probe: Probe
+  )(emit: AguiEvent => Unit): Unit =
+    new Session(agent, input, scope, options, config, probe, emit).run()
+
+  final private[agui] case class Probe(
+    onListen: StreamEvent => Unit = _ => (),
+    onRead: () => Unit = () => ()
+  )
+
+  /** A client's `runId`: 1 to 128 characters of `A-Z a-z 0-9 . _ : -` (design, decision 7). */
+  private val ClientRunId = "[A-Za-z0-9._:-]{1,128}".r
+
+  private val logger = org.slf4j.LoggerFactory.getLogger("org.llm4s.agent.agui.AguiRun")
+
+  private def locked[A](lock: ReentrantLock)(body: => A): A =
+    lock.lock()
+    Using.resource(new AutoCloseable { def close(): Unit = lock.unlock() })(_ => body)
+
+  /** `body` with the interrupt flag cleared, set again afterwards if it was set. */
+  private def uninterrupted[A](body: => A): A =
+    val was = Thread.interrupted()
+    Using.resource(new AutoCloseable { def close(): Unit = if was then Thread.currentThread().interrupt() })(_ => body)
+
+  private def terminal(record: EventRecord, run: RunId): Boolean =
+    record.runId == run.value && (record.event match
+      case RunEvent.RunCompleted | RunEvent.RunSuspended(_) | RunEvent.RunFailed(_) | RunEvent.RunCancelled(_) |
+          RunEvent.RunTimedOut(_) =>
+        true
+      case _ => false
+    )
+
+  private enum Item:
+    case Frame(event: AguiEvent)
+    case Resubscribe(afterSeq: Long)
+    case Done
+
+  /** The frames waiting for the writer, bounded in bytes; one frame larger than the bound still passes alone. */
+  final private class Outbound(limit: Int):
+    private val lock   = new ReentrantLock()
+    private val room   = lock.newCondition()
+    private val ready  = lock.newCondition()
+    private val items  = mutable.Queue.empty[(Item, Int)]
+    private var bytes  = 0
+    private var closed = false
+
+    def put(item: Item, size: Int): Unit = locked(lock) {
+      while !closed && bytes > 0 && bytes + size > limit do room.await()
+      if !closed then
+        items.enqueue(item -> size)
+        bytes += size
+        ready.signal()
+    }
+
+    def take(): Item = locked(lock) {
+      while items.isEmpty && !closed do ready.await()
+      if items.isEmpty then Item.Done
+      else
+        val (item, size) = items.dequeue()
+        bytes -= size
+        room.signalAll()
+        item
+    }
+
+    /** Drops what is queued and everything put later; for a client that has gone. */
+    def close(): Unit = locked(lock) {
+      closed = true
+      items.clear()
+      bytes = 0
+      room.signalAll()
+      ready.signalAll()
+    }
+
+  final private class Session(
+    agent: Agent,
+    input: AguiInput,
+    scope: AguiScope,
+    options: AguiOptions,
+    base: RunConfig,
+    probe: Probe,
+    emit: AguiEvent => Unit
+  ):
+    private val threadId = input.threadId
+    private val config: RunConfig = (scope match
+      case AguiScope.Tenant(tenant, principal) => base.withTenantId(tenant).withPrincipal(principal)
+      case AguiScope.Unscoped                  => base.withTenantId(None).withPrincipal(None)
+    ).withRunId(RunId.random())
+
+    private val outbound = new Outbound(options.outboundBytes)
+
+    // mapLock orders mapping and buffering: held while a listener (or the closing) maps and appends its frames
+    private val mapLock = new ReentrantLock()
+    private var mapper  = refusal()
+    // stateLock guards what the closing waits on; never held while waiting for buffer room
+    private val stateLock              = new ReentrantLock()
+    private val changed                = stateLock.newCondition()
+    private var terminalSeen           = false
+    private var following              = false
+    private var closing                = false
+    private var resubscribes           = 0
+    private var active                 = Option.empty[Subscription]
+    @volatile private var gone         = false
+    @volatile private var streamFailed = false
+    @volatile private var cancelWanted = false
+    private val runRef                 = new AtomicReference[AgentRun](null)
+
+    def run(): Unit =
+      val writer = Thread.ofVirtual().name(s"agui-writer-${config.runId.value}").start(() => write())
+      begin()
+      uninterrupted {
+        outbound.put(Item.Done, 0)
+        writer.join()
+      }
+
+    private def refusal(): AguiMapper = new AguiMapper(threadId, input.runId, None, options, Set.empty)
+
+    private def begin(): Unit =
+      if !ClientRunId.matches(input.runId) then
+        refuse(AguiMapper.Codes.InvalidRunId, "the runId must be 1 to 128 characters of A-Z a-z 0-9 . _ : -")
+      else if input.protocolVersion.exists(_.takeWhile(_ != '.') != "1") then
+        refuse(AguiMapper.Codes.UnsupportedVersion, "only AG-UI protocol version 1 is supported")
+      else
+        read(agent.pending(threadId, config)) match
+          case Left(error)                             => refuse(codeOf(error), messageOf(error))
+          case Right(pending) if input.resume.nonEmpty => resume(pending)
+          case Right(Some(_)) if options.strictInterrupts =>
+            refuse(AguiMapper.Codes.ResumeRequired, "the thread waits on interrupts: answer them with resume")
+          case Right(Some(suspension)) => interruptsAgain(suspension)
+          case Right(None) =>
+            input.message match
+              case None          => refuse(AguiMapper.Codes.NoUserMessage, "the last message must be a user message")
+              case Some(message) => turn(message)
+
+    private def refuse(code: String, message: String): Unit =
+      val m = refusal()
+      send(m.started(None) ++ m.failed(message, code))
+
+    private def resume(pending: Option[Suspension]): Unit =
+      pending match
+        case None => refuse(AguiMapper.Codes.InterruptNotPending, "the thread has no pending interrupt")
+        case Some(suspension) =>
+          AguiResumes.answers(suspension, input.resume) match
+            case Left(r) => refuse(r.code, r.message)
+            case Right(answers) =>
+              follow(AguiResumes.answering(suspension))(agent.streamResume(threadId, answers, config, nested = false))
+
+    /** Input with no `resume` on a suspended thread: nothing runs, and its interrupts are sent again (decision 4). */
+    private def interruptsAgain(suspension: Suspension): Unit =
+      val m = refusal()
+      val result = AgentResult(
+        threadId,
+        config.runId,
+        agent.id,
+        AgentStatus.Suspended(suspension),
+        Vector.empty,
+        UsageSummary(),
+        UsageSummary()
+      )
+      send(m.started(None) ++ m.finished(Right(result), latest()))
+
+    private def turn(message: UserMessage): Unit =
+      seed() match
+        case Left(refused) => refused()
+        case Right(history) =>
+          def start(listener: StreamEvent => Unit): Result[AgentRun] =
+            agent.stream(threadId, message, config, history, nested = false)(listener) match
+              case Left(_: GraphError.IncompleteRun) if options.onIncomplete == AguiIncomplete.Abandon =>
+                agent
+                  .abandon(threadId, config = config.withRunId(RunId.random()))
+                  .flatMap(_ => agent.stream(threadId, message, config, history, nested = false)(listener))
+              case other => other
+          follow(Set.empty)(start)
+
+    /** The history a new thread is seeded with: the input's earlier messages with `seedHistory`, else none. */
+    private def seed(): Either[() => Unit, Seq[Message]] =
+      if !options.seedHistory then Right(Nil)
+      else
+        read(agent.runtime.history(threadId, limit = 1, config = config)) match
+          case Left(error)                          => Left(() => refuse(codeOf(error), messageOf(error)))
+          case Right(existing) if existing.nonEmpty => Right(Nil)
+          case Right(_) if input.unseedable.nonEmpty =>
+            val roles = input.unseedable.distinct.mkString(", ")
+            Left(() => refuse(AguiMapper.Codes.UnsupportedRole, s"a thread is not seeded with $roles messages"))
+          case Right(_) => Right(input.seed)
+
+    /** Starts the run with this session's listener, follows it to its end and closes it. */
+    private def follow(answering: Set[ToolCallId])(start: (StreamEvent => Unit) => Result[AgentRun]): Unit =
+      mapper = new AguiMapper(threadId, input.runId, Some(config.runId), options, answering)
+      start(listen) match
+        case Left(error) => refuse(codeOf(error), messageOf(error))
+        case Right(run) =>
+          runRef.set(run)
+          if cancelWanted then run.cancel()
+          val awaited = run.await()
+          if gone || streamFailed then uninterrupted(release(run))
+          else if awaited.isLeft && Thread.currentThread().isInterrupted then
+            uninterrupted {
+              if run.cancelAndAwaitEnd(options.drainTimeout) then close(run.awaitEnded())
+              else
+                stopFollowing()
+                mapped(_.failed("the run did not end after it was cancelled", AguiMapper.Codes.CancelTimeout))
+            }
+          else uninterrupted(close(awaited))
+
+    /** After a client gone or a listener failure: the run cancelled and awaited, so the thread is free. */
+    private def release(run: AgentRun): Unit =
+      stopFollowing()
+      if run.cancelAndAwaitEnd(options.drainTimeout) then
+        val _ = run.awaitEnded()
+
+    private def close(result: Result[AgentResult]): Unit =
+      awaitTerminal()
+      stopFollowing()
+      val closing = latest()
+      mapped(_.finished(result, closing))
+
+    /** Waits, within the drain timeout, for a resubscription to deliver the run's terminal durable event. */
+    private def awaitTerminal(): Unit = locked(stateLock) {
+      val deadline = System.nanoTime() + options.drainTimeout.toNanos
+      while following && !terminalSeen && !gone && deadline - System.nanoTime() > 0 do
+        val _ = changed.awaitNanos(deadline - System.nanoTime())
+    }
+
+    private def stopFollowing(): Unit =
+      val sub = locked(stateLock) {
+        closing = true
+        following = false
+        val s = active
+        active = None
+        s
+      }
+      sub.foreach(_.cancel())
+
+    /** The listener of the run's subscription and of every resubscription: it maps, and does no I/O. */
+    private def listen(event: StreamEvent): Unit =
+      probe.onListen(event)
+      if !locked(stateLock)(closing) then
+        locked(mapLock) {
+          val m   = mapper
+          val out = (if m.isStarted then Vector.empty else m.started(None)) ++ m.onEvent(event)
+          val again = locked(stateLock) {
+            event match
+              case StreamEvent.Durable(record) if terminal(record, config.runId) => terminalSeen = true
+              case StreamEvent.Disconnected(_, DisconnectReason.ListenerFailed(_)) =>
+                streamFailed = true
+                following = false
+              case StreamEvent.Disconnected(_, reason) =>
+                following = false
+                active = None
+                if reason == DisconnectReason.Lagging && !m.isEnded && resubscribes < options.maxResubscribes then
+                  resubscribes += 1
+                  following = true
+              case _ => ()
+            changed.signalAll()
+            following && (event match
+              case StreamEvent.Disconnected(_, DisconnectReason.Lagging) => true
+              case _                                                     => false
+            )
+          }
+          if streamFailed then cancelRun()
+          out.foreach(e => outbound.put(Item.Frame(e), size(e)))
+          event match
+            case StreamEvent.Disconnected(lastSeq, _) if again => outbound.put(Item.Resubscribe(lastSeq), 0)
+            case _                                             => ()
+        }
+
+    /** The writer: emits each frame in order, resubscribes when asked; stops at `Done` or when the client has gone. */
+    private def write(): Unit =
+      var going = true
+      while going do
+        outbound.take() match
+          case Item.Done => going = false
+          case Item.Frame(event) =>
+            Try(emit(event)) match
+              case Failure(e) =>
+                logger.info(
+                  s"An AG-UI client went away on thread ${threadId.value} (${e.getClass.getSimpleName}); the run is cancelled"
+                )
+                gone = true
+                outbound.close()
+                locked(stateLock)(changed.signalAll())
+                cancelRun()
+                going = false
+              case _ => ()
+          case Item.Resubscribe(afterSeq) => resubscribe(afterSeq)
+
+    private def resubscribe(afterSeq: Long): Unit =
+      agent.runtime.subscribe(threadId, afterSeq, Agent.StreamCapacity, config, nested = false)(listen) match
+        case Right(sub) =>
+          val late = locked(stateLock) {
+            if closing then true
+            else
+              active = Some(sub)
+              false
+          }
+          if late then sub.cancel()
+        case Left(error) =>
+          logger.warn(s"Resubscribing to thread ${threadId.value} failed: ${error.getClass.getSimpleName}")
+          locked(stateLock) {
+            following = false
+            changed.signalAll()
+          }
+
+    private def cancelRun(): Unit =
+      cancelWanted = true
+      Option(runRef.get).foreach(_.cancel())
+
+    /** Maps with the run's mapper under the map lock, after `RUN_STARTED` if the listener never wrote it. */
+    private def mapped(f: AguiMapper => Vector[AguiEvent]): Unit = locked(mapLock) {
+      val m = mapper
+      send((if m.isStarted then Vector.empty else m.started(None)) ++ f(m))
+    }
+
+    private def send(events: Vector[AguiEvent]): Unit = events.foreach(e => outbound.put(Item.Frame(e), size(e)))
+
+    private def size(event: AguiEvent): Int = ujson.write(event.toJson).length
+
+    private def read[A](r: => Result[A]): Result[A] =
+      probe.onRead()
+      r
+
+    /** The thread's latest checkpoint, for the closing `MESSAGES_SNAPSHOT`; `None` when it cannot be read. */
+    private def latest(): Option[Checkpoint] =
+      read(agent.runtime.history(threadId, limit = 1, config = config)).toOption.flatMap(_.headOption)
+
+    private def codeOf(error: LLMError): String = error match
+      case _: GraphError.IncompleteRun => AguiMapper.Codes.IncompleteRun
+      case _: GraphError.ThreadBusy    => AguiMapper.Codes.ThreadBusy
+      case _                           => AguiMapper.Codes.Failed
+
+    private def messageOf(error: LLMError): String = error match
+      case _: GraphError.IncompleteRun => "the thread's last run is incomplete"
+      case _: GraphError.ThreadBusy    => "a run holds the thread; try again later"
+      case e                           => if options.exposeErrors then e.message else AguiMapper.FailedMessage
