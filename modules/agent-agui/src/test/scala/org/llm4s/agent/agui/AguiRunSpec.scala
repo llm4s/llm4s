@@ -944,9 +944,62 @@ class AguiRunSpec
     agent.runtime.history(ThreadId("t-config-a"), config = RunConfig().withTenantId(TenantId("x"))).left.value shouldBe
       a[GraphError.TenantMismatch]
 
+    // the durable RunStarted of each run names the scope's tenant and principal, never the config's
+    startedDetails(agent, "t-config-none", RunConfig()) shouldBe RunStartedDetails(None, None)
+    startedDetails(agent, "t-config-a", RunConfig().withTenantId(TenantId("a"))) shouldBe
+      RunStartedDetails(Some("a"), Some("alice"))
+
     val ids = Seq(unscoped, scoped).map(_.head.asInstanceOf[RunStarted].llm4sRunId.value)
     ids.distinct should have size 2
     ids should not contain "fixed"
+  }
+
+  it should "go on when a resubscription throws, writing the run's own terminal event once" in {
+    val bursting = SpecTools.tool("burst") { (_, context) =>
+      (0 until Burst).foreach(i => context.run.emit("burst-1", 1, ujson.Obj("i" -> i)))
+      ToolOutcome.success(ToolContent.Json(ujson.Str("burst")))
+    }
+    val client  = ScriptedLLMClient.of(calling(call("c1", "burst", "1")), CompletionFixture.simple("done"))
+    val agent   = built(Agent.builder("assistant", client).withToolSet(SpecTools.set(bursting)))
+    val tried   = new AtomicInteger(0)
+    val metrics = new RecordingMetrics
+    val probe = AguiRun.Probe(beforeResubscribe = () => {
+      tried.incrementAndGet()
+      throw new IllegalStateException("the store read failed")
+    })
+    val seen = new Seen
+    AguiRun.probed(
+      agent,
+      AguiInput.parse(input("t-resubscribe-throws")).value,
+      AguiScope.Unscoped,
+      AguiOptions.default.withMetrics(metrics),
+      RunConfig(),
+      probe
+    )(seen.emit)
+    val events = checked(seen.all)
+    tried.get shouldBe 1
+    gaps(events) shouldBe 1
+    events.count(e => e.isInstanceOf[RunFinished] || e.isInstanceOf[RunError]) shouldBe 1
+    finishedResult(events) shouldBe Some(ujson.Str("done"))
+    client.callCount shouldBe 2
+    metrics.counts.keySet.collect { case ("llm4s.agui.runs", labels) => labels } shouldBe Set(
+      Seq("assistant", "success")
+    )
+  }
+
+  it should "rethrow a fatal error from emit once the request is closed" in {
+    val entered = new CountDownLatch(1)
+    val client  = ScriptedLLMClient.of(calling(call("c1", "slow")), CompletionFixture.simple("never"))
+    val agent   = blocking(entered, client)
+    val thrown = intercept[StackOverflowError] {
+      AguiRun.stream(agent, AguiInput.parse(input("t-emit-fatal")).value, AguiScope.Unscoped)(_ =>
+        throw new StackOverflowError("in emit")
+      )
+    }
+    thrown.getMessage shouldBe "in emit"
+    agent.abandon(ThreadId("t-emit-fatal")) should (equal(Right(())).or(
+      equal(Left(GraphError.NothingToRecover("t-emit-fatal")))
+    ))
   }
 
   // ---- helpers bound to this spec's matchers
@@ -1092,6 +1145,7 @@ class AguiRunSpec
     writerGate.countDown()
     caller.join(60000)
     caller.isAlive shouldBe false
+    secondMayRun.getCount shouldBe 0
     calls.get shouldBe 2
     val events: Vector[AguiEvent] = checked(seen.all)
 }
@@ -1118,6 +1172,24 @@ object AguiRunSpec {
     ): Unit = ()
     override def addTokens(provider: String, model: String, inputTokens: Long, outputTokens: Long): Unit = ()
     override def recordCost(provider: String, model: String, costUsd: Double): Unit                      = ()
+  }
+
+  /** The details of the first durable `RunStarted` on `thread`, read through a subscription with `config`. */
+  def startedDetails(agent: Agent, thread: String, config: RunConfig): RunStartedDetails = {
+    val found = new java.util.concurrent.LinkedBlockingQueue[RunStartedDetails]()
+    val sub = agent.runtime
+      .subscribe(ThreadId(thread), 0L, config = config) {
+        case StreamEvent.Durable(record) =>
+          record.event match {
+            case RunEvent.RunStarted(details) => found.offer(details): Unit
+            case _                            => ()
+          }
+        case _ => ()
+      }
+      .fold(e => fail(e.message), identity)
+    val details = Option(found.poll(10, TimeUnit.SECONDS)).getOrElse(fail(s"no RunStarted on $thread"))
+    sub.cancel()
+    details
   }
 
   final class Seen {
