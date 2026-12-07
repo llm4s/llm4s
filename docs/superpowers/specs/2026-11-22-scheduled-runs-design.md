@@ -313,7 +313,8 @@ restart, and wrong on every instance but one. *PostgreSQL `pg_cron` or `LISTEN`*
   schedule id or tenant.
 - **Tracing**: a firing has no submitter, so its entry starts a trace of its own (`Submission.traceContext` is
   `None`). No new `TraceEvent`.
-- **Schema**: one step per store, the next version after the webhook outbox's. `checkpoint_schedules`
+- **Schema**: one step per store, the next version after the webhook outbox's: SQLite 18 -> 19, PostgreSQL
+  13 -> 14 (the long-term store's vectors took PostgreSQL 12). `checkpoint_schedules`
   (`key_scope`, `schedule_id`, `tenant_id`, `agent_id`, `cron`, `zone`, `thread_id`, `keep_for_micros`, `input_json`,
   `busy_policy`, `missed_policy`, `late_after_micros`, `webhook`, `paused`, `revision`, `created_at`, `updated_at`,
   `next_fire_at`; primary key `(key_scope, schedule_id)`; index on `next_fire_at WHERE NOT paused`) and
@@ -321,6 +322,12 @@ restart, and wrong on every instance but one. *PostgreSQL `pg_cron` or `LISTEN`*
   `missed`, `outcome_json`, `entry_id`, `settled_at`, `delete_thread_at`; primary key
   `(key_scope, schedule_id, fire_at)`; indexes on `claimed_at WHERE outcome_json IS NULL` and on `delete_thread_at`).
   Durations are stored in their columns' units and are `FiniteDuration` in the API.
+- **What every store keeps exactly** (C3, #3544): every `ScheduleStore`, the in-memory one included, refuses with a
+  `ValidationError` a `keepFor` or `lateAfter` that is not whole microseconds (create, update) and a next fire time
+  that is not a whole microsecond or is outside 1677-09-21T00:12:43.145225Z to 2262-04-11T23:47:16.854775Z, the
+  whole microseconds epoch nanoseconds in a `Long` hold (create, update, claim); a fresh thread's deletion deadline
+  past that range's end is kept as its end, so a long `keepFor` means "keep for ever". `ScheduleStoreContract`
+  checks it.
 
 ## Public API
 

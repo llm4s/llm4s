@@ -109,7 +109,13 @@ object CheckpointerBackends:
     val kind: String = MemoryKind
     def open(settings: CheckpointerSettings): Result[CheckpointStore] =
       val store = new InMemoryCheckpointer()
-      Right(CheckpointStore.unmanaged(kind, store).withRunQueue(store.runQueue).withWebhookOutbox(store.webhookOutbox))
+      Right(
+        CheckpointStore
+          .unmanaged(kind, store)
+          .withRunQueue(store.runQueue)
+          .withWebhookOutbox(store.webhookOutbox)
+          .withScheduleStore(store.scheduleStore)
+      )
 
   /** One step of the scan, anything thrown (a `LinkageError` from a stale jar included) becoming a failure. */
   private def guarded[A](what: => String)(body: => A): Either[String, A] =

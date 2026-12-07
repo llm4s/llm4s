@@ -201,9 +201,10 @@ enum FiringOutcome:
  *  - `missed`: how many later fire times this firing passed over (decision 3).
  *  - `outcome`, `settledAt`: what became of it and when, by the store's clock; `None` until it is settled.
  *  - `deleteThreadAt`: for a fresh-thread schedule with a `keepFor`, when its thread is to be deleted - `keepFor`
- *    after the claim - until the thread has been deleted ([[ScheduleStore.threadDeleted]]); `None` otherwise, and
- *    `None` once the firing is settled `SkippedMissed` or `Refused`, which never made a thread. `Abandoned` keeps it:
- *    its claimant may have submitted before it died.
+ *    after the claim, or 2262-04-11T23:47:16.854775Z, the latest time a store keeps, when that is earlier - until
+ *    the thread has been deleted ([[ScheduleStore.threadDeleted]]); `None` otherwise, and `None` once the firing is
+ *    settled `SkippedMissed` or `Refused`, which never made a thread. `Abandoned` keeps it: its claimant may have
+ *    submitted before it died.
  */
 @Experimental
 final case class Firing private (
@@ -244,8 +245,11 @@ object Firing:
     missed: Int
   ): Firing =
     val deleteAt = schedule.target match
-      case ScheduleTarget.FreshThread(Some(keepFor)) => Some(claimedAt.plusNanos(keepFor.toNanos))
-      case _                                         => None
+      // past the latest time a store keeps, the thread is deleted at it (ScheduleStore's contract)
+      case ScheduleTarget.FreshThread(Some(keepFor)) =>
+        val at = claimedAt.plusNanos(keepFor.toNanos)
+        Some(if at.isAfter(ScheduleStore.LatestTime) then ScheduleStore.LatestTime else at)
+      case _ => None
     new Firing(
       schedule.id,
       schedule.tenantId,

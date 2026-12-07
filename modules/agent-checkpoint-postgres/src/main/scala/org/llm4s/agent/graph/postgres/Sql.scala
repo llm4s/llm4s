@@ -675,6 +675,145 @@ private[postgres] object Sql:
        |  SELECT delivery_id FROM ${t.webhookDeliveries} WHERE state <> 'pending' AND settled_at <= ?
        |  ORDER BY settled_at, delivery_id LIMIT ? FOR UPDATE SKIP LOCKED)""".stripMargin
 
+  // ---- the schedules of scheduled runs (schema 14, #2446) ----
+
+  private def scheduleColumns: String = PostgresScheduleStore.Columns
+  private def firingColumns: String   = PostgresScheduleStore.FiringColumns
+
+  /**
+   * The transaction-scoped advisory lock, keyed by the name bound, a schedule create holds on its tenant from before
+   * it looks the id up and counts until it commits, so its count is the one the insert lands on.
+   */
+  val lockScheduleTenant: String = "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))"
+
+  /** Schedule `?` of key scope `?`, read without a lock. */
+  def schedule(t: Tables): String =
+    s"SELECT $scheduleColumns FROM ${t.schedules} WHERE key_scope = ? AND schedule_id = ?"
+
+  /** Schedule `?` of key scope `?`, its row locked for the rest of the transaction. */
+  def lockedSchedule(t: Tables): String = s"${schedule(t)} FOR UPDATE"
+
+  def countSchedules(t: Tables): String = s"SELECT COUNT(*) FROM ${t.schedules} WHERE key_scope = ?"
+
+  /** The last revision of the deleted schedule `?` of key scope `?`, if any. */
+  def scheduleTombstone(t: Tables): String =
+    s"SELECT revision FROM ${t.scheduleTombstones} WHERE key_scope = ? AND schedule_id = ?"
+
+  def insertSchedule(t: Tables): String =
+    s"INSERT INTO ${t.schedules} ($scheduleColumns) VALUES (${scheduleColumns.split(",").map(_ => "?").mkString(", ")})"
+
+  def deleteScheduleTombstone(t: Tables): String =
+    s"DELETE FROM ${t.scheduleTombstones} WHERE key_scope = ? AND schedule_id = ?"
+
+  /** Updates every column of schedule `?` of key scope `?` (bound last) an edit writes, as listed. */
+  def updateSchedule(t: Tables): String =
+    s"""UPDATE ${t.schedules} SET agent_id = ?, cron = ?, zone = ?, thread_id = ?, keep_for_micros = ?,
+       |  input_json = ?, busy_policy = ?, missed_policy = ?, late_after_micros = ?, paused = ?, revision = ?,
+       |  updated_at = ?, next_fire_at = ?
+       |WHERE key_scope = ? AND schedule_id = ?""".stripMargin
+
+  def deleteSchedule(t: Tables): String =
+    s"DELETE FROM ${t.schedules} WHERE key_scope = ? AND schedule_id = ? RETURNING revision"
+
+  /** Keeps the revision bound last as its key's tombstone, never lowering one already there. */
+  def upsertScheduleTombstone(t: Tables): String =
+    s"""INSERT INTO ${t.scheduleTombstones} AS tomb (key_scope, schedule_id, revision) VALUES (?, ?, ?)
+       |ON CONFLICT (key_scope, schedule_id)
+       |DO UPDATE SET revision = GREATEST(tomb.revision, EXCLUDED.revision)""".stripMargin
+
+  /** Up to `?` schedules of key scope `?`, by id: the first page. */
+  def schedulesPage(t: Tables): String = schedulesWhere(t, "")
+
+  /** As [[schedulesPage]], after id `?`. */
+  def schedulesPageAfter(t: Tables): String = schedulesWhere(t, " AND schedule_id > ?")
+
+  /** As [[schedulesPage]], bound to thread `?`. */
+  def schedulesPageOnThread(t: Tables): String = schedulesWhere(t, " AND thread_id = ?")
+
+  /** As [[schedulesPage]], after id `?` and bound to thread `?`. */
+  def schedulesPageAfterOnThread(t: Tables): String = schedulesWhere(t, " AND schedule_id > ? AND thread_id = ?")
+
+  private def schedulesWhere(t: Tables, clauses: String): String =
+    s"""SELECT $scheduleColumns FROM ${t.schedules} WHERE key_scope = ?$clauses
+       |ORDER BY schedule_id LIMIT ?""".stripMargin
+
+  /** Up to `?` firings of schedule `?` of key scope `?` (bound first), newest fire time first. */
+  def scheduleFirings(t: Tables): String =
+    s"""SELECT $firingColumns FROM ${t.scheduleFirings} WHERE key_scope = ? AND schedule_id = ?
+       |ORDER BY fire_at DESC LIMIT ?""".stripMargin
+
+  /** Whether schedule `?` of key scope `?` (bound first) has a firing at or after the time bound. */
+  def scheduleFiredFrom(t: Tables): String =
+    s"SELECT 1 FROM ${t.scheduleFirings} WHERE key_scope = ? AND schedule_id = ? AND fire_at >= ? LIMIT 1"
+
+  /** Up to `?` schedules not paused and due at the time bound, oldest first. */
+  def dueSchedules(t: Tables): String =
+    s"""SELECT $scheduleColumns FROM ${t.schedules} WHERE NOT paused AND next_fire_at <= ?
+       |ORDER BY next_fire_at, key_scope, schedule_id LIMIT ?""".stripMargin
+
+  /**
+   * Up to `?` schedules not paused and due at the time bound first, oldest first, after the one at next fire time `?`,
+   * key scope `?` and id `?` in that order: the next page of [[dueSchedules]].
+   */
+  def dueSchedulesAfter(t: Tables): String =
+    s"""SELECT $scheduleColumns FROM ${t.schedules} WHERE NOT paused AND next_fire_at <= ?
+       |  AND (next_fire_at, key_scope, schedule_id) > (?, ?, ?)
+       |ORDER BY next_fire_at, key_scope, schedule_id LIMIT ?""".stripMargin
+
+  /** Up to `?` unsettled firings claimed before the time bound, oldest claim first. */
+  def unsettledFirings(t: Tables): String =
+    s"""SELECT $firingColumns FROM ${t.scheduleFirings} WHERE outcome_json IS NULL AND claimed_at < ?
+       |ORDER BY claimed_at, key_scope, schedule_id, fire_at LIMIT ?""".stripMargin
+
+  /**
+   * A claim (#2446): moves schedule `?` of key scope `?` to the next fire time bound first, only while it is not
+   * paused, still at the fire time, cron expression, zone and target bound after them, and no firing of the fire time
+   * (bound last) exists, returning the row as moved. The update locks the row: a concurrent claim waits for it.
+   */
+  def claimSchedule(t: Tables): String =
+    s"""UPDATE ${t.schedules} s SET next_fire_at = ?
+       |WHERE s.key_scope = ? AND s.schedule_id = ? AND NOT s.paused AND s.next_fire_at = ?
+       |  AND s.cron = ? AND s.zone = ?
+       |  AND (s.thread_id, s.keep_for_micros) IS NOT DISTINCT FROM (?, ?)
+       |  AND NOT EXISTS (SELECT 1 FROM ${t.scheduleFirings} f
+       |                  WHERE f.key_scope = s.key_scope AND f.schedule_id = s.schedule_id AND f.fire_at = ?)
+       |RETURNING ${scheduleColumns.split(",").map(col => s"s.${col.trim}").mkString(", ")}""".stripMargin
+
+  def insertFiring(t: Tables): String =
+    s"""INSERT INTO ${t.scheduleFirings}
+       |(key_scope, schedule_id, fire_at, agent_id, thread_id, claimed_at, missed, delete_thread_at)
+       |VALUES (?, ?, ?, ?, ?, ?, ?, ?)""".stripMargin
+
+  /** Firing `(key_scope, schedule_id, fire_at)`, its row locked, so of settles raced the first one's outcome is kept. */
+  def lockedFiring(t: Tables): String =
+    s"""SELECT $firingColumns FROM ${t.scheduleFirings}
+       |WHERE key_scope = ? AND schedule_id = ? AND fire_at = ? FOR UPDATE""".stripMargin
+
+  def settleFiring(t: Tables): String =
+    s"""UPDATE ${t.scheduleFirings}
+       |SET outcome_json = ?, entry_id = ?, settled_at = ?, delete_thread_at = ?
+       |WHERE key_scope = ? AND schedule_id = ? AND fire_at = ?""".stripMargin
+
+  /** Up to `?` settled firings whose thread is due for deletion at the time bound, earliest deadline first. */
+  def threadsToDelete(t: Tables): String =
+    s"""SELECT $firingColumns FROM ${t.scheduleFirings}
+       |WHERE outcome_json IS NOT NULL AND delete_thread_at <= ?
+       |ORDER BY delete_thread_at, key_scope, schedule_id, fire_at LIMIT ?""".stripMargin
+
+  def firingThreadDeleted(t: Tables): String =
+    s"""UPDATE ${t.scheduleFirings} SET delete_thread_at = NULL
+       |WHERE key_scope = ? AND schedule_id = ? AND fire_at = ?""".stripMargin
+
+  /**
+   * Removes up to `?` settled firings with no thread to delete, settled at or before the time bound first, oldest
+   * first; rows another reclaim holds are skipped rather than waited for: it removes them.
+   */
+  def reclaimFirings(t: Tables): String =
+    s"""DELETE FROM ${t.scheduleFirings} WHERE (key_scope, schedule_id, fire_at) IN (
+       |  SELECT key_scope, schedule_id, fire_at FROM ${t.scheduleFirings}
+       |  WHERE outcome_json IS NOT NULL AND delete_thread_at IS NULL AND settled_at <= ?
+       |  ORDER BY settled_at LIMIT ? FOR UPDATE SKIP LOCKED)""".stripMargin
+
   // ---- the long-term store (schema 6, #2453) ----
 
   /**

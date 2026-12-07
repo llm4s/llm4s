@@ -50,6 +50,8 @@ import scala.util.Using
  *  - from version 12, the long-term store's item vectors (`checkpoint_store_vectors`, [[addStoreVectors]], #2771).
  *  - from version 13, the webhook outbox (#2447, [[addWebhookOutbox]]): a queue entry's `webhook`, and
  *    `checkpoint_webhook_deliveries`, one row per closed entry that named one, with the sequence its ids come from.
+ *  - from version 14, the schedules of scheduled runs (#2446, [[addSchedules]]): `checkpoint_schedules`,
+ *    `checkpoint_schedule_firings` and `checkpoint_schedule_tombstones`.
  *
  * Opening a store brings the schema to [[Current]] in one transaction under a transaction-scoped advisory lock on the
  * schema's name, so instances that start together migrate it once; it refuses a schema whose version is newer than
@@ -60,7 +62,7 @@ import scala.util.Using
 private[postgres] object PostgresSchema:
 
   /** The schema version this build writes. */
-  val Current: Int = 13
+  val Current: Int = 14
 
   /** A migration from the version it is keyed by to the next, given the tables' names. */
   type Step = Tables => Vector[String]
@@ -80,7 +82,8 @@ private[postgres] object PostgresSchema:
       9  -> addClaimRequests,
       10 -> addTakeOrder,
       11 -> addStoreVectors,
-      12 -> addWebhookOutbox
+      12 -> addWebhookOutbox,
+      13 -> addSchedules
     )
 
   /**
@@ -143,6 +146,79 @@ private[postgres] object PostgresSchema:
       s"""CREATE INDEX checkpoint_webhook_deliveries_settled ON ${t.webhookDeliveries} (settled_at, delivery_id)
          |WHERE state <> 'pending'""".stripMargin
     )
+
+  /**
+   * Version 14: the schedules of scheduled runs (#2446, `PostgresCheckpointer.scheduleStore`). It adds tables and
+   * changes none, so a version-13 schema's threads, queue, long-term store and webhook outbox are untouched. Ids are
+   * compared and ordered byte by byte (`COLLATE "C"`), whatever the database's collation.
+   *
+   *  - `checkpoint_schedules`: one row per schedule, keyed by `(key_scope, schedule_id)` - `key_scope` the tenant as the
+   *    queue's submission keys scope it (`t:` and the tenant, or `-` for none) - with its tenant, agent, cron
+   *    expression (its normalised text) and zone id; its target, `thread_id` for a thread-bound schedule (NULL for a
+   *    fresh thread each firing) and `keep_for_micros` for a fresh thread's `keepFor` (NULL for none); its input as
+   *    ASCII JSON, as a queue entry's; its busy-thread and missed-firing policies (`late_after_micros` for `Skip`);
+   *    `webhook`, NULL until the schedule carries one (#2447); whether it is paused; its revision; and its created,
+   *    updated and next fire times by the database's clock. Indexed by `next_fire_at` for the schedules not paused,
+   *    which `due` reads.
+   *  - `checkpoint_schedule_firings`: one row per fire time claimed, keyed by `(key_scope, schedule_id, fire_at)` - so
+   *    a fire time is claimed once - with the firing's agent and thread, when it was claimed, how many fire times it
+   *    passed over, its outcome as JSON with the entry it submitted (`entry_id`), when it was settled and when its
+   *    fresh thread is to be deleted. Indexed by claim time for the unsettled ones (re-drive), by deletion deadline,
+   *    and by settle time for the ones `reclaim` may remove.
+   *  - `checkpoint_schedule_tombstones`: the last revision of each deleted schedule's key, so a schedule created again
+   *    under it starts above it: a key's revisions never repeat. A create removes its key's tombstone; nothing else
+   *    does, so the tombstone of an id never created again stays, one small row per such id.
+   */
+  private def addSchedules(t: Tables): Vector[String] = Vector(
+    s"""CREATE TABLE ${t.schedules} (
+       |  key_scope         text COLLATE "C" NOT NULL,
+       |  schedule_id       text COLLATE "C" NOT NULL,
+       |  tenant_id         text,
+       |  agent_id          text NOT NULL,
+       |  cron              text NOT NULL,
+       |  zone              text NOT NULL,
+       |  thread_id         text,
+       |  keep_for_micros   bigint,
+       |  input_json        text NOT NULL,
+       |  busy_policy       text NOT NULL,
+       |  missed_policy     text NOT NULL,
+       |  late_after_micros bigint,
+       |  webhook           text,
+       |  paused            boolean NOT NULL,
+       |  revision          bigint NOT NULL,
+       |  created_at        timestamptz NOT NULL,
+       |  updated_at        timestamptz NOT NULL,
+       |  next_fire_at      timestamptz NOT NULL,
+       |  PRIMARY KEY (key_scope, schedule_id)
+       |)""".stripMargin,
+    s"CREATE INDEX checkpoint_schedules_due ON ${t.schedules} (next_fire_at) WHERE NOT paused",
+    s"""CREATE TABLE ${t.scheduleFirings} (
+       |  key_scope        text COLLATE "C" NOT NULL,
+       |  schedule_id      text COLLATE "C" NOT NULL,
+       |  fire_at          timestamptz NOT NULL,
+       |  agent_id         text NOT NULL,
+       |  thread_id        text NOT NULL,
+       |  claimed_at       timestamptz NOT NULL,
+       |  missed           integer NOT NULL,
+       |  outcome_json     text,
+       |  entry_id         bigint,
+       |  settled_at       timestamptz,
+       |  delete_thread_at timestamptz,
+       |  PRIMARY KEY (key_scope, schedule_id, fire_at)
+       |)""".stripMargin,
+    s"""CREATE INDEX checkpoint_schedule_firings_unsettled
+       |ON ${t.scheduleFirings} (claimed_at) WHERE outcome_json IS NULL""".stripMargin,
+    s"""CREATE INDEX checkpoint_schedule_firings_delete
+       |ON ${t.scheduleFirings} (delete_thread_at) WHERE delete_thread_at IS NOT NULL""".stripMargin,
+    s"""CREATE INDEX checkpoint_schedule_firings_settled
+       |ON ${t.scheduleFirings} (settled_at) WHERE outcome_json IS NOT NULL AND delete_thread_at IS NULL""".stripMargin,
+    s"""CREATE TABLE ${t.scheduleTombstones} (
+       |  key_scope   text COLLATE "C" NOT NULL,
+       |  schedule_id text COLLATE "C" NOT NULL,
+       |  revision    bigint NOT NULL,
+       |  PRIMARY KEY (key_scope, schedule_id)
+       |)""".stripMargin
+  )
 
   /**
    * Version 11: the take order (#3370). Each queue entry gains its submission's `priority` (`0` for an entry of a
@@ -416,6 +492,9 @@ private[postgres] object PostgresSchema:
     val storeApplied: String            = q("checkpoint_store_applied")
     val storeFences: String             = q("checkpoint_store_fences")
     val storeVectors: String            = q("checkpoint_store_vectors")
+    val schedules: String               = q("checkpoint_schedules")
+    val scheduleFirings: String         = q("checkpoint_schedule_firings")
+    val scheduleTombstones: String      = q("checkpoint_schedule_tombstones")
 
   /** Version 1: every table, as the store's Scaladoc describes them. */
   private def createTables(t: Tables): Vector[String] = Vector(

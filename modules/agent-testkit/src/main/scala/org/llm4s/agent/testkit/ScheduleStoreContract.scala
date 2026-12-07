@@ -26,16 +26,19 @@ import scala.concurrent.duration.*
  * }}}
  *
  * The cases are the ones the `ScheduleStore` Scaladoc states: a schedule created, read back, and kept through a
- * reopen; a second create of an id refused `Exists`, before `TooMany`; `TooMany` counted atomically, of creates
+ * reopen; a `keepFor` or `lateAfter` that is not whole microseconds refused, and a next fire time that is not a whole
+ * microsecond or is outside 1677-09-21T00:12:43.145225Z to 2262-04-11T23:47:16.854775Z, the times a store keeps,
+ * refused; a second create of an id refused `Exists`, before `TooMany`; `TooMany` counted atomically, of creates
  * raced from as many stores over the storage; an update only from the revision it read, keeping the stored next fire
  * time unless it names one, so that an edit read before a claim goes through and never rewinds it; tenant scoping,
  * `None` apart from every tenant; listing by id in byte order, after an id, by thread; `due` by the store's clock
  * whatever the caller's clock says, both lists in a total order; a claim won by exactly one of the claims raced at
  * once from as many stores, answering the schedule with its current input, none for a paused, deleted, rescheduled,
- * retargeted or already claimed schedule, a reschedule onto a claimed fire time refused, inputs copied, never shared, and a refusal of a fire time other than the one read; the first settle winning, raced
- * too; unsettled firings listed once `redriveAfter` has passed; fresh threads listed for deletion at their deadline,
- * never for a firing that made none; and reclaim never removing an unsettled firing or one whose thread is still to
- * be deleted.
+ * retargeted or already claimed schedule, a reschedule onto a claimed fire time refused, inputs copied, never
+ * shared, and a refusal of a fire time other than the one read; the first settle winning, raced too; unsettled
+ * firings listed once `redriveAfter` has passed; fresh threads listed for deletion at their deadline, never for a
+ * firing that made none, and at the latest time a store keeps when its `keepFor` reaches past it; and reclaim never
+ * removing an unsettled firing or one whose thread is still to be deleted.
  *
  * Times are judged by the store's clock. By default the store must use the `clock` it is given, and the suite moves a
  * [[ManualClock]]; a store that judges time by a database server's clock overrides [[advanceStoreClock]] and sets
@@ -79,7 +82,16 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
 
   private val start       = Instant.parse("2026-11-22T12:00:00Z")
   private val everyMinute = CronExpression.parse("* * * * *").toOption.get
-  private val wide        = 10000
+
+  /**
+   * The latest time a schedule store keeps: the last whole microsecond that epoch nanoseconds in a `Long` hold. A next
+   * fire time after it is refused, and a fresh thread's deletion deadline past it is kept as it.
+   */
+  private val LatestTime = Instant.parse("2262-04-11T23:47:16.854775Z")
+
+  /** The earliest time a schedule store keeps: the first whole microsecond epoch nanoseconds in a `Long` hold. */
+  private val EarliestTime = Instant.parse("1677-09-21T00:12:43.145225Z")
+  private val wide         = 10000
 
   private def unique(): String = java.util.UUID.randomUUID().toString.replace("-", "").take(20)
 
@@ -196,6 +208,75 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     val none = c.created(c.schedule(target = ScheduleTarget.FreshThread(None)))
     c.read(kept).target shouldBe ScheduleTarget.FreshThread(Some(3.hours))
     c.read(none).target shouldBe ScheduleTarget.FreshThread(None)
+  }
+
+  it should "refuse a keepFor or lateAfter not in whole microseconds, in a create or an update, storing nothing" in {
+    val c    = Case()
+    val sub  = c.schedule(target = ScheduleTarget.FreshThread(Some(1.second + 1.nano)))
+    val late = c.schedule().withMissed(MissedFirings.Skip(500.nanos))
+    c.store.create(sub, c.now.plusSeconds(60), 100).refused shouldBe a[ValidationError]
+    c.store.create(late, c.now.plusSeconds(60), 100).refused shouldBe a[ValidationError]
+    c.store.schedule(c.tenant, sub.id).refused shouldBe ScheduleError.NotFound(sub.id)
+    c.store.schedule(c.tenant, late.id).refused shouldBe ScheduleError.NotFound(late.id)
+    val stored = c.created()
+    c.store.update(stored.withTarget(ScheduleTarget.FreshThread(Some(999.nanos))), None).refused shouldBe
+      a[ValidationError]
+    c.store.update(stored.withMissed(MissedFirings.Skip(1.minute + 1.nano)), None).refused shouldBe a[ValidationError]
+    c.read(stored) shouldBe stored
+    // whole microseconds are kept exactly
+    val exact = c.created(
+      c.schedule(target = ScheduleTarget.FreshThread(Some(1.second + 1.micro))).withMissed(MissedFirings.Skip(7.micros))
+    )
+    c.read(exact).target shouldBe ScheduleTarget.FreshThread(Some(1.second + 1.micro))
+    c.read(exact).missed shouldBe MissedFirings.Skip(7.micros)
+  }
+
+  it should "refuse a next fire time after the latest time a store keeps, in a create, an update or a claim" in {
+    val c    = Case()
+    val past = LatestTime.plusNanos(1000)
+    val s    = c.schedule()
+    c.store.create(s, past, 100).refused shouldBe a[ValidationError]
+    c.store.schedule(c.tenant, s.id).refused shouldBe ScheduleError.NotFound(s.id)
+    val stored = c.created(in = Duration.Zero)
+    c.store.update(stored, Some(past)).refused shouldBe a[ValidationError]
+    c.read(stored) shouldBe stored
+    val at = stored.nextFireAt.value
+    c.store.claim(stored, at, past, c.newThread(), 0).refused shouldBe a[ValidationError]
+    c.read(stored) shouldBe stored
+    c.firingsOf(stored) shouldBe empty
+    // the latest time itself is kept
+    c.store.update(stored, Some(LatestTime)).value.nextFireAt shouldBe Some(LatestTime)
+  }
+
+  it should "refuse a next fire time before the earliest a store keeps or not a whole microsecond, in each call" in {
+    val c = Case()
+    // a store keeps whole microseconds from the earliest time epoch nanoseconds in a `Long` hold
+    val tooEarly = EarliestTime.minusNanos(1000)
+    val inMicros = Instant.parse("2030-01-01T00:00:00Z")
+    val subMicro = inMicros.plusNanos(501)
+    val s        = c.schedule()
+    Vector(tooEarly, subMicro).foreach { bad =>
+      withClue(bad)(c.store.create(s, bad, 100).refused shouldBe a[ValidationError])
+    }
+    c.store.schedule(c.tenant, s.id).refused shouldBe ScheduleError.NotFound(s.id)
+    val stored = c.created(in = Duration.Zero)
+    val at     = stored.nextFireAt.value
+    Vector(tooEarly, subMicro).foreach { bad =>
+      withClue(bad) {
+        c.store.update(stored, Some(bad)).refused shouldBe a[ValidationError]
+        c.store.claim(stored, at, bad, c.newThread(), 0).refused shouldBe a[ValidationError]
+      }
+    }
+    c.read(stored) shouldBe stored
+    c.firingsOf(stored) shouldBe empty
+    // the earliest time and whole microseconds are kept exactly. The schedule at the earliest time is deleted again: due
+    // since 1677, it would be the oldest due row of a store the cases share, ahead of every later case's due rows
+    val earliest = c.store.create(c.schedule(), EarliestTime, 100).value
+    earliest.nextFireAt shouldBe Some(EarliestTime)
+    c.store.delete(c.tenant, earliest.id).isRight shouldBe true
+    val exact = inMicros.plusNanos(1000)
+    c.store.update(stored, Some(exact)).value.nextFireAt shouldBe Some(exact)
+    c.read(stored).nextFireAt shouldBe Some(exact)
   }
 
   it should "refuse a second create of an id in the tenant with Exists, leaving the first as it was" in {
@@ -526,6 +607,19 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     f.deleteThreadAt shouldBe Some(f.claimedAt.plusSeconds(7200))
     c.claim(kept).value.deleteThreadAt shouldBe None
     c.claim(bound).value.deleteThreadAt shouldBe None
+  }
+
+  it should "give a fresh thread kept past the latest time a store keeps that latest time as its deletion deadline" in {
+    val c       = Case()
+    val longest = (290 * 365).days
+    val s       = c.created(c.schedule(target = ScheduleTarget.FreshThread(Some(longest))), in = Duration.Zero)
+    c.read(s).target shouldBe ScheduleTarget.FreshThread(Some(longest))
+    val f = c.claim(s).value
+    f.deleteThreadAt shouldBe Some(LatestTime)
+    c.firingsOf(s) shouldBe Vector(f)
+    c.store.settle(f, FiringOutcome.Abandoned).value.deleteThreadAt shouldBe Some(LatestTime)
+    c.reopened()
+    c.firingsOf(s).map(_.deleteThreadAt) shouldBe Vector(Some(LatestTime))
   }
 
   it should "let exactly one of many claims of a fire time raced from as many stores win" in {

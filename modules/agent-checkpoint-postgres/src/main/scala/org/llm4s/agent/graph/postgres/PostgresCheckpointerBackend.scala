@@ -34,7 +34,12 @@ final class PostgresCheckpointerBackend extends CheckpointerBackend:
     PostgresCheckpointerBackend
       .connection(settings)
       .flatMap(c => PostgresCheckpointer.open(c.url, c.user, c.password, c.config))
-      .map(store => CheckpointStore(kind, store).withRunQueue(store.runQueue).withWebhookOutbox(store.webhookOutbox))
+      .map(store =>
+        CheckpointStore(kind, store)
+          .withRunQueue(store.runQueue)
+          .withWebhookOutbox(store.webhookOutbox)
+          .withScheduleStore(store.scheduleStore)
+      )
 
 object PostgresCheckpointerBackend:
 

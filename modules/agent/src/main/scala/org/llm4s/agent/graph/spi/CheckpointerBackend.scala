@@ -36,6 +36,7 @@ import org.llm4s.types.Result
  *     yield CheckpointStore(kind, store, () => store.close())
  *       .withRunQueue(store.runQueue)           // if it has one
  *       .withWebhookOutbox(store.webhookOutbox) // and the outbox its queue's closes write (#2447)
+ *       .withScheduleStore(store.scheduleStore) // if it has one
  * }}}
  */
 @Experimental

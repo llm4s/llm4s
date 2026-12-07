@@ -778,6 +778,14 @@ final class SqliteCheckpointer private (
    */
   lazy val webhookOutbox: org.llm4s.agent.service.WebhookOutbox = new SqliteWebhookOutbox(this, clock)
 
+  /**
+   * The store's schedules of scheduled runs and their firings (#2446, schema 19), in the same file and over the same
+   * connection as its run queue, judged by the same clock. Each call is one transaction - a claim, a create's count and
+   * a settle hold the file's write lock - so of any number of claims of one fire time, from any number of processes,
+   * exactly one succeeds. Closing the store closes it.
+   */
+  lazy val scheduleStore: org.llm4s.agent.service.ScheduleStore = new SqliteScheduleStore(this, clock)
+
   def compactEvents(threadId: ThreadId, beforeSeq: Long): Result[Unit] = writing("compactEvents") { c =>
     readRow(c, threadId).foreach { current =>
       val floor = math.max(current.earliestSeq, math.min(beforeSeq, current.nextSeq))
@@ -1440,9 +1448,15 @@ object SqliteCheckpointer:
   private def registryStatus(checkpoint: Checkpoint): String =
     if checkpoint.deleting then ThreadStatus.Deleted.toString else checkpoint.status.toString
 
-  /** An instant as the registry orders by it: nanoseconds since the epoch, which fit a `Long` until 2262. */
+  /**
+   * An instant as the registry orders by it: nanoseconds since the epoch, which fit a `Long` from 1677 to 2262. Before
+   * the epoch the seconds are counted one higher and the nanoseconds as a negative remainder, so the instants just
+   * above `Long.MinValue` nanoseconds do not overflow on the way.
+   */
   private[sqlite] def epochNanos(at: Instant): Long =
-    Math.addExact(Math.multiplyExact(at.getEpochSecond, 1000000000L), at.getNano.toLong)
+    if at.getEpochSecond < 0 && at.getNano > 0 then
+      Math.addExact(Math.multiplyExact(at.getEpochSecond + 1, 1000000000L), at.getNano.toLong - 1000000000L)
+    else Math.addExact(Math.multiplyExact(at.getEpochSecond, 1000000000L), at.getNano.toLong)
 
   /** [[epochNanos]], clamped to what a `Long` of nanoseconds holds: for a bound, never a stored time. */
   private[sqlite] def clampedNanos(at: Instant): Long =

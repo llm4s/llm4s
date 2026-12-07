@@ -79,7 +79,13 @@ final case class ClaimedFiring(schedule: Schedule, firing: Firing)
  *    passed or was answered changes nothing stored;
  *  - '''settle''' a firing once: the first settle's outcome is kept and later ones change nothing;
  *  - '''keep firings''' until [[reclaim]] removes them, after their schedule is deleted too: never one that is
- *    unsettled, nor one whose thread is still to be deleted.
+ *    unsettled, nor one whose thread is still to be deleted;
+ *  - '''keep what they are given exactly''', refusing up front with a `ValidationError` what they could not: a
+ *    `keepFor` or `Skip(lateAfter)` that is not a whole number of microseconds (the unit SQL stores keep durations
+ *    in), in [[create]] or [[update]]; and a next fire time that is not a whole microsecond, or is outside
+ *    1677-09-21T00:12:43.145225Z to 2262-04-11T23:47:16.854775Z (the whole microseconds epoch nanoseconds in a `Long`
+ *    hold), in [[create]], [[update]] or [[claim]]. A fresh thread whose `keepFor` reaches past the latest of those
+ *    times is to be deleted at it ([[Firing.deleteThreadAt]]), so a long `keepFor` can stand for "keep for ever".
  *
  * `ScheduleStoreContract` in `llm4s-agent-testkit` is the executable form of this contract.
  */
@@ -190,10 +196,163 @@ trait ScheduleStore:
 
 private[llm4s] object ScheduleStore:
 
+  /**
+   * The latest time a store keeps: the last whole microsecond that epoch nanoseconds in a `Long` hold, so the SQLite
+   * store's nanoseconds and the PostgreSQL store's microseconds both keep it exactly.
+   */
+  private[llm4s] val LatestTime: Instant = Instant.parse("2262-04-11T23:47:16.854775Z")
+
+  /** The earliest time a store keeps: the first whole microsecond that epoch nanoseconds in a `Long` hold. */
+  private[llm4s] val EarliestTime: Instant = Instant.parse("1677-09-21T00:12:43.145225Z")
+
+  /**
+   * Why `schedule`, to be stored with next fire time `nextFireAt` (the stored one when `None`), cannot be stored
+   * exactly: every store refuses it before it writes.
+   */
+  private[llm4s] def refusal(schedule: Schedule, nextFireAt: Option[Instant]): Option[ValidationError] =
+    def notWhole(d: FiniteDuration) = d.toNanos % 1000L != 0L
+    val keepFor = schedule.target match
+      case ScheduleTarget.FreshThread(Some(keep)) if notWhole(keep) =>
+        Some(ValidationError("keepFor", s"$keep is not a whole number of microseconds"))
+      case _ => None
+    val lateAfter = schedule.missed match
+      case MissedFirings.Skip(late) if notWhole(late) =>
+        Some(ValidationError("lateAfter", s"$late is not a whole number of microseconds"))
+      case _ => None
+    keepFor.orElse(lateAfter).orElse(nextFireAt.flatMap(unkept))
+
+  /** `body`, unless `refused` is set: then the refusal, and nothing written. */
+  private[llm4s] def unless[A](refused: Option[ValidationError])(body: => Result[A]): Result[A] =
+    refused.fold(body)(Left(_))
+
+  /**
+   * The refusal of a next fire time a store cannot keep exactly - not a whole microsecond, or outside [[EarliestTime]]
+   * to [[LatestTime]] - which every store answers.
+   */
+  private[llm4s] def unkept(nextFireAt: Instant): Option[ValidationError] =
+    if nextFireAt.getNano % 1000 != 0 then
+      Some(ValidationError("nextFireAt", s"$nextFireAt is not a whole microsecond, as a schedule store keeps times"))
+    else if nextFireAt.isBefore(EarliestTime) || nextFireAt.isAfter(LatestTime) then
+      Some(
+        ValidationError(
+          "nextFireAt",
+          s"$nextFireAt is outside $EarliestTime to $LatestTime, the times a schedule store keeps"
+        )
+      )
+    else None
+
   /** The refusal of a claim of `fireAt`, which is not `schedule`'s next fire time as read: every store answers it. */
   private[llm4s] def notNextFireAt(schedule: Schedule, fireAt: Instant): ValidationError =
     val read = schedule.nextFireAt.fold("none")(_.toString)
     ValidationError("fireAt", s"$fireAt is not schedule '${schedule.id.value}''s next fire time as read ($read)")
+
+  /**
+   * A firing's outcome as the SQL stores keep it (`outcome_json`), ASCII JSON: `{"kind": "submitted", "entryId": "n"}`
+   * (the id in decimal, a string),
+   * `{"kind": "skippedBusy"}`, `{"kind": "skippedMissed"}`, `{"kind": "abandoned"}` or
+   * `{"kind": "refused", "message": text}`.
+   */
+  private[llm4s] def outcomeJson(outcome: FiringOutcome): String =
+    val json = outcome match
+      case FiringOutcome.Submitted(entryId) =>
+        // a string: a JSON number past 2^53 is not read back exactly
+        ujson.Obj("kind" -> "submitted", "entryId" -> entryId.value.toString)
+      case FiringOutcome.SkippedBusy      => ujson.Obj("kind" -> "skippedBusy")
+      case FiringOutcome.SkippedMissed    => ujson.Obj("kind" -> "skippedMissed")
+      case FiringOutcome.Abandoned        => ujson.Obj("kind" -> "abandoned")
+      case FiringOutcome.Refused(message) => ujson.Obj("kind" -> "refused", "message" -> message)
+    ujson.write(json, escapeUnicode = true)
+
+  /**
+   * A schedule's target as the SQL stores' columns hold it: the thread of a thread-bound schedule, or a fresh thread's
+   * `keepFor` in microseconds; neither for a fresh thread kept for ever.
+   */
+  private[llm4s] def targetColumns(target: ScheduleTarget): (Option[String], Option[Long]) = target match
+    case ScheduleTarget.Thread(t)         => (Some(t.value), None)
+    case ScheduleTarget.FreshThread(keep) => (None, keep.map(_.toMicros))
+
+  /** A missed-firing policy as the SQL stores' columns hold it: `FireOnce`, or `Skip` and its `lateAfter` in microseconds. */
+  private[llm4s] def missedColumns(missed: MissedFirings): (String, Option[Long]) = missed match
+    case MissedFirings.FireOnce        => ("FireOnce", None)
+    case MissedFirings.Skip(lateAfter) => ("Skip", Some(lateAfter.toMicros))
+
+  /** A schedule's input as the SQL stores keep it: ASCII JSON, as a queue entry's. */
+  private[llm4s] def inputJson(input: QueuedInput): String =
+    ujson.write(QueuedInput.toJson(input), escapeUnicode = true)
+
+  /**
+   * The schedule an SQL store's row holds - its columns as [[targetColumns]], [[missedColumns]] and [[inputJson]] wrote
+   * them - or why it cannot be read: a cron expression, zone id, input or policy this build does not know.
+   */
+  private[llm4s] def storedSchedule(
+    id: String,
+    tenantId: Option[String],
+    agentId: String,
+    cron: String,
+    zone: String,
+    threadId: Option[String],
+    keepForMicros: Option[Long],
+    input: String,
+    busy: String,
+    missed: String,
+    lateAfterMicros: Option[Long],
+    paused: Boolean,
+    revision: Long,
+    createdAt: Instant,
+    updatedAt: Instant,
+    nextFireAt: Instant
+  ): Either[String, Schedule] =
+    import scala.util.Try
+    for
+      parsed <- CronExpression.parse(cron).left.map(e => s"cron expression: ${e.message}")
+      zoneId <- Try(java.time.ZoneId.of(zone)).toEither.left.map(_ => s"unknown zone id '$zone'")
+      json   <- Try(ujson.read(input)).toEither.left.map(_ => "input is not JSON")
+      read   <- QueuedInput.fromJson(json)
+      policy <- Try(BusyThreadPolicy.valueOf(busy)).toEither.left.map(_ => s"unknown busy-thread policy '$busy'")
+      late <- missed match
+        case "FireOnce" => Right(MissedFirings.FireOnce)
+        case "Skip"     => lateAfterMicros.map(m => MissedFirings.Skip(micros(m))).toRight("Skip without lateAfter")
+        case other      => Left(s"unknown missed-firing policy '$other'")
+    yield
+      val target = threadId match
+        case Some(thread) => ScheduleTarget.Thread(ThreadId(thread))
+        case None         => ScheduleTarget.FreshThread(keepForMicros.map(micros))
+      Schedule(
+        ScheduleId.unsafe(id),
+        org.llm4s.agent.AgentId.unsafe(agentId),
+        parsed,
+        read,
+        target = target,
+        tenantId = tenantId.map(TenantId(_)),
+        zone = zoneId,
+        busy = policy,
+        missed = late
+      ).withPaused(paused).stored(revision, createdAt, updatedAt, nextFireAt)
+
+  /** A duration stored in microseconds, in the coarsest unit that keeps it exact. */
+  private def micros(value: Long): FiniteDuration =
+    FiniteDuration(value, java.util.concurrent.TimeUnit.MICROSECONDS).toCoarsest
+
+  /** The outcome [[outcomeJson]] wrote, or why it cannot be read. */
+  private[llm4s] def outcomeOf(text: String): Either[String, FiringOutcome] =
+    scala.util.Try(ujson.read(text)).toOption.flatMap(_.objOpt) match
+      case None => Left("a firing's outcome is not a JSON object")
+      case Some(fields) =>
+        fields.get("kind").flatMap(_.strOpt) match
+          case Some("submitted") =>
+            fields
+              .get("entryId")
+              .flatMap(_.strOpt)
+              .filter(text => text.nonEmpty && text.forall(_.isDigit))
+              .flatMap(text => EntryId.parse(text).toOption)
+              .map(FiringOutcome.Submitted(_))
+              .toRight("a submitted outcome has no entry id")
+          case Some("skippedBusy")   => Right(FiringOutcome.SkippedBusy)
+          case Some("skippedMissed") => Right(FiringOutcome.SkippedMissed)
+          case Some("abandoned")     => Right(FiringOutcome.Abandoned)
+          case Some("refused") =>
+            fields.get("message").flatMap(_.strOpt).map(FiringOutcome.Refused(_)).toRight("a refusal has no message")
+          case other => Left(s"unknown firing outcome kind ${other.getOrElse("(none)")}")
 
 /**
  * Errors a [[ScheduleStore]] answers with (decision 1). Every case is non-recoverable: retrying the same call at once

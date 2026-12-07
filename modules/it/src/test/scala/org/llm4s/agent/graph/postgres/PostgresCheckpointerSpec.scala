@@ -319,9 +319,22 @@ class PostgresCheckpointerSpec
     store.close()
   }
 
-  /** The schema as a version-12 build left it: no webhook outbox and no webhook on queue entries (#2447). */
+  /** The schema as a version-13 build left it: no schedules of scheduled runs (#2446). */
+  private def asVersionThirteen(config: PostgresCheckpointerConfig): Unit = {
+    val q = s""""${config.schema}""""
+    PgCheckpointerDb.execute(
+      s"""DROP TABLE $q.checkpoint_schedule_tombstones, $q.checkpoint_schedule_firings, $q.checkpoint_schedules;
+         |UPDATE $q.checkpoint_schema SET version = 13""".stripMargin
+    )
+  }
+
+  /**
+   * The schema as a version-12 build left it: no webhook outbox and no webhook on queue entries (#2447), and none of
+   * what later versions add ([[asVersionThirteen]]).
+   */
   private def asVersionTwelve(config: PostgresCheckpointerConfig): Unit = {
     val q = s""""${config.schema}""""
+    asVersionThirteen(config)
     PgCheckpointerDb.execute(
       s"""DROP TABLE $q.checkpoint_webhook_deliveries;
          |DROP SEQUENCE $q.checkpoint_webhook_delivery_ids;
@@ -408,6 +421,35 @@ class PostgresCheckpointerSpec
          |ALTER TABLE $q.checkpoint_threads DROP COLUMN claim_request_id, DROP COLUMN claim_taken_over_from;
          |UPDATE $q.checkpoint_schema SET version = 4""".stripMargin
     )
+  }
+
+  "A version-13 schema" should "open at the current version, its queue untouched and schedules kept from then on (#2446)" in {
+    import org.llm4s.agent.service.*
+    val config = fresh()
+    val store  = PgCheckpointerDb.store(config)
+    val agent  = org.llm4s.agent.AgentId.unsafe("upgraded-v13")
+    val queued = store.runQueue.submit(Submission(ThreadId("v13-thread"), agent, QueuedInput.query("q"))).value
+    store.close()
+    val q = s""""${config.schema}""""
+    asVersionThirteen(config)
+    PgCheckpointerDb.scalar(s"SELECT version FROM $q.checkpoint_schema")(_.getInt(1)) shouldBe 13
+    val reopened = PgCheckpointerDb.store(config)
+    PgCheckpointerDb.scalar(s"SELECT version FROM $q.checkpoint_schema")(_.getInt(1)) shouldBe PostgresSchema.Current
+    // the version-13 schema's queue is as it was
+    reopened.runQueue.entry(None, queued.entryId).value.isOpen shouldBe true
+    // and its schedules are kept from now on, claimed and read back through a restart
+    val at      = java.time.Instant.parse("2026-12-01T00:00:00Z")
+    val id      = ScheduleId.of("nightly").value
+    val hourly  = CronExpression.parse("0 * * * *").value
+    val created = reopened.scheduleStore.create(Schedule(id, agent, hourly, QueuedInput.query("report")), at, 10).value
+    created.revision shouldBe 1L
+    val claimed = reopened.scheduleStore.claim(created, at, at.plusSeconds(3600), ThreadId("fresh"), 0).value.value
+    claimed.schedule.nextFireAt shouldBe Some(at.plusSeconds(3600))
+    reopened.close()
+    val again = PgCheckpointerDb.store(config)
+    again.scheduleStore.firings(None, id, 10).value shouldBe Vector(claimed.firing)
+    again.scheduleStore.schedule(None, id).value shouldBe claimed.schedule
+    again.close()
   }
 
   "A version-10 schema" should "open at the current version, its entries at priority 0 and a leased one served (#3370)" in {
