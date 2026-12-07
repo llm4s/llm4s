@@ -141,18 +141,42 @@ object RAGExperimentConfig {
   /** Default configuration: sentence chunking, OpenAI embeddings, RRF fusion */
   val default: RAGExperimentConfig = RAGExperimentConfig("default")
 
+  /** How far from 1 two fusion weights may sum and still be named by the vector weight alone. */
+  private val WeightSumTolerance = 1e-9
+
   /**
    * Create a configuration for testing chunking strategies.
+   *
+   * With `ChunkingConfig.default` the experiment is named `<strategy>-default`. Any other config is named from
+   * its sizes, `<strategy>-t<target>-m<max>-o<overlap>` (for example `sentence-t400-m600-o100`), followed by
+   * `-min<size>` when `minChunkSize` differs from the default, and `-nocode` or `-noheadings` when code blocks or
+   * headings are not preserved, so two different configs never share a name.
    */
   def forChunking(
     strategy: ChunkerFactory.Strategy,
     config: ChunkingConfig = ChunkingConfig.default
-  ): RAGExperimentConfig = RAGExperimentConfig(
-    name = s"${strategy.name}-default",
-    description = s"${strategy.name} chunking with default parameters",
-    chunkingStrategy = strategy,
-    chunkingConfig = config
-  )
+  ): RAGExperimentConfig = {
+    val isDefault = config == ChunkingConfig.default
+    val name      = if (isDefault) s"${strategy.name}-default" else s"${strategy.name}-${chunkingConfigName(config)}"
+    RAGExperimentConfig(
+      name = name,
+      description =
+        if (isDefault) s"${strategy.name} chunking with default parameters" else s"${strategy.name} chunking: $name",
+      chunkingStrategy = strategy,
+      chunkingConfig = config
+    )
+  }
+
+  /** `t<target>-m<max>-o<overlap>`, then a suffix for each other setting that differs from the default config. */
+  private def chunkingConfigName(config: ChunkingConfig): String = {
+    val default = ChunkingConfig.default
+    val flags = Seq(
+      Option.when(config.minChunkSize != default.minChunkSize)(s"-min${config.minChunkSize}"),
+      Option.when(!config.preserveCodeBlocks)("-nocode"),
+      Option.when(!config.preserveHeadings)("-noheadings")
+    ).flatten
+    s"t${config.targetSize}-m${config.maxSize}-o${config.overlap}" + flags.mkString
+  }
 
   /**
    * Create a configuration for testing embedding providers.
@@ -165,13 +189,20 @@ object RAGExperimentConfig {
 
   /**
    * Create a configuration for testing fusion strategies.
+   *
+   * A `WeightedScore` is named from its weights as whole percentages, rounded: `weighted-<v>v` when the two
+   * weights sum to 1 (for example `weighted-70v`), otherwise `weighted-<v>v-<k>k` (for example
+   * `weighted-50v-20k`), because the weights are not normalised. Weights equal to the nearest percent share a
+   * name, which `BenchmarkSuite` refuses within one suite.
    */
   def forFusion(strategy: FusionStrategy): RAGExperimentConfig = {
     val strategyName = strategy match {
-      case FusionStrategy.RRF(k)               => s"rrf-$k"
-      case FusionStrategy.WeightedScore(vw, _) => s"weighted-${(vw * 100).toInt}v"
-      case FusionStrategy.VectorOnly           => "vector-only"
-      case FusionStrategy.KeywordOnly          => "keyword-only"
+      case FusionStrategy.RRF(k) => s"rrf-$k"
+      case FusionStrategy.WeightedScore(vw, kw) =>
+        val vector = s"weighted-${math.round(vw * 100)}v"
+        if (math.abs(vw + kw - 1.0) <= WeightSumTolerance) vector else s"$vector-${math.round(kw * 100)}k"
+      case FusionStrategy.VectorOnly  => "vector-only"
+      case FusionStrategy.KeywordOnly => "keyword-only"
     }
     RAGExperimentConfig(
       name = strategyName,
