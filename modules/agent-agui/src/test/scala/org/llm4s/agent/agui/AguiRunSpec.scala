@@ -725,8 +725,9 @@ class AguiRunSpec
 
   it should "end with RUN_ERROR llm4s:stream_failed when the listener fails, cancel the run and free the thread" in {
     val entered = new CountDownLatch(1)
-    val agent  = blocking(entered, ScriptedLLMClient.of(calling(call("c1", "slow")), CompletionFixture.simple("never")))
-    val thrown = new AtomicBoolean(false)
+    val client  = ScriptedLLMClient.of(calling(call("c1", "slow")), CompletionFixture.simple("never"))
+    val agent   = blocking(entered, client)
+    val thrown  = new AtomicBoolean(false)
     val probe = AguiRun.Probe(onListen = {
       case AgentEvents.ToolCallStarted(_) if thrown.compareAndSet(false, true) =>
         entered.await(10, TimeUnit.SECONDS)
@@ -746,6 +747,8 @@ class AguiRunSpec
     )
     val events = checked(seen.all)
     codeOf(events) shouldBe "llm4s:stream_failed"
+    // cancelled: the model is never called after the tool
+    client.callCount shouldBe 1
     agent.abandon(ThreadId("t-listener")) shouldBe Right(())
   }
 
@@ -893,6 +896,59 @@ class AguiRunSpec
     flagged.get shouldBe true
   }
 
+  it should "end as a client gone when emit throws anything, an InterruptedException included, whatever the buffer" in {
+    for bytes <- Seq(64, AguiOptions.DefaultOutboundBytes) do
+      withClue(s"outboundBytes $bytes: ") {
+        val entered = new CountDownLatch(1)
+        val client  = ScriptedLLMClient.of(calling(call("c1", "slow")), CompletionFixture.simple("never"))
+        val agent   = blocking(entered, client)
+        val metrics = new RecordingMetrics
+        val thread  = s"t-emit-interrupted-$bytes"
+        val caller = Thread.ofPlatform().start { () =>
+          AguiRun.stream(
+            agent,
+            AguiInput.parse(input(thread)).value,
+            AguiScope.Unscoped,
+            AguiOptions.default.withOutboundBytes(bytes).withMetrics(metrics)
+          )(_ => throw new InterruptedException("x"))
+        }
+        caller.join(20000)
+        caller.isAlive shouldBe false
+        // cancelled, so the model is not called after the tool, and the thread is free
+        client.callCount should be <= 1
+        // not busy: abandoned, or never created when the cancel came before the run's first commit
+        agent.abandon(ThreadId(thread)) should (equal(Right(())).or(equal(Left(GraphError.NothingToRecover(thread)))))
+        metrics.counts.keySet.collect { case ("llm4s.agui.runs", labels) => labels } shouldBe
+          Set(Seq("assistant", "client_gone"))
+      }
+  }
+
+  it should "replace the config's tenant, principal and run id with the scope's and a fresh one for each request" in {
+    val client   = ScriptedLLMClient.of(CompletionFixture.simple("a"), CompletionFixture.simple("b"))
+    val agent    = plain(client)
+    val base     = RunConfig().withTenantId(TenantId("x")).withPrincipal(Principal("mallory")).withRunId(RunId("fixed"))
+    val unscoped = runAgui(agent, input("t-config-none"), config = base)
+    finishedResult(unscoped) shouldBe Some(ujson.Str("a"))
+    val scoped =
+      runAgui(agent, input("t-config-a"), scope = AguiScope.Tenant(TenantId("a"), Principal("alice")), config = base)
+    finishedResult(scoped) shouldBe Some(ujson.Str("b"))
+
+    agent.runtime.history(ThreadId("t-config-none")).value should not be empty
+    agent.runtime
+      .history(ThreadId("t-config-none"), config = RunConfig().withTenantId(TenantId("x")))
+      .left
+      .value shouldBe
+      a[GraphError.TenantMismatch]
+    agent.runtime.history(ThreadId("t-config-a"), config = RunConfig().withTenantId(TenantId("a"))).value should not be
+      empty
+    agent.runtime.history(ThreadId("t-config-a"), config = RunConfig().withTenantId(TenantId("x"))).left.value shouldBe
+      a[GraphError.TenantMismatch]
+
+    val ids = Seq(unscoped, scoped).map(_.head.asInstanceOf[RunStarted].llm4sRunId.value)
+    ids.distinct should have size 2
+    ids should not contain "fixed"
+  }
+
   // ---- helpers bound to this spec's matchers
 
   private def runAgui(
@@ -979,11 +1035,15 @@ class AguiRunSpec
     private val secondMayRun = new CountDownLatch(1)
     private val secondWaits  = new CountDownLatch(1)
     private val writerGate   = new CountDownLatch(1)
+    private val resubscribed = new AtomicBoolean(false)
     private val calls        = new AtomicInteger(0)
     private val bursting = SpecTools.tool("burst") { (t, context) =>
       if t.text == "2" then
         secondWaits.countDown()
-        secondMayRun.await(30, TimeUnit.SECONDS)
+        // live ticks while waiting: a resubscription delivers one only once its replay has caught up
+        val deadline = System.nanoTime() + 30.seconds.toNanos
+        while !secondMayRun.await(20, TimeUnit.MILLISECONDS) && System.nanoTime() < deadline do
+          context.run.progress("tick", 1, ujson.Obj())
       (0 until Burst).foreach(i => context.run.emit(s"burst-${t.text}", 1, ujson.Obj("i" -> i)))
       context.run.emit(s"burst-${t.text}-done", 1, ujson.Obj())
       calls.incrementAndGet()
@@ -1008,16 +1068,23 @@ class AguiRunSpec
     private val emit: AguiEvent => Unit = e =>
       writerGate.await(30, TimeUnit.SECONDS)
       seen.emit(e)
-      e match
-        // the first resubscription has delivered the first burst: it is caught up, so the second burst lags it again
-        case Custom("burst-1-done", _) => secondMayRun.countDown()
-        case _                         => ()
+    // the second burst waits until the first resubscription is live: the writer has made it, and it has delivered a
+    // live tick, which it holds until its replay has caught up; so the second burst's commit lags it again
+    private val probe = AguiRun.Probe(
+      onListen = {
+        case StreamEvent.Live(live) if live.name == "tick" && resubscribed.get => secondMayRun.countDown()
+        case _                                                                 => ()
+      },
+      onResubscribed = () => resubscribed.set(true)
+    )
     private val caller = Thread.ofPlatform().start { () =>
-      AguiRun.stream(
+      AguiRun.probed(
         agent,
         AguiInput.parse(input("t-lag")).value,
         AguiScope.Tenant(TenantId("lagging"), Principal("p")),
-        AguiOptions.default.withOutboundBytes(256).withMaxResubscribes(maxResubscribes)
+        AguiOptions.default.withOutboundBytes(256).withMaxResubscribes(maxResubscribes),
+        RunConfig(),
+        probe
       )(emit)
     }
     // the writer stays blocked until the first burst is committed and the second tool waits

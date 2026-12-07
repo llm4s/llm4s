@@ -10,7 +10,8 @@ import org.llm4s.types.Result
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicReference }
 import java.util.concurrent.locks.ReentrantLock
 import scala.collection.mutable
-import scala.util.{ Failure, Try, Using }
+import scala.util.Using
+import scala.util.control.NonFatal
 
 /**
  * The in-process glue a route calls for one AG-UI request (design `docs/superpowers/specs/2026-12-01-agui-protocol-design.md`,
@@ -37,6 +38,10 @@ object AguiRun:
    * terminal event has been emitted, or once the client has gone. `config` gives the run's budgets and metadata;
    * its tenant and principal are replaced by `scope`'s, and its run id by a new one (the client's `runId` is never an
    * llm4s run id). The server checks that the caller owns `input.threadId` within the tenant before calling this.
+   *
+   * An unexpected exception (a bug, not a refusal or a run's failure) is rethrown once the request is closed: the run
+   * cancelled and awaited within [[AguiOptions.drainTimeout]], `RUN_ERROR` `llm4s:failed` written if no terminal event
+   * was, and the writer finished.
    */
   def stream(
     agent: Agent,
@@ -60,7 +65,8 @@ object AguiRun:
 
   final private[agui] case class Probe(
     onListen: StreamEvent => Unit = _ => (),
-    onRead: () => Unit = () => ()
+    onRead: () => Unit = () => (),
+    onResubscribed: () => Unit = () => ()
   )
 
   /** The roles that never seed a thread: an agent's history holds no system message (design, decision 7). */
@@ -182,8 +188,13 @@ object AguiRun:
      */
     private def finish(writer: Thread): Unit = uninterrupted {
       if !terminalSent.get && !gone then
-        cancelRun()
         stopFollowing()
+        // a throw while the run is still going: cancel it and wait, bounded, so the thread is free on return
+        cancelWanted = true
+        Option(runRef.get).fold(()) { run =>
+          if run.cancelAndAwaitEnd(options.drainTimeout) then
+            val _ = run.awaitEnded()
+        }
         mapped(_.failed(AguiMapper.FailedMessage, AguiMapper.Codes.Failed))
       else stopFollowing()
       if gone && !terminalSent.get then count(AguiMetrics.Runs, "client_gone")
@@ -355,25 +366,32 @@ object AguiRun:
             case _ => ()
         }
 
-    /** The writer: emits each frame in order, resubscribes when asked; stops at `Done` or when the client has gone. */
+    /**
+     * The writer: emits each frame in order, resubscribes when asked; stops at `Done`. Any throw - from `emit` (the
+     * client went away) or anything else, fatal ones and an `InterruptedException` included - ends it as a client gone:
+     * the buffer is closed, so no listener waits on it, and the run is cancelled. A fatal error is rethrown after that.
+     */
     private def write(): Unit =
-      var going = true
-      while going do
-        outbound.take() match
-          case Item.Done => going = false
-          case Item.Frame(event) =>
-            Try(emit(event)) match
-              case Failure(e) =>
-                logger.info(
-                  s"An AG-UI client went away on thread ${threadId.value} (${e.getClass.getSimpleName}); the run is cancelled"
-                )
-                gone = true
-                outbound.close()
-                locked(stateLock)(changed.signalAll())
-                cancelRun()
-                going = false
-              case _ => ()
-          case Item.Resubscribe(afterSeq) => resubscribe(afterSeq)
+      try
+        var going = true
+        while going do
+          outbound.take() match
+            case Item.Done                  => going = false
+            case Item.Frame(event)          => emit(event)
+            case Item.Resubscribe(afterSeq) => resubscribe(afterSeq)
+      catch
+        case e: Throwable =>
+          logger.info(
+            s"An AG-UI client went away on thread ${threadId.value} (${e.getClass.getSimpleName}); the run is cancelled"
+          )
+          gone = true
+          outbound.close()
+          locked(stateLock)(changed.signalAll())
+          cancelRun()
+          e match
+            case _: InterruptedException => Thread.currentThread().interrupt()
+            case NonFatal(_)             => ()
+            case fatal                   => throw fatal
 
     private def resubscribe(afterSeq: Long): Unit =
       agent.runtime.subscribe(threadId, afterSeq, Agent.StreamCapacity, config, nested = false)(listen) match
@@ -384,7 +402,7 @@ object AguiRun:
               active = Some(sub)
               false
           }
-          if late then sub.cancel()
+          if late then sub.cancel() else probe.onResubscribed()
         case Left(error) =>
           logger.warn(s"Resubscribing to thread ${threadId.value} failed: ${error.getClass.getSimpleName}")
           locked(stateLock) {
@@ -407,6 +425,8 @@ object AguiRun:
     /** Appends one event for the writer; the terminal one is counted in the metrics, once. */
     private def enqueue(event: AguiEvent, interruptible: Boolean): Unit =
       event match
+        // a client gone first is counted as `client_gone` when the request ends
+        case _ if gone => ()
         case AguiEvent.RunFinished(_, _, _, outcome, _) if terminalSent.compareAndSet(false, true) =>
           count(AguiMetrics.Runs, outcome.toJson("type").str)
         case AguiEvent.RunError(_, code) if terminalSent.compareAndSet(false, true) =>
