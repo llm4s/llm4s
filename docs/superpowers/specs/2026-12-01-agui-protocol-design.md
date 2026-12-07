@@ -477,7 +477,9 @@ and takes:
   overload that takes a `UserMessage` and a `history` (slice U0; today's `UserMessage` overload passes `Nil`).
   `user`, `assistant` (text and `toolCalls`) and `tool` messages are seeded; `system` and `developer` are
   `RUN_ERROR` `llm4s:unsupported_role` (an agent's history holds no system message, `Agent.scala:103-104`);
-  `reasoning` and `activity` are dropped. With it off (the default), or on an existing thread, they are ignored,
+  `reasoning` and `activity` are dropped. An earlier message llm4s cannot hold (a video part, a file with no
+  provider, tool-call arguments that are not JSON) is `RUN_ERROR` `llm4s:unsupported_content` when it would seed a new
+  thread (slice U2). With it off (the default), or on an existing thread, they are ignored,
   since `history` there is a `ValidationError`. A thread created by another request between the read and the start
   makes that start a `ValidationError`, which is a `RUN_ERROR` `llm4s:failed`; the client sends again.
 - **A thread whose last run is incomplete** (cancelled, a client gone, timed out, crashed) meets
