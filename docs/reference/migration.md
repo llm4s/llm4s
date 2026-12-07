@@ -222,8 +222,10 @@ place, after the webhook outbox's step: a SQLite file from schema version 18 to 
 Three new tables hold scheduled runs' schedules, their firings and the last revision of each deleted schedule (a
 tombstone, so a key's revisions never repeat). No existing table changes. This is a full stop upgrade, as every store
 schema change is ([Upgrades](../guide/agents/multiple-machines#upgrades)): an older build refuses the migrated file or
-schema. A tombstone is removed only when a schedule is created again under its id, so an application that deletes
-many schedules under ids it never reuses keeps one small row for each.
+schema, so where several instances share a store, stop every instance of the older build before the first of this
+release opens it; a rolling upgrade across it is not possible. A tombstone is removed only when a schedule is created
+again under its id, so an application that deletes many schedules under ids it never reuses keeps one small row for
+each.
 
 `CheckpointStore` (experimental) gains `scheduleStore` and `withScheduleStore`, beside `runQueue` and `withRunQueue`.
 A custom `CheckpointerBackend` that gives its store no schedule store keeps working; its `scheduleStore` answers a
