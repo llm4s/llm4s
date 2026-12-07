@@ -737,8 +737,9 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   mean over its own scored cases is 0.75, so neither the rule nor `MaxDrop(judge, 0)` fails. The reading that meets the
   stated goal was taken: the rule counts shared cases bad now (no output, no score, or an error in any repeat) that were
   not bad in the baseline, and fails when there are more than `extra` (0 without a `MaxErrors`). A case bad in both runs
-  does not count. A baseline case the current run no longer has (`Verdict.removed`) counts as missing, unless it was
-  bad in the baseline: a missing case's extreme form is a run that shares no case with its baseline (a wrong dataset
+  does not count. A baseline case the current run no longer has (`Verdict.removed`) counts as missing, unless the
+  baseline's scorer erred on it (a case the baseline's target failed on, with no output, does count, so a baseline
+  holding failed cases cannot let a run drop them unseen): a missing case's extreme form is a run that shares no case with its baseline (a wrong dataset
   path, or every id renamed), which would otherwise compare nothing and pass. `MaxErrors` can allow removed cases, and a
   refreshed baseline clears them. `MaxDrop` is unchanged: it compares each run's mean over the shared cases. The rule applies to metrics
   both runs have with the same fingerprint; a new metric has no baseline and is skipped. A `MaxErrors` replaces the rule
@@ -750,7 +751,13 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   compared"), and, per metric both runs have, when no shared case was scored on it in the baseline or in the current
   run (a baseline written while every call failed would otherwise gate nothing on that metric for ever). A metric only
   the current run has compares no less than the baseline holds, so it does not fail. `EvalSuite`'s update refuses a
-  run with no case, or with a metric no case was scored on (`n == 0`), naming the metric, as it refuses a partial one.
+  run with no case, one where the target gave no output for some case (naming the cases: a missing case is never part
+  of a healthy baseline), or one with a metric no case was scored on (`n == 0`, naming the metric), as it refuses a
+  partial one. A scorer error is allowed: `exactMatch` and its kin err on a case with no reference. The rule all of
+  this keeps: a check built from `EvalSuite` and any threshold list does not pass when the current run compares fewer
+  cases or metrics than the baseline holds, or when either side scored nothing, except as a `MaxErrors(metric, extra)`
+  explicitly allows up to `extra` cases. With `repeats > 1` (slice g), a judge erring on one repeat of every case gives
+  `n == 0`, so the update refuses it; revisit there.
   A threshold listed twice is told apart by `describe`, so two with a NaN value (which equals nothing) are one.
 - **Removed metrics.** A metric only the baseline has (a scorer dropped, or renamed, which makes it a new metric) is
   listed in `Verdict.removedMetrics` and fails the check until the baseline is refreshed, shown in the console report

@@ -473,10 +473,13 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     v.failures.flatMap(_.cases) shouldBe Vector(ExampleId("a"), ExampleId("b"))
   }
 
-  it should "pass one removed case under MaxErrors(metric, 1), and not count one that was bad in the baseline" in {
+  // c is scored with an error in the baseline (it had an output), so its removal does not count; a case the target
+  // failed on there does (gate F1(b), next test)
+  it should "pass one removed case under MaxErrors(metric, 1), and not count one the baseline's scorer erred on" in {
     val exactOnly = Seq(fp("exact"))
-    val baseline  = record(Seq(ok("a", "exact" -> P), ok("b", "exact" -> P), missing("c")), exactOnly)
-    val current   = record(Seq(ok("a", "exact" -> P)), exactOnly)
+    val baseline =
+      record(Seq(ok("a", "exact" -> P), ok("b", "exact" -> P), ok("c", "exact" -> E("no reference"))), exactOnly)
+    val current = record(Seq(ok("a", "exact" -> P)), exactOnly)
     Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 1))).passed shouldBe true
     Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 0))).failures.flatMap(_.cases) shouldBe
       Vector(ExampleId("b"))
@@ -553,6 +556,22 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     val current = record(Seq(twoErrors, ok("b", "exact" -> P)), exactOnly)
     Regression.check(current, baseline, Seq.empty).failures.map(f => (f.threshold, f.cases)) shouldBe
       Vector((None, Vector(ExampleId("a"))))
+  }
+
+  // gate F1(b): a hand-committed Complete baseline in which the target failed on most cases
+  it should "count a removed case that was missing in the baseline, so a run cannot drop the cases it failed on" in {
+    val exactOnly = Seq(fp("exact"))
+    val baseline  = record(ok("a", "exact" -> P) +: (1 to 9).map(i => missing(s"m$i")), exactOnly)
+    val current   = record(Seq(ok("a", "exact" -> P)), exactOnly)
+    Seq(Seq.empty, Seq(Threshold.NoNewFailures("exact"))).foreach { ts =>
+      withClue(ts) {
+        val v = Regression.check(current, baseline, ts)
+        v.passed shouldBe false
+        v.failures.flatMap(_.cases) shouldBe (1 to 9).map(i => ExampleId(s"m$i")).toVector
+      }
+    }
+    // MaxErrors allows them explicitly, as the design chose
+    Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 9))).passed shouldBe true
   }
 }
 

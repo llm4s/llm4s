@@ -268,18 +268,52 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
     val empty           = capitals.copy(examples = List.empty[Example[String, String]])
     val messages        = failures(runSuite(new Probe(out, baseline, echo(), data = Right(empty)), update))
     messages.size shouldBe 1
-    messages.head should include("no case")
+    messages.head should include("the run has no case")
     Files.exists(baseline) shouldBe false
   }
 
   it should "refuse a run that scored no case on a metric, naming it" in {
     val (out, baseline) = dirs
-    // every target call fails, as with a missing API key: no case has an output to score
-    val broken   = Target.fn[String, String]("echo", "1")(_ => Left(ValidationError("apiKey", "missing")))
-    val messages = failures(runSuite(new Probe(out, baseline, broken), update))
+    // every judge call fails, as with a missing API key: each case has an output, but no score
+    val judge = new Scorer[String, String, String] {
+      def name: String                                     = "judge.down"
+      def kind: ScorerKind                                 = ScorerKind.Judge
+      def fingerprint: ScorerFingerprint                   = ScorerFingerprint(name, "1")
+      def named(n: String): Scorer[String, String, String] = this
+      def score(example: Example[String, String], output: String, context: CaseContext): Result[Score] =
+        Left(ValidationError("apiKey", "missing"))
+    }
+    val messages =
+      failures(runSuite(new Probe(out, baseline, echo(), scorers = Seq(Scorers.exactMatch[String], judge)), update))
     messages.size shouldBe 1
-    messages.head should include("exact_match")
+    messages.head should include("judge.down")
     messages.head should include("no case was scored")
     Files.exists(baseline) shouldBe false
+  }
+
+  // gate F1(a): a case the target failed on is never part of a healthy baseline
+  it should "refuse a run where the target gave no output for some case, naming it" in {
+    val (out, baseline) = dirs
+    val flaky = Target.fn[String, String]("echo", "1")(s =>
+      if (s == "Rome") Left(ValidationError("apiKey", "missing")) else Right(s)
+    )
+    val messages = failures(runSuite(new Probe(out, baseline, flaky), update))
+    messages.size shouldBe 1
+    messages.head should include("no output for it")
+    Files.exists(baseline) shouldBe false
+  }
+
+  it should "write a baseline whose scorer errs on some case but scores others" in {
+    val (out, baseline) = dirs
+    val partial = new Scorer[String, String, String] {
+      def name: String                                     = "needs_ref"
+      def kind: ScorerKind                                 = ScorerKind.Deterministic
+      def fingerprint: ScorerFingerprint                   = ScorerFingerprint(name, "1")
+      def named(n: String): Scorer[String, String, String] = this
+      def score(example: Example[String, String], output: String, context: CaseContext): Result[Score] =
+        if (example.id.value == "it") Left(ValidationError("referenceOutput", "none")) else Right(Score.pass())
+    }
+    failures(runSuite(new Probe(out, baseline, echo(), scorers = Seq(partial)), update)) shouldBe empty
+    Files.exists(baseline) shouldBe true
   }
 }

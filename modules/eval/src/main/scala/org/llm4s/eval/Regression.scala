@@ -192,8 +192,13 @@ object Regression {
       val before = badCases(baselineById, metric)
       // per case: a case bad now and not in the baseline, so an error that moves from one case to another counts; a
       // baseline case the run no longer has is missing too, so a run that shares no case with its baseline fails
-      val removedOk = removed.filterNot(id => status(baselineById(id), metric) == Status.Bad)
-      val newly     = now.filterNot(before.toSet) ++ removedOk
+      // a removed case counts unless the baseline scored it with an error; one missing there (the target failed) counts,
+      // so a baseline holding failed cases cannot let a run drop them unseen
+      val removedOk = removed.filterNot { id =>
+        val b = baselineById(id)
+        b.outputs.nonEmpty && status(b, metric) == Status.Bad
+      }
+      val newly = now.filterNot(before.toSet) ++ removedOk
       if (newly.size <= extra) None
       else {
         val allowed = if (extra == 0) "" else s" (allowed $extra)"

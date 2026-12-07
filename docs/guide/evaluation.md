@@ -368,17 +368,18 @@ Some rules hold whatever the thresholds say, so a run cannot pass by doing less:
 - For every metric, no case both runs have may err or lose its output when it did not in the baseline. A judge that
   errs on exactly the bad answers would otherwise raise the mean, even if its errors only moved from one case to
   another. A baseline case the run no longer has counts as missing, so a run that shares no case with its baseline
-  (a wrong dataset path, renamed ids) fails. `MaxErrors(metric, extra)` allows `extra` such cases; a case that was
-  already bad in the baseline does not count.
+  (a wrong dataset path, renamed ids) fails. `MaxErrors(metric, extra)` allows `extra` such cases. A case the
+  baseline's scorer erred on does not count; one the baseline's target failed on does.
 - A metric only the baseline has (a scorer you dropped or renamed) fails until you refresh the baseline.
-- A check with no case both runs have fails, even against an empty baseline: it compared nothing.
+- A check that compares nothing fails, even against an empty baseline: no case both runs have ("no case compared"),
+  a baseline with no metric ("no metric compared"), or a metric no shared case was scored on in either run.
 - A metric whose **scorer changed** (another judge model or rubric, a new scorer version) is **incomparable** and fails
   until you refresh the baseline. A renamed scorer is a new metric instead.
 
 Cases are compared by id. Added and removed cases are listed in the verdict and never mixed into a mean (a removed one
 counts as missing, above). Shared cases whose prompt changed are compared as usual and listed too. A different target
-model does not fail the check: it is the change you are measuring, and `Verdict.modelsChanged` shows it. Thresholds compare with a tolerance of 1e-9, so a drop from 0.8 to 0.75
-passes `MaxDrop(metric, 0.05)`.
+model does not fail the check: it is the change you are measuring, and `Verdict.modelsChanged` shows it. Thresholds
+compare with a tolerance of 1e-9, so a drop from 0.8 to 0.75 passes `MaxDrop(metric, 0.05)`.
 
 `ConsoleReport.render(current, baseline, verdict)` prints the verdict and the cases that moved, worst first.
 `JUnitReport` writes one test case per check and threshold, and one per case that newly fails, for a CI system's test
@@ -416,6 +417,7 @@ change is meant, write the baseline with ScalaTest's config map and review it in
 sbt "testOnly *CapitalsEval -- -Dllm4s.eval.update=true"
 ```
 
-A partial run, a run with no case, or one that scored no case on some metric (every call failed, say) is never
-written as a baseline. Nothing else turns the update on: llm4s reads no environment variable or
+A partial run, a run with no case, one where the target gave no output for some case, or one that scored no case on
+some metric (every judge call failed, say) is never written as a baseline. A scorer that errs on some cases, such as
+`exactMatch` on a case with no reference, is allowed. Nothing else turns the update on: llm4s reads no environment variable or
 system property for it.
