@@ -57,6 +57,20 @@ class ImagePricingRegistrySpec extends AnyFlatSpec with Matchers {
     ImagePricingRegistry.costPerImageWithDefaults("dall-e-2", None, ImageSize.Custom(512, 512)) shouldBe Some(0.018)
   }
 
+  it should "give None for an unknown quality, not the standard price" in {
+    ImagePricingRegistry.costPerImageWithDefaults("dall-e-3", Some("ultra"), ImageSize.Square1024) shouldBe None
+  }
+
+  it should "price a dated snapshot like its base model" in {
+    ImagePricingRegistry.costPerImageWithDefaults(
+      "dall-e-3-2026-01-01",
+      Some("standard"),
+      ImageSize.Square1024
+    ) shouldBe Some(0.040)
+    ImagePricingRegistry.costPerImageWithDefaults("dall-e-3-2026-01-01", Some("hd"), ImageSize.Square1024) shouldBe
+      ImagePricingRegistry.costPerImageWithDefaults("dall-e-3", Some("hd"), ImageSize.Square1024)
+  }
+
   "ImagePricingRegistry.estimateCost" should "multiply per-image cost by count" in {
     val singleCost = ImagePricingRegistry.costPerImageWithDefaults("dall-e-3", Some("standard"), ImageSize.Square1024)
     singleCost shouldBe Some(0.040)
@@ -70,6 +84,11 @@ class ImagePricingRegistrySpec extends AnyFlatSpec with Matchers {
 
   it should "return Some(0.0) when count is 0" in {
     ImagePricingRegistry.estimateCost("dall-e-3", Some("standard"), ImageSize.Square1024, 0) shouldBe Some(0.0)
+  }
+
+  it should "return None for a negative count, never a negative cost" in {
+    ImagePricingRegistry.estimateCost("dall-e-3", Some("standard"), ImageSize.Square1024, -1) shouldBe None
+    ImagePricingRegistry.estimateCost("dall-e-3", Some("standard"), ImageSize.Square1024, -3) shouldBe None
   }
 
   "ImagePricingRegistry.knownModels" should "include expected models" in {

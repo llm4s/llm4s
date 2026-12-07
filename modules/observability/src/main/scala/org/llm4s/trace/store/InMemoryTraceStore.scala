@@ -88,17 +88,17 @@ class InMemoryTraceStore extends TraceStore[Id] {
    * Removes the trace and all associated spans from the store.
    *
    * Both the trace record and every span with the same `traceId` are deleted in
-   * a single synchronised operation.  Returns `false` when no trace with the
-   * given `traceId` exists; span cleanup is still attempted in that case.
+   * a single synchronised operation.  Spans are removed even when no trace with
+   * the given `traceId` was saved (`saveSpan` does not require one), in which
+   * case the method returns `false`.
    *
-   * @return `true` when the trace existed and was removed; `false` otherwise
+   * @return `true` when a trace existed and was removed; `false` otherwise
    */
   override def deleteTrace(traceId: TraceId): Boolean = synchronized {
-    if (traces.contains(traceId)) {
-      traces = traces - traceId
-      spans = spans - traceId
-      true
-    } else false
+    val existed = traces.contains(traceId)
+    traces = traces - traceId
+    spans = spans - traceId
+    existed
   }
 
   override def clear(): Unit = synchronized {

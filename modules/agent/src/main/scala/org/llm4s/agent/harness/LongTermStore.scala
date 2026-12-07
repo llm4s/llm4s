@@ -8,6 +8,7 @@ import org.llm4s.types.Result
 import upickle.default.ReadWriter
 
 import java.time.{ Clock, Instant }
+import scala.annotation.unused
 import scala.util.Try
 
 /**
@@ -116,6 +117,24 @@ trait LongTermStore extends AppliedKeys:
 
   /** The entries of `ns` matching `query`, at most `limit`; each store documents how it matches. */
   def search(ns: Namespace, query: String, limit: Int): Result[Listing[StoreEntry]]
+
+  /**
+   * The entries of `ns` nearest in meaning to `query` (#2771), best first, at most `limit`, each with its score: the
+   * cosine similarity of the item's text ([[StoreIndex]]) to the query's, ties in key order. Only a store opened with a
+   * [[StoreIndex]] has it; the default, and a store opened without one, answer that it has none.
+   *
+   * A store embeds an item when a search first reaches it - not when it is written, as a `modify` change runs in a
+   * transaction and must not wait on a provider - and keeps the vector, with the model and the digest of the text it
+   * embeds, until the item's text or the model changes. A search therefore embeds the query, and every item of `ns`
+   * written since the last search, outside any transaction, and ranks the namespace - which [[limits]] bound - in
+   * this JVM, exactly: every store ranks one namespace alike. It is a read, neither fenced nor guarded.
+   *
+   * A blank `query` is refused, as an over-long one and a `limit` below 1 are. An item whose text the provider refuses
+   * to embed - one longer than the model's input - is left out, as an item with no text is, and the rest ranked; any
+   * other failure of the provider fails the search ([[StoreIndex]]).
+   */
+  def semanticSearch(ns: Namespace, @unused query: String, @unused limit: Int): Result[Listing[ScoredEntry]] =
+    Left(ValidationError("index", s"${getClass.getSimpleName} has no semantic index (${ns.render})"))
 
   /**
    * In one transaction, serialisable within `ns`, fenced by `token` (C4's [[org.llm4s.agent.graph.AppliedKeys AppliedKeys]]): a `token`
@@ -377,13 +396,18 @@ object LongTermStore:
 
 /**
  * The in-memory [[LongTermStore]], for tests and single-process applications: one lock for the store.
- * `search` is a case-insensitive substring match over keys and string values.
+ * `search` is a case-insensitive substring match over keys and string values. Opened with a [[StoreIndex]], it has
+ * [[semanticSearch]]: the provider is called outside the store's lock, and the vectors it returns are kept for the
+ * items whose text they embed.
  */
 @Experimental
-final class InMemoryLongTermStore private (val limits: StoreLimits, clock: Clock) extends LongTermStore:
+final class InMemoryLongTermStore private (val limits: StoreLimits, clock: Clock, index: Option[StoreIndex])
+    extends LongTermStore:
   private var namespaces = Map.empty[Namespace, Map[String, StoreItem]]
   private var applied    = Map.empty[String, ujson.Value]
   private var newest     = Map.empty[String, FencingToken]
+  // the vectors of indexed items (#2771), by namespace and key: removed with their item, replaced when stale
+  private var vectors = Map.empty[Namespace, Map[String, StoreIndex.Indexed]]
 
   /** Refuses `token` if older than the newest seen for `key.scope`; otherwise makes it the newest. Locked. */
   private def fenced[A](key: EffectKey, token: FencingToken)(body: => Result[A]): Result[A] =
@@ -406,12 +430,14 @@ final class InMemoryLongTermStore private (val limits: StoreLimits, clock: Clock
   override def deleteNamespace(ns: Namespace): Result[Int] = transaction("deleteNamespace") {
     val gone = items(ns).size
     namespaces -= ns
+    vectors -= ns
     Right(gone)
   }
 
   override def deleteTenant(tenant: Option[TenantId]): Result[Int] = transaction("deleteTenant") {
     val (gone, kept) = namespaces.partition(_._1.tenant == tenant)
     namespaces = kept
+    vectors = vectors.filterNot(_._1.tenant == tenant)
     Right(gone.valuesIterator.map(_.size).sum)
   }
 
@@ -462,6 +488,32 @@ final class InMemoryLongTermStore private (val limits: StoreLimits, clock: Clock
       Listing.of(hits, limit)
     }
 
+  /**
+   * The namespace read under the lock, its stale items and the query embedded outside it, and the new vectors kept,
+   * under the lock again, for the items whose text they still embed.
+   */
+  override def semanticSearch(ns: Namespace, query: String, limit: Int): Result[Listing[ScoredEntry]] =
+    index.fold(super.semanticSearch(ns, query, limit)) { idx =>
+      StoreIndex.checkQuery(ns, query, limit).flatMap { _ =>
+        val (all, kept) = synchronized((items(ns), vectors.getOrElse(ns, Map.empty)))
+        val entries     = all.toVector.sortBy(_._1)(LongTermStore.KeyOrder).map((k, i) => StoreEntry(k, detached(i)))
+        StoreIndex.search(idx, query, entries, kept.get, limit).map { found =>
+          synchronized {
+            val now = items(ns)
+            val stillCurrent = found.fresh.filter { (k, indexed) =>
+              now.get(k).flatMap(i => idx.text(i.value)).exists(StoreIndex.digest(_) == indexed.digest)
+            }
+            if stillCurrent.nonEmpty then
+              vectors = vectors.updated(ns, vectors.getOrElse(ns, Map.empty) ++ stillCurrent)
+          }
+          found.listing
+        }
+      }
+    }
+
+  /** How many item vectors the store keeps (#2771). */
+  private[agent] def indexedItems: Int = synchronized(vectors.valuesIterator.map(_.size).sum)
+
   def modify[A: ReadWriter](ns: Namespace, key: String, effect: EffectKey, token: FencingToken)(
     change: StoreView => Result[StoreChange[A]]
   ): Result[A] = LongTermStore.checked("put", ns, key).flatMap(_ => modifyChecked(ns, key, effect, token)(change))
@@ -508,6 +560,8 @@ final class InMemoryLongTermStore private (val limits: StoreLimits, clock: Clock
               // the same value, read from the one encoding that was sized
               within(key, next).flatMap(_ => LongTermStore.decode[A](checked.recorded)).map { decoded =>
                 next.foreach(n => namespaces = if n.isEmpty then namespaces - ns else namespaces.updated(ns, n))
+                if checked.write == LongTermStore.Write.Remove then
+                  vectors.get(ns).foreach(v => vectors = vectors.updated(ns, v - key))
                 applied = applied.updated(effect.value, checked.recorded)
                 decoded
               }
@@ -529,4 +583,11 @@ final class InMemoryLongTermStore private (val limits: StoreLimits, clock: Clock
 @Experimental
 object InMemoryLongTermStore:
   def apply(limits: StoreLimits = StoreLimits.default, clock: Clock = Clock.systemUTC()): InMemoryLongTermStore =
-    new InMemoryLongTermStore(limits, clock)
+    new InMemoryLongTermStore(limits, clock, None)
+
+  /** A store with [[LongTermStore.semanticSearch]] over `index` (#2771). */
+  def apply(limits: StoreLimits, clock: Clock, index: StoreIndex): InMemoryLongTermStore =
+    new InMemoryLongTermStore(limits, clock, Some(index))
+
+  /** A store with [[LongTermStore.semanticSearch]] over `index`, the default limits and the system clock. */
+  def apply(index: StoreIndex): InMemoryLongTermStore = apply(StoreLimits.default, Clock.systemUTC(), index)

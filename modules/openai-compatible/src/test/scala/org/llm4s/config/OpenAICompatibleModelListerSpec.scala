@@ -149,10 +149,19 @@ class OpenAICompatibleModelListerSpec extends AnyFunSuite with Matchers:
         "http://localhost:8000/v1/models"
       ),
       (MistralModelLister, ProviderId("mistral"), "https://api.mistral.ai/v1", "https://api.mistral.ai/v1/models"),
-      (XaiModelLister, ProviderId("xai"), "https://api.x.ai/v1", "https://api.x.ai/v1/models")
+      (XaiModelLister, ProviderId("xai"), "https://api.x.ai/v1", "https://api.x.ai/v1/models"),
+      // A trailing slash on the configured base URL must not double the slash before `models` (#3646)
+      (XaiModelLister, ProviderId("xai"), "https://api.x.ai/v1/", "https://api.x.ai/v1/models"),
+      (DeepSeekModelLister, ProviderId("deepseek"), "https://api.deepseek.com/", "https://api.deepseek.com/models"),
+      (
+        OpenRouterModelLister,
+        ProviderId("openrouter"),
+        "https://or.example.test/api/v1/",
+        "https://or.example.test/api/v1/models"
+      )
     )
     cases.foreach { (lister, id, baseUrl, expected) =>
-      withClue(id.asString) {
+      withClue(s"${id.asString} $baseUrl") {
         val mockHttp = MockHttpClient(HttpResponse(200, modelsBody, Map.empty))
         lister
           .listModels(namedConfig(id, "m", baseUrl = Some(baseUrl), apiKey = Some("k")), mockHttp)

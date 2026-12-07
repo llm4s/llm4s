@@ -14,7 +14,7 @@ import scala.util.Try
  * Every task runs on a virtual thread of its own, so a task that times out and is interrupted can never leak an
  * interrupt onto unrelated work on a reused pool thread.
  */
-private[rag] object BoundedParallel {
+private[llm4s] object BoundedParallel {
 
   /**
    * `f` over `items`, at most `maxConcurrency` at once, the results in the order of `items`. With one item, or a

@@ -133,7 +133,7 @@ object Checkpoint:
     )
 
   /** The format this build writes. */
-  val CurrentFormat: Int = 9
+  val CurrentFormat: Int = 10
 
   /**
    * Migrations of the checkpoint format itself, keyed by the version they upgrade from.
@@ -155,9 +155,12 @@ object Checkpoint:
    * 8 -> 9: a blocked run's outcome names the guardrail only (#2853): the `reason` a format-8 `Blocked` outcome
    * holds is dropped as it is read, and a build that predates the change refuses format 9 rather than fail to read
    * an outcome without one.
+   * 9 -> 10: a background child (#2452) records the agent that started it ([[RunOrigin.background]]); nothing to
+   * rewrite, as every earlier child was started by a call that waited for it, but a build that predates the field
+   * refuses format 10 rather than read a background child as one, and abandon it at its parent's next start.
    */
   private val formatVersion: SchemaVersion =
-    SchemaVersion(9)(
+    SchemaVersion(10)(
       1 -> addSuspension,
       2 -> addTenant,
       3 -> addFailedStatus,
@@ -165,7 +168,8 @@ object Checkpoint:
       5 -> addBreakpoints,
       6 -> addTaskLineages,
       7 -> addChildThreads,
-      8 -> dropBlockedReason
+      8 -> dropBlockedReason,
+      9 -> addBackgroundOrigin
     )
 
   private def addSuspension(json: ujson.Value): Result[ujson.Value] =
@@ -237,6 +241,13 @@ object Checkpoint:
         case _ => ()
       upgraded.obj.get("outcome").foreach(unreasoned)
       upgraded("formatVersion") = 9
+      upgraded
+    }.toResult
+
+  private def addBackgroundOrigin(json: ujson.Value): Result[ujson.Value] =
+    Try {
+      val upgraded = ujson.copy(json)
+      upgraded("formatVersion") = 10
       upgraded
     }.toResult
 

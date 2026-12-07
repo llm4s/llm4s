@@ -1,0 +1,313 @@
+package org.llm4s.eval
+
+import org.llm4s.error.{ ProcessingError, ValidationError }
+import org.llm4s.eval.dataset.{ Example, ExampleId }
+import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, ResponseFormat, SystemMessage, UserMessage }
+import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
+import org.llm4s.types.ProviderModelTypes.ModelName
+import org.scalatest.EitherValues
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+/**
+ * `JudgeScorer.graded` and `JudgeScorer.pairwise` (docs/design/llm4s-eval.md, "Scorers", "LLM judge"): one call per
+ * case asking for a strict JSON schema, read with core's `JsonReply`, asked once more without the format when the
+ * client refuses it; a score off the scale is an error, never clamped; no temperature forced; pairwise order drawn
+ * from the case seed, scored 1, 0.5 or 0.
+ */
+class JudgeScorerSpec extends AnyFlatSpec with Matchers with EitherValues {
+
+  private val JudgeModel = ModelName("judge-model")
+
+  private val helpfulness = Rubric("helpfulness", "Does the answer help the user?", JudgeScale.Graded(5))
+  private val polite      = Rubric("Polite Tone!", "Is it polite?", JudgeScale.PassFail)
+
+  private def example(reference: Option[String] = Some("Paris")) =
+    Example[String, String](ExampleId("fr"), "What is the capital of France?", reference)
+
+  private def context(meter: Meter = new Meter, seed: Long = 0L) =
+    CaseContext(ExampleId("fr")).withMeter(meter).withSeed(seed)
+
+  private def reply(json: String, model: String = "judge-model-2026") = Reply.text(json).withModel(model)
+
+  private def graded(
+    client: ScriptedLLMClient,
+    rubric: Rubric = helpfulness,
+    options: CompletionOptions = CompletionOptions()
+  ) =
+    JudgeScorer.graded(client, JudgeModel, rubric, options)
+
+  "JudgeScorer.graded" should "normalise a score of 1..points to [0, 1], with the reasoning as the reason" in {
+    val client = ScriptedLLMClient.always(reply("""{"reasoning": "Names the city.", "score": 4}"""))
+    val s      = graded(client).score(example(), "Paris", context()).value
+    s.value shouldBe 0.75 // (4 - 1) / (5 - 1)
+    s.passed shouldBe None
+    s.reason shouldBe Some("Names the city.")
+    s.details("score").num shouldBe 4.0
+    s.details("points").num shouldBe 5.0
+    Seq(1 -> 0.0, 5 -> 1.0).foreach { case (raw, value) =>
+      graded(ScriptedLLMClient.always(reply(s"""{"reasoning": "r", "score": $raw}""")))
+        .score(example(), "Paris", context())
+        .value
+        .value shouldBe value
+    }
+  }
+
+  it should "give a pass/fail rubric a pass flag: 1 passes, 0 fails" in {
+    val passed = graded(ScriptedLLMClient.always(reply("""{"reasoning": "ok", "score": 1}""")), polite)
+      .score(example(), "Paris, thanks!", context())
+      .value
+    (passed.value, passed.passed) shouldBe ((1.0, Some(true)))
+    val failed = graded(ScriptedLLMClient.always(reply("""{"reasoning": "rude", "score": 0}""")), polite)
+      .score(example(), "Paris, obviously.", context())
+      .value
+    (failed.value, failed.passed) shouldBe ((0.0, Some(false)))
+  }
+
+  it should "record the model that answered, the rubric's hash and the caller's options on the score" in {
+    val client = ScriptedLLMClient.always(reply("""{"reasoning": "r", "score": 3}"""))
+    val s = graded(client, options = CompletionOptions().withMaxTokens(200))
+      .score(example(), "Paris", context())
+      .value
+    val judge = s.judge.get
+    judge.model shouldBe ModelName("judge-model-2026")
+    judge.rubricHash shouldBe "8ad0a41d6d8bc85a513da093f2d332857a1c2406d38f4e4c0438de17248b73ca"
+    judge.options shouldBe ujson.Obj("maxTokens" -> 200)
+  }
+
+  // "Names": `JudgeScorer.graded` on the rubric `helpfulness` is `judge.helpfulness`. The rubric hash is the sha-256
+  // of the canonical {"criteria", "name", "scale"} (Python's hashlib over the canonical text, not this code).
+  it should "be named judge.<rubric>, kind Judge, with the judge model the caller named in its fingerprint" in {
+    val s = graded(ScriptedLLMClient.always(reply("{}")), options = CompletionOptions().withMaxTokens(200))
+    s.name shouldBe "judge.helpfulness"
+    s.kind shouldBe ScorerKind.Judge
+    s.fingerprint shouldBe ScorerFingerprint(
+      "judge.helpfulness",
+      "graded-1",
+      Some(
+        JudgeRecord(
+          JudgeModel,
+          "8ad0a41d6d8bc85a513da093f2d332857a1c2406d38f4e4c0438de17248b73ca",
+          ujson.Obj("maxTokens" -> 200)
+        )
+      )
+    )
+    val pf = graded(ScriptedLLMClient.always(reply("{}")), polite)
+    pf.name shouldBe "judge.polite_tone_"
+    pf.fingerprint.judge.get.rubricHash shouldBe "4564faddd04e64341e60b20974866679192333bf5048fb8f897071f41302baf5"
+    s.named("helpful").fingerprint shouldBe s.fingerprint.withName("helpful")
+  }
+
+  it should "ask once, for a strict JSON schema, keeping the caller's options and forcing no temperature" in {
+    val client = ScriptedLLMClient.always(reply("""{"reasoning": "r", "score": 2}"""))
+    graded(client, options = CompletionOptions().withMaxTokens(200)).score(example(), "Paris", context()).value
+    client.callCount shouldBe 1
+    val options = client.lastCall.get.options
+    options.maxTokens shouldBe Some(200)
+    options.temperature shouldBe None
+    options.responseFormat match {
+      case Some(f: ResponseFormat.JsonSchema) =>
+        f.strict shouldBe true
+        f.schema("required").arr.map(_.str).toSet shouldBe Set("reasoning", "score")
+        f.schema("properties")("score")("enum").arr.map(_.num) shouldBe Seq(1.0, 2.0, 3.0, 4.0, 5.0)
+      case other => fail(s"expected a JSON schema format, got $other")
+    }
+  }
+
+  it should "show the rubric, the scale, the question, the reference and the answer in the prompt" in {
+    val client = ScriptedLLMClient.always(reply("""{"reasoning": "r", "score": 2}"""))
+    graded(client).score(example(), "It is Paris.", context()).value
+    val text = client.lastCall.get.messages
+      .map {
+        case s: SystemMessage => s.content
+        case u: UserMessage   => u.content
+        case other            => other.toString
+      }
+      .mkString("\n")
+    Seq(
+      "helpfulness",
+      "Does the answer help the user?",
+      "1",
+      "5",
+      "What is the capital of France?",
+      "Paris",
+      "It is Paris."
+    ).foreach(t => text should include(t))
+    // a case with no reference shows none
+    val noRef = ScriptedLLMClient.always(reply("""{"reasoning": "r", "score": 2}"""))
+    graded(noRef).score(example(None), "It is Paris.", context()).value
+    (noRef.lastCall.get.conversation.messages.last.content should not).include("reference")
+  }
+
+  it should "ask once more without the format when the client refuses it, and not for any other failure" in {
+    val refused = ScriptedLLMClient.sequence(
+      Reply.failure(ValidationError("responseFormat", "this model has no structured output")),
+      reply("""Sure. {"reasoning": "r", "score": 5}""")
+    )
+    graded(refused).score(example(), "Paris", context()).value.value shouldBe 1.0
+    refused.callCount shouldBe 2
+    refused.calls(1).options.responseFormat shouldBe None
+
+    val down = ScriptedLLMClient.sequence(Reply.failure(ProcessingError("http", "503")), reply("{}"))
+    graded(down).score(example(), "Paris", context()).left.value.message should include("503")
+    down.callCount shouldBe 1
+  }
+
+  it should "read the reply leniently, past a fence and prose" in {
+    val client = ScriptedLLMClient.always(reply("Here you go:\n```json\n{\"reasoning\": \"r\", \"score\": 3}\n```"))
+    graded(client).score(example(), "Paris", context()).value.value shouldBe 0.5
+  }
+
+  it should "find the reply's object past a bracketed list in the prose before it" in {
+    val client = ScriptedLLMClient.always(reply("""Weighing points [1, 2]: {"reasoning": "r", "score": 3}"""))
+    graded(client).score(example(), "Paris", context()).value.value shouldBe 0.5
+  }
+
+  it should "be an error, never clamped, for a score off the scale, not whole, not a number, or no JSON" in {
+    val bad = Seq(
+      """{"reasoning": "r", "score": 6}""",
+      """{"reasoning": "r", "score": 0}""",
+      """{"reasoning": "r", "score": 3.5}""",
+      """{"reasoning": "r", "score": "3"}""",
+      """{"reasoning": "r"}""",
+      """[3]""",
+      "I would give it a 3."
+    )
+    bad.foreach { text =>
+      withClue(text) {
+        graded(ScriptedLLMClient.always(reply(text))).score(example(), "Paris", context()).isLeft shouldBe true
+      }
+    }
+    graded(ScriptedLLMClient.always(reply("""{"reasoning": "r", "score": 2}""")), polite)
+      .score(example(), "Paris", context())
+      .isLeft shouldBe true
+  }
+
+  it should "be an error for a graded scale of fewer than 2 points, before any call" in {
+    val client = ScriptedLLMClient.always(reply("""{"reasoning": "r", "score": 1}"""))
+    graded(client, Rubric("one", "x", JudgeScale.Graded(1))).score(example(), "Paris", context()).isLeft shouldBe true
+    client.callCount shouldBe 0
+  }
+
+  it should "record each of its calls in the case meter, a failed one as a call" in {
+    val meter = new Meter
+    val client = ScriptedLLMClient.sequence(
+      Reply.failure(ValidationError("responseFormat", "no")),
+      reply("""{"reasoning": "r", "score": 2}""")
+    )
+    graded(client).score(example(), "Paris", context(meter)).value
+    meter.calls shouldBe 2
+  }
+
+  // A judge that throws, rather than returning a Left, is still a paid call: it counts toward maxCalls.
+  it should "record a client that throws as a failed call, and return a Left" in {
+    val throwing = new org.llm4s.llmconnect.LLMClient {
+      def complete(conversation: Conversation, options: CompletionOptions) = throw new IllegalStateException("socket")
+      def streamComplete(conversation: Conversation, options: CompletionOptions)(
+        onChunk: org.llm4s.llmconnect.model.StreamedChunk => Unit
+      ) = complete(conversation, options)
+      def contextWindow: Int     = 1000
+      def reserveCompletion: Int = 100
+    }
+    val meter = new Meter
+    JudgeScorer
+      .graded(throwing, JudgeModel, helpfulness)
+      .score(example(), "Paris", context(meter))
+      .left
+      .value
+      .message should include("socket")
+    meter.calls shouldBe 1
+  }
+
+  // The judge sets its own response format, so a caller's is replaced on the call and is not part of the fingerprint.
+  it should "replace a response format in the caller's options, leaving it out of the fingerprint" in {
+    val client     = ScriptedLLMClient.always(reply("""{"reasoning": "r", "score": 2}"""))
+    val withFormat = graded(client, options = CompletionOptions().withResponseFormat(ResponseFormat.Json))
+    withFormat.fingerprint shouldBe graded(client).fingerprint
+    withFormat.score(example(), "Paris", context()).value
+    client.lastCall.get.options.responseFormat match {
+      case Some(_: ResponseFormat.JsonSchema) => succeed
+      case other                              => fail(s"expected the judge's schema, got $other")
+    }
+  }
+
+  it should "judge part of a richer output through `on`" in {
+    final case class Answer(text: String)
+    val client = ScriptedLLMClient.always(reply("""{"reasoning": "r", "score": 5}"""))
+    val s      = graded(client).on[Answer](_.text)
+    s.score(example(), Answer("Paris"), context()).value.value shouldBe 1.0
+    client.lastCall.get.conversation.messages.last.content should include("Paris")
+  }
+
+  // ---- pairwise ----
+
+  /** A judge that names as winner the answer whose text holds `GOOD`, or a tie when both or neither do. */
+  private def preferGood(): ScriptedLLMClient = ScriptedLLMClient.respondingTo { case c: Conversation =>
+    val text = c.messages.last.content
+    def section(tag: String): String =
+      text.substring(text.indexOf(s"<$tag>"), text.indexOf(s"</$tag>"))
+    val (a, b) = (section("answer_a").contains("GOOD"), section("answer_b").contains("GOOD"))
+    val winner = if (a == b) "tie" else if (a) "A" else "B"
+    reply(s"""{"reasoning": "r", "winner": "$winner"}""")
+  }
+
+  private def pairwise(client: ScriptedLLMClient, baseline: ExampleId => Option[String]) =
+    JudgeScorer.pairwise(client, JudgeModel, helpfulness, baseline)
+
+  "JudgeScorer.pairwise" should "score 1 when the output wins, 0 when the baseline does and 0.5 for a tie, in either order" in {
+    val orders = (0L until 20L).map { seed =>
+      val win  = pairwise(preferGood(), _ => Some("bad")).score(example(), "GOOD", context(seed = seed)).value
+      val lose = pairwise(preferGood(), _ => Some("GOOD")).score(example(), "bad", context(seed = seed)).value
+      val tie  = pairwise(preferGood(), _ => Some("GOOD too")).score(example(), "GOOD", context(seed = seed)).value
+      (win.value, lose.value, tie.value) shouldBe ((1.0, 0.0, 0.5))
+      win.details("order").str
+    }
+    // the order is drawn from the case seed, so twenty seeds show both
+    orders.toSet shouldBe Set("output_first", "baseline_first")
+  }
+
+  it should "draw the same order from the same seed" in {
+    def order(seed: Long) =
+      pairwise(preferGood(), _ => Some("bad")).score(example(), "GOOD", context(seed = seed)).value.details("order")
+    (0L until 10L).foreach(seed => order(seed) shouldBe order(seed))
+  }
+
+  it should "be an error, with no call, for a case the baseline has no output for" in {
+    val client = preferGood()
+    pairwise(client, _ => None).score(example(), "GOOD", context()).left.value.message should include("baseline")
+    client.callCount shouldBe 0
+  }
+
+  // Pairwise does not use the scale, so its rubric hash is the sha-256 of the canonical {"criteria", "name"}
+  // (Python's hashlib), and two rubrics that differ only in scale are one fingerprint.
+  it should "hash the rubric without the scale it does not use" in {
+    val s = pairwise(preferGood(), _ => None)
+    s.fingerprint.judge.get.rubricHash shouldBe "717b475cc0116e811d9448532291e07a1e00801b620d707493bdbd4269c8f68f"
+    JudgeScorer
+      .pairwise(preferGood(), JudgeModel, helpfulness.withScale(JudgeScale.PassFail), _ => None)
+      .fingerprint shouldBe s.fingerprint
+  }
+
+  it should "name the exception's class when the baseline function throws one with no message" in {
+    val message = pairwise(preferGood(), _ => throw new RuntimeException())
+      .score(example(), "GOOD", context())
+      .left
+      .value
+      .message
+    message should include("java.lang.RuntimeException")
+    (message should not).endWith("null")
+  }
+
+  it should "be named pairwise.<rubric>, kind Judge, version pairwise-1" in {
+    val s = pairwise(preferGood(), _ => None)
+    s.name shouldBe "pairwise.helpfulness"
+    s.kind shouldBe ScorerKind.Judge
+    s.fingerprint.version shouldBe "pairwise-1"
+    s.fingerprint.judge.map(_.model) shouldBe Some(JudgeModel)
+  }
+
+  it should "be an error for a winner it does not know" in {
+    val client = ScriptedLLMClient.always(reply("""{"reasoning": "r", "winner": "C"}"""))
+    pairwise(client, _ => Some("b")).score(example(), "a", context()).isLeft shouldBe true
+  }
+}

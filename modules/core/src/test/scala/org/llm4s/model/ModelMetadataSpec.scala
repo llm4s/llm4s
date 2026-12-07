@@ -1,11 +1,13 @@
 package org.llm4s.model
 
+import org.llm4s.error.ValidationError
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.ProviderModelTypes.ModelName
+import org.scalatest.EitherValues
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-class ModelMetadataSpec extends AnyFlatSpec with Matchers {
+class ModelMetadataSpec extends AnyFlatSpec with Matchers with EitherValues {
 
   "ModelMetadata" should "parse from JSON correctly" in {
     val json = ujson.Obj(
@@ -208,6 +210,35 @@ class ModelMetadataSpec extends AnyFlatSpec with Matchers {
     )
     meta.mode shouldBe ModelMode.Responses
     meta.supportedEndpoints shouldBe Seq("/v1/responses")
+  }
+
+  it should "reject an entry whose list-shaped capability has the wrong shape" in {
+    val malformed = Seq(
+      """"disallowed_params":"temperature"""",
+      """"disallowed_params":["temperature",1]""",
+      """"supported_regions":["us",3]""",
+      """"temperature_constraint":[1.0]""",
+      """"temperature_constraint":[0.0,1.0,5.0]""",
+      """"temperature_constraint":["0","1"]""",
+      """"temperature_constraint":"0-1""""
+    )
+    malformed.foreach { field =>
+      withClue(field) {
+        ModelMetadata
+          .fromJson(ModelName("m"), ujson.read(s"""{"litellm_provider":"openai",$field}"""))
+          .left
+          .value shouldBe a[ValidationError]
+      }
+    }
+  }
+
+  it should "still read well-formed list-shaped capabilities" in {
+    val caps = fromJson(
+      """{"litellm_provider":"openai","disallowed_params":["temperature"],"supported_regions":["us"],"temperature_constraint":[0.0,1.0]}"""
+    ).capabilities
+    caps.disallowedParams shouldBe Some(Set("temperature"))
+    caps.supportedRegions shouldBe Some(List("us"))
+    caps.temperatureConstraint shouldBe Some((0.0, 1.0))
   }
 
   "The bundled registry" should "mark the responses-only OpenAI models and know which endpoints serve the current ones" in {

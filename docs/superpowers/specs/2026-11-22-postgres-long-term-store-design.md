@@ -101,7 +101,8 @@ it matches". Semantic memory does not use this SPI at all: design 4.31 built it 
 
 - A HOCON block for the store: it is reached from a `PostgresCheckpointer` in code, with `StoreLimits`.
 - A SQLite `LongTermStore`. The contract is there for it.
-- Vector search over `LongTermStore` items: it starts with an SPI change, as its own issue.
+- Vector search over `LongTermStore` items: it starts with an SPI change, as its own issue. Settled by #2771
+  (`2026-12-05-semantic-long-term-store-design.md`): `LongTermStore.semanticSearch` over a `StoreIndex`.
 
 ## Known differences from the in-memory store
 

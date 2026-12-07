@@ -22,9 +22,15 @@ object SessionId {
 @Experimental
 final case class FilePath(value: String) extends AnyVal {
   override def toString: String = value
+
+  /**
+   * The text after the last `.` of the file name, the path's last segment after a `/` or `\`; `None` when the name
+   * has no `.` or ends with one. A `.` in a directory name is not an extension.
+   */
   def extension: Option[String] = {
-    val lastDot = value.lastIndexOf('.')
-    if (lastDot >= 0) Some(value.substring(lastDot + 1)) else None
+    val name    = value.substring(math.max(value.lastIndexOf('/'), value.lastIndexOf('\\')) + 1)
+    val lastDot = name.lastIndexOf('.')
+    if (lastDot >= 0 && lastDot < name.length - 1) Some(name.substring(lastDot + 1)) else None
   }
 }
 

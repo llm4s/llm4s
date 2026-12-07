@@ -51,7 +51,8 @@ import scala.jdk.CollectionConverters.*
  * [[advanceStoreClock]] and sets [[exactExpiry]] to `false`, as for `CheckpointerContract`. A durable store overrides
  * [[reopen]] and [[sibling]].
  *
- * Cases may share one database: each uses thread ids and agent ids of its own, and takes only its own agents' entries.
+ * Cases may share one database: each uses thread ids and agent ids of its own, and takes only its own agents' entries;
+ * such a store overrides [[deliveryIdsOf]], so a case reads only its own entries' webhook deliveries.
  */
 trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues with OptionValues:
   import RunQueueContract.Stores
@@ -79,6 +80,21 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
    * (#3091), answering whether the store can; the case that needs it is cancelled when it cannot. The default cannot.
    */
   protected def spoilInput(@unused stores: Stores, @unused entryId: EntryId): Boolean = false
+
+  /**
+   * The webhook outbox in the same database as `stores`' queue (#2447), whose deliveries the queue's closes write; the
+   * cases that read deliveries are cancelled when the store keeps none, and the store must then refuse a submission
+   * that names a webhook. The default keeps none.
+   */
+  protected def webhookOutbox(@unused stores: Stores): Option[WebhookOutbox] = None
+
+  /**
+   * The ids of every delivery the store holds for entry `entryId` (#2447), read without leasing any: what the cases
+   * check "exactly one delivery" by. `None`, the default, has a case lease every due delivery of the outbox to count
+   * them, which suits only a store each case has to itself; a store whose cases share a database overrides it, so no
+   * case leases another case's deliveries.
+   */
+  protected def deliveryIdsOf(@unused stores: Stores, @unused entryId: EntryId): Option[Vector[DeliveryId]] = None
 
   /** Whether lease expiries and close times are exactly the injected clock's; `false` for a store's own clock. */
   protected def exactExpiry: Boolean = true
@@ -1617,6 +1633,196 @@ trait RunQueueContract extends AnyFlatSpecLike with Matchers with EitherValues w
     c.checkpointer.latest(c.thread).value shouldBe None
     val again = c.take("worker-2").value
     c.queue.recordAttempt(again.lease, RunId(s"run-${unique()}")).value shouldBe a[AttemptStart.ThreadDeleted]
+  }
+
+  // ---- webhook deliveries (#2447, run-completion webhooks design, Decisions 2, 3 and 6) ----
+
+  private val hook      = WebhookName.of("contract.hook").toOption.get
+  private val otherHook = WebhookName.of("contract.other").toOption.get
+
+  private def outboxOf(c: Case): WebhookOutbox =
+    webhookOutbox(c.stores).getOrElse(cancel("the store keeps no webhook outbox"))
+
+  /** Submits on `c`'s thread, naming `webhook`. */
+  private def submitNaming(
+    c: Case,
+    webhook: Option[WebhookName],
+    policy: BusyThreadPolicy = BusyThreadPolicy.Enqueue,
+    key: Option[String] = None,
+    tenant: Option[TenantId] = None
+  ): Result[Ticket] =
+    c.queue.submit(
+      Submission(
+        c.thread,
+        c.agent,
+        QueuedInput.query("hello"),
+        tenant,
+        policy,
+        key.map(SubmissionKey.of(_).toOption.get)
+      )
+        .withWebhook(webhook)
+    )
+
+  /**
+   * The ids of the deliveries `outbox` holds for `entry`, read by [[deliveryIdsOf]], or else as many as a take finds:
+   * what "exactly one" is checked by.
+   */
+  private def deliveriesOf(c: Case, outbox: WebhookOutbox, entry: EntryId): Vector[DeliveryId] =
+    deliveryIdsOf(c.stores, entry).getOrElse(
+      outbox.take(s"contract-${unique()}", ttl, 10_000).value.map(_.delivery).filter(_.entryId == entry).map(_.id)
+    )
+
+  /** Checks that `entry`, closed with `outcome`, has exactly one delivery to `hook`, carrying that outcome. */
+  private def deliveredOnce(c: Case, outbox: WebhookOutbox, entry: EntryId, outcome: EntryOutcome): Assertion =
+    val closed = c.entry(entry)
+    closed.outcome shouldBe Some(outcome)
+    val read = outbox.delivery(None, entry).value.value
+    read.webhook shouldBe hook
+    read.closedAt shouldBe closed.closedAt.value
+    read.payload("data")("outcome") shouldBe EntryOutcome.toJson(outcome)
+    deliveriesOf(c, outbox, entry) shouldBe Vector(read.id)
+
+  it should "keep the webhook a submission names with its entry" in {
+    val c = Case()
+    outboxOf(c)
+    val named = submitNaming(c, Some(hook)).value
+    val plain = c.submit().value
+    c.entry(named.entryId).webhook shouldBe Some(hook)
+    c.entry(plain.entryId).webhook shouldBe None
+  }
+
+  it should "write exactly one delivery when a leased entry naming a webhook is closed" in {
+    val c      = Case()
+    val outbox = outboxOf(c)
+    val id     = submitNaming(c, Some(hook)).value.entryId
+    val leased = c.take().value
+    c.queue.recordAttempt(leased.lease, RunId(s"run-${unique()}")).value shouldBe a[AttemptStart.Recorded]
+    outbox.delivery(None, id).value shouldBe None
+    val outcome = EntryOutcome.Done(Some("c-9"), Some(CheckpointStatus.Suspended))
+    c.queue.close(leased.lease, outcome).value
+    deliveredOnce(c, outbox, id, outcome)
+  }
+
+  it should "write exactly one delivery when a cancel closes an entry naming a webhook before it ran" in {
+    val c       = Case()
+    val outbox  = outboxOf(c)
+    val id      = submitNaming(c, Some(hook)).value.entryId
+    val reason  = CancelReason.Requested(Some("no longer needed"))
+    val outcome = EntryOutcome.Cancelled(reason)
+    c.queue.cancel(None, CancelTarget.Entry(id), reason).value.closed shouldBe Set(id)
+    // a second cancel finds it closed, and writes nothing more
+    c.queue.cancel(None, CancelTarget.Entry(id), reason).value.closed shouldBe empty
+    deliveredOnce(c, outbox, id, outcome)
+  }
+
+  it should "write exactly one delivery when a later Interrupt submission closes one naming a webhook" in {
+    val c       = Case()
+    val outbox  = outboxOf(c)
+    val earlier = submitNaming(c, Some(hook), BusyThreadPolicy.Interrupt).value.entryId
+    val later   = c.submit(policy = BusyThreadPolicy.Interrupt).value
+    later.interrupted.map(_.id) shouldBe Vector(earlier)
+    deliveredOnce(c, outbox, earlier, EntryOutcome.Interrupted(Some(later.entryId)))
+    // the later entry names none, and is open
+    outbox.delivery(None, later.entryId).value shouldBe None
+  }
+
+  it should "write exactly one delivery when an attempt finds the thread of an entry naming a webhook deleted" in {
+    val c      = Case()
+    val outbox = outboxOf(c)
+    val id     = submitNaming(c, Some(hook)).value.entryId
+    c.deleteThread()
+    val leased = c.take().value
+    c.queue.recordAttempt(leased.lease, RunId(s"run-${unique()}")).value shouldBe a[AttemptStart.ThreadDeleted]
+    deliveredOnce(c, outbox, id, EntryOutcome.Cancelled(CancelReason.ThreadDeleted))
+  }
+
+  it should "write no delivery for an entry that names no webhook, however it closes" in {
+    val c      = Case()
+    val outbox = outboxOf(c)
+    val closed = c.submit().value.entryId
+    val leased = c.take().value
+    c.queue.close(leased.lease, EntryOutcome.Done(None, None)).value
+    val cancelled = c.submit().value.entryId
+    c.queue.cancel(None, CancelTarget.Entry(cancelled), CancelReason.ThreadDeleted).value
+    val earlier = c.submit(policy = BusyThreadPolicy.Interrupt).value.entryId
+    c.submit(policy = BusyThreadPolicy.Interrupt).value.interrupted.map(_.id) shouldBe Vector(earlier)
+    Vector(closed, cancelled, earlier).foreach { id =>
+      c.entry(id).isOpen shouldBe false
+      outbox.delivery(None, id).value shouldBe None
+      deliveriesOf(c, outbox, id) shouldBe empty
+    }
+  }
+
+  it should "refuse a retry under a held key that names another webhook, or none" in {
+    val c = Case()
+    outboxOf(c)
+    val key   = s"k-${unique()}"
+    val first = submitNaming(c, Some(hook), key = Some(key)).value
+    val again = submitNaming(c, Some(hook), key = Some(key)).value
+    again.existing shouldBe true
+    again.entryId shouldBe first.entryId
+    val reused = QueueError.SubmissionKeyReused(SubmissionKey.of(key).toOption.get, first.entryId)
+    submitNaming(c, Some(otherHook), key = Some(key)).refused shouldBe reused
+    submitNaming(c, None, key = Some(key)).refused shouldBe reused
+    c.ids() shouldBe Vector(first.entryId)
+  }
+
+  it should "write exactly one delivery when closeUntaken closes an entry naming a webhook" in {
+    val c      = Case()
+    val outbox = outboxOf(c)
+    // an agent no worker serves: its entry is never taken
+    val stray = AgentId.of(s"s-${unique()}").toOption.get
+    val id = c.queue
+      .submit(
+        Submission(c.thread, stray, QueuedInput.query("hello"), None, BusyThreadPolicy.Enqueue, None).withWebhook(hook)
+      )
+      .value
+      .entryId
+    c.advance(2.hours)
+    // store-wide: earlier cases' leftovers may close too
+    c.queue.closeUntaken(1.hour, 10_000).value.map(_.id) should contain(id)
+    val outcome = c.entry(id).outcome.value
+    outcome shouldBe a[EntryOutcome.Failed]
+    deliveredOnce(c, outbox, id, outcome)
+  }
+
+  it should "write exactly one delivery when a take closes an entry naming a webhook whose input cannot be read" in {
+    val c      = Case()
+    val outbox = outboxOf(c)
+    val id     = submitNaming(c, Some(hook)).value.entryId
+    if !spoilInput(c.stores, id) then cancel("the store cannot store an entry it cannot read")
+    c.take() shouldBe None
+    val outcome = c.entry(id).outcome.value
+    outcome match
+      case EntryOutcome.Failed(FailureReason.Unrunnable(_)) => succeed
+      case other                                            => fail(s"closed $other")
+    deliveredOnce(c, outbox, id, outcome)
+  }
+
+  it should "carry a dead letter's webhook to the entry a requeue makes, which writes its own delivery" in {
+    val c      = Case()
+    val outbox = outboxOf(c)
+    val id     = submitNaming(c, Some(hook)).value.entryId
+    val first  = c.take().value
+    c.queue.recordAttempt(first.lease, RunId(s"run-${unique()}")).value shouldBe a[AttemptStart.Recorded]
+    val failed = EntryOutcome.Failed(FailureReason.RunFailed("boom"))
+    c.queue.close(first.lease, failed).value
+    deliveredOnce(c, outbox, id, failed)
+    // the caller was told it failed; the re-drive's outcome reaches it too
+    val again = c.queue.requeue(None, id).value.entryId
+    c.entry(again).webhook shouldBe Some(hook)
+    val second = c.take().value
+    c.queue.recordAttempt(second.lease, RunId(s"run-${unique()}")).value shouldBe a[AttemptStart.Recorded]
+    val done = EntryOutcome.Done(None, None)
+    c.queue.close(second.lease, done).value
+    deliveredOnce(c, outbox, again, done)
+  }
+
+  it should "refuse a submission naming a webhook when it keeps no webhook outbox" in {
+    val c = Case()
+    if webhookOutbox(c.stores).isDefined then cancel("the store keeps a webhook outbox")
+    submitNaming(c, Some(hook)).refused shouldBe a[ValidationError]
+    c.ids() shouldBe empty
   }
 
 object RunQueueContract:

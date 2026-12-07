@@ -83,7 +83,11 @@ class ToolCallIdWireFormatSpec extends AnyFlatSpec with Matchers with EitherValu
     ujson.write(roundTrip(json)) shouldBe ujson.write(json)
 
   "A stored checkpoint with tool calls" should "read and write back byte-identical" in {
-    exactly(fixture("checkpoint"))(json => Checkpoint.toJson(Checkpoint.fromJson(json).value))
+    // the format number is the one field a later format changes (format 10, #2452): the rest is byte-identical
+    val stored = ujson.copy(fixture("checkpoint"))
+    stored("formatVersion") = Checkpoint.CurrentFormat
+    Checkpoint.toJson(Checkpoint.fromJson(fixture("checkpoint")).value) shouldBe stored
+    exactly(stored)(json => Checkpoint.toJson(Checkpoint.fromJson(json).value))
     fixture("pendingWrites").arr.foreach(
       exactly(_)(json => upickle.default.writeJs(upickle.default.read[PendingWrite](json)))
     )

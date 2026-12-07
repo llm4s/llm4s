@@ -42,7 +42,7 @@ final class SqliteCheckpointerBackend extends CheckpointerBackend:
           ConfigurationError(s"Invalid ${settings.key("busyTimeout")}: ${e.message}", List(settings.key("busyTimeout")))
         )
       store <- SqliteCheckpointer.open(path, Clock.systemUTC(), config)
-    yield CheckpointStore(kind, store).withRunQueue(store.runQueue)
+    yield CheckpointStore(kind, store).withRunQueue(store.runQueue).withWebhookOutbox(store.webhookOutbox)
 
   private def path(settings: CheckpointerSettings, raw: String): Result[Path] =
     Try(Paths.get(raw)).toEither.left.map { e =>

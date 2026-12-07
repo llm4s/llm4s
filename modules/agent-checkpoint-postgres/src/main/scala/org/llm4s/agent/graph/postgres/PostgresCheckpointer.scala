@@ -2,7 +2,7 @@ package org.llm4s.agent.graph.postgres
 
 import com.zaxxer.hikari.{ HikariConfig, HikariDataSource }
 import org.llm4s.agent.graph.*
-import org.llm4s.agent.harness.{ LongTermStore, StoreLimits }
+import org.llm4s.agent.harness.{ LongTermStore, StoreIndex, StoreLimits }
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.{ CancelledError, LLMError, ProcessingError, ValidationError }
 import org.llm4s.security.Secret
@@ -739,6 +739,14 @@ final class PostgresCheckpointer private (
   lazy val runQueue: org.llm4s.agent.service.RunQueue = new PostgresRunQueue(this)
 
   /**
+   * The store's webhook outbox (#2447), in the same schema and over the same pool as [[runQueue]], whose closes write
+   * its deliveries in their own transactions, so an entry never closes without its delivery. Dispatchers on every
+   * machine take from it, skipping each other's deliveries; its leases expire by the same database clock as claims.
+   * Closing the store closes it.
+   */
+  lazy val webhookOutbox: org.llm4s.agent.service.WebhookOutbox = new PostgresWebhookOutbox(this)
+
+  /**
    * The store's long-term store (#2453), in the same schema and over the same pool as its checkpoints, so every
    * machine of an agent service shares `/memories/` files (`StoreFileBackend`) and whatever else it keeps by
    * `(Namespace, key)`. It passes `llm4s-agent-testkit`'s `LongTermStoreContract`, as `InMemoryLongTermStore` does:
@@ -749,7 +757,8 @@ final class PostgresCheckpointer private (
    *  - `limits` are checked in that transaction, counted as the in-memory store counts them; each instance enforces
    *    its own, so give every machine the same;
    *  - `StoreItem.updated` is the database's clock, and every call is bounded as the store's calls are;
-   *  - `search` is the in-memory store's keyword match (case-insensitive, keys and string values), not a semantic one;
+   *  - `search` is the in-memory store's keyword match (case-insensitive, keys and string values); `semanticSearch`
+   *    needs a `StoreIndex` (the overload below);
    *  - a key, or a namespace's tenant, holding NUL or an unpaired surrogate is refused: PostgreSQL text holds neither.
    *
    * '''Retention.''' Items belong to no thread: neither [[deleteThread]], [[prune]] nor [[sweep]] removes one, and
@@ -761,6 +770,15 @@ final class PostgresCheckpointer private (
    * Closing the store closes it. A `change` passed to `modify` runs inside the transaction: it must not block.
    */
   def longTermStore(limits: StoreLimits = StoreLimits.default): LongTermStore = new PostgresLongTermStore(this, limits)
+
+  /**
+   * [[longTermStore]] with `LongTermStore.semanticSearch` over `index` (#2771): an item's vector is kept in the
+   * store's schema (`checkpoint_store_vectors`, version 12) with the digest of the text it embeds and the model that
+   * embedded it, shared by every machine, and deleted with its item. Give every machine the same index, as the same
+   * limits. A search embeds, outside any transaction, the query and every item written since a search last reached it.
+   */
+  def longTermStore(limits: StoreLimits, index: StoreIndex): LongTermStore =
+    new PostgresLongTermStore(this, limits, Some(index))
 
   // whether this thread is inside a `modify` change of this store's long-term store, which must not call back into it
   private val storeChange                        = new ThreadLocal[java.lang.Boolean]()
