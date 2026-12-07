@@ -1,6 +1,7 @@
 package org.llm4s.agent.agui
 
 import org.llm4s.annotation.Experimental
+import org.llm4s.metrics.{ Metric, MetricsCollector }
 
 import scala.concurrent.duration.*
 
@@ -21,6 +22,7 @@ import scala.concurrent.duration.*
  * @param drainTimeout how long [[AguiRun]] waits, after the run ends, for a resubscription to deliver the run's last
  *   durable events, and for a cancelled run to end
  * @param maxResubscribes how many times [[AguiRun]] resubscribes after the client fell behind; at least 0
+ * @param metrics where [[AguiRun]] counts its requests ([[AguiMetrics]]); none by default
  */
 @Experimental
 final case class AguiOptions private (
@@ -31,16 +33,19 @@ final case class AguiOptions private (
   strictInterrupts: Boolean,
   outboundBytes: Int,
   drainTimeout: FiniteDuration,
-  maxResubscribes: Int
+  maxResubscribes: Int,
+  metrics: Option[MetricsCollector]
 ):
-  def withRaw(value: Boolean): AguiOptions                 = copy(raw = value)
-  def withExposeErrors(value: Boolean): AguiOptions        = copy(exposeErrors = value)
-  def withSeedHistory(value: Boolean): AguiOptions         = copy(seedHistory = value)
-  def withOnIncomplete(value: AguiIncomplete): AguiOptions = copy(onIncomplete = value)
-  def withStrictInterrupts(value: Boolean): AguiOptions    = copy(strictInterrupts = value)
-  def withOutboundBytes(value: Int): AguiOptions           = copy(outboundBytes = math.max(1, value))
-  def withDrainTimeout(value: FiniteDuration): AguiOptions = copy(drainTimeout = value)
-  def withMaxResubscribes(value: Int): AguiOptions         = copy(maxResubscribes = math.max(0, value))
+  def withRaw(value: Boolean): AguiOptions                      = copy(raw = value)
+  def withExposeErrors(value: Boolean): AguiOptions             = copy(exposeErrors = value)
+  def withSeedHistory(value: Boolean): AguiOptions              = copy(seedHistory = value)
+  def withOnIncomplete(value: AguiIncomplete): AguiOptions      = copy(onIncomplete = value)
+  def withStrictInterrupts(value: Boolean): AguiOptions         = copy(strictInterrupts = value)
+  def withOutboundBytes(value: Int): AguiOptions                = copy(outboundBytes = math.max(1, value))
+  def withDrainTimeout(value: FiniteDuration): AguiOptions      = copy(drainTimeout = value)
+  def withMaxResubscribes(value: Int): AguiOptions              = copy(maxResubscribes = math.max(0, value))
+  def withMetrics(value: MetricsCollector): AguiOptions         = copy(metrics = Some(value))
+  def withMetrics(value: Option[MetricsCollector]): AguiOptions = copy(metrics = value)
 
 @Experimental
 object AguiOptions:
@@ -59,7 +64,8 @@ object AguiOptions:
     strictInterrupts: Boolean = false,
     outboundBytes: Int = DefaultOutboundBytes,
     drainTimeout: FiniteDuration = 5.seconds,
-    maxResubscribes: Int = 3
+    maxResubscribes: Int = 3,
+    metrics: Option[MetricsCollector] = None
   ): AguiOptions =
     new AguiOptions(
       raw,
@@ -69,7 +75,8 @@ object AguiOptions:
       strictInterrupts,
       math.max(1, outboundBytes),
       drainTimeout,
-      math.max(0, maxResubscribes)
+      math.max(0, maxResubscribes),
+      metrics
     )
 
 /** What input on a thread whose last run is incomplete (cancelled, a client gone, timed out, crashed) does. */
@@ -94,3 +101,22 @@ enum AguiScope:
 
   /** A run with no tenant, for a server that has none. */
   case Unscoped
+
+/**
+ * What [[AguiRun]] counts with [[AguiOptions.metrics]] (design, decision 8). Each is labelled by the agent's id and
+ * one bounded value; never a thread, run or interrupt id.
+ */
+@Experimental
+object AguiMetrics:
+
+  /** Requests by how they ended: `success`, `interrupt`, `cancelled`, `error`, or `client_gone` with no terminal. */
+  val Runs: Metric.Counter =
+    Metric.counter("llm4s.agui.runs", "AG-UI requests, by how they ended", "agent", "outcome")
+
+  /** `RUN_ERROR`s by code, such as `llm4s:failed` or `llm4s:resume_incomplete`. */
+  val Errors: Metric.Counter =
+    Metric.counter("llm4s.agui.errors", "AG-UI requests that ended in RUN_ERROR, by code", "agent", "code")
+
+  /** Input fields llm4s ignored that a request sent with a value: `state`, `tools`, `context`, `forwardedProps`. */
+  val Ignored: Metric.Counter =
+    Metric.counter("llm4s.agui.ignored", "RunAgentInput fields sent and ignored, by field", "agent", "field")

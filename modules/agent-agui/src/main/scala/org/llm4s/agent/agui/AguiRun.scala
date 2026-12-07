@@ -3,11 +3,11 @@ package org.llm4s.agent.agui
 import org.llm4s.agent.{ Agent, AgentResult, AgentRun, AgentStatus, Suspension }
 import org.llm4s.agent.graph.*
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.LLMError
+import org.llm4s.error.{ CancelledError, LLMError }
 import org.llm4s.llmconnect.model.{ Message, ToolCallId, UsageSummary, UserMessage }
 import org.llm4s.types.Result
 
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.{ AtomicBoolean, AtomicReference }
 import java.util.concurrent.locks.ReentrantLock
 import scala.collection.mutable
 import scala.util.{ Failure, Try, Using }
@@ -63,6 +63,9 @@ object AguiRun:
     onRead: () => Unit = () => ()
   )
 
+  /** The roles that never seed a thread: an agent's history holds no system message (design, decision 7). */
+  private val UnseedableRoles: Set[String] = Set("system", "developer")
+
   /** A client's `runId`: 1 to 128 characters of `A-Z a-z 0-9 . _ : -` (design, decision 7). */
   private val ClientRunId = "[A-Za-z0-9._:-]{1,128}".r
 
@@ -99,8 +102,13 @@ object AguiRun:
     private var bytes  = 0
     private var closed = false
 
-    def put(item: Item, size: Int): Unit = locked(lock) {
-      while !closed && bytes > 0 && bytes + size > limit do room.await()
+    /**
+     * Appends `item`, waiting for room. A listener's wait is interruptible, so cancelling its subscription ends it; the
+     * calling thread's is not, so an interrupt there never loses the terminal event.
+     */
+    def put(item: Item, size: Int, interruptible: Boolean): Unit = locked(lock) {
+      while !closed && bytes > 0 && bytes + size > limit do
+        if interruptible then room.await() else room.awaitUninterruptibly()
       if !closed then
         items.enqueue(item -> size)
         bytes += size
@@ -157,15 +165,31 @@ object AguiRun:
     @volatile private var gone         = false
     @volatile private var streamFailed = false
     @volatile private var cancelWanted = false
+    @volatile private var reinterrupt  = false
+    private val terminalSent           = new AtomicBoolean(false)
     private val runRef                 = new AtomicReference[AgentRun](null)
 
     def run(): Unit =
+      input.ignored.toVector.sorted.foreach(field => count(AguiMetrics.Ignored, field))
       val writer = Thread.ofVirtual().name(s"agui-writer-${config.runId.value}").start(() => write())
-      begin()
-      uninterrupted {
-        outbound.put(Item.Done, 0)
-        writer.join()
-      }
+      Using.resource(new AutoCloseable { def close(): Unit = finish(writer) })(_ => begin())
+      if reinterrupt then Thread.currentThread().interrupt()
+
+    /**
+     * Runs on every exit of [[run]], a throw included: a run that ended without a terminal event (an unexpected
+     * failure) is cancelled and gets `RUN_ERROR` `llm4s:failed`, following stops, and the writer is given `Done` and
+     * waited for, so it never outlives the request.
+     */
+    private def finish(writer: Thread): Unit = uninterrupted {
+      if !terminalSent.get && !gone then
+        cancelRun()
+        stopFollowing()
+        mapped(_.failed(AguiMapper.FailedMessage, AguiMapper.Codes.Failed))
+      else stopFollowing()
+      if gone && !terminalSent.get then count(AguiMetrics.Runs, "client_gone")
+      outbound.put(Item.Done, 0, interruptible = false)
+      while writer.isAlive do if CancelledError.catchInterrupt(writer.join()).isLeft then reinterrupt = true
+    }
 
     private def refusal(): AguiMapper = new AguiMapper(threadId, input.runId, None, options, Set.empty)
 
@@ -233,9 +257,14 @@ object AguiRun:
         read(agent.runtime.history(threadId, limit = 1, config = config)) match
           case Left(error)                          => Left(() => refuse(codeOf(error), messageOf(error)))
           case Right(existing) if existing.nonEmpty => Right(Nil)
+          case Right(_) if input.unseedable.exists(UnseedableRoles) =>
+            val roles = input.unseedable.filter(UnseedableRoles).distinct.mkString(", ")
+            Left(() => refuse(AguiMapper.Codes.UnsupportedRole, s"a thread is not seeded with $roles messages"))
           case Right(_) if input.unseedable.nonEmpty =>
             val roles = input.unseedable.distinct.mkString(", ")
-            Left(() => refuse(AguiMapper.Codes.UnsupportedRole, s"a thread is not seeded with $roles messages"))
+            Left(() =>
+              refuse(AguiMapper.Codes.UnsupportedContent, s"an earlier $roles message holds content llm4s does not")
+            )
           case Right(_) => Right(input.seed)
 
     /** Starts the run with this session's listener, follows it to its end and closes it. */
@@ -269,11 +298,17 @@ object AguiRun:
       val closing = latest()
       mapped(_.finished(result, closing))
 
-    /** Waits, within the drain timeout, for a resubscription to deliver the run's terminal durable event. */
+    /**
+     * Waits, within the drain timeout, for a resubscription to deliver the run's terminal durable event. An interrupt
+     * ends the wait as the timeout would; the flag is set again when [[run]] returns.
+     */
     private def awaitTerminal(): Unit = locked(stateLock) {
       val deadline = System.nanoTime() + options.drainTimeout.toNanos
-      while following && !terminalSeen && !gone && deadline - System.nanoTime() > 0 do
-        val _ = changed.awaitNanos(deadline - System.nanoTime())
+      var waiting  = true
+      while waiting && following && !terminalSeen && !gone && deadline - System.nanoTime() > 0 do
+        if CancelledError.catchInterrupt(changed.awaitNanos(deadline - System.nanoTime())).isLeft then
+          reinterrupt = true
+          waiting = false
     }
 
     private def stopFollowing(): Unit =
@@ -313,10 +348,11 @@ object AguiRun:
             )
           }
           if streamFailed then cancelRun()
-          out.foreach(e => outbound.put(Item.Frame(e), size(e)))
+          out.foreach(enqueue(_, interruptible = true))
           event match
-            case StreamEvent.Disconnected(lastSeq, _) if again => outbound.put(Item.Resubscribe(lastSeq), 0)
-            case _                                             => ()
+            case StreamEvent.Disconnected(lastSeq, _) if again =>
+              outbound.put(Item.Resubscribe(lastSeq), 0, interruptible = true)
+            case _ => ()
         }
 
     /** The writer: emits each frame in order, resubscribes when asked; stops at `Done` or when the client has gone. */
@@ -366,7 +402,21 @@ object AguiRun:
       send((if m.isStarted then Vector.empty else m.started(None)) ++ f(m))
     }
 
-    private def send(events: Vector[AguiEvent]): Unit = events.foreach(e => outbound.put(Item.Frame(e), size(e)))
+    private def send(events: Vector[AguiEvent]): Unit = events.foreach(enqueue(_, interruptible = false))
+
+    /** Appends one event for the writer; the terminal one is counted in the metrics, once. */
+    private def enqueue(event: AguiEvent, interruptible: Boolean): Unit =
+      event match
+        case AguiEvent.RunFinished(_, _, _, outcome, _) if terminalSent.compareAndSet(false, true) =>
+          count(AguiMetrics.Runs, outcome.toJson("type").str)
+        case AguiEvent.RunError(_, code) if terminalSent.compareAndSet(false, true) =>
+          count(AguiMetrics.Runs, "error")
+          count(AguiMetrics.Errors, code.getOrElse(AguiMapper.Codes.Failed))
+        case _ => ()
+      outbound.put(Item.Frame(event), size(event), interruptible)
+
+    private def count(metric: org.llm4s.metrics.Metric.Counter, label: String): Unit =
+      options.metrics.foreach(_.increment(metric, Seq(agent.id.value, label)))
 
     private def size(event: AguiEvent): Int = ujson.write(event.toJson).length
 

@@ -341,7 +341,7 @@ class AguiRunSpec
     starts(first) shouldBe Vector("c1")
     val interrupt = interrupts(first).loneElement
     interrupt.id should include(DelegatedAnswers.Separator.toString)
-    delegatedShape(interrupt)
+    delegatedShape(interrupt, agent, "t-delegated")
 
     val second =
       runAgui(agent, resuming("t-delegated", answer(interrupt.id, resolved(ujson.Obj("approved" -> true)))), Set("c1"))
@@ -381,7 +381,7 @@ class AguiRunSpec
     val interrupt = interrupts(first).loneElement
     interrupt.id.count(_ == DelegatedAnswers.Separator) shouldBe 2
     starts(first) shouldBe Vector("c1")
-    delegatedShape(interrupt)
+    delegatedShape(interrupt, agent, "t-deep")
 
     val second =
       runAgui(agent, resuming("t-deep", answer(interrupt.id, resolved(ujson.Obj("approved" -> true)))), Set("c1"))
@@ -418,6 +418,7 @@ class AguiRunSpec
       )
     )
     codeOf(unknown) shouldBe "llm4s:interrupt_not_pending"
+    unknown.head shouldBe RunStarted("t-refused", ClientRun, None)
     agent.pending(ThreadId("t-refused")).value.value.approvals should have size 2
     client.callCount shouldBe 1
     ran.asScala shouldBe empty
@@ -794,6 +795,104 @@ class AguiRunSpec
     snapshotTexts(events).last shouldBe ("assistant" -> "all done")
   }
 
+  it should "ignore an earlier message llm4s cannot hold unless it would seed a new thread, and refuse it then" in {
+    // decision 7: earlier messages are ignored with seedHistory off and on an existing thread
+    val video = Seq(
+      ujson.Obj(
+        "id"   -> "v",
+        "role" -> "user",
+        "content" -> ujson.Arr(
+          ujson.Obj("type" -> "video", "source" -> ujson.Obj("type" -> "url", "value" -> "https://x.test/v.mp4"))
+        )
+      )
+    )
+    val client = ScriptedLLMClient.of((1 to 3).map(i => CompletionFixture.simple(s"a$i"))*)
+    val agent  = plain(client)
+    val seed   = AguiOptions.default.withSeedHistory(true)
+
+    finishedResult(runAgui(agent, input("t-video-off", "q", earlier = video))) shouldBe Some(ujson.Str("a1"))
+    client.sent(0) shouldBe Vector(UserMessage("q"))
+
+    finishedResult(runAgui(agent, input("t-video-old"))) shouldBe Some(ujson.Str("a2"))
+    finishedResult(runAgui(agent, input("t-video-old", "q", earlier = video), options = seed)) shouldBe
+      Some(ujson.Str("a3"))
+
+    val refused = runAgui(agent, input("t-video-new", "q", earlier = video), options = seed)
+    codeOf(refused) shouldBe "llm4s:unsupported_content"
+    refused.head shouldBe RunStarted("t-video-new", ClientRun, None)
+    client.callCount shouldBe 3
+  }
+
+  it should "count runs by outcome, errors by code and ignored fields, labelled by agent, with a collector" in {
+    val metrics = new RecordingMetrics
+    val options = AguiOptions.default.withMetrics(metrics)
+    val client  = ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("done"))
+    val agent   = approving(client, new CopyOnWriteArrayList[String]())
+    val first   = input("t-metrics", "deploy")
+    first("tools") = ujson.Arr(ujson.Obj("name" -> "confirm", "description" -> "d", "parameters" -> ujson.Obj()))
+    first("context") = ujson.Null
+    val id = interrupts(runAgui(agent, first, options = options)).loneElement.id
+    runAgui(agent, input("t-metrics", runId = "bad id"), options = options)
+    runAgui(
+      agent,
+      resuming("t-metrics", answer(id, resolved(ujson.Obj("approved" -> true)))),
+      Set("c1"),
+      options = options
+    )
+
+    metrics.counts shouldBe Map(
+      ("llm4s.agui.ignored", Seq("assistant", "tools"))               -> 1.0,
+      ("llm4s.agui.runs", Seq("assistant", "interrupt"))              -> 1.0,
+      ("llm4s.agui.runs", Seq("assistant", "error"))                  -> 1.0,
+      ("llm4s.agui.errors", Seq("assistant", "llm4s:invalid_run_id")) -> 1.0,
+      ("llm4s.agui.runs", Seq("assistant", "success"))                -> 1.0
+    )
+    AguiMetrics.Runs.labelNames shouldBe Vector("agent", "outcome")
+    AguiMetrics.Errors.labelNames shouldBe Vector("agent", "code")
+    AguiMetrics.Ignored.labelNames shouldBe Vector("agent", "field")
+  }
+
+  it should "write exactly one terminal event, and free its writer, when interrupted while draining a resubscription" in {
+    // a lag with the writer blocked leaves a resubscription pending when the run ends, so the closing waits for it;
+    // an interrupt then must end that wait as a timeout would, never abort the request
+    val bursting = SpecTools.tool("burst") { (_, context) =>
+      (0 until Burst).foreach(i => context.run.emit("burst-1", 1, ujson.Obj("i" -> i)))
+      ToolOutcome.success(ToolContent.Json(ujson.Str("burst")))
+    }
+    val agent = built(
+      Agent
+        .builder("assistant", ScriptedLLMClient.of(calling(call("c1", "burst", "1")), CompletionFixture.simple("done")))
+        .withToolSet(SpecTools.set(bursting))
+    )
+    val gate    = new CountDownLatch(1)
+    val seen    = new Seen
+    val flagged = new AtomicBoolean(false)
+    val caller = Thread.ofPlatform().start { () =>
+      AguiRun.stream(
+        agent,
+        AguiInput.parse(input("t-drain-interrupt")).value,
+        AguiScope.Unscoped,
+        AguiOptions.default.withDrainTimeout(60.seconds)
+      ) { e =>
+        gate.await(30, TimeUnit.SECONDS)
+        seen.emit(e)
+      }
+      flagged.set(Thread.currentThread().isInterrupted)
+    }
+    val waiting = System.nanoTime() + 30.seconds.toNanos
+    while !caller.getStackTrace.exists(_.getMethodName.contains("awaitTerminal")) && System.nanoTime() < waiting do
+      Thread.sleep(10)
+    caller.getStackTrace.exists(_.getMethodName.contains("awaitTerminal")) shouldBe true
+    caller.interrupt()
+    gate.countDown()
+    caller.join(20000)
+    caller.isAlive shouldBe false
+    val events = checked(seen.all)
+    events.count(e => e.isInstanceOf[RunFinished] || e.isInstanceOf[RunError]) shouldBe 1
+    finishedResult(events) shouldBe Some(ujson.Str("done"))
+    flagged.get shouldBe true
+  }
+
   // ---- helpers bound to this spec's matchers
 
   private def runAgui(
@@ -824,9 +923,11 @@ class AguiRunSpec
     case RunError(_, Some(code)) => code
     case other                   => fail(s"expected RUN_ERROR, got $other")
 
-  private def delegatedShape(interrupt: AguiInterrupt) =
+  private def delegatedShape(interrupt: AguiInterrupt, agent: Agent, thread: String) =
     interrupt.reason shouldBe "llm4s:delegated_approval"
-    interrupt.subagentRunId shouldBe defined
+    // decision 4: a delegated interrupt's subagentRunId is its ChildRef.runId
+    val child = agent.pending(ThreadId(thread)).value.value.delegated.loneElement._2.child
+    interrupt.subagentRunId shouldBe Some(child.runId.value)
     interrupt.toolCallId shouldBe None
     interrupt.metadata.value.contains(AguiInterrupts.ToolExecution) shouldBe false
     val llm4s = interrupt.metadata("llm4s")
@@ -909,12 +1010,8 @@ class AguiRunSpec
       seen.emit(e)
       e match
         // the first resubscription has delivered the first burst: it is caught up, so the second burst lags it again
-        case Custom("burst-1-done", _) =>
-          Thread.ofVirtual().start { () =>
-            Thread.sleep(500)
-            secondMayRun.countDown()
-          }: Unit
-        case _ => ()
+        case Custom("burst-1-done", _) => secondMayRun.countDown()
+        case _                         => ()
     private val caller = Thread.ofPlatform().start { () =>
       AguiRun.stream(
         agent,
@@ -939,6 +1036,22 @@ object AguiRunSpec {
 
   /** More durable events than a subscription's queue holds, in one commit. */
   val Burst: Int = Agent.StreamCapacity + 76
+
+  /** A collector that keeps every counter increment, by metric name and label values. */
+  final class RecordingMetrics extends org.llm4s.metrics.MetricsCollector {
+    private val recorded = new java.util.concurrent.ConcurrentHashMap[(String, Seq[String]), Double]()
+    def counts: Map[(String, Seq[String]), Double] = recorded.asScala.toMap
+    override def increment(metric: org.llm4s.metrics.Metric.Counter, labelValues: Seq[String], amount: Double): Unit =
+      recorded.merge(metric.name -> labelValues, amount, (a, b) => a + b): Unit
+    override def observeRequest(
+      provider: String,
+      model: String,
+      outcome: org.llm4s.metrics.Outcome,
+      duration: FiniteDuration
+    ): Unit = ()
+    override def addTokens(provider: String, model: String, inputTokens: Long, outputTokens: Long): Unit = ()
+    override def recordCost(provider: String, model: String, costUsd: Double): Unit                      = ()
+  }
 
   final class Seen {
     private val events          = new CopyOnWriteArrayList[AguiEvent]()

@@ -34,7 +34,9 @@ enum AguiResume:
  *   audio or documents from data, a URL or a provider file)
  * @param seed the messages before the trailing one that can seed a new thread: `user`, `assistant` (text and tool
  *   calls) and `tool`; `reasoning` and `activity` messages are dropped
- * @param unseedable the roles of earlier messages that never seed a thread: `system` and `developer`
+ * @param unseedable the roles of earlier messages that cannot seed a thread: `system` and `developer` always, and
+ *   `user`, `assistant` or `tool` for one whose content llm4s does not hold. They are ignored unless a new thread is
+ *   seeded, which [[AguiRun]] then refuses
  * @param resume the answers to the thread's pending interrupts, in the order sent
  * @param ignored the fields llm4s ignores that the client sent with a value: `state`, `tools`, `context`,
  *   `forwardedProps`
@@ -86,8 +88,9 @@ object AguiInput:
 
   /**
    * Decodes a `RunAgentInput`. `threadId`, `runId` and `messages` are required; every message must have the shape
-   * AG-UI's 1.0 schema gives its role, and an earlier `user` or `tool` message must hold only content llm4s holds,
-   * else the input is a `ValidationError`, as is a `resume` entry that is malformed or names an interrupt twice.
+   * AG-UI's 1.0 schema gives its role, else the input is a `ValidationError`, as is a `resume` entry that is
+   * malformed or names an interrupt twice. An earlier message whose content llm4s does not hold is not an error: it
+   * is listed in `unseedable`, and matters only when it would seed a new thread.
    * What the run then refuses (an invalid `runId`, an unsupported version, no user message) is [[AguiRun]]'s.
    */
   def parse(json: ujson.Value): Result[AguiInput] =
@@ -97,7 +100,7 @@ object AguiInput:
       runId    <- string(root, "runId", "input")
       version  <- optString(root, "protocolVersion", "input")
       raw      <- array(root, "messages", "input")
-      decoded  <- traverse(raw.zipWithIndex.toVector)((m, i) => decode(m, s"messages[$i]", raw.size - 1 == i))
+      decoded  <- traverse(raw.zipWithIndex.toVector)((m, i) => decode(m, s"messages[$i]"))
       resume   <- resumeOf(root.value.get("resume"))
     yield
       val (earlier, last) = if decoded.isEmpty then (decoded, None) else (decoded.init, decoded.lastOption)
@@ -124,40 +127,36 @@ object AguiInput:
     case ujson.Obj(items) => items.nonEmpty
     case _                => true
 
-  /** A message; `trailing` keeps a user message llm4s cannot hold as `Dropped`, since the run refuses it itself. */
-  private def decode(json: ujson.Value, at: String, trailing: Boolean): Result[Decoded] =
+  /**
+   * A message of the shape the schema gives its role. One whose content llm4s does not hold (a video part, a file with
+   * no provider, tool-call arguments that are not JSON, an assistant message with neither text nor calls) is
+   * `Refused` by its role: it matters only if it would seed a new thread (design, decision 7).
+   */
+  private def decode(json: ujson.Value, at: String): Result[Decoded] =
     objectAt(json, at).flatMap { m =>
       string(m, "role", at).flatMap {
-        case "user" =>
-          content(m, at)
-            .map {
-              case Some(parts) => Decoded.Taken(UserMessage(parts))
-              case None        => Decoded.Dropped
-            }
-            .flatMap {
-              case Decoded.Dropped if !trailing => Left(ValidationError(at, "a content part llm4s does not hold"))
-              case d                            => Right(d)
-            }
-        case "assistant" =>
+        case role @ "user" =>
+          content(m, at).map(_.fold(Decoded.Refused(role))(parts => Decoded.Taken(UserMessage(parts))))
+        case role @ "assistant" =>
           for
             text  <- optString(m, "content", at)
-            calls <- m.value.get("toolCalls").filter(_ != ujson.Null).fold(Right(Vector.empty))(toolCalls(_, at))
-            msg = AssistantMessage(text, calls)
-            _ <- msg.validate.left.map(_ => ValidationError(at, "an assistant message with no text or calls"))
-          yield Decoded.Taken(msg)
-        case "tool" =>
+            calls <- m.value.get("toolCalls").filter(_ != ujson.Null).fold(Right(Some(Vector.empty)))(toolCalls(_, at))
+          yield calls.map(AssistantMessage(text, _)).filter(_.validate.isRight) match
+            case Some(msg) => Decoded.Taken(msg)
+            case None      => Decoded.Refused(role)
+        case role @ "tool" =>
           for
             id    <- string(m, "toolCallId", at)
             parts <- content(m, at)
-            held  <- parts.toRight(ValidationError(at, "a content part llm4s does not hold"))
-          yield Decoded.Taken(ToolMessage(held, ToolCallId(id)))
+          yield parts.fold(Decoded.Refused(role))(held => Decoded.Taken(ToolMessage(held, ToolCallId(id))))
         case role @ ("system" | "developer") => string(m, "content", at).map(_ => Decoded.Refused(role))
         case "reasoning" | "activity"        => Right(Decoded.Dropped)
         case other                           => Left(ValidationError(at, s"unknown role '$other'"))
       }
     }
 
-  private def toolCalls(json: ujson.Value, at: String): Result[Vector[ToolCall]] =
+  /** The calls; `None` when an `arguments` string is not JSON, which llm4s cannot hold. */
+  private def toolCalls(json: ujson.Value, at: String): Result[Option[Vector[ToolCall]]] =
     json match
       case ujson.Arr(items) =>
         traverse(items.toVector.zipWithIndex) { (c, i) =>
@@ -171,9 +170,8 @@ object AguiInput:
               .flatMap(objectAt(_, where))
             name      <- string(function, "name", where)
             arguments <- string(function, "arguments", where)
-            parsed    <- Try(ujson.read(arguments)).toEither.left.map(_ => ValidationError(where, "arguments not JSON"))
-          yield ToolCall(ToolCallId(id), name, parsed)
-        }
+          yield Try(ujson.read(arguments)).toOption.map(ToolCall(ToolCallId(id), name, _))
+        }.map(calls => Option.when(calls.forall(_.isDefined))(calls.flatten))
       case _ => Left(ValidationError(at, "toolCalls is not an array"))
 
   /** A message's `content`, a string or AG-UI parts; `None` when a part is one llm4s does not hold. */

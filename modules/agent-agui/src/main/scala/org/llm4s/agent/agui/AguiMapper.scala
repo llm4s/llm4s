@@ -303,6 +303,7 @@ object AguiMapper:
     val UnsupportedVersion: String  = "llm4s:unsupported_version"
     val NoUserMessage: String       = "llm4s:no_user_message"
     val UnsupportedRole: String     = "llm4s:unsupported_role"
+    val UnsupportedContent: String  = "llm4s:unsupported_content"
     val ResumeIncomplete: String    = "llm4s:resume_incomplete"
     val InterruptNotPending: String = "llm4s:interrupt_not_pending"
     val ResumeRequired: String      = "llm4s:resume_required"

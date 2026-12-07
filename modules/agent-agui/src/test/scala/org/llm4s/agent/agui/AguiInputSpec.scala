@@ -116,8 +116,6 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
   }
 
   it should "refuse a malformed earlier message and an unknown role" in {
-    AguiInput.parse(body(ujson.Obj("id" -> "a", "role" -> "assistant"), user("q"))()).left.value shouldBe
-      a[ValidationError]
     AguiInput.parse(body(ujson.Obj("id" -> "t", "role" -> "tool", "content" -> "x"), user("q"))()).left.value shouldBe
       a[ValidationError]
     AguiInput.parse(body(ujson.Obj("id" -> "w", "role" -> "wizard", "content" -> "x"), user("q"))()).left.value shouldBe
@@ -226,10 +224,6 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     def assistant(calls: ujson.Value)   = ujson.Obj("id" -> "a", "role" -> "assistant", "toolCalls" -> calls)
     refused(assistant(ujson.Obj()), q)
     refused(assistant(ujson.Arr(ujson.Obj("id" -> "c", "type" -> "function"))), q)
-    refused(
-      assistant(ujson.Arr(ujson.Obj("id" -> "c", "function" -> ujson.Obj("name" -> "n", "arguments" -> "{not json")))),
-      q
-    )
     refused(ujson.Obj("id" -> "u", "role" -> "user", "content" -> 3), q)
     refused(ujson.Obj("id" -> "u", "role" -> "user", "content" -> ujson.Arr(ujson.Obj("type" -> "image"))), q)
     refused(ujson.Obj("id" -> "u", "role" -> "user", "content" -> ujson.Arr(ujson.Obj("type" -> "sticker"))), q)
@@ -238,15 +232,26 @@ class AguiInputSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
     AguiInput.parse(body(q)("protocolVersion" -> 1)).left.value shouldBe a[ValidationError]
   }
 
-  it should "refuse an earlier user or tool message with a part llm4s does not hold, which could never seed a thread" in {
+  it should "list an earlier message whose content llm4s does not hold as unseedable by its role, not refuse the input" in {
+    // decision 7: earlier messages matter only when they seed a new thread, so one llm4s cannot hold is no error here
     val video =
       ujson.Arr(ujson.Obj("type" -> "video", "source" -> ujson.Obj("type" -> "url", "value" -> "https://x.test/v.mp4")))
-    AguiInput.parse(body(ujson.Obj("id" -> "u", "role" -> "user", "content" -> video), user("q"))()).left.value shouldBe
-      a[ValidationError]
-    AguiInput
-      .parse(body(ujson.Obj("id" -> "t", "role" -> "tool", "toolCallId" -> "c", "content" -> video), user("q"))())
-      .left
-      .value shouldBe a[ValidationError]
+    val notJson = ujson.Arr(
+      ujson.Obj("id" -> "c", "type" -> "function", "function" -> ujson.Obj("name" -> "n", "arguments" -> "{not json"))
+    )
+    val in = parsed(
+      body(
+        user("kept"),
+        ujson.Obj("id" -> "u", "role"  -> "user", "content"        -> video),
+        ujson.Obj("id" -> "t", "role"  -> "tool", "toolCallId"     -> "c", "content" -> video),
+        ujson.Obj("id" -> "a1", "role" -> "assistant", "toolCalls" -> notJson),
+        ujson.Obj("id" -> "a2", "role" -> "assistant"),
+        user("q")
+      )()
+    )
+    in.unseedable shouldBe Vector("user", "tool", "assistant", "assistant")
+    in.seed shouldBe Vector(UserMessage("kept"))
+    in.message shouldBe Some(UserMessage("q"))
   }
 
   it should "take audio from data, and no part from an unknown source or a media type of the wrong kind" in {
