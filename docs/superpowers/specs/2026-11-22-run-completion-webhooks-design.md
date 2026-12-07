@@ -86,7 +86,9 @@ running a dispatcher, surviving a crash of any of them.
 - **`Submission.sameAs`** decides whether a retry under a held submission key is the same submission; it compares
   everything but `maxAttempts` and `traceContext` (`Submission.scala`).
 - **HTTP client**: core's `Llm4sHttpClient` (`http/Llm4sHttpClient.scala`), JDK-backed, returning `Result`, a non-2xx
-  status as a `Right`. It never sets a redirect policy, so the JDK default applies and it follows none.
+  status as a `Right`. The JDK-backed client (`Llm4sHttpClient.create`) never sets a redirect policy, so the JDK
+  default applies and it follows none; `llm4s-sttp`'s `SttpLlm4sHttpClient` over a default sttp backend does follow
+  them (found in H3's review), and neither takes a per-request redirect option (#3712 adds one).
   `HttpHeaders.retryAfter` (`private[llm4s]`) reads `Retry-After`. `Llm4sConfig.httpNetwork()` supplies proxy and
   TLS trust settings.
 - **URL safety**: `NetworkSecurity.validateUrl(url, additionalBlockedHostnames, allowedProtocols)`
@@ -242,14 +244,23 @@ webhook. *Storing the answer in the row behind a flag*: content at rest in a sec
 - **Addresses**: `https` only, and `NetworkSecurity.validateUrl(url, allowedProtocols = Set("https"))` before every
   attempt. An endpoint marked `allowPrivateAddresses` skips the address check and may use `http`: the receiver of a
   library user is often its own service inside the cluster. URLs with user-info are refused when configured. The
-  rebinding gap `NetworkSecurity` documents is accepted because the operator, not a submitter, chose the host (open
-  question 1).
-- **Redirects** are not followed: a 3xx settles `Dead` with the status. `Llm4sHttpClient` follows none today; the
-  dispatcher's tests pin it.
+  rebinding gap `NetworkSecurity` documents is accepted only for hosts the operator chose, as
+  `WebhookEndpoints.from(config)`'s are (open question 1). A resolver over tenant-registered
+  URLs is not protected against DNS rebinding by the dispatcher's address check (the client resolves the name again
+  to connect), so such an application must restrict the hosts it accepts itself, for example to an allowlist, until
+  [#3712](https://github.com/llm4s/llm4s/issues/3712) closes the gap by connecting to the address that was checked.
+- **Redirects** are not followed: a 3xx settles `Dead` with the status. The dispatcher always sends with its own
+  client, `Llm4sHttpClient.create(HttpClientOptions(settings.network))`, which is JDK-backed and follows none, as its
+  tests pin. No public constructor takes a client of the caller's: an sttp-backed client follows redirects by
+  default, so a receiver could bounce a delivery past the address check, and a Scaladoc warning is too weak a defence.
+  The `http` parameter is `private[service]`, for tests' scripted clients, and comes back public when
+  [#3712](https://github.com/llm4s/llm4s/issues/3712) gives `Llm4sHttpClient` a per-request no-redirect option the
+  dispatcher can set.
 - **Timeouts**: 10 seconds per attempt (connect, send, response headers). The response body is not read. The lease
   ttl is the attempt timeout plus 20 seconds, so no renewal exists.
-- **TLS**: the client is built from `Llm4sConfig.httpNetwork()`, so the application's trust store and proxy apply.
-  There is no per-endpoint trust setting.
+- **TLS**: the client the dispatcher makes is built from `WebhookSettings.network`, which
+  `WebhookConfigLoader` reads from the application's `llm4s.http` block as `Llm4sConfig.httpNetwork()` does, so the
+  application's trust store and proxy apply. There is no per-endpoint trust setting.
 - A `traceparent` header continues the entry's trace (`QueueEntry.trace`), when it has one.
 
 **Rejected.** *A token in the URL's query*, LangGraph's advice: a secret in a URL reaches access logs. *An
@@ -360,8 +371,8 @@ final case class WebhookSettings private (   // growth-prone
   concurrency: Int, pollInterval: FiniteDuration, attemptTimeout: FiniteDuration, initialBackoff: FiniteDuration,
   maxBackoff: FiniteDuration, retryFor: FiniteDuration, deliveryLifetime: FiniteDuration)
 
-final class WebhookDispatcher(
-  outbox: WebhookOutbox, endpoints: WebhookEndpoints, http: Llm4sHttpClient,
+final class WebhookDispatcher(      // sends with its own client; a client parameter waits for #3712
+  outbox: WebhookOutbox, endpoints: WebhookEndpoints,
   settings: WebhookSettings = WebhookSettings.default, metrics: MetricsCollector = MetricsCollector.noop):
   def start(): Unit
   def shutdown(): Unit
@@ -383,7 +394,7 @@ Each slice is one PR. Breaking slices add their CHANGELOG line and a migration n
 | **H1** outbox contract | `WebhookName`, `Submission.webhook` (in `sameAs`), `QueueEntry.webhook`, `WebhookOutbox`, `WebhookDelivery`, the payload encoding, the in-memory outbox. Breaking: `Submission.apply`. | `WebhookOutboxContract` (new, `llm4s-agent-testkit`): take, lease expiry and takeover, settle under a lost lease, retry timing by the store's clock, give-up, `redeliver`, tenant scoping, reclaim. `RunQueueContract` gains: each of the four close paths writes exactly one delivery, none without a webhook, a keyed retry with another webhook is refused. A golden test pins the payload. |
 | **H2** durable stores | SQLite and PostgreSQL outboxes and schema steps; `CheckpointStore.webhookOutbox`. | Both contracts over SQLite in its module and over PostgreSQL in `modules/it` (`@Docker`); a migration test from the previous version; a test that a failed delivery insert rolls the close back; two contending takers get disjoint deliveries. |
 | **H3** dispatcher | `WebhookEndpoint`, `WebhookEndpoints` and its config loader, signing, `WebhookSettings`, `WebhookDispatcher`, metrics. | A scripted `Llm4sHttpClient` and `ManualClock`: every status class, `Retry-After`, backoff and cap, give-up, a secret never in an error or log, signatures against Standard Webhooks' published test vectors, two secrets, private address refused and allowed, redirect not followed. |
-| **H4** submit-time validation and the example | `RunSubmitter(webhooks = ...)`; `modules/deploy-service` wires a dispatcher and one configured endpoint; guide section; the parity row. | Unit tests for the refusals; **acceptance** (`modules/it`, `@Docker`): three instances over one PostgreSQL, a local receiver that verifies signatures; kill the instance that holds a delivery lease mid-request; the receiver sees every closed entry at least once and no id that is not an entry's. |
+| **H4** submit-time validation and the example | `RunSubmitter(webhooks = ...)`; `modules/deploy-service` wires a dispatcher and one configured endpoint; guide section, carrying Decision 5's DNS-rebinding caveat for tenant-registered URLs word for word; the parity row. | Unit tests for the refusals; **acceptance** (`modules/it`, `@Docker`): three instances over one PostgreSQL, a local receiver that verifies signatures; kill the instance that holds a delivery lease mid-request; the receiver sees every closed entry at least once and no id that is not an entry's. |
 | **H5** answer opt-in (only if open question 3 is answered yes) | A read of a thread's last answer on `Agent`; `WebhookEndpoint.withAnswer`; payload field `data.answer`, read at delivery. | Contract that the outbox row never holds it; size limit omits it with `answerOmitted`. |
 
 If #2760 has merged before H1, H1 also passes `webhook` through `EncryptingRunQueue` and adds it to that wrapper's
