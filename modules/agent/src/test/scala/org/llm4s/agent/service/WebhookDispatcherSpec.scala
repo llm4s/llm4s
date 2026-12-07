@@ -744,6 +744,22 @@ class WebhookDispatcherSpec
     m.gauges.asScala.map(_._1).toSet shouldBe Set("llm4s.agent.webhook.pending", "llm4s.agent.webhook.oldest.seconds")
   }
 
+  it should "go on sampling the outbox's depth while every reclaim throws" in {
+    val m = new Recording
+    val f = Fixture(always(200), endpointsOf())
+    val broken = new WebhookOutbox:
+      export f.outbox.{ delivery, redeliver, depth, settle, take }
+      def reclaim(lifetime: FiniteDuration, limit: Int): Result[Int] =
+        throw new IllegalStateException("the store fell over")
+    val dispatcher =
+      new WebhookDispatcher(broken, endpointsOf(), always(200), WebhookSettings.default.withPollInterval(10.millis), m)
+    dispatcher.start()
+    val deadline = System.nanoTime() + 5.seconds.toNanos
+    while m.gauges.isEmpty && System.nanoTime() < deadline do Thread.sleep(10)
+    dispatcher.shutdown()
+    m.gauges.asScala.map(_._1).toSet shouldBe Set("llm4s.agent.webhook.pending", "llm4s.agent.webhook.oldest.seconds")
+  }
+
   it should "send no more than its concurrency at once, and wait for the attempts in flight on shutdown" in {
     val inFlight = new AtomicInteger()
     val most     = new AtomicInteger()

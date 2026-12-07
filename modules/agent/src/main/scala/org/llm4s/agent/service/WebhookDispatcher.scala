@@ -129,10 +129,10 @@ final class WebhookDispatcher private[service] (
   /**
    * Stops taking deliveries and waits up to the attempt timeout (plus a second) for the attempts in flight. One that
    * has not finished by then keeps its lease, which expires, and its delivery is taken again. Returns at once on a
-   * dispatcher never started or already stopped; a stopped dispatcher does not start again. A client the dispatcher
-   * made itself is closed; a supplied one stays the caller's. On JDK 21 and later, closing the JDK client waits for its
-   * exchanges in flight, so a shutdown can run past the attempt timeout plus a second, by up to the attempt timeout
-   * again.
+   * dispatcher never started or already stopped; a stopped dispatcher does not start again. The client the dispatcher
+   * made itself is closed (a test's scripted client stays open). On JDK 21 and later, closing the JDK client waits for
+   * its exchanges in flight, so a shutdown can run past the attempt timeout plus a second, by up to the attempt
+   * timeout again.
    */
   def shutdown(): Unit =
     if state.compareAndSet(State.NotStarted, State.Stopped) then closeOwned()
@@ -209,21 +209,19 @@ final class WebhookDispatcher private[service] (
   private def housekeepingLoop(): Unit =
     var lastReclaim = Option.empty[Long]
     while stopping.getCount > 0 do
-      // a turn that throws - a third-party outbox's reclaim or depth - is logged, and the loop goes on after a poll
-      // interval; a reclaim that threw is tried again then
-      Try {
+      // a third-party outbox's reclaim or depth read that throws is logged, each on its own, so one that keeps
+      // throwing never stops the other; after a throw the loop goes on after a poll interval, and a reclaim that threw
+      // is tried again then
+      val reclaimed = Try {
         if lastReclaim.forall(at => System.nanoTime() - at >= ReclaimEvery.toNanos) then
           val at = System.nanoTime()
           reclaimOnce().left.foreach(e => logger.warn(s"Webhook dispatcher $holder could not reclaim: ${e.message}"))
           lastReclaim = Some(at)
-        if meter.enabled then sampleDepth()
-      }.fold(
-        thrown => {
-          logger.warn(s"Webhook dispatcher $holder: a turn of the housekeeping loop failed: $thrown", thrown)
-          pause(settings.pollInterval)
-        },
-        _ => pause(HousekeepingEvery)
-      )
+      }
+      val sampled = Try(if meter.enabled then sampleDepth())
+      reclaimed.failed.foreach(t => logger.warn(s"Webhook dispatcher $holder: a reclaim failed: $t", t))
+      sampled.failed.foreach(t => logger.warn(s"Webhook dispatcher $holder: a depth read failed: $t", t))
+      pause(if reclaimed.isFailure || sampled.isFailure then settings.pollInterval else HousekeepingEvery)
 
   private def pause(d: FiniteDuration): Unit = Try(stopping.await(d.toNanos, TimeUnit.NANOSECONDS)): Unit
 
