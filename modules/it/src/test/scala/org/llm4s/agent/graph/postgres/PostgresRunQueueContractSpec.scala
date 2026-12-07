@@ -2,7 +2,15 @@ package org.llm4s.agent.graph.postgres
 
 import org.llm4s.agent.AgentId
 import org.llm4s.agent.graph.ThreadId
-import org.llm4s.agent.service.{ EntryId, EntryOutcome, QueuedInput, Submission, TakeRequest }
+import org.llm4s.agent.service.{
+  DeliveryId,
+  EntryId,
+  EntryOutcome,
+  QueuedInput,
+  Submission,
+  TakeRequest,
+  WebhookOutbox
+}
 import org.llm4s.agent.testkit.{ ManualClock, RunQueueContract }
 import org.llm4s.it.tags.Docker
 import org.scalatest.{ BeforeAndAfterAll, Outcome }
@@ -22,6 +30,9 @@ import scala.util.Using
  *
  * As for `PostgresCheckpointerContractSpec`, each case's `ManualClock` is mirrored into a row the store reads where it
  * would read `clock_timestamp()`, so lease expiry is still judged in the database and exactly.
+ *
+ * Its webhook outbox is the schema's (#2447); a case reads its own entries' deliveries by entry id, so no case leases
+ * another's.
  *
  * Tier 2 (`@Docker`): see [[PgCheckpointerDb]] for the connection.
  */
@@ -80,6 +91,27 @@ class PostgresRunQueueContractSpec extends AnyFlatSpec with RunQueueContract wit
           .isRight
       case _ => false
     }
+
+  override protected def webhookOutbox(stores: RunQueueContract.Stores): Option[WebhookOutbox] =
+    stores.checkpointer match {
+      case store: PostgresCheckpointer => Some(store.webhookOutbox)
+      case _                           => None
+    }
+
+  // read by entry, never by a take: the schema is shared, and a take would lease other cases' deliveries
+  override protected def deliveryIdsOf(stores: RunQueueContract.Stores, entryId: EntryId): Option[Vector[DeliveryId]] =
+    Some(PgCheckpointerDb.withConnection { c =>
+      Using.resource(
+        c.prepareStatement(
+          s"""SELECT delivery_id FROM "$schema".checkpoint_webhook_deliveries WHERE entry_id = ? ORDER BY delivery_id"""
+        )
+      ) { st =>
+        st.setLong(1, entryId.value)
+        Using.resource(st.executeQuery()) { rows =>
+          Iterator.continually(rows).takeWhile(_.next()).map(r => DeliveryId.of(r.getLong(1)).toOption.get).toVector
+        }
+      }
+    })
 
   // the database's clock is the case's clock, to the microsecond, so expiries are exact
   override protected def exactExpiry: Boolean = true

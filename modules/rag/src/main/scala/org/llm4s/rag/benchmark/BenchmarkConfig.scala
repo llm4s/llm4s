@@ -189,7 +189,8 @@ object RAGExperimentConfig {
  *
  * @param name Suite identifier
  * @param description What this suite tests
- * @param experiments The experiments in this suite
+ * @param experiments The experiments in this suite, at least one, each with a distinct `name`: results and
+ *        comparisons are keyed by it
  * @param datasetPath Path to the evaluation dataset JSON file
  * @param subsetSize Optional limit on samples to evaluate (for quick tests)
  * @param seed Random seed for reproducible sample selection
@@ -209,6 +210,10 @@ final case class BenchmarkSuite(
   seed: Long = 42L
 ) {
   require(experiments.nonEmpty, "Suite must contain at least one experiment")
+  require(
+    experiments.map(_.name).distinct.size == experiments.size,
+    s"Experiment names must be unique; repeated: ${BenchmarkSuite.repeatedNames(experiments).mkString(", ")}"
+  )
 
   /** Number of experiments in this suite */
   def size: Int = experiments.size
@@ -223,6 +228,12 @@ final case class BenchmarkSuite(
 }
 
 object BenchmarkSuite {
+
+  /** The names that more than one of `experiments` has, in the order they first appear. */
+  private def repeatedNames(experiments: Seq[RAGExperimentConfig]): Seq[String] = {
+    val names = experiments.map(_.name)
+    names.diff(names.distinct).distinct
+  }
 
   /**
    * Suite comparing different chunking strategies.

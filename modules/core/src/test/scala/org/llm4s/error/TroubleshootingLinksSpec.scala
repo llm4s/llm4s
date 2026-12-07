@@ -122,8 +122,39 @@ class TroubleshootingLinksSpec extends AnyWordSpec with Matchers:
         s"${TroubleshootingLinks.ModelNotFoundAction} See $Page#model-not-found"
     }
 
+    "on a 401 whose message ends in '!', add no full stop after it" in {
+      val error = mapped(401, """{"error":{"message":"Invalid API key!"}}""")
+      error.message should include("Invalid API key! Check")
+      (error.message should not).include("!.")
+    }
+
     "on any other status, link nothing" in
       Seq(400, 500, 503).foreach(status => (mapped(status, "{}").message should not).include(Page))
+  }
+
+  "TroubleshootingLinks.withAction" should {
+    val action = "Do the next thing."
+    val entry  = Entry.AuthenticationFailed
+    val link   = s"See $Page#authentication-failed"
+
+    "follow a message that already ends a sentence with one space" in
+      Seq("Done.", "Wrong key!", "Is the key right?", "It stopped…").foreach { message =>
+        TroubleshootingLinks.withAction(message, action, entry) shouldBe s"$message $action $link"
+      }
+
+    "end a message with no final punctuation with a full stop" in {
+      TroubleshootingLinks.withAction("Wrong key", action, entry) shouldBe s"Wrong key. $action $link"
+    }
+
+    "start with the sentence when the message is empty or blank" in
+      Seq("", "   ").foreach { message =>
+        TroubleshootingLinks.withAction(message, action, entry) shouldBe s"$action $link"
+      }
+
+    "trim trailing spaces and line breaks before joining" in {
+      TroubleshootingLinks.withAction("Wrong key!  \n", action, entry) shouldBe s"Wrong key! $action $link"
+      TroubleshootingLinks.withAction("Wrong key \n", action, entry) shouldBe s"Wrong key. $action $link"
+    }
   }
 
   "annotate" should {

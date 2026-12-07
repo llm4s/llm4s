@@ -565,12 +565,11 @@ none, and the provider's message, which every error type it returns keeps.
 ### `CostEstimator`
 
 ```scala
-CostEstimator.estimate(model: String, usage: TokenUsage)(using ModelRegistryService): Option[Double]
-CostEstimator.estimateFromMetadata(metadata: Option[ModelMetadata], usage: TokenUsage): Option[Double]
+CostEstimator.estimate(model: ModelName, usage: TokenUsage)(using ModelRegistryService): Option[BigDecimal]
 ```
 
-Prices a call from the model registry, including cached and reasoning tokens. Put the result in
-`Completion.estimatedCost`; `completeWithMetrics` records it.
+Prices a call from the model registry, including cached and reasoning tokens. It returns `None` for a model the
+registry does not price. Put the result in `Completion.estimatedCost`; `completeWithMetrics` records it.
 
 ### `RequestTransformer` and `TransformationResult`
 
@@ -580,7 +579,7 @@ no native streaming - before you encode a request:
 
 ```scala
 RequestTransformer.default(service: ModelRegistryService): RequestTransformer
-RequestTransformer.adjusted(service)(adjust: (String, ModelCapabilities) => ModelCapabilities): RequestTransformer
+RequestTransformer.adjusted(service)(adjust: (ModelName, ModelCapabilities) => ModelCapabilities): RequestTransformer
 ```
 
 `RequestTransformer` is sealed: these factories are the only way to build one, so every transformer
@@ -590,7 +589,7 @@ example - the o-series take temperature 1 only and no system message, whatever t
 
 ```scala
 RequestTransformer.adjusted(service) { (modelId, caps) =>
-  if modelId.startsWith("acme-reasoner") then caps.withSupportsSystemMessages(false)
+  if modelId.asString.startsWith("acme-reasoner") then caps.withSupportsSystemMessages(false)
   else caps
 }
 ```

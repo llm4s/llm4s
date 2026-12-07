@@ -171,6 +171,9 @@ object TraceModelJson {
   /**
    * Parses a `SpanValue` from a JSON value, supporting typed and legacy untyped formats.
    *
+   * A `Double` value may also be the string `"NaN"`, `"Infinity"` or `"-Infinity"`, which is how `ujson.write`
+   * renders a non-finite number, so a span written as text reads back.
+   *
    * @param json The JSON value representing a span attribute value.
    * @return `Right(SpanValue)` on success, or `Left(ValidationError)` if the format is unrecognised.
    */
@@ -195,7 +198,11 @@ object TraceModelJson {
           case Some(ujson.Str("Double")) =>
             obj.get("value") match {
               case Some(ujson.Num(v)) => Right(SpanValue.DoubleValue(v))
-              case _                  => parseError("SpanValue.value", s"Invalid or missing 'value' for Double: $json")
+              // ujson.write renders a non-finite Double as one of these strings (#3604)
+              case Some(ujson.Str("NaN"))       => Right(SpanValue.DoubleValue(Double.NaN))
+              case Some(ujson.Str("Infinity"))  => Right(SpanValue.DoubleValue(Double.PositiveInfinity))
+              case Some(ujson.Str("-Infinity")) => Right(SpanValue.DoubleValue(Double.NegativeInfinity))
+              case _ => parseError("SpanValue.value", s"Invalid or missing 'value' for Double: $json")
             }
           case Some(ujson.Str("Boolean")) =>
             obj.get("value") match {

@@ -12,9 +12,28 @@ import scala.concurrent.duration.FiniteDuration
  * What a scheduler's tick has to do (decision 6): the store's `now`, the schedules due by it - not paused, their next
  * fire time at or before `now`, oldest first, then by tenant and id - and the firings left unsettled for longer than
  * the tick's `redriveAfter`, oldest claim first, then by tenant, schedule id and fire time.
+ *
+ * `unreadable` names the due schedules the store holds but cannot read back - a zone id this JVM does not know, a
+ * cron expression or input this build cannot parse - each with why (decision 5: "an instance whose JVM does not know
+ * the id leaves that schedule to the others and counts an error"). A scheduler skips them and counts them; one
+ * unreadable row never fails the whole call. Empty for a store that holds schedules as values, as the in-memory one
+ * does.
  */
 @Experimental
-final case class DueSchedules(now: Instant, schedules: Vector[Schedule], unsettled: Vector[Firing])
+final case class DueSchedules(
+  now: Instant,
+  schedules: Vector[Schedule],
+  unsettled: Vector[Firing],
+  unreadable: Vector[UnreadableSchedule] = Vector.empty
+)
+
+/**
+ * A due schedule a store holds but cannot read back ([[DueSchedules.unreadable]]): its tenant and id, which a store
+ * can always read, and `problem`, why the rest cannot be read. It stays due, and stays in the store, until an
+ * instance that can read it fires it or a caller deletes or replaces it.
+ */
+@Experimental
+final case class UnreadableSchedule(tenantId: Option[TenantId], id: ScheduleId, problem: String)
 
 /**
  * A won claim ([[ScheduleStore.claim]]): the `firing` it recorded, and the `schedule` as the claim left it, read in
@@ -120,7 +139,9 @@ trait ScheduleStore:
 
   /**
    * The store's now, up to `limit` schedules due by it, and up to `limit` firings claimed more than `redriveAfter`
-   * before it and not yet settled; see [[DueSchedules]].
+   * before it and not yet settled; see [[DueSchedules]]. A due schedule whose row cannot be read is answered in
+   * [[DueSchedules.unreadable]], up to `limit` of them, and never fails the call or counts against the readable
+   * schedules' `limit`: a store reads on past it, so rows that cannot be read never keep a readable schedule from firing.
    */
   def due(redriveAfter: FiniteDuration, limit: Int): Result[DueSchedules]
 

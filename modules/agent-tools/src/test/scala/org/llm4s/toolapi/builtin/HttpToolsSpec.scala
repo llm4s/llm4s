@@ -147,6 +147,24 @@ class HttpToolsSpec extends AnyFlatSpec with Matchers {
     readOnlyConfig.isMethodAllowed("DELETE") shouldBe false
   }
 
+  it should "trim the configured methods, as the tool's hints do" in {
+    val config = HttpConfig(allowedMethods = Seq("GET", " POST "))
+
+    config.isMethodAllowed("POST") shouldBe true
+    config.isMethodAllowed("post") shouldBe true
+    config.isMethodAllowed(" POST ") shouldBe true
+    config.isMethodAllowed("PUT") shouldBe false
+  }
+
+  it should "allow no blank method, even with a blank entry" in {
+    val config = HttpConfig(allowedMethods = Seq("GET", "   "))
+
+    config.isMethodAllowed("") shouldBe false
+    config.isMethodAllowed(" ") shouldBe false
+    config.isMethodAllowed("GET") shouldBe true
+    HttpConfig().isMethodAllowed("") shouldBe false
+  }
+
   "HTTPTool" should "reject blocked domains" in {
     val config = HttpConfig()
     HTTPTool
@@ -244,6 +262,83 @@ class HttpToolsSpec extends AnyFlatSpec with Matchers {
         )
     finally server.stop(0)
     hits.get() shouldBe 0
+  }
+
+  // The allow-list trims a method, so the request must be made with the trimmed one: the handler trims it and the
+  // request upper-cases it. Unnormalised, " post " with a body would be refused as a method that "must not carry a
+  // request body" and " GET " would fail in setRequestMethod (#3617).
+  it should "send a padded method as the method it names" in {
+    val seen   = new java.util.concurrent.ConcurrentLinkedQueue[String]()
+    val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext(
+      "/",
+      exchange => {
+        seen.add(s"${exchange.getRequestMethod} ${new String(exchange.getRequestBody.readAllBytes(), "UTF-8")}")
+        exchange.sendResponseHeaders(200, -1)
+        exchange.close()
+      }
+    )
+    server.start()
+    try
+      HTTPTool
+        .createSafe(
+          HttpConfig(allowedMethods = Seq(" get ", " POST "), blockedDomains = Seq.empty, blockInternalIPs = false)
+        )
+        .fold(
+          e => fail(s"Tool creation failed: ${e.formatted}"),
+          tool => {
+            val url = s"http://127.0.0.1:${server.getAddress.getPort}/"
+            val calls = Seq(
+              ujson.Obj("url" -> url, "method" -> " post ", "body" -> "{}"),
+              ujson.Obj("url" -> url, "method" -> " GET ")
+            )
+            calls.foreach { params =>
+              tool
+                .handler(SafeParameterExtractor(params))
+                .left
+                .map(_.message)
+                .fold(err => fail(s"Expected ${params("method")} to be sent but got: $err"), _.statusCode shouldBe 200)
+            }
+          }
+        )
+    finally server.stop(0)
+    seen.toArray.toSeq shouldBe Seq("POST {}", "GET ")
+  }
+
+  it should "refuse a padded PATCH as it refuses PATCH" in {
+    HTTPTool
+      .createSafe(HttpConfig(allowedMethods = Seq("GET", "PATCH")))
+      .fold(
+        e => fail(s"Tool creation failed: ${e.formatted}"),
+        tool =>
+          tool
+            .handler(SafeParameterExtractor(ujson.Obj("url" -> "https://example.com/api", "method" -> " patch ")))
+            .left
+            .map(_.message)
+            .fold(
+              err => err should include("HTTP method 'PATCH' is not supported"),
+              result => fail(s"Expected Left but got Right: $result")
+            )
+      )
+  }
+
+  it should "list the allowed methods trimmed, in its description and in a refusal" in {
+    HTTPTool
+      .createSafe(HttpConfig(allowedMethods = Seq("GET", "  post ", " ")))
+      .fold(
+        e => fail(s"Tool creation failed: ${e.formatted}"),
+        tool => {
+          tool.description should include("Allowed methods: GET, POST. ")
+          tool
+            .handler(SafeParameterExtractor(ujson.Obj("url" -> "https://example.com/api", "method" -> " PUT ")))
+            .left
+            .map(_.message)
+            .fold(
+              err => err should include("HTTP method 'PUT' is not allowed. Allowed: GET, POST"),
+              result => fail(s"Expected Left but got Right: $result")
+            )
+        }
+      )
   }
 
   it should "reject invalid URLs" in {

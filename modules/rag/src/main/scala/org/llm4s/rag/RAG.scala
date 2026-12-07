@@ -5,7 +5,7 @@ import org.llm4s.chunking.{ ChunkMetadata, ChunkerFactory, DocumentChunk, Docume
 import org.llm4s.error.Safety
 import org.llm4s.error.{ ConfigurationError, LLMError, ProcessingError, ValidationError }
 import org.llm4s.security.Secret
-import org.llm4s.knowledgegraph.graphrag.{ GraphRAG, GraphRAGAnswer, GraphRAGMode }
+import org.llm4s.knowledgegraph.graphrag.{ GraphCommunityHierarchy, GraphRAG, GraphRAGAnswer, GraphRAGMode }
 import org.llm4s.llmconnect.{ EmbeddingClient, LLMClient }
 import org.llm4s.llmconnect.config.{ EmbeddingModelConfig, EmbeddingProviderConfig }
 import org.llm4s.llmconnect.model.*
@@ -1237,6 +1237,24 @@ final class RAG private (
           routed <- engine.route(question, vectorSearchAvailable = true)
           answer <- queryWithGraphRAGMode(question, routed, topK)
         } yield answer
+    }
+
+  /**
+   * Detects the graph's communities and summarises every one not yet summarised, so no GraphRAG query waits for
+   * summaries: run it at ingest time, after the graph is written. It resumes after a failure, and reuses the
+   * summaries in `GraphRAGConfig.summaryStore` (#2981).
+   *
+   * @param forceRefresh Reload the graph first, as after writing to it; unchanged communities keep their summaries
+   */
+  def summarizeGraphCommunities(forceRefresh: Boolean = false): Result[GraphCommunityHierarchy] =
+    graphRAG match {
+      case None =>
+        Left(
+          ConfigurationError(
+            "GraphRAG not configured. Use .withGraphStore(graphStore) and .withLLM(client) when building RAG."
+          )
+        )
+      case Some(engine) => graphRAGAllowed.flatMap(_ => engine.summarizeCommunities(forceRefresh))
     }
 
   /**

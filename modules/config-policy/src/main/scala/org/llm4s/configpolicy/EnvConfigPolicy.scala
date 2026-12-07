@@ -78,12 +78,16 @@ object PolicyBuilder {
     new EnvConfigPolicy {
       override val name: String = "allowed-models"
 
+      // Both sides are trimmed, as in allowedProviders, but keep their case: model ids are case-sensitive.
+      // The allowed entries are trimmed once outside evaluate (#3580).
+      private val trimmedAllowed = allowed.map(_.trim)
+
       override def evaluate(config: ConfigSnapshot, env: String): PolicyResult =
         if (!shouldRun(envs, env)) PolicySkip(name)
         else
           config.model match {
             case Some(model) if model.trim.nonEmpty =>
-              if (allowed.contains(model)) PolicyPass(name)
+              if (trimmedAllowed.contains(model.trim)) PolicyPass(name)
               else PolicyFail(name, s"model '$model' is not allowed in env '$env'")
             case _ =>
               PolicyFail(name, s"model is not set (env '$env')")

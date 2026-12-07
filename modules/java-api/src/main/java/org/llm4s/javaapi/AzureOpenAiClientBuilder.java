@@ -151,6 +151,7 @@ public final class AzureOpenAiClientBuilder {
   /**
    * The hosts reached directly, not through the proxy: a name ({@code localhost}), a domain suffix
    * ({@code *.internal}), a prefix ({@code 10.*}) or {@code *}. Replaces the default, the loopback addresses.
+   * A {@code null} or blank host is ignored.
    */
   public AzureOpenAiClientBuilder nonProxyHosts(String... hosts) {
     return new AzureOpenAiClientBuilder(settings.network(settings.network.nonProxyHosts(hosts)));

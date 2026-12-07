@@ -98,6 +98,21 @@ class ClientNetworkSpec extends AnyFlatSpec with Matchers with EitherValues {
     Llm4s.openAiCompatible().nonProxyHosts((null: Array[String])*).toString shouldBe "OpenAiCompatibleClientBuilder()"
   }
 
+  it should "ignore a null or blank host in nonProxyHosts on every builder instead of throwing" in {
+    noException should be thrownBy Llm4s.openAi().nonProxyHosts("localhost", null)
+    noException should be thrownBy Llm4s.azureOpenAi().nonProxyHosts("localhost", null)
+    noException should be thrownBy Llm4s.anthropic().nonProxyHosts("localhost", null)
+    noException should be thrownBy Llm4s.gemini().nonProxyHosts("localhost", null)
+    noException should be thrownBy Llm4s.ollama().nonProxyHosts("localhost", null)
+    noException should be thrownBy Llm4s.openAiCompatible().nonProxyHosts("localhost", null)
+    ClientBuilds
+      .network(ClientNetwork.EMPTY.proxy("http://proxy:3128").nonProxyHosts("localhost", null, " ", "*.internal"))
+      .value
+      .proxy
+      .get
+      .nonProxyHosts shouldBe Seq("localhost", "*.internal")
+  }
+
   "The Java guide's proxy block" should "build its client, or name the trust store it cannot open" in {
     val result = GuideSnippets.behindAProxy("sk-test", "alice", "s3cret", "trust-pw")
     error(result)._1 shouldBe LlmErrorKind.VALIDATION

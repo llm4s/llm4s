@@ -1,6 +1,7 @@
 package org.llm4s.context
 
 import org.llm4s.annotation.Experimental
+import java.util.Locale
 import org.llm4s.llmconnect.model._
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
@@ -310,7 +311,7 @@ object CompressionRule {
   }
 
   private def isPreciseContent(content: String): Boolean = {
-    val lc = content.toLowerCase
+    val lc = content.toLowerCase(Locale.ROOT)
     detectContentStructure(content, lc) match {
       case ContentStructure.Code | ContentStructure.Json | ContentStructure.Quoted | ContentStructure.Error |
           ContentStructure.Config =>
@@ -340,7 +341,7 @@ object CompressionRule {
   }
 
   private def isTranscriptLike(content: String): Boolean = {
-    val lc          = content.toLowerCase
+    val lc          = content.toLowerCase(Locale.ROOT)
     val fillerCount = Seq("um", "uh", "well", "you know", "like").count(lc.contains)
     fillerCount >= 2 ||
     lc.contains("let me think") ||
@@ -439,7 +440,8 @@ object CompressionRule {
   }
 
   private def normalizeSentence(sentence: String): String =
-    sentence.toLowerCase
+    sentence
+      .toLowerCase(Locale.ROOT)
       .replaceAll("\\s+", " ")
       .replaceAll("[.,;:!?]+$", "")
       .replaceAll("^[\\s\\-•]+", "")
@@ -452,7 +454,7 @@ object CompressionRule {
       .trim
 
   private def containsExample(message: Message): Boolean = {
-    val lc = message.content.toLowerCase
+    val lc = message.content.toLowerCase(Locale.ROOT)
     lc.contains("example") || lc.contains("for instance")
   }
 }

@@ -55,6 +55,15 @@ class OllamaEmbeddingProviderHttpSpec extends AnyFlatSpec with Matchers {
     seen.asScala.toList shouldBe List(None -> "first", None -> "second")
   }
 
+  it should "reach /api/embeddings when the base URL ends in a slash (#3647)" in {
+    val paths = new ConcurrentLinkedQueue[String]()
+    withServer("/") { (ex: HttpExchange) =>
+      paths.add(ex.getRequestURI.getPath)
+      sendJsonResponse(ex, 200, """{"embedding":[1.0]}""")
+    }(baseUrl => provider(s"$baseUrl/").embed(request).isRight shouldBe true)
+    paths.asScala.toSet shouldBe Set("/api/embeddings")
+  }
+
   it should "send a configured API key as a bearer token" in {
     val auth = new ConcurrentLinkedQueue[String]()
     withServer("/api/embeddings") { (ex: HttpExchange) =>

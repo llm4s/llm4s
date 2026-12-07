@@ -145,14 +145,42 @@ object Schedule:
   ): Schedule =
     new Schedule(id, tenantId, agentId, cron, zone, target, input, busy, missed, false, 0L, None, None, None)
 
+  /**
+   * Why `schedule` cannot be created or saved, empty when it can (decision 4 and the review of slice C3): its input
+   * must be a `QueuedInput.Start`, since every firing starts a turn; a thread-bound schedule's thread must not be one
+   * the agent worker reserves; and a fresh thread's `keepFor` and a `Skip`'s `lateAfter` must be zero or more and a
+   * whole number of microseconds, the unit the durable stores keep them in, so a stored schedule reads back exactly as
+   * it was given rather than silently cut short. `RunScheduler.create` and `update` refuse a schedule with any.
+   */
+  private[llm4s] def problems(schedule: Schedule): List[String] =
+    def duration(name: String, d: FiniteDuration): Option[String] =
+      if d.length < 0 then Some(s"$name must not be negative, was $d")
+      else if d.toNanos % 1000L != 0L then
+        Some(s"$name must be a whole number of microseconds, was $d: stores keep it in microseconds")
+      else None
+    val input = schedule.input match
+      case QueuedInput.Start(_) => None
+      case other => Some(s"a schedule's input must start a turn (QueuedInput.Start), was a ${other.kind} input")
+    val thread = schedule.target match
+      case ScheduleTarget.Thread(t) if ThreadId.isReserved(t) => Some(ThreadId.reservedError(t).message)
+      case _                                                  => None
+    val keepFor = schedule.target match
+      case ScheduleTarget.FreshThread(Some(keep)) => duration("keepFor", keep)
+      case _                                      => None
+    val lateAfter = schedule.missed match
+      case MissedFirings.Skip(late) => duration("lateAfter", late)
+      case MissedFirings.FireOnce   => None
+    List(input, thread, keepFor, lateAfter).flatten
+
 /**
  * What became of one fire time (decision 2), recorded when its firing is settled.
  *
  *  - `Submitted(entryId)`: the firing's run was queued as entry `entryId`.
  *  - `SkippedBusy`: the schedule's thread was busy and its policy is `Reject`.
  *  - `SkippedMissed`: the fire time was later than the schedule's `Skip(lateAfter)` allows.
- *  - `Abandoned`: the firing was left unsubmitted for too long to submit it safely: its submission key may no longer
- *    be held.
+ *  - `Abandoned`: the firing was left unsubmitted for too long to submit it safely - its submission key may no
+ *    longer be held - or its schedule was deleted before it was submitted, taking its input with it. Its claimant may
+ *    have submitted it before it died.
  *  - `Refused(message)`: the queue refused the submission for any other reason, with its message.
  */
 @Experimental

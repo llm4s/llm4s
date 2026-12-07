@@ -55,6 +55,9 @@ import scala.util.{ Try, Using }
  *    order a take's heads (#3370).
  *  - from version 12, the meta table's `last_child`: the highest place a child thread has taken, so a new child's
  *    place is drawn from it rather than from a scan of every thread (#3101).
+ *  - from version 18, the webhook outbox (#2447, [[addWebhookOutbox]]): a queue entry's `webhook`, and
+ *    `llm4s_checkpoint_webhook_deliveries`, one row per closed entry that named one, with the meta table's
+ *    `last_delivery`.
  *
  * Opening a store brings the file to [[Current]] in one transaction, applying each step `n -> n + 1` in turn, and
  * refuses a file whose version is newer than this build knows. Version 0 is a file with none of these tables.
@@ -64,7 +67,7 @@ private[sqlite] object SqliteSchema:
   private val logger = LoggerFactory.getLogger(getClass)
 
   /** The schema version this build writes. */
-  val Current: Int = 17
+  val Current: Int = 18
 
   /** A migration from the version it is keyed by to the next. */
   type Step = Connection => Unit
@@ -92,9 +95,53 @@ private[sqlite] object SqliteSchema:
     14 -> addEventCheckpoints,
     // reads only the threads table (#3338)
     15 -> addClaimRequests,
-    // the newest step, keyed off Current so it renumbers with it; it reads only version 10's queue table (#3370)
-    (Current - 1) -> addTakeOrder
+    // reads only version 10's queue table (#3370)
+    16 -> addTakeOrder,
+    // the newest step, keyed off Current so it renumbers with it; it reads only version 10's queue table (#2447)
+    (Current - 1) -> addWebhookOutbox
   )
+
+  /**
+   * Version 18: the webhook outbox (#2447, run-completion webhooks design, Decision 7). Each queue entry gains the
+   * `webhook` its submission named (`NULL` for none, as every entry of a version-17 file has), and
+   * `llm4s_checkpoint_webhook_deliveries` holds one delivery per closed entry that named one, written in the
+   * transaction that closes it: self-contained (ids, the payload built at the close, the trace context, the close
+   * time), so it outlives the entry. Unique by `entry_id`, so a second delivery of one entry fails its close; indexed by
+   * `(next_attempt_nanos, delivery_id)` over pending rows, which a take reads from the front of, and by
+   * `(settled_nanos, delivery_id)` over settled ones, which reclamation does. Ids come from the meta table's
+   * `last_delivery`, lease tokens from the queue's `last_lease`. Needs only version 10's queue table.
+   */
+  private def addWebhookOutbox(connection: Connection): Unit =
+    statements(
+      connection,
+      "ALTER TABLE llm4s_checkpoint_queue_entries ADD COLUMN webhook TEXT",
+      "INSERT OR IGNORE INTO llm4s_checkpoint_meta (key, value) VALUES ('last_delivery', 0)",
+      """CREATE TABLE llm4s_checkpoint_webhook_deliveries (
+        |  delivery_id         INTEGER PRIMARY KEY,
+        |  entry_id            INTEGER NOT NULL,
+        |  thread_id           TEXT NOT NULL,
+        |  agent_id            TEXT NOT NULL,
+        |  tenant_id           TEXT,
+        |  webhook             TEXT NOT NULL,
+        |  payload_json        TEXT NOT NULL,
+        |  trace_parent        TEXT,
+        |  closed_nanos        INTEGER NOT NULL,
+        |  state               TEXT NOT NULL,
+        |  attempt_count       INTEGER NOT NULL,
+        |  next_attempt_nanos  INTEGER,
+        |  last_failure        TEXT,
+        |  lease_holder        TEXT,
+        |  lease_token         INTEGER,
+        |  lease_expires_nanos INTEGER,
+        |  settled_nanos       INTEGER
+        |)""".stripMargin,
+      """CREATE UNIQUE INDEX llm4s_checkpoint_webhook_deliveries_entry
+        |ON llm4s_checkpoint_webhook_deliveries (entry_id)""".stripMargin,
+      """CREATE INDEX llm4s_checkpoint_webhook_deliveries_due
+        |ON llm4s_checkpoint_webhook_deliveries (next_attempt_nanos, delivery_id) WHERE state = 'pending'""".stripMargin,
+      """CREATE INDEX llm4s_checkpoint_webhook_deliveries_settled
+        |ON llm4s_checkpoint_webhook_deliveries (settled_nanos, delivery_id) WHERE state <> 'pending'""".stripMargin
+    )
 
   /**
    * Version 17: the take order (#3370). Each queue entry gains its submission's `priority` (`0` for an entry of a
