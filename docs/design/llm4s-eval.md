@@ -715,7 +715,8 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
 - **Intervals are in format 1.** `MetricSummary` gains `meanInterval` and `passRateInterval`, each an `Interval(lower,
   upper)` written `{"lower", "upper"}` or `null`, after `mean` and `passRate` in key order. Format 1 is not yet
   released, so, as "Delivery" says, this changes format 1 rather than bumping it; a format-1 file written before this
-  slice lacks the two fields and is refused. The reader also refuses an interval whose lower end is above its upper.
+  slice lacks the two fields and is refused. The reader also refuses an interval whose lower end is above its upper,
+  and an interval with no mean or pass rate beside it.
 - **Wilson** is the closed form with z = 1.959963984540054, over the cases the pass rate counts. At 0% or 100% its end is
   exactly 0 or 1, not the 0.9999999999999999 floating point gives.
 - **The bootstrap resamples cases**, not scores, so with repeats (slice g) a case's repeats stay together: 1,000
@@ -727,7 +728,8 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   are absolute. `MaxDrop`, `NoNewFailures` and the errors rule read only the shared cases. Every comparison has a
   tolerance of 1e-9, so a drop from 0.8 to 0.75 passes `MaxDrop(m, 0.05)`. A threshold whose value is NaN or infinite
   fails rather than passing every comparison, and so does a negative one (`MaxErrors(m, -1)`, `MaxDrop(m, -0.1)`, a
-  negative minimum), which reads as a typo. A threshold listed twice is checked once.
+  negative minimum), which reads as a typo. A threshold listed twice is checked once. `Threshold.describe` writes a
+  value at full precision, so two thresholds that differ never share a JUnit test case name.
 - **The errors rule counts cases, not totals.** The design said two things that disagree: the rule's wording compared
   totals ("the current run's `errors + missing` over the shared cases exceeds the baseline's"), and "What cannot be
   gamed" said the rule closes the route of a judge that errs on exactly the bad answers. A total leaves that route open:
@@ -735,9 +737,15 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   mean over its own scored cases is 0.75, so neither the rule nor `MaxDrop(judge, 0)` fails. The reading that meets the
   stated goal was taken: the rule counts shared cases bad now (no output, no score, or an error in any repeat) that were
   not bad in the baseline, and fails when there are more than `extra` (0 without a `MaxErrors`). A case bad in both runs
-  does not count. `MaxDrop` is unchanged: it compares each run's mean over the shared cases. The rule applies to metrics
+  does not count. A baseline case the current run no longer has (`Verdict.removed`) counts as missing, unless it was
+  bad in the baseline: a missing case's extreme form is a run that shares no case with its baseline (a wrong dataset
+  path, or every id renamed), which would otherwise compare nothing and pass. `MaxErrors` can allow removed cases, and a
+  refreshed baseline clears them. `MaxDrop` is unchanged: it compares each run's mean over the shared cases. The rule applies to metrics
   both runs have with the same fingerprint; a new metric has no baseline and is skipped. A `MaxErrors` replaces the rule
   for its metric; two for one metric are each checked.
+- **Removed metrics.** A metric only the baseline has (a scorer dropped, or renamed, which makes it a new metric) is
+  listed in `Verdict.removedMetrics` and fails the check until the baseline is refreshed, shown in the console report
+  and in JUnit's "scorers are unchanged" check: dropping a failing scorer cannot turn the check green.
 - **Missing metrics.** A threshold naming a metric the current run lacks fails; so does `MaxDrop`, `NoNewFailures` or
   `MaxErrors` naming one the baseline lacks, which a baseline refresh fixes. An incomparable metric is reported once:
   its relative thresholds are not checked, its absolute ones are.
@@ -763,10 +771,12 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   table's columns as they were.
 - **`EvalSuite`** is a `TestSuiteMixin` with the self-type `AnyFunSuite`: it reads ScalaTest's config map in
   `withFixture`, the only place a `test` body's config map is visible. Files go under `evalOutputDir`, by default
-  `target/eval/` relative to the working directory, named `<suite id>.<test name>` (each lowercased, other characters
-  `_`), so two suites with a test of one name keep apart; a second test in one suite whose name makes the same file
-  name fails and says to rename one. `<file>.json` is written always, `<file>.junit.xml` when it compares; an update
-  removes a JUnit report left by an earlier comparison. With no baseline the test fails and says how to write one.
+  `target/eval/` relative to the working directory, named `<suite id>+<test name>` (each lowercased, other characters
+  `_`; `+` is a character neither part can hold, so suite `a` with test `b.c` and suite `a.b` with test `c` keep
+  apart), so two suites with a test of one name keep apart; a second test in one suite whose name makes the same file
+  name fails and says to rename one. `<file>.json` is written when the run ran, `<file>.junit.xml` when it compares.
+  Both are removed when the test starts, so a test that fails before writing them (no baseline, an unreadable one, a
+  dataset that does not load) leaves no report of an earlier run behind. With no baseline the test fails and says how to write one.
   The update writes the baseline and passes without checking thresholds, since the baseline is reviewed in the diff;
   it refuses a partial run. ScalaTest is an optional dependency of `llm4s-eval`, as the module placement says, not a
   separate module.

@@ -120,4 +120,13 @@ class ConsoleReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     text should include("incomparable")
     text should include("version 1 to 2")
   }
+
+  it should "list a metric only the baseline has" in {
+    import RegressionSpec._
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.5))))
+    val current  = record(Seq(ok("a", "exact" -> P)), Seq(fp("exact")))
+    val text     = ConsoleReport.render(current, baseline, Regression.check(current, baseline, Seq.empty))
+    text should include("verdict: failed")
+    text should include("judge: metric removed")
+  }
 }

@@ -348,6 +348,7 @@ class EvalRunGoldenSpec extends AnyFlatSpec with Matchers with EitherValues {
   it should "read a metric's intervals back as written" in {
     val metric = partial.metrics.head
       .withMeanInterval(Some(Interval(0.7, 0.8)))
+      .withPassRate(Some(0.5)) // a pass-rate interval needs a pass rate (re-gate F5)
       .withPassRateInterval(Some(Interval(0.25, 1.0)))
     val run  = partial.withMetrics(Vector(metric))
     val text = written(run)
@@ -364,6 +365,21 @@ class EvalRunGoldenSpec extends AnyFlatSpec with Matchers with EitherValues {
       .message should include("metrics[0].meanInterval")
     EvalRun.read(edited("\"passRateInterval\":null", "\"passRateInterval\":[0,1]")).left.value.message should
       include("metrics[0].passRateInterval")
+  }
+
+  it should "refuse an interval with no mean or pass rate to go with it" in {
+    EvalRun
+      .read(
+        edited("\"mean\":0.75,\"meanInterval\":null", "\"mean\":null,\"meanInterval\":{\"lower\":0.7,\"upper\":0.8}")
+      )
+      .left
+      .value
+      .message should include("metrics[0].meanInterval")
+    EvalRun
+      .read(edited("\"passRateInterval\":null", "\"passRateInterval\":{\"lower\":0.1,\"upper\":0.2}"))
+      .left
+      .value
+      .message should include("metrics[0].passRateInterval")
   }
 
   it should "refuse a metric with no interval fields, as a record of format 1 must have them" in {

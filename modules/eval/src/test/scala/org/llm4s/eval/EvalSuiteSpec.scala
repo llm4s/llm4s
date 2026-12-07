@@ -76,8 +76,8 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
 
   private val update = Map("llm4s.eval.update" -> "true")
 
-  /** The files of `Probe`'s test: the suite's class name and the test's name, lowercased, other characters `_`. */
-  private val probeFile = "org.llm4s.eval.evalsuitespec_probe.capitals_check"
+  /** The files of `Probe`'s test: the suite's class name and the test's name, lowercased, other characters `_`, joined by `+`. */
+  private val probeFile = "org.llm4s.eval.evalsuitespec_probe+capitals_check"
 
   /** Two tests whose names make the same file name. */
   final private class Clashing(out: Path, root: Path) extends AnyFunSuite with EvalSuite {
@@ -214,7 +214,7 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
     failures(runSuite(new Probe(out, baseline, echo()), update)) shouldBe empty
     failures(runSuite(new OtherProbe(out, baseline))) shouldBe empty
     Files.exists(out.resolve(s"$probeFile.json")) shouldBe true
-    Files.exists(out.resolve("org.llm4s.eval.evalsuitespec_otherprobe.capitals_check.json")) shouldBe true
+    Files.exists(out.resolve("org.llm4s.eval.evalsuitespec_otherprobe+capitals_check.json")) shouldBe true
   }
 
   it should "remove a JUnit report of an earlier comparison when it updates the baseline" in {
@@ -224,5 +224,31 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
     Files.exists(out.resolve(s"$probeFile.junit.xml")) shouldBe true
     failures(runSuite(new Probe(out, baseline, echo()), update)) shouldBe empty
     Files.exists(out.resolve(s"$probeFile.junit.xml")) shouldBe false
+  }
+
+  // re-gate F3: no file of an earlier run is left to describe a run that failed before writing its own
+  it should "remove the files of an earlier run when this one fails before writing them" in {
+    val (out, baseline) = dirs
+    runSuite(new Probe(out, baseline, echo()), update)
+    failures(runSuite(new Probe(out, baseline, echo()))) shouldBe empty
+    Files.exists(out.resolve(s"$probeFile.junit.xml")) shouldBe true
+    failures(runSuite(new Probe(out, baseline, echo(), data = Left(ValidationError("file", "gone"))))).size shouldBe 1
+    Files.exists(out.resolve(s"$probeFile.junit.xml")) shouldBe false
+    Files.exists(out.resolve(s"$probeFile.json")) shouldBe false
+  }
+
+  it should "remove an earlier JUnit report when the baseline is missing now" in {
+    val (out, baseline) = dirs
+    runSuite(new Probe(out, baseline, echo()), update)
+    runSuite(new Probe(out, baseline, echo()))
+    Files.delete(baseline)
+    failures(runSuite(new Probe(out, baseline, echo()))).size shouldBe 1
+    Files.exists(out.resolve(s"$probeFile.junit.xml")) shouldBe false
+  }
+
+  // re-gate F4
+  "EvalSuite.filesOf" should "keep suite a with test b.c apart from suite a.b with test c" in {
+    EvalSuite.filesOf("a", "b.c") should not be EvalSuite.filesOf("a.b", "c")
+    EvalSuite.filesOf("a", "b c") shouldBe "a+b_c"
   }
 }

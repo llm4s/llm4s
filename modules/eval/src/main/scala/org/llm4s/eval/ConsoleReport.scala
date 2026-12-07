@@ -112,6 +112,9 @@ object ConsoleReport {
     line("")
     line(if (verdict.passed) "verdict: passed" else "verdict: failed")
     verdict.partial.foreach(r => line(s"  the run is partial: $r"))
+    verdict.removedMetrics.foreach { m =>
+      line(s"  $m: metric removed, the baseline has it and this run does not; refresh the baseline")
+    }
     verdict.incomparable.foreach { i =>
       line(
         s"  ${i.metric}: incomparable, the scorer changed (${i.change}); refresh the baseline"

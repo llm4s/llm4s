@@ -56,7 +56,7 @@ trait EvalSuite extends TestSuiteMixin { this: AnyFunSuite =>
     thresholds: Seq[Threshold],
     options: EvalOptions = EvalOptions()
   ): Unit = {
-    val file  = s"${EvalSuite.fileName(suiteId)}.${EvalSuite.fileName(name)}"
+    val file  = EvalSuite.filesOf(suiteId, name)
     val clash = evalFiles.get(file)
     evalFiles.getOrElseUpdate(file, name)
     test(name) {
@@ -96,6 +96,12 @@ object EvalSuite {
     if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') c else '_'
   }
 
+  /**
+   * The stem of a test's files: the suite id and the test name, each as [[fileName]] maps it, joined by `+`, which
+   * neither can hold, so suite `a` with test `b.c` and suite `a.b` with test `c` keep apart.
+   */
+  private[eval] def filesOf(suiteId: String, name: String): String = s"${fileName(suiteId)}+${fileName(name)}"
+
   /** The test's work: the console report on success, why it failed otherwise. */
   private[eval] def evaluate[I: Writer, R: Writer, O: ReadWriter](
     name: String,
@@ -109,20 +115,20 @@ object EvalSuite {
     outputDir: Path,
     update: Boolean
   ): Either[String, String] = {
-    val junit = outputDir.resolve(s"$file.junit.xml")
+    val junit  = outputDir.resolve(s"$file.junit.xml")
+    val record = outputDir.resolve(s"$file.json")
     for {
+      // the files of an earlier run would no longer describe this one, whether or not this one gets far enough to write
+      _ <- Try { Files.deleteIfExists(junit); Files.deleteIfExists(record) }.toEither.left
+        .map(e => s"$name: cannot remove the files of an earlier run under $outputDir: ${e.getMessage}")
       data <- dataset.left.map(e => s"$name: the dataset did not load: ${e.formatted}")
       run  <- Eval.run(data, target, scorers, options).left.map(e => s"$name: the run did not start: ${e.formatted}")
       _ <- EvalRun
-        .write(run, outputDir.resolve(s"$file.json"))
+        .write(run, record)
         .left
         .map(e => s"$name: ${e.formatted}")
       report <-
-        if (update)
-          // a JUnit report of an earlier comparison would no longer describe this run
-          Try(Files.deleteIfExists(junit)).toEither.left
-            .map(e => s"$name: cannot remove the stale $junit: ${e.getMessage}")
-            .flatMap(_ => updateBaseline(name, run, baseline))
+        if (update) updateBaseline(name, run, baseline)
         else compare(name, run, baseline, thresholds, junit)
     } yield report
   }

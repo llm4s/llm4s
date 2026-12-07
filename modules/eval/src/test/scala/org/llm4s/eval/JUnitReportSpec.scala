@@ -123,4 +123,17 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     names.distinct shouldBe names
     names.size shouldBe 5 // three checks, the threshold, and case a
   }
+
+  it should "fail the scorers check for a metric only the baseline has, and keep thresholds that differ apart" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))))
+    val current  = record(Seq(ok("a", "exact" -> P)), Seq(fp("exact")))
+    val ts       = Seq(Threshold.MinPassRate("exact", 0.5), Threshold.MinPassRate("exact", 0.50001))
+    val doc      = parse(JUnitReport.render("s", ts, Regression.check(current, baseline, ts)))
+    val failing  = testcases(doc).filter(failed)
+    failing.size shouldBe 1
+    failing.head.getElementsByTagName("failure").item(0).getTextContent should include("judge")
+    val names = testcases(doc).map(_.getAttribute("name"))
+    names.distinct shouldBe names
+    names.size shouldBe 5
+  }
 }

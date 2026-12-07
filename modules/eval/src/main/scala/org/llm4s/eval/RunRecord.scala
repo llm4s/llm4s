@@ -376,6 +376,11 @@ private[eval] object RunRecord {
       meanCI   <- get(o, at, "meanInterval")(nullable(_, _)(readInterval))
       passRate <- get(o, at, "passRate")(nullable(_, _)(double))
       passCI   <- get(o, at, "passRateInterval")(nullable(_, _)(readInterval))
+      _ <-
+        if (mean.isEmpty && meanCI.isDefined) Left(Failure(sub(at, "meanInterval"), "set, but there is no mean"))
+        else if (passRate.isEmpty && passCI.isDefined)
+          Left(Failure(sub(at, "passRateInterval"), "set, but there is no pass rate"))
+        else Right(())
     } yield MetricSummary(name, n, errors, missing, mean, passRate, meanCI, passCI)
 
   private def readInterval(v: ujson.Value, at: String): D[Interval] =

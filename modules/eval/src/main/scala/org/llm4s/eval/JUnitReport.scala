@@ -25,7 +25,8 @@ object JUnitReport {
       ("no case newly errs or misses its output", builtIn.map(_.reason)),
       (
         "scorers are unchanged",
-        verdict.incomparable.map(i => s"${i.metric}: the scorer changed (${i.change}); refresh the baseline")
+        verdict.incomparable.map(i => s"${i.metric}: the scorer changed (${i.change}); refresh the baseline") ++
+          verdict.removedMetrics.map(m => s"$m: in the baseline, not in this run; refresh the baseline")
       )
     )
     val perThreshold = thresholds.toVector.distinct.map { t =>

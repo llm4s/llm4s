@@ -52,7 +52,12 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     v.removed shouldBe Set(ExampleId("a"), ExampleId("b"))
     v.added shouldBe empty
     v.passed shouldBe false
-    v.failures.map(f => (f.metric, f.threshold)) shouldBe Vector(("judge", Some(Threshold.MaxDrop("judge", 0.1))))
+    // every baseline case is gone, so each counts as missing for every metric (re-gate F1)
+    v.failures.map(f => (f.metric, f.threshold, f.cases)) shouldBe Vector(
+      ("exact", None, Vector(ExampleId("a"), ExampleId("b"))),
+      ("judge", None, Vector(ExampleId("a"), ExampleId("b"))),
+      ("judge", Some(Threshold.MaxDrop("judge", 0.1)), Vector.empty)
+    )
   }
 
   // ---- what cannot be gamed ----
@@ -161,12 +166,24 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     v.failures.map(f => (f.metric, f.threshold)) shouldBe Vector(("judge", Some(Threshold.MinMean("judge", 0.5))))
   }
 
-  it should "treat a renamed scorer as a new metric, not an incomparable one" in {
+  // A renamed scorer is a new metric, not an incomparable one; the old name is a metric only the baseline has, which
+  // fails until the baseline is refreshed, so dropping a scorer cannot turn the check green (re-gate F2).
+  it should "treat a renamed scorer as a new metric, and its old name as a removed one" in {
     val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))))
     val current  = record(Seq(ok("a", "exact" -> P, "judge2" -> G(0.8))), scorers = Seq(fp("exact"), fp("judge2")))
     val v        = Regression.check(current, baseline, Seq.empty)
     v.incomparable shouldBe empty
-    v.passed shouldBe true
+    v.removedMetrics shouldBe Vector("judge")
+    v.passed shouldBe false
+  }
+
+  it should "fail a metric only the baseline has, when its scorer was dropped" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))))
+    val current  = record(Seq(ok("a", "exact" -> P)), scorers = Seq(fp("exact")))
+    val v        = Regression.check(current, baseline, Seq(Threshold.NoNewFailures("exact")))
+    v.passed shouldBe false
+    v.removedMetrics shouldBe Vector("judge")
+    v.failures shouldBe empty
   }
 
   it should "show a changed target model without failing on it" in {
@@ -185,7 +202,8 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
       record(Seq(ok("a", "judge" -> G(1.0)), ok("b", "judge" -> G(0.6)), ok("c", "judge" -> G(0.6))), judgeOnly)
     val current =
       record(Seq(ok("b", "judge" -> G(0.6)), ok("c", "judge" -> G(0.6)), ok("d", "judge" -> G(0.6))), judgeOnly)
-    val v = Regression.check(current, baseline, Seq(Threshold.MaxDrop("judge", 0.05)))
+    // the removed case a counts as missing; MaxErrors allows it, so only the means are in question
+    val v = Regression.check(current, baseline, Seq(Threshold.MaxDrop("judge", 0.05), Threshold.MaxErrors("judge", 1)))
     v.passed shouldBe true
     v.added shouldBe Set(ExampleId("d"))
     v.removed shouldBe Set(ExampleId("a"))
@@ -409,6 +427,45 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     changeTo(
       ScorerFingerprint("judge", "1")
     ) shouldBe "judge model judge-1 to none, rubric hash r1 to none, judge options {} to none"
+  }
+
+  // ---- re-gate F1: a run that compares nothing ----
+
+  it should "fail a run that shares no case with its baseline, whatever the thresholds" in {
+    val exactOnly = Seq(fp("exact"))
+    val baseline  = record(Seq(ok("a", "exact" -> P), ok("b", "exact" -> P)), exactOnly)
+    val v         = Regression.check(record(Seq.empty, exactOnly), baseline, Seq(Threshold.NoNewFailures("exact")))
+    v.passed shouldBe false
+    v.removed shouldBe Set(ExampleId("a"), ExampleId("b"))
+    v.failures.map(f => (f.metric, f.threshold, f.cases)) shouldBe
+      Vector(("exact", None, Vector(ExampleId("a"), ExampleId("b"))))
+  }
+
+  it should "fail a run whose case ids were all renamed" in {
+    val exactOnly = Seq(fp("exact"))
+    val baseline  = record(Seq(ok("a", "exact" -> P), ok("b", "exact" -> P)), exactOnly)
+    val current   = record(Seq(ok("a2", "exact" -> P), ok("b2", "exact" -> P)), exactOnly)
+    val v         = Regression.check(current, baseline, Seq(Threshold.NoNewFailures("exact")))
+    v.passed shouldBe false
+    v.added shouldBe Set(ExampleId("a2"), ExampleId("b2"))
+    v.failures.flatMap(_.cases) shouldBe Vector(ExampleId("a"), ExampleId("b"))
+  }
+
+  it should "pass one removed case under MaxErrors(metric, 1), and not count one that was bad in the baseline" in {
+    val exactOnly = Seq(fp("exact"))
+    val baseline  = record(Seq(ok("a", "exact" -> P), ok("b", "exact" -> P), missing("c")), exactOnly)
+    val current   = record(Seq(ok("a", "exact" -> P)), exactOnly)
+    Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 1))).passed shouldBe true
+    Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 0))).failures.flatMap(_.cases) shouldBe
+      Vector(ExampleId("b"))
+  }
+
+  // ---- re-gate F6 ----
+
+  "Threshold.describe" should "write a value at full precision, so two thresholds that differ read apart" in {
+    Threshold.MaxDrop("judge", 0.05).describe should not be Threshold.MaxDrop("judge", 0.05001).describe
+    Threshold.MaxDrop("judge", 0.05001).describe should include("0.05001")
+    Threshold.MinMean("judge", 0.123456789).describe should include("0.123456789")
   }
 }
 

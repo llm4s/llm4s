@@ -343,7 +343,7 @@ compares a new run with it under **thresholds**, each naming a metric by its sco
 | `MaxDrop(metric, drop)` | the mean over the cases both runs have fell by more than `drop` |
 | `MinPassRate(metric, min)` | the run's pass rate is below `min` (pass/fail metrics only) |
 | `NoNewFailures(metric)` | a case that passed in the baseline fails now (pass/fail metrics only) |
-| `MaxErrors(metric, extra)` | more than `extra` shared cases err or have no output now and did not in the baseline |
+| `MaxErrors(metric, extra)` | more than `extra` baseline cases err, have no output or are gone now, and were fine in the baseline |
 
 ```scala
 import org.llm4s.eval.{ ConsoleReport, EvalRun, JUnitReport, Regression, Threshold }
@@ -367,11 +367,15 @@ Some rules hold whatever the thresholds say, so a run cannot pass by doing less:
 - A **partial** run fails (`Verdict.partial` says why).
 - For every metric, no case both runs have may err or lose its output when it did not in the baseline. A judge that
   errs on exactly the bad answers would otherwise raise the mean, even if its errors only moved from one case to
-  another. `MaxErrors(metric, extra)` allows `extra` such cases; a case that errs in both runs does not count.
+  another. A baseline case the run no longer has counts as missing, so a run that shares no case with its baseline
+  (a wrong dataset path, renamed ids) fails. `MaxErrors(metric, extra)` allows `extra` such cases; a case that was
+  already bad in the baseline does not count.
+- A metric only the baseline has (a scorer you dropped or renamed) fails until you refresh the baseline.
 - A metric whose **scorer changed** (another judge model or rubric, a new scorer version) is **incomparable** and fails
   until you refresh the baseline. A renamed scorer is a new metric instead.
 
-Cases are compared by id. Added and removed cases are listed in the verdict and never mixed into a mean. Shared cases
+Cases are compared by id. Added and removed cases are listed in the verdict and never mixed into a mean (a removed one
+counts as missing, above). Shared cases
 whose prompt changed are compared as usual and listed too. A different target model does not fail the check: it is the change you are
 measuring, and `Verdict.modelsChanged` shows it. Thresholds compare with a tolerance of 1e-9, so a drop from 0.8 to 0.75
 passes `MaxDrop(metric, 0.05)`.
