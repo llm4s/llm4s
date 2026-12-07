@@ -726,7 +726,8 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
 - **Which cases a threshold reads.** `MinMean` and `MinPassRate` read the current run's summary, over all its cases: they
   are absolute. `MaxDrop`, `NoNewFailures` and the errors rule read only the shared cases. Every comparison has a
   tolerance of 1e-9, so a drop from 0.8 to 0.75 passes `MaxDrop(m, 0.05)`. A threshold whose value is NaN or infinite
-  fails rather than passing every comparison.
+  fails rather than passing every comparison, and so does a negative one (`MaxErrors(m, -1)`, `MaxDrop(m, -0.1)`, a
+  negative minimum), which reads as a typo. A threshold listed twice is checked once.
 - **The errors rule** counts, per shared case, no output, no score, or an error in any repeat. It applies to metrics both
   runs have with the same fingerprint; a new metric has no baseline to grow from and is skipped. A `MaxErrors` replaces
   the rule for its metric; two for one metric are each checked.
@@ -741,7 +742,9 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
 - **A partial baseline** is not refused: its cases not run count as missing, so the current run may miss as many. Commit
   complete baselines; `EvalSuite` never writes a partial one.
 - **Types.** `ThresholdFailure(metric, threshold, reason, cases)`, with `threshold = None` for the errors rule;
-  `Incomparable(metric, baseline, current)` with both fingerprints; `Threshold.describe` for reports. Both case classes
+  `Incomparable(metric, baseline, current)` with both fingerprints, and `change` naming the fields that differ (version,
+  judge model, rubric hash, judge options); `Threshold.describe` for reports. `Interval.of(lower, upper)` is the public
+  constructor and refuses what the reader refuses (an end that is not finite, a lower end above the upper). Both case classes
   and `Verdict` are built only by `Regression.check`.
 - **`JUnitReport.render(name, thresholds, verdict)`** takes the thresholds, since a verdict lists only failures. One
   `testsuite` with three checks every verdict makes (the run is complete, errors and missing do not grow, scorers are
@@ -753,8 +756,10 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   table's columns as they were.
 - **`EvalSuite`** is a `TestSuiteMixin` with the self-type `AnyFunSuite`: it reads ScalaTest's config map in
   `withFixture`, the only place a `test` body's config map is visible. Files go under `evalOutputDir`, by default
-  `target/eval/` relative to the working directory, named after the test (lowercased, other characters `_`):
-  `<name>.json` always, `<name>.junit.xml` when it compares. With no baseline the test fails and says how to write one.
+  `target/eval/` relative to the working directory, named `<suite id>.<test name>` (each lowercased, other characters
+  `_`), so two suites with a test of one name keep apart; a second test in one suite whose name makes the same file
+  name fails and says to rename one. `<file>.json` is written always, `<file>.junit.xml` when it compares; an update
+  removes a JUnit report left by an earlier comparison. With no baseline the test fails and says how to write one.
   The update writes the baseline and passes without checking thresholds, since the baseline is reviewed in the diff;
   it refuses a partial run. ScalaTest is an optional dependency of `llm4s-eval`, as the module placement says, not a
   separate module.

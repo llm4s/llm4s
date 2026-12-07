@@ -55,4 +55,12 @@ class IntervalSpec extends AnyFlatSpec with Matchers {
     // 0xE220A8397B1DCDAF, the first value of SplitMix64 seeded with 0
     Interval.splitMix(0L)._2 shouldBe -2152535657050944081L
   }
+
+  "Interval.of" should "refuse an interval the record reader would refuse" in {
+    Interval.of(0.2, 0.8) shouldBe Right(Interval(0.2, 0.8))
+    Interval.of(0.5, 0.5) shouldBe Right(Interval(0.5, 0.5))
+    Interval.of(0.8, 0.2).isLeft shouldBe true
+    Interval.of(Double.NaN, 0.2).isLeft shouldBe true
+    Interval.of(0.0, Double.PositiveInfinity).isLeft shouldBe true
+  }
 }

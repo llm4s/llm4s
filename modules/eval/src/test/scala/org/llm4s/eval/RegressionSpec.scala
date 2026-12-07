@@ -307,6 +307,87 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     Regression.check(current, baseline, Seq(Threshold.NoNewFailures("exact"))).failures.flatMap(_.cases) shouldBe
       Vector(ExampleId("a"))
   }
+
+  // ---- follow-ups from the gate review of slice (d) ----
+
+  "Regression.check" should "fail a threshold value that is not a finite number, for every kind" in {
+    val current = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.6))))
+    Seq(
+      Threshold.MinPassRate("exact", Double.NaN),
+      Threshold.MinPassRate("exact", Double.PositiveInfinity),
+      Threshold.MinMean("judge", Double.NegativeInfinity),
+      Threshold.MaxDrop("judge", Double.PositiveInfinity)
+    ).foreach { t =>
+      withClue(t) {
+        val v = Regression.check(current, current, Seq(t))
+        v.passed shouldBe false
+        v.failures.map(_.threshold) shouldBe Vector(Some(t))
+        v.failures.head.reason should include("finite")
+      }
+    }
+  }
+
+  it should "fail a negative threshold value rather than read it as a looser one" in {
+    val current = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.6))))
+    Seq(
+      Threshold.MaxErrors("judge", -1),
+      Threshold.MaxDrop("judge", -0.1),
+      Threshold.MinMean("judge", -0.5),
+      Threshold.MinPassRate("exact", -0.5)
+    ).foreach { t =>
+      withClue(t) {
+        val v = Regression.check(current, current, Seq(t))
+        v.passed shouldBe false
+        v.failures.map(_.threshold) shouldBe Vector(Some(t))
+        v.failures.head.reason should include("negative")
+      }
+    }
+  }
+
+  it should "report NoNewFailures and MaxErrors on an incomparable metric only as incomparable" in {
+    val baseline = record(Seq(ok("a", "exact" -> P)), Seq(fp("exact")))
+    val current  = record(Seq(ok("a", "exact" -> F)), Seq(fp("exact", "2")))
+    val v = Regression.check(current, baseline, Seq(Threshold.NoNewFailures("exact"), Threshold.MaxErrors("exact", 0)))
+    v.passed shouldBe false
+    v.incomparable.map(_.metric) shouldBe Vector("exact")
+    v.failures shouldBe empty
+  }
+
+  it should "fail NoNewFailures and MaxErrors on a metric the baseline lacks, saying so" in {
+    val baseline = record(Seq(ok("a", "judge" -> G(0.5))), judgeOnly)
+    val current  = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.5))))
+    val ts       = Seq(Threshold.NoNewFailures("exact"), Threshold.MaxErrors("exact", 1))
+    val v        = Regression.check(current, baseline, ts)
+    v.failures.map(_.threshold) shouldBe ts.map(Some(_)).toVector
+    v.failures.foreach(_.reason should include("baseline"))
+  }
+
+  it should "check a threshold listed twice once" in {
+    val exactOnly = Seq(fp("exact"))
+    val baseline  = record(Seq(ok("a", "exact" -> P)), exactOnly)
+    val current   = record(Seq(ok("a", "exact" -> F)), exactOnly)
+    val t         = Threshold.NoNewFailures("exact")
+    Regression.check(current, baseline, Seq(t, t)).failures.map(_.threshold) shouldBe Vector(Some(t))
+  }
+
+  "Incomparable.change" should "name the fields of the fingerprint that changed" in {
+    val judge1   = ScorerFingerprint("judge", "1", Some(JudgeRecord(ModelName("judge-1"), "r1")))
+    val baseline = record(Seq(ok("a", "judge" -> G(0.5))), Seq(judge1))
+    def changeTo(f: ScorerFingerprint): String =
+      Regression.check(record(Seq(ok("a", "judge" -> G(0.5))), Seq(f)), baseline, Seq.empty).incomparable.head.change
+    changeTo(ScorerFingerprint("judge", "1", Some(JudgeRecord(ModelName("judge-2"), "r1")))) shouldBe
+      "judge model judge-1 to judge-2"
+    changeTo(ScorerFingerprint("judge", "1", Some(JudgeRecord(ModelName("judge-1"), "r2")))) shouldBe
+      "rubric hash r1 to r2"
+    changeTo(ScorerFingerprint("judge", "2", Some(JudgeRecord(ModelName("judge-1"), "r1")))) shouldBe "version 1 to 2"
+    changeTo(
+      ScorerFingerprint("judge", "1", Some(JudgeRecord(ModelName("judge-1"), "r1", ujson.Obj("temperature" -> 0))))
+    ) shouldBe
+      "judge options {} to {\"temperature\":0}"
+    changeTo(
+      ScorerFingerprint("judge", "1")
+    ) shouldBe "judge model judge-1 to none, rubric hash r1 to none, judge options {} to none"
+  }
 }
 
 object RegressionSpec {

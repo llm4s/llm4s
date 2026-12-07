@@ -1,6 +1,8 @@
 package org.llm4s.eval
 
 import org.llm4s.annotation.Experimental
+import org.llm4s.error.ValidationError
+import org.llm4s.types.Result
 
 /**
  * A 95% interval around a metric's mean or pass rate (docs/design/llm4s-eval.md, "Intervals where they are cheap").
@@ -13,7 +15,15 @@ final case class Interval private (lower: Double, upper: Double)
 
 object Interval {
 
-  def apply(lower: Double, upper: Double): Interval = new Interval(lower, upper)
+  /** Built by llm4s only where `lower <= upper` holds; [[of]] checks it. */
+  private[eval] def apply(lower: Double, upper: Double): Interval = new Interval(lower, upper)
+
+  /** An interval, refused unless both ends are numbers and `lower` is not above `upper`, as the record reader requires. */
+  def of(lower: Double, upper: Double): Result[Interval] =
+    if (lower.isNaN || upper.isNaN || lower.isInfinite || upper.isInfinite)
+      Left(ValidationError("interval", s"the ends of an interval are finite numbers, but were $lower and $upper"))
+    else if (lower > upper) Left(ValidationError("interval", s"lower end $lower is above upper end $upper"))
+    else Right(new Interval(lower, upper))
 
   /** The z value of a two-sided 95% interval. */
   private val Z = 1.959963984540054

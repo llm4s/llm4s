@@ -118,5 +118,6 @@ class ConsoleReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     val text     = ConsoleReport.render(current, baseline, Regression.check(current, baseline, Seq.empty))
     text should include("verdict: failed")
     text should include("incomparable")
+    text should include("version 1 to 2")
   }
 }

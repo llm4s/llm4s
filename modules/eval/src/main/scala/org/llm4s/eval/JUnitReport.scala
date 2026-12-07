@@ -25,17 +25,18 @@ object JUnitReport {
       ("errors and missing cases do not grow", builtIn.map(_.reason)),
       (
         "scorers are unchanged",
-        verdict.incomparable.map(i =>
-          s"${i.metric}: the scorer changed (${i.baseline.version} to ${i.current.version}); refresh the baseline"
-        )
+        verdict.incomparable.map(i => s"${i.metric}: the scorer changed (${i.change}); refresh the baseline")
       )
     )
     val perThreshold = thresholds.toVector.distinct.map { t =>
       (t.describe, verdict.failures.filter(_.threshold.contains(t)).map(_.reason))
     }
-    val perCase = verdict.failures.collect { case f @ ThresholdFailure(_, Some(_: Threshold.NoNewFailures), _, _) =>
-      f.cases.map(id => (s"${f.metric}: ${id.value}", Vector(s"${id.value} passed in the baseline and fails now")))
-    }.flatten
+    val perCase = verdict.failures.distinct
+      .collect { case f @ ThresholdFailure(_, Some(_: Threshold.NoNewFailures), _, _) =>
+        f.cases.map(id => (s"${f.metric}: ${id.value}", Vector(s"${id.value} passed in the baseline and fails now")))
+      }
+      .flatten
+      .distinct
     val cases = checks ++ perThreshold ++ perCase
 
     val sb = new StringBuilder

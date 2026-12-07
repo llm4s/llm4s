@@ -383,8 +383,8 @@ private[eval] object RunRecord {
       o     <- obj(v, at)
       lower <- get(o, at, "lower")(double)
       upper <- get(o, at, "upper")(double)
-      _     <- if (lower <= upper) Right(()) else Left(Failure(at, s"lower end $lower is above upper end $upper"))
-    } yield Interval(lower, upper)
+      i     <- Interval.of(lower, upper).left.map(e => Failure(at, e.message))
+    } yield i
 
   private def readCase(v: ujson.Value, at: String): D[CaseResult] =
     for {

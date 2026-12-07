@@ -3,6 +3,7 @@ package org.llm4s.eval
 import org.scalatest.EitherValues
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.llm4s.types.ProviderModelTypes.ModelName
 import org.w3c.dom.{ Document, Element }
 
 import java.io.ByteArrayInputStream
@@ -96,5 +97,30 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     val file = Files.createTempFile("junit", ".xml")
     val r    = record(Seq.empty, scorers = Seq.empty)
     JUnitReport.write("s", Seq.empty, Regression.check(r, r, Seq.empty), file.resolve("x.xml")).isLeft shouldBe true
+  }
+
+  "JUnitReport.render" should "name the judge model that changed in an incomparable metric's failure" in {
+    val baseline = record(
+      Seq(ok("a", "judge" -> G(0.8))),
+      Seq(ScorerFingerprint("judge", "1", Some(JudgeRecord(ModelName("j1"), "r"))))
+    )
+    val current = record(
+      Seq(ok("a", "judge" -> G(0.8))),
+      Seq(ScorerFingerprint("judge", "1", Some(JudgeRecord(ModelName("j2"), "r"))))
+    )
+    val doc  = parse(JUnitReport.render("s", Seq.empty, Regression.check(current, baseline, Seq.empty)))
+    val text = testcases(doc).filter(failed).head.getElementsByTagName("failure").item(0).getTextContent
+    text should include("judge model j1 to j2")
+  }
+
+  it should "give a threshold listed twice, and its newly failing cases, one test case each" in {
+    val exactOnly = Seq(fp("exact"))
+    val baseline  = record(Seq(ok("a", "exact" -> P)), exactOnly)
+    val current   = record(Seq(ok("a", "exact" -> F)), exactOnly)
+    val twice     = Seq(Threshold.NoNewFailures("exact"), Threshold.NoNewFailures("exact"))
+    val names = testcases(parse(JUnitReport.render("s", twice, Regression.check(current, baseline, twice))))
+      .map(_.getAttribute("name"))
+    names.distinct shouldBe names
+    names.size shouldBe 5 // three checks, the threshold, and case a
   }
 }

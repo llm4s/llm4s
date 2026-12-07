@@ -114,7 +114,7 @@ object ConsoleReport {
     verdict.partial.foreach(r => line(s"  the run is partial: $r"))
     verdict.incomparable.foreach { i =>
       line(
-        s"  ${i.metric}: incomparable, the scorer changed (${i.baseline.version} to ${i.current.version}); refresh the baseline"
+        s"  ${i.metric}: incomparable, the scorer changed (${i.change}); refresh the baseline"
       )
     }
     verdict.failures.foreach(f => line(s"  ${f.reason}"))

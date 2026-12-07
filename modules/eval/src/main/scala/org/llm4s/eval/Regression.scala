@@ -63,7 +63,25 @@ final case class ThresholdFailure private[eval] (
  * baseline's until the baseline is refreshed.
  */
 @Experimental
-final case class Incomparable private[eval] (metric: String, baseline: ScorerFingerprint, current: ScorerFingerprint)
+final case class Incomparable private[eval] (metric: String, baseline: ScorerFingerprint, current: ScorerFingerprint) {
+
+  /** What changed, field by field: the version, and the judge's model, rubric hash or options. */
+  def change: String = {
+    def judge(f: ScorerFingerprint, part: JudgeRecord => String): String = f.judge.fold("none")(part)
+    val fields = Vector(
+      ("version", baseline.version, current.version),
+      ("judge model", judge(baseline, _.model.asString), judge(current, _.model.asString)),
+      ("rubric hash", judge(baseline, _.rubricHash), judge(current, _.rubricHash)),
+      (
+        "judge options",
+        judge(baseline, j => CanonicalJson.write(j.options)),
+        judge(current, j => CanonicalJson.write(j.options))
+      )
+    )
+    val changed = fields.collect { case (field, b, c) if b != c => s"$field $b to $c" }
+    if (changed.isEmpty) "the fingerprint" else changed.mkString(", ")
+  }
+}
 
 /** The models that answered, when they differ: the change being measured, which does not fail the check. */
 @Experimental
@@ -184,7 +202,12 @@ object Regression {
         case Threshold.MinPassRate(_, v) => Seq(v)
         case _                           => Seq.empty
       }
+      val negative = t match {
+        case Threshold.MaxErrors(_, extra) => extra < 0
+        case _                             => values.exists(_ < 0)
+      }
       if (values.exists(v => v.isNaN || v.isInfinite)) fail(t, s"${t.describe}: the value is not a finite number")
+      else if (negative) fail(t, s"${t.describe}: the value is negative")
       else if (!inCurrent) fail(t, s"${t.describe}: the current run has no metric $m")
       else if (relative && !inBaseline) fail(t, s"${t.describe}: the baseline has no metric $m; refresh it")
       else if (relative && incomparableNames.contains(m)) None // reported as incomparable
@@ -228,9 +251,10 @@ object Regression {
         }
     }
 
-    val explicitErrors = thresholds.collect { case Threshold.MaxErrors(m, _) => m }.toSet
+    val distinct       = thresholds.distinct
+    val explicitErrors = distinct.collect { case Threshold.MaxErrors(m, _) => m }.toSet
     val ruleFailures   = comparable.filterNot(explicitErrors).flatMap(errorsRule(_, 0, None))
-    val failures       = ruleFailures ++ thresholds.toVector.flatMap(one)
+    val failures       = ruleFailures ++ distinct.toVector.flatMap(one)
 
     val partial = current.header.outcome match {
       case RunOutcome.Partial(reason) => Some(reason)

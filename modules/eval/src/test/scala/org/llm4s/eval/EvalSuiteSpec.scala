@@ -76,6 +76,35 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
 
   private val update = Map("llm4s.eval.update" -> "true")
 
+  /** The files of `Probe`'s test: the suite's class name and the test's name, lowercased, other characters `_`. */
+  private val probeFile = "org.llm4s.eval.evalsuitespec_probe.capitals_check"
+
+  /** Two tests whose names make the same file name. */
+  final private class Clashing(out: Path, root: Path) extends AnyFunSuite with EvalSuite {
+    override protected def evalOutputDir: Path = out
+    Seq("Support Bot", "support_bot").foreach { name =>
+      evaluate(name)(
+        dataset = Right(capitals),
+        target = Target.fn[String, String]("echo", "1")(s => Right(s)),
+        scorers = Seq(Scorers.exactMatch[String]),
+        baseline = root.resolve(s"$name.json"),
+        thresholds = Seq.empty
+      )
+    }
+  }
+
+  /** Another suite with a test of the same name as `Probe`'s. */
+  final private class OtherProbe(out: Path, baseline: Path) extends AnyFunSuite with EvalSuite {
+    override protected def evalOutputDir: Path = out
+    evaluate("capitals check")(
+      dataset = Right(capitals),
+      target = Target.fn[String, String]("echo", "1")(s => Right(s)),
+      scorers = Seq(Scorers.exactMatch[String]),
+      baseline = baseline,
+      thresholds = Seq.empty
+    )
+  }
+
   private def dirs: (Path, Path) = {
     val root = Files.createTempDirectory("eval-suite")
     (root.resolve("target/eval"), root.resolve("src/test/resources/eval/baselines/capitals.json"))
@@ -89,7 +118,7 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
     messages.head should include("llm4s.eval.update=true")
     messages.head should include(baseline.toString)
     Files.exists(baseline) shouldBe false
-    Files.exists(out.resolve("capitals_check.json")) shouldBe true
+    Files.exists(out.resolve(s"$probeFile.json")) shouldBe true
   }
 
   it should "write the baseline when the config map asks for an update, and pass" in {
@@ -106,8 +135,8 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
     val events = runSuite(new Probe(out, baseline, echo()))
     failures(events) shouldBe empty
     successes(events) shouldBe 1
-    EvalRun.read(out.resolve("capitals_check.json")).isRight shouldBe true
-    new String(Files.readAllBytes(out.resolve("capitals_check.junit.xml")), StandardCharsets.UTF_8) should
+    EvalRun.read(out.resolve(s"$probeFile.json")).isRight shouldBe true
+    new String(Files.readAllBytes(out.resolve(s"$probeFile.junit.xml")), StandardCharsets.UTF_8) should
       include("<testsuite")
   }
 
@@ -121,7 +150,7 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
     messages.head should include("fr")
     messages.head should include("it")
     Files.readAllBytes(baseline) shouldBe before
-    new String(Files.readAllBytes(out.resolve("capitals_check.junit.xml")), StandardCharsets.UTF_8) should
+    new String(Files.readAllBytes(out.resolve(s"$probeFile.junit.xml")), StandardCharsets.UTF_8) should
       include("<failure")
   }
 
@@ -168,5 +197,32 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
     val messages = failures(runSuite(new Probe(out, baseline, echo())))
     messages.size shouldBe 1
     messages.head should include(baseline.toString)
+  }
+
+  it should "fail the second of two tests in one suite whose names make the same file name" in {
+    val (out, _) = dirs
+    val events   = runSuite(new Clashing(out, Files.createTempDirectory("eval-clash")), update)
+    successes(events) shouldBe 1
+    val messages = failures(events)
+    messages.size shouldBe 1
+    messages.head should include("Support Bot")
+    messages.head should include("rename one")
+  }
+
+  it should "keep the files of two suites with a test of the same name apart" in {
+    val (out, baseline) = dirs
+    failures(runSuite(new Probe(out, baseline, echo()), update)) shouldBe empty
+    failures(runSuite(new OtherProbe(out, baseline))) shouldBe empty
+    Files.exists(out.resolve(s"$probeFile.json")) shouldBe true
+    Files.exists(out.resolve("org.llm4s.eval.evalsuitespec_otherprobe.capitals_check.json")) shouldBe true
+  }
+
+  it should "remove a JUnit report of an earlier comparison when it updates the baseline" in {
+    val (out, baseline) = dirs
+    runSuite(new Probe(out, baseline, echo()), update)
+    runSuite(new Probe(out, baseline, echo()))
+    Files.exists(out.resolve(s"$probeFile.junit.xml")) shouldBe true
+    failures(runSuite(new Probe(out, baseline, echo()), update)) shouldBe empty
+    Files.exists(out.resolve(s"$probeFile.junit.xml")) shouldBe false
   }
 }

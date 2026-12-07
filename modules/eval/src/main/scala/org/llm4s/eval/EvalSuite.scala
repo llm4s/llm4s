@@ -8,7 +8,7 @@ import org.scalatest.{ ConfigMap, Outcome, TestSuiteMixin }
 import upickle.default.{ ReadWriter, Writer }
 
 import java.nio.file.{ Files, Path, Paths }
-import scala.util.DynamicVariable
+import scala.util.{ DynamicVariable, Try }
 
 /**
  * An evaluation as a ScalaTest test, gated on a committed baseline (docs/design/llm4s-eval.md, "Baselines and CI").
@@ -39,6 +39,9 @@ trait EvalSuite extends TestSuiteMixin { this: AnyFunSuite =>
 
   private val evalConfig = new DynamicVariable[ConfigMap](ConfigMap.empty)
 
+  // the file name each registered test writes to, and the test's name: two that collide would overwrite each other
+  private val evalFiles = scala.collection.mutable.Map.empty[String, String]
+
   abstract override def withFixture(test: NoArgTest): Outcome =
     evalConfig.withValue(test.configMap)(super.withFixture(test))
 
@@ -52,14 +55,34 @@ trait EvalSuite extends TestSuiteMixin { this: AnyFunSuite =>
     baseline: Path,
     thresholds: Seq[Threshold],
     options: EvalOptions = EvalOptions()
-  ): Unit =
+  ): Unit = {
+    val file  = s"${EvalSuite.fileName(suiteId)}.${EvalSuite.fileName(name)}"
+    val clash = evalFiles.get(file)
+    evalFiles.getOrElseUpdate(file, name)
     test(name) {
-      val update = evalConfig.value.get(EvalSuite.UpdateKey).exists(_.toString.trim.equalsIgnoreCase("true"))
-      EvalSuite.evaluate(name, dataset, target, scorers, baseline, thresholds, options, evalOutputDir, update) match {
-        case Left(message) => fail(message)
-        case Right(report) => info(report)
+      clash match {
+        case Some(other) =>
+          fail(s"$name: writes the same files under $evalOutputDir as the test '$other' ($file); rename one")
+        case None =>
+          val update = evalConfig.value.get(EvalSuite.UpdateKey).exists(_.toString.trim.equalsIgnoreCase("true"))
+          EvalSuite.evaluate(
+            name,
+            file,
+            dataset,
+            target,
+            scorers,
+            baseline,
+            thresholds,
+            options,
+            evalOutputDir,
+            update
+          ) match {
+            case Left(message) => fail(message)
+            case Right(report) => info(report)
+          }
       }
     }
+  }
 }
 
 @Experimental
@@ -68,7 +91,7 @@ object EvalSuite {
   /** The config-map key that writes the run as the baseline: `-Dllm4s.eval.update=true`. */
   val UpdateKey: String = "llm4s.eval.update"
 
-  /** A test name as a file name: lowercased, every character outside `[a-z0-9_.-]` replaced by `_`. */
+  /** A suite's or test's name as part of a file name: lowercased, every character outside `[a-z0-9_.-]` replaced by `_`. */
   private[eval] def fileName(name: String): String = name.toLowerCase(java.util.Locale.ROOT).map { c =>
     if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') c else '_'
   }
@@ -76,6 +99,7 @@ object EvalSuite {
   /** The test's work: the console report on success, why it failed otherwise. */
   private[eval] def evaluate[I: Writer, R: Writer, O: ReadWriter](
     name: String,
+    file: String,
     dataset: => Result[Dataset[I, R]],
     target: Target[I, O],
     scorers: Seq[Scorer[I, R, O]],
@@ -85,7 +109,7 @@ object EvalSuite {
     outputDir: Path,
     update: Boolean
   ): Either[String, String] = {
-    val file = fileName(name)
+    val junit = outputDir.resolve(s"$file.junit.xml")
     for {
       data <- dataset.left.map(e => s"$name: the dataset did not load: ${e.formatted}")
       run  <- Eval.run(data, target, scorers, options).left.map(e => s"$name: the run did not start: ${e.formatted}")
@@ -94,8 +118,12 @@ object EvalSuite {
         .left
         .map(e => s"$name: ${e.formatted}")
       report <-
-        if (update) updateBaseline(name, run, baseline)
-        else compare(name, run, baseline, thresholds, outputDir.resolve(s"$file.junit.xml"))
+        if (update)
+          // a JUnit report of an earlier comparison would no longer describe this run
+          Try(Files.deleteIfExists(junit)).toEither.left
+            .map(e => s"$name: cannot remove the stale $junit: ${e.getMessage}")
+            .flatMap(_ => updateBaseline(name, run, baseline))
+        else compare(name, run, baseline, thresholds, junit)
     } yield report
   }
 
