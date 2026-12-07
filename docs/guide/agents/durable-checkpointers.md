@@ -686,7 +686,7 @@ yield files // thread state everywhere else, the shared store under /memories
   applied keys of effects in flight, and the newest claim token it has seen - goes with the thread: the keys when
   the thread is deleted, the token when its row is, tombstone included.
 - **`search` is a keyword match**: the query, case-insensitively, as a substring of a key or of any string in a
-  value. It is not semantic search; for that, use [semantic memory](memory) over `PostgresMemoryStore`.
+  value. For a match by meaning, open the store with an index and call `semanticSearch` (below).
 - **PostgreSQL text holds no NUL.** A key, or a tenant id, containing NUL is refused.
 - **Values are stored in plain**, also when the checkpointer is wrapped for encryption: wrap this store too, with
   [`EncryptingLongTermStore`](#encrypting-the-long-term-store).
@@ -694,6 +694,46 @@ yield files // thread state everywhere else, the shared store under /memories
 Opening a build with this store moves the schema to version 6 (three tables added, none changed); an older build
 then refuses the schema, so upgrade every process sharing the database together. To write a store of your own, mix
 `LongTermStoreContract` into a spec and implement `newStore` and `appliedKeys`.
+
+### Semantic search over the long-term store
+
+`semanticSearch(ns, query, limit)` ranks a namespace's items by meaning (#2771): best first, each with its score, the
+cosine similarity of the item's text to the query's, ties in key order. A store has it when it is opened with a
+`StoreIndex` - the `EmbeddingProvider` and model that embed, and which top-level fields of an item are embedded (every
+string of the value when none are named):
+
+```scala
+import org.llm4s.agent.graph.TenantId
+import org.llm4s.agent.graph.postgres.PostgresCheckpointer
+import org.llm4s.agent.harness.{ Listing, Namespace, ScoredEntry, StoreIndex, StoreLimits }
+import org.llm4s.llmconnect.config.EmbeddingModelConfig
+import org.llm4s.llmconnect.provider.EmbeddingProvider
+import org.llm4s.types.ProviderModelTypes.ModelName
+import org.llm4s.types.Result
+
+def recall(postgres: PostgresCheckpointer, embeddings: EmbeddingProvider, tenant: TenantId): Result[Listing[ScoredEntry]] =
+  val model    = EmbeddingModelConfig(ModelName("text-embedding-3-small"), 1536)
+  val index    = StoreIndex(embeddings, model, Vector("content"))
+  val memories = postgres.longTermStore(StoreLimits.default, index) // or InMemoryLongTermStore(index)
+  memories.semanticSearch(Namespace(Some(tenant), Vector("memories")), "what does the user prefer?", 5)
+```
+
+- **An item is embedded when a search first reaches it**, not when it is written: a write runs in a transaction that
+  must not wait on a provider. A search embeds the query and every item written since a search last reached it, outside
+  any transaction, in batches of 64, then ranks the namespace - which the store's limits bound - in the JVM, exactly.
+- **Vectors are kept** in `checkpoint_store_vectors` (schema version 12), shared by every machine, with the digest of
+  the text and the model (name and dimensions) that embedded it: an item whose text changed, or a store opened with
+  another model, is embedded again. A vector is deleted with its item. No `pgvector` extension is needed.
+- **Give every machine the same index**, as the same limits.
+- **An item the provider refuses to embed is left out**, not the search failed. An item's text is sent whole, so one
+  longer than the model's input is refused by the provider: the batch is then sent again a text at a time, an item
+  refused alone is left out of the ranking and its key logged at WARN, and the rest are ranked. Each later search asks
+  once more for it, until the item is rewritten to fit. A failure worth sending again (a rate limit, a timeout, a
+  5xx) still fails the search, as does a failure to embed the query.
+- **A blank query is refused** (`BackendRefused`), as an over-long one and a `limit` below 1 are. An item whose score
+  is not a number, because the provider's vector held one, ranks last.
+- **A store opened without an index**, and `EncryptingLongTermStore` whatever it wraps, answer that they have no
+  semantic search: a vector of an item's plaintext, kept beside its sealed value, would give the value away.
 
 ## Choosing the store in application.conf
 
@@ -1139,6 +1179,7 @@ A `StoreFileBackend` over the wrapper needs nothing more: its files are items of
   and each value's size. Keep content out of keys and namespace paths.
 - **Keys** are the namespace's tenant's: `keys.current(namespace.tenant)`, so `withTenantKey` seals a tenant's
   items as it seals its threads.
+- **`semanticSearch` is refused**: a vector of the plaintext would reveal it.
 - **`search` gives the same results** as without encryption, but the store cannot match ciphertext, so the wrapper
   reads the namespace, opens each value in key order and matches it itself, stopping once it has `limit` hits and
   one more. A search therefore costs up to the whole namespace read and decrypted - at most `maxItems` items and

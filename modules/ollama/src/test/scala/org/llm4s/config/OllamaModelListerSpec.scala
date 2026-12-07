@@ -72,6 +72,14 @@ class OllamaModelListerSpec extends AnyFunSuite with Matchers:
         fail(s"Expected discovered Ollama models, got error: ${err.message}")
   }
 
+  test("Ollama lister drops a trailing slash from the base URL (#3647)") {
+    val config   = namedConfig(ProviderId("ollama"), "llama3.1", baseUrl = Some("http://localhost:11434/"))
+    val mockHttp = MockHttpClient(HttpResponse(200, """{"models":[]}""", Map.empty))
+
+    OllamaModelLister.listModels(config, mockHttp) shouldBe Right(Nil)
+    mockHttp.lastUrl shouldBe Some("http://localhost:11434/api/tags")
+  }
+
   test("Ollama lister fails clearly for unsupported providers") {
     val config = namedConfig(
       ProviderId("openai"),

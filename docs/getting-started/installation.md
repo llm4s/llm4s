@@ -735,6 +735,16 @@ libraryDependencies += "org.llm4s" %% "llm4s-agent-memory" % llm4sVersion // sam
 records the turn after it, on an `llm4s-memory` store. It depends on `llm4s-agent` and `llm4s-memory`. See
 [Semantic Memory Middleware](../guide/agents/memory#semantic-memory-middleware).
 
+### For AG-UI front ends
+
+```scala
+libraryDependencies += "org.llm4s" %% "llm4s-agent-agui" % llm4sVersion // same version as llm4s-agent
+```
+
+AG-UI protocol support (`org.llm4s.agent.agui`), experimental: an agent run's events become AG-UI events and SSE
+frames, approvals and questions become AG-UI interrupts. It depends on `llm4s-agent` only, with no HTTP library: a
+server writes the frames to its own response. Being built in slices; see [RFC 0012](../rfcs/0012-agui-protocol).
+
 ### For built-in tools (web search, HTTP, filesystem, shell)
 
 ```scala
@@ -829,6 +839,18 @@ libraryDependencies += "org.llm4s" %% "llm4s-prompt" % llm4sVersion
 The `prompt"..."` and `system"..."` interpolators: each value is rendered by a `Promptable` checked at compile time,
 and `Untrusted` input is fenced. It is experimental, and depends on `llm4s-core` only. See
 [Typed Prompts](../guide/prompts).
+
+### Evaluation
+
+```scala
+// same version as llm4s-core
+libraryDependencies += "org.llm4s" %% "llm4s-eval" % llm4sVersion
+```
+
+Evaluation of prompts, agents and RAG pipelines over a dataset of cases. For now it holds the datasets:
+`org.llm4s.eval.dataset` (beta), which used to ship in `llm4s-rag` and still comes with it, and `DatasetFile` and
+`DatasetVersion` (experimental), which read and write a golden set as a JSONL file and version it by its content. It
+depends on `llm4s-core` only. See [RFC 0013](../rfcs/0013-llm4s-eval).
 
 ### Capability-typed clients
 

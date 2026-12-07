@@ -1,7 +1,7 @@
 package org.llm4s.agent.graph.spi
 
 import org.llm4s.agent.graph.Checkpointer
-import org.llm4s.agent.service.RunQueue
+import org.llm4s.agent.service.{ RunQueue, WebhookOutbox }
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.ConfigurationError
 import org.llm4s.types.Result
@@ -10,13 +10,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * An open checkpoint store, as a [[CheckpointerBackend]] returns it: the [[Checkpointer]] to build a `GraphRuntime`
- * over, the store's [[org.llm4s.agent.service.RunQueue RunQueue]] when it has one, and the means to close what the
- * backend opened for them (a file, a connection pool).
+ * over, the store's [[org.llm4s.agent.service.RunQueue RunQueue]] and
+ * [[org.llm4s.agent.service.WebhookOutbox WebhookOutbox]] when it has them, and the means to close what the backend
+ * opened for them (a file, a connection pool).
  *
  * The queue lives in the same database as the checkpoints and shares the checkpointer's connection pool (design 4.55),
  * so a queue opened from `application.conf` repeats no store setting under `llm4s.agent.queue`: open the store with
  * `CheckpointerConfigLoader.open()` and take [[runQueue]] from it. The built-in `memory`, `sqlite` and `postgres` stores
- * all have one.
+ * all have one, and the webhook outbox its closes write (#2447), taken as [[webhookOutbox]].
  *
  * Close it when the application stops, after every runtime and worker over it has finished: `close()` releases the
  * backend's resources once, and later calls do nothing. Calls to the checkpointer or the queue after `close` fail as
@@ -29,6 +30,7 @@ final class CheckpointStore private (
   val kind: String,
   val checkpointer: Checkpointer,
   queue: Option[RunQueue],
+  outbox: Option[WebhookOutbox],
   release: () => Unit,
   closed: AtomicBoolean
 ) extends AutoCloseable:
@@ -51,7 +53,28 @@ final class CheckpointStore private (
    * store this way. The result is the same store - closing either closes it once.
    */
   def withRunQueue(queue: RunQueue): CheckpointStore =
-    new CheckpointStore(kind, checkpointer, Some(queue), release, closed)
+    new CheckpointStore(kind, checkpointer, Some(queue), outbox, release, closed)
+
+  /**
+   * The store's webhook outbox (#2447), in the same database as [[runQueue]], whose closes write its deliveries - what
+   * a webhook dispatcher takes from - or a `ConfigurationError` for a store whose backend gave it none
+   * ([[CheckpointStore!.withWebhookOutbox]]).
+   */
+  def webhookOutbox: Result[WebhookOutbox] =
+    outbox.toRight(
+      ConfigurationError(
+        s"The '$kind' checkpoint store has no webhook outbox: llm4s.agent.checkpointer.kind must name a store with " +
+          "one (memory, sqlite or postgres)",
+        List("llm4s.agent.checkpointer.kind")
+      )
+    )
+
+  /**
+   * This store, with `outbox` as its webhook outbox: a backend whose run queue writes deliveries to an outbox in the
+   * same database returns its open store this way. The result is the same store - closing either closes it once.
+   */
+  def withWebhookOutbox(outbox: WebhookOutbox): CheckpointStore =
+    new CheckpointStore(kind, checkpointer, queue, Some(outbox), release, closed)
 
   /** Closes what the backend opened for the store; only the first call does anything. */
   def close(): Unit = if closed.compareAndSet(false, true) then release()
@@ -66,10 +89,10 @@ object CheckpointStore:
 
   /**
    * `checkpointer`, with `close` releasing what was opened for it, and no run queue until
-   * [[CheckpointStore!.withRunQueue]].
+   * [[CheckpointStore!.withRunQueue]] nor webhook outbox until [[CheckpointStore!.withWebhookOutbox]].
    */
   def apply(kind: String, checkpointer: Checkpointer, close: () => Unit): CheckpointStore =
-    new CheckpointStore(kind, checkpointer, None, close, new AtomicBoolean(false))
+    new CheckpointStore(kind, checkpointer, None, None, close, new AtomicBoolean(false))
 
   /** A store whose checkpointer closes itself. */
   def apply(kind: String, checkpointer: Checkpointer & AutoCloseable): CheckpointStore =

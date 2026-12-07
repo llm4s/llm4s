@@ -99,6 +99,9 @@ object HttpProxy:
    * `user:password@` in the URL becomes the credentials. The error never repeats the URL, which may carry
    * a password.
    *
+   * A host name `java.net.URI` does not accept as one, such as `squid_proxy` (an underscore, common in Docker
+   * Compose and Kubernetes service names), is read from the URL's authority instead.
+   *
    * @param url the proxy URL
    */
   def fromUrl(url: String): Result[HttpProxy] =
@@ -106,16 +109,53 @@ object HttpProxy:
     val text    = if trimmed.contains("://") then trimmed else s"http://$trimmed"
     def invalid(why: String): ConfigurationError =
       ConfigurationError(s"proxy url ${org.llm4s.util.Redaction.url(text)} is not a usable proxy: $why", List("url"))
-    Try(new URI(text)).toOption.filter(u => u.getHost != null) match
+    Try(new URI(text)).toOption.flatMap(UrlParts.of) match
       case None => Left(invalid("expected http://host:port"))
-      case Some(uri) if !uri.getScheme.equalsIgnoreCase("http") =>
-        Left(invalid(s"the scheme must be http (an HTTP proxy); ${uri.getScheme} is not supported"))
-      case Some(uri) if uri.getPort <= 0 => Left(invalid("the port is missing"))
-      case Some(uri) =>
-        val userInfo = Option(uri.getUserInfo).filter(_.nonEmpty)
+      case Some(parts) if !parts.scheme.equalsIgnoreCase("http") =>
+        Left(invalid(s"the scheme must be http (an HTTP proxy); ${parts.scheme} is not supported"))
+      case Some(parts) if parts.port <= 0 => Left(invalid("the port is missing"))
+      case Some(parts) =>
+        val userInfo = parts.userInfo.filter(_.nonEmpty)
         val user     = userInfo.map(_.takeWhile(_ != ':')).filter(_.nonEmpty)
         val pass     = userInfo.filter(_.contains(':')).map(_.dropWhile(_ != ':').drop(1)).map(Secret(_))
-        Right(new HttpProxy(uri.getHost, uri.getPort, user, pass, DefaultNonProxyHosts))
+        Right(new HttpProxy(parts.host, parts.port, user, pass, DefaultNonProxyHosts))
+
+  /** The parts of a proxy URL `fromUrl` reads; `port` is `-1` when the URL has none. */
+  final private case class UrlParts(scheme: String, host: String, port: Int, userInfo: Option[String])
+
+  private object UrlParts:
+
+    /**
+     * The URI's own host, port and user info; or, when it has no host because the name is not one it accepts
+     * (`squid_proxy`), the same read from its decoded authority: the user info up to the last `@`, the port (digits
+     * only) after the last `:`. Only a plain name is read this way ([[isHostName]]), written without percent escapes:
+     * anything else the URI gave no host for (`host:3128:99`, `::1:3128`, `a_b%2Fc:80`, `-foo:80`) stays malformed.
+     * `None` when there is no such host.
+     */
+    def of(uri: URI): Option[UrlParts] =
+      if uri.getHost != null then Some(UrlParts(uri.getScheme, uri.getHost, uri.getPort, Option(uri.getUserInfo)))
+      else
+        Option(uri.getAuthority).flatMap { authority =>
+          val at       = authority.lastIndexOf('@')
+          val userInfo = Option.when(at >= 0)(authority.substring(0, at))
+          val hostPort = authority.substring(at + 1)
+          val colon    = hostPort.lastIndexOf(':')
+          val host     = if colon >= 0 then hostPort.substring(0, colon) else hostPort
+          val port =
+            if colon >= 0 then digitsOnly(hostPort.substring(colon + 1)).flatMap(_.toIntOption).getOrElse(-1) else -1
+          val rawAuthority = Option(uri.getRawAuthority).getOrElse("")
+          val unescaped    = rawAuthority.substring(rawAuthority.lastIndexOf('@') + 1) == hostPort
+          Option.when(isHostName(host) && unescaped && uri.getScheme != null)(
+            UrlParts(uri.getScheme, host, port, userInfo)
+          )
+        }
+
+    /** Letters, digits, `.`, `_` and `-`, neither starting nor ending with `-` or `.`: `squid_proxy`, `my_proxy.internal`. */
+    private def isHostName(host: String): Boolean =
+      host.matches("[A-Za-z0-9._-]+") && !Seq("-", ".").exists(edge => host.startsWith(edge) || host.endsWith(edge))
+
+    private def digitsOnly(text: String): Option[String] =
+      Option.when(text.nonEmpty && text.forall(c => c >= '0' && c <= '9'))(text)
 
   /** Lower case, without the brackets of an IPv6 literal. */
   private def normalizeHost(host: String): String =

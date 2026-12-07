@@ -2,6 +2,7 @@ package org.llm4s.rag.benchmark
 
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.llm4s.chunking.{ ChunkerFactory, ChunkingConfig }
 import org.llm4s.vectorstore.FusionStrategy
 
 class BenchmarkConfigEdgeCasesSpec extends AnyFlatSpec with Matchers {
@@ -135,6 +136,54 @@ class BenchmarkConfigEdgeCasesSpec extends AnyFlatSpec with Matchers {
       datasetPath = "test.json"
     )
     suite.size shouldBe 1
+  }
+
+  // =========================================================================
+  // BenchmarkSuite experiment names
+  // =========================================================================
+
+  "BenchmarkSuite" should "refuse two experiments with the same name, naming it" in {
+    val e = the[IllegalArgumentException] thrownBy BenchmarkSuite(
+      name = "dup",
+      description = "Two experiments named a",
+      experiments =
+        Seq(RAGExperimentConfig(name = "a"), RAGExperimentConfig(name = "b"), RAGExperimentConfig(name = "a")),
+      datasetPath = "test.json"
+    )
+    e.getMessage should endWith("Experiment names must be unique; repeated: a")
+  }
+
+  it should "name every repeated name once, in the order they first appear" in {
+    val e = the[IllegalArgumentException] thrownBy BenchmarkSuite.custom(
+      "dup",
+      "Repeats",
+      Seq("y", "x", "y", "x", "y").map(n => RAGExperimentConfig(name = n)),
+      "test.json"
+    )
+    e.getMessage should endWith("repeated: y, x")
+  }
+
+  it should "refuse forChunking twice for one strategy, which gives both the same name" in {
+    val e = the[IllegalArgumentException] thrownBy BenchmarkSuite.custom(
+      "chunking",
+      "Two sentence configs",
+      Seq(
+        RAGExperimentConfig.forChunking(ChunkerFactory.Strategy.Sentence),
+        RAGExperimentConfig.forChunking(ChunkerFactory.Strategy.Sentence, ChunkingConfig(targetSize = 400))
+      ),
+      "test.json"
+    )
+    e.getMessage should include("repeated: sentence-default")
+  }
+
+  it should "build every built-in suite, whose names are distinct" in {
+    Seq(
+      BenchmarkSuite.chunkingSuite("d.json"),
+      BenchmarkSuite.fusionSuite("d.json"),
+      BenchmarkSuite.embeddingSuite("d.json"),
+      BenchmarkSuite.quickSuite("d.json"),
+      BenchmarkSuite.comprehensiveSuite("d.json")
+    ).foreach(suite => withClue(suite.name)(suite.experiments.map(_.name).distinct should have size suite.size.toLong))
   }
 
   // =========================================================================

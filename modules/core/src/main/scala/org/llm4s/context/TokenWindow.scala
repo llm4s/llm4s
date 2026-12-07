@@ -128,17 +128,20 @@ object TokenWindow {
       case _: SystemMessage => true
       case _                => false
     }
-    val pinnedTokens = pinned.map(tokenCounter.countMessage).sum
+    // A conversation costs a fixed overhead on top of its messages (see `countConversation`), so the pinned
+    // messages and the kept turns share what is left of the budget after it.
+    val conversationOverhead = tokenCounter.countConversation(Conversation(Seq.empty))
+    val fixedTokens          = pinned.map(tokenCounter.countMessage).sum + conversationOverhead
 
     val recentMessages =
       findRecentTurnsThatFit(
         turns(regularMessages).reverse,
         tokenCounter,
-        effectiveBudget - pinnedTokens
+        effectiveBudget - fixedTokens
       ).reverse.flatten
 
-    if (pinnedTokens > effectiveBudget)
-      Left(ContextError.tokenBudgetExceeded(pinnedTokens, effectiveBudget))
+    if (fixedTokens > effectiveBudget)
+      Left(ContextError.tokenBudgetExceeded(fixedTokens, effectiveBudget))
     else if (regularMessages.nonEmpty && recentMessages.isEmpty)
       Left(
         ContextError.invalidTrimming(

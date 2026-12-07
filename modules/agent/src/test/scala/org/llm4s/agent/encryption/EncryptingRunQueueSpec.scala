@@ -81,6 +81,24 @@ class EncryptingRunQueueSpec extends AnyFlatSpec with Matchers with EitherValues
     different shouldBe QueueError.SubmissionKeyReused(SubmissionKey.of("request-1").value, first.entryId)
   }
 
+  it should "pass a submission's webhook through, and refuse a retry under its key that names another (#2447)" in {
+    val raw   = InMemoryCheckpointer().runQueue
+    val queue = EncryptingRunQueue(raw, StaticKeySource(key("k1")))
+    val hook  = WebhookName.of("orders").value
+    val keyed = submission(thread()).withSubmissionKey(SubmissionKey.of("request-2").value).withWebhook(hook)
+    val first = queue.submit(keyed).value
+    raw.entry(None, first.entryId).value.webhook shouldBe Some(hook)
+    queue.entry(None, first.entryId).value.webhook shouldBe Some(hook)
+
+    val again = queue.submit(keyed).value
+    again.existing shouldBe true
+    again.entryId shouldBe first.entryId
+
+    val reused = QueueError.SubmissionKeyReused(SubmissionKey.of("request-2").value, first.entryId)
+    queue.submit(keyed.withWebhook(WebhookName.of("billing").value)).left.value shouldBe reused
+    queue.submit(keyed.withWebhook(None)).left.value shouldBe reused
+  }
+
   it should "refuse an input moved to another thread, tenant or agent, and one that was changed" in {
     val keys   = StaticKeySource(key("k1"))
     val raw    = InMemoryCheckpointer().runQueue

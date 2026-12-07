@@ -286,8 +286,8 @@ change.
 
 `MeteredCheckpointer` records what each call to the store did, so every run is counted once, by the process that ran it.
 `AgentWorker` records the queue and its own work; `RunSubmitter` records the entries it closes (a cancel, an
-interrupt). The names below are Micrometer's; Prometheus writes `_` for `.`, adds `_total` to a counter and
-`_seconds` to a timer.
+interrupt); `RunScheduler` records its ticks and the scheduled firings it settles. The names below are Micrometer's;
+Prometheus writes `_` for `.`, adds `_total` to a counter and `_seconds` to a timer.
 
 | Metric | Type | Labels | Meaning | Recorded by |
 |---|---|---|---|---|
@@ -315,12 +315,20 @@ interrupt). The names below are Micrometer's; Prometheus writes `_` for `.`, add
 | `llm4s.agent.sweep.tombstones.reclaimed` | counter | none | Tombstones reclaimed | worker |
 | `llm4s.agent.sweep.entries.reclaimed` | counter | none | Closed entries past their ticket lifetime reclaimed | worker |
 | `llm4s.agent.worker.drained` | counter | `result` (`finished`, `cancelled`, `abandoned`) | Runs of a draining worker, by how they ended | worker |
+| `llm4s.agent.schedule.firings` | counter | `agent`, `outcome` (`submitted`, `skipped_busy`, `skipped_missed`, `abandoned`, `refused`) | Scheduled fire times settled | scheduler |
+| `llm4s.agent.schedule.missed` | counter | `agent` | Fire times passed over after an outage | scheduler |
+| `llm4s.agent.schedule.lateness` | timer, 100 ms to 1 h | `agent` | How late each submitted firing was queued, by the store's clock | scheduler |
+| `llm4s.agent.schedule.redrives` | counter | `agent` | Firings taken up again after their claimant left them unsettled | scheduler |
+| `llm4s.agent.schedule.ticks` | counter | `result` (`done`, `failed`) | Scheduler ticks | scheduler |
+| `llm4s.agent.schedule.unreadable` | counter | none | Due schedules skipped because the store could not read them | scheduler |
 
 - **Statuses are the trace's.** `runs.ended` and `run.duration` report the status the run's `AgentRunEnded` does: a
   guardrail block is `blocked`, not `failed`, and a step- or token-limited turn is `step_limit_reached` or
   `token_limit_reached`, not `completed`. No label names the guardrail; that is the trace's `blocked_by`. A graph that
   is not an agent turn ends `completed`, `suspended`, `failed`, `cancelled` or `timed_out`.
 - **A run that dies** without a terminal event ends nothing; its recovery counts as `runs.started{trigger="recover"}`.
+- **Schedule counts are close, not exact.** When a claimant stalls past `redriveAfter` and another scheduler re-drives
+  its firing, both may settle it alike and both count it. A fire time still makes at most one run.
 - **The queue gauges are store-wide**, sampled every `llm4s.agent.worker.metrics.queueDepthEvery` (15 seconds): every
   worker reports the same numbers, so aggregate with `max`, not `sum`.
 - **Labels are bounded.** `graph` and `agent` are ids your code fixes; no thread, run, entry or tenant id is ever a

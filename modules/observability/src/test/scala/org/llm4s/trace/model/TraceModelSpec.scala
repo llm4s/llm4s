@@ -59,6 +59,29 @@ class TraceModelSpec extends AnyFlatSpec with Matchers {
     roundTrip(SpanValue.StringListValue(List("a", "b"))) shouldBe Right(SpanValue.StringListValue(List("a", "b")))
   }
 
+  // ujson.write renders a non-finite Double as the string "NaN", "Infinity" or "-Infinity" (#3604)
+  private def textRoundTrip(sv: SpanValue) = TraceModelJson.parseSpanValue(ujson.read(ujson.write(sv.toJson)))
+
+  it should "read back a NaN or infinite DoubleValue after it is written as text" in {
+    textRoundTrip(SpanValue.DoubleValue(Double.NaN)).map(_.asDouble.exists(_.isNaN)) shouldBe Right(true)
+    textRoundTrip(SpanValue.DoubleValue(Double.PositiveInfinity)) shouldBe
+      Right(SpanValue.DoubleValue(Double.PositiveInfinity))
+    textRoundTrip(SpanValue.DoubleValue(Double.NegativeInfinity)) shouldBe
+      Right(SpanValue.DoubleValue(Double.NegativeInfinity))
+  }
+
+  it should "round-trip finite values through text" in {
+    textRoundTrip(SpanValue.DoubleValue(3.14)) shouldBe Right(SpanValue.DoubleValue(3.14))
+    textRoundTrip(SpanValue.DoubleValue(-0.0)).map(_.asDouble) shouldBe Right(Some(-0.0))
+    textRoundTrip(SpanValue.LongValue(Long.MaxValue)) shouldBe Right(SpanValue.LongValue(Long.MaxValue))
+  }
+
+  it should "still refuse any other string as a Double value" in {
+    Seq("abc", "nan", "inf", "+Infinity", "").foreach { s =>
+      withClue(s)(TraceModelJson.parseSpanValue(ujson.Obj("type" -> "Double", "value" -> s)).isLeft shouldBe true)
+    }
+  }
+
   it should "return error for invalid JSON" in {
     val result = TraceModelJson.parseSpanValue(ujson.Obj())
     result shouldBe a[Left[?, ?]]
@@ -328,6 +351,34 @@ class TraceModelSpec extends AnyFlatSpec with Matchers {
     parsed.map(_.status) shouldBe Right(span.status)
     parsed.map(_.attributes.keys) shouldBe Right(span.attributes.keys)
     parsed.map(_.events.head.name) shouldBe Right(span.events.head.name)
+  }
+
+  it should "read back a span with NaN and infinite attributes after it is written as text (#3604)" in {
+    val span = Span(
+      spanId = SpanId("span-nonfinite"),
+      traceId = TraceId("trace-nonfinite"),
+      parentSpanId = None,
+      name = "custom-event",
+      kind = SpanKind.ToolCall,
+      startTime = fixedTimestamp,
+      endTime = Some(fixedTimestamp2),
+      status = SpanStatus.Ok,
+      attributes = Map(
+        "nan"    -> SpanValue.DoubleValue(Double.NaN),
+        "posInf" -> SpanValue.DoubleValue(Double.PositiveInfinity),
+        "negInf" -> SpanValue.DoubleValue(Double.NegativeInfinity),
+        "cost"   -> SpanValue.DoubleValue(0.25)
+      ),
+      events = Nil
+    )
+
+    val parsed = TraceModelJson.parseSpan(ujson.read(ujson.write(span.toJson)))
+
+    val attrs = parsed.map(_.attributes).getOrElse(fail(s"span did not parse: $parsed"))
+    attrs("nan").asDouble.exists(_.isNaN) shouldBe true
+    attrs("posInf") shouldBe SpanValue.DoubleValue(Double.PositiveInfinity)
+    attrs("negInf") shouldBe SpanValue.DoubleValue(Double.NegativeInfinity)
+    attrs("cost") shouldBe SpanValue.DoubleValue(0.25)
   }
 
   it should "round-trip serialize without parent or endTime" in {

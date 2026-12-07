@@ -6,6 +6,7 @@ search_title: "Subagent delegation in Scala with typed reports"
 nav_order: 8
 parent: Agents
 grand_parent: User Guide
+cites_open_issues: [2452]
 ---
 
 # Delegation to subagents
@@ -232,6 +233,10 @@ So rules on the parent are the whole policy for the subagents below it too: allo
 `Agent.children(threadId)` lists the child threads a thread's tasks ran on, each with its origin and status. Read a
 child's history through the runtime by its id. A child thread cannot be run, resumed or forgotten directly; forgetting
 its parent forgets it.
+
+An origin whose `background` names an agent is a background child, one its parent does not wait for: background
+subagents ([#2452](https://github.com/llm4s/llm4s/issues/2452)) are being built in slices, and no agent starts one
+yet. Child retention leaves a background child alone, settled or not, and does not count it against `childRetention`.
 
 ## Following children
 

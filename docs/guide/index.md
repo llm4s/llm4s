@@ -39,6 +39,7 @@ The sidebar groups the guides as [Core](core), [Agents](agents/), [RAG and Data]
 - **[Caching](caching)** - Cache embeddings (exact) and model responses (semantic): configuration, keys, TTL, eviction and what the cache reports
 - **[Your HTTP Client](http-transport)** - `llm4s-sttp` sends the provider clients' requests through the sttp backend your service already has
 - **[Testing with the Testkit](testing-with-the-testkit)** - Script an `LLMClient` in your tests: canned replies, tool calls, injected errors, recorded requests
+- **[Evaluation](evaluation)** - Run a prompt or a function over a golden set, score every answer, bound the calls and cost, and keep a diffable run record (experimental)
 - **[JSON Libraries](json-libraries)** - Use circe, play-json, zio-json or jsoniter-scala with LLM4S: converting at the boundary, structured output and tools
 - **[Jupyter Notebooks](notebooks)** - Run LLM4S in Jupyter with the Almond Scala kernel
 - **[Writing a Provider](writing-a-provider)** - Publish your own provider module against the `llm4s-core` SPI
