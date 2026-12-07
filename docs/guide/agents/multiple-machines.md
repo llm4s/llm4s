@@ -345,6 +345,68 @@ live through a second and replayed from any sequence number through a third; the
 `kill -9` and the run recovered elsewhere with an unbroken stream, in one trace; `Enqueue`, `Interrupt` and a
 cross-machine cancel; and a reclaimed tombstone answering `ThreadDeleted`.
 
+## Versioned assistants
+
+An **assistant** is a named configuration of an agent - system prompt, model, tool selection, settings - kept in an
+`AssistantStore`. Every update is a new version, and any version can be made the active one, a rollback included,
+without a deploy (#2448; [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-versioned-assistants-design.md)).
+Only the configuration is versioned: the graph is Scala code, an `AssistantTemplate` that builds the agent from an
+`AssistantConfig`, resolving its model and tool names itself.
+
+```scala
+import org.llm4s.agent.{ Agent, AgentId }
+import org.llm4s.agent.graph.{ GraphRuntime, InMemoryCheckpointer, ThreadId }
+import org.llm4s.agent.service.{ AssistantConfig, AssistantId, AssistantTemplate, Assistants, InMemoryAssistantStore }
+import org.llm4s.error.ValidationError
+
+val runtime = new GraphRuntime(new InMemoryCheckpointer) // every version runs on one runtime
+val models  = Map("default" -> client)                   // the names a configuration may choose from
+
+for
+  agentId <- AgentId.of("support")
+  template = AssistantTemplate(agentId) { config =>
+    for
+      model <- models.get(config.model.getOrElse("default")).toRight(ValidationError("model", "unknown model"))
+      agent <- Agent
+        .builder("support", model)
+        .withRuntime(runtime)
+        .withSystemPrompt(config.systemPrompt.getOrElse("You help customers."))
+        .build()
+    yield agent
+  }
+  assistants <- Assistants(new InMemoryAssistantStore, Seq(template))
+  id         <- AssistantId.of("support-en")
+  _          <- assistants.create(id, agentId, AssistantConfig().withSystemPrompt("Answer in English."))
+  _          <- assistants.update(id, AssistantConfig().withSystemPrompt("Answer in plain English.")) // version 2, active
+  thread      = ThreadId("t-7")
+  agent      <- assistants.agentFor(id, thread)                                                    // version 2
+  result     <- agent.run(thread, "Where is my order?")
+  _          <- assistants.activate(id, 1)                                                         // a rollback
+yield result.answer
+```
+
+- **`update`** adds a version and activates it; `update(id, config, activate = false)` stages one for a later
+  `activate`. A configuration the template refuses is never stored: each version's agent is built before it is.
+- **The active version is read from the store on every call**, so with a store every instance shares, an activation
+  on one instance is what every instance runs from its next call. Each version's agent is built once and kept.
+- **`agentFor(id, threadId)`** is the agent to run, resume or recover a thread with. A new thread, or one at rest, runs
+  on the active version, so a conversation moves to a new version at its next turn. A thread in flight (suspended,
+  or left running by a crash) can only be continued by a graph at the version it is in flight at, so it gets the
+  active version when that changed only the model or settings, which are not part of the graph version, and
+  otherwise the newest version that has been active and whose graph can take it on. A store failure met while
+  looking for that version is returned as it is; `GraphError.RestoreRejected` means no such version can take the
+  thread.
+- **A staged version serves no thread until it is activated.** The store records when a version first became active
+  (`AssistantVersion.activatedAt`, `None` while staged), and `agentFor` never picks a version that has none, even
+  when its graph matches the thread's; a staged version runs only through `agent(id, version)`. One limit: a
+  version that was activated and then rolled back has been active, so it can still finish threads in flight at its
+  graph version.
+- The template must build every version with the same agent id and over the same `GraphRuntime`; `Assistants`
+  refuses one that does not.
+
+Not yet: durable assistant stores (the in-memory store is for one process; `AssistantStoreContract` in
+`llm4s-agent-testkit` is what a store passes), queued runs naming an assistant, and deleting assistants.
+
 ## Upgrades
 
 Whether instances can be replaced one at a time depends on what the release changes:
@@ -368,8 +430,8 @@ A store schema change does not roll: there are no expand-then-contract migration
 - **One database.** The SPI is open to another store, but PostgreSQL is the only multi-machine store shipped.
 - **No HTTP server product.** Endpoints, authentication, Agent Protocol, A2A and AG-UI belong to the service you build
   on the kernel; the example service shows one shape and authenticates nothing (its `X-Tenant-Id` header is not auth).
-- **Not yet:** semantic search in the shared long-term store, cron and webhooks, versioned assistants, background
-  subagents. See the [parity matrix](../../reference/agent-platform-parity) for where each went. (Encryption at rest is
+- **Not yet:** semantic search in the shared long-term store, cron and webhooks, durable versioned assistants
+  ([in memory](#versioned-assistants) only), background subagents. See the [parity matrix](../../reference/agent-platform-parity) for where each went. (Encryption at rest is
   [here](durable-checkpointers#encrypting-what-the-store-holds): wrap the store, its queue and its long-term store
   on every instance, with the same keys.)
 
