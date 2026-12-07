@@ -1,7 +1,7 @@
 package org.llm4s.llmconnect.model
 
 import org.llm4s.error.ValidationError
-import org.llm4s.media.{ MediaSource, MediaType }
+import org.llm4s.media.{ AudioMediaType, MediaSource, MediaType }
 import org.scalatest.EitherValues
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -130,13 +130,54 @@ class ContentPartSpec extends AnyFlatSpec with Matchers with EitherValues {
       ContentPart.EstimatedReferencedDocumentTokens
   }
 
-  it should "give audio a cost by its bytes, at least a floor, and a referenced clip the referenced cost (#3154)" in {
-    val clip = MediaSource.Inline(IArray.fill[Byte](640000)(1))
-    ContentPart.estimatedTokens(ContentPart.audio(clip, MediaType.Mp3).value) shouldBe
-      640000 / ContentPart.AudioBytesPerToken
-    ContentPart.estimatedTokens(ContentPart.audio(png, MediaType.Wav).value) shouldBe ContentPart.EstimatedAudioTokens
+  private def audioTokens(bytes: Int, mediaType: AudioMediaType): Int =
+    ContentPart.estimatedTokens(ContentPart.audio(MediaSource.Inline(IArray.fill[Byte](bytes)(1)), mediaType).value)
+
+  private def fiveMiB: Int = 5 * 1024 * 1024
+
+  // each format: the tokens of 100 seconds at its assumed byte rate are Gemini's 32 a second
+  it should "count WAV at 8,000 bytes a second, 250 bytes a token (#3154)" in {
+    ContentPart.audioBytesPerToken(MediaType.Wav) shouldBe 250
+    audioTokens(800000, MediaType.Wav) shouldBe 100 * ContentPart.AudioTokensPerSecond
+    // the review's case: a 5 MiB WAV was about 82,000 tokens at one token per 64 bytes
+    audioTokens(fiveMiB, MediaType.Wav) shouldBe 20972
+  }
+
+  it should "count MP3 at 4,000 bytes a second, 125 bytes a token (#3154)" in {
+    ContentPart.audioBytesPerToken(MediaType.Mp3) shouldBe 125
+    audioTokens(400000, MediaType.Mp3) shouldBe 100 * ContentPart.AudioTokensPerSecond
+  }
+
+  it should "count FLAC at 4,000 bytes a second, 125 bytes a token (#3154)" in {
+    ContentPart.audioBytesPerToken(MediaType.Flac) shouldBe 125
+    audioTokens(400000, MediaType.Flac) shouldBe 100 * ContentPart.AudioTokensPerSecond
+  }
+
+  it should "count Ogg at 1,000 bytes a second, 31 bytes a token, at least 32 tokens a second (#3154)" in {
+    ContentPart.audioBytesPerToken(MediaType.Ogg) shouldBe 31
+    audioTokens(100000, MediaType.Ogg) should be >= 100 * ContentPart.AudioTokensPerSecond
+    audioTokens(100000, MediaType.Ogg) shouldBe 3226
+  }
+
+  it should "never give inline audio 0, round a part token up, and never fall as the audio grows (#3154)" in {
+    val sizes = Seq(1, 30, 31, 32, 3099, 3100, 3101, 25000, 25001, 100000, 800001, fiveMiB)
+    MediaType.audio.foreach { mediaType =>
+      val estimates = sizes.map(audioTokens(_, mediaType))
+      estimates.head shouldBe ContentPart.EstimatedAudioTokens
+      estimates.foreach(_ should be > 0)
+      estimates shouldBe estimates.sorted
+    }
+    // one byte over a whole number of tokens is one more token
+    audioTokens(25000, MediaType.Wav) shouldBe 100
+    audioTokens(25001, MediaType.Wav) shouldBe 101
+  }
+
+  it should "give a referenced clip the referenced cost (#3154)" in {
     ContentPart.estimatedTokens(ContentPart.audio(remote, MediaType.Wav).value) shouldBe
       ContentPart.EstimatedReferencedDocumentTokens
+    ContentPart.estimatedTokens(
+      ContentPart.audio(MediaSource.ProviderFile("gemini", "files/abc"), MediaType.Ogg).value
+    ) shouldBe ContentPart.EstimatedReferencedDocumentTokens
   }
 
   "inlineBytes" should "total the inline parts" in {

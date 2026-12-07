@@ -131,9 +131,10 @@ object ContentPart {
    *  - a document at a URL or in a provider file, whose size is unknown here, [[EstimatedReferencedDocumentTokens]]:
    *    a large document's cost, since nothing here bounds it; a caller that knows a document is small and is short of
    *    room can send it inline, where its size is counted.
-   *  - inline audio, one token for every [[AudioBytesPerToken]] bytes, at least [[EstimatedAudioTokens]]: a
-   *    provider counts audio by its length in time (Gemini 32 tokens a second), and even low-bitrate speech
-   *    (32 kbit/s, 4,000 bytes a second) costs no more than this;
+   *  - inline audio, one token for every [[audioBytesPerToken]] bytes of its format, rounded up, at least
+   *    [[EstimatedAudioTokens]]: a provider counts audio by its length in time (Gemini 32 tokens a second), and
+   *    nothing here reads the length, so it is taken from the size at the lowest byte rate in common use for the
+   *    format;
    *  - audio at a URL or in a provider file, [[EstimatedReferencedDocumentTokens]], as for a referenced document.
    * Text parts are 0: they are counted by the tokenizer.
    */
@@ -143,12 +144,37 @@ object ContentPart {
     case Document(inline: MediaSource.Inline, MediaType.Pdf) => math.max(EstimatedDocumentTokens, inline.length)
     case Document(inline: MediaSource.Inline, _)             => inline.length
     case _: Document                                         => EstimatedReferencedDocumentTokens
-    case Audio(inline: MediaSource.Inline, _) => math.max(EstimatedAudioTokens, inline.length / AudioBytesPerToken)
-    case _: Audio                             => EstimatedReferencedDocumentTokens
+    case Audio(inline: MediaSource.Inline, mediaType) =>
+      val perToken = audioBytesPerToken(mediaType)
+      // rounded up, so the estimate never falls as the audio grows and is never 0
+      math.max(EstimatedAudioTokens, (inline.length + perToken - 1) / perToken)
+    case _: Audio => EstimatedReferencedDocumentTokens
   }
 
-  /** The bytes of inline audio [[estimatedTokens]] counts as one token. */
-  private[llm4s] val AudioBytesPerToken: Int = 64
+  /**
+   * The bytes of inline audio [[estimatedTokens]] counts as one token: the format's assumed bytes a second over
+   * [[AudioTokensPerSecond]]. Each rate is an estimate, the lowest in common use for the format, so the token count
+   * is an upper bound for ordinary audio; audio encoded below it is undercounted:
+   *  - WAV, 8,000 bytes a second: 8 kHz 8-bit mono PCM, the smallest in common use (16 kHz 16-bit mono speech is
+   *    32,000 bytes a second, and is counted four times over);
+   *  - MP3, 4,000 bytes a second: 32 kbit/s, the lowest MPEG-1 Layer III bitrate (speech is usually 32 to 64 kbit/s,
+   *    music 128 kbit/s and up);
+   *  - FLAC, 4,000 bytes a second: lossless coding about halves PCM, so half of the WAV rate above;
+   *  - Ogg, 1,000 bytes a second: Opus speech at 8 kbit/s (voice is usually 16 to 32 kbit/s, Vorbis 64 kbit/s and
+   *    up). A type added later is counted at this rate, the lowest, until it has its own.
+   */
+  private[llm4s] def audioBytesPerToken(mediaType: AudioMediaType): Int = {
+    val bytesPerSecond = mediaType match {
+      case MediaType.Wav  => 8000
+      case MediaType.Mp3  => 4000
+      case MediaType.Flac => 4000
+      case _              => 1000
+    }
+    bytesPerSecond / AudioTokensPerSecond
+  }
+
+  /** The tokens a second of audio is taken to cost: Gemini's documented rate. */
+  private[llm4s] val AudioTokensPerSecond: Int = 32
 
   /** The least [[estimatedTokens]] gives inline audio. */
   private[llm4s] val EstimatedAudioTokens: Int = 100
