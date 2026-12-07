@@ -97,10 +97,19 @@ object EvalSuite {
   }
 
   /**
-   * The stem of a test's files: the suite id and the test name, each as [[fileName]] maps it, joined by `+`, which
-   * neither can hold, so suite `a` with test `b.c` and suite `a.b` with test `c` keep apart.
+   * The stem of a test's files: the suite id as [[fileName]] maps it, the first 8 hex digits of the sha-256 of the raw
+   * suite id (so ids that map alike, `pkg.Foo$Bar` and `pkg.Foo_Bar`, or ones differing only in case, keep apart), and
+   * the test name as [[fileName]] maps it, joined by `+`, which no part can hold.
    */
-  private[eval] def filesOf(suiteId: String, name: String): String = s"${fileName(suiteId)}+${fileName(name)}"
+  private[eval] def filesOf(suiteId: String, name: String): String = {
+    val hash = java.security.MessageDigest
+      .getInstance("SHA-256")
+      .digest(suiteId.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+      .take(4)
+      .map(b => f"${b & 0xff}%02x")
+      .mkString
+    s"${fileName(suiteId)}+$hash+${fileName(name)}"
+  }
 
   /** The test's work: the console report on success, why it failed otherwise. */
   private[eval] def evaluate[I: Writer, R: Writer, O: ReadWriter](
@@ -133,11 +142,20 @@ object EvalSuite {
     } yield report
   }
 
-  private def updateBaseline(name: String, run: EvalRun, baseline: Path): Either[String, String] =
+  private def updateBaseline(name: String, run: EvalRun, baseline: Path): Either[String, String] = {
+    // a baseline that scored nothing on a metric would gate nothing on it: refuse it, naming the metric
+    val unscored = run.metrics.filter(_.n == 0).map(_.name)
     run.header.outcome match {
       case RunOutcome.Partial(reason) =>
         Left(
           s"$name: the run is partial ($reason); a partial run is not written as a baseline\n${ConsoleReport.render(run)}"
+        )
+      case _ if run.cases.isEmpty =>
+        Left(s"$name: the run has no case; an empty run is not written as a baseline\n${ConsoleReport.render(run)}")
+      case _ if unscored.nonEmpty =>
+        Left(
+          s"$name: no case was scored on ${unscored.mkString(", ")}; such a run is not written as a baseline " +
+            s"(check the target's and judge's errors)\n${ConsoleReport.render(run)}"
         )
       case RunOutcome.Complete =>
         EvalRun
@@ -146,6 +164,7 @@ object EvalSuite {
           .map(e => s"$name: ${e.formatted}")
           .map(_ => s"baseline written to $baseline; review it in the diff\n${ConsoleReport.render(run)}")
     }
+  }
 
   private def compare(
     name: String,

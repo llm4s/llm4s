@@ -13,7 +13,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * `JUnitReport` (docs/design/llm4s-eval.md, "Baselines and CI"): one test case per threshold and per newly failing
- * case, plus the checks every verdict makes (the run is complete, no case newly errs or misses its output, scorers unchanged).
+ * case, plus the checks every verdict makes (the run is complete, every baseline case and metric is compared, none newly bad, scorers unchanged).
  */
 class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
 
@@ -135,5 +135,16 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     val names = testcases(doc).map(_.getAttribute("name"))
     names.distinct shouldBe names
     names.size shouldBe 5
+  }
+
+  it should "show a NaN threshold listed twice as one failing test case, though NaN equals nothing" in {
+    val r     = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))))
+    val twice = Seq(Threshold.MinMean("judge", Double.NaN), Threshold.MinMean("judge", Double.NaN))
+    val v     = Regression.check(r, r, twice)
+    v.failures.size shouldBe 1
+    val doc     = parse(JUnitReport.render("s", twice, v))
+    val failing = testcases(doc).filter(failed).map(_.getAttribute("name"))
+    failing shouldBe Vector(Threshold.MinMean("judge", Double.NaN).describe)
+    testcases(doc).size shouldBe 4
   }
 }

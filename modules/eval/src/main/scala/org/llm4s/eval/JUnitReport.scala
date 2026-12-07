@@ -11,7 +11,7 @@ import scala.util.Try
 /**
  * A verdict as JUnit XML, which CI systems show as test results (docs/design/llm4s-eval.md, "Baselines and CI"). One
  * `testsuite` named after the evaluation, holding a test case for each check every verdict makes (the run is complete,
- * no case newly errs or misses its output, scorers are unchanged), one per threshold, and one failing test case per case
+ * every baseline case and metric is compared, none newly bad, scorers are unchanged), one per threshold, and one failing test case per case
  * that passed in the baseline and fails now.
  */
 @Experimental
@@ -22,15 +22,16 @@ object JUnitReport {
     val builtIn = verdict.failures.filter(_.threshold.isEmpty)
     val checks = Vector(
       ("run is complete", verdict.partial.map(r => s"the run is partial: $r").toVector),
-      ("no case newly errs or misses its output", builtIn.map(_.reason)),
+      ("every baseline case and metric is compared, none newly bad", builtIn.map(_.reason)),
       (
         "scorers are unchanged",
         verdict.incomparable.map(i => s"${i.metric}: the scorer changed (${i.change}); refresh the baseline") ++
           verdict.removedMetrics.map(m => s"$m: in the baseline, not in this run; refresh the baseline")
       )
     )
-    val perThreshold = thresholds.toVector.distinct.map { t =>
-      (t.describe, verdict.failures.filter(_.threshold.contains(t)).map(_.reason))
+    // matched by how a threshold reads: a NaN value equals nothing, so `==` would show its failure as a pass
+    val perThreshold = thresholds.toVector.distinctBy(_.describe).map { t =>
+      (t.describe, verdict.failures.filter(_.threshold.exists(_.describe == t.describe)).map(_.reason))
     }
     val perCase = verdict.failures.distinct
       .collect { case f @ ThresholdFailure(_, Some(_: Threshold.NoNewFailures), _, _) =>

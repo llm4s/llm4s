@@ -371,13 +371,13 @@ Some rules hold whatever the thresholds say, so a run cannot pass by doing less:
   (a wrong dataset path, renamed ids) fails. `MaxErrors(metric, extra)` allows `extra` such cases; a case that was
   already bad in the baseline does not count.
 - A metric only the baseline has (a scorer you dropped or renamed) fails until you refresh the baseline.
+- A check with no case both runs have fails, even against an empty baseline: it compared nothing.
 - A metric whose **scorer changed** (another judge model or rubric, a new scorer version) is **incomparable** and fails
   until you refresh the baseline. A renamed scorer is a new metric instead.
 
 Cases are compared by id. Added and removed cases are listed in the verdict and never mixed into a mean (a removed one
-counts as missing, above). Shared cases
-whose prompt changed are compared as usual and listed too. A different target model does not fail the check: it is the change you are
-measuring, and `Verdict.modelsChanged` shows it. Thresholds compare with a tolerance of 1e-9, so a drop from 0.8 to 0.75
+counts as missing, above). Shared cases whose prompt changed are compared as usual and listed too. A different target
+model does not fail the check: it is the change you are measuring, and `Verdict.modelsChanged` shows it. Thresholds compare with a tolerance of 1e-9, so a drop from 0.8 to 0.75
 passes `MaxDrop(metric, 0.05)`.
 
 `ConsoleReport.render(current, baseline, verdict)` prints the verdict and the cases that moved, worst first.
@@ -416,5 +416,6 @@ change is meant, write the baseline with ScalaTest's config map and review it in
 sbt "testOnly *CapitalsEval -- -Dllm4s.eval.update=true"
 ```
 
-A partial run is never written as a baseline. Nothing else turns the update on: llm4s reads no environment variable or
+A partial run, a run with no case, or one that scored no case on some metric (every call failed, say) is never
+written as a baseline. Nothing else turns the update on: llm4s reads no environment variable or
 system property for it.

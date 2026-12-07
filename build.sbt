@@ -1122,7 +1122,8 @@ lazy val knowledgegraph = (project in file("modules/knowledgegraph"))
 // package unchanged, and keeps its Beta tier. Depends on core only; `rag` depends on it, never the reverse, so it
 // never pulls RAG's dependencies onto a prompt or agent user. ScalaTest is optional, for `EvalSuite` only (slice d): a
 // user who extends it has ScalaTest already, and no one else gets it. The optional `llm4s-agent` comes with slice (e).
-// `llm4s-testkit` is test-only: the runner's specs script their model with `ScriptedLLMClient`; no eval type needs a testkit type. `openaiCompatible` is test-only too: `CassetteReplaySpec`
+// `llm4s-testkit` is test-only: the runner's specs script their model with `ScriptedLLMClient`; no eval type needs a
+// testkit type. `openaiCompatible` is test-only too: `CassetteReplaySpec`
 // replays a full run, target and judge, through a real SDK-free provider client over `CassetteHttpClient` (#459).
 lazy val llm4sEval = (project in file("modules/eval"))
   .dependsOn(core, testkit % Test, openaiCompatible % Test)

@@ -48,7 +48,7 @@ enum Threshold {
 /**
  * A threshold the current run broke, or the rule every metric keeps: no shared case newly errs or misses its output.
  *
- * @param metric    the metric
+ * @param metric    the metric; empty for a failure of the whole check (no case compared)
  * @param threshold the threshold broken; `None` for the errors rule, when no [[Threshold.MaxErrors]] names the metric
  * @param reason    why, for a person
  * @param cases     the cases that broke it: newly failing ones, or ones that newly erred or have no output
@@ -138,7 +138,8 @@ object Regression {
    * The check fails when the current run is partial, when a metric is incomparable or only the baseline has it, when a
    * threshold is broken (or names a metric a run lacks, or reads a pass rate of a graded metric), and when more baseline
    * cases newly err, miss their output or are gone on a metric than [[Threshold.MaxErrors]] allows (0 without one). A
-   * case bad in the baseline does not count.
+   * case bad in the baseline does not count. And it fails when it compares nothing: no shared case, no metric in the
+   * baseline, or a metric no shared case was scored on in either run.
    */
   def check(current: EvalRun, baseline: EvalRun, thresholds: Seq[Threshold]): Verdict = {
     val currentById  = current.cases.map(c => c.exampleId -> c).toMap
@@ -268,10 +269,38 @@ object Regression {
         }
     }
 
-    val distinct       = thresholds.distinct
+    // by how it reads, so a threshold listed twice is checked once even when its value is NaN (which equals nothing)
+    val distinct       = thresholds.distinctBy(_.describe)
     val explicitErrors = distinct.collect { case Threshold.MaxErrors(m, _) => m }.toSet
     val ruleFailures   = comparable.filterNot(explicitErrors).flatMap(errorsRule(_, 0, None))
-    val failures       = ruleFailures ++ distinct.toVector.flatMap(one)
+    // a check of no shared case compared nothing, so it cannot pass, even against an empty baseline
+    val nothingCompared =
+      if (shared.nonEmpty) Vector.empty
+      else
+        Vector(
+          ThresholdFailure(
+            "",
+            None,
+            s"no case compared: the baseline has ${baseline.cases.size} cases, this run ${current.cases.size}, none shared",
+            Vector.empty
+          )
+        )
+    // a baseline with no metric gates nothing (one whose metrics all went is reported as removed metrics)
+    val noMetric =
+      if (shared.isEmpty || comparable.nonEmpty || incomparable.nonEmpty || removedMetrics.nonEmpty) Vector.empty
+      else Vector(ThresholdFailure("", None, "no metric compared: the baseline has no scorer", Vector.empty))
+    // a metric no shared case was scored on, in either run, compares nothing: a baseline written while every call
+    // failed would otherwise gate nothing for ever
+    val unscored =
+      if (shared.isEmpty) Vector.empty
+      else
+        comparable.flatMap { m =>
+          Vector(("the baseline", baselineById), ("this run", currentById)).collect {
+            case (side, byId) if shared.forall(id => status(byId(id), m) == Status.Bad) =>
+              ThresholdFailure(m, None, s"$m: no shared case was scored in $side; nothing was compared", Vector.empty)
+          }
+        }
+    val failures = nothingCompared ++ noMetric ++ ruleFailures ++ unscored ++ distinct.toVector.flatMap(one)
 
     val partial = current.header.outcome match {
       case RunOutcome.Partial(reason) => Some(reason)

@@ -743,6 +743,15 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   refreshed baseline clears them. `MaxDrop` is unchanged: it compares each run's mean over the shared cases. The rule applies to metrics
   both runs have with the same fingerprint; a new metric has no baseline and is skipped. A `MaxErrors` replaces the rule
   for its metric; two for one metric are each checked.
+- **A check that compares nothing fails.** "What cannot be gamed" says a run cannot pass by doing less; until the
+  final review of this slice a baseline with no case passed whatever the current run did, since there was no shared
+  case for any rule to read. So the check fails, whatever the thresholds, when the runs share no case ("no case
+  compared", a failure with an empty metric name), when they share cases but the baseline has no metric ("no metric
+  compared"), and, per metric both runs have, when no shared case was scored on it in the baseline or in the current
+  run (a baseline written while every call failed would otherwise gate nothing on that metric for ever). A metric only
+  the current run has compares no less than the baseline holds, so it does not fail. `EvalSuite`'s update refuses a
+  run with no case, or with a metric no case was scored on (`n == 0`), naming the metric, as it refuses a partial one.
+  A threshold listed twice is told apart by `describe`, so two with a NaN value (which equals nothing) are one.
 - **Removed metrics.** A metric only the baseline has (a scorer dropped, or renamed, which makes it a new metric) is
   listed in `Verdict.removedMetrics` and fails the check until the baseline is refreshed, shown in the console report
   and in JUnit's "scorers are unchanged" check: dropping a failing scorer cannot turn the check green.
@@ -762,7 +771,7 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   constructor and refuses what the reader refuses (an end that is not finite, a lower end above the upper). Both case classes
   and `Verdict` are built only by `Regression.check`.
 - **`JUnitReport.render(name, thresholds, verdict)`** takes the thresholds, since a verdict lists only failures. One
-  `testsuite` with three checks every verdict makes (the run is complete, no case newly errs or misses its output, scorers are
+  `testsuite` with three checks every verdict makes (the run is complete, every baseline case and metric is compared, none newly bad, scorers are
   unchanged), one test case per threshold, and one failing test case per newly failing case. Characters XML 1.0 cannot
   hold are written as `?`.
 - **`ConsoleReport.render(current, baseline, verdict)`** adds to the run's report the verdict, its reasons, the cases
@@ -771,9 +780,10 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   table's columns as they were.
 - **`EvalSuite`** is a `TestSuiteMixin` with the self-type `AnyFunSuite`: it reads ScalaTest's config map in
   `withFixture`, the only place a `test` body's config map is visible. Files go under `evalOutputDir`, by default
-  `target/eval/` relative to the working directory, named `<suite id>+<test name>` (each lowercased, other characters
-  `_`; `+` is a character neither part can hold, so suite `a` with test `b.c` and suite `a.b` with test `c` keep
-  apart), so two suites with a test of one name keep apart; a second test in one suite whose name makes the same file
+  `target/eval/` relative to the working directory, named `<suite id>+<hash>+<test name>` (names lowercased, other
+  characters `_`; `<hash>` the first 8 hex digits of the sha-256 of the raw suite id, so `pkg.Foo$Bar` and
+  `pkg.Foo_Bar`, or ids differing in case, keep apart; `+` is a character no part can hold, so suite `a` with test
+  `b.c` and suite `a.b` with test `c` keep apart), so two suites with a test of one name keep apart; a second test in one suite whose name makes the same file
   name fails and says to rename one. `<file>.json` is written when the run ran, `<file>.junit.xml` when it compares.
   Both are removed when the test starts, so a test that fails before writing them (no baseline, an unreadable one, a
   dataset that does not load) leaves no report of an earlier run behind. With no baseline the test fails and says how to write one.

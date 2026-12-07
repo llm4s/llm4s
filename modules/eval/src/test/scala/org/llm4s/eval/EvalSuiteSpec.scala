@@ -76,8 +76,11 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
 
   private val update = Map("llm4s.eval.update" -> "true")
 
-  /** The files of `Probe`'s test: the suite's class name and the test's name, lowercased, other characters `_`, joined by `+`. */
-  private val probeFile = "org.llm4s.eval.evalsuitespec_probe+capitals_check"
+  /**
+   * The files of `Probe`'s test: the suite's class name lowercased (other characters `_`), the first 8 hex digits of
+   * the sha-256 of `org.llm4s.eval.EvalSuiteSpec$Probe` (computed with Python's hashlib), and the test's name.
+   */
+  private val probeFile = "org.llm4s.eval.evalsuitespec_probe+bac64594+capitals_check"
 
   /** Two tests whose names make the same file name. */
   final private class Clashing(out: Path, root: Path) extends AnyFunSuite with EvalSuite {
@@ -214,7 +217,7 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
     failures(runSuite(new Probe(out, baseline, echo()), update)) shouldBe empty
     failures(runSuite(new OtherProbe(out, baseline))) shouldBe empty
     Files.exists(out.resolve(s"$probeFile.json")) shouldBe true
-    Files.exists(out.resolve("org.llm4s.eval.evalsuitespec_otherprobe+capitals_check.json")) shouldBe true
+    Files.exists(out.resolve("org.llm4s.eval.evalsuitespec_otherprobe+bddfa494+capitals_check.json")) shouldBe true
   }
 
   it should "remove a JUnit report of an earlier comparison when it updates the baseline" in {
@@ -249,6 +252,34 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
   // re-gate F4
   "EvalSuite.filesOf" should "keep suite a with test b.c apart from suite a.b with test c" in {
     EvalSuite.filesOf("a", "b.c") should not be EvalSuite.filesOf("a.b", "c")
-    EvalSuite.filesOf("a", "b c") shouldBe "a+b_c"
+    EvalSuite.filesOf("a", "b c") should (startWith("a+").and(endWith("+b_c")))
+  }
+
+  // final gate F3: suite ids that map to the same name keep apart by the hash of the raw id
+  it should "keep apart suite ids that map alike: a nested class and a name with `_`, or a change of case" in {
+    EvalSuite.filesOf("pkg.Foo$Bar", "t") shouldBe "pkg.foo_bar+3bbfc92c+t"
+    EvalSuite.filesOf("pkg.Foo_Bar", "t") shouldBe "pkg.foo_bar+bbd10af6+t"
+    EvalSuite.filesOf("pkg.Foo", "t") should not be EvalSuite.filesOf("pkg.foo", "t")
+  }
+
+  // final gate F1 and F2: a baseline that scored nothing would gate nothing
+  "EvalSuite.evaluate with an update" should "refuse a run with no case" in {
+    val (out, baseline) = dirs
+    val empty           = capitals.copy(examples = List.empty[Example[String, String]])
+    val messages        = failures(runSuite(new Probe(out, baseline, echo(), data = Right(empty)), update))
+    messages.size shouldBe 1
+    messages.head should include("no case")
+    Files.exists(baseline) shouldBe false
+  }
+
+  it should "refuse a run that scored no case on a metric, naming it" in {
+    val (out, baseline) = dirs
+    // every target call fails, as with a missing API key: no case has an output to score
+    val broken   = Target.fn[String, String]("echo", "1")(_ => Left(ValidationError("apiKey", "missing")))
+    val messages = failures(runSuite(new Probe(out, baseline, broken), update))
+    messages.size shouldBe 1
+    messages.head should include("exact_match")
+    messages.head should include("no case was scored")
+    Files.exists(baseline) shouldBe false
   }
 }
