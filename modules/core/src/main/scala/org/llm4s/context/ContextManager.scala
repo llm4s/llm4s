@@ -391,8 +391,14 @@ final case class ContextStep private (
     if (applied) f"$stage: $tokensBefore → $tokensAfter tokens (${tokensSaved} saved)"
     else f"$stage: skipped ($tokensBefore tokens)"
 
-  def tokensSaved: Int         = tokensBefore - tokensAfter
-  def compressionRatio: Double = tokensAfter.toDouble / tokensBefore
+  def tokensSaved: Int = tokensBefore - tokensAfter
+
+  /**
+   * Tokens after the step as a fraction of tokens before it. With 0 tokens before there is nothing to compress,
+   * so the ratio is 1.0 (all of it remains) instead of `NaN` or infinity.
+   */
+  def compressionRatio: Double =
+    if (tokensBefore == 0) 1.0 else tokensAfter.toDouble / tokensBefore
 }
 
 @Experimental
@@ -435,9 +441,16 @@ final case class ManagedConversation private (
   /** Sets the pipeline steps. */
   def withSteps(steps: Seq[ContextStep]): ManagedConversation = copy(steps = steps)
 
-  def totalTokensSaved: Int           = originalTokens - finalTokens
-  def overallCompressionRatio: Double = finalTokens.toDouble / originalTokens
-  def stepsApplied: Seq[ContextStep]  = steps.filter(_.applied)
+  def totalTokensSaved: Int = originalTokens - finalTokens
+
+  /**
+   * Final tokens as a fraction of the original tokens. With 0 original tokens there is nothing to compress, so
+   * the ratio is 1.0 (all of it remains) instead of `NaN` or infinity.
+   */
+  def overallCompressionRatio: Double =
+    if (originalTokens == 0) 1.0 else finalTokens.toDouble / originalTokens
+
+  def stepsApplied: Seq[ContextStep] = steps.filter(_.applied)
 
   def summary: String =
     f"Context management: $originalTokens → $finalTokens tokens " +
