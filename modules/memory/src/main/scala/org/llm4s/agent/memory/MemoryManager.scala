@@ -24,7 +24,7 @@ trait MemoryManager {
    *
    * @param message The message to record
    * @param conversationId Identifier for this conversation
-   * @param importance Optional importance score
+   * @param importance Optional importance score, clamped to [0, 1]; without one (or `NaN`), the default
    * @return Updated manager or error
    */
   def recordMessage(
@@ -52,7 +52,7 @@ trait MemoryManager {
    * @param entityName Human-readable entity name
    * @param fact The fact to store
    * @param entityType Type of entity (person, organization, concept, etc.)
-   * @param importance Optional importance score
+   * @param importance Optional importance score, clamped to [0, 1]; without one (or `NaN`), the default
    * @return Updated manager or error
    */
   def recordEntityFact(
@@ -68,7 +68,7 @@ trait MemoryManager {
    *
    * @param fact The fact about the user
    * @param userId Optional user identifier
-   * @param importance Optional importance score
+   * @param importance Optional importance score, clamped to [0, 1]; without one (or `NaN`), the default
    * @return Updated manager or error
    */
   def recordUserFact(
@@ -97,7 +97,7 @@ trait MemoryManager {
    * @param description Task description
    * @param outcome What happened
    * @param success Whether the task succeeded
-   * @param importance Optional importance score
+   * @param importance Optional importance score, clamped to [0, 1]; without one (or `NaN`), the default
    * @return Updated manager or error
    */
   def recordTask(
@@ -259,7 +259,7 @@ object MemoryStats {
  *                            A cancellation is not a failure: it is returned, so the caller stops.
  *                            [[SimpleMemoryManager]] extracts nothing, so the option only changes
  *                            what [[LLMMemoryManager]] stores (one extra LLM call per message).
- * @param defaultImportance Importance score given to memories recorded without one
+ * @param defaultImportance Importance score given to memories recorded without one, clamped to [0, 1]
  * @param contextTokenBudget Token budget `getRelevantContext` uses when the call passes no
  *                           `maxTokens`. An explicit `maxTokens` always wins.
  * @param consolidationConfig How `consolidateMemories` groups memories and handles errors

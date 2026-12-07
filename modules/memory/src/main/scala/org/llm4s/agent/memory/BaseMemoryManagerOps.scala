@@ -22,6 +22,13 @@ private[memory] trait BaseMemoryManagerOps extends MemoryManager {
   /** Create a new manager instance backed by the given updated store. */
   protected def withStore(updatedStore: MemoryStore): MemoryManager
 
+  /**
+   * The score a `record*` call stores: the given one, else `config.defaultImportance`. A `NaN` score counts as
+   * none. `Memory.withImportance` then clamps it to [0, 1], so both are bounded the same way.
+   */
+  private def scoreOrDefault(importance: Option[Double]): Double =
+    importance.filterNot(_.isNaN).getOrElse(config.defaultImportance)
+
   override def recordMessage(
     message: Message,
     conversationId: String,
@@ -37,7 +44,7 @@ private[memory] trait BaseMemoryManagerOps extends MemoryManager {
     val memory = Memory
       // memory is text: a message's media is named in place, never stored (#1913)
       .fromConversation(Message.textWithMedia(message), role, Some(conversationId))
-      .copy(importance = importance.orElse(Some(config.defaultImportance)))
+      .withImportance(scoreOrDefault(importance))
 
     store.store(memory).map(withStore).flatMap { recorded =>
       val analysed = message match {
@@ -94,7 +101,7 @@ private[memory] trait BaseMemoryManagerOps extends MemoryManager {
   ): Result[MemoryManager] = {
     val memory = Memory
       .forEntity(entityId, entityName, fact, entityType)
-      .copy(importance = importance.orElse(Some(config.defaultImportance)))
+      .withImportance(scoreOrDefault(importance))
 
     store.store(memory).map(withStore)
   }
@@ -106,7 +113,7 @@ private[memory] trait BaseMemoryManagerOps extends MemoryManager {
   ): Result[MemoryManager] = {
     val memory = Memory
       .userFact(fact, userId)
-      .copy(importance = importance.orElse(Some(config.defaultImportance)))
+      .withImportance(scoreOrDefault(importance))
 
     store.store(memory).map(withStore)
   }
@@ -131,7 +138,7 @@ private[memory] trait BaseMemoryManagerOps extends MemoryManager {
   ): Result[MemoryManager] = {
     val memory = Memory
       .fromTask(description, outcome, success)
-      .copy(importance = importance.orElse(Some(config.defaultImportance)))
+      .withImportance(scoreOrDefault(importance))
 
     store.store(memory).map(withStore)
   }

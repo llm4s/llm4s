@@ -159,10 +159,11 @@ final case class Memory(
     copy(metadata = metadata ++ newMetadata)
 
   /**
-   * Create a copy with an importance score.
+   * Create a copy with an importance score, clamped to [0, 1] (the infinities clamp to 0.0 and 1.0).
+   * A `NaN` score means no score: the copy's importance is `None`.
    */
   def withImportance(score: Double): Memory =
-    copy(importance = Some(math.max(0.0, math.min(1.0, score))))
+    copy(importance = if (score.isNaN) None else Some(math.max(0.0, math.min(1.0, score))))
 
   /**
    * Create a copy with an embedding vector.
