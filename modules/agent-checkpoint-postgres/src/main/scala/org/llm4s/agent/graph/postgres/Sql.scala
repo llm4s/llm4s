@@ -751,6 +751,15 @@ private[postgres] object Sql:
     s"""SELECT $scheduleColumns FROM ${t.schedules} WHERE NOT paused AND next_fire_at <= ?
        |ORDER BY next_fire_at, key_scope, schedule_id LIMIT ?""".stripMargin
 
+  /**
+   * Up to `?` schedules not paused and due at the time bound first, oldest first, after the one at next fire time `?`,
+   * key scope `?` and id `?` in that order: the next page of [[dueSchedules]].
+   */
+  def dueSchedulesAfter(t: Tables): String =
+    s"""SELECT $scheduleColumns FROM ${t.schedules} WHERE NOT paused AND next_fire_at <= ?
+       |  AND (next_fire_at, key_scope, schedule_id) > (?, ?, ?)
+       |ORDER BY next_fire_at, key_scope, schedule_id LIMIT ?""".stripMargin
+
   /** Up to `?` unsettled firings claimed before the time bound, oldest claim first. */
   def unsettledFirings(t: Tables): String =
     s"""SELECT $firingColumns FROM ${t.scheduleFirings} WHERE outcome_json IS NULL AND claimed_at < ?

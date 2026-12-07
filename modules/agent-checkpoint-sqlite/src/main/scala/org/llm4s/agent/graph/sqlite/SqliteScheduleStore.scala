@@ -7,7 +7,9 @@ import org.llm4s.types.Result
 
 import java.sql.{ Connection, ResultSet }
 import java.time.{ Clock, Instant }
+import scala.annotation.tailrec
 import scala.concurrent.duration.*
+import scala.util.Try
 
 /**
  * The [[org.llm4s.agent.service.ScheduleStore ScheduleStore]] of a [[SqliteCheckpointer]]
@@ -147,15 +149,8 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
   // ---- the scheduler's ----
 
   def due(redriveAfter: FiniteDuration, limit: Int): Result[DueSchedules] = store.reading("schedules.due") { c =>
-    val at = clock.instant()
-    val schedules = query(
-      c,
-      s"""SELECT $Columns FROM llm4s_checkpoint_schedules
-         |WHERE paused = 0 AND next_fire_nanos <= ?
-         |ORDER BY next_fire_nanos, key_scope, schedule_id LIMIT ?""".stripMargin,
-      epochNanos(at),
-      bounded(limit)
-    )(raw)
+    val at                      = clock.instant()
+    val (schedules, unreadable) = dueRows(c, epochNanos(at), bounded(limit))
     val unsettled = query(
       c,
       s"""SELECT $FiringColumns FROM llm4s_checkpoint_schedule_firings
@@ -164,11 +159,48 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
       clampedNanos(at.minusNanos(redriveAfter.toNanos)),
       bounded(limit)
     )(firingRaw)
-    for
-      due   <- sequence(schedules.map(decoded))
-      stale <- sequence(unsettled.map(firingOf))
-    yield DueSchedules(at, due, stale)
+    sequence(unsettled.map(firingOf)).map(stale => DueSchedules(at, schedules, stale, unreadable))
   }
+
+  /**
+   * The due rows, read in pages of `limit` in the due order, each page after the last row of the one before, until
+   * `limit` of them read back or none are left. A row that does not read back goes to `unreadable` (up to `limit` of
+   * them) and never counts against `limit`: the SQL's LIMIT sizes a page, never the answer, so rows that cannot be
+   * read never keep a readable schedule behind them from firing.
+   */
+  private def dueRows(c: Connection, at: Long, limit: Int): (Vector[Schedule], Vector[UnreadableSchedule]) =
+    @tailrec def from(
+      after: Option[Raw],
+      read: Vector[Schedule],
+      unread: Vector[UnreadableSchedule]
+    ): (Vector[Schedule], Vector[UnreadableSchedule]) =
+      val rows = after match
+        case None => query(c, s"$DueSelect ORDER BY $DueOrder LIMIT ?", at, limit)(raw)
+        case Some(last) =>
+          query(
+            c,
+            s"$DueSelect AND (next_fire_nanos, key_scope, schedule_id) > (?, ?, ?) ORDER BY $DueOrder LIMIT ?",
+            at,
+            last.nextFire,
+            last.scope,
+            last.id,
+            limit
+          )(raw)
+      val (r, u) = rows.foldLeft((read, unread)) { case ((r, u), row) =>
+        if r.size >= limit then (r, u)
+        else
+          readBack(row) match
+            case Right(schedule) => (r :+ schedule, u)
+            case Left(problem) if u.size < limit =>
+              (r, u :+ UnreadableSchedule(tenantOf(row.scope), ScheduleId.unsafe(row.id), problem))
+            case Left(_) => (r, u)
+      }
+      if r.size >= limit || rows.size < limit then (r, u) else from(rows.lastOption, r, u)
+    if limit == 0 then (Vector.empty, Vector.empty) else from(None, Vector.empty, Vector.empty)
+
+  /** The schedule `row` holds, or why it cannot be read back; never logged, as the caller counts it. */
+  private def readBack(row: Raw): Either[String, Schedule] =
+    Try(scheduleOf(row)).toEither.left.map(e => Option(e.getMessage).getOrElse(e.getClass.getName)).flatten
 
   def claim(
     schedule: Schedule,
@@ -361,6 +393,12 @@ private[sqlite] object SqliteScheduleStore:
     """key_scope, schedule_id, tenant_id, agent_id, cron, zone, thread_id, keep_for_micros, input_json, busy_policy,
       |missed_policy, late_after_micros, webhook, paused, revision, created_nanos, updated_nanos,
       |next_fire_nanos""".stripMargin.replace("\n", " ")
+
+  /** The due schedules' query up to its order, the time bound first. */
+  val DueSelect: String = s"SELECT $Columns FROM llm4s_checkpoint_schedules WHERE paused = 0 AND next_fire_nanos <= ?"
+
+  /** The due order: oldest next fire time first, then by key scope and id. */
+  val DueOrder: String = "next_fire_nanos, key_scope, schedule_id"
 
   val FiringColumns: String =
     """key_scope, schedule_id, fire_nanos, agent_id, thread_id, claimed_nanos, missed, outcome_json, settled_nanos,

@@ -269,8 +269,11 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     }
     c.read(stored) shouldBe stored
     c.firingsOf(stored) shouldBe empty
-    // the earliest time and whole microseconds are kept exactly
-    c.store.create(c.schedule(), EarliestTime, 100).value.nextFireAt shouldBe Some(EarliestTime)
+    // the earliest time and whole microseconds are kept exactly. The schedule at the earliest time is deleted again: due
+    // since 1677, it would be the oldest due row of a store the cases share, ahead of every later case's due rows
+    val earliest = c.store.create(c.schedule(), EarliestTime, 100).value
+    earliest.nextFireAt shouldBe Some(EarliestTime)
+    c.store.delete(c.tenant, earliest.id).isRight shouldBe true
     val exact = inMicros.plusNanos(1000)
     c.store.update(stored, Some(exact)).value.nextFireAt shouldBe Some(exact)
     c.read(stored).nextFireAt shouldBe Some(exact)

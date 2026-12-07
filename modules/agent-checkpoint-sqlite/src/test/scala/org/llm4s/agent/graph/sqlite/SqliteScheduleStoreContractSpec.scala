@@ -1,11 +1,14 @@
 package org.llm4s.agent.graph.sqlite
 
+import org.llm4s.agent.service.Schedule
 import org.llm4s.agent.testkit.{ ManualClock, ScheduleStoreContract }
 import org.scalatest.Outcome
 import org.scalatest.flatspec.AnyFlatSpec
 
+import java.sql.DriverManager
 import java.time.Clock
 import java.util.concurrent.ConcurrentLinkedQueue
+import scala.util.Using
 
 /**
  * The SQLite store's schedules pass the contract every schedule store must pass (#2446), each case on a file of its
@@ -45,6 +48,20 @@ class SqliteScheduleStoreContractSpec extends AnyFlatSpec with ScheduleStoreCont
     clock: ManualClock
   ): ScheduleStoreContract.Stores =
     open(fileOf(current), clock)
+
+  // an input that is not JSON, written past the store into the schedule's row, as a hand edit or a bad copy would
+  override protected def corruptSchedule(stores: ScheduleStoreContract.Stores, schedule: Schedule): Unit =
+    Using.resource(DriverManager.getConnection(SqliteCheckpointer.jdbcUrl(fileOf(stores)))) { c =>
+      Using.resource(
+        c.prepareStatement(
+          "UPDATE llm4s_checkpoint_schedules SET input_json = 'not json' WHERE key_scope = ? AND schedule_id = ?"
+        )
+      ) { st =>
+        st.setString(1, SqliteScheduleStore.keyScope(schedule.tenantId))
+        st.setString(2, schedule.id.value)
+        assert(st.executeUpdate() == 1, s"no row of schedule ${schedule.id.value}")
+      }
+    }
 
   "The SQLite schedule store" should "fail every call, now included, with StoreClosed once its store is closed" in {
     val store     = SqliteFiles.opened(SqliteFiles.fresh(), Clock.systemUTC())

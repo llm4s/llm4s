@@ -1,5 +1,6 @@
 package org.llm4s.agent.graph.postgres
 
+import org.llm4s.agent.service.Schedule
 import org.llm4s.agent.testkit.{ ManualClock, ScheduleStoreContract }
 import org.llm4s.it.tags.Docker
 import org.scalatest.{ BeforeAndAfterAll, Outcome }
@@ -8,6 +9,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import java.time.Clock
 import java.util.concurrent.ConcurrentLinkedQueue
 import scala.concurrent.duration.*
+import scala.util.Using
 
 /**
  * `PostgresCheckpointer.scheduleStore` passes the contract every schedule store must pass (#2446), against a real
@@ -65,6 +67,21 @@ class PostgresScheduleStoreContractSpec extends AnyFlatSpec with ScheduleStoreCo
     clock.advance(by)
     clocks.set(clockId(clock), clock.instant())
   }
+
+  // an input that is not JSON, written past the store into the schedule's row, as a hand edit or a bad copy would
+  override protected def corruptSchedule(stores: ScheduleStoreContract.Stores, schedule: Schedule): Unit =
+    PgCheckpointerDb.withConnection { c =>
+      Using.resource(
+        c.prepareStatement(
+          s"UPDATE ${PostgresSchema.Tables(schema).schedules} SET input_json = 'not json' " +
+            "WHERE key_scope = ? AND schedule_id = ?"
+        )
+      ) { st =>
+        st.setString(1, PostgresScheduleStore.keyScope(schedule.tenantId))
+        st.setString(2, schedule.id.value)
+        assert(st.executeUpdate() == 1, s"no row of schedule ${schedule.id.value}")
+      }
+    }
 
   // the database's clock is the case's clock, to the microsecond, so expiries are exact
   override protected def exactExpiry: Boolean = true
