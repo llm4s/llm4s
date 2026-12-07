@@ -193,7 +193,7 @@ A document is removed by its provenance: it leaves every element's sources, and 
 
 - `store.removeDocument(id)` removes a document from a store and returns a `DocumentRemoval` listing the nodes and edges deleted and kept. The in-memory and JSON stores do it all or nothing; the default every other store inherits pages through the graph and writes step by step.
 - `trackedGraph.removeDocument(id)` does the same to a `SourceTrackedGraph` in memory.
-- `builder.replaceDocument(text, source, existingGraph)` extracts the new version first, so a failed extraction is a `Left` that leaves the old version in place, then removes the old version from `existingGraph` and from the builder's store, adds the new one and writes it. When nodes of the old version survive because other documents cite them, the new version's node IDs are namespaced `<id>#2__`, `#3__`, ... so that no new entity takes an old one's ID.
+- `builder.replaceDocument(text, source, existingGraph)` extracts the new version first, so a failed extraction is a `Left` that leaves the old version in place, then removes the old version from `existingGraph` and from the builder's store, adds the new one and writes it. When nodes of an earlier version survive because other documents cite them, in `existingGraph` or in the store, the new version's node IDs are namespaced `<id>#2__`, `#3__`, ... so that no new entity takes an old one's ID.
 
 `extractDocuments` refuses a document ID already in `existingGraph`, but it cannot see what a store holds: extracting a stored document again with it leaves the old version's elements beside the new. Use `replaceDocument` instead.
 

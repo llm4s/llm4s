@@ -206,6 +206,8 @@ class MultiDocumentGraphBuilder(
    * @param documents Sequence of (text, source) pairs to extract from
    * @param existingGraph Optional existing graph to build upon incrementally
    * With a store, the documents extracted are then written to it, with their provenance; a store error is a `Left`.
+   * A document whose id the store has seen before, and removed, is namespaced `<id>#2__`, `#3__`, ... when the store
+   * still holds another document's node at an id the document would take, as [[replaceDocument]] namespaces one.
    *
    * @return The graph of the documents extracted, each document's validation, failures and dropped elements, and the
    *         linking report; a `Left` only for the source ids or a store error
@@ -231,8 +233,9 @@ class MultiDocumentGraphBuilder(
    *
    * The text is extracted first, so a failed extraction is a `Left` and leaves the old version where it was. The new
    * version's node ids are namespaced afresh (`<id>#2__`, `#3__`, ...) when nodes of the old version survive under
-   * the source id, so a new entity never takes the id of an old one another document still cites. Entity linking runs
-   * against `existingGraph`; with only a store, the new version is linked within itself.
+   * the source id, or when the store holds another document's node at an id the new version would take, so a new
+   * entity never takes the id of an old one another document still cites. Entity linking runs against
+   * `existingGraph`; with only a store, the new version is linked within itself.
    *
    * With a store, the old version is removed and the new one written in two steps; a store failure in between leaves
    * the document out of the store until the call is repeated.
@@ -260,28 +263,73 @@ class MultiDocumentGraphBuilder(
 
   /**
    * Adds each extracted document to `base` and links the result. A document is namespaced by its source id, or by
-   * the first `<id>#n` under which no node of `base` or of `taken` lies.
+   * the first `<id>#n` that is free: no node of `base` or of `taken` lies under it, and the store holds no other
+   * document's node at an id the document would take ([[namespaceIn]]). A store error there is a `Left`.
    */
   private def build(
     documents: Seq[(DocumentSource, Result[DocumentGraph])],
     base: SourceTrackedGraph,
     taken: Set[String]
-  ): Result[GraphExtraction] = {
-    val extracted = documents.foldLeft(GraphExtraction(base, Map.empty)) { case (acc, (source, result)) =>
-      result match {
-        case Left(error) =>
-          logger.warn(s"Document ${source.id} was not extracted: ${error.message}")
-          acc.copy(failures = acc.failures :+ DocumentFailure(source, error))
-        case Right(doc) =>
-          val namespace = MultiDocumentGraphBuilder.namespaceFor(source.id, acc.graph.graph.nodes.keySet ++ taken)
-          acc.copy(
-            graph = doc.chunks.foldLeft(acc.graph)((g, chunk) => g.addDocument(chunk, source, namespace)),
-            validations = acc.validations ++ doc.validation.map(source.id -> _),
-            dropped = if (doc.dropped.isEmpty) acc.dropped else acc.dropped + (source.id -> doc.dropped)
-          )
+  ): Result[GraphExtraction] =
+    documents
+      .foldLeft[Result[GraphExtraction]](Right(GraphExtraction(base, Map.empty))) { case (soFar, (source, result)) =>
+        soFar.flatMap { acc =>
+          result match {
+            case Left(error) =>
+              logger.warn(s"Document ${source.id} was not extracted: ${error.message}")
+              Right(acc.copy(failures = acc.failures :+ DocumentFailure(source, error)))
+            case Right(doc) =>
+              namespaceIn(source, doc, acc.graph.graph.nodes.keySet ++ taken).map { namespace =>
+                acc.copy(
+                  graph = doc.chunks.foldLeft(acc.graph)((g, chunk) => g.addDocument(chunk, source, namespace)),
+                  validations = acc.validations ++ doc.validation.map(source.id -> _),
+                  dropped = if (doc.dropped.isEmpty) acc.dropped else acc.dropped + (source.id -> doc.dropped)
+                )
+              }
+          }
+        }
+      }
+      .flatMap { extracted =>
+        linked(extracted.graph, base).map { case (graph, report) => extracted.copy(graph = graph, linking = report) }
+      }
+
+  /**
+   * The namespace for `doc`'s node ids: the first of `<id>`, `<id>#2`, `<id>#3`, ... under which no node of `taken`
+   * lies and, with a store, under which no id the document would take is held by the store for another document.
+   *
+   * `taken` alone is not enough (#2979): a node an earlier removal kept for another document is in neither the graph
+   * in memory nor this call's `DocumentRemoval.keptNodeIds`, so only the store knows that its id is in use. The store
+   * is asked for the document's own ids, one `getNode` each, never for the whole graph. A stored node whose only
+   * source is this document is the document's own, and does not make the namespace taken.
+   */
+  private def namespaceIn(source: DocumentSource, doc: DocumentGraph, taken: Set[String]): Result[String] = {
+    def heldForAnother(id: String): Result[Boolean] =
+      store.fold[Result[Boolean]](Right(false)) {
+        _.getNode(id).map(_.exists(node => DocumentProvenance.sources(node) != Set(source.id)))
+      }
+
+    @scala.annotation.tailrec
+    def inUse(ids: List[String]): Result[Boolean] = ids match {
+      case Nil => Right(false)
+      case id :: rest =>
+        heldForAnother(id) match {
+          case Right(false) => inUse(rest)
+          case other        => other
+        }
+    }
+
+    @scala.annotation.tailrec
+    def pick(taken: Set[String]): Result[String] = {
+      val namespace = MultiDocumentGraphBuilder.namespaceFor(source.id, taken)
+      val ids = doc.chunks.flatMap(chunk => SourceTrackedGraph.namespaced(chunk, namespace).nodes.keys).distinct.toList
+      inUse(ids) match {
+        case Right(true)  => pick(taken ++ ids)
+        case Right(false) => Right(namespace)
+        case Left(error)  => Left(error)
       }
     }
-    linked(extracted.graph, base).map { case (graph, report) => extracted.copy(graph = graph, linking = report) }
+
+    pick(taken)
   }
 
   /**

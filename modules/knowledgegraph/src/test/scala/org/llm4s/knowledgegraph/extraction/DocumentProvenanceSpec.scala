@@ -158,6 +158,54 @@ class DocumentProvenanceSpec extends AnyFunSuite with Matchers {
     )
   }
 
+  /** A later version of doc1 that names an entity `acme` again, as its first version did. */
+  private val aliceAtAcmeHoldings =
+    reply(("alice", "Person", "Alice"), ("acme", "Organization", "Acme Holdings"))(("alice", "acme", "WORKS_FOR"))
+
+  test("a third version, with only a store, never takes the id of a node its first version left to another document") {
+    val store = new InMemoryGraphStore()
+    built(Some(store))
+    val doc1 = DocumentSource("doc1")
+    ok(new MultiDocumentGraphBuilder(new ScriptedLLM(aliceAtGlobex), config, Some(store)).replaceDocument("v2", doc1))
+    val shared = ok(store.getNode("doc1__acme")).get
+    DocumentProvenance.sources(shared) shouldBe Set("doc2")
+
+    // Removing v2 keeps nothing, so only the store knows that doc1__acme is still there
+    val third =
+      ok(
+        new MultiDocumentGraphBuilder(new ScriptedLLM(aliceAtAcmeHoldings), config, Some(store))
+          .replaceDocument("v3", doc1)
+      )
+
+    ok(store.getNode("doc1__acme")) shouldBe Some(shared)
+    val own = idOf(third.graph.graph, "Acme Holdings")
+    own should not be "doc1__acme"
+    DocumentProvenance.sources(ok(store.getNode(own)).get) shouldBe Set("doc1")
+    val stored = storedTracked(store)
+    names(stored.graph) shouldBe Set("Acme", "Bob", "Alice", "Acme Holdings")
+    stored.edgeSources(("doc2__bob", "doc1__acme", "WORKS_FOR")) shouldBe Set("doc2")
+    stored.edgeSources((idOf(stored.graph, "Alice"), own, "WORKS_FOR")) shouldBe Set("doc1")
+  }
+
+  test("extracting a document again after the store removed it never takes the id of a node the removal kept") {
+    val store = new InMemoryGraphStore()
+    built(Some(store))
+    ok(store.removeDocument("doc1")).keptNodeIds shouldBe Seq("doc1__acme")
+    val shared = ok(store.getNode("doc1__acme")).get
+    DocumentProvenance.sources(shared) shouldBe Set("doc2")
+
+    val again = ok(
+      new MultiDocumentGraphBuilder(new ScriptedLLM(aliceAtAcmeHoldings), config, Some(store))
+        .extractDocuments(Seq("Alice works at Acme Holdings." -> DocumentSource("doc1")))
+    )
+
+    ok(store.getNode("doc1__acme")) shouldBe Some(shared)
+    val own = idOf(again.graph.graph, "Acme Holdings")
+    own should not be "doc1__acme"
+    DocumentProvenance.sources(ok(store.getNode(own)).get) shouldBe Set("doc1")
+    names(storedTracked(store).graph) shouldBe Set("Acme", "Bob", "Alice", "Acme Holdings")
+  }
+
   test("replaceDocument of a document nothing holds adds it") {
     val store    = new InMemoryGraphStore()
     val builder  = new MultiDocumentGraphBuilder(new ScriptedLLM(aliceAtAcme), config, Some(store))
