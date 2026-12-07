@@ -137,7 +137,8 @@ final class PrometheusMetrics(
   /**
    * Record token usage.
    *
-   * Updates `llm4s_tokens_total` with `type` labels of `input` and `output`.
+   * Updates `llm4s_tokens_total` with `type` labels of `input` and `output`. Each is recorded on its own, and a
+   * negative count is dropped, so one bad number does not lose the other.
    *
    * Safe: catches and logs any Prometheus errors without propagating.
    */
@@ -146,18 +147,26 @@ final class PrometheusMetrics(
     model: String,
     inputTokens: Long,
     outputTokens: Long
-  ): Unit =
-    Try {
-      tokensTotal.labelValues(provider, model, "input").inc(inputTokens.toDouble)
-      tokensTotal.labelValues(provider, model, "output").inc(outputTokens.toDouble)
-    }.recover { case e: Exception =>
-      logger.warn(s"Failed to record token metrics: ${e.getMessage}")
-    }
+  ): Unit = {
+    addTokensOfType(provider, model, "input", inputTokens)
+    addTokensOfType(provider, model, "output", outputTokens)
+  }
+
+  private def addTokensOfType(provider: String, model: String, tokenType: String, count: Long): Unit =
+    if (count < 0) ()
+    else
+      Try {
+        tokensTotal.labelValues(provider, model, tokenType).inc(count.toDouble)
+      }.recover { case e: Exception =>
+        logger.warn(s"Failed to record token metrics: ${e.getMessage}")
+      }: Unit
 
   /**
    * Record estimated cost in USD.
    *
-   * Updates `llm4s_cost_usd_total`.
+   * Updates `llm4s_cost_usd_total`. A negative or non-finite cost is dropped, as [[increment]] drops such an amount:
+   * the Prometheus client refuses only a negative increment, and one NaN or infinite cost would leave the counter at
+   * that value for good.
    *
    * Safe: catches and logs any Prometheus errors without propagating.
    */
@@ -166,11 +175,13 @@ final class PrometheusMetrics(
     model: String,
     costUsd: Double
   ): Unit =
-    Try {
-      costUsdTotal.labelValues(provider, model).inc(costUsd)
-    }.recover { case e: Exception =>
-      logger.warn(s"Failed to record cost metrics: ${e.getMessage}")
-    }
+    if (costUsd.isNaN || costUsd.isInfinite || costUsd < 0) ()
+    else
+      Try {
+        costUsdTotal.labelValues(provider, model).inc(costUsd)
+      }.recover { case e: Exception =>
+        logger.warn(s"Failed to record cost metrics: ${e.getMessage}")
+      }: Unit
 
   // ---- generic metrics ----
 
