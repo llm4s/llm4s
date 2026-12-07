@@ -153,6 +153,21 @@ and, in `llm4s-agent` and `llm4s-workspace-client`, [one `grep` reads at most `m
 and, in `llm4s-core` and the Beta `llm4s-observability-otel`, [traces scrub every credential llm4s holds, and only those](#traces-scrub-every-credential-llm4s-holds-and-only-those-1965);
 and, in core, [redaction is layered: JSON is read as JSON, free text by a stated contract](#redaction-is-layered-json-is-read-as-json-free-text-by-a-stated-contract-1965).
 
+## `ContentPart` gains an `Audio` case (#3154)
+
+Not a break, and it ships in a 1.x minor release: `ContentPart`, `@Stable` in `llm4s-core`, is now
+`Text | Image | Document | Audio`. It is one of the
+[sealed types that may gain a case](compatibility-policy#sealed-types-that-may-gain-a-case) in a minor release, and
+the change is binary compatible. A `match` on `ContentPart` needs a default case, as the 1.0.0 policy asked;
+[RFC 0010](../rfcs/0010-audio-and-large-media) holds the design.
+
+| Before | After |
+|---|---|
+| A `match` on `ContentPart` that listed `Text`, `Image` and `Document` with no default case was exhaustive | The compiler reports it as not exhaustive (an error under `-Werror`), and an audio part throws a `MatchError`, until it adds `case a: ContentPart.Audio => ...` or a wildcard (`case _ =>`). No Scalafix rule writes that case: what audio should do in your match is yours to decide |
+| Stored JSON held `"type"` `text`, `image` or `document` | It may also hold `"type": "audio"`, which a reader before this change refuses: a thread or checkpoint written with audio cannot be read by an older llm4s |
+| `ContentPartCase` (`llm4s-provider-testkit`) had nine cases | It gains `UserAudioInline` and `UserAudioFile`. `assertContentParts` expects every case your client does not declare to be refused, so a client that takes audio adds them to its declared cases; one that takes none needs no change |
+| A `PartialFunction[ContentPart, _]` encoder in a provider covered every part llm4s had | Audio is not covered, so it is refused with `UnsupportedContentPartError`, as any part your encoder does not take is. An external provider that takes audio adds a `case a: ContentPart.Audio` to its encoder; one whose encoder is a total `match` adds a default case that refuses the part |
+
 ## Checkpoint format 10: a child's origin names a background start (#2452)
 
 `RunOrigin` and `Checkpoint` are experimental. Nothing changes for an application that reads them.

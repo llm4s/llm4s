@@ -155,6 +155,7 @@ private[agent] object ContextPruning {
     def anyInline(parts: Seq[ContentPart]): Boolean = parts.exists {
       case i: ContentPart.Image    => i.source.isInstanceOf[org.llm4s.media.MediaSource.Inline]
       case d: ContentPart.Document => d.source.isInstanceOf[org.llm4s.media.MediaSource.Inline]
+      case a: ContentPart.Audio    => a.source.isInstanceOf[org.llm4s.media.MediaSource.Inline]
       case _                       => false
     }
     message match {

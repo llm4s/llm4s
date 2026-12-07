@@ -1,7 +1,7 @@
 package org.llm4s.llmconnect.model
 
 import org.llm4s.error.ValidationError
-import org.llm4s.media.{ MediaSource, MediaType }
+import org.llm4s.media.{ AudioMediaType, MediaSource, MediaType }
 import org.scalatest.EitherValues
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -61,6 +61,21 @@ class ContentPartSpec extends AnyFlatSpec with Matchers with EitherValues {
       true
   }
 
+  "ContentPart.audio" should "build audio from any source within the bound, and apply the same checks (#3154)" in {
+    val wav = MediaSource.Inline(IArray[Byte](82, 73, 70, 70))
+    ContentPart.audio(wav, MediaType.Wav).value.mediaType shouldBe MediaType.Wav
+    ContentPart.audio(remote, MediaType.Mp3).value.source shouldBe remote
+    ContentPart.audio(MediaSource.ProviderFile("gemini", "files/a"), MediaType.Flac).isRight shouldBe true
+    ContentPart
+      .audio(MediaSource.Inline(IArray.fill[Byte](ContentPart.MaxInlineBytes + 1)(0)), MediaType.Ogg)
+      .left
+      .value shouldBe a[ValidationError]
+    ContentPart.audio(MediaSource.Url(URI.create("data:audio/wav;base64,UklG")), MediaType.Wav).isLeft shouldBe true
+    ContentPart.audio(null, MediaType.Wav).isLeft shouldBe true
+    ContentPart.audio(wav, null).isLeft shouldBe true
+    ContentPart.isMedia(ContentPart.audio(wav, MediaType.Wav).value) shouldBe true
+  }
+
   "The media constructors" should "refuse null arguments with a ValidationError, never build a part holding one" in {
     ContentPart.image(null, MediaType.Png).left.value.message should include("needs a source")
     ContentPart.image(png, null).left.value.message should include("needs a media type")
@@ -80,6 +95,7 @@ class ContentPartSpec extends AnyFlatSpec with Matchers with EitherValues {
     ContentPart.document(png, MediaType.Pdf).value.kind shouldBe "document (inline, application/pdf)"
     ContentPart.image(MediaSource.ProviderFile("gemini", "files/1"), MediaType.WebP).value.kind shouldBe
       "image (provider file gemini, image/webp)"
+    ContentPart.audio(png, MediaType.Wav).value.kind shouldBe "audio (inline, audio/wav)"
   }
 
   "text" should "join the text parts and skip the others" in {
@@ -114,10 +130,61 @@ class ContentPartSpec extends AnyFlatSpec with Matchers with EitherValues {
       ContentPart.EstimatedReferencedDocumentTokens
   }
 
+  private def audioTokens(bytes: Int, mediaType: AudioMediaType): Int =
+    ContentPart.estimatedTokens(ContentPart.audio(MediaSource.Inline(IArray.fill[Byte](bytes)(1)), mediaType).value)
+
+  private def fiveMiB: Int = 5 * 1024 * 1024
+
+  // each format: the tokens of 100 seconds at its assumed byte rate are Gemini's 32 a second
+  it should "count WAV at 8,000 bytes a second, 250 bytes a token (#3154)" in {
+    ContentPart.audioBytesPerToken(MediaType.Wav) shouldBe 250
+    audioTokens(800000, MediaType.Wav) shouldBe 100 * ContentPart.AudioTokensPerSecond
+    // the review's case: a 5 MiB WAV was about 82,000 tokens at one token per 64 bytes
+    audioTokens(fiveMiB, MediaType.Wav) shouldBe 20972
+  }
+
+  it should "count MP3 at 4,000 bytes a second, 125 bytes a token (#3154)" in {
+    ContentPart.audioBytesPerToken(MediaType.Mp3) shouldBe 125
+    audioTokens(400000, MediaType.Mp3) shouldBe 100 * ContentPart.AudioTokensPerSecond
+  }
+
+  it should "count FLAC at 4,000 bytes a second, 125 bytes a token (#3154)" in {
+    ContentPart.audioBytesPerToken(MediaType.Flac) shouldBe 125
+    audioTokens(400000, MediaType.Flac) shouldBe 100 * ContentPart.AudioTokensPerSecond
+  }
+
+  it should "count Ogg at 1,000 bytes a second, 31 bytes a token, at least 32 tokens a second (#3154)" in {
+    ContentPart.audioBytesPerToken(MediaType.Ogg) shouldBe 31
+    audioTokens(100000, MediaType.Ogg) should be >= 100 * ContentPart.AudioTokensPerSecond
+    audioTokens(100000, MediaType.Ogg) shouldBe 3226
+  }
+
+  it should "never give inline audio 0, round a part token up, and never fall as the audio grows (#3154)" in {
+    val sizes = Seq(1, 30, 31, 32, 3099, 3100, 3101, 25000, 25001, 100000, 800001, fiveMiB)
+    MediaType.audio.foreach { mediaType =>
+      val estimates = sizes.map(audioTokens(_, mediaType))
+      estimates.head shouldBe ContentPart.EstimatedAudioTokens
+      estimates.foreach(_ should be > 0)
+      estimates shouldBe estimates.sorted
+    }
+    // one byte over a whole number of tokens is one more token
+    audioTokens(25000, MediaType.Wav) shouldBe 100
+    audioTokens(25001, MediaType.Wav) shouldBe 101
+  }
+
+  it should "give a referenced clip the referenced cost (#3154)" in {
+    ContentPart.estimatedTokens(ContentPart.audio(remote, MediaType.Wav).value) shouldBe
+      ContentPart.EstimatedReferencedDocumentTokens
+    ContentPart.estimatedTokens(
+      ContentPart.audio(MediaSource.ProviderFile("gemini", "files/abc"), MediaType.Ogg).value
+    ) shouldBe ContentPart.EstimatedReferencedDocumentTokens
+  }
+
   "inlineBytes" should "total the inline parts" in {
     val image = ContentPart.image(png, MediaType.Png).value
     val doc   = ContentPart.document(remote, MediaType.Pdf).value
-    ContentPart.inlineBytes(Vector(image, ContentPart.Text("x"), doc, image)) shouldBe 8L
+    val audio = ContentPart.audio(png, MediaType.Wav).value
+    ContentPart.inlineBytes(Vector(image, ContentPart.Text("x"), doc, image, audio)) shouldBe 12L
   }
 
   "The codec" should "round-trip every part and source, inline bytes as base64" in {
@@ -126,7 +193,10 @@ class ContentPartSpec extends AnyFlatSpec with Matchers with EitherValues {
       ContentPart.image(png, MediaType.Png).value,
       ContentPart.image(remote, MediaType.Gif).value,
       ContentPart.document(MediaSource.ProviderFile("openai", "file-9"), MediaType.Pdf).value,
-      ContentPart.document(MediaSource.Inline(IArray.from("a,b".getBytes("UTF-8"))), MediaType.Csv).value
+      ContentPart.document(MediaSource.Inline(IArray.from("a,b".getBytes("UTF-8"))), MediaType.Csv).value,
+      ContentPart.audio(png, MediaType.Wav).value,
+      ContentPart.audio(remote, MediaType.Mp3).value,
+      ContentPart.audio(MediaSource.ProviderFile("gemini", "files/a"), MediaType.Ogg).value
     )
     read[Vector[ContentPart]](write(parts)) shouldBe parts
     val json = ujson.read(write[ContentPart](parts(1)))
@@ -137,6 +207,26 @@ class ContentPartSpec extends AnyFlatSpec with Matchers with EitherValues {
     )
     ujson.read(write[ContentPart](parts(3)))("source") shouldBe
       ujson.Obj("type" -> "providerFile", "provider" -> "openai", "id" -> "file-9")
+    ujson.read(write[ContentPart](parts(5))) shouldBe ujson.Obj(
+      "type"      -> "audio",
+      "mediaType" -> "audio/wav",
+      "source"    -> ujson.Obj("type" -> "inline", "data" -> "iVBORw==")
+    )
+  }
+
+  it should "read audio through the same checks, and refuse a non-audio media type for it (#3154)" in {
+    def audioJson(mediaType: String, source: ujson.Value) =
+      ujson.Obj("type" -> "audio", "mediaType" -> mediaType, "source" -> source)
+    val remoteJson = ujson.Obj("type" -> "url", "uri" -> "https://example.com/a.mp3")
+    read[ContentPart](audioJson("audio/mp3", remoteJson)) shouldBe ContentPart
+      .audio(
+        MediaSource.Url(URI.create("https://example.com/a.mp3")),
+        MediaType.Mp3
+      )
+      .value
+    an[Exception] should be thrownBy read[ContentPart](audioJson("image/png", remoteJson))
+    an[Exception] should be thrownBy
+      read[ContentPart](audioJson("audio/wav", ujson.Obj("type" -> "url", "uri" -> "relative.wav")))
   }
 
   it should "read stored or imported JSON through the same checks a built part passes" in {
@@ -170,7 +260,7 @@ class ContentPartSpec extends AnyFlatSpec with Matchers with EitherValues {
       "source"    -> ujson.Obj("type" -> "url", "uri" -> "https://example.com/a.pdf")
     )
     an[Exception] should be thrownBy read[ContentPart](wrongFamily)
-    an[Exception] should be thrownBy read[ContentPart](ujson.Obj("type" -> "audio"))
+    an[Exception] should be thrownBy read[ContentPart](ujson.Obj("type" -> "video"))
     an[Exception] should be thrownBy
       read[ContentPart](
         ujson.Obj("type" -> "document", "mediaType" -> "text/csv", "source" -> ujson.Obj("type" -> "x"))

@@ -1,17 +1,17 @@
 ---
 layout: page
 title: Multimodal content
-description: "Send images and documents to a model in a user message or tool result with LLM4S, and check provider support before the request goes out."
+description: "Send images, documents and audio to a model in a user message or tool result with LLM4S, and check provider support before the request goes out."
 search_title: "Send images and documents to LLMs in Scala"
 parent: Core
 nav_order: 108
 grand_parent: User Guide
 ---
 
-# Multimodal content: images and documents
+# Multimodal content: images, documents and audio
 {: .no_toc }
 
-Send images and documents to a model in a user message or a tool result, and know before the request goes out
+Send images, documents and audio to a model in a user message or a tool result, and know before the request goes out
 whether the provider can take them.
 {: .fs-6 .fw-300 }
 
@@ -31,7 +31,9 @@ A `UserMessage` and a `ToolMessage` carry `parts: Seq[ContentPart]`. A part is o
 - an image, built with `ContentPart.image(source, mediaType)`, `mediaType` an `ImageMediaType` (`Png`, `Jpeg`, `Gif`,
   `WebP`, `Bmp`, `Tiff`);
 - a document, built with `ContentPart.document(source, mediaType)`, `mediaType` a `DocumentMediaType` (`Pdf`,
-  `PlainText`, `Markdown`, `Html`, `Csv`).
+  `PlainText`, `Markdown`, `Html`, `Csv`);
+- audio, built with `ContentPart.audio(source, mediaType)`, `mediaType` an `AudioMediaType` (`Wav`, `Mp3`, `Flac`,
+  `Ogg`). `llm4s-speech` output can go straight to a model that listens.
 
 Those media types, and `MediaSource`, are `llm4s-media`'s shared vocabulary, which image generation and RAG
 extraction use too: [Media Types](media-types) describes it.
@@ -62,7 +64,7 @@ message's text view: its text parts joined by newlines, `""` for a message that 
 
 ## Why inline media is bounded
 
-`ContentPart.image` and `ContentPart.document` return `Left(ValidationError)` for inline bytes over 5 MiB, and a
+`ContentPart.image`, `ContentPart.document` and `ContentPart.audio` return `Left(ValidationError)` for inline bytes over 5 MiB, and a
 part read from JSON is checked the same way. An agent thread's every checkpoint is a full snapshot of its state, so each
 retained checkpoint keeps a copy of every inline part - base64-encoded, a third larger - for as long as the message
 stays in the thread. Put larger media at a URL, or upload it to the provider and send a `ProviderFile`; both are held
@@ -76,19 +78,26 @@ the role. No part is dropped and none is turned into text. A `ProviderFile` goes
 
 | Provider | User message | Tool result |
 |---|---|---|
-| OpenAI, Azure OpenAI, Requesty | text; image `Url`, `Inline`; PDF `Inline`, own `ProviderFile` | text |
+| OpenAI, Azure OpenAI, Requesty | text; image `Url`, `Inline`; PDF `Inline`, own `ProviderFile`; audio (WAV, MP3) `Inline`, on Chat Completions | text |
 | OpenAI-compatible (generic, Z.ai, OpenRouter, Mistral, Cohere, xAI) | text; image `Url`, `Inline` | text |
-| OpenRouter, in addition | PDF `Url`, `Inline` | |
+| Generic OpenAI-compatible, in addition | audio (WAV, MP3) `Inline`, as `input_audio` | |
+| OpenRouter, in addition | PDF `Url`, `Inline`; audio (all four) `Inline`, as `input_audio` | |
 | Mistral, in addition | PDF `Url` | |
 | DeepSeek | text | text |
 | Anthropic | text; image (PNG, JPEG, GIF, WebP) `Url`, `Inline`; PDF `Url`, `Inline`; UTF-8 plain text `Inline` | the same |
-| Gemini API | text; image and document `Inline`, own `ProviderFile` (its Files API `uri`, or its name `files/abc`) | text |
-| Vertex AI | text; image and document `Inline` or a `gs://` `Url` | text |
+| Gemini API | text; image, document and audio `Inline`, own `ProviderFile` (its Files API `uri`, or its name `files/abc`) | text |
+| Vertex AI | text; image, document and audio `Inline` or a `gs://` `Url` | text |
 | Ollama | text; image `Inline` | text |
 | Bedrock | text; image (PNG, JPEG, GIF, WebP) and document (all five) `Inline` or an `s3://` `Url` | the same |
 | watsonx.ai | text; image `Inline` | text |
 | Perplexity | text | text |
 | Jlama | text | text |
+
+Audio goes to OpenAI and the OpenAI-compatible providers as `input_audio` (base64 `data` and a `format`, the type's
+extension), which only their audio models read; the Responses API takes no audio part, so an OpenAI client that
+speaks it refuses audio (set `api = chat-completions` for an audio model the registry routes there). Gemini and Vertex
+AI take audio as they take any media, `inlineData` or `fileData`, MP3 as `audio/mp3`. Every other provider refuses audio
+with an `UnsupportedContentPartError`.
 
 A `Url` sent to OpenAI, an OpenAI-compatible provider or Anthropic must be `http` or `https`; the Gemini API fetches no web
 URL, so upload the file or send it inline.
