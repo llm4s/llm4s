@@ -24,7 +24,7 @@ import scala.concurrent.duration.*
  *    last failure instead (default 24 hours): how long a receiver may be down.
  *  - `deliveryLifetime`: how long a delivered or dead delivery is kept before the dispatcher reclaims it (default 7
  *    days). A pending one is never reclaimed.
- *  - `network`: the proxy and TLS settings of the client a dispatcher makes when it is given none: the loader reads
+ *  - `network`: the proxy and TLS settings of the client a dispatcher makes and sends with: the loader reads
  *    the application's `llm4s.http` block into it, as `Llm4sConfig.httpNetwork()` does, so deliveries take the route
  *    and trust store the application's provider calls do (default: none, the JDK's own).
  *

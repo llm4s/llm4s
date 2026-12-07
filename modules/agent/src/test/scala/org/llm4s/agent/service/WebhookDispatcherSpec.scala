@@ -560,7 +560,8 @@ class WebhookDispatcherSpec
         f.outbox.take(holder, ttl, limit).map { taken =>
           taken.foreach(l => seen.add(l.lease.expiresAt)); taken
         }
-    val dispatcher = new WebhookDispatcher(wrapped, endpointsOf(), always(200))
+    val dispatcher =
+      new WebhookDispatcher(wrapped, endpointsOf(), always(200), WebhookSettings.default, MetricsCollector.noop)
     f.close()
     dispatcher.dispatchOnce().value shouldBe 1
     seen.asScala.toVector shouldBe Vector(Start.plusSeconds(30))
@@ -689,7 +690,7 @@ class WebhookDispatcherSpec
         if thrown.getAndIncrement() < 3 then throw new IllegalStateException("the store fell over")
         else f.outbox.take(holder, ttl, limit)
     val settings   = WebhookSettings.default.withPollInterval(10.millis).withConcurrency(2)
-    val dispatcher = new WebhookDispatcher(flaky, endpointsOf(), http, settings)
+    val dispatcher = new WebhookDispatcher(flaky, endpointsOf(), http, settings, MetricsCollector.noop)
     val entries    = Vector.fill(4)(f.close())
     dispatcher.start()
     val deadline = System.nanoTime() + 10.seconds.toNanos

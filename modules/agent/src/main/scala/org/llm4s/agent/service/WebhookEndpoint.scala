@@ -86,6 +86,11 @@ object WebhookEndpoint:
  * changed URL or secret applies to the next attempt. `None` is a name it does not know; the dispatcher retries such a
  * delivery, as the configuration may be rolling out. An application whose tenants register their own endpoints
  * implements it over its own table.
+ *
+ * '''DNS rebinding.''' A resolver over URLs that tenants registered is not protected against DNS rebinding by the
+ * dispatcher's address check (the client resolves the name again to connect), so such an application must restrict
+ * the hosts it accepts itself, for example to an allowlist, until [[https://github.com/llm4s/llm4s/issues/3712 #3712]]
+ * closes the gap. The endpoints of [[WebhookEndpoints.from]] are the operator's, so the gap is accepted for them.
  */
 @Experimental
 trait WebhookEndpoints:

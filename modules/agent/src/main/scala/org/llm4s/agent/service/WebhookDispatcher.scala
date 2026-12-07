@@ -52,27 +52,45 @@ import scala.util.Try
  * delivery id, the endpoint's name and what happened. Every `settings.deliveryLifetime` is reclaimed on its own
  * schedule, and with a `MetricsCollector` the outbox's depth is sampled for its gauges.
  *
- * The rebinding gap `NetworkSecurity` documents (a host whose DNS answer changes between the check and the connection)
- * is accepted: the operator, not a submitter, chose the host. The address check's name lookup cannot be interrupted, so
- * the dispatcher stops waiting for it after the attempt timeout (at most 10 seconds) and retries the delivery, leaving
- * the lookup's thread to the system resolver's own timeout; the attempt then still fits its lease.
+ * The rebinding gap `NetworkSecurity` documents (a host whose DNS answer changes between the check and the connection,
+ * as the client resolves the name again to connect) is accepted only for hosts the operator chose, as
+ * `WebhookEndpoints.from(config)`'s are. It is not closed for a resolver over URLs that tenants registered: a tenant
+ * can point its host at a public address for the check and a private one for the connection, so such an application
+ * must restrict the hosts it accepts itself, for example to an allowlist, until
+ * [[https://github.com/llm4s/llm4s/issues/3712 #3712]] closes the gap. The address check's name lookup cannot be
+ * interrupted, so the dispatcher stops waiting for it after the attempt timeout (at most 10 seconds) and retries the
+ * delivery, leaving the lookup's thread to the system resolver's own timeout; the attempt then still fits its lease.
  *
- * @param http the client deliveries are sent with. '''It must not follow redirects''': the dispatcher settles a 3xx
- *             dead, and a client that follows one sends the delivery wherever the receiver points it, past the
- *             address check. Clients made by `Llm4sHttpClient.create` (the JDK's) follow none; an
- *             `SttpLlm4sHttpClient` over a default sttp backend follows them. Left out, the dispatcher makes its own
- *             with `Llm4sHttpClient.create(HttpClientOptions(settings.network))` - the application's `llm4s.http` proxy
- *             and trust store when the settings came from `WebhookConfigLoader` - and closes it on [[shutdown]].
+ * Deliveries are sent with a client the dispatcher makes itself and closes on [[shutdown]]:
+ * `Llm4sHttpClient.create(HttpClientOptions(settings.network))`, with the application's `llm4s.http` proxy and trust
+ * store when the settings came from `WebhookConfigLoader`. That client, the JDK's, follows no redirect, so a 3xx is
+ * settled dead and never bounces a delivery past the address check. No public constructor takes a caller's client: one
+ * that follows redirects, such as an `SttpLlm4sHttpClient` over a default sttp backend, would undo the check. A client
+ * parameter comes back when [[https://github.com/llm4s/llm4s/issues/3712 #3712]] gives `Llm4sHttpClient` a
+ * no-redirect option the dispatcher can set.
+ *
+ * @param http the client deliveries are sent with; `private[service]`, for tests' scripted clients. `OwnClient` means
+ *             "make one of your own", which the dispatcher closes on [[shutdown]].
  */
 @Experimental
-final class WebhookDispatcher(
+final class WebhookDispatcher private[service] (
   outbox: WebhookOutbox,
   endpoints: WebhookEndpoints,
-  http: Llm4sHttpClient = WebhookDispatcher.OwnClient,
-  settings: WebhookSettings = WebhookSettings.default,
-  metrics: MetricsCollector = MetricsCollector.noop
+  http: Llm4sHttpClient,
+  settings: WebhookSettings,
+  metrics: MetricsCollector
 ):
   import WebhookDispatcher.*
+
+  /**
+   * A dispatcher that sends with a client of its own (see the class's `http` note), built from `settings.network`.
+   */
+  def this(
+    outbox: WebhookOutbox,
+    endpoints: WebhookEndpoints,
+    settings: WebhookSettings = WebhookSettings.default,
+    metrics: MetricsCollector = MetricsCollector.noop
+  ) = this(outbox, endpoints, WebhookDispatcher.OwnClient, settings, metrics)
 
   /** The lease holder this dispatcher takes deliveries as. */
   val holder: String = s"webhooks-${java.util.UUID.randomUUID().toString.take(8)}"
