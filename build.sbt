@@ -463,6 +463,7 @@ lazy val llm4s = (project in file("."))
   .aggregate(
     media,
     core,
+    llm4sEval,
     rag,
     ragTestkit,
     vectorstoreElasticsearch,
@@ -500,6 +501,7 @@ lazy val llm4s = (project in file("."))
     agentCheckpointSqlite,
     agentCheckpointPostgres,
     agentMemory,
+    agentAgui,
     llm4sEffect,
     llm4sZio,
     llm4sPekko,
@@ -1115,6 +1117,26 @@ lazy val knowledgegraph = (project in file("modules/knowledgegraph"))
     Test / fork := true
   )
 
+// `llm4s-eval` (#3431, design docs/design/llm4s-eval.md, RFC 0013): evaluation of prompts, agents and RAG pipelines
+// over a dataset. Experimental, except `org.llm4s.eval.dataset`, which moved here from `llm4s-rag` with its specs,
+// package unchanged, and keeps its Beta tier. Depends on core only; `rag` depends on it, never the reverse, so it
+// never pulls RAG's dependencies onto a prompt or agent user. The optional `llm4s-agent` and ScalaTest dependencies
+// come with the slices that use them. `llm4s-testkit` is test-only: the runner's specs script their model with
+// `ScriptedLLMClient`; no eval type needs a testkit type. `openaiCompatible` is test-only too: `CassetteReplaySpec`
+// replays a full run, target and judge, through a real SDK-free provider client over `CassetteHttpClient` (#459).
+lazy val llm4sEval = (project in file("modules/eval"))
+  .dependsOn(core, testkit % Test, openaiCompatible % Test)
+  .settings(
+    name := "llm4s-eval",
+    commonSettings,
+    coverageFloor(90),
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.ujson
+    )
+  )
+
 lazy val rag = (project in file("modules/rag"))
   // `media` is declared explicitly, not inherited through core: `MediaExtractor` uses it
   // directly, whatever core's content parts need.
@@ -1123,9 +1145,12 @@ lazy val rag = (project in file("modules/rag"))
   // `llm4s-rag` itself does not depend on it - a user names whichever provider they ship.
   // `observability` is for `RAGASLangfuseObserver`, which sends through Langfuse's batch sender;
   // it carries no third-party dependency, so it costs a RAG user nothing (#1133).
+  // `llm4sEval` ships `org.llm4s.eval.dataset`, which lived here until #3431; depending on it keeps that package on
+  // a RAG user's classpath, and the RAG scorer and target of the later slices implement its SPI.
   .dependsOn(
     media,
     core % "compile->compile;test->test",
+    llm4sEval,
     knowledgegraph,
     prompt, // GraphRAG fences questions and graph text in its prompts (#2982)
     observability,
@@ -2670,6 +2695,29 @@ lazy val agentMemory = (project in file("modules/agent-memory"))
     )
   )
 
+// `llm4s-agent-agui` (#2451, design docs/superpowers/specs/2026-12-01-agui-protocol-design.md, RFC 0012): AG-UI
+// protocol support, so a front end that speaks AG-UI drives an llm4s agent. Experimental, as it follows the protocol
+// in minor releases. Depends on `llm4s-agent` only (ujson comes through it): no HTTP library and no AG-UI SDK, so
+// every server can use it; the route lives in the server (`modules/deploy-service` in a later slice). Test scope:
+// the agent's test fixtures, and a JSON Schema validator that checks the events against AG-UI's published 1.0 schema.
+lazy val agentAgui = (project in file("modules/agent-agui"))
+  .dependsOn(agent % "compile->compile;test->test")
+  .settings(
+    name := "llm4s-agent-agui",
+    commonSettings,
+    // Measured 96.83% statement coverage (`set agentAgui/coverageEnabled := true; agentAgui/test; agentAgui/coverageReport`)
+    // on its first version. Floor is the measured value rounded down to the nearest 5. Never lower it.
+    coverageFloor(95),
+    Compile / mainClass             := None,
+    Compile / discoveredMainClasses := Seq.empty,
+    libraryDependencies ++= Seq(
+      Deps.ujson,
+      Deps.scalatest               % Test,
+      Deps.scalatestplusScalacheck % Test,
+      Deps.jsonSchemaValidator     % Test
+    )
+  )
+
 // `llm4s-agent-tools` carries the ready-made tools: `org.llm4s.toolapi.builtin` (core utilities,
 // filesystem, HTTP, shell, and the Brave, DuckDuckGo and Exa search clients) and the demo
 // `toolapi.tools.WeatherTool`. They are integrations with third-party APIs, so they leave the
@@ -2904,6 +2952,7 @@ lazy val docs = (project in file("modules/docs"))
   .dependsOn(
     media,
     core,
+    llm4sEval,
     rag,
     ragTestkit,
     vectorstoreElasticsearch,
@@ -2950,6 +2999,7 @@ lazy val docs = (project in file("modules/docs"))
     agentCheckpointSqlite,
     agentCheckpointPostgres,
     agentMemory,
+    agentAgui,
     agentTools,
     llm4sTapir,
     llm4sSttp,
@@ -2982,6 +3032,7 @@ lazy val docs = (project in file("modules/docs"))
     Compile / sources := Seq(
       (media / Compile / sources).value,
       (core / Compile / sources).value,
+      (llm4sEval / Compile / sources).value,
       (rag / Compile / sources).value,
       (ragTestkit / Compile / sources).value,
       (vectorstoreElasticsearch / Compile / sources).value,
@@ -3028,6 +3079,7 @@ lazy val docs = (project in file("modules/docs"))
       (agentCheckpointSqlite / Compile / sources).value,
       (agentCheckpointPostgres / Compile / sources).value,
       (agentMemory / Compile / sources).value,
+      (agentAgui / Compile / sources).value,
       (agentTools / Compile / sources).value,
       (llm4sTapir / Compile / sources).value,
       (llm4sSttp / Compile / sources).value,

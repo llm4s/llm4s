@@ -858,6 +858,11 @@ val metered = MeteredCheckpointer(store.checkpointer, metrics) // every GraphRun
 | `llm4s_agent_sweep_passes_total` | counter | `result` (`done`, `skipped`, `failed`) | worker |
 | `llm4s_agent_sweep_threads_examined_total`, `..._tombstones_reclaimed_total`, `..._entries_reclaimed_total` | counter | none | worker |
 | `llm4s_agent_worker_drained_total` | counter | `result` (`finished`, `cancelled`, `abandoned`) | worker |
+| `llm4s_agent_schedule_firings_total` | counter | `agent`, `outcome` (`submitted`, `skipped_busy`, `skipped_missed`, `abandoned`, `refused`) | scheduler |
+| `llm4s_agent_schedule_missed_total`, `..._redrives_total` | counter | `agent` | scheduler |
+| `llm4s_agent_schedule_lateness_seconds` | histogram | `agent` | scheduler |
+| `llm4s_agent_schedule_ticks_total` | counter | `result` (`done`, `failed`) | scheduler |
+| `llm4s_agent_schedule_unreadable_total` | counter | none | scheduler |
 
 Dead letters are `llm4s_agent_queue_closed_total{outcome="failed",reason="attempts_exhausted"}`. The queue gauges are
 store-wide: every worker of a fleet reports the same numbers, every `llm4s.agent.worker.metrics.queueDepthEvery`

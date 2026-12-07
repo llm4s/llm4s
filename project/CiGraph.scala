@@ -75,7 +75,14 @@ object CiGraph {
     val wanted = refs.flatMap(keysOf)
     val inputs = TaskKey[Seq[Any]]("llm4sCiGraphInputs", "The task values generateCiGraph reads, in one evaluation")
     val all: Def.Initialize[Task[Seq[Any]]] = wanted.map(_.asInstanceOf[Def.Initialize[Task[Any]]]).join
-    val withInputs = session.appendWithoutSession(Seq(Global / inputs := Def.uncached(all.value)), state)
+    // `Test / test / testOptions` is sbt's `Tests.Listeners(testListeners.value) +: testOptions`, and in sbt 2 the
+    // task-scoped `testListeners` ends in a `TestStatusReporter(definedTestDigests.value, ...)`, which needs the
+    // compiled tests: reading the options compiled every module's test sources (77 projects, 6 to 10 minutes of
+    // Quick Checks' 20). The fingerprint takes a `Listeners` entry by its class name alone, so the listeners are
+    // emptied here, in this evaluation only, and nothing compiles.
+    val noListeners: Seq[Setting[?]] = refs.map(ref => ref / Test / test / testListeners := Def.uncached(Nil))
+    val withInputs =
+      session.appendWithoutSession((Global / inputs := Def.uncached(all.value)) +: noListeners, state)
     // Every setting and task below is read from this ONE evaluation of the build's own settings (#3455), never from
     // the session's. `appendWithoutSession` evaluates the build definition again, without the session's `set`s: in a
     // long-lived server (`sbt --client`) that gives the version of the commit checked out now, while the session still

@@ -302,9 +302,9 @@ enum JudgeScale:
 final case class Rubric private (name: String, criteria: String, scale: JudgeScale)
 
 object JudgeScorer:
-  def graded(client: LLMClient, rubric: Rubric, options: CompletionOptions = CompletionOptions())
-    : Scorer[String, String, String]
-  def pairwise(client: LLMClient, rubric: Rubric, baseline: ExampleId => Option[String],
+  def graded(client: LLMClient, model: ModelName, rubric: Rubric,
+             options: CompletionOptions = CompletionOptions()): Scorer[String, String, String]
+  def pairwise(client: LLMClient, model: ModelName, rubric: Rubric, baseline: ExampleId => Option[String],
                options: CompletionOptions = CompletionOptions()): Scorer[String, String, String]
 ```
 
@@ -314,7 +314,7 @@ One call per case, asking for `{"score", "reasoning"}` with a strict `ResponseFo
 `temperature` is forced, because some models refuse one (#2909). Pairwise shows output and baseline output in an order
 drawn from the case seed and scores 1, 0.5 or 0. The baseline function returns the output to compare with; for a
 baseline run with repeats, `EvalRun.baselineOutput(run)` picks repeat 0. To judge an agent's answer, point the string
-judge at it: `JudgeScorer.graded(judge, rubric).on[AgentOutcome](_.answer.getOrElse(""))`.
+judge at it: `JudgeScorer.graded(judge, model, rubric).on[AgentOutcome](_.answer.getOrElse(""))`.
 
 **Embedding**: `EmbeddingSimilarity(client: EmbeddingClient, passAt: Option[Double])`, cosine similarity of output
 and reference mapped to [0, 1]. **Trajectory** (`org.llm4s.eval.agent.Trajectory`): `calledTools(expected, order)`
@@ -379,8 +379,9 @@ final case class RunHeader private (llm4sVersion: String, dataset: DatasetRef, t
     repeats: Int, outcome: RunOutcome, cacheHits: Int, labels: Map[String, String])
 final case class DatasetRef(name: String, version: DatasetVersion, cases: Int)
 final case class CaseResult private (exampleId: ExampleId, promptHash: Option[String], outputs: Vector[ujson.Value],
-    cached: Vector[Boolean], scores: Map[String, Vector[Score]], error: Option[String])  // one entry per repeat
-final case class MetricSummary private (name: String, n: Int, errors: Int, missing: Int, mean: Double,
+    cached: Vector[Boolean], scores: Map[String, Vector[Either[String, Score]]],  // one entry per repeat; Left: error
+    error: Option[String])
+final case class MetricSummary private (name: String, n: Int, errors: Int, missing: Int, mean: Option[Double],
     meanInterval: Option[Interval], passRate: Option[Double], passRateInterval: Option[Interval])
 final case class RunCost private (startedAt: Instant, finishedAt: Instant, usage: UsageSummary, calls: Long,
     embeddingCalls: Long, unpricedCalls: Long, cases: Vector[CaseCost]) // per case: usage, unpriced calls, latency
@@ -578,3 +579,131 @@ Settled on #3445 by the maintainer; these were the open questions.
    callers of `JsonReply`; a shared engine would have to sit in core, which is frozen. Moving `rag.evaluation.Judge`
    onto `JudgeScorer` after slice (f) is a follow-up.
 3. **Run records go under `target/eval/`, baselines in `src/test/resources`.**
+
+## Choices made in slice (b)
+
+Where the sections above are silent, or this slice changed them, slice (b) chose as follows (the sketches above
+show the result); format 1 is what `EvalRunGoldenSpec` pins.
+
+- **Record layout.** `"llm4sEvalRun": 1`, then `header`, `metrics` and `cases` one per line, then `cost`, each line in
+  the canonical encoding, and a final newline: one JSON document that still diffs line by line. An empty `Option` is
+  `null`, never left out. The seed is a decimal string (a JSON number loses a `Long` past 2^53), a cost a decimal string
+  (`BigDecimal`), times ISO-8601, latencies whole milliseconds (`latencyMillis`). `RunOutcome` is `"Complete"` or
+  `{"partial": "<reason>"}`, as `OutcomeStatus` writes `Blocked`. `UsageSummary` is written field by field, not with its
+  `macroRW`, so the record does not change when that codec does.
+- **A scorer's error is kept per repeat**: `CaseResult.scores` is `Map[String, Vector[Either[String, Score]]]`, written
+  `{"error": "<message>"}` in place of a score, so an error is in the record and not only counted.
+- **`MetricSummary.mean` is an `Option`**: no score, no mean, rather than `NaN`. `meanInterval` and
+  `passRateInterval` come with slice (d).
+- **The per-repeat shape is in format 1 now** (`outputs`, `cached`, `scores` and `CaseCost.latencies` are vectors,
+  `repeats` is 1), so slice (g) adds the `repeats` option without changing the format. `EvalOptions` has no
+  `repeats`, `outputCache` or `cacheOpaqueTargets` yet; `cacheHits` is always 0.
+- **Every dataset case is in `cases`**: one a limit stopped the run before is listed with the error
+  `not run: <reason>`. Cases start in id order, so which cases a limit leaves out does not depend on the dataset's order.
+- **Errors are stored as `LLMError.message`**, without the class name and context `formatted` adds.
+- **Limits** are checked before each case starts: `maxCalls` against chat plus embedding calls, `maxCost` against the
+  total cost (`maxCost N reached`) after the unpriced check (`cost unknown`). A limit of 0 runs no case.
+- **Case meters** also record a failed call of `Target.prompt`, so the limits see it without a run meter.
+- **A case's seed** is the first 8 bytes of the sha-256 of `"<run seed>\u0000<example id>"`.
+- **Timeouts** interrupt the case's worker thread; a target or scorer that ignores interrupts keeps running after its
+  case is recorded, so `concurrency` bounds the cases being recorded, not such stragglers. Such a worker scores nothing
+  more for its case: a flag set at the timeout is checked before the first scorer and between scorers, so no scorer
+  (a paid judge, from slice (c)) runs outside the run's totals and limits.
+- **The dataset's version is computed before any call**, beside the id check: a `Writer[I]` or `Writer[R]` that throws
+  is a `Left` before the first target call, not a run lost after every call.
+- **A `Set` is written as an array sorted by its elements' canonical text** (`String.compareTo`), wherever it sits in
+  an output, an input or a reference output, and so is a `Map` upickle writes as an array of `[key, value]` pairs:
+  the canonical encoding above says a `Set` is a sorted array, and JSON alone cannot tell a `Set`'s array from a
+  `List`'s, so the writer walks the value beside its JSON, through case-class fields, `Option`, `Either`, tuples, maps
+  and other collections. `DatasetVersion` (slice (a)) does the same, so the version of a dataset whose inputs or
+  references hold a `Set`, or a `Map` with tuple or case-class keys (written as pairs), changed with this slice; one of
+  strings or JSON did not. Limit: a case-class field is matched by name, so one renamed with `@upickle.implicits.key`
+  is not walked and a `Set` inside it keeps its iteration order. (Slice (c) closed a second gap: an `Option` directly
+  inside an `Option`, which upickle writes as a one-element array, was not unwrapped, so `Some(Some(set))` kept its
+  order. It is now unwrapped at every depth.)
+- **The reader checks consistency** as well as types: one case and one cost entry per example id, as many cache flags
+  and scores per scorer as outputs, scores only under the header's scorer names, and no negative count (`n`,
+  `errors`, `missing`, `repeats`, `cacheHits`, the dataset's `cases`, calls, tokens and latencies).
+- **`OutcomeStatus`'s encoding is pinned by slice (e)**, which adds `AgentTarget` and so the type; slice (b) has no
+  agent output to pin.
+- **An output its writer cannot write** is that case's error, a `StackOverflowError` from the writer included. Any other
+  fatal error from the writer ends the run with a `Left`. A fatal error from a target is that case's error; one from a
+  scorer is that scorer's error and the error of every scorer after it, and the case keeps its output.
+- **The prompt hash's minimal form**: per message `role` and, by role, `content` (system), `parts` (user, tool), `text`
+  and `toolCalls` (assistant; empty text is `null`), `toolCallId` (tool); a part is `{"text"}`, or a media type with
+  the bytes' `sha256`, its `url` or its `providerFile`. `Target.prompt`'s fingerprint options list only the options set.
+- **`llm4sVersion`** is the `Implementation-Version` of core's jar, or `unknown` when classes come from a directory.
+
+## Choices made in slice (c)
+
+Where the sections above are silent, or this slice changed them, slice (c) chose as follows.
+
+- **A judge takes its model.** `JudgeScorer.graded(client, model, rubric, options)` and `pairwise(client, model,
+  rubric, baseline, options)` take the `ModelName` the client was built for, as `Target.prompt` does: an `LLMClient`
+  does not expose it, and the fingerprint (`JudgeRecord.model`) must be known before any call, since the header pins
+  it. Each score's `judge` records the model the completion says answered, so a moved alias shows per score.
+- **The judge's reply.** Graded and pass/fail ask for `{"reasoning", "score"}` (reasoning first, so a model that
+  writes in order reasons before it scores), the score's schema an `enum` of the allowed integers (1..points, or 0 and
+  1). Pairwise asks for `{"reasoning", "winner"}`, `winner` one of `"A"`, `"B"` and `"tie"`. A score that is not a JSON
+  number (`"3"`), not whole, or off the scale is an error. `reasoning` is optional on read. A graded score is
+  `(grade - 1) / (points - 1)`, with `details` `{"score", "points"}`; a pass/fail score has the pass flag; a pairwise
+  score has `details` `{"order": "output_first" | "baseline_first", "winner": "output" | "baseline" | "tie"}` and no
+  pass flag. A graded scale of fewer than 2 points is an error on every case, with no call. The question, reference
+  and answers are fenced in tags (`<question>`, `<reference_answer>`, `<answer>`, `<answer_a>`, `<answer_b>`) that the
+  instructions call data; a case with no reference shows none. The prompt text is not pinned: the fingerprint's
+  version (`graded-1`, `pairwise-1`) changes when it does.
+- **Judge names and hashes.** Graded is `judge.<rubric>`, pairwise `pairwise.<rubric>`, so both fit in one run.
+  `rubricHash` is the sha-256 of the canonical `{"criteria", "name", "scale"}`, a scale written `"pass_fail"` or
+  `{"graded": n}`; pairwise, which ignores the scale, hashes `{"criteria", "name"}` only, so a scale change is not a
+  new pairwise fingerprint. `JudgeRecord.options` lists only the caller's options that are set, as `Target.prompt`'s
+  do, without a response format: the judge sets its own on every call, replacing one the caller passed.
+- **Pairwise order**: the output is answer A when the case seed is even. A run's case seeds are the first 8 bytes of a
+  sha-256, so either order is equally likely and the same on every JVM; `java.util.Random(seed).nextBoolean()` was
+  tried and gives the same order for every small seed, as a caller's own `CaseContext` seeds may be.
+- **Deterministic scorers.** `containsReference[I]` (`contains_reference`) and `numericTolerance[I](tolerance)` are
+  `Scorer[I, String, String]`, so they apply to `Target.prompt`'s output and a dataset of strings directly; numbers are
+  read as decimals (`BigDecimal`, trimmed) and compared exactly, ends included. `regex` passes when the pattern is
+  found anywhere (anchor it to match the whole output). `jsonSchema` reads the output's JSON as core's `JsonReply`
+  does, past a fence or prose, and checks it with the module's `JsonSchemaValidator`. A parameter the scorer cannot use
+  (a pattern that does not compile, a negative tolerance) is an error on every case rather than a `Left` from the
+  factory, so the signatures stay those of the sketch. Each parameterised scorer's fingerprint version is `1-` and the
+  first 8 hex digits of the sha-256 of its parameter (the needle, the pattern, the canonical schema, the tolerance's
+  canonical number), so a renamed scorer whose parameter changes is still a new fingerprint.
+- **`EmbeddingSimilarity[I](client, model, passAt)`** takes the `EmbeddingModelConfig` each request names, which an
+  `EmbeddingRequest` needs and an `EmbeddingClient` does not hold. It embeds output and reference in one call, recorded
+  in the case meter (`embeddingCalls`). A vector of zeros or two of different lengths is an error; a cosine rounding
+  puts past +-1 is read as +-1. It is named `embedding.<model>`, with `details` `{"cosine"}`; its version pins model,
+  dimensions and `passAt`.
+- **The caches.** `EvalOptions.outputCache` is a directory, created before any call (a `Left` if it cannot be). One
+  file per entry, `<dir>/outputs|scores/<2 hex>/<sha-256 of the key>.json`, holding
+  `{"key", "llm4sEvalCache": 1, "value"}` in the canonical encoding and written atomically. An output entry holds the
+  output's JSON and the models that answered, read back with `Reader[O]`; one that no longer reads, a damaged file or
+  another key's entry is a miss (logged), and the run writes it again. Only an output the record keeps is stored: a
+  failed or unwritable one is asked again next run, as is a scorer's error. A cached output's latency is the time the
+  read took. The output key holds no seed, so with `cacheOpaqueTargets` a target that reads `CaseContext.seed` replays
+  its first run's output under another seed. "Opaque" means the target's `promptHash` is `None`, so a target of your own that exposes its prompt hash
+  is cached by default. Scores are cached only for llm4s's judge and embedding scorers: a scorer of your own may depend
+  on what its fingerprint does not say, so it is never cached (deterministic ones are cheap to rerun anyway). The
+  score key is the scorer's fingerprint, the example id, the sha-256 of the canonical `{"input", "reference"}`, the
+  sha-256 of the output's canonical JSON and, for pairwise, the baseline output's sha-256 and the display order. An
+  `on` view is not cached: its key would hold the whole output's hash but not the function, so a view moved to another
+  part of the same output would hit the old part's score. So a judge of an agent's answer
+  (`.on[AgentOutcome](_.answer...)`) is asked again each run until a later slice gives views a key. The key has no
+  repeat, as the design's has none: with `repeats` (slice (g)), repeats with the same output share one judge score.
+  The judge reads its reply's first `{...}` block (`JsonReply.extractOf`), so a bracketed list in prose before the
+  object does not hide it. `cacheHits` counts outputs read from the cache; a
+  cached score is not flagged, since it is the same score.
+- **The cassette replay** is `CassetteReplaySpec`: the SDK-free `OpenAICompatibleClient` (a test dependency of the
+  module) records a run's target and judge exchanges to one cassette in `RecordIfMissing`, and the same run replays
+  them with no live client and the same header, metrics and cases; an edited rubric fails each judge call with the
+  cassette's mismatch instead of replaying a stale answer. No cassette is checked in: the spec records its own, so the
+  judge's prompt can change without a refreshed fixture.
+- **Follow-ups from the slice (b) merge review** (#3678): a case that ends with a fatal error (an output writer's)
+  stops dispatch, so no case starts after it; `Target.prompt` records a client that throws as a failed call and
+  returns a `Left`; a write or read failure with no message names the exception's class; and `EvalRun.read`
+  refuses a record whose `cost.cases` ids are not exactly its cases' ids. `Eval.meter`'s client does **not** forward
+  `completeStructured`: no provider in the repository overrides it, so a forward would land in core's default on the
+  inner client and lose the call's cost and tokens, while the default run on the metered client calls its `complete`
+  (the provider's own) and is metered. If a provider gains a native `completeStructured`, an explicit opt-in can
+  forward to it then. Judge and embedding clients that throw are recorded as failed calls and returned as a `Left`,
+  as `Target.prompt`'s are, so `maxCalls` counts them.

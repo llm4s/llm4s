@@ -63,6 +63,14 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
   protected def advanceStoreClock(@unused stores: Stores, clock: ManualClock, by: FiniteDuration): Unit =
     clock.advance(by)
 
+  /**
+   * Makes the stored row of `schedule` one the store cannot read back - in SQL, an unknown zone id or an input that is
+   * not JSON written straight into its row - so the case on [[ScheduleStore.due]]'s `unreadable` can run. The default
+   * cancels that case: a store that cannot hold such a row has nothing to report there.
+   */
+  protected def corruptSchedule(@unused stores: Stores, @unused schedule: Schedule): Unit =
+    cancel("this store cannot hold a schedule row it cannot read")
+
   /** Whether the store's times are exactly the injected clock's; `false` for a store's own clock. */
   protected def exactExpiry: Boolean = true
 
@@ -439,6 +447,24 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     c.advance(31.seconds)
     c.mine(c.store.due(30.seconds, wide).value.unsettled)(_.tenantId).size shouldBe 2
     c.store.due(30.seconds, 1).value.unsettled.size shouldBe 1
+  }
+
+  it should "answer a due row it cannot read in unreadable, not in schedules nor against limit, and still answer" in {
+    val c = Case()
+    // the oldest due row of the whole store, so a limit that counted it would answer no readable schedule
+    val broken   = c.created(in = -3650.days)
+    val readable = Vector(c.created(in = 1.minute), c.created(in = 2.minutes))
+    corruptSchedule(c.stores, broken)
+    c.advance(3.minutes)
+    val due = c.store.due(30.seconds, wide).value
+    c.mine(due.schedules)(_.tenantId).map(_.id) shouldBe readable.map(_.id)
+    val unreadable = c.mine(due.unreadable)(_.tenantId)
+    unreadable.map(_.id) shouldBe Vector(broken.id)
+    unreadable.head.problem should not be empty
+    // the unreadable row is the oldest due one, and still a readable schedule comes back within a limit of 1
+    val one = c.store.due(30.seconds, 1).value
+    one.schedules.size shouldBe 1
+    one.unreadable.map(_.id) should contain(broken.id)
   }
 
   it should "list unsettled firings claimed at one time by tenant, schedule id and fire time" in {

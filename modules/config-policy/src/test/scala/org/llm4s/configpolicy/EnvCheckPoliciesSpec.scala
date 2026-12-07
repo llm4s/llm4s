@@ -122,6 +122,19 @@ class EnvCheckPoliciesSpec extends AnyFunSpec with Matchers {
       report should include("Summary:")
     }
 
+    it("should pass an allowedModels policy for an LLM_MODEL with a trailing space (#3580)") {
+      val env      = Map("LLM_MODEL" -> "gpt-4o-mini ")
+      val snapshot = EnvCheckPolicies.snapshotFromEnv(env.get)
+      val result =
+        ConfigPolicyRunner.evaluate(
+          snapshot,
+          "prod",
+          List(PolicyBuilder.allowedModels(Set("gpt-4o-mini"), Set("prod")))
+        )
+      result.passed shouldBe true
+      result.results shouldBe List(PolicyPass("allowed-models"))
+    }
+
     it("should show correct status codes in output") {
       val env = Map(
         "LLM_PROVIDER"         -> "openai",

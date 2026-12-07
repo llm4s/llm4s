@@ -60,6 +60,37 @@ class EnvConfigPolicySpec extends AnyFunSpec with Matchers {
       val p = PolicyBuilder.allowedModels(Set("gpt-4o-mini"), Set("prod"))
       p.evaluate(base.copy(model = Some("GPT-4O-MINI")), "prod").isInstanceOf[PolicyFail] shouldBe true
     }
+    it("should trim the configured model before the lookup (#3580)") {
+      val p = PolicyBuilder.allowedModels(Set("gpt-4o-mini"), Set("prod"))
+      p.evaluate(base.copy(model = Some(" gpt-4o-mini ")), "prod") shouldBe PolicyPass("allowed-models")
+    }
+
+    it("should trim the allowed entries (#3580)") {
+      val p = PolicyBuilder.allowedModels(Set("  gpt-4o-mini"), Set("prod"))
+      p.evaluate(base, "prod") shouldBe PolicyPass("allowed-models")
+    }
+
+    it("should not fold the case of a trimmed model (#3580)") {
+      val p = PolicyBuilder.allowedModels(Set("gpt-4o-mini"), Set("prod"))
+      p.evaluate(base.copy(model = Some(" GPT-4o-mini ")), "prod") shouldBe PolicyFail(
+        "allowed-models",
+        "model ' GPT-4o-mini ' is not allowed in env 'prod'"
+      )
+    }
+
+    it("should still fail with its own message when the model is blank (#3580)") {
+      val p = PolicyBuilder.allowedModels(Set("gpt-4o-mini"), Set("prod"))
+      p.evaluate(base.copy(model = Some("   ")), "prod") shouldBe PolicyFail(
+        "allowed-models",
+        "model is not set (env 'prod')"
+      )
+    }
+
+    it("should skip when the environment does not match (#3580)") {
+      val p = PolicyBuilder.allowedModels(Set("gpt-4o-mini"), Set("prod"))
+      p.evaluate(base, "dev") shouldBe PolicySkip("allowed-models")
+    }
+
     it("should pass when model is in allowed list") {
       val p = PolicyBuilder.allowedModels(Set("gpt-4o-mini"), Set("prod"))
       p.evaluate(base, "prod") shouldBe PolicyPass("allowed-models")

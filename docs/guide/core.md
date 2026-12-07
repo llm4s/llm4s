@@ -43,4 +43,5 @@ the options around it.
 ## Testing and extending
 
 - **[Testing with the Testkit](testing-with-the-testkit)** - Script an `LLMClient` in your tests: canned replies, tool calls, injected errors, recorded requests
+- **[Evaluation](evaluation)** - Run a prompt or a function over a golden set, score every answer, bound the calls and cost, and keep a diffable run record (experimental)
 - **[Writing a Provider](writing-a-provider)** - Publish your own provider module against the `llm4s-core` SPI

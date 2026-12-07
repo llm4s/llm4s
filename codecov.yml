@@ -44,6 +44,10 @@ flags:
     paths:
       - modules/rag-testkit/src/main/scala
     carryforward: true
+  eval:
+    paths:
+      - modules/eval/src/main/scala
+    carryforward: true
   vectorstore-elasticsearch:
     paths:
       - modules/vectorstore-elasticsearch/src/main/scala
@@ -243,6 +247,10 @@ flags:
   agent-memory:
     paths:
       - modules/agent-memory/src/main/scala
+    carryforward: true
+  agent-agui:
+    paths:
+      - modules/agent-agui/src/main/scala
     carryforward: true
   java-api:
     paths:

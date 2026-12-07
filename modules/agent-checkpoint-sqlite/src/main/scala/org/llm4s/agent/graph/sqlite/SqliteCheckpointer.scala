@@ -771,6 +771,13 @@ final class SqliteCheckpointer private (
    */
   lazy val runQueue: org.llm4s.agent.service.RunQueue = new SqliteRunQueue(this, clock)
 
+  /**
+   * The store's webhook outbox (#2447), in the same file and over the same connection as [[runQueue]], whose closes
+   * write its deliveries in their own transactions, so an entry never closes without its delivery. A webhook
+   * dispatcher takes from it. Closing the store closes it.
+   */
+  lazy val webhookOutbox: org.llm4s.agent.service.WebhookOutbox = new SqliteWebhookOutbox(this, clock)
+
   def compactEvents(threadId: ThreadId, beforeSeq: Long): Result[Unit] = writing("compactEvents") { c =>
     readRow(c, threadId).foreach { current =>
       val floor = math.max(current.earliestSeq, math.min(beforeSeq, current.nextSeq))

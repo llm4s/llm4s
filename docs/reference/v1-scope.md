@@ -5,7 +5,7 @@ description: "Which parts of the LLM4S API are safe to build on ahead of 1.0: ma
 search_title: "LLM4S 1.0 scope: stable, beta and experimental APIs"
 parent: Reference
 nav_order: 6
-cites_open_issues: [2280]
+cites_open_issues: [2280, 2451, 3431]
 cites_closed_issues: [1023, 1126, 1128, 1129, 1130, 1131, 1132, 1133, 1141, 1242, 1281, 1493, 1582, 2274, 2479, 2778, 2785, 2818]
 ---
 
@@ -104,10 +104,13 @@ Every top-level package of the published modules, the module that ships it, and 
 | `doctor` — the setup checker: `DoctorCli` (its options, text report, JSON output and exit codes are a user contract), `Doctor.run` and its report, run on the application's own classpath — **new** | `llm4s-doctor` (`modules/doctor`), usually a test-scope dependency | Experimental |
 | `repl` — one-import helpers for the Scala CLI REPL, Metals worksheets and scripts (`Session`, `ask`, `extract`, `chat()`, `history`, `lastUsage`, `strict`, `Outcome`, `CallStats`, `History`); not for production code and never a dependency of another module — **new** | `llm4s-repl` (`modules/repl`); depends on `llm4s-schema-derivation` and `llm4s-testkit` | Experimental |
 | `agent/harness/memory` — `SemanticMemoryMiddleware`: recall before a turn, recording and consolidation after it, one store per tenant, each write a replayable effect on a `TransactionalMemoryStore` — **new** | `llm4s-agent-memory` (`modules/agent-memory`); depends on `llm4s-agent`, `llm4s-memory` and `llm4s-prompt` | Experimental |
+| `agent/agui` — AG-UI protocol support ([RFC 0012](../rfcs/0012-agui-protocol), [#2451](https://github.com/llm4s/llm4s/issues/2451)): `AguiEvent`, `AguiOutcome`, `AguiInterrupt`, `AguiMapper` (an agent run's stream events and result as AG-UI events), `AguiSse` (SSE frames), `AguiOptions`; no HTTP library — **new** | `llm4s-agent-agui` (`modules/agent-agui`); depends on `llm4s-agent` | Experimental |
 | `agent/testkit` — `CheckpointerContract`, the contract every `Checkpointer` must pass (commits, event numbering, compaction, run-claim leases and fencing, two runtimes over one store), `ManualClock`, and `MiddlewareTestKit`, which calls a middleware's hooks with no agent or model — **new** | `llm4s-agent-testkit` (`modules/agent-testkit`), a test-scope dependency; requires JDK 21 (virtual threads) | Beta |
 | build — the bill of materials that pins every published artifact to one version (no code) — **new** | `llm4s-bom` (`modules/bom`) | Beta |
 | build — the [Scalafix migration rules](scalafix#migration-rules): one umbrella rule per starting version (`Llm4sMigrateFrom_0_7`, ...) that rewrites application code across the breaking changes. The rule names and the rewrites the page lists are the contract; the rule classes (`org.llm4s.scalafix`) are not an API. A Scala 2.13 build-tool artifact that Scalafix loads, never on an application's classpath and not in the BOM — **new** | `llm4s-scalafix` (`modules/scalafix-rules/rules`), published as `llm4s-scalafix_2.13` | Beta |
-| `rag`, `vectorstore`, `chunking`, `reranker`, `eval` — **carved** | `llm4s-rag` | Beta |
+| `rag`, `vectorstore`, `chunking`, `reranker` — **carved** | `llm4s-rag` | Beta |
+| `eval.dataset` — `Dataset`, `Example`, `DatasetStore`, `JsonlCodec`, `JsonSchemaValidator`; carved into `llm4s-rag`, then moved to `llm4s-eval` with its package unchanged ([#3431](https://github.com/llm4s/llm4s/issues/3431)), and `llm4s-rag` depends on it — **carved** | `llm4s-eval` (`modules/eval`); depends on `llm4s-core` | Beta |
+| `eval`, the rest — evaluation of prompts, agents and RAG pipelines over a dataset ([RFC 0013](../rfcs/0013-llm4s-eval)); so far `DatasetFile`, a golden set as a JSONL file, and `DatasetVersion`, its content hash — **new** | `llm4s-eval` (`modules/eval`) | Experimental |
 | `extract` (consolidated from `rag/extract` + `llmconnect/extractors`) and `rag/embed` (from `llmconnect/encoding`) — **carved** | `llm4s-rag` | Beta |
 | `vectorstore.elasticsearch` — `ElasticsearchVectorStore`, a `VectorStore` over the Elasticsearch REST API (`dense_vector` kNN, metadata filters, `_bulk`), with `ElasticsearchConfig` and `ElasticsearchVectorStoreConfigLoader`; no Elasticsearch client library — **new** | `llm4s-vectorstore-elasticsearch` (`modules/vectorstore-elasticsearch`) | Experimental |
 | `vectorstore.opensearch` — `OpenSearchVectorStore`, the OpenSearch dialect of the same store (`knn_vector` with the k-NN plugin, the `knn` query, efficient or post-filtering per engine), with `OpenSearchConfig` and `OpenSearchVectorStoreConfigLoader` — **new** | `llm4s-vectorstore-elasticsearch` (`modules/vectorstore-elasticsearch`) | Experimental |

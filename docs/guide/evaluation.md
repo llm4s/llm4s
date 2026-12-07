@@ -1,0 +1,329 @@
+---
+layout: page
+title: Evaluation
+description: "Run a prompt or a function over a golden set with llm4s-eval, score answers with checks, judges or embeddings, cache them and keep a diffable record."
+search_title: "Evaluate LLM prompts in Scala with llm4s-eval"
+parent: Core
+nav_order: 113.5
+grand_parent: User Guide
+cites_issues: [3431]
+---
+
+# Evaluation
+{: .no_toc }
+
+Did a change to a prompt or a model make it better or worse? `llm4s-eval` runs a **target** over a **dataset** of
+cases, scores each output with **scorers**, and returns a **run record** you can print, store and diff.
+{: .fs-6 .fw-300 }
+
+`llm4s-eval` is **experimental**: its API and the run-record format may still change in a minor release. The design is
+[docs/design/llm4s-eval.md](https://github.com/llm4s/llm4s/blob/main/docs/design/llm4s-eval.md) and the decisions are
+in [RFC 0013](https://github.com/llm4s/llm4s/blob/main/docs/rfcs/0013-llm4s-eval.md); the epic is
+[#3431](https://github.com/llm4s/llm4s/issues/3431). This page covers the runner, the scorers (checks, LLM judges and
+embedding similarity), the output cache, offline replay and the record. Baselines with thresholds, agents and RAG come
+in later releases.
+
+1. TOC
+{:toc}
+
+---
+
+## A first run
+
+A dataset is a list of cases, each with a stable id, an input and usually a reference output. Here the target is a
+prompt, and the scorer checks each answer against the reference.
+
+```scala
+import org.llm4s.eval.{ ConsoleReport, Eval, EvalOptions, EvalRun, Meter, Scorers, Target }
+import org.llm4s.eval.dataset.{ Dataset, DatasetId, Example, ExampleId }
+import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
+import org.llm4s.types.ProviderModelTypes.ModelName
+
+import java.nio.file.Paths
+import java.time.Instant
+
+val capitals = Dataset[String, String](
+  id = DatasetId("capitals"),
+  name = "capitals",
+  description = "Capital cities",
+  examples = List(
+    Example(ExampleId("fr"), "France", Some("Paris")),
+    Example(ExampleId("it"), "Italy", Some("Rome"))
+  ),
+  createdAt = Instant.now()
+)
+
+val meter = new Meter
+val target = Target.prompt[String]("capital-prompt", "1", Eval.meter(client, meter), ModelName("gpt-4o-mini"),
+  CompletionOptions()) { country =>
+  Conversation(Seq(SystemMessage("Answer with the capital city only."), UserMessage(s"What is the capital of $country?")))
+}
+
+val result = for {
+  run <- Eval.run(capitals, target, Seq(Scorers.exactMatch[String]), EvalOptions().withMeter(meter).withMaxCalls(200L))
+  _   <- EvalRun.write(run, Paths.get("target/eval/capitals.json"))
+} yield run
+
+result.foreach(run => println(ConsoleReport.render(run)))
+```
+
+`ConsoleReport.render` gives one line per metric (cases scored, errors, missing, mean, pass rate), the cases that
+failed, erred or had no output, and the calls, tokens and cost. `Eval.run` returns a `Left` only for a mistake it can
+see before any call: an illegal or repeated scorer name, a repeated example id, or options it cannot run with.
+Everything after that is in the record.
+
+To run it offline, `OfflineEvalExample` does the same with `ScriptedLLMClient` from `llm4s-testkit`:
+
+```bash
+sbt "samples/runMain org.llm4s.samples.eval.OfflineEvalExample"
+```
+
+A golden set usually lives in a file. `DatasetFile.readJsonl[String, String](path, "capitals")` reads one example per
+line (`id`, `input`, `referenceOutput`, `tags`, `metadata`) and refuses the whole file, naming the line, if a line is
+bad.
+
+## Targets
+
+A target runs on one case's input and returns the output the scorers read.
+
+- **`Target.prompt`** makes one `complete` call per case on the conversation you render from the input. Its output is
+  the reply's text. The record keeps a hash of each case's rendered prompt, so a template change shows which cases it
+  touched, and the model each completion says answered.
+- **`Target.fn`** wraps any function `I => Result[O]`: a pipeline, a call into your own service, anything. llm4s cannot
+  see its prompt, so bump `version` when it changes.
+
+```scala
+import org.llm4s.eval.Target
+import org.llm4s.types.Result
+
+def classify(ticket: String): Result[String] = Right(if (ticket.contains("refund")) "billing" else "other")
+
+val triage = Target.fn[String, String]("ticket-triage", "3")(classify)
+```
+
+A failed target (a `Left`, an exception, a case that runs past `caseTimeout`, or an output its writer cannot write) is
+that case's error. The case counts as **missing** for every metric and is left out of every mean.
+
+## Scorers
+
+The checks in `Scorers` need no model. Each is pass/fail, and is named as shown, so its scores and thresholds find it:
+
+| Scorer | Passes when | Name |
+|---|---|---|
+| `exactMatch[I]` | the output equals the reference, character for character | `exact_match` |
+| `containsReference[I]` | the output contains the reference | `contains_reference` |
+| `contains[I, R]("refund")` | the output contains the text | `contains.refund` |
+| `regex[I, R]("^[0-9]+$")` | the pattern is found in the output; anchor it to match all of it | `regex.` and 8 hex digits of the pattern's hash |
+| `jsonSchema[I, R](schema)` | the output's JSON, found as llm4s reads a reply (past a code fence), meets the schema | `json_schema.` and 8 hex digits |
+| `numericTolerance[I](0.5)` | the output's number is within 0.5 of the reference's | `numeric_tolerance.0.5` |
+
+A check that needs a reference is an **error**, not a fail, for a case with none, and so is one whose parameter cannot
+work (a pattern that does not compile, a negative tolerance).
+
+```scala
+import org.llm4s.eval.Scorers
+
+val checks = Seq(
+  Scorers.containsReference[String],
+  Scorers.contains[String, String]("refund"),
+  Scorers.jsonSchema[String, String](ujson.Obj("type" -> "object", "required" -> ujson.Arr("intent")))
+)
+```
+
+A scorer you write implements five members. Its `name` keys its scores in the record: it must
+match `[a-z0-9_.-]+` and be unique in the run. Its value is in [0, 1] (`Score.of` refuses anything else), and a failure
+is a `Left`, which counts as an **error** and never as a zero.
+
+```scala
+import org.llm4s.eval.{ CaseContext, Score, Scorer, ScorerFingerprint, ScorerKind }
+import org.llm4s.eval.dataset.Example
+import org.llm4s.types.Result
+
+final class MaxLength(limit: Int, val name: String) extends Scorer[String, String, String] {
+  def kind: ScorerKind               = ScorerKind.Deterministic
+  def fingerprint: ScorerFingerprint = ScorerFingerprint(name, s"1-limit$limit")
+  def named(n: String): MaxLength    = new MaxLength(limit, n)
+  def score(example: Example[String, String], output: String, context: CaseContext): Result[Score] =
+    Right(if (output.length <= limit) Score.pass() else Score.fail(Some(s"${output.length} characters")))
+}
+
+val short = new MaxLength(40, "max_length.40")
+```
+
+Change the fingerprint's version when what the scorer checks changes, so a later comparison knows the metric moved.
+`named` gives a scorer another name, and `on` points it at part of a richer output:
+`Scorers.exactMatch[String].on[Answer](_.text)` scores an `Answer`'s text.
+
+## LLM judges
+
+`JudgeScorer.graded` asks a model to score each answer against a rubric. It shows the judge the case's input, its
+reference if it has one, and the answer, asks for a JSON object with a strict schema, and asks once more without the
+schema if the model refuses structured output. A rubric is pass/fail or graded on a scale of points:
+
+```scala
+import org.llm4s.eval.{ JudgeScale, JudgeScorer, Rubric }
+import org.llm4s.types.ProviderModelTypes.ModelName
+
+val helpfulness = Rubric("helpfulness", "Does the answer settle the customer's question?", JudgeScale.Graded(5))
+val polite      = Rubric("polite", "Is the answer polite?", JudgeScale.PassFail)
+
+val judged = Seq(
+  JudgeScorer.graded(client, ModelName("gpt-4o"), helpfulness), // named judge.helpfulness
+  JudgeScorer.graded(client, ModelName("gpt-4o"), polite)       // named judge.polite
+)
+```
+
+- A grade of 1 to 5 becomes (grade - 1) / 4, from 0 to 1, with no pass flag. A pass/fail rubric scores 1 or 0 with one.
+- A score off the scale, or a reply with no score, is an **error**: never clamped, never a zero.
+- The model you name is the one the client was built for (an `LLMClient` does not say). The record pins it, with a hash
+  of the rubric and the options you pass, so a changed judge shows. Each score also records the model that answered.
+- No `temperature` is forced, since some models refuse one. Pass `CompletionOptions().withTemperature(0)` if yours
+  takes it.
+- Wrap the judge's client with `Eval.meter(client, meter)` too, so `maxCalls` and `maxCost` count its calls.
+
+`JudgeScorer.pairwise` compares each answer with a baseline's answer to the same case: 1 when the new one is better,
+0.5 for a tie, 0 when the baseline's is. The two are shown in an order drawn from the case seed, so a judge that
+prefers the first answer it reads does not favour either side. `EvalRun.baselineOutput(run)` reads the baseline's
+answers from a run record:
+
+```scala
+import org.llm4s.eval.{ EvalRun, JudgeScale, JudgeScorer, Rubric }
+import org.llm4s.types.ProviderModelTypes.ModelName
+
+import java.nio.file.Paths
+
+val versus = EvalRun
+  .read(Paths.get("target/eval/support-v3.json"))
+  .map(baseline =>
+    JudgeScorer.pairwise(client, ModelName("gpt-4o"), Rubric("helpfulness", "Which answer helps more?",
+      JudgeScale.PassFail), EvalRun.baselineOutput(baseline))
+  )
+```
+
+To judge a richer output, point the judge at its text with `on`: `JudgeScorer.graded(...).on[Answer](_.text)`. A
+judge seen through `on` is not kept in the output cache (below), since the cache cannot tell which part it read.
+
+## Embedding similarity
+
+`EmbeddingSimilarity` embeds the answer and the reference in one call and scores their cosine similarity, mapped from
+[-1, 1] to [0, 1]. With `passAt`, a score at or above it passes:
+
+```scala
+import org.llm4s.eval.EmbeddingSimilarity
+
+val similar = EmbeddingSimilarity[String](embedder, embeddingModel, passAt = Some(0.9))
+```
+
+It is named `embedding.` and the model's name. A case with no reference, or an embedding of zeros, is an error.
+
+## Caching outputs and judge scores
+
+With `EvalOptions().withOutputCache(path)`, a run keeps each answer and each judge or embedding score in that
+directory, and the next run reads them instead of calling the model again:
+
+```scala
+import org.llm4s.eval.{ Eval, EvalOptions, Scorers }
+
+import java.nio.file.Paths
+
+val cached = EvalOptions().withOutputCache(Paths.get("target/eval/cache")).withMaxCalls(200L)
+val rerun  = Eval.run(capitals, target, Seq(Scorers.exactMatch[String], Scorers.containsReference[String]), cached)
+```
+
+- A `Target.prompt` answer is kept under a hash of the case's rendered prompt, the model, the options, and the target's
+  name and version. Change the template and only the cases it renders differently call the model.
+- A judge score is kept under the judge's fingerprint, the case's input and reference, and the answer, so an edited
+  case, a new answer or another judge model asks again. Adding a scorer, or changing a check, re-scores from the cache
+  with no model call.
+- `Target.fn` and other targets whose prompt llm4s cannot see are not cached, since their prompt could change without
+  their `version` changing. `withCacheOpaqueTargets(true)` caches them too, if you bump the version every time.
+- A failed answer or a judge's error is never cached, so the next run asks again.
+- Every answer read from the cache is flagged in the record (`cached`) and counted in the header (`cacheHits`), so a
+  baseline refreshed from cached answers shows in review.
+
+## Replaying a run offline
+
+The cache replays answers you already have. To replay a whole run, target and judge, with no network and no API key,
+give both clients a `CassetteHttpClient` from `llm4s-testkit` on one cassette file (see
+[Testing with the testkit](testing-with-the-testkit)). The first run records it; commit it, and later runs replay it.
+A request that changed, such as a judge prompt after a rubric edit, fails with a `CassetteMismatchError` instead of
+replaying a stale answer.
+
+```scala
+import org.llm4s.eval.{ Eval, EvalOptions, JudgeScale, JudgeScorer, Rubric, Scorers, Target }
+import org.llm4s.http.Llm4sHttpClient
+import org.llm4s.llmconnect.config.ProviderConfig
+import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, UserMessage }
+import org.llm4s.llmconnect.spi.ProviderRegistry
+import org.llm4s.llmconnect.{ LLMConnect, LlmClientOptions }
+import org.llm4s.model.ModelRegistryService
+import org.llm4s.testkit.{ CassetteHttpClient, CassetteMode }
+import org.llm4s.types.ProviderModelTypes.ModelName
+
+import java.nio.file.Paths
+import scala.util.Using
+
+def replayed(targetConfig: ProviderConfig, judgeConfig: ProviderConfig)(using ModelRegistryService, ProviderRegistry) = {
+  val cassette = Paths.get("src/test/resources/eval/capitals-cassette.json")
+  val rubric   = Rubric("correct", "Does the answer name the reference's city?", JudgeScale.PassFail)
+
+  def evaluate(targetHttp: CassetteHttpClient, judgeHttp: CassetteHttpClient) =
+    for {
+      model <- LLMConnect.getClient(targetConfig, LlmClientOptions.default.withHttpClient(targetHttp))
+      judge <- LLMConnect.getClient(judgeConfig, LlmClientOptions.default.withHttpClient(judgeHttp))
+      target = Target.prompt[String]("capital", "1", model, targetConfig.model, CompletionOptions())(c =>
+        Conversation(Seq(UserMessage(s"Capital of $c?")))
+      )
+      scorers = Seq(Scorers.exactMatch[String], JudgeScorer.graded(judge, judgeConfig.model, rubric))
+      run <- Eval.run(capitals, target, scorers, EvalOptions())
+    } yield run
+
+  Using.resource(Llm4sHttpClient.create()) { live =>
+    for {
+      targetHttp <- CassetteHttpClient(cassette, CassetteMode.RecordIfMissing, live)
+      judgeHttp  <- CassetteHttpClient(cassette, CassetteMode.RecordIfMissing, live)
+      run        <- Using.resources(targetHttp, judgeHttp)(evaluate)
+    } yield run
+  }
+}
+```
+
+Open both cassette clients before either sends, as here. The cassette reaches providers that send through
+`Llm4sHttpClient` (`openai-compatible` and its dialects, Gemini, Ollama and others); for the `openai`, `anthropic` and
+`bedrock` clients, script the model with `ScriptedLLMClient` instead.
+
+## Limits and metering
+
+`EvalOptions` sets how a run goes:
+
+| Option | Default | What it does |
+|---|---|---|
+| `concurrency` | 4 | Cases run at once |
+| `caseTimeout` | 2 minutes | One case's target and scorers together; past it the case is recorded as timed out and its thread interrupted (code that ignores interrupts keeps running) |
+| `maxCalls` | none | No new case starts once this many calls are recorded |
+| `maxCost` | none | No new case starts once this cost in USD is reached |
+| `seed` | 0 | Each case's seed (`CaseContext.seed`) is drawn from it and the case's id |
+| `outputCache` | none | A directory that keeps answers and judge scores for the next run |
+| `cacheOpaqueTargets` | false | Also cache targets whose prompt llm4s cannot see, such as `Target.fn` |
+| `meter` | none | The run meter the limits read |
+| `labels` | empty | Written to the record, for example a git sha |
+
+When a limit is reached, cases already running finish and the run ends `Partial`, with the cases it did not start
+listed as not run. So a run can go past a limit by up to `concurrency` cases' calls.
+
+The limits count what a **run meter** sees. Create one `Meter`, wrap every client the evaluation uses with
+`Eval.meter(client, meter)`, and pass it as `EvalOptions().withMeter(meter)`, as the first example does. Without one
+the limits read only what the targets record per case. A failed call counts as a call. A call with no price
+(`Completion.estimatedCost` empty) cannot be checked against `maxCost`, so the first one ends a `maxCost` run
+`Partial("cost unknown")`: use `maxCalls` for a model llm4s has no price for.
+
+## The run record
+
+`EvalRun.write` stores the record as one JSON file, format 1: `"llm4sEvalRun": 1`, then the header (llm4s version,
+dataset name and content hash, target and scorer fingerprints, the models that answered, seed, outcome, labels), one
+line per metric, one line per case sorted by id (outputs, scores, prompt hash, error), and the cost (calls, tokens,
+cost, times, latencies) last. Keys are sorted, scores and means are written at full precision and latencies in whole milliseconds, so two records of the same
+dataset diff line by line and only the cases that moved show. `EvalRun.read` reads one back and refuses a newer format.
+
+Keep run records under `target/eval/`. A record holds the model's outputs, so treat a committed one with the care you
+give the dataset it came from.

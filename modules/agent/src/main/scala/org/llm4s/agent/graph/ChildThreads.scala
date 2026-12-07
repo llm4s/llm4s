@@ -25,6 +25,11 @@ import java.time.Instant
  * in the trace of the run that started it. `None` on a child first admitted before it existed, whose runs continue the
  * context of the call that drives them. A child thread is driven only through its parent's run: `start`, `recover`, `resume`, `fork`,
  * `updateState` and `deleteThread` on it are refused with [[GraphError.ChildThread]].
+ *
+ * `background` is the agent whose call started the child in the background (#2452): `None` for a child its call waits
+ * for (a `task` call). A background child may outlive the parent's run that started it, so it is registered under the
+ * parent's claim and then driven without it ([[GraphRuntime.registerChild]]), and child retention neither settles it
+ * as abandoned nor prunes it. Written from checkpoint format 10; a checkpoint written before reads with `None`.
  */
 @Experimental
 final case class RunOrigin private (
@@ -33,15 +38,21 @@ final case class RunOrigin private (
   agent: AgentId,
   startedAt: Instant,
   depth: Int,
-  trace: Option[TraceContext] = None
+  trace: Option[TraceContext] = None,
+  background: Option[AgentId] = None
 ):
   def withParent(p: ThreadId): RunOrigin            = copy(parent = p)
   def withCall(c: IdempotencyKey): RunOrigin        = copy(call = c)
   def withAgent(a: AgentId): RunOrigin              = copy(agent = a)
   def withStartedAt(at: Instant): RunOrigin         = copy(startedAt = at)
-  def withDepth(d: Int): RunOrigin                  = RunOrigin(parent, call, agent, startedAt, d, trace)
+  def withDepth(d: Int): RunOrigin                  = RunOrigin(parent, call, agent, startedAt, d, trace, background)
   def withTrace(t: TraceContext): RunOrigin         = copy(trace = Some(t))
   def withTrace(t: Option[TraceContext]): RunOrigin = copy(trace = t)
+  def withBackground(a: AgentId): RunOrigin         = copy(background = Some(a))
+  def withBackground(a: Option[AgentId]): RunOrigin = copy(background = a)
+
+  /** Whether the child was started in the background ([[background]] is set). */
+  def isBackground: Boolean = background.isDefined
 
 @Experimental
 object RunOrigin:
@@ -53,10 +64,21 @@ object RunOrigin:
     agent: AgentId,
     startedAt: Instant,
     depth: Int = 1,
-    trace: Option[TraceContext] = None
+    trace: Option[TraceContext] = None,
+    background: Option[AgentId] = None
   ): RunOrigin =
     require(depth >= 1, s"depth must be at least 1, was $depth")
-    new RunOrigin(parent, call, agent, startedAt, depth, trace)
+    new RunOrigin(parent, call, agent, startedAt, depth, trace, background)
+
+  /** The `apply` before `background` (#2452): a child its call waits for. */
+  def apply(
+    parent: ThreadId,
+    call: IdempotencyKey,
+    agent: AgentId,
+    startedAt: Instant,
+    depth: Int,
+    trace: Option[TraceContext]
+  ): RunOrigin = apply(parent, call, agent, startedAt, depth, trace, None)
 
   private given ReadWriter[Instant] = upickle.default.readwriter[String].bimap(_.toString, Instant.parse)
 

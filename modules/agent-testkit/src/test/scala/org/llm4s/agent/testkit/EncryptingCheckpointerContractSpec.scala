@@ -9,7 +9,7 @@ import org.llm4s.agent.encryption.{
   StaticKeySource
 }
 import org.llm4s.agent.graph.{ Checkpointer, InMemoryCheckpointer, TenantId }
-import org.llm4s.agent.service.{ EntryId, InMemoryRunQueue, QueuedInput }
+import org.llm4s.agent.service.{ EntryId, InMemoryRunQueue, QueuedInput, WebhookOutbox }
 import org.llm4s.agent.harness.{ FileBackend, InMemoryLongTermStore, LongTermStore, StoreLimits }
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -64,6 +64,17 @@ class EncryptingRunQueueContractSpec extends AnyFlatSpec with RunQueueContract {
           case _ => false
         }
       case _ => false
+    }
+
+  // the reference store's outbox, which the wrapped queue's closes write (#2447)
+  override protected def webhookOutbox(stores: RunQueueContract.Stores): Option[WebhookOutbox] =
+    stores.checkpointer match {
+      case encrypting: EncryptingCheckpointer =>
+        encrypting.inner match {
+          case store: InMemoryCheckpointer => Some(store.webhookOutbox)
+          case _                           => None
+        }
+      case _ => None
     }
 }
 
