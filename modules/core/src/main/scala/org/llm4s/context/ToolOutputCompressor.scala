@@ -192,7 +192,7 @@ object ToolOutputCompressor {
 
   private def compressInlineContent(content: String, contentType: String): Result[String] =
     contentType match {
-      case "json" | "yaml" => compressStructuredData(content)
+      case "json"          => compressStructuredData(content)
       case "log" | "trace" => compressLogContent(content)
       case "error"         => compressErrorContent(content)
       case "binary"        => Right(content) // never cut: it would be useless, and nothing could restore it
@@ -231,7 +231,6 @@ object ToolOutputCompressor {
       case c if looksBinary(c)                                                             => "binary"
       case c if c.startsWith("{") && c.endsWith("}")                                       => "json"
       case c if c.startsWith("[") && c.endsWith("]")                                       => "json"
-      case c if c.contains("---") && (c.contains(":") || c.contains("-"))                  => "yaml"
       case c if c.contains("ERROR:") || c.contains("Exception") || c.contains("Traceback") => "error"
       case c if c.contains("INFO ") || c.contains("DEBUG ") || c.contains("WARN ")         => "log"
       case _                                                                               => "text"
