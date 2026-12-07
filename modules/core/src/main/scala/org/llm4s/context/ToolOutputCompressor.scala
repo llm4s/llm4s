@@ -336,30 +336,21 @@ object ToolOutputCompressor {
         Right(summary)
     }
 
+  /**
+   * Collapses each run of identical lines into one line, written `line ×count` when the run is longer than one. The
+   * count is carried in the fold, never read back from the text, which may itself contain `×` (#3626).
+   */
   private def collapseRepeatedLines(lines: Seq[String]): Seq[String] = {
-    val (_, collapsed) = lines.foldLeft((Option.empty[String], Seq.empty[String])) { case ((lastLine, acc), line) =>
-      lastLine match {
-        case Some(prev) if prev == line =>
-          // Found repeat - check if we already have a repeat marker
-          acc.lastOption match {
-            case Some(marker) if marker.contains("×") =>
-              val count   = extractRepeatCount(marker) + 1
-              val updated = acc.init :+ s"$line ×$count"
-              (Some(line), updated)
-            case _ =>
-              val updated = acc.init :+ s"$line ×2"
-              (Some(line), updated)
-          }
-        case _ =>
-          (Some(line), acc :+ line)
-      }
+    def written(line: String, count: Int): String = if (count > 1) s"$line ×$count" else line
+
+    val (current, collapsed) = lines.foldLeft((Option.empty[(String, Int)], Vector.empty[String])) {
+      case ((Some((prev, count)), acc), line) if prev == line => (Some((prev, count + 1)), acc)
+      case ((Some((prev, count)), acc), line)                 => (Some((line, 1)), acc :+ written(prev, count))
+      case ((None, acc), line)                                => (Some((line, 1)), acc)
     }
 
-    collapsed
+    current.fold(collapsed) { case (line, count) => collapsed :+ written(line, count) }
   }
-
-  private def extractRepeatCount(marker: String): Int =
-    "×(\\d+)".r.findFirstMatchIn(marker).map(_.group(1).toInt).getOrElse(1)
 
   private def generateContentSummary(content: String, contentType: String): String = {
     val size = content.length

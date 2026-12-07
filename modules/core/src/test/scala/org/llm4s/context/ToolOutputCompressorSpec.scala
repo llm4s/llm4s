@@ -212,6 +212,33 @@ class ToolOutputCompressorSpec extends AnyFlatSpec with Matchers {
     processed.length should be < paddedLog.length
   }
 
+  // The repeat count is carried, not parsed back from a line that may itself contain "×" (#3626)
+  private def compressedLog(repeated: String, times: Int): String = {
+    val lines = Seq.fill(times)(repeated) ++ (1 to 130).map(i => s"INFO step $i padding the line to keep the log long")
+    val log   = lines.mkString("\n")
+    log.getBytes("UTF-8").length should be > 2048
+    val result = ToolOutputCompressor.compress(Seq(ToolMessage(log, ToolCallId("call_1"))), None)
+    result.isRight shouldBe true
+    result.toOption.get.head.content
+  }
+
+  it should "count two repeated lines containing a dimension as x2, not from the dimension" in {
+    val processed = compressedLog("INFO frame 1920×1080", 2)
+    processed.linesIterator.toList.head shouldBe "INFO frame 1920×1080 ×2"
+  }
+
+  it should "count two repeated lines containing a huge ×-number as x2 without throwing" in {
+    val processed = compressedLog("INFO id ×99999999999", 2)
+    processed.linesIterator.toList.head shouldBe "INFO id ×99999999999 ×2"
+  }
+
+  it should "count three identical plain lines as x3" in {
+    val processed = compressedLog("INFO heartbeat", 3)
+    val first     = processed.linesIterator.toList
+    first.head shouldBe "INFO heartbeat ×3"
+    first(1) shouldBe "INFO step 1 padding the line to keep the log long"
+  }
+
   // ============ Externalization ============
 
   "ToolOutputCompressor externalization" should "externalize content over threshold" in {
