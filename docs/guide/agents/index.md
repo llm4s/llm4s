@@ -823,9 +823,20 @@ A core `ToolFunction` gets one when it is adapted: `AgentTool.fromToolFunction(f
   process or by another sharing the store. An undo runs at least once: pass `undo.idempotencyKey` to the system you
   call, as a tool passes its own key.
 - **A failed undo stops the pass.** It is recorded `Failed`, earlier calls are left standing, and the next
-  `compensate` runs it again.
-- **The records are the latest turn's.** A new turn clears them, so compensate before the next turn. A `fork`
-  copies them with the source calls' keys, so undoing a call from either thread sends the same key.
+  `compensate` runs it again. A record whose tool the agent no longer has, or whose tool no longer declares a
+  compensation, is `Failed` too: build the agent with the tool again and `compensate` runs it.
+- **The records are the latest turn's.** A new turn clears them, so compensate before the next turn. A turn refused
+  at its input (an input guardrail or `admit` block, a `beforeAgent` `Left`, a blank query) clears them as well, so
+  compensating after it undoes nothing: the turn before it is never undone in its place. A `fork` copies the
+  records with the source calls' keys, so undoing a call from either thread sends the same key.
+- **A run that failed before its turn was stored cleared nothing.** A run cancelled, or stopped by an unavailable
+  guardrail or a failing hook, while still at its input is a failure `recover` continues, and it commits nothing.
+  After `abandon`, the records are still the turn before's: do not `compensate` then unless that turn is the one
+  to undo.
+- **Keep a compensating tool on an agent whose threads hold records.** The records are a state key that is part of
+  the agent's graph only while one of its tools declares a compensation. An agent built with none refuses a thread
+  that holds records, for `run` and `compensate` alike, as an agent refuses a thread that holds the state of a
+  middleware it no longer has. Any turn on an agent that still has one clears the records.
 
 The decisions behind these rules are in the
 [compensating tool actions spec](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-compensating-tool-actions-design.md).

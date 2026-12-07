@@ -1376,10 +1376,16 @@ object ToolLoop:
     b.stateKey(DelegationKeys.grant)
     val locking = prepared.exists(_.tools.tools.exists(_.spec.locksOf.isDefined))
     // whether any agent's tool declares a compensation: the journal is then part of the graph (#2454)
-    val compensating = prepared.exists(_.tools.tools.exists(_.spec.compensation.isDefined))
-    val agents       = prepared.map(p => p.agent.id -> declare(b, p, locking, compensating)).toMap
-    // the input clears the journal as each turn starts, when the graph has it
+    val compensating                       = prepared.exists(_.tools.tools.exists(_.spec.compensation.isDefined))
+    val agents                             = prepared.map(p => p.agent.id -> declare(b, p, locking, compensating)).toMap
     val journalWrites: Set[StateKey[?, ?]] = if compensating then Set(Compensations.journal) else Set.empty
+    // A turn's input clears the journal, so that it holds the latest turn's calls only - on every path that commits,
+    // an input Block included: a turn refused at its input must not leave the turn before it to be compensated in
+    // its place. Nothing is written to a thread that holds no journal, nor by a graph without the key.
+    def journalReset(state: ThreadState): StateUpdate =
+      if compensating && state.isSet(Compensations.journal) then
+        StateUpdate.update(Compensations.journal, CompensationUpdate.Reset)
+      else StateUpdate.empty
     // whether a transfer keeps the context, by (source, target)
     val preserves = prepared.flatMap(p => p.agent.handoffs.map(h => (p.agent.id, h.target) -> h.preserveContext)).toMap
     // every key a tool or middleware of the family may write: the input and the finish write them all
@@ -1420,7 +1426,12 @@ object ToolLoop:
         if answers.isEmpty then
           in.admission.foreach(a => hookContext(root, context, answers, state).countAdmitted(a.usage, a.calls))
         def blocked(error: LLMError) =
-          boundary(error, seeded.update.combine(usageOf(context)), context, GuardrailPhase.Input)
+          boundary(
+            error,
+            seeded.update.combine(usageOf(context)).combine(journalReset(state)),
+            context,
+            GuardrailPhase.Input
+          )
         // the stacks the input does not record as admitted, each on the query the one before returned
         def admitted: Either[LLMError, String] =
           owners.filterNot(o => in.admittedBy(o.agent.id)).foldLeft[Either[LLMError, String]](Right(in.query)) {
@@ -1466,12 +1477,17 @@ object ToolLoop:
         case Right(Left((owner, asked: MiddlewareAsked))) =>
           askedSuspend(owner, asked, MiddlewareHook.BeforeAgent, answers, Some(in), usageOf(context))
         case Right(Left((_, error))) =>
-          boundary(error, seeded.update.combine(usageOf(context)), context, GuardrailPhase.Input)
+          boundary(
+            error,
+            seeded.update.combine(usageOf(context)).combine(journalReset(state)),
+            context,
+            GuardrailPhase.Input
+          )
         case Right(Right((transformed, _))) if transformed.trim.isEmpty =>
           // stored, a blank query would fail every model call and every recover after it
           boundary(
             ValidationError("query", "beforeAgent returned a blank query"),
-            seeded.update.combine(usageOf(context)),
+            seeded.update.combine(usageOf(context)).combine(journalReset(state)),
             context,
             GuardrailPhase.Input
           )
@@ -1483,11 +1499,13 @@ object ToolLoop:
               val keys  = keysOf(hooks)
               val prior = written(remembered(Map.empty, keys, state), keys, after)
               NodeResult.Continue(
-                Command(seeded.update.combine(hooks).combine(usageOf(context)), seeded.routes)
+                // and no call of it recorded for compensation: the journal holds the latest turn's calls (#2454)
+                Command(
+                  seeded.update.combine(hooks).combine(usageOf(context)).combine(journalReset(state)),
+                  seeded.routes
+                )
                   // a new turn: no child of it has been counted yet
                   .update(DelegationKeys.counted, CountedUpdate.Reset)
-                  // and no call of it recorded for compensation: the journal holds the latest turn's calls (#2454)
-                  .pipe(c => if compensating then c.update(Compensations.journal, CompensationUpdate.Reset) else c)
                   .update(
                     messages,
                     MessageUpdate.Append(StoredMessage(s"$taskId/user", UserMessage(userParts(transformed, in.media))))

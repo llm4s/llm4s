@@ -40,8 +40,24 @@ newest call first, without the undo itself running twice.
    undo against. The key (`compensations`) is part of the graph only when some tool of the family declares a
    compensation, as the lock queue is, so every other agent's graph and checkpoints are unchanged. A tool or
    middleware cannot declare it.
+   - The cost: a snapshot that holds a value for a key the graph lacks does not restore, so a thread that holds
+     records is refused by an agent rebuilt with no compensating tool at all (`run` and `compensate` alike), as a
+     thread holding a removed middleware's state is. An agent that keeps any compensating tool restores it, and
+     answers a record whose own tool is gone `Failed`.
+   - *Not done: the key in every loop's graph.* It would lift that refusal, but a snapshot records its graph's keys
+     (its fingerprint and shape), so every agent's checkpoints would differ from those 1.0.0 wrote
+     (`ObjectOutputFormatPinSpec` pins them byte for byte). Left for a decision of its own.
    - The journal holds **the latest turn's calls**: the input clears it as a turn starts, as it clears the turn's
      counted children. This keeps it bounded. Within a turn it is exactly the set the issue's triggers concern.
+   - **A turn refused at its input clears it too**: an admission's block, a `beforeAgent` `Left` and a blank query
+     each commit the reset with the Block. Otherwise the turn before, which completed, would still be in the
+     journal, and compensating the refused turn (the usual answer to `AgentStatus.Blocked`) would undo it. The reset
+     is written only to a thread that holds a journal.
+     - *Rejected: scoping `compensate` to the records of the run that just ended.* A turn spans runs (`recover`,
+       `resume`), so records would need a turn identity that the tool task does not have, and the stored record
+       would grow a field for it.
+   - The stored forms of `CompensationRecord`, `CompensationStatus` and `CompensationUpdate` are pinned by
+     `CompensationJournalWireFormatSpec`.
    - An **output Block's retraction leaves it**. The block restores only the keys tools and middleware wrote, so the
      records of a blocked turn's calls stay. This is the point: the block undid the state, and the journal tells the
      caller which effects remain.
@@ -81,8 +97,7 @@ newest call first, without the undo itself running twice.
 
 5. **Ordering and failure: reverse commit order. A failure stops the pass.** Records are undone newest first: in
    reverse of the order their calls committed, which for a batch of parallel calls is the batch's frontier order. A
-   compensation that returns `Left`, throws, or whose tool no longer declares one is recorded `Failed(message)` and
-   stops the pass. No earlier call is undone while a later one still stands, which is the saga rule. The next
+   compensation that returns `Left`, throws, or whose tool is gone or no longer declares one is recorded `Failed(message)` and stops the pass. No earlier call is undone while a later one still stands, which is the saga rule. The next
    `compensate` runs the failed one again, with the same key, then goes on. An interrupt stops the pass with
    `CancelledError`, recording nothing for the undo it cut short. `compensate` returns the turn's records, in commit
    order, with their statuses. A failed compensation is an outcome there, not a `Left`, as a guardrail block is.
@@ -91,6 +106,9 @@ newest call first, without the undo itself running twice.
 
 - Compensation covers the latest turn. Start the next turn only after compensating, because the new turn clears the
   records.
+- A run that fails at its input before the turn is stored (a cancel, an unavailable guardrail, a failing hook)
+  commits nothing, so it does not clear the journal. After `abandon`, `compensate` would undo the turn before it.
+  Telling the two apart needs the abandoned run's position, which `abandon` does not pass on; a later issue.
 - A subagent's calls are recorded in its child thread. `compensate` refuses a child thread, and the parent's
   `compensate` does not reach into children. Compensating delegated work is a later issue.
 - A turn must not start on the thread while `compensate` runs. The runtime detects it (`CheckpointConflict` or

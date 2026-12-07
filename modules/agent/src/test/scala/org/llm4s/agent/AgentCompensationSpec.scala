@@ -3,10 +3,17 @@ package org.llm4s.agent
 import org.llm4s.agent.AgentFixture._
 import org.llm4s.agent.SpecTools.{ Text, call, calling }
 import org.llm4s.agent.graph._
-import org.llm4s.agent.graph.middleware.{ ApprovalMiddleware, GuardrailMiddleware }
+import org.llm4s.agent.graph.middleware.{
+  AgentMiddleware,
+  ApprovalMiddleware,
+  BoundaryResult,
+  GuardrailMiddleware,
+  MiddlewareId,
+  ModelContext
+}
 import org.llm4s.agent.graph.tool.{ AgentTool, AgentToolSpec, ToolCompensation, ToolContent, ToolOutcome }
 import org.llm4s.agent.graph.toolloop.{ CompensationRecord, CompensationStatus }
-import org.llm4s.agent.guardrails.OutputGuardrail
+import org.llm4s.agent.guardrails.{ InputGuardrail, OutputGuardrail }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model._
 import org.llm4s.testutil.TestTimeLimit
@@ -238,6 +245,137 @@ class AgentCompensationSpec extends AnyFlatSpec with TestTimeLimit with Matchers
     agent.run(thread, "anything else?").value.answer shouldBe Some("nothing to book")
 
     agent.compensate(thread) shouldBe Right(Vector.empty)
+    undone shouldBe empty
+  }
+
+  /** Turn 1 books `a` and completes; whatever turn 2 does, the model is not called for it. */
+  private def bookedThenRefused(
+    undone: ConcurrentLinkedQueue[Undo],
+    configure: AgentBuilder => AgentBuilder
+  ): Agent =
+    built(
+      configure(
+        Agent
+          .builder(
+            "assistant",
+            ScriptedLLMClient.of(calling(call("c1", "book", "a")), CompletionFixture.simple("booked"))
+          )
+          .withToolSet(SpecTools.set(booking(undone)))
+          .withRuntime(new GraphRuntime(new InMemoryCheckpointer))
+      )
+    )
+
+  // #3523 review: a turn refused at its input used to leave the turn before it in the journal, so compensating the
+  // refused turn - the guide's own pattern for `AgentStatus.Blocked` - undid a completed turn's calls.
+  it should "undo nothing of a completed turn after the next turn is blocked by an input guardrail at admission" in {
+    val undone = new ConcurrentLinkedQueue[Undo]()
+    val noCards: InputGuardrail = new InputGuardrail {
+      val name: String = "NoCards"
+      def validate(value: String): Result[String] =
+        if (value.contains("card")) Left(ValidationError.invalid("input", "holds a card number")) else Right(value)
+    }
+    val agent  = bookedThenRefused(undone, _.withInputGuardrails(noCards))
+    val thread = ThreadId("blocked-at-admission")
+    agent.run(thread, "book").value.answer shouldBe Some("booked")
+
+    agent.run(thread, "my card is 4111").value.status shouldBe a[AgentStatus.Blocked]
+
+    agent.compensate(thread) shouldBe Right(Vector.empty)
+    undone shouldBe empty
+  }
+
+  it should "undo nothing of a completed turn after a beforeAgent hook blocks the next turn" in {
+    val undone = new ConcurrentLinkedQueue[Undo]()
+    val gate = new AgentMiddleware {
+      val id: MiddlewareId = MiddlewareId("gate")
+      override def beforeAgent(input: String, context: ModelContext): Result[BoundaryResult] =
+        if (input.contains("card")) block("holds a card number") else Right(BoundaryResult(input))
+    }
+    val agent  = bookedThenRefused(undone, _.withMiddleware(gate))
+    val thread = ThreadId("blocked-before-agent")
+    agent.run(thread, "book").value.answer shouldBe Some("booked")
+
+    agent.run(thread, "my card is 4111").value.status shouldBe a[AgentStatus.Blocked]
+
+    agent.compensate(thread) shouldBe Right(Vector.empty)
+    undone shouldBe empty
+  }
+
+  it should "undo nothing of a completed turn after a beforeAgent hook blanks the next turn's query" in {
+    val undone = new ConcurrentLinkedQueue[Undo]()
+    val blanking = new AgentMiddleware {
+      val id: MiddlewareId = MiddlewareId("blanking")
+      override def beforeAgent(input: String, context: ModelContext): Result[BoundaryResult] =
+        Right(BoundaryResult(if (input.contains("card")) " " else input))
+    }
+    val agent  = bookedThenRefused(undone, _.withMiddleware(blanking))
+    val thread = ThreadId("blank-before-agent")
+    agent.run(thread, "book").value.answer shouldBe Some("booked")
+
+    // not a guardrail's block, so the caller's `Left`; the turn is refused all the same, and the thread is at rest
+    agent.run(thread, "my card is 4111").left.map(_.message).left.getOrElse("") should include("blank query")
+
+    agent.compensate(thread) shouldBe Right(Vector.empty)
+    undone shouldBe empty
+  }
+
+  // #3523 review: the journal of a thread outlives the tool that wrote it
+  it should "answer a record whose tool is gone, or no longer declares a compensation, Failed" in {
+    val undone = new ConcurrentLinkedQueue[Undo]()
+    val store  = new InMemoryCheckpointer
+    val client = ScriptedLLMClient.of(calling(call("c1", "book", "a")), CompletionFixture.simple("booked"))
+    // another compensating tool keeps the journal in the graph
+    val refund = AgentTool(SpecTools.spec("refund").withCompensation((_, _) => Right(())))((_, _) =>
+      ToolOutcome.success(ToolContent.Json(ujson.Str("refunded")))
+    )
+    val thread = ThreadId("tool-gone")
+    agentWith(client, store, booking(undone)).run(thread, "book").value.answer shouldBe Some("booked")
+
+    def failure(tools: AgentTool[?]*): String =
+      agentWith(ScriptedLLMClient.of(), store, tools*)
+        .compensate(thread)
+        .fold(e => fail(e.message), identity)
+        .map(_.status) match {
+        case Vector(CompensationStatus.Failed(message)) => message
+        case other                                      => fail(s"unexpected statuses $other")
+      }
+    failure(refund) should include("has no tool 'book'")
+    val plainBook = SpecTools.tool("book")((_, _) => ToolOutcome.success(ToolContent.Json(ujson.Str("ok"))))
+    failure(refund, plainBook) should include("no longer declares a compensation")
+    undone shouldBe empty
+
+    // and the tool back, the failed record runs
+    statuses(
+      agentWith(ScriptedLLMClient.of(), store, booking(undone)).compensate(thread).fold(e => fail(e.message), identity)
+    ) shouldBe Vector("c1" -> CompensationStatus.Compensated)
+  }
+
+  // The journal is a key of the graph only while a tool of the family declares a compensation, and a snapshot that
+  // holds a value for a key its graph lacks does not restore: pinned, since the guide says so.
+  it should "be refused, as a turn is, by an agent with no compensating tool on a thread that holds a journal" in {
+    val undone = new ConcurrentLinkedQueue[Undo]()
+    val store  = new InMemoryCheckpointer
+    val thread = ThreadId("continued-without")
+    agentWith(
+      ScriptedLLMClient.of(calling(call("c1", "book", "a")), CompletionFixture.simple("booked")),
+      store,
+      booking(undone)
+    ).run(thread, "book").value.answer shouldBe Some("booked")
+
+    val without = built(
+      Agent
+        .builder("assistant", ScriptedLLMClient.of(CompletionFixture.simple("never sent")))
+        .withRuntime(new GraphRuntime(store))
+    )
+    val refusal = "state key 'compensations' was removed from this graph"
+    without.run(thread, "anything else?").left.map(_.message).left.getOrElse("") should include(refusal)
+    without.compensate(thread).left.map(_.message).left.getOrElse("") should include(refusal)
+    undone shouldBe empty
+
+    // an agent that still has a compensating tool continues the thread, and its turn clears the records
+    val again = agentWith(ScriptedLLMClient.of(CompletionFixture.simple("still here")), store, booking(undone))
+    again.run(thread, "anything else?").value.answer shouldBe Some("still here")
+    again.compensate(thread) shouldBe Right(Vector.empty)
     undone shouldBe empty
   }
 

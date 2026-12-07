@@ -87,8 +87,11 @@ private[agent] object Compensations:
   /**
    * The successful calls of the thread's latest turn whose tool declares a compensation, in commit order. The loop
    * owns it: a call's record commits with the call's result, so a call whose result is stored is recorded, and one
-   * cut short is not. The input clears it as a turn starts; an output Block's retraction leaves it, since a blocked
-   * turn's effects outlive its state. Part of the graph only when a tool of the family declares a compensation.
+   * cut short is not. The input clears it as a turn starts - also a turn it refuses, by an admission's block, a
+   * `beforeAgent` `Left` or a blank query, so a refused turn never leaves the turn before it to be compensated; an
+   * output Block's retraction leaves it, since a blocked turn's effects outlive its state. Part of the
+   * graph only when a tool of the family declares a compensation, so a thread that holds a journal does not restore
+   * into a family with none.
    */
   val journal: StateKey[Vector[CompensationRecord], CompensationUpdate] =
     StateKey[Vector[CompensationRecord], CompensationUpdate]("compensations", Vector.empty)((records, update) =>

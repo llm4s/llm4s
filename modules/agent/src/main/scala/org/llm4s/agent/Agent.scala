@@ -335,11 +335,19 @@ final class Agent private[agent] (
    * its `StateUpdated` event), so a call compensated is never compensated again, by this runtime or another sharing
    * the store. A process that dies between an undo and its commit runs that undo again at the next call, with the
    * same key (`ToolCompensation.idempotencyKey`): compensations run at least once, as tools do. A compensation that
-   * fails - returns `Left`, throws, or whose tool no longer declares one - is recorded `Failed` and stops the pass,
+   * fails - returns `Left`, throws, or whose tool this agent no longer has or no longer declares one for - is
+   * recorded `Failed` and stops the pass,
    * so no earlier call is undone while a later one still stands; the next call runs it again. An interrupt stops the
    * pass with `CancelledError`, recording nothing for the compensation it cut short.
    *
    * The records are the latest turn's only: a new turn clears them, so compensate before the thread's next turn.
+   * A turn refused at its input - an admission's block, a `beforeAgent` `Left`, a blank query - clears them too, so
+   * compensating after it undoes nothing, never the turn before it. A run that failed at its input before its turn
+   * was stored (a cancel, an unavailable guardrail) committed nothing and cleared nothing: after [[abandon]]ing such
+   * a run the records are still the turn before's.
+   * An agent none of whose tools declares a compensation has no journal in its graph: a thread that holds records
+   * does not restore into it, for this call as for [[run]] (a `Left` naming the state key `compensations`), so keep
+   * a compensating tool on an agent whose threads hold records.
    * A thread with nothing recorded returns its records unchanged; one that does not exist is
    * `GraphError.NothingToRecover`, another tenant's `GraphError.TenantMismatch`, a child thread a
    * `ValidationError`. Do not start a turn on the thread meanwhile: an update that finds it moved on is refused
@@ -359,7 +367,10 @@ final class Agent private[agent] (
           _.headOption.toRight(GraphError.NothingToRecover(threadId.value))
         )
     def records(checkpoint: Checkpoint): Result[Vector[CompensationRecord]] =
-      if !loop.compensates then Right(Vector.empty)
+      // without the key in the graph, a thread that holds no journal has nothing to read; one that holds a journal
+      // does not restore into this agent, and says so, rather than be answered as if it had no records
+      if !loop.compensates && !checkpoint.snapshot.state.contains(Compensations.journal.id.value) then
+        Right(Vector.empty)
       else loop.graph.restore(checkpoint.snapshot).flatMap(_.state.get(Compensations.journal))
     def atRest(checkpoint: Checkpoint): Result[Unit] =
       checkpoint.status match
