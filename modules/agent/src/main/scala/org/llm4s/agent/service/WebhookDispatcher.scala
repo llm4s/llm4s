@@ -209,11 +209,21 @@ final class WebhookDispatcher private[service] (
   private def housekeepingLoop(): Unit =
     var lastReclaim = Option.empty[Long]
     while stopping.getCount > 0 do
-      if lastReclaim.forall(at => System.nanoTime() - at >= ReclaimEvery.toNanos) then
-        lastReclaim = Some(System.nanoTime())
-        reclaimOnce().left.foreach(e => logger.warn(s"Webhook dispatcher $holder could not reclaim: ${e.message}"))
-      if meter.enabled then sampleDepth()
-      pause(HousekeepingEvery)
+      // a turn that throws - a third-party outbox's reclaim or depth - is logged, and the loop goes on after a poll
+      // interval; a reclaim that threw is tried again then
+      Try {
+        if lastReclaim.forall(at => System.nanoTime() - at >= ReclaimEvery.toNanos) then
+          val at = System.nanoTime()
+          reclaimOnce().left.foreach(e => logger.warn(s"Webhook dispatcher $holder could not reclaim: ${e.message}"))
+          lastReclaim = Some(at)
+        if meter.enabled then sampleDepth()
+      }.fold(
+        thrown => {
+          logger.warn(s"Webhook dispatcher $holder: a turn of the housekeeping loop failed: $thrown", thrown)
+          pause(settings.pollInterval)
+        },
+        _ => pause(HousekeepingEvery)
+      )
 
   private def pause(d: FiniteDuration): Unit = Try(stopping.await(d.toNanos, TimeUnit.NANOSECONDS)): Unit
 

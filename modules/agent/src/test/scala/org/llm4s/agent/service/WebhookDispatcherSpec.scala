@@ -701,6 +701,49 @@ class WebhookDispatcherSpec
     entries.map(f.delivery(_).state).distinct shouldBe Vector(DeliveryState.Delivered)
   }
 
+  it should "go on reclaiming after the outbox throws from a reclaim" in {
+    val f     = Fixture(always(200), endpointsOf())
+    val calls = new AtomicInteger()
+    val flaky = new WebhookOutbox:
+      export f.outbox.{ delivery, redeliver, depth, settle, take }
+      def reclaim(lifetime: FiniteDuration, limit: Int): Result[Int] =
+        if calls.getAndIncrement() == 0 then throw new IllegalStateException("the store fell over")
+        else f.outbox.reclaim(lifetime, limit)
+    val dispatcher =
+      new WebhookDispatcher(
+        flaky,
+        endpointsOf(),
+        always(200),
+        WebhookSettings.default.withPollInterval(10.millis),
+        MetricsCollector.noop
+      )
+    dispatcher.start()
+    val deadline = System.nanoTime() + 5.seconds.toNanos
+    while calls.get < 2 && System.nanoTime() < deadline do Thread.sleep(10)
+    dispatcher.shutdown()
+    calls.get shouldBe 2
+  }
+
+  it should "go on sampling the outbox's depth after the outbox throws from a depth read" in {
+    val m     = new Recording
+    val f     = Fixture(always(200), endpointsOf())
+    val calls = new AtomicInteger()
+    val flaky = new WebhookOutbox:
+      export f.outbox.{ delivery, redeliver, reclaim, settle, take }
+      def depth: Result[QueueDepth] =
+        if calls.getAndIncrement() == 0 then throw new IllegalStateException("the store fell over")
+        else f.outbox.depth
+    val dispatcher =
+      new WebhookDispatcher(flaky, endpointsOf(), always(200), WebhookSettings.default.withPollInterval(10.millis), m)
+    f.close()
+    dispatcher.start()
+    val deadline = System.nanoTime() + 5.seconds.toNanos
+    while m.gauges.isEmpty && System.nanoTime() < deadline do Thread.sleep(10)
+    dispatcher.shutdown()
+    calls.get should be >= 2
+    m.gauges.asScala.map(_._1).toSet shouldBe Set("llm4s.agent.webhook.pending", "llm4s.agent.webhook.oldest.seconds")
+  }
+
   it should "send no more than its concurrency at once, and wait for the attempts in flight on shutdown" in {
     val inFlight = new AtomicInteger()
     val most     = new AtomicInteger()
