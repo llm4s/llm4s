@@ -166,7 +166,48 @@ A document longer than `maxChunkChars` is split at paragraph, then sentence, bou
 | `maxDisambiguationCandidates` | `200` | The most candidate pairs disambiguation asks the model about. Candidates are nodes of one label where one name's words are all among the other's, such as "Jobs" and "Steve Jobs". |
 | `disambiguationBatchSize` | `25` | The most candidate pairs in one disambiguation call. |
 
-`GraphExtraction.graph` is a `SourceTrackedGraph`: read the merged graph from its `graph`, and call its `getNodeSources(nodeId)` or `getEdgeSources(sourceId, targetId, relationship)` with IDs from the merged graph to retrieve contributing documents. Entity linking remaps provenance to the merged IDs. Store the provenance separately if you save only the plain `Graph` to JSON.
+`GraphExtraction.graph` is a `SourceTrackedGraph`: read the merged graph from its `graph`, and call its `getNodeSources(nodeId)` or `getEdgeSources(sourceId, targetId, relationship)` with IDs from the merged graph to retrieve contributing documents. Entity linking remaps provenance to the merged IDs.
+
+### Persist provenance
+
+Every `GraphStore` keeps a node's or edge's source documents in the reserved property `_llm4s_sources` (`DocumentProvenance.SourcesKey`): a sorted JSON array of `DocumentSource` IDs. `SourceTrackedGraph.stamped` is the graph with that property on each element, ready for `upsertAll`, and `SourceTrackedGraph.fromStamped` reads a stored graph back into a `SourceTrackedGraph` (each source with its ID only; titles and metadata are not stored). Do not use the property for anything else.
+
+Give `MultiDocumentGraphBuilder` a store and it writes what it builds after linking: every node and edge the call's documents contributed, with their sources. An element the store already holds keeps the sources and properties it has there, with the new ones added. A store error is a `Left`. Linking sees only `existingGraph`, so to link new documents against everything the store holds, pass `SourceTrackedGraph.fromStamped` of `store.loadAll()`.
+
+```scala
+import org.llm4s.knowledgegraph.extraction.{DocumentSource, ExtractionConfig, GraphExtraction, MultiDocumentGraphBuilder}
+import org.llm4s.knowledgegraph.storage.GraphStore
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.types.Result
+
+def buildInto(client: LLMClient, store: GraphStore): Result[GraphExtraction] =
+  new MultiDocumentGraphBuilder(client, ExtractionConfig(), Some(store)).extractDocuments(Seq(
+    "Alice works at Acme." -> DocumentSource("staff", "Staff directory"),
+    "Bob works at Acme." -> DocumentSource("directory", "Engineering directory")
+  ))
+```
+
+### Remove or replace a document
+
+A document is removed by its provenance: it leaves every element's sources, and an element it was the last source of is deleted, a node with the edges it ends. An element other documents also contributed is kept with its properties as they are, since provenance is recorded per element, not per property. An element with no recorded sources is never touched.
+
+- `store.removeDocument(id)` removes a document from a store and returns a `DocumentRemoval` listing the nodes and edges deleted and kept. The in-memory and JSON stores do it all or nothing; the default every other store inherits pages through the graph and writes step by step.
+- `trackedGraph.removeDocument(id)` does the same to a `SourceTrackedGraph` in memory.
+- `builder.replaceDocument(text, source, existingGraph)` extracts the new version first, so a failed extraction is a `Left` that leaves the old version in place, then removes the old version from `existingGraph` and from the builder's store, adds the new one and writes it. When nodes of an earlier version survive because other documents cite them, in `existingGraph` or in the store, the new version's node IDs are namespaced `<id>#2__`, `#3__`, ... so that no new entity takes an old one's ID.
+
+`extractDocuments` refuses a document ID already in `existingGraph`, but it cannot see what a store holds: extracting a stored document again with it leaves the old version's elements beside the new. Use `replaceDocument` instead.
+
+```scala
+import org.llm4s.knowledgegraph.extraction.{DocumentSource, GraphExtraction, MultiDocumentGraphBuilder}
+import org.llm4s.knowledgegraph.storage.{DocumentRemoval, GraphStore}
+import org.llm4s.types.Result
+
+def updateStaff(builder: MultiDocumentGraphBuilder, text: String): Result[GraphExtraction] =
+  builder.replaceDocument(text, DocumentSource("staff", "Staff directory"))
+
+def dropDirectory(store: GraphStore): Result[DocumentRemoval] =
+  store.removeDocument("directory")
+```
 
 ## Answer questions from the graph
 
@@ -196,7 +237,7 @@ def askCompanyAgent(client: LLMClient, store: GraphStore): Result[AgentResult] =
   } yield result
 ```
 
-Graph QA citations describe the graph context used for the answer. For document provenance, look up the cited node or edge in your `SourceTrackedGraph`.
+Graph QA cites what the answer was given: one `Citation` per node, then one per edge (a path's edges included), at most `maxNodeCitations` (20) nodes and `maxEdgeCitations` (20) edges. An edge citation has its `relationship` and `targetId`. Each citation's `documents` lists the IDs of the documents that contributed the element, read from its [persisted provenance](#persist-provenance), and `GraphQAResult.sourceDocuments` lists them all; an element written without provenance cites none. The provenance property is not shown to the model.
 
 ## Prompt safety
 

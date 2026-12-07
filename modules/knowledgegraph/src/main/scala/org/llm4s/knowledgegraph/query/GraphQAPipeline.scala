@@ -1,7 +1,7 @@
 package org.llm4s.knowledgegraph.query
 
 import org.llm4s.context.tokens.{ Tokenizer, TokenizerId }
-import org.llm4s.knowledgegraph.{ Graph, Node, PromptFence }
+import org.llm4s.knowledgegraph.{ DocumentProvenance, Graph, Node, PromptFence }
 import org.llm4s.knowledgegraph.storage.{ Direction, GraphStore }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, SystemMessage, UserMessage }
@@ -15,7 +15,7 @@ import org.slf4j.LoggerFactory
  * the pattern: identify entities -> traverse for context -> rank entities -> generate answer.
  *
  * Multi-hop traversal follows relationship chains to gather evidence beyond direct neighbors.
- * Citations track which nodes and edges contributed to the answer.
+ * Citations name the nodes and edges the answer was given and the documents each came from (#2979).
  *
  * Context selection (#2975): a question's mentions are matched to nodes by name (exactly, or as whole words), the
  * model's guessed label only narrowing those matches; the best `maxEntities` become the identified entities, which
@@ -30,7 +30,7 @@ import org.slf4j.LoggerFactory
  * val result: Result[GraphQAResult] = pipeline.ask("Who does Alice work with?")
  * result.foreach { r =>
  *   println(r.answer)
- *   r.citations.foreach(c => println(s"Source: ${c.nodeLabel} ${c.nodeId}"))
+ *   r.citations.foreach(c => println(s"${c.nodeLabel} ${c.nodeId} from ${c.documents.mkString(", ")}"))
  * }
  * }}}
  *
@@ -217,7 +217,13 @@ class GraphQAPipeline(
   /** The context string and the nodes, edges and paths it shows, after the token budget. */
   private def selectContext(queryResult: GraphQueryResult): (String, GraphQueryResult) = {
     val nodeLines = queryResult.nodes.map { node =>
-      val propsStr = node.properties.toSeq.sortBy(_._1).map { case (k, v) => s"$k: ${renderValue(v)}" }.mkString(", ")
+      // Provenance is not a fact about the entity: it is cited, not shown (#2979)
+      val propsStr = DocumentProvenance
+        .facts(node.properties)
+        .toSeq
+        .sortBy(_._1)
+        .map { case (k, v) => s"$k: ${renderValue(v)}" }
+        .mkString(", ")
       s"- [${node.label}] ${node.id}: $propsStr"
     }
 
@@ -289,43 +295,26 @@ class GraphQAPipeline(
   }
 
   /**
-   * Builds citations from the graph context that contributed to the answer.
+   * Cites what the model was shown (#2979): each node, then each edge, then each edge of a shown path not already
+   * cited, with the documents it came from; at most `maxNodeCitations` nodes and `maxEdgeCitations` edges.
    */
   private def buildCitations(queryResult: GraphQueryResult): Seq[Citation] = {
-    val nodeCitations = queryResult.nodes.flatMap { node =>
-      if (node.properties.nonEmpty) {
-        node.properties.map { case (key, value) =>
-          val valueStr = value match {
-            case ujson.Str(s) => s
-            case other        => other.toString
-          }
-          Citation(
-            nodeId = node.id,
-            nodeLabel = node.label,
-            property = key,
-            value = valueStr
-          )
-        }
-      } else {
-        Seq(Citation(nodeId = node.id, nodeLabel = node.label))
-      }
-    }
-
-    val nodeMap = queryResult.nodes.map(n => n.id -> n.label).toMap
-
-    val edgeCitations = queryResult.edges.map { edge =>
-      val sourceLabel = nodeMap.getOrElse(edge.source, "Unknown")
-      val targetLabel = nodeMap.getOrElse(edge.target, "Unknown")
+    def docs(properties: Map[String, ujson.Value]) = DocumentProvenance.sources(properties).toSeq.sorted
+    val nodeCitations = queryResult.nodes
+      .take(math.max(0, config.maxNodeCitations))
+      .map(node => Citation(nodeId = node.id, nodeLabel = node.label, documents = docs(node.properties)))
+    val labels = queryResult.nodes.map(n => n.id -> n.label).toMap
+    val edges  = (queryResult.edges ++ queryResult.paths.flatten).distinctBy(_.key)
+    val edgeCitations = edges.take(math.max(0, config.maxEdgeCitations)).map { edge =>
       Citation(
         nodeId = edge.source,
-        nodeLabel = sourceLabel,
+        nodeLabel = labels.getOrElse(edge.source, "Unknown"),
         relationship = Some(edge.relationship),
-        property = "relationship",
-        value = s"$sourceLabel(${edge.source}) -> $targetLabel(${edge.target})"
+        targetId = Some(edge.target),
+        documents = docs(edge.properties)
       )
     }
-
-    (nodeCitations ++ edgeCitations).take(config.maxContextNodes + config.maxContextEdges)
+    nodeCitations ++ edgeCitations
   }
 
   // --- Entity identification ---

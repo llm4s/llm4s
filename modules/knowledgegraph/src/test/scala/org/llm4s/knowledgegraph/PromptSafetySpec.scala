@@ -121,7 +121,8 @@ class PromptSafetySpec extends AnyFunSuite with Matchers {
 
   test("GraphQueryTool bounds each citation, the number of citations and the answer") {
     val s = new InMemoryGraphStore()
-    (1 to 30).foreach(i => s.upsertNode(Node(s"n$i", "Doc", Map("text" -> ujson.Str("x" * 5000)))))
+    // Citations carry ids and document ids, not property values (#2979): a long id is what they cut
+    (1 to 30).foreach(i => s.upsertNode(Node(s"n$i" + "x" * 500, "Doc", Map("text" -> ujson.Str("x" * 5000)))))
     val llm = new ScriptedLLM("[]", """{"type": "find_nodes", "label": "Doc"}""", "y" * 20000)
     val tool = GraphQueryTool
       .toolSafe(llm, s, GraphQAConfig(useRanking = false), maxCitations = 5, maxCitationChars = 100)
