@@ -1,0 +1,92 @@
+package org.llm4s.eval
+
+import org.llm4s.annotation.Experimental
+import org.llm4s.error.{ LLMError, ProcessingError }
+import org.llm4s.types.Result
+
+import java.nio.charset.StandardCharsets
+import java.nio.file.{ Files, Path }
+import scala.util.Try
+
+/**
+ * A verdict as JUnit XML, which CI systems show as test results (docs/design/llm4s-eval.md, "Baselines and CI"). One
+ * `testsuite` named after the evaluation, holding a test case for each check every verdict makes (the run is complete,
+ * errors and missing cases do not grow, scorers are unchanged), one per threshold, and one failing test case per case
+ * that passed in the baseline and fails now.
+ */
+@Experimental
+object JUnitReport {
+
+  /** The report for `verdict`, which [[Regression.check]] gave under `thresholds`. */
+  def render(name: String, thresholds: Seq[Threshold], verdict: Verdict): String = {
+    val builtIn = verdict.failures.filter(_.threshold.isEmpty)
+    val checks = Vector(
+      ("run is complete", verdict.partial.map(r => s"the run is partial: $r").toVector),
+      ("errors and missing cases do not grow", builtIn.map(_.reason)),
+      (
+        "scorers are unchanged",
+        verdict.incomparable.map(i =>
+          s"${i.metric}: the scorer changed (${i.baseline.version} to ${i.current.version}); refresh the baseline"
+        )
+      )
+    )
+    val perThreshold = thresholds.toVector.distinct.map { t =>
+      (t.describe, verdict.failures.filter(_.threshold.contains(t)).map(_.reason))
+    }
+    val perCase = verdict.failures.collect { case f @ ThresholdFailure(_, Some(_: Threshold.NoNewFailures), _, _) =>
+      f.cases.map(id => (s"${f.metric}: ${id.value}", Vector(s"${id.value} passed in the baseline and fails now")))
+    }.flatten
+    val cases = checks ++ perThreshold ++ perCase
+
+    val sb = new StringBuilder
+    sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    sb.append(
+      s"""<testsuite name="${escape(name)}" tests="${cases.size}" failures="${cases.count(
+          _._2.nonEmpty
+        )}" errors="0">"""
+    )
+    sb.append('\n')
+    cases.foreach { case (test, problems) =>
+      val open = s"""  <testcase classname="${escape(name)}" name="${escape(test)}""""
+      if (problems.isEmpty) sb.append(open).append("/>\n")
+      else {
+        val message = problems.mkString("; ")
+        sb.append(open).append(">\n")
+        sb.append(s"""    <failure message="${escape(message)}">${escape(problems.mkString("\n"))}</failure>\n""")
+        sb.append("  </testcase>\n")
+      }
+    }
+    sb.append("</testsuite>\n")
+    sb.toString
+  }
+
+  /** Writes the report to `path`, replacing it and creating its directories. */
+  def write(name: String, thresholds: Seq[Threshold], verdict: Verdict, path: Path): Result[Unit] = {
+    val bytes = render(name, thresholds, verdict).getBytes(StandardCharsets.UTF_8)
+    Try(Option(path.toAbsolutePath.getParent).foreach(Files.createDirectories(_))).toEither
+      .flatMap(_ => DatasetFile.replaceAtomically(path, bytes))
+      .left
+      .map(e => ProcessingError("eval-junit-write", s"cannot write $path: ${LLMError.describeCause(e)}", Some(e)))
+  }
+
+  /** Text as XML 1.0 holds it: markup escaped, and every character XML cannot hold replaced by `?`. */
+  private[eval] def escape(text: String): String = {
+    val sb = new StringBuilder
+    text.codePoints().forEach { cp =>
+      cp match {
+        case '&'  => sb.append("&amp;")
+        case '<'  => sb.append("&lt;")
+        case '>'  => sb.append("&gt;")
+        case '"'  => sb.append("&quot;")
+        case '\'' => sb.append("&apos;")
+        case '\t' => sb.append("&#9;")
+        case '\n' => sb.append("&#10;")
+        case '\r' => sb.append("&#13;")
+        case c if (c >= 0x20 && c <= 0xd7ff) || (c >= 0xe000 && c <= 0xfffd) || (c >= 0x10000 && c <= 0x10ffff) =>
+          sb.appendAll(Character.toChars(c))
+        case _ => sb.append('?')
+      }
+    }
+    sb.toString
+  }
+}

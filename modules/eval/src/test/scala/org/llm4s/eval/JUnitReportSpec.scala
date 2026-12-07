@@ -1,0 +1,100 @@
+package org.llm4s.eval
+
+import org.scalatest.EitherValues
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+import org.w3c.dom.{ Document, Element }
+
+import java.io.ByteArrayInputStream
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import javax.xml.parsers.DocumentBuilderFactory
+
+/**
+ * `JUnitReport` (docs/design/llm4s-eval.md, "Baselines and CI"): one test case per threshold and per newly failing
+ * case, plus the checks every verdict makes (the run is complete, errors and missing do not grow, scorers unchanged).
+ */
+class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
+
+  import RegressionSpec._
+
+  private def parse(xml: String): Document =
+    DocumentBuilderFactory
+      .newInstance()
+      .newDocumentBuilder()
+      .parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)))
+
+  private def testcases(doc: Document): Vector[Element] = {
+    val nodes = doc.getElementsByTagName("testcase")
+    Vector.tabulate(nodes.getLength)(i => nodes.item(i).asInstanceOf[Element])
+  }
+
+  private def failed(e: Element): Boolean = e.getElementsByTagName("failure").getLength > 0
+
+  private val thresholds = Seq(Threshold.MaxDrop("judge", 0.1), Threshold.NoNewFailures("exact"))
+
+  "JUnitReport.render" should "give a passing test case per threshold and per check when the verdict passed" in {
+    val r     = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8)), ok("b", "exact" -> P, "judge" -> G(0.8))))
+    val doc   = parse(JUnitReport.render("support bot", thresholds, Regression.check(r, r, thresholds)))
+    val suite = doc.getDocumentElement
+    suite.getTagName shouldBe "testsuite"
+    suite.getAttribute("name") shouldBe "support bot"
+    suite.getAttribute("tests") shouldBe "5"
+    suite.getAttribute("failures") shouldBe "0"
+    testcases(doc).size shouldBe 5
+    testcases(doc).exists(failed) shouldBe false
+  }
+
+  it should "fail the checks and thresholds that failed, with one more failing test case per newly failing case" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8)), ok("b", "exact" -> P, "judge" -> G(0.8))))
+    val current = record(
+      Seq(ok("a", "exact" -> F, "judge" -> G(0.2)), ok("b", "exact" -> F, "judge" -> G(0.2))),
+      scorers = Seq(fp("exact"), fp("judge")),
+      outcome = RunOutcome.Partial("maxCost 1 reached")
+    )
+    val verdict = Regression.check(current, baseline, thresholds)
+    val doc     = parse(JUnitReport.render("support bot", thresholds, verdict))
+    // complete (fails), errors (passes), scorers (passes), MaxDrop (fails), NoNewFailures (fails), cases a and b (fail)
+    doc.getDocumentElement.getAttribute("tests") shouldBe "7"
+    doc.getDocumentElement.getAttribute("failures") shouldBe "5"
+    val failing = testcases(doc).filter(failed).map(_.getAttribute("name"))
+    failing.size shouldBe 5
+    failing.exists(_.contains("maxCost 1 reached")) shouldBe false // the reason is in the failure, not the name
+    testcases(doc)
+      .filter(failed)
+      .flatMap(e => Option(e.getElementsByTagName("failure").item(0)).map(_.getTextContent))
+      .mkString should
+      include("maxCost 1 reached")
+    (failing should contain).allOf("exact: a", "exact: b")
+  }
+
+  it should "fail a test case for an incomparable metric" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))))
+    val current  = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))), scorers = Seq(fp("exact"), fp("judge", "2")))
+    val doc      = parse(JUnitReport.render("s", Seq.empty, Regression.check(current, baseline, Seq.empty)))
+    val failing  = testcases(doc).filter(failed)
+    failing.size shouldBe 1
+    failing.head.getElementsByTagName("failure").item(0).getTextContent should include("judge")
+  }
+
+  it should "escape markup and drop characters XML cannot hold" in {
+    val r    = record(Seq(ok("a", "exact" -> P)), scorers = Seq(fp("exact")))
+    val name = "a <b> & \"c\" 'd' \u0001\ud800"
+    val doc  = parse(JUnitReport.render(name, Seq.empty, Regression.check(r, r, Seq.empty)))
+    doc.getDocumentElement.getAttribute("name") shouldBe "a <b> & \"c\" 'd' ??"
+  }
+
+  "JUnitReport.write" should "write the report, creating its directories" in {
+    val r    = record(Seq(ok("a", "exact" -> P)), scorers = Seq(fp("exact")))
+    val v    = Regression.check(r, r, Seq.empty)
+    val path = Files.createTempDirectory("junit").resolve("target/eval/s.xml")
+    JUnitReport.write("s", Seq.empty, v, path).value
+    new String(Files.readAllBytes(path), StandardCharsets.UTF_8) shouldBe JUnitReport.render("s", Seq.empty, v)
+  }
+
+  it should "say why it cannot write" in {
+    val file = Files.createTempFile("junit", ".xml")
+    val r    = record(Seq.empty, scorers = Seq.empty)
+    JUnitReport.write("s", Seq.empty, Regression.check(r, r, Seq.empty), file.resolve("x.xml")).isLeft shouldBe true
+  }
+}

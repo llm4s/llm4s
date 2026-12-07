@@ -20,8 +20,8 @@ cases, scores each output with **scorers**, and returns a **run record** you can
 [docs/design/llm4s-eval.md](https://github.com/llm4s/llm4s/blob/main/docs/design/llm4s-eval.md) and the decisions are
 in [RFC 0013](https://github.com/llm4s/llm4s/blob/main/docs/rfcs/0013-llm4s-eval.md); the epic is
 [#3431](https://github.com/llm4s/llm4s/issues/3431). This page covers the runner, the scorers (checks, LLM judges and
-embedding similarity), the output cache, offline replay and the record. Baselines with thresholds, agents and RAG come
-in later releases.
+embedding similarity), the output cache, offline replay, the record, and baselines that fail CI on a regression.
+Agents and RAG come in later releases.
 
 1. TOC
 {:toc}
@@ -327,3 +327,89 @@ dataset diff line by line and only the cases that moved show. `EvalRun.read` rea
 
 Keep run records under `target/eval/`. A record holds the model's outputs, so treat a committed one with the care you
 give the dataset it came from.
+
+Each metric also carries a 95% interval: a Wilson interval for its pass rate, and for its mean a percentile bootstrap of
+1,000 resamples of the cases, drawn from the run's seed, so the same run gives the same interval. `ConsoleReport` prints
+them under the table. A wide interval says the set is too small to tell a small change from noise.
+
+## Baselines in CI
+
+A **baseline** is a run record you commit, for example under `src/test/resources/eval/baselines/`. `Regression.check`
+compares a new run with it under **thresholds**, each naming a metric by its scorer's name:
+
+| Threshold | Fails when |
+|---|---|
+| `MinMean(metric, min)` | the run's mean is below `min` |
+| `MaxDrop(metric, drop)` | the mean over the cases both runs have fell by more than `drop` |
+| `MinPassRate(metric, min)` | the run's pass rate is below `min` (pass/fail metrics only) |
+| `NoNewFailures(metric)` | a case that passed in the baseline fails now (pass/fail metrics only) |
+| `MaxErrors(metric, extra)` | errors plus cases with no output grew by more than `extra` |
+
+```scala
+import org.llm4s.eval.{ ConsoleReport, EvalRun, JUnitReport, Regression, Threshold }
+
+import java.nio.file.Paths
+
+val thresholds = Seq(Threshold.MaxDrop("exact_match", 0.05), Threshold.NoNewFailures("exact_match"))
+
+val result = for {
+  current  <- EvalRun.read(Paths.get("target/eval/capitals.json"))
+  baseline <- EvalRun.read(Paths.get("src/test/resources/eval/baselines/capitals.json"))
+  verdict = Regression.check(current, baseline, thresholds)
+  _ <- JUnitReport.write("capitals", thresholds, verdict, Paths.get("target/eval/capitals.junit.xml"))
+} yield ConsoleReport.render(current, baseline, verdict)
+
+result.foreach(println)
+```
+
+Some rules hold whatever the thresholds say, so a run cannot pass by doing less:
+
+- A **partial** run fails (`Verdict.partial` says why).
+- For every metric, errors plus cases with no output, over the cases both runs have, may not grow. A judge that errs on
+  exactly the bad answers would otherwise raise the mean. `MaxErrors(metric, extra)` allows `extra` more.
+- A metric whose **scorer changed** (another judge model or rubric, a new scorer version) is **incomparable** and fails
+  until you refresh the baseline. A renamed scorer is a new metric instead.
+
+Cases are compared by id. Added and removed cases are listed in the verdict and never mixed into a mean. Shared cases
+whose prompt changed are compared as usual and listed too. A different target model does not fail the check: it is the change you are
+measuring, and `Verdict.modelsChanged` shows it. Thresholds compare with a tolerance of 1e-9, so a drop from 0.8 to 0.75
+passes `MaxDrop(metric, 0.05)`.
+
+`ConsoleReport.render(current, baseline, verdict)` prints the verdict and the cases that moved, worst first.
+`JUnitReport` writes one test case per check and threshold, and one per case that newly fails, for a CI system's test
+view.
+
+### With ScalaTest
+
+`EvalSuite` turns an evaluation into a test. Add ScalaTest to your test dependencies (`llm4s-eval` declares it
+optional), then:
+
+```scala
+import org.llm4s.eval.{ DatasetFile, EvalSuite, Scorers, Target, Threshold }
+import org.scalatest.funsuite.AnyFunSuite
+
+import java.nio.file.Paths
+
+class CapitalsEval extends AnyFunSuite with EvalSuite {
+  private val capitalOf = Map("France" -> "Paris", "Italy" -> "Rome")
+
+  evaluate("capitals")(
+    dataset = DatasetFile.readJsonl[String, String](Paths.get("eval/capitals.jsonl"), "capitals"),
+    target = Target.fn[String, String]("capital-lookup", "1")(country => Right(capitalOf.getOrElse(country, ""))),
+    scorers = Seq(Scorers.exactMatch[String]),
+    baseline = Paths.get("src/test/resources/eval/baselines/capitals.json"),
+    thresholds = Seq(Threshold.NoNewFailures("exact_match"))
+  )
+}
+```
+
+The test runs the evaluation, writes the record and a JUnit file under `target/eval/`, and fails with the console
+report when the check fails. A dataset that does not load fails it before any call. The first time, and whenever a
+change is meant, write the baseline with ScalaTest's config map and review it in the pull request's diff:
+
+```bash
+sbt "testOnly *CapitalsEval -- -Dllm4s.eval.update=true"
+```
+
+A partial run is never written as a baseline. Nothing else turns the update on: llm4s reads no environment variable or
+system property for it.

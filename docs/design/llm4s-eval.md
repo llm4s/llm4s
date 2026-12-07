@@ -707,3 +707,54 @@ Where the sections above are silent, or this slice changed them, slice (c) chose
   (the provider's own) and is metered. If a provider gains a native `completeStructured`, an explicit opt-in can
   forward to it then. Judge and embedding clients that throw are recorded as failed calls and returned as a `Left`,
   as `Target.prompt`'s are, so `maxCalls` counts them.
+
+## Choices made in slice (d)
+
+Where the sections above are silent, or this slice changed them, slice (d) chose as follows.
+
+- **Intervals are in format 1.** `MetricSummary` gains `meanInterval` and `passRateInterval`, each an `Interval(lower,
+  upper)` written `{"lower", "upper"}` or `null`, after `mean` and `passRate` in key order. Format 1 is not yet
+  released, so, as "Delivery" says, this changes format 1 rather than bumping it; a format-1 file written before this
+  slice lacks the two fields and is refused. The reader also refuses an interval whose lower end is above its upper.
+- **Wilson** is the closed form with z = 1.959963984540054, over the cases the pass rate counts. At 0% or 100% its end is
+  exactly 0 or 1, not the 0.9999999999999999 floating point gives.
+- **The bootstrap resamples cases**, not scores, so with repeats (slice g) a case's repeats stay together: 1,000
+  resamples, each the mean of every score of the cases drawn, and the 26th and 975th of the sorted means. Draws are
+  SplitMix64 from the metric's seed (the first 8 bytes of the sha-256 of `"<run seed>\u0000<metric name>"`, as a case's
+  seed is drawn from its id), each index the unsigned remainder by the number of cases, so the interval is the same on
+  every JVM and an independent script reproduces it.
+- **Which cases a threshold reads.** `MinMean` and `MinPassRate` read the current run's summary, over all its cases: they
+  are absolute. `MaxDrop`, `NoNewFailures` and the errors rule read only the shared cases. Every comparison has a
+  tolerance of 1e-9, so a drop from 0.8 to 0.75 passes `MaxDrop(m, 0.05)`. A threshold whose value is NaN or infinite
+  fails rather than passing every comparison.
+- **The errors rule** counts, per shared case, no output, no score, or an error in any repeat. It applies to metrics both
+  runs have with the same fingerprint; a new metric has no baseline to grow from and is skipped. A `MaxErrors` replaces
+  the rule for its metric; two for one metric are each checked.
+- **Missing metrics.** A threshold naming a metric the current run lacks fails; so does `MaxDrop`, `NoNewFailures` or
+  `MaxErrors` naming one the baseline lacks, which a baseline refresh fixes. An incomparable metric is reported once:
+  its relative thresholds are not checked, its absolute ones are.
+- **Pass and fail per case.** `NoNewFailures` lists a case that passed every repeat in the baseline and was scored in
+  every repeat now with some repeat failing; a case that now errs is left to the errors rule. A metric is graded when it
+  has scores and none, in either run, has a pass flag.
+- **`promptChanged`** lists a shared case only when both runs have a prompt hash for it, so a case the current run did
+  not reach is not listed. `modelsChanged` compares the headers' `models`, the models that answered.
+- **A partial baseline** is not refused: its cases not run count as missing, so the current run may miss as many. Commit
+  complete baselines; `EvalSuite` never writes a partial one.
+- **Types.** `ThresholdFailure(metric, threshold, reason, cases)`, with `threshold = None` for the errors rule;
+  `Incomparable(metric, baseline, current)` with both fingerprints; `Threshold.describe` for reports. Both case classes
+  and `Verdict` are built only by `Regression.check`.
+- **`JUnitReport.render(name, thresholds, verdict)`** takes the thresholds, since a verdict lists only failures. One
+  `testsuite` with three checks every verdict makes (the run is complete, errors and missing do not grow, scorers are
+  unchanged), one test case per threshold, and one failing test case per newly failing case. Characters XML 1.0 cannot
+  hold are written as `?`.
+- **`ConsoleReport.render(current, baseline, verdict)`** adds to the run's report the verdict, its reasons, the cases
+  added, removed or with a changed prompt, a model change, and the shared cases whose score moved: a case that lost its
+  score first, then the largest drops. The run's report lists each metric's intervals under the table, which keeps the
+  table's columns as they were.
+- **`EvalSuite`** is a `TestSuiteMixin` with the self-type `AnyFunSuite`: it reads ScalaTest's config map in
+  `withFixture`, the only place a `test` body's config map is visible. Files go under `evalOutputDir`, by default
+  `target/eval/` relative to the working directory, named after the test (lowercased, other characters `_`):
+  `<name>.json` always, `<name>.junit.xml` when it compares. With no baseline the test fails and says how to write one.
+  The update writes the baseline and passes without checking thresholds, since the baseline is reviewed in the diff;
+  it refuses a partial run. ScalaTest is an optional dependency of `llm4s-eval`, as the module placement says, not a
+  separate module.

@@ -191,13 +191,16 @@ object CaseResult {
 /**
  * One metric over the run.
  *
- * @param name     the scorer's name
- * @param n        cases scored: every repeat has a score
- * @param errors   cases where the scorer returned an error for some repeat
- * @param missing  cases with no output to score: the target failed, timed out, or a limit stopped the run first
- * @param mean     the mean of every score, over all repeats; `None` when there is none
- * @param passRate the share of scored cases that passed, a case passing only if every repeat did; `None` when no score
- *                 has a pass flag
+ * @param name             the scorer's name
+ * @param n                cases scored: every repeat has a score
+ * @param errors           cases where the scorer returned an error for some repeat
+ * @param missing          cases with no output to score: the target failed, timed out, or a limit stopped the run first
+ * @param mean             the mean of every score, over all repeats; `None` when there is none
+ * @param passRate         the share of scored cases that passed, a case passing only if every repeat did; `None` when no
+ *                         score has a pass flag
+ * @param meanInterval     the mean's 95% percentile bootstrap, 1,000 resamples of the cases drawn from the run's seed and
+ *                         the metric's name; `None` when there is no mean
+ * @param passRateInterval the pass rate's 95% Wilson interval; `None` when there is no pass rate
  */
 @Experimental
 final case class MetricSummary private (
@@ -206,25 +209,34 @@ final case class MetricSummary private (
   errors: Int,
   missing: Int,
   mean: Option[Double],
-  passRate: Option[Double]
+  passRate: Option[Double],
+  meanInterval: Option[Interval],
+  passRateInterval: Option[Interval]
 ) {
-  def withName(name: String): MetricSummary                 = copy(name = name)
-  def withN(n: Int): MetricSummary                          = copy(n = n)
-  def withErrors(errors: Int): MetricSummary                = copy(errors = errors)
-  def withMissing(missing: Int): MetricSummary              = copy(missing = missing)
-  def withMean(mean: Option[Double]): MetricSummary         = copy(mean = mean)
-  def withPassRate(passRate: Option[Double]): MetricSummary = copy(passRate = passRate)
+  def withName(name: String): MetricSummary                           = copy(name = name)
+  def withN(n: Int): MetricSummary                                    = copy(n = n)
+  def withErrors(errors: Int): MetricSummary                          = copy(errors = errors)
+  def withMissing(missing: Int): MetricSummary                        = copy(missing = missing)
+  def withMean(mean: Option[Double]): MetricSummary                   = copy(mean = mean)
+  def withMeanInterval(meanInterval: Option[Interval]): MetricSummary = copy(meanInterval = meanInterval)
+  def withPassRate(passRate: Option[Double]): MetricSummary           = copy(passRate = passRate)
+  def withPassRateInterval(passRateInterval: Option[Interval]): MetricSummary =
+    copy(passRateInterval = passRateInterval)
 }
 
 object MetricSummary {
+
+  /** A summary; the intervals default to none, so a summary built by hand may leave them out. */
   def apply(
     name: String,
     n: Int,
     errors: Int,
     missing: Int,
     mean: Option[Double],
-    passRate: Option[Double]
-  ): MetricSummary = new MetricSummary(name, n, errors, missing, mean, passRate)
+    passRate: Option[Double],
+    meanInterval: Option[Interval] = None,
+    passRateInterval: Option[Interval] = None
+  ): MetricSummary = new MetricSummary(name, n, errors, missing, mean, passRate, meanInterval, passRateInterval)
 }
 
 /**

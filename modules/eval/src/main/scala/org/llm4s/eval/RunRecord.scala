@@ -96,13 +96,18 @@ private[eval] object RunRecord {
     ujson.Obj("model" -> j.model.asString, "rubricHash" -> j.rubricHash, "options" -> j.options)
 
   private def metric(m: MetricSummary): ujson.Value = ujson.Obj(
-    "name"     -> m.name,
-    "n"        -> num(m.n.toLong),
-    "errors"   -> num(m.errors.toLong),
-    "missing"  -> num(m.missing.toLong),
-    "mean"     -> opt(m.mean)(ujson.Num(_)),
-    "passRate" -> opt(m.passRate)(ujson.Num(_))
+    "name"             -> m.name,
+    "n"                -> num(m.n.toLong),
+    "errors"           -> num(m.errors.toLong),
+    "missing"          -> num(m.missing.toLong),
+    "mean"             -> opt(m.mean)(ujson.Num(_)),
+    "meanInterval"     -> opt(m.meanInterval)(interval),
+    "passRate"         -> opt(m.passRate)(ujson.Num(_)),
+    "passRateInterval" -> opt(m.passRateInterval)(interval)
   )
+
+  private def interval(i: Interval): ujson.Value =
+    ujson.Obj("lower" -> ujson.Num(i.lower), "upper" -> ujson.Num(i.upper))
 
   private def caseResult(c: CaseResult): ujson.Value = ujson.Obj(
     "exampleId"  -> c.exampleId.value,
@@ -368,8 +373,18 @@ private[eval] object RunRecord {
       errors   <- get(o, at, "errors")(count)
       missing  <- get(o, at, "missing")(count)
       mean     <- get(o, at, "mean")(nullable(_, _)(double))
+      meanCI   <- get(o, at, "meanInterval")(nullable(_, _)(readInterval))
       passRate <- get(o, at, "passRate")(nullable(_, _)(double))
-    } yield MetricSummary(name, n, errors, missing, mean, passRate)
+      passCI   <- get(o, at, "passRateInterval")(nullable(_, _)(readInterval))
+    } yield MetricSummary(name, n, errors, missing, mean, passRate, meanCI, passCI)
+
+  private def readInterval(v: ujson.Value, at: String): D[Interval] =
+    for {
+      o     <- obj(v, at)
+      lower <- get(o, at, "lower")(double)
+      upper <- get(o, at, "upper")(double)
+      _     <- if (lower <= upper) Right(()) else Left(Failure(at, s"lower end $lower is above upper end $upper"))
+    } yield Interval(lower, upper)
 
   private def readCase(v: ujson.Value, at: String): D[CaseResult] =
     for {

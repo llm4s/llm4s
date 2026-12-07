@@ -1,0 +1,258 @@
+package org.llm4s.eval
+
+import org.llm4s.annotation.Experimental
+import org.llm4s.eval.dataset.ExampleId
+import org.llm4s.types.ProviderModelTypes.ModelName
+
+import java.util.Locale
+
+/**
+ * A rule a run must keep against its baseline (docs/design/llm4s-eval.md, "Baselines and CI"). Each names a metric, a
+ * scorer's name. Values are compared with a tolerance of 1e-9, so a drop of 0.05 from 0.8 to 0.75 is a drop of 0.05.
+ */
+@Experimental
+enum Threshold {
+
+  /** The current run's mean is at least `min`. */
+  case MinMean(metric: String, min: Double)
+
+  /** The baseline's mean minus the current run's, over the cases both have, is at most `drop`. */
+  case MaxDrop(metric: String, drop: Double)
+
+  /** The current run's pass rate is at least `min`; needs a pass/fail metric. */
+  case MinPassRate(metric: String, min: Double)
+
+  /** No case that passed in the baseline fails now; needs a pass/fail metric. */
+  case NoNewFailures(metric: String)
+
+  /** Errors plus missing cases over the shared cases may exceed the baseline's by `extra` (by 0 without this). */
+  case MaxErrors(metric: String, extra: Int)
+
+  /** The metric this threshold reads. */
+  def metric: String
+
+  /** The threshold as a person reads it. */
+  def describe: String = this match {
+    case MinMean(m, min)     => s"$m: mean at least ${Regression.show(min)}"
+    case MaxDrop(m, drop)    => s"$m: mean drops by at most ${Regression.show(drop)}"
+    case MinPassRate(m, min) => s"$m: pass rate at least ${Regression.show(min)}"
+    case NoNewFailures(m)    => s"$m: no case that passed in the baseline fails"
+    case MaxErrors(m, extra) => s"$m: errors and missing grow by at most $extra"
+  }
+}
+
+/**
+ * A threshold the current run broke, or the rule every metric keeps: its errors and missing cases over the shared cases
+ * do not grow.
+ *
+ * @param metric    the metric
+ * @param threshold the threshold broken; `None` for the errors rule, when no [[Threshold.MaxErrors]] names the metric
+ * @param reason    why, for a person
+ * @param cases     the cases that broke it: newly failing ones, or ones that newly erred or have no output
+ */
+@Experimental
+final case class ThresholdFailure private[eval] (
+  metric: String,
+  threshold: Option[Threshold],
+  reason: String,
+  cases: Vector[ExampleId]
+)
+
+/**
+ * A metric whose scorer changed (another judge model, rubric or version), so its scores cannot be compared with the
+ * baseline's until the baseline is refreshed.
+ */
+@Experimental
+final case class Incomparable private[eval] (metric: String, baseline: ScorerFingerprint, current: ScorerFingerprint)
+
+/** The models that answered, when they differ: the change being measured, which does not fail the check. */
+@Experimental
+final case class ModelChange(baseline: Vector[ModelName], current: Vector[ModelName])
+
+/**
+ * The outcome of [[Regression.check]].
+ *
+ * @param passed        no failure, no incomparable metric, and a complete current run
+ * @param partial       why the current run is partial, which fails the check whatever the thresholds say
+ * @param failures      the thresholds and rules broken
+ * @param incomparable  metrics whose scorer changed
+ * @param added         cases only the current run has
+ * @param removed       cases only the baseline has
+ * @param promptChanged shared cases whose prompt hash differs (both runs have one)
+ * @param modelsChanged the models that answered, when they differ
+ */
+@Experimental
+final case class Verdict private[eval] (
+  passed: Boolean,
+  partial: Option[String],
+  failures: Vector[ThresholdFailure],
+  incomparable: Vector[Incomparable],
+  added: Set[ExampleId],
+  removed: Set[ExampleId],
+  promptChanged: Set[ExampleId],
+  modelsChanged: Option[ModelChange]
+)
+
+/** Compares a run with its baseline (docs/design/llm4s-eval.md, "Baselines and CI"). */
+@Experimental
+object Regression {
+
+  private val Tolerance = 1e-9
+
+  private[eval] def show(d: Double): String = String.format(Locale.ROOT, "%.4f", Double.box(d))
+
+  /** How one case did on one metric. */
+  private enum Status {
+    case Passed, Failed, Graded, Bad
+  }
+
+  /**
+   * Checks `current` against `baseline` under `thresholds`. Comparison is per case id over the cases both runs have.
+   * The check fails when the current run is partial, when a metric is incomparable, when a threshold is broken (or
+   * names a metric a run lacks, or reads a pass rate of a graded metric), and when a metric's errors plus missing cases
+   * over the shared cases exceed the baseline's by more than [[Threshold.MaxErrors]] allows (0 without one).
+   */
+  def check(current: EvalRun, baseline: EvalRun, thresholds: Seq[Threshold]): Verdict = {
+    val currentById  = current.cases.map(c => c.exampleId -> c).toMap
+    val baselineById = baseline.cases.map(c => c.exampleId -> c).toMap
+    val shared       = current.cases.map(_.exampleId).filter(baselineById.contains).sortBy(_.value)
+
+    val currentScorers  = current.header.scorers.map(s => s.name -> s).toMap
+    val baselineScorers = baseline.header.scorers.map(s => s.name -> s).toMap
+    val incomparable = current.header.scorers.sortBy(_.name).flatMap { c =>
+      baselineScorers.get(c.name).filter(_ != c).map(b => Incomparable(c.name, b, c))
+    }
+    val incomparableNames = incomparable.map(_.metric).toSet
+    // metrics both runs have with the same scorer: the ones a relative rule can read
+    val comparable =
+      currentScorers.keySet.intersect(baselineScorers.keySet).diff(incomparableNames).toVector.sorted
+
+    def status(c: CaseResult, metric: String): Status = {
+      val entries = c.scores.getOrElse(metric, Vector.empty)
+      if (c.outputs.isEmpty || entries.isEmpty || entries.exists(_.isLeft)) Status.Bad
+      else {
+        val flags = entries.collect { case Right(s) => s.passed }
+        if (flags.exists(_.isEmpty)) Status.Graded
+        else if (flags.forall(_.contains(true))) Status.Passed
+        else Status.Failed
+      }
+    }
+    def badCases(byId: Map[ExampleId, CaseResult], metric: String): Vector[ExampleId] =
+      shared.filter(id => status(byId(id), metric) == Status.Bad)
+    def sharedMean(byId: Map[ExampleId, CaseResult], metric: String): Option[Double] = {
+      val values = shared.map(byId).filter(_.outputs.nonEmpty).flatMap { c =>
+        c.scores.getOrElse(metric, Vector.empty).collect { case Right(s) => s.value }
+      }
+      if (values.isEmpty) None else Some(values.sum / values.size)
+    }
+    def graded(metric: String): Boolean = {
+      val scores = (current.cases ++ baseline.cases).flatMap(_.scores.getOrElse(metric, Vector.empty)).collect {
+        case Right(s) => s
+      }
+      scores.nonEmpty && scores.forall(_.passed.isEmpty)
+    }
+
+    def fail(t: Threshold, reason: String, cases: Vector[ExampleId] = Vector.empty) =
+      Some(ThresholdFailure(t.metric, Some(t), reason, cases))
+
+    def errorsRule(metric: String, extra: Int, t: Option[Threshold]): Option[ThresholdFailure] = {
+      val now    = badCases(currentById, metric)
+      val before = badCases(baselineById, metric)
+      if (now.size <= before.size + extra) None
+      else {
+        val allowed = if (extra == 0) "" else s" (allowed ${before.size + extra})"
+        Some(
+          ThresholdFailure(
+            metric,
+            t,
+            s"$metric: errors and missing cases over the shared cases rose from ${before.size} to ${now.size}$allowed",
+            now.filterNot(before.toSet)
+          )
+        )
+      }
+    }
+
+    def one(t: Threshold): Option[ThresholdFailure] = {
+      val m            = t.metric
+      lazy val summary = current.metric(m)
+      val inCurrent    = currentScorers.contains(m)
+      val inBaseline   = baselineScorers.contains(m)
+      val relative     = t match { case _: Threshold.MinMean | _: Threshold.MinPassRate => false; case _ => true }
+      val values = t match {
+        case Threshold.MinMean(_, v)     => Seq(v)
+        case Threshold.MaxDrop(_, v)     => Seq(v)
+        case Threshold.MinPassRate(_, v) => Seq(v)
+        case _                           => Seq.empty
+      }
+      if (values.exists(v => v.isNaN || v.isInfinite)) fail(t, s"${t.describe}: the value is not a finite number")
+      else if (!inCurrent) fail(t, s"${t.describe}: the current run has no metric $m")
+      else if (relative && !inBaseline) fail(t, s"${t.describe}: the baseline has no metric $m; refresh it")
+      else if (relative && incomparableNames.contains(m)) None // reported as incomparable
+      else
+        t match {
+          case Threshold.MinMean(_, min) =>
+            summary.flatMap(_.mean) match {
+              case None                                 => fail(t, s"${t.describe}: $m has no mean")
+              case Some(mean) if mean < min - Tolerance => fail(t, s"${t.describe}: the mean is ${show(mean)}")
+              case _                                    => None
+            }
+          case Threshold.MinPassRate(_, min) =>
+            summary.flatMap(_.passRate) match {
+              case None if graded(m)                    => fail(t, s"${t.describe}: $m is graded, with no pass/fail")
+              case None                                 => fail(t, s"${t.describe}: $m has no pass rate")
+              case Some(rate) if rate < min - Tolerance => fail(t, s"${t.describe}: the pass rate is ${show(rate)}")
+              case _                                    => None
+            }
+          case Threshold.MaxDrop(_, drop) =>
+            (sharedMean(baselineById, m), sharedMean(currentById, m)) match {
+              case (Some(b), Some(c)) if b - c > drop + Tolerance =>
+                fail(t, s"${t.describe}: over the shared cases it fell from ${show(b)} to ${show(c)}")
+              case (Some(_), Some(_)) => None
+              case _ => fail(t, s"${t.describe}: there is no mean over the shared cases in both runs to compare")
+            }
+          case Threshold.NoNewFailures(_) =>
+            if (graded(m)) fail(t, s"${t.describe}: $m is graded, with no pass/fail")
+            else {
+              val newly = shared.filter(id =>
+                status(baselineById(id), m) == Status.Passed && status(currentById(id), m) == Status.Failed
+              )
+              if (newly.isEmpty) None
+              else
+                fail(
+                  t,
+                  s"${t.describe}: ${newly.map(_.value).mkString(", ")} passed in the baseline and fail now",
+                  newly
+                )
+            }
+          case Threshold.MaxErrors(_, extra) => errorsRule(m, extra, Some(t))
+        }
+    }
+
+    val explicitErrors = thresholds.collect { case Threshold.MaxErrors(m, _) => m }.toSet
+    val ruleFailures   = comparable.filterNot(explicitErrors).flatMap(errorsRule(_, 0, None))
+    val failures       = ruleFailures ++ thresholds.toVector.flatMap(one)
+
+    val partial = current.header.outcome match {
+      case RunOutcome.Partial(reason) => Some(reason)
+      case RunOutcome.Complete        => None
+    }
+    val promptChanged = shared.filter { id =>
+      (currentById(id).promptHash, baselineById(id).promptHash) match {
+        case (Some(c), Some(b)) => c != b
+        case _                  => false
+      }
+    }.toSet
+    val models = (current.header.models.distinct.sorted, baseline.header.models.distinct.sorted)
+
+    Verdict(
+      passed = partial.isEmpty && failures.isEmpty && incomparable.isEmpty,
+      partial = partial,
+      failures = failures,
+      incomparable = incomparable,
+      added = currentById.keySet -- baselineById.keySet,
+      removed = baselineById.keySet -- currentById.keySet,
+      promptChanged = promptChanged,
+      modelsChanged = if (models._1 == models._2) None else Some(ModelChange(models._2, models._1))
+    )
+  }
+}

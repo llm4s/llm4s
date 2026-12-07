@@ -48,11 +48,22 @@ object ConsoleReport {
             m.n.toString,
             m.errors.toString,
             m.missing.toString,
-            m.mean.fold("-")(v => String.format(Locale.ROOT, "%.3f", Double.box(v))),
-            m.passRate.fold("-")(v => String.format(Locale.ROOT, "%.1f%%", Double.box(v * 100)))
+            m.mean.fold("-")(fixed),
+            m.passRate.fold("-")(percent)
           )
         )
       )
+    }
+
+    val intervals = run.metrics.filter(m => m.meanInterval.isDefined || m.passRateInterval.isDefined)
+    if (intervals.nonEmpty) {
+      line("")
+      line("95% intervals:")
+      intervals.foreach { m =>
+        val parts = m.meanInterval.map(i => s"mean [${fixed(i.lower)}, ${fixed(i.upper)}]").toVector ++
+          m.passRateInterval.map(i => s"pass rate [${percent(i.lower)}, ${percent(i.upper)}]")
+        line(s"  ${m.name}: ${parts.mkString(", ")}")
+      }
     }
 
     val problems = run.cases.flatMap { c =>
@@ -82,6 +93,71 @@ object ConsoleReport {
       s"cost: ${c.calls} calls, ${c.embeddingCalls} embedding calls, $tokens tokens, $$$cost$unpriced, " +
         String.format(Locale.ROOT, "%.1f s", Double.box(seconds))
     )
+    sb.toString
+  }
+
+  private def fixed(v: Double): String   = String.format(Locale.ROOT, "%.3f", Double.box(v))
+  private def percent(v: Double): String = String.format(Locale.ROOT, "%.1f%%", Double.box(v * 100))
+
+  /**
+   * The current run's report, then the verdict against `baseline`: passed or failed and why (a partial run, an
+   * incomparable metric, each broken threshold), the cases added, removed or whose prompt changed, a model change, and
+   * the shared cases whose score moved, worst first: a case that lost its score, then the largest drops.
+   */
+  def render(current: EvalRun, baseline: EvalRun, verdict: Verdict): String = {
+    val sb                                                      = new StringBuilder(render(current))
+    def line(s: String): Unit                                   = { sb.append(s); sb.append('\n') }
+    def ids(set: Set[org.llm4s.eval.dataset.ExampleId]): String = set.map(_.value).toVector.sorted.mkString(", ")
+
+    line("")
+    line(if (verdict.passed) "verdict: passed" else "verdict: failed")
+    verdict.partial.foreach(r => line(s"  the run is partial: $r"))
+    verdict.incomparable.foreach { i =>
+      line(
+        s"  ${i.metric}: incomparable, the scorer changed (${i.baseline.version} to ${i.current.version}); refresh the baseline"
+      )
+    }
+    verdict.failures.foreach(f => line(s"  ${f.reason}"))
+    if (verdict.added.nonEmpty) line(s"added: ${ids(verdict.added)}")
+    if (verdict.removed.nonEmpty) line(s"removed: ${ids(verdict.removed)}")
+    if (verdict.promptChanged.nonEmpty) line(s"prompt changed: ${ids(verdict.promptChanged)}")
+    verdict.modelsChanged.foreach { c =>
+      line(
+        s"models changed: ${c.baseline.map(_.asString).mkString(", ")} -> ${c.current.map(_.asString).mkString(", ")}"
+      )
+    }
+
+    val baselineById = baseline.cases.map(c => c.exampleId -> c).toMap
+    val incomparable = verdict.incomparable.map(_.metric).toSet
+    def caseMean(c: CaseResult, metric: String): Option[Double] = {
+      val entries = c.scores.getOrElse(metric, Vector.empty)
+      if (c.outputs.isEmpty || entries.isEmpty || entries.exists(_.isLeft)) None
+      else Some(entries.collect { case Right(s) => s.value }.sum / entries.size)
+    }
+    val metrics = current.header.scorers.map(_.name).filter(n => baseline.header.scorers.exists(_.name == n))
+    val moved = for {
+      c      <- current.cases
+      b      <- baselineById.get(c.exampleId).toVector
+      metric <- metrics.filterNot(incomparable)
+      before = caseMean(b, metric)
+      after  = caseMean(c, metric)
+      if before != after
+    } yield {
+      val key = (before, after) match {
+        case (Some(x), Some(y)) => y - x
+        case (Some(_), None)    => Double.NegativeInfinity
+        case _                  => Double.PositiveInfinity
+      }
+      val text = s"  ${c.exampleId.value} $metric: ${before.fold("none")(fixed)} -> ${after.fold("none")(fixed)}"
+      (key, c.exampleId.value, text)
+    }
+    if (moved.nonEmpty) {
+      line("")
+      line("cases that moved, worst first:")
+      val sorted = moved.sortBy(m => (m._1, m._2))
+      sorted.take(MaxListedCases).foreach(m => line(m._3))
+      if (sorted.size > MaxListedCases) line(s"  and ${sorted.size - MaxListedCases} more")
+    }
     sb.toString
   }
 }

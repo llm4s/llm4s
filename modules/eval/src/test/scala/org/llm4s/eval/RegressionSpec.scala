@@ -1,0 +1,395 @@
+package org.llm4s.eval
+
+import org.llm4s.eval.dataset.ExampleId
+import org.llm4s.llmconnect.model.UsageSummary
+import org.llm4s.types.ProviderModelTypes.ModelName
+import org.scalatest.EitherValues
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import java.time.Instant
+
+/**
+ * `Regression.check` (docs/design/llm4s-eval.md, "Baselines and CI"). Every run here is built by hand, and its metric
+ * summaries are computed by this spec's own arithmetic, so the expected verdicts follow from the design's rules alone.
+ */
+class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
+
+  import RegressionSpec._
+
+  // ---- the runs compared ----
+
+  "Regression.check" should "pass two runs with the same results" in {
+    val r = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8)), ok("b", "exact" -> F, "judge" -> G(0.4))))
+    val v = Regression.check(r, r, Seq(Threshold.MaxDrop("judge", 0.0), Threshold.NoNewFailures("exact")))
+    v.passed shouldBe true
+    v.partial shouldBe None
+    v.failures shouldBe empty
+    v.incomparable shouldBe empty
+    v.added shouldBe empty
+    v.removed shouldBe empty
+    v.promptChanged shouldBe empty
+    v.modelsChanged shouldBe None
+  }
+
+  it should "pass two empty runs with no thresholds" in {
+    val empty = record(Seq.empty, scorers = Seq.empty)
+    Regression.check(empty, empty, Seq.empty).passed shouldBe true
+  }
+
+  it should "fail a threshold on two empty runs, since neither has the metric" in {
+    val empty = record(Seq.empty, scorers = Seq.empty)
+    val v     = Regression.check(empty, empty, Seq(Threshold.MinMean("judge", 0.5)))
+    v.passed shouldBe false
+    v.failures.map(_.metric) shouldBe Vector("judge")
+    v.failures.head.reason should include("judge")
+  }
+
+  it should "list every baseline case as removed when the current run has none, and fail a drop it cannot compute" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8)), ok("b", "exact" -> P, "judge" -> G(0.8))))
+    val current  = record(Seq.empty)
+    val v        = Regression.check(current, baseline, Seq(Threshold.MaxDrop("judge", 0.1)))
+    v.removed shouldBe Set(ExampleId("a"), ExampleId("b"))
+    v.added shouldBe empty
+    v.passed shouldBe false
+    v.failures.map(f => (f.metric, f.threshold)) shouldBe Vector(("judge", Some(Threshold.MaxDrop("judge", 0.1))))
+  }
+
+  // ---- what cannot be gamed ----
+
+  it should "fail a partial current run whatever the thresholds say, and say why" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))))
+    val current =
+      record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))), outcome = RunOutcome.Partial("maxCalls 2 reached"))
+    val v = Regression.check(current, baseline, Seq.empty)
+    v.passed shouldBe false
+    v.partial shouldBe Some("maxCalls 2 reached")
+    v.failures shouldBe empty
+  }
+
+  it should "fail when a metric's errors over the shared cases grow, naming the cases" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8)), ok("b", "exact" -> P, "judge" -> G(0.2))))
+    // the judge errs on exactly the bad answer, which would raise its mean
+    val current = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8)), ok("b", "exact" -> P, "judge" -> E("timeout"))))
+    val v       = Regression.check(current, baseline, Seq(Threshold.MaxDrop("judge", 0.0)))
+    v.passed shouldBe false
+    v.failures.map(f => (f.metric, f.threshold, f.cases)) shouldBe Vector(("judge", None, Vector(ExampleId("b"))))
+  }
+
+  it should "count a case with no output as missing for every metric" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8)), ok("b", "exact" -> P, "judge" -> G(0.8))))
+    val current  = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8)), missing("b")))
+    val v        = Regression.check(current, baseline, Seq.empty)
+    v.passed shouldBe false
+    v.failures.map(f => (f.metric, f.threshold, f.cases)).sortBy(_._1) shouldBe Vector(
+      ("exact", None, Vector(ExampleId("b"))),
+      ("judge", None, Vector(ExampleId("b")))
+    )
+  }
+
+  it should "pass when errors move to another case but do not grow" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> E("x")), ok("b", "exact" -> P, "judge" -> G(0.5))))
+    val current  = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.5)), ok("b", "exact" -> P, "judge" -> E("x"))))
+    Regression.check(current, baseline, Seq.empty).passed shouldBe true
+  }
+
+  "Threshold.MaxErrors" should "allow `extra` more errors and missing cases for its metric only" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8)), ok("b", "exact" -> P, "judge" -> G(0.8))))
+    val current  = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8)), missing("b")))
+    val v        = Regression.check(current, baseline, Seq(Threshold.MaxErrors("judge", 1)))
+    v.passed shouldBe false
+    v.failures.map(f => (f.metric, f.threshold)) shouldBe Vector(("exact", None))
+    Regression
+      .check(current, baseline, Seq(Threshold.MaxErrors("judge", 1), Threshold.MaxErrors("exact", 1)))
+      .passed shouldBe true
+  }
+
+  it should "fail, as itself, when the errors exceed the baseline's by more than `extra`" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8)), ok("b", "exact" -> P, "judge" -> G(0.8))))
+    val current  = record(Seq(ok("a", "exact" -> P, "judge" -> E("x")), ok("b", "exact" -> P, "judge" -> E("y"))))
+    val v        = Regression.check(current, baseline, Seq(Threshold.MaxErrors("judge", 1)))
+    v.passed shouldBe false
+    v.failures.map(f => (f.metric, f.threshold, f.cases)) shouldBe
+      Vector(("judge", Some(Threshold.MaxErrors("judge", 1)), Vector(ExampleId("a"), ExampleId("b"))))
+  }
+
+  it should "fail when it names a metric the run lacks" in {
+    val r = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))))
+    Regression.check(r, r, Seq(Threshold.MaxErrors("absent", 1))).failures.map(_.metric) shouldBe Vector("absent")
+  }
+
+  // ---- incomparable metrics and model changes ----
+
+  it should "make a metric whose scorer fingerprint changed incomparable, and fail until the baseline is refreshed" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))))
+    val newJudge = ScorerFingerprint("judge", "1", Some(JudgeRecord(ModelName("judge-2"), "rubric")))
+    val current  = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.2))), scorers = Seq(fp("exact"), newJudge))
+    val v        = Regression.check(current, baseline, Seq(Threshold.MaxDrop("judge", 0.0)))
+    v.passed shouldBe false
+    v.incomparable.map(i => (i.metric, i.baseline, i.current)) shouldBe Vector(("judge", fp("judge"), newJudge))
+    // a drop against an incomparable baseline means nothing, so it is not reported a second time
+    v.failures shouldBe empty
+  }
+
+  it should "still check an absolute threshold on an incomparable metric" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))))
+    val current  = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.2))), scorers = Seq(fp("exact"), fp("judge", "2")))
+    val v        = Regression.check(current, baseline, Seq(Threshold.MinMean("judge", 0.5)))
+    v.incomparable.map(_.metric) shouldBe Vector("judge")
+    v.failures.map(f => (f.metric, f.threshold)) shouldBe Vector(("judge", Some(Threshold.MinMean("judge", 0.5))))
+  }
+
+  it should "treat a renamed scorer as a new metric, not an incomparable one" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))))
+    val current  = record(Seq(ok("a", "exact" -> P, "judge2" -> G(0.8))), scorers = Seq(fp("exact"), fp("judge2")))
+    val v        = Regression.check(current, baseline, Seq.empty)
+    v.incomparable shouldBe empty
+    v.passed shouldBe true
+  }
+
+  it should "show a changed target model without failing on it" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))), models = Vector(ModelName("m1")))
+    val current  = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8))), models = Vector(ModelName("m2")))
+    val v        = Regression.check(current, baseline, Seq.empty)
+    v.passed shouldBe true
+    v.modelsChanged shouldBe Some(ModelChange(Vector(ModelName("m1")), Vector(ModelName("m2"))))
+  }
+
+  // ---- shared, added and removed cases ----
+
+  it should "compare means over the shared cases only, listing added and removed cases apart" in {
+    // over all cases the mean falls from 0.7333 to 0.6; over the shared cases b and c it stays at 0.6
+    val baseline =
+      record(Seq(ok("a", "judge" -> G(1.0)), ok("b", "judge" -> G(0.6)), ok("c", "judge" -> G(0.6))), judgeOnly)
+    val current =
+      record(Seq(ok("b", "judge" -> G(0.6)), ok("c", "judge" -> G(0.6)), ok("d", "judge" -> G(0.6))), judgeOnly)
+    val v = Regression.check(current, baseline, Seq(Threshold.MaxDrop("judge", 0.05)))
+    v.passed shouldBe true
+    v.added shouldBe Set(ExampleId("d"))
+    v.removed shouldBe Set(ExampleId("a"))
+  }
+
+  it should "list the shared cases whose prompt hash changed, without failing on it" in {
+    val baseline = record(Seq(ok("a", "judge" -> G(0.5)), ok("b", "judge" -> G(0.5))), judgeOnly)
+    val current = record(
+      Seq(ok("a", "judge" -> G(0.5)), ok("b", "judge" -> G(0.5)).withPromptHash("edited")),
+      judgeOnly
+    )
+    val v = Regression.check(current, baseline, Seq.empty)
+    v.promptChanged shouldBe Set(ExampleId("b"))
+    v.passed shouldBe true
+  }
+
+  it should "not call a case's prompt changed when one run has no prompt hash for it" in {
+    val baseline = record(Seq(ok("a", "judge" -> G(0.5))), judgeOnly)
+    val current  = record(Seq(ok("a", "judge" -> G(0.5)).withPromptHash(None)), judgeOnly)
+    Regression.check(current, baseline, Seq.empty).promptChanged shouldBe empty
+  }
+
+  // ---- MaxDrop ----
+
+  "Threshold.MaxDrop" should "pass a drop of exactly the allowed amount and fail a larger one" in {
+    val baseline = record(Seq(ok("a", "judge" -> G(0.75)), ok("b", "judge" -> G(0.75))), judgeOnly)
+    val current  = record(Seq(ok("a", "judge" -> G(0.5)), ok("b", "judge" -> G(0.5))), judgeOnly)
+    Regression.check(current, baseline, Seq(Threshold.MaxDrop("judge", 0.25))).passed shouldBe true
+    val v = Regression.check(current, baseline, Seq(Threshold.MaxDrop("judge", 0.24)))
+    v.passed shouldBe false
+    v.failures.map(f => (f.metric, f.threshold)) shouldBe Vector(("judge", Some(Threshold.MaxDrop("judge", 0.24))))
+  }
+
+  it should "pass a drop of 0.05 from 0.8 to 0.75, which floating point makes 0.05000000000000004" in {
+    val baseline = record(Seq(ok("a", "judge" -> G(0.8))), judgeOnly)
+    val current  = record(Seq(ok("a", "judge" -> G(0.75))), judgeOnly)
+    Regression.check(current, baseline, Seq(Threshold.MaxDrop("judge", 0.05))).passed shouldBe true
+    Regression
+      .check(record(Seq(ok("a", "judge" -> G(0.7))), judgeOnly), baseline, Seq(Threshold.MaxDrop("judge", 0.05)))
+      .passed shouldBe false
+  }
+
+  it should "pass an improvement" in {
+    val baseline = record(Seq(ok("a", "judge" -> G(0.2))), judgeOnly)
+    val current  = record(Seq(ok("a", "judge" -> G(0.9))), judgeOnly)
+    Regression.check(current, baseline, Seq(Threshold.MaxDrop("judge", 0.0))).passed shouldBe true
+  }
+
+  it should "fail when the baseline has no such metric" in {
+    val baseline = record(Seq(ok("a", "exact" -> P)), scorers = Seq(fp("exact")))
+    val current  = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.5))))
+    val v        = Regression.check(current, baseline, Seq(Threshold.MaxDrop("judge", 0.1)))
+    v.passed shouldBe false
+    v.failures.head.reason should include("baseline")
+  }
+
+  it should "fail when the current run has no score on the shared cases" in {
+    val baseline = record(Seq(ok("a", "judge" -> G(0.5))), judgeOnly)
+    val current  = record(Seq(ok("a", "judge" -> E("x"))), judgeOnly)
+    val v        = Regression.check(current, baseline, Seq(Threshold.MaxDrop("judge", 0.1)))
+    v.failures.map(_.threshold) should contain(Some(Threshold.MaxDrop("judge", 0.1)))
+  }
+
+  // ---- MinMean and MinPassRate ----
+
+  "Threshold.MinMean" should "pass a mean equal to the minimum and fail one below" in {
+    val current = record(Seq(ok("a", "judge" -> G(0.6)), ok("b", "judge" -> G(0.6))), judgeOnly)
+    Regression.check(current, current, Seq(Threshold.MinMean("judge", 0.6))).passed shouldBe true
+    Regression.check(current, current, Seq(Threshold.MinMean("judge", 0.61))).passed shouldBe false
+  }
+
+  it should "fail a metric with no mean" in {
+    val current = record(Seq(ok("a", "judge" -> E("x"))), judgeOnly)
+    val v       = Regression.check(current, current, Seq(Threshold.MinMean("judge", 0.0)))
+    v.failures.map(f => (f.metric, f.threshold)) shouldBe Vector(("judge", Some(Threshold.MinMean("judge", 0.0))))
+  }
+
+  it should "fail a threshold whose value is not a finite number, rather than pass it" in {
+    val current = record(Seq(ok("a", "judge" -> G(0.6))), judgeOnly)
+    Seq(Threshold.MinMean("judge", Double.NaN), Threshold.MaxDrop("judge", Double.NaN)).foreach { t =>
+      withClue(t) {
+        val v = Regression.check(current, current, Seq(t))
+        v.passed shouldBe false
+        v.failures.map(_.threshold) shouldBe Vector(Some(t))
+      }
+    }
+  }
+
+  "Threshold.MinPassRate" should "pass a pass rate equal to the minimum and fail one below" in {
+    val current = record(Seq(ok("a", "exact" -> P), ok("b", "exact" -> F)), scorers = Seq(fp("exact")))
+    Regression.check(current, current, Seq(Threshold.MinPassRate("exact", 0.5))).passed shouldBe true
+    Regression.check(current, current, Seq(Threshold.MinPassRate("exact", 0.75))).passed shouldBe false
+  }
+
+  it should "fail on a graded metric, saying it has no pass/fail" in {
+    val current = record(Seq(ok("a", "judge" -> G(0.9))), judgeOnly)
+    val v       = Regression.check(current, current, Seq(Threshold.MinPassRate("judge", 0.5)))
+    v.passed shouldBe false
+    v.failures.head.reason should include("graded")
+  }
+
+  // ---- NoNewFailures ----
+
+  "Threshold.NoNewFailures" should "fail a case that passed in the baseline and fails now, and only that one" in {
+    val exactOnly = Seq(fp("exact"))
+    val baseline  = record(Seq(ok("a", "exact" -> P), ok("b", "exact" -> P), ok("c", "exact" -> F)), exactOnly)
+    val current   = record(Seq(ok("a", "exact" -> F), ok("b", "exact" -> P), ok("c", "exact" -> P)), exactOnly)
+    val v         = Regression.check(current, baseline, Seq(Threshold.NoNewFailures("exact")))
+    v.passed shouldBe false
+    v.failures.map(f => (f.metric, f.threshold, f.cases)) shouldBe
+      Vector(("exact", Some(Threshold.NoNewFailures("exact")), Vector(ExampleId("a"))))
+  }
+
+  it should "leave a case that now errs to the errors rule" in {
+    val exactOnly = Seq(fp("exact"))
+    val baseline  = record(Seq(ok("a", "exact" -> P)), exactOnly)
+    val current   = record(Seq(ok("a", "exact" -> E("x"))), exactOnly)
+    val v         = Regression.check(current, baseline, Seq(Threshold.NoNewFailures("exact")))
+    v.failures.map(f => (f.metric, f.threshold)) shouldBe Vector(("exact", None))
+  }
+
+  it should "fail on a graded metric, saying it has no pass/fail" in {
+    val current = record(Seq(ok("a", "judge" -> G(0.9))), judgeOnly)
+    val v       = Regression.check(current, current, Seq(Threshold.NoNewFailures("judge")))
+    v.passed shouldBe false
+    v.failures.head.reason should include("graded")
+  }
+
+  it should "fail a case that passes in one repeat and fails in another, if it passed in the baseline" in {
+    val exactOnly = Seq(fp("exact"))
+    val baseline  = record(Seq(ok("a", "exact" -> P)), exactOnly)
+    val current = record(
+      Seq(
+        ok("a", "exact" -> P)
+          .withOutputs(Vector(ujson.Str("x"), ujson.Str("y")))
+          .withCached(Vector(false, false))
+          .withScores(Map("exact" -> Vector(Right(Score.pass()), Right(Score.fail()))))
+      ),
+      exactOnly
+    )
+    Regression.check(current, baseline, Seq(Threshold.NoNewFailures("exact"))).failures.flatMap(_.cases) shouldBe
+      Vector(ExampleId("a"))
+  }
+}
+
+object RegressionSpec {
+
+  /** A score as a case's spec gives it: pass, fail, graded, or an error. */
+  sealed trait S
+  case object P                   extends S
+  case object F                   extends S
+  final case class G(v: Double)   extends S
+  final case class E(msg: String) extends S
+
+  def fp(name: String, version: String = "1"): ScorerFingerprint = ScorerFingerprint(name, version)
+
+  val judgeOnly: Seq[ScorerFingerprint] = Seq(fp("judge"))
+
+  private def entry(s: S): Either[String, Score] = s match {
+    case P    => Right(Score.pass())
+    case F    => Right(Score.fail())
+    case G(v) => Score.of(v).left.map(_.message)
+    case E(m) => Left(m)
+  }
+
+  /** A case with one output and one score per named metric. */
+  def ok(id: String, scores: (String, S)*): CaseResult =
+    CaseResult(
+      ExampleId(id),
+      Some(s"prompt-$id"),
+      Vector(ujson.Str(s"output of $id")),
+      Vector(false),
+      scores.map { case (name, s) => name -> Vector(entry(s)) }.toMap,
+      None
+    )
+
+  /** A case whose target failed: no output, no score. */
+  def missing(id: String): CaseResult =
+    CaseResult(ExampleId(id), Some(s"prompt-$id"), Vector.empty, Vector.empty, Map.empty, Some("target failed"))
+
+  /** A metric's summary by plain arithmetic, as the design defines `n`, `errors`, `missing`, mean and pass rate. */
+  private def summary(name: String, cases: Seq[CaseResult]): MetricSummary = {
+    val withOutput = cases.filter(_.outputs.nonEmpty)
+    val entries    = withOutput.map(_.scores.getOrElse(name, Vector.empty))
+    val values     = entries.flatMap(_.collect { case Right(s) => s.value })
+    val flagged =
+      entries.filter(e => e.nonEmpty && e.forall(_.exists(_.passed.isDefined))).map(_.forall(_.exists(_.passed.get)))
+    MetricSummary(
+      name,
+      n = entries.count(e => e.nonEmpty && e.forall(_.isRight)),
+      errors = entries.count(_.exists(_.isLeft)),
+      missing = cases.size - withOutput.size,
+      mean = if (values.isEmpty) None else Some(values.sum / values.size),
+      passRate = if (flagged.isEmpty) None else Some(flagged.count(identity).toDouble / flagged.size)
+    )
+  }
+
+  def record(
+    cases: Seq[CaseResult],
+    scorers: Seq[ScorerFingerprint] = Seq(fp("exact"), fp("judge")),
+    outcome: RunOutcome = RunOutcome.Complete,
+    models: Vector[ModelName] = Vector(ModelName("m1"))
+  ): EvalRun =
+    EvalRun(
+      RunHeader(
+        llm4sVersion = "test",
+        dataset = DatasetRef("set", DatasetVersion("v"), cases.size),
+        target = TargetFingerprint("t", "1"),
+        models = models,
+        scorers = scorers.toVector.sortBy(_.name),
+        seed = 0L,
+        repeats = 1,
+        outcome = outcome,
+        cacheHits = 0,
+        labels = Map.empty
+      ),
+      scorers.map(_.name).sorted.map(summary(_, cases)).toVector,
+      cases.toVector.sortBy(_.exampleId.value),
+      RunCost(
+        Instant.EPOCH,
+        Instant.EPOCH,
+        UsageSummary(),
+        0L,
+        0L,
+        0L,
+        cases.toVector.map(c => CaseCost(c.exampleId, 0L, UsageSummary(), 0L, Vector.empty))
+      )
+    )
+}
