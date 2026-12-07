@@ -68,6 +68,45 @@ class ExtractionRobustnessSpec extends AnyFunSuite with Matchers with LoneElemen
     llm.calls should have size 2
   }
 
+  test("an empty reply is retried with the original conversation, without an empty assistant turn") {
+    val llm = new Scripted((_, n) => Right((if (n == 1) "   " else OneNode, FinishReason.Stop)))
+    new FreeFormExtractor(llm).extract("Alice.").map(_.nodes.keySet) shouldBe Right(Set("1"))
+    llm.calls should have size 2
+    val (first, second) = (llm.calls(0)._1.messages, llm.calls(1)._1.messages)
+    second shouldBe first
+    second.collect { case a: AssistantMessage => a } shouldBe empty
+    second.map(_.content).exists(_.contains("could not be read as a knowledge graph")) shouldBe false
+  }
+
+  test("a retry cut at the output limit is refused as truncated, after exactly two calls") {
+    val llm = new Scripted((_, n) =>
+      if (n == 1) Right(("not json", FinishReason.Stop))
+      else Right(("""{"nodes": [{"id": "1", "lab""", FinishReason.Length))
+    )
+    val error = new FreeFormExtractor(llm).extract("Alice.").left.toOption.get
+    error.message should include("output limit")
+    error shouldBe a[ProcessingError]
+    error.asInstanceOf[ProcessingError].operation shouldBe "knowledge_graph_extraction"
+    llm.calls should have size 2
+    llm.calls(1)._1.messages.takeRight(2).head shouldBe AssistantMessage("not json")
+  }
+
+  test("a reply that stays malformed fails with the operation of the extractor that asked") {
+    val schema = ExtractionSchema.simple(Seq("Person"), Nil)
+
+    val freeForm = replies("no graph here")
+    val freeFormError =
+      new FreeFormExtractor(freeForm).extract("Alice.").left.toOption.get.asInstanceOf[ProcessingError]
+    freeFormError.operation shouldBe "knowledge_graph_extraction"
+    freeForm.calls should have size 2
+
+    val guided = replies("no graph here")
+    val guidedError =
+      new SchemaGuidedExtractor(guided).extract("Alice.", schema).left.toOption.get.asInstanceOf[ProcessingError]
+    guidedError.operation shouldBe "schema_guided_extraction"
+    guided.calls should have size 2
+  }
+
   test("extraction asks for JSON and refuses a reply cut at the output limit, without a retry") {
     val llm    = new Scripted((_, _) => Right(("""{"nodes": [{"id": "1", "lab""", FinishReason.Length)))
     val result = new FreeFormExtractor(llm).extract("Alice.")
