@@ -13,7 +13,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * `JUnitReport` (docs/design/llm4s-eval.md, "Baselines and CI"): one test case per threshold and per newly failing
- * case, plus the checks every verdict makes (the run is complete, errors and missing do not grow, scorers unchanged).
+ * case, plus the checks every verdict makes (the run is complete, no case newly errs or misses its output, scorers unchanged).
  */
 class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
 

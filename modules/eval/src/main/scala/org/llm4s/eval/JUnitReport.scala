@@ -11,7 +11,7 @@ import scala.util.Try
 /**
  * A verdict as JUnit XML, which CI systems show as test results (docs/design/llm4s-eval.md, "Baselines and CI"). One
  * `testsuite` named after the evaluation, holding a test case for each check every verdict makes (the run is complete,
- * errors and missing cases do not grow, scorers are unchanged), one per threshold, and one failing test case per case
+ * no case newly errs or misses its output, scorers are unchanged), one per threshold, and one failing test case per case
  * that passed in the baseline and fails now.
  */
 @Experimental
@@ -22,7 +22,7 @@ object JUnitReport {
     val builtIn = verdict.failures.filter(_.threshold.isEmpty)
     val checks = Vector(
       ("run is complete", verdict.partial.map(r => s"the run is partial: $r").toVector),
-      ("errors and missing cases do not grow", builtIn.map(_.reason)),
+      ("no case newly errs or misses its output", builtIn.map(_.reason)),
       (
         "scorers are unchanged",
         verdict.incomparable.map(i => s"${i.metric}: the scorer changed (${i.change}); refresh the baseline")

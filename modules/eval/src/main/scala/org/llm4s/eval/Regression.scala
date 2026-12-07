@@ -25,7 +25,10 @@ enum Threshold {
   /** No case that passed in the baseline fails now; needs a pass/fail metric. */
   case NoNewFailures(metric: String)
 
-  /** Errors plus missing cases over the shared cases may exceed the baseline's by `extra` (by 0 without this). */
+  /**
+   * At most `extra` shared cases are newly bad: they erred or have no output now, and did not in the baseline (0 without
+   * this). Counted per case, not as a total, so an error that moves from a bad answer to a good one counts.
+   */
   case MaxErrors(metric: String, extra: Int)
 
   /** The metric this threshold reads. */
@@ -37,13 +40,12 @@ enum Threshold {
     case MaxDrop(m, drop)    => s"$m: mean drops by at most ${Regression.show(drop)}"
     case MinPassRate(m, min) => s"$m: pass rate at least ${Regression.show(min)}"
     case NoNewFailures(m)    => s"$m: no case that passed in the baseline fails"
-    case MaxErrors(m, extra) => s"$m: errors and missing grow by at most $extra"
+    case MaxErrors(m, extra) => s"$m: at most $extra shared cases newly err or miss"
   }
 }
 
 /**
- * A threshold the current run broke, or the rule every metric keeps: its errors and missing cases over the shared cases
- * do not grow.
+ * A threshold the current run broke, or the rule every metric keeps: no shared case newly errs or misses its output.
  *
  * @param metric    the metric
  * @param threshold the threshold broken; `None` for the errors rule, when no [[Threshold.MaxErrors]] names the metric
@@ -127,8 +129,8 @@ object Regression {
   /**
    * Checks `current` against `baseline` under `thresholds`. Comparison is per case id over the cases both runs have.
    * The check fails when the current run is partial, when a metric is incomparable, when a threshold is broken (or
-   * names a metric a run lacks, or reads a pass rate of a graded metric), and when a metric's errors plus missing cases
-   * over the shared cases exceed the baseline's by more than [[Threshold.MaxErrors]] allows (0 without one).
+   * names a metric a run lacks, or reads a pass rate of a graded metric), and when more shared cases newly err or miss
+   * their output on a metric than [[Threshold.MaxErrors]] allows (0 without one). A case bad in both runs does not count.
    */
   def check(current: EvalRun, baseline: EvalRun, thresholds: Seq[Threshold]): Verdict = {
     val currentById  = current.cases.map(c => c.exampleId -> c).toMap
@@ -176,15 +178,17 @@ object Regression {
     def errorsRule(metric: String, extra: Int, t: Option[Threshold]): Option[ThresholdFailure] = {
       val now    = badCases(currentById, metric)
       val before = badCases(baselineById, metric)
-      if (now.size <= before.size + extra) None
+      // per case: a case bad now and not in the baseline, so an error that moves from one case to another counts
+      val newly = now.filterNot(before.toSet)
+      if (newly.size <= extra) None
       else {
-        val allowed = if (extra == 0) "" else s" (allowed ${before.size + extra})"
+        val allowed = if (extra == 0) "" else s" (allowed $extra)"
         Some(
           ThresholdFailure(
             metric,
             t,
-            s"$metric: errors and missing cases over the shared cases rose from ${before.size} to ${now.size}$allowed",
-            now.filterNot(before.toSet)
+            s"$metric: ${newly.size} shared cases newly err or have no output$allowed: ${newly.map(_.value).mkString(", ")}",
+            newly
           )
         )
       }

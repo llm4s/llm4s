@@ -343,7 +343,7 @@ compares a new run with it under **thresholds**, each naming a metric by its sco
 | `MaxDrop(metric, drop)` | the mean over the cases both runs have fell by more than `drop` |
 | `MinPassRate(metric, min)` | the run's pass rate is below `min` (pass/fail metrics only) |
 | `NoNewFailures(metric)` | a case that passed in the baseline fails now (pass/fail metrics only) |
-| `MaxErrors(metric, extra)` | errors plus cases with no output grew by more than `extra` |
+| `MaxErrors(metric, extra)` | more than `extra` shared cases err or have no output now and did not in the baseline |
 
 ```scala
 import org.llm4s.eval.{ ConsoleReport, EvalRun, JUnitReport, Regression, Threshold }
@@ -365,8 +365,9 @@ result.foreach(println)
 Some rules hold whatever the thresholds say, so a run cannot pass by doing less:
 
 - A **partial** run fails (`Verdict.partial` says why).
-- For every metric, errors plus cases with no output, over the cases both runs have, may not grow. A judge that errs on
-  exactly the bad answers would otherwise raise the mean. `MaxErrors(metric, extra)` allows `extra` more.
+- For every metric, no case both runs have may err or lose its output when it did not in the baseline. A judge that
+  errs on exactly the bad answers would otherwise raise the mean, even if its errors only moved from one case to
+  another. `MaxErrors(metric, extra)` allows `extra` such cases; a case that errs in both runs does not count.
 - A metric whose **scorer changed** (another judge model or rubric, a new scorer version) is **incomparable** and fails
   until you refresh the baseline. A renamed scorer is a new metric instead.
 

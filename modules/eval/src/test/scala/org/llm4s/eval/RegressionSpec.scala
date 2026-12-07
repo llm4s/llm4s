@@ -87,13 +87,35 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     )
   }
 
-  it should "pass when errors move to another case but do not grow" in {
-    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> E("x")), ok("b", "exact" -> P, "judge" -> G(0.5))))
-    val current  = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.5)), ok("b", "exact" -> P, "judge" -> E("x"))))
-    Regression.check(current, baseline, Seq.empty).passed shouldBe true
+  // The design's "what cannot be gamed": the rule closes the route of a judge that errs on exactly the bad answers. An
+  // error that moves from the bad answer (b) to a good one (a) keeps the total at 1 and each run's mean at 0.75, so it
+  // is counted per case: a is newly bad.
+  it should "fail when an error moves to another case, though the total does not grow, naming that case" in {
+    val baseline = record(
+      Seq(ok("a", "judge" -> G(1.0)), ok("b", "judge" -> E("timeout")), ok("c", "judge" -> G(0.5))),
+      judgeOnly
+    )
+    val current = record(
+      Seq(ok("a", "judge" -> E("timeout")), ok("b", "judge" -> G(1.0)), ok("c", "judge" -> G(0.5))),
+      judgeOnly
+    )
+    val t = Threshold.MaxErrors("judge", 0)
+    val v = Regression.check(current, baseline, Seq(t, Threshold.MaxDrop("judge", 0.0)))
+    v.passed shouldBe false
+    v.failures.map(f => (f.metric, f.threshold, f.cases)) shouldBe Vector(("judge", Some(t), Vector(ExampleId("a"))))
+    v.failures.head.reason should endWith(": a")
+    // the same without a MaxErrors: the rule every metric keeps
+    Regression.check(current, baseline, Seq.empty).failures.map(f => (f.threshold, f.cases)) shouldBe
+      Vector((None, Vector(ExampleId("a"))))
   }
 
-  "Threshold.MaxErrors" should "allow `extra` more errors and missing cases for its metric only" in {
+  it should "not count a case that errs in both runs" in {
+    val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> E("x")), ok("b", "exact" -> P, "judge" -> G(0.5))))
+    val current  = record(Seq(ok("a", "exact" -> P, "judge" -> E("y")), ok("b", "exact" -> P, "judge" -> G(0.5))))
+    Regression.check(current, baseline, Seq(Threshold.MaxErrors("judge", 0))).passed shouldBe true
+  }
+
+  "Threshold.MaxErrors" should "allow `extra` newly erring or missing cases for its metric only" in {
     val baseline = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8)), ok("b", "exact" -> P, "judge" -> G(0.8))))
     val current  = record(Seq(ok("a", "exact" -> P, "judge" -> G(0.8)), missing("b")))
     val v        = Regression.check(current, baseline, Seq(Threshold.MaxErrors("judge", 1)))
