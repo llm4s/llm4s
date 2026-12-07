@@ -3,7 +3,7 @@ package org.llm4s.agent.service
 import org.llm4s.agent.{ Agent, AgentId, AgentResult, AgentStatus, CompletionFixture, ScriptedLLMClient, SpecTools }
 import org.llm4s.agent.graph.{ GraphError, GraphRuntime, InMemoryCheckpointer, NodeId, RunConfig, ThreadId }
 import org.llm4s.agent.graph.tool.{ ToolContent, ToolOutcome }
-import org.llm4s.error.ValidationError
+import org.llm4s.error.{ LLMError, ValidationError }
 import org.llm4s.llmconnect.model.SystemMessage
 import org.llm4s.testutil.TestTimeLimit
 import org.llm4s.types.Result
@@ -66,6 +66,33 @@ class AssistantsSpec extends AnyFlatSpec with TestTimeLimit with Matchers with E
 
     def systemPrompt(model: String, call: Int): Option[String] =
       clients(model).sent(call).collectFirst { case SystemMessage(text) => text }
+  }
+
+  /**
+   * `inner`, with what a test needs to get between `Assistants` and its store: `failVersion` fails the read of a
+   * version, `failVersions` the read of them all, and `afterAdd` runs once a create or an add has been stored, before
+   * the call returns - where another caller's `agent(id, version)` can land.
+   */
+  final private class WrappedStore(inner: AssistantStore) extends AssistantStore {
+    @volatile var failVersion: Int => Option[LLMError] = _ => None
+    @volatile var failVersions: Option[LLMError]       = None
+    @volatile var afterAdd: Assistant => Unit          = _ => ()
+
+    def create(id: AssistantId, agentId: AgentId, config: AssistantConfig): Result[Assistant] =
+      inner.create(id, agentId, config).map { a =>
+        afterAdd(a); a
+      }
+    def addVersion(id: AssistantId, config: AssistantConfig, activate: Boolean): Result[Assistant] =
+      inner.addVersion(id, config, activate).map { a =>
+        afterAdd(a); a
+      }
+    def activate(id: AssistantId, version: Int): Result[Assistant] = inner.activate(id, version)
+    def assistant(id: AssistantId): Result[Option[Assistant]]      = inner.assistant(id)
+    def version(id: AssistantId, version: Int): Result[Option[AssistantVersion]] =
+      failVersion(version).toLeft(()).flatMap(_ => inner.version(id, version))
+    def versions(id: AssistantId): Result[Vector[AssistantVersion]] =
+      failVersions.toLeft(()).flatMap(_ => inner.versions(id))
+    def assistants(): Result[Vector[Assistant]] = inner.assistants()
   }
 
   private def suspended(result: AgentResult) = result.status match {
@@ -131,6 +158,21 @@ class AssistantsSpec extends AnyFlatSpec with TestTimeLimit with Matchers with E
     (f.assistants.agent(f.id).value should be).theSameInstanceAs(first)
     (f.assistants.agent(f.id, 1).value should be).theSameInstanceAs(first)
     f.builds.get() shouldBe afterCreate
+  }
+
+  it should "stay the one already handed out when create or update finishes after it" in {
+    val f          = new Fixture
+    val store      = new WrappedStore(f.store)
+    val assistants = Assistants(store, Seq(f.template)).value
+    // another caller asks for the version between its being stored and create/update keeping the agent it built
+    var handedOut = Vector.empty[Agent]
+    store.afterAdd = a => handedOut = handedOut :+ assistants.agent(f.id, a.latestVersion).value
+
+    assistants.create(f.id, support, AssistantConfig().withSystemPrompt("one")).value
+    assistants.update(f.id, AssistantConfig().withSystemPrompt("two")).value
+    handedOut should have size 2
+    (assistants.agent(f.id, 1).value should be).theSameInstanceAs(handedOut(0))
+    (assistants.agent(f.id, 2).value should be).theSameInstanceAs(handedOut(1))
   }
 
   it should "be built from its store when this instance did not add it" in {
@@ -219,6 +261,84 @@ class AssistantsSpec extends AnyFlatSpec with TestTimeLimit with Matchers with E
     (chosen should be).theSameInstanceAs(f.assistants.agent(f.id, 2).value)
     chosen.resume(thread, Map(parked.proceed(held))).value.answer shouldBe Some("large 1")
     f.clients("small").callCount shouldBe 0
+  }
+
+  it should "never be resumed by a staged version, whatever its graph" in {
+    val f = new Fixture
+    f.assistants.create(f.id, support, AssistantConfig().withSystemPrompt("one")).value
+    val thread = ThreadId("t-staged")
+    val parked = f.assistants.agent(f.id).value.run(thread, "hold", holdAtModel).value
+    val held   = suspended(parked)
+
+    f.assistants.update(f.id, AssistantConfig().withSystemPrompt("two")).value
+    // version 3 has version 1's graph (its prompt and tools) and a model no thread has run on, and is only staged
+    f.assistants.update(f.id, AssistantConfig().withSystemPrompt("one").withModel("large"), activate = false).value
+    f.assistants.versions(f.id).value.map(_.hasBeenActive) shouldBe Vector(true, true, false)
+
+    val chosen = f.assistants.agentFor(f.id, thread).value
+    (chosen should be).theSameInstanceAs(f.assistants.agent(f.id, 1).value)
+    chosen.resume(thread, Map(parked.proceed(held))).value.answer shouldBe Some("small 1")
+    f.clients("large").callCount shouldBe 0
+  }
+
+  it should "be resumed by a version that was activated and then rolled back, the newest whose graph can take it" in {
+    val f = new Fixture
+    f.assistants.create(f.id, support, AssistantConfig().withSystemPrompt("one")).value
+    val thread = ThreadId("t-rolled-back")
+    val parked = f.assistants.agent(f.id).value.run(thread, "hold", holdAtModel).value
+    val held   = suspended(parked)
+
+    f.assistants.update(f.id, AssistantConfig().withSystemPrompt("two")).value
+    f.assistants.update(f.id, AssistantConfig().withSystemPrompt("one").withModel("large"), activate = false).value
+    (f.assistants.agentFor(f.id, thread).value should be).theSameInstanceAs(f.assistants.agent(f.id, 1).value)
+
+    // once activated the staged version has been active, and stays eligible after a rollback: the accepted limit
+    f.assistants.activate(f.id, 3).value
+    f.assistants.activate(f.id, 2).value
+    val chosen = f.assistants.agentFor(f.id, thread).value
+    (chosen should be).theSameInstanceAs(f.assistants.agent(f.id, 3).value)
+    chosen.resume(thread, Map(parked.proceed(held))).value.answer shouldBe Some("large 1")
+    f.clients("small").callCount shouldBe 0
+  }
+
+  it should "get the store's failure, not a refusal, when a version it might fall back to cannot be read" in {
+    val f = new Fixture
+    f.assistants.create(f.id, support, AssistantConfig().withSystemPrompt("one")).value
+    val thread = ThreadId("t-store-down")
+    val parked = f.assistants.agent(f.id).value.run(thread, "hold", holdAtModel).value
+    val held   = suspended(parked)
+    f.assistants.update(f.id, AssistantConfig().withSystemPrompt("two")).value
+
+    // another instance over the same store: it has built no version, so it reads each from the store
+    val store   = new WrappedStore(f.store)
+    val sibling = Assistants(store, Seq(f.template)).value
+    val down    = ValidationError("store", "unreachable")
+
+    store.failVersion = v => Option.when(v == 1)(down)
+    sibling.agentFor(f.id, thread).left.value shouldBe down
+    store.failVersion = _ => None
+    store.failVersions = Some(down)
+    sibling.agentFor(f.id, thread).left.value shouldBe down
+
+    store.failVersions = None
+    sibling.agentFor(f.id, thread).value.resume(thread, Map(parked.proceed(held))).value.answer shouldBe
+      Some("small 1")
+  }
+
+  it should "get the template's failure, not a refusal, when a version it might fall back to no longer builds" in {
+    val f = new Fixture
+    f.assistants.create(f.id, support, AssistantConfig().withSystemPrompt("one").withSetting("legacy", "on")).value
+    val thread = ThreadId("t-unbuildable")
+    f.assistants.agent(f.id).value.run(thread, "hold", holdAtModel).value
+    f.assistants.update(f.id, AssistantConfig().withSystemPrompt("two")).value
+
+    // a later deploy, whose template no longer takes version 1's configuration
+    val strict = AssistantTemplate(support) { config =>
+      if (config.settings.contains("legacy")) Left(ValidationError("settings", "legacy is gone"))
+      else f.template.agent(config)
+    }
+    val redeployed = Assistants(f.store, Seq(strict)).value
+    redeployed.agentFor(f.id, thread).left.value shouldBe ValidationError("settings", "legacy is gone")
   }
 
   "Another graph's thread" should "be refused with the active version's refusal" in {

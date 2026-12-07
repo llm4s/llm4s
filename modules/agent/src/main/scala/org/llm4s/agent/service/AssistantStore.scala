@@ -21,26 +21,34 @@ import scala.collection.mutable
  *    ([[AssistantStoreError.Exists]]) and leaves the first as it was; the created assistant has version 1, active;
  *  - '''number versions''' 1, 2, 3, ... in the order they are added, each add taking the next number in one step, so
  *    of concurrent adds each gets a number of its own and none is lost;
- *  - '''keep versions''' as written, never changing or removing one;
+ *  - '''keep versions''' as written, never removing one or changing its number, configuration or created time;
  *  - '''activate''' only a version the assistant has ([[AssistantStoreError.NoSuchVersion]] otherwise), any of them,
  *    older or newer than the active one;
- *  - '''stamp''' an assistant's created and updated times, and a version's created time, by the store's clock.
+ *  - '''stamp''' an assistant's created and updated times, and a version's created time, by the store's clock;
+ *  - '''record activation''': a version's `activatedAt` is set, by the store's clock, the first time it becomes the
+ *    active version - created or added active, or activated - and is kept from then on, whichever version is
+ *    activated afterwards, itself included; a version added staged has none until it is activated. [[Assistants]]
+ *    reads it to keep a version that was never active away from threads.
  *
  * `AssistantStoreContract` in `llm4s-agent-testkit` is the executable form of this contract.
  */
 @Experimental
 trait AssistantStore:
 
-  /** Stores a new assistant `id` over the graph `agentId`, with `config` as its version 1, active. */
+  /** Stores a new assistant `id` over the graph `agentId`, with `config` as its version 1, active from that moment. */
   def create(id: AssistantId, agentId: AgentId, config: AssistantConfig): Result[Assistant]
 
   /**
    * Adds `config` as the next version of assistant `id` and answers the assistant as it then stands: with the new
-   * version active when `activate` is set, otherwise with its active version unchanged.
+   * version active (and its `activatedAt` set) when `activate` is set, otherwise with its active version unchanged
+   * and the new version staged: no `activatedAt` until it is activated.
    */
   def addVersion(id: AssistantId, config: AssistantConfig, activate: Boolean): Result[Assistant]
 
-  /** Makes `version` of assistant `id` its active version - a rollback when it is older - and answers the assistant. */
+  /**
+   * Makes `version` of assistant `id` its active version - a rollback when it is older - and answers the assistant.
+   * The version's `activatedAt` is set when it has none, and no other version's is changed.
+   */
   def activate(id: AssistantId, version: Int): Result[Assistant]
 
   /** Assistant `id`, or `None` when the store has none. */
@@ -74,17 +82,18 @@ final class InMemoryAssistantStore(clock: Clock) extends AssistantStore:
       val at        = clock.instant()
       val assistant = Assistant(id, agentId, 1, 1, at, at)
       records.update(id, assistant)
-      history.update(id, Vector(AssistantVersion(id, 1, config, at)))
+      history.update(id, Vector(AssistantVersion(id, 1, config, at, Some(at))))
       Right(assistant)
   }
 
   def addVersion(id: AssistantId, config: AssistantConfig, activate: Boolean): Result[Assistant] = withLock(lock) {
     records.get(id).toRight(AssistantStoreError.NotFound(id)).map { current =>
-      val at      = clock.instant()
-      val next    = current.latestVersion + 1
-      val updated = current.withLatestVersion(next).withUpdatedAt(at)
-      val stored  = if activate then updated.withActiveVersion(next) else updated
-      history.update(id, history.getOrElse(id, Vector.empty) :+ AssistantVersion(id, next, config, at))
+      val at          = clock.instant()
+      val next        = current.latestVersion + 1
+      val updated     = current.withLatestVersion(next).withUpdatedAt(at)
+      val stored      = if activate then updated.withActiveVersion(next) else updated
+      val activatedAt = if activate then Some(at) else None
+      history.update(id, history.getOrElse(id, Vector.empty) :+ AssistantVersion(id, next, config, at, activatedAt))
       records.update(id, stored)
       stored
     }
@@ -96,8 +105,16 @@ final class InMemoryAssistantStore(clock: Clock) extends AssistantStore:
       case Some(current) if version < 1 || version > current.latestVersion =>
         Left(AssistantStoreError.NoSuchVersion(id, version, current.latestVersion))
       case Some(current) =>
-        val stored = current.withActiveVersion(version).withUpdatedAt(clock.instant())
+        val at     = clock.instant()
+        val stored = current.withActiveVersion(version).withUpdatedAt(at)
         records.update(id, stored)
+        // the first activation is the one recorded: a rollback to a version that has been active leaves its time
+        history.update(
+          id,
+          history.getOrElse(id, Vector.empty).map { v =>
+            if v.version == version && v.activatedAt.isEmpty then v.withActivatedAt(at) else v
+          }
+        )
         Right(stored)
   }
 

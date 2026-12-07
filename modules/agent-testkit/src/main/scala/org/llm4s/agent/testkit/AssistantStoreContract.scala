@@ -27,7 +27,9 @@ import scala.concurrent.duration.*
  * through a reopen; a second create of an id refused `Exists`, the first unchanged; versions numbered in the order
  * they are added, staged or activated, and each of the adds raced at once given a number of its own; any version
  * activated, a version the assistant does not have refused `NoSuchVersion`; versions kept as written; a missing
- * assistant `NotFound` or `None`; assistants listed by id; and times stamped by the store's clock.
+ * assistant `NotFound` or `None`; assistants listed by id; times stamped by the store's clock; and a version's
+ * `activatedAt` set the first time it becomes the active one - created or added active, or activated - absent while
+ * it is staged, and kept whichever version is activated afterwards, through a rollback and a reopen.
  *
  * By default the store must stamp by the `clock` it is given, which the suite moves; a store that stamps by a database
  * server's clock sets [[stampsByGivenClock]] to `false`. A durable store overrides [[reopen]]. Cases may share one
@@ -148,4 +150,52 @@ trait AssistantStoreContract extends AnyFlatSpecLike with Matchers with EitherVa
     ids.foreach(store.create(_, agent, AssistantConfig.empty).value)
     val listed = store.assistants().value.map(_.id).filter(ids.contains)
     listed shouldBe ids.sorted
+  }
+
+  it should "record when a version first became active, and keep it whichever version is activated next" in {
+    val (clock, store)                             = fresh()
+    val id                                         = freshId("activated")
+    def activatedAt(version: Int): Option[Instant] = store.version(id, version).value.value.activatedAt
+
+    // created active
+    store.create(id, agent, prompt("one")).value
+    val first = activatedAt(1)
+    first shouldBe defined
+    if stampsByGivenClock then first.value shouldBe clock.instant()
+
+    // added active: its own time, and the version it replaced keeps the one it had
+    clock.advance(1.minute)
+    store.addVersion(id, prompt("two"), activate = true).value
+    val second = activatedAt(2)
+    second shouldBe defined
+    if stampsByGivenClock then second.value shouldBe clock.instant()
+    activatedAt(1) shouldBe first
+
+    // staged: none until it is activated
+    clock.advance(1.minute)
+    store.addVersion(id, prompt("three"), activate = false).value
+    activatedAt(3) shouldBe None
+    store.versions(id).value.map(_.activatedAt) shouldBe Vector(first, second, None)
+
+    // a rollback to a version that has been active keeps its time, clears no other, and activates no staged one
+    clock.advance(1.minute)
+    store.activate(id, 1).value.activeVersion shouldBe 1
+    store.versions(id).value.map(_.activatedAt) shouldBe Vector(first, second, None)
+
+    // a refused activation records nothing
+    store.activate(id, 4).left.value shouldBe AssistantStoreError.NoSuchVersion(id, 4, 3)
+    store.versions(id).value.map(_.activatedAt) shouldBe Vector(first, second, None)
+
+    // the staged version, activated: set then, and the others' kept
+    clock.advance(1.minute)
+    store.activate(id, 3).value.activeVersion shouldBe 3
+    val third = activatedAt(3)
+    third shouldBe defined
+    if stampsByGivenClock then third.value shouldBe clock.instant()
+    clock.advance(1.minute)
+    store.activate(id, 2).value.activeVersion shouldBe 2
+    store.activate(id, 3).value.activeVersion shouldBe 3
+    store.versions(id).value.map(_.activatedAt) shouldBe Vector(first, second, third)
+
+    reopen(store, clock).versions(id).value.map(_.activatedAt) shouldBe Vector(first, second, third)
   }

@@ -59,7 +59,9 @@ with core, and credentials. A template reads `settings` for them.
 **Decision.** An `AssistantStore` SPI (`create`, `addVersion(activate)`, `activate`, `assistant`, `version`,
 `versions`, `assistants`) with an in-memory reference store and `AssistantStoreContract` in `llm4s-agent-testkit`.
 Versions are numbered 1, 2, 3 in the order added, each add taking the next number atomically, and are never changed
-or removed. `Assistants` reads the active version from the store on every `agent` / `agentFor` call and keeps each
+or removed, but for `activatedAt`: the store sets it, by its clock, the first time a version becomes the active one
+(created or added active, or activated) and keeps it from then on, so `None` is a version that was staged and has
+never been active (decision 3 reads it). `Assistants` reads the active version from the store on every `agent` / `agentFor` call and keeps each
 version's built agent (versions are immutable), so an activation on one instance is what every instance runs from its
 next call. `update(id, config)` activates the new version; `update(..., activate = false)` stages one for a later
 `activate`. Assistants are not tenant-scoped: like agents, they are deployment configuration.
@@ -76,13 +78,23 @@ and the other remains one `activate` away. *Delete*: a later slice, with what it
 
 **Decision.** `agentFor(id, threadId)` answers the agent to run, resume or recover a thread with: the active
 version's when its graph can take the thread on (a new thread, a thread at rest, or one in flight at the same graph
-version), otherwise the newest version whose graph can, otherwise the active version's `RestoreRejected`. So a thread
-at rest moves to the active version at its next turn; a suspended thread finishes its turn on a version at its own
-graph version - the version it started on when the prompt or tools changed, the active one at once when only the
-model or settings did.
+version), otherwise the newest version that has been active and whose graph can take the thread, otherwise the active
+version's `RestoreRejected`. So a thread at rest moves to the active version at its next turn; a suspended thread
+finishes its turn on a version at its own graph version - the version it started on when the prompt or tools changed,
+the active one at once when only the model or settings did.
 
-**Reasoning.** It is the runtime's own rule (decision 3 adds no state): an in-flight thread restores only into its
-graph version, and its stored state already names it. Pinning a thread for life would need a per-thread record and
+A staged version (`update(..., activate = false)`, never activated) serves no thread until it is activated: it has no
+`activatedAt`, so the fallback passes over it even when its graph matches the thread's, and it runs only through
+`agent(id, version)`. Otherwise, with v1 active and a thread suspended on it, v2 activated with another prompt and v3
+staged with v1's prompt and an untried model, the thread would resume on v3. The accepted limit: a version that was
+activated and then rolled back has been active, so it can still finish threads in flight on its graph. A store
+failure, or a version its template no longer builds, met during the fallback is returned as it is: `RestoreRejected`
+means every candidate was reached and none can take the thread.
+
+**Reasoning.** It is the runtime's own rule (decision 3 adds no per-thread state): an in-flight thread restores only
+into its graph version, and its stored state already names it. The one thing the graph version cannot say is whether
+a version was ever meant to serve threads, which is what `activatedAt` records; it is in slice A1 so that A2's
+SQLite and PostgreSQL schemas have it from their first step. Pinning a thread for life would need a per-thread record and
 would leave long threads on a rolled-back prompt forever; moving everything at once is not possible for a thread in
 flight.
 

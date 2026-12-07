@@ -1,9 +1,9 @@
 package org.llm4s.agent.service
 
 import org.llm4s.agent.{ Agent, AgentId }
-import org.llm4s.agent.graph.{ GraphRuntime, RunConfig, ThreadId, withLock }
+import org.llm4s.agent.graph.{ Checkpoint, GraphRuntime, RunConfig, ThreadId, withLock }
 import org.llm4s.annotation.Experimental
-import org.llm4s.error.ValidationError
+import org.llm4s.error.{ LLMError, ValidationError }
 import org.llm4s.types.Result
 
 import java.util.concurrent.locks.ReentrantLock
@@ -56,9 +56,11 @@ object AssistantTemplate:
  * '''Threads in flight''' (decision 3). A thread at rest moves to the active version at its next turn. A thread in
  * flight - suspended, or left running by a crash - is continued only by a graph at the version it is in flight at
  * (`GraphRuntime` refuses any other with `GraphError.RestoreRejected`), so [[agentFor]] answers the active version
- * when its graph can take the thread on, and otherwise the newest version whose graph can: a version that changed
- * only the model or settings takes over a suspended thread at once, one that changed the prompt or tools once the
- * thread is at rest again.
+ * when its graph can take the thread on, and otherwise the newest version that has been active and whose graph can: a
+ * version that changed only the model or settings takes over a suspended thread at once, one that changed the prompt
+ * or tools once the thread is at rest again. A staged version - added with `activate = false` and never activated -
+ * serves no thread until it is activated; it runs only through `agent(id, version)`. The accepted limit: a version
+ * that was activated and then rolled back has been active, so it can still finish threads in flight on its graph.
  */
 @Experimental
 final class Assistants private (store: AssistantStore, templates: Map[AgentId, AssistantTemplate]):
@@ -110,7 +112,8 @@ final class Assistants private (store: AssistantStore, templates: Map[AgentId, A
       agent     <- buildAgent(agentId, config)
       assistant <- store.create(id, agentId, config)
     yield
-      withLock(lock)(built.update((id, 1), agent))
+      // keeps an agent a concurrent agent(id) built and handed out for this version: one Agent per version
+      withLock(lock)(built.getOrElseUpdate((id, 1), agent))
       assistant
 
   /**
@@ -123,7 +126,8 @@ final class Assistants private (store: AssistantStore, templates: Map[AgentId, A
       agent     <- buildAgent(current.agentId, config)
       assistant <- store.addVersion(id, config, activate)
     yield
-      withLock(lock)(built.update((id, assistant.latestVersion), agent))
+      // keeps an agent a concurrent agent(id, version) built and handed out for this version
+      withLock(lock)(built.getOrElseUpdate((id, assistant.latestVersion), agent))
       assistant
 
   /** Makes `version` assistant `id`'s active version: a rollback when it is older than the active one. */
@@ -163,9 +167,17 @@ final class Assistants private (store: AssistantStore, templates: Map[AgentId, A
 
   /**
    * The agent to run `threadId` on - a turn, a resume or a recover - for assistant `id`: the active version's for a
-   * new thread or one its graph can take on, else the newest version's whose graph can (a thread in flight at an older
-   * graph version), else the active version's refusal (`GraphError.RestoreRejected`: another graph's thread, or one in
-   * flight at a version no version of this assistant has). `config` is the run's: its tenant must be the thread's.
+   * new thread or one its graph can take on, else that of the newest version that has been active
+   * ([[AssistantVersion.activatedAt]]) and whose graph can take the thread on (a thread in flight at an older graph
+   * version), else the active version's refusal (`GraphError.RestoreRejected`: another graph's thread, or one in
+   * flight at a graph version no version that has been active has). `config` is the run's: its tenant must be the
+   * thread's.
+   *
+   * A staged version, never activated, is not considered, whatever its graph: it runs only through
+   * `agent(id, version)`. A version that was activated and then rolled back is: it can still finish the threads in
+   * flight on its graph. A store failure, or a version its template no longer builds, met while looking for that
+   * version is answered as it is, never as `RestoreRejected`: a refusal means every candidate was reached and none
+   * can take the thread.
    */
   def agentFor(id: AssistantId, threadId: ThreadId, config: RunConfig = RunConfig()): Result[Agent] =
     for
@@ -176,14 +188,27 @@ final class Assistants private (store: AssistantStore, templates: Map[AgentId, A
         case None => Right(active)
         case Some(checkpoint) =>
           active.canContinue(checkpoint) match
-            case Right(_) => Right(active)
-            case Left(refusal) =>
-              val others = (current.latestVersion to 1 by -1).iterator.filter(_ != current.activeVersion)
-              others
-                .flatMap(v => agentOf(current, v).toOption)
-                .find(_.canContinue(checkpoint).isRight)
-                .toRight(refusal)
+            case Right(_)      => Right(active)
+            case Left(refusal) => fallbackFor(current, checkpoint, refusal)
     yield chosen
+
+  /**
+   * The newest version of `current` other than its active one that has been active and whose graph can take
+   * `checkpoint` on; `refusal`, the active version's, when each such version was reached and none can; and the first
+   * store or build failure met on the way, newest first, as it is.
+   */
+  private def fallbackFor(current: Assistant, checkpoint: Checkpoint, refusal: LLMError): Result[Agent] =
+    store
+      .versions(current.id)
+      .flatMap { all =>
+        val candidates = all.filter(v => v.hasBeenActive && v.version != current.activeVersion).sortBy(-_.version)
+        candidates.foldLeft[Result[Option[Agent]]](Right(None)) {
+          case (Right(None), v) =>
+            agentOf(current, v.version).map(agent => Some(agent).filter(_.canContinue(checkpoint).isRight))
+          case (settled, _) => settled
+        }
+      }
+      .flatMap(_.toRight(refusal))
 
 @Experimental
 object Assistants:

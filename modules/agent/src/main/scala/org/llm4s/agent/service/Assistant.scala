@@ -107,23 +107,43 @@ object Assistant:
     updatedAt: Instant
   ): Assistant = new Assistant(id, agentId, activeVersion, latestVersion, createdAt, updatedAt)
 
-/** One version of an assistant: its number, the configuration it sets and when it was added. Never changed. */
+/**
+ * One version of an assistant: its number, the configuration it sets, when it was added and when it was first made
+ * the active version. The number, configuration and `createdAt` never change.
+ *
+ * `activatedAt` is set by the [[AssistantStore]], by its clock, the first time the version becomes the active one -
+ * when it is created or added active, or activated later - and is then kept: activating another version does not
+ * clear it, and activating this one again (a rollback to it) does not move it. `None` is a version that was staged
+ * and has never been active; [[Assistants.agentFor]] never chooses such a version for a thread.
+ */
 @Experimental
 final case class AssistantVersion private (
   assistantId: AssistantId,
   version: Int,
   config: AssistantConfig,
-  createdAt: Instant
+  createdAt: Instant,
+  activatedAt: Option[Instant]
 ):
-  def withVersion(number: Int): AssistantVersion           = copy(version = number)
-  def withConfig(value: AssistantConfig): AssistantVersion = copy(config = value)
-  def withCreatedAt(at: Instant): AssistantVersion         = copy(createdAt = at)
+  def withVersion(number: Int): AssistantVersion             = copy(version = number)
+  def withConfig(value: AssistantConfig): AssistantVersion   = copy(config = value)
+  def withCreatedAt(at: Instant): AssistantVersion           = copy(createdAt = at)
+  def withActivatedAt(at: Instant): AssistantVersion         = copy(activatedAt = Some(at))
+  def withActivatedAt(at: Option[Instant]): AssistantVersion = copy(activatedAt = at)
+
+  /** Whether this version has been the active one at some time, whether or not it is now. */
+  def hasBeenActive: Boolean = activatedAt.isDefined
 
 @Experimental
 object AssistantVersion:
 
-  def apply(assistantId: AssistantId, version: Int, config: AssistantConfig, createdAt: Instant): AssistantVersion =
-    new AssistantVersion(assistantId, version, config, createdAt)
+  def apply(
+    assistantId: AssistantId,
+    version: Int,
+    config: AssistantConfig,
+    createdAt: Instant,
+    activatedAt: Option[Instant] = None
+  ): AssistantVersion =
+    new AssistantVersion(assistantId, version, config, createdAt, activatedAt)
 
 /** Why an [[AssistantStore]] or [[Assistants]] refused a call. */
 @Experimental

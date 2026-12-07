@@ -393,7 +393,14 @@ yield result.answer
   on the active version, so a conversation moves to a new version at its next turn. A thread in flight (suspended,
   or left running by a crash) can only be continued by a graph at the version it is in flight at, so it gets the
   active version when that changed only the model or settings, which are not part of the graph version, and
-  otherwise the newest version whose graph can take it on.
+  otherwise the newest version that has been active and whose graph can take it on. A store failure met while
+  looking for that version is returned as it is; `GraphError.RestoreRejected` means no such version can take the
+  thread.
+- **A staged version serves no thread until it is activated.** The store records when a version first became active
+  (`AssistantVersion.activatedAt`, `None` while staged), and `agentFor` never picks a version that has none, even
+  when its graph matches the thread's; a staged version runs only through `agent(id, version)`. One limit: a
+  version that was activated and then rolled back has been active, so it can still finish threads in flight at its
+  graph version.
 - The template must build every version with the same agent id and over the same `GraphRuntime`; `Assistants`
   refuses one that does not.
 
