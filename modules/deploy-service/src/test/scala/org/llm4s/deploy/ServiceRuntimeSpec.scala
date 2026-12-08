@@ -16,6 +16,8 @@ import scala.concurrent.duration.*
  */
 class ServiceRuntimeSpec extends AnyFlatSpec with TestTimeLimit with Matchers with Eventually {
 
+  private val SecretText = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+
   implicit override val patienceConfig: PatienceConfig =
     PatienceConfig(timeout = Span(15, Seconds), interval = Span(50, Millis))
 
@@ -49,5 +51,79 @@ class ServiceRuntimeSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     store.isClosed shouldBe true
 
     ServiceRuntime.over(bare, AgentServiceConfig.default).isLeft shouldBe true
+  }
+
+  // ---- the webhook dispatcher (#2447, slice H4) ----
+
+  /** A local receiver recording each POST's headers and body, answering 204. */
+  final private class Receiver {
+    final case class Received(id: String, timestamp: String, signature: String, body: String)
+    val received = new java.util.concurrent.ConcurrentLinkedQueue[Received]()
+    private val server =
+      com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext(
+      "/hook",
+      exchange => {
+        val body = new String(exchange.getRequestBody.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+        def h(name: String) = Option(exchange.getRequestHeaders.getFirst(name)).getOrElse("")
+        received.add(Received(h("webhook-id"), h("webhook-timestamp"), h("webhook-signature"), body))
+        exchange.sendResponseHeaders(204, -1)
+        exchange.close()
+      }
+    )
+    server.start()
+    val url: String  = s"http://127.0.0.1:${server.getAddress.getPort}/hook"
+    def stop(): Unit = server.stop(0)
+  }
+
+  /** Standard Webhooks' `v1` signature, computed here independently of the library. */
+  private def expectedSignature(id: String, timestamp: String, body: String): String = {
+    val key = java.util.Base64.getDecoder.decode(SecretText.stripPrefix("whsec_"))
+    val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+    mac.init(new javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"))
+    "v1," + java.util.Base64.getEncoder.encodeToString(
+      mac.doFinal(s"$id.$timestamp.$body".getBytes(java.nio.charset.StandardCharsets.UTF_8))
+    )
+  }
+
+  "ServiceRuntime with a webhook" should "deliver a signed delivery when a run naming it closes, and stop on close" in {
+    val receiver = new Receiver
+    val endpoint = org.llm4s.agent.service.WebhookEndpoint
+      .of(receiver.url, org.llm4s.security.Secret(SecretText), allowPrivateAddresses = true)
+      .toOption
+      .get
+    val name     = org.llm4s.agent.service.WebhookName.of("default").toOption.get
+    val memory   = new InMemoryCheckpointer()
+    val config   = AgentServiceConfig.default.copy(toolDelay = 10.millis, webhook = Some(name -> endpoint))
+    val noOutbox = CheckpointStore.unmanaged("memory", memory).withRunQueue(memory.runQueue)
+    ServiceRuntime.over(noOutbox, config).isLeft shouldBe true // a configured webhook needs the store's outbox
+    val store   = noOutbox.withWebhookOutbox(memory.webhookOutbox)
+    val runtime = ServiceRuntime.over(store, config).toOption.get
+    runtime.start()
+
+    val reply = runtime.service.submit(None, "hooked", """{"query": "tell me", "webhook": "default"}""", None)
+    withClue(reply)(reply.status shouldBe 202)
+    val entryId = reply.body("entryId").str
+    eventually(receiver.received.size shouldBe 1)
+
+    val got     = receiver.received.peek()
+    val payload = ujson.read(got.body)
+    payload("type").str shouldBe "llm4s.run.closed"
+    payload("id").str shouldBe got.id
+    payload("data")("entryId").num.toLong.toString shouldBe entryId
+    payload("data")("outcome")("state").str shouldBe "done"
+    got.signature shouldBe expectedSignature(got.id, got.timestamp, got.body)
+
+    runtime.service.submit(None, "plain", """{"query": "no hook", "webhook": "other"}""", None).status shouldBe 400
+    runtime.close()
+    receiver.stop()
+  }
+
+  it should "refuse a run naming a webhook when none is configured" in {
+    val memory  = new InMemoryCheckpointer()
+    val store   = CheckpointStore.unmanaged("memory", memory).withRunQueue(memory.runQueue)
+    val runtime = ServiceRuntime.over(store, AgentServiceConfig.default).toOption.get
+    runtime.service.submit(None, "t", """{"query": "q", "webhook": "default"}""", None).status shouldBe 400
+    runtime.close()
   }
 }

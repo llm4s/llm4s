@@ -216,6 +216,8 @@ In the Experimental run queue of `llm4s-agent` (`org.llm4s.agent.service`), the 
 | `Submission(threadId, agentId, input, ..., priority)` and `Submission.of(...)` | Both take a last parameter `webhook: Option[WebhookName] = None`; `withWebhook` sets it. A call by name or with defaults compiles unchanged; code that matches `Submission` or `QueueEntry` by position gains a field |
 | A keyed retry was the same submission whatever else it named | `Submission.sameAs` also compares `webhook`: a retry under a held key naming another webhook, or none, is `QueueError.SubmissionKeyReused` |
 | `QueueEntry` had no webhook | `QueueEntry.webhook` is the one its submission named |
+| `new RunSubmitter(queue, checkpointer, settings, metrics)` | It takes a last parameter `webhooks: Option[WebhookEndpoints] = None`. A call by position or name compiles unchanged; code compiled against the old constructor must be recompiled |
+| `RunSubmitter.submit(threadId, agentId, input, ..., priority)` | It takes a last parameter `webhook: Option[WebhookName] = None`, refused with `ValidationError("webhook", ...)` before anything is queued unless the submitter's `webhooks` knows the name for the submission's tenant. A call by position or name compiles unchanged; recompile against it |
 | `RunQueue.requeue` made a new entry of the same thread, agent, tenant, trace context and priority | It also keeps the dead letter's webhook, so the caller told the entry failed is told how the re-drive ends |
 | A `RunQueue` closed an entry and nothing else | A `RunQueue` writes one webhook delivery, in the transaction (or under the lock) that closes an entry whose submission named a webhook, on every path that closes one. `InMemoryCheckpointer.webhookOutbox` holds the in-memory store's |
 
@@ -228,7 +230,7 @@ The SQLite and PostgreSQL stores keep their outboxes in the same database as the
 store opened from configuration), and queue a submission naming a webhook. Opening a store upgrades it in place: a
 SQLite file to schema version 18, a PostgreSQL schema to version 13, adding `webhook` to queue entries and a
 `checkpoint_webhook_deliveries` table. An older build refuses the upgraded database, so processes sharing one upgrade
-together. Nothing sends deliveries yet: the dispatcher is a later slice of #2447.
+together. A `WebhookDispatcher` sends the deliveries ([guide](../guide/agents/multiple-machines#webhooks-on-run-completion)).
 
 ## `Suspension` gains `taskCalls`, and `Agent` gains `pending` (#2451)
 

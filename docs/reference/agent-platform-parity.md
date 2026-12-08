@@ -5,7 +5,7 @@ description: "How the LLM4S agent runtime compares with LangGraph Platform and D
 search_title: "LLM4S vs LangGraph Platform and Deep Agents"
 parent: Reference
 nav_order: 23
-cites_open_issues: [2446, 2447, 2448, 2450, 2451, 2452, 2454, 3431]
+cites_open_issues: [2446, 2447, 2448, 2450, 2451, 2452, 2454, 3431, 3712]
 cites_closed_issues: [876, 2129, 2449, 2453, 2771]
 ---
 
@@ -70,7 +70,7 @@ marked *deferred* are the Stage 5 spec's Decision 11 ("deferred, as later issues
 | One trace across machines | LangSmith `langsmith-trace` / `baggage` headers, opt-in ([distributed tracing](https://docs.langchain.com/langsmith/agent-server-distributed-tracing)) | Inherits | W3C `TraceContext` on the submission, continued by every attempt, recorded on every checkpoint | Parity (standard W3C headers) |
 | Metrics | Prometheus `GET /metrics`; Datadog ([metrics](https://docs.langchain.com/langsmith/self-hosted-agent-server-metrics)) | Inherits | Runs, claims, commits, child tasks, queue and sweep metrics through Prometheus or Micrometer | Parity |
 | Cron / scheduled runs | Thread-bound or stateless cron jobs ([cron](https://docs.langchain.com/langsmith/cron-jobs)) | Inherits | None | *Deferred*: cron ([#2446](https://github.com/llm4s/llm4s/issues/2446); [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-11-22-scheduled-runs-design.md)) |
-| Webhooks on completion | `webhook` on runs and crons ([webhooks](https://docs.langchain.com/langsmith/use-webhooks)) | Inherits | None (a caller can `await` a ticket) | *Deferred*: webhooks ([#2447](https://github.com/llm4s/llm4s/issues/2447); [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-11-22-run-completion-webhooks-design.md)) |
+| Webhooks on completion | `webhook` URL on runs and crons; no stated retry or signature, a query-string token suggested; nothing for a run cancelled while pending ([webhooks](https://docs.langchain.com/langsmith/use-webhooks)) | Inherits | A submission names an endpoint its tenant's resolver knows (`RunSubmitter(webhooks = ...)`); a delivery written in the transaction that closes the entry, on every close path; `WebhookDispatcher` sends it at least once from any instance, signed as Standard Webhooks, with backoff and a bounded give-up; no message content in the payload ([guide](../guide/agents/multiple-machines#webhooks-on-run-completion)) | Parity, and more (experimental, [#2447](https://github.com/llm4s/llm4s/issues/2447)); a per-submission URL is not offered; tenant-registered URLs need a host allowlist until [#3712](https://github.com/llm4s/llm4s/issues/3712); the answer in the payload is not offered |
 | Evaluation | LangSmith datasets and experiments; trajectory evaluators in `agentevals` ([trajectory evals](https://docs.langchain.com/langsmith/trajectory-evals)) | The same tooling | None in the runtime | **Stage 6**: agent evaluation ([#3431](https://github.com/llm4s/llm4s/issues/3431)) |
 
 ## Serving and deployment
@@ -98,6 +98,6 @@ marked *deferred* are the Stage 5 spec's Decision 11 ("deferred, as later issues
 
 On durable execution and scale-out, llm4s matches LangGraph Platform's capabilities with one database and no Redis,
 and is a library you run rather than a server you license. The gaps are the server product (HTTP API, auth,
-protocol endpoints: a separate project), platform conveniences the spec deferred (cron, webhooks, versioned
+protocol endpoints: a separate project), platform conveniences the spec deferred (cron, versioned
 assistants, A2A, AG-UI, async subagents, compensating actions),
 `rollback` on cancel and double texting, and evaluation, which is Stage 6.

@@ -9,7 +9,8 @@ import scala.concurrent.duration.*
 final class ServiceFixture(
   toolDelay: FiniteDuration = 50.millis,
   startWorker: Boolean = true,
-  eventsWait: FiniteDuration = 200.millis
+  eventsWait: FiniteDuration = 200.millis,
+  webhooks: Option[WebhookEndpoints] = None
 ) {
 
   val config: AgentServiceConfig =
@@ -38,7 +39,7 @@ final class ServiceFixture(
     ).fold(e => throw new IllegalStateException(e.message), identity)
   }
 
-  val submitter: RunSubmitter = new RunSubmitter(store.runQueue, store, queueSettings)
+  val submitter: RunSubmitter = new RunSubmitter(store.runQueue, store, queueSettings, webhooks = webhooks)
 
   val service: AgentService = new AgentService(submitter, store, config.agentId, Some(worker))
 

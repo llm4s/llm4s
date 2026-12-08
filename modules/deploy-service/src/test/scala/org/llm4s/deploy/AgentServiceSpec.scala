@@ -1,8 +1,9 @@
 package org.llm4s.deploy
 
 import org.llm4s.agent.graph.{ GraphError, TenantId, ThreadCursor, ThreadId }
-import org.llm4s.agent.service.{ EntryId, QueueError }
+import org.llm4s.agent.service.{ EntryId, QueueError, WebhookEndpoint, WebhookEndpoints, WebhookName }
 import org.llm4s.error.{ ConfigurationError, ContentFilteredError, ValidationError }
+import org.llm4s.security.Secret
 import org.llm4s.testutil.TestTimeLimit
 import org.llm4s.trace.TraceContext
 import org.llm4s.types.ProviderModelTypes.ProviderId
@@ -22,6 +23,8 @@ class AgentServiceSpec extends AnyFlatSpec with TestTimeLimit with Matchers with
     PatienceConfig(timeout = Span(10, Seconds), interval = Span(20, Millis))
 
   private var fixture: ServiceFixture = _
+
+  private val orders = WebhookName.of("orders").toOption.get
 
   override def beforeEach(): Unit = fixture = new ServiceFixture()
   override def afterEach(): Unit  = fixture.stop()
@@ -139,6 +142,56 @@ class AgentServiceSpec extends AnyFlatSpec with TestTimeLimit with Matchers with
       }
     }
     service.submit(None, " ", """{"query": "a"}""", None).status shouldBe 400
+  }
+
+  // ---- webhooks (#2447, slice H4) ----
+
+  private def withWebhooks[A](body: ServiceFixture => A): A = {
+    val endpoint = WebhookEndpoint
+      .of("https://hooks.example.com/T0SECRETPATH", Secret("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"))
+      .toOption
+      .get
+    val hooked = new ServiceFixture(webhooks = Some(WebhookEndpoints.of(Map(orders -> endpoint))))
+    val result = scala.util.Try(body(hooked))
+    hooked.stop()
+    result.get
+  }
+
+  it should "queue a run naming a configured webhook, and show the name on the entry" in withWebhooks { hooked =>
+    val entryId = submitted(hooked.service.submit(None, thread(), """{"query": "a", "webhook": "orders"}""", None))
+    val id      = EntryId.parse(entryId).toOption.get
+    hooked.store.runQueue.entry(None, id).toOption.get.webhook shouldBe Some(orders)
+    hooked.service.entry(None, entryId).body("webhook").str shouldBe "orders"
+    eventually(hooked.store.webhookOutbox.delivery(None, id).toOption.flatten.map(_.webhook) shouldBe Some(orders))
+  }
+
+  it should "answer 400 for a webhook that is not configured, or not a name, and queue nothing" in withWebhooks {
+    hooked =>
+      Seq(
+        """{"query": "a", "webhook": "billing"}""",
+        """{"query": "a", "webhook": "no spaces"}""",
+        """{"query": "a", "webhook": 7}"""
+      ).foreach { body =>
+        withClue(body) {
+          val t     = thread()
+          val reply = hooked.service.submit(None, t, body, None)
+          reply.status shouldBe 400
+          reply.body("error").str shouldBe "ValidationError"
+          (ujson.write(reply.body) should not).include("T0SECRETPATH")
+          hooked.store.runQueue.openEntries(None, ThreadId(t)).toOption.get shouldBe empty
+        }
+      }
+  }
+
+  it should "answer 400 for a webhook when the service has no endpoints" in {
+    val reply = service.submit(None, thread(), """{"query": "a", "webhook": "orders"}""", None)
+    reply.status shouldBe 400
+    reply.body("error").str shouldBe "ValidationError"
+  }
+
+  it should "show no webhook on an entry that named none" in {
+    val entryId = submitted(service.submit(None, thread(), """{"query": "a"}""", None))
+    service.entry(None, entryId).body("webhook").isNull shouldBe true
   }
 
   it should "queue a resume and a recover, which the worker closes from the thread's state" in {

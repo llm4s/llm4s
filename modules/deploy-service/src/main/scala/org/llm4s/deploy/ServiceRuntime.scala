@@ -4,8 +4,23 @@ import io.prometheus.metrics.expositionformats.PrometheusTextFormatWriter
 import io.prometheus.metrics.model.registry.PrometheusRegistry
 import org.llm4s.agent.graph.spi.CheckpointStore
 import org.llm4s.agent.metrics.MeteredCheckpointer
-import org.llm4s.agent.service.{ AgentWorker, DrainReport, QueuedAgent, RunSubmitter }
-import org.llm4s.config.{ CheckpointerConfigLoader, RunQueueConfigLoader, RuntimeConfigLoader, WorkerConfigLoader }
+import org.llm4s.agent.service.{
+  AgentWorker,
+  DrainReport,
+  QueuedAgent,
+  RunSubmitter,
+  WebhookDispatcher,
+  WebhookEndpoints,
+  WebhookOutbox,
+  WebhookSettings
+}
+import org.llm4s.config.{
+  CheckpointerConfigLoader,
+  RunQueueConfigLoader,
+  RuntimeConfigLoader,
+  WebhookConfigLoader,
+  WorkerConfigLoader
+}
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.metrics.{ MetricsCollector, PrometheusMetrics }
 import org.llm4s.types.Result
@@ -26,17 +41,21 @@ import scala.util.Try
  *    `LLM4S_RUNTIME_LABEL` - the pod name, in the manifests;
  *  - the queue's settings from `llm4s.agent.queue` and the worker's from `llm4s.agent.worker`, whose label is
  *    `LLM4S_WORKER_LABEL`;
- *  - with metrics on, a Prometheus registry fed by a `MeteredCheckpointer` and the worker (design 4.59).
+ *  - with metrics on, a Prometheus registry fed by a `MeteredCheckpointer` and the worker (design 4.59);
+ *  - with a webhook endpoint configured (`llm4s.deploy-service.webhook`, #2447), a submitter that refuses any other
+ *    name and a `WebhookDispatcher` over the store's outbox, whose settings are `llm4s.agent.webhooks`. Every instance
+ *    runs one; the outbox's leases keep two from sending one delivery at once.
  *
- * [[start]] starts the worker; [[drain]] drains it (`AgentWorker.shutdown`); [[close]] drains it and closes the client
- * and the store.
+ * [[start]] starts the worker and the dispatcher; [[drain]] drains the worker (`AgentWorker.shutdown`); [[close]]
+ * drains it, stops the dispatcher, and closes the client and the store.
  */
 final class ServiceRuntime private (
   val service: AgentService,
   val worker: AgentWorker,
   val store: CheckpointStore,
   client: LLMClient,
-  registry: Option[PrometheusRegistry]
+  registry: Option[PrometheusRegistry],
+  dispatcher: Option[WebhookDispatcher]
 ):
 
   private val logger  = LoggerFactory.getLogger(getClass)
@@ -51,8 +70,10 @@ final class ServiceRuntime private (
       out.toString(StandardCharsets.UTF_8)
   )
 
-  /** Starts the worker taking queued runs. */
-  def start(): Unit = worker.start()
+  /** Starts the worker taking queued runs, and the webhook dispatcher when one is configured. */
+  def start(): Unit =
+    worker.start()
+    dispatcher.foreach(_.start())
 
   /**
    * Drains the worker: it stops taking entries, lets running runs finish within `llm4s.agent.worker.drain.grace`, then
@@ -69,10 +90,16 @@ final class ServiceRuntime private (
       )
       report
 
-  /** [[drain]], then closes the model client and the store, once. */
+  /**
+   * [[drain]], then stops the webhook dispatcher - a delivery in flight past its attempt timeout keeps its lease, and
+   * another instance sends it again once the lease expires - and closes the model client and the store, once.
+   */
   def close(): Unit =
     drain(): Unit
     if closed.compareAndSet(false, true) then
+      dispatcher.foreach(d =>
+        Try(d.shutdown()).failed.foreach(e => logger.warn("Stopping the webhook dispatcher failed", e))
+      )
       Try(client.close()).failed.foreach(e => logger.warn("Closing the model client failed", e))
       Try(store.close()).failed.foreach(e => logger.warn("Closing the checkpoint store failed", e))
 
@@ -97,7 +124,15 @@ object ServiceRuntime:
       queueSettings  <- RunQueueConfigLoader.load()
       workerSettings <- WorkerConfigLoader.load()
       runtime        <- RuntimeConfigLoader.runtime(checkpointer)
-      client         <- ExampleAgent.client(config)
+      // read before anything opens: the dispatcher, which makes its own HTTP client, is built last
+      hooks <- config.webhook.fold[Result[Option[(WebhookEndpoints, WebhookOutbox, WebhookSettings)]]](Right(None)) {
+        (name, endpoint) =>
+          for
+            outbox   <- store.webhookOutbox
+            settings <- WebhookConfigLoader.load()
+          yield Some((WebhookEndpoints.of(Map(name -> endpoint)), outbox, settings))
+      }
+      client <- ExampleAgent.client(config)
       built = for
         agent  <- ExampleAgent.build(config.agentId, client, runtime, config, metrics)
         worker <- AgentWorker(queue, checkpointer, Seq(QueuedAgent(agent)), workerSettings, queueSettings, metrics)
@@ -105,11 +140,14 @@ object ServiceRuntime:
       _ = built.left.foreach(_ => Try(client.close()))
       worker <- built
     yield
-      val submitter = new RunSubmitter(queue, checkpointer, queueSettings, metrics)
+      val submitter = new RunSubmitter(queue, checkpointer, queueSettings, metrics, hooks.map(_._1))
+      val dispatcher =
+        hooks.map((endpoints, outbox, settings) => new WebhookDispatcher(outbox, endpoints, settings, metrics))
       new ServiceRuntime(
         new AgentService(submitter, checkpointer, config.agentId, Some(worker)),
         worker,
         store,
         client,
-        registry
+        registry,
+        dispatcher
       )

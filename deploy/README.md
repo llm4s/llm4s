@@ -71,7 +71,7 @@ no API standard, and the `X-Tenant-Id` header that scopes each call is not authe
 
 | Endpoint | Meaning |
 |---|---|
-| `POST /threads/{threadId}/runs` | Queue a run: `{"query": "..."}`, `{"answers": {"<interrupt id>": ...}}` or `{"recover": true}`, with optional `"policy"` (`reject`, the default, `enqueue` or `interrupt`) and `"submissionKey"` (a retry with the same key gets the same ticket). A W3C `traceparent` header is continued by every attempt of the run. `202` with `entryId`, `position` and `existing`; `409` for a busy thread under `reject`. |
+| `POST /threads/{threadId}/runs` | Queue a run: `{"query": "..."}`, `{"answers": {"<interrupt id>": ...}}` or `{"recover": true}`, with optional `"policy"` (`reject`, the default, `enqueue` or `interrupt`) `"submissionKey"` (a retry with the same key gets the same ticket) and `"webhook"` (the configured endpoint's name, to be told when the run's entry closes; `400` for any other). A W3C `traceparent` header is continued by every attempt of the run. `202` with `entryId`, `position` and `existing`; `409` for a busy thread under `reject`. |
 | `GET /runs/{entryId}` | The queue entry: `open`, or closed `done`, `failed`, `cancelled` or `interrupted` with its outcome. |
 | `GET /runs/{entryId}/events` | The run's events as Server-Sent Events, each with its thread sequence number as `id`, from after `Last-Event-ID` (or `?after=N`); live while the run goes on, on whichever instance runs it; an `end` event with the closed entry ends the stream. |
 | `POST /runs/{entryId}/cancel` | Cancel the run wherever it runs: a queued one closes at once, a running one is stopped by the worker holding it. |
@@ -104,6 +104,8 @@ process as well as in the image:
 | `LLM4S_SERVICE_MODEL` | `demo` or `provider` | `demo` |
 | `LLM4S_SERVICE_TOOL_DELAY` | How long the demo model's tool call takes | `2 seconds` |
 | `LLM4S_SERVICE_METRICS` | Serve `GET /metrics` | `true` |
+| `LLM4S_SERVICE_WEBHOOK_URL` / `_SECRET` | The one webhook endpoint, named `default`, that a run may name; every instance's dispatcher POSTs a signed delivery there when such a run's entry closes ([guide](../docs/guide/agents/multiple-machines.md#webhooks-on-run-completion)) | none |
+| `LLM4S_SERVICE_WEBHOOK_ALLOW_PRIVATE` | Let the webhook URL be `http` on a private address | `false` |
 
 Anything else is a system property: the Postgres schema and pool (`-Dllm4s.agent.checkpointer.postgres.schema=...`,
 `.maxPoolSize`), the claim, lease and worker settings (`llm4s.agent.runtime`, `llm4s.agent.queue`,
