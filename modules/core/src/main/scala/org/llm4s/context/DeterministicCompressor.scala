@@ -184,7 +184,7 @@ final case class CompressionRule private (name: String, transform: Seq[Message] 
  *  - '''compressRepetitiveContent''': Deduplicates repeated sentences with "×N" markers
  *  - '''truncateVerboseResponses''': Summarizes very long assistant responses
  *  - '''removeFillerWords''': Cleans "um", "well", "you know" from transcripts
- *  - '''consolidateExamples''': Merges multiple example messages
+ *  - '''consolidateExamples''': Merges runs of example messages of one type (user, or assistant without tool calls)
  *  - '''compressToolOutputs''': Compresses large tool outputs (see [[ToolOutputCompressor]])
  */
 @Experimental
@@ -349,59 +349,60 @@ object CompressionRule {
     lc.contains("i mean")
   }
 
+  /**
+   * Merges each run of two or more consecutive example messages into one. A run holds messages of one type only:
+   * all `UserMessage`s or all `AssistantMessage`s without tool calls. A message of another type ends the run, so a
+   * question is never merged with its answer, nor a tool call with its result, and a `SystemMessage` or
+   * `ToolMessage` is never merged at all.
+   */
   private def consolidateSimilarExamples(messages: Seq[Message]): Seq[Message] = {
+    def flush(accumulated: Seq[Message], run: Seq[Message]): Seq[Message] =
+      if (run.length >= 2) accumulated :+ consolidateExampleBlock(run) else accumulated ++ run
+
     @scala.annotation.tailrec
     def groupExampleBlocks(
       remaining: Seq[Message],
       accumulated: Seq[Message],
-      currentExampleBlock: Option[Seq[Message]]
+      run: Seq[Message]
     ): Seq[Message] =
       remaining match {
-        case Nil =>
-          currentExampleBlock match {
-            case Some(examples) if examples.length >= 2 => accumulated :+ consolidateExampleBlock(examples)
-            case Some(examples)                         => accumulated ++ examples
-            case None                                   => accumulated
-          }
-        case msg +: tail if containsExample(msg) && !Message.hasMedia(Seq(msg)) => // media is never consolidated away
-          val newBlock = currentExampleBlock.getOrElse(Seq.empty) :+ msg
-          groupExampleBlocks(tail, accumulated, Some(newBlock))
+        case Nil => flush(accumulated, run)
+        case msg +: tail if isMergeableExample(msg) =>
+          if (run.headOption.forall(_.getClass == msg.getClass)) groupExampleBlocks(tail, accumulated, run :+ msg)
+          else groupExampleBlocks(tail, flush(accumulated, run), Seq(msg))
         case msg +: tail =>
-          currentExampleBlock match {
-            case Some(examples) if examples.length >= 2 =>
-              val consolidated = consolidateExampleBlock(examples)
-              groupExampleBlocks(tail, accumulated :+ consolidated :+ msg, None)
-            case Some(examples) =>
-              groupExampleBlocks(tail, accumulated ++ examples :+ msg, None)
-            case None =>
-              groupExampleBlocks(tail, accumulated :+ msg, None)
-          }
+          groupExampleBlocks(tail, flush(accumulated, run) :+ msg, Seq.empty)
       }
 
-    groupExampleBlocks(messages, Seq.empty, None)
+    groupExampleBlocks(messages, Seq.empty, Seq.empty)
   }
 
+  /** An example message that may join a run: a user message, or an assistant message without tool calls. */
+  private def isMergeableExample(message: Message): Boolean =
+    containsExample(message) && !Message.hasMedia(Seq(message)) && // media is never consolidated away
+      (message match {
+        case _: UserMessage              => true
+        case assistant: AssistantMessage => assistant.toolCalls.isEmpty
+        case _                           => false
+      })
+
+  /** One message in place of a run of two or more of one type (see `consolidateSimilarExamples`). */
   private def consolidateExampleBlock(examples: Seq[Message]): Message = {
     val exampleContents = examples.map(_.content)
     val n               = exampleContents.length
-    if (n == 1) examples.head
-    else {
-      val first = exampleContents.head
-      val last  = exampleContents.last
-      val consolidatedContent =
-        if (n == 2)
-          s"[Examples consolidated - 2 total]\n\nExample 1: $first\n\nExample 2: $last"
-        else {
-          val middleCount = n - 2
-          s"[Examples consolidated - $n total]\n\nFirst: $first\n\n...[+ $middleCount additional examples]...\n\nLast: $last"
-        }
-
-      examples.head match {
-        case _: UserMessage        => UserMessage(consolidatedContent)
-        case msg: AssistantMessage => msg.withContent(consolidatedContent)
-        case tool: ToolMessage     => ToolMessage(consolidatedContent, tool.toolCallId)
-        case _                     => UserMessage(consolidatedContent)
+    val first           = exampleContents.head
+    val last            = exampleContents.last
+    val consolidatedContent =
+      if (n == 2)
+        s"[Examples consolidated - 2 total]\n\nExample 1: $first\n\nExample 2: $last"
+      else {
+        val middleCount = n - 2
+        s"[Examples consolidated - $n total]\n\nFirst: $first\n\n...[+ $middleCount additional examples]...\n\nLast: $last"
       }
+
+    examples.head match {
+      case assistant: AssistantMessage => assistant.withContent(consolidatedContent)
+      case _                           => UserMessage(consolidatedContent) // a run is all user messages otherwise
     }
   }
 
