@@ -322,9 +322,6 @@ private[postgres] object PostgresScheduleStore:
     "key_scope, schedule_id, fire_at, agent_id, thread_id, claimed_at, missed, outcome_json, settled_at, " +
       "delete_thread_at"
 
-  /** The webhook column's value: no schedule carries one before #2447's slice H1. */
-  val WebhookSlot: None.type = None
-
   /** The scope a schedule id is unique in, as the run queue scopes submission keys: `t:` and the tenant, or `-`. */
   def keyScope(tenantId: Option[TenantId]): String = PostgresRunQueue.keyScope(tenantId)
 
@@ -350,14 +347,12 @@ private[postgres] object PostgresScheduleStore:
       s.busy.toString,
       missed,
       lateAfter,
-      WebhookSlot,
+      s.webhook.map(_.value),
       java.lang.Boolean.valueOf(s.paused)
     )
 
-  /** The columns an update writes, as its `SET` lists them: agent to late-after, then paused. */
-  def written(s: Schedule): Vector[Any] =
-    val all = fields(s)
-    all.slice(3, 12) :+ all(13)
+  /** The columns an update writes, as its `SET` lists them: agent to paused. */
+  def written(s: Schedule): Vector[Any] = fields(s).drop(3)
 
   final case class Raw(
     scope: String,
@@ -372,6 +367,7 @@ private[postgres] object PostgresScheduleStore:
     busy: String,
     missed: String,
     lateAfterMicros: Option[Long],
+    webhook: Option[String],
     paused: Boolean,
     revision: Long,
     createdAt: Instant,
@@ -398,6 +394,7 @@ private[postgres] object PostgresScheduleStore:
       r.getString(10),
       r.getString(11),
       long(r, 12),
+      Option(r.getString(13)),
       r.getBoolean(14),
       r.getLong(15),
       PostgresCheckpointer.instant(r, 16),
@@ -419,6 +416,7 @@ private[postgres] object PostgresScheduleStore:
       row.busy,
       row.missed,
       row.lateAfterMicros,
+      row.webhook,
       row.paused,
       row.revision,
       row.createdAt,

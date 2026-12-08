@@ -282,7 +282,8 @@ private[llm4s] object ScheduleStore:
 
   /**
    * The schedule an SQL store's row holds - its columns as [[targetColumns]], [[missedColumns]] and [[inputJson]] wrote
-   * them - or why it cannot be read: a cron expression, zone id, input or policy this build does not know.
+   * them, its webhook name as its text - or why it cannot be read: a cron expression, zone id, input, policy or webhook
+   * name this build does not know.
    */
   private[llm4s] def storedSchedule(
     id: String,
@@ -296,6 +297,7 @@ private[llm4s] object ScheduleStore:
     busy: String,
     missed: String,
     lateAfterMicros: Option[Long],
+    webhook: Option[String],
     paused: Boolean,
     revision: Long,
     createdAt: Instant,
@@ -313,6 +315,9 @@ private[llm4s] object ScheduleStore:
         case "FireOnce" => Right(MissedFirings.FireOnce)
         case "Skip"     => lateAfterMicros.map(m => MissedFirings.Skip(micros(m))).toRight("Skip without lateAfter")
         case other      => Left(s"unknown missed-firing policy '$other'")
+      hook <- webhook match
+        case None       => Right(None)
+        case Some(name) => WebhookName.of(name).map(Some(_)).left.map(e => s"webhook: ${e.message}")
     yield
       val target = threadId match
         case Some(thread) => ScheduleTarget.Thread(ThreadId(thread))
@@ -326,7 +331,8 @@ private[llm4s] object ScheduleStore:
         tenantId = tenantId.map(TenantId(_)),
         zone = zoneId,
         busy = policy,
-        missed = late
+        missed = late,
+        webhook = hook
       ).withPaused(paused).stored(revision, createdAt, updatedAt, nextFireAt)
 
   /** A duration stored in microseconds, in the coarsest unit that keeps it exact. */

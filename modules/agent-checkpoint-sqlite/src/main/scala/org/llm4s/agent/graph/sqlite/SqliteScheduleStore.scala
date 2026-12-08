@@ -75,8 +75,8 @@ final private[sqlite] class SqliteScheduleStore(store: SqliteCheckpointer, clock
           SqliteCheckpointer.update(
             c,
             """UPDATE llm4s_checkpoint_schedules SET agent_id = ?, cron = ?, zone = ?, thread_id = ?, keep_for_micros = ?,
-              |  input_json = ?, busy_policy = ?, missed_policy = ?, late_after_micros = ?, paused = ?, revision = ?,
-              |  updated_nanos = ?, next_fire_nanos = ?
+              |  input_json = ?, busy_policy = ?, missed_policy = ?, late_after_micros = ?, webhook = ?, paused = ?,
+              |  revision = ?, updated_nanos = ?, next_fire_nanos = ?
               |WHERE key_scope = ? AND schedule_id = ?""".stripMargin,
             (written(schedule) ++ Vector(
               current.revision + 1L,
@@ -404,9 +404,6 @@ private[sqlite] object SqliteScheduleStore:
     """key_scope, schedule_id, fire_nanos, agent_id, thread_id, claimed_nanos, missed, outcome_json, settled_nanos,
       |delete_thread_nanos""".stripMargin.replace("\n", " ")
 
-  /** The webhook column's value: no schedule carries one before #2447's slice H1. */
-  val WebhookSlot: None.type = None
-
   /** The scope a schedule id is unique in, as the run queue scopes submission keys: `t:` and the tenant, or `-`. */
   def keyScope(tenantId: Option[TenantId]): String = SqliteRunQueue.keyScope(tenantId)
 
@@ -435,14 +432,12 @@ private[sqlite] object SqliteScheduleStore:
       s.busy.toString,
       missed,
       lateAfter,
-      WebhookSlot,
+      s.webhook.map(_.value),
       if s.paused then 1 else 0
     )
 
-  /** The columns an update writes, as its `SET` lists them: agent to late-after, then paused. */
-  def written(s: Schedule): Vector[Any] =
-    val all = fields(s)
-    all.slice(3, 12) :+ all(13)
+  /** The columns an update writes, as its `SET` lists them: agent to paused. */
+  def written(s: Schedule): Vector[Any] = fields(s).drop(3)
 
   final case class Raw(
     scope: String,
@@ -457,6 +452,7 @@ private[sqlite] object SqliteScheduleStore:
     busy: String,
     missed: String,
     lateAfterMicros: Option[Long],
+    webhook: Option[String],
     paused: Boolean,
     revision: Long,
     created: Long,
@@ -479,6 +475,7 @@ private[sqlite] object SqliteScheduleStore:
       r.getString(10),
       r.getString(11),
       long(12),
+      Option(r.getString(13)),
       r.getInt(14) == 1,
       r.getLong(15),
       r.getLong(16),
@@ -504,6 +501,7 @@ private[sqlite] object SqliteScheduleStore:
       row.busy,
       row.missed,
       row.lateAfterMicros,
+      row.webhook,
       row.paused,
       row.revision,
       SqliteCheckpointer.fromEpochNanos(row.created),

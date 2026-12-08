@@ -708,8 +708,8 @@ private[postgres] object Sql:
   /** Updates every column of schedule `?` of key scope `?` (bound last) an edit writes, as listed. */
   def updateSchedule(t: Tables): String =
     s"""UPDATE ${t.schedules} SET agent_id = ?, cron = ?, zone = ?, thread_id = ?, keep_for_micros = ?,
-       |  input_json = ?, busy_policy = ?, missed_policy = ?, late_after_micros = ?, paused = ?, revision = ?,
-       |  updated_at = ?, next_fire_at = ?
+       |  input_json = ?, busy_policy = ?, missed_policy = ?, late_after_micros = ?, webhook = ?, paused = ?,
+       |  revision = ?, updated_at = ?, next_fire_at = ?
        |WHERE key_scope = ? AND schedule_id = ?""".stripMargin
 
   def deleteSchedule(t: Tables): String =

@@ -1,0 +1,162 @@
+package org.llm4s.agent.encryption
+
+import org.llm4s.agent.AgentId
+import org.llm4s.agent.graph.*
+import org.llm4s.agent.service.*
+import org.scalatest.{ EitherValues, LoneElement, OptionValues }
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import java.time.{ Clock, Instant, ZoneOffset }
+import scala.concurrent.duration.*
+
+/**
+ * [[EncryptingScheduleStore]] (#2446, decision 7: "An `EncryptingScheduleStore` seals it (associated data: key id,
+ * tenant, schedule id) ... Ids, the expression, the zone, times, policies and the webhook name stay plain"): no input
+ * reaches the inner store in plain, through any call that writes one; each is bound to its tenant and schedule id; and
+ * a schedule whose input cannot be opened is never submitted, and never fails a listing.
+ */
+class EncryptingScheduleStoreSpec
+    extends AnyFlatSpec
+    with Matchers
+    with EitherValues
+    with OptionValues
+    with LoneElement {
+
+  private val Secret = "the-patient-has-condition-x"
+  private val agent  = AgentId.of("assistant").value
+  private val acme   = Some(TenantId("acme"))
+  private val now    = Instant.parse("2026-12-07T12:00:30Z")
+  private val clock  = Clock.fixed(now, ZoneOffset.UTC)
+  private val cron   = CronExpression.parse("* * * * *").value
+  private val next   = Instant.parse("2026-12-07T12:01:00Z")
+
+  private def key(id: String): EncryptionKey = EncryptionKey.generate(KeyId(id))
+  private val keys                           = StaticKeySource(key("k1"))
+  private def id(value: String): ScheduleId  = ScheduleId.of(value).value
+
+  private def schedule(name: String, text: String = Secret, tenant: Option[TenantId] = acme): Schedule =
+    Schedule(id(name), agent, cron, QueuedInput.query(text), tenantId = tenant)
+      .withWebhook(WebhookName.of("orders").value)
+
+  private def stored(raw: ScheduleStore, s: Schedule): String =
+    ujson.write(QueuedInput.toJson(raw.schedule(s.tenantId, s.id).value.input))
+
+  "EncryptingScheduleStore" should "store no input in plain on create or update, and answer the input it was given" in {
+    val raw     = InMemoryCheckpointer(clock).scheduleStore
+    val store   = EncryptingScheduleStore(raw, keys)
+    val created = store.create(schedule("daily"), next, 100).value
+    created.input shouldBe QueuedInput.query(Secret)
+    stored(raw, created) should (not.include(Secret).and(include("1.k1.")))
+    store.schedule(acme, id("daily")).value shouldBe created
+    store.schedules(acme, None, None, 10).value shouldBe Vector(created)
+
+    val edited = store.update(created.withInput(QueuedInput.query(s"$Secret-2")), None).value
+    edited.input shouldBe QueuedInput.query(s"$Secret-2")
+    stored(raw, edited) should not.include(Secret)
+  }
+
+  it should "keep in plain what the store orders and claims by: ids, cron, zone, target, policies, webhook" in {
+    val raw     = InMemoryCheckpointer(clock).scheduleStore
+    val created = EncryptingScheduleStore(raw, keys).create(schedule("plain-fields"), next, 100).value
+    val inner   = raw.schedule(acme, created.id).value
+    inner.withInput(created.input) shouldBe created
+  }
+
+  it should "seal two writes of one input differently" in {
+    val raw = InMemoryCheckpointer(clock).scheduleStore
+    val s   = EncryptingScheduleStore(raw, keys)
+    s.create(schedule("one"), next, 100).value
+    s.create(schedule("two"), next, 100).value
+    stored(raw, schedule("one")) should not be stored(raw, schedule("two"))
+  }
+
+  it should "answer due schedules and claims with their inputs opened" in {
+    val later = Clock.fixed(next.plusSeconds(5), ZoneOffset.UTC)
+    val base  = InMemoryCheckpointer(later).scheduleStore
+    val store = EncryptingScheduleStore(base, keys)
+    store.create(schedule("due"), next, 100).value
+    val due = store.due(30.seconds, 10).value
+    val s   = due.schedules.loneElement
+    s.input shouldBe QueuedInput.query(Secret)
+    due.unreadable shouldBe empty
+    val claimed = store.claim(s, next, next.plusSeconds(60), ThreadId("t-1"), 0).value.value
+    claimed.schedule.input shouldBe QueuedInput.query(Secret)
+    stored(base, s) should not.include(Secret)
+  }
+
+  it should "bind an input to its schedule id and tenant: moved to another, it does not open" in {
+    val later = Clock.fixed(next.plusSeconds(5), ZoneOffset.UTC)
+    val raw   = InMemoryCheckpointer(later).scheduleStore
+    val store = EncryptingScheduleStore(raw, keys)
+    store.create(schedule("source"), next, 100).value
+    store.create(schedule("target", text = "harmless"), next, 100).value
+    store.create(schedule("source", tenant = Some(TenantId("globex"))), next, 100).value
+    val sealedSource = raw.schedule(acme, id("source")).value.input
+
+    // the source's ciphertext copied into another schedule of its tenant, and into another tenant's of its id
+    val target = raw.schedule(acme, id("target")).value
+    raw.update(target.withInput(sealedSource), None).value
+    val other = raw.schedule(Some(TenantId("globex")), id("source")).value
+    raw.update(other.withInput(sealedSource), None).value
+
+    store.schedule(acme, id("target")).value.input shouldBe a[QueuedInput.Unreadable]
+    store.schedule(Some(TenantId("globex")), id("source")).value.input shouldBe a[QueuedInput.Unreadable]
+    store.schedule(acme, id("source")).value.input shouldBe QueuedInput.query(Secret)
+
+    val due = store.due(30.seconds, 10).value
+    due.schedules.map(_.id) shouldBe Vector(id("source"))
+    due.unreadable.map(u => (u.tenantId, u.id)).toSet shouldBe
+      Set(acme -> id("target"), Some(TenantId("globex")) -> id("source"))
+    due.unreadable.foreach(u => u.problem should not.include(Secret))
+  }
+
+  it should "list, not fail, a schedule whose key is missing here, and answer it unreadable when due" in {
+    val later   = Clock.fixed(next.plusSeconds(5), ZoneOffset.UTC)
+    val raw     = InMemoryCheckpointer(later).scheduleStore
+    val writer  = EncryptingScheduleStore(raw, StaticKeySource(key("old")))
+    val reader  = EncryptingScheduleStore(raw, keys)
+    val created = writer.create(schedule("rotated"), next, 100).value
+    reader.schedules(acme, None, None, 10).value.loneElement.input shouldBe a[QueuedInput.Unreadable]
+    reader.due(30.seconds, 10).value.unreadable.map(_.id) shouldBe Vector(created.id)
+    reader.due(30.seconds, 10).value.schedules shouldBe empty
+  }
+
+  it should "let an instance without the key edit the other fields, keeping the stored ciphertext" in {
+    val raw     = InMemoryCheckpointer(clock).scheduleStore
+    val writer  = EncryptingScheduleStore(raw, keys)
+    val keyless = EncryptingScheduleStore(raw, StaticKeySource(key("other")))
+    writer.create(schedule("paused-elsewhere"), next, 100).value
+    val before = stored(raw, schedule("paused-elsewhere"))
+    val read   = keyless.schedule(acme, id("paused-elsewhere")).value
+    read.input shouldBe a[QueuedInput.Unreadable]
+    keyless.update(read.withPaused(true), None).value.paused shouldBe true
+    stored(raw, schedule("paused-elsewhere")) shouldBe before
+    writer.schedule(acme, id("paused-elsewhere")).value.input shouldBe QueuedInput.query(Secret)
+    // read before someone changed the input: the revision no longer matches, so the old ciphertext is not written back
+    val stale = keyless.schedule(acme, id("paused-elsewhere")).value
+    writer.update(writer.schedule(acme, id("paused-elsewhere")).value.withInput(QueuedInput.query("new")), None).value
+    keyless.update(stale.withPaused(false), None).left.value shouldBe a[ScheduleError.Conflict]
+    writer.schedule(acme, id("paused-elsewhere")).value.input shouldBe QueuedInput.query("new")
+  }
+
+  it should "refuse to store an unreadable input, and a schedule when the tenant has no key, writing nothing" in {
+    val raw   = InMemoryCheckpointer(clock).scheduleStore
+    val store = EncryptingScheduleStore(raw, keys)
+    val bad   = schedule("unreadable").withInput(QueuedInput.Unreadable("lost"))
+    store.create(bad, next, 100).isLeft shouldBe true
+    val keyless = EncryptingScheduleStore(raw, StaticKeySource.tenantsOnly)
+    keyless.create(schedule("keyless"), next, 100).left.value shouldBe an[EncryptionError]
+    raw.schedules(acme, None, None, 10).value shouldBe empty
+  }
+
+  it should "refuse a schedule stored in plain unless plaintext reads are on" in {
+    val raw = InMemoryCheckpointer(clock).scheduleStore
+    raw.create(schedule("legacy"), next, 100).value
+    EncryptingScheduleStore(raw, keys).schedule(acme, id("legacy")).value.input shouldBe a[QueuedInput.Unreadable]
+    EncryptingScheduleStore(raw, keys, EncryptionSettings(plaintextReads = true))
+      .schedule(acme, id("legacy"))
+      .value
+      .input shouldBe QueuedInput.query(Secret)
+  }
+}

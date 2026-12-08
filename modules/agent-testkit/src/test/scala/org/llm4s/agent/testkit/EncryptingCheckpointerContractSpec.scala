@@ -4,12 +4,20 @@ import org.llm4s.agent.encryption.{
   EncryptingCheckpointer,
   EncryptingLongTermStore,
   EncryptingRunQueue,
+  EncryptingScheduleStore,
   EncryptionKey,
   KeyId,
   StaticKeySource
 }
 import org.llm4s.agent.graph.{ Checkpointer, InMemoryCheckpointer, TenantId }
-import org.llm4s.agent.service.{ EntryId, InMemoryRunQueue, QueuedInput, WebhookOutbox }
+import org.llm4s.agent.service.{
+  EntryId,
+  InMemoryRunQueue,
+  InMemoryScheduleStore,
+  QueuedInput,
+  Schedule,
+  WebhookOutbox
+}
 import org.llm4s.agent.harness.{ FileBackend, InMemoryLongTermStore, LongTermStore, StoreLimits }
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -125,4 +133,26 @@ class EncryptedStoreFileBackendContractSpec extends AnyFlatSpec with FileBackend
   // each item is its key, plus {"content":"..."}: 94 bytes; two fit, the third is over
   override protected def boundedBatch: Option[Vector[(String, String)]] =
     Some(Vector("/a" -> "x" * 78, "/b" -> "x" * 78, "/c" -> "x" * 78))
+}
+
+/**
+ * [[EncryptingScheduleStore]] over the reference store's schedules passes the schedule store's contract (#2446, slice
+ * C5): encryption above a store changes nothing a scheduler can observe of it.
+ */
+class EncryptingScheduleStoreContractSpec extends AnyFlatSpec with ScheduleStoreContract {
+
+  protected def newStores(clock: Clock): ScheduleStoreContract.Stores =
+    ScheduleStoreContract.Stores(EncryptingScheduleStore(InMemoryCheckpointer(clock).scheduleStore, ContractKeys.keys))
+
+  // a row the inner store cannot read, answered unreadable through the wrapper as it is without it
+  override protected def corruptSchedule(stores: ScheduleStoreContract.Stores, schedule: Schedule): Unit =
+    stores.schedules match {
+      case encrypting: EncryptingScheduleStore =>
+        encrypting.inner match {
+          case inner: InMemoryScheduleStore =>
+            inner.corrupt(schedule.tenantId, schedule.id, "unknown zone id 'Mars/Olympus'")
+          case other => fail(s"expected the in-memory store, got $other")
+        }
+      case other => fail(s"expected the encrypting store, got $other")
+    }
 }
