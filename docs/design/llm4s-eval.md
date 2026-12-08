@@ -753,9 +753,20 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   `extra` cases. **Cost**: a case a judge always errs on (too long for its context, say) blocks an update until the
   case or the judge is fixed; with `repeats > 1` (slice g), one erring repeat is enough, so revisit there. An embedding
   scorer's errors are excused like a deterministic one's, since its fingerprint names no judge; an embedding outage at
-  update time is therefore not caught (open). Two more gaps are left for the maintainers: a case only the current run
-  has, with no output, fails nothing (it is left out of every mean); and on a judge metric the baseline lacks (a new
-  scorer), a judge error fails only on added cases, since shared cases have no baseline score to compare with.
+  update time is therefore not caught (open). A case only the current run has is in no comparison and left out of
+  every mean, so a judge error on one, or no output for one (the target failed or timed out), fails the check
+  whatever `MaxErrors` allows, naming the cases (#3729 review). One gap is left for the maintainers: on a judge
+  metric the baseline lacks (a new scorer), a judge error fails only on added cases, since shared cases have no
+  baseline score to compare with.
+- **`MaxErrors` changed meaning.** `MaxErrors(metric, extra)` is now an absolute count of baseline cases bad now (gone,
+  no output, an erring or missing score), not "errors plus missing over the shared cases exceeds the baseline's". It is
+  stricter in every case constructed in review. Its cost: one flaky judge call or target failure blocks a baseline
+  update, and a committed baseline with one missing output fails every check until refreshed. The reviewer left the
+  rule in place and asked for the meaning to be stated; the guide and the Scaladoc of `MaxErrors` say it.
+- **A threshold not checked is skipped in JUnit**, not shown passing: a relative threshold (`MaxDrop`,
+  `NoNewFailures`, `MaxErrors`) on an incomparable metric is a `<skipped message="not compared: the scorer changed
+  (...)"/>` test case. A failed JUnit write on a failed verdict is reported beside the regression, not instead of it.
+  `ModelChange`'s constructor is `private[eval]`, like `Verdict`'s.
 - **Removed metrics.** A metric only the baseline has (a scorer dropped, or renamed, which makes it a new metric) is
   listed in `Verdict.removedMetrics` and fails the check until the baseline is refreshed, shown in the console report
   and in JUnit's "scorers are unchanged" check: dropping a failing scorer cannot turn the check green.

@@ -344,4 +344,21 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
     failures(runSuite(new Probe(out, baseline, echo(), data = Right(noRef)), update)) shouldBe empty
     failures(runSuite(new Probe(out, baseline, echo(), data = Right(noRef)))) shouldBe empty
   }
+
+  // #3729 review: a JUnit write that fails on a failed verdict must not hide the regression
+  "EvalSuite.compare" should "report both the regression and a JUnit write that failed" in {
+    import RegressionSpec._
+    val exactOnly = Seq(fp("exact"))
+    val dir       = Files.createTempDirectory("eval-compare")
+    val baseline  = dir.resolve("baseline.json")
+    EvalRun.write(record(Seq(ok("a", "exact" -> P)), exactOnly), baseline).isRight shouldBe true
+    val current = record(Seq(ok("a", "exact" -> F)), exactOnly)
+    val junit   = Files.createTempFile("not-a-dir", ".txt").resolve("x.junit.xml")
+    val message =
+      EvalSuite.compare("capitals", current, baseline, Seq(Threshold.NoNewFailures("exact")), junit).left.toOption.get
+    message should include("the evaluation regressed")
+    message should include("the JUnit report was not written")
+    message should include(s"cannot write $junit")
+    message should include("verdict: failed")
+  }
 }

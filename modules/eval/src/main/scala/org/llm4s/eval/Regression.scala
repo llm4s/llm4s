@@ -26,14 +26,23 @@ enum Threshold {
   case NoNewFailures(metric: String)
 
   /**
-   * At most `extra` baseline cases are bad now: gone from the current run, with no output, or with a bad or erring
-   * score (0 without this). Counted per case, not as a total. The one case that does not count is a non-judge scorer's
-   * error on a case with an output in both runs, such as `exactMatch` on a case with no reference.
+   * At most `extra` baseline cases are bad now: gone from the current run, with no output, or with an erring or missing
+   * score (0 without this). This is an absolute count of bad baseline cases, not "errors plus missing over the shared
+   * cases exceeds the baseline's" as the design first said. The one case that does not count is a non-judge scorer's
+   * error on a case with an output in both runs, such as `exactMatch` on a case with no reference. The cost: one flaky
+   * judge call or target failure is a bad case, so it blocks a baseline update, and a committed baseline with a missing
+   * output fails every check until it is refreshed.
    */
   case MaxErrors(metric: String, extra: Int)
 
   /** The metric this threshold reads. */
   def metric: String
+
+  /** Whether it compares with the baseline, so it is not checked on a metric whose scorer changed. */
+  private[eval] def relative: Boolean = this match {
+    case _: MinMean | _: MinPassRate => false
+    case _                           => true
+  }
 
   /** The threshold as a person reads it. */
   def describe: String = this match {
@@ -47,12 +56,14 @@ enum Threshold {
 
 /**
  * A threshold the current run broke, or a rule every check keeps: the baseline is one update would write (`metric`
- * empty), no baseline case is bad now, and no case only the current run has got an error from a judge.
+ * empty), no baseline case is bad now, and no case only the current run has is missing its output or got an error from
+ * a judge.
  *
  * @param metric    the metric; empty for the baseline rule, a failure of the whole baseline
  * @param threshold the threshold broken; `None` for the errors rule, when no [[Threshold.MaxErrors]] names the metric
  * @param reason    why, for a person
- * @param cases     the cases that broke it: newly failing ones, baseline cases bad now, or added cases a judge erred on
+ * @param cases     the cases that broke it: newly failing ones, baseline cases bad now, or added cases with no output or
+ *                  a judge's error
  */
 @Experimental
 final case class ThresholdFailure private[eval] (
@@ -89,7 +100,7 @@ final case class Incomparable private[eval] (metric: String, baseline: ScorerFin
 
 /** The models that answered, when they differ: the change being measured, which does not fail the check. */
 @Experimental
-final case class ModelChange(baseline: Vector[ModelName], current: Vector[ModelName])
+final case class ModelChange private[eval] (baseline: Vector[ModelName], current: Vector[ModelName])
 
 /**
  * The outcome of [[Regression.check]].
@@ -265,7 +276,7 @@ object Regression {
       lazy val summary = current.metric(m)
       val inCurrent    = currentScorers.contains(m)
       val inBaseline   = baselineScorers.contains(m)
-      val relative     = t match { case _: Threshold.MinMean | _: Threshold.MinPassRate => false; case _ => true }
+      val relative     = t.relative
       val values = t match {
         case Threshold.MinMean(_, v)     => Seq(v)
         case Threshold.MaxDrop(_, v)     => Seq(v)
@@ -352,7 +363,24 @@ object Regression {
             ids
           )
         }
-    val failures = notABaseline ++ ruleFailures ++ addedJudgeErrors ++ distinct.toVector.flatMap(one)
+    // a case only the current run has with no output (the target failed or timed out) is left out of every mean too,
+    // so a target failing on exactly the new cases would pass any threshold: it fails, per metric, whatever MaxErrors
+    val addedMissing = current.cases.filter(c => addedIds.contains(c.exampleId) && c.outputs.isEmpty)
+    val addedMissingFailures =
+      if (addedMissing.isEmpty) Vector.empty
+      else {
+        val ids = addedMissing.map(_.exampleId).sortBy(_.value)
+        current.header.scorers.map(_.name).sorted.map { m =>
+          ThresholdFailure(
+            m,
+            None,
+            s"$m: the target gave no output for cases the baseline lacks: ${ids.map(_.value).mkString(", ")}",
+            ids
+          )
+        }
+      }
+    val failures =
+      notABaseline ++ ruleFailures ++ addedJudgeErrors ++ addedMissingFailures ++ distinct.toVector.flatMap(one)
 
     val partial = current.header.outcome match {
       case RunOutcome.Partial(reason) => Some(reason)

@@ -31,29 +31,44 @@ object JUnitReport {
       )
     )
     // matched by how a threshold reads: a NaN value equals nothing, so `==` would show its failure as a pass
+    val incomparable = verdict.incomparable.map(i => i.metric -> i).toMap
     val perThreshold = thresholds.toVector.distinctBy(_.describe).map { t =>
-      (t.describe, verdict.failures.filter(_.threshold.exists(_.describe == t.describe)).map(_.reason))
+      val problems = verdict.failures.filter(_.threshold.exists(_.describe == t.describe)).map(_.reason)
+      // a relative threshold on a metric whose scorer changed is not checked: shown skipped, never as a pass
+      val skipped =
+        if (problems.nonEmpty || !t.relative) None
+        else incomparable.get(t.metric).map(i => s"not compared: the scorer changed (${i.change})")
+      (t.describe, problems, skipped)
     }
     val perCase = verdict.failures.distinct
       .collect { case f @ ThresholdFailure(_, Some(_: Threshold.NoNewFailures), _, _) =>
-        f.cases.map(id => (s"${f.metric}: ${id.value}", Vector(s"${id.value} passed in the baseline and fails now")))
+        f.cases.map(id =>
+          (
+            s"${f.metric}: ${id.value}",
+            Vector(s"${id.value} passed in the baseline and fails now"),
+            Option.empty[String]
+          )
+        )
       }
       .flatten
       .distinct
-    val cases = checks ++ perThreshold ++ perCase
+    val cases = checks.map { case (n, p) => (n, p, Option.empty[String]) } ++ perThreshold ++ perCase
 
     val sb = new StringBuilder
     sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
     sb.append(
-      s"""<testsuite name="${escape(name)}" tests="${cases.size}" failures="${cases.count(
-          _._2.nonEmpty
-        )}" errors="0">"""
+      s"""<testsuite name="${escape(name)}" tests="${cases.size}" failures="${cases.count(_._2.nonEmpty)}" """ +
+        s"""errors="0" skipped="${cases.count(_._3.isDefined)}">"""
     )
     sb.append('\n')
-    cases.foreach { case (test, problems) =>
+    cases.foreach { case (test, problems, skipped) =>
       val open = s"""  <testcase classname="${escape(name)}" name="${escape(test)}""""
-      if (problems.isEmpty) sb.append(open).append("/>\n")
-      else {
+      if (problems.isEmpty && skipped.isEmpty) sb.append(open).append("/>\n")
+      else if (problems.isEmpty) {
+        sb.append(open).append(">\n")
+        sb.append(s"""    <skipped message="${escape(skipped.getOrElse(""))}"/>\n""")
+        sb.append("  </testcase>\n")
+      } else {
         val message = problems.mkString("; ")
         sb.append(open).append(">\n")
         sb.append(s"""    <failure message="${escape(message)}">${escape(problems.mkString("\n"))}</failure>\n""")

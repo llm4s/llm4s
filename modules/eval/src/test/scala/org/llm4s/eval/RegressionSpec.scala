@@ -663,6 +663,25 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     Regression.check(current, baseline, Seq.empty).passed shouldBe true
   }
 
+  // #3729 review, point 1: an added case with no output is left out of every mean, so a target failing on exactly the
+  // new cases passed any threshold. It fails, per metric, naming the cases, whatever MaxErrors allows.
+  it should "fail added cases the target gave no output for, naming them, whatever the thresholds" in {
+    val baseline = record((0 until 10).map(i => ok(s"b$i", "exact" -> P, "judge" -> G(0.9))))
+    val current = record(
+      (0 until 10).map(i => ok(s"b$i", "exact" -> P, "judge" -> G(0.9))) ++ (0 until 10).map(i => missing(s"n$i"))
+    )
+    val ts =
+      Seq(Threshold.MinMean("judge", 0.85), Threshold.MinPassRate("exact", 1.0), Threshold.MaxErrors("exact", 50))
+    val v = Regression.check(current, baseline, ts)
+    v.passed shouldBe false
+    val added = (0 until 10).map(i => ExampleId(s"n$i")).toVector
+    v.failures.map(f => (f.metric, f.threshold, f.cases)) shouldBe Vector(
+      ("exact", None, added),
+      ("judge", None, added)
+    )
+    v.failures.head.reason should include("no output for cases the baseline lacks: n0, n1")
+  }
+
   it should "fail against a partial baseline, as update refuses one" in {
     val exactOnly = Seq(fp("exact"))
     val partial   = record(Seq(ok("a", "exact" -> P)), exactOnly, outcome = RunOutcome.Partial("maxCalls 1 reached"))

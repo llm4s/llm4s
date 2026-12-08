@@ -81,11 +81,24 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     failing.head.getElementsByTagName("failure").item(0).getTextContent should include("judge")
   }
 
-  it should "escape markup and drop characters XML cannot hold" in {
+  it should "escape markup and drop characters XML cannot hold, in the suite name, a case id and a failure body" in {
     val r    = record(Seq(ok("a", "exact" -> P)), scorers = Seq(fp("exact")))
     val name = "a <b> & \"c\" 'd' \u0001\ud800"
     val doc  = parse(JUnitReport.render(name, Seq.empty, Regression.check(r, r, Seq.empty)))
     doc.getDocumentElement.getAttribute("name") shouldBe "a <b> & \"c\" 'd' ??"
+    // #3729 review: a case id with markup, passing in the baseline and failing now, names a test case and a failure
+    val id       = "x<&>\"'\u0002"
+    val exact    = Seq(fp("exact"))
+    val baseline = record(Seq(ok(id, "exact" -> P)), exact)
+    val current  = record(Seq(ok(id, "exact" -> F)), exact)
+    val ts       = Seq(Threshold.NoNewFailures("exact"))
+    val caseDoc  = parse(JUnitReport.render("s", ts, Regression.check(current, baseline, ts)))
+    val perCase  = testcases(caseDoc).find(_.getAttribute("name") == "exact: x<&>\"'?")
+    perCase.isDefined shouldBe true
+    perCase.get
+      .getElementsByTagName("failure")
+      .item(0)
+      .getTextContent shouldBe "x<&>\"'? passed in the baseline and fails now"
   }
 
   "JUnitReport.write" should "write the report, creating its directories" in {
@@ -97,9 +110,12 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
   }
 
   it should "say why it cannot write" in {
-    val file = Files.createTempFile("junit", ".xml")
-    val r    = record(Seq.empty, scorers = Seq.empty)
-    JUnitReport.write("s", Seq.empty, Regression.check(r, r, Seq.empty), file.resolve("x.xml")).isLeft shouldBe true
+    val file   = Files.createTempFile("junit", ".xml")
+    val r      = record(Seq.empty, scorers = Seq.empty)
+    val target = file.resolve("x.xml")
+    val e      = JUnitReport.write("s", Seq.empty, Regression.check(r, r, Seq.empty), target).left.toOption.get
+    e.message should include(s"cannot write $target")
+    (e.message should not).endWith("null")
   }
 
   "JUnitReport.render" should "name the judge model that changed in an incomparable metric's failure" in {
@@ -166,5 +182,20 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     failing.map(_.getAttribute("name")) shouldBe
       Vector("no baseline case is bad now, no added case has a judge error")
     failing.head.getElementsByTagName("failure").item(0).getTextContent should include("z")
+  }
+
+  // #3729 review, point 2: a threshold not checked must not show as a pass
+  it should "mark a relative threshold on an incomparable metric skipped, with the reason" in {
+    def judgeOf(model: String) = Seq(ScorerFingerprint("judge.x", "1", Some(JudgeRecord(ModelName(model), "r"))))
+    val baseline               = record(Seq(ok("a", "judge.x" -> G(0.8))), judgeOf("j1"))
+    val current                = record(Seq(ok("a", "judge.x" -> G(0.8))), judgeOf("j2"))
+    val ts                     = Seq(Threshold.MaxDrop("judge.x", 0.05))
+    val doc                    = parse(JUnitReport.render("s", ts, Regression.check(current, baseline, ts)))
+    testcases(doc).filter(failed).map(_.getAttribute("name")) shouldBe Vector("scorers are unchanged")
+    val skipped = testcases(doc).filter(_.getElementsByTagName("skipped").getLength > 0)
+    skipped.map(_.getAttribute("name")) shouldBe Vector(Threshold.MaxDrop("judge.x", 0.05).describe)
+    skipped.head.getElementsByTagName("skipped").item(0).asInstanceOf[Element].getAttribute("message") shouldBe
+      "not compared: the scorer changed (judge model j1 to j2)"
+    doc.getDocumentElement.getAttribute("skipped") shouldBe "1"
   }
 }

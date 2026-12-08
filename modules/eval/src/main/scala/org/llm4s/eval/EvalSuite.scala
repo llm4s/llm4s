@@ -161,7 +161,7 @@ object EvalSuite {
     }
   }
 
-  private def compare(
+  private[eval] def compare(
     name: String,
     run: EvalRun,
     baseline: Path,
@@ -177,8 +177,15 @@ object EvalSuite {
       for {
         before <- EvalRun.read(baseline).left.map(e => s"$name: cannot read the baseline at $baseline: ${e.formatted}")
         verdict = Regression.check(run, before, thresholds)
-        _ <- JUnitReport.write(name, thresholds, verdict, junit).left.map(e => s"$name: ${e.formatted}")
-        report = ConsoleReport.render(run, before, verdict)
-        result <- if (verdict.passed) Right(report) else Left(s"$name: the evaluation regressed\n$report")
+        report  = ConsoleReport.render(run, before, verdict)
+        // a JUnit write that fails must not hide the regression: both are reported
+        written = JUnitReport.write(name, thresholds, verdict, junit).left.map(e => s"$name: ${e.formatted}")
+        result <- (verdict.passed, written) match {
+          case (true, Right(_))  => Right(report)
+          case (true, Left(e))   => Left(s"$e\n$report")
+          case (false, Right(_)) => Left(s"$name: the evaluation regressed\n$report")
+          case (false, Left(e)) =>
+            Left(s"$name: the evaluation regressed, and the JUnit report was not written: $e\n$report")
+        }
       } yield result
 }
