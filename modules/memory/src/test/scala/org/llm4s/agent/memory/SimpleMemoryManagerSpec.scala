@@ -1,6 +1,7 @@
 package org.llm4s.agent.memory
 
 import org.llm4s.llmconnect.model._
+import org.llm4s.types.Result
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -244,6 +245,45 @@ class SimpleMemoryManagerSpec extends AnyFlatSpec with Matchers {
     } yield memories.head.importance
 
     result shouldBe Right(Some(0.95))
+  }
+
+  /** Records one memory through `record` on a fresh manager and reads back its stored importance. */
+  private def storedImportance(
+    record: MemoryManager => Result[MemoryManager],
+    manager: MemoryManager = SimpleMemoryManager.empty
+  ): Result[Option[Double]] =
+    for {
+      updated  <- record(manager)
+      memories <- updated.store.recall(MemoryFilter.All)
+    } yield memories.head.importance
+
+  it should "clamp an explicit importance to [0, 1] in recordUserFact, recordEntityFact, recordMessage and recordTask" in {
+    val recorders: Seq[(String, Option[Double] => MemoryManager => Result[MemoryManager])] = Seq(
+      "recordUserFact" -> (score => _.recordUserFact("Likes Scala", Some("u1"), score)),
+      "recordEntityFact" -> (score =>
+        _.recordEntityFact(EntityId("acme"), "Acme", "Founded in 1920", "company", score)
+      ),
+      "recordMessage" -> (score => _.recordMessage(UserMessage("Hello"), "conv-1", score)),
+      "recordTask"    -> (score => _.recordTask("Deploy", "Done", success = true, score))
+    )
+    recorders.foreach { case (method, recorder) =>
+      withClue(s"$method: ") {
+        storedImportance(recorder(Some(7.0))) shouldBe Right(Some(1.0))
+        storedImportance(recorder(Some(-1.0))) shouldBe Right(Some(0.0))
+      }
+    }
+  }
+
+  it should "clamp an out-of-range default importance" in {
+    val manager = SimpleMemoryManager(MemoryManagerConfig.default.withDefaultImportance(5.0))
+
+    storedImportance(_.recordUserFact("Likes Scala", Some("u1"), None), manager) shouldBe Right(Some(1.0))
+  }
+
+  it should "use the default importance for a NaN score" in {
+    val manager = SimpleMemoryManager(MemoryManagerConfig.default.withDefaultImportance(0.3))
+
+    storedImportance(_.recordUserFact("Likes Scala", Some("u1"), Some(Double.NaN)), manager) shouldBe Right(Some(0.3))
   }
 
   it should "not change state when extractEntities is called" in {
