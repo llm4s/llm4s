@@ -121,6 +121,9 @@ Previously a misspelt `"faithfullness"` silently selected all four metrics.
 
 ## Quick Start: Evaluate Your RAG
 
+To see Faithfulness and Context Precision scores before configuring a provider, run
+[OfflineRAGASExample](/examples/#offline-ragas): it uses a scripted judge and needs no API key.
+
 ### Basic Evaluation
 
 The evaluator needs a chat client (the judge for every metric) and an embedding client (for
