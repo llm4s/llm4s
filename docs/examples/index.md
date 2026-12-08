@@ -1500,6 +1500,20 @@ sbt "samples/runMain org.llm4s.samples.embeddingsupport.OfflineEmbeddingExample"
 sbt "samples/runMain org.llm4s.samples.rag.EvalDatasetExample"
 ```
 
+### OfflineRAGASExample {#offline-ragas}
+
+**File:** [`OfflineRAGASExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/rag/OfflineRAGASExample.scala)
+
+Scores two RAG answers with RAGAS Faithfulness and Context Precision, using a scripted judge. One answer is supported
+by its contexts; the other adds a claim they do not support and has its relevant context ranked last, so both of its
+scores are lower. The scores are the same on every run.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.rag.OfflineRAGASExample"
+```
+
 ### HybridSearchExample {#hybrid-search}
 
 **File:** [`HybridSearchExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/rag/HybridSearchExample.scala)
