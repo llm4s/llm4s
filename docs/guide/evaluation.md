@@ -373,7 +373,7 @@ One rule holds whatever the thresholds say, so a run cannot pass by doing less:
   ids), with no output, or with a bad or erring score, unless it is that one excused error in both runs. A judge that
   errs on exactly the bad answers, or a run cut to its good cases, would otherwise raise the mean.
   `MaxErrors(metric, extra)` allows `extra` such cases. A judge error on a case only the current run has fails too,
-  since that case is in no comparison.
+  whatever `MaxErrors` allows, since that case is in no comparison.
 - A **partial** run fails (`Verdict.partial` says why).
 - A metric only the baseline has (a scorer you dropped or renamed) fails until you refresh the baseline.
 - A metric whose **scorer changed** (another judge model or rubric, a new scorer version) is **incomparable** and fails
@@ -423,6 +423,7 @@ sbt "testOnly *CapitalsEval -- -Dllm4s.eval.update=true"
 The update writes only a run that meets the baseline rule above, and is never partial: no missing output, no judge
 error, every metric scored on some case. The cost: a case a judge always errs on (too long for its context, say), or a
 flaky judge or target that fails a call now and then, blocks the update until you fix it or try again. Set
-`EvalOptions.outputCache` when you update: outputs and judge scores that succeeded are kept, so a retry calls the
-model only for the cases that failed. Nothing else turns the update on: llm4s reads no environment variable
+`EvalOptions.outputCache` when you update (and `cacheOpaqueTargets` for a target llm4s cannot see into, such as
+`Target.fn`): outputs and judge scores that succeeded are kept, so a retry calls the model only for the cases that
+failed. Nothing else turns the update on: llm4s reads no environment variable
 or system property for it.

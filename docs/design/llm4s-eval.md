@@ -753,7 +753,9 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   `extra` cases. **Cost**: a case a judge always errs on (too long for its context, say) blocks an update until the
   case or the judge is fixed; with `repeats > 1` (slice g), one erring repeat is enough, so revisit there. An embedding
   scorer's errors are excused like a deterministic one's, since its fingerprint names no judge; an embedding outage at
-  update time is therefore not caught (open).
+  update time is therefore not caught (open). Two more gaps are left for the maintainers: a case only the current run
+  has, with no output, fails nothing (it is left out of every mean); and on a judge metric the baseline lacks (a new
+  scorer), a judge error fails only on added cases, since shared cases have no baseline score to compare with.
 - **Removed metrics.** A metric only the baseline has (a scorer dropped, or renamed, which makes it a new metric) is
   listed in `Verdict.removedMetrics` and fails the check until the baseline is refreshed, shown in the console report
   and in JUnit's "scorers are unchanged" check: dropping a failing scorer cannot turn the check green.

@@ -671,6 +671,14 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     v.passed shouldBe false
     v.failures.head.reason should include("the run is partial (maxCalls 1 reached)")
   }
+
+  it should "fail a judge error on an added case whatever MaxErrors allows" in {
+    val baseline = record(Seq(ok("a", "judge" -> G(0.9))), Seq(judgeFp))
+    val current  = record(Seq(ok("a", "judge" -> G(0.9)), ok("z", "judge" -> E("429"))), Seq(judgeFp))
+    val v        = Regression.check(current, baseline, Seq(Threshold.MaxErrors("judge", 5)))
+    v.passed shouldBe false
+    v.failures.map(f => (f.metric, f.threshold, f.cases)) shouldBe Vector(("judge", None, Vector(ExampleId("z"))))
+  }
 }
 
 object RegressionSpec {

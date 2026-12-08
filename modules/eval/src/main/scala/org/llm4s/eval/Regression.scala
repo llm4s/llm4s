@@ -152,13 +152,6 @@ object Regression {
   private def excused(c: CaseResult, scorer: ScorerFingerprint): Boolean =
     scorer.judge.isEmpty && c.outputs.nonEmpty && c.scores.getOrElse(scorer.name, Vector.empty).exists(_.isLeft)
 
-  /**
-   * Why `run` is not a baseline: empty when it is one. `EvalSuite`'s update refuses to write a run with a problem, and
-   * [[check]] fails against a baseline with one, so a baseline committed by hand keeps the same rule. A problem is no
-   * case, no scorer, a case with no output (the target failed), an error from a judge (an outage or a rate limit must
-   * not become the reference), or a metric scored on no case. A scorer that is not a judge may err on a case with an
-   * output: `exactMatch` does on a case with no reference. A partial run is a problem too.
-   */
   /** Per judge (a scorer whose fingerprint names one), the cases it erred on, when there are any. */
   private def judgeErrors(
     scorers: Vector[ScorerFingerprint],
@@ -169,6 +162,13 @@ object Regression {
       if (erred.isEmpty) None else Some(f -> erred)
     }
 
+  /**
+   * Why `run` is not a baseline: empty when it is one. `EvalSuite`'s update refuses to write a run with a problem, and
+   * [[check]] fails against a baseline with one, so a baseline committed by hand keeps the same rule. A problem is no
+   * case, no scorer, a case with no output (the target failed), an error from a judge (an outage or a rate limit must
+   * not become the reference), or a metric scored on no case. A scorer that is not a judge may err on a case with an
+   * output: `exactMatch` does on a case with no reference. A partial run is a problem too.
+   */
   def baselineProblems(run: EvalRun): Vector[String] = {
     def ids(cs: Vector[CaseResult]): String = cs.map(_.exampleId.value).sorted.mkString(", ")
     val cases                               = run.cases

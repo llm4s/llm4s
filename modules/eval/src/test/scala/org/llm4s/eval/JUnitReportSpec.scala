@@ -56,8 +56,9 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     )
     val verdict = Regression.check(current, baseline, thresholds)
     val doc     = parse(JUnitReport.render("support bot", thresholds, verdict))
-    // complete (fails), errors (passes), scorers (passes), MaxDrop (fails), NoNewFailures (fails), cases a and b (fail)
-    // four checks since the baseline rule got its own test case
+    // the four built-in checks: run is complete (fails), the baseline is one update would write (passes), no baseline
+    // case is bad now and no added case has a judge error (passes), scorers are unchanged (passes); then MaxDrop
+    // (fails), NoNewFailures (fails), and cases a and b (fail)
     doc.getDocumentElement.getAttribute("tests") shouldBe "8"
     doc.getDocumentElement.getAttribute("failures") shouldBe "5"
     val failing = testcases(doc).filter(failed).map(_.getAttribute("name"))
@@ -155,5 +156,15 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     val current  = record(Seq(ok("a", "exact" -> P), ok("b", "exact" -> P)), Seq(fp("exact")))
     val doc      = parse(JUnitReport.render("s", Seq.empty, Regression.check(current, baseline, Seq.empty)))
     testcases(doc).filter(failed).map(_.getAttribute("name")) shouldBe Vector("the baseline is one update would write")
+  }
+
+  it should "put a judge error on an added case in the errors rule's test case" in {
+    val baseline = record(Seq(ok("a", "judge" -> G(0.9))), Seq(judgeFp))
+    val current  = record(Seq(ok("a", "judge" -> G(0.9)), ok("z", "judge" -> E("429"))), Seq(judgeFp))
+    val doc      = parse(JUnitReport.render("s", Seq.empty, Regression.check(current, baseline, Seq.empty)))
+    val failing  = testcases(doc).filter(failed)
+    failing.map(_.getAttribute("name")) shouldBe
+      Vector("no baseline case is bad now, no added case has a judge error")
+    failing.head.getElementsByTagName("failure").item(0).getTextContent should include("z")
   }
 }
