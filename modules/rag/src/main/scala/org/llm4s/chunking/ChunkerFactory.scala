@@ -41,7 +41,7 @@ object ChunkerFactory {
     case object Semantic extends Strategy { val name = "semantic" }
     case object Markdown extends Strategy { val name = "markdown" }
 
-    def fromString(s: String): Option[Strategy] = s.toLowerCase.trim match {
+    def fromString(s: String): Option[Strategy] = s.toLowerCase(java.util.Locale.ROOT).trim match {
       case "simple"   => Some(Simple)
       case "sentence" => Some(Sentence)
       case "semantic" => Some(Semantic)
