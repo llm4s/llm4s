@@ -143,26 +143,15 @@ object EvalSuite {
   }
 
   private def updateBaseline(name: String, run: EvalRun, baseline: Path): Either[String, String] = {
-    // a baseline that scored nothing on a metric would gate nothing on it: refuse it, naming the metric
-    val unscored = run.metrics.filter(_.n == 0).map(_.name)
+    // the same rule Regression.check holds a baseline to, so a refused run could not have been compared against
+    val problems = Regression.baselineProblems(run)
     run.header.outcome match {
       case RunOutcome.Partial(reason) =>
         Left(
           s"$name: the run is partial ($reason); a partial run is not written as a baseline\n${ConsoleReport.render(run)}"
         )
-      case _ if run.cases.isEmpty =>
-        Left(s"$name: the run has no case; an empty run is not written as a baseline\n${ConsoleReport.render(run)}")
-      case _ if run.cases.exists(_.outputs.isEmpty) =>
-        val ids = run.cases.filter(_.outputs.isEmpty).map(_.exampleId.value)
-        Left(
-          s"$name: the target gave no output for ${ids.mkString(", ")}; a run with missing cases is not written as a " +
-            s"baseline (scorer errors are allowed)\n${ConsoleReport.render(run)}"
-        )
-      case _ if unscored.nonEmpty =>
-        Left(
-          s"$name: no case was scored on ${unscored.mkString(", ")}; such a run is not written as a baseline " +
-            s"(check the target's and judge's errors)\n${ConsoleReport.render(run)}"
-        )
+      case _ if problems.nonEmpty =>
+        Left(s"$name: not written as a baseline: ${problems.mkString("; ")}\n${ConsoleReport.render(run)}")
       case RunOutcome.Complete =>
         EvalRun
           .write(run, baseline)

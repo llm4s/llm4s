@@ -268,7 +268,8 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
     val empty           = capitals.copy(examples = List.empty[Example[String, String]])
     val messages        = failures(runSuite(new Probe(out, baseline, echo(), data = Right(empty)), update))
     messages.size shouldBe 1
-    messages.head should include("the run has no case")
+    // the message names the baseline rule's problem (it said "the run has no case" before the one rule)
+    messages.head.linesIterator.next() should endWith("not written as a baseline: no case")
     Files.exists(baseline) shouldBe false
   }
 
@@ -299,7 +300,9 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
     )
     val messages = failures(runSuite(new Probe(out, baseline, flaky), update))
     messages.size shouldBe 1
-    messages.head should include("no output for it")
+    val first = messages.head.linesIterator.next()
+    first should endWith("not written as a baseline: no output (the target failed) for it")
+    (first should not).include("fr")
     Files.exists(baseline) shouldBe false
   }
 
@@ -315,5 +318,30 @@ class EvalSuiteSpec extends AnyFlatSpec with Matchers with EitherValues {
     }
     failures(runSuite(new Probe(out, baseline, echo(), scorers = Seq(partial)), update)) shouldBe empty
     Files.exists(baseline) shouldBe true
+  }
+
+  // the baseline rule at update time: a judge outage on some cases must not become the reference
+  it should "refuse a run in which a judge erred on some case, naming the judge and the case" in {
+    val (out, baseline) = dirs
+    val flaky = new Scorer[String, String, String] {
+      def name: String     = "judge.flaky"
+      def kind: ScorerKind = ScorerKind.Judge
+      def fingerprint: ScorerFingerprint =
+        ScorerFingerprint(name, "1", Some(JudgeRecord(org.llm4s.types.ProviderModelTypes.ModelName("j"), "r")))
+      def named(n: String): Scorer[String, String, String] = this
+      def score(example: Example[String, String], output: String, context: CaseContext): Result[Score] =
+        if (example.id.value == "it") Left(ValidationError("judge", "429")) else Right(Score.pass())
+    }
+    val messages = failures(runSuite(new Probe(out, baseline, echo(), scorers = Seq(flaky)), update))
+    messages.size shouldBe 1
+    messages.head.linesIterator.next() should endWith("not written as a baseline: the judge judge.flaky erred on it")
+    Files.exists(baseline) shouldBe false
+  }
+
+  it should "write and then pass a baseline in which exactMatch errs on a case with no reference" in {
+    val (out, baseline) = dirs
+    val noRef           = capitals.copy(examples = capitals.examples :+ Example(ExampleId("jp"), "Tokyo", None))
+    failures(runSuite(new Probe(out, baseline, echo(), data = Right(noRef)), update)) shouldBe empty
+    failures(runSuite(new Probe(out, baseline, echo(), data = Right(noRef)))) shouldBe empty
   }
 }

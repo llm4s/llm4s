@@ -343,7 +343,7 @@ compares a new run with it under **thresholds**, each naming a metric by its sco
 | `MaxDrop(metric, drop)` | the mean over the cases both runs have fell by more than `drop` |
 | `MinPassRate(metric, min)` | the run's pass rate is below `min` (pass/fail metrics only) |
 | `NoNewFailures(metric)` | a case that passed in the baseline fails now (pass/fail metrics only) |
-| `MaxErrors(metric, extra)` | more than `extra` baseline cases err, have no output or are gone now, and were fine in the baseline |
+| `MaxErrors(metric, extra)` | more than `extra` baseline cases are bad now (gone, no output, or a bad or erring score) |
 
 ```scala
 import org.llm4s.eval.{ ConsoleReport, EvalRun, JUnitReport, Regression, Threshold }
@@ -362,17 +362,19 @@ val result = for {
 result.foreach(println)
 ```
 
-Some rules hold whatever the thresholds say, so a run cannot pass by doing less:
+One rule holds whatever the thresholds say, so a run cannot pass by doing less:
 
+- **A baseline is a run the update would write**: it has cases and scorers, an output for every case, no error from a
+  judge, and a scored case for every metric. The one bad case it may hold is an error from a scorer that is not a
+  judge on a case with an output, such as `exactMatch` on a case with no reference. The check fails against any other
+  baseline, committed by hand or not, and says what is wrong with it. `Regression.baselineProblems(run)` lists the
+  problems.
+- **Against such a baseline, every case that is bad now counts**: gone from the run (a wrong dataset path, renamed
+  ids), with no output, or with a bad or erring score, unless it is that one excused error in both runs. A judge that
+  errs on exactly the bad answers, or a run cut to its good cases, would otherwise raise the mean.
+  `MaxErrors(metric, extra)` allows `extra` such cases.
 - A **partial** run fails (`Verdict.partial` says why).
-- For every metric, no case both runs have may err or lose its output when it did not in the baseline. A judge that
-  errs on exactly the bad answers would otherwise raise the mean, even if its errors only moved from one case to
-  another. A baseline case the run no longer has counts as missing, so a run that shares no case with its baseline
-  (a wrong dataset path, renamed ids) fails. `MaxErrors(metric, extra)` allows `extra` such cases. A case the
-  baseline's scorer erred on does not count; one the baseline's target failed on does.
 - A metric only the baseline has (a scorer you dropped or renamed) fails until you refresh the baseline.
-- A check that compares nothing fails, even against an empty baseline: no case both runs have ("no case compared"),
-  a baseline with no metric ("no metric compared"), or a metric no shared case was scored on in either run.
 - A metric whose **scorer changed** (another judge model or rubric, a new scorer version) is **incomparable** and fails
   until you refresh the baseline. A renamed scorer is a new metric instead.
 
@@ -417,7 +419,7 @@ change is meant, write the baseline with ScalaTest's config map and review it in
 sbt "testOnly *CapitalsEval -- -Dllm4s.eval.update=true"
 ```
 
-A partial run, a run with no case, one where the target gave no output for some case, or one that scored no case on
-some metric (every judge call failed, say) is never written as a baseline. A scorer that errs on some cases, such as
-`exactMatch` on a case with no reference, is allowed. Nothing else turns the update on: llm4s reads no environment variable or
-system property for it.
+The update writes only a run that meets the baseline rule above, and is never partial: no missing output, no judge
+error, every metric scored on some case. The cost: a case a judge always errs on (too long for its context, say) blocks
+the update until you fix the case or the judge. Nothing else turns the update on: llm4s reads no environment variable
+or system property for it.

@@ -435,10 +435,16 @@ final case class ModelChange(baseline: Vector[ModelName], current: Vector[ModelN
 ```
 
 **What cannot be gamed.** A scorer error or a missing case is left out of a mean, so a judge that errors on exactly the
-bad answers, or a run stopped early, could raise it. Two rules close that. A `Partial` current run fails the verdict
-(`Verdict.partial` says why), whatever the thresholds say. And for every metric, the check fails when a shared case
-errs or has no output now and did not in the baseline; `MaxErrors(metric, extra)` allows `extra` such cases for that
-metric. (This read "`errors + missing` exceeds the baseline's" until slice (d); see "Choices made in slice (d)".)
+bad answers, a run stopped early, or a run cut to its good cases could raise it. One rule closes that, in two halves.
+*A baseline is a run update would write*: it has a case and a scorer, an output for every case, no error from a judge,
+and a scored case per metric; the one bad case it may hold is a non-judge scorer's error on a case with an output
+(`exactMatch` on a case with no reference). `EvalSuite`'s update refuses any other run, and the check fails against
+any other baseline, so one committed by hand keeps the rule too. *Against such a baseline, every baseline case that is
+bad now counts*: gone from the current run, with no output, or with a bad or erring score, unless it is that one
+excused error in both runs. A case whose output is gone always counts. The check fails past `MaxErrors(metric,
+extra)`'s `extra` such cases (0 without one), and when the current run is `Partial` (`Verdict.partial` says why),
+whatever the thresholds say. (Until slice (d) this read "`errors + missing` exceeds the baseline's"; see "Choices
+made in slice (d)".)
 
 `NoNewFailures` and `MinPassRate` need a pass/fail metric; on a graded one (`passed = None`) `Regression.check` reports
 the threshold as a failure that says so, as it does for a threshold naming a metric the run lacks. Comparison is per
@@ -730,35 +736,23 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   fails rather than passing every comparison, and so does a negative one (`MaxErrors(m, -1)`, `MaxDrop(m, -0.1)`, a
   negative minimum), which reads as a typo. A threshold listed twice is checked once. `Threshold.describe` writes a
   value at full precision, so two thresholds that differ never share a JUnit test case name.
-- **The errors rule counts cases, not totals.** The design said two things that disagree: the rule's wording compared
-  totals ("the current run's `errors + missing` over the shared cases exceeds the baseline's"), and "What cannot be
-  gamed" said the rule closes the route of a judge that errs on exactly the bad answers. A total leaves that route open:
-  baseline a = 1.0, b = error, c = 0.5 against current a = error, b = 1.0, c = 0.5 keeps the total at 1, and each run's
-  mean over its own scored cases is 0.75, so neither the rule nor `MaxDrop(judge, 0)` fails. The reading that meets the
-  stated goal was taken: the rule counts shared cases bad now (no output, no score, or an error in any repeat) that were
-  not bad in the baseline, and fails when there are more than `extra` (0 without a `MaxErrors`). A case bad in both runs
-  does not count. A baseline case the current run no longer has (`Verdict.removed`) counts as missing, unless the
-  baseline's scorer erred on it (a case the baseline's target failed on, with no output, does count, so a baseline
-  holding failed cases cannot let a run drop them unseen): a missing case's extreme form is a run that shares no case with its baseline (a wrong dataset
-  path, or every id renamed), which would otherwise compare nothing and pass. `MaxErrors` can allow removed cases, and a
-  refreshed baseline clears them. `MaxDrop` is unchanged: it compares each run's mean over the shared cases. The rule applies to metrics
-  both runs have with the same fingerprint; a new metric has no baseline and is skipped. A `MaxErrors` replaces the rule
-  for its metric; two for one metric are each checked.
-- **A check that compares nothing fails.** "What cannot be gamed" says a run cannot pass by doing less; until the
-  final review of this slice a baseline with no case passed whatever the current run did, since there was no shared
-  case for any rule to read. So the check fails, whatever the thresholds, when the runs share no case ("no case
-  compared", a failure with an empty metric name), when they share cases but the baseline has no metric ("no metric
-  compared"), and, per metric both runs have, when no shared case was scored on it in the baseline or in the current
-  run (a baseline written while every call failed would otherwise gate nothing on that metric for ever). A metric only
-  the current run has compares no less than the baseline holds, so it does not fail. `EvalSuite`'s update refuses a
-  run with no case, one where the target gave no output for some case (naming the cases: a missing case is never part
-  of a healthy baseline), or one with a metric no case was scored on (`n == 0`, naming the metric), as it refuses a
-  partial one. A scorer error is allowed: `exactMatch` and its kin err on a case with no reference. The rule all of
-  this keeps: a check built from `EvalSuite` and any threshold list does not pass when the current run compares fewer
-  cases or metrics than the baseline holds, or when either side scored nothing, except as a `MaxErrors(metric, extra)`
-  explicitly allows up to `extra` cases. With `repeats > 1` (slice g), a judge erring on one repeat of every case gives
-  `n == 0`, so the update refuses it; revisit there.
-  A threshold listed twice is told apart by `describe`, so two with a NaN value (which equals nothing) are one.
+- **One baseline rule, not one patch per probe.** Review rounds of this slice found, one at a time, an error moved to
+  another case, a run sharing no case with its baseline, a dropped scorer, an empty baseline, a baseline written
+  during a target or judge outage, and a run cut to the cases its baseline scored. The design said two things that
+  disagreed (the errors rule compared totals, while "What cannot be gamed" said it closes the judge-errs-on-the-bad-
+  answers route, which totals leave open), and each fix left the neighbouring hole. So the slice keeps one rule,
+  stated in "What cannot be gamed" above and in `Regression.baselineProblems`, which both `EvalSuite`'s update and
+  `Regression.check` call. Its problems, each named with its cases or metric: no case; no scorer; a case with no output
+  (the target failed); an error from a judge (`ScorerFingerprint.judge` is set: an outage or a rate limit must not
+  become the reference); a metric scored on no case. The check then counts, per metric both runs have, every baseline
+  case bad now, excusing only a non-judge scorer's error on a case with an output in both runs, and `MaxErrors(metric,
+  extra)` allows up to `extra` (the design's deliberate exception). The invariant this keeps: a check built from
+  `EvalSuite` and any threshold list does not pass when the current run compares fewer cases or metrics than the
+  baseline holds, or when either side scored nothing, except as a `MaxErrors(metric, extra)` explicitly allows up to
+  `extra` cases. **Cost**: a case a judge always errs on (too long for its context, say) blocks an update until the
+  case or the judge is fixed; with `repeats > 1` (slice g), one erring repeat is enough, so revisit there. An embedding
+  scorer's errors are excused like a deterministic one's, since its fingerprint names no judge; an embedding outage at
+  update time is therefore not caught (open).
 - **Removed metrics.** A metric only the baseline has (a scorer dropped, or renamed, which makes it a new metric) is
   listed in `Verdict.removedMetrics` and fails the check until the baseline is refreshed, shown in the console report
   and in JUnit's "scorers are unchanged" check: dropping a failing scorer cannot turn the check green.
@@ -770,8 +764,7 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   has scores and none, in either run, has a pass flag.
 - **`promptChanged`** lists a shared case only when both runs have a prompt hash for it, so a case the current run did
   not reach is not listed. `modelsChanged` compares the headers' `models`, the models that answered.
-- **A partial baseline** is not refused: its cases not run count as missing, so the current run may miss the same cases. Commit
-  complete baselines; `EvalSuite` never writes a partial one.
+- **A partial baseline** fails the check: its cases not run have no output, a baseline problem.
 - **Types.** `ThresholdFailure(metric, threshold, reason, cases)`, with `threshold = None` for the errors rule;
   `Incomparable(metric, baseline, current)` with both fingerprints, and `change` naming the fields that differ (version,
   judge model, rubric hash, judge options); `Threshold.describe` for reports. `Interval.of(lower, upper)` is the public

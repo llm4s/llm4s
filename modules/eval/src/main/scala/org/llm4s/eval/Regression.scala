@@ -26,9 +26,9 @@ enum Threshold {
   case NoNewFailures(metric: String)
 
   /**
-   * At most `extra` baseline cases are newly bad: they err or have no output now and did not in the baseline, or the
-   * current run no longer has them (0 without this). Counted per case, not as a total, so an error that moves from a bad
-   * answer to a good one counts, and a run that shares no case with its baseline fails.
+   * At most `extra` baseline cases are bad now: gone from the current run, with no output, or with a bad or erring
+   * score (0 without this). Counted per case, not as a total. The one case that does not count is a non-judge scorer's
+   * error on a case with an output in both runs, such as `exactMatch` on a case with no reference.
    */
   case MaxErrors(metric: String, extra: Int)
 
@@ -41,12 +41,12 @@ enum Threshold {
     case MaxDrop(m, drop)    => s"$m: mean drops by at most ${Regression.exact(drop)}"
     case MinPassRate(m, min) => s"$m: pass rate at least ${Regression.exact(min)}"
     case NoNewFailures(m)    => s"$m: no case that passed in the baseline fails"
-    case MaxErrors(m, extra) => s"$m: at most $extra baseline cases newly err or miss"
+    case MaxErrors(m, extra) => s"$m: at most $extra baseline cases bad now"
   }
 }
 
 /**
- * A threshold the current run broke, or the rule every metric keeps: no shared case newly errs or misses its output.
+ * A threshold the current run broke, the rule every metric keeps (no baseline case is bad now), or the baseline rule.
  *
  * @param metric    the metric; empty for a failure of the whole check (no case compared)
  * @param threshold the threshold broken; `None` for the errors rule, when no [[Threshold.MaxErrors]] names the metric
@@ -133,13 +133,59 @@ object Regression {
     case Passed, Failed, Graded, Bad
   }
 
+  private def status(c: CaseResult, metric: String): Status = {
+    val entries = c.scores.getOrElse(metric, Vector.empty)
+    if (c.outputs.isEmpty || entries.isEmpty || entries.exists(_.isLeft)) Status.Bad
+    else {
+      val flags = entries.collect { case Right(s) => s.passed }
+      if (flags.exists(_.isEmpty)) Status.Graded
+      else if (flags.forall(_.contains(true))) Status.Passed
+      else Status.Failed
+    }
+  }
+
+  /**
+   * The one bad shape a baseline may hold: a case with an output on which a scorer that is not a judge erred, such as
+   * `exactMatch` on a case with no reference. Everything else bad (no output, a judge's error) is a problem of the run.
+   */
+  private def excused(c: CaseResult, scorer: ScorerFingerprint): Boolean =
+    scorer.judge.isEmpty && c.outputs.nonEmpty && c.scores.getOrElse(scorer.name, Vector.empty).exists(_.isLeft)
+
+  /**
+   * Why `run` is not a baseline: empty when it is one. `EvalSuite`'s update refuses to write a run with a problem, and
+   * [[check]] fails against a baseline with one, so a baseline committed by hand keeps the same rule. A problem is no
+   * case, no scorer, a case with no output (the target failed), an error from a judge (an outage or a rate limit must
+   * not become the reference), or a metric scored on no case. A scorer that is not a judge may err on a case with an
+   * output: `exactMatch` does on a case with no reference.
+   */
+  def baselineProblems(run: EvalRun): Vector[String] = {
+    def ids(cs: Vector[CaseResult]): String = cs.map(_.exampleId.value).sorted.mkString(", ")
+    val cases                               = run.cases
+    val scorers                             = run.header.scorers.sortBy(_.name)
+    val missing                             = cases.filter(_.outputs.isEmpty)
+    Vector(
+      if (cases.isEmpty) Some("no case") else None,
+      if (scorers.isEmpty) Some("no scorer") else None,
+      if (missing.nonEmpty) Some(s"no output (the target failed) for ${ids(missing)}") else None
+    ).flatten ++
+      scorers.filter(_.judge.isDefined).flatMap { f =>
+        val erred = cases.filter(_.scores.getOrElse(f.name, Vector.empty).exists(_.isLeft))
+        if (erred.isEmpty) None else Some(s"the judge ${f.name} erred on ${ids(erred)}")
+      } ++
+      (if (cases.isEmpty) Vector.empty
+       else
+         scorers
+           .filter(f => cases.forall(c => status(c, f.name) == Status.Bad))
+           .map(f => s"no case was scored on ${f.name}"))
+  }
+
   /**
    * Checks `current` against `baseline` under `thresholds`. Comparison is per case id over the cases both runs have.
    * The check fails when the current run is partial, when a metric is incomparable or only the baseline has it, when a
    * threshold is broken (or names a metric a run lacks, or reads a pass rate of a graded metric), and when more baseline
-   * cases newly err, miss their output or are gone on a metric than [[Threshold.MaxErrors]] allows (0 without one). A
-   * case bad in the baseline does not count. And it fails when it compares nothing: no shared case, no metric in the
-   * baseline, or a metric no shared case was scored on in either run.
+   * cases are bad now on a metric (gone, no output, or a bad or erring score) than [[Threshold.MaxErrors]] allows (0
+   * without one); the one case that does not count is a non-judge scorer's error on a case with an output, in both
+   * runs. And it fails against a baseline with any of [[baselineProblems]], which `EvalSuite`'s update refuses.
    */
   def check(current: EvalRun, baseline: EvalRun, thresholds: Seq[Threshold]): Verdict = {
     val currentById  = current.cases.map(c => c.exampleId -> c).toMap
@@ -159,18 +205,6 @@ object Regression {
     val comparable =
       currentScorers.keySet.intersect(baselineScorers.keySet).diff(incomparableNames).toVector.sorted
 
-    def status(c: CaseResult, metric: String): Status = {
-      val entries = c.scores.getOrElse(metric, Vector.empty)
-      if (c.outputs.isEmpty || entries.isEmpty || entries.exists(_.isLeft)) Status.Bad
-      else {
-        val flags = entries.collect { case Right(s) => s.passed }
-        if (flags.exists(_.isEmpty)) Status.Graded
-        else if (flags.forall(_.contains(true))) Status.Passed
-        else Status.Failed
-      }
-    }
-    def badCases(byId: Map[ExampleId, CaseResult], metric: String): Vector[ExampleId] =
-      shared.filter(id => status(byId(id), metric) == Status.Bad)
     def sharedMean(byId: Map[ExampleId, CaseResult], metric: String): Option[Double] = {
       val values = shared.map(byId).filter(_.outputs.nonEmpty).flatMap { c =>
         c.scores.getOrElse(metric, Vector.empty).collect { case Right(s) => s.value }
@@ -188,17 +222,15 @@ object Regression {
       Some(ThresholdFailure(t.metric, Some(t), reason, cases))
 
     def errorsRule(metric: String, extra: Int, t: Option[Threshold]): Option[ThresholdFailure] = {
-      val now    = badCases(currentById, metric)
-      val before = badCases(baselineById, metric)
-      // per case: a case bad now and not in the baseline, so an error that moves from one case to another counts; a
-      // baseline case the run no longer has is missing too, so a run that shares no case with its baseline fails
-      // a removed case counts unless the baseline scored it with an error; one missing there (the target failed) counts,
-      // so a baseline holding failed cases cannot let a run drop them unseen
-      val removedOk = removed.filterNot { id =>
-        val b = baselineById(id)
-        b.outputs.nonEmpty && status(b, metric) == Status.Bad
+      val scorer = baselineScorers(metric)
+      // every baseline case bad now (gone, no output, or a bad or erring score) counts, unless it is bad in the one
+      // excused way in both runs: a non-judge scorer's error on a case with an output. A case whose output is gone
+      // now always counts, whatever the baseline held.
+      def badNow(b: CaseResult): Boolean = currentById.get(b.exampleId) match {
+        case None    => true
+        case Some(c) => status(c, metric) == Status.Bad && !(excused(b, scorer) && excused(c, scorer))
       }
-      val newly = now.filterNot(before.toSet) ++ removedOk
+      val newly = baseline.cases.sortBy(_.exampleId.value).filter(badNow).map(_.exampleId)
       if (newly.size <= extra) None
       else {
         val allowed = if (extra == 0) "" else s" (allowed $extra)"
@@ -206,7 +238,8 @@ object Regression {
           ThresholdFailure(
             metric,
             t,
-            s"$metric: ${newly.size} baseline cases newly err, have no output or are gone$allowed: ${newly.map(_.value).mkString(", ")}",
+            s"$metric: ${newly.size} baseline cases are bad now (gone, no output, or a bad score)$allowed: " +
+              newly.map(_.value).mkString(", "),
             newly
           )
         )
@@ -278,34 +311,20 @@ object Regression {
     val distinct       = thresholds.distinctBy(_.describe)
     val explicitErrors = distinct.collect { case Threshold.MaxErrors(m, _) => m }.toSet
     val ruleFailures   = comparable.filterNot(explicitErrors).flatMap(errorsRule(_, 0, None))
-    // a check of no shared case compared nothing, so it cannot pass, even against an empty baseline
-    val nothingCompared =
-      if (shared.nonEmpty) Vector.empty
+    // a baseline update would not write gates nothing reliable, whoever committed it
+    val problems = baselineProblems(baseline)
+    val notABaseline =
+      if (problems.isEmpty) Vector.empty
       else
         Vector(
           ThresholdFailure(
             "",
             None,
-            s"no case compared: the baseline has ${baseline.cases.size} cases, this run ${current.cases.size}, none shared",
+            s"the baseline is not one update would write: ${problems.mkString("; ")}; refresh it",
             Vector.empty
           )
         )
-    // a baseline with no metric gates nothing (one whose metrics all went is reported as removed metrics)
-    val noMetric =
-      if (shared.isEmpty || comparable.nonEmpty || incomparable.nonEmpty || removedMetrics.nonEmpty) Vector.empty
-      else Vector(ThresholdFailure("", None, "no metric compared: the baseline has no scorer", Vector.empty))
-    // a metric no shared case was scored on, in either run, compares nothing: a baseline written while every call
-    // failed would otherwise gate nothing for ever
-    val unscored =
-      if (shared.isEmpty) Vector.empty
-      else
-        comparable.flatMap { m =>
-          Vector(("the baseline", baselineById), ("this run", currentById)).collect {
-            case (side, byId) if shared.forall(id => status(byId(id), m) == Status.Bad) =>
-              ThresholdFailure(m, None, s"$m: no shared case was scored in $side; nothing was compared", Vector.empty)
-          }
-        }
-    val failures = nothingCompared ++ noMetric ++ ruleFailures ++ unscored ++ distinct.toVector.flatMap(one)
+    val failures = notABaseline ++ ruleFailures ++ distinct.toVector.flatMap(one)
 
     val partial = current.header.outcome match {
       case RunOutcome.Partial(reason) => Some(reason)

@@ -33,20 +33,20 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
   }
 
   // Two empty runs compare nothing; "What cannot be gamed" (and the guide: a run cannot pass by doing less) says such a
-  // check cannot pass (final gate F1). This test said it passed until then.
-  it should "fail two empty runs with no thresholds: no case was compared" in {
+  // check cannot pass (final gate F1). Under the baseline rule an empty baseline is one update would not write.
+  it should "fail two empty runs with no thresholds: the baseline has no case" in {
     val empty = record(Seq.empty, scorers = Seq.empty)
     val v     = Regression.check(empty, empty, Seq.empty)
     v.passed shouldBe false
     v.failures.map(f => (f.metric, f.threshold)) shouldBe Vector(("", None))
-    v.failures.head.reason should include("no case compared")
+    v.failures.head.reason should include("not one update would write: no case; no scorer")
   }
 
   it should "fail a threshold on two empty runs, since neither has the metric" in {
     val empty = record(Seq.empty, scorers = Seq.empty)
     val v     = Regression.check(empty, empty, Seq(Threshold.MinMean("judge", 0.5)))
     v.passed shouldBe false
-    v.failures.map(_.metric) shouldBe Vector("", "judge") // no case compared, then the threshold
+    v.failures.map(_.metric) shouldBe Vector("", "judge") // the baseline rule, then the threshold
     v.failures.last.reason should include("judge")
   }
 
@@ -57,9 +57,9 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     v.removed shouldBe Set(ExampleId("a"), ExampleId("b"))
     v.added shouldBe empty
     v.passed shouldBe false
-    // every baseline case is gone, so each counts as missing for every metric (re-gate F1)
+    // every baseline case is gone, so each is bad now for every metric (the baseline is healthy, so no baseline-rule
+    // failure; the earlier "no case compared" failure is subsumed by this)
     v.failures.map(f => (f.metric, f.threshold, f.cases)) shouldBe Vector(
-      ("", None, Vector.empty), // no case compared (final gate F1)
       ("exact", None, Vector(ExampleId("a"), ExampleId("b"))),
       ("judge", None, Vector(ExampleId("a"), ExampleId("b"))),
       ("judge", Some(Threshold.MaxDrop("judge", 0.1)), Vector.empty)
@@ -297,9 +297,10 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
   it should "fail a metric with no mean" in {
     val current = record(Seq(ok("a", "judge" -> E("x"))), judgeOnly)
     val v       = Regression.check(current, current, Seq(Threshold.MinMean("judge", 0.0)))
-    // and no case was scored in either run, which the check reports for each side (final gate sweep)
+    // the baseline (this same run) scored no case on judge, so it is not one update would write; the error itself is a
+    // non-judge scorer's on a case with an output in both runs, so the errors rule does not count it
     v.failures.map(f => (f.metric, f.threshold)) shouldBe
-      Vector(("judge", None), ("judge", None), ("judge", Some(Threshold.MinMean("judge", 0.0))))
+      Vector(("", None), ("judge", Some(Threshold.MinMean("judge", 0.0))))
   }
 
   it should "fail a threshold whose value is not a finite number, rather than pass it" in {
@@ -460,7 +461,7 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     v.passed shouldBe false
     v.removed shouldBe Set(ExampleId("a"), ExampleId("b"))
     v.failures.map(f => (f.metric, f.threshold, f.cases)) shouldBe
-      Vector(("", None, Vector.empty), ("exact", None, Vector(ExampleId("a"), ExampleId("b"))))
+      Vector(("exact", None, Vector(ExampleId("a"), ExampleId("b"))))
   }
 
   it should "fail a run whose case ids were all renamed" in {
@@ -473,16 +474,17 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     v.failures.flatMap(_.cases) shouldBe Vector(ExampleId("a"), ExampleId("b"))
   }
 
-  // c is scored with an error in the baseline (it had an output), so its removal does not count; a case the target
-  // failed on there does (gate F1(b), next test)
-  it should "pass one removed case under MaxErrors(metric, 1), and not count one the baseline's scorer erred on" in {
+  // Under the baseline rule a removed case is bad now whatever the baseline held: c's excused error (a non-judge scorer
+  // on a case with an output) excuses it only while c is still there, erring the same way. So both b and c count,
+  // and MaxErrors(1), which passed before this rule, fails.
+  it should "count every removed case, an excused one included, against MaxErrors" in {
     val exactOnly = Seq(fp("exact"))
     val baseline =
       record(Seq(ok("a", "exact" -> P), ok("b", "exact" -> P), ok("c", "exact" -> E("no reference"))), exactOnly)
     val current = record(Seq(ok("a", "exact" -> P)), exactOnly)
-    Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 1))).passed shouldBe true
-    Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 0))).failures.flatMap(_.cases) shouldBe
-      Vector(ExampleId("b"))
+    Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 2))).passed shouldBe true
+    Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 1))).failures.flatMap(_.cases) shouldBe
+      Vector(ExampleId("b"), ExampleId("c"))
   }
 
   // ---- re-gate F6 ----
@@ -493,36 +495,43 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     Threshold.MinMean("judge", 0.123456789).describe should include("0.123456789")
   }
 
-  // ---- final gate: the invariant. A check must not pass when the current run compares fewer cases or metrics than
-  // the baseline holds, or when either side scored nothing. One test per input shape not covered above. ----
+  // ---- the baseline rule (chat decision 2026-12-09): one rule, one test per input shape. A baseline is one update
+  // would write: a case, a scorer, an output for every case, no judge error, and a scored case per metric. A check
+  // against any other baseline fails. Against a good one, every baseline case bad now (gone, no output, a bad or
+  // erring score) counts, unless it is a non-judge scorer's error on a case with an output in both runs; MaxErrors
+  // allows up to `extra`. ----
 
-  "The no-gaming invariant" should "fail an empty baseline against a run with cases (final gate F1)" in {
+  "The baseline rule" should "fail an empty baseline against a run with cases" in {
     val exactOnly = Seq(fp("exact"))
     val baseline  = record(Seq.empty, exactOnly)
     val current   = record(Seq(ok("a", "exact" -> F), ok("b", "exact" -> F)), exactOnly)
     val v         = Regression.check(current, baseline, Seq(Threshold.NoNewFailures("exact")))
     v.passed shouldBe false
-    v.failures.head.reason should include("no case compared")
+    v.failures.map(f => (f.metric, f.threshold)) shouldBe Vector(("", None))
+    v.failures.head.reason should include("not one update would write: no case")
   }
 
-  it should "fail a baseline that scored no case on a metric (final gate F2)" in {
+  // was "fail a baseline that scored no case on a metric": same verdict, now the baseline rule names both problems
+  it should "fail a baseline whose target failed on every case" in {
     val exactOnly = Seq(fp("exact"))
     val baseline  = record(Seq(missing("a"), missing("b")), exactOnly)
     val current   = record(Seq(ok("a", "exact" -> F), ok("b", "exact" -> F)), exactOnly)
     val v         = Regression.check(current, baseline, Seq(Threshold.NoNewFailures("exact")))
     v.passed shouldBe false
-    v.failures.map(f => (f.metric, f.threshold)) shouldBe Vector(("exact", None))
-    v.failures.head.reason should include("the baseline")
+    v.failures.map(f => (f.metric, f.threshold)) shouldBe Vector(("", None))
+    v.failures.head.reason should include("no output (the target failed) for a, b; no case was scored on exact")
   }
 
-  it should "fail a current run that scored no case on a metric the baseline scored, even under a MaxErrors" in {
+  // The rule changes this verdict: a current run that scored no case is bad on every baseline case, which MaxErrors
+  // allows up to `extra`; it used to fail whatever MaxErrors said.
+  it should "fail a current run that scored no case, unless MaxErrors allows that many cases" in {
     val exactOnly = Seq(fp("exact"))
     val baseline  = record(Seq(ok("a", "exact" -> P), ok("b", "exact" -> P)), exactOnly)
     val current   = record(Seq(ok("a", "exact" -> E("x")), ok("b", "exact" -> E("x"))), exactOnly)
-    val v         = Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 5)))
-    v.passed shouldBe false
-    v.failures.map(f => (f.metric, f.threshold)) shouldBe Vector(("exact", None))
-    v.failures.head.reason should include("this run")
+    Regression.check(current, baseline, Seq.empty).failures.map(f => (f.metric, f.threshold, f.cases)) shouldBe
+      Vector(("exact", None, Vector(ExampleId("a"), ExampleId("b"))))
+    Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 1))).passed shouldBe false
+    Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 2))).passed shouldBe true
   }
 
   it should "fail when both runs scored no case on a metric" in {
@@ -530,14 +539,15 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     val bad       = record(Seq(ok("a", "exact" -> E("x"))), exactOnly)
     val v         = Regression.check(bad, bad, Seq.empty)
     v.passed shouldBe false
-    v.failures.map(_.reason).mkString should (include("the baseline").and(include("this run")))
+    v.failures.map(_.reason) shouldBe
+      Vector("the baseline is not one update would write: no case was scored on exact; refresh it")
   }
 
-  it should "fail a baseline with no metric, though the runs share cases" in {
+  it should "fail a baseline with no scorer, though the runs share cases" in {
     val none = record(Seq(ok("a")), scorers = Seq.empty)
     val v    = Regression.check(none, none, Seq.empty)
     v.passed shouldBe false
-    v.failures.head.reason should include("no metric compared")
+    v.failures.head.reason should include("no scorer")
   }
 
   it should "pass a metric only the current run has, which compares no less than the baseline holds" in {
@@ -546,7 +556,7 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
     Regression.check(current, baseline, Seq.empty).passed shouldBe true
   }
 
-  it should "count a case whose every repeat errs as newly bad" in {
+  it should "count a case whose every repeat errs as bad now" in {
     val exactOnly = Seq(fp("exact"))
     val baseline  = record(Seq(ok("a", "exact" -> P), ok("b", "exact" -> P)), exactOnly)
     val twoErrors = ok("a", "exact" -> P)
@@ -558,20 +568,79 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
       Vector((None, Vector(ExampleId("a"))))
   }
 
-  // gate F1(b): a hand-committed Complete baseline in which the target failed on most cases
-  it should "count a removed case that was missing in the baseline, so a run cannot drop the cases it failed on" in {
+  // The rule changes this verdict: a hand-committed baseline with missing cases is not one update would write, so the
+  // check fails even under MaxErrors(9), which used to pass it.
+  it should "fail a hand-committed baseline whose target failed on most cases, whatever MaxErrors allows" in {
     val exactOnly = Seq(fp("exact"))
     val baseline  = record(ok("a", "exact" -> P) +: (1 to 9).map(i => missing(s"m$i")), exactOnly)
     val current   = record(Seq(ok("a", "exact" -> P)), exactOnly)
-    Seq(Seq.empty, Seq(Threshold.NoNewFailures("exact"))).foreach { ts =>
+    Seq(Seq.empty, Seq(Threshold.NoNewFailures("exact")), Seq(Threshold.MaxErrors("exact", 9))).foreach { ts =>
       withClue(ts) {
         val v = Regression.check(current, baseline, ts)
         v.passed shouldBe false
-        v.failures.flatMap(_.cases) shouldBe (1 to 9).map(i => ExampleId(s"m$i")).toVector
+        v.failures.head.reason should include("no output (the target failed) for m1, m2")
       }
     }
-    // MaxErrors allows them explicitly, as the design chose
+  }
+
+  it should "fail a hand-committed baseline whose missing cases stay missing" in {
+    val exactOnly = Seq(fp("exact"))
+    val baseline  = record(Seq(missing("a"), ok("b", "exact" -> P)), exactOnly)
+    val current   = record(Seq(missing("a"), ok("b", "exact" -> P)), exactOnly)
+    val v         = Regression.check(current, baseline, Seq.empty)
+    v.passed shouldBe false
+    v.failures.map(f => (f.metric, f.cases)) shouldBe Vector(("", Vector.empty), ("exact", Vector(ExampleId("a"))))
+  }
+
+  it should "pass MaxErrors(exact, 9) and fail MaxErrors(exact, 8) when 9 of 10 healthy baseline cases are gone" in {
+    val exactOnly = Seq(fp("exact"))
+    val baseline  = record(ok("a", "exact" -> P) +: (1 to 9).map(i => ok(s"m$i", "exact" -> P)), exactOnly)
+    val current   = record(Seq(ok("a", "exact" -> P)), exactOnly)
     Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 9))).passed shouldBe true
+    val v = Regression.check(current, baseline, Seq(Threshold.MaxErrors("exact", 8)))
+    v.passed shouldBe false
+    v.failures.flatMap(_.cases) shouldBe (1 to 9).map(i => ExampleId(s"m$i")).toVector
+  }
+
+  it should "fail a hand-committed baseline in which a judge erred, though the current run is fine" in {
+    val baseline = record(Seq(ok("a", "judge" -> E("429")), ok("b", "judge" -> G(0.9))), Seq(judgeFp))
+    val current  = record(Seq(ok("a", "judge" -> G(0.9)), ok("b", "judge" -> G(0.9))), Seq(judgeFp))
+    val v        = Regression.check(current, baseline, Seq.empty)
+    v.passed shouldBe false
+    v.failures.map(_.reason) shouldBe
+      Vector("the baseline is not one update would write: the judge judge erred on a; refresh it")
+  }
+
+  it should "count a judge error now on a case the baseline's judge scored" in {
+    val baseline = record(Seq(ok("a", "judge" -> G(0.9)), ok("b", "judge" -> G(0.9))), Seq(judgeFp))
+    val current  = record(Seq(ok("a", "judge" -> E("429")), ok("b", "judge" -> G(0.9))), Seq(judgeFp))
+    Regression.check(current, baseline, Seq.empty).failures.map(f => (f.metric, f.cases)) shouldBe
+      Vector(("judge", Vector(ExampleId("a"))))
+  }
+
+  it should "count a case whose output is gone now, though the baseline's non-judge scorer erred on it" in {
+    val exactOnly = Seq(fp("exact"))
+    val baseline  = record(Seq(ok("a", "exact" -> E("no reference")), ok("b", "exact" -> P)), exactOnly)
+    val current   = record(Seq(missing("a"), ok("b", "exact" -> P)), exactOnly)
+    Regression.check(current, baseline, Seq.empty).failures.map(f => (f.metric, f.cases)) shouldBe
+      Vector(("exact", Vector(ExampleId("a"))))
+  }
+
+  it should "pass a non-judge scorer's error on a case with an output in both runs" in {
+    val exactOnly = Seq(fp("exact"))
+    val r         = record(Seq(ok("a", "exact" -> E("no reference")), ok("b", "exact" -> P)), exactOnly)
+    Regression.check(r, r, Seq(Threshold.NoNewFailures("exact"))).passed shouldBe true
+  }
+
+  "Regression.baselineProblems" should "be empty for a healthy run and list every problem otherwise" in {
+    Regression.baselineProblems(record(Seq(ok("a", "exact" -> P)), Seq(fp("exact")))) shouldBe empty
+    Regression.baselineProblems(
+      record(Seq(missing("a"), ok("b", "judge" -> E("x")), ok("c", "exact" -> P)), Seq(fp("exact"), judgeFp))
+    ) shouldBe Vector(
+      "no output (the target failed) for a",
+      "the judge judge erred on b",
+      "no case was scored on judge"
+    )
   }
 }
 
@@ -587,6 +656,9 @@ object RegressionSpec {
   def fp(name: String, version: String = "1"): ScorerFingerprint = ScorerFingerprint(name, version)
 
   val judgeOnly: Seq[ScorerFingerprint] = Seq(fp("judge"))
+
+  /** A judge's fingerprint: its errors are never excused in a baseline. */
+  val judgeFp: ScorerFingerprint = ScorerFingerprint("judge", "1", Some(JudgeRecord(ModelName("j"), "r")))
 
   private def entry(s: S): Either[String, Score] = s match {
     case P    => Right(Score.pass())
