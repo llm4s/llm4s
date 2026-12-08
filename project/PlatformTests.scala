@@ -131,6 +131,8 @@ object PlatformTests {
     ),
     "watsonx" -> Seq("org.llm4s.llmconnect.provider.WatsonXApiKeyFileSpec"),
     "jev"     -> Seq("org.llm4s.config.JevApiKeyFileSpec"),
+    // the SQLite file the example creates, fills, reopens, clears and deletes
+    "samples" -> Seq("org.llm4s.samples.memory.SQLiteMemoryExampleSpec"),
     // The default model directory under the user's home, and a `~` in a section's modelDir (#2284).
     "jlama" -> Seq(
       "org.llm4s.llmconnect.provider.JlamaConfigSpec",
