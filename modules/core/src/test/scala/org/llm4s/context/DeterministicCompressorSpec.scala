@@ -150,6 +150,38 @@ class DeterministicCompressorSpec extends AnyFlatSpec with Matchers {
     result.head.content shouldBe single
   }
 
+  it should "keep a sentence that sits between two copies of a repeated one" in {
+    val messages = Seq(AssistantMessage("Run the tests. Check the logs. Run the tests."))
+
+    val result = CompressionRule.compressRepetitiveContent.transform(messages)
+
+    result.head.content shouldBe "Run the tests [×2]. Check the logs."
+  }
+
+  it should "count interleaved repeats on the first occurrence of each sentence" in {
+    val messages = Seq(AssistantMessage("A. B. A. B. A."))
+
+    val result = CompressionRule.compressRepetitiveContent.transform(messages)
+
+    result.head.content shouldBe "A [×3]. B [×2]."
+  }
+
+  it should "still collapse adjacent repeats into one sentence" in {
+    val messages = Seq(AssistantMessage("The answer is 42. The answer is 42. The answer is 42."))
+
+    val result = CompressionRule.compressRepetitiveContent.transform(messages)
+
+    result.head.content shouldBe "The answer is 42 [×3]."
+  }
+
+  it should "leave text without repeats unchanged apart from its trailing full stop" in {
+    val messages = Seq(AssistantMessage("First step. Second step. Third step"))
+
+    val result = CompressionRule.compressRepetitiveContent.transform(messages)
+
+    result.head.content shouldBe "First step. Second step. Third step."
+  }
+
   // ============ CompressionRule.truncateVerboseResponses ============
 
   "CompressionRule.truncateVerboseResponses" should "truncate very long assistant responses" in {

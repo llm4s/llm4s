@@ -424,19 +424,25 @@ object CompressionRule {
     else deduplicateWithCounts(sentences.toIndexedSeq).mkString(". ") + "."
   }
 
+  /**
+   * Keeps the first occurrence of each sentence, in its original position, and
+   * marks it with `[×N]` when the sentence occurs N > 1 times. Later copies are
+   * dropped; every other sentence is kept where it is.
+   */
   private def deduplicateWithCounts(sentences: Seq[String]): Seq[String] = {
-    val (_, deduped) = sentences.foldLeft((Map.empty[String, Int], Seq.empty[String])) { case ((seen, acc), sentence) =>
-      val normalized = normalizeSentence(sentence)
-      seen.get(normalized) match {
-        case None => (seen + (normalized -> 1), acc :+ sentence)
-        case Some(count) =>
-          val newCount        = count + 1
-          val countedSentence = s"$sentence [×$newCount]"
-          val updatedAcc      = if (acc.nonEmpty) acc.init :+ countedSentence else Seq(countedSentence)
-          (seen + (normalized -> newCount), updatedAcc)
+    val (_, kept, counts) =
+      sentences.foldLeft((Map.empty[String, Int], Vector.empty[String], Vector.empty[Int])) {
+        case ((firstIndex, kept, counts), sentence) =>
+          val normalized = normalizeSentence(sentence)
+          firstIndex.get(normalized) match {
+            case None    => (firstIndex + (normalized -> kept.length), kept :+ sentence, counts :+ 1)
+            case Some(i) => (firstIndex, kept, counts.updated(i, counts(i) + 1))
+          }
       }
+    kept.zip(counts).map {
+      case (sentence, 1)     => sentence
+      case (sentence, count) => s"$sentence [×$count]"
     }
-    deduped
   }
 
   private def normalizeSentence(sentence: String): String =
