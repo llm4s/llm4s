@@ -1,7 +1,9 @@
 package org.llm4s.deploy
 
 import org.llm4s.agent.AgentId
+import org.llm4s.agent.service.{ WebhookEndpoint, WebhookName }
 import org.llm4s.error.ConfigurationError
+import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import com.typesafe.config.Config
 import pureconfig.ConfigSource
@@ -23,8 +25,13 @@ enum AgentModel:
  *   agent   { id = "assistant", model = "demo", toolDelay = 2 seconds }  # LLM4S_SERVICE_MODEL, LLM4S_SERVICE_TOOL_DELAY
  *   events  { wait = 15 seconds, pageSize = 100 }
  *   metrics { enabled = true }                                             # LLM4S_SERVICE_METRICS
+ *   webhook { name = "default", url = ..., secret = ..., allowPrivateAddresses = false }
  * }
  * }}}
+ *
+ * `webhook` is the one endpoint a run may name (`"webhook": "<name>"`, #2447): set when `url` is
+ * (`LLM4S_SERVICE_WEBHOOK_URL`, with `LLM4S_SERVICE_WEBHOOK_SECRET` and `LLM4S_SERVICE_WEBHOOK_ALLOW_PRIVATE`), and
+ * then sent to by the service's webhook dispatcher.
  *
  * The store, the queue, the worker and the claims are `llm4s-agent`'s own blocks, `llm4s.agent.*`.
  *
@@ -34,6 +41,7 @@ enum AgentModel:
  * @param eventsWait     how long one read of a followed run waits for a commit before a keep-alive is sent
  * @param pageSize       the most events one read of a followed run returns
  * @param metricsEnabled whether `GET /metrics` serves the runtime's metrics
+ * @param webhook        the one webhook endpoint runs may name, under its name; `None` when no `url` is set
  */
 final case class AgentServiceConfig(
   agentId: AgentId,
@@ -41,7 +49,8 @@ final case class AgentServiceConfig(
   toolDelay: FiniteDuration,
   eventsWait: FiniteDuration,
   pageSize: Int,
-  metricsEnabled: Boolean
+  metricsEnabled: Boolean,
+  webhook: Option[(WebhookName, WebhookEndpoint)] = None
 )
 
 object AgentServiceConfig:
@@ -80,8 +89,37 @@ object AgentServiceConfig:
           invalid(s"$Path.events.pageSize", s"must be 1 to 1000, was $pageSize")
         )
         metrics <- field("metrics.enabled")(c.getBoolean("metrics.enabled"))
-      yield AgentServiceConfig(agentId, model, delay, wait, pageSize, metrics)
+        webhook <- webhookOf(c)
+      yield AgentServiceConfig(agentId, model, delay, wait, pageSize, metrics, webhook)
     }
+
+  /**
+   * The `webhook` block's endpoint, when it sets a `url`. The URL and the secret are never echoed in an error: the
+   * library's own messages for them name the rule, not the value.
+   */
+  private def webhookOf(c: Config): Result[Option[(WebhookName, WebhookEndpoint)]] =
+    if !c.hasPath("webhook.url") then Right(None)
+    else
+      def at(key: String) = s"$Path.webhook.$key"
+      def string(key: String): Result[String] =
+        if c.hasPath(s"webhook.$key") then
+          Try(c.getString(s"webhook.$key")).toEither.left.map(_ => invalid(at(key), "must be a string"))
+        else Left(invalid(at(key), "is missing"))
+      for
+        rawName <- if c.hasPath("webhook.name") then string("name") else Right("default")
+        name    <- WebhookName.of(rawName).left.map(e => invalid(at("name"), e.message))
+        url     <- string("url")
+        secret  <- string("secret")
+        allow <-
+          if !c.hasPath("webhook.allowPrivateAddresses") then Right(false)
+          else
+            Try(c.getBoolean("webhook.allowPrivateAddresses")).toEither.left
+              .map(_ => invalid(at("allowPrivateAddresses"), "must be true or false"))
+        endpoint <- WebhookEndpoint.of(url, Secret(secret), allow).left.map { e =>
+          val key = e.context.get("field").filter(_ == "url").fold("secret")(_ => "url")
+          invalid(at(key), e.message)
+        }
+      yield Some(name -> endpoint)
 
   private def modelOf(raw: String): Result[AgentModel] =
     raw.trim.toLowerCase(Locale.ROOT) match

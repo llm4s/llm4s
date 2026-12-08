@@ -32,13 +32,20 @@ final case class FollowedRun(entry: QueueEntry, events: Vector[EventRecord], nex
  * itself - one a cancel closes before it runs, an earlier unstarted `Interrupt` entry a new one closes - are counted on
  * `metrics` as the worker counts its closes (`llm4s.agent.queue.closed`, design 4.59; W3): those the store reports this
  * call closed ([[Ticket.interrupted]], [[Cancellation.closed]]), so a close two racing calls both saw is counted once.
+ *
+ * `webhooks` resolves the webhook a submission names (#2447, run-completion webhooks design, Decision 6): [[submit]]
+ * refuses a name it does not know for the submission's tenant, and, with `None`, any submission that names a webhook,
+ * before anything is queued. It is asked with the tenant, so a tenant names only its own endpoints, and only the name
+ * reaches the queue: no URL or secret is stored. A `WebhookDispatcher` over the same store's outbox, with the same
+ * resolver, sends the deliveries.
  */
 @Experimental
 final class RunSubmitter(
   val queue: RunQueue,
   val checkpointer: Checkpointer,
   val settings: RunQueueSettings = RunQueueSettings.default,
-  metrics: MetricsCollector = MetricsCollector.noop
+  metrics: MetricsCollector = MetricsCollector.noop,
+  webhooks: Option[WebhookEndpoints] = None
 ):
   private val meter = new QueueMetrics(metrics)
 
@@ -51,6 +58,9 @@ final class RunSubmitter(
    * A `submissionKey` beginning `llm4s:` is refused with a `ValidationError`: llm4s's own submissions use those keys
    * (a scheduled firing's is `llm4s:schedule:<scheduleId>:<fire time>`, #2446), and a caller holding one could stop a
    * firing from ever being queued.
+   * `webhook` names the endpoint to tell when the entry closes ([[Submission.webhook]], #2447): one this submitter's
+   * `webhooks` knows for `tenantId`, or the submission is refused with `ValidationError("webhook", ...)` before
+   * anything is queued; the resolver's own failure is answered as it is.
    */
   def submit(
     threadId: ThreadId,
@@ -60,7 +70,8 @@ final class RunSubmitter(
     policy: BusyThreadPolicy = BusyThreadPolicy.Reject,
     submissionKey: Option[SubmissionKey] = None,
     traceContext: Option[TraceContext] = None,
-    priority: Int = Submission.DefaultPriority
+    priority: Int = Submission.DefaultPriority,
+    webhook: Option[WebhookName] = None
   ): Result[Ticket] =
     submissionKey.filter(_.value.startsWith(RunScheduler.ReservedKeyPrefix)) match
       case Some(key) =>
@@ -70,11 +81,34 @@ final class RunSubmitter(
             s"'${key.value}' begins '${RunScheduler.ReservedKeyPrefix}', which llm4s reserves for its own submissions"
           )
         )
-      case None => queued(threadId, agentId, input, tenantId, policy, submissionKey, traceContext, priority)
+      case None =>
+        resolvable(tenantId, webhook).flatMap(_ =>
+          queued(threadId, agentId, input, tenantId, policy, submissionKey, traceContext, priority, webhook)
+        )
 
   /**
-   * [[submit]] without its refusal of a reserved key: llm4s's own submissions, a scheduled firing's
-   * ([[RunScheduler]]), queue under keys beginning `llm4s:` through it.
+   * Refuses `webhook` unless this submitter's resolver knows it for `tenantId` (Decision 6). The refusal names the
+   * webhook only: the resolver's endpoint, its URL and its secrets never reach an error.
+   */
+  private def resolvable(tenantId: Option[TenantId], webhook: Option[WebhookName]): Result[Unit] =
+    (webhook, webhooks) match
+      case (None, _) => Right(())
+      case (Some(name), None) =>
+        Left(
+          ValidationError(
+            "webhook",
+            s"'${name.value}' cannot be delivered: this submitter was built with no webhook endpoints"
+          )
+        )
+      case (Some(name), Some(resolver)) =>
+        resolver.endpoint(tenantId, name).flatMap {
+          case Some(_) => Right(())
+          case None    => Left(ValidationError("webhook", s"'${name.value}' is not a webhook endpoint of this tenant"))
+        }
+
+  /**
+   * [[submit]] without its refusal of a reserved key or its check of a webhook: llm4s's own submissions, a scheduled
+   * firing's ([[RunScheduler]]), queue under keys beginning `llm4s:` through it, and name no webhook.
    */
   private[service] def queued(
     threadId: ThreadId,
@@ -84,7 +118,8 @@ final class RunSubmitter(
     policy: BusyThreadPolicy,
     submissionKey: Option[SubmissionKey],
     traceContext: Option[TraceContext],
-    priority: Int
+    priority: Int,
+    webhook: Option[WebhookName] = None
   ): Result[Ticket] =
     // the worker's own thread ids are never queued (#3239): a run on one would hold the retention sweep's claim
     if ThreadId.isReserved(threadId) then Left(ThreadId.reservedError(threadId))
@@ -103,7 +138,8 @@ final class RunSubmitter(
           traceContext,
           settings.maxOpenPerThread,
           settings.maxInputBytes,
-          priority
+          priority,
+          webhook
         )
         .flatMap(submission => ownedBy(threadId, tenantId).flatMap(_ => queue.submit(submission)))
         .map { ticket =>

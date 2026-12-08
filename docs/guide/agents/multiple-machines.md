@@ -6,6 +6,7 @@ search_title: "Run LLM agents on several machines with PostgreSQL"
 nav_order: 9
 parent: Agents
 grand_parent: User Guide
+cites_open_issues: [2447, 3712]
 ---
 
 # Running agents on several machines
@@ -331,6 +332,80 @@ tenant's oldest first.
 
 Ages are judged by the database's clock against the time it committed each row, never a producer's timestamp.
 
+## Webhooks on run completion
+
+A submission can name a webhook: when its queue entry closes, the service POSTs a small signed JSON document to the
+endpoint the name resolves to, **at least once**, from whichever instance runs a dispatcher, surviving a crash of any
+of them ([#2447](https://github.com/llm4s/llm4s/issues/2447); [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-11-22-run-completion-webhooks-design.md)).
+The caller is told how the run ended instead of holding a connection with `await` or `follow`.
+
+```scala
+import com.typesafe.config.Config
+import org.llm4s.agent.graph.ThreadId
+import org.llm4s.agent.service.{ QueuedInput, RunSubmitter, WebhookDispatcher, WebhookEndpoints, WebhookName }
+import org.llm4s.config.WebhookConfigLoader
+
+// every instance
+for
+  endpoints <- WebhookEndpoints.from(config)          // llm4s.agent.webhooks.endpoints, from the application's Config
+  settings  <- WebhookConfigLoader.load()             // llm4s.agent.webhooks
+  outbox    <- store.webhookOutbox                    // the outbox the store's queue writes as it closes entries
+  dispatcher = new WebhookDispatcher(outbox, endpoints, settings, metrics)
+  submitter  = new RunSubmitter(queue, store.checkpointer, queueSettings, metrics, webhooks = Some(endpoints))
+yield
+  dispatcher.start()
+  sys.addShutdownHook { worker.shutdown(); dispatcher.shutdown(); store.close() }
+  submitter
+
+// an endpoint, on any instance
+for
+  orders <- WebhookName.of("orders")
+  ticket <- submitter.submit(ThreadId("t-42"), agentId, QueuedInput.query("Ship it"), Some(tenant), webhook = Some(orders))
+yield ticket
+```
+
+```hocon
+llm4s.agent.webhooks.endpoints {
+  orders {
+    url = "https://hooks.example.com/llm4s"
+    secrets = [ ${?ORDERS_WEBHOOK_SECRET} ]     # whsec_..., one per line while rotating
+    # secretFiles = [ "/run/secrets/orders-webhook" ]
+    # allowPrivateAddresses = true             # an http receiver inside your own network
+  }
+}
+```
+
+- **A submission names an endpoint, never a URL.** The `RunSubmitter` asks its `webhooks` resolver for the name with
+  the submission's tenant, and refuses a name the resolver does not know, or any name when it was built with none,
+  with `ValidationError("webhook", ...)` before anything is queued. Only the name is stored; the URL and the secrets
+  stay with the resolver. `WebhookEndpoints.from(config)` gives every tenant the same endpoints; an application whose
+  tenants register their own implements `WebhookEndpoints` over its own table.
+- **Every close fires**: a run that completed, suspended, failed or ran out of attempts, an entry cancelled or
+  interrupted before it ran, and a thread deleted under it. The delivery is written in the transaction that closes the
+  entry, so none is lost to a crash and none exists for an entry that did not close.
+- **The payload** is version 1 of `llm4s.run.closed`: the delivery `id`, the close time and, under `data`, the entry,
+  thread, agent and tenant ids, the submission key, the attempts' run ids, the outcome as `RunSubmitter.entry` reports
+  it and `closedAtSeq`. No message content: read the answer from the thread with the ids.
+- **Signed as [Standard Webhooks](https://www.standardwebhooks.com/)**: `webhook-id`, `webhook-timestamp` and
+  `webhook-signature` (`v1,` and an HMAC-SHA-256, one per secret), so a receiver verifies with an existing library.
+  Refuse a timestamp more than 5 minutes from your clock, and discard an `id` you have seen: a delivery is sent again
+  when an instance dies mid-request.
+- **Retries**: a transport error, a timeout, 408, 429 and 5xx are retried after 10 seconds, doubling to 1 hour, or a
+  longer `Retry-After`; any other status, a redirect included, is dead. A delivery not delivered within `retryFor`
+  (24 hours) of the close is dead too; `outbox.redeliver(tenant, deliveryId)` makes one pending again.
+- **Addresses**: an endpoint's URL is `https`, and its host is checked against private, loopback, link-local and
+  metadata addresses before every attempt, unless the endpoint allows private addresses.
+
+{: .warning }
+> **DNS rebinding.** A resolver over tenant-registered URLs is not protected against DNS rebinding by the dispatcher's address check (the client resolves the name again to connect), so such an application must restrict the hosts it accepts itself, for example to an allowlist, until [#3712](https://github.com/llm4s/llm4s/issues/3712) closes the gap by connecting to the address that was checked.
+>
+> The endpoints of `WebhookEndpoints.from(config)` are the operator's, so the gap is accepted for them.
+
+Run a dispatcher on every instance, or on the instances allowed egress: the outbox leases each delivery to one
+dispatcher at a time. Its metrics are `llm4s.agent.webhook.*` ([Observability](../observability/agents)). The example
+service wires one endpoint, named `default`, from `LLM4S_SERVICE_WEBHOOK_URL` and `LLM4S_SERVICE_WEBHOOK_SECRET`; a run
+names it with `"webhook": "default"`.
+
 ## The example deployment
 
 `modules/deploy-service` is an example agent service on this kernel (unpublished; copy it rather than depend on it):
@@ -430,7 +505,7 @@ A store schema change does not roll: there are no expand-then-contract migration
 - **One database.** The SPI is open to another store, but PostgreSQL is the only multi-machine store shipped.
 - **No HTTP server product.** Endpoints, authentication, Agent Protocol, A2A and AG-UI belong to the service you build
   on the kernel; the example service shows one shape and authenticates nothing (its `X-Tenant-Id` header is not auth).
-- **Not yet:** semantic search in the shared long-term store, cron and webhooks, durable versioned assistants
+- **Not yet:** semantic search in the shared long-term store, cron, durable versioned assistants
   ([in memory](#versioned-assistants) only), background subagents. See the [parity matrix](../../reference/agent-platform-parity) for where each went. (Encryption at rest is
   [here](durable-checkpointers#encrypting-what-the-store-holds): wrap the store, its queue and its long-term store
   on every instance, with the same keys.)
