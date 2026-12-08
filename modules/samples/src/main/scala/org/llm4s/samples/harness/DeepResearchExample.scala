@@ -24,9 +24,12 @@ import scala.util.Using
  * The first "process" stops for good once the agent's first tool result is committed - its store goes away, as after
  * `kill -9`, so it can neither commit nor release its claim. The second opens the same SQLite file and, once the dead
  * process's claim has lapsed, `recover`s the run: what was committed is not done again, and the report the agent
- * writes is read back from the file. The page is canned, so only the model needs a network.
+ * writes is read back from the file. Offline mode uses a scripted model and a canned page, so it needs no API key
+ * or network access.
  *
  * {{{
+ * sbt "samples/runMain org.llm4s.samples.harness.DeepResearchExample --offline"
+ *
  * # the default provider of modules/samples/src/main/resources/application.conf (ollama-local), or e.g.
  * export LLM4S_PROVIDER=openai-main   # a section of application.local.conf; OPENAI_API_KEY set
  * sbt "samples/runMain org.llm4s.samples.harness.DeepResearchExample"
@@ -45,15 +48,20 @@ object DeepResearchExample {
     val dir = Files.createTempDirectory("llm4s-deep-research")
     println(s"Files: $dir\n")
     val outcome = for {
-      providerConfig  <- Llm4sConfig.defaultProvider()
-      registryService <- Llm4sConfig.modelRegistryService()
-      given org.llm4s.model.ModelRegistryService = registryService
-      client <- LLMConnect.getClient(providerConfig)
+      client <- if (args.headOption.contains("--offline")) Right(ResearchModel.client()) else configuredClient()
       agent  <- AgentId.of(DeepResearch.AgentName)
       _      <- research(client, agent, dir)
     } yield ()
     outcome.left.foreach(e => println(s"Failed: ${e.formatted}"))
   }
+
+  private def configuredClient(): Result[LLMClient] =
+    for {
+      providerConfig  <- Llm4sConfig.defaultProvider()
+      registryService <- Llm4sConfig.modelRegistryService()
+      given org.llm4s.model.ModelRegistryService = registryService
+      client <- LLMConnect.getClient(providerConfig)
+    } yield client
 
   private def research(client: LLMClient, agent: AgentId, dir: Path): Result[Unit] = {
     val db = dir.resolve("research.db")
