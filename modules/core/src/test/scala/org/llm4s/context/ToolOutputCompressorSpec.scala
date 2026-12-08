@@ -276,6 +276,80 @@ class ToolOutputCompressorSpec extends AnyFlatSpec with Matchers {
     processed should include("[+20 additional stack frames]")
   }
 
+  // ============ Generic Text Compression ============
+
+  private def compressedText(text: String): String = {
+    text.getBytes("UTF-8").length should be > 2048
+    ToolOutputCompressor.compress(Seq(ToolMessage(text, ToolCallId("c"))), None).toOption.get.head.content
+  }
+
+  // A word of letters and ';', which is not base64, so the text is not taken for binary.
+  private def longWord(i: Int): String = s"w$i;" + ("ab;" * 40).take(96)
+
+  "ToolOutputCompressor generic text compression" should "shorten text of a few long words, cutting by characters" in {
+    val text = (1 to 30).map(longWord).mkString(" ")
+
+    val result = compressedText(text)
+
+    result.length should be < text.length
+    (result should not).include("[+-")
+    result should startWith(text.take(500))
+    result should endWith(text.takeRight(200))
+    result should include(s"[+${text.length - 700} characters]")
+  }
+
+  it should "shorten one long word with no spaces" in {
+    val text = ("abc;" * 750).take(3000)
+
+    val result = compressedText(text)
+
+    result.length should be < text.length
+    result should include("[+2300 characters]")
+  }
+
+  it should "keep the first 50 and last 20 of many short words, counting the 430 left out" in {
+    val words = (1 to 500).map(i => s"word$i")
+    val text  = words.mkString(" ")
+
+    val result = compressedText(text)
+
+    result shouldBe words.take(50).mkString(" ") + " ... [+430 words] ... " + words.takeRight(20).mkString(" ")
+  }
+
+  it should "cut by characters when dropping a few short words would not shorten the text" in {
+    // 71 words over 1000 characters, the one left out a single letter: the marker costs more than it saves
+    val words =
+      (1 to 50).map(i => f"word$i%02d-" + "p" * 24) ++ Seq("x") ++ (51 to 70).map(i => f"word$i%02d-" + "p" * 24)
+    val text = words.mkString(" ")
+
+    val result = compressedText(text)
+
+    result.length should be < text.length
+    (result should not).include("words]")
+    result should include(s"[+${text.length - 700} characters]")
+  }
+
+  it should "not split a surrogate pair where it cuts by characters" in {
+    val text = ("a" * 499) + ("😀" * 400) + ("b;" * 100).take(199) // both cuts fall inside a pair
+
+    val result = compressedText(text)
+
+    result.length should be < text.length
+    result.exists(c => Character.isSurrogate(c)) shouldBe true
+    // The head ends at 499 instead of 500 and the tail starts at 1297 instead of 1298, both moved back one
+    result should startWith(text.take(499) + " ... [+798 characters] ... ")
+    result should endWith(text.drop(1297))
+
+    // Only the head moves here, so the marker counts one character more than length - 700
+    val headOnly = ("a" * 499) + ("😀" * 400) + ("b;" * 100)
+    compressedText(headOnly) should include("[+800 characters]")
+    result.indices.foreach { i =>
+      val c = result.charAt(i)
+      if (Character.isHighSurrogate(c)) Character.isLowSurrogate(result.charAt(i + 1)) shouldBe true
+      if (Character.isLowSurrogate(c)) Character.isHighSurrogate(result.charAt(i - 1)) shouldBe true
+    }
+  }
+
   // ============ Externalization ============
 
   "ToolOutputCompressor externalization" should "externalize content over threshold" in {

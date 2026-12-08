@@ -324,16 +324,39 @@ object ToolOutputCompressor {
     }
   }
 
+  /**
+   * Text over 1000 characters keeps its start and its end: the first 50 and the last 20 words, with a marker counting
+   * the words left out. With 70 words or fewer the two ends would overlap (minified code, a long token), and when the
+   * words left out are too short to pay for the marker the summary would be longer, so then it keeps the first 500
+   * and the last 200 characters instead, with `[+N characters]` counting the UTF-16 characters between them. Either
+   * way the result is shorter than the input (#3628).
+   */
   private def compressGenericText(content: String): Result[String] =
     content.length match {
       case len if len <= 1000 => Right(content)
       case _ =>
         val words = content.split("\\s+")
-        val summary = words.take(50).mkString(" ") +
-          s" ... [+${words.length - 50} words] ... " +
-          words.takeRight(20).mkString(" ")
-        Right(summary)
+        lazy val byWords =
+          words.take(50).mkString(" ") + s" ... [+${words.length - 70} words] ... " + words.takeRight(20).mkString(" ")
+        if (words.length > 70 && byWords.length < content.length) Right(byWords)
+        else {
+          val headEnd   = codePointBoundary(content, 500)
+          val tailStart = codePointBoundary(content, content.length - 200)
+          Right(
+            content.substring(0, headEnd) +
+              s" ... [+${tailStart - headEnd} characters] ... " +
+              content.substring(tailStart)
+          )
+        }
     }
+
+  /** `index`, moved back one when it would split a surrogate pair. */
+  private def codePointBoundary(s: String, index: Int): Int =
+    if (
+      index > 0 && index < s.length && Character.isLowSurrogate(s.charAt(index)) &&
+      Character.isHighSurrogate(s.charAt(index - 1))
+    ) index - 1
+    else index
 
   /**
    * Collapses each run of identical lines into one line, written `line ×count` when the run is longer than one. The
