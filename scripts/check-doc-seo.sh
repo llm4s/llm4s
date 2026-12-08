@@ -19,6 +19,8 @@
 #   - description: present, 50 to 170 characters, no Liquid, not the site-wide description, and unique across pages.
 #   - search_title (optional front matter, rendered into <title>, og:title and twitter:title by
 #     docs/_plugins/search_title.rb; `title` stays the navigation label): at most 60 characters, unique.
+#   - title: with no search_title, `<title> | LLM4S` is at most 70 characters, so the built-site check below cannot
+#     fail first on main, after the merge.
 #   - built site: the <title> is at most 70 characters, unique, and not just a deny-listed nav label (Home, Index,
 #     Overview); og:title is present and not a deny-listed label either.
 #   - source: a page has a `title`.
@@ -176,6 +178,10 @@ def check(pages, site_desc):
                     problems[key].append(f"search_title is {len(st)} characters, at most {SEARCH_TITLE_MAX}")
                 else:
                     titles[norm(st)].append(key)
+            elif len(pg["title"]) + len(" | " + SITE_NAME) > TITLE_MAX and SITE_NAME not in pg["title"]:
+                n = len(pg["title"]) + len(" | " + SITE_NAME)
+                problems[key].append(
+                    f"<title> will be {n} characters, at most {TITLE_MAX}: shorten `title` or add a `search_title`")
         else:
             rt = pg["rendered_title"]
             if not rt:
