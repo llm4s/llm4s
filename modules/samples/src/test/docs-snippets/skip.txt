@@ -168,6 +168,7 @@ guide/agents/index.md | 8f4ed128d4 | with | import org.llm4s.agent.Agent; import
 guide/agents/index.md | 82582ede43 | skip | chargeSpec and payments stand for the reader's own tool spec and payment client
 guide/agents/index.md | f34868d54d | skip | chargeSchema and payments stand for the reader's own schema and payment client
 guide/agents/index.md | 6774605f9e | skip | appendSpec, read and writeIfUnchanged stand for the reader's own tool spec and file access
+guide/agents/index.md | 4e82ccb227 | skip | bookSpec, bookings, agent and thread stand for the reader's own tool spec, booking client, agent and thread
 guide/agents/index.md | 3f06adc79e | skip | dir, image and port stand for the workspace directory, runner image and port the reader starts
 guide/agents/index.md | 15ca9efc01 | skip | baseSpec and workspaceId stand for the reader's own tool spec and workspace
 guide/agents/index.md | f15f77a51f | with | import org.llm4s.agent.Agent

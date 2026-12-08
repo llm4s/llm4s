@@ -52,6 +52,7 @@ import upickle.default.ReadWriter
 
 import java.util.concurrent.atomic.{ AtomicInteger, AtomicReference }
 import scala.concurrent.duration.{ Duration, DurationLong, FiniteDuration }
+import scala.util.chaining.scalaUtilChainingOps
 import scala.util.{ Failure, Success, Try }
 
 /** Who asked for an approval: the tool itself, or a middleware's tool wrapper. All resume at the same approval node. */
@@ -531,8 +532,17 @@ final class ToolLoop private (
   continuations: Map[(AgentId, AgentNode), Set[NodeId]],
   modelNodes: Set[NodeId],
   root: AgentId,
-  stacks: Map[AgentId, MiddlewareStack]
+  stacks: Map[AgentId, MiddlewareStack],
+  toolSets: Map[AgentId, ToolSet],
+  compensating: Boolean
 ):
+
+  /** Whether a tool of the family declares a compensation, so the graph keeps the compensation journal (#2454). */
+  private[agent] def compensates: Boolean = compensating
+
+  /** Agent `agent`'s tool `name`, as its calls run: a middleware's tools included. */
+  private[agent] def toolOf(agent: AgentId, name: String): Option[AgentTool[?]] =
+    toolSets.get(agent).flatMap(_.get(name))
 
   /** Whether the family has a handoff target, whose admission depends on which agent a thread is with. */
   private[agent] def hasTargets: Boolean = stacks.size > 1
@@ -963,7 +973,8 @@ object ToolLoop:
         DelegationKeys.input.id,
         DelegationKeys.counted.id,
         DelegationKeys.timedOut.id,
-        DelegationKeys.grant.id
+        DelegationKeys.grant.id,
+        Compensations.journal.id
       )
     def touches(keys: Set[StateKey[?, ?]]) = keys.exists(k => owned.contains(k.id))
     val clause =
@@ -993,7 +1004,8 @@ object ToolLoop:
     val batch: DynamicJoin,
     val askRefs: Map[String, ResumeRef[ToolQuestionRequest, ujson.Value]],
     val askedRefs: Map[(MiddlewareId, MiddlewareHook), AskedRef[?]],
-    familyLocks: Boolean
+    familyLocks: Boolean,
+    familyCompensates: Boolean
   ):
     def agent: LoopAgent             = prepared.agent
     def tools: ToolSet               = prepared.tools
@@ -1011,6 +1023,14 @@ object ToolLoop:
      */
     def queueKey: Option[StateKey[LockSchedule, LockSchedule]] = Option.when(familyLocks)(queue)
 
+    /**
+     * [[Compensations.journal]], when a tool of any agent of the family declares a compensation (#2454); otherwise the
+     * key is not part of the graph, which stays as it was before compensations. Decided for the family, as
+     * [[queueKey]] is.
+     */
+    def journalKey: Option[StateKey[Vector[CompensationRecord], CompensationUpdate]] =
+      Option.when(familyCompensates)(Compensations.journal)
+
     /** What the model node, and a model wrapper's question node, may write. */
     def modelWrites: Set[StateKey[?, ?]] = ToolLoop.modelWrites ++ stack.writes ++ queueKey
 
@@ -1022,7 +1042,7 @@ object ToolLoop:
         LoopKeys.usage,
         DelegationKeys.counted,
         DelegationKeys.timedOut
-      )
+      ) ++ journalKey
 
     /** The keys this agent's tools and middleware may write: what an output Block may have to restore. */
     def harnessWrites: Set[StateKey[?, ?]] = tools.tools.flatMap(_.writes).toSet ++ stack.writes
@@ -1050,7 +1070,12 @@ object ToolLoop:
   private val inputWrites: Set[StateKey[?, ?]] =
     Set(Messages.key, LoopKeys.usage, LoopKeys.activeAgent, LoopKeys.turn, DelegationKeys.counted)
 
-  private def declare(b: GraphBuilder, prepared: Prepared, familyLocks: Boolean): AgentNodes =
+  private def declare(
+    b: GraphBuilder,
+    prepared: Prepared,
+    familyLocks: Boolean,
+    familyCompensates: Boolean
+  ): AgentNodes =
     val prefix  = s"${prepared.agent.id.value}/"
     val collect = b.declare[Unit](s"${prefix}collect")
     val askRefs = prepared.tools.tools
@@ -1079,7 +1104,8 @@ object ToolLoop:
       batch = b.dynamicJoin(s"${prefix}tool-batch", collect),
       askRefs = askRefs,
       askedRefs = askedRefs,
-      familyLocks = familyLocks
+      familyLocks = familyLocks,
+      familyCompensates = familyCompensates
     )
 
   private def hookName(hook: MiddlewareHook): String =
@@ -1349,7 +1375,17 @@ object ToolLoop:
     b.stateKey(DelegationKeys.timedOut)
     b.stateKey(DelegationKeys.grant)
     val locking = prepared.exists(_.tools.tools.exists(_.spec.locksOf.isDefined))
-    val agents  = prepared.map(p => p.agent.id -> declare(b, p, locking)).toMap
+    // whether any agent's tool declares a compensation: the journal is then part of the graph (#2454)
+    val compensating                       = prepared.exists(_.tools.tools.exists(_.spec.compensation.isDefined))
+    val agents                             = prepared.map(p => p.agent.id -> declare(b, p, locking, compensating)).toMap
+    val journalWrites: Set[StateKey[?, ?]] = if compensating then Set(Compensations.journal) else Set.empty
+    // A turn's input clears the journal, so that it holds the latest turn's calls only - on every path that commits,
+    // an input Block included: a turn refused at its input must not leave the turn before it to be compensated in
+    // its place. Nothing is written to a thread that holds no journal, nor by a graph without the key.
+    def journalReset(state: ThreadState): StateUpdate =
+      if compensating && state.isSet(Compensations.journal) then
+        StateUpdate.update(Compensations.journal, CompensationUpdate.Reset)
+      else StateUpdate.empty
     // whether a transfer keeps the context, by (source, target)
     val preserves = prepared.flatMap(p => p.agent.handoffs.map(h => (p.agent.id, h.target) -> h.preserveContext)).toMap
     // every key a tool or middleware of the family may write: the input and the finish write them all
@@ -1390,7 +1426,12 @@ object ToolLoop:
         if answers.isEmpty then
           in.admission.foreach(a => hookContext(root, context, answers, state).countAdmitted(a.usage, a.calls))
         def blocked(error: LLMError) =
-          boundary(error, seeded.update.combine(usageOf(context)), context, GuardrailPhase.Input)
+          boundary(
+            error,
+            seeded.update.combine(usageOf(context)).combine(journalReset(state)),
+            context,
+            GuardrailPhase.Input
+          )
         // the stacks the input does not record as admitted, each on the query the one before returned
         def admitted: Either[LLMError, String] =
           owners.filterNot(o => in.admittedBy(o.agent.id)).foldLeft[Either[LLMError, String]](Right(in.query)) {
@@ -1436,12 +1477,17 @@ object ToolLoop:
         case Right(Left((owner, asked: MiddlewareAsked))) =>
           askedSuspend(owner, asked, MiddlewareHook.BeforeAgent, answers, Some(in), usageOf(context))
         case Right(Left((_, error))) =>
-          boundary(error, seeded.update.combine(usageOf(context)), context, GuardrailPhase.Input)
+          boundary(
+            error,
+            seeded.update.combine(usageOf(context)).combine(journalReset(state)),
+            context,
+            GuardrailPhase.Input
+          )
         case Right(Right((transformed, _))) if transformed.trim.isEmpty =>
           // stored, a blank query would fail every model call and every recover after it
           boundary(
             ValidationError("query", "beforeAgent returned a blank query"),
-            seeded.update.combine(usageOf(context)),
+            seeded.update.combine(usageOf(context)).combine(journalReset(state)),
             context,
             GuardrailPhase.Input
           )
@@ -1453,7 +1499,11 @@ object ToolLoop:
               val keys  = keysOf(hooks)
               val prior = written(remembered(Map.empty, keys, state), keys, after)
               NodeResult.Continue(
-                Command(seeded.update.combine(hooks).combine(usageOf(context)), seeded.routes)
+                // and no call of it recorded for compensation: the journal holds the latest turn's calls (#2454)
+                Command(
+                  seeded.update.combine(hooks).combine(usageOf(context)).combine(journalReset(state)),
+                  seeded.routes
+                )
                   // a new turn: no child of it has been counted yet
                   .update(DelegationKeys.counted, CountedUpdate.Reset)
                   .update(
@@ -1468,15 +1518,15 @@ object ToolLoop:
     def userParts(text: String, media: Vector[ContentPart]): Vector[ContentPart] =
       (if text.trim.isEmpty then Vector.empty else Vector(ContentPart.Text(text))) ++ media
 
-    val input = b.node[AgentInput]("input", writes = inputWrites ++ family.writes) { (in, state, context) =>
-      inputStep(in, state, context, Vector.empty)
+    val input = b.node[AgentInput]("input", writes = inputWrites ++ family.writes ++ journalWrites) {
+      (in, state, context) => inputStep(in, state, context, Vector.empty)
     }
 
     /** A middleware question's resume node: the asking task's step again, with every answer given so far. */
     def implementAsked[A](owner: AgentNodes, hook: MiddlewareHook, asked: AskedRef[A]): Unit =
       val writes = hook match
         // a handoff target's hooks asked at the handoff retract the turn from here, the transfer included (#3312)
-        case MiddlewareHook.BeforeAgent   => inputWrites ++ family.writes + LoopKeys.transfer
+        case MiddlewareHook.BeforeAgent   => inputWrites ++ family.writes ++ journalWrites + LoopKeys.transfer
         case MiddlewareHook.WrapModelCall =>
           // the model step again: with a response format, it may retract the turn, as the finish does
           owner.modelWrites ++
@@ -1558,7 +1608,9 @@ object ToolLoop:
           prepared.map(p => ToolLoop.modelNode(p.agent.id)).toSet ++
             all.flatMap(owner => asked(owner, MiddlewareHook.WrapModelCall)),
           root,
-          prepared.map(p => p.agent.id -> p.stack).toMap
+          prepared.map(p => p.agent.id -> p.stack).toMap,
+          prepared.map(p => p.agent.id -> p.tools).toMap,
+          compensating
         )
       }
 
@@ -3015,9 +3067,13 @@ object ToolLoop:
                   .progress(context, events.ToolCallResult(call.id, ContentPart.text(parts), isError = false))
                 traceContent(call, task.idempotencyKey, ContentPart.text(parts), isError = false, context, took)
                 executed(task.call, task.idempotencyKey, context, ToolExecutionOutcome.Succeeded, took)
+                // a tool that declares a compensation has the call recorded with its result, in one commit (#2454)
+                val compensable = Compensations
+                  .recorded(agent, tool, call.id, task.idempotencyKey, argumentsOf(tool, call), success.content)
                 NodeResult.Continue(
                   Command(success.update, Nil)
                     .update(results, ToolResult(task.assistantMessageId, call.id, parts, isError = false))
+                    .pipe(c => compensable.fold(c)(c.update(Compensations.journal, _)))
                 )
           else
             failRun(
