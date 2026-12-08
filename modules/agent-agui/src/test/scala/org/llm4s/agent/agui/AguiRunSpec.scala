@@ -61,6 +61,13 @@ class AguiRunSpec
     finished.outcome shouldBe AguiOutcome.Success
   }
 
+  it should "log a client's thread id with its control characters replaced and its length bounded" in {
+    AguiRun.loggable("t-1") shouldBe "t-1"
+    AguiRun.loggable("t\r\n2026 WARN forged\u0000\u007f\u0085\u2028\tend") shouldBe "t??2026 WARN forged?????end"
+    AguiRun.loggable("a" * 500) shouldBe ("a" * AguiRun.LoggedLength) + "..."
+    AguiRun.loggable("a" * AguiRun.LoggedLength) shouldBe "a" * AguiRun.LoggedLength
+  }
+
   it should "refuse an invalid client runId before anything runs, echoing it, with no llm4s run id" in {
     for bad <- Seq("", "has space", "slash/no", "x" * 129) do
       val client = ScriptedLLMClient.of(CompletionFixture.simple("never"))

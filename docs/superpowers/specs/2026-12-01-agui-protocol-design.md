@@ -557,12 +557,22 @@ final case class AguiInterrupt private (id: String, reason: String, message: Opt
   toolCallId: Option[String], responseSchema: Option[ujson.Obj], subagentRunId: Option[String],
   metadata: ujson.Obj)                                                                       // growth-prone
 
-// runId: the client's label, validated (decision 7); never an llm4s RunId
-final case class AguiInput private (threadId: ThreadId, runId: String, message: Option[UserMessage],
-  seed: Vector[Message], resume: Vector[AguiResume], ignored: Set[String])                  // growth-prone
+enum AguiResume:                             // one answer of RunAgentInput.resume
+  case Resolved(interruptId: String, payload: Option[ujson.Value])
+  case Cancelled(interruptId: String)
+  def interruptId: String
+
+// runId: the client's label, validated (decision 7); never an llm4s RunId. unseedable: the roles of earlier
+// messages that cannot seed a thread, refused only when a new thread is seeded
+final case class AguiInput private (threadId: ThreadId, runId: String, protocolVersion: Option[String],
+  message: Option[UserMessage], seed: Vector[Message], unseedable: Vector[String], resume: Vector[AguiResume],
+  ignored: Set[String])                                                                      // growth-prone
 object AguiInput:
+  val IgnoredFields: Vector[String]          // state, tools, context, forwardedProps
+  def parse(body: String): Result[AguiInput]
   def parse(json: ujson.Value): Result[AguiInput]
 
+// slice U3: not in the module until then
 trait AguiStateView:
   def view(checkpoint: Checkpoint): Result[Option[ujson.Value]]
 object AguiStateView:
@@ -575,9 +585,15 @@ enum AguiIncomplete:
 
 // raw: RAW events for durable events the mapping skips; exposeErrors: error messages as stored, in RUN_ERROR
 // llm4s:failed and in the RAW TaskFailed and RunFailed, which otherwise say "the run failed" (decision 7)
-final case class AguiOptions private (raw: Boolean, stateView: AguiStateView, seedHistory: Boolean,
-  onIncomplete: AguiIncomplete, exposeErrors: Boolean, outboundBytes: Int, strictInterrupts: Boolean,
-  drainTimeout: FiniteDuration, maxResubscribes: Int)                                       // growth-prone
+// metrics: where AguiRun counts its requests (decision 8). Slice U3 adds `stateView: AguiStateView`
+final case class AguiOptions private (raw: Boolean, exposeErrors: Boolean, seedHistory: Boolean,
+  onIncomplete: AguiIncomplete, strictInterrupts: Boolean, outboundBytes: Int, drainTimeout: FiniteDuration,
+  maxResubscribes: Int, metrics: Option[MetricsCollector])                                   // growth-prone
+
+object AguiMetrics:                          // labelled by agent id and one bounded value, never a thread or run id
+  val Runs: Metric.Counter                   // llm4s.agui.runs: agent, outcome
+  val Errors: Metric.Counter                 // llm4s.agui.errors: agent, code
+  val Ignored: Metric.Counter                // llm4s.agui.ignored: agent, field
 
 enum AguiScope:                              // no default: a server names one
   case Tenant(tenantId: TenantId, principal: Principal)
@@ -589,12 +605,12 @@ final class AguiMapper(threadId: ThreadId, runId: String, llm4sRunId: Option[Run
                        answering: Set[ToolCallId]):
   def started(state: Option[ujson.Value]): Vector[AguiEvent]
   def onEvent(event: StreamEvent): Vector[AguiEvent]             // the listener's: pure, no I/O
-  def stateDelta(checkpoint: Checkpoint): Vector[AguiEvent]      // the writer's, once per batch (decision 2)
+  def stateDelta(checkpoint: Checkpoint): Vector[AguiEvent]      // slice U3; the writer's, once per batch (decision 2)
   def finished(result: Result[AgentResult], closing: Option[Checkpoint]): Vector[AguiEvent]
 
 object AguiRun:                              // the in-process glue a route calls; the runtime is the agent's own
-  def stream(agent: Agent, input: AguiInput, scope: AguiScope,
-             options: AguiOptions = AguiOptions.default)(emit: AguiEvent => Unit): Unit
+  def stream(agent: Agent, input: AguiInput, scope: AguiScope, options: AguiOptions = AguiOptions.default,
+             config: RunConfig = RunConfig())(emit: AguiEvent => Unit): Unit
 
 object AguiSse:
   val ContentType: String                    // "text/event-stream"
@@ -603,6 +619,8 @@ object AguiSse:
 
 `AguiRun.stream` returns once the terminal event has been emitted; `emit` is called on its writer thread, and a
 failed `emit` (the client went away) cancels the run, as the http4s example does (`examples-http/.../ChatEvents.scala`).
+`emit` must not block indefinitely (the transport needs a write timeout): `stream` waits for the writer and would not
+return.
 
 ## Slice plan
 

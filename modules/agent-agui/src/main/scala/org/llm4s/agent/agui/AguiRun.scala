@@ -39,6 +39,9 @@ object AguiRun:
    * its tenant and principal are replaced by `scope`'s, and its run id by a new one (the client's `runId` is never an
    * llm4s run id). The server checks that the caller owns `input.threadId` within the tenant before calling this.
    *
+   * `emit` must not block indefinitely, so the caller's transport needs a write timeout: this waits for the writer
+   * uninterruptibly, and would not return while an `emit` is stuck.
+   *
    * An unexpected exception (a bug, not a refusal or a run's failure) is rethrown once the request is closed: the run
    * cancelled and awaited within [[AguiOptions.drainTimeout]], `RUN_ERROR` `llm4s:failed` written if no terminal event
    * was, and the writer finished.
@@ -77,6 +80,19 @@ object AguiRun:
   private val ClientRunId = "[A-Za-z0-9._:-]{1,128}".r
 
   private val logger = org.slf4j.LoggerFactory.getLogger("org.llm4s.agent.agui.AguiRun")
+
+  /** The most characters of a client's value a log line carries. */
+  private[agui] val LoggedLength = 128
+
+  /**
+   * A client-chosen value as a log line may carry it: control characters and line separators replaced by `?`, so it
+   * cannot start a line of its own, and cut to [[LoggedLength]] characters. A thread id is any string the client sent.
+   */
+  private[agui] def loggable(value: String): String =
+    val cut = value.take(LoggedLength).map { c =>
+      if Character.isISOControl(c) || c == '\u2028' || c == '\u2029' then '?' else c
+    }
+    if value.length > LoggedLength then s"$cut..." else cut
 
   private def locked[A](lock: ReentrantLock)(body: => A): A =
     lock.lock()
@@ -394,7 +410,7 @@ object AguiRun:
 
     private def clientGone(e: Throwable): Unit =
       logger.info(
-        s"An AG-UI client went away on thread ${threadId.value} (${e.getClass.getSimpleName}); the run is cancelled"
+        s"An AG-UI client went away on thread ${loggable(threadId.value)} (${e.getClass.getSimpleName}); the run is cancelled"
       )
       gone = true
       outbound.close()
@@ -423,7 +439,7 @@ object AguiRun:
           }
           if late then sub.cancel() else probe.onResubscribed()
         case Left(error) =>
-          logger.warn(s"Resubscribing to thread ${threadId.value} failed: ${error.getClass.getSimpleName}")
+          logger.warn(s"Resubscribing to thread ${loggable(threadId.value)} failed: ${error.getClass.getSimpleName}")
           locked(stateLock) {
             following = false
             changed.signalAll()
