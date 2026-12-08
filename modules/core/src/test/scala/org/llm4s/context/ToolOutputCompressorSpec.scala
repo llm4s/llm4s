@@ -239,6 +239,43 @@ class ToolOutputCompressorSpec extends AnyFlatSpec with Matchers {
     first(1) shouldBe "INFO step 1 padding the line to keep the log long"
   }
 
+  // A "---" line is not YAML: it must not send a log or a stack trace to word-level text compression (#3627)
+  it should "compress a long log that contains a --- line as a log" in {
+    val lines =
+      (1 to 64).map(i => s"INFO step $i padding the line to keep the log long") ++
+        Seq("INFO --- stage 2 ---") ++
+        (65 to 129).map(i => s"INFO step $i padding the line to keep the log long")
+    val log = lines.mkString("\n")
+    log.getBytes("UTF-8").length should be > 2048
+
+    val result = ToolOutputCompressor.compress(Seq(ToolMessage(log, ToolCallId("c"))), None)
+
+    result.isRight shouldBe true
+    val processed = result.toOption.get.head.content.linesIterator.toList
+    processed.head shouldBe lines.head
+    processed.last shouldBe lines.last
+    processed.exists(_.contains("[collapsed 10 repeated/verbose log lines]")) shouldBe true
+  }
+
+  it should "compress a stack trace that contains a --- line as an error" in {
+    val frames = (1 to 30).map(i => s"   at Example.Orders.Service.OrderProcessor.ProcessLine(OrderProcessor.java:$i)")
+    val trace = (Seq(
+      "ERROR: boom",
+      "System.InvalidOperationException: the order could not be processed",
+      "--- End of inner exception stack trace ---"
+    ) ++ frames).mkString("\n")
+    trace.getBytes("UTF-8").length should be > 2048
+
+    val result = ToolOutputCompressor.compress(Seq(ToolMessage(trace, ToolCallId("c"))), None)
+
+    result.isRight shouldBe true
+    val processed = result.toOption.get.head.content
+    processed should startWith("ERROR: boom")
+    frames.take(10).foreach(frame => processed should include(frame))
+    (processed should not).include(frames(10))
+    processed should include("[+20 additional stack frames]")
+  }
+
   // ============ Externalization ============
 
   "ToolOutputCompressor externalization" should "externalize content over threshold" in {
