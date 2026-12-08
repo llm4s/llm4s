@@ -84,13 +84,16 @@ object ContextPipelineExample {
     val budgets       = Seq(5000, 10000, 20000)
     logger.info(s"Using aggressive budgets to force compression: ${budgets.mkString(", ")} tokens")
 
-    val results = for {
+    val scenarios = for {
       conversation <- conversations
       budget       <- budgets
-      result       <- testPipelineWithScenario(contextManager, tokenCounter, conversation, budget).toOption
-    } yield result
+    } yield (conversation, budget)
 
-    Right(PipelineDemoResults(results))
+    Result
+      .traverse(scenarios) { case (conversation, budget) =>
+        testPipelineWithScenario(contextManager, tokenCounter, conversation, budget)
+      }
+      .map(PipelineDemoResults(_))
   }
 
   private def testPipelineWithScenario(

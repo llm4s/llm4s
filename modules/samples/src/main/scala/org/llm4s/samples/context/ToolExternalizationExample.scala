@@ -55,26 +55,30 @@ object ToolExternalizationExample {
   private def createTokenCounter(): Result[ConversationTokenCounter] =
     ConversationTokenCounter.cl100k()
 
-  private def runExternalizationTests(tokenCounter: ConversationTokenCounter): Result[ExternalizationResults] = {
+  /**
+   * Compresses every synthetic tool message at each threshold, stopping at the first message that fails.
+   *
+   * @param newArtifactStore makes the store each threshold externalizes into
+   */
+  private[samples] def runExternalizationTests(
+    tokenCounter: ConversationTokenCounter,
+    newArtifactStore: () => ArtifactStore = () => ArtifactStore.inMemory()
+  ): Result[ExternalizationResults] = {
     val toolMessages = createSyntheticToolMessages()
     val thresholds   = Seq(2048, 8192) // 2KB and 8KB thresholds
 
-    val allResults = for {
-      threshold <- thresholds
-    } yield {
-      logger.info(s"Testing with threshold: ${threshold} bytes")
-      val artifactStore = ArtifactStore.inMemory()
+    Result
+      .traverse(thresholds) { threshold =>
+        logger.info(s"Testing with threshold: ${threshold} bytes")
+        val artifactStore = newArtifactStore()
 
-      val results = toolMessages.map { case (description, message) =>
-        testToolMessage(description, message, threshold, tokenCounter, artifactStore)
+        Result
+          .traverse(toolMessages) { case (description, message) =>
+            testToolMessage(description, message, threshold, tokenCounter, artifactStore)
+          }
+          .map(results => ThresholdTestResult(threshold, results, results.count(_.wasExternalized)))
       }
-
-      val successfulResults = results.collect { case Right(result) => result }
-      val artifactCount     = successfulResults.count(_.wasExternalized)
-      ThresholdTestResult(threshold, successfulResults, artifactCount)
-    }
-
-    Right(ExternalizationResults(allResults))
+      .map(ExternalizationResults(_))
   }
 
   private def createSyntheticToolMessages(): Seq[(String, ToolMessage)] = Seq(
