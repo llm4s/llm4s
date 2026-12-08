@@ -173,7 +173,8 @@ final case class BenchmarkResults(
 
   /**
    * Compare two experiments by name.
-   * Returns (difference in RAGAS score, comparison details)
+   * Returns (difference in RAGAS score, comparison details). When the scores are equal the details say the two
+   * experiments tie instead of naming a better one.
    */
   def compare(experiment1: String, experiment2: String): Option[(Double, String)] =
     for {
@@ -182,9 +183,13 @@ final case class BenchmarkResults(
       if r1.success && r2.success
     } yield {
       val diff   = r1.ragasScore - r2.ragasScore
-      val better = if (diff > 0) experiment1 else experiment2
+      val scores = f"$experiment1: ${r1.ragasScore}%.3f vs $experiment2: ${r2.ragasScore}%.3f"
       val details =
-        f"$experiment1: ${r1.ragasScore}%.3f vs $experiment2: ${r2.ragasScore}%.3f ($better is better by ${math.abs(diff)}%.3f)"
+        if (diff == 0.0) s"$scores (tie)"
+        else {
+          val better = if (diff > 0) experiment1 else experiment2
+          f"$scores ($better is better by ${math.abs(diff)}%.3f)"
+        }
       (diff, details)
     }
 
@@ -251,9 +256,13 @@ final case class ExperimentComparison(
     }.toMap
   }
 
-  /** Summary string */
-  def summary: String = {
-    val direction = if (isImprovement) "improvement" else "regression"
+  /** "improvement", "regression" or, for equal scores, "no change": the word `summary` and the report use. */
+  private[benchmark] def direction: String =
+    if (isImprovement) "improvement"
+    else if (ragasDiff == 0.0) "no change"
+    else "regression"
+
+  /** Summary string, saying the comparison is an improvement, a regression or, for equal scores, no change */
+  def summary: String =
     f"${comparison.config.name} vs ${baseline.config.name}: ${ragasDiff}%+.3f RAGAS ($direction, ${relativeImprovement}%+.1f%%)"
-  }
 }
