@@ -16,6 +16,10 @@ import java.util.Locale
  *
  * Exit codes: `0` when every evaluated policy passes, `1` when any policy fails, and `2` when the
  * preset is unknown or every policy in it is skipped for the chosen env, so nothing was checked.
+ *
+ * `LLM_MAX_TOKENS` and `LLM_REASONING_BUDGET` must be whole numbers from 0 to `Int.MaxValue` when
+ * they are set. A value that is set but unreadable (`8k`, `-1`, a number too big for an `Int`) fails
+ * the check with exit code `1` before any policy runs, instead of being read as not set.
  */
 object EnvCheckPolicies {
   final case class Options(
@@ -58,16 +62,35 @@ object EnvCheckPolicies {
     )
   }
 
+  /** The numeric limits [[snapshotFromEnv]] reads. */
+  private[configpolicy] val NumericVariables: List[String] = List("LLM_MAX_TOKENS", "LLM_REASONING_BUDGET")
+
+  /**
+   * One message for each of [[NumericVariables]] that is set and not blank but is not a whole
+   * number from 0 to `Int.MaxValue`. [[snapshotFromEnv]] reads such a value as not set, so without
+   * this check a typo would skip the limit it was meant to enforce.
+   */
+  private[configpolicy] def unreadableNumbers(getEnv: String => Option[String]): List[String] =
+    NumericVariables.flatMap { key =>
+      getEnv(key).filter(_.trim.nonEmpty).collect {
+        case raw if !PolicyBuilder.parseInt(raw).exists(_ >= 0) =>
+          s"$key is '$raw': expected a whole number from 0 to ${Int.MaxValue}"
+      }
+    }
+
   // Note: This CLI tool deliberately reads raw env vars for pre-config validation
   // (before Llm4sConfig is available), which is acceptable for a standalone entry point.
   // scalafix:off DisableSyntax.NoSysEnv
   def run(options: Options, getEnv: String => Option[String] = key => sys.env.get(key)): Int =
     // scalafix:on DisableSyntax.NoSysEnv
-    DefaultPolicies.getPreset(options.preset) match {
-      case None =>
+    (DefaultPolicies.getPreset(options.preset), unreadableNumbers(getEnv)) match {
+      case (None, _) =>
         println(s"Unknown preset '${options.preset}'. Available presets: ${DefaultPolicies.listPresets.mkString(", ")}")
         2
-      case Some(policies) =>
+      case (Some(_), unreadable) if unreadable.nonEmpty =>
+        unreadable.foreach(println)
+        1
+      case (Some(policies), _) =>
         val snapshot = snapshotFromEnv(getEnv)
         val result   = ConfigPolicyRunner.evaluate(snapshot, options.env, policies)
         println(ConfigPolicyRunner.formatReport(result, options.verbose))
