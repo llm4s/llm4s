@@ -15,7 +15,7 @@ import java.time.Instant
  *  @param status        exact status match
  *  @param metadata      key/value pairs that must all be present in the trace metadata
  *  @param cursor        opaque pagination token from the previous `TracePage`
- *  @param limit         maximum number of traces to return (default 50)
+ *  @param limit         maximum number of traces to return (default 50); below 1, `InMemoryTraceStore` returns an empty page
  */
 final case class TraceQuery(
   startTimeFrom: Option[Instant] = None,
