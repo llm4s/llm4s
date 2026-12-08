@@ -454,7 +454,7 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
 
   // ---- re-gate F1: a run that compares nothing ----
 
-  it should "fail a run that shares no case with its baseline, whatever the thresholds" in {
+  it should "fail a run that shares no case with its baseline, unless MaxErrors allows every case" in {
     val exactOnly = Seq(fp("exact"))
     val baseline  = record(Seq(ok("a", "exact" -> P), ok("b", "exact" -> P)), exactOnly)
     val v         = Regression.check(record(Seq.empty, exactOnly), baseline, Seq(Threshold.NoNewFailures("exact")))
@@ -641,6 +641,35 @@ class RegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
       "the judge judge erred on b",
       "no case was scored on judge"
     )
+  }
+
+  // gate on 5363c9102: an added case is left out of every mean, so a judge error on it must not pass silently
+  it should "fail a judge error on a case only the current run has, naming the judge and the case" in {
+    val baseline = record(Seq(ok("a", "judge" -> G(0.9))), Seq(judgeFp))
+    val erred    = record(Seq(ok("a", "judge" -> G(0.9)), ok("z", "judge" -> E("429"))), Seq(judgeFp))
+    val v        = Regression.check(erred, baseline, Seq(Threshold.MinMean("judge", 0.85)))
+    v.passed shouldBe false
+    v.failures.map(f => (f.metric, f.threshold, f.cases)) shouldBe Vector(("judge", None, Vector(ExampleId("z"))))
+    // the same case scored 0.0 fails the mean, as it should: the error no longer does better than a bad answer
+    val scored = record(Seq(ok("a", "judge" -> G(0.9)), ok("z", "judge" -> G(0.0))), Seq(judgeFp))
+    Regression.check(scored, baseline, Seq(Threshold.MinMean("judge", 0.85))).failures.map(_.threshold) shouldBe
+      Vector(Some(Threshold.MinMean("judge", 0.85)))
+  }
+
+  it should "pass a non-judge scorer's error on a case only the current run has" in {
+    val exactOnly = Seq(fp("exact"))
+    val baseline  = record(Seq(ok("a", "exact" -> P)), exactOnly)
+    val current   = record(Seq(ok("a", "exact" -> P), ok("z", "exact" -> E("no reference"))), exactOnly)
+    Regression.check(current, baseline, Seq.empty).passed shouldBe true
+  }
+
+  it should "fail against a partial baseline, as update refuses one" in {
+    val exactOnly = Seq(fp("exact"))
+    val partial   = record(Seq(ok("a", "exact" -> P)), exactOnly, outcome = RunOutcome.Partial("maxCalls 1 reached"))
+    Regression.baselineProblems(partial) shouldBe Vector("the run is partial (maxCalls 1 reached)")
+    val v = Regression.check(record(Seq(ok("a", "exact" -> P)), exactOnly), partial, Seq.empty)
+    v.passed shouldBe false
+    v.failures.head.reason should include("the run is partial (maxCalls 1 reached)")
   }
 }
 

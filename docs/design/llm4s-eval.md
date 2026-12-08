@@ -441,7 +441,8 @@ and a scored case per metric; the one bad case it may hold is a non-judge scorer
 (`exactMatch` on a case with no reference). `EvalSuite`'s update refuses any other run, and the check fails against
 any other baseline, so one committed by hand keeps the rule too. *Against such a baseline, every baseline case that is
 bad now counts*: gone from the current run, with no output, or with a bad or erring score, unless it is that one
-excused error in both runs. A case whose output is gone always counts. The check fails past `MaxErrors(metric,
+excused error in both runs. A case whose output is gone always counts. A case only the current run has is left out of
+every comparison, so a judge error on one fails the check too, naming the judge and the cases. The check fails past `MaxErrors(metric,
 extra)`'s `extra` such cases (0 without one), and when the current run is `Partial` (`Verdict.partial` says why),
 whatever the thresholds say. (Until slice (d) this read "`errors + missing` exceeds the baseline's"; see "Choices
 made in slice (d)".)
@@ -742,7 +743,7 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   disagreed (the errors rule compared totals, while "What cannot be gamed" said it closes the judge-errs-on-the-bad-
   answers route, which totals leave open), and each fix left the neighbouring hole. So the slice keeps one rule,
   stated in "What cannot be gamed" above and in `Regression.baselineProblems`, which both `EvalSuite`'s update and
-  `Regression.check` call. Its problems, each named with its cases or metric: no case; no scorer; a case with no output
+  `Regression.check` call. Its problems, each named with its cases or metric: a partial run; no case; no scorer; a case with no output
   (the target failed); an error from a judge (`ScorerFingerprint.judge` is set: an outage or a rate limit must not
   become the reference); a metric scored on no case. The check then counts, per metric both runs have, every baseline
   case bad now, excusing only a non-judge scorer's error on a case with an output in both runs, and `MaxErrors(metric,
@@ -771,8 +772,8 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   constructor and refuses what the reader refuses (an end that is not finite, a lower end above the upper). Both case classes
   and `Verdict` are built only by `Regression.check`.
 - **`JUnitReport.render(name, thresholds, verdict)`** takes the thresholds, since a verdict lists only failures. One
-  `testsuite` with three checks every verdict makes (the run is complete, every baseline case and metric is compared, none newly bad, scorers are
-  unchanged), one test case per threshold, and one failing test case per newly failing case. Characters XML 1.0 cannot
+  `testsuite` with four checks every verdict makes (the run is complete; the baseline is one update would write; no
+  baseline case is bad now and no added case has a judge error; scorers are unchanged), one test case per threshold, and one failing test case per newly failing case. Characters XML 1.0 cannot
   hold are written as `?`.
 - **`ConsoleReport.render(current, baseline, verdict)`** adds to the run's report the verdict, its reasons, the cases
   added, removed or with a changed prompt, a model change, and the shared cases whose score moved: a case that lost its

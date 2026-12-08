@@ -13,7 +13,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * `JUnitReport` (docs/design/llm4s-eval.md, "Baselines and CI"): one test case per threshold and per newly failing
- * case, plus the checks every verdict makes (the run is complete, every baseline case and metric is compared, none newly bad, scorers unchanged).
+ * case, plus the checks every verdict makes (the run is complete, the baseline is one update would write, no baseline case is bad now, scorers unchanged).
  */
 class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
 
@@ -40,9 +40,10 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     val suite = doc.getDocumentElement
     suite.getTagName shouldBe "testsuite"
     suite.getAttribute("name") shouldBe "support bot"
-    suite.getAttribute("tests") shouldBe "5"
+    // four checks since the baseline rule got its own test case
+    suite.getAttribute("tests") shouldBe "6"
     suite.getAttribute("failures") shouldBe "0"
-    testcases(doc).size shouldBe 5
+    testcases(doc).size shouldBe 6
     testcases(doc).exists(failed) shouldBe false
   }
 
@@ -56,7 +57,8 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     val verdict = Regression.check(current, baseline, thresholds)
     val doc     = parse(JUnitReport.render("support bot", thresholds, verdict))
     // complete (fails), errors (passes), scorers (passes), MaxDrop (fails), NoNewFailures (fails), cases a and b (fail)
-    doc.getDocumentElement.getAttribute("tests") shouldBe "7"
+    // four checks since the baseline rule got its own test case
+    doc.getDocumentElement.getAttribute("tests") shouldBe "8"
     doc.getDocumentElement.getAttribute("failures") shouldBe "5"
     val failing = testcases(doc).filter(failed).map(_.getAttribute("name"))
     failing.size shouldBe 5
@@ -121,7 +123,7 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     val names = testcases(parse(JUnitReport.render("s", twice, Regression.check(current, baseline, twice))))
       .map(_.getAttribute("name"))
     names.distinct shouldBe names
-    names.size shouldBe 5 // three checks, the threshold, and case a
+    names.size shouldBe 6 // four checks, the threshold, and case a
   }
 
   it should "fail the scorers check for a metric only the baseline has, and keep thresholds that differ apart" in {
@@ -134,7 +136,7 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     failing.head.getElementsByTagName("failure").item(0).getTextContent should include("judge")
     val names = testcases(doc).map(_.getAttribute("name"))
     names.distinct shouldBe names
-    names.size shouldBe 5
+    names.size shouldBe 6 // four checks since the baseline rule got its own test case
   }
 
   it should "show a NaN threshold listed twice as one failing test case, though NaN equals nothing" in {
@@ -145,6 +147,13 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     val doc     = parse(JUnitReport.render("s", twice, v))
     val failing = testcases(doc).filter(failed).map(_.getAttribute("name"))
     failing shouldBe Vector(Threshold.MinMean("judge", Double.NaN).describe)
-    testcases(doc).size shouldBe 4
+    testcases(doc).size shouldBe 5 // four checks since the baseline rule got its own test case
+  }
+
+  it should "give the baseline rule its own test case, apart from the errors rule" in {
+    val baseline = record(Seq(missing("a"), ok("b", "exact" -> P)), Seq(fp("exact")))
+    val current  = record(Seq(ok("a", "exact" -> P), ok("b", "exact" -> P)), Seq(fp("exact")))
+    val doc      = parse(JUnitReport.render("s", Seq.empty, Regression.check(current, baseline, Seq.empty)))
+    testcases(doc).filter(failed).map(_.getAttribute("name")) shouldBe Vector("the baseline is one update would write")
   }
 }

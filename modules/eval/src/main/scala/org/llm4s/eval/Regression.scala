@@ -46,12 +46,13 @@ enum Threshold {
 }
 
 /**
- * A threshold the current run broke, the rule every metric keeps (no baseline case is bad now), or the baseline rule.
+ * A threshold the current run broke, or a rule every check keeps: the baseline is one update would write (`metric`
+ * empty), no baseline case is bad now, and no case only the current run has got an error from a judge.
  *
- * @param metric    the metric; empty for a failure of the whole check (no case compared)
+ * @param metric    the metric; empty for the baseline rule, a failure of the whole baseline
  * @param threshold the threshold broken; `None` for the errors rule, when no [[Threshold.MaxErrors]] names the metric
  * @param reason    why, for a person
- * @param cases     the cases that broke it: newly failing ones, or ones that newly erred or have no output
+ * @param cases     the cases that broke it: newly failing ones, baseline cases bad now, or added cases a judge erred on
  */
 @Experimental
 final case class ThresholdFailure private[eval] (
@@ -156,21 +157,34 @@ object Regression {
    * [[check]] fails against a baseline with one, so a baseline committed by hand keeps the same rule. A problem is no
    * case, no scorer, a case with no output (the target failed), an error from a judge (an outage or a rate limit must
    * not become the reference), or a metric scored on no case. A scorer that is not a judge may err on a case with an
-   * output: `exactMatch` does on a case with no reference.
+   * output: `exactMatch` does on a case with no reference. A partial run is a problem too.
    */
+  /** Per judge (a scorer whose fingerprint names one), the cases it erred on, when there are any. */
+  private def judgeErrors(
+    scorers: Vector[ScorerFingerprint],
+    cases: Vector[CaseResult]
+  ): Vector[(ScorerFingerprint, Vector[CaseResult])] =
+    scorers.filter(_.judge.isDefined).flatMap { f =>
+      val erred = cases.filter(_.scores.getOrElse(f.name, Vector.empty).exists(_.isLeft))
+      if (erred.isEmpty) None else Some(f -> erred)
+    }
+
   def baselineProblems(run: EvalRun): Vector[String] = {
     def ids(cs: Vector[CaseResult]): String = cs.map(_.exampleId.value).sorted.mkString(", ")
     val cases                               = run.cases
     val scorers                             = run.header.scorers.sortBy(_.name)
     val missing                             = cases.filter(_.outputs.isEmpty)
     Vector(
+      run.header.outcome match {
+        case RunOutcome.Partial(reason) => Some(s"the run is partial ($reason)")
+        case RunOutcome.Complete        => None
+      },
       if (cases.isEmpty) Some("no case") else None,
       if (scorers.isEmpty) Some("no scorer") else None,
       if (missing.nonEmpty) Some(s"no output (the target failed) for ${ids(missing)}") else None
     ).flatten ++
-      scorers.filter(_.judge.isDefined).flatMap { f =>
-        val erred = cases.filter(_.scores.getOrElse(f.name, Vector.empty).exists(_.isLeft))
-        if (erred.isEmpty) None else Some(s"the judge ${f.name} erred on ${ids(erred)}")
+      judgeErrors(scorers, cases).map { case (f, erred) =>
+        s"the judge ${f.name} erred on ${ids(erred)}"
       } ++
       (if (cases.isEmpty) Vector.empty
        else
@@ -238,7 +252,7 @@ object Regression {
           ThresholdFailure(
             metric,
             t,
-            s"$metric: ${newly.size} baseline cases are bad now (gone, no output, or a bad score)$allowed: " +
+            s"$metric: ${newly.size} baseline cases are bad now (gone, no output, or an erring or missing score)$allowed: " +
               newly.map(_.value).mkString(", "),
             newly
           )
@@ -324,7 +338,21 @@ object Regression {
             Vector.empty
           )
         )
-    val failures = notABaseline ++ ruleFailures ++ distinct.toVector.flatMap(one)
+    // a case only the current run has, which a judge erred on, is left out of every mean: an outage on exactly the new
+    // bad answers would otherwise raise one, so it fails as it would in a baseline
+    val addedIds = currentById.keySet -- baselineById.keySet
+    val addedJudgeErrors =
+      judgeErrors(current.header.scorers.sortBy(_.name), current.cases.filter(c => addedIds.contains(c.exampleId)))
+        .map { case (f, erred) =>
+          val ids = erred.map(_.exampleId).sortBy(_.value)
+          ThresholdFailure(
+            f.name,
+            None,
+            s"${f.name}: the judge erred on cases the baseline lacks: ${ids.map(_.value).mkString(", ")}",
+            ids
+          )
+        }
+    val failures = notABaseline ++ ruleFailures ++ addedJudgeErrors ++ distinct.toVector.flatMap(one)
 
     val partial = current.header.outcome match {
       case RunOutcome.Partial(reason) => Some(reason)
