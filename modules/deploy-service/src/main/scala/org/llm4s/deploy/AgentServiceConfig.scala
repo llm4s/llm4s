@@ -1,13 +1,14 @@
 package org.llm4s.deploy
 
 import org.llm4s.agent.AgentId
-import org.llm4s.agent.service.{ WebhookEndpoint, WebhookName }
+import org.llm4s.agent.service.{ CronExpression, ScheduleId, WebhookEndpoint, WebhookName }
 import org.llm4s.error.ConfigurationError
 import org.llm4s.security.Secret
 import org.llm4s.types.Result
 import com.typesafe.config.Config
 import pureconfig.ConfigSource
 
+import java.time.ZoneId
 import java.util.Locale
 import scala.concurrent.duration.*
 import scala.util.Try
@@ -15,6 +16,19 @@ import scala.util.Try
 /** Which model the example agent calls: the built-in demo model, or the application's default provider. */
 enum AgentModel:
   case Demo, Provider
+
+/**
+ * The one schedule the example service keeps (#2446): `query` run by the service's agent on a fresh thread at each time
+ * `cron` names in `zone`, the thread deleted `keepFor` after its firing. Created when the service starts, unless the
+ * store already has a schedule `id`; its firings name the service's webhook, when one is configured.
+ */
+final case class ExampleSchedule(
+  id: ScheduleId,
+  cron: CronExpression,
+  zone: ZoneId,
+  query: String,
+  keepFor: FiniteDuration
+)
 
 /**
  * How the example agent service runs (design 4.60), read from `llm4s.deploy-service`; the defaults are in this
@@ -26,12 +40,16 @@ enum AgentModel:
  *   events  { wait = 15 seconds, pageSize = 100 }
  *   metrics { enabled = true }                                             # LLM4S_SERVICE_METRICS
  *   webhook { name = "default", url = ..., secret = ..., allowPrivateAddresses = false }
+ *   schedule { id = "example", cron = ..., zone = "UTC", query = "...", keepFor = 7 days }
  * }
  * }}}
  *
  * `webhook` is the one endpoint a run may name (`"webhook": "<name>"`, #2447): set when `url` is
  * (`LLM4S_SERVICE_WEBHOOK_URL`, with `LLM4S_SERVICE_WEBHOOK_SECRET` and `LLM4S_SERVICE_WEBHOOK_ALLOW_PRIVATE`), and
  * then sent to by the service's webhook dispatcher.
+ *
+ * `schedule` is the one schedule the service creates at start (#2446): set when `cron` is
+ * (`LLM4S_SERVICE_SCHEDULE_CRON`, with `LLM4S_SERVICE_SCHEDULE_ZONE`).
  *
  * The store, the queue, the worker and the claims are `llm4s-agent`'s own blocks, `llm4s.agent.*`.
  *
@@ -42,6 +60,7 @@ enum AgentModel:
  * @param pageSize       the most events one read of a followed run returns
  * @param metricsEnabled whether `GET /metrics` serves the runtime's metrics
  * @param webhook        the one webhook endpoint runs may name, under its name; `None` when no `url` is set
+ * @param schedule       the schedule the service creates at start; `None` when no `cron` is set
  */
 final case class AgentServiceConfig(
   agentId: AgentId,
@@ -50,7 +69,8 @@ final case class AgentServiceConfig(
   eventsWait: FiniteDuration,
   pageSize: Int,
   metricsEnabled: Boolean,
-  webhook: Option[(WebhookName, WebhookEndpoint)] = None
+  webhook: Option[(WebhookName, WebhookEndpoint)] = None,
+  schedule: Option[ExampleSchedule] = None
 )
 
 object AgentServiceConfig:
@@ -88,9 +108,10 @@ object AgentServiceConfig:
           (),
           invalid(s"$Path.events.pageSize", s"must be 1 to 1000, was $pageSize")
         )
-        metrics <- field("metrics.enabled")(c.getBoolean("metrics.enabled"))
-        webhook <- webhookOf(c)
-      yield AgentServiceConfig(agentId, model, delay, wait, pageSize, metrics, webhook)
+        metrics  <- field("metrics.enabled")(c.getBoolean("metrics.enabled"))
+        webhook  <- webhookOf(c)
+        schedule <- scheduleOf(c)
+      yield AgentServiceConfig(agentId, model, delay, wait, pageSize, metrics, webhook, schedule)
     }
 
   /**
@@ -120,6 +141,32 @@ object AgentServiceConfig:
           invalid(at(key), e.message)
         }
       yield Some(name -> endpoint)
+
+  /** The `schedule` block's schedule, when it sets a `cron`. */
+  private def scheduleOf(c: Config): Result[Option[ExampleSchedule]] =
+    if !c.hasPath("schedule.cron") then Right(None)
+    else
+      def at(key: String) = s"$Path.schedule.$key"
+      def string(key: String, default: String): Result[String] =
+        if c.hasPath(s"schedule.$key") then
+          Try(c.getString(s"schedule.$key")).toEither.left.map(_ => invalid(at(key), "must be a string"))
+        else Right(default)
+      for
+        rawId   <- string("id", "example")
+        id      <- ScheduleId.of(rawId).left.map(e => invalid(at("id"), e.message))
+        rawCron <- string("cron", "")
+        cron    <- CronExpression.parse(rawCron).left.map(e => invalid(at("cron"), e.message))
+        rawZone <- string("zone", "UTC")
+        zone    <- Try(ZoneId.of(rawZone)).toEither.left.map(_ => invalid(at("zone"), s"unknown zone id '$rawZone'"))
+        query   <- string("query", "Scheduled check-in")
+        _       <- Either.cond(query.trim.nonEmpty, (), invalid(at("query"), "must not be empty"))
+        keepFor <-
+          if !c.hasPath("schedule.keepFor") then Right(7.days)
+          else
+            Try(c.getDuration("schedule.keepFor").toNanos.nanos).toEither.left
+              .map(e => invalid(at("keepFor"), e.getMessage))
+              .flatMap(d => Either.cond(d > Duration.Zero, d, invalid(at("keepFor"), s"must be positive, was $d")))
+      yield Some(ExampleSchedule(id, cron, zone, query, keepFor))
 
   private def modelOf(raw: String): Result[AgentModel] =
     raw.trim.toLowerCase(Locale.ROOT) match

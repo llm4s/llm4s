@@ -105,6 +105,51 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  // ---- the one schedule (#2446, slice C5) ----
+
+  it should "configure no schedule when no cron is set" in {
+    AgentServiceConfig.load(source("""schedule { id = "example", zone = "UTC" }""")).map(_.schedule) shouldBe Right(
+      None
+    )
+  }
+
+  it should "configure one schedule from a cron, with reference.conf's id, zone, query and keepFor by default" in {
+    val loaded = AgentServiceConfig.load(source("""schedule.cron = "0 9 * * MON-FRI"""")).toOption.flatMap(_.schedule)
+    val s      = loaded.getOrElse(fail("no schedule"))
+    s.id.value shouldBe "example"
+    s.cron.toString shouldBe "0 9 * * MON-FRI"
+    s.zone shouldBe java.time.ZoneId.of("UTC")
+    s.query shouldBe "Scheduled check-in"
+    s.keepFor shouldBe 7.days
+    val full = AgentServiceConfig
+      .load(
+        source(
+          """schedule { id = "daily-report", cron = "30 2 * * *", zone = "Europe/London", query = "Report",
+            |  keepFor = 2 hours }""".stripMargin
+        )
+      )
+      .toOption
+      .flatMap(_.schedule)
+      .getOrElse(fail("no schedule"))
+    (full.id.value, full.zone.getId, full.query, full.keepFor) shouldBe
+      (("daily-report", "Europe/London", "Report", 2.hours))
+  }
+
+  it should "refuse a bad cron, zone, id, empty query or a keepFor that is not positive, naming the key" in {
+    Seq(
+      """schedule.cron = "61 * * * *""""                                -> "schedule.cron",
+      "schedule.cron = \"* * * * *\"\nschedule.zone = \"Mars/Olympus\"" -> "schedule.zone",
+      "schedule.cron = \"* * * * *\"\nschedule.id = \"no spaces\""      -> "schedule.id",
+      "schedule.cron = \"* * * * *\"\nschedule.query = \" \""           -> "schedule.query",
+      "schedule.cron = \"* * * * *\"\nschedule.keepFor = 0 seconds"     -> "schedule.keepFor"
+    ).foreach { (overrides, key) =>
+      withClue(overrides) {
+        AgentServiceConfig.load(source(overrides)).left.toOption.map(_.message).getOrElse(fail("accepted")) should
+          include(s"llm4s.deploy-service.$key")
+      }
+    }
+  }
+
   it should "refuse a configuration with no llm4s.deploy-service block" in {
     AgentServiceConfig.load(ConfigSource.string("other = 1")).isLeft shouldBe true
   }

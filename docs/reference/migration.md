@@ -186,7 +186,9 @@ In the Experimental run queue of `llm4s-agent` (`org.llm4s.agent.service`), slic
 | Before | After |
 |---|---|
 | `RunSubmitter.submit` took any submission key | A key beginning `llm4s:` is a `ValidationError`: a scheduled firing submits under `llm4s:schedule:<id>:<fire time>`, and a caller holding such a key could keep the firing out of the queue. Rename any key of your own that begins `llm4s:`; `RunQueue.submit` itself is unchanged |
-| Nothing fired a schedule | `RunScheduler(store, submitter, settings, metrics)` creates, edits, pauses and lists schedules and, once `start()`ed, fires them; `SchedulerSettings` holds its tick, batch, re-drive, lifetime and limits |
+| Nothing fired a schedule | `RunScheduler(store, submitter, runtime, settings, metrics)` creates, edits, pauses and lists schedules and, once `start()`ed, fires them and deletes each fresh thread `keepFor` after its firing, through `runtime`, once no entry on it is open; `SchedulerSettings` holds its tick, batch, re-drive, lifetime, limits and `deleteTimeout` |
+| A schedule named no webhook | `Schedule.webhook` (`withWebhook`): each firing's entry names it; `RunScheduler.create` and `update` refuse a name the submitter's resolver does not know for the schedule's tenant. The SQL stores write it to the `webhook` column, NULL before, so no schema change |
+| A schedule's input was stored in plain | `EncryptingScheduleStore(store.scheduleStore, keys)` seals it, beside `EncryptingRunQueue`; `EncryptionError.Owner` gains `Schedule(tenantId, id)` |
 
 For a `ScheduleStore` of your own (the SPI came after 1.0.0, so this breaks no released code): `DueSchedules` has an
 `unreadable` field, empty by default. Answer there, as an `UnreadableSchedule`, a due row your store holds but cannot

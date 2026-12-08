@@ -6,7 +6,7 @@ search_title: "Run LLM agents on several machines with PostgreSQL"
 nav_order: 9
 parent: Agents
 grand_parent: User Guide
-cites_open_issues: [2447, 3712]
+cites_open_issues: [2446, 2447, 3712]
 ---
 
 # Running agents on several machines
@@ -406,6 +406,61 @@ dispatcher at a time. Its metrics are `llm4s.agent.webhook.*` ([Observability](.
 service wires one endpoint, named `default`, from `LLM4S_SERVICE_WEBHOOK_URL` and `LLM4S_SERVICE_WEBHOOK_SECRET`; a run
 names it with `"webhook": "default"`.
 
+## Scheduled runs
+
+A schedule runs an agent at the times a cron expression names, in a time zone, through the run queue: on one thread
+that each run continues, or on a fresh thread each time. Schedules are rows in the store, so any instance can create or
+change one, and a `RunScheduler` on every instance fires each fire time **once**, whichever instances die
+([#2446](https://github.com/llm4s/llm4s/issues/2446); [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-11-22-scheduled-runs-design.md)).
+
+```scala
+import org.llm4s.agent.service.{ CronExpression, QueuedInput, RunScheduler, Schedule, ScheduleId, ScheduleTarget, WebhookName }
+
+import java.time.ZoneId
+import scala.concurrent.duration.*
+
+// every instance: one scheduler over the store's schedules, its submitter and a runtime to delete threads with
+val scheduled = for
+  schedules <- store.scheduleStore
+  scheduler  = new RunScheduler(schedules, submitter, runtime, metrics = metrics)
+  _          = scheduler.start()
+  id        <- ScheduleId.of("morning-report")
+  cron      <- CronExpression.parse("0 9 * * MON-FRI")
+  hook      <- WebhookName.of("orders")
+  created <- scheduler.create(
+    Schedule(id, agentId, cron, QueuedInput.query("Summarise yesterday's orders"), tenantId = Some(tenant))
+      .withZone(ZoneId.of("Europe/London"))
+      .withTarget(ScheduleTarget.FreshThread(keepFor = Some(7.days)))
+      .withWebhook(hook)
+  )
+yield created
+```
+
+- **Once per fire time.** Each scheduler ticks every 15 seconds; a fire time is claimed in the store in one step,
+  then submitted under the key `llm4s:schedule:<id>:<epoch second>`, then recorded (`scheduler.firings`). An instance
+  that dies after its claim leaves the firing to another, which submits it under the same key 30 seconds later: one
+  entry either way. Time is the store's, so hosts whose clocks disagree agree on what is due.
+- **Missed fire times** (`withMissed`): `FireOnce`, the default, runs one late run after an outage however many fire
+  times passed; `Skip(lateAfter)` records a fire time later than that as skipped.
+- **A busy thread** (`withBusy`, thread-bound schedules): the queue's own policy. `Reject`, the default, records the
+  firing skipped.
+- **Fresh threads** are deleted `keepFor` after their firing, 7 days by default, once no entry on the thread is open:
+  a run still queued or running, the firing's or a follow-up's, holds the thread until it closes. Only an entry
+  submitted while the delete itself runs is cancelled, as with any delete. `None` keeps them. The deadline is on the
+  firing, so deleting the schedule leaves nothing behind.
+- **Webhooks**: a schedule's webhook is checked when it is created or updated, as `submit` checks one, against the
+  submitter's resolver for the schedule's tenant, and each firing's entry names it. A firing that makes no entry
+  (skipped, abandoned, refused) sends nothing; it is in `firings` and the `llm4s.agent.schedule.*` metrics.
+- **Encryption**: wrap the schedules with `EncryptingScheduleStore` and the queue with `EncryptingRunQueue`, with the
+  same keys, on every instance. A schedule's input is sealed; its id, cron expression, zone, policies and webhook name
+  stay in plain, because the store orders and claims by them. An instance without a schedule's key skips it and leaves
+  it to one that has the key.
+
+A schedule's input is fixed: every run gets the same query. Create schedules from your deployment's start-up code,
+taking `ScheduleError.Exists` as done. The example service does: set `LLM4S_SERVICE_SCHEDULE_CRON` (and
+`LLM4S_SERVICE_SCHEDULE_ZONE`) and it creates a schedule `example` that names its webhook, and every instance runs a
+scheduler.
+
 ## The example deployment
 
 `modules/deploy-service` is an example agent service on this kernel (unpublished; copy it rather than depend on it):
@@ -505,7 +560,7 @@ A store schema change does not roll: there are no expand-then-contract migration
 - **One database.** The SPI is open to another store, but PostgreSQL is the only multi-machine store shipped.
 - **No HTTP server product.** Endpoints, authentication, Agent Protocol, A2A and AG-UI belong to the service you build
   on the kernel; the example service shows one shape and authenticates nothing (its `X-Tenant-Id` header is not auth).
-- **Not yet:** semantic search in the shared long-term store, cron, durable versioned assistants
+- **Not yet:** semantic search in the shared long-term store, durable versioned assistants
   ([in memory](#versioned-assistants) only), background subagents. See the [parity matrix](../../reference/agent-platform-parity) for where each went. (Encryption at rest is
   [here](durable-checkpointers#encrypting-what-the-store-holds): wrap the store, its queue and its long-term store
   on every instance, with the same keys.)
