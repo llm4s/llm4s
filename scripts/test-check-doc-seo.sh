@@ -97,6 +97,9 @@ expect_fail "long title, no search_title" "guide/lt.md: <title> will be [0-9]+ c
 new_case; page guide/lt.md "$LONG_TITLE" "Explain a page whose long title is replaced in search results by a search title." 'search_title: "A shorter search title"'
 expect_pass "long title with a search_title"
 
+new_case; page guide/lt.md "LLM4S: a branded page title that runs well past the limit all on its own, suffix or none" "Explain a page whose title names the site and is still too long for a search result."
+expect_fail "long title naming the site" "guide/lt.md: <title> will be [0-9]+ characters"
+
 new_case; page guide/st1.md "St1" "Explain a page that has a search title, which is allowed and checked." 'search_title: "Same search title"'
 page guide/st2.md "St2" "Explain another page that reuses the search title of the other page." 'search_title: "Same search title"'
 expect_fail "duplicated search_title" "search title is shared with"

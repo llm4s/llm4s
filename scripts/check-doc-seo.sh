@@ -151,6 +151,11 @@ def label(title):
     suffix = " | " + SITE_NAME
     return (t[: -len(suffix)] if t.endswith(suffix) else t).strip()
 
+def rendered_length(title):
+    """The length of the <title> jekyll-seo-tag renders: the title, and the site name unless the title is it."""
+    t = title.strip()
+    return len(t) if t == SITE_NAME else len(t) + len(" | " + SITE_NAME)
+
 def check(pages, site_desc):
     problems = defaultdict(list)
     descs, titles = defaultdict(list), defaultdict(list)
@@ -178,8 +183,8 @@ def check(pages, site_desc):
                     problems[key].append(f"search_title is {len(st)} characters, at most {SEARCH_TITLE_MAX}")
                 else:
                     titles[norm(st)].append(key)
-            elif len(pg["title"]) + len(" | " + SITE_NAME) > TITLE_MAX and SITE_NAME not in pg["title"]:
-                n = len(pg["title"]) + len(" | " + SITE_NAME)
+            elif rendered_length(pg["title"]) > TITLE_MAX:
+                n = rendered_length(pg["title"])
                 problems[key].append(
                     f"<title> will be {n} characters, at most {TITLE_MAX}: shorten `title` or add a `search_title`")
         else:
