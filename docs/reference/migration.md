@@ -189,6 +189,7 @@ In the Experimental run queue of `llm4s-agent` (`org.llm4s.agent.service`), slic
 | Nothing fired a schedule | `RunScheduler(store, submitter, runtime, settings, metrics)` creates, edits, pauses and lists schedules and, once `start()`ed, fires them and deletes each fresh thread `keepFor` after its firing, through `runtime`, once no entry on it is open; `SchedulerSettings` holds its tick, batch, re-drive, lifetime, limits and `deleteTimeout` |
 | A schedule named no webhook | `Schedule.webhook` (`withWebhook`): each firing's entry names it; `RunScheduler.create` and `update` refuse a name the submitter's resolver does not know for the schedule's tenant. The SQL stores write it to the `webhook` column, NULL before, so no schema change |
 | A schedule's input was stored in plain | `EncryptingScheduleStore(store.scheduleStore, keys)` seals it, beside `EncryptingRunQueue`; `EncryptionError.Owner` gains `Schedule(tenantId, id)` |
+| `EncryptionError.Owner` was `Thread` or `Item` | It gains `Schedule(tenantId, id)`, the owner of a schedule's input in an error. A `match` on `Owner` without a wildcard now warns that it is not exhaustive: add a `Schedule` case, or `case _`. Released code still links: no case was removed or changed |
 
 For a `ScheduleStore` of your own (the SPI came after 1.0.0, so this breaks no released code): `DueSchedules` has an
 `unreadable` field, empty by default. Answer there, as an `UnreadableSchedule`, a due row your store holds but cannot
