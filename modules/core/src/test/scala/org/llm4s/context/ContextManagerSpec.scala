@@ -182,6 +182,24 @@ class ContextManagerSpec extends AnyFlatSpec with Matchers with EitherValues {
     summary should include("tokens")
   }
 
+  it should "report a ratio of 1.0 and 100% remaining for zero original tokens" in {
+    val managed = ManagedConversation(Conversation(Seq.empty), 0, 0, Nil)
+
+    managed.overallCompressionRatio shouldBe 1.0
+    managed.summary should include("100% remaining")
+  }
+
+  it should "report a ratio of 1.0, not infinity, when tokens grow from zero" in {
+    ManagedConversation(Conversation(Seq.empty), 0, 40, Nil).overallCompressionRatio shouldBe 1.0
+  }
+
+  it should "keep the ratio and remaining percentage for 1000 tokens down to 250" in {
+    val managed = ManagedConversation(Conversation(Seq.empty), 1000, 250, Nil)
+
+    managed.overallCompressionRatio shouldBe 0.25
+    managed.summary should include("25% remaining")
+  }
+
   // ============ ContextStep ============
 
   "ContextStep" should "provide correct summary for applied step" in {
@@ -195,8 +213,14 @@ class ContextManagerSpec extends AnyFlatSpec with Matchers with EitherValues {
 
     step.tokensSaved shouldBe 20
     step.compressionRatio shouldBe 0.8
-    step.summary should include("100 → 80")
-    step.summary should include("saved")
+    step.summary should include("100 → 80 tokens (20 saved)")
+  }
+
+  it should "report a compression ratio of 1.0 for a step over zero tokens" in {
+    val step = ContextStep.noOperation(ContextStage.ToolDeterministicCompaction, Conversation(Seq.empty), 0)
+
+    step.compressionRatio shouldBe 1.0
+    step.withTokensAfter(30).compressionRatio shouldBe 1.0
   }
 
   it should "provide correct summary for skipped step" in {
@@ -209,7 +233,8 @@ class ContextManagerSpec extends AnyFlatSpec with Matchers with EitherValues {
     )
 
     step.tokensSaved shouldBe 0
-    step.summary should include("skipped")
+    step.compressionRatio shouldBe 1.0
+    step.summary should include("skipped (100 tokens)")
   }
 
   // ============ ContextConfig ============
