@@ -94,5 +94,18 @@
     "hidden": false,
     "skipped": false,
     "post": null
+  },
+  {
+    "slug": "reference/empty-front-matter",
+    "source": "reference/empty-front-matter.md",
+    "title": "Empty Front Matter",
+    "label": "Empty Front Matter",
+    "order": null,
+    "parent": null,
+    "grandParent": null,
+    "hasChildren": false,
+    "hidden": true,
+    "skipped": false,
+    "post": null
   }
 ]

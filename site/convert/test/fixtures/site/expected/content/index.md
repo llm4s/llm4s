@@ -5,6 +5,7 @@ sidebar:
   label: Home
   order: 1
 pagefind: false
+editUrl: false
 ---
 
 :::caution[Not converted yet]

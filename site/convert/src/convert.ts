@@ -48,6 +48,8 @@ export interface ConvertResult {
   siteWarnings: string[];
   siteErrors: string[];
   redirects: Record<string, string>;
+  /** Literal `.html` aliases, each written to the public folder as a static redirect page. */
+  htmlRedirects: Record<string, string>;
   assets: string[];
 }
 
@@ -240,13 +242,21 @@ export function convertPage(ctx: PageContext, page: SourcePage): { text: string;
     head: head.length ? head : undefined,
     pagefind: page.frontMatter.search_exclude === true ? false : undefined,
     // Starlight's edit link appends the content path; a post's source is under docs/_posts/, not news/.
-    editUrl: page.isPost ? `https://github.com/llm4s/llm4s/edit/main/docs/${page.rel}` : undefined,
+    editUrl: editUrlOf(page),
   };
   if (report.errors.length) report.status = 'failed';
   return { text: toFrontMatter(fm) + body.replace(/\s*$/, '\n'), title, report };
 }
 
 /** The placeholder written for a page the manifest skips. */
+/**
+ * The page's source on GitHub. Set on every page: Starlight's `editLink.baseUrl` would append the content collection's
+ * path (`src/content/docs/...`) and the converted page's name, neither of which exists in the repository.
+ */
+export function editUrlOf(page: SourcePage): string {
+  return `https://github.com/llm4s/llm4s/edit/main/docs/${page.rel}`;
+}
+
 export function placeholderPage(ctx: PageContext, page: SourcePage, entry: ManifestEntry): { text: string; title: string; report: PageReport } {
   const title = typeof page.frontMatter.title === 'string' ? page.frontMatter.title : page.rel;
   const fm: Record<string, unknown> = {
@@ -255,6 +265,8 @@ export function placeholderPage(ctx: PageContext, page: SourcePage, entry: Manif
     slug: slugField(page),
     sidebar: sidebarFrontMatter(page),
     pagefind: false,
+    // Its source is not what the site renders, so there is nothing to edit.
+    editUrl: false,
   };
   const anchors = sourceAnchors(page.body);
   const body = [
@@ -293,7 +305,10 @@ export function sourceAnchors(body: string): string[] {
   return [...ids].filter((id) => id !== '');
 }
 
-/** The redirects a page's `redirect_from:` asks for, keyed by the old path without its `.html`. */
+/**
+ * The redirects a page's `redirect_from:` asks for, keyed by the old path without its `.html`. A literal `.html` alias
+ * also keeps its own key, with the `.html`: Astro's redirects are directories, so that one is written as a static file.
+ */
 export function redirectsOf(base: string, page: SourcePage): Record<string, string> {
   const from = page.frontMatter.redirect_from;
   const list = Array.isArray(from) ? from.map(String) : typeof from === 'string' ? [from] : [];
@@ -301,11 +316,32 @@ export function redirectsOf(base: string, page: SourcePage): Record<string, stri
   const own = '/' + slugOf(page.url);
   const out: Record<string, string> = {};
   for (const f of list) {
-    const p = '/' + slugOf(f.startsWith('/') ? f : '/' + f);
+    const abs = f.startsWith('/') ? f : '/' + f;
+    const p = '/' + slugOf(abs);
     if (p === own || p === '/') continue;
     out[p] = to;
+    if (abs.endsWith('.html')) out[abs] = to;
   }
   return out;
+}
+
+/** A static page that sends the browser on to `to`, for an old `.html` URL. */
+export function redirectFile(to: string): string {
+  const url = `https://llm4s.org${to}`;
+  return [
+    '<!DOCTYPE html>',
+    '<html lang="en">',
+    '<head>',
+    '<meta charset="utf-8">',
+    `<title>Redirecting to ${to}</title>`,
+    `<link rel="canonical" href="${url}">`,
+    `<meta http-equiv="refresh" content="0; url=${to}">`,
+    '<meta name="robots" content="noindex">',
+    '</head>',
+    `<body><a href="${to}">Redirecting to ${to}</a></body>`,
+    '</html>',
+    '',
+  ].join('\n');
 }
 
 function navRecord(page: SourcePage, title: string, skipped: boolean): NavPage {
@@ -331,6 +367,14 @@ function navRecord(page: SourcePage, title: string, skipped: boolean): NavPage {
  */
 export const OWN_PUBLIC = 'site';
 
+/**
+ * A version's base path: `/`, then one or more segments of `[A-Za-z0-9._-]`, none of them only dots, each ending in `/`.
+ * build.sh deletes the folder a base names, so `/`, an empty base, `.` and `..` are refused; it applies the same rule.
+ */
+export function isSafeBase(base: string): boolean {
+  return /^\/([A-Za-z0-9._-]+\/)+$/.test(base) && !base.split('/').some((seg) => /^\.+$/.test(seg));
+}
+
 function clearPublic(dir: string): void {
   if (!fs.existsSync(dir)) return;
   for (const name of fs.readdirSync(dir)) {
@@ -351,6 +395,9 @@ export function convertSite(opts: ConvertOptions): ConvertResult {
   for (const e of opts.manifest) {
     if (!site.pages.some((p) => p.rel === e.page)) siteWarnings.push(`manifest: ${e.page} is not a page at this ref`);
   }
+  for (const rel of site.rawMarkdown) {
+    siteWarnings.push(`not a page: ${rel} has no front matter, so Jekyll serves it as a raw file; add front matter to make it a page`);
+  }
   fs.rmSync(opts.out, { recursive: true, force: true });
   clearPublic(opts.publicDir);
   fs.mkdirSync(opts.out, { recursive: true });
@@ -358,6 +405,7 @@ export function convertSite(opts: ConvertOptions): ConvertResult {
   const reports: PageReport[] = [];
   const nav: NavPage[] = [];
   const redirects: Record<string, string> = {};
+  const htmlRedirects: Record<string, string> = {};
   for (const page of site.pages) {
     const entry = manifest.get(page.rel);
     let result: { text: string; title: string; report: PageReport };
@@ -377,12 +425,23 @@ export function convertSite(opts: ConvertOptions): ConvertResult {
     reports.push(result.report);
     nav.push(navRecord(page, result.title, result.report.status === 'skipped'));
     for (const [from, to] of Object.entries(redirectsOf(opts.base, page))) {
-      if (redirects[from] && redirects[from] !== to) siteErrors.push(`redirect ${from} is claimed by two pages`);
+      const claimed = redirects[from] ?? htmlRedirects[from];
+      if (claimed && claimed !== to) siteErrors.push(`redirect ${from} is claimed by two pages`);
       // A redirect never shadows another page: that page keeps the URL.
       else if ([from, from + '.html', from + '/'].some((u) => (site.byUrl.get(u) ?? page) !== page)) {
         siteWarnings.push(`redirect ${from} of ${page.rel} dropped: another page is served there`);
-      } else redirects[from] = to;
+      } else if (from.endsWith('.html')) htmlRedirects[from] = to;
+      else redirects[from] = to;
     }
+  }
+  for (const [from, to] of Object.entries(htmlRedirects)) {
+    if (site.assets.has(from) || from.startsWith(`/${OWN_PUBLIC}/`)) {
+      siteErrors.push(`redirect ${from}: a file of docs/ or the site is served there`);
+      continue;
+    }
+    const dest = path.join(opts.publicDir, from.slice(1));
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, redirectFile(to));
   }
   for (const asset of [...usedAssets].sort()) {
     const from = path.join(opts.src, asset.slice(1));
@@ -399,7 +458,7 @@ export function convertSite(opts: ConvertOptions): ConvertResult {
   writeJson(path.join(opts.dataDir, 'nav.json'), nav);
   writeJson(path.join(opts.dataDir, 'sidebar.json'), sidebar satisfies SidebarItem[]);
   writeJson(path.join(opts.dataDir, 'redirects.json'), redirects);
-  return { pages: reports, siteWarnings, siteErrors, redirects, assets: [...usedAssets].sort() };
+  return { pages: reports, siteWarnings, siteErrors, redirects, htmlRedirects, assets: [...usedAssets].sort() };
 }
 
 function writeJson(file: string, value: unknown): void {

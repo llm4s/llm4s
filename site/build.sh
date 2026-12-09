@@ -22,17 +22,29 @@ if [ $# -ne 2 ]; then
 fi
 REF="$1"
 BASE="$2"
-case "$BASE" in
-  /*/) ;;
-  *) echo "build.sh: base must start and end with /: $BASE" >&2; exit 2 ;;
-esac
+# The base names folders that are deleted and rewritten, so it is checked before any filesystem work: one or more
+# segments of [A-Za-z0-9._-], none of them only dots, each between slashes. No empty base, no `/`, no `.` or `..`.
+if ! [[ "$BASE" =~ ^/([A-Za-z0-9._-]+/)+$ ]] || [[ "$BASE" =~ /\.+/ ]]; then
+  echo "build.sh: base must be /<segment>/.../ with segments of [A-Za-z0-9._-] that are not only dots: '$BASE'" >&2
+  exit 2
+fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# SITE_OUT moves the output root (tests use a temporary one); by default site/out.
+OUT="${SITE_OUT:-$HERE/out}"
+# The built version is deleted before each build: it must resolve strictly inside $OUT/site.
+DEST="$(node -e '
+  const path = require("node:path");
+  const root = path.resolve(process.argv[1], "site");
+  const dest = path.resolve(root, "." + process.argv[2]);
+  const rel = path.relative(root, dest);
+  if (rel === "" || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) process.exit(1);
+  process.stdout.write(dest + "/");
+' "$OUT" "$BASE")" || { echo "build.sh: base '$BASE' does not resolve inside $OUT/site" >&2; exit 2; }
 ROOT="$(git -C "$HERE" rev-parse --show-toplevel)"
 NAME="${BASE#/}"; NAME="${NAME%/}"; NAME="${NAME//\//-}"
 WORK="$HERE/.work/$NAME"
-REPORTS="$HERE/out/reports$BASE"
-DEST="$HERE/out/site$BASE"
+REPORTS="$OUT/reports$BASE"
 
 ms() { node -e 'process.stdout.write(String(Date.now()))'; }
 secs() { node -e "process.stdout.write(((${2} - ${1}) / 1000).toFixed(1))"; }

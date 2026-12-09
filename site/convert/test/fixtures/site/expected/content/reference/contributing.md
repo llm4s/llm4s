@@ -26,6 +26,7 @@ head:
     attrs:
       name: twitter:image
       content: https://llm4s.org/next/image_assets/social/default.png
+editUrl: https://github.com/llm4s/llm4s/edit/main/docs/reference/contributing.md
 ---
 
 ## Before you start

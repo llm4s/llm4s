@@ -4,8 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { convertSite, needsComponents, placeholderPage, redirectsOf, slugField, slugOf } from '../src/convert.ts';
-import { readSite } from '../src/jekyll.ts';
+import { convertSite, editUrlOf, isSafeBase, needsComponents, placeholderPage, redirectFile, redirectsOf, slugField, slugOf } from '../src/convert.ts';
+import { readSite, splitFrontMatter } from '../src/jekyll.ts';
 import { readManifest } from '../src/manifest.ts';
 import { renderReport } from '../src/report.ts';
 import { FIXTURES, assertFixture, listFiles, tempDir, UPDATE } from './helpers.ts';
@@ -43,7 +43,10 @@ test('the fixture site has no failed page, one skipped page and a report of a st
     [['index.md', 'skipped']],
   );
   assert.deepEqual(result.siteErrors, []);
-  assert.deepEqual(result.siteWarnings, ['manifest: gone.md is not a page at this ref']);
+  assert.deepEqual(result.siteWarnings, [
+    'manifest: gone.md is not a page at this ref',
+    'not a page: reference/raw-notes.md has no front matter, so Jekyll serves it as a raw file; add front matter to make it a page',
+  ]);
   assert.deepEqual(result.assets, ['/image_assets/diagram.png', '/image_assets/social/default.png', '/image_assets/social/guide.png']);
 });
 
@@ -92,6 +95,50 @@ test('redirect_from becomes redirects under the version, without the page itself
   const page = site.pages.find((p) => p.rel === 'reference/contributing.md')!;
   assert.deepEqual(redirectsOf('/next/', page), {
     '/reference/contributing': '/next/contribute/contributing/',
+    '/reference/contributing.html': '/next/contribute/contributing/',
     '/reference/contribution-guidelines': '/next/contribute/contributing/',
   });
+});
+
+test('a literal .html alias is a static redirect page in public/, beside the directory-style redirect', () => {
+  const { out, result } = convertFixture();
+  assert.deepEqual(result.htmlRedirects, { '/reference/contributing.html': '/next/contribute/contributing/' });
+  assert.equal(result.redirects['/reference/contributing'], '/next/contribute/contributing/');
+  assert.equal(result.redirects['/reference/contributing.html'], undefined, 'Astro would make it a directory');
+  const file = fs.readFileSync(path.join(out, 'public', 'reference', 'contributing.html'), 'utf8');
+  assert.equal(file, redirectFile('/next/contribute/contributing/'));
+  assert.match(file, /<meta http-equiv="refresh" content="0; url=\/next\/contribute\/contributing\/">/);
+});
+
+test('every converted page edits its docs/ source; a placeholder has no edit link', () => {
+  const { out } = convertFixture();
+  const fm = (f: string) => fs.readFileSync(path.join(out, 'content', f), 'utf8').split('\n---')[0];
+  const edit = (rel: string) => `editUrl: https://github.com/llm4s/llm4s/edit/main/docs/${rel}`;
+  assert.ok(fm('guide/agents/memory.md').includes(edit('guide/agents/memory.md')), 'an ordinary page');
+  assert.ok(fm('reference/contributing.md').includes(edit('reference/contributing.md')), 'a permalink page');
+  assert.ok(fm('news/2026-11-25-llm4s-1.0.0.md').includes(edit('_posts/2026-11-25-llm4s-1.0.0.md')), 'a post');
+  assert.ok(fm('index.md').includes('editUrl: false'), 'the placeholder');
+  const site = readSite(path.join(SITE, 'docs'));
+  assert.equal(editUrlOf(site.pages.find((p) => p.rel === 'reference/contributing.md')!), 'https://github.com/llm4s/llm4s/edit/main/docs/reference/contributing.md');
+});
+
+test('an empty front matter block makes a page, titled by its H1; a Markdown file without one is reported', () => {
+  assert.deepEqual(splitFrontMatter('---\n---\n# T\n'), { frontMatter: {}, body: '# T\n' });
+  assert.deepEqual(splitFrontMatter('---\r\n---\r\nx'), { frontMatter: {}, body: 'x' });
+  assert.equal(splitFrontMatter('# T\n').frontMatter, null);
+  const site = readSite(path.join(SITE, 'docs'));
+  assert.ok(site.pages.some((p) => p.rel === 'reference/empty-front-matter.md'));
+  assert.deepEqual(site.rawMarkdown, ['reference/raw-notes.md']);
+  const { out, result } = convertFixture();
+  const page = result.pages.find((p) => p.source === 'reference/empty-front-matter.md')!;
+  assert.equal(page.status, 'converted');
+  const text = fs.readFileSync(path.join(out, 'content', 'reference', 'empty-front-matter.md'), 'utf8');
+  assert.match(text, /^---\ntitle: Empty Front Matter\n/);
+  assert.doesNotMatch(text, /^# Empty Front Matter/m, 'the H1 became the title');
+});
+
+test('a base names one or more safe segments: never empty, /, . or ..', () => {
+  for (const ok of ['/next/', '/1.1/', '/v1.1-rc_2/', '/a/b/']) assert.ok(isSafeBase(ok), ok);
+  for (const bad of ['', '/', '.', '/./', '/../', '/../x/', '/a/../../x/', '/.../', 'next/', '/next', '//', '/a//b/', '/a b/', '/a/./b/'])
+    assert.ok(!isSafeBase(bad), JSON.stringify(bad));
 });

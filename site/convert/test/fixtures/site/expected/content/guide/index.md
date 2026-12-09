@@ -19,6 +19,7 @@ head:
     attrs:
       name: twitter:image
       content: https://llm4s.org/next/image_assets/social/guide.png
+editUrl: https://github.com/llm4s/llm4s/edit/main/docs/guide/index.md
 ---
 
 <div class="lead">

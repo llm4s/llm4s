@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { convertSite } from './convert.ts';
+import { convertSite, isSafeBase } from './convert.ts';
 import type { ConvertResult } from './convert.ts';
 import { readManifest } from './manifest.ts';
 import { renderReport, totals } from './report.ts';
@@ -32,7 +32,7 @@ function parseArgs(argv: string[]): Record<string, string> {
 const args = parseArgs(process.argv.slice(2));
 if (!args.src) usage('--src <docs dir> is required');
 const base = args.base ?? '/next/';
-if (!/^\/([^/]+\/)*$/.test(base)) usage(`--base must start and end with /: ${base}`);
+if (!isSafeBase(base)) usage(`--base must be /<segment>/.../, segments of [A-Za-z0-9._-] that are not only dots: '${base}'`);
 const started = performance.now();
 const result: ConvertResult = convertSite({
   src: path.resolve(args.src),

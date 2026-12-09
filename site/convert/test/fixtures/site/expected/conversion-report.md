@@ -2,11 +2,12 @@
 
 | Pages | Converted | Skipped (manifest) | Failed | Warnings | Seconds |
 |---|---|---|---|---|---|
-| 7 | 6 | 1 | 0 | 1 | 0 |
+| 8 | 7 | 1 | 0 | 2 | 0 |
 
 ## Site
 
 - warning: manifest: gone.md is not a page at this ref
+- warning: not a page: reference/raw-notes.md has no front matter, so Jekyll serves it as a raw file; add front matter to make it a page
 
 ## Pages
 
@@ -19,3 +20,4 @@
 | guide/index.md | converted | /next/guide/ |  |
 | migrations/v0.2.9-to-v0.3.0.md | converted | /next/migrations/v0.2.9-to-v0.3.0/ |  |
 | reference/contributing.md | converted | /next/contribute/contributing/ |  |
+| reference/empty-front-matter.md | converted | /next/reference/empty-front-matter/ |  |

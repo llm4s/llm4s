@@ -29,7 +29,7 @@ export default defineConfig({
       title: 'LLM4S',
       description: 'LLM4S - Large Language Models for Scala.',
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/llm4s/llm4s' }],
-      editLink: { baseUrl: 'https://github.com/llm4s/llm4s/edit/main/docs/' },
+      // No editLink.baseUrl: it would point at src/content/docs/. The converter sets each page's editUrl to its docs/ source.
       tableOfContents: { minHeadingLevel: 2, maxHeadingLevel: 3 },
       customCss: ['./src/styles/converted.css'],
       // Fence languages Rouge knew and Shiki does not: sbt files are Scala, and HCL is the nearest grammar to HOCON.

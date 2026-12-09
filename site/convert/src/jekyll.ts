@@ -26,11 +26,14 @@ export interface JekyllSite {
   pages: SourcePage[];
   /** URLs of the static files Jekyll copies (images, JSON), each `/`-rooted. */
   assets: Set<string>;
+  /** Markdown files with no front matter: Jekyll copies them raw, so they are not pages. Reported, never dropped silently. */
+  rawMarkdown: string[];
   /** Any accepted URL to its page. */
   byUrl: Map<string, SourcePage>;
 }
 
-const FRONT_MATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+/** A front matter block; it may be empty (`---` then `---`), which still makes the file a page. */
+const FRONT_MATTER = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/;
 const POST_FILE = /^(\d{4})-(\d{2})-(\d{2})-(.+)\.(?:md|markdown)$/;
 /** Directories and files Jekyll serves that are not pages of the docs: they belong to the deploy, not a version. */
 const DEPLOY_ONLY = new Set(['CNAME', 'robots.txt', 'Gemfile', 'Gemfile.lock']);
@@ -38,7 +41,7 @@ const DEPLOY_ONLY = new Set(['CNAME', 'robots.txt', 'Gemfile', 'Gemfile.lock']);
 export function splitFrontMatter(text: string): { frontMatter: FrontMatter | null; body: string } {
   const m = FRONT_MATTER.exec(text);
   if (!m) return { frontMatter: null, body: text };
-  const parsed = parseYaml(m[1]) as unknown;
+  const parsed = parseYaml(m[1] ?? '') as unknown;
   const frontMatter = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as FrontMatter) : {};
   return { frontMatter, body: text.slice(m[0].length) };
 }
@@ -121,6 +124,7 @@ export function readSite(root: string): JekyllSite {
   walk(root, root, files);
   const pages: SourcePage[] = [];
   const assets = new Set<string>();
+  const rawMarkdown: string[] = [];
   for (const rel of files) {
     const parts = rel.split('/');
     const hidden = parts.some((p) => p.startsWith('.'));
@@ -132,6 +136,7 @@ export function readSite(root: string): JekyllSite {
       if (frontMatter === null) {
         // Jekyll copies a Markdown file without front matter as it is: a raw file, not a page.
         assets.add('/' + rel);
+        rawMarkdown.push(rel);
         continue;
       }
       const { url, accepted } = pageUrls(rel, frontMatter);
@@ -159,7 +164,7 @@ export function readSite(root: string): JekyllSite {
       for (const u of acceptedFor(url)) if (!byUrl.has(u)) byUrl.set(u, p);
     }
   }
-  return { root, config, pages, assets, byUrl };
+  return { root, config, pages, assets, rawMarkdown, byUrl };
 }
 
 function hasFrontMatter(file: string): boolean {
