@@ -7,12 +7,12 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 class OfflineLLMJudgeGuardrailExampleSpec extends AnyFlatSpec with Matchers with LoneElement {
-  import OfflineLLMJudgeGuardrailExample.ANSWER
+  import OfflineLLMJudgeGuardrailExample.Answer
 
   private lazy val result = OfflineLLMJudgeGuardrailExample.run().fold(error => fail(error.formatted), identity)
 
   "OfflineLLMJudgeGuardrailExample" should "complete the scripted answer at score 0.95" in {
-    result.runs.head.status shouldBe AgentStatus.Completed(ANSWER)
+    result.runs.head.status shouldBe AgentStatus.Completed(Answer)
   }
 
   it should "block a score of 0.2 below the safety threshold" in {
@@ -40,7 +40,7 @@ class OfflineLLMJudgeGuardrailExampleSpec extends AnyFlatSpec with Matchers with
     result.runs.foreach { run =>
       val call = run.judgeCalls.loneElement
       call.messages.map(_.role) shouldBe Seq(MessageRole.System, MessageRole.User)
-      call.lastUserText.getOrElse(fail("judge request has no user message")) should include(s"\"\"\"\n$ANSWER\n\"\"\"")
+      call.lastUserText.getOrElse(fail("judge request has no user message")) should include(s"\"\"\"\n$Answer\n\"\"\"")
     }
   }
 }

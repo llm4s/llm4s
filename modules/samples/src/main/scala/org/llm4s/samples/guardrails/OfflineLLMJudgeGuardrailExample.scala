@@ -17,23 +17,23 @@ object OfflineLLMJudgeGuardrailExample {
   final case class JudgedRun(judgeReply: String, status: AgentStatus, judgeCalls: Vector[RecordedCall])
   final case class DemoResult(runs: Vector[JudgedRun], judgeCallCount: Int)
 
-  val ANSWER: String        = "A triangle has three sides."
-  private val QUERY         = "How many sides does a triangle have?"
-  private val JUDGE_REPLIES = Vector("0.95", "0.2", "85")
+  val Answer: String       = "A triangle has three sides."
+  private val Query        = "How many sides does a triangle have?"
+  private val JudgeReplies = Vector("0.95", "0.2", "85")
 
   def run(): Result[DemoResult] = {
-    val client = ScriptedLLMClient.always(Reply.text(ANSWER))
-    val judge  = ScriptedLLMClient.sequence(JUDGE_REPLIES.map(Reply.text)*)
+    val client = ScriptedLLMClient.always(Reply.text(Answer))
+    val judge  = ScriptedLLMClient.sequence(JudgeReplies.map(Reply.text)*)
 
     for {
       agent <- Agent
         .builder("offline-judge", client)
         .withMiddleware(new GuardrailMiddleware(input = Nil, output = Seq(LLMSafetyGuardrail(judge))))
         .build()
-      runs <- JUDGE_REPLIES.foldLeft[Result[Vector[JudgedRun]]](Right(Vector.empty)) { (previous, reply) =>
+      runs <- JudgeReplies.foldLeft[Result[Vector[JudgedRun]]](Right(Vector.empty)) { (previous, reply) =>
         previous.flatMap { completed =>
           val callsBefore = judge.callCount
-          agent.run(QUERY).map(result => completed :+ JudgedRun(reply, result.status, judge.calls.drop(callsBefore)))
+          agent.run(Query).map(result => completed :+ JudgedRun(reply, result.status, judge.calls.drop(callsBefore)))
         }
       }
     } yield DemoResult(runs, judge.callCount)
