@@ -12,7 +12,7 @@ Review every open PR that is new or updated since it was last reviewed. Approve 
 
 | Line | Bucket |
 |---|---|
-| `draft` | Skip. List under "no change". |
+| `draft` | Skip. List under "no change" (but see the stale-draft row). |
 | `CHANGES_REQUESTED`, `new=no` | Waiting on the author. Skip. Add `Awaiting updates` if it is missing. |
 | `CHANGES_REQUESTED`, `new=yes` | Re-review (§3). |
 | `APPROVED` and in the queue | Skip, unless it left the queue (§4). |
@@ -20,19 +20,16 @@ Review every open PR that is new or updated since it was last reviewed. Approve 
 | `Awaiting updates` without `CHANGES_REQUESTED` | Check the PR's last review and comments: label left behind, or changes asked in a comment. Fix the label to match. |
 | No decision, or `APPROVED` but not queued | Review (§2). |
 | `ci=action_required` | A first-time contributor: CI waits on the user's workflow approval. Review anyway, building and testing locally. |
+| `draft` untouched for more than 2 weeks | Still skip, but list it under "Needs you": nudge the author, or close it. |
 | `ci=failure` | Find the failing job (`gh run view ID --json jobs`, then `--log-failed`). Infra failure: rerun, review in parallel, and enqueue only once the rerun is green. Real failure: part of the review. |
 
 ## 2. Review through subagents
 Group the PRs by size and area, run at most 4 `general-purpose` agents in the background, and start them all in one message. For example: small test-only PRs together, related fixes together, and one agent per large feature PR. Each brief gives:
 - the PR numbers, titles, linked issues and CI state;
-- what to check:
-  - for a test PR: the tests cover the issue's items; the assertions fail if the code is broken (trace the issue's mutation); it is deterministic (no sleeps, wall clock or default locale/timezone, and it restores any `Locale.setDefault`); it follows conventions; no existing spec duplicates it;
-  - for a fix: the issue's whole scope is covered (grep for what remains); behaviour is preserved; it does not overlap other open PRs;
-  - for a change to a database-backed store: the Integration Tests job ran on the head rather than being skipped (its log names the suite); a concurrency test really sets up the interleaving it claims (its waits match only the statement they mean), checked by running it against the pre-fix code;
-  - for a feature: correctness against the design record, `@Experimental`/`@Stable` on new public types, wire formats pinned by tests, a well-formed changelog fragment, docs;
-  - for a first-time contributor: no workflow, build or script changes and no network calls; formatting and the touched specs run in a worktree;
+- "Read and follow `.claude/skills/pr-queue-review/reviewer-checklist.md`": its general checks for every PR, then the sections for what the diff touches;
+- PR-specific pointers: the design record or slice doc a feature implements, the mutation a test issue names, a first-time contributor (build and run the touched specs locally, and look for workflow, build or script changes and network calls);
 - "Confirm each finding in the code, with a concrete failing input where possible. Do not post, comment, label or push. Use a git worktree under the scratchpad and remove it afterwards; leave the main checkout on `main`";
-- the return contract: per PR, a verdict (APPROVE / NITS-ONLY / REQUEST CHANGES), the head SHA reviewed, what was run, and findings with file:line. For REQUEST CHANGES, a ready-to-post body in `<scratchpad>/r<N>.md` (specific and polite, with no `@` mentions).
+- the return contract (the checklist's "Report" section), with any REQUEST CHANGES body written to `<scratchpad>/r<N>.md`.
 
 ## 3. Re-review
 The brief adds:
