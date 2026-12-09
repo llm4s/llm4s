@@ -805,3 +805,58 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   The update writes the baseline and passes without checking thresholds, since the baseline is reviewed in the diff;
   it refuses a partial run. ScalaTest is an optional dependency of `llm4s-eval`, as the module placement says, not a
   separate module.
+
+## Choices made in slice (e)
+
+Where the sections above are silent, or this slice changed them, slice (e) chose as follows.
+
+- **`llm4s-agent` is an optional dependency** of `llm4s-eval` (`agent % "optional"`), as "Module placement" says, not a
+  separate `llm4s-eval-agent` module: only `org.llm4s.eval.agent` needs it, a prompt or RAG user never gets it, and
+  `llm4s-agent` (Frozen) never depends on the Experimental module.
+- **`AgentOutcome.toolCalls` is a `Vector[CalledTool]`**, a tool's name and arguments, not core's `ToolCall`: a
+  `ToolCall` carries the provider's call id, which differs on every live run, so every agent case's line in the record
+  would change on every run, against "metrics and cases change only when a result did". No check reads the id.
+- **The outcome's encoding** is written by hand, not with `macroRW`: `{"answer", "status", "steps", "toolCalls":
+  [{"arguments", "name"}], "usage"}`, `answer` `null` when there is none, `status` as `OutcomeStatus` writes it
+  (`"Completed"`, ..., `{"blocked": "<guardrail>"}`), and `usage` field by field as the record's cost writes a
+  `UsageSummary`, so the record does not change when core's codec does. The reader refuses a missing field, an unknown
+  status, a negative or fractional step count and a call with no name, so a damaged cache entry is a miss.
+  `AgentRunGoldenSpec` pins it with `run-format-1-agent.json`, and `AgentOutcomeSpec` pins each status's text.
+- **`usage` stays in the output**, as the sketch has it, because `maxTokens` reads it and a cached outcome must be
+  re-scorable. So an agent case's line in the record changes when its token counts do, the one volatile part outside
+  `cost`. Open: move it to `cost` and give scorers the case meter instead.
+- **A run per case**: a fresh `ThreadId` and a fresh `RunId` (`RunConfig()` is a value, so one passed to `AgentTarget`
+  would give every case the same run id). The thread is forgotten once its outcome is read, whatever the outcome, a
+  suspended one included, so a long dataset does not fill the runtime; a `Left`'s thread through the agent's own
+  `forgetUnnamed`, which clears the interrupt a timed-out case leaves.
+- **`steps`** counts the run's assistant messages, and `toolCalls` lists their calls in order, each call the model made
+  whether it ran, failed, or waits for an approval. A tool that fails is not the case's error: the model sees the error
+  and goes on.
+- **The fingerprint** has no model (`Agent` does not expose its root model) and options `{"agent": <id>,
+  "maxSupersteps": n}`, plus `"maxTokens"` when the run's budget sets one. The cache key is the kind, name, version,
+  those options and the input. `TargetOutput.models` is the models in `runUsage.byModel`.
+- **An agent that did not complete never passes a trajectory check but `status`.** The design scores `Blocked` as an
+  error in the tool-call checks and `maxSteps`; this slice applies that to `maxTokens` too, and makes every other
+  outcome that is not `Completed` (`Truncated`, `StepLimitReached`, `TokenLimitReached`, `Suspended`) a fail with the
+  reason "the agent did not complete: <status>", value 0, in every check. A fail rather than an error, because a
+  stopped agent is a bad result that belongs in the mean, and its trajectory is still known. `status(expected)` passes
+  exactly when the status is `expected`, so a test that a guardrail blocks or a budget stops the agent can pass.
+- **`Trajectory.onAnswer(scorer)`**, not in the sketch: the design's `scorer.on[AgentOutcome](_.answer.getOrElse(""))`
+  scores a stopped agent's missing answer as `""`, which `exactMatch` against an empty reference, `contains("")` or a
+  lenient judge passes. `onAnswer` scores the answer of a completed turn and fails any other (a block included, since
+  for an answer a block is a bad result), and keeps the scorer's name, kind and fingerprint as `on` does; like `on` it
+  is never cached. A fail carries a pass flag, so on a graded scorer the metric gains flags on those cases.
+- **Names and versions**: `called_tools.<in_order|exact|any_order>.<tools>` (`none` for `Exact` with no tool),
+  `never_called.<tools sorted>`, `max_steps.<n>`, `max_tokens.<n>`, `status.<status in snake case>` (`status.blocked.<guardrail>`),
+  each tool or guardrail name lowercased with other characters `_`. Each version is `1-` and the first 8 hex digits of
+  the sha-256 of the canonical parameter (`{"expected", "order"}`, the sorted forbidden list, the limit, the status's
+  JSON), so two scorers whose names collide after lowercasing still differ in fingerprint.
+- **`ToolOrder`**: `InOrder` passes when the expected names are a subsequence of the calls; `Exact` when they are the
+  calls; `AnyOrder` when each is called at least as often as listed. A tool listed twice must be called twice in every
+  order, so no check passes with fewer calls than expected. `calledTools` has no default order. Arguments are not
+  compared: a model's arguments differ in number formatting, key order and optional fields, so a useful comparison is a
+  predicate, which a scorer of one's own on `AgentOutcome` already gives.
+- **A parameter that checks nothing is an error on every case**, as slice (c) treats a pattern that does not compile:
+  an empty `expected` under `InOrder` or `AnyOrder`, an empty `forbidden`, a negative limit. Under `Exact`, an empty
+  `expected` means "no tool call".
+- **`maxTokens`** counts input and output tokens, as `RunBudgets.maxTokens` does, not thinking tokens.
