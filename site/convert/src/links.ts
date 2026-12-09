@@ -99,7 +99,83 @@ export function rewriteTarget(ctx: LinkContext, page: SourcePage, target: string
   return { error: `link ${raw} resolves to ${url}, which no page or file of docs/ serves` };
 }
 
-const INLINE_LINK = /(\]\(\s*<?)([^)\s>]+)(>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\))/g;
+/**
+ * Rewrites the destination of every inline link and image (`[a](dest "title")`, `![a](<dest>)`) with `fix`, read by
+ * CommonMark's rules: a `<...>` destination runs to its `>` (spaces allowed, no line break, no unescaped `<`); a bare one
+ * runs to whitespace or to the `)` that balances its parentheses, so `diagram(v2).png` stays whole; backslash escapes
+ * count as literal characters. An optional title (`"t"`, `'t'` or `(t)`) follows after whitespace; anything that
+ * does not end in `)` is not a link and is left as it is.
+ */
+export function rewriteInlineLinks(text: string, fix: (dest: string) => string): string {
+  const isSpace = (c: string | undefined) => c === ' ' || c === '\t' || c === '\n';
+  let out = '';
+  let from = 0;
+  let at = text.indexOf('](');
+  while (at >= 0) {
+    const parsed = inlineDestination(text, at + 2, isSpace);
+    if (parsed && parsed.end > parsed.start) {
+      out += text.slice(from, parsed.start) + fix(text.slice(parsed.start, parsed.end));
+      from = parsed.end;
+      at = text.indexOf('](', parsed.close);
+    } else at = text.indexOf('](', at + 2);
+  }
+  return out + text.slice(from);
+}
+
+function inlineDestination(
+  text: string,
+  i: number,
+  isSpace: (c: string | undefined) => boolean,
+): { start: number; end: number; close: number } | null {
+  let j = i;
+  while (isSpace(text[j])) j++;
+  let start: number;
+  let end: number;
+  if (text[j] === '<') {
+    start = j + 1;
+    let m = start;
+    while (m < text.length && text[m] !== '>') {
+      if (text[m] === '\n' || text[m] === '<') return null;
+      m += text[m] === '\\' ? 2 : 1;
+    }
+    if (m >= text.length) return null;
+    end = m;
+    j = m + 1;
+  } else {
+    start = j;
+    let depth = 0;
+    let m = j;
+    for (; m < text.length; m++) {
+      const c = text[m];
+      if (c === '\\' && m + 1 < text.length) {
+        m++;
+        continue;
+      }
+      if (isSpace(c) || c < ' ') break;
+      if (c === '(') depth++;
+      else if (c === ')') {
+        if (depth === 0) break;
+        depth--;
+      }
+    }
+    if (depth !== 0) return null;
+    end = m;
+    j = m;
+  }
+  let k = j;
+  while (isSpace(text[k])) k++;
+  const opener = text[k];
+  if (k > j && (opener === '"' || opener === "'" || opener === '(')) {
+    const closer = opener === '(' ? ')' : opener;
+    let m = k + 1;
+    while (m < text.length && text[m] !== closer) m += text[m] === '\\' ? 2 : 1;
+    if (m >= text.length) return null;
+    k = m + 1;
+    while (isSpace(text[k])) k++;
+  }
+  return text[k] === ')' ? { start, end, close: k + 1 } : null;
+}
+
 const REFERENCE_DEF = /^( {0,3}\[[^\]\n]+\]:[ \t]*<?)(\S+?)(>?(?:[ \t]+.*)?)$/gm;
 const HTML_ATTR = /(\s(?:href|src)\s*=\s*)(["'])([^"']*)\2/g;
 
@@ -115,8 +191,7 @@ export function rewriteLinks(ctx: LinkContext, page: SourcePage, text: string): 
     return r.target;
   };
   const output = mapOutsideCode(text, (prose) =>
-    prose
-      .replace(INLINE_LINK, (_m, a: string, t: string, b: string) => a + fix(t) + b)
+    rewriteInlineLinks(prose, fix)
       .replace(REFERENCE_DEF, (_m, a: string, t: string, b: string) => a + fix(t) + b)
       .replace(HTML_ATTR, (_m, a: string, q: string, t: string) => a + q + fix(t) + q),
   );

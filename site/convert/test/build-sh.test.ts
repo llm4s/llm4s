@@ -25,3 +25,21 @@ test('build.sh refuses an unsafe base and deletes nothing', () => {
   }
   assert.deepEqual(listFiles(parent), [...sentinels].sort());
 });
+
+test('a relative SITE_OUT is relative to the caller, for every path build.sh derives from it', () => {
+  const out = tempDir();
+  const repo = path.resolve(path.dirname(BUILD), '..');
+  const r = spawnSync('bash', [BUILD, 'HEAD', '/next/'], {
+    cwd: repo,
+    env: { ...process.env, SITE_OUT: path.relative(repo, out), SITE_DRY_RUN: '1' },
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const paths = Object.fromEntries(r.stdout.trim().split('\n').map((l) => l.split('=') as [string, string]));
+  assert.deepEqual(paths, {
+    OUT: out,
+    DEST: path.join(out, 'site', 'next') + '/',
+    REPORTS: path.join(out, 'reports', 'next') + '/',
+  });
+  assert.deepEqual(listFiles(out), [], 'a dry run writes nothing');
+});

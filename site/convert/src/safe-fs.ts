@@ -4,18 +4,34 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/** `p` resolved, with the symbolic links of its longest existing ancestor followed: where a write or delete would land. */
-export function realResolve(p: string): string {
+/** The entry at `p` itself, a symbolic link included (dangling or not), or null when there is none. */
+function lstatOrNull(p: string): fs.Stats | null {
+  return fs.lstatSync(p, { throwIfNoEntry: false }) ?? null;
+}
+
+/**
+ * `p` resolved, every symbolic link in it followed, dangling ones included (a dangling link is where a write would
+ * land, not a missing name): where a write or delete through `p` would end up.
+ */
+export function realResolve(p: string, depth = 0): string {
   const abs = path.resolve(p);
   const rest: string[] = [];
   let dir = abs;
-  while (!fs.existsSync(dir)) {
+  while (!lstatOrNull(dir)) {
     const parent = path.dirname(dir);
     if (parent === dir) break;
     rest.unshift(path.basename(dir));
     dir = parent;
   }
-  return path.join(fs.existsSync(dir) ? fs.realpathSync.native(dir) : dir, ...rest);
+  let real = dir;
+  try {
+    real = fs.realpathSync.native(dir);
+  } catch {
+    // A dangling link (or a chain ending in one): follow it by hand.
+    const st = lstatOrNull(dir);
+    if (st?.isSymbolicLink() && depth < 40) real = realResolve(path.resolve(path.dirname(dir), fs.readlinkSync(dir)), depth + 1);
+  }
+  return path.join(real, ...rest);
 }
 
 /** True when `inner` is strictly inside `outer` (not equal to it), both already resolved. */
@@ -48,25 +64,42 @@ export function checkPaths(root: string, src: string, outputs: Record<string, st
   return errors;
 }
 
-/** Deletes `target` (recursively) only when it resolves strictly inside `allowedRoot`; throws otherwise. */
+/**
+ * Deletes the entry `target` only when it lies strictly inside `allowedRoot` (its parent folders resolved, links
+ * followed). The entry itself is never followed: a symbolic link is unlinked, never recursed through, so a link to
+ * public/site/ or outside the root takes nothing with it. Throws when the entry is not inside the root.
+ */
 export function safeRemove(target: string, allowedRoot: string): void {
-  const t = realResolve(target);
+  const abs = path.resolve(target);
+  const entry = path.join(realResolve(path.dirname(abs)), path.basename(abs));
   const root = realResolve(allowedRoot);
-  if (!strictlyInside(t, root)) throw new Error(`refusing to delete ${t}: not strictly inside ${root}`);
-  fs.rmSync(t, { recursive: true, force: true });
+  if (!strictlyInside(entry, root)) throw new Error(`refusing to delete ${entry}: not strictly inside ${root}`);
+  const st = lstatOrNull(entry);
+  if (!st) return;
+  if (st.isSymbolicLink()) fs.unlinkSync(entry);
+  else fs.rmSync(entry, { recursive: true, force: true });
 }
 
 /**
- * Where `rel` lands under `root`, after normalising (`..`, `.`, repeated slashes) and resolving: an error when it is
- * `root` itself, outside it, or in one of the `reserved` top-level folders (compared without case, as macOS does).
+ * Where `rel` lands under `root`, after normalising (`..`, `.`, repeated slashes): an error when it is `root` itself,
+ * outside it, in one of the `reserved` top-level folders (compared without case, as macOS does), or reached through a
+ * symbolic link, dangling or not. The converter never writes through a link.
  */
 export function safeDest(root: string, rel: string, reserved: string[] = []): { path: string } | { error: string } {
   const top = realResolve(root);
-  const dest = realResolve(path.resolve(top, rel.replace(/^[\\/]+/, '')));
+  const dest = path.resolve(top, rel.replace(/^[\\/]+/, ''));
   if (!strictlyInside(dest, top)) return { error: `${rel} resolves outside ${root}` };
-  const first = path.relative(top, dest).split(path.sep)[0].toLowerCase();
-  const hit = reserved.find((r) => r.toLowerCase() === first);
-  return hit ? { error: `${rel} resolves into the reserved ${hit}/ of ${root}` } : { path: dest };
+  const parts = path.relative(top, dest).split(path.sep);
+  const hit = reserved.find((r) => r.toLowerCase() === parts[0].toLowerCase());
+  if (hit) return { error: `${rel} resolves into the reserved ${hit}/ of ${root}` };
+  let cur = top;
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    const st = lstatOrNull(cur);
+    if (!st) break;
+    if (st.isSymbolicLink()) return { error: `${rel} goes through the symbolic link ${cur}` };
+  }
+  return { path: dest };
 }
 
 /** Writes `rel` under `root` (a string, or a copy of the file `from`), checked by safeDest. Returns the error, if any. */

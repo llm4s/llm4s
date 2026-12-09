@@ -33,7 +33,8 @@ export interface JekyllSite {
 }
 
 /** A front matter block; it may be empty (`---` then `---`), which still makes the file a page. */
-const FRONT_MATTER = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/;
+// The empty block is tried first: otherwise the lazy body would run on to a later `---` (a thematic break) in the page.
+const FRONT_MATTER = /^---[ \t]*\r?\n(?:---[ \t]*(?:\r?\n|$)|([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$))/;
 const POST_FILE = /^(\d{4})-(\d{2})-(\d{2})-(.+)\.(?:md|markdown)$/;
 /** Directories and files Jekyll serves that are not pages of the docs: they belong to the deploy, not a version. */
 const DEPLOY_ONLY = new Set(['CNAME', 'robots.txt', 'Gemfile', 'Gemfile.lock']);

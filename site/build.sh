@@ -35,8 +35,14 @@ if ! [[ "$BASE" =~ ^/([A-Za-z0-9._-]+/)+$ ]] || [[ "$BASE" =~ /\.+/ ]]; then
 fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# SITE_OUT moves the output root (tests use a temporary one); by default site/out.
+# SITE_OUT moves the output root (tests use a temporary one); by default site/out. A relative SITE_OUT is relative to
+# the caller's directory: made absolute here, once, before anything is derived from it (the script cds to site/ later).
 OUT="${SITE_OUT:-$HERE/out}"
+case "$OUT" in
+  /*) ;;
+  *) OUT="$PWD/$OUT" ;;
+esac
+OUT="$(node -e 'process.stdout.write(require("node:path").resolve(process.argv[1]))' "$OUT")"
 # The built version is deleted before each build: it must resolve strictly inside $OUT/site.
 DEST="$(node -e '
   const path = require("node:path");
@@ -50,6 +56,11 @@ ROOT="$(git -C "$HERE" rev-parse --show-toplevel)"
 NAME="${BASE#/}"; NAME="${NAME%/}"; NAME="${NAME//\//-}"
 WORK="$HERE/.work/$NAME"
 REPORTS="$OUT/reports$BASE"
+if [ "${SITE_DRY_RUN:-}" = "1" ]; then
+  # For the tests: the paths this run would use, and nothing done.
+  printf 'OUT=%s\nDEST=%s\nREPORTS=%s\n' "$OUT" "$DEST" "$REPORTS"
+  exit 0
+fi
 
 ms() { node -e 'process.stdout.write(String(Date.now()))'; }
 secs() { node -e "process.stdout.write(((${2} - ${1}) / 1000).toFixed(1))"; }

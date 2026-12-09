@@ -28,3 +28,7 @@ editUrl: https://github.com/llm4s/llm4s/edit/main/docs/reference/empty-front-mat
 <span id="empty-front-matter"></span>
 
 A page whose front matter block is empty: still a page, titled by its H1.
+
+---
+
+After a thematic break: still the body, not front matter.

@@ -133,6 +133,9 @@ test('an empty front matter block makes a page, titled by its H1; a Markdown fil
   assert.deepEqual(splitFrontMatter('---\n---\n# T\n'), { frontMatter: {}, body: '# T\n' });
   assert.deepEqual(splitFrontMatter('---\r\n---\r\nx'), { frontMatter: {}, body: 'x' });
   assert.equal(splitFrontMatter('# T\n').frontMatter, null);
+  // A thematic break later in the body is not the end of an empty front matter block.
+  assert.deepEqual(splitFrontMatter('---\n---\n# T\n\n---\n\nafter\n'), { frontMatter: {}, body: '# T\n\n---\n\nafter\n' });
+  assert.deepEqual(splitFrontMatter('---\ntitle: x\n---\nA\n\n---\nB\n'), { frontMatter: { title: 'x' }, body: 'A\n\n---\nB\n' });
   const site = readSite(path.join(SITE, 'docs'));
   assert.ok(site.pages.some((p) => p.rel === 'reference/empty-front-matter.md'));
   assert.deepEqual(site.rawMarkdown, ['reference/raw-notes.md']);
