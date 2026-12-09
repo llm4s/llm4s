@@ -121,6 +121,39 @@ class ConfigKeysSpec extends AnyFlatSpec with Matchers {
     errors.mkString("\n") should include("is in no group")
   }
 
+  it should "resolve a substitution of a dependency's key, and list only the keys the file declares" in {
+    IO.withTemporaryDirectory { base =>
+      IO.write(
+        new File(base, "modules/core/src/main/resources/reference.conf"),
+        "llm4s {\n  exchangeLogging {\n    # Whether to log.\n    enabled = false\n    enabled = ${?LOG_ON}\n  }\n}"
+      )
+      IO.write(
+        new File(base, "modules/agent/src/main/resources/reference.conf"),
+        "llm4s { agent {\n  # Follows core's flag.\n  logRuns = ${llm4s.exchangeLogging.enabled}\n} }"
+      )
+      val result = ConfigKeys.keys(
+        base,
+        Map("modules/core"  -> Some("llm4s-core"), "modules/agent" -> Some("llm4s-agent")),
+        Map("modules/agent" -> Seq("modules/core"))
+      )
+      val Right(ks) = result: @unchecked
+      ks.map(k => k.path -> k.sources.map(_.artifact)) shouldBe Seq(
+        "llm4s.agent.logRuns"           -> Seq(Some("llm4s-agent")),
+        "llm4s.exchangeLogging.enabled" -> Seq(Some("llm4s-core"))
+      )
+      val logRuns = ks.head
+      logRuns.tpe shouldBe "boolean"
+      logRuns.default shouldBe Some("false")
+      logRuns.env shouldBe Seq("LOG_ON")
+    }
+  }
+
+  "prose" should "escape HTML and table pipes outside code spans, and only pipes inside them" in {
+    ConfigKeys.prose("It creates <name>_keyword & more") shouldBe "It creates &lt;name&gt;_keyword &amp; more"
+    ConfigKeys.prose("a | b, `x <y> | z`") shouldBe "a \\| b, `x <y> \\| z`"
+    ConfigKeys.prose("an odd ` backtick <b>") shouldBe "an odd ` backtick &lt;b&gt;"
+  }
+
   "firstSentence" should "join a comment's lines and stop at its first sentence" in {
     ConfigKeys.firstSentence(Seq(" the model, e.g. gpt-5.", " Second one.")) shouldBe "The model, e.g. gpt-5."
     ConfigKeys.firstSentence(Seq(" Only a paragraph", "", " then another.")) shouldBe "Only a paragraph"

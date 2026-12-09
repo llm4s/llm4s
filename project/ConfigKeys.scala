@@ -180,27 +180,36 @@ object ConfigKeys {
     paragraph.take(end).trim.capitalize
   }
 
-  private def keysOf(base: File, rel: String, artifact: Option[String]): Seq[Key] = {
-    val file   = base / rel
-    val text   = IO.read(file)
-    val module = rel.stripSuffix("/src/main/resources/reference.conf")
-    val source = Source(rel, module, artifact)
-    val parsed = ConfigFactory.parseFile(file, ConfigParseOptions.defaults().setAllowMissing(false))
-    val opts   = ConfigResolveOptions.noSystem().setAllowUnresolved(true)
+  /**
+   * The keys `rel` declares. It is resolved over `deps`, the reference.conf files of the modules its module depends on,
+   * as HOCON merges them on the classpath, so a `${llm4s....}` naming another module's key resolves; their keys are
+   * theirs, never listed as this file's.
+   */
+  private def keysOf(base: File, rel: String, artifact: Option[String], deps: Seq[String]): Seq[Key] = {
+    val module           = rel.stripSuffix("/src/main/resources/reference.conf")
+    val source           = Source(rel, module, artifact)
+    def parse(r: String) = ConfigFactory.parseFile(base / r, ConfigParseOptions.defaults().setAllowMissing(false))
+    val declared         = parse(rel)
+    val parsed           = deps.foldLeft(declared)((acc, d) => acc.withFallback(parse(d)))
+    val opts             = ConfigResolveOptions.noSystem().setAllowUnresolved(true)
     // `${?VAR}` on lines that are not comments, in the order they appear: commented-out examples bind nothing
-    val vars = text.linesIterator
+    val vars = (rel +: deps)
+      .flatMap(r => IO.read(base / r).linesIterator)
       .filterNot(l => l.trim.startsWith("#") || l.trim.startsWith("//"))
       .flatMap(l => EnvRef.findAllMatchIn(l).map(_.group(1)))
-      .toSeq
       .distinct
     def marker(v: String) = s"@@llm4s-env:$v@@"
     val defaults          = parsed.resolve(opts)
     val withVar = vars.map { v =>
       v -> parsed.withFallback(ConfigFactory.parseMap(Map(v -> marker(v)).asJava)).resolve(opts)
     }
-    val llm4sRoot = parsed.root().get("llm4s").asInstanceOf[ConfigObject]
+    val llm4sRoot = declared.root().get("llm4s").asInstanceOf[ConfigObject]
+    // only the keys this file declares
     def llm4s(c: com.typesafe.config.Config): Seq[(List[String], ConfigValue)] =
-      if (c.hasPath("llm4s")) leaves(c.getObject("llm4s"), Nil, llm4sRoot) else Nil
+      if (c.hasPath("llm4s")) leaves(c.getObject("llm4s"), Nil, llm4sRoot).filter { case (p, _) =>
+        at(llm4sRoot, p).nonEmpty
+      }
+      else Nil
     val defaultLeaves = llm4s(defaults).toMap
     // which variables each key reads, in no order yet
     val readers: Map[List[String], Set[String]] = withVar
@@ -280,10 +289,16 @@ object ConfigKeys {
   }
 
   /** Every key, one per path: a key two modules ship lists both. */
-  def keys(base: File, artifacts: Map[String, Option[String]]): Either[Seq[String], Seq[Key]] = {
+  def keys(
+    base: File,
+    artifacts: Map[String, Option[String]],
+    dependsOn: Map[String, Seq[String]] = Map.empty
+  ): Either[Seq[String], Seq[Key]] = {
+    val files                  = referenceFiles(base)
+    def fileOf(module: String) = files.find(_ == s"$module/src/main/resources/reference.conf")
     val all = referenceFiles(base).flatMap { rel =>
       val module = rel.stripSuffix("/src/main/resources/reference.conf")
-      keysOf(base, rel, artifacts.getOrElse(module, None))
+      keysOf(base, rel, artifacts.getOrElse(module, None), dependsOn.getOrElse(module, Nil).flatMap(fileOf))
     }
     val merged = all.groupBy(_.path).toSeq.sortBy(_._1).map { case (_, ks) =>
       // the first file (by path) with a comment describes it; every file that ships it is listed
@@ -310,7 +325,21 @@ object ConfigKeys {
     if (errors.nonEmpty) Left(errors) else Right(merged)
   }
 
+  /** Text inside a code span in a table cell: only `|`, which would end the cell, is escaped. */
   private def cell(s: String): String = s.replace("|", "\\|")
+
+  /**
+   * Prose copied into a table cell: outside its code spans `&`, `<` and `>` become entities, so `<name>` reads as text
+   * and not as an HTML tag; `|` is escaped everywhere, as it would end the cell.
+   */
+  def prose(s: String): String =
+    "`[^`]*`|[^`]+|`".r
+      .findAllIn(s)
+      .map { part =>
+        if (part.length > 1 && part.startsWith("`") && part.endsWith("`")) cell(part)
+        else cell(part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+      }
+      .mkString
 
   /** The page, without its record. */
   def body(keys: Seq[Key]): String = {
@@ -362,7 +391,7 @@ object ConfigKeys {
             .map(s => s.artifact.map(a => s"`$a`").getOrElse(s"`${s.module}` (unpublished)"))
             .distinct
             .mkString(", ")
-          b ++= s"| `${cell(k.path)}` | ${k.tpe} | $default | $env | $shipped | ${cell(k.meaning)} |\n"
+          b ++= s"| `${cell(k.path)}` | ${k.tpe} | $default | $env | $shipped | ${prose(k.meaning)} |\n"
         }
       }
     }
@@ -381,8 +410,13 @@ object ConfigKeys {
   }
 
   /** Writes the page; `modules` maps each module directory (relative to `base`) to its artifact, None if unpublished. */
-  def write(base: File, modules: Map[String, Option[String]], log: Logger): Unit =
-    keys(base, modules) match {
+  def write(
+    base: File,
+    modules: Map[String, Option[String]],
+    dependsOn: Map[String, Seq[String]],
+    log: Logger
+  ): Unit =
+    keys(base, modules, dependsOn) match {
       case Left(errors) => sys.error((s"Cannot generate $OutputFile:" +: errors.map("  " + _)).mkString("\n"))
       case Right(ks) =>
         IO.write(base / OutputFile, page(base, ks), StandardCharsets.UTF_8)

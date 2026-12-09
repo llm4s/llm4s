@@ -36,7 +36,7 @@ source modules/trace-opentelemetry/src/main/resources/reference.conf 0caaaaf2b78
 source modules/vectorstore-elasticsearch/src/main/resources/reference.conf a87eff0908a8fa705b01109e104768dd4da0f0f95eb8d91d779aa0bb11ad6469
 source modules/vectorstore-redis/src/main/resources/reference.conf e33a52da149c04730d536a2176975e9d775a9eb9509d2e48f2d45908759aa322
 source modules/workspace/workspaceClient/src/main/resources/reference.conf dbbe5a3723d9727c0b187ebecd876977952c1f7c2177fa6924232d8c8942680e
-page ce771797146625cbd97a4d0c49b86adbf781db2346bd652e30ee50ac4cac6094
+page d33a5674238fc096726e684a5c41b47ccace31c55c5b090948ec6a4f8410eaea
 -->
 
 # Configuration Keys
@@ -180,7 +180,7 @@ Retrieval-augmented generation settings read by `llm4s-rag`.
 |---|---|---|---|---|---|
 | `llm4s.rag.permissions.pg.database` | string | `"postgres"` | `PGVECTOR_DATABASE` | `llm4s-rag` | The database holding the tables. |
 | `llm4s.rag.permissions.pg.host` | string | `"localhost"` | `PGVECTOR_HOST` | `llm4s-rag` | The PostgreSQL host. |
-| `llm4s.rag.permissions.pg.keywordTableName` | string | `"documents"` | `PGVECTOR_KEYWORD_TABLE` | `llm4s-rag` | The base name of the keyword index's table: it creates <name>_keyword. |
+| `llm4s.rag.permissions.pg.keywordTableName` | string | `"documents"` | `PGVECTOR_KEYWORD_TABLE` | `llm4s-rag` | The base name of the keyword index's table: it creates &lt;name&gt;_keyword. |
 | `llm4s.rag.permissions.pg.maxPoolSize` | int | `10` | `PGVECTOR_MAX_POOL_SIZE` | `llm4s-rag` | The most connections the index's pool opens. |
 | `llm4s.rag.permissions.pg.password` | string | - | `PGVECTOR_PASSWORD` | `llm4s-rag` | That role's password. |
 | `llm4s.rag.permissions.pg.port` | int | `5432` | `PGVECTOR_PORT` | `llm4s-rag` | The PostgreSQL port. |

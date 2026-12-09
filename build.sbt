@@ -786,15 +786,22 @@ lazy val llm4s = (project in file("."))
     generateConfigKeys := {
       val root = (ThisBuild / baseDirectory).value.getCanonicalFile
       // each module directory, relative to the root, with its artifact (None when it is not published)
-      val modules = Def
-        .task((baseDirectory.value, moduleName.value, (publish / skip).value))
+      val projects = Def
+        .task((thisProjectRef.value, baseDirectory.value, moduleName.value, (publish / skip).value))
         .all(ScopeFilter(inAnyProject))
         .value
-        .map { case (dir, artifact, skipped) =>
-          IO.relativize(root, dir.getCanonicalFile).getOrElse("") -> Option(artifact).filterNot(_ => skipped)
-        }
-        .toMap
-      ConfigKeys.write(root, modules, streams.value.log)
+      val dirOf = projects.map { case (ref, dir, _, _) =>
+        ref -> IO.relativize(root, dir.getCanonicalFile).getOrElse("")
+      }.toMap
+      val modules = projects.map { case (ref, _, artifact, skipped) =>
+        dirOf(ref) -> Option(artifact).filterNot(_ => skipped)
+      }.toMap
+      // each module's in-build dependencies, transitively: their reference.conf files are on its classpath too
+      val deps = buildDependencies.value
+      val dependsOn = projects.map { case (ref, _, _, _) =>
+        dirOf(ref) -> deps.classpathTransitiveRefs(ref).flatMap(dirOf.get).distinct
+      }.toMap
+      ConfigKeys.write(root, modules, dependsOn, streams.value.log)
     },
     generateCompatibilityMatrix / aggregate := false,
     generateCompatibilityMatrix := {
