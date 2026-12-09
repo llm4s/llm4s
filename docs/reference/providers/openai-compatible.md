@@ -282,7 +282,7 @@ fireworks-main {
 
 ### xAI (Grok)
 
-xAI has a provider of its own, [`provider = "xai"`](#xai-grok), which reads Grok's reasoning and
+xAI has a provider of its own, [`provider = "xai"`](xai), which reads Grok's reasoning and
 sends `CompletionOptions.reasoning`; prefer it. The generic path still works, for chat, streaming
 and tools only:
 

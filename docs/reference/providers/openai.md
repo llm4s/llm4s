@@ -279,6 +279,22 @@ each fragment of a tool call's arguments carries its call's id. On Chat Completi
 `stream_options.include_usage`, so OpenAI reports token usage on a final chunk with no choices, which produces no
 `StreamedChunk`.
 
+## Requesty
+
+Requesty, a gateway serving many vendors' models behind one key, shares this module and its client: provider id
+`requesty`, default `baseUrl` `https://router.requesty.ai/v1`, and its key from `REQUESTY_API_KEY`, which
+`llm4s-openai` binds to `llm4s.credentials.requesty.apiKey`. Its one key of its own is
+`organization`, and it always uses Chat Completions ([which API a section uses](#which-api-a-section-uses)).
+Model ids are Requesty's routed ids, such as `openai/gpt-5.6-terra`.
+
+```hocon
+llm4s.providers.requesty-main {
+  provider = "requesty"
+  model    = "openai/gpt-5.6-terra"
+  # apiKey defaults to REQUESTY_API_KEY; baseUrl defaults to https://router.requesty.ai/v1
+}
+```
+
 ## Costs
 
 See [OpenAI Pricing](https://openai.com/pricing). A `Completion`'s `estimatedCost` comes from the

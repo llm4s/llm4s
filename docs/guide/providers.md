@@ -48,7 +48,7 @@ limits are on its own reference page:
 | [**IBM watsonx.ai**](../reference/providers/watsonx) | `watsonx` | Cloud Enterprise | Granite, Llama and Mistral models under IBM governance | Medium |
 | [**Perplexity**](../reference/providers/perplexity) | `perplexity` | Cloud | Agent API: web-search answers with citations, from Perplexity's and other vendors' models (`llm4s-perplexity`) | Easy |
 | [**Amazon Bedrock**](../reference/providers/bedrock) | `bedrock` | Cloud Enterprise | Models on AWS, through the Converse API (`llm4s-bedrock`) | Medium |
-| **Requesty** | `requesty` | Cloud gateway | Many vendors' models behind one key; shares the [OpenAI](../reference/providers/openai) client | Easy |
+| **Requesty** | `requesty` | Cloud gateway | Many vendors' models behind one key; shares the OpenAI client ([Requesty](../reference/providers/openai#requesty)) | Easy |
 
 Two pages cover every provider at once: [Thinking in conversation history](../reference/providers/thinking-history)
 and [Citations and grounding sources](../reference/providers/citations).
@@ -126,6 +126,8 @@ window, prices and capabilities of the models it knows.
 
 ### Base URLs
 
+<a id="base-url-customization"></a><a id="when-to-use-custom-base-urls"></a><a id="setting-custom-urls"></a>
+
 A base URL is the `baseUrl` key of the named section (`endpoint` for Azure OpenAI). No `<PROVIDER>_BASE_URL`
 variable is read by itself; bind one if you want the environment to override the URL - for a reverse proxy, a VPC
 endpoint or a gateway:
@@ -136,7 +138,7 @@ openai-main.baseUrl = ${?OPENAI_BASE_URL}   # optional: overrides the line above
 ```
 
 In HOCON the later line wins, and `${?VAR}` with the variable unset leaves the earlier value in place. Each
-provider's page gives its default; `openai-compatible` has none, Azure OpenAI takes its resource's `endpoint`,
+provider's page gives its default `baseUrl` in its configuration (Requesty's is on the OpenAI page); `openai-compatible` has none, Azure OpenAI takes its resource's `endpoint`,
 Vertex AI an endpoint for its `location` and Bedrock one for its `region`; Jlama runs in the JVM and has no URL.
 
 ## Provider-specific keys
@@ -169,17 +171,25 @@ unchanged.
 
 GPT and o-series models, with the Azure OpenAI and Requesty providers sharing the client (`llm4s-openai`). Which API a section uses, reasoning models and their summaries, streamed usage and costs: [OpenAI](../reference/providers/openai).
 
+Moved: <a id="setup"></a>[Setup](../reference/providers/openai#setup), <a id="configuration"></a>[Configuration](../reference/providers/openai#configuration), <a id="which-api-a-section-uses"></a>[Which API a section uses](../reference/providers/openai#which-api-a-section-uses), <a id="available-models-1"></a>[Available Models](../reference/providers/openai#available-models), <a id="reasoning-models"></a>[Reasoning models](../reference/providers/openai#reasoning-models), <a id="reasoning-with-tools"></a>[Reasoning with tools](../reference/providers/openai#reasoning-with-tools), <a id="reasoning-kept-across-a-thread"></a>[Reasoning kept across a thread](../reference/providers/openai#reasoning-kept-across-a-thread), <a id="what-differs-on-the-responses-api"></a>[What differs on the Responses API](../reference/providers/openai#what-differs-on-the-responses-api), <a id="streaming-and-token-usage"></a>[Streaming and token usage](../reference/providers/openai#streaming-and-token-usage), <a id="costs"></a>[Costs](../reference/providers/openai#costs).
+
 ## Anthropic
 
 Claude models (`llm4s-anthropic`): sampling, thinking, output length, prompt caching and web search are on the [Anthropic](../reference/providers/anthropic) page.
+
+Moved: <a id="setup-1"></a>[Setup](../reference/providers/anthropic#setup), <a id="configuration-1"></a>[Configuration](../reference/providers/anthropic#configuration), <a id="available-models-2"></a>[Available Models](../reference/providers/anthropic#available-models), <a id="costs-1"></a>[Costs](../reference/providers/anthropic#costs), <a id="sampling-parameters-thinking-and-output-length"></a>[Sampling parameters, thinking and output length](../reference/providers/anthropic#sampling-parameters-thinking-and-output-length), <a id="tips"></a>[Tips](../reference/providers/anthropic#tips), <a id="web-search"></a>[Web search](../reference/providers/anthropic#web-search).
 
 ## Google Gemini
 
 Gemini models through the Gemini API, with a free tier (`llm4s-gemini`): thinking and Google Search grounding are on the [Google Gemini](../reference/providers/gemini) page.
 
+Moved: <a id="setup-2"></a>[Setup](../reference/providers/gemini#setup), <a id="configuration-2"></a>[Configuration](../reference/providers/gemini#configuration), <a id="available-models-3"></a>[Available Models](../reference/providers/gemini#available-models), <a id="costs-2"></a>[Costs](../reference/providers/gemini#costs), <a id="thinking"></a>[Thinking](../reference/providers/gemini#thinking), <a id="google-search-grounding"></a>[Google Search grounding](../reference/providers/gemini#google-search-grounding).
+
 ## Google Vertex AI
 
 The same Gemini models from your own GCP project, with OAuth2 and Application Default Credentials (`llm4s-gemini`): [Google Vertex AI](../reference/providers/vertexai).
+
+Moved: <a id="setup-3"></a>[Setup](../reference/providers/vertexai#setup), <a id="configuration-3"></a>[Configuration](../reference/providers/vertexai#configuration), <a id="vertex-ai-with-application-default-credentials"></a>[Vertex AI with Application Default Credentials](../reference/providers/vertexai#vertex-ai-with-application-default-credentials).
 
 ## IBM watsonx.ai
 
@@ -193,13 +203,19 @@ The Agent API: web-search answers with citations (`llm4s-perplexity`, Beta): [Pe
 
 Models on AWS through the Converse API, with the AWS credentials chain and IAM roles (`llm4s-bedrock`, Beta): [Amazon Bedrock](../reference/providers/bedrock).
 
+Moved: <a id="aws-bedrock-with-iam-roles"></a>[AWS Bedrock with IAM roles](../reference/providers/bedrock#aws-bedrock-with-iam-roles).
+
 ## Azure OpenAI
 
 OpenAI models in your Azure deployment, with an API key or Microsoft Entra ID (`llm4s-openai`, and `llm4s-azure-identity` for Entra ID): [Azure OpenAI](../reference/providers/azure).
 
+Moved: <a id="setup-4"></a>[Setup](../reference/providers/azure#setup), <a id="configuration-4"></a>[Configuration](../reference/providers/azure#configuration), <a id="available-models-4"></a>[Available Models](../reference/providers/azure#available-models), <a id="reasoning-deployments"></a>[Reasoning deployments](../reference/providers/azure#reasoning-deployments), <a id="streamed-token-usage"></a>[Streamed token usage](../reference/providers/azure#streamed-token-usage), <a id="costs-3"></a>[Costs](../reference/providers/azure#costs), <a id="azure-openai-with-microsoft-entra-id"></a>[Azure OpenAI with Microsoft Entra ID](../reference/providers/azure#azure-openai-with-microsoft-entra-id).
+
 ## DeepSeek
 
 DeepSeek models and their reasoning content (`llm4s-openai-compatible`): [DeepSeek](../reference/providers/deepseek).
+
+Moved: <a id="setup-5"></a>[Setup](../reference/providers/deepseek#setup), <a id="configuration-5"></a>[Configuration](../reference/providers/deepseek#configuration), <a id="available-models-5"></a>[Available Models](../reference/providers/deepseek#available-models), <a id="costs-4"></a>[Costs](../reference/providers/deepseek#costs).
 
 ## OpenRouter and Z.ai
 
@@ -209,21 +225,31 @@ Both ship in `llm4s-openai-compatible`: [OpenRouter](../reference/providers/open
 
 Any server that speaks the OpenAI `/chat/completions` API - Groq, Together, Fireworks, xAI or NVIDIA NIM, vLLM, LM Studio, llama.cpp, or an internal gateway - works with `provider = "openai-compatible"` and configuration alone. The recipes, the context window, config policy and troubleshooting are on [OpenAI-compatible endpoints](../reference/providers/openai-compatible).
 
+Moved: <a id="configuration-keys"></a>[Configuration keys](../reference/providers/openai-compatible#configuration-keys), <a id="where-the-context-window-comes-from"></a>[Where the context window comes from](../reference/providers/openai-compatible#where-the-context-window-comes-from), <a id="selecting-it-and-environment-variables"></a>[Selecting it, and environment variables](../reference/providers/openai-compatible#selecting-it-and-environment-variables), <a id="what-the-generic-path-does-and-does-not-do"></a>[What the generic path does, and does not do](../reference/providers/openai-compatible#what-the-generic-path-does-and-does-not-do), <a id="hosted-apis"></a>[Hosted APIs](../reference/providers/openai-compatible#hosted-apis), <a id="groq"></a>[Groq](../reference/providers/openai-compatible#groq), <a id="together-ai"></a>[Together AI](../reference/providers/openai-compatible#together-ai), <a id="fireworks-ai"></a>[Fireworks AI](../reference/providers/openai-compatible#fireworks-ai), <a id="nvidia-nim-hosted"></a>[NVIDIA NIM (hosted)](../reference/providers/openai-compatible#nvidia-nim-hosted), <a id="perplexity-1"></a>[Perplexity](../reference/providers/openai-compatible#perplexity), <a id="orcarouter"></a>[OrcaRouter](../reference/providers/openai-compatible#orcarouter), <a id="uberllm"></a>[UberLLM](../reference/providers/openai-compatible#uberllm), <a id="local-servers"></a>[Local servers](../reference/providers/openai-compatible#local-servers), <a id="vllm"></a>[vLLM](../reference/providers/openai-compatible#vllm), <a id="lm-studio"></a>[LM Studio](../reference/providers/openai-compatible#lm-studio), <a id="llamacpp-llama-server"></a>[llama.cpp (llama-server)](../reference/providers/openai-compatible#llamacpp-llama-server), <a id="nvidia-nim-self-hosted"></a>[NVIDIA NIM (self-hosted)](../reference/providers/openai-compatible#nvidia-nim-self-hosted), <a id="ollama-v1"></a>[Ollama (/v1)](../reference/providers/openai-compatible#ollama-v1), <a id="an-internal-gateway"></a>[An internal gateway](../reference/providers/openai-compatible#an-internal-gateway), <a id="config-policy"></a>[Config policy](../reference/providers/openai-compatible#config-policy), <a id="troubleshooting-openai-compatible-endpoints"></a>[Troubleshooting OpenAI-compatible endpoints](../reference/providers/openai-compatible#troubleshooting-openai-compatible-endpoints), <a id="provider-docs"></a>[Provider docs](../reference/providers/openai-compatible#provider-docs).
+
 ## Mistral
 
 Mistral and Magistral models (`llm4s-openai-compatible`): [Mistral](../reference/providers/mistral).
+
+Moved: <a id="setup-6"></a>[Setup](../reference/providers/mistral#setup), <a id="configuration-6"></a>[Configuration](../reference/providers/mistral#configuration), <a id="what-it-supports"></a>[What it supports](../reference/providers/mistral#what-it-supports).
 
 ## Cohere
 
 Command models through Cohere's OpenAI-compatibility API (`llm4s-openai-compatible`): [Cohere](../reference/providers/cohere).
 
+Moved: <a id="setup-7"></a>[Setup](../reference/providers/cohere#setup), <a id="configuration-7"></a>[Configuration](../reference/providers/cohere#configuration), <a id="what-it-supports-1"></a>[What it supports](../reference/providers/cohere#what-it-supports), <a id="available-models-6"></a>[Available Models](../reference/providers/cohere#available-models).
+
 ## xAI (Grok)
 
 Grok models (`llm4s-openai-compatible`): [xAI (Grok)](../reference/providers/xai).
 
+Moved: <a id="xai-grok-1"></a>[xAI (Grok)](../reference/providers/xai), <a id="setup-8"></a>[Setup](../reference/providers/xai#setup), <a id="configuration-8"></a>[Configuration](../reference/providers/xai#configuration), <a id="what-it-supports-2"></a>[What it supports](../reference/providers/xai#what-it-supports), <a id="available-models-7"></a>[Available Models](../reference/providers/xai#available-models).
+
 ## Ollama (Local Models)
 
 Open models on your machine, no API key; chat and embeddings (`llm4s-ollama`): [Ollama](../reference/providers/ollama).
+
+Moved: <a id="setup-9"></a>[Setup](../reference/providers/ollama#setup), <a id="configuration-9"></a>[Configuration](../reference/providers/ollama#configuration), <a id="structured-output"></a>[Structured output](../reference/providers/ollama#structured-output), <a id="thinking-think"></a>[Thinking (think)](../reference/providers/ollama#thinking-think), <a id="available-models-8"></a>[Available Models](../reference/providers/ollama#available-models).
 
 ## Jlama (in-process)
 
@@ -232,6 +258,8 @@ A small open model run inside your JVM, with no key and no server (`llm4s-jlama`
 ## Thinking in conversation history
 
 A model's reasoning is returned on the message it produced and sent back where its provider takes it; signed thinking is kept only while the conversation before it is unchanged. Per provider, and what remains: [Thinking in conversation history](../reference/providers/thinking-history).
+
+Moved: <a id="gemini-and-vertex-ai-thought-signatures"></a>[Gemini and Vertex AI thought signatures](../reference/providers/thinking-history#gemini-and-vertex-ai-thought-signatures), <a id="moving-between-anthropic-and-bedrock"></a>[Moving between Anthropic and Bedrock](../reference/providers/thinking-history#moving-between-anthropic-and-bedrock), <a id="limits-that-remain"></a>[Limits that remain](../reference/providers/thinking-history#limits-that-remain).
 
 ## Citations and grounding sources
 
@@ -249,6 +277,8 @@ a managed identity, a workload identity or an IAM role - with no key in `applica
 | Google Cloud | `vertexai` (`llm4s-gemini`) | Application Default Credentials: `GOOGLE_APPLICATION_CREDENTIALS`, gcloud's login, the metadata server ([details](../reference/providers/vertexai#vertex-ai-with-application-default-credentials)) |
 
 ## API Key Management
+
+<a id="security-best-practices"></a><a id="using-keys-safely-in-code"></a>
 
 **Never commit API keys.** Keep them in environment variables - the vendor's own variable is enough, since each
 provider module binds it to the vendor's shared key - in a git-ignored `.env` file, or in your CI's secrets, and rotate
@@ -299,6 +329,8 @@ a problem in either surfaces as the `Left` of this `for`. This enables fallback 
 outputs, and cost optimisation. See [Switching providers](../getting-started/configuration#switching-providers).
 
 ## Troubleshooting
+
+<a id="invalid-api-key"></a><a id="connection-refused"></a><a id="model-not-found"></a><a id="rate-limit-exceeded"></a>
 
 - **"Invalid API Key".** Check that the vendor's variable is set (`echo $OPENAI_API_KEY`) and that the section sets no
   `apiKey` of its own, which would win over it: the INFO log line `llm4s.providers.<name>: API key from <path>` says

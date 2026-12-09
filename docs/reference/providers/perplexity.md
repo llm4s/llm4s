@@ -41,6 +41,7 @@ llm4s.providers.perplexity-main {
 |-----|----------|---------|
 | `model` | yes | An Agent API model id, `provider/model` ([the list](https://docs.perplexity.ai/docs/agent-api/models)) |
 | `apiKey` | no | Default `PERPLEXITY_API_KEY` |
+| `baseUrl` | no | Default `https://api.perplexity.ai`; requests go to `<baseUrl>/v1/agent` |
 | `webSearch` | no | Offer the model Perplexity's `web_search` tool on every request; default `true`. Each search is billed |
 | `contextWindow` | no | The model's window in tokens; default the model registry's entry for the model's vendor, else 128000 |
 | `reserveCompletion` | no | Tokens held back for the reply; default 4096 |
