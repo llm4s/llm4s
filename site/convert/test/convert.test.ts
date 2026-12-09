@@ -1,0 +1,97 @@
+// End to end: the fixture docs tree (fixtures/site/docs) converted as a ref would be, every output file compared with
+// fixtures/site/expected. Each construct the converter handles appears in at least one fixture page.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { convertSite, needsComponents, placeholderPage, redirectsOf, slugField, slugOf } from '../src/convert.ts';
+import { readSite } from '../src/jekyll.ts';
+import { readManifest } from '../src/manifest.ts';
+import { renderReport } from '../src/report.ts';
+import { FIXTURES, assertFixture, listFiles, tempDir, UPDATE } from './helpers.ts';
+
+const SITE = path.join(FIXTURES, 'site');
+
+function convertFixture() {
+  const out = tempDir();
+  const result = convertSite({
+    src: path.join(SITE, 'docs'),
+    out: path.join(out, 'content'),
+    publicDir: path.join(out, 'public'),
+    dataDir: path.join(out, 'generated'),
+    base: '/next/',
+    manifest: readManifest(path.join(SITE, 'manifest.yml')),
+    now: new Date('2026-12-01T00:00:00Z'),
+  });
+  return { out, result };
+}
+
+test('the fixture site converts to the expected files', () => {
+  const { out, result } = convertFixture();
+  const produced = listFiles(out);
+  const expectedDir = path.join(SITE, 'expected');
+  if (UPDATE) fs.rmSync(expectedDir, { recursive: true, force: true });
+  for (const f of produced) assertFixture(path.join(expectedDir, f), fs.readFileSync(path.join(out, f), 'utf8'));
+  assertFixture(path.join(expectedDir, 'conversion-report.md'), renderReport(result, { ref: 'fixture', base: '/next/', seconds: 0 }));
+  if (!UPDATE) assert.deepEqual(produced, listFiles(expectedDir).filter((f) => f !== 'conversion-report.md'));
+});
+
+test('the fixture site has no failed page, one skipped page and a report of a stale manifest entry', () => {
+  const { result } = convertFixture();
+  assert.deepEqual(
+    result.pages.filter((p) => p.status !== 'converted').map((p) => [p.source, p.status]),
+    [['index.md', 'skipped']],
+  );
+  assert.deepEqual(result.siteErrors, []);
+  assert.deepEqual(result.siteWarnings, ['manifest: gone.md is not a page at this ref']);
+  assert.deepEqual(result.assets, ['/image_assets/diagram.png', '/image_assets/social/default.png', '/image_assets/social/guide.png']);
+});
+
+test('an excluded directory and a file without front matter are not pages', () => {
+  const site = readSite(path.join(SITE, 'docs'));
+  assert.ok(!site.pages.some((p) => p.rel.startsWith('design/')));
+  assert.ok(site.assets.has('/image_assets/diagram.png'));
+});
+
+test('a landing-layout page or one with an HTML include fails unless the manifest lists it', () => {
+  const site = readSite(path.join(SITE, 'docs'));
+  const index = site.pages.find((p) => p.rel === 'index.md')!;
+  assert.equal(needsComponents(index), 'uses the landing layout');
+  assert.equal(
+    needsComponents({ ...index, frontMatter: { layout: 'page' } }),
+    'uses the HTML include(s) stats-band.html',
+  );
+  const guide = site.pages.find((p) => p.rel === 'guide/index.md')!;
+  assert.equal(needsComponents(guide), null, 'api.html is converted');
+});
+
+test('the placeholder keeps the anchors of the page it stands for', () => {
+  const site = readSite(path.join(SITE, 'docs'));
+  const index = site.pages.find((p) => p.rel === 'index.md')!;
+  const { text, report } = placeholderPage({ base: '/next/' } as never, index, { page: 'index.md', reason: 'r' });
+  assert.match(text, /<span id="hero"><\/span>/);
+  assert.match(text, /<span id="adopters"><\/span>/);
+  assert.equal(report.status, 'skipped');
+});
+
+test('slugs keep the Jekyll URL, and only pages Starlight would move name theirs', () => {
+  const site = readSite(path.join(SITE, 'docs'));
+  const slug = (rel: string) => slugField(site.pages.find((p) => p.rel === rel)!);
+  assert.equal(slug('guide/index.md'), undefined);
+  assert.equal(slug('guide/agents/memory.md'), undefined);
+  assert.equal(slug('reference/contributing.md'), 'contribute/contributing');
+  assert.equal(slug('migrations/v0.2.9-to-v0.3.0.md'), 'migrations/v0.2.9-to-v0.3.0');
+  assert.equal(slug('_posts/2026-11-25-llm4s-1.0.0.md'), 'news/2026/11/25/llm4s-1.0.0');
+  assert.equal(slugOf('/'), '');
+  assert.equal(slugOf('/rfcs/'), 'rfcs');
+  assert.equal(slugOf('/guide/providers.html'), 'guide/providers');
+});
+
+test('redirect_from becomes redirects under the version, without the page itself', () => {
+  const site = readSite(path.join(SITE, 'docs'));
+  const page = site.pages.find((p) => p.rel === 'reference/contributing.md')!;
+  assert.deepEqual(redirectsOf('/next/', page), {
+    '/reference/contributing': '/next/contribute/contributing/',
+    '/reference/contribution-guidelines': '/next/contribute/contributing/',
+  });
+});

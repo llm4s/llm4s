@@ -1,0 +1,27 @@
+{
+  "name": "llm4s-docs-site",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "convert": "node convert/src/cli.ts",
+    "test": "node --test \"convert/test/**/*.test.ts\" \"plugins/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p .",
+    "build": "astro build"
+  },
+  "dependencies": {
+    "@astrojs/markdown-satteri": "0.4.10",
+    "@astrojs/starlight": "0.43.2",
+    "astro": "7.4.14",
+    "liquidjs": "10.31.0",
+    "sharp": "0.35.6",
+    "starlight-links-validator": "0.27.2",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.12.0",
+    "typescript": "7.0.2"
+  }
+}

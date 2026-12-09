@@ -1,0 +1,98 @@
+[
+  {
+    "slug": "news/2026/11/25/llm4s-1.0.0",
+    "source": "_posts/2026-11-25-llm4s-1.0.0.md",
+    "title": "LLM4S 1.0.0: a compatibility promise",
+    "label": "LLM4S 1.0.0: a compatibility promise",
+    "order": null,
+    "parent": null,
+    "grandParent": null,
+    "hasChildren": false,
+    "hidden": true,
+    "skipped": false,
+    "post": {
+      "date": "2026-11-25",
+      "tags": [
+        "release"
+      ]
+    }
+  },
+  {
+    "slug": "guide/agents",
+    "source": "guide/agents/index.md",
+    "title": "Agents and the agent runtime",
+    "label": "Agents",
+    "order": 1,
+    "parent": "User Guide",
+    "grandParent": null,
+    "hasChildren": true,
+    "hidden": false,
+    "skipped": false,
+    "post": null
+  },
+  {
+    "slug": "guide/agents/memory",
+    "source": "guide/agents/memory.md",
+    "title": "Agent memory",
+    "label": "Memory",
+    "order": 1,
+    "parent": "Agents",
+    "grandParent": "User Guide",
+    "hasChildren": false,
+    "hidden": false,
+    "skipped": false,
+    "post": null
+  },
+  {
+    "slug": "guide",
+    "source": "guide/index.md",
+    "title": "User Guide",
+    "label": "User Guide",
+    "order": 2,
+    "parent": null,
+    "grandParent": null,
+    "hasChildren": true,
+    "hidden": false,
+    "skipped": false,
+    "post": null
+  },
+  {
+    "slug": "",
+    "source": "index.md",
+    "title": "Home",
+    "label": "Home",
+    "order": 1,
+    "parent": null,
+    "grandParent": null,
+    "hasChildren": false,
+    "hidden": false,
+    "skipped": true,
+    "post": null
+  },
+  {
+    "slug": "migrations/v0.2.9-to-v0.3.0",
+    "source": "migrations/v0.2.9-to-v0.3.0.md",
+    "title": "Migrating from v0.2.9 to v0.3.0",
+    "label": "v0.2.9 to v0.3.0",
+    "order": null,
+    "parent": null,
+    "grandParent": null,
+    "hasChildren": false,
+    "hidden": true,
+    "skipped": false,
+    "post": null
+  },
+  {
+    "slug": "contribute/contributing",
+    "source": "reference/contributing.md",
+    "title": "Contributing to LLM4S",
+    "label": "Contributing",
+    "order": 3,
+    "parent": null,
+    "grandParent": null,
+    "hasChildren": false,
+    "hidden": false,
+    "skipped": false,
+    "post": null
+  }
+]

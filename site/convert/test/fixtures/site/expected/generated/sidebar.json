@@ -1,0 +1,34 @@
+[
+  {
+    "label": "Home",
+    "link": "/"
+  },
+  {
+    "label": "User Guide",
+    "collapsed": true,
+    "items": [
+      {
+        "label": "User Guide",
+        "slug": "guide"
+      },
+      {
+        "label": "Agents",
+        "collapsed": true,
+        "items": [
+          {
+            "label": "Agents",
+            "slug": "guide/agents"
+          },
+          {
+            "label": "Memory",
+            "slug": "guide/agents/memory"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "label": "Contributing",
+    "slug": "contribute/contributing"
+  }
+]

@@ -141,6 +141,7 @@ NONCODE=(
   '^scripts/'
   '^hooks/'
   '^\.devcontainer/'
+  '^site/'               # the docs site v2 (#3770): its own Node build, tested by .github/workflows/docs-site.yml
   '^LICENSE'
   '^NOTICE'
   '^\.git(ignore|attributes)$'
