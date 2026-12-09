@@ -42,7 +42,7 @@ private[agui] object AguiMessages:
   private val logger = org.slf4j.LoggerFactory.getLogger("org.llm4s.agent.agui.AguiMessages")
 
   /**
-   * The checkpoint's messages, without a turn whose answer its `afterAgent` hooks have not passed ([[AguiTurns]]); a
+   * The checkpoint's messages, without an answer its `afterAgent` hooks have not passed ([[AguiTurns]]); a
    * list that does not decode is logged (without its content) and not used.
    */
   private def stored(checkpoint: Checkpoint): Option[Seq[Message]] =
@@ -60,7 +60,10 @@ private[agui] object AguiMessages:
           Some(_)
         )
       }
-      .map(ms => (if AguiTurns.unfinished(checkpoint) then AguiTurns.withoutTurn(ms) else ms).map(_.message))
+      .map { ms =>
+        val messages = ms.map(_.message)
+        if AguiTurns.unfinished(checkpoint) then AguiTurns.withoutAnswer(messages) else messages
+      }
 
   def of(threadId: ThreadId, messages: Seq[Message]): Vector[ujson.Obj] =
     messages.toVector.zipWithIndex.flatMap { (message, index) =>

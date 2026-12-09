@@ -406,14 +406,21 @@ As built (U3): a run's last commit is its terminal event (`RunCompleted`, `RunSu
 `RunCancelled`/`RunTimedOut` against the checkpoint it stopped at), which names the closing checkpoint, not a
 `CheckpointCommitted`; both kinds of commit count, and the closing marks the checkpoint it read too, so the last
 state precedes the closing snapshot even when following stopped. A turn's answer is committed by its model step
-before the finish node runs the `afterAgent` hooks (output guardrails, a review that asks), so a checkpoint whose
-frontier schedules a finish task, or that parks a continuation a finish task raised or that resumes at a finish node
-(`ToolLoop.finishNode`, the root's or a handoff target's), holds an answer not yet passed. Such a checkpoint is never given to the view, and the
-closing or opening `MESSAGES_SNAPSHOT` read from it leaves out its turn, from the turn's user message on, as a block
-would retract it. That covers a run cancelled or timed out while the hooks run and one suspended by an `afterAgent`
-question. Every other committed checkpoint is read as it arrives. A new thread has no checkpoint before the turn, so
-no `STATE_SNAPSHOT` follows its `RUN_STARTED`; its first view is a `STATE_SNAPSHOT` when the run first commits. A user
-or tool message with media is sent as AG-UI content parts.
+before the finish node runs the `afterAgent` hooks (output guardrails, a review that asks). So a checkpoint holds an
+answer not yet passed when its frontier has a task on a finish node (`ToolLoop.finishNode`, the root's or a handoff
+target's) or one a finish task raised (a resumed `afterAgent` question re-running the hooks), or when it parks a
+continuation a finish task raised or that resumes at a finish node (a breakpoint before it; one after it is counted
+too, on the safe side). Such a checkpoint is never given to the view, and the closing `MESSAGES_SNAPSHOT` read from
+it (also the one sent again to a reload on a suspended thread) leaves out the answer, from the turn's last answer
+on, the user's own message kept. When the closing checkpoint cannot be read, the result's messages are used, without
+the answer when the suspension is an `afterAgent` question or a breakpoint at a finish node. That covers a run
+cancelled or timed out while the hooks run, at the first run or after a resume, and one suspended by an `afterAgent`
+question. A delegated subagent's answer stays in the child's thread, which this stream never reads. With
+`AguiIncomplete.Abandon`, a thread whose last run stopped before its answer passed is still refused with
+`llm4s:incomplete_run`: `Agent.abandon` would keep that answer as the turn's history, and `Agent.recover` runs the
+hooks again. Every other committed checkpoint is read as it arrives. A new thread has no checkpoint before the turn,
+so no `STATE_SNAPSHOT` follows its `RUN_STARTED`; its first view is a `STATE_SNAPSHOT` when the run first commits. A
+user or tool message with media is sent as AG-UI content parts.
 
 **Reasoning.** An agent's state is its messages plus whatever its middleware keeps (todos, files, memory); which of it
 a front end may see is the application's choice, and the safe default is none. A view over the checkpoint puts the
