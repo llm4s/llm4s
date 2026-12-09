@@ -556,27 +556,31 @@ object AguiRun:
                     case None        => shown(m, c, known, run)
 
     /**
-     * The state events of `checkpoint`, on the writer. No state at all once the run has sent one means its turn was
-     * retracted, what was sent with it (else the walk meets it, settled): the client goes back to what the thread showed
-     * before the turn, looking through the turn before that, or to `{}`.
+     * The state events of `checkpoint`, on the writer. A closing that failed is the only one a retracted turn leaves: no
+     * state there, once the run has sent one, means what was sent is gone with the turn (else the walk meets it,
+     * settled), so the client goes back to the newest state before the turn, or to `{}` when none can be found. Without a
+     * retraction no state means only that none can be found (a prune), and what was sent stands.
      */
     private def stateAt(checkpoint: Checkpoint, settled: Option[String]): Result[Vector[AguiEvent]] =
       val m     = mapper
       val known = opening.toMap ++ settled.map(_ -> Shown.Settled)
       shown(m, checkpoint, known, Some(config.runId.value)).map {
-        case Shown.Value(value)                   => m.stateEvents(value)
-        case Shown.Nothing if m.standing.nonEmpty => m.stateEvents(beforeTurn(m).getOrElse(ujson.Obj()))
-        case Shown.Settled | Shown.Nothing        => Vector.empty
+        case Shown.Value(value) => m.stateEvents(value)
+        case Shown.Nothing if m.standing.nonEmpty && checkpoint.status == CheckpointStatus.Failed =>
+          m.stateEvents(beforeTurn(m, checkpoint).getOrElse(ujson.Obj()))
+        case Shown.Settled | Shown.Nothing => Vector.empty
       }
 
-    /** The newest state of the turn before this request's, when the checkpoint the request opened on shows none. */
-    private def beforeTurn(m: AguiMapper): Option[ujson.Value] =
-      for
-        (id, _)    <- opening
-        checkpoint <- stored(id)
-        state      <- shown(m, checkpoint, Map.empty, Some(checkpoint.runId)).toOption
-        value      <- valueOf(state)
-      yield value
+    /**
+     * The newest state before the turn `closing` ended: of the last turn that was not itself retracted, read in the
+     * history, since the checkpoint the request opened on is gone with the turn when the request resumed it.
+     */
+    @tailrec
+    private def beforeTurn(m: AguiMapper, closing: Checkpoint): Option[ujson.Value] =
+      before(closing).toOption.flatten match
+        case None                                                                  => None
+        case Some(c) if c.status == CheckpointStatus.Failed && m.viewOf(c).isEmpty => beforeTurn(m, c)
+        case Some(c) => shown(m, c, Map.empty, Some(c.runId)).toOption.flatMap(valueOf)
 
     /**
      * Waits, within the drain timeout, for a resubscription to deliver the run's terminal durable event. An interrupt

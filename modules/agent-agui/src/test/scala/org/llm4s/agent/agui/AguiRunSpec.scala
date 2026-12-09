@@ -1382,8 +1382,92 @@ class AguiRunSpec
         val two = paced(agent, input(s"t-back1-$lag", "two"), lag, view = refusingAt(2))
         two.last shouldBe a[RunError]
         held(one, two) shouldBe 1
+        // the third opens on the second's closing, so the state is two turns back
+        val three = paced(agent, input(s"t-back1-$lag", "three"), lag, view = refusingAt(2))
+        three.last shouldBe a[RunError]
+        held(one, two, three) shouldBe 1
+      }
+      withClue(s"the same, the second turn suspended and resumed before it is refused, lag = $lag: ") {
+        // the retraction deletes the checkpoint the resume opened on, with the rest of the turn
+        val agent = built(
+          Agent
+            .builder(
+              "assistant",
+              new StreamingClient(
+                ScriptedLLMClient.of(
+                  CompletionFixture.simple("first"),
+                  calling(call("c1", "deploy", "a")),
+                  CompletionFixture.simple("bad")
+                )
+              )
+            )
+            .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+            .withStreaming()
+            .withMiddleware(new ApprovalMiddleware(_ => Some("reviewed")), new RefusesBad)
+        )
+        val thread   = s"t-back2-$lag"
+        val one      = paced(agent, input(thread, "one"), lag = false, view = refusingAt(2))
+        val asked    = paced(agent, input(thread, "two"), lag = false, view = refusingAt(2))
+        val approved = answer(interrupts(asked).head.id, resolved(ujson.Obj("approved" -> true)))
+        val resumed  = paced(agent, resuming(thread, approved), lag, view = refusingAt(2), answering = Set("c1"))
+        resumed.last shouldBe a[RunError]
+        held(one, asked, resumed) shouldBe 1
       }
     }
+  }
+
+  it should "keep the state sent when the run's earlier checkpoints are pruned under a lagging client" in {
+    // nothing is retracted: the thread suspends on its held answer, and the states before it can no longer be read
+    val agent = reviewed(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret))
+    val id    = ThreadId("t-pruned")
+    val first = new AtomicBoolean(true)
+    val seen  = new Seen
+    def ended = agent.runtime.history(id, limit = 1).value.exists(_.status == CheckpointStatus.Suspended)
+    AguiRun.stream(
+      agent,
+      AguiInput.parse(input(id.value)).value,
+      AguiScope.Unscoped,
+      AguiOptions.default.withStateView(Counting)
+    ) { e =>
+      if e.isInstanceOf[StateSnapshot] && first.getAndSet(false) then
+        val until = System.nanoTime() + 20.seconds.toNanos
+        while !ended && System.nanoTime() < until do Thread.sleep(20)
+        Thread.sleep(300)
+        agent.runtime.prune(id, RetentionPolicy(maxCheckpoints = Some(1))).value
+      seen.emit(e)
+    }
+    val states = counted(checked(seen.all))
+    withClue(states) {
+      states.head should be >= 1
+      states shouldBe states.sorted
+    }
+  }
+
+  it should "end a resume that suspends again at the thread's state though the state it opened on could not be read" in {
+    val failures = new AtomicInteger(0)
+    val store    = failingReads(m => m == "history" && failures.getAndUpdate(n => math.max(0, n - 1)) > 0)
+    val agent = built(
+      Agent
+        .builder(
+          "assistant",
+          new StreamingClient(
+            ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret))
+          )
+        )
+        .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+        .withStreaming()
+        .withMiddleware(new HeldReview("review"), new HeldReview("review-again"))
+        .withRuntime(new GraphRuntime(store))
+    )
+    val parked = paced(agent, input("t-twice"), lag = false)
+    counted(parked).last shouldBe 3
+    failures.set(2)
+    val ok    = answer(interrupts(parked).head.id, resolved(ujson.Obj("value" -> "ok")))
+    val again = paced(agent, resuming("t-twice", ok), lag = false)
+    failures.get shouldBe 0
+    interrupts(again) should not be empty
+    counted(again).last shouldBe 3
+    snapshotsHoldNo(again, Secret)
   }
 
   it should "end at the state before a refused turn though the state the request opened on could not be read" in {
@@ -1871,7 +1955,8 @@ class AguiRunSpec
     lag: Boolean,
     view: AguiStateView = Counting,
     config: RunConfig = RunConfig(),
-    onStateRead: String => Unit = _ => ()
+    onStateRead: String => Unit = _ => (),
+    answering: Set[String] = Set.empty
   ): Vector[AguiEvent] =
     val ended = new CountDownLatch(1)
     val first = new AtomicBoolean(true)
@@ -1895,7 +1980,7 @@ class AguiRunSpec
         Thread.sleep(500)
       seen.emit(e)
     }
-    checked(seen.all)
+    checked(seen.all, answering)
 
   /** How many messages [[Counting]] showed, after each state event of `events`. */
   private def counted(events: Vector[AguiEvent]): Vector[Int] =
@@ -2240,12 +2325,12 @@ object AguiRunSpec {
   }
 
   /** Holds the answer for review at finish (it guards the answer, so none is streamed); `{value: "ok"}` passes it. */
-  final class HeldReview
+  final class HeldReview(name: String = "review")
       extends org.llm4s.agent.graph.middleware.AgentMiddleware.Asking[
         AgentMiddlewareQuestionSpec.Need,
         AgentMiddlewareQuestionSpec.Info
       ] {
-    val id: org.llm4s.agent.graph.middleware.MiddlewareId = org.llm4s.agent.graph.middleware.MiddlewareId("review")
+    val id: org.llm4s.agent.graph.middleware.MiddlewareId = org.llm4s.agent.graph.middleware.MiddlewareId(name)
     override def guardsAnswer: Boolean                    = true
     override def afterAgent(
       answer: String,
