@@ -1,0 +1,24 @@
+docusaurus	stream tokens	rank=1	top=/next/examples/cookbook/streaming/
+docusaurus	api key	rank=-	top=/next/guide/secrets/
+docusaurus	tool calling	rank=3	top=/next/examples/cookbook/tool-calling/
+docusaurus	postgres vector store	rank=-	top=/next/reference/troubleshooting/
+docusaurus	structured output	rank=1	top=/next/guide/structured-output/
+docusaurus	guardrails	rank=1	top=/next/guide/agents/guardrails/
+docusaurus	handoffs	rank=1	top=/next/guide/agents/handoffs/
+docusaurus	ollama	rank=1	top=/next/getting-started/ollama-quickstart/
+docusaurus	spring boot	rank=1	top=/next/guide/spring-boot/
+docusaurus	vertex ai	rank=2 section:yes	top=/next/getting-started/installation/
+    ["/next/guide/providers/#google-vertex-ai","/next/guide/providers/#gemini-and-vertex-ai-thought-signatures","/next/guide/providers/#vertex-ai-with-application-default-credentials"]
+docusaurus	watsonx	rank=4 section:yes	top=/next/getting-started/installation/
+    ["/next/guide/providers/#ibm-watsonxai","/next/guide/providers/#setting-custom-urls","/next/guide/providers/#supported-providers"]
+docusaurus	grok	rank=1 section:NO	top=/next/guide/providers/
+    ["/next/guide/providers/#xai-grok-1","/next/guide/providers/#configuration-8","/next/guide/providers/#what-it-supports-2"]
+docusaurus	conversation persistence	rank=1 section:yes	top=/next/guide/agents/
+    ["/next/guide/agents/#conversation-persistence","/next/guide/agents/#memory-system","/next/guide/agents/#next-steps"]
+docusaurus	reasoning modes	rank=1 section:yes	top=/next/guide/agents/
+    ["/next/guide/agents/#reasoning-modes","/next/guide/agents/#guardrails","/next/guide/agents/#tool-side-effects"]
+docusaurus	context window management	rank=1 section:yes	top=/next/guide/agents/
+    ["/next/guide/agents/#context-window-management","/next/guide/agents/#examples"]
+docusaurus	the agent runtime leaves core	rank=1 section:yes	top=/next/reference/migration/
+    ["/next/reference/migration/#slice-7-llm4s-agent---the-agent-runtime-leaves-core","/next/reference/migration/#slice-7-usagesummary-and-modelusage-move-to-orgllm4sllmconnectmodel","/next/reference/migration/#slice-7-llm4s-agent---the-agent-runtime-leaves-core"]
+docusaurus	SUMMARY	top3=13/16 found(top5)=14/16 sections=6/7

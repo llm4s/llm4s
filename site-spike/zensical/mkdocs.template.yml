@@ -1,0 +1,40 @@
+# #3780 spike: build.sh fills @BASE@ and @VERSION@ per git ref and appends the nav from nav.py.
+# The version menu is Material's mike provider: it reads ../versions.json beside the version folders, which build.sh
+# writes, so no mike (and no gh-pages commits) is needed.
+site_name: LLM4S
+site_url: https://llm4s.org@BASE@
+site_description: LLM4S - Large Language Models for Scala.
+repo_url: https://github.com/llm4s/llm4s
+edit_uri: edit/main/docs/
+docs_dir: docs
+site_dir: site
+use_directory_urls: true
+theme:
+  name: material
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - search.highlight
+    - content.code.copy
+extra:
+  version:
+    provider: mike
+    default: latest
+  spike_version: "@VERSION@"
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      toc_depth: 3
+      # kramdown keeps runs of dashes ("a - b" -> a---b); Python-Markdown's default slugify collapses them.
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight
+  - pymdownx.inlinehilite

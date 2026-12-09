@@ -1,0 +1,34 @@
+---
+// #3780 spike: the top-level tabs and the version menu, beside Starlight's own social icons.
+// The menu lists the version this build was made from, then fills itself from /versions.json at run time, so a build
+// made from an old ref still offers versions published after it.
+import Default from '@astrojs/starlight/components/SocialIcons.astro';
+const version = process.env.DOCS_VERSION ?? 'next';
+const topics = Astro.locals.starlightSidebarTopics?.topics ?? [];
+---
+<nav class="spike-tabs" aria-label="Sections">
+  {topics.map((t) => <a href={t.link} aria-current={t.isCurrent ? 'page' : undefined}>{t.label}</a>)}
+</nav>
+<select class="spike-version" aria-label="Documentation version" data-current={version}>
+  <option value="" selected>{version}</option>
+</select>
+<Default />
+<script>
+  const sel = document.querySelector<HTMLSelectElement>('.spike-version')!;
+  const current = sel.dataset.current!;
+  fetch('/versions.json').then((r) => r.json()).then((vs: { version: string; title: string; url: string }[]) => {
+    sel.innerHTML = '';
+    for (const v of vs) sel.add(new Option(v.title, v.url, false, v.version === current));
+  }).catch(() => {});
+  sel.addEventListener('change', () => {
+    // Keep the reader on the same page in the other version; a missing page falls back to its 404 page.
+    const rest = location.pathname.replace(/^\/[^/]+\//, '');
+    if (sel.value) location.href = sel.value + rest;
+  });
+</script>
+<style>
+  .spike-tabs { display: flex; gap: 1rem; margin-inline-end: 1rem; }
+  .spike-tabs a { color: var(--sl-color-gray-2); text-decoration: none; font-size: var(--sl-text-sm); }
+  .spike-tabs a[aria-current='page'] { color: var(--sl-color-white); border-bottom: 2px solid var(--sl-color-accent); }
+  .spike-version { margin-inline-end: .5rem; }
+</style>

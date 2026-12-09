@@ -1,0 +1,15 @@
+{
+  "name": "llm4s-spike-docusaurus",
+  "private": true,
+  "scripts": { "build": "docusaurus build" },
+  "dependencies": {
+    "@docusaurus/core": "3.10.2",
+    "@docusaurus/preset-classic": "3.10.2",
+    "@easyops-cn/docusaurus-search-local": "0.55.3",
+    "@mdx-js/react": "^3",
+    "clsx": "^2",
+    "prism-react-renderer": "^2",
+    "react": "^19",
+    "react-dom": "^19"
+  }
+}

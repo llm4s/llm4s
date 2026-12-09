@@ -1,0 +1,12 @@
+{
+  "name": "llm4s-spike-starlight",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "astro build" },
+  "dependencies": {
+    "@astrojs/starlight": "0.43.2",
+    "astro": "^7.4.14",
+    "starlight-sidebar-topics": "0.9.0",
+    "sharp": "^0.34"
+  }
+}

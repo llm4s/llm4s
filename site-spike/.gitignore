@@ -1,0 +1,17 @@
+node_modules/
+.venv/
+out/
+.work/
+*.log
+starlight/src/content/docs/
+starlight/.astro/
+docusaurus/docs/
+docusaurus/.docusaurus/
+docusaurus/build/
+zensical/docs/
+zensical/mkdocs.yml
+zensical/.cache/
+starlight/src/content/spike-nav.json
+docusaurus/spike-nav.json
+zensical/spike-nav.json
+out-all/

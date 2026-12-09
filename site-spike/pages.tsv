@@ -1,0 +1,14 @@
+# tab	source page under docs/ (spike set for #3780: landing, snippet-build page, Scaladoc includes, long pages,
+# data-driven tables, callouts, a recipe and a news post)
+Home	index.md
+Learn	getting-started/installation.md
+Learn	getting-started/first-example.md
+Learn	getting-started/ollama-quickstart.md
+Guides	guide/agents/index.md
+Guides	guide/providers.md
+Guides	examples/cookbook/fallback.md
+Reference	reference/compatibility-matrix.md
+Reference	reference/support-policy.md
+Upgrade	reference/migration.md
+Evaluate	guide/comparison.md
+Project	_posts/2026-11-25-llm4s-1.0.0.md

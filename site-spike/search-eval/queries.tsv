@@ -1,0 +1,17 @@
+# query	expected page (path under the version folder)	expected section anchor (long-page queries), or empty
+stream tokens	examples/cookbook/streaming/
+api key	guide/providers/
+tool calling	getting-started/first-example/
+postgres vector store	guide/vector-store/
+structured output	guide/structured-output/
+guardrails	guide/agents/guardrails/
+handoffs	guide/agents/handoffs/
+ollama	getting-started/ollama-quickstart/
+spring boot	guide/spring-boot/
+vertex ai	guide/providers/	google-vertex-ai
+watsonx	guide/providers/	ibm-watsonxai
+grok	guide/providers/	xai-grok
+conversation persistence	guide/agents/	conversation-persistence
+reasoning modes	guide/agents/	reasoning-modes
+context window management	guide/agents/	context-window-management
+the agent runtime leaves core	reference/migration/	slice-7-llm4s-agent---the-agent-runtime-leaves-core

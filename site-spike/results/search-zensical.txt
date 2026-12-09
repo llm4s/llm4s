@@ -1,0 +1,24 @@
+zensical	stream tokens	rank=1	top=/next/examples/cookbook/streaming/
+zensical	api key	rank=5	top=/next/migrations/0-4-1-to-0-5-0/
+zensical	tool calling	rank=5	top=/next/getting-started/ollama-quickstart/
+zensical	postgres vector store	rank=4	top=/next/reference/migration/
+zensical	structured output	rank=1	top=/next/guide/structured-output/
+zensical	guardrails	rank=1	top=/next/guide/agents/guardrails/
+zensical	handoffs	rank=1	top=/next/guide/agents/handoffs/
+zensical	ollama	rank=1	top=/next/getting-started/ollama-quickstart/
+zensical	spring boot	rank=-	top=/next/scala-ai/java-kotlin/
+zensical	vertex ai	rank=2 section:yes	top=/next/reference/migration/
+    ["/next/guide/providers/#vertex-ai-with-application-default-credentials","/next/guide/providers/#google-vertex-ai","/next/guide/providers/#gemini-and-vertex-ai-thought-signatures"]
+zensical	watsonx	rank=1 section:yes	top=/next/guide/providers/
+    ["/next/guide/providers/#ibm-watsonxai"]
+zensical	grok	rank=1 section:yes	top=/next/guide/providers/
+    ["/next/guide/providers/#xai-grok_1","/next/guide/providers/#xai-grok","/next/guide/providers/#available-models_7"]
+zensical	conversation persistence	rank=1 section:yes	top=/next/guide/agents/
+    ["/next/guide/agents/#conversation-persistence"]
+zensical	reasoning modes	rank=1 section:yes	top=/next/guide/agents/
+    ["/next/guide/agents/#reasoning-modes"]
+zensical	context window management	rank=1 section:yes	top=/next/guide/agents/
+    ["/next/guide/agents/#context-window-management"]
+zensical	the agent runtime leaves core	rank=2 section:yes	top=/next/guide/data-protection/
+    ["/next/reference/migration/#stage-1-migration-agent-runtime","/next/reference/migration/#slice-7-llm4s-agent---the-agent-runtime-leaves-core"]
+zensical	SUMMARY	top3=12/16 found(top5)=15/16 sections=7/7

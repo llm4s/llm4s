@@ -1,0 +1,6 @@
+{
+  "name": "llm4s-spike-search-eval",
+  "private": true,
+  "type": "module",
+  "dependencies": { "playwright-core": "^1" }
+}
