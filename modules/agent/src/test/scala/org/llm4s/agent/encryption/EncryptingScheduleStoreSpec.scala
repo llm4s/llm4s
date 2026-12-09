@@ -128,6 +128,96 @@ class EncryptingScheduleStoreSpec
     reader.due(30.seconds, 2).value.schedules.map(_.id) shouldBe Vector(id("readable"))
   }
 
+  /** `raw`, recording the limit of every `due` asked of it. */
+  final private class Counting(raw: ScheduleStore) extends ForwardingScheduleStore(raw) {
+    val asked                                                  = new java.util.concurrent.ConcurrentLinkedQueue[Int]()
+    override def due(redriveAfter: FiniteDuration, limit: Int) = { asked.add(limit); super.due(redriveAfter, limit) }
+    def asks: Vector[Int] = { import scala.jdk.CollectionConverters.*; asked.asScala.toVector }
+  }
+
+  private def shredded(raw: ScheduleStore, n: Int): Unit = {
+    val shred = EncryptingScheduleStore(raw, StaticKeySource(key("destroyed")))
+    (1 to n).foreach(i => shred.create(schedule(f"shredded-$i%04d"), next.plusMillis(i.toLong), 1000).value)
+  }
+
+  it should "double its ask past unopenable schedules: log2 of how many, not one ask per limit's worth" in {
+    val later    = Clock.fixed(next.plusSeconds(3600), ZoneOffset.UTC)
+    val raw      = InMemoryCheckpointer(later).scheduleStore
+    val counting = new Counting(raw)
+    val reader   = EncryptingScheduleStore(counting, keys)
+    shredded(raw, 20)
+    reader.create(schedule("readable"), next.plusSeconds(60), 1000).value
+    reader.due(30.seconds, 2).value.schedules.map(_.id) shouldBe Vector(id("readable"))
+    // 2, then twice as many each time, until a page holds the 21 due schedules
+    counting.asks shouldBe Vector(2, 4, 8, 16, 32)
+  }
+
+  it should "stop at ReadPastFactor times its limit, answering what opened and holding back what lies past it" in {
+    val later    = Clock.fixed(next.plusSeconds(3600), ZoneOffset.UTC)
+    val raw      = InMemoryCheckpointer(later).scheduleStore
+    val counting = new Counting(raw)
+    val reader   = EncryptingScheduleStore(counting, keys)
+    EncryptingScheduleStore.ReadPastFactor shouldBe 100
+    // 100 unopenable due schedules fill the largest ask a limit of 1 makes; the readable one is the 101st
+    shredded(raw, 100)
+    reader.create(schedule("behind"), next.plusSeconds(60), 1000).value
+    val due = reader.due(30.seconds, 1).value
+    due.schedules shouldBe empty
+    due.unreadable.map(_.id) shouldBe Vector(id("shredded-0001"))
+    counting.asks shouldBe Vector(1, 2, 4, 8, 16, 32, 64, 100)
+    // one fewer in front of it, and it is found within the cap
+    raw.delete(acme, id("shredded-0100")).value
+    reader.due(30.seconds, 1).value.schedules.map(_.id) shouldBe Vector(id("behind"))
+  }
+
+  it should "answer the oldest limit of several readable schedules behind unopenable ones, in due order" in {
+    val later  = Clock.fixed(next.plusSeconds(3600), ZoneOffset.UTC)
+    val raw    = InMemoryCheckpointer(later).scheduleStore
+    val reader = EncryptingScheduleStore(raw, keys)
+    shredded(raw, 3)
+    (1 to 4).foreach(i => reader.create(schedule(s"readable-$i"), next.plusSeconds(60L + i), 1000).value)
+    reader.due(30.seconds, 3).value.schedules.map(_.id) shouldBe (1 to 3).map(i => id(s"readable-$i")).toVector
+  }
+
+  it should "answer the inner store's unreadable rows before its own, all within limit" in {
+    val later  = Clock.fixed(next.plusSeconds(3600), ZoneOffset.UTC)
+    val base   = InMemoryCheckpointer(later).scheduleStore
+    val reader = EncryptingScheduleStore(base, keys)
+    val broken = reader.create(schedule("corrupt"), next, 1000).value
+    base.corrupt(broken.tenantId, broken.id, "unknown zone id 'Mars/Olympus'")
+    shredded(base, 2)
+    reader.create(schedule("readable"), next.plusSeconds(60), 1000).value
+    val due = reader.due(30.seconds, 2).value
+    due.schedules.map(_.id) shouldBe Vector(id("readable"))
+    due.unreadable.map(_.id) shouldBe Vector(id("corrupt"), id("shredded-0001"))
+    reader.due(30.seconds, 5).value.unreadable.map(_.id) shouldBe
+      Vector(id("corrupt"), id("shredded-0001"), id("shredded-0002"))
+  }
+
+  it should "trim the unsettled firings of a larger ask to limit" in {
+    val at = new java.util.concurrent.atomic.AtomicReference[Instant](next)
+    val moving = new Clock {
+      def instant(): Instant                               = at.get
+      def getZone: java.time.ZoneId                        = ZoneOffset.UTC
+      override def withZone(zone: java.time.ZoneId): Clock = this
+    }
+    val raw      = InMemoryCheckpointer(moving).scheduleStore
+    val counting = new Counting(raw)
+    val reader   = EncryptingScheduleStore(counting, keys)
+    // three firings claimed and never settled
+    (1 to 3).foreach { i =>
+      val s = reader.create(schedule(s"claimed-$i"), next, 1000).value
+      raw.claim(s, next, next.plusSeconds(86400), ThreadId(s"t-$i"), 0).value shouldBe defined
+    }
+    shredded(raw, 2)
+    reader.create(schedule("readable"), next.plusSeconds(1), 1000).value
+    at.set(next.plusSeconds(120))
+    val due = reader.due(30.seconds, 2).value
+    due.schedules.map(_.id) shouldBe Vector(id("readable"))
+    counting.asks.last should be > 2
+    due.unsettled should have size 2
+  }
+
   it should "list, not fail, a schedule whose key is missing here, and answer it unreadable when due" in {
     val later   = Clock.fixed(next.plusSeconds(5), ZoneOffset.UTC)
     val raw     = InMemoryCheckpointer(later).scheduleStore

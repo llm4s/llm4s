@@ -132,10 +132,12 @@ class RunSchedulerLifetimeSpec
         override def reserveCompletion: Int = 1024
       }
       val echo = SpecTools.tool("echo")((args, _) => ToolOutcome.success(ToolContent.Json(ujson.Str(args.text))))
-      val base = Agent.builder("assistant", client).withRuntime(runtime).withToolSet(SpecTools.set(echo))
+      val base = Agent.builder("assistant", client).withRuntime(runtime)
       // every tool call waits for a person's approval: the run suspends and its entry closes
       val agent =
-        (if (suspending) base.withMiddleware(new ApprovalMiddleware(_ => Some("reviewed"))) else base).build().value
+        (if (suspending)
+           base.withToolSet(SpecTools.set(echo)).withMiddleware(new ApprovalMiddleware(_ => Some("reviewed")))
+         else base).build().value
       val worker = AgentWorker(
         store.runQueue,
         store,

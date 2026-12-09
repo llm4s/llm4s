@@ -46,6 +46,7 @@ final class EncryptingScheduleStore private (
   settings: EncryptionSettings
 ) extends ScheduleStore:
   import PayloadCipher.{ traverse, Codec }
+  import EncryptingScheduleStore.{ logger, ReadPastFactor }
 
   private def cipher(schedule: Schedule) = PayloadCipher.ofSchedule(schedule.tenantId, schedule.id, keys, settings)
 
@@ -119,22 +120,36 @@ final class EncryptingScheduleStore private (
 
   /**
    * The store's due schedules with their inputs opened, up to `limit`; one whose input cannot be opened here is
-   * answered in `unreadable` (up to `limit` of them) and never counts against `limit`, as the SPI requires. The inner
-   * store counts such a schedule as readable, so when it filled a page that opened short, this asks it again for that
-   * many more, reading on past them: a tenant whose key was destroyed, with a batch of due schedules, never keeps
-   * another tenant's schedule from firing. Each ask reads from the oldest due schedule, so one read past `n` schedules
-   * that cannot be opened costs about `n` more rows and openings than one without them.
+   * answered in `unreadable` (up to `limit` of them) and does not count against `limit`, as the SPI requires. The inner
+   * store counts such a schedule as readable, so when it filled a page that opened short, this asks it again for a
+   * page at least twice as large, reading on past them: a tenant whose key was destroyed, with a batch of due
+   * schedules, does not keep another tenant's schedule from firing.
+   *
+   * '''Cost and cap.''' Each ask reads from the oldest due schedule. Doubling the ask makes reading past `n` schedules
+   * that cannot be opened about `log2(n / limit)` asks and under `4(n + limit)` rows read and opened in all. The ask
+   * stops growing at [[EncryptingScheduleStore.ReadPastFactor]] times `limit` (10,000 rows for the scheduler's
+   * default batch of 100), so one tick's memory and decryption work stay bounded. A readable schedule behind more
+   * than that many unopenable due ones is still held back, and each such `due` logs a warning with how many it could
+   * not open.
    */
   def due(redriveAfter: FiniteDuration, limit: Int): Result[DueSchedules] =
     val wanted = math.max(limit, 0)
+    val cap    = math.min(Int.MaxValue.toLong, wanted.toLong * ReadPastFactor).toInt
     @tailrec def read(asked: Int): Result[DueSchedules] =
       inner.due(redriveAfter, asked).flatMap(due => opening(due.schedules).map(due -> _)) match
         case Left(error)                      => Left(error)
         case Right((due, (opened, unopened))) =>
-          // the page was full and opened short: everything in it that did not open took a place a readable one could
-          // have had, so ask for that many more (always more than this ask, as more than `asked - wanted` did not open)
-          if opened.size < wanted && due.schedules.size >= asked then read(wanted + unopened.size)
+          // the page was full and opened short: what did not open took places a readable schedule could have had
+          val short = opened.size < wanted && due.schedules.size >= asked
+          if short && asked < cap then
+            read(math.min(cap.toLong, math.max(wanted.toLong + unopened.size, asked.toLong * 2)).toInt)
           else
+            if short then
+              logger.warn(
+                s"Read past ${unopened.size} due schedules whose input cannot be opened here, the most one read " +
+                  s"takes ($ReadPastFactor times its limit of $wanted): due schedules behind them wait for an " +
+                  "instance that can open them, or for those to be deleted"
+              )
             Right(
               DueSchedules(
                 due.now,
@@ -184,6 +199,16 @@ final class EncryptingScheduleStore private (
 
 @Experimental
 object EncryptingScheduleStore:
+
+  private val logger = org.slf4j.LoggerFactory.getLogger(classOf[EncryptingScheduleStore])
+
+  /**
+   * How many times its `limit` one `due` reads at most to find readable schedules past ones it cannot open. A
+   * constant, not a setting: it bounds one tick's work rather than tuning behaviour. 100 lets the scheduler's default
+   * batch of 100 read past 9,900 unopenable due schedules (99 crypto-shredded tenants with 100 due schedules each) in
+   * 8 asks and 22,700 rows read.
+   */
+  val ReadPastFactor: Int = 100
 
   /** `inner`, storing its schedules' inputs encrypted with `keys`. */
   def apply(
