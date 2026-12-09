@@ -37,7 +37,7 @@ private[provider] object AnthropicWebSearch {
 
   /** The section's `webSearch` setting: `true` or `false` (any case), absent meaning `false`. */
   def webSearch(providerName: String, section: NamedProviderConfig): Result[Boolean] =
-    section.extra(WebSearchKey).map(_.trim.toLowerCase) match
+    section.extra(WebSearchKey).map(_.trim.toLowerCase(java.util.Locale.ROOT)) match
       case None | Some("false") => Right(false)
       case Some("true")         => Right(true)
       case Some(other) =>

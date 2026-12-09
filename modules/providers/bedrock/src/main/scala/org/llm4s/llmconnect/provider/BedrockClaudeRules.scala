@@ -44,7 +44,7 @@ private[llm4s] object BedrockClaudeRules {
     else capabilities
 
   /** Whether `modelId` names an Anthropic Claude model, in any of the forms Bedrock ids take. */
-  def isClaude(modelId: String): Boolean = modelId.toLowerCase.contains("claude")
+  def isClaude(modelId: String): Boolean = modelId.toLowerCase(java.util.Locale.ROOT).contains("claude")
 
   /**
    * Whether `modelId` names a Claude model that takes extended thinking through `additionalModelRequestFields`
@@ -54,7 +54,7 @@ private[llm4s] object BedrockClaudeRules {
   def takesThinking(modelId: String, capabilities: Option[ModelCapabilities]): Boolean =
     isClaude(modelId) && capabilities
       .flatMap(_.supportsReasoning)
-      .fold(Claude.findFirstIn(modelId.toLowerCase).isDefined)(identity)
+      .fold(Claude.findFirstIn(modelId.toLowerCase(java.util.Locale.ROOT)).isDefined)(identity)
 
   /**
    * `options` as a Claude model on Converse takes them, and what was dropped: Claude since 4.5 refuses `temperature`
@@ -83,7 +83,7 @@ private[llm4s] object BedrockClaudeRules {
    * before the family, and a dated `claude-opus-4-20250514` are the older models they are.
    */
   def rejectsSampling(modelId: String): Boolean =
-    Claude.findFirstMatchIn(modelId.toLowerCase).exists { m =>
+    Claude.findFirstMatchIn(modelId.toLowerCase(java.util.Locale.ROOT)).exists { m =>
       val version = Option(m.group(2)).map(major => (major.toInt, Option(m.group(3)).fold(0)(_.toInt)))
       (m.group(1), version) match {
         case ("fable" | "mythos", _) => true

@@ -1910,7 +1910,8 @@ private[provider] object OpenAIClientTransport {
   /** The wire form of an `apiVersion` setting given in either form (see [[azureServiceVersion]]). */
   private[provider] def azureApiVersionWire(apiVersion: String): String = {
     val trimmed = apiVersion.trim
-    if (trimmed.matches("(?i)v\\d{4}_\\d{2}_\\d{2}(_[a-z]+)?")) trimmed.drop(1).replace('_', '-').toLowerCase
+    if (trimmed.matches("(?i)v\\d{4}_\\d{2}_\\d{2}(_[a-z]+)?"))
+      trimmed.drop(1).replace('_', '-').toLowerCase(java.util.Locale.ROOT)
     else trimmed
   }
 }
