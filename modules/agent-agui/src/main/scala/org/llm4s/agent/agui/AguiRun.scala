@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.{ AtomicBoolean, AtomicReference }
 import java.util.concurrent.locks.ReentrantLock
 import scala.collection.mutable
 import scala.util.{ Try, Using }
+import scala.util.chaining.*
 import scala.util.control.NonFatal
 
 /**
@@ -86,6 +87,10 @@ object AguiRun:
 
   /** The roles that never seed a thread: an agent's history holds no system message (design, decision 7). */
   private val UnseedableRoles: Set[String] = Set("system", "developer")
+
+  /** A recovery that did not end within the drain timeout after it was cancelled. */
+  private case object RecoveryTimedOut extends LLMError:
+    val message: String = "the recovery did not end after it was cancelled"
 
   /** Why input on a thread whose last answer has not passed the agent's checks, and could not be recovered, is refused. */
   private[agui] val UnpassedRefusal: String =
@@ -290,7 +295,11 @@ object AguiRun:
     /** Input with no `resume` on a suspended thread: nothing runs, and its interrupts are sent again (decision 4). */
     private def interruptsAgain(suspension: Suspension): Unit =
       val m = refusal()
-      val result = AgentResult(
+      send(m.started(None) ++ m.finished(Right(suspended(suspension)), latest()))
+
+    /** The thread's pending interrupts as a result, for an interrupt ending built again; no messages of its own. */
+    private def suspended(suspension: Suspension): AgentResult =
+      AgentResult(
         threadId,
         config.runId,
         agent.id,
@@ -299,7 +308,6 @@ object AguiRun:
         UsageSummary(),
         UsageSummary()
       )
-      send(m.started(None) ++ m.finished(Right(result), latest()))
 
     private def turn(message: UserMessage): Unit =
       seed() match
@@ -320,29 +328,72 @@ object AguiRun:
     /**
      * Under [[AguiIncomplete.Abandon]]: a thread whose last run stopped with an answer its `afterAgent` hooks have not
      * passed (a client gone or a deadline while they ran) is recovered first, so the hooks run again and pass or block
-     * it; abandoning would keep that answer as the turn's history. `None` to go on with the turn; else what to send
-     * instead: its interrupts when the recovery suspended, or a refusal when it failed or the thread could not be read.
+     * it; abandoning would keep that answer as the turn's history. `RUN_STARTED` is written before the recovery, so a
+     * slow hook leaves the client a frame. `None` to go on with the turn (also when a race left nothing to recover);
+     * else what ends the request instead, the input's message not taken: the recovered run's interrupts (or, with
+     * `strictInterrupts`, `llm4s:resume_required`), `RUN_FINISHED` `cancelled` when the recovery was cancelled, or a
+     * refusal when it failed or the thread could not be read.
      */
     private def recovered(): Option[() => Unit] =
       if options.onIncomplete != AguiIncomplete.Abandon then None
       else
         read(agent.runtime.history(threadId, limit = 1, config = config)) match
           case Left(error) => Some(() => refuse(codeOf(error), messageOf(error)))
-          case Right(latest)
-              if latest.headOption.exists(c => c.status == CheckpointStatus.Running && AguiTurns.unpassed(c)) =>
-            agent.recover(threadId, config.withRunId(RunId.random())) match
+          case Right(found)
+              if found.headOption.exists(c => c.status == CheckpointStatus.Running && AguiTurns.unpassed(c)) =>
+            mapper = new AguiMapper(threadId, input.runId, Some(config.runId), options, Set.empty)
+            mapped(_ => Vector.empty)
+            recover() match
+              case _ if gone => Some(() => ())
               case Right(result) =>
                 result.status match
-                  case AgentStatus.Suspended(suspension) => Some(() => interruptsAgain(suspension))
-                  case _                                 => None
-              case Left(error: GraphError.ThreadBusy) => Some(() => refuse(codeOf(error), messageOf(error)))
+                  case AgentStatus.Suspended(_) if options.strictInterrupts =>
+                    Some(() =>
+                      mapped(
+                        _.failed(
+                          "the thread waits on interrupts: answer them with resume",
+                          AguiMapper.Codes.ResumeRequired
+                        )
+                      )
+                    )
+                  case AgentStatus.Suspended(suspension) =>
+                    Some(() => mapped(_.finished(Right(this.suspended(suspension)), latest())))
+                  case _ => None
+              case Left(_: GraphError.NothingToRecover) => None
+              case Left(error: GraphError.Cancelled)    => Some(() => mapped(_.finished(Left(error), latest())))
+              case Left(error: GraphError.ThreadBusy)   => Some(() => mapped(_.failed(messageOf(error), codeOf(error))))
+              case Left(RecoveryTimedOut) =>
+                Some(() =>
+                  mapped(_.failed("the run did not end after it was cancelled", AguiMapper.Codes.CancelTimeout))
+                )
               case Left(error) =>
                 logger.warn(
                   s"Recovering thread ${loggable(threadId.value)}, whose last answer has not passed the agent's checks, " +
                     s"failed (${error.getClass.getSimpleName}); the input is refused"
                 )
-                Some(() => refuse(AguiMapper.Codes.IncompleteRun, UnpassedRefusal))
+                Some(() => mapped(_.failed(UnpassedRefusal, AguiMapper.Codes.IncompleteRun)))
           case Right(_) => None
+
+    /**
+     * The thread's recovery, run as the turn would be: cancelled when the client goes or the calling thread is
+     * interrupted (then awaited within the drain timeout, or [[RecoveryTimedOut]]).
+     */
+    private def recover(): Result[AgentResult] =
+      agent.startRecover(threadId, config.withRunId(RunId.random())).flatMap { run =>
+        runRef.set(run)
+        if cancelWanted then run.cancel()
+        val awaited = run.await()
+        val result =
+          if awaited.isLeft && Thread.currentThread().isInterrupted then
+            uninterrupted {
+              reinterrupt = true
+              if run.cancelAndAwaitEnd(options.drainTimeout) then run.awaitEnded() else Left(RecoveryTimedOut)
+            }
+          else if gone then uninterrupted(release(run)).pipe(_ => awaited)
+          else awaited
+        runRef.set(null)
+        result
+      }
 
     /** The history a new thread is seeded with: the input's earlier messages with `seedHistory`, else none. */
     private def seed(): Either[() => Unit, Seq[Message]] =
@@ -363,11 +414,14 @@ object AguiRun:
 
     /** Starts the run with this session's listener, follows it to its end and closes it. */
     private def follow(answering: Set[ToolCallId])(start: (StreamEvent => Unit) => Result[AgentRun]): Unit =
-      mapper = new AguiMapper(threadId, input.runId, Some(config.runId), options, answering)
-      // the state before the turn, read here and never on the listener; a new thread has none
-      if viewing then initial = latest().flatMap(mapper.viewOf)
+      // a recovery before the turn has written RUN_STARTED already, with this mapper
+      if !mapper.isStarted then
+        mapper = new AguiMapper(threadId, input.runId, Some(config.runId), options, answering)
+        // the state before the turn, read here and never on the listener; a new thread has none
+        if viewing then initial = latest().flatMap(mapper.viewOf)
       start(listen) match
-        case Left(error) => refuse(codeOf(error), messageOf(error))
+        case Left(error) if mapper.isStarted => mapped(_.failed(messageOf(error), codeOf(error)))
+        case Left(error)                     => refuse(codeOf(error), messageOf(error))
         case Right(run) =>
           runRef.set(run)
           if cancelWanted then run.cancel()

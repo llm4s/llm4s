@@ -1409,6 +1409,61 @@ class AguiRunSpec
     calls.get shouldBe 2
   }
 
+  it should "under Abandon, write RUN_STARTED before a slow recovery, then the turn's events" in {
+    // W1: the recovery re-runs a slow guardrail; the client has RUN_STARTED while it runs
+    val seen      = new Seen
+    val calls     = new AtomicInteger(0)
+    val startedAt = new java.util.concurrent.atomic.AtomicReference[Option[Boolean]](None)
+    val slow = new OutputGuardrail {
+      val name: String = "Slow"
+      def validate(value: String): Result[String] =
+        val n = calls.incrementAndGet()
+        // the recovery's call (the second) sees whether RUN_STARTED was written before it
+        if n == 2 then startedAt.set(Some(seen.all.exists(_.isInstanceOf[RunStarted])))
+        val end = System.nanoTime() + 1500.millis.toNanos
+        while n == 1 && System.nanoTime() < end do Try(Thread.sleep(50))
+        if value.contains("secret") then Left(ValidationError.invalid("output", "no secrets")) else Right(value)
+    }
+    val agent = guarded(
+      ScriptedLLMClient.of(CompletionFixture.simple(Secret), CompletionFixture.simple("a fine answer")),
+      slow
+    )
+    val options = AguiOptions.default.withStateView(Messages).withOnIncomplete(AguiIncomplete.Abandon)
+    val config  = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    codeOf(runAgui(agent, input("t-abandon-started"), options = options, config = config)) shouldBe "llm4s:timed_out"
+    AguiRun.stream(agent, AguiInput.parse(input("t-abandon-started", "again")).value, AguiScope.Unscoped, options)(
+      seen.emit
+    )
+    val events = checked(seen.all)
+    startedAt.get shouldBe Some(true)
+    types(events).count(_ == "RUN_STARTED") shouldBe 1
+    finishedResult(events) shouldBe Some(ujson.Str("a fine answer"))
+    events.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+  }
+
+  it should "under Abandon, send a recovery's interrupts without taking the message, or resume_required when strict" in {
+    // W2: the recovery re-runs a review that asks: the thread waits on it, so the new message is not taken
+    val agent = built(
+      Agent
+        .builder(
+          "assistant",
+          new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple(Secret), CompletionFixture.simple("never")))
+        )
+        .withStreaming()
+        .withMiddleware(new SlowReview(1500.millis))
+    )
+    val options = AguiOptions.default.withStateView(Messages).withOnIncomplete(AguiIncomplete.Abandon)
+    val config  = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    codeOf(runAgui(agent, input("t-abandon-asks"), options = options, config = config)) shouldBe "llm4s:timed_out"
+    val strict = runAgui(agent, input("t-abandon-asks", "again"), options = options.withStrictInterrupts(true))
+    codeOf(strict) shouldBe "llm4s:resume_required"
+    strict.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    val again = runAgui(agent, input("t-abandon-asks", "again"), options = options)
+    interrupts(again) should not be empty
+    again.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    snapshotTexts(again).map(_._2) should not contain "again"
+  }
+
   // ---- helpers bound to this spec's matchers
 
   private def runAgui(
@@ -1750,6 +1805,29 @@ object AguiRunSpec {
       answered(context) match {
         case Some(_) => next(request)
         case None    => ask(AgentMiddlewareQuestionSpec.Need("spend tokens?"))
+      }
+  }
+
+  /** Reviews the answer at finish: takes `slow` before it asks (waiting out interrupts), so a deadline lands there. */
+  final class SlowReview(slow: FiniteDuration)
+      extends org.llm4s.agent.graph.middleware.AgentMiddleware.Asking[
+        AgentMiddlewareQuestionSpec.Need,
+        AgentMiddlewareQuestionSpec.Info
+      ] {
+    private val first                                     = new AtomicBoolean(true)
+    val id: org.llm4s.agent.graph.middleware.MiddlewareId = org.llm4s.agent.graph.middleware.MiddlewareId("review")
+    override def guardsAnswer: Boolean                    = true
+    override def afterAgent(
+      answer: String,
+      context: org.llm4s.agent.graph.middleware.ModelContext
+    ): Result[org.llm4s.agent.graph.middleware.BoundaryResult] =
+      answered(context) match {
+        case Some(_) => Right(org.llm4s.agent.graph.middleware.BoundaryResult(answer))
+        case None =>
+          if first.getAndSet(false) then
+            val end = System.nanoTime() + slow.toNanos
+            while System.nanoTime() < end do Try(Thread.sleep(50))
+          ask(AgentMiddlewareQuestionSpec.Need("review the answer"))
       }
   }
 

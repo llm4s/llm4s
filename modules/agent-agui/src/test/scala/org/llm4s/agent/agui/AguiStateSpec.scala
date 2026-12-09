@@ -287,7 +287,9 @@ class AguiStateSpec extends AnyFlatSpec with Matchers with EitherValues:
     val failed = unpassedAt(answered).withStatus(CheckpointStatus.Failed)
     AguiTurns.unpassed(failed.withOutcome(RunOutcome.Blocked("NoSecrets"))) shouldBe false
     AguiTurns.unpassed(failed.withOutcome(RunOutcome.OutputInvalid(Vector("x")))) shouldBe false
-    AguiTurns.unpassed(failed.withOutcome(RunOutcome.Failed("ValidationError", "blank"))) shouldBe false
+    // a Failed outcome cannot vouch for a retraction: settlements that keep the answer write one too (below), so a
+    // block for another reason (a blank answer) holds its earlier answer back, on the safe side
+    AguiTurns.unpassed(failed.withOutcome(RunOutcome.Failed("ValidationError", "blank"))) shouldBe true
     AguiTurns.unpassed(failed.withOutcome(RunOutcome.Failed(org.llm4s.agent.Agent.AbandonedKind, "x"))) shouldBe true
     // a Running checkpoint naming no outcome: not a block
     AguiTurns.unpassed(unpassedAt(answered).withOutcome(RunOutcome.Blocked("g"))) shouldBe true
@@ -362,4 +364,25 @@ class AguiStateSpec extends AnyFlatSpec with Matchers with EitherValues:
     // a suspension on a tool call: its call is not an answer, and is kept
     val call = AssistantMessage(None, Seq(ToolCall(ToolCallId("c1"), "rm", ujson.Obj())))
     snapshotOf(AgentStatus.Suspended(approval), Seq(UserMessage("q"), call)) should have size 2
+  }
+
+  "A settlement that keeps the turn's answer" should "leave it unpassed: a worker's stop, an exhausted entry, a child's" in {
+    // the shapes AgentWorker and the runtime write (closeSettled, settleQueued, settleChild): a Failed checkpoint whose
+    // outcome is RunOutcome.Failed, its turn's tool calls closed by SettledTurn.closing, the answer and the turn's
+    // empty outcome kept
+    val settled = unpassedAt(answered).withStatus(CheckpointStatus.Failed)
+    Seq(
+      org.llm4s.agent.service.AgentWorker.CancelledKind   -> "the run was cancelled",
+      org.llm4s.agent.service.AgentWorker.InterruptedKind -> "interrupted by worker-2",
+      "AttemptsExhausted"                                 -> "attempts exhausted: queue entry e1 made 3 attempts",
+      "abandoned"                                         -> "the child was abandoned",
+      org.llm4s.agent.Agent.AbandonedKind                 -> "abandoned"
+    ).foreach { (kind, message) =>
+      withClue(kind) {
+        val c = settled.withOutcome(RunOutcome.Failed(kind, message))
+        AguiTurns.unpassed(c) shouldBe true
+        valid(mapper().finished(Right(result(AgentStatus.Completed("x"))), Some(c))).head shouldBe
+          MessagesSnapshot(Vector(ujson.Obj("id" -> "t1.0", "role" -> "user", "content" -> "q")))
+      }
+    }
   }
