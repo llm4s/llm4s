@@ -147,7 +147,7 @@ final class AguiMapper(
   /**
    * The view of `checkpoint`; `None` when it shows nothing, returns `Left` or throws (logged by class only), and,
    * without calling the view, when the checkpoint holds an answer its `afterAgent` hooks have not passed
-   * ([[AguiTurns]]): the client keeps the last state sent. `AguiRun` goes on to the checkpoint's parents then, so which
+   * ([[AguiTurns]]): the client keeps the last state sent. `AguiRun` goes back through the history then, so which
    * state that is does not depend on how many checkpoints the writer skipped.
    *
    * It touches no mapper state, so `AguiRun` may call it on the calling thread (for the state a request opens with) as

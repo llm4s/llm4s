@@ -68,11 +68,22 @@ private[agui] object AguiTurns:
 
   /** [[unpassed]], reading the checkpoint's own messages; `true` when they do not decode, on the safe side. */
   def unpassed(checkpoint: Checkpoint): Boolean =
-    checkpoint.snapshot.state.get("messages") match
-      case None => false
-      case Some(v) =>
-        Try(upickle.default.read[Vector[StoredMessage]](v.value)).toOption
-          .forall(ms => unpassed(checkpoint, ms.map(_.message)))
+    stored(checkpoint).exists(_.forall(ms => unpassed(checkpoint, ms)))
+
+  /**
+   * Whether `checkpoint` belongs to a turn that has not ended, or closes one whose answer is held back ([[unpassed]]):
+   * the state there is what the checkpoints before it show. `false` when its messages do not decode, so a thread that
+   * cannot be read is not searched.
+   */
+  def open(checkpoint: Checkpoint): Boolean = checkpoint.status match
+    case CheckpointStatus.Running | CheckpointStatus.Suspended => true
+    case _ => stored(checkpoint).exists(_.exists(ms => unpassed(checkpoint, ms)))
+
+  /** The checkpoint's messages: `None` with no such key, `Some(None)` when they do not decode. */
+  private def stored(checkpoint: Checkpoint): Option[Option[Vector[Message]]] =
+    checkpoint.snapshot.state
+      .get("messages")
+      .map(v => Try(upickle.default.read[Vector[StoredMessage]](v.value)).toOption.map(_.map(_.message)))
 
   /** Whether the result's messages end with an answer its hooks passed: a completed turn's, or after a block. */
   def passed(status: AgentStatus): Boolean = status match
