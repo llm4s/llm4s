@@ -472,6 +472,24 @@ class PostgresLongTermStoreUnitSpec extends AnyFlatSpec with Matchers with Eithe
     attempted.take() shouldBe Vector("a")
   }
 
+  it should "not start another vector transaction after cancellation during a write that succeeds" in {
+    val (script, store) = twoFreshVectors()
+    script.failUpdate = (sql, params) =>
+      if sql == Sql.putStoreVector(t) && params(1) == "a" then Thread.currentThread().interrupt()
+      false
+    val outcome = new java.util.concurrent.LinkedBlockingQueue[(Vector[Any], Boolean)]()
+    val worker = Thread.ofVirtual().start { () =>
+      store.semanticSearch(ns, "a", 10).value.items.map(_.entry.key) shouldBe Vector("a", "b")
+      // Thread.interrupted() reads the flag and clears it, so the worker ends without it
+      outcome.add(script.madeWith(Sql.putStoreVector(t)).map(_(1)) -> Thread.interrupted())
+    }
+
+    worker.join(10.seconds.toMillis)
+    worker.isAlive shouldBe false
+    outcome.size shouldBe 1
+    outcome.take() shouldBe (Vector("a") -> true)
+  }
+
   "The long-term store's limits" should "be the ones it was opened with, the default unless given" in {
     val checkpointer = scripted(PartialFunction.empty).store()
     checkpointer.longTermStore().limits shouldBe StoreLimits.default

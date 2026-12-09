@@ -94,12 +94,16 @@ class PostgresLongTermStoreSpec
     result
   }
 
-  /** Waits until this schema's statement naming `table` is blocked by a PostgreSQL lock. */
-  private def awaitBlocked(schema: String, table: String): Unit = {
+  /**
+   * Waits until a statement that starts `verb "schema".table` is blocked by a PostgreSQL lock. Matching the statement's
+   * start, not any mention of the table, keeps the write-back (whose `WHERE EXISTS` names the items table) from
+   * standing in for the delete it waits behind.
+   */
+  private def awaitBlocked(schema: String, verb: String, table: String): Unit = {
     val sql =
       s"""SELECT COUNT(*) FROM pg_stat_activity
          |WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'
-         |AND query LIKE '%"$schema".$table%'""".stripMargin
+         |AND query LIKE '$verb "$schema".$table %'""".stripMargin
     val deadline = System.nanoTime() + waitBound.toNanos
     var blocked  = false
     while !blocked && System.nanoTime() < deadline do
@@ -166,9 +170,9 @@ class PostgresLongTermStoreSpec
       Using.resource(PgCheckpointerDb.connect()) { control =>
         execute(control, s"SELECT pg_advisory_lock(hashtextextended('$schema', 0))")
         val searching = fork(store.semanticSearch(ns, "cat", 10))
-        awaitBlocked(schema, "checkpoint_store_vectors")
+        awaitBlocked(schema, "INSERT INTO", "checkpoint_store_vectors")
         val deleting = fork(delete(store, ns))
-        awaitBlocked(schema, "checkpoint_store_items")
+        awaitBlocked(schema, "DELETE FROM", "checkpoint_store_items")
         execute(control, s"SELECT pg_advisory_unlock(hashtextextended('$schema', 0))")
         await(searching).value.items.map(_.entry.key).toSet shouldBe Set("a", "b")
         await(deleting).value shouldBe 2
@@ -456,7 +460,7 @@ class PostgresLongTermStoreSpec
         statement.executeUpdate() shouldBe 1
       }
       val searching = fork(store.semanticSearch(ns, "cat", 10))
-      awaitBlocked(schema, "checkpoint_store_vectors")
+      awaitBlocked(schema, "INSERT INTO", "checkpoint_store_vectors")
       connection.commit()
       await(searching).value.items.map(_.entry.key).toSet shouldBe Set("a", "b")
     }
