@@ -1,5 +1,5 @@
 // node convert/src/cli.ts --src <docs dir> --base /next/ [--ref <name>] [--out DIR] [--public DIR] [--data DIR]
-//                          [--manifest FILE] [--report-dir DIR]
+//                          [--manifest FILE] [--report-dir DIR] [--edit-links yes|no]
 //
 // Converts docs/ (as extracted from a git ref) into the site's content collection, and writes conversion-report.json
 // and conversion-report.md: every page, converted, skipped by the manifest or failed, with its problems. Exits 1 when
@@ -32,6 +32,8 @@ function parseArgs(argv: string[]): Record<string, string> {
 const args = parseArgs(process.argv.slice(2));
 if (!args.src) usage('--src <docs dir> is required');
 const base = args.base ?? '/next/';
+const editLinks = args['edit-links'] ?? 'no';
+if (editLinks !== 'yes' && editLinks !== 'no') usage(`--edit-links must be yes or no: ${editLinks}`);
 if (!isSafeBase(base)) usage(`--base must be /<segment>/.../, segments of [A-Za-z0-9._-] that are not only dots: '${base}'`);
 const started = performance.now();
 const result: ConvertResult = convertSite({
@@ -41,6 +43,7 @@ const result: ConvertResult = convertSite({
   dataDir: path.resolve(args.data ?? path.join(SITE, 'src', 'generated')),
   base,
   manifest: readManifest(path.resolve(args.manifest ?? path.join(SITE, 'convert', 'manifest.yml'))),
+  editLinks: editLinks === 'yes',
 });
 const seconds = (performance.now() - started) / 1000;
 const reportDir = path.resolve(args['report-dir'] ?? path.join(SITE, 'out'));

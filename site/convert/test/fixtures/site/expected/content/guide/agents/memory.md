@@ -16,6 +16,8 @@ head:
 editUrl: https://github.com/llm4s/llm4s/edit/main/docs/guide/agents/memory.md
 ---
 
+<span id="agent-memory"></span>
+
 <span class="badge badge-success">Stable</span>
 
 ## Stores {#memory-stores}

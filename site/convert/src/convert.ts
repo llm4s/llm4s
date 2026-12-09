@@ -8,12 +8,12 @@ import { readSite } from './jekyll.ts';
 import { convertKramdown } from './kramdown.ts';
 import { createLiquid, renderLiquid } from './liquid.ts';
 import type { LiquidSite } from './liquid.ts';
-import { LIVE_ORIGIN, rewriteLinks } from './links.ts';
+import { LIVE_ORIGIN, directoryOf, rewriteLinks } from './links.ts';
 import type { LinkContext } from './links.ts';
 import type { ManifestEntry } from './manifest.ts';
 import { fencedLines, inlineText } from './markdown.ts';
 import { buildSidebar } from './nav.ts';
-import { kramdownIds } from '../../plugins/heading-ids.ts';
+import { kramdownIds, kramdownSlug } from '../../plugins/heading-ids.ts';
 import type { NavPage, SidebarItem } from './nav.ts';
 
 export type PageStatus = 'converted' | 'skipped' | 'failed';
@@ -40,6 +40,8 @@ export interface ConvertOptions {
   base: string;
   manifest: ManifestEntry[];
   now?: Date;
+  /** Give each page an edit link to its docs/ source on main: only for the build of main (build.sh decides). */
+  editLinks?: boolean;
 }
 
 export interface ConvertResult {
@@ -58,6 +60,7 @@ export interface PageContext {
   liquid: LiquidSite;
   links: LinkContext;
   base: string;
+  editLinks?: boolean;
 }
 
 /** The Starlight slug of a page: its Jekyll URL without the `.html`, `/index` or slashes, so every URL is kept. */
@@ -151,35 +154,65 @@ function headEntries(site: JekyllSite, page: SourcePage, ctx: PageContext): { he
 /** A share image is a static file: copied under the version, linked by absolute URL as og:image must be. */
 function rewriteImage(ctx: PageContext, page: SourcePage, p: string): { url: string } | { error: string } {
   if (/^https?:\/\//.test(p)) return { url: p };
-  const abs = p.startsWith('/') ? p : path.posix.join(path.posix.dirname(page.url), p);
+  // As the link rewriter resolves: against the page's directory, which a directory-style URL (`/guide/agents/`) is itself.
+  const abs = path.posix.normalize(p.startsWith('/') ? p : path.posix.join(directoryOf(page.url), p));
   if (!ctx.site.assets.has(abs)) return { error: `${p} is not a file of docs/` };
   ctx.links.usedAssets.add(abs);
   return { url: `${LIVE_ORIGIN}${ctx.base}${abs.slice(1)}` };
 }
 
-/** Takes the page's first level-1 heading out of the body: Starlight renders `title` as the heading. */
-export function extractTitle(body: string): { title: string | null; body: string; extraH1: number } {
+const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
+const EXPLICIT_ID = /\s*\{:?\s*#([A-Za-z][\w:.-]*)\s*\}\s*$/;
+
+/**
+ * Takes the page's first level-1 heading out of the body: Starlight renders `title` as the heading. The heading's
+ * kramdown id (or its explicit `{#id}`) stays, as an empty anchor at the top of the body, so links to it still land.
+ * Headings after it keep the ids kramdown gave them: one that repeats its text (`foo-1`) is given that id explicitly,
+ * because the heading-ids plugin no longer sees the title to count it.
+ */
+export function extractTitle(body: string): { title: string | null; body: string; extraH1: number; titleId: string | null } {
   const lines = body.split('\n');
   const fenced = fencedLines(lines);
   let title: string | null = null;
+  let titleId: string | null = null;
   let extraH1 = 0;
+  // Repeat counters per slug: kramdown's (which saw the title) and the heading-ids plugin's (which will not).
+  const kramdown = new Map<string, number>();
+  const rendered = new Map<string, number>();
+  const take = (seen: Map<string, number>, slug: string, commit: boolean) => {
+    const n = (seen.get(slug) ?? -1) + 1;
+    if (commit) seen.set(slug, n);
+    return n > 0 ? `${slug}-${n}` : slug;
+  };
   for (let i = 0; i < lines.length; i++) {
     if (fenced[i]) continue;
-    const m = /^ {0,3}#[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(lines[i]);
+    const m = HEADING.exec(lines[i]);
     if (!m) continue;
-    if (title === null) {
-      title = inlineText(m[1].replace(/\s*\{#[^}]*\}\s*$/, ''));
+    const explicit = EXPLICIT_ID.exec(m[2]);
+    const text = m[2].replace(EXPLICIT_ID, '');
+    const slug = kramdownSlug(inlineText(text));
+    const id = explicit ? explicit[1] : take(kramdown, slug, true);
+    if (title === null && m[1] === '#') {
+      title = inlineText(text);
+      titleId = id;
       let n = 1;
       while (i + n < lines.length && lines[i + n].trim() === '' && !fenced[i + n]) n++;
       lines.splice(i, n);
       fenced.splice(i, n);
       i--;
-    } else extraH1++;
+      continue;
+    }
+    if (m[1] === '#') extraH1++;
+    if (explicit) continue;
+    // The plugin counts only the headings it names; one given an explicit id here is not counted.
+    if (take(rendered, slug, false) === id) take(rendered, slug, true);
+    else lines[i] = `${lines[i].replace(/[ \t]+#+[ \t]*$/, '').replace(/[ \t]+$/, '')} {#${id}}`;
   }
   while (lines.length && lines[0].trim() === '') lines.shift();
   // A thematic break `---` that now opens the body would read as a second front matter block: write it as `***`.
   if (lines.length && /^ {0,3}-{3,}\s*$/.test(lines[0])) lines[0] = '***';
-  return { title, body: lines.join('\n'), extraH1 };
+  if (titleId) lines.unshift(`<span id="${titleId}"></span>`, '');
+  return { title, body: lines.join('\n'), extraH1, titleId };
 }
 
 function toFrontMatter(fm: Record<string, unknown>): string {
@@ -241,8 +274,8 @@ export function convertPage(ctx: PageContext, page: SourcePage): { text: string;
     sidebar: sidebarFrontMatter(page),
     head: head.length ? head : undefined,
     pagefind: page.frontMatter.search_exclude === true ? false : undefined,
-    // Starlight's edit link appends the content path; a post's source is under docs/_posts/, not news/.
-    editUrl: editUrlOf(page),
+    // Only the build of main links to the source: an older version's page may no longer exist there, or say otherwise.
+    editUrl: ctx.editLinks ? editUrlOf(page) : false,
   };
   if (report.errors.length) report.status = 'failed';
   return { text: toFrontMatter(fm) + body.replace(/\s*$/, '\n'), title, report };
@@ -368,6 +401,33 @@ function navRecord(page: SourcePage, title: string, skipped: boolean): NavPage {
 export const OWN_PUBLIC = 'site';
 
 /**
+ * Where `rel` lands under `root`, after normalising (`..`, `.`, repeated slashes) and resolving: an error when it is
+ * `root` itself, outside it, or in one of the `reserved` top-level folders (compared without case, as macOS does).
+ * Every file the converter writes goes through it, so no docs/ path can write outside the folder it is meant for.
+ */
+export function safeDest(root: string, rel: string, reserved: string[] = []): { path: string } | { error: string } {
+  const top = path.resolve(root);
+  const dest = path.resolve(top, rel.replace(/^[\\/]+/, ''));
+  const within = path.relative(top, dest);
+  if (within === '' || within === '..' || within.startsWith('..' + path.sep) || path.isAbsolute(within)) {
+    return { error: `${rel} resolves outside ${root}` };
+  }
+  const first = within.split(path.sep)[0].toLowerCase();
+  const hit = reserved.find((r) => r.toLowerCase() === first);
+  return hit ? { error: `${rel} resolves into the reserved ${hit}/ of ${root}` } : { path: dest };
+}
+
+/** Writes `rel` under `root` (a string, or a copy of the file `from`), checked by safeDest. Returns the error, if any. */
+export function safeWrite(root: string, rel: string, content: string | { from: string }, reserved: string[] = []): string | null {
+  const d = safeDest(root, rel, reserved);
+  if ('error' in d) return d.error;
+  fs.mkdirSync(path.dirname(d.path), { recursive: true });
+  if (typeof content === 'string') fs.writeFileSync(d.path, content);
+  else fs.copyFileSync(content.from, d.path);
+  return null;
+}
+
+/**
  * A version's base path: `/`, then one or more segments of `[A-Za-z0-9._-]`, none of them only dots, each ending in `/`.
  * build.sh deletes the folder a base names, so `/`, an empty base, `.` and `..` are refused; it applies the same rule.
  */
@@ -388,7 +448,7 @@ export function convertSite(opts: ConvertOptions): ConvertResult {
   const liquid = createLiquid(site, opts.now);
   const usedAssets = new Set<string>();
   const links: LinkContext = { site, base: opts.base, newUrl: (p) => newUrlOf(opts.base, p), usedAssets };
-  const ctx: PageContext = { site, liquid, links, base: opts.base };
+  const ctx: PageContext = { site, liquid, links, base: opts.base, editLinks: opts.editLinks ?? false };
   const manifest = new Map(opts.manifest.map((e) => [e.page, e]));
   const siteWarnings: string[] = [];
   const siteErrors: string[] = [];
@@ -419,14 +479,20 @@ export function convertSite(opts: ConvertOptions): ConvertResult {
         result.report.errors.push(`${why}: build it as components and list it in convert/manifest.yml`);
       } else result = convertPage(ctx, page);
     }
-    const dest = path.join(opts.out, outputPath(page));
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, result.text);
+    const written = safeWrite(opts.out, outputPath(page), result.text);
+    if (written) {
+      result.report.errors.push(written);
+      result.report.status = 'failed';
+    }
     reports.push(result.report);
     nav.push(navRecord(page, result.title, result.report.status === 'skipped'));
     for (const [from, to] of Object.entries(redirectsOf(opts.base, page))) {
       const claimed = redirects[from] ?? htmlRedirects[from];
-      if (claimed && claimed !== to) siteErrors.push(`redirect ${from} is claimed by two pages`);
+      if (from.split('/').some((seg) => /^\.+$/.test(seg))) siteErrors.push(`redirect ${from} of ${page.rel}: a . or .. segment`);
+      else if ((from.split('/')[1] ?? '').toLowerCase() === OWN_PUBLIC) {
+        siteErrors.push(`redirect ${from} of ${page.rel}: /${OWN_PUBLIC}/ holds the site's own files`);
+      }
+      else if (claimed && claimed !== to) siteErrors.push(`redirect ${from} is claimed by two pages`);
       // A redirect never shadows another page: that page keeps the URL.
       else if ([from, from + '.html', from + '/'].some((u) => (site.byUrl.get(u) ?? page) !== page)) {
         siteWarnings.push(`redirect ${from} of ${page.rel} dropped: another page is served there`);
@@ -435,34 +501,29 @@ export function convertSite(opts: ConvertOptions): ConvertResult {
     }
   }
   for (const [from, to] of Object.entries(htmlRedirects)) {
-    if (site.assets.has(from) || from.startsWith(`/${OWN_PUBLIC}/`)) {
-      siteErrors.push(`redirect ${from}: a file of docs/ or the site is served there`);
+    if (site.assets.has(from)) {
+      siteErrors.push(`redirect ${from}: a file of docs/ is served there`);
       continue;
     }
-    const dest = path.join(opts.publicDir, from.slice(1));
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, redirectFile(to));
+    const err = safeWrite(opts.publicDir, from, redirectFile(to), [OWN_PUBLIC]);
+    if (err) siteErrors.push(`redirect ${from}: ${err}`);
   }
   for (const asset of [...usedAssets].sort()) {
-    const from = path.join(opts.src, asset.slice(1));
-    if (asset.startsWith(`/${OWN_PUBLIC}/`)) {
-      siteErrors.push(`${asset}: docs/${OWN_PUBLIC}/ would land in the site's own public/${OWN_PUBLIC}/`);
-      continue;
-    }
-    const dest = path.join(opts.publicDir, asset.slice(1));
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(from, dest);
+    const from = safeDest(opts.src, asset);
+    const err = 'error' in from ? from.error : safeWrite(opts.publicDir, asset, { from: from.path }, [OWN_PUBLIC]);
+    if (err) siteErrors.push(`${asset}: ${err}`);
   }
   const { sidebar, orphans } = buildSidebar(nav);
   siteWarnings.push(...orphans.map((o) => `navigation: ${o}`));
-  writeJson(path.join(opts.dataDir, 'nav.json'), nav);
-  writeJson(path.join(opts.dataDir, 'sidebar.json'), sidebar satisfies SidebarItem[]);
-  writeJson(path.join(opts.dataDir, 'redirects.json'), redirects);
+  writeJson(opts.dataDir, 'nav.json', nav);
+  writeJson(opts.dataDir, 'sidebar.json', sidebar satisfies SidebarItem[]);
+  writeJson(opts.dataDir, 'redirects.json', redirects);
   return { pages: reports, siteWarnings, siteErrors, redirects, htmlRedirects, assets: [...usedAssets].sort() };
 }
 
-function writeJson(file: string, value: unknown): void {
-  fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
+function writeJson(dir: string, name: string, value: unknown): void {
+  const err = safeWrite(dir, name, JSON.stringify(value, null, 2) + '\n');
+  if (err) throw new Error(err);
 }
 
 export type { FrontMatter };

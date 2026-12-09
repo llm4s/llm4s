@@ -4,6 +4,7 @@ title: Agents
 parent: User Guide
 nav_order: 1
 has_children: true
+image: card.png
 description: "A section page with a child, callouts and kramdown heading ids."
 ---
 

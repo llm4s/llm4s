@@ -8,13 +8,15 @@ head:
   - tag: meta
     attrs:
       property: og:image
-      content: https://llm4s.org/next/image_assets/social/guide.png
+      content: https://llm4s.org/next/guide/agents/card.png
   - tag: meta
     attrs:
       name: twitter:image
-      content: https://llm4s.org/next/image_assets/social/guide.png
+      content: https://llm4s.org/next/guide/agents/card.png
 editUrl: https://github.com/llm4s/llm4s/edit/main/docs/guide/agents/index.md
 ---
+
+<span id="agents-and-the-agent-runtime"></span>
 
 :::note
 Agents are built once and run by thread.

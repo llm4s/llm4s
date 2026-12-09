@@ -64,11 +64,22 @@ else
   SRC="$WORK/docs"
   LABEL="$REF ($(git -C "$ROOT" rev-parse --short "$REF^{commit}"))"
 fi
+
+# Edit links ("Edit page" -> github.com/llm4s/llm4s/edit/main/docs/<file>) only in the build of main: the ref is `main`
+# or `origin/main`, or its commit is origin/main's (CI's push to main builds HEAD). Any other ref (a tag such as
+# docs-1.1-preview or v1.1.0, a pull request's merge commit, `.`) gets none: its pages may differ from main's sources.
+EDIT_LINKS=no
+if [ "$REF" = "main" ] || [ "$REF" = "origin/main" ]; then
+  EDIT_LINKS=yes
+elif [ "$REF" != "." ] && main_commit="$(git -C "$ROOT" rev-parse --verify -q "origin/main^{commit}")" \
+  && [ "$(git -C "$ROOT" rev-parse "$REF^{commit}")" = "$main_commit" ]; then
+  EDIT_LINKS=yes
+fi
 t1=$(ms)
 
 mkdir -p "$REPORTS"
 convert_status=0
-node convert/src/cli.ts --src "$SRC" --base "$BASE" --ref "$LABEL" --report-dir "$REPORTS" || convert_status=$?
+node convert/src/cli.ts --src "$SRC" --base "$BASE" --ref "$LABEL" --report-dir "$REPORTS" --edit-links "$EDIT_LINKS" || convert_status=$?
 t2=$(ms)
 if [ "$convert_status" -ne 0 ]; then
   echo "build.sh: conversion of $LABEL failed; see ${REPORTS}conversion-report.md" >&2
@@ -87,5 +98,5 @@ if [ "$build_status" -ne 0 ]; then
 fi
 
 pages=$(find "$DEST" -name '*.html' | wc -l | tr -d ' ')
-printf 'built %s into %s: %s HTML files. extract %ss, convert %ss, astro build %ss, total %ss\n' \
-  "$LABEL" "$BASE" "$pages" "$(secs "$t0" "$t1")" "$(secs "$t1" "$t2")" "$(secs "$t2" "$t3")" "$(secs "$t0" "$t3")"
+printf 'built %s into %s (edit links: %s): %s HTML files. extract %ss, convert %ss, astro build %ss, total %ss\n' \
+  "$LABEL" "$BASE" "$EDIT_LINKS" "$pages" "$(secs "$t0" "$t1")" "$(secs "$t1" "$t2")" "$(secs "$t2" "$t3")" "$(secs "$t0" "$t3")"

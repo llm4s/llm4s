@@ -22,6 +22,8 @@ head:
 editUrl: https://github.com/llm4s/llm4s/edit/main/docs/guide/index.md
 ---
 
+<span id="user-guide"></span>
+
 <div class="lead">
 
 Everything about LLM4S 1.0.0, released 25 November 2026.

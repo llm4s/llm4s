@@ -12,12 +12,12 @@ import { assertFixture, fixturePairs } from './helpers.ts';
 for (const { name, input, expectedFile } of fixturePairs('title')) {
   test(`title: ${name}`, () => {
     const r = extractTitle(input);
-    assertFixture(expectedFile, `title: ${r.title}\nmore level-1 headings: ${r.extraH1}\n---\n${r.body}`);
+    assertFixture(expectedFile, `title: ${r.title}\nid: ${r.titleId}\nmore level-1 headings: ${r.extraH1}\n---\n${r.body}`);
   });
 }
 
 test('a page with no level-1 heading has no title from its body', () => {
-  assert.deepEqual(extractTitle('Just text.\n'), { title: null, body: 'Just text.\n', extraH1: 0 });
+  assert.deepEqual(extractTitle('Just text.\n'), { title: null, body: 'Just text.\n', extraH1: 0, titleId: null });
 });
 
 test('inline Markdown is reduced to its text', () => {

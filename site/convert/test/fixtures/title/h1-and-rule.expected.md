@@ -1,6 +1,9 @@
 title: The Agent heading, linked
+id: explicit
 more level-1 headings: 1
 ---
+<span id="explicit"></span>
+
 ***
 
 Body.

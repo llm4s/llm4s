@@ -40,7 +40,8 @@ const GENERATED: Array<{ prefix: string; to: 'version' | 'live' }> = [
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const LIVE = /^https?:\/\/(?:www\.)?llm4s\.org(?=\/|$|[?#])/i;
 
-function directoryOf(url: string): string {
+/** The directory a page's relative links resolve against: a directory-style URL is its own directory. */
+export function directoryOf(url: string): string {
   return url.endsWith('/') ? url : url.slice(0, url.lastIndexOf('/') + 1);
 }
 

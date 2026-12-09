@@ -29,6 +29,8 @@ head:
 editUrl: https://github.com/llm4s/llm4s/edit/main/docs/reference/contributing.md
 ---
 
+<span id="contributing-to-llm4s"></span>
+
 ## Before you start
 
 Read [the guide](/next/guide/) first: relative links resolve against the permalink, `/contribute/`.
