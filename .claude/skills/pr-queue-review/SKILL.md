@@ -44,9 +44,10 @@ Before posting a REQUEST CHANGES, open the cited lines yourself and confirm the 
 
 | Verdict | Action |
 |---|---|
-| APPROVE, CI green | The head must still equal the reviewed SHA, and DCO and the other required checks must pass (`ci=` covers only the CI workflow). On a re-review, remove `Awaiting updates`. `bash .claude/skills/pr-queue-review/scripts/approve-enqueue.sh N <full-sha> "<what was checked>"` does both checks, approves, and enqueues pinned to the SHA (`gh pr merge` is refused). For an approval without an enqueue, `gh pr review N --approve --body ...`. |
+| APPROVE, CI green | The head must still equal the reviewed SHA, and DCO and the other required checks must pass (`ci=` covers only the CI workflow). On a re-review, remove `Awaiting updates`. `bash .claude/skills/pr-queue-review/scripts/approve-enqueue.sh N <full-sha> patch|minor "<what was checked>"` does both checks, sets the `semver:` label to the reviewed level, approves, and enqueues pinned to the SHA (`gh pr merge` is refused). For an approval without an enqueue, `gh pr review N --approve --body ...`. |
 | NITS-ONLY | Approve and enqueue as above, with the nit in the approval body marked optional. Fixing it on the contributor's branch is also allowed: an agent makes the fix in a scratchpad worktree at the reviewed SHA, runs the touched suites, and commits signed off (`git commit -s`) without pushing; you push it to the fork. A push to a fork may be blocked: then ask the user, and never work around it. The push restarts CI: enqueue the new head once it is green. |
 | APPROVE, `ci=action_required` or running | Approve now. Tell the user which workflow runs need approving. Never approve a workflow run yourself. Then wait for CI in the background, `bash .claude/skills/pr-queue-review/scripts/wait-ci.sh N...` with `run_in_background: true`, and enqueue when it reports success and the required checks pass; if the session ends first, list it under "Needs you". |
+| Assessed `semver:major` | Never enqueue (the script refuses it). Label it `semver:major`, then request changes showing how to avoid the break (the checklist's Semver section). If the author confirms the break is unavoidable, it stays open labelled, or closes with its plan recorded in #3112. Tell the user. |
 | REQUEST CHANGES | `gh pr review N --request-changes --body-file <scratchpad>/r<N>.md`, then `gh pr edit N --add-label "Awaiting updates"`. |
 | A required check other than CI fails (`approve-enqueue.sh` or `wait-ci.sh` shows it) | Read the job log (`gh run view RUN --log-failed`). A tool failure such as TruffleHog exiting 125 with no detector output is infra: `gh run rerun RUN --failed`, then enqueue when it passes. A verified secret is a real finding: request changes, and tell the user at once. |
 | Enqueue refused | Read the error: a required check not green on that head means waiting for (or rerunning) it. Never bypass a required check. |
@@ -56,7 +57,7 @@ Record any follow-up that has to wait until a PR merges (e.g. moving an issue to
 
 ## 5. Report to the user
 Use these sections, each with PR numbers and one line on why:
-1. **Approved and in the queue**, with queue positions.
+1. **Approved and in the queue**, with queue positions and each PR's semver level.
 2. **Changes requested**, with the bug, its impact and the ask.
 3. **Needs you**: workflow approvals, blocked pushes, decisions.
 4. **No change**: waiting on authors, drafts.
@@ -68,4 +69,5 @@ Use these sections, each with PR numbers and one line on why:
 - **Enqueuing without pinning the head.** An author can push between review and enqueue. `enqueue.sh` passes `expectedHeadOid`.
 - **Posting a subagent's finding unchecked.** Read the cited lines first.
 - **Re-reviewing a PR with `new=no`.** Nothing changed, and the author has not answered yet.
+- **Enqueuing without a semver label.** `docs/reference/release.md` requires one before merging: it decides what a patch release may carry. `approve-enqueue.sh` sets it.
 - **Forgetting the label.** Without `Awaiting updates`, PRs waiting on their authors look like PRs waiting on the maintainers.

@@ -29,6 +29,32 @@ Run commands from the llm4s checkout. Read the code at the PR head (`git fetch o
   - PascalCase constants;
   - no `sys.env` and no `ConfigFactory.load()`.
 
+## Semver level (every PR)
+Assess the level from the code, not from the box the author ticked in the PR template. The policy is `docs/reference/release.md`, "Merging after 1.0"; the frozen modules are those calling `mimaFrozen` in `build.sbt` (core, openai, openai-compatible, anthropic, gemini, ollama, agent).
+
+| The PR | Level |
+|---|---|
+| Fixes a bug, or changes docs, tests, samples, the build or `private[llm4s]` code | `patch` |
+| Adds a public API, an overload, a config key, or deprecates something | `minor` |
+| Changes released `@Experimental` code, or released code in a Beta or Experimental module, in a way that breaks existing user code (adding an enum case or a case-class field counts) | `minor`, and the changelog fragment needs `breaking:` front matter and a migration note |
+| Breaks a `@Stable` API of a frozen module, in source, binary or behaviour (`docs/reference/compatibility-policy.md`, "What the promise covers"; release.md's "What review checks" relabels a behaviour break major) | `major`: never merged before 2.0 |
+
+MiMa fails a binary break in CI. Look for what it misses:
+- **Source breaks:** a changed default argument, an overload that makes an existing call ambiguous, a new `given` or implicit that a wildcard import pulls in, a type parameter's variance, a new abstract member on a trait users implement, a new case in an enum or sealed type users match on, a public case class's fields or arity. Scala 3 keeps `unapply` public when the constructor is private, so a positional pattern on a "private constructor plus `with*`" type still breaks when a field is added.
+- **Behaviour breaks:** a config key renamed without an alias, a changed default value, stored JSON or rows written differently, an error that used to be a `Right`, a refusal that used to succeed.
+- Code that is not in a release can change freely, including in breaking ways, and needs no `breaking:` line; the PR is still `minor` if it adds API. Check against the latest release tag `vX.Y.Z`: `git cat-file -e v1.0.0:<path>` fails when the file is new, and `git show v1.0.0:<path>` shows the released signature. Other tags (`docs-*`) are not releases.
+
+Check the changelog fragment against the level. A `breaking:` line is required for every row-3 change. A PR that edits an existing fragment must still have a `breaking:` line covering what it adds. A missing one is a finding.
+
+Breaks reach users through other APIs too: grep the Java facade (`modules/java-api`) and `modules/kotlin-api` for the changed type.
+
+When the change is `major`, the verdict is REQUEST CHANGES. The body shows how to avoid the break, using the patterns in `docs/reference/compatibility-policy.md` ("Changing a Frozen API without breaking it"):
+- add the new API beside the old;
+- deprecate the old with `@deprecated("use X", since = "1.N")`;
+- use an overload instead of a new parameter, and a `with*` setter instead of a new constructor field.
+
+If the break is unavoidable, the PR is parked: labelled `semver:major` and left open, or closed with its plan recorded in the 2.0 tracking issue (#3112).
+
 ## Public API (a frozen module: grep `mimaFrozen` in `build.sbt`)
 MiMa catches binary breaks only. Also check:
 - **No source break or behaviour change to a `@Stable` member.** Replacing one means adding the new API beside it, `@deprecated("use X", since = "<version>")` on the old, a *Deprecated* changelog line and a migration note.
@@ -39,7 +65,7 @@ MiMa catches binary breaks only. Also check:
   - adding a field keeps the previous `apply` as an overload without defaults;
   - the type's row in `PositionalPatternsGainFields` (`modules/scalafix-rules`) is updated, and the migration guide has a line.
 - **Kotlin.** A changed Scala API that `modules/kotlin-api` uses: grep it. Its Gradle build is outside sbt, so `sbt test` never compiles it.
-- **Changelog.** A breaking change in a Beta or Experimental module has `breaking:` front matter linking its `docs/reference/migration.md` note. Check the `semver:` label matches.
+- **Changelog.** A breaking change in a Beta or Experimental module has `breaking:` front matter linking its `docs/reference/migration.md` note.
 
 ## Stored formats
 A change to a type inside stored messages, checkpoints, durable events, the exchange log or a store's tables needs both of these:
@@ -76,6 +102,7 @@ Ask for both if either is missing. Durable events carry no message content (CLAU
 Per PR:
 - the verdict: APPROVE, NITS-ONLY or REQUEST CHANGES;
 - the full head SHA reviewed;
+- the semver level (patch, minor or major), with a one-line reason; for minor, the API added or the Experimental code changed;
 - what you ran, with results;
 - findings as file:line, the failure scenario and the fix;
 - for REQUEST CHANGES, a ready-to-post body (specific, polite, no `@` mentions).
