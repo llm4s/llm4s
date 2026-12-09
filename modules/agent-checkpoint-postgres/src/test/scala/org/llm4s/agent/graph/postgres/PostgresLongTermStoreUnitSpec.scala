@@ -51,6 +51,21 @@ class PostgresLongTermStoreUnitSpec extends AnyFlatSpec with Matchers with Eithe
 
   private def statements(script: ScriptedPostgres): Vector[String] = script.made.map(_._1)
 
+  /** Two items, `a` and `b`, whose vectors one semantic search will try to keep in that order. */
+  private def twoFreshVectors(): (ScriptedPostgres, LongTermStore) = {
+    val embedder = new EmbeddingProvider {
+      def embed(request: EmbeddingRequest): Result[EmbeddingResponse] =
+        Right(EmbeddingResponse(request.input.map(text => Seq(text.count(_ == 'a').toDouble))))
+    }
+    val index = StoreIndex(embedder, EmbeddingModelConfig(ModelName("a"), 1))
+    val script = scripted {
+      case (sql, _) if sql == Sql.storeItemsFirst(t) =>
+        Vector(Vector[Any]("a", "\"aa\"", now), Vector[Any]("b", "\"bb\"", now))
+      case (sql, params) if sql == Sql.storeVectors(t) && params == Vector(id) => Vector.empty
+    }
+    script -> script.store().longTermStore(StoreLimits.default, index)
+  }
+
   "The long-term store's schema step" should "add its three tables to a version-5 schema, and change no other" in {
     PostgresSchema.plan("s", 5, 6, PostgresSchema.steps).value shouldBe Vector(5)
     val ddl = PostgresSchema.steps(5)(PostgresSchema.Tables("s"))
@@ -411,6 +426,41 @@ class PostgresLongTermStoreUnitSpec extends AnyFlatSpec with Matchers with Eithe
     written.drop(5) shouldBe Vector(id, "y")
     store.semanticSearch(ns, "a", 0).left.value shouldBe a[BackendRefused]
     script.store().longTermStore().semanticSearch(ns, "a", 10).left.value.message should include("no semantic index")
+  }
+
+  it should "keep the other vectors when one item disappears mid-write" in {
+    val (script, store) = twoFreshVectors()
+    script.failUpdate = (sql, params) => sql == Sql.putStoreVector(t) && params(1) == "a"
+
+    store.semanticSearch(ns, "a", 10).value.items.map(_.entry.key) shouldBe Vector("a", "b")
+    script.madeWith(Sql.putStoreVector(t)).map(_(1)) shouldBe Vector("a", "b")
+  }
+
+  it should "not retry the remaining vectors after a transient write failure" in {
+    val (script, store) = twoFreshVectors()
+    script.updateFailureState = "08006"
+    script.failUpdate = (sql, params) => sql == Sql.putStoreVector(t) && params(1) == "a"
+
+    store.semanticSearch(ns, "a", 10).value.items.map(_.entry.key) shouldBe Vector("a", "b")
+    script.madeWith(Sql.putStoreVector(t)).map(_(1)) shouldBe Vector("a")
+  }
+
+  it should "not start another vector transaction after cancellation" in {
+    val (script, store) = twoFreshVectors()
+    script.failUpdate = (sql, params) =>
+      val failing = sql == Sql.putStoreVector(t) && params(1) == "a"
+      if failing then Thread.currentThread().interrupt()
+      failing
+    val attempted = new java.util.concurrent.LinkedBlockingQueue[Vector[Any]]()
+    val worker = Thread.ofVirtual().start { () =>
+      store.semanticSearch(ns, "a", 10).value.items.map(_.entry.key) shouldBe Vector("a", "b")
+      attempted.add(script.madeWith(Sql.putStoreVector(t)).map(_(1)))
+    }
+
+    worker.join(10.seconds.toMillis)
+    worker.isAlive shouldBe false
+    attempted.size shouldBe 1
+    attempted.take() shouldBe Vector("a")
   }
 
   "The long-term store's limits" should "be the ones it was opened with, the default unless given" in {

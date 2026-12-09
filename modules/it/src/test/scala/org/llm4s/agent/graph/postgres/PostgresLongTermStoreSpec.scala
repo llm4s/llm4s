@@ -12,7 +12,9 @@ import org.scalatest.matchers.should.Matchers
 
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 /**
@@ -51,6 +53,130 @@ class PostgresLongTermStoreSpec
 
   private def count(schema: String, table: String): Int =
     PgCheckpointerDb.scalar(s"""SELECT COUNT(*) FROM "$schema".$table""")(_.getInt(1))
+
+  private val waitBound = 60.seconds
+
+  private def fork[A](call: => A): (Thread, LinkedBlockingQueue[A]) = {
+    val results = new LinkedBlockingQueue[A]()
+    val thread  = Thread.ofVirtual().start(() => results.put(call))
+    thread -> results
+  }
+
+  private def await[A](running: (Thread, LinkedBlockingQueue[A])): A = {
+    running._1.join(waitBound.toMillis)
+    running._1.isAlive shouldBe false
+    running._2.size shouldBe 1
+    running._2.take()
+  }
+
+  /** Executes `sql` on `connection`, whose session and transaction state the statement may change. */
+  private def execute(connection: java.sql.Connection, sql: String): Unit =
+    Using.resource(connection.createStatement())(_.execute(sql): Unit)
+
+  /** A vector write's deadlock is only logged: it must not hide behind the search's deliberately successful answer. */
+  private def withoutDeadlockLogging[A](schema: String)(body: => A): A = {
+    val logger = org.slf4j.LoggerFactory
+      .getLogger(classOf[PostgresLongTermStore])
+      .asInstanceOf[ch.qos.logback.classic.Logger]
+    val appender = new ch.qos.logback.core.read.ListAppender[ch.qos.logback.classic.spi.ILoggingEvent]()
+    appender.start()
+    logger.addAppender(appender)
+    val result = Using.resource(new AutoCloseable {
+      def close(): Unit = {
+        logger.detachAppender(appender)
+        appender.stop()
+      }
+    })(_ => body)
+    val deadlocks = appender.list.asScala.toVector.map(_.getFormattedMessage).filter { message =>
+      message.contains(schema) && message.toLowerCase(java.util.Locale.ROOT).contains("deadlock")
+    }
+    deadlocks shouldBe empty
+    result
+  }
+
+  /** Waits until this schema's statement naming `table` is blocked by a PostgreSQL lock. */
+  private def awaitBlocked(schema: String, table: String): Unit = {
+    val sql =
+      s"""SELECT COUNT(*) FROM pg_stat_activity
+         |WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'
+         |AND query LIKE '%"$schema".$table%'""".stripMargin
+    val deadline = System.nanoTime() + waitBound.toNanos
+    var blocked  = false
+    while !blocked && System.nanoTime() < deadline do
+      blocked = PgCheckpointerDb.scalar(sql)(_.getInt(1)) > 0
+      if !blocked then Thread.sleep(10)
+    blocked shouldBe true
+  }
+
+  /**
+   * Makes the database reproduce a reported lock cycle rather than hoping two calls happen to overlap. After the
+   * first vector statement, its trigger waits on an advisory lock the test holds: that statement's item or vector
+   * locks are then held. A delete's statement trigger explicitly locks item rows from `b` to `a`, so the test can
+   * release write-back only when the delete holds `b` and waits for `a` (or holds both items and waits for vector
+   * `a`). The sequence gates only the first vector statement, leaving every later transaction independent.
+   */
+  private def installLockSequencing(schema: String): Unit = {
+    PgCheckpointerDb.execute(s"""CREATE SEQUENCE "$schema".it_vector_statements""")
+    PgCheckpointerDb.execute(
+      s"""CREATE FUNCTION "$schema".it_writeback_gate() RETURNS trigger LANGUAGE plpgsql AS
+         |$$$$ BEGIN
+         |  IF nextval('"$schema".it_vector_statements') = 1 THEN
+         |    PERFORM pg_advisory_xact_lock(hashtextextended('$schema', 0));
+         |  END IF;
+         |  RETURN NULL;
+         |END $$$$""".stripMargin
+    )
+    PgCheckpointerDb.execute(
+      s"""CREATE TRIGGER it_writeback_gate AFTER INSERT ON "$schema".checkpoint_store_vectors
+         |FOR EACH STATEMENT EXECUTE FUNCTION "$schema".it_writeback_gate()""".stripMargin
+    )
+    PgCheckpointerDb.execute(
+      s"""CREATE FUNCTION "$schema".it_delete_in_reverse_key_order() RETURNS trigger LANGUAGE plpgsql AS
+         |$$$$ DECLARE item RECORD;
+         |BEGIN
+         |  FOR item IN SELECT item_key FROM "$schema".checkpoint_store_items ORDER BY item_key DESC LOOP
+         |    PERFORM 1 FROM "$schema".checkpoint_store_items WHERE item_key = item.item_key FOR UPDATE;
+         |  END LOOP;
+         |  RETURN NULL;
+         |END $$$$""".stripMargin
+    )
+    PgCheckpointerDb.execute(
+      s"""CREATE TRIGGER it_delete_in_reverse_key_order BEFORE DELETE ON "$schema".checkpoint_store_items
+         |FOR EACH STATEMENT EXECUTE FUNCTION "$schema".it_delete_in_reverse_key_order()""".stripMargin
+    )
+  }
+
+  /** Runs either both-new-vector interleaving A, or stale-`a`-plus-new-`b` interleaving B, against `delete`. */
+  private def exerciseDeleteCycle(
+    delete: (LongTermStore, Namespace) => Result[Int],
+    staleExisting: Boolean
+  ): Unit = {
+    val embedder = new LongTermStoreContract.WordEmbedder(Vector("cat", "dog"))
+    val store    = stores.fresh(index = Some(embedder.index()))
+    val schema   = stores.schemaOf(store)
+    put(store, "a", "cat").value
+    put(store, "b", "cat").value
+    if staleExisting then
+      store.semanticSearch(ns, "cat", 10).value.items should have size 2
+      put(store, "a", "dog").value
+      PgCheckpointerDb.execute(s"""DELETE FROM "$schema".checkpoint_store_vectors WHERE item_key = 'b'""")
+    installLockSequencing(schema)
+
+    withoutDeadlockLogging(schema) {
+      Using.resource(PgCheckpointerDb.connect()) { control =>
+        execute(control, s"SELECT pg_advisory_lock(hashtextextended('$schema', 0))")
+        val searching = fork(store.semanticSearch(ns, "cat", 10))
+        awaitBlocked(schema, "checkpoint_store_vectors")
+        val deleting = fork(delete(store, ns))
+        awaitBlocked(schema, "checkpoint_store_items")
+        execute(control, s"SELECT pg_advisory_unlock(hashtextextended('$schema', 0))")
+        await(searching).value.items.map(_.entry.key).toSet shouldBe Set("a", "b")
+        await(deleting).value shouldBe 2
+      }
+    }
+    store.list(ns, "", 10).value.items shouldBe empty
+    count(schema, "checkpoint_store_vectors") shouldBe 0
+  }
 
   "PostgresCheckpointer.longTermStore" should "stamp an item with the database's clock, never the host's" in {
     val schema = stores.freshSchema()
@@ -308,6 +434,52 @@ class PostgresLongTermStoreSpec
     count(schema, "checkpoint_store_vectors") shouldBe 1
     store.deleteTenant(None).value shouldBe 1
     count(schema, "checkpoint_store_vectors") shouldBe 0
+  }
+
+  it should "lose only a deleted item's vector, not every vector of the search (#3679)" in {
+    val embedder = new LongTermStoreContract.WordEmbedder(Vector("cat", "dog"))
+    val store    = stores.fresh(index = Some(embedder.index()))
+    val schema   = stores.schemaOf(store)
+    put(store, "a", "cat").value
+    put(store, "b", "dog").value
+
+    Using.resource(PgCheckpointerDb.connect()) { connection =>
+      connection.setAutoCommit(false)
+      // The uncommitted delete still lets the search read b and pass WHERE EXISTS; its FK check then waits for us.
+      Using.resource(
+        connection.prepareStatement(
+          s"""DELETE FROM "$schema".checkpoint_store_items WHERE namespace_id = ? AND item_key = ?"""
+        )
+      ) { statement =>
+        statement.setString(1, PostgresLongTermStore.id(ns))
+        statement.setString(2, "b")
+        statement.executeUpdate() shouldBe 1
+      }
+      val searching = fork(store.semanticSearch(ns, "cat", 10))
+      awaitBlocked(schema, "checkpoint_store_vectors")
+      connection.commit()
+      await(searching).value.items.map(_.entry.key).toSet shouldBe Set("a", "b")
+    }
+
+    store.list(ns, "", 10).value.items.map(_.key) shouldBe Vector("a")
+    count(schema, "checkpoint_store_vectors") shouldBe 1
+    PgCheckpointerDb.scalar(s"""SELECT item_key FROM "$schema".checkpoint_store_vectors""")(_.getString(1)) shouldBe "a"
+  }
+
+  it should "not deadlock new-vector write-back against deleteNamespace (#3679)" in {
+    exerciseDeleteCycle((store, namespace) => store.deleteNamespace(namespace), staleExisting = false)
+  }
+
+  it should "not deadlock stale-existing-vector write-back against deleteNamespace (#3679)" in {
+    exerciseDeleteCycle((store, namespace) => store.deleteNamespace(namespace), staleExisting = true)
+  }
+
+  it should "not deadlock new-vector write-back against deleteTenant (#3679)" in {
+    exerciseDeleteCycle((store, _) => store.deleteTenant(None), staleExisting = false)
+  }
+
+  it should "not deadlock stale-existing-vector write-back against deleteTenant (#3679)" in {
+    exerciseDeleteCycle((store, _) => store.deleteTenant(None), staleExisting = true)
   }
 
   it should "answer with no index, as the in-memory store does" in {
