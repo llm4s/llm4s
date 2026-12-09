@@ -1,0 +1,13 @@
+---
+// The page heading (#3782). A landing page draws its own first heading, so it keeps only the `_top` anchor the table of
+// contents' "Overview" links to. Every other page gets Starlight's heading.
+//
+// Tried for the two search-gate misses of #3780 (`api key`, `tool calling`) and dropped: a `data-pagefind-weight` of
+// 10 on this heading, and the page's description indexed beside it (weight 2, then 8). Neither moved either query in
+// Starlight's rendered search; the search check is #3784's.
+import Default from '@astrojs/starlight/components/PageTitle.astro';
+
+const { landing } = Astro.locals.starlightRoute.entry.data as { landing?: boolean };
+---
+
+{landing ? <span id="_top" /> : <Default />}

@@ -81,7 +81,9 @@ export function rewriteTarget(ctx: LinkContext, page: SourcePage, target: string
   }
   let decoded = url;
   try {
-    decoded = decodeURI(url);
+    // Segment by segment, so reserved characters written escaped (`%40` for `@`, `%26` for `&`) decode too, as a
+    // file server decodes them; decodeURI leaves those escaped.
+    decoded = url.split('/').map(decodeURIComponent).join('/');
   } catch {
     // keep the URL as written
   }

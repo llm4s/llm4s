@@ -7,7 +7,7 @@
   },
   "scripts": {
     "convert": "node convert/src/cli.ts",
-    "test": "node --test \"convert/test/**/*.test.ts\" \"plugins/**/*.test.ts\"",
+    "test": "node --test \"convert/test/**/*.test.ts\" \"plugins/**/*.test.ts\" \"ia/**/*.test.ts\" \"landing/**/*.test.ts\"",
     "typecheck": "tsc --noEmit -p .",
     "build": "astro build"
   },
@@ -19,6 +19,7 @@
     "mdast-util-from-markdown": "2.1.0",
     "sharp": "0.35.6",
     "starlight-links-validator": "0.27.2",
+    "starlight-sidebar-topics": "0.9.0",
     "yaml": "2.9.1"
   },
   "devDependencies": {

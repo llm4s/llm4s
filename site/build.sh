@@ -102,6 +102,11 @@ if [ "$convert_status" -ne 0 ]; then
   echo "build.sh: conversion of $LABEL failed; see ${REPORTS}conversion-report.md" >&2
   exit "$convert_status"
 fi
+# The pages the manifest skips, built from the same docs/ by the scaffold (#3782): the home, landing and community pages.
+node landing/render.ts --src "$SRC" --base "$BASE" --edit-links "$EDIT_LINKS" || {
+  echo "build.sh: the hand-built pages of $LABEL failed" >&2
+  exit 1
+}
 
 node convert/src/remove.ts "$DEST" "$OUT/site" || exit 2
 mkdir -p "$(dirname "$DEST")"

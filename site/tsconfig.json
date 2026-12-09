@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["convert/**/*.ts", "plugins/**/*.ts"]
+  "include": ["convert/**/*.ts", "plugins/**/*.ts", "ia/**/*.ts", "landing/**/*.ts"]
 }
