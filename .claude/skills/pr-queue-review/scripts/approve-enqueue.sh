@@ -16,7 +16,11 @@ head=$(gh pr view "$n" --json headRefOid --jq .headRefOid 2>/dev/null)
 [ "$head" = "$sha" ] || { echo "SKIP #$n: head moved to $head"; exit 1; }
 labels=$(gh pr view "$n" --json labels --jq '[.labels[].name]|join(",")' 2>/dev/null)
 case ",$labels," in *",semver:major,"*) echo "SKIP #$n: labelled semver:major"; exit 1 ;; esac
-bad=$(gh pr checks "$n" --required 2>/dev/null | awk -F'\t' '$2!="pass"{print $1"="$2}' | paste -sd' ' -)
+# Fail closed: a failed query, or no required checks at all, is not "everything passed".
+checks=$(gh pr checks "$n" --required --json name,bucket --jq '.[]|"\(.name)=\(.bucket)"' 2>/dev/null) \
+  || { echo "SKIP #$n: could not read the required checks"; exit 1; }
+[ -n "$checks" ] || { echo "SKIP #$n: no required checks reported"; exit 1; }
+bad=$(printf '%s\n' "$checks" | grep -v '=pass$' | paste -sd' ' -)
 [ -z "$bad" ] || { echo "SKIP #$n: required checks not passing: $bad"; exit 1; }
 for other in patch minor; do
   [ "$other" = "$level" ] || case ",$labels," in *",semver:$other,"*) gh pr edit "$n" --remove-label "semver:$other" >/dev/null 2>&1 ;; esac
