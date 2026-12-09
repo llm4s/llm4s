@@ -126,23 +126,32 @@ final class AguiMapper(
    */
   def stateDelta(checkpoint: Checkpoint): Vector[AguiEvent] =
     if !viewing || !begun then Vector.empty
+    else viewOf(checkpoint).fold(Vector.empty[AguiEvent])(stateEvents)
+
+  /** [[stateDelta]] for a state the caller has viewed already: what takes the client from the state last sent to it. */
+  private[agui] def stateEvents(value: ujson.Value): Vector[AguiEvent] =
+    if !viewing || !begun then Vector.empty
     else
-      viewOf(checkpoint).fold(Vector.empty[AguiEvent]) { value =>
-        val previous = lastState.getAndSet(Some(value))
-        previous match
-          case None => Vector(AguiEvent.StateSnapshot(value))
-          case Some(before) =>
-            val patch = JsonPatch.diff(before, value)
-            if patch.isEmpty then Vector.empty
-            else if ujson.write(ujson.Arr.from(patch)).length > ujson.write(value).length then
-              Vector(AguiEvent.StateSnapshot(value))
-            else Vector(AguiEvent.StateDelta(patch))
-      }
+      lastState.getAndSet(Some(value)) match
+        case None => Vector(AguiEvent.StateSnapshot(value))
+        case Some(before) =>
+          val patch = JsonPatch.diff(before, value)
+          if patch.isEmpty then Vector.empty
+          else if ujson.write(ujson.Arr.from(patch)).length > ujson.write(value).length then
+            Vector(AguiEvent.StateSnapshot(value))
+          else Vector(AguiEvent.StateDelta(patch))
+
+  /** The state last sent, `{}` before any: what the client holds once every event answered so far is written. */
+  private[agui] def standing: ujson.Value = lastState.get.fold[ujson.Value](ujson.Obj())(ujson.copy)
 
   /**
    * The view of `checkpoint`; `None` when it shows nothing, returns `Left` or throws (logged by class only), and,
    * without calling the view, when the checkpoint holds an answer its `afterAgent` hooks have not passed
-   * ([[AguiTurns]]): the client keeps the last state sent.
+   * ([[AguiTurns]]): the client keeps the last state sent. `AguiRun` goes on to the checkpoint's parents then, so which
+   * state that is does not depend on how many checkpoints the writer skipped.
+   *
+   * It touches no mapper state, so `AguiRun` may call it on the calling thread (for the state a request opens with) as
+   * well as on the writer.
    */
   private[agui] def viewOf(checkpoint: Checkpoint): Option[ujson.Value] =
     if AguiTurns.unpassed(checkpoint) then None
@@ -170,6 +179,17 @@ final class AguiMapper(
    * output's JSON that decision 6 names is left to the caller that does (`AguiRun`, slice U2).
    */
   def finished(result: Result[AgentResult], closing: Option[Checkpoint]): Vector[AguiEvent] =
+    ending(result, closing, if viewing then closing.flatMap(viewOf).getOrElse(standing) else ujson.Obj())
+
+  /**
+   * [[finished]], with the state an interrupt ending's `STATE_SNAPSHOT` carries given by the caller; it is the only
+   * state event answered, and `state` is evaluated only for that ending.
+   */
+  private[agui] def ending(
+    result: Result[AgentResult],
+    closing: Option[Checkpoint],
+    state: => ujson.Value
+  ): Vector[AguiEvent] =
     if ended || !begun then Vector.empty
     else
       val closed = close()
@@ -202,12 +222,7 @@ final class AguiMapper(
             case AgentStatus.Suspended(suspension) =>
               val interrupts = AguiInterrupts.of(suspension)
               if interrupts.isEmpty then failedWith(FailedMessage, Codes.Failed)
-              else
-                val shown =
-                  if viewing then closing.flatMap(viewOf).orElse(lastState.get).getOrElse(ujson.Obj())
-                  else ujson.Obj()
-                AguiEvent.StateSnapshot(shown) +:
-                  finishedWith(None, AguiOutcome.Interrupt(interrupts))
+              else AguiEvent.StateSnapshot(state) +: finishedWith(None, AguiOutcome.Interrupt(interrupts))
         case Left(_: GraphError.Cancelled)        => finishedWith(None, AguiOutcome.Cancelled)
         case Left(_: GraphError.DeadlineExceeded) => failedWith("the run timed out", Codes.TimedOut)
         case Left(error) =>
