@@ -128,7 +128,7 @@ PROJECT_FILES=(
   '^project/Relocation\.scala$ relocationCore:compile relocationWorkspaceClient:compile relocationWorkspaceShared:compile relocationTraceOpentelemetry:compile relocationKnowledgegraphNeo4j:compile'
   '^project/DeployServiceDocker\.scala$ deployService:compile job:integration'
   '^project/(PomDescriptions|PomMetadata|PublishedArtifacts|CentralBundle|Bom|JavadocPointer)\.scala$ job:consumers'
-  '^project/(StabilityTiers|LicencePolicy|FrozenDependencies|CompatibilityMatrix|BuildModel|SbomPrune)\.scala$ -'
+  '^project/(StabilityTiers|LicencePolicy|FrozenDependencies|CompatibilityMatrix|ConfigKeys|BuildModel|SbomPrune)\.scala$ -'
 )
 # Not code: no compile or test reads them. Everything else is code, so a new kind of file runs the tests until it is
 # listed here. scripts/ is here because Quick Checks runs every script's own tests; the scripts a test job runs are

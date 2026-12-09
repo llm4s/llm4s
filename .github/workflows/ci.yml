@@ -220,6 +220,15 @@ jobs:
       - name: Check docs nav_order is unique within each parent
         run: scripts/check-doc-nav-order.sh
 
+      # docs/reference/configuration-keys.md is generated from every module's reference.conf (#3774) and records the
+      # hash of each file it read and of its own text. Fails, with no sbt, when a reference.conf changed, appeared or
+      # went away since, or the page was edited by hand. "Check the generated configuration keys page is up to date"
+      # below runs the generator itself.
+      - name: Check the configuration keys page records the current reference.conf files
+        run: |
+          scripts/test-check-config-keys.sh
+          scripts/check-config-keys.sh
+
       # Fails when docs/_data/support.yml (the Support Policy's table of release lines) lacks CHANGELOG.md's newest
       # release, or is malformed. The release workflow runs the same check against the tag before publishing (#2289).
       - name: Check the support table lists the latest release
@@ -513,6 +522,18 @@ jobs:
           sbt --client generateCompatibilityMatrix
           if ! git diff --exit-code -- docs/_data/capabilities.yml docs/_data/tested-versions.yml; then
             echo "::error::The compatibility matrix is stale: run 'sbt generateCompatibilityMatrix' and commit docs/_data."
+            exit 1
+          fi
+
+      # docs/reference/configuration-keys.md lists every llm4s.* key a module's reference.conf defines (#3774), with the
+      # comment above it as its meaning; project/ConfigKeys.scala writes it. Fails when the committed page differs from
+      # what the generator writes now: a changed reference.conf, or a change to the generator, regenerates it in the
+      # same PR. The generator also fails on a key with no comment, or in no group of the page.
+      - name: Check the generated configuration keys page is up to date
+        run: |
+          sbt --client generateConfigKeys
+          if ! git diff --exit-code -- docs/reference/configuration-keys.md; then
+            echo "::error::docs/reference/configuration-keys.md is stale: run 'sbt generateConfigKeys' and commit it."
             exit 1
           fi
 

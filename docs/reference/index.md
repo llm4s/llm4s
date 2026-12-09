@@ -37,6 +37,7 @@ users:
 
 ## Using LLM4S
 
+- **[Configuration Keys](configuration-keys)** - Every `llm4s.*` key a module's `reference.conf` defines: type, default, environment variable, artifact and meaning, generated from the files
 - **[Troubleshooting / FAQ](troubleshooting)** - Common problems beyond the first run
 - **[Doctor](doctor)** - One command that checks your JDK, configuration, API key, provider module and local model server, and says what to fix
 - **[Glossary](glossary)** - Definitions of the terms LLM4S uses, each with a link to its guide or type

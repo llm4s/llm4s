@@ -362,6 +362,12 @@ Global / localCacheDirectory := sys.env
 @transient lazy val generateCompatibilityMatrix = taskKey[Unit](
   "Write docs/_data/capabilities.yml (from the discovered provider descriptors) and docs/_data/tested-versions.yml (from the build)"
 )
+// docs/reference/configuration-keys.md (#3774): every llm4s.* key a module's reference.conf defines, with its type,
+// default, variables, artifact and comment. Quick Checks runs it and fails when the committed page differs; see
+// project/ConfigKeys.scala and scripts/check-config-keys.sh.
+@transient lazy val generateConfigKeys = taskKey[Unit](
+  "Write docs/reference/configuration-keys.md from every module's reference.conf"
+)
 // Every published module's -javadoc.jar is the pointer to https://llm4s.org/scaladoc/. See project/JavadocPointer.scala.
 @transient lazy val javadocJarCheck = taskKey[Unit](
   "Fail the build if a published module ships no -javadoc.jar, or one that is not the small pointer to the site's Scaladoc"
@@ -775,6 +781,20 @@ lazy val llm4s = (project in file("."))
       val paths = Def.spaceDelimited("<pom files>").parsed
       if (paths.isEmpty) sys.error("pomMetadataCheckFiles needs at least one POM file")
       PomMetadata.check(paths.map(file), streams.value.log)
+    },
+    generateConfigKeys / aggregate := false,
+    generateConfigKeys := {
+      val root = (ThisBuild / baseDirectory).value.getCanonicalFile
+      // each module directory, relative to the root, with its artifact (None when it is not published)
+      val modules = Def
+        .task((baseDirectory.value, moduleName.value, (publish / skip).value))
+        .all(ScopeFilter(inAnyProject))
+        .value
+        .map { case (dir, artifact, skipped) =>
+          IO.relativize(root, dir.getCanonicalFile).getOrElse("") -> Option(artifact).filterNot(_ => skipped)
+        }
+        .toMap
+      ConfigKeys.write(root, modules, streams.value.log)
     },
     generateCompatibilityMatrix / aggregate := false,
     generateCompatibilityMatrix := {
