@@ -136,16 +136,14 @@ import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.evaluation._
 import org.llm4s.types.Result
 
-// Create an evaluation sample
-val sample = EvalSample(
-  question = "What is Scala?",
-  answer = "Scala is a programming language that runs on the JVM.",
-  contexts = Seq("Scala is a functional and object-oriented programming language."),
-  groundTruth = Some("Scala is a programming language.")
-)
-
-// Build the evaluator and evaluate
+// Build the sample (a Left for an empty question or answer), then the evaluator, and evaluate
 val result: Result[EvalResult] = for {
+  sample <- EvalSample.of(
+    question = "What is Scala?",
+    answer = "Scala is a programming language that runs on the JVM.",
+    contexts = Seq("Scala is a functional and object-oriented programming language."),
+    groundTruth = Some("Scala is a programming language.")
+  )
   registryService <- Llm4sConfig.modelRegistryService()
   given ModelRegistryService = registryService
   providerCfg <- Llm4sConfig.defaultProvider()
@@ -188,6 +186,26 @@ def printSummary(evaluator: RAGASEvaluator, samples: Seq[EvalSample]): Unit =
 
 A sample on which every metric fails is left out of the summary; the batch fails only when every
 sample fails.
+
+To see what failed, read `summary.failures` (each failed sample with its error) and each result's
+`failedMetrics` (the metrics that failed on a sample that was scored):
+
+```scala
+import org.llm4s.rag.evaluation._
+
+def printFailures(evaluator: RAGASEvaluator, samples: Seq[EvalSample]): Unit =
+  evaluator.evaluateBatch(samples).foreach { summary =>
+    println(s"Failed samples: ${summary.failedCount}")
+    summary.failures.foreach { case (sample, error) =>
+      println(s"  ${sample.question}: ${error.message}")
+    }
+    summary.results.foreach { result =>
+      result.failedMetrics.foreach { case (metric, error) =>
+        println(s"  ${result.sample.question} [$metric]: ${error.message}")
+      }
+    }
+  }
+```
 
 ### Concurrency, timeouts and structured output
 
@@ -651,8 +669,25 @@ final case class EvalSample(
   contexts: Seq[String],
   groundTruth: Option[String] = None,
   metadata: Map[String, String] = Map.empty
-)
+) {
+  require(question.nonEmpty, "question must not be empty")
+  require(answer.nonEmpty, "answer must not be empty")
+}
+
+object EvalSample {
+  def of(
+    question: String,
+    answer: String,
+    contexts: Seq[String],
+    groundTruth: Option[String] = None,
+    metadata: Map[String, String] = Map.empty
+  ): Result[EvalSample]
+}
 ```
+
+The constructor throws `IllegalArgumentException` for an empty question or answer. For an answer from a pipeline,
+which may be empty, use `EvalSample.of`: it returns a `Left` instead, with code `EMPTY_ANSWER` for an empty answer
+(`MISSING_INPUT` for an empty question).
 
 ### EvalResult, MetricResult and EvalSummary
 
@@ -661,24 +696,44 @@ final case class EvalResult(
   sample: EvalSample,
   metrics: Seq[MetricResult],
   ragasScore: Double, // mean of the computed metrics
-  evaluatedAt: Long = System.currentTimeMillis()
+  evaluatedAt: Long = System.currentTimeMillis(),
+  failedMetrics: Map[String, LLMError] = Map.empty // metric name -> why it failed
 ) {
   def getMetric(name: String): Option[MetricResult]
+  def metricPassed(name: String, threshold: Double): Boolean // score >= threshold
 }
 
 final case class MetricResult(
   metricName: String,
   score: Double,
   details: Map[String, Any] = Map.empty
-)
+) {
+  require(score >= 0.0 && score <= 1.0, s"score must be between 0.0 and 1.0, got $score")
+}
+
+object MetricResult {
+  def of(
+    metricName: String,
+    score: Double,
+    details: Map[String, Any] = Map.empty
+  ): Result[MetricResult]
+}
 
 final case class EvalSummary(
   results: Seq[EvalResult],
   averages: Map[String, Double], // metric name -> average score
   overallRagasScore: Double,
-  sampleCount: Int
-)
+  sampleCount: Int, // samples scored, failures not included
+  failures: Seq[(EvalSample, LLMError)] = Seq.empty // samples that could not be evaluated, with why
+) {
+  def failedCount: Int // failures.size
+  def lowScoringSamples(threshold: Double): Seq[EvalResult] // ragasScore < threshold
+  def lowScoringForMetric(metricName: String, threshold: Double): Seq[EvalResult] // that metric's score < threshold
+}
 ```
+
+`MetricResult.of` returns a `Left` with code `INVALID_SCORE` for a score that is NaN, infinite or outside `[0, 1]`,
+where the constructor throws.
 
 ### BenchmarkRunner
 

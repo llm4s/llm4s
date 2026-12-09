@@ -1759,14 +1759,16 @@ Given an `LLMClient` to judge with (`client`), an `EmbeddingClient` (`embedder`)
 import org.llm4s.rag.evaluation._
 
 val evaluator = new RAGASEvaluator(client, embedder, embeddingModel)
-val sample = EvalSample(
-  question = "What is Scala?",
-  answer = "Scala is a programming language that runs on the JVM.", // your pipeline's answer
-  contexts = Seq("Scala is a programming language", "Scala runs on the JVM"), // the chunks it retrieved
-  groundTruth = Some("Scala is a programming language.")
-)
+val metrics = for {
+  sample <- EvalSample.of( // a Left, not an exception, if the answer is empty
+    question = "What is Scala?",
+    answer = "Scala is a programming language that runs on the JVM.", // your pipeline's answer
+    contexts = Seq("Scala is a programming language", "Scala runs on the JVM"), // the chunks it retrieved
+    groundTruth = Some("Scala is a programming language.")
+  )
+  result <- evaluator.evaluate(sample)
+} yield result
 
-val metrics = evaluator.evaluate(sample)
 metrics.foreach { m =>
   println(s"RAGAS Score: ${m.ragasScore}")
   m.getMetric("faithfulness").foreach(f => println(s"Faithfulness: ${f.score}"))
