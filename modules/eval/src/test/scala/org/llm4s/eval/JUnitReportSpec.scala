@@ -57,8 +57,8 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     val verdict = Regression.check(current, baseline, thresholds)
     val doc     = parse(JUnitReport.render("support bot", thresholds, verdict))
     // the four built-in checks: run is complete (fails), the baseline is one update would write (passes), no baseline
-    // case is bad now and no added case has a judge error (passes), scorers are unchanged (passes); then MaxDrop
-    // (fails), NoNewFailures (fails), and cases a and b (fail)
+    // case is bad now and no added case lacks an output or has a judge error (passes), scorers are unchanged
+    // (passes); then MaxDrop (fails), NoNewFailures (fails), and cases a and b (fail)
     doc.getDocumentElement.getAttribute("tests") shouldBe "8"
     doc.getDocumentElement.getAttribute("failures") shouldBe "5"
     val failing = testcases(doc).filter(failed).map(_.getAttribute("name"))
@@ -180,7 +180,7 @@ class JUnitReportSpec extends AnyFlatSpec with Matchers with EitherValues {
     val doc      = parse(JUnitReport.render("s", Seq.empty, Regression.check(current, baseline, Seq.empty)))
     val failing  = testcases(doc).filter(failed)
     failing.map(_.getAttribute("name")) shouldBe
-      Vector("no baseline case is bad now, no added case has a judge error")
+      Vector("no baseline case is bad now, no added case lacks an output or has a judge error")
     failing.head.getElementsByTagName("failure").item(0).getTextContent should include("z")
   }
 

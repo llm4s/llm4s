@@ -440,7 +440,7 @@ bad answers, a run stopped early, or a run cut to its good cases could raise it.
 and a scored case per metric; the one bad case it may hold is a non-judge scorer's error on a case with an output
 (`exactMatch` on a case with no reference). `EvalSuite`'s update refuses any other run, and the check fails against
 any other baseline, so one committed by hand keeps the rule too. *Against such a baseline, every baseline case that is
-bad now counts*: gone from the current run, with no output, or with a bad or erring score, unless it is that one
+bad now counts*: gone from the current run, with no output, or with an erring or missing score, unless it is that one
 excused error in both runs. A case whose output is gone always counts. A case only the current run has is left out of
 every comparison, so a judge error on one fails the check too, naming the judge and the cases. The check fails past `MaxErrors(metric,
 extra)`'s `extra` such cases (0 without one), and when the current run is `Partial` (`Verdict.partial` says why),
@@ -786,8 +786,9 @@ Where the sections above are silent, or this slice changed them, slice (d) chose
   and `Verdict` are built only by `Regression.check`.
 - **`JUnitReport.render(name, thresholds, verdict)`** takes the thresholds, since a verdict lists only failures. One
   `testsuite` with four checks every verdict makes (the run is complete; the baseline is one update would write; no
-  baseline case is bad now and no added case has a judge error; scorers are unchanged), one test case per threshold, and one failing test case per newly failing case. Characters XML 1.0 cannot
-  hold are written as `?`.
+  baseline case is bad now and no added case lacks an output or has a judge error; scorers are unchanged), one test
+  case per threshold (skipped, with the reason, when the check did not compare it), and one failing test case per
+  newly failing case. Characters XML 1.0 cannot hold are written as `?`.
 - **`ConsoleReport.render(current, baseline, verdict)`** adds to the run's report the verdict, its reasons, the cases
   added, removed or with a changed prompt, a model change, and the shared cases whose score moved: a case that lost its
   score first, then the largest drops. The run's report lists each metric's intervals under the table, which keeps the

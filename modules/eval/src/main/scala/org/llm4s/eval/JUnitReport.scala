@@ -11,8 +11,10 @@ import scala.util.Try
 /**
  * A verdict as JUnit XML, which CI systems show as test results (docs/design/llm4s-eval.md, "Baselines and CI"). One
  * `testsuite` named after the evaluation, holding a test case for each check every verdict makes (the run is complete,
- * the baseline is one update would write, no baseline case is bad now, scorers are unchanged), one per threshold, and one failing test case per case
- * that passed in the baseline and fails now.
+ * the baseline is one update would write, no baseline case is bad now and no added case lacks an output or has a judge
+ * error, scorers are unchanged), one per threshold, and one failing test case per case that passed in the baseline and
+ * fails now. A threshold the check did not compare (a relative one on a metric whose scorer changed) is a skipped test
+ * case with its reason, never a pass.
  */
 @Experimental
 object JUnitReport {
@@ -23,7 +25,10 @@ object JUnitReport {
     val checks = Vector(
       ("run is complete", verdict.partial.map(r => s"the run is partial: $r").toVector),
       ("the baseline is one update would write", builtIn.filter(_.metric.isEmpty).map(_.reason)),
-      ("no baseline case is bad now, no added case has a judge error", builtIn.filter(_.metric.nonEmpty).map(_.reason)),
+      (
+        "no baseline case is bad now, no added case lacks an output or has a judge error",
+        builtIn.filter(_.metric.nonEmpty).map(_.reason)
+      ),
       (
         "scorers are unchanged",
         verdict.incomparable.map(i => s"${i.metric}: the scorer changed (${i.change}); refresh the baseline") ++

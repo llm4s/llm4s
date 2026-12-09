@@ -208,7 +208,7 @@ object Regression {
    * Checks `current` against `baseline` under `thresholds`. Comparison is per case id over the cases both runs have.
    * The check fails when the current run is partial, when a metric is incomparable or only the baseline has it, when a
    * threshold is broken (or names a metric a run lacks, or reads a pass rate of a graded metric), and when more baseline
-   * cases are bad now on a metric (gone, no output, or a bad or erring score) than [[Threshold.MaxErrors]] allows (0
+   * cases are bad now on a metric (gone, no output, or an erring or missing score) than [[Threshold.MaxErrors]] allows (0
    * without one); the one case that does not count is a non-judge scorer's error on a case with an output, in both
    * runs. And it fails against a baseline with any of [[baselineProblems]], which `EvalSuite`'s update refuses.
    */
@@ -248,7 +248,7 @@ object Regression {
 
     def errorsRule(metric: String, extra: Int, t: Option[Threshold]): Option[ThresholdFailure] = {
       val scorer = baselineScorers(metric)
-      // every baseline case bad now (gone, no output, or a bad or erring score) counts, unless it is bad in the one
+      // every baseline case bad now (gone, no output, or an erring or missing score) counts, unless it is bad in the one
       // excused way in both runs: a non-judge scorer's error on a case with an output. A case whose output is gone
       // now always counts, whatever the baseline held.
       def badNow(b: CaseResult): Boolean = currentById.get(b.exampleId) match {

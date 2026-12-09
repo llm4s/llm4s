@@ -179,10 +179,10 @@ object EvalSuite {
         verdict = Regression.check(run, before, thresholds)
         report  = ConsoleReport.render(run, before, verdict)
         // a JUnit write that fails must not hide the regression: both are reported
-        written = JUnitReport.write(name, thresholds, verdict, junit).left.map(e => s"$name: ${e.formatted}")
+        written = JUnitReport.write(name, thresholds, verdict, junit).left.map(_.formatted)
         result <- (verdict.passed, written) match {
           case (true, Right(_))  => Right(report)
-          case (true, Left(e))   => Left(s"$e\n$report")
+          case (true, Left(e))   => Left(s"$name: $e\n$report")
           case (false, Right(_)) => Left(s"$name: the evaluation regressed\n$report")
           case (false, Left(e)) =>
             Left(s"$name: the evaluation regressed, and the JUnit report was not written: $e\n$report")

@@ -370,7 +370,7 @@ One rule holds whatever the thresholds say, so a run cannot pass by doing less:
   baseline, committed by hand or not, and says what is wrong with it. `Regression.baselineProblems(run)` lists the
   problems.
 - **Against such a baseline, every case that is bad now counts**: gone from the run (a wrong dataset path, renamed
-  ids), with no output, or with a bad or erring score, unless it is that one excused error in both runs. A judge that
+  ids), with no output, or with an erring or missing score, unless it is that one excused error in both runs. A judge that
   errs on exactly the bad answers, or a run cut to its good cases, would otherwise raise the mean.
   `MaxErrors(metric, extra)` allows `extra` such cases: it is an absolute count of baseline cases bad now, not "errors
   plus missing over the shared cases may exceed the baseline's". So one flaky judge call or target failure blocks a
