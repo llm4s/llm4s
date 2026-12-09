@@ -1348,24 +1348,7 @@ class AguiRunSpec
     // back at the first turn's 2 messages. Refused twice, so the second turn also opens on such a closing
     Seq(false, true).foreach { lag =>
       val thread = s"t-refused-$lag"
-      val agent = built(
-        Agent
-          .builder(
-            "assistant",
-            new StreamingClient(
-              ScriptedLLMClient.of(
-                CompletionFixture.simple("first"),
-                calling(call("c1", "deploy", "a")),
-                CompletionFixture.simple("bad"),
-                calling(call("c2", "deploy", "b")),
-                CompletionFixture.simple("bad")
-              )
-            )
-          )
-          .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
-          .withStreaming()
-          .withMiddleware(new RefusesBad)
-      )
+      val agent  = refusing()
       counted(paced(agent, input(thread, "one"), lag = false)).last shouldBe 2
       Seq("two", "three").foreach { text =>
         val events = paced(agent, input(thread, text), lag)
@@ -1375,6 +1358,46 @@ class AguiRunSpec
           counted(events).last shouldBe 2
         }
       }
+    }
+  }
+
+  it should "take back a retracted turn's state when the view shows nothing for the thread it leaves" in {
+    // what a client holds after both requests, 0 for none: a fast one was sent the retracted turn's steps
+    def held(requests: Vector[AguiEvent]*) = counted(requests.toVector.flatten).lastOption.getOrElse(0)
+    val quiet                              = AguiStateView(c => Counting.view(c).map(_.filter(_("messages").num > 0)))
+    Seq(false, true).foreach { lag =>
+      withClue(s"a new thread, its first turn blocked by a guardrail, lag = $lag: ") {
+        val agent = guarded(
+          ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret)),
+          noSecrets(slow = 300.millis)
+        )
+        val events = paced(agent, input(s"t-quiet-$lag"), lag, view = quiet)
+        codeOf(events) shouldBe "llm4s:blocked"
+        held(events) shouldBe 0
+      }
+      withClue(s"a first turn whose closing the view refuses, the second refused by its hook, lag = $lag: ") {
+        val agent = refusing()
+        val one   = paced(agent, input(s"t-back1-$lag", "one"), lag = false, view = refusingAt(2))
+        held(one) shouldBe 1
+        val two = paced(agent, input(s"t-back1-$lag", "two"), lag, view = refusingAt(2))
+        two.last shouldBe a[RunError]
+        held(one, two) shouldBe 1
+      }
+    }
+  }
+
+  it should "end at the state before a refused turn though the state the request opened on could not be read" in {
+    Seq(false, true).foreach { lag =>
+      val failures = new AtomicInteger(0)
+      val store    = failingReads(m => m == "history" && failures.getAndUpdate(n => math.max(0, n - 1)) > 0)
+      val agent    = refusing(_.withRuntime(new GraphRuntime(store)))
+      val thread   = s"t-opening-$lag"
+      val before   = Seq("one", "two").map(t => paced(agent, input(thread, t), lag = false))
+      // the third turn opens on the second's closing, whose state is the checkpoint before it: that read fails, twice
+      failures.set(2)
+      val three = paced(agent, input(thread, "three"), lag)
+      failures.get shouldBe 0
+      withClue(s"lag = $lag: ")(counted(before.toVector.flatten ++ three).last shouldBe 2)
     }
   }
 
@@ -1813,6 +1836,29 @@ class AguiRunSpec
         .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
         .withStreaming()
         .withMiddleware(new HeldReview)
+    )
+
+  /** An agent that answers its first turn and, by [[RefusesBad]], refuses its second and third, each after a tool call. */
+  private def refusing(more: AgentBuilder => AgentBuilder = identity): Agent =
+    built(
+      more(
+        Agent
+          .builder(
+            "assistant",
+            new StreamingClient(
+              ScriptedLLMClient.of(
+                CompletionFixture.simple("first"),
+                calling(call("c1", "deploy", "a")),
+                CompletionFixture.simple("bad"),
+                calling(call("c2", "deploy", "b")),
+                CompletionFixture.simple("bad")
+              )
+            )
+          )
+          .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+          .withStreaming()
+          .withMiddleware(new RefusesBad)
+      )
     )
 
   /**

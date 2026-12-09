@@ -141,8 +141,8 @@ final class AguiMapper(
             Vector(AguiEvent.StateSnapshot(value))
           else Vector(AguiEvent.StateDelta(patch))
 
-  /** The state last sent, `{}` before any: what the client holds once every event answered so far is written. */
-  private[agui] def standing: ujson.Value = lastState.get.fold[ujson.Value](ujson.Obj())(ujson.copy)
+  /** The state last sent, `None` before any: what the client holds once every event answered so far is written. */
+  private[agui] def standing: Option[ujson.Value] = lastState.get.map(ujson.copy)
 
   /**
    * The view of `checkpoint`; `None` when it shows nothing, returns `Left` or throws (logged by class only), and,
@@ -179,7 +179,11 @@ final class AguiMapper(
    * output's JSON that decision 6 names is left to the caller that does (`AguiRun`, slice U2).
    */
   def finished(result: Result[AgentResult], closing: Option[Checkpoint]): Vector[AguiEvent] =
-    ending(result, closing, if viewing then closing.flatMap(viewOf).getOrElse(standing) else ujson.Obj())
+    ending(
+      result,
+      closing,
+      if viewing then closing.flatMap(viewOf).orElse(standing).getOrElse(ujson.Obj()) else ujson.Obj()
+    )
 
   /**
    * [[finished]], with the state an interrupt ending's `STATE_SNAPSHOT` carries given by the caller; it is the only

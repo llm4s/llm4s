@@ -412,7 +412,9 @@ settled last or the start of the turn. The history, not the parent's id: a hook 
 turn and deletes the turn's checkpoints, so what comes before its closing is the turn before. So where a client ends depends on the thread and not on how far it lagged, though a slow one skips states
 on the way. An interrupt ending's `STATE_SNAPSHOT`, which replaces the client's state, is resolved by the writer when it
 reaches it, after every mark before it; a reload of a suspended thread and the opening snapshot of its resume find the
-same state the same way. A read for the state that fails is tried once more. No trailing answer the `afterAgent` hooks (output
+same state the same way, unless the checkpoints that showed it were pruned. When the run sent states and its turn was
+then retracted, and the thread it leaves shows none, the client is sent the newest state of the turn before, or `{}`. A
+read for the state that fails is tried once more. No trailing answer the `afterAgent` hooks (output
 guardrails, a review that asks) have not passed reaches a client event. That is decided from the content, not from
 where the graph is held: a turn's answer is the thread's trailing assistant message with no tool call, and the tool
 loop's `turn` key records whether it passed, since the turn's input resets its outcome to none with the user message
