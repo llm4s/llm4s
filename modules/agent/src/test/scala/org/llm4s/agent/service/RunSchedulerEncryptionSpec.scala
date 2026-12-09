@@ -82,4 +82,23 @@ class RunSchedulerEncryptionSpec
       a[FiringOutcome.Submitted]
     store.runQueue.openEntries(None, firing.threadId).value.loneElement.input shouldBe QueuedInput.query(Secret)
   }
+
+  it should "fire a readable schedule behind a batch of due schedules whose key was destroyed" in {
+    val clockM = Clock.fixed(next.plusSeconds(3600), ZoneOffset.UTC)
+    val store  = InMemoryCheckpointer(clockM)
+    val shred  = EncryptingScheduleStore(store.scheduleStore, StaticKeySource(key("destroyed")))
+    val reader = EncryptingScheduleStore(store.scheduleStore, keys)
+    (1 to 3).foreach(i => shred.create(schedule(s"shredded-$i"), next.plusSeconds(i.toLong), 100).value)
+    val readable = reader.create(schedule("readable"), next.plusSeconds(60), 100).value
+    val scheduler = new RunScheduler(
+      reader,
+      new RunSubmitter(store.runQueue, store),
+      new GraphRuntime(store, clockM),
+      SchedulerSettings(batchSize = 3)
+    )
+    scheduler.tick().value
+    store.scheduleStore.firings(None, readable.id, 10).value.loneElement.outcome.value shouldBe
+      a[FiringOutcome.Submitted]
+    (1 to 3).foreach(i => store.scheduleStore.firings(None, id(s"shredded-$i"), 10).value shouldBe empty)
+  }
 }

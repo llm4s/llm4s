@@ -54,8 +54,8 @@ import scala.util.Try
  *    in the store's claim of each fire time, so each fires once. With `llm4s.deploy-service.schedule.cron` set, the
  *    configured schedule is created when the runtime is built, unless the store already has it.
  *
- * [[start]] starts the worker, the dispatcher and the scheduler; [[drain]] drains the worker (`AgentWorker.shutdown`);
- * [[close]] drains it, stops the scheduler and the dispatcher, and closes the client and the store.
+ * [[start]] starts the worker, the dispatcher and the scheduler; [[drain]] stops the scheduler, then drains the worker
+ * (`AgentWorker.shutdown`); [[close]] drains, stops the dispatcher, and closes the client and the store.
  */
 final class ServiceRuntime private (
   val service: AgentService,
@@ -86,13 +86,17 @@ final class ServiceRuntime private (
     scheduler.foreach(_.start())
 
   /**
-   * Drains the worker: it stops taking entries, lets running runs finish within `llm4s.agent.worker.drain.grace`, then
-   * cancels the rest, whose entries another instance recovers at once. Only the first call drains; later ones answer
-   * an empty report. The HTTP endpoints keep answering from the store until [[close]].
+   * Stops the scheduler, so no firing is claimed while the worker drains, then drains the worker: it stops taking
+   * entries, lets running runs finish within `llm4s.agent.worker.drain.grace`, then cancels the rest, whose entries
+   * another instance recovers at once. Only the first call drains; later ones answer an empty report. The HTTP
+   * endpoints keep answering from the store until [[close]].
    */
   def drain(): DrainReport =
     if !drained.compareAndSet(false, true) then DrainReport(Vector.empty, Vector.empty, Vector.empty)
     else
+      // first, so no firing is claimed during the drain grace for a worker that is stopping; a firing it claimed and
+      // had not settled is re-driven by another instance's scheduler
+      scheduler.foreach(s => Try(s.shutdown()).failed.foreach(e => logger.warn("Stopping the scheduler failed", e)))
       val report = worker.shutdown()
       logger.info(
         s"Drained: ${report.finished.size} finished, ${report.cancelled.size} cancelled, " +
@@ -107,8 +111,6 @@ final class ServiceRuntime private (
   def close(): Unit =
     drain(): Unit
     if closed.compareAndSet(false, true) then
-      // a firing it claimed and had not settled is re-driven by another instance's scheduler
-      scheduler.foreach(s => Try(s.shutdown()).failed.foreach(e => logger.warn("Stopping the scheduler failed", e)))
       dispatcher.foreach(d =>
         Try(d.shutdown()).failed.foreach(e => logger.warn("Stopping the webhook dispatcher failed", e))
       )

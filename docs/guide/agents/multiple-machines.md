@@ -445,9 +445,11 @@ yield created
 - **A busy thread** (`withBusy`, thread-bound schedules): the queue's own policy. `Reject`, the default, records the
   firing skipped.
 - **Fresh threads** are deleted `keepFor` after their firing, 7 days by default, once no entry on the thread is open:
-  a run still queued or running, the firing's or a follow-up's, holds the thread until it closes. Only an entry
-  submitted while the delete itself runs is cancelled, as with any delete. `None` keeps them. The deadline is on the
-  firing, so deleting the schedule leaves nothing behind.
+  a run still queued or running, the firing's or a follow-up's, holds the thread until it closes. A follow-up queued
+  after the scheduler found the thread idle and before the delete lands is closed `Cancelled(ThreadDeleted)`, as any
+  entry that races a delete is. A run suspended for an approval or a question has no open entry, so its thread is
+  deleted at the deadline with the question unanswered: give such schedules a `keepFor` longer than an answer takes,
+  or `None`. `None` keeps them. The deadline is on the firing, so deleting the schedule leaves nothing behind.
 - **Webhooks**: a schedule's webhook is checked when it is created or updated, as `submit` checks one, against the
   submitter's resolver for the schedule's tenant, and each firing's entry names it. A firing that makes no entry
   (skipped, abandoned, refused) sends nothing; it is in `firings` and the `llm4s.agent.schedule.*` metrics.

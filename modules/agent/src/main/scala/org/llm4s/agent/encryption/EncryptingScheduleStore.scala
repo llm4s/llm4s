@@ -7,6 +7,7 @@ import org.llm4s.error.ValidationError
 import org.llm4s.types.Result
 
 import java.time.Instant
+import scala.annotation.tailrec
 import scala.concurrent.duration.FiniteDuration
 
 /**
@@ -29,8 +30,9 @@ import scala.concurrent.duration.FiniteDuration
  * moved - is answered with [[org.llm4s.agent.service.QueuedInput.Unreadable QueuedInput.Unreadable]] in its place by
  * `schedule`, `schedules`, `create`, `update` and `claim`, so one such schedule never fails a listing, and an update
  * of such a schedule keeps its stored ciphertext, so an instance without the key can still pause it; `due` answers
- * it in [[org.llm4s.agent.service.DueSchedules.unreadable DueSchedules.unreadable]], which a scheduler skips and
- * counts, leaving it to an instance that holds the key (decision 5). A `RunScheduler` never submits an unreadable
+ * it in [[org.llm4s.agent.service.DueSchedules.unreadable DueSchedules.unreadable]], reading on past it so it never
+ * counts against `due`'s limit; a scheduler skips and counts it, leaving it to an instance that holds the key
+ * (decision 5). A `RunScheduler` never submits an unreadable
  * input: a firing claimed for one is left unsettled, for a scheduler that can open it to re-drive. A schedule stored
  * in plain is refused ([[EncryptionError.NotEncrypted]]) unless [[EncryptionSettings.plaintextReads]] is on.
  *
@@ -115,22 +117,43 @@ final class EncryptingScheduleStore private (
   def firings(tenantId: Option[TenantId], id: ScheduleId, limit: Int): Result[Vector[Firing]] =
     inner.firings(tenantId, id, limit)
 
-  /** The store's due schedules with their inputs opened; one that cannot be opened is answered in `unreadable`. */
+  /**
+   * The store's due schedules with their inputs opened, up to `limit`; one whose input cannot be opened here is
+   * answered in `unreadable` (up to `limit` of them) and never counts against `limit`, as the SPI requires. The inner
+   * store counts such a schedule as readable, so when it filled a page that opened short, this asks it again for that
+   * many more, reading on past them: a tenant whose key was destroyed, with a batch of due schedules, never keeps
+   * another tenant's schedule from firing. Each ask reads from the oldest due schedule, so one read past `n` schedules
+   * that cannot be opened costs about `n` more rows and openings than one without them.
+   */
   def due(redriveAfter: FiniteDuration, limit: Int): Result[DueSchedules] =
-    inner.due(redriveAfter, limit).flatMap { due =>
-      traverse(due.schedules)(s =>
-        openedInput(s).map(Right(_)).left.flatMap {
-          case error: EncryptionError =>
-            Right(Left(UnreadableSchedule(s.tenantId, s.id, s"its input cannot be opened: ${error.message}")))
-          case other => Left(other)
-        }
-      ).map { read =>
-        due.copy(
-          schedules = read.collect { case Right(s) => s },
-          unreadable = due.unreadable ++ read.collect { case Left(u) => u }
-        )
+    val wanted = math.max(limit, 0)
+    @tailrec def read(asked: Int): Result[DueSchedules] =
+      inner.due(redriveAfter, asked).flatMap(due => opening(due.schedules).map(due -> _)) match
+        case Left(error)                      => Left(error)
+        case Right((due, (opened, unopened))) =>
+          // the page was full and opened short: everything in it that did not open took a place a readable one could
+          // have had, so ask for that many more (always more than this ask, as more than `asked - wanted` did not open)
+          if opened.size < wanted && due.schedules.size >= asked then read(wanted + unopened.size)
+          else
+            Right(
+              DueSchedules(
+                due.now,
+                opened.take(wanted),
+                due.unsettled.take(wanted),
+                (due.unreadable ++ unopened).take(wanted)
+              )
+            )
+    read(wanted)
+
+  /** `schedules` with their inputs opened, and those whose input cannot be opened here, in order. */
+  private def opening(schedules: Vector[Schedule]): Result[(Vector[Schedule], Vector[UnreadableSchedule])] =
+    traverse(schedules)(s =>
+      openedInput(s).map(Right(_)).left.flatMap {
+        case error: EncryptionError =>
+          Right(Left(UnreadableSchedule(s.tenantId, s.id, s"its input cannot be opened: ${error.message}")))
+        case other => Left(other)
       }
-    }
+    ).map(read => (read.collect { case Right(s) => s }, read.collect { case Left(u) => u }))
 
   /** Claimed in the store as it is: a claim compares and moves only what stays in plain, never the input. */
   def claim(

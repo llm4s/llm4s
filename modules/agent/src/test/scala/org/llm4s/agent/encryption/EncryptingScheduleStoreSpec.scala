@@ -111,6 +111,23 @@ class EncryptingScheduleStoreSpec
     due.unreadable.foreach(u => u.problem should not.include(Secret))
   }
 
+  it should "read on past due schedules it cannot open, so they never use up limit and hide a readable one" in {
+    val later  = Clock.fixed(next.plusSeconds(3600), ZoneOffset.UTC)
+    val raw    = InMemoryCheckpointer(later).scheduleStore
+    val shred  = EncryptingScheduleStore(raw, StaticKeySource(key("destroyed")))
+    val reader = EncryptingScheduleStore(raw, keys)
+    // three schedules sealed under a key this store no longer holds, all due before the readable one
+    (1 to 3).foreach(i => shred.create(schedule(s"shredded-$i"), next.plusSeconds(i.toLong), 100).value)
+    reader.create(schedule("readable"), next.plusSeconds(60), 100).value
+    val due = reader.due(30.seconds, 3).value
+    due.schedules.map(_.id) shouldBe Vector(id("readable"))
+    due.schedules.head.input shouldBe QueuedInput.query(Secret)
+    due.unreadable.map(_.id) shouldBe (1 to 3).map(i => id(s"shredded-$i")).toVector
+    // unreadable stays within limit however many there are
+    reader.due(30.seconds, 2).value.unreadable should have size 2
+    reader.due(30.seconds, 2).value.schedules.map(_.id) shouldBe Vector(id("readable"))
+  }
+
   it should "list, not fail, a schedule whose key is missing here, and answer it unreadable when due" in {
     val later   = Clock.fixed(next.plusSeconds(5), ZoneOffset.UTC)
     val raw     = InMemoryCheckpointer(later).scheduleStore

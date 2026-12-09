@@ -48,7 +48,8 @@ import scala.util.{ Random, Try }
  * (`RunSubmitter.deleteThread`) once the firing's deadline, `keepFor` after its claim, has passed by the store's
  * clock, and only while the thread has no open entry: a thread whose entry is still queued or running - the firing's
  * own, or one a caller added to it - is left for a later tick, never cancelled; only an entry submitted while the
- * delete itself runs closes `Cancelled(ThreadDeleted)`, as with any delete. The deadline is on the firing, so a
+ * delete itself runs closes `Cancelled(ThreadDeleted)`, as with any delete. A run suspended for an approval or a
+ * question has no open entry, so its thread is deleted at the deadline unanswered. The deadline is on the firing, so a
  * deleted or edited schedule orphans nothing. Last, settled firings older than `settings.firingLifetime` with no
  * thread left to delete are reclaimed.
  *

@@ -2,7 +2,9 @@ package org.llm4s.agent.service
 
 import org.llm4s.testutil.TestTimeLimit
 
-import org.llm4s.agent.{ Agent, AgentId, CompletionFixture }
+import org.llm4s.agent.{ Agent, AgentId, CompletionFixture, SpecTools }
+import org.llm4s.agent.graph.middleware.ApprovalMiddleware
+import org.llm4s.agent.graph.tool.{ ToolContent, ToolOutcome }
 import org.llm4s.agent.graph.*
 import org.llm4s.error.{ ProcessingError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
@@ -117,17 +119,23 @@ class RunSchedulerLifetimeSpec
     }
 
     /** Starts a worker that runs every queued entry with a model that answers "done" at once. */
-    def startWorker(): Unit = {
+    def startWorker(suspending: Boolean = false): Unit = {
+      val calls = new AtomicInteger(0)
       val client = new LLMClient {
         override def complete(c: Conversation, o: CompletionOptions): Result[Completion] =
-          Right(CompletionFixture.simple("done"))
+          if (suspending && calls.incrementAndGet() == 1) Right(SpecTools.calling(SpecTools.call("c1", "echo")))
+          else Right(CompletionFixture.simple("done"))
         override def streamComplete(c: Conversation, o: CompletionOptions)(
           onChunk: StreamedChunk => Unit
         ): Result[Completion] = complete(c, o)
         override def contextWindow: Int     = 8192
         override def reserveCompletion: Int = 1024
       }
-      val agent = Agent.builder("assistant", client).withRuntime(runtime).build().value
+      val echo = SpecTools.tool("echo")((args, _) => ToolOutcome.success(ToolContent.Json(ujson.Str(args.text))))
+      val base = Agent.builder("assistant", client).withRuntime(runtime).withToolSet(SpecTools.set(echo))
+      // every tool call waits for a person's approval: the run suspends and its entry closes
+      val agent =
+        (if (suspending) base.withMiddleware(new ApprovalMiddleware(_ => Some("reviewed"))) else base).build().value
       val worker = AgentWorker(
         store.runQueue,
         store,
@@ -220,6 +228,22 @@ class RunSchedulerLifetimeSpec
     f.store.runQueue.entry(tenant, follow.entryId).value.isOpen shouldBe true
     f.threadExists(firing.threadId) shouldBe true
     f.toDelete should have size 1
+  }
+
+  it should "delete a fresh thread whose run suspended for an approval, once keepFor has passed: no entry is open" in {
+    val f = Fixture()
+    f.startWorker(suspending = true)
+    f.create(f.schedule("asks"))
+    f.clock.set(at("13:00:00"))
+    f.tick()
+    val firing = f.firings("asks").loneElement
+    f.closed(f.entryOf(firing))
+    f.store.latest(firing.threadId).value.value.checkpoint.status shouldBe CheckpointStatus.Suspended
+    f.store.runQueue.openEntries(tenant, firing.threadId).value shouldBe empty
+    f.clock.set(at("15:00:00"))
+    f.tick()
+    // still waiting for an answer, and deleted all the same: keepFor counts from the claim
+    f.threadExists(firing.threadId) shouldBe false
   }
 
   it should "delete a fresh thread whose schedule was deleted after the claim" in {

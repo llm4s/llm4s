@@ -156,3 +156,27 @@ class EncryptingScheduleStoreContractSpec extends AnyFlatSpec with ScheduleStore
       case other => fail(s"expected the encrypting store, got $other")
     }
 }
+
+/**
+ * The same contract with the wrapper's own unreadable row (#2446, slice C5 review): a schedule the inner store reads
+ * whose input is sealed under a key the wrapper does not hold, as after a tenant's key is destroyed. The contract's
+ * unreadable case then checks that the wrapper reads on past it, so it never counts against `due`'s limit.
+ */
+class EncryptingScheduleStoreKeyLossContractSpec extends AnyFlatSpec with ScheduleStoreContract {
+
+  protected def newStores(clock: Clock): ScheduleStoreContract.Stores =
+    ScheduleStoreContract.Stores(EncryptingScheduleStore(InMemoryCheckpointer(clock).scheduleStore, ContractKeys.keys))
+
+  // the input sealed again under a key the contract's stores never hold
+  override protected def corruptSchedule(stores: ScheduleStoreContract.Stores, schedule: Schedule): Unit =
+    stores.schedules match {
+      case encrypting: EncryptingScheduleStore =>
+        val lost    = StaticKeySource(EncryptionKey.generate(KeyId("destroyed")))
+        val sealing = EncryptingScheduleStore(encrypting.inner, lost)
+        val current = encrypting.inner.schedule(schedule.tenantId, schedule.id).fold(e => fail(e.message), identity)
+        sealing
+          .update(current.withInput(QueuedInput.query("sealed under a lost key")), None)
+          .fold(e => fail(e.message), _ => ())
+      case other => fail(s"expected the encrypting store, got $other")
+    }
+}
