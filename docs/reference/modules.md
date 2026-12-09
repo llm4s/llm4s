@@ -10,14 +10,17 @@ nav_order: 3
 # Modules
 {: .no_toc }
 
-LLM4S is one `llm4s-core` and {{ site.data.modules.count | minus: 1 }} other artifacts, all released together at the
-same version ({{ site.data.project.latest_release }}). Add `llm4s-core`, the module of each provider you call, and
-the modules for the features you use.
+LLM4S is `llm4s-core` and the modules around it, all released together at one version (the latest is
+{{ site.data.project.latest_release }}). Add `llm4s-core`, the module of each provider you call, and the modules for
+the features you use.
 {: .fs-5 .fw-300 }
 
-The table is generated from the build, not written by hand: `sbt generateModulesCatalogue` writes
+The table is generated from the build on `main`, not written by hand: `sbt generateModulesCatalogue` writes
 `docs/_data/modules.yml` from each published project, its POM description, its `dependsOn` and its tier, and Quick
-Checks fails when the committed file differs from the build.
+Checks fails when the committed file differs from the build. So it can list a module that no release has published
+yet: such a row says **Not yet released**, and its dependency will not resolve at
+{{ site.data.project.latest_release }}; it ships in the next release. Every other row is on Maven Central at
+{{ site.data.project.latest_release }}.
 
 1. TOC
 {:toc}

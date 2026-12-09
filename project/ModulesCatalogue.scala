@@ -17,8 +17,11 @@ import com.typesafe.tools.mima.plugin.MimaPlugin.autoImport.mimaExcludeAnnotatio
  *    Package Map of docs/reference/v1-scope.md gives the module's rows (`scripts/check-tier-drift.sh` keeps the two
  *    in step); the other tiers its rows give (a module may host Frozen and Experimental packages) are listed too.
  *
- * Only what the build cannot know is written here, in [[Metas]]: the area a module is listed under, its guide page and
- * how it is added (a library, a test dependency, a build-tool plugin, a BOM). A published artifact with no entry, an
+ * Only what the build cannot know is written here, in [[Metas]]: the area a module is listed under, its guide page,
+ * the first release that published it, and how it is added (a library, a test dependency, a build-tool plugin, a
+ * BOM). `released` is that release compared with `latest_release` in docs/_data/project.yml, so the page marks a
+ * module the current release does not have yet, and a release bump makes the committed file stale until the generator
+ * runs again. A published artifact with no entry, an
  * entry for an artifact that is not published, a guide page that does not exist and an area docs/reference/modules.md
  * has no heading for all fail the generator, so a new module cannot ship without a row.
  *
@@ -39,8 +42,26 @@ object ModulesCatalogue {
     case object Bom       extends Usage("bom")
   }
 
-  /** What the build cannot say about an artifact: its area, its guide page (a docs path, no `.md`) and how it is added. */
-  final case class Meta(area: String, guide: String, usage: Usage = Usage.Library)
+  /**
+   * What the build cannot say about an artifact: its area, its guide page (a docs path, no `.md`), the first release
+   * that published it, and how it is added.
+   *
+   * `since` is the first version in the artifact's `maven-metadata.xml` on Maven Central
+   * (`https://repo1.maven.org/maven2/org/llm4s/<artifactId>/maven-metadata.xml`); a module in a build of a release
+   * tag is not enough, since `llm4s-reactor` was in 0.6.0's build but first reached Central in 0.7.0. A module not on
+   * Central yet names the next minor release ([[NextRelease]]), the first that may add a module.
+   */
+  final case class Meta(area: String, guide: String, since: String, usage: Usage = Usage.Library)
+
+  /** The `since` of a module no release has published yet: the next minor release. */
+  val NextRelease = "1.1.0"
+
+  /** Compares two `X.Y.Z` versions numerically. */
+  def versionLessOrEqual(a: String, b: String): Boolean = {
+    def parts(v: String) = v.split('.').toSeq.map(p => scala.util.Try(p.takeWhile(_.isDigit).toInt).getOrElse(0))
+    val (pa, pb)         = (parts(a).padTo(3, 0), parts(b).padTo(3, 0))
+    pa.zip(pb).find { case (x, y) => x != y }.forall { case (x, y) => x < y }
+  }
 
   /** The areas, in the order the page lists them. */
   val Areas: Seq[String] = Seq(
@@ -58,83 +79,95 @@ object ModulesCatalogue {
     "Tooling and build"
   )
 
-  /** Artifacts built by Gradle, which no sbt project describes: (description, llm4s dependencies). */
-  val GradleFacts: Map[String, (String, Seq[String])] = Map(
+  /**
+   * Artifacts built by Gradle, which no sbt project describes: (description, the Gradle build file). Their llm4s
+   * dependencies are read from that file: `api` and `implementation` ones, and `compileOnly` ones as optional.
+   */
+  val GradleFacts: Map[String, (String, String)] = Map(
     "llm4s-kotlin-api" -> (
       "Kotlin coroutine API for LLM4S: suspend functions and Flows over the Java facade, with a Kotlin DSL.",
-      Seq("llm4s-java-api")
+      "modules/kotlin-api/build.gradle.kts"
     )
   )
+
+  /** The llm4s modules a Gradle build file depends on, as (required, optional). */
+  def gradleDependencies(text: String): (Seq[String], Seq[String]) = {
+    val dep   = "\"org\\.llm4s:(llm4s-[A-Za-z0-9-]+?)(?:_[0-9.]+)?:"
+    val lines = text.linesIterator.map(_.trim).filterNot(_.startsWith("//")).toSeq
+    def in(configs: String) =
+      lines.flatMap(l => s"^(?:$configs)\\($dep".r.findFirstMatchIn(l).map(_.group(1))).distinct.sorted
+    (in("api|implementation"), in("compileOnly"))
+  }
 
   val Metas: Map[String, Meta] = {
     import Usage._
     Map(
-      "llm4s-core"                      -> Meta("Core", "guide/core"),
-      "llm4s-media"                     -> Meta("Core", "guide/media-types"),
-      "llm4s-openai"                    -> Meta("Providers", "guide/providers"),
-      "llm4s-anthropic"                 -> Meta("Providers", "guide/providers"),
-      "llm4s-gemini"                    -> Meta("Providers", "guide/providers"),
-      "llm4s-ollama"                    -> Meta("Providers", "guide/providers"),
-      "llm4s-openai-compatible"         -> Meta("Providers", "guide/providers"),
-      "llm4s-bedrock"                   -> Meta("Providers", "guide/providers"),
-      "llm4s-watsonx"                   -> Meta("Providers", "guide/providers"),
-      "llm4s-perplexity"                -> Meta("Providers", "guide/providers"),
-      "llm4s-jlama"                     -> Meta("Providers", "getting-started/local-jlama"),
-      "llm4s-voyage"                    -> Meta("Providers", "guide/embeddings"),
-      "llm4s-jina"                      -> Meta("Providers", "guide/embeddings"),
-      "llm4s-cohere"                    -> Meta("Providers", "guide/embeddings"),
-      "llm4s-jev"                       -> Meta("Providers", "guide/jev"),
-      "llm4s-azure-identity"            -> Meta("Credentials and HTTP transport", "guide/providers"),
-      "llm4s-secrets-vault"             -> Meta("Credentials and HTTP transport", "guide/secrets"),
-      "llm4s-secrets-aws"               -> Meta("Credentials and HTTP transport", "guide/secrets"),
-      "llm4s-sttp"                      -> Meta("Credentials and HTTP transport", "guide/http-transport"),
-      "llm4s-agent"                     -> Meta("Agents and tools", "guide/agents/"),
-      "llm4s-agent-tools"               -> Meta("Agents and tools", "guide/builtin-tools"),
-      "llm4s-agent-memory"              -> Meta("Agents and tools", "guide/agents/memory"),
-      "llm4s-agent-checkpoint-sqlite"   -> Meta("Agents and tools", "guide/agents/durable-checkpointers"),
-      "llm4s-agent-checkpoint-postgres" -> Meta("Agents and tools", "guide/agents/durable-checkpointers"),
-      "llm4s-agent-agui"                -> Meta("Agents and tools", "rfcs/0012-agui-protocol"),
-      "llm4s-tapir"                     -> Meta("Agents and tools", "guide/tapir-tools"),
-      "llm4s-mcp"                       -> Meta("Agents and tools", "guide/mcp"),
-      "llm4s-workspace-client"          -> Meta("Agents and tools", "reference/workspace-sandbox"),
-      "llm4s-workspace-shared"          -> Meta("Agents and tools", "reference/workspace-sandbox"),
-      "llm4s-rag"                       -> Meta("RAG, memory and knowledge graphs", "guide/rag"),
-      "llm4s-vectorstore-elasticsearch" -> Meta("RAG, memory and knowledge graphs", "guide/vector-store"),
-      "llm4s-vectorstore-redis"         -> Meta("RAG, memory and knowledge graphs", "guide/vector-store"),
-      "llm4s-memory"                    -> Meta("RAG, memory and knowledge graphs", "guide/agents/memory"),
-      "llm4s-memory-postgres"           -> Meta("RAG, memory and knowledge graphs", "reference/postgres-memory-store"),
-      "llm4s-knowledgegraph"            -> Meta("RAG, memory and knowledge graphs", "guide/knowledge-graph"),
-      "llm4s-knowledgegraph-neo4j"      -> Meta("RAG, memory and knowledge graphs", "guide/knowledge-graph"),
-      "llm4s-eval"                      -> Meta("RAG, memory and knowledge graphs", "guide/evaluation"),
-      "llm4s-schema-derivation"         -> Meta("Typed APIs", "guide/derived-schemas"),
-      "llm4s-schema-iron"               -> Meta("Typed APIs", "guide/derived-schemas"),
-      "llm4s-prompt"                    -> Meta("Typed APIs", "guide/prompts"),
-      "llm4s-capabilities"              -> Meta("Typed APIs", "guide/capabilities"),
-      "llm4s-image"                     -> Meta("Images and speech", "guide/image-generation"),
-      "llm4s-speech"                    -> Meta("Images and speech", "guide/speech"),
-      "llm4s-observability"             -> Meta("Observability", "guide/observability/"),
-      "llm4s-observability-otel"        -> Meta("Observability", "guide/observability/"),
-      "llm4s-observability-prometheus"  -> Meta("Observability", "guide/observability/"),
-      "llm4s-observability-micrometer"  -> Meta("Observability", "guide/observability/micrometer"),
-      "llm4s-effect"                    -> Meta("Effect systems and streaming", "guide/cats-effect"),
-      "llm4s-zio"                       -> Meta("Effect systems and streaming", "guide/zio"),
-      "llm4s-pekko"                     -> Meta("Effect systems and streaming", "guide/pekko"),
-      "llm4s-ox"                        -> Meta("Effect systems and streaming", "guide/direct-style"),
-      "llm4s-java-api"                  -> Meta("Java, Kotlin and Spring", "guide/java"),
-      "llm4s-java-rag"                  -> Meta("Java, Kotlin and Spring", "guide/java-rag"),
-      "llm4s-reactor"                   -> Meta("Java, Kotlin and Spring", "guide/java-reactor"),
-      "llm4s-kotlin-api"                -> Meta("Java, Kotlin and Spring", "guide/kotlin"),
-      "llm4s-spring-boot-starter"       -> Meta("Java, Kotlin and Spring", "guide/spring-boot"),
-      "llm4s-spring-ai"                 -> Meta("Java, Kotlin and Spring", "guide/spring-ai"),
-      "llm4s-testkit"                   -> Meta("Testing", "guide/testing-with-the-testkit", Test),
-      "llm4s-provider-testkit"          -> Meta("Testing", "guide/writing-a-provider", Test),
-      "llm4s-rag-testkit"               -> Meta("Testing", "guide/vector-store", Test),
-      "llm4s-memory-testkit"            -> Meta("Testing", "guide/agents/memory", Test),
-      "llm4s-agent-testkit"             -> Meta("Testing", "guide/agents/contract-suites", Test),
-      "llm4s-doctor"                    -> Meta("Tooling and build", "reference/doctor", Test),
-      "llm4s-repl"                      -> Meta("Tooling and build", "getting-started/repl"),
-      "llm4s-scalafix"                  -> Meta("Tooling and build", "reference/scalafix", BuildTool),
-      "llm4s-bom"                       -> Meta("Tooling and build", "getting-started/installation", Bom)
+      "llm4s-core"                      -> Meta("Core", "guide/core", "0.4.0"),
+      "llm4s-media"                     -> Meta("Core", "guide/media-types", "0.5.0"),
+      "llm4s-openai"                    -> Meta("Providers", "guide/providers", "0.5.0"),
+      "llm4s-anthropic"                 -> Meta("Providers", "guide/providers", "0.5.0"),
+      "llm4s-gemini"                    -> Meta("Providers", "guide/providers", "0.5.0"),
+      "llm4s-ollama"                    -> Meta("Providers", "guide/providers", "0.5.0"),
+      "llm4s-openai-compatible"         -> Meta("Providers", "guide/providers", "0.5.0"),
+      "llm4s-bedrock"                   -> Meta("Providers", "guide/providers", "0.5.0"),
+      "llm4s-watsonx"                   -> Meta("Providers", "guide/providers", "0.5.0"),
+      "llm4s-perplexity"                -> Meta("Providers", "guide/providers", "0.6.0"),
+      "llm4s-jlama"                     -> Meta("Providers", "getting-started/local-jlama", "0.6.0"),
+      "llm4s-voyage"                    -> Meta("Providers", "guide/embeddings", "0.5.0"),
+      "llm4s-jina"                      -> Meta("Providers", "guide/embeddings", "0.5.0"),
+      "llm4s-cohere"                    -> Meta("Providers", "guide/embeddings", "0.5.0"),
+      "llm4s-jev"                       -> Meta("Providers", "guide/jev", "0.5.0"),
+      "llm4s-azure-identity"            -> Meta("Credentials and HTTP transport", "guide/providers", "0.6.0"),
+      "llm4s-secrets-vault"             -> Meta("Credentials and HTTP transport", "guide/secrets", "0.6.0"),
+      "llm4s-secrets-aws"               -> Meta("Credentials and HTTP transport", "guide/secrets", "0.6.0"),
+      "llm4s-sttp"                      -> Meta("Credentials and HTTP transport", "guide/http-transport", "0.6.0"),
+      "llm4s-agent"                     -> Meta("Agents and tools", "guide/agents/", "0.5.0"),
+      "llm4s-agent-tools"               -> Meta("Agents and tools", "guide/builtin-tools", "0.5.0"),
+      "llm4s-agent-memory"              -> Meta("Agents and tools", "guide/agents/memory", "0.5.0"),
+      "llm4s-agent-checkpoint-sqlite"   -> Meta("Agents and tools", "guide/agents/durable-checkpointers", "0.5.0"),
+      "llm4s-agent-checkpoint-postgres" -> Meta("Agents and tools", "guide/agents/durable-checkpointers", "0.6.0"),
+      "llm4s-agent-agui"                -> Meta("Agents and tools", "rfcs/0012-agui-protocol", NextRelease),
+      "llm4s-tapir"                     -> Meta("Agents and tools", "guide/tapir-tools", "0.6.0"),
+      "llm4s-mcp"                       -> Meta("Agents and tools", "guide/mcp", "0.5.0"),
+      "llm4s-workspace-client"          -> Meta("Agents and tools", "reference/workspace-sandbox", "0.4.0"),
+      "llm4s-workspace-shared"          -> Meta("Agents and tools", "reference/workspace-sandbox", "0.4.0"),
+      "llm4s-rag"                       -> Meta("RAG, memory and knowledge graphs", "guide/rag", "0.5.0"),
+      "llm4s-vectorstore-elasticsearch" -> Meta("RAG, memory and knowledge graphs", "guide/vector-store", "0.6.0"),
+      "llm4s-vectorstore-redis"         -> Meta("RAG, memory and knowledge graphs", "guide/vector-store", "0.6.0"),
+      "llm4s-memory"                    -> Meta("RAG, memory and knowledge graphs", "guide/agents/memory", "0.5.0"),
+      "llm4s-memory-postgres" -> Meta("RAG, memory and knowledge graphs", "reference/postgres-memory-store", "0.5.0"),
+      "llm4s-knowledgegraph"  -> Meta("RAG, memory and knowledge graphs", "guide/knowledge-graph", "0.5.0"),
+      "llm4s-knowledgegraph-neo4j"     -> Meta("RAG, memory and knowledge graphs", "guide/knowledge-graph", "0.4.0"),
+      "llm4s-eval"                     -> Meta("RAG, memory and knowledge graphs", "guide/evaluation", NextRelease),
+      "llm4s-schema-derivation"        -> Meta("Typed APIs", "guide/derived-schemas", "0.5.0"),
+      "llm4s-schema-iron"              -> Meta("Typed APIs", "guide/derived-schemas", "0.6.0"),
+      "llm4s-prompt"                   -> Meta("Typed APIs", "guide/prompts", "0.6.0"),
+      "llm4s-capabilities"             -> Meta("Typed APIs", "guide/capabilities", "0.6.0"),
+      "llm4s-image"                    -> Meta("Images and speech", "guide/image-generation", "0.5.0"),
+      "llm4s-speech"                   -> Meta("Images and speech", "guide/speech", "0.5.0"),
+      "llm4s-observability"            -> Meta("Observability", "guide/observability/", "0.5.0"),
+      "llm4s-observability-otel"       -> Meta("Observability", "guide/observability/", "0.4.0"),
+      "llm4s-observability-prometheus" -> Meta("Observability", "guide/observability/", "0.5.0"),
+      "llm4s-observability-micrometer" -> Meta("Observability", "guide/observability/micrometer", "0.5.0"),
+      "llm4s-effect"                   -> Meta("Effect systems and streaming", "guide/cats-effect", "0.5.0"),
+      "llm4s-zio"                      -> Meta("Effect systems and streaming", "guide/zio", "0.5.0"),
+      "llm4s-pekko"                    -> Meta("Effect systems and streaming", "guide/pekko", "0.5.0"),
+      "llm4s-ox"                       -> Meta("Effect systems and streaming", "guide/direct-style", "0.6.0"),
+      "llm4s-java-api"                 -> Meta("Java, Kotlin and Spring", "guide/java", "0.5.0"),
+      "llm4s-java-rag"                 -> Meta("Java, Kotlin and Spring", "guide/java-rag", "0.6.0"),
+      "llm4s-reactor"                  -> Meta("Java, Kotlin and Spring", "guide/java-reactor", "0.7.0"),
+      "llm4s-kotlin-api"               -> Meta("Java, Kotlin and Spring", "guide/kotlin", "0.6.0"),
+      "llm4s-spring-boot-starter"      -> Meta("Java, Kotlin and Spring", "guide/spring-boot", "0.5.0"),
+      "llm4s-spring-ai"                -> Meta("Java, Kotlin and Spring", "guide/spring-ai", "0.6.0"),
+      "llm4s-testkit"                  -> Meta("Testing", "guide/testing-with-the-testkit", "0.5.0", Test),
+      "llm4s-provider-testkit"         -> Meta("Testing", "guide/writing-a-provider", "0.5.0", Test),
+      "llm4s-rag-testkit"              -> Meta("Testing", "guide/vector-store", NextRelease, Test),
+      "llm4s-memory-testkit"           -> Meta("Testing", "guide/agents/memory", NextRelease, Test),
+      "llm4s-agent-testkit"            -> Meta("Testing", "guide/agents/contract-suites", "0.5.0", Test),
+      "llm4s-doctor"                   -> Meta("Tooling and build", "reference/doctor", "0.6.0", Test),
+      "llm4s-repl"                     -> Meta("Tooling and build", "getting-started/repl", "0.6.0"),
+      "llm4s-scalafix"                 -> Meta("Tooling and build", "reference/scalafix", "1.0.0", BuildTool),
+      "llm4s-bom"                      -> Meta("Tooling and build", "getting-started/installation", "0.5.0", Bom)
     )
   }
 
@@ -147,6 +180,7 @@ object ModulesCatalogue {
     purpose: String,
     dependsOn: Seq[String],
     optional: Seq[String],
+    released: Boolean,
     meta: Meta
   )
 
@@ -202,6 +236,10 @@ object ModulesCatalogue {
     val binary       = extracted.get(ThisBuild / scalaBinaryVersion)
 
     val scope = scopeTiers(IO.read(root / "docs" / "reference" / "v1-scope.md"))
+    val latestRelease = """(?m)^latest_release:\s*"?([0-9][0-9A-Za-z.+-]*)"?\s*$""".r
+      .findFirstMatchIn(IO.read(root / "docs" / "_data" / "project.yml"))
+      .map(_.group(1))
+      .getOrElse(sys.error("docs/_data/project.yml has no `latest_release`"))
 
     val problems = Seq.newBuilder[String]
     published.filterNot(Metas.contains).foreach { a =>
@@ -211,6 +249,8 @@ object ModulesCatalogue {
       problems += s"ModulesCatalogue.Metas has an entry for $a, which is not published"
     }
     Metas.toSeq.sortBy(_._1).foreach { case (a, m) =>
+      if (!m.since.matches("[0-9]+\\.[0-9]+\\.[0-9]+"))
+        problems += s"$a: since '${m.since}' is not a release version X.Y.Z (the first on Maven Central)"
       if (!Areas.contains(m.area)) problems += s"$a: area '${m.area}' is not one of ModulesCatalogue.Areas"
       val page = m.guide.stripSuffix("/")
       val docs = root / "docs"
@@ -245,8 +285,15 @@ object ModulesCatalogue {
             }.distinct
             (p.description, ds.collect { case (n, false) => n }.sorted, ds.collect { case (n, true) => n }.sorted)
           case None =>
-            val (d, ds) = GradleFacts.getOrElse(a, ("", Nil))
-            (d, ds.sorted, Nil)
+            GradleFacts.get(a) match {
+              case Some((d, buildFile)) if (root / buildFile).isFile =>
+                val (req, opt) = gradleDependencies(IO.read(root / buildFile))
+                (d, req, opt)
+              case Some((_, buildFile)) =>
+                problems += s"$a: its Gradle build file $buildFile does not exist"
+                ("", Nil, Nil)
+              case None => ("", Nil, Nil)
+            }
         }
         if (purpose.trim.isEmpty || purpose.trim == a) problems += s"$a has no description of its own"
         val frozen = sbtPublished.get(a).exists(_.frozen)
@@ -268,6 +315,7 @@ object ModulesCatalogue {
           purpose.trim,
           deps,
           optional,
+          versionLessOrEqual(meta.since, latestRelease),
           meta
         )
       }
@@ -302,6 +350,8 @@ object ModulesCatalogue {
           b ++= s"        purpose: ${q(m.purpose)}\n"
           b ++= s"        depends_on: ${list(m.dependsOn)}\n"
           b ++= s"        optional: ${list(m.optional)}\n"
+          b ++= s"        since: ${q(m.meta.since)}\n"
+          b ++= s"        released: ${m.released}\n"
           b ++= s"        guide: ${q("/" + m.meta.guide)}\n"
         }
       }

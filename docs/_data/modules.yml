@@ -13,6 +13,8 @@ areas:
         purpose: "Core of LLM4S, a Scala 3 toolkit for LLM applications: Result-based errors, the LLM client and provider SPI, the tool-calling API, context management and the tracing contract."
         depends_on: ["llm4s-media"]
         optional: []
+        since: "0.4.0"
+        released: true
         guide: "/guide/core"
       - artifact: "llm4s-media"
         maven: "llm4s-media_3"
@@ -22,6 +24,8 @@ areas:
         purpose: "Shared media vocabulary for LLM4S: media types and categories, with no I/O and no third-party dependencies."
         depends_on: []
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/media-types"
   - name: "Providers"
     modules:
@@ -33,6 +37,8 @@ areas:
         purpose: "Anthropic Claude chat provider for LLM4S, built on the Anthropic Java SDK."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/providers"
       - artifact: "llm4s-bedrock"
         maven: "llm4s-bedrock_3"
@@ -42,6 +48,8 @@ areas:
         purpose: "AWS Bedrock chat provider for LLM4S, using the Converse and ConverseStream APIs."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/providers"
       - artifact: "llm4s-cohere"
         maven: "llm4s-cohere_3"
@@ -51,6 +59,8 @@ areas:
         purpose: "Cohere embedding provider for LLM4S."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/embeddings"
       - artifact: "llm4s-gemini"
         maven: "llm4s-gemini_3"
@@ -60,6 +70,8 @@ areas:
         purpose: "Google chat providers for LLM4S: the Gemini API and Vertex AI."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/providers"
       - artifact: "llm4s-jev"
         maven: "llm4s-jev_3"
@@ -69,6 +81,8 @@ areas:
         purpose: "Client for TypeSafe's Jev decision model for LLM4S: typed yes/no, choice and score answers to questions about a state."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/jev"
       - artifact: "llm4s-jina"
         maven: "llm4s-jina_3"
@@ -78,6 +92,8 @@ areas:
         purpose: "Jina AI embedding provider for LLM4S."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/embeddings"
       - artifact: "llm4s-jlama"
         maven: "llm4s-jlama_3"
@@ -87,6 +103,8 @@ areas:
         purpose: "In-process local model provider for LLM4S on Jlama: a first answer with no API key and no model server."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/getting-started/local-jlama"
       - artifact: "llm4s-ollama"
         maven: "llm4s-ollama_3"
@@ -96,6 +114,8 @@ areas:
         purpose: "Ollama chat and embedding provider for LLM4S."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/providers"
       - artifact: "llm4s-openai"
         maven: "llm4s-openai_3"
@@ -105,6 +125,8 @@ areas:
         purpose: "OpenAI, Azure OpenAI and Requesty chat providers and OpenAI embeddings for LLM4S."
         depends_on: ["llm4s-core", "llm4s-openai-compatible"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/providers"
       - artifact: "llm4s-openai-compatible"
         maven: "llm4s-openai-compatible_3"
@@ -114,6 +136,8 @@ areas:
         purpose: "Chat client for OpenAI-compatible APIs in LLM4S: DeepSeek, Z.ai, OpenRouter, Mistral, Cohere and any generic endpoint."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/providers"
       - artifact: "llm4s-perplexity"
         maven: "llm4s-perplexity_3"
@@ -123,6 +147,8 @@ areas:
         purpose: "Perplexity Agent API chat provider for LLM4S: web search with citations."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/providers"
       - artifact: "llm4s-voyage"
         maven: "llm4s-voyage_3"
@@ -132,6 +158,8 @@ areas:
         purpose: "Voyage AI embedding provider for LLM4S."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/embeddings"
       - artifact: "llm4s-watsonx"
         maven: "llm4s-watsonx_3"
@@ -141,6 +169,8 @@ areas:
         purpose: "IBM watsonx.ai chat provider for LLM4S."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/providers"
   - name: "Credentials and HTTP transport"
     modules:
@@ -152,6 +182,8 @@ areas:
         purpose: "Microsoft Entra ID for LLM4S's Azure OpenAI provider: keyless DefaultAzureCredential or any TokenCredential."
         depends_on: ["llm4s-core", "llm4s-openai"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/providers"
       - artifact: "llm4s-secrets-aws"
         maven: "llm4s-secrets-aws_3"
@@ -161,6 +193,8 @@ areas:
         purpose: "AWS Secrets Manager API key provider for LLM4S: a provider's API key read with GetSecretValue, signed with SigV4 without the AWS SDK, and refreshed on an interval."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/secrets"
       - artifact: "llm4s-secrets-vault"
         maven: "llm4s-secrets-vault_3"
@@ -170,6 +204,8 @@ areas:
         purpose: "HashiCorp Vault API key provider for LLM4S: a provider's API key read from Vault's KV secrets engine and refreshed on an interval."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/secrets"
       - artifact: "llm4s-sttp"
         maven: "llm4s-sttp_3"
@@ -179,6 +215,8 @@ areas:
         purpose: "An sttp 4 synchronous backend as the HTTP transport of the LLM4S provider clients."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/http-transport"
   - name: "Agents and tools"
     modules:
@@ -190,6 +228,8 @@ areas:
         purpose: "Agent runtime for LLM4S: agents, guardrails, handoffs, a typed graph runtime, streaming and an assistant."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/agents/"
       - artifact: "llm4s-agent-agui"
         maven: "llm4s-agent-agui_3"
@@ -199,6 +239,8 @@ areas:
         purpose: "AG-UI protocol support for LLM4S agents: a run's events as AG-UI events and SSE frames, interrupts included."
         depends_on: ["llm4s-agent"]
         optional: []
+        since: "1.1.0"
+        released: false
         guide: "/rfcs/0012-agui-protocol"
       - artifact: "llm4s-agent-checkpoint-postgres"
         maven: "llm4s-agent-checkpoint-postgres_3"
@@ -208,6 +250,8 @@ areas:
         purpose: "PostgreSQL checkpoint store for the LLM4S graph runtime: threads shared across machines, fenced run claims by the database clock."
         depends_on: ["llm4s-agent"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/agents/durable-checkpointers"
       - artifact: "llm4s-agent-checkpoint-sqlite"
         maven: "llm4s-agent-checkpoint-sqlite_3"
@@ -217,6 +261,8 @@ areas:
         purpose: "SQLite checkpoint store for the LLM4S graph runtime: durable threads, restart and recovery, fenced run claims."
         depends_on: ["llm4s-agent"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/agents/durable-checkpointers"
       - artifact: "llm4s-agent-memory"
         maven: "llm4s-agent-memory_3"
@@ -226,6 +272,8 @@ areas:
         purpose: "Semantic memory for LLM4S agents: recall before a turn, recording and consolidation after it, replay-safe across recovery."
         depends_on: ["llm4s-agent", "llm4s-memory", "llm4s-prompt"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/agents/memory"
       - artifact: "llm4s-agent-tools"
         maven: "llm4s-agent-tools_3"
@@ -235,6 +283,8 @@ areas:
         purpose: "Built-in tools for LLM4S agents: core utilities, file system, HTTP, shell and web search."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/builtin-tools"
       - artifact: "llm4s-mcp"
         maven: "llm4s-mcp_3"
@@ -244,6 +294,8 @@ areas:
         purpose: "Model Context Protocol (MCP) client, server and transports for LLM4S."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/mcp"
       - artifact: "llm4s-tapir"
         maven: "llm4s-tapir_3"
@@ -253,6 +305,8 @@ areas:
         purpose: "Tapir endpoints as LLM4S tools: each tool's parameter schema derived from its endpoint, called through sttp."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/tapir-tools"
       - artifact: "llm4s-workspace-client"
         maven: "llm4s-workspace-client_3"
@@ -262,6 +316,8 @@ areas:
         purpose: "Client for LLM4S containerised workspaces: run commands and code tasks in a sandbox over WebSocket."
         depends_on: ["llm4s-agent", "llm4s-core", "llm4s-workspace-shared"]
         optional: []
+        since: "0.4.0"
+        released: true
         guide: "/reference/workspace-sandbox"
       - artifact: "llm4s-workspace-shared"
         maven: "llm4s-workspace-shared_3"
@@ -271,6 +327,8 @@ areas:
         purpose: "Shared protocol for LLM4S workspaces: the commands and JSON codec used between the workspace client and runner."
         depends_on: []
         optional: []
+        since: "0.4.0"
+        released: true
         guide: "/reference/workspace-sandbox"
   - name: "RAG, memory and knowledge graphs"
     modules:
@@ -282,6 +340,8 @@ areas:
         purpose: "Evaluation for LLM4S: datasets of cases with stable ids, read and written as JSONL and versioned by content."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "1.1.0"
+        released: false
         guide: "/guide/evaluation"
       - artifact: "llm4s-knowledgegraph"
         maven: "llm4s-knowledgegraph_3"
@@ -291,6 +351,8 @@ areas:
         purpose: "Knowledge graph model, storage, query and LLM-based extraction for LLM4S."
         depends_on: ["llm4s-core", "llm4s-prompt"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/knowledge-graph"
       - artifact: "llm4s-knowledgegraph-neo4j"
         maven: "llm4s-knowledgegraph-neo4j_3"
@@ -300,6 +362,8 @@ areas:
         purpose: "Neo4j graph store for the LLM4S knowledge graph."
         depends_on: ["llm4s-core", "llm4s-knowledgegraph"]
         optional: []
+        since: "0.4.0"
+        released: true
         guide: "/guide/knowledge-graph"
       - artifact: "llm4s-memory"
         maven: "llm4s-memory_3"
@@ -309,6 +373,8 @@ areas:
         purpose: "Agent memory for LLM4S: memory managers with in-memory and SQLite stores."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/agents/memory"
       - artifact: "llm4s-memory-postgres"
         maven: "llm4s-memory-postgres_3"
@@ -318,6 +384,8 @@ areas:
         purpose: "Postgres and pgvector store for LLM4S agent memory."
         depends_on: ["llm4s-memory"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/reference/postgres-memory-store"
       - artifact: "llm4s-rag"
         maven: "llm4s-rag_3"
@@ -327,6 +395,8 @@ areas:
         purpose: "Retrieval-augmented generation for LLM4S: vector stores, chunking, reranking, evaluation and extraction."
         depends_on: ["llm4s-core", "llm4s-eval", "llm4s-knowledgegraph", "llm4s-media", "llm4s-observability", "llm4s-prompt"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/rag"
       - artifact: "llm4s-vectorstore-elasticsearch"
         maven: "llm4s-vectorstore-elasticsearch_3"
@@ -336,6 +406,8 @@ areas:
         purpose: "Elasticsearch and OpenSearch vector stores for LLM4S RAG: kNN search (dense_vector, knn_vector), metadata filters and bulk upserts over the REST API."
         depends_on: ["llm4s-rag"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/vector-store"
       - artifact: "llm4s-vectorstore-redis"
         maven: "llm4s-vectorstore-redis_3"
@@ -345,6 +417,8 @@ areas:
         purpose: "Redis and Valkey vector store for LLM4S RAG: KNN search over a vector index with metadata filters, through Jedis."
         depends_on: ["llm4s-rag"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/vector-store"
   - name: "Typed APIs"
     modules:
@@ -356,6 +430,8 @@ areas:
         purpose: "Capability-typed LLM4S clients: check a model's capabilities once, and passing a client not checked for one fails to compile."
         depends_on: ["llm4s-core"]
         optional: ["llm4s-schema-derivation"]
+        since: "0.6.0"
+        released: true
         guide: "/guide/capabilities"
       - artifact: "llm4s-prompt"
         maven: "llm4s-prompt_3"
@@ -365,6 +441,8 @@ areas:
         purpose: "Compile-time checked prompt interpolators for LLM4S, with typed rendering and fenced untrusted input."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/prompts"
       - artifact: "llm4s-schema-derivation"
         maven: "llm4s-schema-derivation_3"
@@ -374,6 +452,8 @@ areas:
         purpose: "JSON schemas for LLM4S structured output, derived from Scala 3 case classes and enums."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/derived-schemas"
       - artifact: "llm4s-schema-iron"
         maven: "llm4s-schema-iron_3"
@@ -383,6 +463,8 @@ areas:
         purpose: "JSON Schema bounds for LLM4S structured output and typed tools, derived from Iron refinement types."
         depends_on: ["llm4s-schema-derivation"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/derived-schemas"
   - name: "Images and speech"
     modules:
@@ -394,6 +476,8 @@ areas:
         purpose: "Image generation and image vision and processing clients for LLM4S."
         depends_on: ["llm4s-core", "llm4s-media"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/image-generation"
       - artifact: "llm4s-speech"
         maven: "llm4s-speech_3"
@@ -403,6 +487,8 @@ areas:
         purpose: "Speech-to-text and text-to-speech for LLM4S."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/speech"
   - name: "Observability"
     modules:
@@ -414,6 +500,8 @@ areas:
         purpose: "Tracing backends for LLM4S: Langfuse, a trace collector and store, and a cost tracker."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/observability/"
       - artifact: "llm4s-observability-micrometer"
         maven: "llm4s-observability-micrometer_3"
@@ -423,6 +511,8 @@ areas:
         purpose: "Micrometer metrics for LLM4S: a MetricsCollector that records requests, tokens, cost, errors and retries in a MeterRegistry."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/observability/micrometer"
       - artifact: "llm4s-observability-otel"
         maven: "llm4s-observability-otel_3"
@@ -432,6 +522,8 @@ areas:
         purpose: "OpenTelemetry tracing backend for LLM4S."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.4.0"
+        released: true
         guide: "/guide/observability/"
       - artifact: "llm4s-observability-prometheus"
         maven: "llm4s-observability-prometheus_3"
@@ -441,6 +533,8 @@ areas:
         purpose: "Prometheus metrics collector and metrics endpoint for LLM4S."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/observability/"
   - name: "Effect systems and streaming"
     modules:
@@ -452,6 +546,8 @@ areas:
         purpose: "cats-effect integration for LLM4S: the LLM client and agent calls as IO."
         depends_on: ["llm4s-agent", "llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/cats-effect"
       - artifact: "llm4s-ox"
         maven: "llm4s-ox_3"
@@ -461,6 +557,8 @@ areas:
         purpose: "Direct-style LLM4S on JDK 21 virtual threads with Ox: streamed completions as a Flow, fan-out, races and retries."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/direct-style"
       - artifact: "llm4s-pekko"
         maven: "llm4s-pekko_3"
@@ -470,6 +568,8 @@ areas:
         purpose: "Apache Pekko Streams for LLM4S: LLM responses and agent runs as Sources, with backpressure and cancellation."
         depends_on: ["llm4s-agent", "llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/pekko"
       - artifact: "llm4s-zio"
         maven: "llm4s-zio_3"
@@ -479,6 +579,8 @@ areas:
         purpose: "ZIO integration for LLM4S: ZIO wrappers for the LLM client and agent."
         depends_on: ["llm4s-agent", "llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/zio"
   - name: "Java, Kotlin and Spring"
     modules:
@@ -490,6 +592,8 @@ areas:
         purpose: "Java-friendly facade over LLM4S: a client, an agent and a conversation builder for Java callers."
         depends_on: ["llm4s-agent", "llm4s-core"]
         optional: ["llm4s-anthropic", "llm4s-gemini", "llm4s-ollama", "llm4s-openai", "llm4s-openai-compatible"]
+        since: "0.5.0"
+        released: true
         guide: "/guide/java"
       - artifact: "llm4s-java-rag"
         maven: "llm4s-java-rag_3"
@@ -499,6 +603,8 @@ areas:
         purpose: "Java-friendly facade over LLM4S RAG: ingest documents and ask questions answered with their sources, from Java."
         depends_on: ["llm4s-java-api", "llm4s-rag"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/java-rag"
       - artifact: "llm4s-kotlin-api"
         maven: "llm4s-kotlin-api"
@@ -507,7 +613,9 @@ areas:
         usage: "library"
         purpose: "Kotlin coroutine API for LLM4S: suspend functions and Flows over the Java facade, with a Kotlin DSL."
         depends_on: ["llm4s-java-api"]
-        optional: []
+        optional: ["llm4s-java-rag"]
+        since: "0.6.0"
+        released: true
         guide: "/guide/kotlin"
       - artifact: "llm4s-reactor"
         maven: "llm4s-reactor_3"
@@ -517,6 +625,8 @@ areas:
         purpose: "Reactor adapter for the LLM4S Java facade: a model's streamed reply as a Flux of its text, with backpressure and cancellation."
         depends_on: ["llm4s-java-api"]
         optional: ["llm4s-java-rag"]
+        since: "0.7.0"
+        released: true
         guide: "/guide/java-reactor"
       - artifact: "llm4s-spring-ai"
         maven: "llm4s-spring-ai_3"
@@ -526,6 +636,8 @@ areas:
         purpose: "Spring AI interop for LLM4S: an LLM4S client as a Spring AI ChatModel and EmbeddingModel, and a Spring AI ChatModel as an LLM4S client."
         depends_on: ["llm4s-java-api"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/guide/spring-ai"
       - artifact: "llm4s-spring-boot-starter"
         maven: "llm4s-spring-boot-starter_3"
@@ -535,6 +647,8 @@ areas:
         purpose: "Spring Boot auto-configuration for the LLM4S Java client."
         depends_on: ["llm4s-java-api"]
         optional: ["llm4s-anthropic", "llm4s-observability-micrometer", "llm4s-ollama", "llm4s-openai", "llm4s-reactor"]
+        since: "0.5.0"
+        released: true
         guide: "/guide/spring-boot"
   - name: "Testing"
     modules:
@@ -546,6 +660,8 @@ areas:
         purpose: "Test suite for authors of LLM4S checkpoint stores: the Checkpointer contract, including run-claim leases and fencing."
         depends_on: ["llm4s-agent", "llm4s-testkit"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/agents/contract-suites"
       - artifact: "llm4s-memory-testkit"
         maven: "llm4s-memory-testkit_3"
@@ -555,6 +671,8 @@ areas:
         purpose: "Test suites for authors of LLM4S memory stores: the MemoryStore and TransactionalMemoryStore contracts."
         depends_on: ["llm4s-memory"]
         optional: []
+        since: "1.1.0"
+        released: false
         guide: "/guide/agents/memory"
       - artifact: "llm4s-provider-testkit"
         maven: "llm4s-provider-testkit_3"
@@ -564,6 +682,8 @@ areas:
         purpose: "Test checks for authors of LLM4S provider modules: discovery, registration and the config-to-client round trip."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/writing-a-provider"
       - artifact: "llm4s-rag-testkit"
         maven: "llm4s-rag-testkit_3"
@@ -573,6 +693,8 @@ areas:
         purpose: "Test suites for authors of LLM4S vector stores and keyword indexes: the VectorStore and KeywordIndex contracts."
         depends_on: ["llm4s-rag"]
         optional: []
+        since: "1.1.0"
+        released: false
         guide: "/guide/vector-store"
       - artifact: "llm4s-testkit"
         maven: "llm4s-testkit_3"
@@ -582,6 +704,8 @@ areas:
         purpose: "Scriptable fake LLM client and recorded calls for testing applications built with LLM4S."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/guide/testing-with-the-testkit"
   - name: "Tooling and build"
     modules:
@@ -593,6 +717,8 @@ areas:
         purpose: "Bill of materials for LLM4S: import it to use every llm4s-* artifact at one version without repeating the version. This artifact contains no code."
         depends_on: []
         optional: []
+        since: "0.5.0"
+        released: true
         guide: "/getting-started/installation"
       - artifact: "llm4s-doctor"
         maven: "llm4s-doctor_3"
@@ -602,6 +728,8 @@ areas:
         purpose: "Setup checker for LLM4S applications: JDK, configuration, provider module, API key and an optional live call."
         depends_on: ["llm4s-core"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/reference/doctor"
       - artifact: "llm4s-repl"
         maven: "llm4s-repl_3"
@@ -611,6 +739,8 @@ areas:
         purpose: "One-import helpers for trying LLM4S in the Scala CLI REPL, Metals worksheets and scripts: ask, extract, chat and pretty-printed history and usage."
         depends_on: ["llm4s-core", "llm4s-schema-derivation", "llm4s-testkit"]
         optional: []
+        since: "0.6.0"
+        released: true
         guide: "/getting-started/repl"
       - artifact: "llm4s-scalafix"
         maven: "llm4s-scalafix_2.13"
@@ -620,4 +750,6 @@ areas:
         purpose: "Scalafix rules for LLM4S: semantic rewrites that migrate application code across the library's breaking changes, one umbrella rule per release."
         depends_on: []
         optional: []
+        since: "1.0.0"
+        released: true
         guide: "/reference/scalafix"
