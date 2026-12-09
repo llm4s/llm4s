@@ -723,7 +723,9 @@ def recall(postgres: PostgresCheckpointer, embeddings: EmbeddingProvider, tenant
   any transaction, in batches of 64, then ranks the namespace - which the store's limits bound - in the JVM, exactly.
 - **Vectors are kept** in `checkpoint_store_vectors` (schema version 12), shared by every machine, with the digest of
   the text and the model (name and dimensions) that embedded it: an item whose text changed, or a store opened with
-  another model, is embedded again. A vector is deleted with its item. No `pgvector` extension is needed.
+  another model, is embedded again. A vector is deleted with its item. Each write-back has its own transaction, so a
+  concurrent namespace or tenant delete cannot deadlock the batch or roll back its other vectors. No `pgvector`
+  extension is needed.
 - **Give every machine the same index**, as the same limits.
 - **An item the provider refuses to embed is left out**, not the search failed. An item's text is sent whole, so one
   longer than the model's input is refused by the provider: the batch is then sent again a text at a time, an item
