@@ -241,7 +241,7 @@ private[provider] class OpenRouterModelDialect(modelMaxOutput: => Option[Int]) e
    * above `Low` down to 2047.)
    */
   override def addReasoning(body: ujson.Obj, model: ModelName, options: CompletionOptions): Seq[RequestAdjustment] = {
-    val modelLower       = model.asString.toLowerCase
+    val modelLower       = model.asString.toLowerCase(java.util.Locale.ROOT)
     val isAnthropicModel = modelLower.contains("claude") || modelLower.contains("anthropic")
     // an o-series id (`openai/o3-mini`), by its name segment: a substring test matched `sao10k/...` (#3131)
     val isOpenAIReasoningModel = OpenRouterDialect.OSeries.findFirstIn(modelLower).isDefined

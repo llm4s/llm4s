@@ -104,7 +104,7 @@ object DeepSeekConfig {
   private def deepSeekFallback(modelName: ModelName): ContextLimits =
     // Explicit allowlist based on official DeepSeek API (as of Feb 2026)
     // Source: https://api-docs.deepseek.com/quick_start/pricing
-    modelName.asString.toLowerCase match {
+    modelName.asString.toLowerCase(java.util.Locale.ROOT) match {
       case "deepseek-chat" | "deepseek/deepseek-chat" | "deepseek-reasoner" | "deepseek/deepseek-reasoner" =>
         ContextLimits(128000, standardReserve)
       case "deepseek-chat-r1" | "deepseek/deepseek-chat-r1" | "deepseek-r1-distill" | "deepseek/deepseek-r1-distill" |
