@@ -208,6 +208,10 @@ Give the process `grace + exitTimeout` plus a margin to stop (Kubernetes'
 **Readiness is `worker.health()`**: the worker is running, its loop is alive and the store answers. Keep liveness on
 the process alone: restarting instances because the database is down turns an outage into a crash loop.
 
+To watch the whole cycle (submit, take, run, close) in one JVM with no database or API key, run the
+[OfflineRunQueueExample](/examples/#offline-run-queue): it queues two questions on the in-memory store's
+`runQueue`, and an `AgentWorker` runs each one and closes its entry.
+
 ## Cancel and the busy-thread policy
 
 **Cancel from any machine** with `submitter.cancel(tenant, CancelTarget.Entry(entryId), note)`, or
