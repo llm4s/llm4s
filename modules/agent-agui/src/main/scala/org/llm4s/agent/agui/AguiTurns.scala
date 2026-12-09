@@ -1,6 +1,6 @@
 package org.llm4s.agent.agui
 
-import org.llm4s.agent.{ Agent, AgentStatus }
+import org.llm4s.agent.AgentStatus
 import org.llm4s.agent.graph.{ Checkpoint, CheckpointStatus, RunOutcome }
 import org.llm4s.agent.graph.toolloop.{ LoopKeys, StoredMessage, TurnOutcome, TurnState }
 import org.llm4s.llmconnect.model.{ AssistantMessage, Message }
@@ -16,11 +16,16 @@ import scala.util.Try
  * finish node reads it and runs the hooks. Two writes of the tool loop bracket that, each atomic with its commit: the
  * turn's input appends the user message and resets the `turn` key's outcome to none, and the finish, once every hook
  * passed, sets it to `Completed` or `Truncated` with the answer as it keeps it. So a trailing answer has passed
- * exactly when the turn's outcome is `Completed` or `Truncated`. The one exception is a turn a hook blocked: the block
- * retracts the turn (its messages and keys back to before it) but leaves the `turn` key with no outcome; its closing
- * checkpoint is `Failed` with a blocking outcome, and the trailing answer there is an earlier turn's, which passed.
- * An abandoned turn is `Failed` too, with `Agent.AbandonedKind`: abandoning closes tool calls but not the answer, so
- * one left there has not passed.
+ * exactly when the turn's outcome is `Completed` or `Truncated`. The one exception is a turn a guardrail blocked: the
+ * block retracts the turn (its messages and keys back to before it) but leaves the `turn` key with no outcome; its
+ * closing checkpoint is `Failed` with `RunOutcome.Blocked` or `OutputInvalid`, which only the block writes, and the
+ * trailing answer there is an earlier turn's, which passed. Every other `Failed` closing is not taken as a retraction:
+ * an abandon, a queue worker's stop or exhausted entry, and a delegated child's settlement all close the turn's tool
+ * calls but keep its answer, with a `RunOutcome.Failed`; a block for another reason (a blank answer) writes one too,
+ * and its earlier answer is then held back as well, on the safe side.
+ *
+ * What this does not see: an unpassed answer that a later turn has buried, after the application's own
+ * `Agent.abandon` or a worker's settlement kept it as history; it is no longer trailing.
  *
  * Wherever a run stops (a cancel or a deadline while the hooks run, a breakpoint after the model step or before the
  * finish, an `afterAgent` question, a wrapper's question), the answer it stored has no passing outcome yet, whatever
@@ -46,7 +51,6 @@ private[agui] object AguiTurns:
   private def retracted(checkpoint: Checkpoint): Boolean =
     checkpoint.status == CheckpointStatus.Failed && checkpoint.outcome.exists {
       case RunOutcome.Blocked(_) | RunOutcome.OutputInvalid(_) => true
-      case RunOutcome.Failed(kind, _)                          => kind != Agent.AbandonedKind
       case _                                                   => false
     }
 
