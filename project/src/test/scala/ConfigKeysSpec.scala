@@ -148,6 +148,36 @@ class ConfigKeysSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "list no key for a module whose reference.conf has no llm4s block, though it depends on core" in {
+    IO.withTemporaryDirectory { base =>
+      IO.write(
+        new File(base, "modules/core/src/main/resources/reference.conf"),
+        "llm4s {\n  tracing {\n    # Where traces go.\n    mode = \"console\"\n  }\n}"
+      )
+      IO.write(
+        new File(base, "modules/thirdparty/src/main/resources/reference.conf"),
+        "akka { loglevel = \"INFO\" }"
+      )
+      val Right(ks) = ConfigKeys.keys(
+        base,
+        Map("modules/core"       -> Some("llm4s-core"), "modules/thirdparty" -> Some("llm4s-thirdparty")),
+        Map("modules/thirdparty" -> Seq("modules/core"))
+      ): @unchecked
+      ks.map(k => k.path -> k.sources.map(_.artifact)) shouldBe Seq("llm4s.tracing.mode" -> Seq(Some("llm4s-core")))
+    }
+  }
+
+  it should "end a key's meaning at a blank comment line, even when its first paragraph has no full stop" in {
+    val conf =
+      """llm4s { tracing {
+        |  # Where traces go
+        |  #
+        |  # Second paragraph. More.
+        |  mode = "console"
+        |} }""".stripMargin
+    key(conf, "llm4s.tracing.mode").meaning shouldBe "Where traces go"
+  }
+
   "prose" should "escape HTML and table pipes outside code spans, and only pipes inside them" in {
     ConfigKeys.prose("It creates <name>_keyword & more") shouldBe "It creates &lt;name&gt;_keyword &amp; more"
     ConfigKeys.prose("a | b, `x <y> | z`") shouldBe "a \\| b, `x <y> \\| z`"

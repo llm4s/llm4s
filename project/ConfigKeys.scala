@@ -203,13 +203,16 @@ object ConfigKeys {
     val withVar = vars.map { v =>
       v -> parsed.withFallback(ConfigFactory.parseMap(Map(v -> marker(v)).asJava)).resolve(opts)
     }
-    val llm4sRoot = declared.root().get("llm4s").asInstanceOf[ConfigObject]
+    // the file's own `llm4s` block: a file with none (only third-party settings) declares no key, whatever the
+    // dependencies it is resolved over hold
+    val llm4sRoot: Option[ConfigObject] = Option(declared.root().get("llm4s")).collect { case o: ConfigObject => o }
     // only the keys this file declares
     def llm4s(c: com.typesafe.config.Config): Seq[(List[String], ConfigValue)] =
-      if (c.hasPath("llm4s")) leaves(c.getObject("llm4s"), Nil, llm4sRoot).filter { case (p, _) =>
-        at(llm4sRoot, p).nonEmpty
+      llm4sRoot match {
+        case Some(root) if c.hasPath("llm4s") =>
+          leaves(c.getObject("llm4s"), Nil, root).filter { case (p, _) => at(root, p).nonEmpty }
+        case _ => Nil
       }
-      else Nil
     val defaultLeaves = llm4s(defaults).toMap
     // which variables each key reads, in no order yet
     val readers: Map[List[String], Set[String]] = withVar
@@ -239,19 +242,21 @@ object ConfigKeys {
     val paths                                 = (defaultLeaves.keySet ++ envOf.keySet).toSeq
     // how many keys of this file each block holds, for a key that takes its block's comment
     val counts = paths.flatMap(p => (1 until p.length).map(p.take)).groupBy(identity).map { case (k, v) => k -> v.size }
+    // the comment above `p`, blank lines kept: they end its first paragraph
     def own(p: List[String]): Seq[String] =
-      at(llm4sRoot, p).map(_.origin().comments().asScala.toSeq).getOrElse(Nil).filter(_.trim.nonEmpty)
+      llm4sRoot.flatMap(at(_, p)).map(_.origin().comments().asScala.toSeq).getOrElse(Nil)
+    def written(c: Seq[String]): Boolean = c.exists(_.trim.nonEmpty)
     // its own comment, else its block's (`lease { ttl, renewEvery }` is described once), else that of the nearest
     // block above that holds no other key of this file
     def comment(p: List[String]): Seq[String] = {
       val mine = own(p)
-      if (mine.nonEmpty) mine
+      if (written(mine)) mine
       else
         (p.length - 1 to 1 by -1).iterator
           .map(p.take)
           .takeWhile(b => b.length == p.length - 1 || counts.getOrElse(b, 0) == 1)
           .map(own)
-          .find(_.nonEmpty)
+          .find(written)
           .getOrElse(Nil)
     }
     paths.map { p =>
