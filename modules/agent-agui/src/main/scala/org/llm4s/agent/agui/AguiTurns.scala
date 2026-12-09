@@ -1,59 +1,79 @@
 package org.llm4s.agent.agui
 
-import org.llm4s.agent.{ AgentId, Suspension }
-import org.llm4s.agent.graph.Checkpoint
-import org.llm4s.agent.graph.toolloop.{ MiddlewareHook, ToolLoop }
-import org.llm4s.llmconnect.model.{ AssistantMessage, Message, UserMessage }
+import org.llm4s.agent.{ Agent, AgentStatus }
+import org.llm4s.agent.graph.{ Checkpoint, CheckpointStatus, RunOutcome }
+import org.llm4s.agent.graph.toolloop.{ LoopKeys, StoredMessage, TurnOutcome, TurnState }
+import org.llm4s.llmconnect.model.{ AssistantMessage, Message }
+
+import scala.util.Try
 
 /**
- * An answer stored but not yet passed by the agent's `afterAgent` hooks (its output guardrails, a review that asks):
- * what no state event and no `MESSAGES_SNAPSHOT` shows (design, decision 5, "As built").
+ * An answer the agent's `afterAgent` hooks (its output guardrails, a review that asks) have not passed: what no state
+ * event and no `MESSAGES_SNAPSHOT` shows (design, decision 5, "As built"). Decided from the content, not from where
+ * the graph stands.
  *
- * A turn's final model step commits the answer, and the agent's finish node then runs the `afterAgent` hooks, which
- * may block it (the block retracts the turn) or ask about it (the run suspends there). A checkpoint taken in between
- * schedules a finish task or a task a finish task raised (a resumed `afterAgent` question re-running the hooks on its
- * asked node), or parks a continuation that a finish task raised (an `afterAgent` question) or that resumes at a
- * finish node (a breakpoint before it): a run cancelled or timed out while the hooks run ends on such a checkpoint,
- * and so does one suspended by an `afterAgent` question. A breakpoint after a finish task is counted too, though its
- * hooks have passed: the safe side.
+ * A turn's answer is the thread's trailing assistant message with no tool call: the model step stores it, and the
+ * finish node reads it and runs the hooks. Two writes of the tool loop bracket that, each atomic with its commit: the
+ * turn's input appends the user message and resets the `turn` key's outcome to none, and the finish, once every hook
+ * passed, sets it to `Completed` or `Truncated` with the answer as it keeps it. So a trailing answer has passed
+ * exactly when the turn's outcome is `Completed` or `Truncated`. The one exception is a turn a hook blocked: the block
+ * retracts the turn (its messages and keys back to before it) but leaves the `turn` key with no outcome; its closing
+ * checkpoint is `Failed` with a blocking outcome, and the trailing answer there is an earlier turn's, which passed.
+ * An abandoned turn is `Failed` too, with `Agent.AbandonedKind`: abandoning closes tool calls but not the answer, so
+ * one left there has not passed.
+ *
+ * Wherever a run stops (a cancel or a deadline while the hooks run, a breakpoint after the model step or before the
+ * finish, an `afterAgent` question, a wrapper's question), the answer it stored has no passing outcome yet, whatever
+ * node the graph is held at.
  */
 private[agui] object AguiTurns:
 
-  private val FinishSuffix = "/finish"
+  /** Whether `message` is an answer: an assistant message with no tool call. */
+  private def isAnswer(message: Message): Boolean = message match
+    case a: AssistantMessage => a.toolCalls.isEmpty
+    case _                   => false
 
-  /** Whether `nodeId` is an agent's finish node, by `ToolLoop.finishNode`: the root's or any handoff target's. */
-  def isFinish(nodeId: String): Boolean =
-    nodeId.endsWith(FinishSuffix) &&
-      AgentId.of(nodeId.dropRight(FinishSuffix.length)).exists(id => ToolLoop.finishNode(id).value == nodeId)
+  /** The turn's outcome in `checkpoint`'s state; `None` when it has none or the key does not decode. */
+  private def turnOutcome(checkpoint: Checkpoint): Option[TurnOutcome] =
+    val key = LoopKeys.turn
+    checkpoint.snapshot.state
+      .get(key.id.value)
+      .flatMap(v => key.stateVersion.upgrade(v.version, v.value).toOption)
+      .flatMap(json => Try(upickle.default.read[TurnState](json)(using key.stateCodec)).toOption)
+      .flatMap(_.outcome)
 
-  /**
-   * Whether `checkpoint` holds a turn whose answer its `afterAgent` hooks have not passed yet: a frontier task on a
-   * finish node, or one a finish task raised (a resumed `afterAgent` question re-running the hooks on its asked node),
-   * or a parked continuation a finish task raised or that resumes at a finish node.
-   */
-  def unfinished(checkpoint: Checkpoint): Boolean =
-    checkpoint.snapshot.frontier.exists(t => isFinish(t.nodeId) || t.originNode.exists(isFinish)) ||
-      checkpoint.snapshot.parked.exists(p => isFinish(p.resumeNode) || isFinish(p.originNode))
-
-  /**
-   * Whether `suspension` holds an answer its hooks have not passed: an `afterAgent` question, or a breakpoint at a
-   * finish node. For the result's messages, when no checkpoint can be read.
-   */
-  def holdsAnswer(suspension: Suspension): Boolean =
-    suspension.middlewareQuestions.exists(_._2.hook == MiddlewareHook.AfterAgent) ||
-      suspension.breakpoints.exists(b => isFinish(b._2.node.value))
-
-  /**
-   * `messages` without the unpassed answer: from the turn's last answer (an assistant message with no tool call, what
-   * the finish reads) on, the user's own message and the turn's tool calls kept. With no such answer after the turn's
-   * user message, everything after that user message is left out.
-   */
-  def withoutAnswer(messages: Vector[Message]): Vector[Message] =
-    val user = messages.lastIndexWhere(_.isInstanceOf[UserMessage])
-    val answer = messages.lastIndexWhere {
-      case a: AssistantMessage => a.toolCalls.isEmpty
-      case _                   => false
+  /** Whether `checkpoint` closes a run a hook blocked, whose turn was retracted. */
+  private def retracted(checkpoint: Checkpoint): Boolean =
+    checkpoint.status == CheckpointStatus.Failed && checkpoint.outcome.exists {
+      case RunOutcome.Blocked(_) | RunOutcome.OutputInvalid(_) => true
+      case RunOutcome.Failed(kind, _)                          => kind != Agent.AbandonedKind
+      case _                                                   => false
     }
-    if answer > user then messages.take(answer)
-    else if user >= 0 then messages.take(user + 1)
-    else messages
+
+  /** Whether `checkpoint`'s trailing answer, if any, has passed the hooks. */
+  private def passed(checkpoint: Checkpoint): Boolean =
+    retracted(checkpoint) || turnOutcome(checkpoint).exists {
+      case TurnOutcome.Completed | TurnOutcome.Truncated => true
+      case _                                             => false
+    }
+
+  /** Whether `checkpoint`'s messages end with an answer its hooks have not passed. */
+  def unpassed(checkpoint: Checkpoint, messages: Vector[Message]): Boolean =
+    messages.lastOption.exists(isAnswer) && !passed(checkpoint)
+
+  /** [[unpassed]], reading the checkpoint's own messages; `true` when they do not decode, on the safe side. */
+  def unpassed(checkpoint: Checkpoint): Boolean =
+    checkpoint.snapshot.state.get("messages") match
+      case None => false
+      case Some(v) =>
+        Try(upickle.default.read[Vector[StoredMessage]](v.value)).toOption
+          .forall(ms => unpassed(checkpoint, ms.map(_.message)))
+
+  /** Whether the result's messages end with an answer its hooks passed: a completed turn's, or after a block. */
+  def passed(status: AgentStatus): Boolean = status match
+    case AgentStatus.Completed(_) | AgentStatus.Truncated(_) | AgentStatus.Blocked(_, _) => true
+    case _                                                                               => false
+
+  /** `messages` without a trailing answer: the user's message, the turn's tool calls and their results kept. */
+  def withoutAnswer(messages: Vector[Message]): Vector[Message] =
+    if messages.lastOption.exists(isAnswer) then messages.init else messages

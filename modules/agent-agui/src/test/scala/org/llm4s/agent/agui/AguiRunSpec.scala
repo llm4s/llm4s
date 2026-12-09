@@ -1259,6 +1259,7 @@ class AguiRunSpec
       options = options,
       config = deadline
     )
+    entered.getCount shouldBe 0
     codeOf(resumed) shouldBe "llm4s:timed_out"
     snapshotsHoldNo(resumed, Secret)
   }
@@ -1277,7 +1278,7 @@ class AguiRunSpec
     snapshotTexts(events) shouldBe Vector("user" -> "write")
   }
 
-  it should "hold back, on the safe side, an answer at a breakpoint after its finish, though its hooks have passed" in {
+  it should "show an answer at a breakpoint after its finish: its hooks have passed" in {
     val agent = built(
       Agent
         .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple("a fine answer"))))
@@ -1287,7 +1288,50 @@ class AguiRunSpec
     )
     val events = runAgui(agent, input("t-bp-after", "write"), options = AguiOptions.default.withStateView(Messages))
     interrupts(events).loneElement.reason shouldBe "llm4s:breakpoint"
-    snapshotsHoldNo(events, "a fine answer")
+    snapshotTexts(events).last shouldBe ("assistant" -> "a fine answer")
+    stateOf(events)("messages").arr.last("message")("content").str shouldBe "a fine answer"
+  }
+
+  it should "show no answer held by a breakpoint after the model step, in the run, a reload or the state" in {
+    // the graph is held at the model node, its route to finish only in the held routes: no finish node in sight
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple(Secret))))
+        .withStreaming()
+        .withOutputGuardrails(noSecrets())
+        .withInterruptAfter(AgentNode.Model)
+    )
+    val options = AguiOptions.default.withStateView(Messages)
+    val first   = runAgui(agent, input("t-bp-model", "write"), options = options)
+    interrupts(first).loneElement.reason shouldBe "llm4s:breakpoint"
+    first.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    snapshotTexts(first) shouldBe Vector("user" -> "write")
+    val reload = runAgui(agent, input("t-bp-model", "write"), options = options)
+    reload.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+  }
+
+  it should "show no answer held by a breakpoint after a wrapModelCall question's node" in {
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple(Secret))))
+        .withStreaming()
+        .withMiddleware(new SpendGate)
+        .withOutputGuardrails(noSecrets())
+    )
+    val options = AguiOptions.default.withStateView(Messages)
+    val asked   = runAgui(agent, input("t-bp-asked", "write"), options = options)
+    val id      = interrupts(asked).loneElement.id
+    val held    = RunConfig().withInterruptAfter(Set(NodeId("assistant/asked/spend/wrapModelCall")))
+    val resumed = runAgui(
+      agent,
+      resuming("t-bp-asked", answer(id, resolved(ujson.Obj("value" -> "ok")))),
+      options = options,
+      config = held
+    )
+    interrupts(resumed).loneElement.reason shouldBe "llm4s:breakpoint"
+    resumed.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    val reload = runAgui(agent, input("t-bp-asked", "write"), options = options)
+    reload.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
   }
 
   it should "show no answer of a guarded handoff target stopped by a deadline while the root's guardrail runs" in {
@@ -1322,16 +1366,47 @@ class AguiRunSpec
     events.foreach(e => (ujson.write(e.toJson) should not).include("summary"))
   }
 
-  it should "refuse to abandon a thread whose last run stopped before its answer passed its hooks" in {
-    // Agent.abandon would keep the unpassed answer as the turn's history, so every later snapshot would show it
+  it should "under Abandon, recover a thread stopped before its answer passed its hooks, then run the turn" in {
+    // W1: a deadline (or a client gone) while the guardrail runs leaves the thread incomplete with the answer unpassed;
+    // abandoning would keep it as history, so the hooks run again first (here they block it), then the turn runs
     val entered = new CountDownLatch(1)
-    val agent   = guarded(ScriptedLLMClient.of(CompletionFixture.simple(Secret)), noSecrets(entered, 1500.millis))
+    val agent = guarded(
+      ScriptedLLMClient.of(CompletionFixture.simple(Secret), CompletionFixture.simple("a fine answer")),
+      noSecrets(entered, 1500.millis)
+    )
     val config  = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
     val options = AguiOptions.default.withStateView(Messages).withOnIncomplete(AguiIncomplete.Abandon)
     codeOf(runAgui(agent, input("t-abandon-unpassed"), options = options, config = config)) shouldBe "llm4s:timed_out"
     val next = runAgui(agent, input("t-abandon-unpassed", "again"), options = options)
     next.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    finishedResult(next) shouldBe Some(ujson.Str("a fine answer"))
+    snapshotTexts(next) shouldBe Vector("user" -> "again", "assistant" -> "a fine answer")
+  }
+
+  it should "under Abandon, refuse with a message of its own when that recovery fails" in {
+    // W2: the guardrail cannot decide on the recovery, which fails the run: the input is refused, nothing shown
+    val calls = new AtomicInteger(0)
+    val undecided = new OutputGuardrail {
+      val name: String = "Undecided"
+      def validate(value: String): Result[String] =
+        if calls.incrementAndGet() == 1 then
+          val end = System.nanoTime() + 1500.millis.toNanos
+          while System.nanoTime() < end do Try(Thread.sleep(50))
+          Right(value)
+        else
+          Left(
+            org.llm4s.agent.graph.middleware.GuardrailUnavailable("Undecided", ValidationError("judge", "unavailable"))
+          )
+    }
+    val agent   = guarded(ScriptedLLMClient.of(CompletionFixture.simple(Secret)), undecided)
+    val config  = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    val options = AguiOptions.default.withStateView(Messages).withOnIncomplete(AguiIncomplete.Abandon)
+    codeOf(runAgui(agent, input("t-abandon-fails"), options = options, config = config)) shouldBe "llm4s:timed_out"
+    val next = runAgui(agent, input("t-abandon-fails", "again"), options = options)
+    next.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
     codeOf(next) shouldBe "llm4s:incomplete_run"
+    next.last.asInstanceOf[RunError].message shouldBe AguiRun.UnpassedRefusal
+    calls.get shouldBe 2
   }
 
   // ---- helpers bound to this spec's matchers
@@ -1658,6 +1733,25 @@ object AguiRunSpec {
         if interrupted then Thread.currentThread().interrupt()
         Right(value)
     }
+
+  /** Asks before the model is called; once answered, the call goes ahead. */
+  final class SpendGate
+      extends org.llm4s.agent.graph.middleware.AgentMiddleware.Asking[
+        AgentMiddlewareQuestionSpec.Need,
+        AgentMiddlewareQuestionSpec.Info
+      ] {
+    val id: org.llm4s.agent.graph.middleware.MiddlewareId = org.llm4s.agent.graph.middleware.MiddlewareId("spend")
+    override def wrapModelCall(
+      request: org.llm4s.agent.graph.middleware.ModelRequest,
+      context: org.llm4s.agent.graph.middleware.ModelContext
+    )(
+      next: org.llm4s.agent.graph.middleware.ModelRequest => Result[org.llm4s.agent.graph.middleware.ModelResponse]
+    ): Result[org.llm4s.agent.graph.middleware.ModelResponse] =
+      answered(context) match {
+        case Some(_) => next(request)
+        case None    => ask(AgentMiddlewareQuestionSpec.Need("spend tokens?"))
+      }
+  }
 
   /** Holds the answer for review at finish (it guards the answer, so none is streamed); `{value: "ok"}` passes it. */
   final class HeldReview

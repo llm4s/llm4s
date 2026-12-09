@@ -62,7 +62,7 @@ private[agui] object AguiMessages:
       }
       .map { ms =>
         val messages = ms.map(_.message)
-        if AguiTurns.unfinished(checkpoint) then AguiTurns.withoutAnswer(messages) else messages
+        if AguiTurns.unpassed(checkpoint, messages) then AguiTurns.withoutAnswer(messages) else messages
       }
 
   def of(threadId: ThreadId, messages: Seq[Message]): Vector[ujson.Obj] =
