@@ -72,8 +72,8 @@ private[agui] object AguiTurns:
 
   /**
    * Whether `checkpoint` belongs to a turn that has not ended, or closes one whose answer is held back ([[unpassed]]):
-   * the state there is what the checkpoints before it show. `false` when its messages do not decode, so a thread that
-   * cannot be read is not searched.
+   * the state there is what the checkpoints before it show. A closing whose messages do not decode is not one, so a
+   * thread that cannot be read is not searched past the turn.
    */
   def open(checkpoint: Checkpoint): Boolean = checkpoint.status match
     case CheckpointStatus.Running | CheckpointStatus.Suspended => true

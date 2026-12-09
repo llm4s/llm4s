@@ -149,6 +149,16 @@ object AguiRun:
     case Standing
     case Done
 
+  /** The state at a checkpoint, as a client that holds the state settled before it needs it. */
+  private enum Shown:
+    case Value(state: ujson.Value)
+
+    /** The state settled before: nothing since shows. */
+    case Settled
+
+    /** No state: neither the checkpoint nor any looked at before it shows one. */
+    case Nothing
+
   /**
    * The frames waiting for the writer, bounded in bytes; one frame larger than the bound still passes alone. A frame
    * the writer has taken still counts until it is written ([[release]]), so the bound holds while the writer works
@@ -226,7 +236,7 @@ object AguiRun:
     private val viewing           = !(options.stateView eq AguiStateView.none)
     @volatile private var initial = Option.empty[ujson.Value]
     // the thread's latest checkpoint when the request began, with the state there
-    @volatile private var opening = Option.empty[(String, Option[ujson.Value])]
+    @volatile private var opening = Option.empty[(String, Shown)]
 
     // stateLock guards what the closing waits on; never held while waiting for buffer room
     private val stateLock              = new ReentrantLock()
@@ -487,51 +497,86 @@ object AguiRun:
         }
       }
 
-    /** Remembers the thread's latest checkpoint as the one the request opens on, and gives its state. */
+    /**
+     * Remembers the thread's latest checkpoint as the one the request opens on, and gives its state. Not remembered when
+     * its state could not be read: the writer then looks past it.
+     */
     private def openingState(m: AguiMapper): Option[ujson.Value] =
       latest().flatMap { checkpoint =>
-        val state = opened(m, checkpoint)
-        opening = Some(checkpoint.id -> state)
-        state
+        shown(m, checkpoint, Map.empty, None).toOption.flatMap { state =>
+          opening = Some(checkpoint.id -> state)
+          valueOf(state)
+        }
       }
 
     /** The state of a thread at rest at `checkpoint`, read on the calling thread; `None` too when a read failed. */
     private def opened(m: AguiMapper, checkpoint: Checkpoint): Option[ujson.Value] =
-      shown(m, checkpoint, None).toOption.flatten
+      shown(m, checkpoint, Map.empty, None).toOption.flatMap(valueOf)
+
+    private def valueOf(state: Shown): Option[ujson.Value] = state match
+      case Shown.Value(value)            => Some(value)
+      case Shown.Settled | Shown.Nothing => None
 
     /**
      * The state at `checkpoint`: the view of the newest checkpoint, from it back through the thread's history, that the
      * view shows. So it depends on the thread alone, not on which checkpoints were read before: the writer skips those a
      * newer mark replaced, and a subscription that stopped following marks none.
      *
-     * It goes back through this run's checkpoints and, from any, to the start of a turn that has not ended
-     * ([[AguiTurns.open]]); so a view that shows nothing never reads a thread's earlier turns. Two checkpoints end it
-     * early: `settled`, whose state the client holds already (`None`), and the one the request opened on, whose state is
-     * known. The history and not the parent's id, because a hook that refuses an answer retracts its turn, deleting the
-     * turn's checkpoints: the closing's parent is gone, and what comes before it is the turn before. `settled` may be
-     * among those deleted, so a closing that failed is not matched by its parent's id alone.
+     * It goes back through the checkpoints of `run` and, from any, to the start of a turn that has not ended
+     * ([[AguiTurns.open]]); so a view that shows nothing never reads a thread's earlier turns. It ends early at a
+     * checkpoint of `known`, whose state is known. The history and not the parent's id, because a hook that refuses an
+     * answer retracts its turn, deleting the turn's checkpoints: the closing's parent is gone, and what comes before it
+     * is the turn before. A known one may be among those deleted, so a closing that failed is not matched by its parent's
+     * id alone.
      *
      * `Left` when a read failed, twice.
      */
     @tailrec
-    private def shown(m: AguiMapper, checkpoint: Checkpoint, settled: Option[String]): Result[Option[ujson.Value]] =
-      def at(id: Option[String]): Option[Option[ujson.Value]] =
-        opening.collect { case (opened, state) if id.contains(opened) => state }
-      def ours = checkpoint.runId == config.runId.value
+    private def shown(
+      m: AguiMapper,
+      checkpoint: Checkpoint,
+      known: Map[String, Shown],
+      run: Option[String]
+    ): Result[Shown] =
+      def parent = checkpoint.parent.filter(_ => checkpoint.status != CheckpointStatus.Failed)
+      def goesOn = checkpoint.parent.nonEmpty && (run.contains(checkpoint.runId) || AguiTurns.open(checkpoint))
       m.viewOf(checkpoint) match
-        case shows @ Some(_) => Right(shows)
+        case Some(value) => Right(Shown.Value(value))
         case None =>
-          at(Some(checkpoint.id)).orElse(at(checkpoint.parent)) match
-            case Some(state)                                                                          => Right(state)
-            case None if checkpoint.parent.isEmpty || !(ours || AguiTurns.open(checkpoint))           => Right(None)
-            case None if checkpoint.status != CheckpointStatus.Failed && checkpoint.parent == settled => Right(None)
+          known.get(checkpoint.id).orElse(parent.flatMap(known.get)) match
+            case Some(state)     => Right(state)
+            case None if !goesOn => Right(Shown.Nothing)
             case None =>
               before(checkpoint) match
-                case Left(error)                                => Left(error)
-                case Right(None)                                => Right(None)
-                case Right(Some(c)) if settled.contains(c.id)   => Right(None)
-                case Right(Some(c)) if at(Some(c.id)).isDefined => Right(at(Some(c.id)).flatten)
-                case Right(Some(c))                             => shown(m, c, settled)
+                case Left(error) => Left(error)
+                case Right(None) => Right(Shown.Nothing)
+                case Right(Some(c)) =>
+                  known.get(c.id) match
+                    case Some(state) => Right(state)
+                    case None        => shown(m, c, known, run)
+
+    /**
+     * The state events of `checkpoint`, on the writer. No state at all once the run has sent one means its turn was
+     * retracted, what was sent with it (else the walk meets it, settled): the client goes back to what the thread showed
+     * before the turn, looking through the turn before that, or to `{}`.
+     */
+    private def stateAt(checkpoint: Checkpoint, settled: Option[String]): Result[Vector[AguiEvent]] =
+      val m     = mapper
+      val known = opening.toMap ++ settled.map(_ -> Shown.Settled)
+      shown(m, checkpoint, known, Some(config.runId.value)).map {
+        case Shown.Value(value)                   => m.stateEvents(value)
+        case Shown.Nothing if m.standing.nonEmpty => m.stateEvents(beforeTurn(m).getOrElse(ujson.Obj()))
+        case Shown.Settled | Shown.Nothing        => Vector.empty
+      }
+
+    /** The newest state of the turn before this request's, when the checkpoint the request opened on shows none. */
+    private def beforeTurn(m: AguiMapper): Option[ujson.Value] =
+      for
+        (id, _)    <- opening
+        checkpoint <- stored(id)
+        state      <- shown(m, checkpoint, Map.empty, Some(checkpoint.runId)).toOption
+        value      <- valueOf(state)
+      yield value
 
     /**
      * Waits, within the drain timeout, for a resubscription to deliver the run's terminal durable event. An interrupt
@@ -626,14 +671,12 @@ object AguiRun:
               case Item.Done                  => going = false
               case Item.Frame(event)          => going = emitted(event)
               case Item.Resubscribe(afterSeq) => resubscribe(afterSeq)
-              case Item.Standing              => going = emitted(AguiEvent.StateSnapshot(mapper.standing))
+              case Item.Standing => going = emitted(AguiEvent.StateSnapshot(mapper.standing.getOrElse(ujson.Obj())))
               case Item.State(id, held) if i == newest && !settled.contains(id) =>
-                val m = mapper
                 // left unsettled when a read failed, so a later mark finds its state
-                stored(id).orElse(held).flatMap(c => shown(m, c, settled).toOption).foreach { state =>
+                stored(id).orElse(held).flatMap(c => stateAt(c, settled).toOption).foreach { events =>
                   settled = Some(id)
-                  val events = state.fold(Vector.empty[AguiEvent])(m.stateEvents)
-                  var j      = 0
+                  var j = 0
                   while going && j < events.length do
                     going = emitted(events(j))
                     j += 1
@@ -672,7 +715,13 @@ object AguiRun:
      * not in the history is not tried again: a retracted turn's marks name ones that are gone.
      */
     private def stateRead[A](what: String)(body: => Result[A]): Result[A] =
-      def once = Try(read(body)).fold(e => Left(ValidationError("state", e.getClass.getSimpleName)), identity)
+      def once = Try(read(body)).fold(
+        { e =>
+          logger.warn(s"Reading $what for the state view threw ${e.getClass.getSimpleName}")
+          Left(ValidationError("state", e.getClass.getSimpleName))
+        },
+        identity
+      )
       once.left
         .flatMap {
           case gone: GraphError.CheckpointNotFound => Left(gone)
