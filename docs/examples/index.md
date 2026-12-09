@@ -1180,6 +1180,20 @@ sbt "samples/runMain org.llm4s.samples.guardrails.LLMJudgeGuardrailExample"
 
 ---
 
+### OfflineLLMJudgeGuardrailExample {#offline-llm-judge-guardrail}
+
+**File:** [`OfflineLLMJudgeGuardrailExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/guardrails/OfflineLLMJudgeGuardrailExample.scala)
+
+Use a scripted judge with `LLMSafetyGuardrail` to see an answer pass, a low score block it, and an unreadable score block it. The sample prints each run’s status and the messages sent to the judge.
+
+**Needs:** no API key or network access.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.guardrails.OfflineLLMJudgeGuardrailExample"
+```
+
+---
+
 ### OfflineToolGuardrailExample {#offline-tool-guardrail}
 
 **File:** [`OfflineToolGuardrailExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/guardrails/OfflineToolGuardrailExample.scala)
