@@ -68,7 +68,7 @@ private[provider] object GeminiThinking {
 
   /** The family of a model id, matched case-insensitively, a `models/` or router prefix ignored. */
   def family(model: String, caps: Option[ModelCapabilities]): Family = {
-    val name = model.trim.toLowerCase.split('/').last
+    val name = model.trim.toLowerCase(java.util.Locale.ROOT).split('/').last
     if (caps.flatMap(_.supportsReasoning).contains(false) || NotThinking.exists(name.contains)) Family.Unmapped
     else if (name.startsWith("gemini-2.5-pro")) Family.Budget(128, 32768, canTurnOff = false)
     else if (name.startsWith("gemini-2.5-flash-lite")) Family.Budget(512, 24576, canTurnOff = true)
@@ -142,7 +142,7 @@ private[provider] object GeminiThinking {
   }
 
   private def level(effort: ReasoningEffort): Option[ujson.Obj] =
-    Some(ujson.Obj("thinkingLevel" -> effort.name.toUpperCase))
+    Some(ujson.Obj("thinkingLevel" -> effort.name.toUpperCase(java.util.Locale.ROOT)))
 
   private def levelPlan(model: String, options: CompletionOptions, levels: Set[ReasoningEffort]): Plan = {
     def nearest(effort: ReasoningEffort): (ReasoningEffort, List[RequestAdjustment]) = {
