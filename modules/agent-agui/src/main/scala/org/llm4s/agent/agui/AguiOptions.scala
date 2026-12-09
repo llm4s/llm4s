@@ -92,7 +92,11 @@ enum AguiIncomplete:
   /** `RUN_ERROR` `llm4s:incomplete_run`: the application can still `recover` the thread. The default. */
   case Refuse
 
-  /** `Agent.abandon` closes the incomplete run, then the input's turn runs. */
+  /**
+   * `Agent.abandon` closes the incomplete run, then the input's turn runs. Not for a run stopped before its answer
+   * passed the agent's `afterAgent` hooks (output guardrails, a review): abandoning would keep that answer as the
+   * turn's history, so such a thread is refused as with [[Refuse]], and `Agent.recover` runs the hooks again.
+   */
   case Abandon
 
 /**

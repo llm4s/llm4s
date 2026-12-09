@@ -300,6 +300,11 @@ object AguiRun:
         case Right(history) =>
           def start(listener: StreamEvent => Unit): Result[AgentRun] =
             agent.stream(threadId, message, config, history, nested = false)(listener) match
+              // a run stopped before its answer passed the afterAgent hooks: abandoning would keep that answer as the
+              // turn's history, so it stays refused; `Agent.recover` runs the hooks again
+              case refused @ Left(_: GraphError.IncompleteRun)
+                  if options.onIncomplete == AguiIncomplete.Abandon && latest().exists(AguiTurns.unfinished) =>
+                refused
               case Left(_: GraphError.IncompleteRun) if options.onIncomplete == AguiIncomplete.Abandon =>
                 agent
                   .abandon(threadId, config = config.withRunId(RunId.random()))

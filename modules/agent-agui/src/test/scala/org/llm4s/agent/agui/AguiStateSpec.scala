@@ -307,13 +307,14 @@ class AguiStateSpec extends AnyFlatSpec with Matchers with EitherValues:
     called shouldBe 1
   }
 
-  it should "leave its turn, from its user message on, out of the closing MESSAGES_SNAPSHOT" in {
+  it should "leave its unpassed answer out of the closing MESSAGES_SNAPSHOT, keeping the user's own message" in {
     val msgs = Seq(UserMessage("earlier"), AssistantMessage("kept"), UserMessage("q"), AssistantMessage("the answer"))
     valid(mapper().finished(Right(result(AgentStatus.Completed("x"))), Some(atFinish(msgs)))).head shouldBe
       MessagesSnapshot(
         Vector(
           ujson.Obj("id" -> "t1.0", "role" -> "user", "content"      -> "earlier"),
-          ujson.Obj("id" -> "t1.1", "role" -> "assistant", "content" -> "kept")
+          ujson.Obj("id" -> "t1.1", "role" -> "assistant", "content" -> "kept"),
+          ujson.Obj("id" -> "t1.2", "role" -> "user", "content"      -> "q")
         )
       )
     valid(mapper().finished(Right(result(AgentStatus.Completed("x"))), Some(checkpoint(msgs)))).head
@@ -328,4 +329,68 @@ class AguiStateSpec extends AnyFlatSpec with Matchers with EitherValues:
     )
     m.finished(Right(result(AgentStatus.Suspended(approval))), Some(closing)).head shouldBe
       StateSnapshot(ujson.Obj("todos" -> ujson.Arr("kept")))
+  }
+
+  it should "be found by a frontier task a finish task raised (a resumed afterAgent question re-running the hooks)" in {
+    // the resumed continuation runs on the middleware's asked node, the finish node only its origin
+    val resumed = GraphSnapshot.PendingTask(
+      "t9",
+      "assistant/asked/review/afterAgent",
+      VersionedJson(1, ujson.Null),
+      None,
+      None,
+      Some("t8"),
+      Some("assistant/finish")
+    )
+    val c = checkpoint(Seq(UserMessage("q"), AssistantMessage("the answer")))
+    AguiTurns.unfinished(c.withSnapshot(c.snapshot.withFrontier(Vector(resumed)))) shouldBe true
+    AguiTurns.unfinished(c.withSnapshot(c.snapshot.withFrontier(Vector(pending("assistant/model"))))) shouldBe false
+  }
+
+  it should "be found by a breakpoint before a finish task, which parks to resume at the finish node itself" in {
+    val beforeFinish = GraphSnapshot.ParkedContinuation(
+      "i9",
+      "assistant/finish",
+      VersionedJson(1, ujson.Null),
+      "t8",
+      "assistant/model",
+      None,
+      None,
+      Some(BreakpointPhase.Before)
+    )
+    val c = checkpoint(Seq(UserMessage("q"), AssistantMessage("the answer")))
+    AguiTurns.unfinished(c.withSnapshot(c.snapshot.withParked(Vector(beforeFinish)))) shouldBe true
+  }
+
+  "The MESSAGES_SNAPSHOT fallback to the result's messages" should "leave out an answer a suspension holds for review" in {
+    // used when the closing checkpoint cannot be read: the result of a run suspended by an afterAgent question, or
+    // held before its finish, carries the answer its hooks have not passed
+    val msgs = Seq(UserMessage("q"), AssistantMessage("the answer"))
+    val asked = Suspension(middlewareQuestions =
+      Vector(
+        InterruptId("i1") -> org.llm4s.agent.graph.toolloop.MiddlewareQuestionRequest(
+          org.llm4s.agent.AgentId.unsafe("assistant"),
+          org.llm4s.agent.graph.middleware.MiddlewareId("review"),
+          org.llm4s.agent.graph.toolloop.MiddlewareHook.AfterAgent,
+          ujson.Obj("what" -> "review")
+        )
+      )
+    )
+    val held = Suspension(breakpoints =
+      Vector(
+        InterruptId("i1") -> org.llm4s.agent.graph.toolloop.BreakpointRequest(
+          NodeId("assistant/finish"),
+          BreakpointPhase.Before
+        )
+      )
+    )
+    Seq(asked, held).foreach { s =>
+      val out = valid(mapper().finished(Right(result(AgentStatus.Suspended(s), msgs)), None))
+      out.collect { case MessagesSnapshot(ms) => ms }.head shouldBe
+        Vector(ujson.Obj("id" -> "t1.0", "role" -> "user", "content" -> "q"))
+    }
+    // an approval holds no answer: the result's messages as they are
+    valid(mapper().finished(Right(result(AgentStatus.Suspended(approval), msgs)), None)).collect {
+      case MessagesSnapshot(ms) => ms
+    }.head should have size 2
   }

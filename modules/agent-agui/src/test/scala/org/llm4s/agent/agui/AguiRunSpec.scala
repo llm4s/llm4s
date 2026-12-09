@@ -1191,7 +1191,8 @@ class AguiRunSpec
     val parked  = runAgui(agent, input("t-review", "write"), options = options)
     interrupts(parked) should not be empty
     parked.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
-    snapshotTexts(parked) shouldBe Vector.empty
+    // the unpassed answer is left out; the user's own message is kept
+    snapshotTexts(parked) shouldBe Vector("user" -> "write")
 
     val reload = runAgui(agent, input("t-review", "write"), options = options)
     interrupts(reload) should not be empty
@@ -1234,6 +1235,103 @@ class AguiRunSpec
     lastStateIndex(events) should be < (events.length - 1)
     stateOf(events) shouldBe viewOfLatest(l.agent, "t-lag-view", RunConfig().withTenantId(TenantId("lagging")))
     burst(events, "burst-2") shouldBe (0 until Burst).toVector
+  }
+
+  // ---- the invariant swept: no content of a turn whose afterAgent hooks have not all passed reaches a client event
+
+  it should "show no answer when a resumed afterAgent question is stopped by a deadline while the hooks re-run" in {
+    val entered = new CountDownLatch(1)
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple(Secret))))
+        .withStreaming()
+        .withMiddleware(new HeldReview)
+        .withOutputGuardrails(slowPass(entered, 1500.millis))
+    )
+    val options = AguiOptions.default.withStateView(Messages)
+    val parked  = runAgui(agent, input("t-review-stop", "write"), options = options)
+    val id      = interrupts(parked).head.id
+    snapshotsHoldNo(parked, Secret)
+    val deadline = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    val resumed = runAgui(
+      agent,
+      resuming("t-review-stop", answer(id, resolved(ujson.Obj("value" -> "ok")))),
+      options = options,
+      config = deadline
+    )
+    codeOf(resumed) shouldBe "llm4s:timed_out"
+    snapshotsHoldNo(resumed, Secret)
+  }
+
+  it should "show no answer held by a breakpoint before its finish" in {
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple(Secret))))
+        .withStreaming()
+        .withOutputGuardrails(noSecrets())
+        .withInterruptBefore(AgentNode.Finish)
+    )
+    val events = runAgui(agent, input("t-bp-finish", "write"), options = AguiOptions.default.withStateView(Messages))
+    interrupts(events).loneElement.reason shouldBe "llm4s:breakpoint"
+    events.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    snapshotTexts(events) shouldBe Vector("user" -> "write")
+  }
+
+  it should "hold back, on the safe side, an answer at a breakpoint after its finish, though its hooks have passed" in {
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple("a fine answer"))))
+        .withStreaming()
+        .withOutputGuardrails(noSecrets())
+        .withInterruptAfter(AgentNode.Finish)
+    )
+    val events = runAgui(agent, input("t-bp-after", "write"), options = AguiOptions.default.withStateView(Messages))
+    interrupts(events).loneElement.reason shouldBe "llm4s:breakpoint"
+    snapshotsHoldNo(events, "a fine answer")
+  }
+
+  it should "show no answer of a guarded handoff target stopped by a deadline while the root's guardrail runs" in {
+    val entered = new CountDownLatch(1)
+    val client  = ScriptedLLMClient.of(calling(call("h1", "handoff_to_expert")), CompletionFixture.simple(Secret))
+    val expert  = Agent.builder("expert", new StreamingClient(client)).withStreaming()
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(client))
+        .withStreaming()
+        .withHandoffs(Handoff.to("expert", expert))
+        .withOutputGuardrails(noSecrets(entered, 1500.millis))
+    )
+    val config = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    val events =
+      runAgui(agent, input("t-handoff-stop"), options = AguiOptions.default.withStateView(Messages), config = config)
+    entered.getCount shouldBe 0
+    codeOf(events) shouldBe "llm4s:timed_out"
+    snapshotsHoldNo(events, Secret)
+  }
+
+  it should "show no answer a delegated subagent holds for review: the child's thread is never read" in {
+    import org.llm4s.agent.delegation.DelegationSpec.{ lead, researcher }
+    import org.llm4s.agent.delegation.DelegatedSuspensionSpec.{ approvingClient, probe }
+    val child = researcher
+      .withTools(org.llm4s.agent.graph.tool.ToolSet.of(probe(new AtomicInteger(0))).value)
+      .withMiddleware(new HeldReview)
+    val agent  = lead(approvingClient()).withSubagents(child).build().value
+    val events = runAgui(agent, input("t-child-review", "go"), options = AguiOptions.default.withStateView(Messages))
+    interrupts(events) should not be empty
+    // the child's answer is {"summary": "probed once", ...}
+    events.foreach(e => (ujson.write(e.toJson) should not).include("summary"))
+  }
+
+  it should "refuse to abandon a thread whose last run stopped before its answer passed its hooks" in {
+    // Agent.abandon would keep the unpassed answer as the turn's history, so every later snapshot would show it
+    val entered = new CountDownLatch(1)
+    val agent   = guarded(ScriptedLLMClient.of(CompletionFixture.simple(Secret)), noSecrets(entered, 1500.millis))
+    val config  = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    val options = AguiOptions.default.withStateView(Messages).withOnIncomplete(AguiIncomplete.Abandon)
+    codeOf(runAgui(agent, input("t-abandon-unpassed"), options = options, config = config)) shouldBe "llm4s:timed_out"
+    val next = runAgui(agent, input("t-abandon-unpassed", "again"), options = options)
+    next.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    codeOf(next) shouldBe "llm4s:incomplete_run"
   }
 
   // ---- helpers bound to this spec's matchers
@@ -1545,6 +1643,20 @@ object AguiRunSpec {
         entered.countDown()
         if slow > Duration.Zero then Try(Thread.sleep(slow.toMillis))
         if value.contains("secret") then Left(ValidationError.invalid("output", "no secrets")) else Right(value)
+    }
+
+  /** An output guardrail that passes every answer, after `slow` it waits out whatever interrupts it. */
+  def slowPass(entered: CountDownLatch, slow: FiniteDuration): OutputGuardrail =
+    new OutputGuardrail {
+      val name: String = "SlowPass"
+      def validate(value: String): Result[String] =
+        entered.countDown()
+        val end         = System.nanoTime() + slow.toNanos
+        var interrupted = false
+        while System.nanoTime() < end do
+          if Try(Thread.sleep(math.max(1L, (end - System.nanoTime()) / 1000000L))).isFailure then interrupted = true
+        if interrupted then Thread.currentThread().interrupt()
+        Right(value)
     }
 
   /** Holds the answer for review at finish (it guards the answer, so none is streamed); `{value: "ok"}` passes it. */

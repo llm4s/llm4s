@@ -172,8 +172,14 @@ final class AguiMapper(
   def finished(result: Result[AgentResult], closing: Option[Checkpoint]): Vector[AguiEvent] =
     if ended || !begun then Vector.empty
     else
-      val closed   = close()
-      val messages = AguiMessages.snapshot(threadId, closing, result.toOption.map(_.messages)).toVector
+      val closed = close()
+      // the result's messages, when the closing checkpoint cannot be read: without an answer a suspension holds
+      val fallback = result.toOption.map { r =>
+        r.status match
+          case AgentStatus.Suspended(s) if AguiTurns.holdsAnswer(s) => AguiTurns.withoutAnswer(r.messages.toVector)
+          case _                                                    => r.messages
+      }
+      val messages = AguiMessages.snapshot(threadId, closing, fallback).toVector
       val usage    = result.toOption.map(r => AguiUsage.of(r.runUsage)).getOrElse(Vector.empty)
       def finishedWith(result: Option[ujson.Value], outcome: AguiOutcome) =
         messages :+ AguiEvent.RunFinished(threadId.value, runId, result, outcome, usage)
