@@ -7,11 +7,11 @@ test('HTML loses its blank lines and indentation, so CommonMark reads it as one 
   assert.equal(htmlSafeForMarkdown(html), ['<section class="a">', '<div>', '<p>x</p>', '</div>', '</section>'].join('\n'));
 });
 
-test('<pre> and <script> keep their lines as written', () => {
+test('<pre> and <script> keep their lines as written, each opening a block of its own', () => {
   const html = ['<div>', '<pre><code>a', '', '    b</code></pre>', '  <script>', '  let x = 1;', '', '  </script>', '</div>'].join('\n');
   assert.equal(
     htmlSafeForMarkdown(html),
-    ['<div>', '<pre><code>a', '', '    b</code></pre>', '<script>', '  let x = 1;', '', '  </script>', '</div>'].join('\n'),
+    ['<div>', '', '<pre><code>a', '', '    b</code></pre>', '', '<script>', '  let x = 1;', '', '  </script>', '</div>'].join('\n'),
   );
 });
 

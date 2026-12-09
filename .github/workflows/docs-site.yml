@@ -57,6 +57,9 @@ jobs:
         run: npm run typecheck
 
       - name: Convert docs/ and build the site
+        # HEAD is main's docs/ or a pull request's, about to become main's: the page map is checked strictly (#3782).
+        env:
+          SITE_STRICT_MAP: 'yes'
         run: ./build.sh HEAD /next/
 
       - name: Conversion report

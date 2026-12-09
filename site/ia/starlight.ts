@@ -9,7 +9,11 @@ import { loadInformationArchitecture } from './topics.ts';
 const SITE = new URL('../', import.meta.url);
 
 export function scaffold(base: string) {
-  const ia = loadInformationArchitecture(SITE, base);
+  // Strict in the build of main (build.sh sets DOCS_STRICT_MAP); `astro build` run by hand is strict too.
+  const strict = (process.env.DOCS_STRICT_MAP ?? 'yes') === 'yes';
+  const ia = loadInformationArchitecture(SITE, base, strict);
+  // build.sh counts these lines in the build log.
+  for (const w of ia.warnings) console.warn(`[page-map] ${w}`);
   // Head.astro reads the tabs and each page's trail for its breadcrumb structured data.
   const err = safeWrite(
     fileURLToPath(new URL('src/generated/', SITE)),

@@ -92,6 +92,11 @@ elif [ "$REF" != "." ] && main_commit="$(git -C "$ROOT" rev-parse --verify -q "o
   && [ "$(git -C "$ROOT" rev-parse "$REF^{commit}")" = "$main_commit" ]; then
   EDIT_LINKS=yes
 fi
+# The page map (ia/page-map.json, #3782) is checked strictly only in the build of main, the same test as the edit links:
+# a page with no row, or a row naming no page, fails it. An older ref is placed leniently (ia/topics.ts) and its
+# differences reported as warnings, since the map follows main. SITE_STRICT_MAP=yes forces the strict check: the
+# workflow sets it for a pull request, whose docs/ is about to become main's.
+STRICT_MAP="${SITE_STRICT_MAP:-$EDIT_LINKS}"
 t1=$(ms)
 
 mkdir -p "$REPORTS"
@@ -111,7 +116,7 @@ node landing/render.ts --src "$SRC" --base "$BASE" --edit-links "$EDIT_LINKS" ||
 node convert/src/remove.ts "$DEST" "$OUT/site" || exit 2
 mkdir -p "$(dirname "$DEST")"
 build_status=0
-DOCS_BASE="$BASE" OUT_DIR="$DEST" npx astro build >"${REPORTS}build.log" 2>&1 || build_status=$?
+DOCS_BASE="$BASE" OUT_DIR="$DEST" DOCS_STRICT_MAP="$STRICT_MAP" npx astro build >"${REPORTS}build.log" 2>&1 || build_status=$?
 t3=$(ms)
 if [ "$build_status" -ne 0 ]; then
   # starlight-links-validator's report, or the error that stopped the build
@@ -120,6 +125,13 @@ if [ "$build_status" -ne 0 ]; then
   exit "$build_status"
 fi
 
+# The hand-built pages' scripts reach the built HTML untouched (landing/check-scripts.ts).
+node landing/check-scripts.ts "$DEST" || { echo "build.sh: a script of the hand-built pages of $LABEL was changed" >&2; exit 1; }
+map_warnings=$(grep -c '^\[page-map\] ' "${REPORTS}build.log" || true)
+if [ "$map_warnings" -gt 0 ]; then
+  echo "page map (strict: $STRICT_MAP): $map_warnings warning(s), in ${REPORTS}build.log:"
+  grep '^\[page-map\] ' "${REPORTS}build.log" | head -20
+fi
 pages=$(find "$DEST" -name '*.html' | wc -l | tr -d ' ')
-printf 'built %s into %s (edit links: %s): %s HTML files. extract %ss, convert %ss, astro build %ss, total %ss\n' \
-  "$LABEL" "$BASE" "$EDIT_LINKS" "$pages" "$(secs "$t0" "$t1")" "$(secs "$t1" "$t2")" "$(secs "$t2" "$t3")" "$(secs "$t0" "$t3")"
+printf 'built %s into %s (edit links: %s, strict page map: %s): %s HTML files. extract %ss, convert %ss, astro build %ss, total %ss\n' \
+  "$LABEL" "$BASE" "$EDIT_LINKS" "$STRICT_MAP" "$pages" "$(secs "$t0" "$t1")" "$(secs "$t1" "$t2")" "$(secs "$t2" "$t3")" "$(secs "$t0" "$t3")"

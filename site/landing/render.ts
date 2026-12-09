@@ -13,10 +13,10 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { convertPage, newUrlOf, outputPath, OWN_PUBLIC, safeDest, safeWrite } from '../convert/src/convert.ts';
+import { convertPage, newUrlOf, outputPath, slugOf, OWN_PUBLIC, safeDest, safeWrite } from '../convert/src/convert.ts';
 import type { PageContext } from '../convert/src/convert.ts';
 import { readSite } from '../convert/src/jekyll.ts';
-import { createLiquid } from '../convert/src/liquid.ts';
+import { createLiquid, renderLiquid } from '../convert/src/liquid.ts';
 import { readManifest } from '../convert/src/manifest.ts';
 import { renderPersonaBand } from './personas.ts';
 import { htmlSafeForMarkdown } from './html.ts';
@@ -52,6 +52,9 @@ const ctx: PageContext = {
 
 let failed = 0;
 const built: string[] = [];
+// Each page's scripts as its Liquid renders them: landing/check-scripts.ts finds every one, byte for byte, in the
+// built page, so no Markdown step can have touched them (the events countdown, the event lists).
+const scripts: Record<string, string[]> = {};
 for (const entry of manifest) {
   const page = site.pages.find((p) => p.rel === entry.page);
   if (!page) continue;
@@ -61,6 +64,8 @@ for (const entry of manifest) {
     for (const e of report.errors) process.stdout.write(`  FAILED ${page.rel}: ${e}\n`);
     continue;
   }
+  const rendered = renderLiquid(ctx.liquid, page.body, { ...page.frontMatter, url: page.url, path: page.rel }).output;
+  scripts[slugOf(page.url)] = rendered.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) ?? [];
   const m = /^---\n([\s\S]*?)\n---\n\n([\s\S]*)$/.exec(text);
   if (!m) throw new Error(`landing: ${page.rel}: unexpected converter output`);
   const fm = parseYaml(m[1]) as Record<string, unknown>;
@@ -108,7 +113,9 @@ const siteMeta = {
   repo: typeof data.project?.repo_url === 'string' ? data.project.repo_url : null,
   latestRelease: data.project?.latest_release !== undefined ? String(data.project.latest_release) : null,
 };
-const metaErr = safeWrite(dataDir, 'site.json', JSON.stringify(siteMeta, null, 2) + '\n');
+const metaErr =
+  safeWrite(dataDir, 'site.json', JSON.stringify(siteMeta, null, 2) + '\n') ??
+  safeWrite(dataDir, 'landing-scripts.json', JSON.stringify(scripts, null, 2) + '\n');
 if (metaErr) throw new Error(`landing: ${metaErr}`);
 
 process.stdout.write(`landing ${base}: ${built.length} hand-built pages rendered, ${failed} failed; ${usedAssets.size} files\n`);

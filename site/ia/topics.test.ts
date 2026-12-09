@@ -56,11 +56,11 @@ const rows: MapRow[] = [
 ];
 
 test('a map that matches the pages has no problems; new: rows and posts need nothing', () => {
-  assert.deepEqual(checkPageMap(rows, pages), []);
+  assert.deepEqual(checkPageMap(rows, pages), { errors: [], warnings: [] });
 });
 
-test('a page with no row fails, and so does a row naming no page', () => {
-  const problems = checkPageMap(
+test('in the strict build (main), a page with no row fails, and so does a row naming no page', () => {
+  const { errors: problems } = checkPageMap(
     rows.filter((r) => r[2] !== 'guide/providers.md').concat([['Guides', 'Agents', 'guide/agents/gone.md', 'keep', '']]),
     pages,
   );
@@ -71,10 +71,58 @@ test('a page with no row fails, and so does a row naming no page', () => {
 });
 
 test('a duplicated row and a section with no tab fail', () => {
-  const problems = checkPageMap([...rows, ['Elsewhere', '', 'guide/index.md', 'keep', '']], pages);
-  assert.ok(problems.some((p) => /already has row 6/.test(p)));
-  assert.ok(problems.some((p) => /section "Elsewhere" maps to no tab/.test(p)));
+  for (const strict of [true, false]) {
+    const { errors: problems } = checkPageMap([...rows, ['Elsewhere', '', 'guide/index.md', 'keep', '']], pages, strict);
+    assert.ok(problems.some((p) => /already has row 6/.test(p)));
+    assert.ok(problems.some((p) => /section "Elsewhere" maps to no tab/.test(p)));
+  }
 });
+
+test('an older ref (not strict): a row for a missing page is ignored, an unmapped page is placed by its folder', () => {
+  // The ref has no guide/providers.md (mapped), and has guide/evaluation.md and press.md (not mapped).
+  const older = pages.filter((p) => p.source !== 'guide/providers.md').concat([page('guide/evaluation.md', 'Evaluation', 5), page('press.md', 'Press', 9)]);
+  const check = checkPageMap(rows, older, false);
+  assert.deepEqual(check.errors, []);
+  assert.deepEqual(check.warnings, [
+    'guide/evaluation.md has no row in site/ia/page-map.json; placed by its folder',
+    'press.md has no row in site/ia/page-map.json; placed by its folder',
+  ]);
+  assert.equal(checkPageMap(rows, older, true).errors.length, 3);
+  const ia = buildInformationArchitecture(rows, older, '/1.0/', false);
+  assert.equal(ia.warnings.length, 2);
+  // guide/evaluation.md joins the group of the first mapped page of guide/: the unlabelled section index.
+  assert.deepEqual(ia.topics[1].items, [
+    { label: 'User Guide', slug: 'guide' },
+    { label: 'Evaluation', slug: 'guide/evaluation' },
+    { label: 'Calling models', collapsed: true, items: [{ label: 'Basic Usage', slug: 'guide/basic-usage' }] },
+  ]);
+  // press.md: its folder (the root) has only index.md, on Learn's Home.
+  assert.deepEqual(ia.topics[0].items.slice(0, 2), [
+    { label: 'Home', link: '/' },
+    { label: 'Press', slug: 'press' },
+  ]);
+  assert.throws(() => buildInformationArchitecture(rows, older, '/1.0/', true), /does not match docs/);
+});
+
+test('two index pages in one group keep the map order (reference/index before api/index)', () => {
+  const withApi = [...pages, page('api/index.md', 'API Reference', 0)];
+  const mapRows: MapRow[] = [...rows];
+  mapRows.splice(10, 0, ['Reference', 'Look-up', 'api/index.md', 'keep', '']);
+  const ia = buildInformationArchitecture(mapRows, withApi, '/next/');
+  assert.deepEqual(ia.topics[2].items, [
+    { label: 'Reference', slug: 'reference' },
+    { label: 'API Reference', slug: 'api' },
+  ]);
+});
+
+test('a page whose folder has no mapped page goes to "More" on the Reference tab', () => {
+  const older = [...pages, page('legacy/old.md', 'Old page', 1)];
+  const ia = buildInformationArchitecture(rows, older, '/1.0/', false);
+  assert.deepEqual(ia.topics[2].items.at(-1), { label: 'More', collapsed: true, items: [{ label: 'Old page', slug: 'legacy/old' }] });
+  assert.deepEqual(ia.trail['legacy/old'], ['Reference', 'More']);
+});
+
+
 
 test('six tabs, groups in map order, index first then nav_order; off pages and posts on no tab', () => {
   const { topics, offSidebar, trail } = buildInformationArchitecture(rows, pages, '/next/');

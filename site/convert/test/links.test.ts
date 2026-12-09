@@ -41,3 +41,18 @@ test('an empty link and a bare fragment stay as they are', () => {
   assert.deepEqual(rewriteTarget(context(), page, ''), { target: '' });
   assert.deepEqual(rewriteTarget(context(), page, '#'), { target: '#' });
 });
+
+test('an asset with an escaped name is found by its decoded name and linked by its encoded one', () => {
+  // Files with `#`, `@`, `&` and a space in their names; only `assets` is read for a file link.
+  const names = ['/img/plot#one.png', '/img/banner@2x.jpg', '/img/AI_&_Hardware/a.jpg', '/img/two words.png'];
+  const ctx: LinkContext = { ...context(), site: { ...site, assets: new Set([...site.assets, ...names]) } };
+  const cases: Array<[string, string]> = [
+    ['/img/plot%23one.png', '/next/img/plot%23one.png'],
+    ['/img/banner%402x.jpg', '/next/img/banner%402x.jpg'],
+    ['/img/AI_%26_Hardware/a.jpg', '/next/img/AI_%26_Hardware/a.jpg'],
+    ['/img/two%20words.png', '/next/img/two%20words.png'],
+    ['/img/banner@2x.jpg', '/next/img/banner%402x.jpg'],
+  ];
+  for (const [link, want] of cases) assert.deepEqual(rewriteTarget(ctx, page, link), { target: want }, link);
+  assert.deepEqual([...ctx.usedAssets].sort(), [...names].sort());
+});

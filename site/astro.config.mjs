@@ -38,8 +38,9 @@ export default defineConfig({
       favicon: site.favicon,
       components: site.components,
       routeMiddleware: site.routeMiddleware,
-      // Fence languages Rouge knew and Shiki does not: sbt files are Scala, and HCL is the nearest grammar to HOCON.
-      expressiveCode: { shiki: { langAlias: { sbt: 'scala', hocon: 'hcl' } } },
+      // Fence languages Rouge knew and Shiki does not: sbt files are Scala, HCL is the nearest grammar to HOCON, and PromQL
+      // (Shiki has no grammar for it) is plain text.
+      expressiveCode: { shiki: { langAlias: { sbt: 'scala', hocon: 'hcl', promql: 'txt' } } },
       plugins: [
         ...site.plugins,
         starlightLinksValidator({

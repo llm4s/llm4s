@@ -1,7 +1,8 @@
 // A landing page's body is HTML, written for kramdown, which reads an HTML block to its closing tag. CommonMark ends
 // an HTML block at the first blank line, and reads a line indented four spaces after one as code. So the HTML is
-// written again with no blank lines and no indentation, except inside <pre>, <script> and <style> and inside a fenced
-// code block. kramdown's `markdown="1"` (Markdown inside an HTML element) becomes the CommonMark form: the element's
+// written again with no blank lines and no indentation, except inside a fenced code block and inside <pre>, <script>,
+// <style> and <textarea>, which each start a block of their own (a blank line before them) that CommonMark leaves
+// untouched to the closing tag. kramdown's `markdown="1"` (Markdown inside an HTML element) becomes the CommonMark form: the element's
 // lines, a blank line, the Markdown, a blank line, the closing tag.
 
 const RAW_OPEN = /^\s*<(pre|script|style|textarea)\b/i;
@@ -41,9 +42,12 @@ export function htmlSafeForMarkdown(body: string): string {
     }
     if (line.trim() === '') continue;
     const r = RAW_OPEN.exec(line);
-    if (r && !new RegExp(`</${r[1]}>`, 'i').test(line)) {
-      raw = r[1];
-      out.push(line.trimStart());
+    if (r) {
+      // A blank line first: CommonMark starts a raw HTML block (type 1) here, which runs to the closing tag, blank
+      // lines included. Without it the tag would continue the HTML block before it, which a blank line inside the
+      // script ends, and Markdown would read the rest of the script.
+      out.push('', line.trimStart());
+      if (!new RegExp(`</${r[1]}>`, 'i').test(line)) raw = r[1];
       continue;
     }
     const m = /^\s*<([a-z][a-z0-9-]*)\b[^>]*\smarkdown=["']1["'][^>]*>\s*$/i.exec(line);

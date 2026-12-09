@@ -45,6 +45,11 @@ export function directoryOf(url: string): string {
   return url.endsWith('/') ? url : url.slice(0, url.lastIndexOf('/') + 1);
 }
 
+/** A file path as a URL path: each segment percent-encoded, the slashes kept. */
+export function encodePath(p: string): string {
+  return p.split('/').map(encodeURIComponent).join('/');
+}
+
 /** Resolves one link target found on `page`. Returns the new target, or an error. */
 export function rewriteTarget(ctx: LinkContext, page: SourcePage, target: string): { target: string } | { error: string } {
   const raw = target.trim();
@@ -91,8 +96,10 @@ export function rewriteTarget(ctx: LinkContext, page: SourcePage, target: string
   if (target_) return { target: ctx.newUrl(target_) + query + fragment };
   const asset = ctx.site.assets.has(url) ? url : ctx.site.assets.has(decoded) ? decoded : null;
   if (asset) {
+    // The file's own name is for finding and copying it; the link encodes each segment again, so a name with `#`,
+    // `?`, `@`, `&` or a space stays one path (`plot%23one.png`, never `plot#one.png`).
     ctx.usedAssets.add(asset);
-    return { target: ctx.base + asset.slice(1) + query + fragment };
+    return { target: ctx.base + encodePath(asset.slice(1)) + query + fragment };
   }
   if (live) return { target: raw };
   if (/\.md$/.test(url) && ctx.site.byUrl.has(url.replace(/\.md$/, ''))) {

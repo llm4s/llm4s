@@ -10,7 +10,7 @@ skip:
   - page: learn.md
     reason: a landing-layout page of lp-* sections
   - page: people.md
-    reason: a landing-layout page of lp-* sections (the people grid)
+    reason: the people page, plain Markdown that would convert, built with the other community pages by landing/render.ts (off the sidebar)
   - page: showcase.md
     reason: a landing-layout page built from the showcase-grid include
   - page: news.md
