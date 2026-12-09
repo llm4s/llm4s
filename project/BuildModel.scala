@@ -21,7 +21,9 @@ import sbt.Keys._
  *  - each project's coverage floor (`coverageFloor(n)` in build.sbt), or null when it has none, for
  *    scripts/check-coverage-legs.sh to check that every floor is enforced by a leg of CI's coverage job;
  *  - the modules and suites `sbt testPlatform` runs (project/PlatformTests.scala), for
- *    scripts/check-platform-tests.sh to check that every platform-sensitive source file is tested on Windows.
+ *    scripts/check-platform-tests.sh to check that every platform-sensitive source file is tested on Windows;
+ *  - docs/_data/modules.yml as `generateModulesCatalogue` writes it (project/ModulesCatalogue.scala), for
+ *    scripts/check-modules-catalogue.sh to check that the committed catalogue is current.
  */
 object BuildModel {
 
@@ -143,6 +145,12 @@ object BuildModel {
       "globalKeys" -> arr(rows(globalScopes)),
       "commands"   -> strs(commands),
       "aliases"    -> arr(aliases.map { case (n, body) => obj("name" -> str(n), "body" -> str(body)) }),
+      // docs/_data/modules.yml as `sbt generateModulesCatalogue` would write it, or why it cannot be written, for
+      // scripts/check-modules-catalogue.sh (project/ModulesCatalogue.scala)
+      "modulesCatalogue" -> (ModulesCatalogue.render(state) match {
+        case Right(text)  => obj("yaml" -> str(text))
+        case Left(errors) => obj("errors" -> strs(errors))
+      }),
       "platformTests" -> obj(
         "modules" -> strs(PlatformTests.wholeModules),
         "suites"  -> obj(PlatformTests.suites.map { case (m, names) => m -> strs(names) }*)

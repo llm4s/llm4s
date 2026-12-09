@@ -267,7 +267,7 @@ schema of a structured answer from a case class with `derives SchemaOf` (see [De
 mvn"org.llm4s::llm4s-schema-derivation:$llm4sVersion"
 ```
 
-[Installation](installation#optional-dependencies) lists every module; its sbt lines translate one for one
+[Modules](../reference/modules) lists every module; its sbt lines translate one for one
 (`"org.llm4s" %% "llm4s-rag" % llm4sVersion` is `mvn"org.llm4s::llm4s-rag:$llm4sVersion"`).
 
 ### Aligning versions with llm4s-bom
