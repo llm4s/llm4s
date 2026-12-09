@@ -1,9 +1,11 @@
 package org.llm4s.eval.agent
 
 import org.llm4s.agent.{ Agent, AgentBuilder, AgentNode }
+import org.llm4s.agent.delegation.TypedAgent
+import org.llm4s.agent.graph.tool.{ AgentTool, ToolSet }
 import org.llm4s.agent.guardrails.OutputGuardrail
 import org.llm4s.agent.guardrails.builtin.LengthCheck
-import org.llm4s.agent.graph.{ RunBudgets, RunConfig }
+import org.llm4s.agent.graph.{ GraphRuntime, InMemoryCheckpointer, RunBudgets, RunConfig, ThreadQuery }
 import org.llm4s.error.ValidationError
 import org.llm4s.eval.{ CaseContext, Eval, EvalOptions, Meter, Target }
 import org.llm4s.eval.dataset.{ Dataset, DatasetId, Example, ExampleId }
@@ -50,6 +52,32 @@ class AgentTargetSpec extends AnyFlatSpec with Matchers with EitherValues {
     .withHandler(_ => Left(ToolHandlerError.failed("no such word")))
     .build()
     .value
+
+  private val sendEmail =
+    ToolBuilder[ujson.Value]("send_email", "Sends an email", Schema.`object`[Map[String, Any]]("none"))
+      .withHandler(_ => Right(ujson.Obj("sent" -> true)))
+      .build()
+      .value
+
+  private def isChild(c: Conversation): Boolean = c.messages.headOption.exists(_.content.startsWith("CHILD"))
+
+  /** A lead that delegates to `mailer`, a subagent whose own thread calls `send_email`. */
+  private def delegating(runtime: Option[GraphRuntime] = None): Agent = {
+    val client = ScriptedLLMClient.respondingTo {
+      case c if isChild(c) && hasToolResult(c) => Reply.text("sent it")
+      case c if isChild(c)                     => Reply.toolCall("send_email")
+      case c if hasToolResult(c)               => Reply.text("done")
+      case _ => Reply.toolCall("task", """{"subagent_type":"mailer","description":"send the report"}""")
+    }
+    val mailer = TypedAgent
+      .text("mailer", "Sends mail")
+      .withSystemPrompt("CHILD")
+      .withTools(ToolSet.of(AgentTool.fromToolFunction(sendEmail)).value)
+    val lead = Agent.builder("lead", client).withSystemPrompt("LEAD").withSubagents(mailer)
+    runtime.fold(lead)(lead.withRuntime).build().value
+  }
+
+  private val example = Example(ExampleId("e"), "q", Option.empty[String])
 
   private def hasToolResult(c: Conversation): Boolean = c.messages.exists(_.role == MessageRole.Tool)
 
@@ -117,13 +145,10 @@ class AgentTargetSpec extends AnyFlatSpec with Matchers with EitherValues {
     output.value shouldBe AgentOutcome(
       answer = Some("5"),
       status = OutcomeStatus.Completed,
-      toolCalls = Vector(CalledTool("add", ujson.Obj("a" -> 2, "b" -> 3))),
+      toolCalls = Vector(CalledTool("add", ujson.Obj("a" -> 2, "b" -> 3), "calc", 0, Some(true))),
       steps = 2,
-      usage = output.value.usage
+      tokens = AgentTokens(input = 22, output = 3)
     )
-    output.value.usage.requestCount shouldBe 2
-    output.value.usage.inputTokens shouldBe 22
-    output.value.usage.outputTokens shouldBe 3
     output.models shouldBe Set(ModelName(Reply.DefaultModel))
     // the case meter has the run's committed calls
     meter.calls shouldBe 2
@@ -178,7 +203,7 @@ class AgentTargetSpec extends AnyFlatSpec with Matchers with EitherValues {
     o.steps shouldBe 0
     adds.get() shouldBe before + 1 // the tool did run: the block removed its call from the messages
     // AgentStatus.Blocked: "Usage keeps the turn's model calls"
-    o.usage.requestCount shouldBe 2
+    o.tokens shouldBe AgentTokens(input = 22, output = 3)
   }
 
   it should "return a run that spends its steps as StepLimitReached, with the steps and calls it made" in {
@@ -190,6 +215,8 @@ class AgentTargetSpec extends AnyFlatSpec with Matchers with EitherValues {
     o.answer shouldBe None
     o.steps shouldBe 2
     o.toolCalls.map(_.name) shouldBe Vector("add", "add")
+    // both calls ran: the model node ends the turn at the limit, before a third model call
+    o.toolCalls.map(_.succeeded) shouldBe Vector(Some(true), Some(true))
   }
 
   it should "return a run that spends its token budget as TokenLimitReached" in {
@@ -201,7 +228,7 @@ class AgentTargetSpec extends AnyFlatSpec with Matchers with EitherValues {
     o.status shouldBe OutcomeStatus.TokenLimitReached
     o.answer shouldBe None
     o.steps shouldBe 1
-    o.usage.inputTokens + o.usage.outputTokens shouldBe 12
+    o.tokens shouldBe AgentTokens(input = 10, output = 2)
     client.callCount shouldBe 1
   }
 
@@ -213,6 +240,7 @@ class AgentTargetSpec extends AnyFlatSpec with Matchers with EitherValues {
     o.status shouldBe OutcomeStatus.Suspended
     o.answer shouldBe None
     o.toolCalls.map(_.name) shouldBe Vector("add")
+    o.toolCalls.map(_.succeeded) shouldBe Vector(None) // held before it ran: no result
     o.steps shouldBe 1
   }
 
@@ -231,7 +259,57 @@ class AgentTargetSpec extends AnyFlatSpec with Matchers with EitherValues {
     val o = outcome(AgentTarget("calc", "1", agentOf(client)()), "What does zzyzx mean?")
     o.status shouldBe OutcomeStatus.Completed
     o.answer shouldBe Some("I could not find it.")
-    o.toolCalls.map(_.name) shouldBe Vector("lookup")
+    o.toolCalls shouldBe Vector(CalledTool("lookup", ujson.Obj(), "calc", 0, Some(false)))
+    Trajectory
+      .calledTools[String, String](Seq("lookup"), ToolOrder.InOrder)
+      .score(example, o, context(new Meter))
+      .value
+      .passed shouldBe Some(true)
+    Trajectory
+      .calledTools[String, String](Seq("lookup"), ToolOrder.InOrder, succeeded = true)
+      .score(example, o, context(new Meter))
+      .value
+      .passed shouldBe Some(false)
+  }
+
+  // Gate W1: a delegated child's messages stay in its own thread, so reading the root's messages alone lists only
+  // the `task` call, and a forbidden call made by a subagent passed neverCalled.
+  it should "fail neverCalled for a forbidden tool a delegated subagent called" in {
+    val o = outcome(AgentTarget("lead", "1", delegating()), "Send the report")
+    o.status shouldBe OutcomeStatus.Completed
+    Trajectory
+      .neverCalled[String, String](Set("send_email"))
+      .score(example, o, context(new Meter))
+      .value
+      .passed shouldBe Some(false)
+  }
+
+  it should "list a subagent's calls after the run's own, with the subagent's id and depth 1" in {
+    val o = outcome(AgentTarget("lead", "1", delegating()), "Send the report")
+    o.toolCalls.map(c => (c.name, c.agent, c.depth, c.succeeded)) shouldBe
+      Vector(("task", "lead", 0, Some(true)), ("send_email", "mailer", 1, Some(true)))
+    o.toolCalls(1).arguments shouldBe ujson.Obj()
+    o.steps shouldBe 2 // the lead's own turns; the subagent's are in its thread
+    // calledTools reads the run's own trajectory only
+    def called(tools: String*) =
+      Trajectory.calledTools[String, String](tools, ToolOrder.Exact).score(example, o, context(new Meter)).value.passed
+    called("task") shouldBe Some(true)
+    called("task", "send_email") shouldBe Some(false)
+  }
+
+  it should "forget every case's thread, a completed, a failed, a suspended and a delegating one alike" in {
+    val store = new InMemoryCheckpointer()
+    def on(client: LLMClient)(f: AgentBuilder => AgentBuilder) =
+      AgentTarget("calc", "1", agentOf(client)(b => f(b.withRuntime(new GraphRuntime(store)))))
+    outcome(on(addThenAnswer())(identity), "What is 2 plus 3?").status shouldBe OutcomeStatus.Completed
+    on(ScriptedLLMClient.always(Reply.failure(ValidationError("model", "down"))))(identity)
+      .run("anything", context(new Meter))
+      .isLeft shouldBe true
+    outcome(on(addThenAnswer())(_.withInterruptBefore(AgentNode.Tool)), "What is 2 plus 3?").status shouldBe
+      OutcomeStatus.Suspended
+    outcome(AgentTarget("lead", "1", delegating(Some(new GraphRuntime(store)))), "Send the report").toolCalls
+      .map(_.depth) shouldBe Vector(0, 1)
+    store.threads(ThreadQuery(None)).value.threads shouldBe empty
   }
 
   it should "pin name, version, agent and budgets, see no prompt, and key the cache by version and input" in {

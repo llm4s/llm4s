@@ -228,17 +228,18 @@ Evaluate an agent with no memory, or with a fresh store or tenant per case; the 
 final case class AgentOutcome private (
   answer: Option[String],      // AgentResult.answer
   status: OutcomeStatus,
-  toolCalls: Vector[ToolCall], // from the run's AssistantMessages, in order
-  steps: Int,                  // committed model turns in this thread (AssistantMessages the run added)
-  usage: UsageSummary          // AgentResult.runUsage: the committed calls, subagents included
+  toolCalls: Vector[CalledTool], // the run's own calls, in order, then its subagents' (slice e: name, arguments,
+                                 // agent, depth, succeeded; no provider call id)
+  steps: Int,                    // committed model turns in this thread (AssistantMessages the run added)
+  tokens: AgentTokens            // input, output and thinking tokens of AgentResult.runUsage, subagents included
 )
 enum OutcomeStatus:            // AgentStatus without its payloads; Blocked keeps the guardrail's name
   case Completed, Truncated, StepLimitReached, TokenLimitReached, Suspended
   case Blocked(guardrail: String)
 object OutcomeStatus:          // the case's name as a string; Blocked as {"blocked": "<guardrail>"}
   given ReadWriter[OutcomeStatus] = readwriter[ujson.Value].bimap(...)
-object AgentOutcome:
-  given ReadWriter[AgentOutcome] = macroRW
+object AgentOutcome:            // written by hand, not with macroRW (slice e)
+  given ReadWriter[AgentOutcome] = readwriter[ujson.Value].bimap(...)
 
 object AgentTarget:   // not compiled in the sketch: needs llm4s-agent
   def apply(name: String, version: String, agent: Agent, config: RunConfig = RunConfig()): Target[String, AgentOutcome]
@@ -248,8 +249,10 @@ object AgentTarget:   // not compiled in the sketch: needs llm4s-agent
 `Suspension`, and a `Blocked` reason is never stored (#2853). `steps` counts committed model turns in this thread, of
 any agent a handoff moved it to, not graph steps (which are not on `AgentResult`). It is 0 for `Blocked`, since an
 output block removes the turn's messages. `OutcomeStatus` is written as its case's name (`"Completed"`), and `Blocked`
-as `{"blocked": "<guardrail>"}`; it is part of record format 1, so slice (b)'s golden spec pins it. `usage` is `runUsage`, which leaves out the calls of an attempt that committed
-nothing (`AgentResult.scala:155`); the run meter has those. `maxSteps` reads `steps`, `maxTokens` reads `usage`.
+as `{"blocked": "<guardrail>"}`; it is part of record format 1, which slice (e) pins with a golden file of its own (`run-format-1-agent.json`).
+`tokens` are `runUsage`'s, which leaves out the calls of an attempt that committed nothing (`AgentResult.scala:155`);
+the run meter has those. `maxSteps` reads `steps`, `maxTokens` reads `tokens`. (The sketch had `toolCalls:
+Vector[ToolCall]`, `usage: UsageSummary` and `macroRW`; see "Choices made in slice (e)".)
 
 `RagTarget`, in `llm4s-rag`, returns `RagOutput(answer: String, contexts: Seq[String])`, with a `ReadWriter` too.
 
@@ -313,8 +316,9 @@ One call per case, asking for `{"score", "reasoning"}` with a strict `ResponseFo
 (`Judge.scala:11`). A score off the scale is an error, never clamped (the rule `LLMGuardrail` documents). No
 `temperature` is forced, because some models refuse one (#2909). Pairwise shows output and baseline output in an order
 drawn from the case seed and scores 1, 0.5 or 0. The baseline function returns the output to compare with; for a
-baseline run with repeats, `EvalRun.baselineOutput(run)` picks repeat 0. To judge an agent's answer, point the string
-judge at it: `JudgeScorer.graded(judge, model, rubric).on[AgentOutcome](_.answer.getOrElse(""))`.
+baseline run with repeats, `EvalRun.baselineOutput(run)` picks repeat 0. To judge an agent's answer, wrap the string
+judge: `Trajectory.onAnswer(JudgeScorer.graded(judge, model, rubric))`, which fails a turn that did not complete
+rather than judge an empty answer (slice e; this read `.on[AgentOutcome](_.answer.getOrElse(""))`).
 
 **Embedding**: `EmbeddingSimilarity(client: EmbeddingClient, passAt: Option[Double])`, cosine similarity of output
 and reference mapped to [0, 1]. **Trajectory** (`org.llm4s.eval.agent.Trajectory`): `calledTools(expected, order)`
@@ -813,22 +817,42 @@ Where the sections above are silent, or this slice changed them, slice (e) chose
 - **`llm4s-agent` is an optional dependency** of `llm4s-eval` (`agent % "optional"`), as "Module placement" says, not a
   separate `llm4s-eval-agent` module: only `org.llm4s.eval.agent` needs it, a prompt or RAG user never gets it, and
   `llm4s-agent` (Frozen) never depends on the Experimental module.
-- **`AgentOutcome.toolCalls` is a `Vector[CalledTool]`**, a tool's name and arguments, not core's `ToolCall`: a
-  `ToolCall` carries the provider's call id, which differs on every live run, so every agent case's line in the record
-  would change on every run, against "metrics and cases change only when a result did". No check reads the id.
-- **The outcome's encoding** is written by hand, not with `macroRW`: `{"answer", "status", "steps", "toolCalls":
-  [{"arguments", "name"}], "usage"}`, `answer` `null` when there is none, `status` as `OutcomeStatus` writes it
-  (`"Completed"`, ..., `{"blocked": "<guardrail>"}`), and `usage` field by field as the record's cost writes a
-  `UsageSummary`, so the record does not change when core's codec does. The reader refuses a missing field, an unknown
-  status, a negative or fractional step count and a call with no name, so a damaged cache entry is a miss.
+- **`AgentOutcome.toolCalls` is a `Vector[CalledTool]`**, not core's `ToolCall`: a `ToolCall` carries the provider's
+  call id, which differs on every live run, so every agent case's line in the record would change on every run, against
+  "metrics and cases change only when a result did". No check reads the id. A `CalledTool` is the tool's name and
+  arguments, the `agent` that called it, its `depth` (0 for the run's own thread) and `succeeded` (`true`, `false` for
+  an error result, a failed argument check, an unknown tool, a denial or a rejection, `null` with no result: waiting
+  for an approval or an answer, or never run).
+- **Subagents' calls are in the outcome** (#3431 slice (e) gate): a delegated child works in a thread of its own, and
+  its messages never reach the parent's, so reading `AgentResult.messages` alone listed only the `task` call, and a
+  forbidden tool a subagent called passed `neverCalled`. `AgentTarget` runs the turn with `Agent.stream(..., nested =
+  true)` and reads each `AgentEvents.ToolExecuted`: the root's give each own call its `agent` and `succeeded`, and a
+  child's (inside `StreamEvent.Nested`) add the child's calls, with its agent id and depth, and the arguments of its
+  live `ToolCallStarted` (`null` if none came). The run's own calls come first, in message order, then the children's,
+  in the order they ran. `Agent`'s runtime, where a child's history is, is not public, and the durable events of a
+  stream are what `Agent.subscribeChild` would replay. A `LiveGap` on the stream (an event dropped from a full live
+  queue, which a child's events can be) makes the case an error, since a dropped call cannot be vouched for.
+- **Which checks see which calls.** `calledTools` reads the run's own calls (depth 0), the trajectory of the agent
+  being evaluated, as the design's "from the run's AssistantMessages" says; `neverCalled` reads every call at every
+  depth, since a forbidden call is forbidden whoever makes it. A call counts as called whether its tool succeeded or
+  not; `calledTools(..., succeeded = true)` counts only calls that succeeded, under the name `called_tools_succeeded.`
+  and a version with `"succeeded": true` in its parameter (the default's version is unchanged). `maxSteps` reads the
+  run's own steps; `maxTokens` the run's tokens, subagents included.
+- **The outcome's encoding** is written by hand, not with `macroRW`: `{"answer", "status", "steps", "tokens":
+  {"input", "output", "thinking"}, "toolCalls": [{"agent", "arguments", "depth", "name", "succeeded"}]}`, `answer` and
+  `succeeded` `null` when there is none, and `status` as `OutcomeStatus` writes it (`"Completed"`, ...,
+  `{"blocked": "<guardrail>"}`). The reader refuses a missing field, an unknown status, a negative or fractional count
+  and a call missing a field, so a damaged cache entry is a miss.
   `AgentRunGoldenSpec` pins it with `run-format-1-agent.json`, and `AgentOutcomeSpec` pins each status's text.
-- **`usage` stays in the output**, as the sketch has it, because `maxTokens` reads it and a cached outcome must be
-  re-scorable. So an agent case's line in the record changes when its token counts do, the one volatile part outside
-  `cost`. Open: move it to `cost` and give scorers the case meter instead.
+- **Only token counts are in the output** (`AgentTokens`: input, output, thinking), not the sketch's `UsageSummary`:
+  the cost and the per-model split are in the record's `cost` section, which the case meter feeds from `runUsage`.
+  The counts stay because `maxTokens` reads them and a cached outcome must be re-scorable without the case meter, so
+  an agent case's line still changes when its token counts do: the one volatile part outside `cost`, kept on purpose.
 - **A run per case**: a fresh `ThreadId` and a fresh `RunId` (`RunConfig()` is a value, so one passed to `AgentTarget`
   would give every case the same run id). The thread is forgotten once its outcome is read, whatever the outcome, a
-  suspended one included, so a long dataset does not fill the runtime; a `Left`'s thread through the agent's own
-  `forgetUnnamed`, which clears the interrupt a timed-out case leaves.
+  suspended one included, and its children with it, so a long dataset does not fill the runtime. The forget runs with
+  the interrupt flag cleared and set again after, as `Agent.forgetUnnamed` does, so a case cancelled at its timeout
+  still removes its thread.
 - **`steps`** counts the run's assistant messages, and `toolCalls` lists their calls in order, each call the model made
   whether it ran, failed, or waits for an approval. A tool that fails is not the case's error: the model sees the error
   and goes on.
@@ -851,6 +875,12 @@ Where the sections above are silent, or this slice changed them, slice (e) chose
   each tool or guardrail name lowercased with other characters `_`. Each version is `1-` and the first 8 hex digits of
   the sha-256 of the canonical parameter (`{"expected", "order"}`, the sorted forbidden list, the limit, the status's
   JSON), so two scorers whose names collide after lowercasing still differ in fingerprint.
+- **Order within a step.** Calls are in the order of the assistant messages, and within one message in the order the
+  provider listed them, which a model making parallel calls may change from run to run; `ToolOrder`'s Scaladoc and the
+  guide say to expect an order only between steps.
+- **Pair with `status(Completed)`.** A blocked case is an error in the trajectory checks, and an error leaves the
+  metric's mean and pass-rate denominator, so the guide and the recipe recommend `status(OutcomeStatus.Completed)` beside
+  them, where a block fails.
 - **`ToolOrder`**: `InOrder` passes when the expected names are a subsequence of the calls; `Exact` when they are the
   calls; `AnyOrder` when each is called at least as often as listed. A tool listed twice must be called twice in every
   order, so no check passes with fewer calls than expected. `calledTools` has no default order. Arguments are not

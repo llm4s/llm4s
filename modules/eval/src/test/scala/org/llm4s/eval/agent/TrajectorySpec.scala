@@ -2,7 +2,6 @@ package org.llm4s.eval.agent
 
 import org.llm4s.eval.{ CaseContext, Score, Scorer, ScorerKind, Scorers }
 import org.llm4s.eval.dataset.{ Example, ExampleId }
-import org.llm4s.llmconnect.model.UsageSummary
 import org.llm4s.types.Result
 import org.scalatest.EitherValues
 import org.scalatest.flatspec.AnyFlatSpec
@@ -149,6 +148,33 @@ class TrajectorySpec extends AnyFlatSpec with Matchers with EitherValues {
     passes(renamed, completed()) shouldBe false
   }
 
+  "calledTools" should "read the run's own calls only, not a delegated subagent's" in {
+    val o = completed("task").withToolCalls(
+      Vector(CalledTool("task", agent = "lead"), CalledTool("search", agent = "researcher", depth = 1))
+    )
+    passes(called(Seq("task"), ToolOrder.Exact), o) shouldBe true
+    reason(called(Seq("search"), ToolOrder.AnyOrder), o) shouldBe "missing: search"
+    score(called(Seq("task"), ToolOrder.Exact), o).value.details shouldBe ujson.Obj("called" -> ujson.Arr("task"))
+  }
+
+  it should "count a call that failed, or has no result, as called by default" in {
+    val o = completed().withToolCalls(
+      Vector(CalledTool("search", succeeded = Some(false)), CalledTool("fetch", succeeded = None))
+    )
+    passes(called(Seq("search", "fetch"), ToolOrder.Exact), o) shouldBe true
+  }
+
+  it should "with succeeded, count only calls whose tool succeeded, under its own name and version" in {
+    val o = completed().withToolCalls(
+      Vector(CalledTool("search", succeeded = Some(false)), CalledTool("search"), CalledTool("fetch", succeeded = None))
+    )
+    val s = Trajectory.calledTools[String, String](Seq("search", "fetch"), ToolOrder.InOrder, succeeded = true)
+    s.name shouldBe "called_tools_succeeded.in_order.search.fetch"
+    s.fingerprint.version should not be called(Seq("search", "fetch"), ToolOrder.InOrder).fingerprint.version
+    reason(s, o) shouldBe "missing: fetch"
+    passes(Trajectory.calledTools[String, String](Seq("search"), ToolOrder.Exact, succeeded = true), o) shouldBe true
+  }
+
   // ---- neverCalled ----
 
   "neverCalled" should "pass a run that called none of the forbidden tools, and fail one that called any" in {
@@ -157,6 +183,17 @@ class TrajectorySpec extends AnyFlatSpec with Matchers with EitherValues {
     passes(s, completed("search")) shouldBe true
     passes(s, completed()) shouldBe true
     reason(s, completed("search", "drop", "drop")) shouldBe "called: drop"
+  }
+
+  it should "see every call, a delegated subagent's at any depth and one that failed included" in {
+    val s = Trajectory.neverCalled[String, String](Set("send_email"))
+    val o = completed().withToolCalls(
+      Vector(
+        CalledTool("task", agent = "lead"),
+        CalledTool("send_email", agent = "mailer", depth = 2, succeeded = Some(false))
+      )
+    )
+    reason(s, o) shouldBe "called: send_email"
   }
 
   it should "be an error on every case with nothing forbidden" in {
@@ -187,7 +224,7 @@ class TrajectorySpec extends AnyFlatSpec with Matchers with EitherValues {
   }
 
   "maxTokens" should "count input and output tokens, as RunBudgets does, and not thinking tokens" in {
-    val o = completed().withUsage(UsageSummary(inputTokens = 100, outputTokens = 20, thinkingTokens = 50))
+    val o = completed().withTokens(AgentTokens(input = 100, output = 20, thinking = 50))
     passes(Trajectory.maxTokens[String, String](120), o) shouldBe true
     reason(Trajectory.maxTokens[String, String](119), o) shouldBe "120 tokens, over 119"
     Trajectory.maxTokens[String, String](119).name shouldBe "max_tokens.119"

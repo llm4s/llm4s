@@ -220,8 +220,10 @@ It is named `embedding.` and the model's name. A case with no reference, or an e
 
 `AgentTarget`, in `org.llm4s.eval.agent`, runs an `Agent` once per case, on the case's input as the query and on a
 thread of its own. It needs `llm4s-agent` on your classpath (`llm4s-eval` declares it optional, so a prompt or RAG user
-never gets it). Its output is an `AgentOutcome`: the answer, how the turn ended (`OutcomeStatus`), the tool calls in
-order (name and arguments), the steps (model turns) and the run's token usage. The `Trajectory` checks read it:
+never gets it). Its output is an `AgentOutcome`: the answer, how the turn ended (`OutcomeStatus`), the tool calls
+(name, arguments, the agent that made each, its delegation depth, and whether the tool succeeded), the steps (model
+turns) and the run's tokens. The run's own calls come first, in order; a delegated subagent's follow, at depth 1 or more,
+since a subagent works in a thread of its own. The `Trajectory` checks read it:
 
 ```scala
 import org.llm4s.eval.{ Eval, Scorers }
@@ -253,21 +255,27 @@ val agentRun = Eval.run(
 
 | Check | Passes when | Named |
 |---|---|---|
-| `calledTools(expected, order)` | the tools were called as `order` says: `InOrder` (in this order, other calls allowed), `Exact` (these calls and no other), `AnyOrder`; a tool listed twice must be called twice | `called_tools.in_order.exchange_rate.calculator` |
-| `neverCalled(forbidden)` | none of these tools was called | `never_called.send_email` |
+| `calledTools(expected, order)` | the run's own calls were as `order` says: `InOrder` (in this order, other calls allowed), `Exact` (these calls and no other), `AnyOrder`; a tool listed twice must be called twice. With `succeeded = true`, only calls whose tool succeeded count | `called_tools.in_order.exchange_rate.calculator` (`called_tools_succeeded....`) |
+| `neverCalled(forbidden)` | no agent of the run, a subagent at any depth included, called one of these tools | `never_called.send_email` |
 | `maxSteps(n)`, `maxTokens(n)` | at most `n` model turns, or input and output tokens | `max_steps.4`, `max_tokens.5000` |
 | `status(expected)` | the turn ended `expected` (`Completed`, `StepLimitReached`, `Blocked("guardrail")`, ...) | `status.completed` |
 | `onAnswer(scorer)` | `scorer` passes the answer of a completed turn | the scorer's own name |
 
-**A run that did not complete never passes** a check but `status`. One that was cut off, ran out of steps or tokens,
+**Always pair the trajectory checks with `status(OutcomeStatus.Completed)`.** A run that did not complete never passes
+a check but `status`. One that was cut off, ran out of steps or tokens,
 or waits for an approval fails, with the reason "the agent did not complete". One a guardrail blocked is an error, not
-a fail: a block removes the turn's messages, so a forbidden call that already ran is gone from them. To test that a
-guardrail blocks, use `status(OutcomeStatus.Blocked("<guardrail>"))`. Use `onAnswer` rather than
+a fail: a block removes the turn's messages, so a forbidden call that already ran is gone from them. An error is
+counted under the metric's `errors` and left out of its mean and its pass rate, so a blocked case lowers neither:
+`status(Completed)` is the check where it fails. To test that a guardrail blocks, use
+`status(OutcomeStatus.Blocked("<guardrail>"))`. Use `onAnswer` rather than
 `scorer.on[AgentOutcome](_.answer.getOrElse(""))`, which would score an agent that stopped as an empty answer.
-Tool calls are compared by name only, and an empty list of expected tools (except with `Exact`, where it means no
+Tool calls are compared by name only. A call counts as called even when its tool failed, since the model made it; the
+model's calls within one step are in the order the provider listed them, which can change from run to run, so expect an
+order (`InOrder`, `Exact`) only between calls of different steps. An empty list of expected tools (except with `Exact`, where it means no
 call), an empty forbidden set or a negative limit is an error on every case.
 
-The agent run's `Left` (a provider or tool-loop failure) is the case's error. A tool that fails is not: the model sees
+The agent run's `Left` (a provider or tool-loop failure) is the case's error, and so is a run whose event stream
+dropped events, since a subagent's call could be among them. A tool that fails is not: the model sees
 its error and goes on, and the call still counts as called. The case meter gets the run's committed usage; wrap the
 agent's client with `Eval.meter` for the run meter to count every call. A fresh thread does not isolate memory, since
 long-term and semantic memory recall across threads: evaluate an agent with no memory, or a store per case. An agent's

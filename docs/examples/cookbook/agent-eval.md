@@ -125,10 +125,14 @@ bound a run with `maxCalls` or `maxCost`. To grade the answer with a judge model
 
 ## Pitfalls
 
-- A check other than `status` never passes a run that did not complete: one that ran out of steps or tokens, was cut
-  off, or waits for an approval fails, and one a guardrail blocked is an error, since a block removes the tool calls
-  it would check.
-- `ToolOrder.Exact` fails any extra call, a retry included; `InOrder` and `AnyOrder` allow them.
+- Always pair the trajectory checks with `status(OutcomeStatus.Completed)`, as this program does. A check other than
+  `status` never passes a run that did not complete: one that ran out of steps or tokens, was cut off, or waits for an
+  approval fails. One a guardrail blocked is an error, since a block removes the tool calls it would check, and an
+  error is left out of the metric's mean and pass rate: only `status` shows the block as a fail.
+- `calledTools` reads the agent's own calls; a subagent's calls are listed too, at depth 1 or more, and `neverCalled`
+  checks them. A call whose tool failed still counts as called, unless you pass `succeeded = true`.
+- `ToolOrder.Exact` fails any extra call, a retry included; `InOrder` and `AnyOrder` allow them. Calls the model makes
+  in one step come in the provider's order, so expect an order only between steps.
 - Tool calls are compared by name, not by arguments. Check arguments with a scorer of your own on `AgentOutcome`.
 - A fresh thread per case does not isolate memory: long-term or semantic memory recalls across threads. Evaluate an
   agent with no memory, or a store per case.

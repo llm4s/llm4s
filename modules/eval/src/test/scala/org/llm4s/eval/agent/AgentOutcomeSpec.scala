@@ -2,8 +2,6 @@ package org.llm4s.eval.agent
 
 import org.llm4s.agent.{ AgentStatus, Suspension }
 import org.llm4s.eval.CanonicalJson
-import org.llm4s.llmconnect.model.{ ModelUsage, UsageSummary }
-import org.llm4s.types.ProviderModelTypes.ModelName
 import org.scalatest.EitherValues
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -19,26 +17,17 @@ class AgentOutcomeSpec extends AnyFlatSpec with Matchers with EitherValues {
 
   private def text[A: upickle.default.Writer](a: A): String = CanonicalJson.write(CanonicalJson.writeJs(a))
 
-  private val usage = UsageSummary(
-    requestCount = 2,
-    inputTokens = 22,
-    outputTokens = 3,
-    byModel = Map(ModelName("m") -> ModelUsage(requestCount = 2, inputTokens = 22, outputTokens = 3))
-  )
-
   private val outcome = AgentOutcome(
     answer = Some("5"),
     status = OutcomeStatus.Completed,
-    toolCalls =
-      Vector(CalledTool("add", ujson.Obj("b" -> 3, "a" -> 2)), CalledTool("add", ujson.Obj("a" -> 5, "b" -> 0))),
+    toolCalls = Vector(
+      CalledTool("add", ujson.Obj("b" -> 3, "a" -> 2), "calc", 0, Some(true)),
+      CalledTool("lookup", ujson.Obj(), "calc", 0, Some(false)),
+      CalledTool("send_email", ujson.Null, "mailer", 1, None)
+    ),
     steps = 3,
-    usage = usage
+    tokens = AgentTokens(input = 22, output = 3, thinking = 7)
   )
-
-  private val usageText =
-    """{"byModel":{"m":{"cacheCreationTokens":0,"cachedTokens":0,"inputTokens":22,"outputTokens":3,"requestCount":2,""" +
-      """"thinkingTokens":0,"totalCost":"0"}},"cacheCreationTokens":0,"cachedTokens":0,"inputTokens":22,""" +
-      """"outputTokens":3,"requestCount":2,"thinkingTokens":0,"totalCost":"0"}"""
 
   "OutcomeStatus" should "be written as its case's name, and Blocked as {\"blocked\": <guardrail>}" in {
     text[OutcomeStatus](OutcomeStatus.Completed) shouldBe "\"Completed\""
@@ -76,17 +65,18 @@ class AgentOutcomeSpec extends AnyFlatSpec with Matchers with EitherValues {
     OutcomeStatus.of(AgentStatus.Blocked("pii", Some("it quoted a card number"))) shouldBe OutcomeStatus.Blocked("pii")
   }
 
-  "AgentOutcome" should "be written with its five fields, calls without ids, and usage as the record's cost writes it" in {
+  "AgentOutcome" should "be written with its five fields, calls with agent, depth and result and no id, and tokens" in {
     text(outcome) shouldBe
-      """{"answer":"5","status":"Completed","steps":3,"toolCalls":[{"arguments":{"a":2,"b":3},"name":"add"},""" +
-      """{"arguments":{"a":5,"b":0},"name":"add"}],"usage":""" + usageText + "}"
+      """{"answer":"5","status":"Completed","steps":3,"tokens":{"input":22,"output":3,"thinking":7},"toolCalls":[""" +
+      """{"agent":"calc","arguments":{"a":2,"b":3},"depth":0,"name":"add","succeeded":true},""" +
+      """{"agent":"calc","arguments":{},"depth":0,"name":"lookup","succeeded":false},""" +
+      """{"agent":"mailer","arguments":null,"depth":1,"name":"send_email","succeeded":null}]}"""
   }
 
   it should "write no answer as null and a block as {\"blocked\": ...}" in {
     text(AgentOutcome(None, OutcomeStatus.Blocked("LengthCheck"))) shouldBe
-      """{"answer":null,"status":{"blocked":"LengthCheck"},"steps":0,"toolCalls":[],"usage":""" +
-      """{"byModel":{},"cacheCreationTokens":0,"cachedTokens":0,"inputTokens":0,"outputTokens":0,"requestCount":0,""" +
-      """"thinkingTokens":0,"totalCost":"0"}}"""
+      """{"answer":null,"status":{"blocked":"LengthCheck"},"steps":0,"tokens":{"input":0,"output":0,"thinking":0},""" +
+      """"toolCalls":[]}"""
   }
 
   it should "read back as written" in {
@@ -98,7 +88,7 @@ class AgentOutcomeSpec extends AnyFlatSpec with Matchers with EitherValues {
       .foreach(o => upickle.default.read[AgentOutcome](upickle.default.write(o)) shouldBe o)
   }
 
-  it should "refuse a missing field, a negative or fractional step count, and a call with no name" in {
+  it should "refuse a missing field, a bad count, and a call with no name, agent, depth or result flag" in {
     val good                                   = ujson.read(text(outcome)).obj
     def without(key: String)                   = ujson.Obj.from(good.view.filterKeys(_ != key))
     def withField(key: String, v: ujson.Value) = { val o = ujson.Obj.from(good); o(key) = v; o }
@@ -107,12 +97,29 @@ class AgentOutcomeSpec extends AnyFlatSpec with Matchers with EitherValues {
       without("status"),
       without("steps"),
       without("toolCalls"),
-      without("usage"),
+      without("tokens"),
       withField("steps", -1),
       withField("steps", 1.5),
       withField("answer", 3),
       withField("toolCalls", ujson.Arr(ujson.Obj("arguments" -> ujson.Obj()))),
-      withField("usage", ujson.Obj("requestCount" -> -1))
+      withField("tokens", ujson.Obj("input" -> -1, "output" -> 0, "thinking" -> 0)),
+      withField("tokens", ujson.Obj("input" -> 1, "output" -> 0)),
+      withField(
+        "toolCalls",
+        ujson.Arr(
+          ujson.Obj("arguments" -> ujson.Obj(), "name" -> "a", "agent" -> "x", "depth" -> -1, "succeeded" -> true)
+        )
+      ),
+      withField(
+        "toolCalls",
+        ujson.Arr(
+          ujson.Obj("arguments" -> ujson.Obj(), "name" -> "a", "agent" -> "x", "depth" -> 0, "succeeded" -> "yes")
+        )
+      ),
+      withField(
+        "toolCalls",
+        ujson.Arr(ujson.Obj("arguments" -> ujson.Obj(), "name" -> "a", "depth" -> 0, "succeeded" -> true))
+      )
     ).foreach(json => withClue(json.render())(Try(upickle.default.read[AgentOutcome](json)).isFailure shouldBe true))
   }
 }

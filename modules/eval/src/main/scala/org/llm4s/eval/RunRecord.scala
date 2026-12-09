@@ -147,8 +147,7 @@ private[eval] object RunRecord {
     })
   )
 
-  /** A usage summary as the record writes it, field by field; an agent's outcome (`AgentOutcome`) writes its own so. */
-  private[eval] def usage(u: UsageSummary): ujson.Value = {
+  private def usage(u: UsageSummary): ujson.Value = {
     val counts = ujson.Obj(
       "requestCount"        -> num(u.requestCount),
       "inputTokens"         -> num(u.inputTokens),
@@ -473,10 +472,6 @@ private[eval] object RunRecord {
       cacheCreation <- get(o, at, "cacheCreationTokens")(countLong)
       cost          <- get(o, at, "totalCost")(bigDecimal)
     } yield Counts(requests, input, output, thinking, cached, cacheCreation, cost)
-
-  /** A usage summary [[usage]] wrote; `Left` says where and why it does not read. */
-  private[eval] def readUsage(v: ujson.Value): Either[String, UsageSummary] =
-    readUsage(v, "usage").left.map(f => s"${f.at}: ${f.reason}")
 
   private def readUsage(v: ujson.Value, at: String): D[UsageSummary] =
     for {

@@ -6,7 +6,14 @@ import org.llm4s.eval.{ CanonicalJson, CaseContext, Score, Scorer, ScorerFingerp
 import org.llm4s.eval.dataset.Example
 import org.llm4s.types.Result
 
-/** How [[Trajectory.calledTools]] compares the tools an agent called with the ones expected. */
+/**
+ * How [[Trajectory.calledTools]] compares the tools an agent called with the ones expected.
+ *
+ * The order of the calls is the order of the run's assistant messages, and within one message (one step) the order
+ * the provider listed its calls in. A model that makes several calls in one step may list them in any order, so
+ * `InOrder` and `Exact` across calls made in the same step can pass on one run and fail on the next: expect an order
+ * only between calls of different steps, or use `AnyOrder`.
+ */
 @Experimental
 enum ToolOrder {
 
@@ -24,11 +31,20 @@ enum ToolOrder {
  * Checks of an agent's trajectory: the tools it called, its steps, its tokens and how its turn ended
  * (docs/design/llm4s-eval.md, "Scorers"). Each is pass/fail, of kind `Trajectory`, and named as its Scaladoc says.
  *
+ * '''Which calls a check sees.''' `calledTools` reads the run's own calls (`CalledTool.depth` 0): the trajectory
+ * of the agent being evaluated, whose order is known. `neverCalled` reads every call, a delegated subagent's at any
+ * depth included, since a forbidden call is forbidden whoever makes it. A call counts as called whether or not it
+ * succeeded (the model chose it), unless `calledTools` is asked for `succeeded` calls only.
+ *
  * '''An agent that did not complete never passes''' a check here but [[status]]. A `Blocked` outcome is an error, not
  * a fail: a block removes the turn's messages, so a forbidden call that already ran is gone from them, and nothing about
  * the trajectory can be judged. Any other outcome that is not `Completed` (`Truncated`, `StepLimitReached`,
  * `TokenLimitReached`, `Suspended`) fails, with the reason "the agent did not complete". [[status]] is the check of how
  * the turn ended, so it passes exactly when the status is the one expected, completed or not.
+ *
+ * Pair the other checks with `status(OutcomeStatus.Completed)`: a run a guardrail blocked is an error in them, and an
+ * error is left out of a metric's mean and pass rate (it is counted under `errors`), so `status` is where the block
+ * shows as a fail.
  *
  * A parameter a check cannot use (an empty list of tools, a negative limit) is an error on every case, so a mistake in
  * the scorer is never a run of passes.
@@ -38,14 +54,21 @@ object Trajectory {
 
   /**
    * Passes when the agent called the `expected` tools, by name, as `order` says; a tool listed twice must be called
-   * twice. Arguments are not compared. Named `called_tools.`, the order (`in_order`, `exact`, `any_order`) and the
-   * tools' names, each lowercased with every character outside `[a-z0-9_.-]` replaced by `_`, joined by `.`
-   * (`called_tools.in_order.search.fetch`), or `none` for `Exact` with no tool. `details` lists the tools `called`.
+   * twice. Only the run's own calls count (depth 0), not a delegated subagent's. Arguments are not compared. With
+   * `succeeded`, only calls whose tool succeeded count, so a call that failed is as if it were not made; by default a
+   * failed call counts, since the model made it. Named `called_tools.` (`called_tools_succeeded.` with `succeeded`),
+   * the order (`in_order`, `exact`, `any_order`) and the tools' names, each lowercased with every character outside
+   * `[a-z0-9_.-]` replaced by `_`, joined by `.` (`called_tools.in_order.search.fetch`), or `none` for `Exact` with no
+   * tool. `details` lists the run's own tools `called` (those that succeeded, with `succeeded`).
    *
    * An empty `expected` checks nothing under `InOrder` and `AnyOrder`, so it is an error on every case there; under
    * `Exact` it means "no tool call".
    */
-  def calledTools[I, R](expected: Seq[String], order: ToolOrder): Scorer[I, R, AgentOutcome] = {
+  def calledTools[I, R](
+    expected: Seq[String],
+    order: ToolOrder,
+    succeeded: Boolean = false
+  ): Scorer[I, R, AgentOutcome] = {
     val orderName = order match {
       case ToolOrder.InOrder  => "in_order"
       case ToolOrder.Exact    => "exact"
@@ -53,12 +76,16 @@ object Trajectory {
     }
     val tools = if (expected.isEmpty) "none" else expected.map(ScorerNames.part).mkString(".")
     val param = ujson.Obj("expected" -> ujson.Arr.from(expected.map(ujson.Str(_))), "order" -> orderName)
+    if (succeeded) param("succeeded") = ujson.True
+    val prefix = if (succeeded) "called_tools_succeeded" else "called_tools"
     val usable =
       if (expected.isEmpty && order != ToolOrder.Exact)
         Left(ValidationError("expected", s"no tool to expect checks nothing under $order; use Exact for no tool call"))
       else Right(())
-    new Check[I, R](s"called_tools.$orderName.$tools", version(param), usable)({ outcome =>
-      val called  = outcome.toolCalls.map(_.name)
+    new Check[I, R](s"$prefix.$orderName.$tools", version(param), usable)({ outcome =>
+      val called = outcome.toolCalls
+        .filter(c => c.depth == 0 && (!succeeded || c.succeeded.contains(true)))
+        .map(_.name)
       val details = ujson.Obj("called" -> ujson.Arr.from(called.map(ujson.Str(_))))
       val failure = order match {
         case ToolOrder.Exact =>
@@ -80,7 +107,8 @@ object Trajectory {
   }
 
   /**
-   * Passes when the agent called none of the `forbidden` tools, by name. Named `never_called.` and the tools' names,
+   * Passes when no agent of the run called any of the `forbidden` tools, by name: the run's own calls and every delegated
+   * subagent's, whether the call succeeded or not. Named `never_called.` and the tools' names,
    * sorted and joined by `.`. An empty set checks nothing, so it is an error on every case. `details` lists the tools
    * `called`.
    */
@@ -100,7 +128,7 @@ object Trajectory {
     })
   }
 
-  /** Passes when the agent took at most `n` steps (model turns). Named `max_steps.<n>`; `details` has the `steps`. */
+  /** Passes when the run took at most `n` steps (model turns in its own thread, not a subagent's). Named `max_steps.<n>`; `details` has the `steps`. */
   def maxSteps[I, R](n: Int): Scorer[I, R, AgentOutcome] =
     new Check[I, R](s"max_steps.$n", version(ujson.Num(n.toDouble)), limit("n", n.toLong))({ outcome =>
       (Option.when(outcome.steps > n)(s"${outcome.steps} steps, over $n"), ujson.Obj("steps" -> outcome.steps))
@@ -108,11 +136,11 @@ object Trajectory {
 
   /**
    * Passes when the run used at most `n` tokens, input and output, as `RunBudgets.maxTokens` counts them, from the
-   * outcome's `usage`. Named `max_tokens.<n>`; `details` has the `tokens`.
+   * outcome's `tokens` (subagents included). Named `max_tokens.<n>`; `details` has the `tokens`.
    */
   def maxTokens[I, R](n: Long): Scorer[I, R, AgentOutcome] =
     new Check[I, R](s"max_tokens.$n", version(ujson.Num(n.toDouble)), limit("n", n))({ outcome =>
-      val tokens = outcome.usage.inputTokens + outcome.usage.outputTokens
+      val tokens = outcome.tokens.input + outcome.tokens.output
       (Option.when(tokens > n)(s"$tokens tokens, over $n"), ujson.Obj("tokens" -> ujson.Num(tokens.toDouble)))
     })
 
