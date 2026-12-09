@@ -7,7 +7,7 @@ import scala.concurrent.duration.*
 
 /**
  * How a run is shown to an AG-UI client, and how [[AguiRun]] takes its input. Growth-prone: build it with
- * [[AguiOptions.default]] and the `with*` setters. Slice U3 of #2451 adds the state view.
+ * [[AguiOptions.default]] and the `with*` setters.
  *
  * @param raw send each durable event the mapping otherwise skips as a `RAW` event (`source: "llm4s"`)
  * @param exposeErrors send error messages as stored: in `RUN_ERROR` `llm4s:failed`, and in the `RAW` copies of
@@ -23,6 +23,8 @@ import scala.concurrent.duration.*
  *   durable events, and for a cancelled run to end
  * @param maxResubscribes how many times [[AguiRun]] resubscribes after the client fell behind; at least 0
  * @param metrics where [[AguiRun]] counts its requests ([[AguiMetrics]]); none by default
+ * @param stateView which part of the thread's state the client sees ([[AguiStateView]]); [[AguiStateView.none]] by
+ *   default, which sends no state event but the `{}` snapshot of an interrupt ending (design, decision 5)
  */
 @Experimental
 final case class AguiOptions private (
@@ -34,7 +36,8 @@ final case class AguiOptions private (
   outboundBytes: Int,
   drainTimeout: FiniteDuration,
   maxResubscribes: Int,
-  metrics: Option[MetricsCollector]
+  metrics: Option[MetricsCollector],
+  stateView: AguiStateView
 ):
   def withRaw(value: Boolean): AguiOptions                      = copy(raw = value)
   def withExposeErrors(value: Boolean): AguiOptions             = copy(exposeErrors = value)
@@ -46,6 +49,7 @@ final case class AguiOptions private (
   def withMaxResubscribes(value: Int): AguiOptions              = copy(maxResubscribes = math.max(0, value))
   def withMetrics(value: MetricsCollector): AguiOptions         = copy(metrics = Some(value))
   def withMetrics(value: Option[MetricsCollector]): AguiOptions = copy(metrics = value)
+  def withStateView(value: AguiStateView): AguiOptions          = copy(stateView = value)
 
 @Experimental
 object AguiOptions:
@@ -53,7 +57,7 @@ object AguiOptions:
   /** 4 MiB: the frames held for a slow client by default. */
   val DefaultOutboundBytes: Int = 4 * 1024 * 1024
 
-  /** No `RAW` events, error messages kept on the server, no seeding, incomplete runs refused. */
+  /** No `RAW` events, error messages kept on the server, no seeding, incomplete runs refused, no state shown. */
   val default: AguiOptions = apply()
 
   def apply(
@@ -65,7 +69,8 @@ object AguiOptions:
     outboundBytes: Int = DefaultOutboundBytes,
     drainTimeout: FiniteDuration = 5.seconds,
     maxResubscribes: Int = 3,
-    metrics: Option[MetricsCollector] = None
+    metrics: Option[MetricsCollector] = None,
+    stateView: AguiStateView = AguiStateView.none
   ): AguiOptions =
     new AguiOptions(
       raw,
@@ -76,7 +81,8 @@ object AguiOptions:
       math.max(1, outboundBytes),
       drainTimeout,
       math.max(0, maxResubscribes),
-      metrics
+      metrics,
+      stateView
     )
 
 /** What input on a thread whose last run is incomplete (cancelled, a client gone, timed out, crashed) does. */

@@ -8,17 +8,23 @@ import org.llm4s.annotation.Experimental
 import org.llm4s.llmconnect.model.ToolCallId
 import org.llm4s.types.Result
 
+import java.util.concurrent.atomic.AtomicReference
+import scala.util.Try
+
 /**
  * The mapping of one llm4s run to AG-UI events (design `docs/superpowers/specs/2026-12-01-agui-protocol-design.md`,
  * decisions 2, 3, 4 and 6). A per-run state machine: the open text or reasoning message, the text message of the
  * current model call, the attempts seen per task and the tool calls started. Pure: each call takes a value and
- * answers the events to write, with no I/O. Not thread-safe: one run, one caller at a time.
+ * answers the events to write, with no I/O. Not thread-safe: one run, one caller at a time, except [[stateDelta]],
+ * which may be called from another thread (a writer's) beside the others: it touches only the state last sent.
  *
  *  - [[started]] opens the run: `RUN_STARTED`, then a `STATE_SNAPSHOT` when a state is given.
  *  - [[onEvent]] maps each `StreamEvent` of the run's subscription. Live events give the content events (text,
  *    reasoning, tool calls and results); durable events give structure only (`CUSTOM`, and `RAW` with
  *    [[AguiOptions.raw]]). Before any event of another kind, an open text or reasoning message is closed, so every
  *    message is Start, Content, End with nothing in between.
+ *  - [[stateDelta]] answers the state events of a checkpoint the run committed, through [[AguiOptions.stateView]]
+ *    (decision 5): the caller reads the checkpoint, so the mapper still does no I/O.
  *  - [[finished]] closes it from the run's result: the closing `MESSAGES_SNAPSHOT`, and for an interrupt a
  *    `STATE_SNAPSHOT` before it, then the terminal `RUN_FINISHED` or `RUN_ERROR`.
  *
@@ -59,14 +65,20 @@ final class AguiMapper(
   private var toolCalls: Set[String]                           = Set.empty
   private var announced: Set[String]                           = Set.empty
   private var results: Map[String, Int]                        = Map.empty
-  private var begun: Boolean                                   = false
+  @volatile private var begun: Boolean                         = false
+  private val lastState                                        = new AtomicReference[Option[ujson.Value]](None)
+  private[agui] val viewing                                    = !(options.stateView eq AguiStateView.none)
   private var ended: Boolean                                   = false
 
-  /** `RUN_STARTED`, then `STATE_SNAPSHOT` of `state` when one is given; nothing when called again. */
+  /**
+   * `RUN_STARTED`, then `STATE_SNAPSHOT` of `state` when one is given, which later [[stateDelta]]s patch; nothing when
+   * called again.
+   */
   def started(state: Option[ujson.Value]): Vector[AguiEvent] =
     if ended || begun then Vector.empty
     else
       begun = true
+      lastState.set(state.map(ujson.copy))
       Vector(AguiEvent.RunStarted(threadId.value, runId, llm4sRunId.map(_.value))) ++
         state.map(AguiEvent.StateSnapshot(_)).toVector
 
@@ -103,12 +115,51 @@ final class AguiMapper(
         case StreamEvent.Disconnected(_, _) => Vector.empty
 
   /**
+   * The state events of `checkpoint`, one the run committed (decision 5): nothing without a state view, or when the
+   * view shows nothing or what was last sent; else `STATE_SNAPSHOT` when nothing was sent yet, or when the patch
+   * would be longer than the value; else `STATE_DELTA`, the [[JsonPatch]] from the state last sent. A view that
+   * returns `Left` or throws is logged by class and gives nothing, the last state standing.
+   *
+   * The writer's, once per batch (decision 2, "Buffers"): it may run on another thread than [[onEvent]], and it still
+   * answers after [[finished]], for a checkpoint committed before the run ended, whose events the caller writes before
+   * the terminal ones. Nothing before [[started]].
+   */
+  def stateDelta(checkpoint: Checkpoint): Vector[AguiEvent] =
+    if !viewing || !begun then Vector.empty
+    else
+      viewOf(checkpoint).fold(Vector.empty[AguiEvent]) { value =>
+        val previous = lastState.getAndSet(Some(value))
+        previous match
+          case None => Vector(AguiEvent.StateSnapshot(value))
+          case Some(before) =>
+            val patch = JsonPatch.diff(before, value)
+            if patch.isEmpty then Vector.empty
+            else if ujson.write(ujson.Arr.from(patch)).length > ujson.write(value).length then
+              Vector(AguiEvent.StateSnapshot(value))
+            else Vector(AguiEvent.StateDelta(patch))
+      }
+
+  /** The view of `checkpoint`; `None` when it shows nothing, returns `Left` or throws (logged by class only). */
+  private[agui] def viewOf(checkpoint: Checkpoint): Option[ujson.Value] =
+    Try(options.stateView.view(checkpoint)).toEither.left.map(_.getClass.getSimpleName) match
+      case Right(Right(value)) => value.map(ujson.copy)
+      case Right(Left(error)) =>
+        logger.warn(
+          s"The state view refused checkpoint ${checkpoint.id} (${error.getClass.getSimpleName}); no state sent"
+        )
+        None
+      case Left(thrown) =>
+        logger.warn(s"The state view threw on checkpoint ${checkpoint.id} ($thrown); no state sent")
+        None
+
+  /**
    * The closing events, from the run's result: `MESSAGES_SNAPSHOT` of the thread's messages (read from `closing`, the
    * run's closing checkpoint, when given; else from the result's messages; left out when neither can be read), then
    * the terminal event. An interrupt ending is `STATE_SNAPSHOT` (`{}`), `MESSAGES_SNAPSHOT`, `RUN_FINISHED` with the
-   * interrupt outcome. Decision 6 gives the terminal event for each result. A completed turn's `result` is its answer
-   * as a JSON string: the mapper does not know whether the agent has a response format, so the typed output's JSON
-   * that decision 6 names is left to the caller that does (`AguiRun`, slice U2).
+   * interrupt outcome; with a state view that snapshot is the view of `closing`, or the state last sent when it cannot
+   * be read or viewed, or `{}`. Decision 6 gives the terminal event for each result. A completed turn's `result` is
+   * its answer as a JSON string: the mapper does not know whether the agent has a response format, so the typed
+   * output's JSON that decision 6 names is left to the caller that does (`AguiRun`, slice U2).
    */
   def finished(result: Result[AgentResult], closing: Option[Checkpoint]): Vector[AguiEvent] =
     if ended || !begun then Vector.empty
@@ -138,7 +189,10 @@ final class AguiMapper(
               val interrupts = AguiInterrupts.of(suspension)
               if interrupts.isEmpty then failedWith(FailedMessage, Codes.Failed)
               else
-                AguiEvent.StateSnapshot(ujson.Obj()) +:
+                val shown =
+                  if viewing then closing.flatMap(viewOf).orElse(lastState.get).getOrElse(ujson.Obj())
+                  else ujson.Obj()
+                AguiEvent.StateSnapshot(shown) +:
                   finishedWith(None, AguiOutcome.Interrupt(interrupts))
         case Left(_: GraphError.Cancelled)        => finishedWith(None, AguiOutcome.Cancelled)
         case Left(_: GraphError.DeadlineExceeded) => failedWith("the run timed out", Codes.TimedOut)
@@ -256,7 +310,20 @@ final class AguiMapper(
     results = results.updated(id, n)
     close() ++ start :+ AguiEvent.ToolCallResult(messageId, id, content, isError)
 
+  /**
+   * A durable record. With a state view, a commit (`CheckpointCommitted`, or a run's closing event) first closes the
+   * open message: the writer may send the state of the checkpoint it names right after it (decision 2, "Buffers").
+   */
   private def durable(record: EventRecord): Vector[AguiEvent] =
+    val commit = record.event match
+      case RunEvent.CheckpointCommitted(_) | RunEvent.RunCompleted | RunEvent.RunSuspended(_) | RunEvent.RunFailed(_) |
+          RunEvent.RunCancelled(_) | RunEvent.RunTimedOut(_) =>
+        true
+      case _ => false
+    val closed = if viewing && commit && record.checkpointId.isDefined then close() else Vector.empty
+    closed ++ mapped(record)
+
+  private def mapped(record: EventRecord): Vector[AguiEvent] =
     record.event match
       case RunEvent.Custom(name, _, _) if name == AgentEvents.HandedOff.name =>
         StreamEvent.Durable(record) match

@@ -2,14 +2,26 @@ package org.llm4s.agent.agui
 
 import org.llm4s.agent.graph.{ Checkpoint, ThreadId }
 import org.llm4s.agent.graph.toolloop.StoredMessage
-import org.llm4s.llmconnect.model.{ AssistantMessage, Message, ModelUsage, ToolMessage, UsageSummary, UserMessage }
+import org.llm4s.llmconnect.model.{
+  AssistantMessage,
+  ContentPart,
+  Message,
+  ModelUsage,
+  ToolMessage,
+  UsageSummary,
+  UserMessage
+}
+import org.llm4s.media.{ MediaSource, MediaType }
 
+import java.util.Base64
 import scala.util.Try
 
 /**
  * The closing `MESSAGES_SNAPSHOT` (design, decisions 3 and 5): the thread's messages as AG-UI messages, ids
  * `<thread>.<index>` over the thread's list, system messages left out. A user or tool message's `content` is its
- * text parts joined, as `Message.content` gives them; a media part is not sent yet (slice U3 adds parts).
+ * text parts joined, as `Message.content` gives them, when it has only text; with an image, audio or document part it
+ * is AG-UI's parts, in order, each media part's source as the message holds it: `data` (base64, with its MIME type),
+ * `url` or a provider's `file`.
  */
 private[agui] object AguiMessages:
 
@@ -51,7 +63,7 @@ private[agui] object AguiMessages:
     messages.toVector.zipWithIndex.flatMap { (message, index) =>
       val id = s"${threadId.value}.$index"
       message match
-        case u: UserMessage => Some(ujson.Obj("id" -> id, "role" -> "user", "content" -> u.content))
+        case u: UserMessage => Some(ujson.Obj("id" -> id, "role" -> "user", "content" -> content(u.parts, u.content)))
         case a: AssistantMessage =>
           val obj = ujson.Obj("id" -> id, "role" -> "assistant")
           a.text.foreach(t => obj("content") = t)
@@ -65,9 +77,37 @@ private[agui] object AguiMessages:
             })
           Some(obj)
         case t: ToolMessage =>
-          Some(ujson.Obj("id" -> id, "role" -> "tool", "content" -> t.content, "toolCallId" -> t.toolCallId.asString))
+          Some(
+            ujson.Obj(
+              "id"         -> id,
+              "role"       -> "tool",
+              "content"    -> content(t.parts, t.content),
+              "toolCallId" -> t.toolCallId.asString
+            )
+          )
         case _ => None
     }
+
+  /** `text` when every part is text, else the parts as AG-UI `ContentPart`s. */
+  private def content(parts: Seq[ContentPart], text: String): ujson.Value =
+    if parts.forall(_.isInstanceOf[ContentPart.Text]) then ujson.Str(text)
+    else
+      ujson.Arr.from(parts.map {
+        case ContentPart.Text(t)              => ujson.Obj("type" -> "text", "text" -> t)
+        case ContentPart.Image(source, mt)    => media("image", source, mt)
+        case ContentPart.Audio(source, mt)    => media("audio", source, mt)
+        case ContentPart.Document(source, mt) => media("document", source, mt)
+      })
+
+  private def media(kind: String, source: MediaSource, mediaType: MediaType): ujson.Obj =
+    val src = source match
+      case MediaSource.Inline(bytes) =>
+        ujson.Obj("type" -> "data", "value" -> Base64.getEncoder.encodeToString(IArray.genericWrapArray(bytes).toArray))
+      case MediaSource.Url(uri) => ujson.Obj("type" -> "url", "value" -> uri.toString)
+      case MediaSource.ProviderFile(provider, fileId) =>
+        ujson.Obj("type" -> "file", "value" -> fileId, "provider" -> provider)
+    src("mimeType") = mediaType.mimeType
+    ujson.Obj("type" -> kind, "source" -> src)
 
 /** A run's usage as AG-UI `TokenUsage` entries, one per model, sorted by model. */
 private[agui] object AguiUsage:

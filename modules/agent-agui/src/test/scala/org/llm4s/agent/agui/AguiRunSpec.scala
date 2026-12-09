@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
+import scala.util.chaining.*
 
 /**
  * Slice U2 of #2451: `AguiRun`, an AG-UI request run in-process against an agent with a scripted model (design,
@@ -1009,6 +1010,174 @@ class AguiRunSpec
     ))
   }
 
+  // ---- state and messages (slice U3, design decision 5)
+
+  it should "send no state event without a view, except the {} snapshot of an interrupt ending" in {
+    val ran = new CopyOnWriteArrayList[String]()
+    val tools = runAgui(
+      streaming(ScriptedLLMClient.of(calling(call("c1", "deploy", "x")), CompletionFixture.simple("ok"))),
+      input("t-nostate")
+    )
+    tools.collect { case e @ (_: StateSnapshot | _: StateDelta) => e } shouldBe empty
+    tools.last shouldBe a[RunFinished]
+
+    val suspended =
+      runAgui(approving(ScriptedLLMClient.of(calling(call("c1", "deploy", "prod"))), ran), input("t-nostate-i"))
+    suspended.collect { case e @ (_: StateSnapshot | _: StateDelta) => e } shouldBe Vector(StateSnapshot(ujson.Obj()))
+    types(suspended).takeRight(3) shouldBe Vector("STATE_SNAPSHOT", "MESSAGES_SNAPSHOT", "RUN_FINISHED")
+  }
+
+  it should "with a view, send its snapshot after RUN_STARTED and deltas that end at the view of the closing checkpoint" in {
+    val client = ScriptedLLMClient.of(
+      calling(call("c1", "deploy", "a")),
+      CompletionFixture.simple("first"),
+      calling(call("c2", "deploy", "b")),
+      CompletionFixture.simple("second")
+    )
+    val agent   = streaming(client)
+    val options = AguiOptions.default.withStateView(Counting)
+    val first   = runAgui(agent, input("t-view", "one"), options = options)
+    // a new thread has no checkpoint before the turn: its first state event is the first view's snapshot (the
+    // ordering checker refuses a delta before it)
+    stateOf(first) shouldBe viewOfLatest(agent, "t-view")
+    lastStateIndex(first) should be < (first.length - 1)
+
+    val before = viewOfLatest(agent, "t-view")
+    val second = runAgui(agent, input("t-view", "two"), options = options)
+    second(1) shouldBe StateSnapshot(before)
+    second.count(_.isInstanceOf[StateDelta]) should be >= 1
+    stateOf(second) shouldBe viewOfLatest(agent, "t-view")
+    stateOf(second) should not be before
+    second.last shouldBe a[RunFinished]
+  }
+
+  it should "read one checkpoint per writer batch, the batch's newest, off the listener, and send STATE_DELTA only on a change" in {
+    def burstRun(thread: String, view: AguiStateView) =
+      val listeners = new CopyOnWriteArrayList[Thread]()
+      val batches   = new CopyOnWriteArrayList[Vector[String]]()
+      val reads     = new CopyOnWriteArrayList[(String, Thread)]()
+      val gate      = new CountDownLatch(1)
+      val probe = AguiRun.Probe(
+        onListen = e =>
+          listeners.add(Thread.currentThread())
+          e match
+            case StreamEvent.Durable(r) if r.event == RunEvent.RunCompleted => gate.countDown()
+            case _                                                          => ()
+        ,
+        onBatch = ids => batches.add(ids): Unit,
+        onStateRead = id => reads.add(id -> Thread.currentThread()): Unit
+      )
+      val agent = streaming(
+        ScriptedLLMClient.of(
+          calling(call("c1", "deploy", "a")),
+          calling(call("c2", "deploy", "b")),
+          calling(call("c3", "deploy", "c")),
+          CompletionFixture.simple("done")
+        )
+      )
+      val seen = new Seen
+      // the writer is held at its first frame until the run has committed its last checkpoint
+      val emit: AguiEvent => Unit = e =>
+        gate.await(30, TimeUnit.SECONDS)
+        seen.emit(e)
+      AguiRun.probed(
+        agent,
+        AguiInput.parse(input(thread)).value,
+        AguiScope.Unscoped,
+        AguiOptions.default.withStateView(view),
+        RunConfig(),
+        probe
+      )(emit)
+      val events = checked(seen.all)
+      (agent, events, batches.asScala.toVector, reads.asScala.toVector, listeners.asScala.toSet)
+
+    val (agent, events, batches, reads, listeners) = burstRun("t-burst", Counting)
+    val marked                                     = batches.filter(_.nonEmpty)
+    marked.flatten.size should be >= 4
+    // coalesced: the commits made while the writer was held are one batch, read once, its newest; a batch whose
+    // newest was read already (the closing's mark of the checkpoint the run ended on) is not read again
+    reads.size should be < marked.flatten.size
+    reads.map(_._1) shouldBe marked
+      .map(_.last)
+      .foldLeft(Vector.empty[String])((acc, id) => if acc.lastOption.contains(id) then acc else acc :+ id)
+    reads.map(_._2).toSet.intersect(listeners) shouldBe empty
+    events.last shouldBe a[RunFinished]
+    stateOf(events) shouldBe viewOfLatest(agent, "t-burst")
+
+    // a view that never changes: one snapshot, no delta, though checkpoints are read
+    val fixed                      = AguiStateView(_ => Right(Some(ujson.Obj("fixed" -> 1))))
+    val (_, same, _, sameReads, _) = burstRun("t-burst-fixed", fixed)
+    sameReads should not be empty
+    same.collect { case e @ (_: StateSnapshot | _: StateDelta) => e } shouldBe Vector(
+      StateSnapshot(ujson.Obj("fixed" -> 1))
+    )
+  }
+
+  it should "give the closing snapshot's messages ids <thread>.<index> and their AG-UI roles" in {
+    val agent  = streaming(ScriptedLLMClient.of(calling(call("c1", "deploy", "x")), CompletionFixture.simple("done")))
+    val events = runAgui(agent, input("t-ids", "go"))
+    val ms     = events.collect { case MessagesSnapshot(ms) => ms }.loneElement
+    ms.map(_("id").str) shouldBe Vector("t-ids.0", "t-ids.1", "t-ids.2", "t-ids.3")
+    ms.map(_("role").str) shouldBe Vector("user", "assistant", "tool", "assistant")
+    ms(1)("toolCalls")(0)("id").str shouldBe "c1"
+    ms(2)("toolCallId").str shouldBe "c1"
+    ms(3)("content").str shouldBe "done"
+  }
+
+  it should "leave a blocked turn out of the closing snapshot and of every state event" in {
+    val noSecrets = new OutputGuardrail {
+      val name: String = "NoSecrets"
+      def validate(value: String): Result[String] =
+        if value.contains("secret") then Left(ValidationError.invalid("output", "no secrets")) else Right(value)
+    }
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple("the secret is 42"))))
+        .withStreaming()
+        .withOutputGuardrails(noSecrets)
+    )
+    val events = runAgui(
+      agent,
+      input("t-blocked-view"),
+      options = AguiOptions.default.withStateView(AguiStateView.keys("messages"))
+    )
+    codeOf(events) shouldBe "llm4s:blocked"
+    events.foreach(e => (ujson.write(e.toJson) should not).include("the secret is 42"))
+    events.exists(_.isInstanceOf[MessagesSnapshot]) shouldBe true
+  }
+
+  it should "with a view, send the view of the closing checkpoint as an interrupt ending's STATE_SNAPSHOT" in {
+    val agent =
+      approving(ScriptedLLMClient.of(calling(call("c1", "deploy", "prod"))), new CopyOnWriteArrayList[String]())
+    val events = runAgui(agent, input("t-view-i"), options = AguiOptions.default.withStateView(Counting))
+    val at     = events.length - 3
+    events(at) shouldBe StateSnapshot(viewOfLatest(agent, "t-view-i"))
+    interrupts(events) should not be empty
+  }
+
+  it should "go on to the run's own terminal event when the view returns Left or throws, sending no state" in {
+    val failing = Vector(
+      AguiStateView(_ => Left(ValidationError("view", "no"))),
+      AguiStateView(_ => throw new IllegalStateException("a bug in the view"))
+    )
+    failing.zipWithIndex.foreach { (view, i) =>
+      val agent  = streaming(ScriptedLLMClient.of(calling(call("c1", "deploy", "x")), CompletionFixture.simple("ok")))
+      val events = runAgui(agent, input(s"t-view-fails-$i"), options = AguiOptions.default.withStateView(view))
+      events.collect { case e @ (_: StateSnapshot | _: StateDelta) => e } shouldBe empty
+      finishedResult(events) shouldBe Some(ujson.Str("ok"))
+    }
+  }
+
+  it should "with a view on a lagging subscription, write the last STATE_DELTA, from the end's checkpoint, before the terminal event" in {
+    val l      = new LagScenario(maxResubscribes = 3, view = Some(Counting), thread = "t-lag-view")
+    val events = l.events
+    gaps(events) shouldBe 2
+    events.last.asInstanceOf[RunFinished].outcome shouldBe AguiOutcome.Success
+    lastStateIndex(events) should be < (events.length - 1)
+    stateOf(events) shouldBe viewOfLatest(l.agent, "t-lag-view", RunConfig().withTenantId(TenantId("lagging")))
+    burst(events, "burst-2") shouldBe (0 until Burst).toVector
+  }
+
   // ---- helpers bound to this spec's matchers
 
   private def runAgui(
@@ -1091,7 +1260,11 @@ class AguiRunSpec
    * (`Agent.StreamCapacity`), while the writer is blocked, and a second burst follows once the first resubscription has
    * caught up. Run under a `Tenant` scope, so a resubscription without the tenant would be refused.
    */
-  final private class LagScenario(maxResubscribes: Int):
+  final private class LagScenario(
+    maxResubscribes: Int,
+    view: Option[AguiStateView] = None,
+    thread: String = "t-lag"
+  ):
     private val secondMayRun = new CountDownLatch(1)
     private val secondWaits  = new CountDownLatch(1)
     private val writerGate   = new CountDownLatch(1)
@@ -1109,7 +1282,7 @@ class AguiRunSpec
       calls.incrementAndGet()
       ToolOutcome.success(ToolContent.Json(ujson.Str(s"burst ${t.text}")))
     }
-    private val agent = built(
+    val agent: Agent = built(
       Agent
         .builder(
           "assistant",
@@ -1140,9 +1313,12 @@ class AguiRunSpec
     private val caller = Thread.ofPlatform().start { () =>
       AguiRun.probed(
         agent,
-        AguiInput.parse(input("t-lag")).value,
+        AguiInput.parse(input(thread)).value,
         AguiScope.Tenant(TenantId("lagging"), Principal("p")),
-        AguiOptions.default.withOutboundBytes(256).withMaxResubscribes(maxResubscribes),
+        view
+          .fold(AguiOptions.default)(AguiOptions.default.withStateView)
+          .withOutboundBytes(256)
+          .withMaxResubscribes(maxResubscribes),
         RunConfig(),
         probe
       )(emit)
@@ -1258,6 +1434,44 @@ object AguiRunSpec {
       .lastOption
       .getOrElse(fail("no MESSAGES_SNAPSHOT"))
       .map(m => m("role").str -> m.value.get("content").map(_.str).getOrElse(""))
+
+  /**
+   * A view of how many messages the thread holds, as `{messages: n, note}`: it changes at every checkpoint that adds
+   * one, so a run's state events can be checked against the view of its closing checkpoint. The note makes the value
+   * longer than a one-change patch, so a change is a `STATE_DELTA`, not a new snapshot (decision 5).
+   */
+  val Counting: AguiStateView = AguiStateView { c =>
+    Right(
+      Some(
+        ujson.Obj(
+          "messages" -> c.snapshot.state.get("messages").map(_.value.arr.size).getOrElse(0),
+          "note"     -> "how many messages the thread holds, as the view of each checkpoint shows it"
+        )
+      )
+    )
+  }
+
+  /** The view of `thread`'s latest checkpoint, read after the run. */
+  def viewOfLatest(agent: Agent, thread: String, config: RunConfig = RunConfig()): ujson.Value =
+    agent.runtime
+      .history(ThreadId(thread), limit = 1, config = config)
+      .fold(e => fail(e.message), _.headOption.getOrElse(fail(s"no checkpoint on $thread")))
+      .pipe(c => Counting.view(c).fold(e => fail(e.message), _.getOrElse(fail("no view"))))
+
+  /** The state a client holds after `events`: each `STATE_SNAPSHOT` replaces it, each `STATE_DELTA` patches it. */
+  def stateOf(events: Vector[AguiEvent]): ujson.Value =
+    events
+      .foldLeft[Option[ujson.Value]](None) {
+        case (_, StateSnapshot(s)) => Some(s)
+        case (Some(state), StateDelta(patch)) =>
+          Some(Rfc6902(patch, state).fold(e => fail(s"a STATE_DELTA does not apply: $e"), identity))
+        case (_, StateDelta(_)) => fail("a STATE_DELTA before any STATE_SNAPSHOT")
+        case (state, _)         => state
+      }
+      .getOrElse(fail("no state event"))
+
+  def lastStateIndex(events: Vector[AguiEvent]): Int =
+    events.lastIndexWhere(e => e.isInstanceOf[StateSnapshot] || e.isInstanceOf[StateDelta])
 
   def gaps(events: Vector[AguiEvent]): Int =
     events.count { case Custom(AguiMapper.LiveGap, v) => v("lagging").bool; case _ => false }
