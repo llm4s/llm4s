@@ -11,18 +11,21 @@ import org.llm4s.types.Result
  * [[AguiStateView.none]], shows nothing, and no state event is sent then except the `{}` snapshot an interrupt ending
  * requires.
  *
- * With a view, [[AguiRun]] sends its value of the thread's latest checkpoint as `STATE_SNAPSHOT` after `RUN_STARTED`,
- * then, as the run commits checkpoints, a `STATE_DELTA` (an RFC 6902 patch, [[JsonPatch]]) whenever the value changes,
- * ending with the checkpoint the run ended on. Mid-run state lags one superstep: a turn's answer is committed before
- * its output guardrails run, and a checkpoint is read only once a later one shows it was not retracted.
+ * With a view, [[AguiRun]] sends its value of the thread's latest checkpoint as `STATE_SNAPSHOT` after `RUN_STARTED`
+ * (a new thread has none: its first value is a `STATE_SNAPSHOT` when the run first commits), then, as the run commits
+ * checkpoints, a `STATE_DELTA` (an RFC 6902 patch, [[JsonPatch]]) whenever the value changes, ending with the
+ * checkpoint the run ended on. A checkpoint that holds an answer the agent's `afterAgent` hooks (its output
+ * guardrails, a review that asks) have not passed yet is never given to the view: the model step commits the answer
+ * before the finish runs them, and a run cancelled, timed out or suspended there ends on that checkpoint.
  * The checkpoint holds content (the messages, a middleware's keys): a view that shows `messages` shows each committed
  * step's messages as they commit, a blocked turn's earlier steps included, where the closing `MESSAGES_SNAPSHOT` shows
  * only what the thread keeps.
  *
- * `view` runs on [[AguiRun]]'s writer thread, never on the run's listener, and must not block for long: the client's
- * frames wait behind it. A `Left` or a throw is logged (by class only) and skipped: the client keeps the last state
- * sent. `Right(None)` shows nothing for that checkpoint, the last state sent standing. Experimental: a member added
- * later gets a default (RFC 0012).
+ * `view` runs on [[AguiRun]]'s writer thread for the deltas, and on the calling thread for the opening snapshot and
+ * an interrupt ending's; never on the run's listener. It must not block for long: the client's frames wait behind
+ * it. A `Left` or a throw is logged (by class only) and skipped: the client keeps the last state sent. `Right(None)`
+ * shows nothing for that checkpoint, the last state sent standing. Experimental: a member added later gets a default
+ * (RFC 0012).
  */
 @Experimental
 trait AguiStateView:

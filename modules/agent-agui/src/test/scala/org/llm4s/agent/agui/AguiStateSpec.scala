@@ -259,3 +259,73 @@ class AguiStateSpec extends AnyFlatSpec with Matchers with EitherValues:
     val back = AguiInput.parse(ujson.Obj("threadId" -> "t", "runId" -> "r", "messages" -> ujson.Arr(ms*))).value
     back.message shouldBe Some(user)
   }
+
+  // ---- a turn whose answer its afterAgent hooks have not passed (AguiTurns)
+
+  private def pending(node: String) =
+    GraphSnapshot.PendingTask("t9", node, VersionedJson(1, ujson.Null), None, None, None, None)
+
+  /** A continuation a finish task raised: an afterAgent question resumes at its own asked node. */
+  private def parkedAt(node: String) =
+    GraphSnapshot.ParkedContinuation(
+      "i9",
+      "assistant/asked/review/afterAgent",
+      VersionedJson(1, ujson.Null),
+      "t9",
+      node,
+      None,
+      None
+    )
+
+  /** A checkpoint holding `messages` and a finish task (or a continuation parked at finish), as a model step leaves it. */
+  private def atFinish(messages: Seq[Message], parked: Boolean = false): Checkpoint =
+    val c = checkpoint(messages)
+    val s =
+      if parked then c.snapshot.withParked(Vector(parkedAt("assistant/finish")))
+      else c.snapshot.withFrontier(Vector(pending("assistant/finish")))
+    c.withSnapshot(s)
+
+  "AguiTurns.isFinish" should "know an agent's finish node by ToolLoop.finishNode, and nothing else" in {
+    AguiTurns.isFinish("assistant/finish") shouldBe true
+    AguiTurns.isFinish("expert-2/finish") shouldBe true
+    AguiTurns.isFinish("assistant/model") shouldBe false
+    AguiTurns.isFinish("assistant/finished") shouldBe false
+    AguiTurns.isFinish("/finish") shouldBe false
+    AguiTurns.isFinish("a/b/finish") shouldBe false
+    AguiTurns.isFinish("not an id!/finish") shouldBe false
+  }
+
+  "A checkpoint whose finish has not run" should "show no state: the view is not called, the last state stands" in {
+    var called = 0
+    val m = started(AguiStateView { _ =>
+      called += 1; Right(Some(ujson.Obj("pad" -> long, "n" -> called)))
+    })
+    m.stateDelta(atFinish(Seq(UserMessage("q"), AssistantMessage("the answer")))) shouldBe empty
+    m.stateDelta(atFinish(Seq(UserMessage("q"), AssistantMessage("the answer")), parked = true)) shouldBe empty
+    called shouldBe 0
+    m.stateDelta(checkpoint(Seq(UserMessage("q")))).map(_.eventType) shouldBe Vector("STATE_SNAPSHOT")
+    called shouldBe 1
+  }
+
+  it should "leave its turn, from its user message on, out of the closing MESSAGES_SNAPSHOT" in {
+    val msgs = Seq(UserMessage("earlier"), AssistantMessage("kept"), UserMessage("q"), AssistantMessage("the answer"))
+    valid(mapper().finished(Right(result(AgentStatus.Completed("x"))), Some(atFinish(msgs)))).head shouldBe
+      MessagesSnapshot(
+        Vector(
+          ujson.Obj("id" -> "t1.0", "role" -> "user", "content"      -> "earlier"),
+          ujson.Obj("id" -> "t1.1", "role" -> "assistant", "content" -> "kept")
+        )
+      )
+    valid(mapper().finished(Right(result(AgentStatus.Completed("x"))), Some(checkpoint(msgs)))).head
+      .asInstanceOf[MessagesSnapshot]
+      .messages should have size 4
+  }
+
+  it should "give an interrupt ending the last state sent, never its own view" in {
+    val m = started(todos, Some(ujson.Obj("todos" -> ujson.Arr("kept"))))
+    val closing = atFinish(Nil, parked = true).withSnapshot(
+      atFinish(Nil, parked = true).snapshot.withState(Map("todos" -> VersionedJson(1, ujson.Arr("unpassed"))))
+    )
+    m.finished(Right(result(AgentStatus.Suspended(approval))), Some(closing)).head shouldBe
+      StateSnapshot(ujson.Obj("todos" -> ujson.Arr("kept")))
+  }

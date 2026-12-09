@@ -139,8 +139,16 @@ final class AguiMapper(
             else Vector(AguiEvent.StateDelta(patch))
       }
 
-  /** The view of `checkpoint`; `None` when it shows nothing, returns `Left` or throws (logged by class only). */
+  /**
+   * The view of `checkpoint`; `None` when it shows nothing, returns `Left` or throws (logged by class only), and,
+   * without calling the view, when the checkpoint holds an answer its `afterAgent` hooks have not passed
+   * ([[AguiTurns]]): the client keeps the last state sent.
+   */
   private[agui] def viewOf(checkpoint: Checkpoint): Option[ujson.Value] =
+    if AguiTurns.unfinished(checkpoint) then None
+    else viewed(checkpoint)
+
+  private def viewed(checkpoint: Checkpoint): Option[ujson.Value] =
     Try(options.stateView.view(checkpoint)).toEither.left.map(_.getClass.getSimpleName) match
       case Right(Right(value)) => value.map(ujson.copy)
       case Right(Left(error)) =>

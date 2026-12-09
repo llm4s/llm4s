@@ -130,7 +130,11 @@ object AguiRun:
     case State(checkpointId: String)
     case Done
 
-  /** The frames waiting for the writer, bounded in bytes; one frame larger than the bound still passes alone. */
+  /**
+   * The frames waiting for the writer, bounded in bytes; one frame larger than the bound still passes alone. A frame
+   * the writer has taken still counts until it is written ([[release]]), so the bound holds while the writer works
+   * through a batch.
+   */
   final private class Outbound(limit: Int):
     private val lock   = new ReentrantLock()
     private val room   = lock.newCondition()
@@ -152,16 +156,20 @@ object AguiRun:
         ready.signal()
     }
 
-    /** Every item queued, waiting for one; `Done` alone once closed and empty. */
-    def takeAll(): Vector[Item] = locked(lock) {
+    /** Every item queued, with its size, waiting for one; `Done` alone once closed and empty. */
+    def takeAll(): Vector[(Item, Int)] = locked(lock) {
       while items.isEmpty && !closed do ready.await()
-      if items.isEmpty then Vector(Item.Done)
-      else
-        val all = items.dequeueAll(_ => true).map(_._1).toVector
-        bytes = 0
-        room.signalAll()
-        all
+      if items.isEmpty then Vector(Item.Done -> 0)
+      else items.dequeueAll(_ => true).toVector
     }
+
+    /** `size` bytes taken by [[takeAll]] were written (or dropped): room for more. */
+    def release(size: Int): Unit =
+      if size > 0 then
+        locked(lock) {
+          bytes = math.max(0, bytes - size)
+          room.signalAll()
+        }
 
     /** Drops what is queued and everything put later; for a client that has gone. */
     def close(): Unit = locked(lock) {
@@ -195,13 +203,6 @@ object AguiRun:
     private val viewing           = !(options.stateView eq AguiStateView.none)
     @volatile private var initial = Option.empty[ujson.Value]
 
-    /**
-     * Under the map lock: the last superstep checkpoint, marked for the writer only once a later superstep commits. A
-     * turn's answer is committed by its model step before the finish runs the output guardrails, which may retract
-     * it with the run's terminal checkpoint; so the checkpoint right before the terminal one is never read, and the
-     * terminal one (or the closing's latest) is. Mid-run state thus lags one superstep.
-     */
-    private var held = Option.empty[String]
     // stateLock guards what the closing waits on; never held while waiting for buffer room
     private val stateLock              = new ReentrantLock()
     private val changed                = stateLock.newCondition()
@@ -416,23 +417,14 @@ object AguiRun:
           }
           if streamFailed then cancelRun()
           out.foreach(enqueue(_, interruptible = true))
-          // a checkpoint the run committed: its state is the writer's to read (decision 2, "Buffers"), one commit
-          // late, so a step the run's finish may still retract (a guarded answer) is never shown; see `held`
+          // a checkpoint the run committed: its state is the writer's to read (decision 2, "Buffers"). A commit names
+          // the checkpoint it wrote; other records name the one their task ran in
           event match
             case StreamEvent.Durable(record) if viewing && !m.isEnded =>
-              record.checkpointId.foreach { id =>
-                // a commit names the checkpoint it wrote; other records name the one their task ran in
-                val release = record.event match
-                  case RunEvent.CheckpointCommitted(_) =>
-                    val previous = held
-                    held = Some(id)
-                    previous
-                  case _ if terminal(record, config.runId) =>
-                    held = None
-                    Some(id)
-                  case _ => None
-                release.foreach(r => outbound.put(Item.State(r), 0, interruptible = true))
-              }
+              val commit = record.event match
+                case RunEvent.CheckpointCommitted(_) => true
+                case _                               => terminal(record, config.runId)
+              if commit then record.checkpointId.foreach(id => outbound.put(Item.State(id), 0, interruptible = true))
             case _ => ()
           event match
             case StreamEvent.Disconnected(lastSeq, _) if again =>
@@ -454,12 +446,13 @@ object AguiRun:
         while going do
           val batch = outbound.takeAll()
           // one checkpoint read per batch: the newest marked, at its mark, which follows every frame before it
-          val marks = batch.collect { case Item.State(id) => id }
+          val marks = batch.collect { case (Item.State(id), _) => id }
           if marks.nonEmpty then probe.onBatch(marks)
-          val newest = batch.lastIndexWhere(_.isInstanceOf[Item.State])
+          val newest = batch.lastIndexWhere(_._1.isInstanceOf[Item.State])
           var i      = 0
           while going && i < batch.length do
-            batch(i) match
+            val (item, size) = batch(i)
+            item match
               case Item.Done                  => going = false
               case Item.Frame(event)          => going = emitted(event)
               case Item.Resubscribe(afterSeq) => resubscribe(afterSeq)
@@ -471,6 +464,7 @@ object AguiRun:
                   going = emitted(events(j))
                   j += 1
               case Item.State(_) => ()
+            outbound.release(size)
             i += 1
       catch case e: Throwable => clientGone(e)
 
