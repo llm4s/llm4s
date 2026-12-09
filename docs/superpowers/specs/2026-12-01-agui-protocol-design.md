@@ -406,12 +406,13 @@ As built (U3): a run's last commit is its terminal event (`RunCompleted`, `RunSu
 `RunCancelled`/`RunTimedOut` against the checkpoint it stopped at), which names the closing checkpoint, not a
 `CheckpointCommitted`; both kinds of commit count, and the closing marks the checkpoint it read too, so the last
 state precedes the closing snapshot even when following stopped. The state at a checkpoint is the view of the newest
-checkpoint, from it back through its parents, that the view shows: the writer reads a batch's newest mark and goes on
-to its parents only when that one holds an unpassed answer or the view shows nothing for it, as far as the state it
-settled last. So where a client ends depends on the thread and not on how far it lagged, though a slow one skips states
+checkpoint, from it back through the thread's history, that the view shows: the writer reads a batch's newest mark and
+goes further back only when that one holds an unpassed answer or the view shows nothing for it, as far as the state it
+settled last or the start of the turn. The history, not the parent's id: a hook that refuses an answer retracts its
+turn and deletes the turn's checkpoints, so what comes before its closing is the turn before. So where a client ends depends on the thread and not on how far it lagged, though a slow one skips states
 on the way. An interrupt ending's `STATE_SNAPSHOT`, which replaces the client's state, is resolved by the writer when it
 reaches it, after every mark before it; a reload of a suspended thread and the opening snapshot of its resume find the
-same state through the same parents. No trailing answer the `afterAgent` hooks (output
+same state the same way. A read for the state that fails is tried once more. No trailing answer the `afterAgent` hooks (output
 guardrails, a review that asks) have not passed reaches a client event. That is decided from the content, not from
 where the graph is held: a turn's answer is the thread's trailing assistant message with no tool call, and the tool
 loop's `turn` key records whether it passed, since the turn's input resets its outcome to none with the user message

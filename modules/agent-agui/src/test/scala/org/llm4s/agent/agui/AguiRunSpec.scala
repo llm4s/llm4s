@@ -1343,6 +1343,110 @@ class AguiRunSpec
     }
   }
 
+  it should "end at the state before a turn its afterAgent refuses without a guardrail, whether or not the writer lags" in {
+    // the refusal retracts the turn and deletes its checkpoints, closing with a plain RunOutcome.Failed: the thread is
+    // back at the first turn's 2 messages. Refused twice, so the second turn also opens on such a closing
+    Seq(false, true).foreach { lag =>
+      val thread = s"t-refused-$lag"
+      val agent = built(
+        Agent
+          .builder(
+            "assistant",
+            new StreamingClient(
+              ScriptedLLMClient.of(
+                CompletionFixture.simple("first"),
+                calling(call("c1", "deploy", "a")),
+                CompletionFixture.simple("bad"),
+                calling(call("c2", "deploy", "b")),
+                CompletionFixture.simple("bad")
+              )
+            )
+          )
+          .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+          .withStreaming()
+          .withMiddleware(new RefusesBad)
+      )
+      counted(paced(agent, input(thread, "one"), lag = false)).last shouldBe 2
+      Seq("two", "three").foreach { text =>
+        val events = paced(agent, input(thread, text), lag)
+        withClue(s"lag = $lag, $text: ${counted(events)}") {
+          events.last shouldBe a[RunError]
+          viewOfLatest(agent, thread)("messages").num shouldBe 2
+          counted(events).last shouldBe 2
+        }
+      }
+    }
+  }
+
+  it should "end at the same state whether or not the writer lags, when the caller cancels while the guardrails run" in {
+    Seq(false, true).foreach { lag =>
+      val entered = new CountDownLatch(1)
+      val agent = guarded(
+        ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret)),
+        noSecrets(entered, 5.seconds)
+      )
+      val events = new java.util.concurrent.atomic.AtomicReference(Vector.empty[AguiEvent])
+      val caller = Thread.ofPlatform().start(() => events.set(paced(agent, input(s"t-cancel-$lag"), lag)))
+      entered.await(20, TimeUnit.SECONDS) shouldBe true
+      caller.interrupt()
+      caller.join(30000)
+      events.get.last.asInstanceOf[RunFinished].outcome shouldBe AguiOutcome.Cancelled
+      counted(events.get).last shouldBe 3
+      snapshotsHoldNo(events.get, Secret)
+    }
+  }
+
+  it should "give a reload the state the suspending run ended at when the view refuses the suspended checkpoint" in {
+    def agent = approving(
+      ScriptedLLMClient.of(calling(call("c1", "deploy", "prod"))),
+      new CopyOnWriteArrayList[String]()
+    )
+    val one = agent
+    counted(paced(one, input("t-refused-park"), lag = false, view = refusingAt(2))).last shouldBe 1
+    counted(paced(one, input("t-refused-park"), lag = false, view = refusingAt(2))).last shouldBe 1
+    counted(paced(agent, input("t-refused-park-slow"), lag = true, view = refusingAt(2))).last shouldBe 1
+  }
+
+  it should "end at the run's state though a read of one of its checkpoints fails once, whichever it is" in {
+    // the nth read for the state view, of either kind; a lagging run makes fewer, so a late one may not be reached
+    (1 to 5).foreach { nth =>
+      Seq(false, true).foreach { lag =>
+        val reads = new AtomicInteger(0)
+        val store = failingReads(_ => reads.incrementAndGet() == nth)
+        val agent = built(
+          Agent
+            .builder(
+              "assistant",
+              new StreamingClient(
+                ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret))
+              )
+            )
+            .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+            .withStreaming()
+            .withMiddleware(new HeldReview)
+            .withRuntime(new GraphRuntime(store))
+        )
+        withClue(s"read $nth fails, lag = $lag: ") {
+          counted(paced(agent, input(s"t-read-$nth-$lag"), lag)).last shouldBe 3
+        }
+      }
+    }
+  }
+
+  it should "end at the closing checkpoint's state though no checkpoint can be read by its id" in {
+    val agent = built(
+      Agent
+        .builder(
+          "assistant",
+          new StreamingClient(ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple("ok")))
+        )
+        .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+        .withStreaming()
+        .withRuntime(new GraphRuntime(failingReads(_ == "checkpoint")))
+    )
+    counted(paced(agent, input("t-unreadable"), lag = false)).last shouldBe 4
+  }
+
   // ---- the invariant swept: no content of a turn whose afterAgent hooks have not all passed reaches a client event
 
   it should "show no answer when a resumed afterAgent question is stopped by a deadline while the hooks re-run" in {
@@ -1730,8 +1834,10 @@ class AguiRunSpec
       onListen = {
         case StreamEvent.Durable(r) =>
           r.event match
-            case RunEvent.RunCompleted | RunEvent.RunSuspended(_) | RunEvent.RunTimedOut(_) => ended.countDown()
-            case _                                                                          => ()
+            case RunEvent.RunCompleted | RunEvent.RunSuspended(_) |
+                RunEvent.RunFailed(_) | RunEvent.RunCancelled(_) | RunEvent.RunTimedOut(_) =>
+              ended.countDown()
+            case _ => ()
         case _ => ()
       },
       onStateRead = onStateRead
@@ -2046,6 +2152,45 @@ object AguiRunSpec {
             while System.nanoTime() < end do Try(Thread.sleep(50))
           ask(AgentMiddlewareQuestionSpec.Need("review the answer"))
       }
+  }
+
+  /** Refuses the answer "bad" at finish, not as a guardrail does, after time for a client to be sent the turn's steps. */
+  final class RefusesBad extends org.llm4s.agent.graph.middleware.AgentMiddleware {
+    val id: org.llm4s.agent.graph.middleware.MiddlewareId = org.llm4s.agent.graph.middleware.MiddlewareId("refuses")
+    override def afterAgent(
+      answer: String,
+      context: org.llm4s.agent.graph.middleware.ModelContext
+    ): Result[org.llm4s.agent.graph.middleware.BoundaryResult] =
+      if answer == "bad" then
+        Thread.sleep(300)
+        Left(ValidationError("answer", "not this one"))
+      else Right(org.llm4s.agent.graph.middleware.BoundaryResult(answer))
+  }
+
+  /**
+   * An in-memory store whose reads for the state view fail when `fails` says so, given the method: `checkpoint` (one by
+   * its id) or `history` (the one before another; a read of the latest never fails).
+   */
+  def failingReads(fails: String => Boolean): Checkpointer = {
+    val real = new InMemoryCheckpointer()
+    java.lang.reflect.Proxy
+      .newProxyInstance(
+        classOf[Checkpointer].getClassLoader,
+        Array(classOf[Checkpointer]),
+        (_, method, args) =>
+          def back = method.getName == "history" && args.exists { case Some(_) => true; case _ => false }
+          if (method.getName == "checkpoint" || back) && fails(method.getName) then
+            Left(ValidationError("store", "a read that failed"))
+          else
+            Try(method.invoke(real, Option(args).getOrElse(Array.empty[AnyRef])*)).fold(
+              {
+                case e: java.lang.reflect.InvocationTargetException => throw e.getCause
+                case e                                              => throw e
+              },
+              identity
+            )
+      )
+      .asInstanceOf[Checkpointer]
   }
 
   /** Holds the answer for review at finish (it guards the answer, so none is streamed); `{value: "ok"}` passes it. */

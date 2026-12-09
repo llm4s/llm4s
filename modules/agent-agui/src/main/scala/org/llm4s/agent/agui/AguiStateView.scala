@@ -11,22 +11,22 @@ import org.llm4s.types.Result
  * [[AguiStateView.none]], shows nothing, and no state event is sent then except the `{}` snapshot an interrupt ending
  * requires.
  *
- * With a view, [[AguiRun]] sends its value of the thread's latest checkpoint as `STATE_SNAPSHOT` after `RUN_STARTED`
- * (a new thread has none: its first value is a `STATE_SNAPSHOT` when the run first commits), then, as the run commits
+ * With a view, [[AguiRun]] sends its value of the thread's latest checkpoint as `STATE_SNAPSHOT` after `RUN_STARTED` (a
+ * new thread has none: its first value is a `STATE_SNAPSHOT` when the run first commits), then, as the run commits
  * checkpoints, a `STATE_DELTA` (an RFC 6902 patch, [[JsonPatch]]) whenever the value changes. The run's state ends at
  * the checkpoint the run ended on or, when the view does not show that one, at the newest before it that it shows,
- * however far the client lags: a slow client may skip states on the way, never the last. A checkpoint that holds an answer the agent's `afterAgent` hooks (its output
- * guardrails, a review that asks) have not passed yet is never given to the view: the model step commits the answer
- * before the finish runs them, and a run cancelled, timed out or suspended there ends on that checkpoint.
- * The checkpoint holds content (the messages, a middleware's keys): a view that shows `messages` shows each committed
- * step's messages as they commit, a blocked turn's earlier steps included, where the closing `MESSAGES_SNAPSHOT` shows
- * only what the thread keeps.
+ * however far the client lags: a slow client may skip states on the way, never the last. A checkpoint that holds an
+ * answer the agent's `afterAgent` hooks (its output guardrails, a review that asks) have not passed yet is never given
+ * to the view: the model step commits the answer before the finish runs them, and a run cancelled, timed out or
+ * suspended there ends on that checkpoint. The checkpoint holds content (the messages, a middleware's keys): a view
+ * that shows `messages` shows each committed step's messages as they commit, a blocked turn's earlier steps included,
+ * where the closing `MESSAGES_SNAPSHOT` shows only what the thread keeps.
  *
  * `view` runs on [[AguiRun]]'s writer thread for the deltas, and on the calling thread for the opening snapshot and
- * when a suspended thread's interrupts are sent again; never on the run's listener. It must not block for long: the client's frames wait behind
- * it. A `Left` or a throw is logged (by class only) and skipped, and `Right(None)` shows nothing for that checkpoint:
- * the state of the checkpoint before it stands. Experimental: a member added later gets a default
- * (RFC 0012).
+ * when a suspended thread's interrupts are sent again; never on the run's listener. It must not block for long: the
+ * client's frames wait behind it. A `Left` or a throw is logged (by class only) and skipped, and `Right(None)` shows
+ * nothing for that checkpoint: the state of the checkpoint before it stands. Experimental: a member added later gets a
+ * default (RFC 0012).
  */
 @Experimental
 trait AguiStateView:
