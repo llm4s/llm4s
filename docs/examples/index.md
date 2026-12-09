@@ -751,6 +751,14 @@ The first harness exit example ([design §4.38](https://github.com/llm4s/llm4s/b
 answer and the SQLite checkpointer. Its first "process" stops once the first tool result is committed; the second
 `recover`s the run from the same file and prints the report the agent wrote.
 
+Run with the scripted model for a deterministic report. Offline mode needs no API key or network access.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.harness.DeepResearchExample --offline"
+```
+
+Run without the flag to use the configured default provider.
+
 ```bash
 sbt "samples/runMain org.llm4s.samples.harness.DeepResearchExample"
 ```
