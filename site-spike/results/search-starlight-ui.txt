@@ -1,0 +1,24 @@
+starlight-ui	stream tokens	rank=1	top=/next/examples/cookbook/streaming/
+starlight-ui	api key	rank=5	top=/next/guide/secrets/
+starlight-ui	tool calling	rank=-	top=/next/examples/cookbook/tool-calling/
+starlight-ui	postgres vector store	rank=2	top=/next/reference/postgres-memory-store/
+starlight-ui	structured output	rank=1	top=/next/guide/structured-output/
+starlight-ui	guardrails	rank=1	top=/next/guide/agents/guardrails/
+starlight-ui	handoffs	rank=1	top=/next/guide/agents/handoffs/
+starlight-ui	ollama	rank=1	top=/next/getting-started/ollama-quickstart/
+starlight-ui	spring boot	rank=1	top=/next/guide/spring-boot/
+starlight-ui	vertex ai	rank=2 section:NO	top=/next/reference/migration/
+    ["/next/guide/providers/#which-api-a-section-uses","/next/guide/providers/#configuration-3","/next/guide/providers/#openrouter-and-zai"]
+starlight-ui	watsonx	rank=1 section:yes	top=/next/guide/providers/
+    ["/next/guide/providers/#supported-providers","/next/guide/providers/#provider-specific-keys","/next/guide/providers/#ibm-watsonxai"]
+starlight-ui	grok	rank=1 section:yes	top=/next/guide/providers/
+    ["/next/guide/providers/#xai-grok","/next/guide/providers/#configuration-8","/next/guide/providers/#what-it-supports-2"]
+starlight-ui	conversation persistence	rank=3 section:yes	top=/next/examples/
+    ["/next/guide/agents/#multi-turn-conversations","/next/guide/agents/#suspended-turns-from-java-and-kotlin","/next/guide/agents/#conversation-persistence"]
+starlight-ui	reasoning modes	rank=5 section:NO	top=/next/guide/providers/
+    ["/next/guide/agents/#handling-the-result","/next/guide/agents/#tool-side-effects","/next/guide/agents/#summarisation"]
+starlight-ui	context window management	rank=- section:NO	top=/next/guide/context-window-pruning/
+    ["/next/guide/context-window-pruning/#overview","/next/guide/context-window-pruning/#configuration-basics","/next/guide/context-window-pruning/#5-adaptivewindowing-a-token-budget-from-the-models-size-and-prices"]
+starlight-ui	the agent runtime leaves core	rank=- section:NO	top=/next/guide/agents/
+    ["/next/guide/agents/#suspended-turns-from-java-and-kotlin","/next/guide/agents/#typed-tools","/next/guide/agents/#tool-side-effects"]
+starlight-ui	SUMMARY	top3=11/16 found(top5)=13/16 sections=3/7

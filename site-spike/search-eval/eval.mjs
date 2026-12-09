@@ -27,10 +27,10 @@ const page = await browser.newPage();
 
 async function search(q) {
   if (fw === 'starlight') {
-    return page.evaluate(async ({ q, base }) => {
+    return page.evaluate(async ({ q, base, ranking }) => {
       const pf = await import(base + 'pagefind/pagefind.js');
       // The ranking Starlight's search box passes to Pagefind (its schema defaults), not Pagefind's own defaults.
-      await pf.options({ ranking: { pageLength: 0.1, termFrequency: 0.1, termSaturation: 2, termSimilarity: 9 } });
+      await pf.options({ ranking: { pageLength: 0.1, termFrequency: 0.1, termSaturation: 2, termSimilarity: 9, ...ranking } });
       const r = await pf.search(q);
       const out = [];
       for (const h of r.results.slice(0, 5)) {
@@ -42,7 +42,7 @@ async function search(q) {
         out.push({ url: d.url, sections: subs.slice(0, 3).map((s) => s.url) });
       }
       return out;
-    }, { q, base });
+    }, { q, base, ranking: JSON.parse(process.env.RANKING ?? '{}') });
   }
   let urls;
   if (fw === 'docusaurus') {
@@ -51,6 +51,15 @@ async function search(q) {
     await page.waitForSelector('article a', { timeout: 8000 }).catch(() => {});
     await page.waitForTimeout(300);
     urls = await page.$$eval('article a', (as) => as.map((a) => a.href));
+  } else if (fw === 'starlight-ui') {
+    // Starlight's rendered search dialog (Pagefind UI): the page links and sub-result links a reader sees, in order.
+    await page.goto(base);
+    await page.click('button[data-open-modal]');
+    await page.waitForSelector('.pagefind-ui__search-input');
+    await page.keyboard.type(q, { delay: 20 });
+    await page.waitForSelector('.pagefind-ui__result-link', { timeout: 8000 }).catch(() => {});
+    await page.waitForTimeout(1200);
+    urls = await page.$$eval('.pagefind-ui__results a', (as) => as.map((a) => a.href));
   } else {
     // Zensical's search dialog: type as a reader does; each option is a page or one of its sections.
     await page.goto(base);
