@@ -139,6 +139,49 @@ class EnvConfigPolicySpec extends AnyFunSpec with Matchers {
       val p = PolicyBuilder.requiredRegion(Set("westeurope"), Set("prod"))
       p.evaluate(base, "prod").isInstanceOf[PolicyFail] shouldBe true
     }
+
+    it("should fail for a blank region, with or without an allowed list") {
+      val blank = base.copy(region = Some("   "))
+      PolicyBuilder.requiredRegion(envs = Set("prod")).evaluate(blank, "prod") shouldBe
+        PolicyFail("required-region", "region is required for env 'prod'")
+      PolicyBuilder.requiredRegion(Set("eastus"), Set("prod")).evaluate(blank, "prod") shouldBe
+        PolicyFail("required-region", "region is required for env 'prod'")
+    }
+
+    it("should fail for an empty region") {
+      PolicyBuilder.requiredRegion().evaluate(base.copy(region = Some("")), "prod") shouldBe
+        PolicyFail("required-region", "region is required for env 'prod'")
+    }
+
+    it("should ignore surrounding spaces and case in the configured region") {
+      val p = PolicyBuilder.requiredRegion(Set("eastus"), Set("prod"))
+      p.evaluate(base.copy(region = Some(" eastus ")), "prod") shouldBe PolicyPass("required-region")
+      p.evaluate(base.copy(region = Some("EastUS")), "prod") shouldBe PolicyPass("required-region")
+    }
+
+    it("should ignore case and surrounding spaces in the allowed list") {
+      val p = PolicyBuilder.requiredRegion(Set("WestEurope", " UKSouth "), Set("prod"))
+      p.evaluate(base.copy(region = Some("westeurope")), "prod") shouldBe PolicyPass("required-region")
+      p.evaluate(base.copy(region = Some("uksouth")), "prod") shouldBe PolicyPass("required-region")
+    }
+
+    it("should name the region as configured when it is not allowed") {
+      val p = PolicyBuilder.requiredRegion(Set("eastus"), Set("prod"))
+      p.evaluate(base.copy(region = Some(" WestUS ")), "prod") shouldBe
+        PolicyFail("required-region", "region ' WestUS ' is not allowed for env 'prod'")
+    }
+
+    it("should match regions under a Turkish default locale") {
+      val saved = java.util.Locale.getDefault
+      try {
+        java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+        val p = PolicyBuilder.requiredRegion(Set("WESTINDIA"), Set("prod"))
+        p.evaluate(base.copy(region = Some("westindia")), "prod") shouldBe PolicyPass("required-region")
+        PolicyBuilder
+          .requiredRegion(Set("westindia"), Set("prod"))
+          .evaluate(base.copy(region = Some("WESTINDIA")), "prod") shouldBe PolicyPass("required-region")
+      } finally java.util.Locale.setDefault(saved)
+    }
   }
 
   describe("PolicyBuilder.reasoningBudgetLimit") {
