@@ -1,10 +1,11 @@
 ---
 layout: page
-title: Compatibility Matrix
+title: Providers
 description: "Which LLM providers support which capabilities in LLM4S, and the versions of Scala, JDK and libraries it is built and tested with."
 search_title: "LLM4S provider capabilities and tested versions"
 parent: Reference
 nav_order: 24
+has_children: true
 ---
 
 # Compatibility Matrix
@@ -14,6 +15,11 @@ Which provider supports what with LLM4S, and which versions of the stack around 
 Both tables are generated from the code, not written by hand: `sbt generateCompatibilityMatrix` writes
 `docs/_data/capabilities.yml` and `docs/_data/tested-versions.yml`, and CI runs it again on every pull request and
 fails when either committed file differs. A new provider module or a dependency bump cannot ship with a stale table.
+
+Each provider has its own reference page - setup, credentials, configuration, models, reasoning, streaming, costs
+and limits - listed at the end of this page; [OpenAI](providers/openai), [Anthropic](providers/anthropic),
+[Gemini](providers/gemini) and [Ollama](providers/ollama) are the most used. How named sections and credentials work
+is in the [Providers guide](../guide/providers).
 
 1. TOC
 {:toc}
@@ -52,7 +58,7 @@ it does. A column changes here when a module declares the fact in code.
 {% endfor %}
 
 Any endpoint that speaks the OpenAI chat-completions API also works through the generic `openai-compatible` id with
-configuration alone ([recipes](../guide/providers#openai-compatible-endpoints)).
+configuration alone ([recipes](providers/openai-compatible#hosted-apis)).
 
 ## Tested versions
 
