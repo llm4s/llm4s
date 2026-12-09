@@ -1300,6 +1300,23 @@ sbt "samples/runMain org.llm4s.samples.memory.MemoryWithAgentExample"
 
 ---
 
+### TenantMemoryExample {#tenant-memory-example}
+
+**File:** [`TenantMemoryExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/memory/TenantMemoryExample.scala)
+
+An offline demonstration of `SemanticMemoryMiddleware`: Alice records her favourite colour in one thread and recalls it from another, while Bob's thread recalls none of Alice's memories. The sample prints the recalled system-prompt section sent to each scripted model call, or `nothing recalled`.
+
+**Needs:** no API key, model server or network access.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.memory.TenantMemoryExample"
+sbt "samples/testOnly org.llm4s.samples.memory.TenantMemoryExampleSpec"
+```
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/memory/TenantMemoryExample.scala)
+
+---
+
 ### SQLiteMemoryExample
 
 **File:** [`SQLiteMemoryExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/memory/SQLiteMemoryExample.scala)
