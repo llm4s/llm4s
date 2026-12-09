@@ -88,9 +88,10 @@ final class RunSubmitter(
 
   /**
    * Refuses `webhook` unless this submitter's resolver knows it for `tenantId` (Decision 6). The refusal names the
-   * webhook only: the resolver's endpoint, its URL and its secrets never reach an error.
+   * webhook only: the resolver's endpoint, its URL and its secrets never reach an error. `RunScheduler` asks it of a
+   * schedule's webhook when the schedule is created or updated (#2446, decision 7).
    */
-  private def resolvable(tenantId: Option[TenantId], webhook: Option[WebhookName]): Result[Unit] =
+  private[service] def resolvable(tenantId: Option[TenantId], webhook: Option[WebhookName]): Result[Unit] =
     (webhook, webhooks) match
       case (None, _) => Right(())
       case (Some(name), None) =>
@@ -108,7 +109,8 @@ final class RunSubmitter(
 
   /**
    * [[submit]] without its refusal of a reserved key or its check of a webhook: llm4s's own submissions, a scheduled
-   * firing's ([[RunScheduler]]), queue under keys beginning `llm4s:` through it, and name no webhook.
+   * firing's ([[RunScheduler]]), queue under keys beginning `llm4s:` through it, with a webhook checked when its
+   * schedule was saved.
    */
   private[service] def queued(
     threadId: ThreadId,

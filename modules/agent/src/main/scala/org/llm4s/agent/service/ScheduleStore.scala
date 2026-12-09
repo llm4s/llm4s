@@ -55,21 +55,21 @@ final case class ClaimedFiring(schedule: Schedule, firing: Firing)
  *    time, a settle's time and every age are the store's, never the caller's, so hosts whose clocks disagree agree
  *    on what is due (Stage 5 rule 1);
  *  - '''create''' a schedule under its `(tenantId, id)`, which is unique: a second create of the id in the tenant is
- *    refused ([[ScheduleError.Exists]]) and leaves the first as it was; a tenant's schedules are counted in the
+ *    refused ([[org.llm4s.agent.service.ScheduleError.Exists]]) and leaves the first as it was; a tenant's schedules are counted in the
  *    create's own transaction (or under its lock), so of concurrent creates no more succeed than `maxPerTenant`
- *    allows ([[ScheduleError.TooMany]]); a refusal for an existing id comes before one for the count; and never
+ *    allows ([[org.llm4s.agent.service.ScheduleError.TooMany]]); a refusal for an existing id comes before one for the count; and never
  *    reuse a revision of the key: a schedule created again after a delete starts above the last revision the
- *    deleted one reached, so an update read from the deleted one is a [[ScheduleError.Conflict]] rather than
+ *    deleted one reached, so an update read from the deleted one is a [[org.llm4s.agent.service.ScheduleError.Conflict]] rather than
  *    overwriting the new one;
  *  - '''update''' a schedule only from the revision it was read at: a compare-and-set, each success giving it the next
- *    revision ([[ScheduleError.Conflict]] otherwise), so of two edits from one read the second is refused; and keep
+ *    revision ([[org.llm4s.agent.service.ScheduleError.Conflict]] otherwise), so of two edits from one read the second is refused; and keep
  *    the stored next fire time unless the update names one, so an edit never conflicts with a claim and never puts
  *    the schedule back on a fire time already claimed: a person's edit never loses to the scheduler; an update that
- *    names a next fire time at or before one of the schedule's firings is a [[ScheduleError.Conflict]] too, in the
+ *    names a next fire time at or before one of the schedule's firings is a [[org.llm4s.agent.service.ScheduleError.Conflict]] too, in the
  *    update's own step, so a reschedule computed before a claim cannot rewind onto it;
  *  - '''scope by tenant''' (rule 9): [[create]], [[update]], [[delete]], [[schedule]], [[schedules]] and [[firings]]
  *    answer for the caller's tenant only (`None` and `Some` differ), another tenant's schedule being
- *    [[ScheduleError.NotFound]]; [[due]], [[claim]], [[settle]], [[threadsToDelete]], [[threadDeleted]] and
+ *    [[org.llm4s.agent.service.ScheduleError.NotFound]]; [[due]], [[claim]], [[settle]], [[threadsToDelete]], [[threadDeleted]] and
  *    [[reclaim]] are the operator's, store-wide;
  *  - '''claim''' a fire time in one step ([[claim]]): only while the schedule exists, is not paused and its next
  *    fire time, its target, its cron expression and its zone are still the ones the caller read, insert the firing, keyed `(tenantId, scheduleId, fireAt)`,
@@ -98,8 +98,8 @@ trait ScheduleStore:
   /**
    * Stores `schedule` as a new schedule of its tenant, at revision 1 - or, when the tenant had a schedule of the id
    * that was deleted, one above the last revision that one reached - created and updated now by the store's clock,
-   * its next fire time `nextFireAt`, and answers it as stored. Refused with [[ScheduleError.Exists]] when the tenant
-   * has a schedule of the id, and otherwise with [[ScheduleError.TooMany]] when it already has `maxPerTenant`.
+   * its next fire time `nextFireAt`, and answers it as stored. Refused with [[org.llm4s.agent.service.ScheduleError.Exists]] when the tenant
+   * has a schedule of the id, and otherwise with [[org.llm4s.agent.service.ScheduleError.TooMany]] when it already has `maxPerTenant`.
    */
   def create(schedule: Schedule, nextFireAt: Instant, maxPerTenant: Int): Result[Schedule]
 
@@ -109,25 +109,25 @@ trait ScheduleStore:
    * Its next fire time is `nextFireAt` when set - an edit of the cron expression or the zone passes the recomputed
    * one - and otherwise the stored one, whatever `schedule.nextFireAt` says, so an edit of the input or the other
    * fields never conflicts with a claim and never puts the schedule back on a fire time already claimed.
-   * [[ScheduleError.Conflict]], naming the stored revision, when the schedule has been updated since it was read (a
+   * [[org.llm4s.agent.service.ScheduleError.Conflict]], naming the stored revision, when the schedule has been updated since it was read (a
    * claim does not count), or when `nextFireAt` is set at or before the fire time of one of the schedule's firings,
-   * already claimed: recompute it from a fresh read; [[ScheduleError.NotFound]] when the tenant has no schedule of the
+   * already claimed: recompute it from a fresh read; [[org.llm4s.agent.service.ScheduleError.NotFound]] when the tenant has no schedule of the
    * id. The store keeps its own copy of the input: changing the caller's afterwards changes nothing stored.
    */
   def update(schedule: Schedule, nextFireAt: Option[Instant]): Result[Schedule]
 
   /**
-   * Removes the tenant's schedule `id`; [[ScheduleError.NotFound]] when there is none. Its firings stay until
+   * Removes the tenant's schedule `id`; [[org.llm4s.agent.service.ScheduleError.NotFound]] when there is none. Its firings stay until
    * reclaimed.
    */
   def delete(tenantId: Option[TenantId], id: ScheduleId): Result[Unit]
 
-  /** The tenant's schedule `id`; [[ScheduleError.NotFound]] when there is none. */
+  /** The tenant's schedule `id`; [[org.llm4s.agent.service.ScheduleError.NotFound]] when there is none. */
   def schedule(tenantId: Option[TenantId], id: ScheduleId): Result[Schedule]
 
   /**
    * Up to `limit` of the tenant's schedules, by id in the byte order of its ASCII characters (`COLLATE "C"` in SQL,
-   * never a locale's collation; [[ScheduleId]]'s `Ordering`), after `after` when it is set; only those bound to `thread`
+   * never a locale's collation; [[org.llm4s.agent.service.ScheduleId]]'s `Ordering`), after `after` when it is set; only those bound to `thread`
    * (`ScheduleTarget.Thread`) when it is set.
    */
   def schedules(
@@ -174,7 +174,7 @@ trait ScheduleStore:
 
   /**
    * Settles `firing` with `outcome`, now by the store's clock, and answers it as stored: a firing settled already
-   * keeps its first outcome and is answered with it. [[ScheduleError.NotFound]] for a firing the store no longer
+   * keeps its first outcome and is answered with it. [[org.llm4s.agent.service.ScheduleError.NotFound]] for a firing the store no longer
    * holds.
    */
   def settle(firing: Firing, outcome: FiringOutcome): Result[Firing]
@@ -282,7 +282,8 @@ private[llm4s] object ScheduleStore:
 
   /**
    * The schedule an SQL store's row holds - its columns as [[targetColumns]], [[missedColumns]] and [[inputJson]] wrote
-   * them - or why it cannot be read: a cron expression, zone id, input or policy this build does not know.
+   * them, its webhook name as its text - or why it cannot be read: a cron expression, zone id, input, policy or webhook
+   * name this build does not know.
    */
   private[llm4s] def storedSchedule(
     id: String,
@@ -296,6 +297,7 @@ private[llm4s] object ScheduleStore:
     busy: String,
     missed: String,
     lateAfterMicros: Option[Long],
+    webhook: Option[String],
     paused: Boolean,
     revision: Long,
     createdAt: Instant,
@@ -313,6 +315,9 @@ private[llm4s] object ScheduleStore:
         case "FireOnce" => Right(MissedFirings.FireOnce)
         case "Skip"     => lateAfterMicros.map(m => MissedFirings.Skip(micros(m))).toRight("Skip without lateAfter")
         case other      => Left(s"unknown missed-firing policy '$other'")
+      hook <- webhook match
+        case None       => Right(None)
+        case Some(name) => WebhookName.of(name).map(Some(_)).left.map(e => s"webhook: ${e.message}")
     yield
       val target = threadId match
         case Some(thread) => ScheduleTarget.Thread(ThreadId(thread))
@@ -326,7 +331,8 @@ private[llm4s] object ScheduleStore:
         tenantId = tenantId.map(TenantId(_)),
         zone = zoneId,
         busy = policy,
-        missed = late
+        missed = late,
+        webhook = hook
       ).withPaused(paused).stored(revision, createdAt, updatedAt, nextFireAt)
 
   /** A duration stored in microseconds, in the coarsest unit that keeps it exact. */

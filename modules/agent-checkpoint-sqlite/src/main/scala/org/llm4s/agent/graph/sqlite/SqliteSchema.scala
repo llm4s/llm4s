@@ -156,7 +156,7 @@ private[sqlite] object SqliteSchema:
    *    cron expression (its normalised text) and zone id; its target, `thread_id` for a thread-bound schedule (NULL
    *    for a fresh thread each firing) and `keep_for_micros` for a fresh thread's `keepFor` (NULL for none); its input
    *    as ASCII JSON, as a queue entry's; its busy-thread and missed-firing policies (`late_after_micros` for `Skip`);
-   *    `webhook`, NULL until the schedule carries one (#2447); whether it is paused; its revision; and its created,
+   *    `webhook`, its endpoint name or NULL (#2447); whether it is paused; its revision; and its created,
    *    updated and next fire times in epoch nanoseconds by the store's clock. Indexed by `next_fire_nanos` for the
    *    schedules not paused, which `due` reads.
    *  - `llm4s_checkpoint_schedule_firings`: one row per fire time claimed, keyed by `(key_scope, schedule_id,

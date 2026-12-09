@@ -26,8 +26,8 @@ import scala.concurrent.duration.*
  * }}}
  *
  * The cases are the ones the `ScheduleStore` Scaladoc states: a schedule created, read back, and kept through a
- * reopen; a `keepFor` or `lateAfter` that is not whole microseconds refused, and a next fire time that is not a whole
- * microsecond or is outside 1677-09-21T00:12:43.145225Z to 2262-04-11T23:47:16.854775Z, the times a store keeps,
+ * reopen, its webhook name with it; a `keepFor` or `lateAfter` that is not whole microseconds refused, and a next
+ * fire time that is not a whole microsecond or is outside 1677-09-21T00:12:43.145225Z to 2262-04-11T23:47:16.854775Z, the times a store keeps,
  * refused; a second create of an id refused `Exists`, before `TooMany`; `TooMany` counted atomically, of creates
  * raced from as many stores over the storage; an update only from the revision it read, keeping the stored next fire
  * time unless it names one, so that an edit read before a claim goes through and never rewinds it; tenant scoping,
@@ -208,6 +208,26 @@ trait ScheduleStoreContract extends AnyFlatSpecLike with Matchers with EitherVal
     val none = c.created(c.schedule(target = ScheduleTarget.FreshThread(None)))
     c.read(kept).target shouldBe ScheduleTarget.FreshThread(Some(3.hours))
     c.read(none).target shouldBe ScheduleTarget.FreshThread(None)
+  }
+
+  it should "keep a schedule's webhook name, or its absence, through a create, an update, a claim and a reopen" in {
+    val c       = Case()
+    val orders  = WebhookName.of("orders:v1").value
+    val billing = WebhookName.of("billing").value
+    val hooked  = c.created(c.schedule().withWebhook(orders), in = Duration.Zero)
+    val plain   = c.created()
+    hooked.webhook shouldBe Some(orders)
+    plain.webhook shouldBe None
+    c.read(hooked).webhook shouldBe Some(orders)
+    c.claimed(hooked).value.schedule.webhook shouldBe Some(orders)
+    val renamed = c.store.update(c.read(hooked).withWebhook(billing), None).value
+    renamed.webhook shouldBe Some(billing)
+    c.reopened()
+    c.read(hooked).webhook shouldBe Some(billing)
+    c.read(plain).webhook shouldBe None
+    val cleared = c.store.update(c.read(hooked).withWebhook(None), None).value
+    cleared.webhook shouldBe None
+    c.read(hooked).webhook shouldBe None
   }
 
   it should "refuse a keepFor or lateAfter not in whole microseconds, in a create or an update, storing nothing" in {
