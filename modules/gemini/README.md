@@ -56,7 +56,7 @@ The earlier keys `endpoint` and `organization` are no longer read: rename them t
 
 Either section accepts `googleSearch = true` to ground answers in Google Search; the sources then arrive on
 `Completion.citations` (see
-[Google Search grounding](../../docs/guide/providers.md#google-search-grounding)).
+[Google Search grounding](../../docs/reference/providers/gemini.md#google-search-grounding)).
 
 Every section also accepts an optional `timeouts { request = 3m, stream = 15m }` block; both clients
 default to 2 minutes and 10 minutes for the wait for a response to begin (see

@@ -1451,7 +1451,7 @@ Agent.builder("assistant", client).withCompletionOptions(options).build()
 ```
 
 Which models honour it, and what each provider sends, is in the [Providers guide](../providers): OpenAI's
-[reasoning models](../providers#reasoning-models) and Anthropic's [thinking](../providers#thinking), for example.
+[reasoning models](../../reference/providers/openai#reasoning-models) and Anthropic's [thinking](../../reference/providers/anthropic#sampling-parameters-thinking-and-output-length), for example.
 
 ---
 

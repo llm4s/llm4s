@@ -197,7 +197,7 @@ class ConfigPolicyProviderKeysSpec extends AnyWordSpec with Matchers with Either
     }
   }
 
-  // The recipe in docs/guide/providers.md ("OpenAI-compatible endpoints"): keep the two in step.
+  // The recipe in docs/reference/providers/openai-compatible.md ("Config policy"): keep the two in step.
   "the providers-guide production recipe" should {
     val recipe = ConfigPolicy.prodSafeDefaults
       .withAllowedProviders("openai", "anthropic", "azure", "gemini", "deepseek", "openai-compatible")

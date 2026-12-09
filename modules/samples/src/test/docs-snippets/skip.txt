@@ -63,14 +63,18 @@ getting-started/installation.md | 975cc0444f | skip | sbt build definition, not 
 getting-started/installation.md | 5c8e7dda9b | skip | sbt build definition, not Scala source
 getting-started/installation.md | 18f032097a | skip | sbt build definition, not Scala source
 getting-started/installation.md | 19c4eb54a5 | skip | Scala CLI directives (the version is a template variable), not Scala source
-guide/providers.md | e116ab7e84 | skip | sbt build definition, not Scala source
-guide/providers.md | 42d96ef6be | skip | sbt build definition, not Scala source
-guide/providers.md | eefc81026e | skip | sbt build definition, not Scala source
-guide/providers.md | afa57b6d42 | skip | sbt build definition, not Scala source
-guide/providers.md | 5b738f4a9e | skip | sbt build definition, not Scala source
-guide/providers.md | 7eb63d2dc1 | skip | sbt build definition, not Scala source
-guide/providers.md | 212673b3ef | skip | sbt build definition, not Scala source
-guide/providers.md | 21b6f45251 | skip | sbt build definition, not Scala source
+reference/providers/openai.md | e116ab7e84 | skip | sbt build definition, not Scala source
+reference/providers/anthropic.md | 42d96ef6be | skip | sbt build definition, not Scala source
+reference/providers/gemini.md | eefc81026e | skip | sbt build definition, not Scala source
+reference/providers/watsonx.md | afa57b6d42 | skip | sbt build definition, not Scala source
+reference/providers/deepseek.md | 5b738f4a9e | skip | sbt build definition, not Scala source
+reference/providers/openai-compatible.md | 5b738f4a9e | skip | sbt build definition, not Scala source
+reference/providers/mistral.md | 5b738f4a9e | skip | sbt build definition, not Scala source
+reference/providers/cohere.md | 5b738f4a9e | skip | sbt build definition, not Scala source
+reference/providers/xai.md | 5b738f4a9e | skip | sbt build definition, not Scala source
+reference/providers/ollama.md | 7eb63d2dc1 | skip | sbt build definition, not Scala source
+reference/providers/azure.md | 212673b3ef | skip | sbt build definition, not Scala source
+reference/providers/perplexity.md | 21b6f45251 | skip | sbt build definition, not Scala source
 guide/basic-usage.md | 26fea8f0c8 | with | import org.llm4s.config.Llm4sConfig; import org.llm4s.llmconnect.{ LLMClient, LLMConnect }; import org.llm4s.llmconnect.model._; import org.llm4s.model.ModelRegistryService; import org.llm4s.types.Result
 guide/basic-usage.md | 54302bfb43 | with | import org.llm4s.config.Llm4sConfig; import org.llm4s.llmconnect.{ LLMClient, LLMConnect }; import org.llm4s.llmconnect.model._; import org.llm4s.model.ModelRegistryService; import org.llm4s.types.Result
 guide/basic-usage.md | ef5e8e7dfe | with | import org.llm4s.config.Llm4sConfig; import org.llm4s.llmconnect.{ LLMClient, LLMConnect }; import org.llm4s.llmconnect.model._; import org.llm4s.model.ModelRegistryService; import org.llm4s.types.Result

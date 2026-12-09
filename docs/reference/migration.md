@@ -360,7 +360,7 @@ serve it at OpenAI; a gateway that bridges Chat Completions for it needs `api = 
 A model id the registry does
 not hold, such as the undated alias `gpt-4o-audio-preview` or a snapshot newer than the bundled data, is unknown to
 it and uses the Responses API on api.openai.com; if that model is served on Chat Completions only, set
-`api = "chat-completions"` on its section (or add it to a model registry of your own). [Which API a section uses](../guide/providers#which-api-a-section-uses) has
+`api = "chat-completions"` on its section (or add it to a model registry of your own). [Which API a section uses](providers/openai#which-api-a-section-uses) has
 the rules, and how to move one of these models to the Responses API (`api = "responses"`, or a model registry of
 your own that lists `/v1/responses` for it).
 
@@ -385,12 +385,12 @@ your own that lists `/v1/responses` for it).
   grow by one such item per reasoning turn. `keepReasoning = false` on the section (`withKeepReasoning(false)` in
   code) turns it off; when OpenAI answers a request with an error refusing a stored item, the error says so and
   names that setting
-  ([Reasoning kept across a thread](../guide/providers#reasoning-kept-across-a-thread)).
+  ([Reasoning kept across a thread](providers/openai#reasoning-kept-across-a-thread)).
 - `Completion.id` and each streamed chunk's `id` are the response id (`resp_...`), not `chatcmpl-...`.
 - A reply that fails with an error code is reported by what the code means: `rate_limit_exceeded` as a
   `RateLimitError`, a code for a request that can never succeed (`invalid_prompt`, the image codes) as a
   `ValidationError`, a policy refusal (`bio_policy`, ...) as a `ContentFilteredError`, any other as a `ServiceError`
-  502 ([the list](../guide/providers#what-differs-on-the-responses-api)).
+  502 ([the list](providers/openai#what-differs-on-the-responses-api)).
 
 **To see which API a client chose,** look for the INFO line logged when it is built:
 `OpenAI client for model <model> uses <responses|chat-completions>: <reason>`, for example
@@ -2215,7 +2215,7 @@ Java facade's `partialAnswer()` is then present and empty.
 **Anthropic's default `max_tokens` follows the model.** With no `CompletionOptions.maxTokens`, `llm4s-anthropic`
 sent `max_tokens: 2048`. It now sends the model's maximum output tokens on a streamed call (128,000 for the current
 models), the same capped at 16,000 on a non-streamed call, and 8,192 for a model the registry does not know
-([Anthropic](../guide/providers#sampling-parameters-thinking-and-output-length)). Answers that were cut off at 2048
+([Anthropic](providers/anthropic#sampling-parameters-thinking-and-output-length)). Answers that were cut off at 2048
 now complete, so a call can cost and take more than it did; a `reasoning` level's thinking budget, which is fitted
 below `max_tokens`, is no longer cut to 2047. Set `withMaxTokens(2048)` to keep the old limit.
 
