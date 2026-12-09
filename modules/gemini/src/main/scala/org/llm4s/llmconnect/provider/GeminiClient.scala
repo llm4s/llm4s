@@ -552,7 +552,7 @@ final class GeminiClient private[provider] (
    * gets too, with "API key expired" as the message, #3132), or, for a body without details, its message says so.
    */
   private def isInvalidApiKey(body: String, details: String): Boolean = {
-    val normalized = details.toLowerCase
+    val normalized = details.toLowerCase(java.util.Locale.ROOT)
     HttpErrorMapper.googleErrorReasons(body).contains("API_KEY_INVALID") ||
     normalized.contains("api key not valid") ||
     normalized.contains("invalid api key")

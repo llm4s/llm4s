@@ -306,6 +306,24 @@ class GeminiClientHttpSpec extends AnyFlatSpec with Matchers with MockFactory {
     result.left.toOption.get shouldBe a[org.llm4s.error.AuthenticationError]
   }
 
+  it should "recognise an invalid API key message independently of the default locale" in {
+    // Under a Turkish default locale "API key not valid".toLowerCase is "apı key not valıd" (dotless i),
+    // so a body without an ErrorInfo reason would no longer match. Try, then restore, then .get (no finally).
+    val invalidKeyBody = """{"error":{"message":"API key not valid. Please pass a valid API key."}}"""
+    val mockHttp       = stub[StubbedHttpCalls]
+    (mockHttp.onPost _).when(*, *, *, *).returns(Right(HttpResponse(400, invalidKeyBody, Map.empty)))
+
+    val client   = mkClient(mockHttp)
+    val previous = java.util.Locale.getDefault
+    val outcome = scala.util.Try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+      client.complete(conversation("Hi"), CompletionOptions()).left.toOption.get shouldBe
+        a[org.llm4s.error.AuthenticationError]
+    }
+    java.util.Locale.setDefault(previous)
+    outcome.get
+  }
+
   it should "return AuthenticationError for an expired key, by its API_KEY_INVALID reason (#3132)" in {
     val expiredKeyBody =
       """{"error":{"code":400,"message":"API key expired. Please renew the API key.","status":"INVALID_ARGUMENT",""" +
