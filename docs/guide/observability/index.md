@@ -320,16 +320,13 @@ val page = store.queryTraces(
   TraceQuery.withTimeRange(Instant.now.minusSeconds(3600), Instant.now)
 )
 
-// failed traces only
-val errors = store.queryTraces(TraceQuery.withStatus(SpanStatus.Error(""))).traces
-
 // by metadata tag (e.g. experiment grouping)
 val traceIds = store.searchByMetadata("experiment", "v2")
 
 // combined filter with pagination
 val q = TraceQuery(
   startTimeFrom = Some(Instant.now.minusSeconds(3600)),
-  status        = Some(SpanStatus.Error("")),
+  metadata      = Map("experiment" -> "v2"),
   limit         = 10
 )
 val first = store.queryTraces(q)
@@ -337,6 +334,16 @@ if (first.hasNext) {
   val second = store.queryTraces(q.copy(cursor = first.nextCursor))
 }
 ```
+
+`TraceCollectorTracing` records failures on individual spans and leaves the trace status at
+`SpanStatus.Running`. To find failures, filter the spans for the trace ID you want to inspect.
+
+```scala
+val failedSpans = store.getSpans(traceId).filter(_.status.isInstanceOf[SpanStatus.Error])
+```
+
+`TraceQuery.withStatus` matches the whole trace status, including the message in `SpanStatus.Error`.
+To query by a trace-level failure status, set it with `trace.withStatus(...)` and save the returned trace.
 
 ### Span Analytics
 

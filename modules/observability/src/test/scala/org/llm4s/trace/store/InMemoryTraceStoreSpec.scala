@@ -106,6 +106,14 @@ class InMemoryTraceStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAft
     page.traces.head.traceId shouldBe TraceId("trace-2")
   }
 
+  it should "match a trace error status by its exact message" in {
+    val trace = makeTrace("trace-1", t1, SpanStatus.Error("boom"))
+    store.saveTrace(trace)
+
+    store.queryTraces(TraceQuery.withStatus(SpanStatus.Error("boom"))).traces shouldBe List(trace)
+    store.queryTraces(TraceQuery.withStatus(SpanStatus.Error(""))).traces shouldBe empty
+  }
+
   it should "query with pagination limit" in {
     for (i <- 1 to 10)
       store.saveTrace(makeTrace(s"trace-$i", t1.plusSeconds(i), SpanStatus.Ok))
