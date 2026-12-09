@@ -393,7 +393,8 @@ JSON*: the protocol recommends `approved` / `editedArgs`, and clients build thei
 **Decision.** `AguiStateView` is a function from the thread's latest `Checkpoint` to `Result[Option[ujson.Value]]`,
 `AguiStateView.none` by default. Without a view no state event is sent, except the `{}` snapshot an interrupt ending
 requires (decision 4). Because `RunAgentInput.state` is ignored, that `{}` replaces whatever state the client kept
-locally; the guide says so. With a view, the mapper sends `STATE_SNAPSHOT` after `RUN_STARTED` and, on each
+locally; the guide says so. With a view, the mapper sends `STATE_SNAPSHOT` after `RUN_STARTED` (when the thread has
+a checkpoint before the turn; see "As built" below) and, on each
 durable `CheckpointCommitted` whose record names a checkpoint, has the writer read the newest such checkpoint
 (`GraphRuntime.checkpoint`, coalesced as decision 2's "Buffers" says) and passes it to `AguiMapper.stateDelta`, which sends a
 `STATE_DELTA`: an RFC 6902 diff (`add`, `remove`, `replace` only) written here, or a new `STATE_SNAPSHOT` when the
@@ -401,12 +402,17 @@ patch is larger than the value. `MESSAGES_SNAPSHOT` is sent once, before the ter
 checkpoint, mapping `UserMessage`, `AssistantMessage` (text, `toolCalls` with arguments as a JSON string) and
 `ToolMessage` to their AG-UI roles; system messages are left out.
 
-As built (U3): a run's last commit is its terminal event (`RunCompleted`, `RunSuspended`, `RunFailed`), which names
-the closing checkpoint, not a `CheckpointCommitted`; both kinds of commit count, and the closing marks the checkpoint
-it read too, so the last state precedes the closing snapshot even when following stopped. A turn's answer is committed
-by its model step before the finish runs the output guardrails, so a superstep checkpoint is read only once a later
-superstep commits: mid-run state lags one superstep, and a blocked answer reaches no state event. The first view of a
-new thread, which has no checkpoint before the turn, is sent as a `STATE_SNAPSHOT` when the run first commits. A user
+As built (U3): a run's last commit is its terminal event (`RunCompleted`, `RunSuspended`, `RunFailed`, or
+`RunCancelled`/`RunTimedOut` against the checkpoint it stopped at), which names the closing checkpoint, not a
+`CheckpointCommitted`; both kinds of commit count, and the closing marks the checkpoint it read too, so the last
+state precedes the closing snapshot even when following stopped. A turn's answer is committed by its model step
+before the finish node runs the `afterAgent` hooks (output guardrails, a review that asks), so a checkpoint whose
+frontier schedules a finish task, or that parks a continuation a finish task raised or that resumes at a finish node
+(`ToolLoop.finishNode`, the root's or a handoff target's), holds an answer not yet passed. Such a checkpoint is never given to the view, and the
+closing or opening `MESSAGES_SNAPSHOT` read from it leaves out its turn, from the turn's user message on, as a block
+would retract it. That covers a run cancelled or timed out while the hooks run and one suspended by an `afterAgent`
+question. Every other committed checkpoint is read as it arrives. A new thread has no checkpoint before the turn, so
+no `STATE_SNAPSHOT` follows its `RUN_STARTED`; its first view is a `STATE_SNAPSHOT` when the run first commits. A user
 or tool message with media is sent as AG-UI content parts.
 
 **Reasoning.** An agent's state is its messages plus whatever its middleware keeps (todos, files, memory); which of it

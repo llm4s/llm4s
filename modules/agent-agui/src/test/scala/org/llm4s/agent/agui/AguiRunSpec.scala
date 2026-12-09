@@ -1124,26 +1124,84 @@ class AguiRunSpec
     ms(3)("content").str shouldBe "done"
   }
 
-  it should "leave a blocked turn out of the closing snapshot and of every state event" in {
-    val noSecrets = new OutputGuardrail {
-      val name: String = "NoSecrets"
-      def validate(value: String): Result[String] =
-        if value.contains("secret") then Left(ValidationError.invalid("output", "no secrets")) else Right(value)
+  it should "leave a blocked turn out of the closing snapshot and of every state event, the state ending retracted" in {
+    // F2: with and without a tool call before the blocked answer; the block retracts the whole turn (from its user
+    // message), so the state the events build is the view of the retracted closing checkpoint, with no message
+    Seq(
+      "t-blocked-view"      -> Seq(CompletionFixture.simple(Secret)),
+      "t-blocked-view-tool" -> Seq(calling(call("c1", "deploy", "x")), CompletionFixture.simple(Secret))
+    ).foreach { (thread, script) =>
+      val agent  = guarded(ScriptedLLMClient.of(script*), noSecrets())
+      val events = runAgui(agent, input(thread), options = AguiOptions.default.withStateView(Messages))
+      codeOf(events) shouldBe "llm4s:blocked"
+      events.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+      events.exists(_.isInstanceOf[MessagesSnapshot]) shouldBe true
+      events.exists(_.isInstanceOf[StateSnapshot]) shouldBe true
+      val closing = viewOfLatest(agent, thread, view = Messages)
+      closing shouldBe ujson.Obj("messages" -> ujson.Arr())
+      stateOf(events) shouldBe closing
     }
+  }
+
+  it should "show no answer committed before its output guardrails ran, when a deadline ends the run while they run" in {
+    // F1: the deadline lands while the guardrail runs, so the run ends RunTimedOut on the model step's checkpoint,
+    // which holds the answer the guardrail was about to block
+    val entered = new CountDownLatch(1)
+    val agent   = guarded(ScriptedLLMClient.of(CompletionFixture.simple(Secret)), noSecrets(entered, 1500.millis))
+    val config  = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    val events =
+      runAgui(agent, input("t-guard-deadline"), options = AguiOptions.default.withStateView(Messages), config = config)
+    entered.getCount shouldBe 0
+    codeOf(events) shouldBe "llm4s:timed_out"
+    snapshotsHoldNo(events, Secret)
+  }
+
+  it should "show no answer committed before its output guardrails ran, when the run is cancelled while they run" in {
+    // F1, the cancel variant: the calling thread is interrupted while the guardrail runs
+    val entered = new CountDownLatch(1)
+    val agent   = guarded(ScriptedLLMClient.of(CompletionFixture.simple(Secret)), noSecrets(entered, 1500.millis))
+    val seen    = new Seen
+    val caller = Thread.ofPlatform().start { () =>
+      AguiRun.stream(
+        agent,
+        AguiInput.parse(input("t-guard-cancel")).value,
+        AguiScope.Unscoped,
+        AguiOptions.default.withStateView(Messages)
+      )(seen.emit)
+    }
+    entered.await(10, TimeUnit.SECONDS) shouldBe true
+    caller.interrupt()
+    caller.join(20000)
+    caller.isAlive shouldBe false
+    val events = checked(seen.all)
+    events.count(e => e.isInstanceOf[RunFinished] || e.isInstanceOf[RunError]) shouldBe 1
+    snapshotsHoldNo(events, Secret)
+  }
+
+  it should "show no answer an afterAgent question holds for review, in the suspending run or the reload after it" in {
+    // F3: the review middleware guards the answer and asks at finish, so the run suspends with the answer stored but
+    // not yet passed; once it is passed, the next run shows it
     val agent = built(
       Agent
-        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple("the secret is 42"))))
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple(Secret))))
         .withStreaming()
-        .withOutputGuardrails(noSecrets)
+        .withMiddleware(new HeldReview)
     )
-    val events = runAgui(
-      agent,
-      input("t-blocked-view"),
-      options = AguiOptions.default.withStateView(AguiStateView.keys("messages"))
-    )
-    codeOf(events) shouldBe "llm4s:blocked"
-    events.foreach(e => (ujson.write(e.toJson) should not).include("the secret is 42"))
-    events.exists(_.isInstanceOf[MessagesSnapshot]) shouldBe true
+    val options = AguiOptions.default.withStateView(Messages)
+    val parked  = runAgui(agent, input("t-review", "write"), options = options)
+    interrupts(parked) should not be empty
+    parked.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    snapshotTexts(parked) shouldBe Vector.empty
+
+    val reload = runAgui(agent, input("t-review", "write"), options = options)
+    interrupts(reload) should not be empty
+    reload.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+
+    val id = interrupts(parked).head.id
+    val passed =
+      runAgui(agent, resuming("t-review", answer(id, resolved(ujson.Obj("value" -> "ok")))), options = options)
+    passed.last shouldBe a[RunFinished]
+    snapshotTexts(passed).last shouldBe ("assistant" -> Secret)
   }
 
   it should "with a view, send the view of the closing checkpoint as an interrupt ending's STATE_SNAPSHOT" in {
@@ -1246,6 +1304,22 @@ class AguiRunSpec
     built(Agent.builder("assistant", client).withToolSet(SpecTools.set(slow)))
 
   private def plain(client: LLMClient): Agent = built(Agent.builder("assistant", client))
+
+  /** A streaming agent with `guardrail` as its output guardrail, and the `deploy` tool. */
+  private def guarded(client: ScriptedLLMClient, guardrail: OutputGuardrail): Agent =
+    built(
+      Agent
+        .builder("assistant", new StreamingClient(client))
+        .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+        .withStreaming()
+        .withOutputGuardrails(guardrail)
+    )
+
+  /** No `STATE_*` or `MESSAGES_SNAPSHOT` event of `events` holds `text`. */
+  private def snapshotsHoldNo(events: Vector[AguiEvent], text: String): Unit =
+    events.collect { case e @ (_: StateSnapshot | _: StateDelta | _: MessagesSnapshot) => e }.foreach { e =>
+      withClue(e.eventType)((ujson.write(e.toJson) should not).include(text))
+    }
 
   private def streaming(client: ScriptedLLMClient): Agent =
     built(
@@ -1451,12 +1525,57 @@ object AguiRunSpec {
     )
   }
 
-  /** The view of `thread`'s latest checkpoint, read after the run. */
-  def viewOfLatest(agent: Agent, thread: String, config: RunConfig = RunConfig()): ujson.Value =
+  /** The `messages` state key, as `AguiStateView.keys` shows it. */
+  val Messages: AguiStateView = AguiStateView.keys("messages")
+
+  /** An answer the output guardrails of these specs block. */
+  val Secret: String = "the secret is 42"
+
+  /**
+   * An output guardrail that blocks an answer holding `secret`; it counts `entered` down when it starts, then takes
+   * `slow` (an interrupt cuts that short), so a deadline or a cancel can land while it runs.
+   */
+  def noSecrets(
+    entered: CountDownLatch = new CountDownLatch(1),
+    slow: FiniteDuration = Duration.Zero
+  ): OutputGuardrail =
+    new OutputGuardrail {
+      val name: String = "NoSecrets"
+      def validate(value: String): Result[String] =
+        entered.countDown()
+        if slow > Duration.Zero then Try(Thread.sleep(slow.toMillis))
+        if value.contains("secret") then Left(ValidationError.invalid("output", "no secrets")) else Right(value)
+    }
+
+  /** Holds the answer for review at finish (it guards the answer, so none is streamed); `{value: "ok"}` passes it. */
+  final class HeldReview
+      extends org.llm4s.agent.graph.middleware.AgentMiddleware.Asking[
+        AgentMiddlewareQuestionSpec.Need,
+        AgentMiddlewareQuestionSpec.Info
+      ] {
+    val id: org.llm4s.agent.graph.middleware.MiddlewareId = org.llm4s.agent.graph.middleware.MiddlewareId("review")
+    override def guardsAnswer: Boolean                    = true
+    override def afterAgent(
+      answer: String,
+      context: org.llm4s.agent.graph.middleware.ModelContext
+    ): Result[org.llm4s.agent.graph.middleware.BoundaryResult] =
+      answered(context) match {
+        case Some(_) => Right(org.llm4s.agent.graph.middleware.BoundaryResult(answer))
+        case None    => ask(AgentMiddlewareQuestionSpec.Need("review the answer"))
+      }
+  }
+
+  /** The view (`Counting` unless named) of `thread`'s latest checkpoint, read after the run. */
+  def viewOfLatest(
+    agent: Agent,
+    thread: String,
+    config: RunConfig = RunConfig(),
+    view: AguiStateView = Counting
+  ): ujson.Value =
     agent.runtime
       .history(ThreadId(thread), limit = 1, config = config)
       .fold(e => fail(e.message), _.headOption.getOrElse(fail(s"no checkpoint on $thread")))
-      .pipe(c => Counting.view(c).fold(e => fail(e.message), _.getOrElse(fail("no view"))))
+      .pipe(c => view.view(c).fold(e => fail(e.message), _.getOrElse(fail("no view"))))
 
   /** The state a client holds after `events`: each `STATE_SNAPSHOT` replaces it, each `STATE_DELTA` patches it. */
   def stateOf(events: Vector[AguiEvent]): ujson.Value =
