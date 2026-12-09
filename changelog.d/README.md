@@ -37,8 +37,10 @@ breaking: `llm4s-foo` (Experimental): what breaks ([migration](docs/reference/mi
 
 - Each entry starts `- **Added**`, `**Changed**`, `**Removed**` or `**Fixed**`, is at most 2 lines (a continuation
   line is indented two spaces) and 900 characters, and links its issue. Detail goes in the docs and the migration guide.
-- The front matter is optional: `breaking:` adds a line under `### Breaking changes`, which also links its note in
-  `docs/reference/migration.md`.
+- The front matter is optional: `breaking:` adds a line under `### Breaking changes`, which also links its note's
+  entry in `docs/reference/migration.md`. The note itself goes on the next release's upgrade page under
+  `docs/migrations/` (now `1-0-to-1-1.md`, or `1-0-to-1-1-rag-and-memory.md` for RAG and memory), as a `###` heading
+  with an explicit `{#id}`, and its entry, an `<a id>` with that id linking to the note, goes in `migration.md`.
 - Relative links are written from the repository root, as in `CHANGELOG.md`, and must name a file that exists.
 - A follow-up to unreleased work edits that issue's fragment (or its entry, if it is already in `CHANGELOG.md`); it
   never adds another.
