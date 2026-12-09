@@ -4,7 +4,7 @@ import org.llm4s.agent.{ AgentStatus, Suspension }
 import org.llm4s.agent.agui.AguiEvent.*
 import org.llm4s.agent.agui.AguiFixtures.*
 import org.llm4s.agent.graph.*
-import org.llm4s.agent.graph.toolloop.{ ApprovalRequest, ApprovalSource }
+import org.llm4s.agent.graph.toolloop.{ ApprovalRequest, ApprovalSource, TurnOutcome }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.*
 import org.llm4s.media.{ MediaSource, MediaType }
@@ -260,56 +260,62 @@ class AguiStateSpec extends AnyFlatSpec with Matchers with EitherValues:
     back.message shouldBe Some(user)
   }
 
-  // ---- a turn whose answer its afterAgent hooks have not passed (AguiTurns)
+  // ---- an answer its afterAgent hooks have not passed (AguiTurns): decided from the content
 
-  private def pending(node: String) =
-    GraphSnapshot.PendingTask("t9", node, VersionedJson(1, ujson.Null), None, None, None, None)
+  private def answered = Seq(UserMessage("q"), AssistantMessage("the answer"))
 
-  /** A continuation a finish task raised: an afterAgent question resumes at its own asked node. */
-  private def parkedAt(node: String) =
-    GraphSnapshot.ParkedContinuation(
-      "i9",
-      "assistant/asked/review/afterAgent",
-      VersionedJson(1, ujson.Null),
-      "t9",
-      node,
-      None,
-      None
-    )
+  /** A checkpoint whose turn has no outcome yet: its trailing answer has not passed the hooks. */
+  private def unpassedAt(messages: Seq[Message]): Checkpoint = checkpoint(messages, outcome = None)
 
-  /** A checkpoint holding `messages` and a finish task (or a continuation parked at finish), as a model step leaves it. */
-  private def atFinish(messages: Seq[Message], parked: Boolean = false): Checkpoint =
-    val c = checkpoint(messages)
-    val s =
-      if parked then c.snapshot.withParked(Vector(parkedAt("assistant/finish")))
-      else c.snapshot.withFrontier(Vector(pending("assistant/finish")))
-    c.withSnapshot(s)
-
-  "AguiTurns.isFinish" should "know an agent's finish node by ToolLoop.finishNode, and nothing else" in {
-    AguiTurns.isFinish("assistant/finish") shouldBe true
-    AguiTurns.isFinish("expert-2/finish") shouldBe true
-    AguiTurns.isFinish("assistant/model") shouldBe false
-    AguiTurns.isFinish("assistant/finished") shouldBe false
-    AguiTurns.isFinish("/finish") shouldBe false
-    AguiTurns.isFinish("a/b/finish") shouldBe false
-    AguiTurns.isFinish("not an id!/finish") shouldBe false
+  "AguiTurns.unpassed" should "hold a trailing answer only when the turn's outcome is Completed or Truncated" in {
+    AguiTurns.unpassed(checkpoint(answered)) shouldBe false
+    AguiTurns.unpassed(checkpoint(answered, Some(TurnOutcome.Truncated))) shouldBe false
+    AguiTurns.unpassed(unpassedAt(answered)) shouldBe true
+    // a limit is no pass: an answer trailing there was never checked
+    AguiTurns.unpassed(checkpoint(answered, Some(TurnOutcome.StepLimitReached))) shouldBe true
+    AguiTurns.unpassed(checkpoint(answered, Some(TurnOutcome.TokenLimitReached))) shouldBe true
   }
 
-  "A checkpoint whose finish has not run" should "show no state: the view is not called, the last state stands" in {
+  it should "hold nothing back when the trailing message is not an answer" in {
+    val call = AssistantMessage(None, Seq(ToolCall(ToolCallId("c1"), "deploy", ujson.Obj())))
+    AguiTurns.unpassed(unpassedAt(Seq(UserMessage("q"), call))) shouldBe false
+    AguiTurns.unpassed(unpassedAt(Seq(UserMessage("q"), call, ToolMessage("done", ToolCallId("c1"))))) shouldBe false
+    AguiTurns.unpassed(unpassedAt(Seq(UserMessage("q")))) shouldBe false
+  }
+
+  it should "take the answer after a block, whose turn was retracted, as passed, but not after an abandon" in {
+    val failed = unpassedAt(answered).withStatus(CheckpointStatus.Failed)
+    AguiTurns.unpassed(failed.withOutcome(RunOutcome.Blocked("NoSecrets"))) shouldBe false
+    AguiTurns.unpassed(failed.withOutcome(RunOutcome.OutputInvalid(Vector("x")))) shouldBe false
+    AguiTurns.unpassed(failed.withOutcome(RunOutcome.Failed("ValidationError", "blank"))) shouldBe false
+    AguiTurns.unpassed(failed.withOutcome(RunOutcome.Failed(org.llm4s.agent.Agent.AbandonedKind, "x"))) shouldBe true
+    // a Running checkpoint naming no outcome: not a block
+    AguiTurns.unpassed(unpassedAt(answered).withOutcome(RunOutcome.Blocked("g"))) shouldBe true
+  }
+
+  it should "hold a trailing answer back when the turn key or the messages do not decode, on the safe side" in {
+    val c = checkpoint(answered)
+    val broken =
+      c.withSnapshot(c.snapshot.withState(c.snapshot.state.updated("turn", VersionedJson(1, ujson.Str("?")))))
+    AguiTurns.unpassed(broken) shouldBe true
+    val noTurn = c.withSnapshot(c.snapshot.withState(c.snapshot.state - "turn"))
+    AguiTurns.unpassed(noTurn) shouldBe true
+  }
+
+  "A checkpoint holding an unpassed answer" should "show no state: the view is not called, the last state stands" in {
     var called = 0
     val m = started(AguiStateView { _ =>
       called += 1; Right(Some(ujson.Obj("pad" -> long, "n" -> called)))
     })
-    m.stateDelta(atFinish(Seq(UserMessage("q"), AssistantMessage("the answer")))) shouldBe empty
-    m.stateDelta(atFinish(Seq(UserMessage("q"), AssistantMessage("the answer")), parked = true)) shouldBe empty
+    m.stateDelta(unpassedAt(answered)) shouldBe empty
     called shouldBe 0
-    m.stateDelta(checkpoint(Seq(UserMessage("q")))).map(_.eventType) shouldBe Vector("STATE_SNAPSHOT")
+    m.stateDelta(checkpoint(answered)).map(_.eventType) shouldBe Vector("STATE_SNAPSHOT")
     called shouldBe 1
   }
 
-  it should "leave its unpassed answer out of the closing MESSAGES_SNAPSHOT, keeping the user's own message" in {
+  it should "leave only the answer out of the closing MESSAGES_SNAPSHOT, keeping the user's own message" in {
     val msgs = Seq(UserMessage("earlier"), AssistantMessage("kept"), UserMessage("q"), AssistantMessage("the answer"))
-    valid(mapper().finished(Right(result(AgentStatus.Completed("x"))), Some(atFinish(msgs)))).head shouldBe
+    valid(mapper().finished(Right(result(AgentStatus.Completed("x"))), Some(unpassedAt(msgs)))).head shouldBe
       MessagesSnapshot(
         Vector(
           ujson.Obj("id" -> "t1.0", "role" -> "user", "content"      -> "earlier"),
@@ -322,75 +328,38 @@ class AguiStateSpec extends AnyFlatSpec with Matchers with EitherValues:
       .messages should have size 4
   }
 
+  it should "keep a turn's tool call and result, leaving out only its answer" in {
+    // W3: User, Assistant(toolCalls), Tool, Assistant(answer), not passed: the first three kept
+    val call = AssistantMessage(None, Seq(ToolCall(ToolCallId("c1"), "deploy", ujson.Obj())))
+    val msgs = Seq(UserMessage("q"), call, ToolMessage("done", ToolCallId("c1")), AssistantMessage("the answer"))
+    val ms = valid(mapper().finished(Right(result(AgentStatus.Completed("x"))), Some(unpassedAt(msgs)))).head
+      .asInstanceOf[MessagesSnapshot]
+      .messages
+    ms.map(_("role").str) shouldBe Vector("user", "assistant", "tool")
+    ms(1)("toolCalls")(0)("id").str shouldBe "c1"
+  }
+
   it should "give an interrupt ending the last state sent, never its own view" in {
     val m = started(todos, Some(ujson.Obj("todos" -> ujson.Arr("kept"))))
-    val closing = atFinish(Nil, parked = true).withSnapshot(
-      atFinish(Nil, parked = true).snapshot.withState(Map("todos" -> VersionedJson(1, ujson.Arr("unpassed"))))
-    )
+    val c = unpassedAt(answered)
+    val closing =
+      c.withSnapshot(c.snapshot.withState(c.snapshot.state + ("todos" -> VersionedJson(1, ujson.Arr("unpassed")))))
     m.finished(Right(result(AgentStatus.Suspended(approval))), Some(closing)).head shouldBe
       StateSnapshot(ujson.Obj("todos" -> ujson.Arr("kept")))
   }
 
-  it should "be found by a frontier task a finish task raised (a resumed afterAgent question re-running the hooks)" in {
-    // the resumed continuation runs on the middleware's asked node, the finish node only its origin
-    val resumed = GraphSnapshot.PendingTask(
-      "t9",
-      "assistant/asked/review/afterAgent",
-      VersionedJson(1, ujson.Null),
-      None,
-      None,
-      Some("t8"),
-      Some("assistant/finish")
-    )
-    val c = checkpoint(Seq(UserMessage("q"), AssistantMessage("the answer")))
-    AguiTurns.unfinished(c.withSnapshot(c.snapshot.withFrontier(Vector(resumed)))) shouldBe true
-    AguiTurns.unfinished(c.withSnapshot(c.snapshot.withFrontier(Vector(pending("assistant/model"))))) shouldBe false
-  }
-
-  it should "be found by a breakpoint before a finish task, which parks to resume at the finish node itself" in {
-    val beforeFinish = GraphSnapshot.ParkedContinuation(
-      "i9",
-      "assistant/finish",
-      VersionedJson(1, ujson.Null),
-      "t8",
-      "assistant/model",
-      None,
-      None,
-      Some(BreakpointPhase.Before)
-    )
-    val c = checkpoint(Seq(UserMessage("q"), AssistantMessage("the answer")))
-    AguiTurns.unfinished(c.withSnapshot(c.snapshot.withParked(Vector(beforeFinish)))) shouldBe true
-  }
-
-  "The MESSAGES_SNAPSHOT fallback to the result's messages" should "leave out an answer a suspension holds for review" in {
-    // used when the closing checkpoint cannot be read: the result of a run suspended by an afterAgent question, or
-    // held before its finish, carries the answer its hooks have not passed
-    val msgs = Seq(UserMessage("q"), AssistantMessage("the answer"))
-    val asked = Suspension(middlewareQuestions =
-      Vector(
-        InterruptId("i1") -> org.llm4s.agent.graph.toolloop.MiddlewareQuestionRequest(
-          org.llm4s.agent.AgentId.unsafe("assistant"),
-          org.llm4s.agent.graph.middleware.MiddlewareId("review"),
-          org.llm4s.agent.graph.toolloop.MiddlewareHook.AfterAgent,
-          ujson.Obj("what" -> "review")
-        )
-      )
-    )
-    val held = Suspension(breakpoints =
-      Vector(
-        InterruptId("i1") -> org.llm4s.agent.graph.toolloop.BreakpointRequest(
-          NodeId("assistant/finish"),
-          BreakpointPhase.Before
-        )
-      )
-    )
-    Seq(asked, held).foreach { s =>
-      val out = valid(mapper().finished(Right(result(AgentStatus.Suspended(s), msgs)), None))
-      out.collect { case MessagesSnapshot(ms) => ms }.head shouldBe
-        Vector(ujson.Obj("id" -> "t1.0", "role" -> "user", "content" -> "q"))
-    }
-    // an approval holds no answer: the result's messages as they are
-    valid(mapper().finished(Right(result(AgentStatus.Suspended(approval), msgs)), None)).collect {
-      case MessagesSnapshot(ms) => ms
-    }.head should have size 2
+  "The MESSAGES_SNAPSHOT fallback to the result's messages" should "keep a trailing answer only for a turn that passed" in {
+    // used when the closing checkpoint cannot be read: a suspended run's answer, whatever holds it, has not passed
+    def snapshotOf(status: AgentStatus, msgs: Seq[Message]) =
+      valid(mapper().finished(Right(result(status, msgs)), None)).collect { case MessagesSnapshot(ms) => ms }.head
+    snapshotOf(AgentStatus.Suspended(approval), answered) shouldBe
+      Vector(ujson.Obj("id" -> "t1.0", "role" -> "user", "content" -> "q"))
+    snapshotOf(AgentStatus.StepLimitReached, answered) should have size 1
+    snapshotOf(AgentStatus.Completed("the answer"), answered) should have size 2
+    snapshotOf(AgentStatus.Truncated("the answer"), answered) should have size 2
+    // after a block the turn is retracted: a trailing answer is an earlier turn's
+    snapshotOf(AgentStatus.Blocked("g", None), answered) should have size 2
+    // a suspension on a tool call: its call is not an answer, and is kept
+    val call = AssistantMessage(None, Seq(ToolCall(ToolCallId("c1"), "rm", ujson.Obj())))
+    snapshotOf(AgentStatus.Suspended(approval), Seq(UserMessage("q"), call)) should have size 2
   }

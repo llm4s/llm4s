@@ -145,7 +145,7 @@ final class AguiMapper(
    * ([[AguiTurns]]): the client keeps the last state sent.
    */
   private[agui] def viewOf(checkpoint: Checkpoint): Option[ujson.Value] =
-    if AguiTurns.unfinished(checkpoint) then None
+    if AguiTurns.unpassed(checkpoint) then None
     else viewed(checkpoint)
 
   private def viewed(checkpoint: Checkpoint): Option[ujson.Value] =
@@ -173,11 +173,11 @@ final class AguiMapper(
     if ended || !begun then Vector.empty
     else
       val closed = close()
-      // the result's messages, when the closing checkpoint cannot be read: without an answer a suspension holds
+      // the result's messages, when the closing checkpoint cannot be read: a trailing answer only when the turn passed
       val fallback = result.toOption.map { r =>
         r.status match
-          case AgentStatus.Suspended(s) if AguiTurns.holdsAnswer(s) => AguiTurns.withoutAnswer(r.messages.toVector)
-          case _                                                    => r.messages
+          case status if AguiTurns.passed(status) => r.messages
+          case _                                  => AguiTurns.withoutAnswer(r.messages.toVector)
       }
       val messages = AguiMessages.snapshot(threadId, closing, fallback).toVector
       val usage    = result.toOption.map(r => AguiUsage.of(r.runUsage)).getOrElse(Vector.empty)

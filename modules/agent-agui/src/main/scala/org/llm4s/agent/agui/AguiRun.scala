@@ -87,6 +87,10 @@ object AguiRun:
   /** The roles that never seed a thread: an agent's history holds no system message (design, decision 7). */
   private val UnseedableRoles: Set[String] = Set("system", "developer")
 
+  /** Why input on a thread whose last answer has not passed the agent's checks, and could not be recovered, is refused. */
+  private[agui] val UnpassedRefusal: String =
+    "the last answer has not passed the agent's checks; the application must recover the thread"
+
   /** A client's `runId`: 1 to 128 characters of `A-Z a-z 0-9 . _ : -` (design, decision 7). */
   private val ClientRunId = "[A-Za-z0-9._:-]{1,128}".r
 
@@ -151,7 +155,10 @@ object AguiRun:
       while !closed && bytes > 0 && bytes + size > limit do
         if interruptible then room.await() else room.awaitUninterruptibly()
       if !closed then
-        items.enqueue(item -> size)
+        // adjacent state marks are one: the writer reads only a batch's newest, so marks stay bounded by the frames
+        if item.isInstanceOf[Item.State] && items.lastOption.exists(_._1.isInstanceOf[Item.State]) then
+          items(items.size - 1) = item -> size
+        else items.enqueue(item        -> size)
         bytes += size
         ready.signal()
     }
@@ -298,19 +305,44 @@ object AguiRun:
       seed() match
         case Left(refused) => refused()
         case Right(history) =>
-          def start(listener: StreamEvent => Unit): Result[AgentRun] =
-            agent.stream(threadId, message, config, history, nested = false)(listener) match
-              // a run stopped before its answer passed the afterAgent hooks: abandoning would keep that answer as the
-              // turn's history, so it stays refused; `Agent.recover` runs the hooks again
-              case refused @ Left(_: GraphError.IncompleteRun)
-                  if options.onIncomplete == AguiIncomplete.Abandon && latest().exists(AguiTurns.unfinished) =>
-                refused
-              case Left(_: GraphError.IncompleteRun) if options.onIncomplete == AguiIncomplete.Abandon =>
-                agent
-                  .abandon(threadId, config = config.withRunId(RunId.random()))
-                  .flatMap(_ => agent.stream(threadId, message, config, history, nested = false)(listener))
-              case other => other
-          follow(Set.empty)(start)
+          recovered() match
+            case Some(refusedOrAnswered) => refusedOrAnswered()
+            case None =>
+              def start(listener: StreamEvent => Unit): Result[AgentRun] =
+                agent.stream(threadId, message, config, history, nested = false)(listener) match
+                  case Left(_: GraphError.IncompleteRun) if options.onIncomplete == AguiIncomplete.Abandon =>
+                    agent
+                      .abandon(threadId, config = config.withRunId(RunId.random()))
+                      .flatMap(_ => agent.stream(threadId, message, config, history, nested = false)(listener))
+                  case other => other
+              follow(Set.empty)(start)
+
+    /**
+     * Under [[AguiIncomplete.Abandon]]: a thread whose last run stopped with an answer its `afterAgent` hooks have not
+     * passed (a client gone or a deadline while they ran) is recovered first, so the hooks run again and pass or block
+     * it; abandoning would keep that answer as the turn's history. `None` to go on with the turn; else what to send
+     * instead: its interrupts when the recovery suspended, or a refusal when it failed or the thread could not be read.
+     */
+    private def recovered(): Option[() => Unit] =
+      if options.onIncomplete != AguiIncomplete.Abandon then None
+      else
+        read(agent.runtime.history(threadId, limit = 1, config = config)) match
+          case Left(error) => Some(() => refuse(codeOf(error), messageOf(error)))
+          case Right(latest)
+              if latest.headOption.exists(c => c.status == CheckpointStatus.Running && AguiTurns.unpassed(c)) =>
+            agent.recover(threadId, config.withRunId(RunId.random())) match
+              case Right(result) =>
+                result.status match
+                  case AgentStatus.Suspended(suspension) => Some(() => interruptsAgain(suspension))
+                  case _                                 => None
+              case Left(error: GraphError.ThreadBusy) => Some(() => refuse(codeOf(error), messageOf(error)))
+              case Left(error) =>
+                logger.warn(
+                  s"Recovering thread ${loggable(threadId.value)}, whose last answer has not passed the agent's checks, " +
+                    s"failed (${error.getClass.getSimpleName}); the input is refused"
+                )
+                Some(() => refuse(AguiMapper.Codes.IncompleteRun, UnpassedRefusal))
+          case Right(_) => None
 
     /** The history a new thread is seeded with: the input's earlier messages with `seedHistory`, else none. */
     private def seed(): Either[() => Unit, Seq[Message]] =
