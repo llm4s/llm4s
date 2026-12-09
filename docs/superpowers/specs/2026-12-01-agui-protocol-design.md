@@ -401,6 +401,14 @@ patch is larger than the value. `MESSAGES_SNAPSHOT` is sent once, before the ter
 checkpoint, mapping `UserMessage`, `AssistantMessage` (text, `toolCalls` with arguments as a JSON string) and
 `ToolMessage` to their AG-UI roles; system messages are left out.
 
+As built (U3): a run's last commit is its terminal event (`RunCompleted`, `RunSuspended`, `RunFailed`), which names
+the closing checkpoint, not a `CheckpointCommitted`; both kinds of commit count, and the closing marks the checkpoint
+it read too, so the last state precedes the closing snapshot even when following stopped. A turn's answer is committed
+by its model step before the finish runs the output guardrails, so a superstep checkpoint is read only once a later
+superstep commits: mid-run state lags one superstep, and a blocked answer reaches no state event. The first view of a
+new thread, which has no checkpoint before the turn, is sent as a `STATE_SNAPSHOT` when the run first commits. A user
+or tool message with media is sent as AG-UI content parts.
+
 **Reasoning.** An agent's state is its messages plus whatever its middleware keeps (todos, files, memory); which of it
 a front end may see is the application's choice, and the safe default is none. A view over the checkpoint puts the
 content read where content is already stored. Messages are sent only at the end so that no snapshot can show a turn

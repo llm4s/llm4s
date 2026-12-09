@@ -25,6 +25,12 @@ import scala.util.control.NonFatal
  * the last event delivered, under the run's tenant, at most [[AguiOptions.maxResubscribes]] times; the turn is never
  * cancelled for it, and the closing `MESSAGES_SNAPSHOT` repairs the lost text. No checkpoint is read on a listener.
  *
+ * With a state view ([[AguiOptions.stateView]], decision 5), the view of the thread's latest checkpoint is sent as
+ * `STATE_SNAPSHOT` after `RUN_STARTED`. The listener only marks each durable record that names a checkpoint; the
+ * writer, for each batch of frames it takes, reads the newest marked checkpoint once and writes its
+ * [[AguiMapper.stateDelta]] at that mark, so reads are coalesced and the last one, of the checkpoint the run ended on,
+ * is written before the terminal event.
+ *
  * A failed `emit` (the client went away) cancels the run, waits for it to end and frees the thread, writing nothing
  * more. An interrupt of the calling thread while it awaits the run cancels the run too, then writes one terminal
  * event: the run's own (`RUN_FINISHED` `cancelled` for a cancelled turn), or `RUN_ERROR` `llm4s:cancel_timeout` when it
@@ -55,7 +61,10 @@ object AguiRun:
   )(emit: AguiEvent => Unit): Unit =
     new Session(agent, input, scope, options, config, Probe(), emit).run()
 
-  /** [[stream]] with test hooks: `onListen` runs first on every listener call, `onRead` on every store read. */
+  /**
+   * [[stream]] with test hooks: `onListen` runs first on every listener call, `onRead` on every store read,
+   * `onBatch` on every writer batch holding state marks (their checkpoint ids), `onStateRead` before each state read.
+   */
   private[agui] def probed(
     agent: Agent,
     input: AguiInput,
@@ -70,7 +79,9 @@ object AguiRun:
     onListen: StreamEvent => Unit = _ => (),
     onRead: () => Unit = () => (),
     onResubscribed: () => Unit = () => (),
-    beforeResubscribe: () => Unit = () => ()
+    beforeResubscribe: () => Unit = () => (),
+    onBatch: Vector[String] => Unit = _ => (),
+    onStateRead: String => Unit = _ => ()
   )
 
   /** The roles that never seed a thread: an agent's history holds no system message (design, decision 7). */
@@ -114,6 +125,9 @@ object AguiRun:
   private enum Item:
     case Frame(event: AguiEvent)
     case Resubscribe(afterSeq: Long)
+
+    /** The run committed checkpoint `checkpointId`: its state events go here, read by the writer. */
+    case State(checkpointId: String)
     case Done
 
   /** The frames waiting for the writer, bounded in bytes; one frame larger than the bound still passes alone. */
@@ -138,14 +152,15 @@ object AguiRun:
         ready.signal()
     }
 
-    def take(): Item = locked(lock) {
+    /** Every item queued, waiting for one; `Done` alone once closed and empty. */
+    def takeAll(): Vector[Item] = locked(lock) {
       while items.isEmpty && !closed do ready.await()
-      if items.isEmpty then Item.Done
+      if items.isEmpty then Vector(Item.Done)
       else
-        val (item, size) = items.dequeue()
-        bytes -= size
+        val all = items.dequeueAll(_ => true).map(_._1).toVector
+        bytes = 0
         room.signalAll()
-        item
+        all
     }
 
     /** Drops what is queued and everything put later; for a client that has gone. */
@@ -175,8 +190,18 @@ object AguiRun:
     private val outbound = new Outbound(options.outboundBytes)
 
     // mapLock orders mapping and buffering: held while a listener (or the closing) maps and appends its frames
-    private val mapLock = new ReentrantLock()
-    private var mapper  = refusal()
+    private val mapLock           = new ReentrantLock()
+    @volatile private var mapper  = refusal()
+    private val viewing           = !(options.stateView eq AguiStateView.none)
+    @volatile private var initial = Option.empty[ujson.Value]
+
+    /**
+     * Under the map lock: the last superstep checkpoint, marked for the writer only once a later superstep commits. A
+     * turn's answer is committed by its model step before the finish runs the output guardrails, which may retract
+     * it with the run's terminal checkpoint; so the checkpoint right before the terminal one is never read, and the
+     * terminal one (or the closing's latest) is. Mid-run state thus lags one superstep.
+     */
+    private var held = Option.empty[String]
     // stateLock guards what the closing waits on; never held while waiting for buffer room
     private val stateLock              = new ReentrantLock()
     private val changed                = stateLock.newCondition()
@@ -301,6 +326,8 @@ object AguiRun:
     /** Starts the run with this session's listener, follows it to its end and closes it. */
     private def follow(answering: Set[ToolCallId])(start: (StreamEvent => Unit) => Result[AgentRun]): Unit =
       mapper = new AguiMapper(threadId, input.runId, Some(config.runId), options, answering)
+      // the state before the turn, read here and never on the listener; a new thread has none
+      if viewing then initial = latest().flatMap(mapper.viewOf)
       start(listen) match
         case Left(error) => refuse(codeOf(error), messageOf(error))
         case Right(run) =>
@@ -323,11 +350,20 @@ object AguiRun:
       if run.cancelAndAwaitEnd(options.drainTimeout) then
         val _ = run.awaitEnded()
 
+    /**
+     * The closing: with a state view, the checkpoint the run ended on is marked for the writer first, so its state
+     * events precede the closing snapshot and terminal event even when following stopped before its record arrived.
+     */
     private def close(result: Result[AgentResult]): Unit =
       awaitTerminal()
       stopFollowing()
       val closing = latest()
-      mapped(_.finished(result, closing))
+      locked(mapLock) {
+        val m = mapper
+        send(if m.isStarted then Vector.empty else m.started(initial))
+        if viewing && !m.isEnded then closing.foreach(c => outbound.put(Item.State(c.id), 0, interruptible = false))
+        send(m.finished(result, closing))
+      }
 
     /**
      * Waits, within the drain timeout, for a resubscription to deliver the run's terminal durable event. An interrupt
@@ -358,7 +394,7 @@ object AguiRun:
       if !locked(stateLock)(closing) then
         locked(mapLock) {
           val m   = mapper
-          val out = (if m.isStarted then Vector.empty else m.started(None)) ++ m.onEvent(event)
+          val out = (if m.isStarted then Vector.empty else m.started(initial)) ++ m.onEvent(event)
           val again = locked(stateLock) {
             event match
               case StreamEvent.Durable(record) if terminal(record, config.runId) => terminalSeen = true
@@ -380,6 +416,24 @@ object AguiRun:
           }
           if streamFailed then cancelRun()
           out.foreach(enqueue(_, interruptible = true))
+          // a checkpoint the run committed: its state is the writer's to read (decision 2, "Buffers"), one commit
+          // late, so a step the run's finish may still retract (a guarded answer) is never shown; see `held`
+          event match
+            case StreamEvent.Durable(record) if viewing && !m.isEnded =>
+              record.checkpointId.foreach { id =>
+                // a commit names the checkpoint it wrote; other records name the one their task ran in
+                val release = record.event match
+                  case RunEvent.CheckpointCommitted(_) =>
+                    val previous = held
+                    held = Some(id)
+                    previous
+                  case _ if terminal(record, config.runId) =>
+                    held = None
+                    Some(id)
+                  case _ => None
+                release.foreach(r => outbound.put(Item.State(r), 0, interruptible = true))
+              }
+            case _ => ()
           event match
             case StreamEvent.Disconnected(lastSeq, _) if again =>
               outbound.put(Item.Resubscribe(lastSeq), 0, interruptible = true)
@@ -395,18 +449,55 @@ object AguiRun:
      */
     private def write(): Unit =
       try
-        var going = true
+        var going    = true
+        var lastRead = Option.empty[String]
         while going do
-          outbound.take() match
-            case Item.Done => going = false
-            case Item.Frame(event) =>
-              try emit(event)
-              catch
-                case e: Throwable =>
-                  clientGone(e)
-                  going = false
-            case Item.Resubscribe(afterSeq) => resubscribe(afterSeq)
+          val batch = outbound.takeAll()
+          // one checkpoint read per batch: the newest marked, at its mark, which follows every frame before it
+          val marks = batch.collect { case Item.State(id) => id }
+          if marks.nonEmpty then probe.onBatch(marks)
+          val newest = batch.lastIndexWhere(_.isInstanceOf[Item.State])
+          var i      = 0
+          while going && i < batch.length do
+            batch(i) match
+              case Item.Done                  => going = false
+              case Item.Frame(event)          => going = emitted(event)
+              case Item.Resubscribe(afterSeq) => resubscribe(afterSeq)
+              case Item.State(id) if i == newest && !lastRead.contains(id) =>
+                lastRead = Some(id)
+                val events = stateOf(id)
+                var j      = 0
+                while going && j < events.length do
+                  going = emitted(events(j))
+                  j += 1
+              case Item.State(_) => ()
+            i += 1
       catch case e: Throwable => clientGone(e)
+
+    /** `event` written to the client; `false`, the client gone, when `emit` throws anything. */
+    private def emitted(event: AguiEvent): Boolean =
+      try
+        emit(event)
+        true
+      catch
+        case e: Throwable =>
+          clientGone(e)
+          false
+
+    /**
+     * The state events of checkpoint `id`, read on the writer. A failed or throwing read is logged and gives nothing:
+     * the client keeps the last state sent, and the run goes on.
+     */
+    private def stateOf(id: String): Vector[AguiEvent] =
+      probe.onStateRead(id)
+      Try(read(agent.runtime.checkpoint(threadId, id, config))).toEither match
+        case Right(Right(checkpoint)) => mapper.stateDelta(checkpoint)
+        case Right(Left(error)) =>
+          logger.warn(s"Reading checkpoint $id for the state view failed: ${error.getClass.getSimpleName}")
+          Vector.empty
+        case Left(thrown) =>
+          logger.warn(s"Reading checkpoint $id for the state view threw ${thrown.getClass.getSimpleName}")
+          Vector.empty
 
     private def clientGone(e: Throwable): Unit =
       logger.info(
@@ -452,7 +543,7 @@ object AguiRun:
     /** Maps with the run's mapper under the map lock, after `RUN_STARTED` if the listener never wrote it. */
     private def mapped(f: AguiMapper => Vector[AguiEvent]): Unit = locked(mapLock) {
       val m = mapper
-      send((if m.isStarted then Vector.empty else m.started(None)) ++ f(m))
+      send((if m.isStarted then Vector.empty else m.started(initial)) ++ f(m))
     }
 
     private def send(events: Vector[AguiEvent]): Unit = events.foreach(enqueue(_, interruptible = false))

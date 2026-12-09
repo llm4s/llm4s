@@ -1,0 +1,54 @@
+package org.llm4s.agent.agui
+
+import org.llm4s.agent.graph.Checkpoint
+import org.llm4s.annotation.Experimental
+import org.llm4s.types.Result
+
+/**
+ * Which part of a thread's state an AG-UI client may see (design `docs/superpowers/specs/2026-12-01-agui-protocol-design.md`,
+ * decision 5; RFC 0012 section 3): a function of the thread's checkpoint, set with [[AguiOptions.withStateView]]. The
+ * application chooses it; nothing the client sends does (`RunAgentInput.state` is ignored). The default,
+ * [[AguiStateView.none]], shows nothing, and no state event is sent then except the `{}` snapshot an interrupt ending
+ * requires.
+ *
+ * With a view, [[AguiRun]] sends its value of the thread's latest checkpoint as `STATE_SNAPSHOT` after `RUN_STARTED`,
+ * then, as the run commits checkpoints, a `STATE_DELTA` (an RFC 6902 patch, [[JsonPatch]]) whenever the value changes,
+ * ending with the checkpoint the run ended on. Mid-run state lags one superstep: a turn's answer is committed before
+ * its output guardrails run, and a checkpoint is read only once a later one shows it was not retracted.
+ * The checkpoint holds content (the messages, a middleware's keys): a view that shows `messages` shows each committed
+ * step's messages as they commit, a blocked turn's earlier steps included, where the closing `MESSAGES_SNAPSHOT` shows
+ * only what the thread keeps.
+ *
+ * `view` runs on [[AguiRun]]'s writer thread, never on the run's listener, and must not block for long: the client's
+ * frames wait behind it. A `Left` or a throw is logged (by class only) and skipped: the client keeps the last state
+ * sent. `Right(None)` shows nothing for that checkpoint, the last state sent standing. Experimental: a member added
+ * later gets a default (RFC 0012).
+ */
+@Experimental
+trait AguiStateView:
+
+  /** The state the client may see at `checkpoint`; `None` to show nothing for it. */
+  def view(checkpoint: Checkpoint): Result[Option[ujson.Value]]
+
+@Experimental
+object AguiStateView:
+
+  /** No state is shown: the default. */
+  val none: AguiStateView = new AguiStateView:
+    def view(checkpoint: Checkpoint): Result[Option[ujson.Value]] = Right(None)
+    override def toString: String                                 = "AguiStateView.none"
+
+  /** A view from a function. */
+  def apply(f: Checkpoint => Result[Option[ujson.Value]]): AguiStateView = new AguiStateView:
+    def view(checkpoint: Checkpoint): Result[Option[ujson.Value]] = f(checkpoint)
+
+  /**
+   * The state keys `ids`, as one object of each present key's stored JSON (`{id: value}`, the version left out); a key
+   * the checkpoint does not hold is left out. Always a value, `{}` when none is present.
+   */
+  def keys(ids: String*): AguiStateView =
+    val wanted = ids.distinct
+    apply { checkpoint =>
+      val state = checkpoint.snapshot.state
+      Right(Some(ujson.Obj.from(wanted.flatMap(id => state.get(id).map(v => id -> ujson.copy(v.value))))))
+    }
