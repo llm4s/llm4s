@@ -30,7 +30,8 @@ import scala.jdk.CollectionConverters._
  *    block above holding no other key of that file, so `credentials { anthropic { apiKey = ... } }` is described once.
  *    A key with none fails the task: the comment in reference.conf is the documentation.
  *
- * A key whose name ends in `apiKey`, `password`, `secret` or `token` never shows a value, only its variables.
+ * A key named like a credential (ending in `apiKey`, `secretKey`, `privateKey`, `accessKey`, `password`, `passphrase`,
+ * `secret`, `token` or `credentials`, in any case) never shows a value, only its variables.
  *
  * Every key belongs to one of `Groups`, matched by path prefix; a key in none fails the task, so a new area gets a
  * fixed heading (the site's link checker reads headings, never generated anchors).
@@ -115,7 +116,11 @@ object ConfigKeys {
     sources: Seq[Source]
   )
 
-  private val SecretName = "(?i).*(apikey|password|secret|token)$".r
+  /** A key named like a credential: its value is never printed, only its variables. */
+  private val SecretName =
+    "(?i).*(apikey|secretkey|privatekey|accesskey|password|passphrase|passwd|secret|token|credentials?)$".r
+
+  def isSecret(name: String): Boolean = SecretName.pattern.matcher(name).matches
   private val Duration =
     """^\d+(\.\d+)?\s*(ns|nanos?|nanoseconds?|us|micros?|microseconds?|ms|millis|milliseconds?|s|seconds?|m|minutes?|h|hours?|d|days?)$""".r
   private val Size =
@@ -197,13 +202,32 @@ object ConfigKeys {
     def llm4s(c: com.typesafe.config.Config): Seq[(List[String], ConfigValue)] =
       if (c.hasPath("llm4s")) leaves(c.getObject("llm4s"), Nil, llm4sRoot) else Nil
     val defaultLeaves = llm4s(defaults).toMap
-    val envOf: Map[List[String], Seq[String]] = withVar
+    // which variables each key reads, in no order yet
+    val readers: Map[List[String], Set[String]] = withVar
       .flatMap { case (v, c) =>
         llm4s(c).collect { case (p, value) if String.valueOf(value.unwrapped).contains(marker(v)) => p -> v }
       }
       .groupBy(_._1)
-      .map { case (p, vs) => p -> vs.map(_._2) }
-    val paths = (defaultLeaves.keySet ++ envOf.keySet).toSeq
+      .map { case (p, vs) => p -> vs.map(_._2).toSet }
+    // the key's value with every one of `set` set, resolved as HOCON does
+    def valueWith(p: List[String], set: Set[String]): String = {
+      val env = ConfigFactory.parseMap(set.map(v => v -> marker(v)).toMap.asJava)
+      val c   = parsed.withFallback(env).resolve(opts)
+      val at  = ConfigUtil.joinPath(("llm4s" :: p).asJava)
+      if (c.hasPath(at)) String.valueOf(c.getValue(at).unwrapped) else ""
+    }
+    // a key's variables in HOCON's precedence, the last winning: with all of them set, the one whose value the key
+    // takes wins; it is taken away and the rest are asked again. Order of first appearance in the file is not it: a
+    // variable an earlier key binds may be this key's last binding.
+    def precedence(p: List[String], vs: Set[String]): Seq[String] =
+      if (vs.isEmpty) Nil
+      else {
+        val value  = valueWith(p, vs)
+        val winner = vs.toSeq.sorted.find(v => value.contains(marker(v))).getOrElse(vs.toSeq.sorted.last)
+        precedence(p, vs - winner) :+ winner
+      }
+    val envOf: Map[List[String], Seq[String]] = readers.map { case (p, vs) => p -> precedence(p, vs) }
+    val paths                                 = (defaultLeaves.keySet ++ envOf.keySet).toSeq
     // how many keys of this file each block holds, for a key that takes its block's comment
     val counts = paths.flatMap(p => (1 until p.length).map(p.take)).groupBy(identity).map { case (k, v) => k -> v.size }
     def own(p: List[String]): Seq[String] =
@@ -223,7 +247,7 @@ object ConfigKeys {
     }
     paths.map { p =>
       val full    = ConfigUtil.joinPath(("llm4s" :: p).asJava)
-      val secret  = SecretName.pattern.matcher(p.last).matches
+      val secret  = isSecret(p.last)
       val default = defaultLeaves.get(p)
       val tpe = default match {
         // bound to a variable only: reference.conf gives it no value to take a type from

@@ -48,9 +48,48 @@ class ConfigKeysSpec extends AnyFlatSpec with Matchers {
     k.meaning shouldBe "The search path"
   }
 
+  it should "list a key's variables in its own precedence, not in the order the file first names them" in {
+    val conf =
+      """llm4s { tracing {
+        |  # Uses A first.
+        |  first = ${?A}
+        |  # Binds B, then A: A wins.
+        |  second = ${?B}
+        |  second = ${?A}
+        |} }""".stripMargin
+    key(conf, "llm4s.tracing.first").env shouldBe Seq("A")
+    key(conf, "llm4s.tracing.second").env shouldBe Seq("B", "A")
+  }
+
   it should "never show a secret's value" in {
-    val k = key("llm4s { rag {\n  # The password.\n  password = \"hunter2\"\n} }", "llm4s.rag.password")
-    k.default shouldBe None
+    val names = Seq(
+      "password",
+      "apiKey",
+      "secretKey",
+      "privateKey",
+      "accessKey",
+      "passphrase",
+      "clientSecret",
+      "token",
+      "credentials",
+      "keyStorePassword"
+    )
+    names.foreach { name =>
+      val conf = s"llm4s { rag {\n  # A credential.\n  $name = \"hunter2-literal\"\n} }"
+      val k    = key(conf, s"llm4s.rag.$name")
+      withClue(name)(k.default shouldBe None)
+      IO.withTemporaryDirectory { base =>
+        IO.write(new File(base, "modules/m/src/main/resources/reference.conf"), conf)
+        val Right(ks) = ConfigKeys.keys(base, Map("modules/m" -> None)): @unchecked
+        withClue(name)((ConfigKeys.page(base, ks) should not).include("hunter2-literal"))
+      }
+    }
+  }
+
+  it should "show the value of a key that only resembles a credential's name" in {
+    Seq("keyStore", "trustStore", "publicKey", "maxTokens", "secretsFile").foreach { name =>
+      withClue(name)(ConfigKeys.isSecret(name) shouldBe false)
+    }
   }
 
   it should "ignore a variable in a commented-out example" in {
