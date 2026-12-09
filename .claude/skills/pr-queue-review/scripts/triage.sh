@@ -7,7 +7,7 @@
 #         ("A draft pull request is not tested"), so it shows red on PRs that are green.
 #         action_required = a first-time contributor's run waiting for a maintainer's workflow approval.
 # new   = yes when the head differs from the commit the latest CHANGES_REQUESTED review was on (catches force-pushes); - when none.
-set -euo pipefail
+set -uo pipefail
 gh pr list --state open --limit 100 \
   --json number,author,isDraft,reviewDecision,labels,headRefOid,updatedAt,title \
   --jq '.[] | [.number, .author.login, (if .isDraft then "draft" else "ready" end), .updatedAt[0:10], (if (.reviewDecision // "") == "" then "-" else .reviewDecision end), (([.labels[].name]|join(",")) | if .=="" then "-" else . end), .headRefOid, .title[0:70]] | @tsv' |
