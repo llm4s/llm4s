@@ -26,6 +26,7 @@ over 300 characters.
 The whole program, [`GuardrailsRecipe.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/cookbook/GuardrailsRecipe.scala). `script` is the stand-in for a model that answers without a
 network or a key; `demo` runs the recipe and returns what to print.
 
+{% raw %}
 ```scala
 package org.llm4s.samples.cookbook
 
@@ -80,6 +81,7 @@ object GuardrailsRecipe extends RecipeApp {
     }
 }
 ```
+{% endraw %}
 
 ## Run it
 
