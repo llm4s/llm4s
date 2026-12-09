@@ -1,5 +1,8 @@
 // node convert/src/cli.ts --src <docs dir> --base /next/ [--ref <name>] [--out DIR] [--public DIR] [--data DIR]
-//                          [--manifest FILE] [--report-dir DIR] [--edit-links yes|no]
+//                          [--manifest FILE] [--report-dir DIR] [--edit-links yes|no] [--root DIR]
+//
+// --out, --public and --data must be strictly inside --root (default site/), and none of them, nor --src, may equal or
+// contain another: the converter deletes --out and empties --public.
 //
 // Converts docs/ (as extracted from a git ref) into the site's content collection, and writes conversion-report.json
 // and conversion-report.md: every page, converted, skipped by the manifest or failed, with its problems. Exits 1 when
@@ -10,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { convertSite, isSafeBase } from './convert.ts';
 import type { ConvertResult } from './convert.ts';
 import { readManifest } from './manifest.ts';
+import { checkPaths } from './safe-fs.ts';
 import { renderReport, totals } from './report.ts';
 
 const SITE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -35,12 +39,21 @@ const base = args.base ?? '/next/';
 const editLinks = args['edit-links'] ?? 'no';
 if (editLinks !== 'yes' && editLinks !== 'no') usage(`--edit-links must be yes or no: ${editLinks}`);
 if (!isSafeBase(base)) usage(`--base must be /<segment>/.../, segments of [A-Za-z0-9._-] that are not only dots: '${base}'`);
+const root = path.resolve(args.root ?? SITE);
+const src = path.resolve(args.src);
+const out = path.resolve(args.out ?? path.join(SITE, 'src', 'content', 'docs'));
+const publicDir = path.resolve(args.public ?? path.join(SITE, 'public'));
+const dataDir = path.resolve(args.data ?? path.join(SITE, 'src', 'generated'));
+// Before any filesystem work: the converter deletes --out and empties --public.
+const unsafe = checkPaths(root, src, { out, public: publicDir, data: dataDir });
+if (unsafe.length) usage(`unsafe folders, nothing done:\n  ${unsafe.join('\n  ')}`);
 const started = performance.now();
 const result: ConvertResult = convertSite({
-  src: path.resolve(args.src),
-  out: path.resolve(args.out ?? path.join(SITE, 'src', 'content', 'docs')),
-  publicDir: path.resolve(args.public ?? path.join(SITE, 'public')),
-  dataDir: path.resolve(args.data ?? path.join(SITE, 'src', 'generated')),
+  root,
+  src,
+  out,
+  publicDir,
+  dataDir,
   base,
   manifest: readManifest(path.resolve(args.manifest ?? path.join(SITE, 'convert', 'manifest.yml'))),
   editLinks: editLinks === 'yes',

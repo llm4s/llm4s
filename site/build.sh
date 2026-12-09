@@ -14,6 +14,11 @@
 # Fails when a page fails to convert (Liquid that does not render or is left in the output, a link that resolves to
 # nothing, a landing page missing from convert/manifest.yml) or when Astro fails, which includes any broken internal
 # link or anchor. Versions are built one at a time: each build replaces src/content/docs.
+#
+# Deletions: build.sh deletes only through convert/src/remove.ts (safeRemove: the target must resolve, symbolic links
+# followed, strictly inside the folder named with it): .work/<name> inside .work/, and out/site<base> inside out/site/.
+# The converter deletes src/content/docs and empties public/ (but public/site/) the same way, after checking that no
+# output equals or contains docs/ or another output. Astro empties its outDir, which is out/site<base>.
 set -euo pipefail
 
 if [ $# -ne 2 ]; then
@@ -59,7 +64,8 @@ if [ "$REF" = "." ]; then
   SRC="$ROOT/docs"
   LABEL="working tree"
 else
-  rm -rf "$WORK" && mkdir -p "$WORK"
+  node convert/src/remove.ts "$WORK" "$HERE/.work" || exit 2
+  mkdir -p "$WORK"
   git -C "$ROOT" archive "$REF" docs | tar -x -C "$WORK"
   SRC="$WORK/docs"
   LABEL="$REF ($(git -C "$ROOT" rev-parse --short "$REF^{commit}"))"
@@ -86,7 +92,8 @@ if [ "$convert_status" -ne 0 ]; then
   exit "$convert_status"
 fi
 
-rm -rf "$DEST" && mkdir -p "$(dirname "$DEST")"
+node convert/src/remove.ts "$DEST" "$OUT/site" || exit 2
+mkdir -p "$(dirname "$DEST")"
 build_status=0
 DOCS_BASE="$BASE" OUT_DIR="$DEST" npx astro build >"${REPORTS}build.log" 2>&1 || build_status=$?
 t3=$(ms)

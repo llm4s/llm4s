@@ -15,6 +15,7 @@ const SITE = path.join(FIXTURES, 'site');
 function convertFixture(editLinks = true) {
   const out = tempDir();
   const result = convertSite({
+    root: out,
     src: path.join(SITE, 'docs'),
     out: path.join(out, 'content'),
     publicDir: path.join(out, 'public'),
@@ -185,7 +186,7 @@ test('a redirect_from that would leave public/ or land in public/site/ is a conv
   const publicDir = path.join(out, 'nest', 'public');
   fs.mkdirSync(path.join(publicDir, 'site'), { recursive: true });
   const result = convertSite({
-    src: docs, out: path.join(out, 'content'), publicDir, dataDir: path.join(out, 'generated'),
+    root: out, src: docs, out: path.join(out, 'content'), publicDir, dataDir: path.join(out, 'generated'),
     base: '/next/', manifest: readManifest(path.join(SITE, 'manifest.yml')), now: new Date('2026-12-01T00:00:00Z'),
   });
   // Three .html aliases (each also a directory-style redirect) and one directory alias: seven redirects refused.
@@ -195,4 +196,16 @@ test('a redirect_from that would leave public/ or land in public/site/ is a conv
   assert.ok(!fs.existsSync(path.join(out, 'nest', 'escape2.html')));
   assert.deepEqual(fs.readdirSync(path.join(publicDir, 'site')), []);
   assert.ok(!Object.keys(result.redirects).some((k) => k.includes('..') || k.toLowerCase().startsWith('/site/')));
+});
+
+test('an include shown inside {% raw %} or a Liquid comment does not need components', () => {
+  const site = readSite(path.join(SITE, 'docs'));
+  const guide = site.pages.find((p) => p.rel === 'guide/index.md')!;
+  const withBody = (body: string) => needsComponents({ ...guide, frontMatter: { layout: 'page' }, body });
+  assert.equal(withBody('Write {% raw %}{% include stats-band.html %}{% endraw %} in a page.'), null);
+  assert.equal(withBody('{%- raw -%}\n```liquid\n{% include hero.html %}\n```\n{%- endraw -%}'), null);
+  assert.equal(withBody('{% comment %}{% include hero.html %}{% endcomment %}'), null);
+  assert.equal(withBody('{%- comment -%}\n{% include hero.html %}\n{%- endcomment -%}'), null);
+  assert.equal(withBody('{% # {% include hero.html %} %}'), null);
+  assert.equal(withBody('{% raw %}{% include a.html %}{% endraw %} then {% include stats-band.html %}'), 'uses the HTML include(s) stats-band.html');
 });

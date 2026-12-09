@@ -13,6 +13,7 @@ import type { LinkContext } from './links.ts';
 import type { ManifestEntry } from './manifest.ts';
 import { fencedLines, inlineText } from './markdown.ts';
 import { buildSidebar } from './nav.ts';
+import { checkPaths, safeDest, safeRemove, safeWrite } from './safe-fs.ts';
 import { kramdownIds, kramdownSlug } from '../../plugins/heading-ids.ts';
 import type { NavPage, SidebarItem } from './nav.ts';
 
@@ -27,7 +28,18 @@ export interface PageReport {
   reason?: string;
 }
 
+/** The folders given to the converter would let its cleanup reach the source or another output. */
+export class UnsafePathsError extends Error {
+  readonly problems: string[];
+  constructor(problems: string[]) {
+    super(`unsafe folders:\n  ${problems.join('\n  ')}`);
+    this.problems = problems;
+  }
+}
+
 export interface ConvertOptions {
+  /** The folder every output must be strictly inside: site/. Nothing outside it is ever written or deleted. */
+  root: string;
   /** docs/ at the ref. */
   src: string;
   /** The content collection to write: site/src/content/docs. */
@@ -93,10 +105,18 @@ export function outputPath(page: SourcePage): string {
 
 const LANDING_INCLUDE = /\{%-?\s*include\s+(?!api\.html\b)([\w./-]+)/g;
 
+// `{% raw %}...{% endraw %}` and `{% comment %}...{% endcomment %}` (with `-` trimming), and inline `{% # ... %}` comments.
+const LIQUID_INERT = /\{%-?\s*raw\s*-?%\}[\s\S]*?\{%-?\s*endraw\s*-?%\}|\{%-?\s*comment\s*-?%\}[\s\S]*?\{%-?\s*endcomment\s*-?%\}|\{%-?\s*#[\s\S]*?-?%\}/g;
+
+/** The body without its raw blocks and Liquid comments: the tags Liquid will run. */
+export function liquidCode(body: string): string {
+  return body.replace(LIQUID_INERT, '');
+}
+
 /** Why a page needs components rather than conversion, or null when it converts. */
 export function needsComponents(page: SourcePage): string | null {
   if (page.frontMatter.layout === 'landing' && !page.isPost) return 'uses the landing layout';
-  const includes = [...new Set([...page.body.matchAll(LANDING_INCLUDE)].map((m) => m[1]))];
+  const includes = [...new Set([...liquidCode(page.body).matchAll(LANDING_INCLUDE)].map((m) => m[1]))];
   if (includes.length) return `uses the HTML include(s) ${includes.join(', ')}`;
   return null;
 }
@@ -400,32 +420,6 @@ function navRecord(page: SourcePage, title: string, skipped: boolean): NavPage {
  */
 export const OWN_PUBLIC = 'site';
 
-/**
- * Where `rel` lands under `root`, after normalising (`..`, `.`, repeated slashes) and resolving: an error when it is
- * `root` itself, outside it, or in one of the `reserved` top-level folders (compared without case, as macOS does).
- * Every file the converter writes goes through it, so no docs/ path can write outside the folder it is meant for.
- */
-export function safeDest(root: string, rel: string, reserved: string[] = []): { path: string } | { error: string } {
-  const top = path.resolve(root);
-  const dest = path.resolve(top, rel.replace(/^[\\/]+/, ''));
-  const within = path.relative(top, dest);
-  if (within === '' || within === '..' || within.startsWith('..' + path.sep) || path.isAbsolute(within)) {
-    return { error: `${rel} resolves outside ${root}` };
-  }
-  const first = within.split(path.sep)[0].toLowerCase();
-  const hit = reserved.find((r) => r.toLowerCase() === first);
-  return hit ? { error: `${rel} resolves into the reserved ${hit}/ of ${root}` } : { path: dest };
-}
-
-/** Writes `rel` under `root` (a string, or a copy of the file `from`), checked by safeDest. Returns the error, if any. */
-export function safeWrite(root: string, rel: string, content: string | { from: string }, reserved: string[] = []): string | null {
-  const d = safeDest(root, rel, reserved);
-  if ('error' in d) return d.error;
-  fs.mkdirSync(path.dirname(d.path), { recursive: true });
-  if (typeof content === 'string') fs.writeFileSync(d.path, content);
-  else fs.copyFileSync(content.from, d.path);
-  return null;
-}
 
 /**
  * A version's base path: `/`, then one or more segments of `[A-Za-z0-9._-]`, none of them only dots, each ending in `/`.
@@ -435,15 +429,19 @@ export function isSafeBase(base: string): boolean {
   return /^\/([A-Za-z0-9._-]+\/)+$/.test(base) && !base.split('/').some((seg) => /^\.+$/.test(seg));
 }
 
+/** Empties the public folder of what an earlier run copied, keeping the site's own public/site/. */
 function clearPublic(dir: string): void {
   if (!fs.existsSync(dir)) return;
   for (const name of fs.readdirSync(dir)) {
-    if (name !== OWN_PUBLIC) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+    if (name !== OWN_PUBLIC) safeRemove(path.join(dir, name), dir);
   }
 }
 
 /** Converts every page of `src` into `out`. Clears `out`, the copied files in `publicDir` and the data files first. */
 export function convertSite(opts: ConvertOptions): ConvertResult {
+  // Before any filesystem work: the cleanup below deletes `out` and empties `publicDir`.
+  const unsafe = checkPaths(opts.root, opts.src, { out: opts.out, public: opts.publicDir, data: opts.dataDir });
+  if (unsafe.length) throw new UnsafePathsError(unsafe);
   const site = readSite(opts.src);
   const liquid = createLiquid(site, opts.now);
   const usedAssets = new Set<string>();
@@ -458,7 +456,7 @@ export function convertSite(opts: ConvertOptions): ConvertResult {
   for (const rel of site.rawMarkdown) {
     siteWarnings.push(`not a page: ${rel} has no front matter, so Jekyll serves it as a raw file; add front matter to make it a page`);
   }
-  fs.rmSync(opts.out, { recursive: true, force: true });
+  safeRemove(opts.out, opts.root);
   clearPublic(opts.publicDir);
   fs.mkdirSync(opts.out, { recursive: true });
   fs.mkdirSync(opts.dataDir, { recursive: true });
@@ -527,3 +525,5 @@ function writeJson(dir: string, name: string, value: unknown): void {
 }
 
 export type { FrontMatter };
+
+export { safeDest, safeWrite } from './safe-fs.ts';

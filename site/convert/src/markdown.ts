@@ -1,3 +1,6 @@
+import { fromMarkdown } from 'mdast-util-from-markdown';
+import type { Nodes } from 'mdast';
+
 // Line-level helpers shared by the transformations: which lines are inside fenced code, and the text of a line with
 // its inline code masked, so no transformation touches code.
 
@@ -23,10 +26,30 @@ export function fencedLines(lines: string[]): boolean[] {
   return out;
 }
 
-/** Applies `fn` to the parts of `text` outside fenced code blocks, inline code spans and HTML comments. */
+/**
+ * One flag per line: true when the line belongs to a code block as CommonMark reads it, indented code blocks included.
+ * The site renders with a CommonMark parser, so it decides: four spaces after a paragraph line are a continuation,
+ * and inside a list item they are the item's own indentation, not code. Parsed, not matched with a pattern.
+ */
+export function codeBlockLines(text: string): boolean[] {
+  const lines = text.split('\n');
+  const out = new Array<boolean>(lines.length).fill(false);
+  const visit = (node: Nodes): void => {
+    if (node.type === 'code' && node.position) {
+      for (let l = node.position.start.line; l <= node.position.end.line; l++) out[l - 1] = true;
+    }
+    if ('children' in node) for (const child of node.children) visit(child);
+  };
+  visit(fromMarkdown(text));
+  return out;
+}
+
+/** Applies `fn` to the parts of `text` outside code blocks (fenced or indented), inline code spans and HTML comments. */
 export function mapOutsideCode(text: string, fn: (prose: string) => string): string {
   const lines = text.split('\n');
-  const fenced = fencedLines(lines);
+  const fencedOnly = fencedLines(lines);
+  const parsed = codeBlockLines(text);
+  const fenced = fencedOnly.map((f, i) => f || parsed[i]);
   const out: string[] = [];
   let prose: string[] = [];
   const flush = () => {
