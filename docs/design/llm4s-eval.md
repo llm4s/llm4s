@@ -829,9 +829,24 @@ Where the sections above are silent, or this slice changed them, slice (e) chose
   true)` and reads each `AgentEvents.ToolExecuted`: the root's give each own call its `agent` and `succeeded`, and a
   child's (inside `StreamEvent.Nested`) add the child's calls, with its agent id and depth, and the arguments of its
   live `ToolCallStarted` (`null` if none came). The run's own calls come first, in message order, then the children's,
-  in the order they ran. `Agent`'s runtime, where a child's history is, is not public, and the durable events of a
-  stream are what `Agent.subscribeChild` would replay. A `LiveGap` on the stream (an event dropped from a full live
-  queue, which a child's events can be) makes the case an error, since a dropped call cannot be vouched for.
+  ordered by the parent's call that delegated to each child (a reused id matched in turn), then within each child,
+  then its own subagents' the same way, so the record's line does not depend on which child finished first.
+  `Agent`'s runtime, where a child's history is, is not public.
+- **Every call exactly once, with its result** (second gate review). The invariant: every tool call the run caused, at
+  every depth, is recorded once with a correct `succeeded`, whatever ids providers send and whether or not its task
+  committed, and any lost event makes the case an error. Providers reuse ids across turns (`OpenAICompatibleClient`
+  gives each turn's first call `call_0` when the server sends none, #3130; `WatsonXClient` too), so nothing is keyed by
+  call id alone: the run's own results are matched to its messages' calls in order, by id and tool, each used once;
+  a child's call is entered on its live `ToolCallStarted` with no result, and its `ToolExecuted` (stored only when the
+  task commits) fills the result, matched by idempotency key, else the earliest open entry with its id and tool. So a
+  child call whose task failed before committing (a `Fatal` tool, a middleware that threw after the tool ran) is
+  recorded with `succeeded = null`. A tool a child does not have is announced only by its result, as `<unknown>`.
+- **Lost events.** A top-level `LiveGap`, any `Disconnected`, or a child's `LiveGap` of a known count makes the case an
+  error. A child's `LiveGap(0)` names a run of the child the stream could not follow (the run that settles a failed
+  child is one); that run's durable events are read back with `Agent.subscribeChild` up to its terminal event (5 s at
+  most) before the thread is forgotten, and its `ToolExecuted` results added. A call that left no result is not in the
+  log, nor is a further subagent's, so the case is an error unless the run's `ModelCallCompleted.toolCalls` add up to
+  exactly the results it stored and none is a delegation.
 - **Which checks see which calls.** `calledTools` reads the run's own calls (depth 0), the trajectory of the agent
   being evaluated, as the design's "from the run's AssistantMessages" says; `neverCalled` reads every call at every
   depth, since a forbidden call is forbidden whoever makes it. A call counts as called whether its tool succeeded or

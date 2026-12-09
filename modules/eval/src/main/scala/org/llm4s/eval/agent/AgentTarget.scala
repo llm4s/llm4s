@@ -3,17 +3,21 @@ package org.llm4s.eval.agent
 import org.llm4s.agent.{ Agent, AgentResult, AgentRun, AgentStatus }
 import org.llm4s.agent.delegation.ChildRef
 import org.llm4s.agent.events.{ AgentEvents, ToolExecuted, ToolExecutionOutcome }
-import org.llm4s.agent.graph.{ RunConfig, RunId, StreamEvent, ThreadId }
+import org.llm4s.agent.graph.{ RunConfig, RunEvent, RunId, StreamEvent, ThreadId }
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.{ CancelledError, LLMError, ProcessingError }
 import org.llm4s.eval.{ CanonicalJson, CaseContext, Hashing, Target, TargetFingerprint, TargetOutput }
-import org.llm4s.llmconnect.model.{ AssistantMessage, ToolCallId, UsageSummary }
+import org.llm4s.llmconnect.model.{ AssistantMessage, ToolCall, ToolCallId, UsageSummary }
+import org.llm4s.toolapi.IdempotencyKey
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
 import upickle.default.{ ReadWriter, readwriter }
 
+import java.util.concurrent.{ ConcurrentLinkedQueue, CountDownLatch, TimeUnit }
 import scala.concurrent.duration.{ FiniteDuration, NANOSECONDS }
+import scala.jdk.CollectionConverters._
 import scala.util.Try
+import scala.util.control.Exception.ultimately
 
 /**
  * An agent as an evaluation target (docs/design/llm4s-eval.md, "Targets"). Needs `llm4s-agent` on the classpath, which
@@ -37,9 +41,13 @@ object AgentTarget {
    * tenant, so concurrent cases on one agent can leak into each other. Evaluate an agent with no memory, or give each
    * case a store of its own.
    *
-   * The run's `Left` (a provider, tool-loop or middleware failure, or a cancelled run at the case's timeout) is the
-   * case's error, and so is a run whose stream dropped events (a `LiveGap`), since a dropped child event could hide a
-   * call a check must see. A guardrail block, a cut-off answer, a spent step or token budget and a suspension are
+   * Every tool call the run caused, at every depth, is recorded once with its result, whatever ids the provider sends
+   * (a provider may give every turn's first call `call_0`) and whether or not its task committed. A child run the
+   * stream announced but could not follow (a `Nested(child, LiveGap(0))`, such as the run that settles a failed child)
+   * is read back from the child's durable log before the thread is forgotten. The run's `Left` (a provider, tool-loop
+   * or middleware failure, or a cancelled run at the case's timeout) is the case's error, and so is a run whose stream
+   * lost an event (any other `LiveGap`, a `Disconnected`, or a child run whose log does not show every call it asked
+   * for), since a lost event could be a call a check must see. A guardrail block, a cut-off answer, a spent step or token budget and a suspension are
    * outcomes, returned as an [[AgentOutcome]] for the scorers to judge. The case meter records `AgentResult.runUsage`,
    * the calls the run committed; a failed run's calls are only in the run meter (`Eval.meter` on the agent's client).
    *
@@ -92,21 +100,16 @@ object AgentTarget {
         .map(e => ProcessingError("agent-target", s"the agent threw ${LLMError.describeCause(e)}", Some(e)))
         .flatten
         .flatMap(awaitTurn)
+      // a child run the stream could not follow is read back from its durable log, before the thread is forgotten
+      if (result.isRight) seen.unfollowed.foreach(path => seen.replayed(path, replay(path.last, runConfig)))
       val latency = FiniteDuration(math.max(0L, System.nanoTime() - startedAt), NANOSECONDS)
       forget(threadId, runConfig)
       for {
-        r <- result
-        _ <- Either.cond(
-          !seen.lost,
-          (),
-          ProcessingError(
-            "agent-target",
-            "the run's event stream dropped events (a LiveGap), so its tool calls, a subagent's included, are not known"
-          )
-        )
+        r       <- result
+        outcome <- outcome(r, agent.id.value, seen)
       } yield {
         context.meter.record(r.runUsage)
-        TargetOutput(AgentOutcome.from(r, agent.id.value, seen), latency, r.runUsage.byModel.keySet)
+        TargetOutput(outcome, latency, r.runUsage.byModel.keySet)
       }
     }
 
@@ -119,61 +122,218 @@ object AgentTarget {
       }
 
     /**
-     * Forgets the case's thread and its children, with the interrupt flag cleared, as `Agent.forgetUnnamed` does, so a
-     * case cancelled at its timeout still removes its thread; the flag is set again after.
+     * The durable events of the child run `ref`, which the parent's stream announced but could not follow (a
+     * `Nested(ref, LiveGap(0))`: a run this call did not drive, such as the one that settles a failed child), read
+     * with `Agent.subscribeChild` up to that run's terminal event; `Left` if it does not come within [[ReplayWait]].
+     */
+    private def replay(ref: ChildRef, runConfig: RunConfig): Either[String, Vector[RunEvent.Custom]] = {
+      val done   = new CountDownLatch(1)
+      val events = new ConcurrentLinkedQueue[RunEvent.Custom]()
+      val run    = ref.runId.value
+      val subscribed = agent.subscribeChild(ref, 0L, runConfig) {
+        case StreamEvent.Durable(record) if record.runId == run =>
+          record.event match {
+            case custom: RunEvent.Custom => events.add(custom): Unit
+            case RunEvent.RunCompleted | RunEvent.RunSuspended(_) | RunEvent.RunFailed(_) | RunEvent.RunCancelled(_) |
+                RunEvent.RunTimedOut(_) =>
+              done.countDown()
+            case _ => ()
+          }
+        case _ => ()
+      }
+      subscribed.left.map(e => s"its log could not be read: ${e.message}").flatMap { subscription =>
+        val ended = Try(done.await(ReplayWait.toMillis, TimeUnit.MILLISECONDS)).getOrElse(false)
+        subscription.cancel()
+        if (ended) Right(events.asScala.toVector) else Left(s"its log did not reach the run's end in $ReplayWait")
+      }
+    }
+
+    /**
+     * Forgets the case's thread and its children, with the interrupt flag cleared and set again afterwards, also when
+     * the forget throws, as `AgentRun.uninterrupted` does for `Agent.forgetUnnamed`, so a case cancelled at its timeout
+     * still removes its thread.
      */
     private def forget(threadId: ThreadId, runConfig: RunConfig): Unit = {
       val interrupted = Thread.interrupted()
-      val forgot      = Try(agent.forget(threadId, runConfig)).toEither
-      if (interrupted) Thread.currentThread().interrupt()
+      val forgot = ultimately(if (interrupted) Thread.currentThread().interrupt())(
+        Try(agent.forget(threadId, runConfig)).toEither
+      )
       forgot.fold(e => Left(LLMError.describeCause(e)), _.left.map(_.message)).left.foreach { why =>
         logger.warn(s"llm4s-eval: the thread ${threadId.value} of a case was not forgotten: $why")
       }
     }
   }
 
+  /** How long [[AgentRunTarget.replay]] waits for a child run's log to reach its end. */
+  private val ReplayWait: FiniteDuration = FiniteDuration(5, java.util.concurrent.TimeUnit.SECONDS)
+
+  /** The tool name the agent records for a tool it does not have (`ToolLoop.UnknownTool`). */
+  private val UnknownTool: String = "<unknown>"
+
   /**
-   * What the turn's stream reported, read by the listener's thread and, after `await`, the case's: each root tool call's
-   * result by its id, each delegated child's executed calls (with the arguments its live `ToolCallStarted` gave), and
-   * whether any event was dropped.
+   * The outcome of `result`, a run by agent `root`, with what its stream reported; `Left` when the stream lost an event,
+   * since a lost event could be a call a check must see.
+   */
+  private[agent] def outcome(result: AgentResult, root: String, seen: Seen): Result[AgentOutcome] =
+    seen.problem match {
+      case Some(why) =>
+        Left(
+          ProcessingError(
+            "agent-target",
+            s"the run's event stream dropped events ($why), so its tool calls are not known"
+          )
+        )
+      case None =>
+        val turns = result.messages.collect { case m: AssistantMessage => m }.toVector
+        Right(
+          AgentOutcome(
+            answer = result.answer,
+            status = OutcomeStatus.of(result.status),
+            toolCalls = seen.calls(turns.flatMap(_.toolCalls), root),
+            steps = turns.size,
+            tokens = AgentTokens.of(result.runUsage)
+          )
+        )
+    }
+
+  /**
+   * What the turn's stream reported, recorded by the listener's thread and read, after `await`, by the case's.
+   *
+   * The run's own results are kept in arrival order and matched to its assistant messages' calls in order, by call id
+   * and tool, each result used once, so a provider that gives every turn's first call the same id (`call_0`) still gets
+   * each call its own result. A delegated child's call is entered on its live `ToolCallStarted`, with no result, and
+   * given one by its `ToolExecuted`, matched by idempotency key, else to the earliest open entry with its id and tool;
+   * a result with no entry (a tool the child does not have, which is announced only by its result, as `<unknown>`) is
+   * added. So a call whose task failed before it committed, and so has no `ToolExecuted`, is still recorded.
+   *
+   * A `LiveGap` or a `Disconnected` anywhere makes the case an error, except a child's `LiveGap(0)`: a run of the child
+   * this stream could not follow, which [[AgentRunTarget.replay]] reads back from the child's log.
    */
   final private[agent] class Seen {
-    private val lock                                                = new Object
-    private var root: Map[ToolCallId, ToolExecuted]                 = Map.empty
-    private var childArgs: Map[(ThreadId, ToolCallId), ujson.Value] = Map.empty
-    private var children: Vector[(ChildRef, ToolExecuted)]          = Vector.empty
-    private var gap: Boolean                                        = false
+    final private case class Entry(
+      id: ToolCallId,
+      name: String,
+      arguments: ujson.Value,
+      agent: String,
+      key: Option[IdempotencyKey],
+      outcome: Option[ToolExecutionOutcome]
+    )
+    final private case class Child(path: Vector[ChildRef], first: Long, calls: Vector[Entry])
 
-    def record(event: StreamEvent): Unit = lock.synchronized(visit(event, None))
+    private val lock                             = new Object
+    private var arrivals: Long                   = 0L
+    private var root: Vector[ToolExecuted]       = Vector.empty
+    private var children: Map[ThreadId, Child]   = Map.empty
+    private var unseen: Vector[Vector[ChildRef]] = Vector.empty
+    private var lostWhy: Option[String]          = None
 
-    private def visit(event: StreamEvent, child: Option[ChildRef]): Unit = event match {
-      case StreamEvent.Nested(ref, inner) => visit(inner, Some(ref))
-      case StreamEvent.LiveGap(_)         => gap = true
+    def record(event: StreamEvent): Unit = lock.synchronized {
+      arrivals += 1
+      visit(event, Vector.empty)
+    }
+
+    private def lose(why: String): Unit = if (lostWhy.isEmpty) lostWhy = Some(why)
+
+    private def visit(event: StreamEvent, path: Vector[ChildRef]): Unit = event match {
+      case StreamEvent.Nested(ref, inner) => visit(inner, path :+ ref)
+      case StreamEvent.LiveGap(0) if path.nonEmpty =>
+        child(path)
+        if (!unseen.exists(_.last == path.last)) unseen = unseen :+ path
+      case StreamEvent.LiveGap(n)           => lose(s"a LiveGap of $n")
+      case StreamEvent.Disconnected(_, why) => lose(s"disconnected: $why")
       case AgentEvents.ToolExecuted(t) =>
-        child match {
-          case None => root = root.updated(t.toolCallId, t)
-          case Some(ref) =>
-            val at = children.indexWhere { case (r, e) => r.threadId == ref.threadId && e.toolCallId == t.toolCallId }
-            children = if (at < 0) children :+ (ref -> t) else children.updated(at, ref -> t)
-        }
-      case AgentEvents.ToolCallStarted(s) =>
-        child.foreach(ref => childArgs = childArgs.updated((ref.threadId, s.toolCallId), s.arguments))
+        if (path.isEmpty) {
+          val same = t.idempotencyKey.map(k => root.indexWhere(_.idempotencyKey.contains(k))).getOrElse(-1)
+          root = if (same >= 0) root.updated(same, t) else root :+ t
+        } else executed(path, t, ujson.Null)
+      case AgentEvents.ToolCallStarted(s) if path.nonEmpty =>
+        val c = child(path)
+        children = children.updated(
+          c.path.last.threadId,
+          c.copy(calls = c.calls :+ Entry(s.toolCallId, s.tool, s.arguments, c.path.last.agent.value, None, None))
+        )
       case _ => ()
     }
 
-    def lost: Boolean = lock.synchronized(gap)
+    private def child(path: Vector[ChildRef]): Child = {
+      val c = children.getOrElse(path.last.threadId, Child(path, arrivals, Vector.empty))
+      children = children.updated(path.last.threadId, c)
+      c
+    }
 
-    def result(id: ToolCallId): Option[ToolExecuted] = lock.synchronized(root.get(id))
+    private def executed(path: Vector[ChildRef], t: ToolExecuted, arguments: ujson.Value): Unit = {
+      val c     = child(path)
+      val byKey = t.idempotencyKey.map(k => c.calls.indexWhere(_.key.contains(k))).getOrElse(-1)
+      def open = c.calls.indexWhere(e => e.outcome.isEmpty && e.key.isEmpty && e.id == t.toolCallId && e.name == t.tool)
+      val at   = if (byKey >= 0) byKey else open
+      val calls =
+        if (at >= 0)
+          c.calls.updated(at, c.calls(at).copy(agent = t.agent, key = t.idempotencyKey, outcome = Some(t.outcome)))
+        else c.calls :+ Entry(t.toolCallId, t.tool, arguments, t.agent, t.idempotencyKey, Some(t.outcome))
+      children = children.updated(path.last.threadId, c.copy(calls = calls))
+    }
 
-    def delegated: Vector[CalledTool] = lock.synchronized {
-      children.map { case (ref, t) =>
-        CalledTool(
-          t.tool,
-          childArgs.getOrElse((ref.threadId, t.toolCallId), ujson.Null),
-          ref.agent.value,
-          ref.depth,
-          succeeded(t.outcome)
-        )
+    /** The child runs this stream could not follow, each with its path from the root. */
+    def unfollowed: Vector[Vector[ChildRef]] = lock.synchronized(unseen)
+
+    /**
+     * Adds the calls of the child run at the end of `path`, read from its durable log: its `ToolExecuted` events. A
+     * call it made that left no result there (one whose task failed, or a handoff) cannot be seen, and neither can a
+     * further subagent's calls, so the case is lost unless its model calls asked for exactly the calls it recorded and
+     * none was a delegation.
+     */
+    def replayed(path: Vector[ChildRef], log: Either[String, Vector[RunEvent.Custom]]): Unit = lock.synchronized {
+      val ref = path.last
+      log match {
+        case Left(why) => lose(s"the child run ${ref.runId.value} of ${ref.agent.value} was not followed and $why")
+        case Right(events) =>
+          def payloads[A](kind: org.llm4s.agent.graph.EventType[A]): Vector[A] =
+            events.filter(e => e.name == kind.name && e.version == kind.version).flatMap(e => kind.decode(e.payload))
+          val results = payloads(AgentEvents.ToolExecuted)
+          val asked   = payloads(AgentEvents.ModelCallCompleted).map(_.toolCalls).sum
+          if (asked != results.size || results.exists(_.tool == "task"))
+            lose(
+              s"the child run ${ref.runId.value} of ${ref.agent.value} was not followed, and its log does not show every call"
+            )
+          else results.foreach(t => executed(path, t, ujson.Null))
+      }
+    }
+
+    /** Why the case cannot be vouched for, if a lost event or an unreadable child run makes it so. */
+    def problem: Option[String] = lock.synchronized(lostWhy)
+
+    /** Whether an event was lost. */
+    def lost: Boolean = problem.isDefined
+
+    /**
+     * Every call: the run's own, `own` from its assistant messages in order, each matched to its result, then each
+     * subagent's, by the order of the parent's call that delegated to it (a reused id matched in turn), and in each
+     * child its calls in order, followed by its own subagents' in the same way.
+     */
+    def calls(own: Vector[ToolCall], rootAgent: String): Vector[CalledTool] = lock.synchronized {
+      val used = scala.collection.mutable.Set.empty[Int]
+      val mine = own.map { c =>
+        val at = root.indices.find { i =>
+          !used(i) && root(i).toolCallId == c.id && (root(i).tool == c.name || root(i).tool == UnknownTool)
+        }
+        at.foreach(used += _)
+        val ran = at.map(root)
+        CalledTool(c.name, c.arguments, ran.fold(rootAgent)(_.agent), 0, ran.flatMap(t => succeeded(t.outcome)))
+      }
+      mine ++ below(None, own.map(_.id))
+    }
+
+    /** The calls of the children of `parent` (the root for `None`), placed by `parentCalls`, the parent's call ids. */
+    private def below(parent: Option[ThreadId], parentCalls: Vector[ToolCallId]): Vector[CalledTool] = {
+      val kids = children.values.toVector.filter(_.path.init.lastOption.map(_.threadId) == parent).sortBy(_.first)
+      val placed = kids.groupBy(_.path.last.toolCallId).toVector.flatMap { case (id, group) =>
+        val slots = id.fold(Vector.empty[Int])(i => parentCalls.indices.filter(parentCalls(_) == i).toVector)
+        group.sortBy(_.first).zipWithIndex.map { case (k, n) => (slots.lift(n).getOrElse(Int.MaxValue), k.first, k) }
+      }
+      placed.sortBy(p => (p._1, p._2)).flatMap { case (_, _, k) =>
+        val ref = k.path.last
+        k.calls.map(e => CalledTool(e.name, e.arguments, e.agent, ref.depth, e.outcome.flatMap(succeeded))) ++
+          below(Some(ref.threadId), k.calls.map(_.id))
       }
     }
   }
@@ -260,15 +420,17 @@ object OutcomeStatus {
  * whether it succeeded. The provider's call id is left out: it differs on every live run, and the record keeps only
  * what a diff should show.
  *
- * @param name      the tool's name
- * @param arguments its arguments, as the model gave them; `null` for a delegated call whose arguments the stream did
- *                  not carry
+ * @param name      the tool's name; a subagent's call of a tool it does not have is recorded as `<unknown>`, the name
+ *                  the agent's events give it (the name the model invented is content, which they leave out)
+ * @param arguments its arguments, as the model gave them; `null` for a subagent's call known only by its result (a tool
+ *                  it does not have, or a call of a child run read back from its log)
  * @param agent     the id of the agent that called it: the root agent, one a handoff moved the turn to, or a subagent
  * @param depth     0 for a call in the run's own thread; 1 for a subagent's, 2 for a subagent's subagent, and so on
  * @param succeeded `Some(true)` when the tool returned a success; `Some(false)` when it failed: an error result, a
  *                  failed argument check, an unknown tool, a denial or a rejection; `None` when it has no result: it
- *                  waits for an approval or an answer, never ran (the turn ended first, or it was a handoff), or the
- *                  outcome was built without one
+ *                  waits for an approval or an answer, never ran (the turn ended first, or it was a handoff), its task
+ *                  failed before it committed (a `Fatal` tool, a middleware that threw), or the outcome was built without
+ *                  one
  */
 @Experimental
 final case class CalledTool private (
@@ -364,22 +526,6 @@ object AgentOutcome {
     steps: Int = 0,
     tokens: AgentTokens = AgentTokens()
   ): AgentOutcome = new AgentOutcome(answer, status, toolCalls, steps, tokens)
-
-  /** The outcome of `result`, a run on a thread of its own by agent `root`, with what its stream reported. */
-  private[agent] def from(result: AgentResult, root: String, seen: AgentTarget.Seen): AgentOutcome = {
-    val turns = result.messages.collect { case m: AssistantMessage => m }.toVector
-    val own = turns.flatMap(_.toolCalls.map { c =>
-      val ran = seen.result(c.id)
-      CalledTool(c.name, c.arguments, ran.fold(root)(_.agent), 0, ran.flatMap(t => AgentTarget.succeeded(t.outcome)))
-    })
-    new AgentOutcome(
-      answer = result.answer,
-      status = OutcomeStatus.of(result.status),
-      toolCalls = own ++ seen.delegated,
-      steps = turns.size,
-      tokens = AgentTokens.of(result.runUsage)
-    )
-  }
 
   private[eval] def refuse(why: String): Nothing = throw new upickle.core.Abort(s"not an agent outcome: $why")
 
