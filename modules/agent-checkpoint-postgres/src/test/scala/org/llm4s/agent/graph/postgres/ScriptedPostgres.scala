@@ -36,6 +36,9 @@ final private[postgres] case class ScriptedPostgres(
   /** The SQL state with which an update selected by [[failUpdate]] fails. */
   @volatile var updateFailureState: String = "23503"
 
+  /** When set, an update selected by [[failUpdate]] throws this exception instead of a SQLException. */
+  @volatile var updateFailureException: Option[Throwable] = None
+
   /** When set, a query whose SQL contains it interrupts its thread and fails as a closed socket does (#3264). */
   @volatile var interruptOn: Option[String] = None
 
@@ -134,7 +137,8 @@ final private[postgres] case class ScriptedPostgres(
         case "executeBatch" => Array.empty[Int]
         case "executeUpdate" =>
           log.add(prepared -> bound)
-          if failUpdate(prepared, bound) then throw new SQLException("scripted update failure", updateFailureState)
+          if failUpdate(prepared, bound) then
+            throw updateFailureException.getOrElse(new SQLException("scripted update failure", updateFailureState))
           Integer.valueOf(if unchanged(prepared) then 0 else 1)
         case "executeQuery" =>
           val sql = Option(args).map(_.head.toString).getOrElse(prepared)

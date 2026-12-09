@@ -445,6 +445,15 @@ class PostgresLongTermStoreUnitSpec extends AnyFlatSpec with Matchers with Eithe
     script.madeWith(Sql.putStoreVector(t)).map(_(1)) shouldBe Vector("a")
   }
 
+  it should "not retry the remaining vectors after a non-SQL failure" in {
+    val (script, store) = twoFreshVectors()
+    script.failUpdate = (sql, params) => sql == Sql.putStoreVector(t) && params(1) == "a"
+    script.updateFailureException = Some(new IllegalStateException("scripted non-SQL update failure"))
+
+    store.semanticSearch(ns, "a", 10).value.items.map(_.entry.key) shouldBe Vector("a", "b")
+    script.madeWith(Sql.putStoreVector(t)).map(_(1)) shouldBe Vector("a")
+  }
+
   it should "not start another vector transaction after cancellation" in {
     val (script, store) = twoFreshVectors()
     script.failUpdate = (sql, params) =>
