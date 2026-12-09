@@ -54,4 +54,18 @@ class OpenAICompatibleTransportSpec extends AnyFlatSpec with Matchers {
   it should "leave distinct headers alone" in {
     OpenAICompatibleClient.combineRepeated(Seq("A" -> "1", "B" -> "2")).toMap shouldBe Map("A" -> "1", "B" -> "2")
   }
+
+  it should "match a repeated header name independently of the default locale (#3602)" in {
+    // Under a Turkish default locale "X-API-KEY".toLowerCase is "x-apı-key" (dotless i) while
+    // "X-Api-Key".toLowerCase is "x-api-key", so the header would be sent twice. No finally
+    // (scalafix NoKeywordFinally): Try runs the body, then the locale is restored before .get rethrows.
+    val previous = java.util.Locale.getDefault
+    val outcome = scala.util.Try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+      OpenAICompatibleClient.combineRepeated(Seq("X-Api-Key" -> "a", "X-API-KEY" -> "b")).toMap shouldBe
+        Map("X-Api-Key" -> "a, b")
+    }
+    java.util.Locale.setDefault(previous)
+    outcome.get
+  }
 }

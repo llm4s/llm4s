@@ -961,7 +961,7 @@ object OpenAICompatibleClient {
   /** `headers` with each repeated name (matched case-insensitively) sent once, its values comma-joined in order. */
   private[provider] def combineRepeated(headers: Seq[(String, String)]): Seq[(String, String)] =
     headers
-      .groupBy(_._1.toLowerCase)
+      .groupBy(_._1.toLowerCase(java.util.Locale.ROOT))
       .values
       .map(group => group.head._1 -> group.map(_._2).mkString(", "))
       .toSeq
