@@ -410,9 +410,10 @@ guardrails, a review that asks) have not passed reaches a client event. That is 
 where the graph is held: a turn's answer is the thread's trailing assistant message with no tool call, and the tool
 loop's `turn` key records whether it passed, since the turn's input resets its outcome to none with the user message
 and the finish, once every hook passed, sets it to `Completed` or `Truncated` with the answer, each in one commit. A
-checkpoint whose trailing answer has neither outcome (and is not the closing of a run a guardrail blocked, which
-alone writes `RunOutcome.Blocked` or `OutputInvalid` and retracts the turn, so the trailing answer is an earlier
-turn's) is never given to the view; every other `Failed` closing (an abandon, a queue worker's stop or exhausted
+checkpoint whose trailing answer has neither outcome (and is not the closing of a run a guardrail blocked, which on a
+top-level thread alone writes `RunOutcome.Blocked` or `OutputInvalid` and retracts the turn, so the trailing answer
+is an earlier turn's; a delegated child's settlement can write `OutputInvalid` too, on the child's thread, which this
+stream never reads) is never given to the view; every other `Failed` closing (an abandon, a queue worker's stop or exhausted
 entry, a delegated child's settlement) keeps the answer and is not taken as a pass, and a `MESSAGES_SNAPSHOT` read
 from it leaves out that answer only, the user's message and the turn's tool calls kept. The same holds for the
 result's messages when the closing checkpoint cannot be read: a trailing answer is kept only for `Completed`,
@@ -423,8 +424,10 @@ subagent's answer stays in the child's thread, which this stream never reads. Wi
 whose last run stopped with an unpassed answer is recovered first (`Agent.recover` runs the hooks again, which pass
 or block it), since `Agent.abandon` would keep that answer as the turn's history; if the recovery suspends its
 interrupts are sent (with `strictInterrupts`, `llm4s:resume_required`), the input's message not taken; if it is
-cancelled the request ends `cancelled`; and if it fails the input is refused with `llm4s:incomplete_run`.
-`RUN_STARTED` is written before the recovery. So a reload after a dropped connection still runs. Not enforced: an
+cancelled by an interrupt of the caller (or interrupted though it ended as its own outcome) the request ends
+`cancelled`, and if the client went away nothing more is written; and if it fails the input is refused with
+`llm4s:incomplete_run`. `RUN_STARTED` is written before the recovery, and the view of the state it left is the turn's
+opening `STATE_SNAPSHOT`. So a reload after a dropped connection still runs. Not enforced: an
 unpassed answer a later turn has buried (after the application's own `Agent.abandon`, or a queue worker's
 settlement, kept it as history) is no longer trailing, and shows as an earlier turn. Every other committed checkpoint is read as it arrives. A new thread has no checkpoint before
 the turn, so no `STATE_SNAPSHOT` follows its `RUN_STARTED`; its first view is a `STATE_SNAPSHOT` when the run first

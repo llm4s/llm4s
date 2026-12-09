@@ -1418,8 +1418,12 @@ class AguiRunSpec
       val name: String = "Slow"
       def validate(value: String): Result[String] =
         val n = calls.incrementAndGet()
-        // the recovery's call (the second) sees whether RUN_STARTED was written before it
-        if n == 2 then startedAt.set(Some(seen.all.exists(_.isInstanceOf[RunStarted])))
+        // the recovery's call (the second) sees whether RUN_STARTED was written before it, waiting up to a second
+        // for the writer
+        if n == 2 then
+          val until = System.nanoTime() + 1.second.toNanos
+          while !seen.all.exists(_.isInstanceOf[RunStarted]) && System.nanoTime() < until do Try(Thread.sleep(10))
+          startedAt.set(Some(seen.all.exists(_.isInstanceOf[RunStarted])))
         val end = System.nanoTime() + 1500.millis.toNanos
         while n == 1 && System.nanoTime() < end do Try(Thread.sleep(50))
         if value.contains("secret") then Left(ValidationError.invalid("output", "no secrets")) else Right(value)
@@ -1437,6 +1441,8 @@ class AguiRunSpec
     val events = checked(seen.all)
     startedAt.get shouldBe Some(true)
     types(events).count(_ == "RUN_STARTED") shouldBe 1
+    // the state the recovery left (the blocked turn retracted, a new thread: no message) opens the turn
+    events(1) shouldBe StateSnapshot(ujson.Obj("messages" -> ujson.Arr()))
     finishedResult(events) shouldBe Some(ujson.Str("a fine answer"))
     events.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
   }
@@ -1462,6 +1468,52 @@ class AguiRunSpec
     interrupts(again) should not be empty
     again.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
     snapshotTexts(again).map(_._2) should not contain "again"
+  }
+
+  it should "under Abandon, end RUN_FINISHED cancelled when the caller is interrupted during the recovery, freeing it" in {
+    // the recovery's guardrail call waits (interruptibly); the caller is interrupted then: one RUN_STARTED, then
+    // RUN_FINISHED cancelled, no turn; a later request recovers again and runs
+    val calls      = new AtomicInteger(0)
+    val inRecovery = new CountDownLatch(1)
+    val guard = new OutputGuardrail {
+      val name: String = "Waits"
+      def validate(value: String): Result[String] =
+        calls.incrementAndGet() match
+          case 1 =>
+            val end = System.nanoTime() + 1500.millis.toNanos
+            while System.nanoTime() < end do Try(Thread.sleep(50))
+          case 2 =>
+            inRecovery.countDown()
+            Try(Thread.sleep(5000))
+          case _ => ()
+        if value.contains("secret") then Left(ValidationError.invalid("output", "no secrets")) else Right(value)
+    }
+    val agent = guarded(
+      ScriptedLLMClient.of(CompletionFixture.simple(Secret), CompletionFixture.simple("a fine answer")),
+      guard
+    )
+    val options = AguiOptions.default.withStateView(Messages).withOnIncomplete(AguiIncomplete.Abandon)
+    val config  = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    codeOf(runAgui(agent, input("t-recover-cancel"), options = options, config = config)) shouldBe "llm4s:timed_out"
+    val seen = new Seen
+    val caller = Thread.ofPlatform().start { () =>
+      AguiRun.stream(agent, AguiInput.parse(input("t-recover-cancel", "again")).value, AguiScope.Unscoped, options)(
+        seen.emit
+      )
+    }
+    inRecovery.await(10, TimeUnit.SECONDS) shouldBe true
+    caller.interrupt()
+    caller.join(20000)
+    caller.isAlive shouldBe false
+    val cancelled = checked(seen.all)
+    types(cancelled).count(_ == "RUN_STARTED") shouldBe 1
+    cancelled.last.asInstanceOf[RunFinished].outcome shouldBe AguiOutcome.Cancelled
+    cancelled.collect { case e: TextMessageContent => e } shouldBe empty
+    cancelled.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+
+    val after = runAgui(agent, input("t-recover-cancel", "again"), options = options)
+    finishedResult(after) shouldBe Some(ujson.Str("a fine answer"))
+    after.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
   }
 
   // ---- helpers bound to this spec's matchers

@@ -18,8 +18,9 @@ import scala.util.Try
  * passed, sets it to `Completed` or `Truncated` with the answer as it keeps it. So a trailing answer has passed
  * exactly when the turn's outcome is `Completed` or `Truncated`. The one exception is a turn a guardrail blocked: the
  * block retracts the turn (its messages and keys back to before it) but leaves the `turn` key with no outcome; its
- * closing checkpoint is `Failed` with `RunOutcome.Blocked` or `OutputInvalid`, which only the block writes, and the
- * trailing answer there is an earlier turn's, which passed. Every other `Failed` closing is not taken as a retraction:
+ * closing checkpoint is `Failed` with `RunOutcome.Blocked` or `OutputInvalid`, which on a top-level thread only the
+ * block writes (a delegated child's settlement can write `OutputInvalid` too, on the child's thread, which this stream
+ * never reads), and the trailing answer there is an earlier turn's, which passed. Every other `Failed` closing is not taken as a retraction:
  * an abandon, a queue worker's stop or exhausted entry, and a delegated child's settlement all close the turn's tool
  * calls but keep its answer, with a `RunOutcome.Failed`; a block for another reason (a blank answer) writes one too,
  * and its earlier answer is then held back as well, on the safe side.
