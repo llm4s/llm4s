@@ -58,7 +58,7 @@ import org.llm4s.llmconnect.{ LLMClient, LLMConnect }
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.types.Result
 
-val client: Result[LLMClient] = for {
+val clientResult: Result[LLMClient] = for {
   providerConfig <- Llm4sConfig.defaultProvider()
   registry       <- Llm4sConfig.modelRegistryService()
   given ModelRegistryService = registry
@@ -66,7 +66,8 @@ val client: Result[LLMClient] = for {
 } yield client
 ```
 
-A client may hold connections: call `close()` when you are done with it. Guide: [Basic Usage](basic-usage).
+`clientResult` is a `Result`: the examples below unwrap it with `client <- clientResult` in a `for`, or assume a
+`client` already unwrapped. A client may hold connections: call `close()` when you are done with it. Guide: [Basic Usage](basic-usage).
 
 ## `Conversation` and messages
 
@@ -91,7 +92,8 @@ val conversation = Conversation(Seq(
 ))
 
 val followUp = for {
-  reply <- client.complete(conversation)
+  client <- clientResult
+  reply  <- client.complete(conversation)
 } yield conversation
   .addMessage(reply.message)              // the AssistantMessage
   .addMessage(UserMessage("Show one in Scala."))
@@ -297,8 +299,11 @@ outcome.foreach { r =>
 - **`AgentResult`** carries `threadId`, `runId`, `status`, `messages` and `usage`; `answer` is `Some` only when the
   status is `Completed`.
 - **`AgentStatus`** is how a run ended in a defined way: `Completed`, `Truncated`, `Blocked` by a guardrail,
-  `StepLimitReached`, `TokenLimitReached`, or `Suspended` waiting for a person (`agent.resume`). A provider, tool or
-  middleware failure is a `Left`, not a status, and leaves the thread recoverable with `agent.recover(threadId)`.
+  `StepLimitReached`, `TokenLimitReached`, or `Suspended` waiting for a person (`agent.resume`).
+- **Failures.** An ordinary tool failure - an error from the handler, invalid arguments, an unknown tool - goes back
+  to the model as a `ToolMessage`, and the turn can still complete. A provider or middleware failure, or a fatal tool
+  failure (`ToolOutcome.Fatal`), ends the run as a `Left`, not a status, and leaves the thread recoverable with
+  `agent.recover(threadId)`.
 
 **`Agent` or a graph?** Every agent runs on the graph runtime in `org.llm4s.agent.graph`. Use an `Agent`, with
 handoffs or subagents, when the model decides what happens next. Build a graph yourself with `GraphBuilder` when you
@@ -338,8 +343,9 @@ val streamed = for {
 } yield result
 ```
 
-The effect-system modules (`llm4s-effect` for cats-effect and fs2, `llm4s-zio`, `llm4s-pekko`, `llm4s-ox`) wrap both
-as streams. Guides: [Streaming Events](agents/streaming), [Effect Systems](effect-systems).
+`llm4s-effect` (cats-effect and fs2), `llm4s-zio` and `llm4s-pekko` wrap both as streams: `LLMClientIO`,
+`LLMClientZ` and `LLMClientPekko` for a reply, `AgentIO`, `AgentZ` and `AgentPekko` for a turn's events. `llm4s-ox`
+wraps only the client's reply, as an Ox `Flow` (`streamFlow`). Guides: [Streaming Events](agents/streaming), [Effect Systems](effect-systems).
 
 ## Tracing
 
