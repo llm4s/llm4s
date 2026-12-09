@@ -422,7 +422,7 @@ enum Threshold:
   case MaxDrop(metric: String, drop: Double)        // baseline mean - current mean
   case MinPassRate(metric: String, min: Double)
   case NoNewFailures(metric: String)                // a case that passed in the baseline fails now
-  case MaxErrors(metric: String, extra: Int)        // errors + missing may exceed the baseline's by `extra`
+  case MaxErrors(metric: String, extra: Int)        // at most `extra` shared cases newly err or miss
 
 object Regression:
   def check(current: EvalRun, baseline: EvalRun, thresholds: Seq[Threshold]): Verdict
@@ -435,10 +435,17 @@ final case class ModelChange(baseline: Vector[ModelName], current: Vector[ModelN
 ```
 
 **What cannot be gamed.** A scorer error or a missing case is left out of a mean, so a judge that errors on exactly the
-bad answers, or a run stopped early, could raise it. Two rules close that. A `Partial` current run fails the verdict
-(`Verdict.partial` says why), whatever the thresholds say. And for every metric, the check fails when the current run's
-`errors + missing` over the shared cases exceeds the baseline's; `MaxErrors(metric, extra)` allows `extra` more for that
-metric.
+bad answers, a run stopped early, or a run cut to its good cases could raise it. One rule closes that, in two halves.
+*A baseline is a run update would write*: it has a case and a scorer, an output for every case, no error from a judge,
+and a scored case per metric; the one bad case it may hold is a non-judge scorer's error on a case with an output
+(`exactMatch` on a case with no reference). `EvalSuite`'s update refuses any other run, and the check fails against
+any other baseline, so one committed by hand keeps the rule too. *Against such a baseline, every baseline case that is
+bad now counts*: gone from the current run, with no output, or with an erring or missing score, unless it is that one
+excused error in both runs. A case whose output is gone always counts. A case only the current run has is left out of
+every comparison, so a judge error on one fails the check too, naming the judge and the cases. The check fails past `MaxErrors(metric,
+extra)`'s `extra` such cases (0 without one), and when the current run is `Partial` (`Verdict.partial` says why),
+whatever the thresholds say. (Until slice (d) this read "`errors + missing` exceeds the baseline's"; see "Choices
+made in slice (d)".)
 
 `NoNewFailures` and `MinPassRate` need a pass/fail metric; on a graded one (`passed = None`) `Regression.check` reports
 the threshold as a failure that says so, as it does for a threshold naming a metric the run lacks. Comparison is per
@@ -707,3 +714,94 @@ Where the sections above are silent, or this slice changed them, slice (c) chose
   (the provider's own) and is metered. If a provider gains a native `completeStructured`, an explicit opt-in can
   forward to it then. Judge and embedding clients that throw are recorded as failed calls and returned as a `Left`,
   as `Target.prompt`'s are, so `maxCalls` counts them.
+
+## Choices made in slice (d)
+
+Where the sections above are silent, or this slice changed them, slice (d) chose as follows.
+
+- **Intervals are in format 1.** `MetricSummary` gains `meanInterval` and `passRateInterval`, each an `Interval(lower,
+  upper)` written `{"lower", "upper"}` or `null`, after `mean` and `passRate` in key order. Format 1 is not yet
+  released, so, as "Delivery" says, this changes format 1 rather than bumping it; a format-1 file written before this
+  slice lacks the two fields and is refused. The reader also refuses an interval whose lower end is above its upper,
+  and an interval with no mean or pass rate beside it.
+- **Wilson** is the closed form with z = 1.959963984540054, over the cases the pass rate counts. At 0% or 100% its end is
+  exactly 0 or 1, not the 0.9999999999999999 floating point gives.
+- **The bootstrap resamples cases**, not scores, so with repeats (slice g) a case's repeats stay together: 1,000
+  resamples, each the mean of every score of the cases drawn, and the 26th and 975th of the sorted means. Draws are
+  SplitMix64 from the metric's seed (the first 8 bytes of the sha-256 of `"<run seed>\u0000<metric name>"`, as a case's
+  seed is drawn from its id), each index the unsigned remainder by the number of cases, so the interval is the same on
+  every JVM and an independent script reproduces it.
+- **Which cases a threshold reads.** `MinMean` and `MinPassRate` read the current run's summary, over all its cases: they
+  are absolute. `MaxDrop`, `NoNewFailures` and the errors rule read only the shared cases. Every comparison has a
+  tolerance of 1e-9, so a drop from 0.8 to 0.75 passes `MaxDrop(m, 0.05)`. A threshold whose value is NaN or infinite
+  fails rather than passing every comparison, and so does a negative one (`MaxErrors(m, -1)`, `MaxDrop(m, -0.1)`, a
+  negative minimum), which reads as a typo. A threshold listed twice is checked once. `Threshold.describe` writes a
+  value at full precision, so two thresholds that differ never share a JUnit test case name.
+- **One baseline rule, not one patch per probe.** Review rounds of this slice found, one at a time, an error moved to
+  another case, a run sharing no case with its baseline, a dropped scorer, an empty baseline, a baseline written
+  during a target or judge outage, and a run cut to the cases its baseline scored. The design said two things that
+  disagreed (the errors rule compared totals, while "What cannot be gamed" said it closes the judge-errs-on-the-bad-
+  answers route, which totals leave open), and each fix left the neighbouring hole. So the slice keeps one rule,
+  stated in "What cannot be gamed" above and in `Regression.baselineProblems`, which both `EvalSuite`'s update and
+  `Regression.check` call. Its problems, each named with its cases or metric: a partial run; no case; no scorer; a case with no output
+  (the target failed); an error from a judge (`ScorerFingerprint.judge` is set: an outage or a rate limit must not
+  become the reference); a metric scored on no case. The check then counts, per metric both runs have, every baseline
+  case bad now, excusing only a non-judge scorer's error on a case with an output in both runs, and `MaxErrors(metric,
+  extra)` allows up to `extra` (the design's deliberate exception). The invariant this keeps: a check built from
+  `EvalSuite` and any threshold list does not pass when the current run compares fewer cases or metrics than the
+  baseline holds, or when either side scored nothing, except as a `MaxErrors(metric, extra)` explicitly allows up to
+  `extra` cases. **Cost**: a case a judge always errs on (too long for its context, say) blocks an update until the
+  case or the judge is fixed; with `repeats > 1` (slice g), one erring repeat is enough, so revisit there. An embedding
+  scorer's errors are excused like a deterministic one's, since its fingerprint names no judge; an embedding outage at
+  update time is therefore not caught (open). A case only the current run has is in no comparison and left out of
+  every mean, so a judge error on one, or no output for one (the target failed or timed out), fails the check
+  whatever `MaxErrors` allows, naming the cases (#3729 review). One gap is left for the maintainers: on a judge
+  metric the baseline lacks (a new scorer), a judge error fails only on added cases, since shared cases have no
+  baseline score to compare with.
+- **`MaxErrors` changed meaning.** `MaxErrors(metric, extra)` is now an absolute count of baseline cases bad now (gone,
+  no output, an erring or missing score), not "errors plus missing over the shared cases exceeds the baseline's". It is
+  stricter in every case constructed in review. Its cost: one flaky judge call or target failure blocks a baseline
+  update, and a committed baseline with one missing output fails every check until refreshed. The reviewer left the
+  rule in place and asked for the meaning to be stated; the guide and the Scaladoc of `MaxErrors` say it.
+- **A threshold not checked is skipped in JUnit**, not shown passing: a relative threshold (`MaxDrop`,
+  `NoNewFailures`, `MaxErrors`) on an incomparable metric is a `<skipped message="not compared: the scorer changed
+  (...)"/>` test case. A failed JUnit write on a failed verdict is reported beside the regression, not instead of it.
+  `ModelChange`'s constructor is `private[eval]`, like `Verdict`'s.
+- **Removed metrics.** A metric only the baseline has (a scorer dropped, or renamed, which makes it a new metric) is
+  listed in `Verdict.removedMetrics` and fails the check until the baseline is refreshed, shown in the console report
+  and in JUnit's "scorers are unchanged" check: dropping a failing scorer cannot turn the check green.
+- **Missing metrics.** A threshold naming a metric the current run lacks fails; so does `MaxDrop`, `NoNewFailures` or
+  `MaxErrors` naming one the baseline lacks, which a baseline refresh fixes. An incomparable metric is reported once:
+  its relative thresholds are not checked, its absolute ones are.
+- **Pass and fail per case.** `NoNewFailures` lists a case that passed every repeat in the baseline and was scored in
+  every repeat now with some repeat failing; a case that now errs is left to the errors rule. A metric is graded when it
+  has scores and none, in either run, has a pass flag.
+- **`promptChanged`** lists a shared case only when both runs have a prompt hash for it, so a case the current run did
+  not reach is not listed. `modelsChanged` compares the headers' `models`, the models that answered.
+- **A partial baseline** fails the check: its cases not run have no output, a baseline problem.
+- **Types.** `ThresholdFailure(metric, threshold, reason, cases)`, with `threshold = None` for the errors rule;
+  `Incomparable(metric, baseline, current)` with both fingerprints, and `change` naming the fields that differ (version,
+  judge model, rubric hash, judge options); `Threshold.describe` for reports. `Interval.of(lower, upper)` is the public
+  constructor and refuses what the reader refuses (an end that is not finite, a lower end above the upper). Both case classes
+  and `Verdict` are built only by `Regression.check`.
+- **`JUnitReport.render(name, thresholds, verdict)`** takes the thresholds, since a verdict lists only failures. One
+  `testsuite` with four checks every verdict makes (the run is complete; the baseline is one update would write; no
+  baseline case is bad now and no added case lacks an output or has a judge error; scorers are unchanged), one test
+  case per threshold (skipped, with the reason, when the check did not compare it), and one failing test case per
+  newly failing case. Characters XML 1.0 cannot hold are written as `?`.
+- **`ConsoleReport.render(current, baseline, verdict)`** adds to the run's report the verdict, its reasons, the cases
+  added, removed or with a changed prompt, a model change, and the shared cases whose score moved: a case that lost its
+  score first, then the largest drops. The run's report lists each metric's intervals under the table, which keeps the
+  table's columns as they were.
+- **`EvalSuite`** is a `TestSuiteMixin` with the self-type `AnyFunSuite`: it reads ScalaTest's config map in
+  `withFixture`, the only place a `test` body's config map is visible. Files go under `evalOutputDir`, by default
+  `target/eval/` relative to the working directory, named `<suite id>+<hash>+<test name>` (names lowercased, other
+  characters `_`; `<hash>` the first 8 hex digits of the sha-256 of the raw suite id, so `pkg.Foo$Bar` and
+  `pkg.Foo_Bar`, or ids differing in case, keep apart; `+` is a character no part can hold, so suite `a` with test
+  `b.c` and suite `a.b` with test `c` keep apart), so two suites with a test of one name keep apart; a second test in one suite whose name makes the same file
+  name fails and says to rename one. `<file>.json` is written when the run ran, `<file>.junit.xml` when it compares.
+  Both are removed when the test starts, so a test that fails before writing them (no baseline, an unreadable one, a
+  dataset that does not load) leaves no report of an earlier run behind. With no baseline the test fails and says how to write one.
+  The update writes the baseline and passes without checking thresholds, since the baseline is reviewed in the diff;
+  it refuses a partial run. ScalaTest is an optional dependency of `llm4s-eval`, as the module placement says, not a
+  separate module.

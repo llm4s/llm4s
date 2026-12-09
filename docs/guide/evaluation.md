@@ -20,8 +20,8 @@ cases, scores each output with **scorers**, and returns a **run record** you can
 [docs/design/llm4s-eval.md](https://github.com/llm4s/llm4s/blob/main/docs/design/llm4s-eval.md) and the decisions are
 in [RFC 0013](https://github.com/llm4s/llm4s/blob/main/docs/rfcs/0013-llm4s-eval.md); the epic is
 [#3431](https://github.com/llm4s/llm4s/issues/3431). This page covers the runner, the scorers (checks, LLM judges and
-embedding similarity), the output cache, offline replay and the record. Baselines with thresholds, agents and RAG come
-in later releases.
+embedding similarity), the output cache, offline replay, the record, and baselines that fail CI on a regression.
+Agents and RAG come in later releases.
 
 1. TOC
 {:toc}
@@ -327,3 +327,109 @@ dataset diff line by line and only the cases that moved show. `EvalRun.read` rea
 
 Keep run records under `target/eval/`. A record holds the model's outputs, so treat a committed one with the care you
 give the dataset it came from.
+
+Each metric also carries a 95% interval: a Wilson interval for its pass rate, and for its mean a percentile bootstrap of
+1,000 resamples of the cases, drawn from the run's seed, so the same run gives the same interval. `ConsoleReport` prints
+them under the table. A wide interval says the set is too small to tell a small change from noise.
+
+## Baselines in CI
+
+A **baseline** is a run record you commit, for example under `src/test/resources/eval/baselines/`. `Regression.check`
+compares a new run with it under **thresholds**, each naming a metric by its scorer's name:
+
+| Threshold | Fails when |
+|---|---|
+| `MinMean(metric, min)` | the run's mean is below `min` |
+| `MaxDrop(metric, drop)` | the mean over the cases both runs have fell by more than `drop` |
+| `MinPassRate(metric, min)` | the run's pass rate is below `min` (pass/fail metrics only) |
+| `NoNewFailures(metric)` | a case that passed in the baseline fails now (pass/fail metrics only) |
+| `MaxErrors(metric, extra)` | more than `extra` baseline cases are bad now (gone, no output, or an erring or missing score) |
+
+```scala
+import org.llm4s.eval.{ ConsoleReport, EvalRun, JUnitReport, Regression, Threshold }
+
+import java.nio.file.Paths
+
+val thresholds = Seq(Threshold.MaxDrop("exact_match", 0.05), Threshold.NoNewFailures("exact_match"))
+
+val result = for {
+  current  <- EvalRun.read(Paths.get("target/eval/capitals.json"))
+  baseline <- EvalRun.read(Paths.get("src/test/resources/eval/baselines/capitals.json"))
+  verdict = Regression.check(current, baseline, thresholds)
+  _ <- JUnitReport.write("capitals", thresholds, verdict, Paths.get("target/eval/capitals.junit.xml"))
+} yield ConsoleReport.render(current, baseline, verdict)
+
+result.foreach(println)
+```
+
+One rule holds whatever the thresholds say, so a run cannot pass by doing less:
+
+- **A baseline is a run the update would write**: it has cases and scorers, an output for every case, no error from a
+  judge, and a scored case for every metric. The one bad case it may hold is an error from a scorer that is not a
+  judge on a case with an output, such as `exactMatch` on a case with no reference. The check fails against any other
+  baseline, committed by hand or not, and says what is wrong with it. `Regression.baselineProblems(run)` lists the
+  problems.
+- **Against such a baseline, every case that is bad now counts**: gone from the run (a wrong dataset path, renamed
+  ids), with no output, or with an erring or missing score, unless it is that one excused error in both runs. A judge that
+  errs on exactly the bad answers, or a run cut to its good cases, would otherwise raise the mean.
+  `MaxErrors(metric, extra)` allows `extra` such cases: it is an absolute count of baseline cases bad now, not "errors
+  plus missing over the shared cases may exceed the baseline's". So one flaky judge call or target failure blocks a
+  baseline update, and a committed baseline with one missing output fails every check until you refresh it. A case
+  only the current run has is in no comparison, so a judge error on it, or no output for it, fails too, whatever
+  `MaxErrors` allows. A threshold the check could not compare (a `MaxDrop` on a metric whose scorer changed) is marked
+  skipped in the JUnit report, not passed.
+- A **partial** run fails (`Verdict.partial` says why).
+- A metric only the baseline has (a scorer you dropped or renamed) fails until you refresh the baseline.
+- A metric whose **scorer changed** (another judge model or rubric, a new scorer version) is **incomparable** and fails
+  until you refresh the baseline. A renamed scorer is a new metric instead.
+
+Cases are compared by id. Added and removed cases are listed in the verdict and never mixed into a mean (a removed one
+counts as missing, above). Shared cases whose prompt changed are compared as usual and listed too. A different target
+model does not fail the check: it is the change you are measuring, and `Verdict.modelsChanged` shows it. Thresholds
+compare with a tolerance of 1e-9, so a drop from 0.8 to 0.75 passes `MaxDrop(metric, 0.05)`.
+
+`ConsoleReport.render(current, baseline, verdict)` prints the verdict and the cases that moved, worst first.
+`JUnitReport` writes one test case per check and threshold, and one per case that newly fails, for a CI system's test
+view.
+
+### With ScalaTest
+
+`EvalSuite` turns an evaluation into a test. Add ScalaTest to your test dependencies (`llm4s-eval` declares it
+optional), then:
+
+```scala
+import org.llm4s.eval.{ DatasetFile, EvalSuite, Scorers, Target, Threshold }
+import org.scalatest.funsuite.AnyFunSuite
+
+import java.nio.file.Paths
+
+class CapitalsEval extends AnyFunSuite with EvalSuite {
+  private val capitalOf = Map("France" -> "Paris", "Italy" -> "Rome")
+
+  evaluate("capitals")(
+    dataset = DatasetFile.readJsonl[String, String](Paths.get("eval/capitals.jsonl"), "capitals"),
+    target = Target.fn[String, String]("capital-lookup", "1")(country => Right(capitalOf.getOrElse(country, ""))),
+    scorers = Seq(Scorers.exactMatch[String]),
+    baseline = Paths.get("src/test/resources/eval/baselines/capitals.json"),
+    thresholds = Seq(Threshold.NoNewFailures("exact_match"))
+  )
+}
+```
+
+The test runs the evaluation, writes the record and a JUnit file under `target/eval/`, and fails with the console
+report when the check fails. `target/eval/` and a baseline path such as `Paths.get("src/test/resources/...")` are
+relative to the test's working directory, which in an unforked multi-module sbt build is the build root, not the
+module: set `Test / fork := true` for the module, or build the path from its `baseDirectory`. A dataset that does not load fails it before any call. The first time, and whenever a
+change is meant, write the baseline with ScalaTest's config map and review it in the pull request's diff:
+
+```bash
+sbt "testOnly *CapitalsEval -- -Dllm4s.eval.update=true"
+```
+
+The update writes only a run that meets the baseline rule above, and is never partial: no missing output, no judge
+error, every metric scored on some case. The cost: a case a judge always errs on (too long for its context, say), or a
+flaky judge or target that fails a call now and then, blocks the update until you fix it or try again. Set
+`EvalOptions.outputCache` when you update (and `cacheOpaqueTargets` for a target llm4s cannot see into, such as
+`Target.fn`): outputs and judge scores that succeeded are kept, so a retry calls the model only for the cases that
+failed. Nothing else turns the update on: llm4s reads no environment variable
+or system property for it.

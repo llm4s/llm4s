@@ -249,7 +249,7 @@ private[eval] object Runner {
         cacheHits = cases.count(_.cached.contains(true)),
         labels = options.labels
       ),
-      metrics = scorers.map(_.name).sorted.map(summarise(_, cases)),
+      metrics = scorers.map(_.name).sorted.map(summarise(_, cases, options.seed)),
       cases = cases,
       cost = RunCost(
         startedAt = startedAt,
@@ -445,22 +445,28 @@ private[eval] object Runner {
     }
   // scalafix:on DisableSyntax.NoKeywordCatch
 
-  /** One metric over the cases (docs/design/llm4s-eval.md, "The run record"). */
-  private def summarise(name: String, cases: Vector[CaseResult]): MetricSummary = {
-    val withOutput = cases.filter(_.outputs.nonEmpty)
+  /**
+   * One metric over the cases (docs/design/llm4s-eval.md, "The run record"), with its intervals: a Wilson interval for
+   * the pass rate, and for the mean a bootstrap over the cases in id order, seeded from the run's seed and the metric's
+   * name as a case's seed is from its id.
+   */
+  private def summarise(name: String, cases: Vector[CaseResult], seed: Long): MetricSummary = {
+    val withOutput = cases.filter(_.outputs.nonEmpty).sortBy(_.exampleId.value)
     val entries    = withOutput.map(_.scores.getOrElse(name, Vector.empty))
     val scored     = entries.filter(e => e.nonEmpty && e.forall(_.isRight))
-    val values     = entries.flatMap(_.collect { case Right(s) => s.value })
+    val perCase    = entries.map(_.collect { case Right(s) => s.value })
+    val values     = perCase.flatten
     val flagged    = scored.map(_.collect { case Right(s) => s.passed }).filter(_.forall(_.isDefined))
+    val passed     = flagged.count(_.forall(_.contains(true)))
     MetricSummary(
       name = name,
       n = scored.size,
       errors = entries.count(_.exists(_.isLeft)),
       missing = cases.size - withOutput.size,
       mean = if (values.isEmpty) None else Some(values.sum / values.size),
-      passRate =
-        if (flagged.isEmpty) None
-        else Some(flagged.count(_.forall(_.contains(true))).toDouble / flagged.size)
+      passRate = if (flagged.isEmpty) None else Some(passed.toDouble / flagged.size),
+      meanInterval = Interval.bootstrap(perCase, caseSeed(seed, ExampleId(name))),
+      passRateInterval = Interval.wilson(passed, flagged.size)
     )
   }
 }
