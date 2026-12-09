@@ -12,7 +12,8 @@ folder `site-spike/`. It is never merged.
 
 ## Decision
 
-**Starlight (Astro).** It met every requirement in the spike. Its search (Pagefind) is static, needs no service, and
+**Starlight (Astro).** It met every requirement in the spike except the search gate, which no candidate met yet
+(see Search: an open requirement for #3784). Its search (Pagefind) is static, needs no service, and
 can merge a second index, which is how the Scaladoc types get back into search. Every piece of its UI can be replaced
 by a component, so the tabs and the version menu are our own small code, not patches to a theme. It builds the full
 site in 6 to 14 seconds. Content stays plain `.md`, not MDX. The work it needs that the others do not is small and
@@ -76,25 +77,51 @@ for Starlight and Zensical, and two to four minutes for Docusaurus. The Scaladoc
 
 ### Search
 
-`site-spike/search-eval/eval.mjs` runs queries through each site's own search in headless Chrome, as a reader would.
-It uses the nine guide queries in `scripts/search-queries.tsv`, plus seven aimed at one section of a long page (Vertex
-AI, watsonx and Grok in `guide/providers`; three sections of `guide/agents`; one slice of `reference/migration`). On
-the full 218-page site:
+`site-spike/search-eval/eval.mjs` runs 16 queries against each built site in headless Chrome: the nine guide queries in
+`scripts/search-queries.tsv`, plus seven aimed at one section of a long page (Vertex AI, watsonx and Grok in
+`guide/providers`; three sections of `guide/agents`; one slice of `reference/migration`). The eleven Scaladoc queries in
+`search-queries.tsv` were not run, because no candidate indexed the Scaladoc in the spike. The three sites were read in
+different ways, so the columns are not one measure:
 
-| | Starlight | Docusaurus | Zensical |
-|---|---|---|---|
-| Expected page in the first 3 | 12 / 16 | 13 / 16 | 12 / 16 |
-| Expected page in the first 5 | 14 / 16 | 14 / 16 | 15 / 16 |
-| Long-page query lists the right section | 6 / 7 | 6 / 7 | 7 / 7 |
+- **Starlight (rendered):** typed into Starlight's search dialog, reading the result and sub-result links it shows.
+- **Starlight (API):** Pagefind's JavaScript API with Starlight's ranking. Sub-results are re-ranked by their own match
+  score, an order the dialog does not show.
+- **Docusaurus:** the local-search plugin's rendered results page, one hit per heading.
+- **Zensical:** typed into its rendered search dialog.
 
-All three index by heading, so a hit on a 2,586-line page links the section, not the top of the page. The quality is a
-tie; most misses ranked a reasonable neighbour first (`context window management` found `guide/context-window-pruning`).
-Pagefind must use Starlight's ranking (`pageLength: 0.1`). With Pagefind's own defaults, long pages fell out of the
-results (9 / 16 in the first 3, 3 / 7 sections), so `scripts/check-site-search.cjs` must run the query the way the
-site's search box does. The search boxes differ in what else they can index. The current site adds the Scaladoc types
-to search, and the queries file expects them. Pagefind can add them with `addCustomRecord` or merge a Scaladoc index
-(`mergeIndex`). The Docusaurus local-search plugin indexes only docs, blog and pages. Zensical's index format is
-internal and undocumented.
+On the full 218-page site:
+
+| | Starlight (rendered) | Starlight (API) | Docusaurus (rendered) | Zensical (rendered) |
+|---|---|---|---|---|
+| Expected page in the first 3 | 11 / 16 | 12 / 16 | 13 / 16 | 12 / 16 |
+| Expected page in the first 5 | 13 / 16 | 14 / 16 | 14 / 16 | 15 / 16 |
+| Long-page query shows the right section | 3 / 7 | 6 / 7 | 6 / 7 | 7 / 7 |
+
+All three index by heading, so a hit on a long page can link the section. Starlight's dialog shows the expected page
+about as often as the others, but it shows fewer of the right sections: the API finds them, and the dialog shows a
+page's first sub-results. Most misses ranked a reasonable neighbour first (`context window management` found
+`guide/context-window-pruning`). With Pagefind's own default ranking, rather than Starlight's (`pageLength: 0.1`), long
+pages fell out of the results (9 / 16 in the first 3, 3 / 7 sections), so the search check must query the way the
+site's search box does.
+
+**The search gate is not met yet.** The Pages workflow fails unless every query in `scripts/search-queries.tsv` finds its
+expected page in the first three. In Starlight, `api key` ranks `guide/providers` fifth and `tool calling` does not find
+`getting-started/first-example` in the first five. Docusaurus and Zensical miss too (`api key` and `postgres vector store` in Docusaurus; those two plus
+`tool calling` and `spring boot` in Zensical), so the gate does not separate the candidates.
+**Before cutover, unified search (guides plus the merged Scaladoc index) must pass the existing check, all 20 queries
+in the first three. This is an open requirement owned by #3784.** Matching Starlight's ranking alone is not enough. Cheap
+levers, tried briefly:
+
+- `termFrequency: 1` in Starlight's `pagefind.ranking` moves `api key` to second (and 13 / 16 in the first 3). It does
+  not fix `tool calling`.
+- A heavier title (`metaWeights: { title: 10 }`) made it worse.
+- Still to try: a `data-pagefind-weight` on the H1 or description, page `description` and keywords as Pagefind
+  metadata, or revisiting whether `first-example` is still the right answer for `tool calling` (the site now has
+  `examples/cookbook/tool-calling`, which Pagefind ranks first).
+
+The candidates also differ in what else they can index. The current site adds the Scaladoc types to search. Pagefind can
+add them with `addCustomRecord` or merge a Scaladoc index (`mergeIndex`). The Docusaurus local-search plugin indexes
+only docs, blog and pages. Zensical's index format is internal and undocumented.
 
 ### Converting the Markdown
 
@@ -103,8 +130,8 @@ framework-neutral. Every page rendered, including the `{% for %}` tables over `_
 (147 uses) and the 33 `api.html` includes, which became Markdown links. On all 218 pages the only output that could not
 be converted, identical for the three frameworks, is:
 
-- 14 HTML includes on six landing and community pages (`index`, `events`, `showcase`, `why-llm4s`, `community/index`,
-  `guide/production-deployment`). They render as raw HTML and lose their styling. Most of these pages leave the docs
+- 14 HTML include occurrences on five landing and community pages (`index`, `events`, `showcase`, `why-llm4s`,
+  `community/index`). They render as raw HTML and lose their styling. Most of these pages leave the docs
   navigation in #3770; the landing page needs a hand-written component in any framework.
 - Inline button attributes (`{: .btn .btn-primary }`) on two pages, which were dropped.
 
@@ -153,6 +180,8 @@ fragments. The same goes for `DocSnippets.scala` and `skip.txt`. Six checks chan
 
 ## Risks and mitigations
 
+- **Search gate.** No candidate passes today's check that all 20 queries find their page in the first three. #3784
+  must get unified search (guides plus the merged Scaladoc index) through the existing check before cutover.
 - **Starlight breaking changes.** Pin versions; one upgrade PR at a time, built against both refs.
 - **Tabs are ours.** starlight-sidebar-topics gives the topics, and our `Header` override draws them as tabs. The spike
   put the tabs and the version menu in a `SocialIcons` override, which Starlight also draws in the mobile menu, so the
