@@ -345,6 +345,10 @@ object AguiRun:
             mapped(_ => Vector.empty)
             recover() match
               case _ if gone => Some(() => ())
+              // interrupted, though the recovery ended as its own outcome (it began committing before the cancel):
+              // the caller wants out, so the turn does not start on an interrupted thread
+              case Right(_) if reinterrupt =>
+                Some(() => mapped(_.finished(Left(GraphError.Cancelled(Some(threadId.value), None)), latest())))
               case Right(result) =>
                 result.status match
                   case AgentStatus.Suspended(_) if options.strictInterrupts =>
@@ -419,6 +423,8 @@ object AguiRun:
         mapper = new AguiMapper(threadId, input.runId, Some(config.runId), options, answering)
         // the state before the turn, read here and never on the listener; a new thread has none
         if viewing then initial = latest().flatMap(mapper.viewOf)
+      // after a recovery RUN_STARTED is out already: the state it left goes now, as the turn's opening snapshot
+      else if viewing then mapped(m => latest().fold(Vector.empty[AguiEvent])(m.stateDelta))
       start(listen) match
         case Left(error) if mapper.isStarted => mapped(_.failed(messageOf(error), codeOf(error)))
         case Left(error)                     => refuse(codeOf(error), messageOf(error))
