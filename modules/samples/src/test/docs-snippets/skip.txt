@@ -200,6 +200,7 @@ guide/zio.md | 414efc1a84 | with | import zio.ZIO; val client: org.llm4s.zio.LLM
 guide/cats-effect.md | 775e3038cc | skip | sbt build definition, not Scala source
 guide/cats-effect.md | eb8598eb20 | with | import cats.effect.IO; val existingClient: org.llm4s.llmconnect.LLMClient = client
 guide/cats-effect.md | bacb55bd8f | with | import cats.effect.IO; val client: org.llm4s.effect.cats.LLMClientIO[IO] = ???
+guide/concepts.md | 42f96d8a0d | with | import org.llm4s.llmconnect.LLMClient; import org.llm4s.types.Result; val clientResult: Result[LLMClient] = ???
 guide/cats-effect.md | 2a722fa69e | with | import cats.effect.IO; val client: org.llm4s.effect.cats.LLMClientIO[IO] = ???
 guide/cats-effect.md | 90dea943da | with | import cats.effect.IO; val agentIO: org.llm4s.effect.cats.AgentIO[IO] = ???
 guide/cats-effect.md | f822f63401 | with | import cats.effect.IO; val client: org.llm4s.effect.cats.LLMClientIO[IO] = ???

@@ -55,6 +55,7 @@ object DocSnippets {
     "guide/builtin-tools.md",
     "guide/caching.md",
     "guide/cats-effect.md",
+    "guide/concepts.md",
     "guide/context-window-pruning.md",
     "guide/cost-controls.md",
     "guide/custom-tools.md",
