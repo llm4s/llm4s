@@ -820,6 +820,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-agent"]
         run: "sbt \"samples/runMain org.llm4s.samples.guardrails.PromptInjectionExample\""
+      - name: "SecretLeakGuardrailExample"
+        anchor: "secret-leak-guardrail"
+        main: "org.llm4s.samples.guardrails.SecretLeakGuardrailExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/guardrails/SecretLeakGuardrailExample.scala"
+        description: "`SecretLeakGuardrail` on both sides of an agent, with a scripted model."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-agent"]
+        run: "sbt \"samples/runMain org.llm4s.samples.guardrails.SecretLeakGuardrailExample\""
   - name: "Handoffs"
     folder: "handoff"
     anchor: "handoff-examples"
