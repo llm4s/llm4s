@@ -4,9 +4,13 @@ name: Docs site v2
 # cannot handle fails here, long before the cutover (#3785). The job fails on a page that does not convert (Liquid that
 # does not render or is left in the output, a link that resolves to no page or file, a landing page missing from
 # site/convert/manifest.yml) and on any broken internal link or anchor in the built site (starlight-links-validator).
-# It also runs the converter's own tests. The site is not deployed from here; the conversion report is the job summary.
+# It also runs the converter's own tests. The site is not deployed from here (pages.yml deploys the preview, #3783); the
+# conversion reports are the job summary.
 #
-# A pull request builds its own docs/ (the merge commit's), a push builds main's. Locally: site/build.sh <ref> /next/.
+# Every Starlight version of site/versions.yml is built (#3783), each from its own ref with this checkout's site/ code,
+# so a change to the converter or the site that an older ref (the 1.1 docs) cannot build fails here, before the deploy.
+# `next` is built from HEAD: a pull request's own docs/ (the merge commit's), or main's on a push; only its page map is
+# strict. Locally: site/build.sh <ref> /next/, or `node versions/cli.ts build --kind starlight` in site/.
 
 on:
   pull_request:
@@ -40,6 +44,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # every version's ref: the tags (docs-1.1-preview, v1.1.0) and origin/main
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -56,15 +62,18 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Convert docs/ and build the site
-        # HEAD is main's docs/ or a pull request's, about to become main's: the page map is checked strictly (#3782).
-        env:
-          SITE_STRICT_MAP: 'yes'
-        run: ./build.sh HEAD /next/
+      - name: Convert docs/ and build every version
+        # HEAD is main's docs/ or a pull request's, about to become main's: next's page map is checked strictly (#3782).
+        run: node versions/cli.ts build --kind starlight --ref next=HEAD --strict next
 
-      - name: Conversion report
+      - name: Write versions.json
+        run: node versions/cli.ts json
+
+      - name: Conversion reports
         if: always()
         run: |
-          if [ -f out/reports/next/conversion-report.md ]; then
-            cat out/reports/next/conversion-report.md >> "$GITHUB_STEP_SUMMARY"
-          fi
+          for report in out/reports/*/conversion-report.md; do
+            if [ -f "$report" ]; then
+              cat "$report" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done

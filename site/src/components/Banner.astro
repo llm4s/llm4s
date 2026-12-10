@@ -1,17 +1,27 @@
 ---
 // Above every page's content (#3782):
+// - while the new site is a preview (#3783), a notice that it is one, linking the live docs at / (Head.astro marks
+//   every preview page noindex);
 // - on the `next` build, a notice that these are the unreleased docs from main (Head.astro also marks them noindex);
 // - a page's own `banner:`, as Starlight draws it;
 // - on a page with no sidebar (the landing and community pages), the tabs and the version menu on narrow screens,
 //   where the header has no room for them and there is no mobile menu to hold them.
 import Default from '@astrojs/starlight/components/Banner.astro';
-import { isNext } from '../lib/version';
+import { isNext, isPreview } from '../lib/version';
 import Tabs from './Tabs.astro';
 import VersionMenu from './VersionMenu.astro';
 
 const { hasSidebar } = Astro.locals.starlightRoute;
 ---
 
+{
+  isPreview && (
+    <div class="llm4s-next" data-pagefind-ignore>
+      This is a <strong>preview</strong> of the new documentation site. The current documentation is at{' '}
+      <a href="/">llm4s.org</a>.
+    </div>
+  )
+}
 {
   isNext && (
     <div class="llm4s-next" data-pagefind-ignore>
