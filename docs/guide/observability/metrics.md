@@ -3,7 +3,7 @@ layout: page
 title: Metrics
 description: "Prometheus metrics for LLM4S: turn them on from configuration, the request, token, cost and latency series, scraping, alerting and their limits."
 search_title: "Prometheus metrics for LLM calls in Scala"
-nav_order: 7
+nav_order: 3
 parent: Monitoring
 grand_parent: Production
 ---

@@ -5,7 +5,7 @@ description: "Instrument an LLM4S agent service: the trace each run sends to Lan
 search_title: "Trace and monitor LLM agent runs in Scala"
 parent: Monitoring
 grand_parent: Production
-nav_order: 4
+nav_order: 5
 ---
 
 # Agent tracing and metrics

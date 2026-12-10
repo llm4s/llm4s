@@ -3,7 +3,7 @@ layout: page
 title: In-Process Trace Collection
 description: "Collect LLM4S traces in the JVM with TraceCollectorTracing and InMemoryTraceStore: query spans, analyse them and test agents deterministically."
 search_title: "In-process LLM trace collection in Scala"
-nav_order: 6
+nav_order: 2
 parent: Monitoring
 grand_parent: Production
 ---

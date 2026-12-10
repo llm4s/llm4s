@@ -5,7 +5,7 @@ description: "Use cases for in-process tracing in LLM4S with TraceCollectorTraci
 search_title: "In-process LLM tracing use cases in Scala"
 parent: Monitoring
 grand_parent: Production
-nav_order: 3
+nav_order: 6
 ---
 
 # Enhanced Tracing: Use Cases

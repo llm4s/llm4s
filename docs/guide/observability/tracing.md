@@ -3,7 +3,7 @@ layout: page
 title: Tracing Backends
 description: "Trace LLM4S calls and agent runs with Langfuse, OpenTelemetry, trace files or the console: configuration, GenAI conventions and your own backend."
 search_title: "LLM tracing in Scala: Langfuse and OpenTelemetry"
-nav_order: 5
+nav_order: 1
 parent: Monitoring
 grand_parent: Production
 ---

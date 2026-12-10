@@ -5,7 +5,7 @@ description: "Record LLM4S request, token, cost and error metrics in a Micromete
 search_title: "LLM metrics with Micrometer in Scala and Java"
 parent: Monitoring
 grand_parent: Production
-nav_order: 2
+nav_order: 4
 ---
 
 # Micrometer metrics
