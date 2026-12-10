@@ -120,6 +120,13 @@ new_case; printf -- '---\ntitle: A\nredirect_from:\n  - /old/merged\n  - /old/di
 page t '[m](/old/merged) [h](/old/merged.html) [d](/old/dir/) [n](/old/dir) [i](/old/dir/index.html) [x](/old/merged#intro)'
 expect_pass "a redirect_from URL reaches its page, with the page's anchors"
 
+new_case; printf -- '---\ntitle: A\nredirect_from: [/old/one, "/old/two.html"]\n---\n# A\n' > "$C/docs/guide/a.md"
+printf -- '---\ntitle: B\nredirect_from:\n- /old/three\n- old/four/\nlayout: page\n---\n# B\n' > "$C/docs/guide/b.md"
+printf -- '---\ntitle: C\nredirect_from: [\n  /old/five,\n  /old/six\n]\n---\n# C\n' > "$C/docs/guide/sub/c.md"
+printf -- '---\ntitle: R\nredirect_from: /old/seven\n---\n# R\n' > "$C/docs/r.md"
+page t '[1](/old/one) [2](/old/two) [3](/old/three.html) [4](/old/four/) [5](/old/five) [6](/old/six) [7](/old/seven)'
+expect_pass "redirect_from as a flow sequence, a column-one block list, a multi-line flow sequence and a single value"
+
 new_case; printf -- '---\ntitle: A\nredirect_from:\n  - /old/merged\n---\n# A\n' > "$C/docs/guide/a.md"
 page t '[x](/old/merged#nope) [y](/old/other)'
 expect_fail "a redirect_from URL has only its page's anchors, and names no other URL" "NEW BROKEN LINK docs/guide/t.md:4 -> /old/merged#nope (stale-anchor)"

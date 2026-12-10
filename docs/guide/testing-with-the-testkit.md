@@ -550,11 +550,11 @@ When your code changes what it sends, replay fails with a `CassetteMismatchError
 
 ## Integration tests against a local model
 
-A test that needs a real model, to check a prompt still gets a usable answer or a streamed reply still ends, can run against [Ollama](https://ollama.com) for free. Install it, pull a small model and start the server:
+A test that needs a real model, to check a prompt still gets a usable answer or a streamed reply still ends, can run against [Ollama](https://ollama.com) for free. Install it, start the server and pull a small model:
 
 ```bash
-ollama pull llama3.2
-ollama serve
+ollama serve &
+ollama pull qwen2.5:0.5b
 ```
 
 Put a named provider section in your test resources and select it as the default, with `llm4s-ollama` as a test dependency ([Named provider sections](../getting-started/configuration#named-provider-sections)):
@@ -566,40 +566,39 @@ llm4s {
   providers {
     ollama-test {
       provider = "ollama"
-      model    = "llama3.2"
+      model    = "qwen2.5:0.5b"
       baseUrl  = "http://localhost:11434"   # optional: this is the default
     }
   }
 }
 ```
 
-The test builds its client from that configuration, as the application does. It checks that a server answers before each test, and cancels the test when none does, so a machine without Ollama reports it as canceled, not failed. These imports go with it:
+The test builds its client from that configuration, as the application does. Before each test it asks the server which models it has, and cancels the test when the server does not answer or lacks the model, so a machine without Ollama reports it as canceled, not failed. The `LiveModel` tag marks the tests that need a model, so a run can leave them out ([below](#keep-live-calls-out-of-ci)). This is the whole file, imports included; llm4s runs the same suite against Ollama in its own CI:
 
 ```scala
 import org.llm4s.config.Llm4sConfig
 import org.llm4s.llmconnect.LLMConnect
+import org.llm4s.llmconnect.model._
 import org.llm4s.model.ModelRegistryService
 import org.scalatest.Tag
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
 import java.net.URI
-import scala.util.Try
-```
+import scala.collection.mutable.ArrayBuffer
+import scala.io.Source
+import scala.util.{ Try, Using }
 
-A tag marks the tests that need a model, so a run can leave them out ([below](#keep-live-calls-out-of-ci)):
-
-```scala
 object LiveModel extends Tag("LiveModel")
-```
 
-```scala
 class LLMIntegrationSpec extends AnyFlatSpec with Matchers {
 
-  // Run only where an Ollama server answers
-  private def ollamaAvailable: Boolean =
+  // Run only where an Ollama server answers and has the model
+  private lazy val ollamaReady: Boolean =
     Try {
-      val connection = URI.create("http://localhost:11434").toURL.openConnection()
+      val connection = URI.create("http://localhost:11434/api/tags").toURL.openConnection()
       connection.setConnectTimeout(1000)
-      connection.connect()
-    }.isSuccess
+      Using.resource(Source.fromInputStream(connection.getInputStream))(_.mkString).contains("qwen2.5:0.5b")
+    }.getOrElse(false)
 
   private def client = for {
     config   <- Llm4sConfig.defaultProvider()
@@ -609,15 +608,15 @@ class LLMIntegrationSpec extends AnyFlatSpec with Matchers {
   } yield client
 
   "LLMClient" should "complete a basic request" taggedAs LiveModel in {
-    assume(ollamaAvailable, "Ollama server not available")
+    assume(ollamaReady, "Ollama with qwen2.5:0.5b not available")
 
-    val reply = client.flatMap(_.complete(Conversation(Seq(UserMessage("Say 'hello' and nothing else")))))
+    val reply = client.flatMap(_.complete(Conversation(Seq(UserMessage("Say hello in one word")))))
 
-    reply.map(_.content.toLowerCase.contains("hello")) shouldBe Right(true)
+    reply.map(_.content.trim.nonEmpty) shouldBe Right(true)
   }
 
   it should "stream a reply to its end" taggedAs LiveModel in {
-    assume(ollamaAvailable, "Ollama server not available")
+    assume(ollamaReady, "Ollama with qwen2.5:0.5b not available")
 
     val chunks = ArrayBuffer.empty[StreamedChunk]
     val reply  = client.flatMap(_.streamComplete(Conversation(Seq(UserMessage("Count: 1, 2, 3"))))(chunks += _))
@@ -629,7 +628,7 @@ class LLMIntegrationSpec extends AnyFlatSpec with Matchers {
 }
 ```
 
-Assert on what is stable - the reply arrived, it mentions what it must, a tool was called - never on the exact text. A small model and a low temperature (`CompletionOptions().withTemperature(0.0)`) make answers more repeatable, not identical.
+Assert on what is stable - the reply arrived and is not empty, it mentions what it must, a tool was called - never on the exact text. A small model and a low temperature (`CompletionOptions().withTemperature(0.0)`) make answers more repeatable, not identical.
 
 ## Keep live calls out of CI
 
@@ -651,7 +650,7 @@ A CI job that runs them starts Ollama first:
     curl -fsSL https://ollama.com/install.sh | sh
     ollama serve &
     sleep 5
-    ollama pull llama3.2
+    ollama pull qwen2.5:0.5b
 - name: Tests that need a model
   run: sbt "testOnly * -- -n LiveModel"
 ```

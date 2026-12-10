@@ -194,16 +194,42 @@ def page_anchors(text):
     return anchors
 
 
+def redirect_values(fm):
+    """The values of `redirect_from:` in front matter, in every form YAML gives a list of plain strings: a single
+    value (`redirect_from: /old`), a flow sequence (`redirect_from: [/old, "/older"]`) or a block sequence whose
+    `-` items are indented or start in column one. The script reads no other YAML, so this reads these forms
+    rather than depending on a YAML library."""
+    lines = fm.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"^redirect_from:[ \t]*(.*?)[ \t]*$", line)
+        if not m:
+            continue
+        rest = re.sub(r"[ \t]+#.*$", "", m.group(1))
+        if rest.startswith("["):
+            text = rest
+            j = i + 1
+            while "]" not in text and j < len(lines):  # a flow sequence may run over several lines
+                text += " " + lines[j].strip()
+                j += 1
+            return [v for v in (x.strip() for x in text.strip("[] ").split(",")) if v]
+        if rest:
+            return [rest]
+        values = []
+        for item in lines[i + 1:]:
+            mm = re.match(r"^[ \t]*-[ \t]+(.*?)[ \t]*$", item) or re.match(r"^[ \t]*-()$", item)
+            if not mm:
+                break
+            values.append(re.sub(r"[ \t]+#.*$", "", mm.group(1)))
+        return values
+    return []
+
+
 def redirect_urls(fm):
-    """The URLs a page's `redirect_from:` (a YAML list or a single value) serves a redirect at."""
-    m = re.search(r"^redirect_from:[ \t]*(.*)$((?:\n[ \t]+-.*)*)", fm, re.MULTILINE)
-    if not m:
-        return set()
-    values = [m.group(1)] + re.findall(r"^[ \t]+-[ \t]*(.*)$", m.group(2), re.MULTILINE)
+    """The URLs a page's `redirect_from:` serves a redirect at."""
     out = set()
-    for v in values:
+    for v in redirect_values(fm):
         v = v.strip().strip("'\"")
-        if not v or v.startswith("["):
+        if not v:
             continue
         url = v if v.startswith("/") else "/" + v
         if url.endswith("/"):
