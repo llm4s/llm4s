@@ -10,7 +10,8 @@
 //   node versions/cli.ts build --kind jekyll --bundle-dir <dir>
 //       each frozen version: the ref's docs/ extracted into .work/frozen-<version>, built there by `bundle exec jekyll
 //       build` with <dir>/Gemfile's bundle (docs/ in CI, whose gems setup-ruby installed) and baseurl <base>, then
-//       frozen (noindex, Scaladoc and llms.txt links to the live site's); recorded in out/built/ the same way
+//       frozen (noindex, no edit links, root-relative links kept in the version, Scaladoc and llms.txt links to the
+//       live site's); recorded in out/built/ the same way
 //   node versions/cli.ts json [--include <v,v> | --built yes]
 //       writes out/site/versions.json (for a local preview of out/site)
 //   node versions/cli.ts merge --into <dir> (--include <v,v> | --built yes)
@@ -24,7 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { realResolve, safeRemove, safeWrite } from '../convert/src/safe-fs.ts';
-import { builtVersions, clearBuilt, freezeJekyll, isSafeRef, mergeInto, readVersions, recordBuilt, releaseOf, versionsJson } from './versions.ts';
+import { builtVersions, clearBuilt, FROZEN_CONFIG, freezeJekyll, isSafeRef, pagesWithEditLinks, mergeInto, readVersions, recordBuilt, releaseOf, versionsJson } from './versions.ts';
 import type { Kind, Versions } from './versions.ts';
 
 const SITE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -122,11 +123,15 @@ function buildJekyll(v: Versions, bundleDir: string): number {
         const err = safeWrite(path.join(work, 'docs'), '_data/project.yml', text);
         if (err) throw new Error(err);
       }
+      // Settings over the ref's _config.yml, beside docs/ so Jekyll does not publish it (FROZEN_CONFIG).
+      const frozenConfig = path.join(work, 'frozen-config.yml');
+      const cfgErr = safeWrite(work, 'frozen-config.yml', FROZEN_CONFIG);
+      if (cfgErr) throw new Error(cfgErr);
       // Run in the ref's docs/, never in another site's folder: Jekyll takes _layouts from the working directory when it
       // has one, before the source's. The gems are <bundle-dir>'s (BUNDLE_GEMFILE), installed by the caller.
       const r = spawnSync(
         'bundle',
-        ['exec', 'jekyll', 'build', '--source', '.', '--destination', dest, '--baseurl', x.base.replace(/\/$/, '')],
+        ['exec', 'jekyll', 'build', '--source', '.', '--destination', dest, '--baseurl', x.base.replace(/\/$/, ''), '--config', `_config.yml,${frozenConfig}`],
         {
           cwd: path.join(work, 'docs'),
           env: { ...process.env, JEKYLL_ENV: 'production', BUNDLE_GEMFILE: path.join(bundleDir, 'Gemfile') },
@@ -135,6 +140,8 @@ function buildJekyll(v: Versions, bundleDir: string): number {
       );
       if (r.status !== 0) throw new Error(`jekyll build failed (exit ${r.status ?? r.error?.message})`);
       process.stdout.write(`froze ${freezeJekyll(dest, x.base)} pages of ${x.version}\n`);
+      const editable = pagesWithEditLinks(dest);
+      if (editable.length) throw new Error(`${editable.length} page(s) still link to edit the source, e.g. ${editable[0]}`);
       recordBuilt(BUILT, x.version);
     } catch (e) {
       process.stderr.write(`versions: ${x.version}: ${(e as Error).message}\n`);

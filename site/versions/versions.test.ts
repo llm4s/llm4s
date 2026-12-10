@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listFiles, tempDir } from '../convert/test/helpers.ts';
-import { builtVersions, clearBuilt, freezeJekyll, isSafeRef, menuEntries, mergeInto, parseVersions, readVersions, recordBuilt, releaseOf, versionsJson } from './versions.ts';
+import { builtVersions, clearBuilt, FROZEN_CONFIG, freezeJekyll, frozenUrl, isSafeRef, pagesWithEditLinks, rewriteUrlAttributes, menuEntries, mergeInto, parseVersions, readVersions, recordBuilt, releaseOf, versionsJson } from './versions.ts';
 
 const SITE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(SITE, 'versions', 'cli.ts');
@@ -184,6 +184,84 @@ test('freezeJekyll marks every page noindex and sends its Scaladoc links to /sca
   assert.equal(fs.readFileSync(path.join(dir, 'guide', 'index.html'), 'utf8'), '<html><head><meta name="robots" content="noindex"></head></html>', 'not twice');
   assert.equal(fs.readFileSync(path.join(dir, 'search.json'), 'utf8'), '"/1.0/scaladoc/x"', 'HTML only');
   assert.equal(fs.readFileSync(outside, 'utf8'), '<html><head></head></html>', 'a link is not followed');
+});
+
+/** A frozen build's layout: the files the v1.0.0 Jekyll build writes for the pages the post below links. */
+function frozenBuild(): string {
+  const dir = tempDir();
+  for (const f of ['getting-started/installation.html', 'guide/agents/index.html', 'reference/compatibility-policy.html', 'feed.xml', 'assets/img/a b.png']) {
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    fs.writeFileSync(path.join(dir, f), f);
+  }
+  return dir;
+}
+
+test('freezeJekyll keeps the real root-relative links of the v1.0.0 build inside /1.0/', () => {
+  const dir = frozenBuild();
+  const post = path.join(dir, 'news', '2026', '10', '15', 'llm4s-0.5.1', 'index.html');
+  fs.mkdirSync(path.dirname(post), { recursive: true });
+  // Copied from v1.0.0's build of _posts/2026-10-15-llm4s-0.5.1.md: literal Markdown links that --baseurl does not prefix.
+  fs.writeFileSync(
+    post,
+    '<html><head></head><body><p>Every artifact, with its tier: <a href="/getting-started/installation">installation guide</a>.</p>' +
+      'The <a href="/guide/agents/#skills">agents guide</a> and the <a href="/reference/compatibility-policy#versions">policy</a></body></html>',
+  );
+  freezeJekyll(dir, '/1.0/');
+  const html = fs.readFileSync(post, 'utf8');
+  assert.match(html, /<a href="\/1\.0\/getting-started\/installation">installation guide<\/a>/);
+  assert.match(html, /<a href="\/1\.0\/guide\/agents\/#skills">/);
+  assert.match(html, /<a href="\/1\.0\/reference\/compatibility-policy#versions">/);
+});
+
+test('frozenUrl rewrites only a root-relative target the build has, never a shared, absolute or missing one', () => {
+  const root = frozenBuild();
+  const u = (v: string) => frozenUrl(root, '/1.0/', v);
+  assert.equal(u('/getting-started/installation'), '/1.0/getting-started/installation', 'x served as x.html');
+  assert.equal(u('/getting-started/installation.html?x=1#y'), '/1.0/getting-started/installation.html?x=1#y');
+  assert.equal(u('/guide/agents/'), '/1.0/guide/agents/', 'a folder with its index.html');
+  assert.equal(u('/guide/agents'), '/1.0/guide/agents');
+  assert.equal(u('/feed.xml'), '/1.0/feed.xml');
+  assert.equal(u('/assets/img/a%20b.png'), '/1.0/assets/img/a%20b.png', 'decoded to find the file, kept encoded');
+  assert.equal(u('/1.0/guide/agents/'), '/1.0/guide/agents/', 'already in the version');
+  assert.equal(u('/guide/missing/'), '/guide/missing/', 'not in the build: left alone');
+  assert.equal(u('/'), '/', 'the root has no index.html in this build');
+  assert.equal(u('/scaladoc/org/A.html'), '/scaladoc/org/A.html', 'the shared Scaladoc stays at the root');
+  assert.equal(u('/llms/1.0/llms.txt'), '/llms/1.0/llms.txt', 'the shared llms files stay at the root');
+  assert.equal(u('/llms.txt'), '/llms.txt');
+  assert.equal(u('/1.0/scaladoc/org/A.html'), '/scaladoc/org/A.html', "the version's Scaladoc links go to the root");
+  assert.equal(u('/1.0/llms.txt#x'), '/llms/1.0/llms.txt#x');
+  assert.equal(u('/1.0/llms.txt.bak'), '/1.0/llms.txt.bak');
+  assert.equal(u('https://llm4s.org/guide/agents/'), 'https://llm4s.org/guide/agents/', 'absolute');
+  assert.equal(u('//cdn.example.com/guide/agents/'), '//cdn.example.com/guide/agents/', 'protocol-relative');
+  assert.equal(u('guide/agents/'), 'guide/agents/', 'relative');
+  assert.equal(u('#skills'), '#skills');
+  assert.equal(u('/../../etc/passwd'), '/../../etc/passwd', 'outside the build');
+  assert.equal(u('/%E0%A4%A'), '/%E0%A4%A', 'not decodable');
+});
+
+test('rewriteUrlAttributes changes href and src values only, in either quote, never text or escaped code', () => {
+  const html =
+    `<a class="x" href="/a">/a</a><img src='/a' alt="/a"><link rel=x HREF = "/a">` +
+    `<pre><code>&lt;a href="/a"&gt;</code></pre><p data-href="/a">href="/a"</p>`;
+  assert.equal(
+    rewriteUrlAttributes(html, (v) => (v === '/a' ? '/1.0/a' : v)),
+    `<a class="x" href="/1.0/a">/a</a><img src='/1.0/a' alt="/a"><link rel=x HREF = "/1.0/a">` +
+      `<pre><code>&lt;a href="/a"&gt;</code></pre><p data-href="/a">href="/a"</p>`,
+  );
+});
+
+test('a frozen build has no edit link: the config turns it off, and the check finds one left', () => {
+  assert.match(FROZEN_CONFIG, /^gh_edit_link: false$/m);
+  const dir = tempDir();
+  fs.mkdirSync(path.join(dir, 'guide'));
+  fs.writeFileSync(path.join(dir, 'index.html'), '<html><a href="https://github.com/llm4s/llm4s">repo</a></html>');
+  assert.deepEqual(pagesWithEditLinks(dir), []);
+  // just-the-docs' footer as the v1.0.0 build wrote it before the override
+  fs.writeFileSync(
+    path.join(dir, 'guide', 'index.html'),
+    '<a href="https://github.com/llm4s/llm4s/edit/main/docs/guide/java-and-kotlin.md" id="edit-this-page">Edit this page on GitHub</a>',
+  );
+  assert.deepEqual(pagesWithEditLinks(dir), [path.join('guide', 'index.html')]);
 });
 
 function cli(args: string[], env: Record<string, string>): ReturnType<typeof spawnSync> {

@@ -196,22 +196,66 @@ function htmlFiles(dir: string): string[] {
 
 const NOINDEX = '<meta name="robots" content="noindex">';
 
-const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Paths the frozen build leaves at the site's root on purpose: built once, for every version, by the live deploy. */
+const ROOT_SHARED = ['/scaladoc', '/llms', '/llms.txt', '/llms-full.txt', '/llm4s-rules.md'];
+const LLMS_FILES = ['llms.txt', 'llms-full.txt', 'llm4s-rules.md'];
+
+/** True when the URL path `p` (root-relative, decoded) names a file of the build in `root`, as Pages would serve it. */
+function servedBy(root: string, p: string): boolean {
+  const candidates = p.endsWith('/') ? [`${p}index.html`] : [p, `${p}.html`, `${p}/index.html`];
+  return candidates.some((c) => {
+    const file = path.resolve(root, '.' + c);
+    return strictlyInside(file, root) && fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() === true;
+  });
+}
+
+/**
+ * One `href` or `src` value of a frozen page served at `base`, rewritten:
+ * - `<base>scaladoc/...` to the site's `/scaladoc/...` (no Scaladoc is built per version);
+ * - `<base>llms.txt` (llms-full.txt, llm4s-rules.md) to `/llms<base>...`, which pages.yml builds for the latest release
+ *   and the minor before it;
+ * - a root-relative link the build did not prefix (a literal `/guide/x` in Markdown: `--baseurl` changes only
+ *   `relative_url`) to `<base>...` when its target is in the build, so a reader stays in the old version. Absolute and
+ *   protocol-relative URLs, the root's shared paths and a target the build does not have are left alone.
+ */
+export function frozenUrl(root: string, base: string, value: string): string {
+  if (value.startsWith(`${base}scaladoc/`)) return `/scaladoc/${value.slice(`${base}scaladoc/`.length)}`;
+  const m = /^([^?#]*)(.*)$/.exec(value)!;
+  if (LLMS_FILES.some((f) => m[1] === base + f)) return `/llms${value}`;
+  if (!value.startsWith('/') || value.startsWith('//') || value.startsWith(base)) return value;
+  let p: string;
+  try {
+    p = decodeURIComponent(m[1]);
+  } catch {
+    return value;
+  }
+  if (ROOT_SHARED.some((r) => p === r || p.startsWith(`${r}/`))) return value;
+  return servedBy(root, p) ? `${base}${value.slice(1)}` : value;
+}
+
+/** Every `href` and `src` attribute of every tag in `html`, rewritten by `f`; text (escaped code included) is not. */
+export function rewriteUrlAttributes(html: string, f: (value: string) => string): string {
+  return html.replace(/<[a-zA-Z][^<>]*>/g, (tag) =>
+    tag.replace(/(\s(?:href|src)\s*=\s*)(?:"([^"]*)"|'([^']*)')/gi, (all: string, pre: string, dq?: string, sq?: string) => {
+      const value = dq ?? sq ?? '';
+      const next = f(value);
+      if (next === value) return all;
+      const q = dq !== undefined ? '"' : "'";
+      return `${pre}${q}${next}${q}`;
+    }),
+  );
+}
 
 /**
  * Freezes a Jekyll build served at `base` (`/1.0/`, a minor release): every page gets `noindex` (an old version never
- * competes with the latest in search); its links into `<base>scaladoc/`, which is not built per version, go to the
- * site's /scaladoc/; and its links to `<base>llms.txt` (and llms-full.txt, llm4s-rules.md), which are built only at the
- * root, go to `/llms<base>`, where pages.yml builds them for the latest release and the minor before it.
- * Returns how many pages changed.
+ * competes with the latest in search), and every link is rewritten by frozenUrl. Returns how many pages changed.
  */
 export function freezeJekyll(dir: string, base: string): number {
   let changed = 0;
-  const scaladoc = new RegExp(`(["'])${escape(base)}scaladoc/`, 'g');
-  const llms = new RegExp(`(["'])${escape(base)}(llms\\.txt|llms-full\\.txt|llm4s-rules\\.md)(?=["'#?])`, 'g');
-  for (const file of htmlFiles(realResolve(dir))) {
+  const root = realResolve(dir);
+  for (const file of htmlFiles(root)) {
     const before = fs.readFileSync(file, 'utf8');
-    let html = before.replace(scaladoc, '$1/scaladoc/').replace(llms, `$1/llms${base}$2`);
+    let html = rewriteUrlAttributes(before, (v) => frozenUrl(root, base, v));
     if (!/<meta\s+name=["']robots["']/i.test(html)) html = html.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${NOINDEX}`);
     if (html !== before) {
       fs.writeFileSync(file, html);
@@ -219,6 +263,20 @@ export function freezeJekyll(dir: string, base: string): number {
     }
   }
   return changed;
+}
+
+/**
+ * The Jekyll configuration layered over the ref's own `_config.yml` (`--config _config.yml,<this>`), never written into
+ * it: no "Edit this page" link, which would open main's source, not the frozen version's.
+ */
+export const FROZEN_CONFIG = '# Written by site/versions (#3783) for a frozen build: no edit links into main.\ngh_edit_link: false\n';
+
+/** The pages under `dir` that still offer a link to edit the source (just-the-docs' or any GitHub edit URL). */
+export function pagesWithEditLinks(dir: string): string[] {
+  const root = realResolve(dir);
+  return htmlFiles(root)
+    .filter((f) => /id=["']edit-this-page["']|github\.com\/[^"'\s]+\/edit\//.test(fs.readFileSync(f, 'utf8')))
+    .map((f) => path.relative(root, f));
 }
 
 /** The release a tag names (`v1.0.0` -> `1.0.0`), for a frozen build's install snippets; null for any other ref. */
