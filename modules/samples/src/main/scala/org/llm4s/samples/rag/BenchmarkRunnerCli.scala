@@ -20,6 +20,8 @@ import scala.util.chaining.*
  * configured via Llm4sConfig - see docs/getting-started/configuration.md#running-the-samples.
  *
  * @needs provider a configured provider and an embedding model (`EMBEDDING_MODEL`), and a dataset
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.rag.BenchmarkRunnerCli <dataset-path> [--quick]"
  */
 object BenchmarkRunnerCli {
 

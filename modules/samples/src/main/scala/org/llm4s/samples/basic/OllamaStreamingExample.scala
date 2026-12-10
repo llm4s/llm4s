@@ -14,6 +14,8 @@ import java.nio.file.Paths
  *
  * @needs local-model Ollama running, with the model pulled (`ollama pull llama3`, or set `OLLAMA_MODEL`); any other
  *   provider section works too
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.basic.OllamaStreamingExample [log-dir]"
  */
 object OllamaStreamingExample {
   private val logger        = LoggerFactory.getLogger(getClass)

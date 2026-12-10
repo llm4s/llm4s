@@ -1,6 +1,8 @@
 import sbt._
 import sbt.Keys._
 
+import java.util.Locale
+
 /**
  * `docs/_data/samples.yml`: every runnable sample of `modules/samples`, with its category, a one-line description, the
  * llm4s modules it uses, what it needs to run and its `sbt "samples/runMain ..."` command (#3778).
@@ -184,7 +186,8 @@ object SamplesCatalogue {
     needs: String,
     needsDetail: String,
     modules: Seq[String],
-    anchor: String
+    anchor: String,
+    run: String
   )
 
   // ---- Reading sources
@@ -311,7 +314,7 @@ object SamplesCatalogue {
       if (c == '`') inCode = !inCode
       else if (!inCode && (c == '.' || c == '!' || c == '?') && (i + 1 == text.length || text.charAt(i + 1) == ' ')) {
         val word = text.substring(0, i + 1).split(" ").last
-        if (!Set("e.g.", "i.e.", "etc.", "vs.").contains(word.toLowerCase)) end = i + 1
+        if (!Set("e.g.", "i.e.", "etc.", "vs.").contains(word.toLowerCase(Locale.ROOT))) end = i + 1
       }
       i += 1
     }
@@ -333,9 +336,41 @@ object SamplesCatalogue {
     }
   }
 
+  /**
+   * A `@run <command>` line of a doc comment: the command that runs the sample, where it is not the plain
+   * `sbt "samples/runMain <main>"` (arguments, written `<required>` and `[optional]`, or a command alias).
+   */
+  def runTag(doc: String): Option[String] = {
+    val lines = docLines(doc)
+    val start = lines.indexWhere(_.trim.startsWith("@run"))
+    if (start < 0) None
+    else
+      Some(
+        (lines(start).trim.stripPrefix("@run").trim +: lines
+          .drop(start + 1)
+          .takeWhile(l => l.trim.nonEmpty && !l.trim.startsWith("@"))
+          .map(_.trim)).mkString(" ").trim.stripPrefix("`").stripSuffix("`")
+      )
+  }
+
+  /**
+   * Whether a sample's code reads its command-line arguments: a method of `args` that reads the array, `args` passed
+   * on, or a Java `args[i]` or `args.length`. A tool's `args => args.url` reads no command line and is not counted.
+   */
+  def readsArgs(body: String): Boolean = {
+    val code = body.replaceAll("""(?s)/\*.*?\*/""", "").replaceAll("""(?m)//.*$""", "")
+    val arrayMethods =
+      "headOption|lift|contains|toSeq|toVector|toList|nonEmpty|isEmpty|length|size|find|dropWhile|filterNot|filter|" +
+        "head|tail|drop|take|indexOf|exists|mkString|apply|collectFirst|zipWithIndex|sliding|grouped"
+    val atMain = """@main\s+def\s+\w+\s*\(\s*\w""".r.findFirstIn(code).nonEmpty
+    atMain || s"""\\bargs\\s*\\.\\s*($arrayMethods)\\b|\\bargs\\s*\\[|\\bargs\\s*\\(\\s*\\d|\\bargs\\s+match\\b|\\(\\s*args\\s*(\\)|,[^)]*\\))(?!\\s*=>)""".r
+      .findFirstIn(code)
+      .nonEmpty
+  }
+
   /** Lowercase, `-` for each run of other characters: the id kramdown gives a heading. */
   def kramdownId(heading: String): String =
-    heading.toLowerCase.replaceAll("""[^a-z0-9 _-]""", "").trim.replaceAll(" ", "-")
+    heading.toLowerCase(Locale.ROOT).replaceAll("""[^a-z0-9 _-]""", "").trim.replaceAll(" ", "-")
 
   // ---- The catalogue
 
@@ -542,6 +577,18 @@ object SamplesCatalogue {
       out.toSet
     }
 
+    // The command aliases of build.sbt that run a sample: `localJlamaDemo` forks the JVM with the flags Jlama needs.
+    val aliasValues = """(?s)addCommandAlias\(\s*"(\w+)"\s*,\s*"([^"]*)"\s*\)""".r
+      .findAllMatchIn(IO.read(root / "build.sbt"))
+      .map(m => m.group(1) -> m.group(2))
+      .toSeq
+    def aliasesRunning(mainClass: String): Seq[String] =
+      aliasValues.collect {
+        case (a, v)
+            if s"""samples/runMain ${java.util.regex.Pattern.quote(mainClass)}(\\s|;|$$)""".r.findFirstIn(v).nonEmpty =>
+          a
+      }
+
     val categoryOf = Categories.map(c => c.folder -> c).toMap
     val samples = samples0.flatMap { e =>
       val pkg    = e.sf.pkg
@@ -578,6 +625,28 @@ object SamplesCatalogue {
                 .nonEmpty
             (if (loads) "provider" else "none", "")
         }
+        val mainClass = s"$pkg.${e.name}"
+        val default   = s"""sbt "samples/runMain $mainClass""""
+        val aliases   = aliasesRunning(mainClass)
+        val run = doc.flatMap(runTag) match {
+          case Some(cmd) =>
+            val viaRunMain = s"""samples/runMain ${java.util.regex.Pattern.quote(mainClass)}(\\s|")""".r
+            val viaAlias   = aliases.exists(a => cmd == s"sbt $a")
+            if (!cmd.startsWith("sbt "))
+              problems += s"${e.sf.rel}: @run of ${e.name} is not an sbt command: $cmd"
+            else if (!viaAlias && viaRunMain.findFirstIn(cmd).isEmpty)
+              problems += s"${e.sf.rel}: @run of ${e.name} runs neither `samples/runMain $mainClass` nor an alias for it"
+            else if (cmd == default)
+              problems += s"${e.sf.rel}: @run of ${e.name} repeats the default command; drop it"
+            cmd
+          case None =>
+            if (aliases.nonEmpty)
+              problems += s"${e.sf.rel}: ${e.name} has the command alias `sbt ${aliases.head}`; give it with @run"
+            if (readsArgs(e.body))
+              problems += s"${e.sf.rel}: ${e.name} reads its command-line arguments; give the command with @run " +
+                "(`[optional]` and `<required>` arguments)"
+            default
+        }
         val modules = closure(e.sf).flatMap { f =>
           importsOf(f.text)
             .filter(i => i.path.startsWith("org.llm4s") && !i.path.startsWith("org.llm4s.samples"))
@@ -595,14 +664,15 @@ object SamplesCatalogue {
         Some(
           Sample(
             e.name,
-            s"$pkg.${e.name}",
+            mainClass,
             folder,
             e.sf.rel,
             desc,
             needs._1,
             needs._2,
             minimal,
-            Anchors.getOrElse(e.name, e.name.toLowerCase)
+            Anchors.getOrElse(e.name, e.name.toLowerCase(Locale.ROOT)),
+            run
           )
         )
       }
@@ -649,7 +719,7 @@ object SamplesCatalogue {
     b ++= s"count: ${samples.size}\n"
     b ++= "categories:\n"
     Categories.foreach { c =>
-      val in = samples.filter(_.category == c.folder).sortBy(_.name.toLowerCase)
+      val in = samples.filter(_.category == c.folder).sortBy(_.name.toLowerCase(Locale.ROOT))
       if (in.nonEmpty) {
         b ++= s"  - name: ${q(c.title)}\n"
         b ++= s"    folder: ${q(c.folder)}\n"
@@ -666,6 +736,7 @@ object SamplesCatalogue {
           b ++= s"        needs: ${q(s.needs)}\n"
           b ++= s"        needs_detail: ${q(s.needsDetail)}\n"
           b ++= s"        modules: ${list(s.modules)}\n"
+          b ++= s"        run: ${q(s.run)}\n"
         }
       }
     }

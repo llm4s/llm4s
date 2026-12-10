@@ -32,7 +32,7 @@
 {% for s in c.samples %}- <a id="{{ s.anchor }}" class="llm4s-sample" data-needs="{{ s.needs }}"></a>**[`{{ s.name }}`](https://github.com/llm4s/llm4s/blob/main/{{ s.source }})**: {{ s.description }}<br>
   **Needs:** {% case s.needs %}{% when "none" %}nothing{% if s.needs_detail != "" %}: {{ s.needs_detail }}{% else %}: no API key, no server{% endif %}{% when "provider" %}a model provider: {% if s.needs_detail != "" %}{{ s.needs_detail }}{% else %}the samples' `ollama-local` section, or [the one you select](#choosing-a-provider){% endif %}{% when "local-model" %}a local model: {{ s.needs_detail }}{% when "api-key" %}an API key or cloud credentials: {{ s.needs_detail }}{% when "service" %}a service or tool: {{ s.needs_detail }}{% endcase %}<br>
   **Modules:** {% for m in s.modules %}[`{{ m }}`](../reference/modules#{{ m }}){% unless forloop.last %}, {% endunless %}{% endfor %}<br>
-  `sbt "samples/runMain {{ s.main }}"`
+  `{{ s.run }}`
 {% endfor %}
 {% endfor %}
 <script>

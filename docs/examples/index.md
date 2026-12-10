@@ -114,7 +114,8 @@ The list is generated from the samples themselves, not written by hand: `sbt gen
 sample's Scaladoc for its description and what it needs, and its imports for the modules it uses, into
 `docs/_data/samples.yml`, and Quick Checks fails when that file is stale. To change an entry, change the sample's
 Scaladoc. **Modules** names the llm4s modules to add to a build of your own (each brings the modules it depends on);
-a sample that needs a provider also needs that provider's module.
+a sample that needs a provider also needs that provider's module. In a run command, `<name>` is an argument you
+must give and `[name]` one you may.
 
 ### Quick Navigation
 

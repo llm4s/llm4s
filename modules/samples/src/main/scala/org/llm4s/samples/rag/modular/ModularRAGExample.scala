@@ -28,6 +28,8 @@ import java.io.File
  *   sbt "samples/runMain org.llm4s.samples.rag.modular.ModularRAGExample ./docs \"What does this system do?\""
  *
  * @needs provider a configured provider and an embedding model (`EMBEDDING_MODEL`)
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.rag.modular.ModularRAGExample [docs-dir] [question]"
  */
 object ModularRAGExample extends App {
   private val logger        = LoggerFactory.getLogger(getClass)

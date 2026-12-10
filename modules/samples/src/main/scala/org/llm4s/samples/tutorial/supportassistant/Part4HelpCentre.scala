@@ -13,6 +13,8 @@ import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
  *   sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part4HelpCentre"          # scripted, no key
  *   sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part4HelpCentre --live"   # your provider
  * }}}
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part4HelpCentre [--live]"
  */
 object Part4HelpCentre {
 

@@ -26,6 +26,8 @@ import scala.concurrent.duration.*
  *
  * @needs service Kafka at `localhost:9092` (`--bootstrap` names another), and a configured provider unless run with
  *   `--scripted`
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.kafka.KafkaTicketEnrichmentExample [--scripted] [--bootstrap host:port]"
  */
 object KafkaTicketEnrichmentExample extends IOApp {
 

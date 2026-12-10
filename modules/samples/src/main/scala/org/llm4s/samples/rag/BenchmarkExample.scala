@@ -37,6 +37,8 @@ import scala.util.chaining.*
  *
  * @needs provider a configured provider and an embedding model (`EMBEDDING_MODEL`), and the datasets
  *   (`./scripts/download-datasets.sh sample`)
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.rag.BenchmarkExample [--quick] [--suite name] [dataset-path]"
  */
 object BenchmarkExample {
   private val logger = LoggerFactory.getLogger(getClass)

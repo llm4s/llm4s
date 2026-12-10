@@ -21,6 +21,8 @@ import org.llm4s.model.ModelRegistryService
  *
  * @needs local-model nothing to install: the first run downloads the model (about 0.7 GB); run it with `sbt
  *   localJlamaDemo`
+ *
+ * @run sbt localJlamaDemo
  */
 object LocalJlamaExample {
 

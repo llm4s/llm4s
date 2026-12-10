@@ -37,6 +37,8 @@ import scala.util.Using
  *
  * @needs service Docker and the workspace-runner image (`sbt workspaceRunner/Docker/publishLocal`), and a configured
  *   provider
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.harness.CodingWorkspaceExample <image> [port]"
  */
 object CodingWorkspaceExample {
 

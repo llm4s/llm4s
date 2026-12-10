@@ -16,6 +16,8 @@ import org.slf4j.LoggerFactory
  *
  * To run:
  *   sbt "samples/runMain org.llm4s.samples.basic.DefaultNamedProviderExample"
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.basic.DefaultNamedProviderExample [prompt]"
  */
 object DefaultNamedProviderExample:
   def main(args: Array[String]): Unit =

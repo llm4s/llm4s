@@ -17,6 +17,8 @@ import scala.concurrent.ExecutionContext
  *
  * @needs provider the default section, or `LLM_MODEL=<provider>/<model>` and that provider's key, which this sample
  *   reads itself
+ *
+ * @run sbt chatTuiDemo
  */
 @main
 def ChatTuiMain(): Unit =

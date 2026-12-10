@@ -31,6 +31,8 @@ import scala.util.Using
  * `-wal` and `-shm` files) first. The temporary file, when no path is given, is removed afterwards.
  *
  * `SqliteCrossProcessSpec` in `llm4s-agent-checkpoint-sqlite` does the same with a real second JVM that it kills.
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.durable.SqliteRestartRecoveryExample [database-file [--overwrite]]"
  */
 object SqliteRestartRecoveryExample {
 

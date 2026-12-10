@@ -42,6 +42,8 @@ import java.nio.file.{ Files, Path }
  *
  * @needs provider a configured provider for the answers; embeddings are mocked unless `EMBEDDING_MODEL` names a real
  *   model
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.rag.DocumentQAExample [docs-dir]"
  */
 object DocumentQAExample extends App {
   private val logger = LoggerFactory.getLogger(getClass)

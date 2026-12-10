@@ -31,6 +31,8 @@ import scala.util.Using
  *
  * @needs service Python 3 with the MCP Python SDK (`python3 -m pip install -r
  *   modules/samples/src/main/python/requirements.txt`)
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.sidecar.PythonToolBridgeExample [python]"
  */
 object PythonToolBridgeExample {
 
