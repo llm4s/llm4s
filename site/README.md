@@ -49,8 +49,10 @@ those paths or `/_assets/`.
 The versions share one asset pool, `/_assets/` (`versions/assets.ts`): the merge moves each version's images, fonts
 and PDFs to `/_assets/<first 16 hex of the SHA-256>.<ext>`, one file for identical bytes in any version, and rewrites
 the references to them (`src`, `href`, `srcset`, share-card meta, CSS `url()`, JSON-LD, feed `url`); share cards
-stay absolute (`https://llm4s.org/_assets/...`). A frozen Jekyll build first drops the `image_assets/` files nothing
-links. So a release adds its pages, about 30 MB, and only the assets no earlier version has; GitHub Pages caps a
+stay absolute (`https://llm4s.org/_assets/...`). A file something no rewrite reaches names stays at its URL instead:
+a Pagefind result's thumbnail (`meta.image` in the compressed fragments), Pagefind's own files, and a file whose
+name a script, data file, sitemap or a feed's text mentions. A frozen Jekyll build then drops the `image_assets/`
+files nothing links. So a release adds its pages, about 30 MB, and only the assets no earlier version has; GitHub Pages caps a
 site at 1 GB. The merge plans all of it before writing anything, and fails, listing them, if any reference would
 point at a missing file. `.github/workflows/docs-site.yml` builds every Starlight version on each pull request (`next` from the
 pull request's own `docs/`, its page map strict), so a version that no longer builds fails there first.

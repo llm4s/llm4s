@@ -3,9 +3,12 @@
 //
 // A merge plans everything before it writes anything (planAssets): it reads the built versions, never changes them,
 // and returns either the plan or every problem found. The plan:
+//   0. a file something no rewrite reaches names stays at its URL, neither pooled nor dropped, its references left as
+//      they are: the thumbnail of a Pagefind result (meta.image, inside the compressed fragments), Pagefind's own
+//      files, and any file whose name a script, data file, manifest, sitemap, llms*.txt or a feed's text mentions;
 //   1. a frozen Jekyll build drops the files under image_assets/ that nothing references (Jekyll copies all of
 //      docs/image_assets, linked or not);
-//   2. every other binary file a reference resolves to goes to /_assets/<first 16 hex of its SHA-256>.<ext>, one file
+//   2. every other binary file a page, style sheet or feed attribute resolves to goes to /_assets/<first 16 hex of its SHA-256>.<ext>, one file
 //      for identical bytes in any version;
 //   3. every reference to a pooled file is rewritten to the pool: in HTML the attribute values of src, href, srcset,
 //      imagesrcset, poster, the content of an og:image or twitter:image meta tag, url(...) in a style attribute or a
@@ -20,6 +23,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { strictlyInside } from '../convert/src/safe-fs.ts';
 import type { Kind } from './versions.ts';
 
@@ -54,6 +58,9 @@ export interface AssetPlan {
     droppedFiles: number;
     droppedBytes: number;
     rewrittenFiles: number;
+    /** Binary files kept at their URL because Pagefind, a script, data or text file names them (and Pagefind's own). */
+    pinnedFiles: number;
+    pinnedBytes: number;
     /** Binary files no reference resolves to, kept where they are (their address still works). */
     unreferencedKept: string[];
   };
@@ -241,6 +248,21 @@ export function resolveReference(value: string, fileUrl: string, site: string): 
   return { path: pathname, absolute, suffix: m[2] };
 }
 
+/**
+ * The string values of a Pagefind fragment's `meta` (title, image, ...), or null when the file is not a fragment as
+ * Pagefind 1.x writes it: gzip of the signature `pagefind_dcd` followed by the fragment's JSON.
+ */
+export function pagefindMeta(file: string): string[] | null {
+  try {
+    const data = zlib.gunzipSync(fs.readFileSync(file));
+    if (data.subarray(0, 12).toString('utf8') !== 'pagefind_dcd') return null;
+    const json = JSON.parse(data.subarray(12).toString('utf8')) as { meta?: Record<string, unknown> };
+    return Object.values(json.meta ?? {}).filter((v): v is string => typeof v === 'string');
+  } catch {
+    return null;
+  }
+}
+
 /** The files under `dir`, relative, '/'-separated; a symbolic link is reported, never followed. */
 function listFiles(dir: string, links: string[], rel = ''): string[] {
   return fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((e) => {
@@ -268,20 +290,51 @@ export function planAssets(site: string, versions: BuiltVersion[]): { plan: Asse
   const errors: string[] = [];
   const files = new Map<string, FileInfo>(); // site path -> file
   const docs: FileInfo[] = [];
-  const scriptText = new Map<string, string>(); // version -> its scripts, concatenated
+  const otherText = new Map<string, string>(); // version -> its scripts, data, feeds and text, concatenated
+  const fragments: FileInfo[] = [];
   for (const v of versions) {
     const links: string[] = [];
-    let scripts = '';
+    let others = '';
     for (const rel of listFiles(v.dir, links)) {
       const info = { version: v, rel, abs: path.join(v.dir, ...rel.split('/')) };
       files.set(`${v.base}${rel}`, info);
-      if (docKind(rel)) docs.push(info);
-      if (['js', 'mjs', 'cjs'].includes(extOf(rel))) scripts += fs.readFileSync(info.abs, 'utf8');
+      const kind = docKind(rel);
+      if (kind) docs.push(info);
+      // A feed's url, href and src attributes are rewritten; the rest of it (element text, escaped HTML) is not.
+      if (kind === 'xml') others += `${rewriteReferences(fs.readFileSync(info.abs, 'utf8'), 'xml', () => '')}\n`;
+      else if (kind !== 'html' && kind !== 'css' && TEXT_EXTENSIONS.has(extOf(rel))) others += `${fs.readFileSync(info.abs, 'utf8')}\n`;
+      if (rel.endsWith('.pf_fragment')) fragments.push(info);
     }
     for (const l of links) errors.push(`${v.name}/${l}: a symbolic link in the build`);
-    scriptText.set(v.name, scripts);
+    otherText.set(v.name, others);
   }
   if (errors.length) return { errors };
+
+  // Files that must stay at their URL, because something no rewrite reaches names them: Pagefind's search results
+  // (a page's meta.image, shown as the result's thumbnail, inside the compressed fragments) and every script, data
+  // file, feed, manifest, sitemap or text file that mentions the file's name (scripts load files by path at run time).
+  // They are neither pooled nor dropped, and the references to them are left as they are.
+  const pinned = new Set<string>();
+  for (const f of fragments) {
+    const meta = pagefindMeta(f.abs);
+    if (meta === null) {
+      errors.push(`${f.version.name}/${f.rel}: not a Pagefind fragment this merge can read (gzip, pagefind_dcd, JSON)`);
+      continue;
+    }
+    for (const value of meta) {
+      const r = resolveReference(value, f.version.base, site);
+      if (!r) continue;
+      pinned.add(r.path);
+      pinned.add(`${f.version.base}${r.path.slice(1)}`); // a URL Pagefind wrote without the base
+    }
+  }
+  if (errors.length) return { errors };
+  for (const [sitePath, f] of files) {
+    if (!isBinaryAsset(f.rel)) continue;
+    const name = path.posix.basename(f.rel);
+    const others = otherText.get(f.version.name)!;
+    if ([name, encodeURI(name), encodeURIComponent(name)].some((n) => others.includes(n))) pinned.add(sitePath);
+  }
 
   const text = new Map<string, string>(docs.map((d) => [d.abs, fs.readFileSync(d.abs, 'utf8')]));
   const resolveIn = (d: FileInfo, value: string): Resolved | null => resolveReference(value, `${d.version.base}${d.rel}`, site);
@@ -306,11 +359,19 @@ export function planAssets(site: string, versions: BuiltVersion[]): { plan: Asse
     droppedFiles: 0,
     droppedBytes: 0,
     rewrittenFiles: 0,
+    pinnedFiles: 0,
+    pinnedBytes: 0,
     unreferencedKept: [],
   };
   for (const [sitePath, f] of files) {
     if (!isBinaryAsset(f.rel)) continue;
     const size = fs.statSync(f.abs).size;
+    // Pagefind's own files are loaded by its script, by path.
+    if (pinned.has(sitePath) || f.rel.split('/').includes('pagefind')) {
+      stats.pinnedFiles++;
+      stats.pinnedBytes += size;
+      continue;
+    }
     if (!referenced.has(sitePath)) {
       // A frozen Jekyll build carries all of docs/image_assets: what nothing links is dropped.
       if (f.version.kind === 'jekyll' && f.rel.startsWith('image_assets/')) {
@@ -320,8 +381,6 @@ export function planAssets(site: string, versions: BuiltVersion[]): { plan: Asse
       } else stats.unreferencedKept.push(`${f.version.name}/${f.rel}`);
       continue;
     }
-    // Pagefind's index and any file a script names are loaded by path at run time, which no rewrite can follow.
-    if (f.rel.split('/').includes('pagefind') || scriptText.get(f.version.name)!.includes(path.posix.basename(f.rel))) continue;
     const hash = crypto.createHash('sha256').update(fs.readFileSync(f.abs)).digest('hex').slice(0, 16);
     const name = `${hash}.${extOf(f.rel)}`;
     if (!pool.has(name)) {

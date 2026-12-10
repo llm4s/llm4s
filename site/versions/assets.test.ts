@@ -5,7 +5,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { listFiles, tempDir } from '../convert/test/helpers.ts';
-import { decodeEntities, isBinaryAsset, resolveReference, rewriteReferences } from './assets.ts';
+import zlib from 'node:zlib';
+import { decodeEntities, isBinaryAsset, pagefindMeta, resolveReference, rewriteReferences } from './assets.ts';
 import { mergeInto, parseVersions } from './versions.ts';
 
 const VALID = `
@@ -136,7 +137,9 @@ test('a frozen build drops the image_assets files nothing references; a feed kee
   const feed = s.read('1.0/feed.xml');
   assert.match(feed, new RegExp(`url="https://llm4s.org${pooled(PHOTO, 'png')}"`), 'the feed thumbnail follows its image');
   assert.match(feed, /&lt;img src="\/1.0\/image_assets\/used.png"&gt;/, 'escaped HTML in a feed is text, not rewritten');
-  assert.equal(s.read('1.0/index.html'), `<img src="${pooled(LOGO, 'png')}">`);
+  // ... so the image it names stays at its URL, and the page's reference to it is left alone.
+  assert.ok(files.includes('1.0/image_assets/used.png'));
+  assert.equal(s.read('1.0/index.html'), '<img src="/1.0/image_assets/used.png">');
 });
 
 test('free text, code, comments and scripts are never rewritten', () => {
@@ -223,4 +226,51 @@ test('a > or < inside a quoted attribute does not end the tag', () => {
   const s = site({ '1.1/index.html': '<img alt="a > b < c" src="/1.1/img/logo.png">', '1.1/img/logo.png': LOGO });
   assert.deepEqual(mergeInto(V, s.from, s.into, ['1.1']), []);
   assert.equal(s.read('1.1/index.html'), `<img alt="a > b < c" src="${pooled(LOGO, 'png')}">`);
+});
+
+// A fragment of a built version (next's Events page, as Pagefind 1.6 wrote it), copied from site/out/site/next.
+const FIXTURE = path.join(import.meta.dirname, 'fixtures', 'events.pf_fragment');
+const BANNER = '/next/image_assets/llm4s_dev_hour/banner/llm4s-dev-hour-banner.png';
+
+test('a file a Pagefind result shows (meta.image) stays at its URL; the page still pools its other images', () => {
+  assert.ok(pagefindMeta(FIXTURE)!.includes(BANNER), 'the real fragment names the banner');
+  const s = site({
+    'next/events/index.html': `<img src="${BANNER}"><img src="/next/people/a.jpg">`,
+    [BANNER.slice(1)]: LOGO,
+    'next/people/a.jpg': PHOTO,
+    'next/pagefind/fragment/en_c31c632.pf_fragment': fs.readFileSync(FIXTURE),
+    'next/pagefind/pagefind.js': 'pagefind',
+  });
+  assert.deepEqual(mergeInto(V, s.from, s.into, ['next']), []);
+  const files = listFiles(s.into);
+  assert.ok(files.includes(BANNER.slice(1)), 'the search thumbnail is still there');
+  assert.ok(files.includes('next/pagefind/fragment/en_c31c632.pf_fragment'));
+  assert.equal(s.read('next/events/index.html'), `<img src="${BANNER}"><img src="${pooled(PHOTO, 'jpg')}">`);
+});
+
+test('an unreadable Pagefind fragment fails the merge rather than guess what it names', () => {
+  const s = site({ 'next/index.html': 'x', 'next/pagefind/fragment/en_1.pf_fragment': zlib.gzipSync(Buffer.from('not a fragment')) });
+  assert.match(mergeInto(V, s.from, s.into, ['next'])[0], /not a Pagefind fragment/);
+  assert.deepEqual(listFiles(s.into), ['index.html']);
+});
+
+test('a frozen image_assets file whose only consumer is a script, data or text file is kept, not pruned', () => {
+  const s = site({
+    '1.0/index.html': '<p>no image here</p>',
+    '1.0/assets/js/app.js': 'img.src = "/1.0/image_assets/spinner.gif"',
+    '1.0/assets/js/search-data.json': '{"0":{"content":"see diagram%20one.png"}}',
+    '1.0/site.webmanifest': '{"icons":[{"src":"/1.0/image_assets/icon-192.png"}]}',
+    '1.0/llms.txt': '![logo](image_assets/logo.png)',
+    '1.0/image_assets/spinner.gif': OTHER,
+    '1.0/image_assets/diagram one.png': PHOTO,
+    '1.0/image_assets/icon-192.png': LOGO,
+    '1.0/image_assets/logo.png': LOGO,
+    '1.0/image_assets/unused.png': OTHER,
+  });
+  let report: { droppedFiles: number; pinnedFiles: number } | undefined;
+  assert.deepEqual(mergeInto(V, s.from, s.into, ['1.0'], (r) => (report = r)), []);
+  const files = listFiles(s.into);
+  for (const f of ['spinner.gif', 'diagram one.png', 'icon-192.png', 'logo.png']) assert.ok(files.includes(`1.0/image_assets/${f}`), f);
+  assert.ok(!files.includes('1.0/image_assets/unused.png'));
+  assert.deepEqual(report && [report.droppedFiles, report.pinnedFiles], [1, 4]);
 });

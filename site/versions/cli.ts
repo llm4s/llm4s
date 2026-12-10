@@ -224,7 +224,7 @@ switch (command) {
     const problems = mergeInto(versions, path.join(OUT, 'site'), path.resolve(into), include, (r) => {
       process.stdout.write(
         `pooled ${r.pooledFiles} asset files (${mb(r.pooledBytes)}) into /_assets/ as ${r.poolFiles} (${mb(r.poolBytes)}); ` +
-          `dropped ${r.droppedFiles} unreferenced frozen image_assets files (${mb(r.droppedBytes)}); rewrote ${r.rewrittenFiles} files\n`,
+          `dropped ${r.droppedFiles} unreferenced frozen image_assets files (${mb(r.droppedBytes)}); rewrote ${r.rewrittenFiles} files; kept ${r.pinnedFiles} files (${mb(r.pinnedBytes)}) at their URL for Pagefind, scripts, data and text\n`,
       );
       if (r.unreferencedKept.length) {
         process.stdout.write(`kept in place, no reference resolves to them: ${r.unreferencedKept.length} files, e.g. ${r.unreferencedKept.slice(0, 3).join(', ')}\n`);
