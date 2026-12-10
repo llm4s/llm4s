@@ -5,7 +5,8 @@
 // and returns either the plan or every problem found. The plan:
 //   0. a file something no rewrite reaches names stays at its URL, neither pooled nor dropped, its references left as
 //      they are: the thumbnail of a Pagefind result (meta.image, inside the compressed fragments), Pagefind's own
-//      files, and any file whose name a script, data file, manifest, sitemap, llms*.txt or a feed's text mentions;
+//      files, any file whose name a script (inline ones and event handlers included), inline JSON, data file,
+//      manifest, sitemap, llms*.txt or a feed's text mentions, and an SVG that loads other files, with those files;
 //   1. a frozen Jekyll build drops the files under image_assets/ that nothing references (Jekyll copies all of
 //      docs/image_assets, linked or not);
 //   2. every other binary file a page, style sheet or feed attribute resolves to goes to /_assets/<first 16 hex of its SHA-256>.<ext>, one file
@@ -124,16 +125,43 @@ export function rewriteCss(css: string, f: RefRewrite): string {
   });
 }
 
-/** A srcset value (`url 1x, url 2x`), each candidate's URL rewritten by `f`. */
+/**
+ * A srcset value, each candidate's URL rewritten by `f`, parsed as the HTML standard's "parse a srcset attribute": a URL
+ * runs to the next whitespace, so it may hold commas; commas at its end end the candidate (no descriptors); otherwise
+ * its descriptors run to the next comma outside parentheses. Everything but the URLs is kept byte for byte.
+ */
 export function rewriteSrcset(srcset: string, f: RefRewrite): string {
-  return srcset
-    .split(',')
-    .map((candidate) => {
-      const m = /^(\s*)(\S+)(.*)$/s.exec(candidate);
-      if (!m) return candidate;
-      return `${m[1]}${f(m[2])}${m[3]}`;
-    })
-    .join(',');
+  let out = '';
+  let i = 0;
+  const n = srcset.length;
+  const space = (c: string): boolean => /[\t\n\f\r ]/.test(c);
+  while (i < n) {
+    const from = i;
+    while (i < n && (space(srcset[i]) || srcset[i] === ',')) i++;
+    out += srcset.slice(from, i);
+    if (i >= n) break;
+    const urlStart = i;
+    while (i < n && !space(srcset[i])) i++;
+    let urlEnd = i;
+    let ended = false;
+    while (urlEnd > urlStart && srcset[urlEnd - 1] === ',') {
+      urlEnd--;
+      ended = true;
+    }
+    if (urlEnd > urlStart) out += f(srcset.slice(urlStart, urlEnd));
+    out += srcset.slice(urlEnd, i);
+    if (ended) continue;
+    // Descriptors: to the next comma outside parentheses.
+    const descStart = i;
+    let depth = 0;
+    while (i < n && !(srcset[i] === ',' && depth === 0)) {
+      if (srcset[i] === '(') depth++;
+      else if (srcset[i] === ')' && depth > 0) depth--;
+      i++;
+    }
+    out += srcset.slice(descStart, i);
+  }
+  return out;
 }
 
 const IMAGE_META = /^(og:image(:url|:secure_url)?|twitter:image(:src)?)$/i;
@@ -179,15 +207,47 @@ function rewriteJsonLd(json: string, f: RefRewrite): string {
   });
 }
 
+/** A page's comments, CDATA, raw-text elements (script, style, textarea, with their bodies) and other tags. */
+function tokens(): RegExp {
+  // A tag's attributes may hold < or > inside quotes.
+  return /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(script|style|textarea)\b((?:[^<>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/\1\s*>|<[a-zA-Z](?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+}
+
+/**
+ * The code and data of a page that no rewrite reaches: the body of every <script> but JSON-LD (scripts, inline JSON,
+ * import maps) and every on* event handler attribute. A file named there is kept at its URL.
+ */
+export function inlineScripts(html: string): string {
+  let out = '';
+  for (const m of html.matchAll(tokens())) {
+    const [all, raw, attrs, body] = m;
+    if (all.startsWith('<!')) continue;
+    if (raw?.toLowerCase() === 'script' && !/type\s*=\s*["']?application\/ld\+json/i.test(attrs ?? '')) out += `${body}\n`;
+    const tag = raw === undefined ? all : `<${raw}${attrs ?? ''}>`;
+    for (const a of tag.matchAll(ATTRIBUTE)) if (/^on/i.test(a[2])) out += `${decodeEntities(a[4] ?? a[5] ?? a[6] ?? '')}\n`;
+  }
+  return out;
+}
+
+/**
+ * The references an SVG makes to other files: href, xlink:href and src attributes on any element, url(...) in its
+ * styles and attributes, and @import. Fragments (`#id`), data: and other sites' URLs are left to the caller to skip.
+ */
+export function svgReferences(svg: string): string[] {
+  const out: string[] = [];
+  for (const m of svg.matchAll(/\s(?:xlink:href|href|src)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) out.push(decodeEntities(m[1] ?? m[2] ?? ''));
+  rewriteCss(svg, (v) => (out.push(decodeEntities(v)), v));
+  for (const m of svg.matchAll(/@import\s+(?:"([^"]*)"|'([^']*)')/gi)) out.push(decodeEntities(m[1] ?? m[2] ?? ''));
+  return out;
+}
+
 /**
  * Every reference of a page, style sheet or feed rewritten by `f` (called with each value, decoded). Text, comments,
  * CDATA, <script> other than JSON-LD and <textarea> bodies are kept as they are.
  */
 export function rewriteReferences(text: string, doc: Doc, f: RefRewrite): string {
   if (doc === 'css') return rewriteCss(text, f);
-  // A tag's attributes may hold < or > inside quotes.
-  const token = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(script|style|textarea)\b((?:[^<>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/\1\s*>|<[a-zA-Z](?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
-  return text.replace(token, (all, raw?: string, attrs?: string, body?: string) => {
+  return text.replace(tokens(), (all, raw?: string, attrs?: string, body?: string) => {
     if (all.startsWith('<!')) return all;
     if (raw === undefined || doc === 'xml') return raw === undefined ? rewriteTag(all, doc, f) : all;
     const kind = raw.toLowerCase();
@@ -302,7 +362,8 @@ export function planAssets(site: string, versions: BuiltVersion[]): { plan: Asse
       if (kind) docs.push(info);
       // A feed's url, href and src attributes are rewritten; the rest of it (element text, escaped HTML) is not.
       if (kind === 'xml') others += `${rewriteReferences(fs.readFileSync(info.abs, 'utf8'), 'xml', () => '')}\n`;
-      else if (kind !== 'html' && kind !== 'css' && TEXT_EXTENSIONS.has(extOf(rel))) others += `${fs.readFileSync(info.abs, 'utf8')}\n`;
+      else if (kind === 'html') others += inlineScripts(fs.readFileSync(info.abs, 'utf8'));
+      else if (kind !== 'css' && TEXT_EXTENSIONS.has(extOf(rel))) others += `${fs.readFileSync(info.abs, 'utf8')}\n`;
       if (rel.endsWith('.pf_fragment')) fragments.push(info);
     }
     for (const l of links) errors.push(`${v.name}/${l}: a symbolic link in the build`);
@@ -312,8 +373,9 @@ export function planAssets(site: string, versions: BuiltVersion[]): { plan: Asse
 
   // Files that must stay at their URL, because something no rewrite reaches names them: Pagefind's search results
   // (a page's meta.image, shown as the result's thumbnail, inside the compressed fragments) and every script, data
-  // file, feed, manifest, sitemap or text file that mentions the file's name (scripts load files by path at run time).
-  // They are neither pooled nor dropped, and the references to them are left as they are.
+  // file, feed, manifest, sitemap, text file or inline script that mentions the file's name (scripts load files by path
+  // at run time); and an SVG that loads other files, with those files (its relative links hold only where it is). They
+  // are neither pooled nor dropped, and the references to them are left as they are.
   const pinned = new Set<string>();
   for (const f of fragments) {
     const meta = pagefindMeta(f.abs);
@@ -347,6 +409,36 @@ export function planAssets(site: string, versions: BuiltVersion[]): { plan: Asse
       if (r) referenced.add(r.path);
     }
   }
+
+  // An SVG that loads another file of the site stays where its links resolve, with what it loads. Only an SVG that
+  // survives (referenced, pinned, or outside a frozen image_assets/ that the prune empties) pins its dependencies,
+  // and a pinned dependency that is itself such an SVG pins its own: repeated until nothing changes.
+  const svgDeps = new Map<string, string[]>(); // SVG site path -> the site paths it loads
+  for (const [sitePath, f] of files) {
+    if (extOf(f.rel) !== 'svg') continue;
+    const deps = svgReferences(fs.readFileSync(f.abs, 'utf8'))
+      .map((value) => resolveReference(value, sitePath, site))
+      .filter((r): r is Resolved => r !== null)
+      .map((r) => r.path);
+    if (deps.length) svgDeps.set(sitePath, deps);
+  }
+  const survives = (sitePath: string): boolean => {
+    const f = files.get(sitePath)!;
+    return pinned.has(sitePath) || referenced.has(sitePath) || !(f.version.kind === 'jekyll' && f.rel.startsWith('image_assets/'));
+  };
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [svg, deps] of svgDeps) {
+      if (!survives(svg)) continue;
+      for (const p of [svg, ...deps]) {
+        if (!pinned.has(p)) {
+          pinned.add(p);
+          changed = true;
+        }
+      }
+    }
+  }
+
 
   const skip = new Set<string>();
   const pool = new Map<string, string>();

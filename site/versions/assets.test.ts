@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { listFiles, tempDir } from '../convert/test/helpers.ts';
 import zlib from 'node:zlib';
-import { decodeEntities, isBinaryAsset, pagefindMeta, resolveReference, rewriteReferences } from './assets.ts';
+import { decodeEntities, isBinaryAsset, pagefindMeta, resolveReference, rewriteReferences, rewriteSrcset } from './assets.ts';
 import { mergeInto, parseVersions } from './versions.ts';
 
 const VALID = `
@@ -147,7 +147,8 @@ test('free text, code, comments and scripts are never rewritten', () => {
     '<p>Put the logo at /1.1/img/logo.png or ../img/logo.png.</p>',
     '<pre><code>&lt;img src="/1.1/img/logo.png"&gt; url(/1.1/img/logo.png)</code></pre>',
     '<!-- <img src="/1.1/img/logo.png"> -->',
-    '<script>const html = \'<img src="/1.1/img/logo.png">\';</script>',
+    // (a script naming logo.png would keep it at its URL: see the inline script test)
+    '<script>const html = \'<img src="/1.1/img/other.png">\';</script>',
     '<textarea><img src="/1.1/img/logo.png"></textarea>',
     '<img alt="/1.1/img/logo.png" title="url(/1.1/img/logo.png)" data-src="/1.1/img/logo.png" src="/1.1/img/logo.png">',
   ].join('\n');
@@ -273,4 +274,80 @@ test('a frozen image_assets file whose only consumer is a script, data or text f
   for (const f of ['spinner.gif', 'diagram one.png', 'icon-192.png', 'logo.png']) assert.ok(files.includes(`1.0/image_assets/${f}`), f);
   assert.ok(!files.includes('1.0/image_assets/unused.png'));
   assert.deepEqual(report && [report.droppedFiles, report.pinnedFiles], [1, 4]);
+});
+
+test('a file an inline script, inline JSON or an event handler names stays at its URL; JSON-LD is still rewritten', () => {
+  const s = site({
+    '1.0/index.html': [
+      '<img id="s" src="/1.0/image_assets/spinner.gif">',
+      '<script>document.getElementById("s").src = \'/1.0/image_assets/spinner.gif\';</script>',
+      '<script type="application/json" id="cfg">{"icon":"/1.0/image_assets/icon.png"}</script>',
+      '<script type="importmap">{"imports":{"x":"./fonts/glyphs.woff2"}}</script>',
+      '<button onmouseover="this.style.backgroundImage=\'url(/1.0/image_assets/hover.png)\'">x</button>',
+      '<script type="application/ld+json">{"image":"https://llm4s.org/1.0/image_assets/card.png"}</script>',
+    ].join('\n'),
+    '1.0/image_assets/spinner.gif': OTHER,
+    '1.0/image_assets/icon.png': PHOTO,
+    '1.0/image_assets/hover.png': Buffer.from('hover'),
+    '1.0/fonts/glyphs.woff2': Buffer.from('font'),
+    '1.0/image_assets/card.png': LOGO,
+  });
+  assert.deepEqual(mergeInto(V, s.from, s.into, ['1.0']), []);
+  const files = listFiles(s.into);
+  for (const f of ['image_assets/spinner.gif', 'image_assets/icon.png', 'image_assets/hover.png', 'fonts/glyphs.woff2']) assert.ok(files.includes(`1.0/${f}`), f);
+  assert.ok(!files.includes('1.0/image_assets/card.png'), 'a file only JSON-LD names is pooled');
+  const html = s.read('1.0/index.html');
+  assert.match(html, /<img id="s" src="\/1.0\/image_assets\/spinner.gif">/, 'the reference to a pinned file is left alone');
+  assert.match(html, new RegExp(`"image":"https://llm4s.org${pooled(LOGO, 'png')}"`));
+});
+
+test('an SVG that loads other files stays at its URL with them; one that loads none is pooled', () => {
+  const svg = (body: string): string => `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">${body}</svg>`;
+  const s = site({
+    '1.0/index.html': ['template', 'xlink', 'styled', 'imported', 'chain-a', 'plain'].map((n) => `<img src="/1.0/image_assets/social/${n}.svg">`).join(''),
+    // As 1.0's real image_assets/social/template.svg does.
+    '1.0/image_assets/social/template.svg': svg('<image href="../llm4s_logo.png" width="10" height="10"/>'),
+    '1.0/image_assets/llm4s_logo.png': LOGO,
+    '1.0/image_assets/social/xlink.svg': svg('<image xlink:href="/1.0/image_assets/photo.jpg"/>'),
+    '1.0/image_assets/photo.jpg': PHOTO,
+    '1.0/image_assets/social/styled.svg': svg('<style>rect { fill: url(bg.png) }</style><rect/>'),
+    '1.0/image_assets/social/bg.png': Buffer.from('bg'),
+    '1.0/image_assets/social/imported.svg': svg('<style>@import "fonts.css";</style>'),
+    '1.0/image_assets/social/fonts.css': '@font-face {}',
+    '1.0/image_assets/social/chain-a.svg': svg('<image href="chain-b.svg"/>'),
+    '1.0/image_assets/social/chain-b.svg': svg('<image href="deep.png"/>'),
+    '1.0/image_assets/social/deep.png': Buffer.from('deep'),
+    '1.0/image_assets/social/plain.svg': svg('<use href="#a"/><rect id="a" fill="url(#g)"/><image href="data:image/png;base64,AA"/><a href="https://example.com/x.png"/>'),
+    '1.0/image_assets/social/unused.svg': svg('<image href="unused-dep.png"/>'),
+    '1.0/image_assets/social/unused-dep.png': Buffer.from('unused dep'),
+  });
+  assert.deepEqual(mergeInto(V, s.from, s.into, ['1.0']), []);
+  const files = listFiles(s.into);
+  const kept = ['social/template.svg', 'llm4s_logo.png', 'social/xlink.svg', 'photo.jpg', 'social/styled.svg', 'social/bg.png', 'social/imported.svg', 'social/fonts.css', 'social/chain-a.svg', 'social/chain-b.svg', 'social/deep.png'];
+  for (const f of kept) assert.ok(files.includes(`1.0/image_assets/${f}`), f);
+  assert.ok(!files.includes('1.0/image_assets/social/plain.svg'), 'an SVG with only fragments, data: and other sites is pooled');
+  assert.ok(!files.includes('1.0/image_assets/social/unused.svg') && !files.includes('1.0/image_assets/social/unused-dep.png'), 'an unreferenced frozen SVG is pruned with its dependency');
+  const html = s.read('1.0/index.html');
+  assert.match(html, /src="\/1.0\/image_assets\/social\/template.svg"/);
+  assert.match(html, /src="\/_assets\/[0-9a-f]{16}\.svg"/);
+});
+
+test('srcset is parsed by the HTML standard\'s candidate rules', () => {
+  const seen: string[] = [];
+  const f = (u: string): string => (seen.push(u), u.replace('/next/img/', '/X/'));
+  assert.equal(rewriteSrcset('/next/img/a,b.png 1x, /next/img/c.png 2x', f), '/X/a,b.png 1x, /X/c.png 2x');
+  assert.deepEqual(seen.splice(0), ['/next/img/a,b.png', '/next/img/c.png']);
+  // A trailing comma ends a candidate with no descriptor; leading and repeated commas and whitespace are skipped.
+  assert.equal(rewriteSrcset(' ,/next/img/a.png,, /next/img/b,c.png 640w,\n/next/img/d.png', f), ' ,/X/a.png,, /X/b,c.png 640w,\n/X/d.png');
+  assert.deepEqual(seen.splice(0), ['/next/img/a.png', '/next/img/b,c.png', '/next/img/d.png']);
+  // With no whitespace after it, a comma is part of the URL: one candidate.
+  rewriteSrcset('/next/img/a.png,/next/img/b.png 2x', f);
+  assert.deepEqual(seen.splice(0), ['/next/img/a.png,/next/img/b.png']);
+  // w descriptors, and a comma inside a descriptor's parentheses does not end it.
+  assert.equal(rewriteSrcset('/next/img/s.png 320w, /next/img/m.png 640w (x, y), /next/img/l.png 1280w', f), '/X/s.png 320w, /X/m.png 640w (x, y), /X/l.png 1280w');
+  assert.deepEqual(seen.splice(0), ['/next/img/s.png', '/next/img/m.png', '/next/img/l.png']);
+  // In a merge: the URL with a comma in it resolves to its file and is pooled.
+  const s = site({ 'next/index.html': '<img srcset="/next/img/a,b.png 1x, /next/img/c.png 2x">', 'next/img/a,b.png': LOGO, 'next/img/c.png': PHOTO });
+  assert.deepEqual(mergeInto(V, s.from, s.into, ['next']), []);
+  assert.equal(s.read('next/index.html'), `<img srcset="${pooled(LOGO, 'png')} 1x, ${pooled(PHOTO, 'png')} 2x">`);
 });
