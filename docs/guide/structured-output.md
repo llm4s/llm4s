@@ -119,8 +119,22 @@ The recovery is bounded: it tries at most 16 places where a `{` or `[` starts, s
 that are not JSON is not searched forever. If it finds nothing, the trimmed text goes on to the parser, which
 reports the failure.
 
-That function, `LLMClient.extractJson`, is internal to llm4s (`private[llmconnect]`). You cannot call it, and
-code that calls `complete` and parses the reply itself gets no recovery (section 6).
+The routine is public: `org.llm4s.llmconnect.JsonReply`. `JsonReply.extract(reply)` returns the JSON text it
+finds (or the trimmed reply, when there is none), and `JsonReply.parse(reply)` reads that text as a `ujson.Value`,
+returning a `ValidationError` when the reply holds no JSON:
+
+```scala
+import org.llm4s.llmconnect.JsonReply
+
+val reply = "Sure! Here it is: {\"vendor\":\"Acme Supplies Ltd\",\"amount\":1250.0,\"currency\":\"GBP\"} Anything else?"
+
+JsonReply.extract(reply) // {"vendor":"Acme Supplies Ltd","amount":1250.0,"currency":"GBP"}
+JsonReply.parse(reply)   // Right(the ujson value)
+```
+
+Code that calls `complete` and parses the reply itself gets the same recovery by reading it through `JsonReply`
+(section 6). An agent finds the JSON in its answer the same way; see
+[Agents: A union as the answer](agents/#a-union-as-the-answer).
 
 ## 4. What is sent, and why every property is required
 
@@ -179,7 +193,7 @@ reply yourself:
 
 ```scala
 import org.llm4s.error.ValidationError
-import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.{ JsonReply, LLMClient }
 import org.llm4s.llmconnect.model.{ CompletionOptions, Conversation, ResponseFormat, UserMessage }
 import org.llm4s.types.Result
 
@@ -191,8 +205,8 @@ def withCustomFormat(client: LLMClient, text: String): Result[Invoice] = {
   )
   for {
     completion <- client.complete(Conversation(Seq(UserMessage(text))), CompletionOptions().withResponseFormat(format))
-    // No fence or prose recovery on this path: the reply has to be bare JSON.
-    invoice <- scala.util.Try(upickle.default.read[Invoice](completion.content)).toEither.left.map(e =>
+    json = JsonReply.extract(completion.content) // strips a code fence or prose, as completeStructured does
+    invoice <- scala.util.Try(upickle.default.read[Invoice](json)).toEither.left.map(e =>
       ValidationError("invoice", e.getMessage)
     )
   } yield invoice
