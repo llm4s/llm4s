@@ -15,8 +15,8 @@ import org.scalatest.wordspec.AnyWordSpec
 import scala.util.Try
 
 /**
- * The snippets of the "Weighted score fusion" and "Invalid chunking settings" parts of `docs/guide/vector-store.md`,
- * compiled and run as written (#1318, items 4 to 6).
+ * The snippets of the "Weighted score fusion" part of `docs/guide/hybrid-search.md` and the "Invalid chunking settings"
+ * part of `docs/guide/document-chunking.md` (both once in `docs/guide/vector-store.md`), compiled and run as written (#1318, items 4 to 6).
  *
  * If a snippet here stops compiling or an assertion fails, the guide is teaching something that no longer works:
  * change the guide and this spec together. Each `snippet` method is the code of one block in the guide; the
@@ -134,12 +134,13 @@ class RagValidationGuideSpec extends AnyWordSpec with Matchers with EitherValues
     }
   }
 
-  "docs/guide/vector-store.md" should {
+  "docs/guide/hybrid-search.md and document-chunking.md" should {
     "show every block this spec runs, as written" in {
-      GuideMirror.missingFromPage(
-        "docs/guide/vector-store.md",
-        "modules/rag/src/test/scala/org/llm4s/rag/RagValidationGuideSpec.scala"
-      ) shouldBe empty
+      val pages = Seq("docs/guide/hybrid-search.md", "docs/guide/document-chunking.md")
+      val spec  = "modules/rag/src/test/scala/org/llm4s/rag/RagValidationGuideSpec.scala"
+      // each block is on one of the two pages: the regions (`spec:line`) that neither page shows
+      val missing = pages.map(page => GuideMirror.missingFromPage(page, spec).map(_.takeWhile(_ != ' ')).toSet)
+      missing.reduce(_ intersect _) shouldBe empty
     }
   }
 }

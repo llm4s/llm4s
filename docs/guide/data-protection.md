@@ -128,7 +128,7 @@ the strongest defence is to give an agent only the tools and permissions its tas
 
 - **Tool permissions**: `PermissionMiddleware` with `PermissionRule.allow`, `deny` and `ask` decides per resource a
   tool call touches, and denies what no rule matches; `ask` suspends the turn for a person's approval. See
-  [tool permissions](agents/#tool-permissions-timeouts-and-locks) and [Human Review](agents/human-review).
+  [tool permissions](agents/agent-tools#tool-permissions-timeouts-and-locks) and [Human Review](agents/human-review).
 - **Commands and files**: run them in the workspace container, whose command policy, confinement and egress rules are
   in [Workspace Sandbox](../reference/workspace-sandbox).
 - **HTTP and loaders**: the HTTP tool and the URL loaders refuse private and link-local addresses by default; see
@@ -138,7 +138,7 @@ the strongest defence is to give an agent only the tools and permissions its tas
 
 - **Encrypt what an agent stores.** `EncryptingCheckpointer`, `EncryptingRunQueue` and `EncryptingLongTermStore`
   (`org.llm4s.agent.encryption`, experimental) wrap any store with per-tenant keys. See
-  [encrypting what the store holds](agents/durable-checkpointers#encrypting-what-the-store-holds).
+  [encrypting what the store holds](agents/checkpoint-encryption).
 - **Delete on request.** `Agent.forget(threadId)` removes a thread; memories and vector stores delete by id or
   metadata filter. `RetentionPolicy` prunes old history. See
   [deleting a user's data](#deleting-a-users-data).

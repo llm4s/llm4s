@@ -76,9 +76,9 @@ Loaders that fetch URLs refuse private and internal addresses: see
 
 - **Hybrid search** is the default: vector similarity and BM25 keyword search, fused with reciprocal rank fusion
   (`withRRF`) or a weighted score (`withWeightedScore`); `vectorOnly` and `keywordOnly` turn one channel off. See
-  [hybrid search](../vector-store#hybrid-search).
+  [hybrid search](../hybrid-search).
 - **Reranking** re-orders the fused candidates: `withCohereReranking()` (a cross-encoder) or `withLLMReranking`, with
-  `withRerankTopK` candidates. See [reranking](../vector-store#reranking).
+  `withRerankTopK` candidates. See [reranking](../reranking).
 - **Query transformers** rewrite a question before retrieval: [Query transformers](../rag-query-transformers).
 - **Other stores** - Qdrant, Elasticsearch, OpenSearch, Redis and Valkey - are in the
   [vector store guide](../vector-store).

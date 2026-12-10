@@ -160,7 +160,7 @@ class AgentTodosSpec extends AnyFlatSpec with Matchers with EitherValues with Op
     val threadId = ThreadId("guide")
     val printed  = new CopyOnWriteArrayList[String]()
     def println(s: String): Unit = printed.add(s): Unit
-    // as in docs/guide/agents/index.md, "Todos"
+    // as in docs/guide/agents/harness.md, "Todos"
     val outcome = for {
       agent <- Agent
         .builder("researcher", client)
