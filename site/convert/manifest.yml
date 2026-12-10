@@ -1,0 +1,25 @@
+# Pages the converter skips (#3781). Each is built by hand as components in the new site (#3782): the converter writes
+# a placeholder page at its URL, so links to it resolve, and lists it as skipped in the conversion report.
+#
+# A page belongs here only when it cannot be converted: it uses the landing layout (whose sections are styled by the
+# Jekyll theme's lp-* classes) or an HTML include other than api.html. The converter fails a page that does either
+# and is not listed, so none is dropped silently. An entry for a page a ref does not have is reported, not failed.
+skip:
+  - page: index.md
+    reason: the landing page, from the landing layout and nine HTML includes (stats, adopters, showcase, events, sponsors)
+  - page: learn.md
+    reason: a landing-layout page of lp-* sections
+  - page: people.md
+    reason: the people page, plain Markdown that would convert, built with the other community pages by landing/render.ts (off the sidebar)
+  - page: showcase.md
+    reason: a landing-layout page built from the showcase-grid include
+  - page: news.md
+    reason: the news index, a landing-layout page that lists site.posts and the feeds; the posts themselves are converted
+  - page: foundation.md
+    reason: a landing-layout page of lp-* sections
+  - page: why-llm4s.md
+    reason: a landing-layout page with the sponsor-band include
+  - page: events.md
+    reason: a landing-layout page built from the events-list, talk-snapshots and events-script includes
+  - page: community/index.md
+    reason: the community page, with the follow-links include and button links

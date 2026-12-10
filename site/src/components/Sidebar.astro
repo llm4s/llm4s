@@ -1,0 +1,34 @@
+---
+// The sidebar (#3782): the current tab's pages (starlight-sidebar-topics gives Starlight the tab's sidebar). Where the
+// header has no room for them, the tabs open the sidebar, and on phones the version menu does too. A page on no tab
+// has no sidebar (src/route-middleware.ts); Banner.astro gives it the tabs on narrow screens.
+import Default from '@astrojs/starlight/components/Sidebar.astro';
+import Tabs from './Tabs.astro';
+import VersionMenu from './VersionMenu.astro';
+---
+
+<div class="sidebar-head">
+  <div class="mobile-version"><VersionMenu /></div>
+  <Tabs class="stacked" />
+</div>
+<Default><slot /></Default>
+
+<style>
+  .sidebar-head {
+    display: grid;
+    gap: 0.75rem;
+    padding-bottom: 1rem;
+    margin-bottom: 0.75rem;
+    border-bottom: 1px solid var(--sl-color-hairline-light);
+  }
+  @media (min-width: 50rem) {
+    .mobile-version {
+      display: none;
+    }
+  }
+  @media (min-width: 72rem) {
+    .sidebar-head {
+      display: none;
+    }
+  }
+</style>

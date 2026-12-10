@@ -1,0 +1,79 @@
+---
+// The <head> (#3782): Starlight's own (title, description, canonical, og:* and the share image the converter put in
+// each page's `head`), plus
+// - `noindex` on the `next` build, the unreleased docs from main;
+// - the structured data of docs/_includes/structured-data.html and docs/_plugins/structured_data.rb: the home page is
+//   the project (SoftwareSourceCode), /foundation/ is the LLM4S Foundation (Organization), and every page on a tab has
+//   a BreadcrumbList (Home, its tab, the page). Every claim is the same as the page's text.
+import Default from '@astrojs/starlight/components/Head.astro';
+import { isNext, versionBase } from '../lib/version';
+
+interface SiteMeta {
+  title: string;
+  description: string;
+  url: string;
+  logo: string | null;
+  social: string[];
+  repo: string | null;
+  latestRelease: string | null;
+}
+interface Ia {
+  topics: Array<{ label: string; link: string }>;
+  trail: Record<string, string[]>;
+}
+// Written for this build: ia.json by ia/starlight.ts, site.json by landing/render.ts. A glob, so a build without
+// either (astro build run by hand after the converter alone) still works, with less structured data.
+const generated = import.meta.glob<{ default: unknown }>('../generated/{ia,site}.json', { eager: true });
+const readJson = <T,>(name: string): T | null => (generated[`../generated/${name}`]?.default as T) ?? null;
+const site = readJson<SiteMeta>('site.json');
+const ia = readJson<Ia>('ia.json');
+
+const route = Astro.locals.starlightRoute;
+const slug = route.id === 'index' ? '' : route.id;
+const origin = (site?.url ?? 'https://llm4s.org').replace(/\/$/, '');
+const abs = (p: string) => origin + p;
+const pageUrl = abs(`${versionBase}${slug ? slug + '/' : ''}`);
+const shareImage = route.head.find((h) => h.tag === 'meta' && h.attrs?.property === 'og:image')?.attrs?.content;
+const org = { '@type': 'Organization', '@id': abs('/foundation/#organization'), name: 'LLM4S Foundation', url: abs('/foundation/') };
+
+let structured: object | null = null;
+if (slug === '' && site) {
+  structured = {
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareSourceCode',
+    name: 'LLM4S',
+    alternateName: 'Large Language Models for Scala',
+    description: route.entry.data.description ?? site.description,
+    url: pageUrl,
+    codeRepository: site.repo,
+    programmingLanguage: { '@type': 'ComputerLanguage', name: 'Scala' },
+    runtimePlatform: 'Java 21',
+    license: 'https://github.com/llm4s/llm4s/blob/main/LICENSE',
+    version: site.latestRelease,
+    image: shareImage,
+    author: org,
+    publisher: org,
+  };
+} else if (slug === 'foundation' && site) {
+  structured = { '@context': 'https://schema.org', ...org, logo: site.logo ? abs(site.logo) : undefined, sameAs: site.social };
+} else if (ia?.trail[slug]) {
+  const tab = ia.topics.find((t) => t.label === ia.trail[slug][0]);
+  const crumbs = [
+    { name: 'Home', item: abs(versionBase) },
+    ...(tab && abs(tab.link) !== pageUrl ? [{ name: tab.label, item: abs(tab.link) }] : []),
+    { name: route.entry.data.title, item: pageUrl },
+  ];
+  structured = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: crumbs.map((c, i) => ({ '@type': 'ListItem', position: i + 1, ...c })),
+  };
+}
+const hasTwitterCard = route.head.some((h) => h.tag === 'meta' && h.attrs?.name === 'twitter:card');
+---
+
+<Default />
+{isNext && <meta name="robots" content="noindex" />}
+{shareImage && !hasTwitterCard && <meta name="twitter:card" content="summary_large_image" />}
+<meta name="theme-color" content="#16181d" />
+{structured && <script type="application/ld+json" set:html={JSON.stringify(structured).replace(/</g, '\\u003c')} />}

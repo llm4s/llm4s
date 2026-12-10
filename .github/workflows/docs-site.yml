@@ -1,0 +1,70 @@
+name: Docs site v2
+
+# Converts docs/ into the new Starlight site and builds it (#3781, part of #3770), so a docs change that the converter
+# cannot handle fails here, long before the cutover (#3785). The job fails on a page that does not convert (Liquid that
+# does not render or is left in the output, a link that resolves to no page or file, a landing page missing from
+# site/convert/manifest.yml) and on any broken internal link or anchor in the built site (starlight-links-validator).
+# It also runs the converter's own tests. The site is not deployed from here; the conversion report is the job summary.
+#
+# A pull request builds its own docs/ (the merge commit's), a push builds main's. Locally: site/build.sh <ref> /next/.
+
+on:
+  pull_request:
+    paths:
+      - docs/**
+      - site/**
+      - .github/workflows/docs-site.yml
+  push:
+    branches: [main]
+    paths:
+      - docs/**
+      - site/**
+      - .github/workflows/docs-site.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Convert and build docs (Starlight)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: site
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install the site's pinned dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Test the converter and the heading-id plugin
+        run: npm test
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Convert docs/ and build the site
+        # HEAD is main's docs/ or a pull request's, about to become main's: the page map is checked strictly (#3782).
+        env:
+          SITE_STRICT_MAP: 'yes'
+        run: ./build.sh HEAD /next/
+
+      - name: Conversion report
+        if: always()
+        run: |
+          if [ -f out/reports/next/conversion-report.md ]; then
+            cat out/reports/next/conversion-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi

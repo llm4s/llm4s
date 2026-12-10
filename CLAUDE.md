@@ -158,6 +158,7 @@ llm4s/
 │   ├── gradle-demo/           # Gradle consumer of llm4s, kept buildable (not published)
 │   └── it/                    # Integration tests
 ├── docs/                # Documentation
+├── site/                # Docs site v2 (Starlight, #3770): convert/ turns docs/ at a git ref into its content; never edit the output
 ├── project/             # SBT config
 └── build.sbt
 ```
