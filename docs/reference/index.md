@@ -30,7 +30,7 @@ users:
 - **[Compatibility and Deprecation Policy](compatibility-policy)** - What you can rely on when you upgrade, before and after 1.0
 - **[API Stability](api-stability)** - How binary compatibility is checked with MiMa, which modules are covered, and how to add a filter
 - **[Support Policy](support-policy)** - Which releases get fixes, the supported platforms and end of support
-- **[Migration Guide](migration)** - The note for every breaking change since 0.4.1; start from [Migrating from 0.x to 1.0](../migrations/0x-to-1x)
+- **[Migration Guide](migration)** - An index of every migration note by release; the notes are on one page per release, and [Which page do I need?](../migrations/) picks yours
 - **[Release Process](../contribute/release)** - How releases are cut, and the checklist for each
 - **[Verifying Releases](../contribute/verifying-releases)** - Checking a jar's PGP signature and the build provenance of the jars, SBOMs and container image
 - **[Compatibility Matrix](compatibility-matrix)** - What each provider supports with LLM4S, and the versions of the stack around it LLM4S is tested with, generated from the code
