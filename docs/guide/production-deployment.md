@@ -150,7 +150,8 @@ LLM4S enforces a strict configuration boundary. Core code never reads configurat
 
 ```scala
 import org.llm4s.config.Llm4sConfig
-import org.llm4s.llmconnect.LLMConnect
+import org.llm4s.llmconnect.{ LLMClient, LLMConnect }
+import org.llm4s.llmconnect.config.TracingSettings
 import org.llm4s.model.ModelRegistryService
 
 // At the application edge (main, controller, etc.)

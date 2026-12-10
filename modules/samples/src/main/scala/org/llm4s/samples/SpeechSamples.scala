@@ -11,6 +11,15 @@ import _root_.java.nio.file.{ Files, Path, Paths }
 import scala.util.chaining.scalaUtilChainingOps
 import scala.util.{ Try, Using }
 
+/**
+ * Speech-to-text and text-to-speech on WAV files the sample writes itself: mock Whisper and Vosk transcribers, the
+ * Whisper command line on silence, a tone and a speech-like signal, and Tacotron2 synthesis.
+ *
+ * The mock parts need nothing; a real step whose tool is missing logs its error and the run carries on.
+ *
+ * @needs service the `whisper` command (`pip install openai-whisper`) for real transcription, and Tacotron2 for
+ *   synthesis; without them those steps log an error
+ */
 object SpeechSamples {
 
   private val logger = LoggerFactory.getLogger(getClass)

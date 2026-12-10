@@ -23,6 +23,9 @@ import scala.concurrent.duration.*
  * Without `--scripted` the model is the default provider of `application.conf` (`llm4s.defaultProvider`), and each
  * call is traced to the configured tracing backend. Stop it with Ctrl-C: it stops consuming, finishes the records in
  * flight, commits their offsets and closes.
+ *
+ * @needs service Kafka at `localhost:9092` (`--bootstrap` names another), and a configured provider unless run with
+ *   `--scripted`
  */
 object KafkaTicketEnrichmentExample extends IOApp {
 

@@ -39,6 +39,9 @@ import java.nio.file.{ Files, Path }
  *   export EMBEDDING_MODEL=openai/text-embedding-3-small
  *   export OPENAI_API_KEY=sk-...
  *   sbt "samples/runMain org.llm4s.samples.rag.DocumentQAExample ./my-docs"
+ *
+ * @needs provider a configured provider for the answers; embeddings are mocked unless `EMBEDDING_MODEL` names a real
+ *   model
  */
 object DocumentQAExample extends App {
   private val logger = LoggerFactory.getLogger(getClass)

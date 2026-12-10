@@ -34,6 +34,9 @@ import scala.util.Using
  *
  * `CodingWorkspaceAcceptanceSpec` runs the same agent on a scripted model over an in-memory workspace, and
  * `CodingWorkspaceIntegrationSpec` (`sbt testWorkspace`) against the container.
+ *
+ * @needs service Docker and the workspace-runner image (`sbt workspaceRunner/Docker/publishLocal`), and a configured
+ *   provider
  */
 object CodingWorkspaceExample {
 

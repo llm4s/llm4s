@@ -18,6 +18,8 @@ import scala.util.chaining.*
  *
  * Requires a default named provider and an embedding provider (`EMBEDDING_MODEL`)
  * configured via Llm4sConfig - see docs/getting-started/configuration.md#running-the-samples.
+ *
+ * @needs provider a configured provider and an embedding model (`EMBEDDING_MODEL`), and a dataset
  */
 object BenchmarkRunnerCli {
 

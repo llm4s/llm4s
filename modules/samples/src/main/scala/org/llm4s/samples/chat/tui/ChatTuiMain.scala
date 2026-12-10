@@ -14,6 +14,9 @@ import scala.concurrent.ExecutionContext
  * Run with:
  * `sbt "samples/runMain org.llm4s.samples.chat.tui.ChatTuiMain"`
  * or `sbt chatTuiDemo`.
+ *
+ * @needs provider the default section, or `LLM_MODEL=<provider>/<model>` and that provider's key, which this sample
+ *   reads itself
  */
 @main
 def ChatTuiMain(): Unit =

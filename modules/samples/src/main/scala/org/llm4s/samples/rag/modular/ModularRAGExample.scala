@@ -26,6 +26,8 @@ import java.io.File
  *
  *   # Use your own directory (supports .txt/.md/.pdf/.docx via RAG.ingest)
  *   sbt "samples/runMain org.llm4s.samples.rag.modular.ModularRAGExample ./docs \"What does this system do?\""
+ *
+ * @needs provider a configured provider and an embedding model (`EMBEDDING_MODEL`)
  */
 object ModularRAGExample extends App {
   private val logger        = LoggerFactory.getLogger(getClass)

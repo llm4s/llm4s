@@ -22,6 +22,9 @@ import org.llm4s.javaapi.rag.JRagSource;
  * <pre>
  * EMBEDDING_MODEL=ollama/nomic-embed-text sbt "samples/runMain org.llm4s.samples.rag.JavaRagExample docs 'What is LLM4S?'"
  * </pre>
+ *
+ * @needs provider a configured provider for the answer, and an embedding model, {@code EMBEDDING_MODEL} (such as
+ *   {@code ollama/nomic-embed-text})
  */
 public final class JavaRagExample {
 

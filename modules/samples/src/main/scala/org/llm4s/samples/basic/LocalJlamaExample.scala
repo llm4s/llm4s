@@ -18,6 +18,9 @@ import org.llm4s.model.ModelRegistryService
  * The alias forks a JVM with the flags Jlama needs (`--add-modules=jdk.incubator.vector --enable-preview`, set in the
  * samples' `run / javaOptions`). It prints the answer, and exits with status 1 when there is none, so the nightly
  * `jlama-nightly.yml` workflow can run it as a check.
+ *
+ * @needs local-model nothing to install: the first run downloads the model (about 0.7 GB); run it with `sbt
+ *   localJlamaDemo`
  */
 object LocalJlamaExample {
 

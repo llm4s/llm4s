@@ -6,6 +6,8 @@ import org.llm4s.llmconnect.model.*
 import org.slf4j.LoggerFactory
 
 /**
+ * Sends one prompt to the default named provider: the section `llm4s.defaultProvider` names.
+ *
  * Demonstrates the new named-providers configuration path by:
  *  - loading the configured default provider name from `llm4s.defaultProvider`
  *  - loading the corresponding default [[org.llm4s.llmconnect.config.ProviderConfig]]

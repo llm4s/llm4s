@@ -7,6 +7,14 @@ import org.slf4j.LoggerFactory
 
 import java.nio.file.Paths
 
+/**
+ * A streamed completion from the configured provider, printed as it arrives, with every request and response logged
+ * as JSON Lines by `ProviderExchangeLogging` (to `/tmp/llm4s/provider-exchanges`, or the directory given as the first
+ * argument).
+ *
+ * @needs local-model Ollama running, with the model pulled (`ollama pull llama3`, or set `OLLAMA_MODEL`); any other
+ *   provider section works too
+ */
 object OllamaStreamingExample {
   private val logger        = LoggerFactory.getLogger(getClass)
   private val defaultLogDir = "/tmp/llm4s/provider-exchanges"

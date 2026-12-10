@@ -7,6 +7,10 @@ import org.llm4s.llmconnect.model.TokenUsage
 import org.llm4s.trace.{ NoOpTracing, Tracing, TraceEvent, TracingComposer, TracingMode }
 import org.slf4j.LoggerFactory
 
+/**
+ * The tracing API without a model: custom and completion events traced to the console, then tracers composed,
+ * filtered to errors only and transformed to add metadata.
+ */
 object TracingExample {
   private val logger = LoggerFactory.getLogger(getClass)
 

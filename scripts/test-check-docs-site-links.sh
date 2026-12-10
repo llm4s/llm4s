@@ -97,6 +97,15 @@ new_case; page t '[i](a#intro) [i2](a#intro-1) [s](a#setup-steps-v2) [c](a#uses-
 ## My section'
 expect_pass "anchors: headings, the repeat suffix, punctuation, inline code, and the page's own headings"
 
+new_case; mkdir -p "$C/docs/_data"
+printf 'categories:\n  - name: "Agents"\n    anchor: "agent-examples"\n    aliases: ["agents-old"]\n    samples:\n      - name: "X"\n        anchor: "x-sample"\n' > "$C/docs/_data/samples.yml"
+printf -- '---\ntitle: E\n---\n# E\n\n{%% include samples-catalogue.md %%}\n' > "$C/docs/guide/e.md"
+page t '[a](e#agent-examples) [o](e#agents-old) [x](e#x-sample)'
+expect_pass "a page that includes the sample catalogue has the anchors of docs/_data/samples.yml"
+
+page t '[x](e#not-a-sample) [y](a#x-sample)'
+expect_fail "a catalogue anchor that is not in the data, or on a page without the include, is stale" "-> e#not-a-sample (stale-anchor)"
+
 new_case; page t '[img](/img/x.png) [ext](https://example.org/x) [m](mailto:a@b.c) [t](tel:1) [l](/guide/{{ page.x }}) [s](/scaladoc/) [sd](/scaladoc/org/llm4s/index.html)'
 expect_pass "assets pass; external, mailto, Liquid and the generated /scaladoc/ are skipped"
 
