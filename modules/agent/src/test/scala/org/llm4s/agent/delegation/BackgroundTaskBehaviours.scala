@@ -480,7 +480,7 @@ trait BackgroundTaskBehaviours extends AnyFlatSpec with Matchers with EitherValu
     durable(freshAgent(), parent, "agent.task_ended") shouldBe 0
   }
 
-  it should "cancel a live child idempotently and collect its cancelled outcome only on check_task" in {
+  it should "check a live child without waiting, then cancel and collect it once" in {
     val release     = new CountDownLatch(1)
     val parentSteps = new AtomicInteger(0)
     lazy val client: RoutingClient = RoutingClient {
@@ -489,11 +489,13 @@ trait BackgroundTaskBehaviours extends AnyFlatSpec with Matchers with EitherValu
           case 0 =>
             Right(calling(call("c1", "start_task", ujson.Obj("subagent_type" -> "general", "description" -> "wait"))))
           case 1 => Right(CompletionFixture.simple("started"))
-          case 2 => Right(calling(call("c2", "cancel_task", ujson.Obj("task_id" -> idFrom(messages)))))
+          case 2 => Right(calling(call("c2", "check_task", ujson.Obj("task_id" -> idFrom(messages)))))
           case 3 => Right(CompletionFixture.simple(toolResults(messages).last))
           case 4 => Right(calling(call("c3", "cancel_task", ujson.Obj("task_id" -> idFrom(messages)))))
           case 5 => Right(CompletionFixture.simple(toolResults(messages).last))
-          case 6 => Right(calling(call("c4", "check_task", ujson.Obj("task_id" -> idFrom(messages)))))
+          case 6 => Right(calling(call("c4", "cancel_task", ujson.Obj("task_id" -> idFrom(messages)))))
+          case 7 => Right(CompletionFixture.simple(toolResults(messages).last))
+          case 8 => Right(calling(call("c5", "check_task", ujson.Obj("task_id" -> idFrom(messages)))))
           case _ => Right(CompletionFixture.simple(toolResults(messages).last))
       case Child("general", _) =>
         release.await(8, TimeUnit.SECONDS)
@@ -501,16 +503,25 @@ trait BackgroundTaskBehaviours extends AnyFlatSpec with Matchers with EitherValu
     }
     val agent  = backgroundAgent(client, runtime(storage()()))
     val parent = ThreadId("background-cancel")
-    agent.run(parent, "start").value
-    val cancelled = agent.run(parent, "cancel").value
-    cancelled.answer.value should include("cancelled")
-    val child  = agent.children(parent).value.loneElement
-    val stored = agent.runtime.storedCheckpoint(child.threadId, RunConfig()).value.value
-    stored.outcome.value shouldBe org.llm4s.agent.graph.RunOutcome.Failed("Cancelled", "cancelled by cancel_task")
-    agent.run(parent, "cancel again").value.answer.value should include("cancelled")
-    release.countDown()
+    try {
+      agent.run(parent, "start").value
+      val running = ujson.read(agent.run(parent, "check while running").value.answer.value)
+      val child   = agent.children(parent).value.loneElement
+      running("task_id").str shouldBe BackgroundTools.taskId(child.threadId)
+      running("subagent_type").str shouldBe "general"
+      running("status").str shouldBe "running"
+      running.obj.get("report") shouldBe None
+      durable(agent, parent, "agent.task_ended") shouldBe 0
+
+      agent.run(parent, "cancel").value.answer.value should include("cancelled")
+      val stored = agent.runtime.storedCheckpoint(child.threadId, RunConfig()).value.value
+      stored.outcome.value shouldBe RunOutcome.Failed("Cancelled", "cancelled by cancel_task")
+      agent.run(parent, "cancel again").value.answer.value should include("cancelled")
+      durable(agent, parent, "agent.task_ended") shouldBe 0
+    } finally release.countDown()
     val checked = agent.run(parent, "collect cancellation").value
     checked.answer.value should include("cancelled")
+    durable(agent, parent, "agent.task_ended") shouldBe 1
   }
 
   it should "replay a cancelled result without overwriting the child or emitting TaskEnded" in {
@@ -1008,6 +1019,98 @@ trait BackgroundTaskBehaviours extends AnyFlatSpec with Matchers with EitherValu
         (message should not).include("\"report\"")
       }
     }
+
+    def collect(child: ThreadId) = bound.agent.runtime.collectBackgroundChild(
+      child,
+      bound.agent.loop.graph,
+      IdempotencyKey("refused-collection"),
+      configA
+    )
+    collect(topChild).left.value.message should include("is not a background child")
+    collect(realChild).left.value.message should include("is not terminal")
+    val missing = ThreadId.child(parent, bound.id, IdempotencyKey("missing"))
+    collect(missing).left.value shouldBe GraphError.NothingToRecover(missing.value)
+    collectedKey(bound, realChild, configA) shouldBe None
+    executeCancel(tools, "not-a-task", toolContext(parent, "malformed-cancel", configA)) shouldBe
+      ToolOutcome.Error("Invalid task_id: malformed background task id 'not-a-task'")
+  }
+
+  it should "surface backend errors without launching, cancelling or collecting the child" in {
+    val parent  = ThreadId("background-claim-error")
+    val childId = ThreadId.child(parent, AgentId.unsafe("researcher"), IdempotencyKey("start"))
+    val problem = ProcessingError("checkpointer", "child claim failed")
+    val fail    = new AtomicBoolean(false)
+    val store = new ForwardingCheckpointer(storage()()) {
+      override def claim(threadId: ThreadId, request: ClaimRequest): Result[RunClaim] =
+        if threadId == childId && fail.get() then Left(problem) else super.claim(threadId, request)
+    }
+    val client = RoutingClient { case Child("researcher", _) =>
+      Right(CompletionFixture.simple("""{"summary":"unexpected","sources":1}"""))
+    }
+    val bound  = researchBound(client, runtime(store))
+    val config = DelegationConfig().withBackground(BackgroundConfig())
+    val driver = new InProcessBackgroundDriver
+    val tools  = directTools(bound, config, driver)
+    val now    = bound.agent.runtime.now()
+    val origin = RunOrigin(parent, IdempotencyKey("start"), bound.id, now, 1, None, Some(rootId))
+    val input  = Question("storage error")
+    val grant  = ChildGrant(Some(20), None, Some(now.plusSeconds(3600)), Some(4))
+    val digest = DelegationKeys.digest(AgentInput(bound.definition.rendered(input)))
+    driver.register(bound, input, origin, RunConfig(), grant, digest, None, drive = false).value shouldBe childId
+
+    val id       = BackgroundTools.taskId(childId)
+    val expected = ToolOutcome.Fatal(GraphError.CheckpointWriteFailed(childId.value, problem))
+    fail.set(true)
+    executeCheck(tools, id, toolContext(parent, "drive-failed")) shouldBe expected
+    executeCancel(tools, id, toolContext(parent, "cancel-failed")) shouldBe expected
+    bound.agent.runtime.storedCheckpoint(childId, RunConfig()).value.value.status shouldBe CheckpointStatus.Running
+    client.sentTo("CHILD:researcher") shouldBe empty
+
+    fail.set(false)
+    jsonOutcome(executeCancel(tools, id, toolContext(parent, "cancel-retry")))("status").str shouldBe "cancelled"
+    fail.set(true)
+    val failedCollection = toolContext(parent, "collect-failed")
+    executeCheck(tools, id, failedCollection) shouldBe expected
+    failedCollection.run.usage.summary.requestCount shouldBe 0L
+    collectedKey(bound, childId) shouldBe None
+
+    fail.set(false)
+    jsonOutcome(executeCheck(tools, id, toolContext(parent, "collect-retry")))("status").str shouldBe "cancelled"
+    collectedKey(bound, childId) shouldBe Some(IdempotencyKey("collect-retry"))
+  }
+
+  it should "report a task that disappears between resolution and the terminal read" in {
+    val parent      = ThreadId("background-disappears")
+    val childId     = ThreadId.child(parent, AgentId.unsafe("researcher"), IdempotencyKey("start"))
+    val readsToLoss = new AtomicInteger(-1)
+    val store = new ForwardingCheckpointer(storage()()) {
+      override def latest(threadId: ThreadId): Result[Option[StoredCheckpoint]] =
+        if threadId == childId && readsToLoss.getAndUpdate(n => if n > 0 then n - 1 else n) == 1 then Right(None)
+        else super.latest(threadId)
+    }
+    val client = RoutingClient { case Child("researcher", _) =>
+      Right(CompletionFixture.simple("""{"summary":"settled","sources":1}"""))
+    }
+    val bound  = researchBound(client, runtime(store))
+    val config = DelegationConfig().withBackground(BackgroundConfig())
+    val driver = new InProcessBackgroundDriver
+    val tools  = directTools(bound, config, driver)
+    val now    = bound.agent.runtime.now()
+    val origin = RunOrigin(parent, IdempotencyKey("start"), bound.id, now, 1, None, Some(rootId))
+    val input  = Question("disappear")
+    val grant  = ChildGrant(Some(20), None, Some(now.plusSeconds(3600)), Some(4))
+    val digest = DelegationKeys.digest(AgentInput(bound.definition.rendered(input)))
+    driver.register(bound, input, origin, RunConfig(), grant, digest, None).value shouldBe childId
+    awaitTerminal(bound.agent.runtime, childId)
+
+    // Resolution reads metadata and restores the checkpoint before check_task reads it again.
+    readsToLoss.set(3)
+    val context = toolContext(parent, "check-disappeared")
+    executeCheck(tools, BackgroundTools.taskId(childId), context) shouldBe ToolOutcome.Error(
+      "background task disappeared"
+    )
+    context.run.usage.summary.requestCount shouldBe 0L
+    collectedKey(bound, childId) shouldBe None
   }
 
   it should "cancel a registered child before its first drive and preserve an already completed child" in {
