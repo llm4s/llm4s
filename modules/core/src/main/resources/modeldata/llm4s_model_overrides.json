@@ -702,6 +702,42 @@
         "llm4s_patch": true,
         "supports_budget_thinking": false
     },
+    "anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_reasoning": false
+    },
+    "apac.anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_reasoning": false
+    },
+    "azure_ai/claude-haiku-4-5": {
+        "llm4s_patch": true,
+        "supports_reasoning": false
+    },
+    "claude-haiku-4-5": {
+        "llm4s_patch": true,
+        "supports_reasoning": false
+    },
+    "claude-haiku-4-5-20251001": {
+        "llm4s_patch": true,
+        "supports_reasoning": false
+    },
+    "databricks/databricks-claude-haiku-4-5": {
+        "llm4s_patch": true,
+        "supports_reasoning": false
+    },
+    "eu.anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_reasoning": false
+    },
+    "global.anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_reasoning": false
+    },
+    "jp.anthropic.claude-haiku-4-5-20251001-v1:0": {
+        "llm4s_patch": true,
+        "supports_reasoning": false
+    },
     "gpt-audio": {
         "llm4s_patch": true,
         "supported_endpoints": [
