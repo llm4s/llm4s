@@ -51,8 +51,8 @@ file backends.
 
 ## A checkpointer
 
-[Durable Checkpointers](durable-checkpointers#writing-a-store) says what a `Checkpointer` must do, and
-[Testing it with the contract suite](durable-checkpointers#testing-it-with-the-contract-suite) covers
+[Durable Checkpointers](writing-a-checkpointer) says what a `Checkpointer` must do, and
+[Testing it with the contract suite](writing-a-checkpointer#testing-it-with-the-contract-suite) covers
 `CheckpointerContract` in full: the cases it runs and the hooks (`reopen`, `sibling`, `durable`, `contenders`,
 `closeExtra`, `isolatedCheckpointer`, `refuseDeletes`, `shortenSweepBudget`, `boundedStore`, `advanceStoreClock`,
 `exactExpiry`, `wakeBound`) that fit it to a durable store. In short:
@@ -174,7 +174,7 @@ fencing by token, and concurrent writers. Two hooks fit it to a store:
   fields embedded, an item embedded once (by no sibling either) and again only when its text changes. It defaults to
   `None`, and then only the refusal of a store without an index is checked.
 
-[Long-term memory on the same database](durable-checkpointers#long-term-memory-on-the-same-database) describes the
+[Long-term memory on the same database](postgres-checkpointer#long-term-memory-on-the-same-database) describes the
 PostgreSQL store that passes it.
 
 ## A file backend

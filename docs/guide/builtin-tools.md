@@ -140,7 +140,7 @@ a call without it comes back as a `Left` naming it. The others have defaults.
 The built-in file tools read text files on the host, and write them in the development bundle. They do not edit a
 file in place, delete, move, search or read bytes, and they will not gain those features in 1.x. An agent that needs
 them uses the workspace: `llm4s-workspace-client` keeps the files in a container, and the harness file tools of
-`llm4s-agent` work on them through `WorkspaceFileBackend` ([Workspace Sandbox](agents/#workspace-sandbox)).
+`llm4s-agent` work on them through `WorkspaceFileBackend` ([Workspace Sandbox](agents/harness#workspace-sandbox)).
 
 | Feature | Built-in file tools (`llm4s-agent-tools`) | Workspace (`llm4s-workspace-client`) |
 |---------|-------------------------------------------|--------------------------------------|

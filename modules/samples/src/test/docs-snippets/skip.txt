@@ -51,11 +51,11 @@ guide/basic-usage.md | 3924ea54e4 | with | import org.llm4s.error.LLMError
 guide/error-handling.md | 3924ea54e4 | with | import org.llm4s.error.LLMError
 guide/evaluation.md | 309519c958 | with | val capitals: org.llm4s.eval.dataset.Dataset[String, String] = ???; val target: org.llm4s.eval.Target[String, String] = ???
 guide/evaluation.md | 7bcb229062 | with | val capitals: org.llm4s.eval.dataset.Dataset[String, String] = ???
-guide/vector-store.md | 82d7940cc0 | skip | sbt build definition, not Scala source
-guide/vector-store.md | 1ec60e6ed3 | skip | sbt build definition, not Scala source
-guide/vector-store.md | 0c5a836dc4 | with | import org.llm4s.vectorstore.elasticsearch._
-guide/vector-store.md | e77789c123 | with | import org.llm4s.vectorstore.opensearch._
-guide/vector-store.md | c2d63ce84e | with | import org.llm4s.vectorstore.redis._
+guide/vector-store-elasticsearch.md | 82d7940cc0 | skip | sbt build definition, not Scala source
+guide/vector-store-redis.md | 1ec60e6ed3 | skip | sbt build definition, not Scala source
+guide/vector-store-elasticsearch.md | 0c5a836dc4 | with | import org.llm4s.vectorstore.elasticsearch._
+guide/vector-store-opensearch.md | e77789c123 | with | import org.llm4s.vectorstore.opensearch._
+guide/vector-store-redis.md | c2d63ce84e | with | import org.llm4s.vectorstore.redis._
 guide/vector-store.md | 3444be8ce8 | with | import org.llm4s.vectorstore._
 guide/vector-store.md | a95d21c168 | with | import org.llm4s.vectorstore._
 guide/vector-store.md | 6d038549b2 | with | import org.llm4s.vectorstore._
@@ -63,9 +63,9 @@ guide/vector-store.md | 81578bed66 | with | import org.llm4s.vectorstore._
 guide/vector-store.md | dd3f42e9a1 | with | import org.llm4s.vectorstore.MetadataFilter._
 guide/vector-store.md | 15dd88908d | with | import org.llm4s.vectorstore.MetadataFilter._
 guide/vector-store.md | 7cfa35e8f5 | with | import org.llm4s.vectorstore._
-guide/vector-store.md | e3b73b6495 | with | import org.llm4s.vectorstore._; import org.llm4s.vectorstore.MetadataFilter._
+guide/vector-store-practices.md | e3b73b6495 | with | import org.llm4s.vectorstore._; import org.llm4s.vectorstore.MetadataFilter._
 guide/vector-store.md | 50faf924a4 | with | import org.llm4s.types.Result; import org.llm4s.vectorstore._
-guide/vector-store.md | fcf9891d96 | skip | needs llm4s-rag-testkit, which llm4s-samples does not depend on; the testkit's own SQLiteContractSpecs run the same suite
+guide/vector-store-practices.md | fcf9891d96 | skip | needs llm4s-rag-testkit, which llm4s-samples does not depend on; the testkit's own SQLiteContractSpecs run the same suite
 guide/reliability.md | bf415fab7f | skip | the factory's signature, with parameter types in place of arguments; the call is in the next block
 guide/reliability.md | 920c90ecff | skip | API reference: the class's signature and members without their bodies
 guide/reliability.md | f4a41421d1 | with | import org.llm4s.reliability._
@@ -127,23 +127,23 @@ guide/agents/human-review.md | 47bb680384 | with | import org.llm4s.agent.graph.
 guide/agents/index.md | 32e48b77f6 | skip | sbt build definition, not Scala source
 guide/agents/middleware.md | 7316ca7315 | skip | sbt build definition, not Scala source
 guide/agents/index.md | 8f4ed128d4 | with | import org.llm4s.agent.Agent; import org.llm4s.config.Llm4sConfig; import org.llm4s.llmconnect.LLMConnect; import org.llm4s.model.ModelRegistryService
-guide/agents/index.md | 82582ede43 | skip | chargeSpec and payments stand for the reader's own tool spec and payment client
-guide/agents/index.md | f34868d54d | skip | chargeSchema and payments stand for the reader's own schema and payment client
-guide/agents/index.md | 6774605f9e | skip | appendSpec, read and writeIfUnchanged stand for the reader's own tool spec and file access
-guide/agents/index.md | 3f06adc79e | skip | dir, image and port stand for the workspace directory, runner image and port the reader starts
-guide/agents/index.md | 15ca9efc01 | skip | baseSpec and workspaceId stand for the reader's own tool spec and workspace
-guide/agents/index.md | f15f77a51f | with | import org.llm4s.agent.Agent
-guide/agents/index.md | 7f0b64b8a6 | with | import org.llm4s.agent.Agent
-guide/agents/index.md | 17c3af78c5 | with | import org.llm4s.agent.Agent
-guide/agents/index.md | 4a8092bb7b | with | import org.llm4s.agent.Agent
-guide/agents/index.md | c58e4d4ee0 | with | import org.llm4s.agent.Agent
-guide/agents/index.md | d7fa46f052 | with | import org.llm4s.agent.Agent
+guide/agents/agent-tools.md | 82582ede43 | skip | chargeSpec and payments stand for the reader's own tool spec and payment client
+guide/agents/agent-tools.md | f34868d54d | skip | chargeSchema and payments stand for the reader's own schema and payment client
+guide/agents/agent-tools.md | 6774605f9e | skip | appendSpec, read and writeIfUnchanged stand for the reader's own tool spec and file access
+guide/agents/harness.md | 3f06adc79e | skip | dir, image and port stand for the workspace directory, runner image and port the reader starts
+guide/agents/agent-tools.md | 15ca9efc01 | skip | baseSpec and workspaceId stand for the reader's own tool spec and workspace
+guide/agents/harness.md | f15f77a51f | with | import org.llm4s.agent.Agent
+guide/agents/harness.md | 7f0b64b8a6 | with | import org.llm4s.agent.Agent
+guide/agents/harness.md | 17c3af78c5 | with | import org.llm4s.agent.Agent
+guide/agents/harness.md | 4a8092bb7b | with | import org.llm4s.agent.Agent
+guide/agents/harness.md | c58e4d4ee0 | with | import org.llm4s.agent.Agent
+guide/agents/harness.md | d7fa46f052 | with | import org.llm4s.agent.Agent
 guide/agents/index.md | 9da16c5dd7 | with | import org.llm4s.agent.Agent
 guide/agents/index.md | 36fb50d046 | with | import org.llm4s.agent.Agent
 guide/agents/index.md | 4f67dff48d | with | import org.llm4s.agent.Agent
-guide/agents/index.md | b7deab0a7d | with | import org.llm4s.agent.Agent
-guide/agents/index.md | 3a0a1f8daa | with | import org.llm4s.agent.Agent
-guide/agents/index.md | b24cd6b180 | with | import org.llm4s.agent.Agent
+guide/agents/context-and-history.md | b7deab0a7d | with | import org.llm4s.agent.Agent
+guide/agents/context-and-history.md | 3a0a1f8daa | with | import org.llm4s.agent.Agent
+guide/agents/context-and-history.md | b24cd6b180 | with | import org.llm4s.agent.Agent
 guide/agents/index.md | be4f20b575 | with | import org.llm4s.agent.Agent
 reference/doctor.md | ac763e3c9e | skip | sbt build definition, not Scala source
 guide/direct-style.md | 702ec90779 | skip | sbt build definition, not Scala source
@@ -332,25 +332,48 @@ guide/permission-based-rag.md | ed5fc69006 | with | val jdbcUrl: String = ???; v
 guide/permission-based-rag.md | cae018ef12 | skip | an outline of the SearchIndex trait's members, for reading; the trait itself is in llm4s-rag
 guide/permission-based-rag.md | 68aefa03b7 | skip | an outline of RAG's permission methods, for reading: not a definition
 guide/permission-based-rag.md | 2f80e01217 | with | import org.llm4s.rag.RAG; import org.llm4s.rag.permissions._; import org.llm4s.types.Result; val collections: CollectionStore = ???; val userAuth: UserAuthorization = ???; val path: CollectionPath = ???
-guide/agents/durable-checkpointers.md | 5d6b33bae4 | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val graph: CompiledGraph[String, String] = ???; val b: GraphRuntime = ???
-guide/agents/durable-checkpointers.md | a21e1ab1b2 | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val graph: CompiledGraph[String, String] = ???; val b: GraphRuntime = ???
-guide/agents/durable-checkpointers.md | 595757bc2e | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val store: Checkpointer = ???
-guide/agents/durable-checkpointers.md | 6ea01941b0 | skip | sbt build definition, not Scala source
-guide/agents/durable-checkpointers.md | 5c8e7dda9b | skip | sbt build definition, not Scala source
-guide/agents/durable-checkpointers.md | 8351e0e12e | with | val graph: org.llm4s.agent.graph.CompiledGraph[String, String] = ???; val input: String = ???
-guide/agents/durable-checkpointers.md | 27e08241fe | with | import org.llm4s.agent.graph.*; import org.llm4s.agent.graph.sqlite.SqliteCheckpointer; import java.nio.file.Path; val graph: CompiledGraph[String, String] = ???
-guide/agents/durable-checkpointers.md | 7007030808 | with | val user: String = ???; val password: org.llm4s.security.Secret = ???
-guide/agents/durable-checkpointers.md | 31402d0ca4 | with | val store: org.llm4s.agent.graph.postgres.PostgresCheckpointer = ???
-guide/agents/durable-checkpointers.md | ed464a0264 | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val graph: CompiledGraph[String, String] = ???; val runtime: GraphRuntime = ???; val id: String = ???
-guide/agents/durable-checkpointers.md | 5e0d5a9a9b | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val graph: CompiledGraph[String, String] = ???; val runtime: GraphRuntime = ???; val checkpointId: String = ???
-guide/agents/durable-checkpointers.md | 65c6b702ec | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; import org.llm4s.error.ValidationError; val graph: CompiledGraph[String, String] = ???; val runtime: GraphRuntime = ???; val notes: StateKey[String, String] = ???; val writer: NodeRef[?] = ???; val answers: Map[InterruptId, ujson.Value] = ???
-guide/agents/durable-checkpointers.md | ae25d26da9 | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val runtime: GraphRuntime = ???
-guide/agents/durable-checkpointers.md | 573db7f141 | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; import org.llm4s.types.Result; val checkpointer: Checkpointer = ???
-guide/agents/durable-checkpointers.md | 27dadf49fb | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val graph: CompiledGraph[String, String] = ???; val runtime: GraphRuntime = ???; val input: String = ???; val store: Checkpointer = ???
-guide/agents/durable-checkpointers.md | aba1784b2e | with | import org.llm4s.agent.Agent; import org.llm4s.agent.graph.GraphRuntime; import org.llm4s.agent.metrics.MeteredCheckpointer; import org.llm4s.agent.service.{ AgentWorker, QueuedAgent }; import org.llm4s.config.CheckpointerConfigLoader; val keyFromYourSecretStore: String = ???; val metrics: org.llm4s.metrics.MetricsCollector = ???
-guide/agents/durable-checkpointers.md | 29db10aa18 | with | import org.llm4s.agent.encryption.*; import org.llm4s.agent.graph.TenantId; val december: EncryptionKey = ???; val acmeKey: EncryptionKey = ???; val november: EncryptionKey = ???
-guide/agents/durable-checkpointers.md | 2caffa6a80 | with | import org.llm4s.agent.encryption.*; import org.llm4s.agent.harness.{ CompositeBackend, StateFileBackend, StoreFileBackend, StoreLimits, VPath }; val store: org.llm4s.agent.graph.postgres.PostgresCheckpointer = ???; val keys: EncryptionKeySource = ???
-guide/agents/durable-checkpointers.md | 9e0a57f1f9 | with | object MyCheckpointer { def open(database: String, clock: java.time.Clock): org.llm4s.agent.graph.Checkpointer = ??? }; def freshDatabase(): String = ???
-guide/agents/durable-checkpointers.md | 1d660b1437 | skip | continues the spec above with MyCheckpointer, the reader's own store class, which the page does not define
+guide/agents/checkpointer-claims.md | 5d6b33bae4 | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val graph: CompiledGraph[String, String] = ???; val b: GraphRuntime = ???
+guide/agents/checkpointer-claims.md | a21e1ab1b2 | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val graph: CompiledGraph[String, String] = ???; val b: GraphRuntime = ???
+guide/agents/checkpointer-claims.md | 595757bc2e | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val store: Checkpointer = ???
+guide/agents/sqlite-checkpointer.md | 6ea01941b0 | skip | sbt build definition, not Scala source
+guide/agents/writing-a-checkpointer.md | 5c8e7dda9b | skip | sbt build definition, not Scala source
+guide/agents/sqlite-checkpointer.md | 8351e0e12e | with | val graph: org.llm4s.agent.graph.CompiledGraph[String, String] = ???; val input: String = ???
+guide/agents/sqlite-checkpointer.md | 27e08241fe | with | import org.llm4s.agent.graph.*; import org.llm4s.agent.graph.sqlite.SqliteCheckpointer; import java.nio.file.Path; val graph: CompiledGraph[String, String] = ???
+guide/agents/postgres-checkpointer.md | 7007030808 | with | val user: String = ???; val password: org.llm4s.security.Secret = ???
+guide/agents/postgres-checkpointer.md | 31402d0ca4 | with | val store: org.llm4s.agent.graph.postgres.PostgresCheckpointer = ???
+guide/agents/checkpoint-history.md | ed464a0264 | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val graph: CompiledGraph[String, String] = ???; val runtime: GraphRuntime = ???; val id: String = ???
+guide/agents/checkpoint-history.md | 5e0d5a9a9b | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val graph: CompiledGraph[String, String] = ???; val runtime: GraphRuntime = ???; val checkpointId: String = ???
+guide/agents/checkpoint-history.md | 65c6b702ec | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; import org.llm4s.error.ValidationError; val graph: CompiledGraph[String, String] = ???; val runtime: GraphRuntime = ???; val notes: StateKey[String, String] = ???; val writer: NodeRef[?] = ???; val answers: Map[InterruptId, ujson.Value] = ???
+guide/agents/checkpoint-history.md | ae25d26da9 | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val runtime: GraphRuntime = ???
+guide/agents/checkpoint-history.md | 573db7f141 | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; import org.llm4s.types.Result; val checkpointer: Checkpointer = ???
+guide/agents/checkpoint-history.md | 27dadf49fb | with | import org.llm4s.agent.graph.*; import scala.concurrent.duration.*; val graph: CompiledGraph[String, String] = ???; val runtime: GraphRuntime = ???; val input: String = ???; val store: Checkpointer = ???
+guide/agents/checkpoint-encryption.md | aba1784b2e | with | import org.llm4s.agent.Agent; import org.llm4s.agent.graph.GraphRuntime; import org.llm4s.agent.metrics.MeteredCheckpointer; import org.llm4s.agent.service.{ AgentWorker, QueuedAgent }; import org.llm4s.config.CheckpointerConfigLoader; val keyFromYourSecretStore: String = ???; val metrics: org.llm4s.metrics.MetricsCollector = ???
+guide/agents/checkpoint-encryption.md | 29db10aa18 | with | import org.llm4s.agent.encryption.*; import org.llm4s.agent.graph.TenantId; val december: EncryptionKey = ???; val acmeKey: EncryptionKey = ???; val november: EncryptionKey = ???
+guide/agents/checkpoint-encryption.md | 2caffa6a80 | with | import org.llm4s.agent.encryption.*; import org.llm4s.agent.harness.{ CompositeBackend, StateFileBackend, StoreFileBackend, StoreLimits, VPath }; val store: org.llm4s.agent.graph.postgres.PostgresCheckpointer = ???; val keys: EncryptionKeySource = ???
+guide/agents/writing-a-checkpointer.md | 9e0a57f1f9 | with | object MyCheckpointer { def open(database: String, clock: java.time.Clock): org.llm4s.agent.graph.Checkpointer = ??? }; def freshDatabase(): String = ???
+guide/agents/writing-a-checkpointer.md | 1d660b1437 | skip | continues the spec above with MyCheckpointer, the reader's own store class, which the page does not define
 guide/agents/contract-suites.md | 9e0a57f1f9 | with | object MyCheckpointer { def open(database: String, clock: java.time.Clock): org.llm4s.agent.graph.Checkpointer = ??? }; def freshDatabase(): String = ???
-guide/agents/durable-checkpointers.md | 170e687ddd | with | import org.llm4s.agent.encryption.*; import org.llm4s.agent.graph.*; import org.llm4s.types.Result; import scala.annotation.tailrec; import scala.concurrent.duration.*; val store: Checkpointer = ???; val december: EncryptionKey = ???; val november: EncryptionKey = ???
+guide/agents/checkpoint-encryption.md | 170e687ddd | with | import org.llm4s.agent.encryption.*; import org.llm4s.agent.graph.*; import org.llm4s.types.Result; import scala.annotation.tailrec; import scala.concurrent.duration.*; val store: Checkpointer = ???; val december: EncryptionKey = ???; val november: EncryptionKey = ???
+guide/observability/tracing.md | 2f496b4ef9 | skip | sbt build definition, not Scala source
+guide/observability/tracing.md | 9392a9572b | skip | sbt build definition, not Scala source
+guide/observability/tracing.md | c61da354a3 | skip | sbt build definition, not Scala source
+guide/observability/tracing.md | cd763f0c65 | with | import org.llm4s.llmconnect.EmbeddingClient; given org.llm4s.model.ModelRegistryService = ???; given org.llm4s.llmconnect.spi.ProviderRegistry = ???; val tracing: org.llm4s.trace.Tracing = ???; val providerConfig: org.llm4s.llmconnect.config.ProviderConfig = ???; val embeddingConfig: org.llm4s.llmconnect.config.EmbeddingProviderConfig = ???
+guide/observability/tracing.md | 39eea0e77b | with | class DatadogTracing(apiKey: String, site: String) extends org.llm4s.trace.Tracing { def traceEvent(event: org.llm4s.trace.TraceEvent): org.llm4s.types.Result[Unit] = Right(()) }
+guide/observability/tracing.md | c4da15fb3a | with | val tracing: org.llm4s.trace.Tracing = ???; val threadId: String = ???; val runId: String = ???; val agent: String = ???; val status: org.llm4s.trace.TraceEvent.RunStatus = ???; val messages: Seq[org.llm4s.llmconnect.model.Message] = ???; val runUsage: org.llm4s.llmconnect.model.UsageSummary = ???
+guide/observability/tracing.md | 5ff5f6ca24 | with | import org.llm4s.trace.{ Tracing, TraceEvent }; import org.llm4s.types.Result; val events: java.util.concurrent.ConcurrentLinkedQueue[TraceEvent] = ???
+guide/observability/tracing.md | 7e06d9c567 | with | import org.llm4s.trace.{ Tracing, TraceEvent }; import org.llm4s.types.Result
+guide/observability/trace-collection.md | 6835c626a9 | with | import org.llm4s.agent.Agent
+guide/observability/trace-collection.md | b0dab31b6e | with | import org.llm4s.trace.store._; val store: InMemoryTraceStore = ???
+guide/observability/trace-collection.md | ff7e599e1a | with | import org.llm4s.trace.model._; val store: org.llm4s.trace.store.InMemoryTraceStore = ???; val traceId: TraceId = ???
+guide/observability/trace-collection.md | c62e5d5b71 | with | import org.llm4s.trace.model._; val store: org.llm4s.trace.store.InMemoryTraceStore = ???; val tracer: org.llm4s.trace.TraceCollectorTracing[?] = ???
+guide/observability/trace-collection.md | 70ddedd434 | with | import org.llm4s.agent.Agent; import org.llm4s.trace._; import org.llm4s.trace.store._
+guide/observability/trace-collection.md | 8e167aefc7 | with | import org.llm4s.agent.Agent; import org.llm4s.config.LangfuseConfigLoader; import org.llm4s.trace._; import org.llm4s.trace.store._
+guide/observability/trace-collection.md | e88a4392f3 | with | import org.llm4s.trace.model._; val span: Span = ???
+guide/observability/metrics.md | f0a4d756ea | skip | sbt build definition, not Scala source
+guide/observability/metrics.md | 718d53c345 | with | val metrics: org.llm4s.metrics.MetricsCollector = ???; val myCollector: org.llm4s.metrics.MetricsCollector = ???
+guide/observability/metrics.md | ddaa84d0ae | with | val store: org.llm4s.agent.graph.spi.CheckpointStore = ???; val metrics: org.llm4s.metrics.MetricsCollector = ???
+guide/observability/health-and-cost.md | 919f78c108 | with | import org.llm4s.config.Llm4sConfig; import org.llm4s.llmconnect.LLMConnect; import org.llm4s.model.ModelRegistryService; val logger: org.slf4j.Logger = ???
+guide/observability/health-and-cost.md | 642fe00b70 | with | import org.llm4s.error.ValidationUnsupportedError
+guide/observability/health-and-cost.md | b5551b4d47 | with | val logger: org.slf4j.Logger = ???
+guide/observability/health-and-cost.md | fde6e3f044 | with | val completion: org.llm4s.llmconnect.model.Completion = ???; val logger: org.slf4j.Logger = ???; val tracing: org.llm4s.trace.Tracing = ???; val model: org.llm4s.types.ProviderModelTypes.ModelName = ???
+guide/observability/health-and-cost.md | 200753080d | with | val tracing: org.llm4s.trace.Tracing = ???; val estimatedCost: Double = ???
