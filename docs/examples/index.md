@@ -890,6 +890,20 @@ sbt "samples/runMain org.llm4s.samples.agent.OfflineRunQueueExample"
 
 ---
 
+### BreakpointOfflineExample {#offline-breakpoints}
+
+**File:** [`BreakpointOfflineExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/BreakpointOfflineExample.scala)
+
+Static breakpoints on a tool call, with a scripted model. With `.withInterruptBefore(AgentNode.Tool)` the run ends `Suspended` holding the `lookup_order` call before it runs, and `result.proceed(id)` runs it; with `.withInterruptAfter(AgentNode.Tool)` the call has already run when the run stops, and `proceed` does not run it again. See [Static breakpoints](../guide/agents/human-review#static-breakpoints).
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.agent.BreakpointOfflineExample"
+```
+
+---
+
 ## Tool Examples
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/toolapi/`
