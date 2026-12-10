@@ -13,7 +13,8 @@ import scala.util.Using
  * artifacts were in neither place when this check was written.
  *
  * `check` fails the build for a published `llm4s-*` artifact that is not named in
- * `docs/reference/v1-scope.md` (its tier) or in `docs/getting-started/installation.md` (how to depend on it).
+ * `docs/reference/v1-scope.md` (its tier) or in `docs/_data/modules.yml`, the generated module catalogue that
+ * `docs/reference/modules.md` renders (how to depend on it; project/ModulesCatalogue.scala).
  * An artifact is published when its project does not set `publish / skip`, or when it is one of the [[Gradle]]
  * artifacts another build publishes on the same release; the relocation stubs for the pre-0.4.0 coordinates are not
  * `llm4s-*` artifacts and are not checked.
@@ -76,9 +77,9 @@ object PublishedArtifacts {
 
   private def read(file: File): String = Using.resource(Source.fromFile(file, "UTF-8"))(_.mkString)
 
-  /** The published `llm4s-*` artifacts missing from each document, as (artifact, in v1-scope, in installation). */
-  def gaps(published: Seq[String], scope: String, installation: String): Seq[(String, Boolean, Boolean)] =
-    published.sorted.map(a => (a, mentions(scope, a), mentions(installation, a))).filterNot { case (_, s, i) => s && i }
+  /** The published `llm4s-*` artifacts missing from each document, as (artifact, in v1-scope, in the catalogue). */
+  def gaps(published: Seq[String], scope: String, catalogue: String): Seq[(String, Boolean, Boolean)] =
+    published.sorted.map(a => (a, mentions(scope, a), mentions(catalogue, a))).filterNot { case (_, s, i) => s && i }
 
   /**
    * The coordinates a release must put on Maven Central, as (real artifacts, relocation stubs).
@@ -198,27 +199,27 @@ object PublishedArtifacts {
     if (published.isEmpty)
       throw new MessageOnlyException("No published llm4s-* artifacts were found: the check read an empty project list.")
 
-    val scopeFile   = root / "docs" / "reference" / "v1-scope.md"
-    val installFile = root / "docs" / "getting-started" / "installation.md"
-    val missing     = gaps(published, read(scopeFile), read(installFile))
+    val scopeFile = root / "docs" / "reference" / "v1-scope.md"
+    val catalogue = root / "docs" / "_data" / "modules.yml"
+    val missing   = gaps(published, read(scopeFile), if (catalogue.isFile) read(catalogue) else "")
 
     log.info(
-      s"Published artifacts: ${published.size}; named in v1-scope.md and installation.md: ${published.size - missing.size}"
+      s"Published artifacts: ${published.size}; named in v1-scope.md and the module catalogue: ${published.size - missing.size}"
     )
     if (missing.nonEmpty) {
       val rows = missing.map { case (artifact, inScope, inInstall) =>
         val where = Seq(
           if (inScope) None else Some("v1-scope.md (no tier)"),
-          if (inInstall) None else Some("installation.md (no install line)")
+          if (inInstall) None else Some("docs/_data/modules.yml (not in the module catalogue)")
         ).flatten.mkString(" and ")
         s"  $artifact: missing from $where"
       }
       throw new MessageOnlyException(
         s"""${missing.size} published artifact(s) are not documented:
            |${rows.mkString("\n")}
-           |A published module needs a row in docs/reference/v1-scope.md that gives its tier, and a
-           |dependency line in docs/getting-started/installation.md. If it should not be published, set
-           |`publish / skip := true` on its project.""".stripMargin
+           |A published module needs a row in docs/reference/v1-scope.md that gives its tier, and an entry in
+           |project/ModulesCatalogue.scala, then `sbt generateModulesCatalogue` to list it in docs/_data/modules.yml.
+           |If it should not be published, set `publish / skip := true` on its project.""".stripMargin
       )
     }
   }

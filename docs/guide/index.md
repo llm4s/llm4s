@@ -15,7 +15,7 @@ release? See the [migration guides](/migrations/).
 
 Each feature is its own module next to `llm4s-core` (the agent runtime in `llm4s-agent`, RAG in `llm4s-rag`, each
 provider in its own module, and so on); each guide names the module it needs, and
-[Installation](/getting-started/installation#optional-dependencies) lists them all.
+[Modules](/reference/modules) lists them all.
 
 The sidebar groups the guides as [Core](core), [Agents](agents/), [RAG and Data](rag),
 [Java and Kotlin](java-and-kotlin), [Frameworks and Runtimes](frameworks-and-runtimes),

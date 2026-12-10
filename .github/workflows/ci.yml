@@ -353,6 +353,14 @@ jobs:
           scripts/test-check-doc-support.sh target/build-model.json
           scripts/check-doc-support.sh --model target/build-model.json
 
+      # docs/_data/modules.yml, the catalogue of published modules docs/reference/modules.md renders (#3773), is generated
+      # from the build (`sbt generateModulesCatalogue`, project/ModulesCatalogue.scala); the build model embeds the same
+      # text. Fails when the committed file differs, so a new module, a changed dependency or tier cannot ship unlisted.
+      - name: Check the module catalogue is up to date
+        run: |
+          scripts/test-check-modules-catalogue.sh
+          scripts/check-modules-catalogue.sh --model target/build-model.json
+
       # Fails when a script, hook, dev container command or doc runs sbt with several commands as separate arguments:
       # sbt 2's native client joins them into one command line, which fails on a contributor's machine (#3191).
       - name: Check every sbt call passes its commands as one argument
@@ -447,8 +455,8 @@ jobs:
       - name: Check coverage policy is declared for every module
         run: sbt --client coveragePolicyCheck
 
-      # Fails when a published llm4s-* artifact has no tier row in v1-scope.md or no install line in
-      # installation.md. A release cannot be amended, so a module that ships undocumented stays so.
+      # Fails when a published llm4s-* artifact has no tier row in v1-scope.md or is missing from the module
+      # catalogue (docs/_data/modules.yml). A release cannot be amended, so a module that ships undocumented stays so.
       - name: Check every published artifact is documented
         run: sbt --client publishedArtifactsCheck
 

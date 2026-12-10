@@ -339,7 +339,7 @@ Global / localCacheDirectory := sys.env
 // A module can ship without a stability tier or an install line, because nothing connects what the
 // build publishes to the docs that name it. See project/PublishedArtifacts.scala.
 @transient lazy val publishedArtifactsCheck = taskKey[Unit](
-  "Fail the build if a published llm4s-* artifact is not named in v1-scope.md and installation.md, or has no POM description of its own"
+  "Fail the build if a published llm4s-* artifact is not named in v1-scope.md and the module catalogue (docs/_data/modules.yml), or has no POM description of its own"
 )
 // The `docs` project's `docs/doc` is the site's one Scaladoc tree, from the sources it borrows (see `docs` below). A
 // published module missing from that list vanishes from the site silently; this fails instead. CI's ScalaDoc job used to
@@ -567,6 +567,9 @@ lazy val llm4s = (project in file("."))
     commands += BuildModel.dumpCommand,
     // `generateCiGraph` writes .github/ci-graph.json, the project graph CI selects tests from (#3184).
     commands += CiGraph.command,
+    // `generateModulesCatalogue` writes docs/_data/modules.yml, the published modules docs/reference/modules.md lists
+    // (#3773); `dumpBuildModel` embeds the same text, and scripts/check-modules-catalogue.sh fails when they differ.
+    commands += ModulesCatalogue.command,
     // `sbt testPlatform`: only the tests that exercise platform-specific behaviour, for CI's Windows job.
     // See project/PlatformTests.scala.
     PlatformTests.settings(PerformanceTestTag),
