@@ -205,7 +205,7 @@ class OpenAICompatibleRegistryContextWindowSpec extends AnyWordSpec with Matcher
   }
 
   // ---------------------------------------------------------------------------------------------
-  // the recipes in docs/guide/providers.md, as written there
+  // the recipes in docs/reference/providers/openai-compatible.md, as written there
   // ---------------------------------------------------------------------------------------------
 
   private def recipe(name: String, body: String): OpenAICompatibleConfig =

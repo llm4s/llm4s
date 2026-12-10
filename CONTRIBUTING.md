@@ -324,7 +324,7 @@ Together, Fireworks, xAI, vLLM, LM Studio and others. If that works, a recipe in
 whole contribution.
 
 Write a dialect only when the provider needs something the generic path
-[does not do](docs/guide/providers.md#what-the-generic-path-does-and-does-not-do): reasoning
+[does not do](docs/reference/providers/openai-compatible.md#what-the-generic-path-does-and-does-not-do): reasoning
 parameters, reading its thinking or reasoning tokens, a different message or `response_format`
 encoding, a different system role, tool-call ids in its own format, or refusing a field the
 standard format sends.

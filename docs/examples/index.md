@@ -876,6 +876,20 @@ sbt "samples/runMain org.llm4s.samples.agent.OfflineRecoverExample"
 
 ---
 
+### OfflineRunQueueExample {#offline-run-queue}
+
+**File:** [`OfflineRunQueueExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/agent/OfflineRunQueueExample.scala)
+
+The durable run queue in one JVM. A `RunSubmitter` queues two questions on two threads of `InMemoryCheckpointer.runQueue`, an `AgentWorker` takes each entry, runs it on the agent and closes it, and the submitter awaits each ticket and prints its outcome and attempts. See [The queue and the workers](../guide/agents/multiple-machines#the-queue-and-the-workers).
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.agent.OfflineRunQueueExample"
+```
+
+---
+
 ## Tool Examples
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/toolapi/`
@@ -1297,6 +1311,23 @@ sbt "samples/runMain org.llm4s.samples.memory.MemoryWithAgentExample"
 ```
 
 [View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/memory/MemoryWithAgentExample.scala)
+
+---
+
+### TenantMemoryExample {#tenant-memory-example}
+
+**File:** [`TenantMemoryExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/memory/TenantMemoryExample.scala)
+
+An offline demonstration of `SemanticMemoryMiddleware`: Alice records her favourite colour in one thread and recalls it from another, while Bob's thread recalls none of Alice's memories. The sample prints the recalled system-prompt section sent to each scripted model call, or `nothing recalled`.
+
+**Needs:** no API key, model server or network access.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.memory.TenantMemoryExample"
+sbt "samples/testOnly org.llm4s.samples.memory.TenantMemoryExampleSpec"
+```
+
+[View source →](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/memory/TenantMemoryExample.scala)
 
 ---
 

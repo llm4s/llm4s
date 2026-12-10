@@ -447,7 +447,7 @@ Keyless authentication for Azure OpenAI ([#2274](https://github.com/llm4s/llm4s/
 and `AzureEntraId` turns any `TokenCredential` into the tokens a config or embedding provider takes.
 It brings Azure's `azure-identity` (MIT, with `azure-core`, MSAL4J, Netty and Reactor), which is why
 it is not part of `llm4s-openai`. See
-[Enterprise authentication](../guide/providers#azure-openai-with-microsoft-entra-id).
+[Enterprise authentication](../guide/providers#enterprise-authentication).
 
 ### For API keys read from HashiCorp Vault
 
