@@ -212,3 +212,12 @@ test('an include shown inside {% raw %} or a Liquid comment does not need compon
   assert.equal(withBody('{% # {% include hero.html %} %}'), null);
   assert.equal(withBody('{% raw %}{% include a.html %}{% endraw %} then {% include stats-band.html %}'), 'uses the HTML include(s) stats-band.html');
 });
+
+test('a Markdown include converts; an HTML include beside it still needs components', () => {
+  const site = readSite(path.join(SITE, 'docs'));
+  const guide = site.pages.find((p) => p.rel === 'guide/index.md')!;
+  const withBody = (body: string) => needsComponents({ ...guide, frontMatter: { layout: 'page' }, body });
+  assert.equal(withBody('{% include modules-table.md area="Core" %}'), null);
+  assert.equal(withBody('{%- include tables/x.md -%}'), null);
+  assert.equal(withBody('{% include modules-table.md area="Core" %} {% include hero.html %}'), 'uses the HTML include(s) hero.html');
+});
