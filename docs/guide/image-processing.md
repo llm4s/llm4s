@@ -3,8 +3,8 @@ layout: page
 title: Image Processing and Vision
 description: "Resize, crop and convert images locally with llm4s-image, or ask a vision model about them from Scala: clients, operations, errors and the save path check."
 search_title: "Image processing and vision in Scala with LLM4S"
-parent: Core
-nav_order: 116.5
+parent: Media, Speech and Decisions
+nav_order: 2
 grand_parent: User Guide
 ---
 

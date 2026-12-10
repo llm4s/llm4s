@@ -4,7 +4,7 @@ title: Kotlin
 description: "Call an LLM from Kotlin with llm4s-kotlin-api: suspend functions, Flow streaming, agents with tools, RAG answers, the Kotlin DSL, cancellation and LLMException."
 search_title: "Call LLMs from Kotlin with LLM4S: coroutines, Flow, agents"
 parent: Java and Kotlin
-nav_order: 412
+nav_order: 413
 grand_parent: User Guide
 ---
 

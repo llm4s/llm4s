@@ -3,7 +3,7 @@ layout: page
 title: Graphs
 description: "Build your own workflow on the LLM4S graph runtime: typed state keys, nodes, routes, joins, supersteps, budgets, interrupts and recovery."
 search_title: "Custom agent graphs in Scala with GraphBuilder"
-nav_order: 9.5
+nav_order: 9
 parent: Agents
 grand_parent: User Guide
 ---

@@ -47,9 +47,9 @@ export default defineConfig({
           errorOnInvalidHashes: true,
           // The pages show `http://localhost:11434` and the like as addresses to open, on purpose.
           errorOnLocalLinks: false,
-          // The Scaladoc is built beside each version by the deploy, not by Astro (#3783). A bare `#` is a link the
-          // page's script fills in (the 404 page's suggestion).
-          exclude: ({ link }) => link === '#' || link.startsWith(`${base}scaladoc/`),
+          // A bare `#` is a link the page's script fills in (the 404 page's suggestion). The Scaladoc is the live
+          // site's, linked by its absolute address (convert/src/links.ts, #3783).
+          exclude: ({ link }) => link === '#',
         }),
       ],
     }),

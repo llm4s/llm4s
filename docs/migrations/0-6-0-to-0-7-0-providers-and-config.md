@@ -1117,7 +1117,7 @@ the `llm4s.tracing.langfuse.*` keys and the `LANGFUSE_*` variables are unchanged
 Issue: [#2824](https://github.com/llm4s/llm4s/issues/2824).
 
 Nothing changed here; the contract is now written down, on `Secret` and in
-[Security best practices](../guide/patterns/security-best-practices#api-keys). Creating a `Secret` registers its value
+[Security best practices](../guide/data-protection#api-keys). Creating a `Secret` registers its value
 process-wide for exact-match scrubbing. `Secret(value)` is a configured credential and is never evicted;
 `Secret.token(value)` may be evicted once the registry holds more than 4096 values; a value under 8 characters is not
 registered; nothing can be forgotten on request.

@@ -3,8 +3,8 @@ layout: page
 title: Reference Architecture
 description: "Deploy LLM4S behind an AI gateway: secret injection, egress policy, failover, quotas and spend, with tested Kubernetes manifests."
 search_title: "LLM4S enterprise reference architecture"
-parent: Operations
-nav_order: 702
+parent: Production
+nav_order: 2
 grand_parent: User Guide
 cites_closed_issues: [2115, 2273, 2313]
 ---

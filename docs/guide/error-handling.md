@@ -3,7 +3,7 @@ layout: page
 title: Error Handling
 description: "Handle failures in LLM4S with Result[A] and LLMError: the basic pattern, for-comprehensions, error types, converting to exceptions and combining results."
 search_title: "Error handling in Scala LLM apps: Result and LLMError"
-parent: Core
+parent: Calling Models
 nav_order: 103
 grand_parent: User Guide
 ---
@@ -406,7 +406,7 @@ class ResultSpec extends AnyWordSpec with Matchers with EitherValues {
 ```
 
 To test code that calls an LLM without a network, give it a client that returns what you choose.
-See the [Testing Guide](../getting-started/testing-guide).
+See [Testing LLM Code](testing-with-the-testkit).
 
 ## Rules of thumb
 
@@ -423,4 +423,4 @@ See the [Testing Guide](../getting-started/testing-guide).
 - [Basic Usage](basic-usage): your first calls and the `Result` type
 - [Error Recovery](patterns/error-recovery): retries, circuit breakers and fallbacks
 - [Configuration](../getting-started/configuration): named provider sections and API keys
-- [Testing Guide](../getting-started/testing-guide): testing with mock clients
+- [Testing LLM Code](testing-with-the-testkit): testing with a scripted client

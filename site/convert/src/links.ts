@@ -23,11 +23,12 @@ export interface LinkResult {
 }
 
 /**
- * Generated on the deployed site, not pages of docs/: where each goes. The Scaladoc is built for every version, beside
- * its pages; the llms.txt files and the feeds belong to the live site.
+ * Generated on the deployed site, not pages of docs/: where each goes. All belong to the live site: the llms.txt files,
+ * the feeds, and the Scaladoc, which is not built per version (#3783; whether it will be is a cost question for the
+ * cutover, #3785), so every version links the one the live site serves.
  */
 const GENERATED: Array<{ prefix: string; to: 'version' | 'live' }> = [
-  { prefix: '/scaladoc', to: 'version' },
+  { prefix: '/scaladoc', to: 'live' },
   { prefix: '/llms.txt', to: 'live' },
   { prefix: '/llms-full.txt', to: 'live' },
   { prefix: '/llms', to: 'live' },

@@ -3,8 +3,8 @@ layout: page
 title: Built-in Tools
 description: "Ready-made agent tools in LLM4S: calculator, date and time, UUID, JSON, files, HTTP, shell and web search, with the bundles and their configuration."
 search_title: "Built-in agent tools in LLM4S: files, HTTP, web search"
-parent: Agents
-nav_order: 212
+parent: Tools and MCP
+nav_order: 1
 grand_parent: User Guide
 cites_closed_issues: [1723, 1734, 1766, 1807]
 ---

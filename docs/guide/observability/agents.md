@@ -4,7 +4,7 @@ title: Agent tracing and metrics
 description: "Instrument an LLM4S agent service: the trace each run sends to Langfuse or OpenTelemetry, the agent runtime and run queue metrics, usage, cost and alerts."
 search_title: "Trace and monitor LLM agent runs in Scala"
 parent: Monitoring
-grand_parent: Operations
+grand_parent: Production
 nav_order: 4
 ---
 
@@ -399,4 +399,4 @@ In PromQL over the Prometheus series; thresholds are yours.
 - [Micrometer metrics](micrometer) and [Provider exchange logging](provider-exchange-logging)
 - [Running agents on several machines](../agents/multiple-machines): the queue, workers, recovery and retention
 - [Streaming events](../agents/streaming): the durable events these traces are built from
-- [Production monitoring](../patterns/production-monitoring) and [Production deployment](../production-deployment)
+- [Monitoring](./) and [Production deployment](../production-deployment)

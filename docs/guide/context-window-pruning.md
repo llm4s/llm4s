@@ -3,7 +3,7 @@ layout: page
 title: Context Window Pruning
 description: "Keep a long conversation inside the model's context window with LLM4S pruning strategies: oldest first, middle out, recent turns and adaptive."
 search_title: "Context window pruning for LLM conversations in Scala"
-nav_order: 211
+nav_order: 3
 parent: Agents
 grand_parent: User Guide
 ---
