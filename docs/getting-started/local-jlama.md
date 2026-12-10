@@ -3,8 +3,9 @@ layout: page
 title: First Answer, No Key, No Server
 description: "A first LLM answer from Scala in five minutes with no API key and no model server: llm4s-jlama runs a small open model inside your JVM."
 search_title: "llm4s-jlama: run an LLM inside the JVM, no API key"
-parent: Getting Started
-nav_order: 6
+parent: Try It With No API Key
+nav_order: 1
+grand_parent: Getting Started
 ---
 
 # First answer in five minutes: no key, no server

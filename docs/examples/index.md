@@ -2186,25 +2186,7 @@ All examples are in the [samples directory](https://github.com/llm4s/llm4s/tree/
 
 ---
 
-## Learning Paths
-
-### Beginner Path
-1. [BasicLLMCallingExample](#basic-llm-calling)
-2. [StreamingExample](#streaming)
-3. [WeatherToolExample](#weather)
-4. [SingleStepAgentExample](#single-step)
-
-### Intermediate Path
-1. [MultiTurnConversationExample](#multi-turn)
-2. [MultiToolExample](#multi-tool)
-3. [LongConversationExample](#long-conversation)
-4. [ConversationPersistenceExample](#persistence)
-
-### Advanced Path
-1. [ContextPipelineExample](#context-pipeline)
-2. [EmbeddingExample](#embedding-example)
-3. [MCPToolExample](#mcp-tool)
-4. Interactive Assistant
+Learning paths by goal and by level are on [Next steps](../getting-started/next-steps#learning-paths).
 
 ---
 

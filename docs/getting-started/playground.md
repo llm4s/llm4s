@@ -3,8 +3,8 @@ layout: page
 title: Playground (Codespaces)
 description: "Try LLM4S in the browser with no install and no API key: a GitHub Codespace with JDK 21, sbt, Scala CLI, Metals and a small local Ollama model."
 search_title: "Try LLM4S in the browser with GitHub Codespaces"
-parent: Build Tools and Playgrounds
-nav_order: 7
+parent: Try It With No API Key
+nav_order: 3
 grand_parent: Getting Started
 ---
 

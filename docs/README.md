@@ -10,8 +10,9 @@ Beginner-friendly guides:
 
 - **[Installation](getting-started/installation.md)** - Set up LLM4S
 - **[First Example](getting-started/first-example.md)** - Your first program
-- **[Configuration](getting-started/configuration.md)** - Provider setup
-- **[Next Steps](getting-started/next-steps.md)** - Learning paths
+- **[Configure a Provider](getting-started/configure-a-provider.md)** - One section, one key variable
+- **[Try It With No API Key](getting-started/no-key.md)** - Jlama, Ollama, Codespaces or the REPL
+- **[Next Steps](getting-started/next-steps.md)** - Where to go next, by goal
 
 ### 📖 [User Guide](https://llm4s.org/guide/)
 
