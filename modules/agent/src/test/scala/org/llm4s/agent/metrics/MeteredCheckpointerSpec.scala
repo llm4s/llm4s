@@ -3,7 +3,7 @@ package org.llm4s.agent.metrics
 import org.llm4s.toolapi.IdempotencyKey
 import org.llm4s.agent.{ Agent, AgentId, AgentStatus, CompletionFixture, FailingLLMClient, NTurnFakeLLMClient }
 import org.llm4s.agent.delegation.ChildRef
-import org.llm4s.agent.events.{ SubagentEvents, TaskEnded }
+import org.llm4s.agent.events.{ BackgroundTaskStarted, SubagentEvents, TaskEnded }
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.middleware.{
   AgentMiddleware,
@@ -273,6 +273,75 @@ class MeteredCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValue
     // a guardrail's name never becomes a series
     f.metrics.series(TasksEnded) shouldBe Map(Vector("researcher", "blocked") -> 1.0)
     f.metrics.durations(TaskDuration, "researcher", "blocked") shouldBe Vector(3.seconds)
+  }
+
+  it should "count background task starts only from BackgroundTaskStarted and ends only from TaskEnded" in {
+    val f      = new Fixture
+    val parent = thread()
+    val child  = thread()
+    val origin = RunOrigin(parent, IdempotencyKey("call-bg"), AgentId.of("researcher").value, start)
+      .withBackground(AgentId.of("lead").value)
+    val claim = f.metered.claim(child, ClaimRequest(RunId("c1"), None, 30.seconds)).value
+    f.metered
+      .commit(
+        child,
+        Commit(
+          claim.token,
+          Some(checkpoint(child, "c1", claim.token, origin = Some(origin))),
+          events = Vector(event("c1", start, RunEvent.RunStarted(RunStartedDetails(None, None))))
+        )
+      )
+      .value
+    f.metrics.series(TasksStarted) shouldBe empty
+
+    val ref  = ChildRef(child, RunId("c1"), AgentId.of("researcher").value, None, 1)
+    val held = f.metered.claim(parent, ClaimRequest(RunId("p1"), None, 30.seconds)).value
+    f.metered
+      .commit(
+        parent,
+        Commit(
+          held.token,
+          Some(checkpoint(parent, "p1", held.token)),
+          events = Vector(
+            event(
+              "p1",
+              start,
+              RunEvent.Custom(
+                SubagentEvents.BackgroundTaskStarted.name,
+                1,
+                upickle.default.writeJs(BackgroundTaskStarted(ref))
+              )
+            )
+          )
+        )
+      )
+      .value
+    f.metrics.series(TasksStarted) shouldBe Map(Vector("researcher") -> 1.0)
+    f.metrics.series(TasksEnded) shouldBe empty
+
+    val previous = f.store.latest(parent).value.value.checkpoint.id
+    f.metered
+      .commit(
+        parent,
+        Commit(
+          held.token,
+          Some(checkpoint(parent, "p1", held.token, parent = Some(previous))),
+          events = Vector(
+            event(
+              "p1",
+              start,
+              RunEvent.Custom(
+                SubagentEvents.TaskEnded.name,
+                1,
+                upickle.default.writeJs(TaskEnded(ref, "cancelled", UsageSummary(), 2.seconds))
+              )
+            )
+          )
+        )
+      )
+      .value
+    f.metrics.series(TasksStarted) shouldBe Map(Vector("researcher") -> 1.0)
+    f.metrics.series(TasksEnded) shouldBe Map(Vector("researcher", "cancelled") -> 1.0)
   }
 
   it should "answer every call as the store does, even when the collector throws" in {

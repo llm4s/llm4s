@@ -848,7 +848,8 @@ object ToolLoop:
     version: String,
     root: AgentId,
     agents: Vector[LoopAgent],
-    tracing: Option[org.llm4s.trace.Tracing]
+    tracing: Option[org.llm4s.trace.Tracing],
+    backgroundCollection: Boolean = false
   ): Result[ToolLoop] =
     for
       _ <- familyValid(root, agents)
@@ -856,7 +857,7 @@ object ToolLoop:
         acc.flatMap(done => prepare(agent).map(done :+ _))
       }
       _    <- boundaryPlacements(root, prepared)
-      loop <- assemble(id, version, root, prepared, tracing)
+      loop <- assemble(id, version, root, prepared, tracing, backgroundCollection)
     yield loop
 
   /**
@@ -963,7 +964,8 @@ object ToolLoop:
         DelegationKeys.input.id,
         DelegationKeys.counted.id,
         DelegationKeys.timedOut.id,
-        DelegationKeys.grant.id
+        DelegationKeys.grant.id,
+        DelegationKeys.collected.id
       )
     def touches(keys: Set[StateKey[?, ?]]) = keys.exists(k => owned.contains(k.id))
     val clause =
@@ -1180,7 +1182,7 @@ object ToolLoop:
     for
       now   <- state.get(LoopKeys.usage)
       start <- context.admitted.fold[Result[UsageSummary]](Right(UsageSummary()))(_.get(LoopKeys.usage))
-    yield tokens(now) - tokens(start) + tokens(context.usage.summary)
+    yield tokens(now) - tokens(start) + tokens(context.usage.budgetSummary)
 
   /** The fingerprint of `key`'s stored value in `state`: its encoded form's SHA-256, or `None` with no entry. */
   private def fingerprint(key: StateKey[?, ?], state: ThreadState): Option[String] =
@@ -1339,7 +1341,8 @@ object ToolLoop:
     version: String,
     root: AgentId,
     prepared: Vector[Prepared],
-    tracing: Option[org.llm4s.trace.Tracing]
+    tracing: Option[org.llm4s.trace.Tracing],
+    backgroundCollection: Boolean
   ): Result[ToolLoop] =
     val messages = Messages.key
     val b        = GraphBuilder(id, version)
@@ -1348,6 +1351,7 @@ object ToolLoop:
     b.stateKey(DelegationKeys.input)
     b.stateKey(DelegationKeys.timedOut)
     b.stateKey(DelegationKeys.grant)
+    if backgroundCollection then b.stateKey(DelegationKeys.collected)
     val locking = prepared.exists(_.tools.tools.exists(_.spec.locksOf.isDefined))
     val agents  = prepared.map(p => p.agent.id -> declare(b, p, locking)).toMap
     // whether a transfer keeps the context, by (source, target)

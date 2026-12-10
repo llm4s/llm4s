@@ -1,7 +1,8 @@
 package org.llm4s.agent.graph
 
 import org.llm4s.annotation.Experimental
-import org.llm4s.agent.delegation.ChildRef
+import org.llm4s.agent.delegation.{ ChildRef, DelegationKeys }
+import org.llm4s.toolapi.IdempotencyKey
 import org.llm4s.error.{ CancelledError, LLMError, ValidationError }
 import org.llm4s.llmconnect.model.UsageSummary
 import org.llm4s.syntax.toResult
@@ -541,7 +542,8 @@ final class GraphRuntime(
    * at its first checkpoint, the state a crash just after a start's first commit leaves. Whoever drives it continues it
    * with [[recoverChild]] and no parent claim, so none of its later commits depends on the parent's run, which may have
    * ended by then. The thread must be new (an existing one is [[GraphError.ThreadExists]]); a parent claim lost
-   * meanwhile writes nothing and is [[GraphError.ClaimLost]] on the parent. The run id is `config`'s.
+   * meanwhile writes nothing and is [[GraphError.ClaimLost]] on the parent. The origin's start is preserved so the
+   * recorded grant deadline is measured from that exact instant. The run id is `config`'s.
    */
   private[agent] def registerChild[I, O](
     threadId: ThreadId,
@@ -564,7 +566,8 @@ final class GraphRuntime(
         Some(origin),
         None,
         amend,
-        parentClaim.map(origin.parent -> _)
+        parentClaim.map(origin.parent -> _),
+        refreshOriginStart = false
       )
     )
 
@@ -595,7 +598,8 @@ final class GraphRuntime(
     origin: Option[RunOrigin],
     notAfter: Option[Instant],
     amend: ThreadState => Result[StateUpdate],
-    parentFence: Option[(ThreadId, FencingToken)]
+    parentFence: Option[(ThreadId, FencingToken)],
+    refreshOriginStart: Boolean = true
   )(admitting: Admitting): Result[Run[I, O]] = {
     // a top-level start sets the thread's metadata (design 4.52) in its claim commit; a child's never does
     val metadata =
@@ -615,7 +619,7 @@ final class GraphRuntime(
             durability,
             0,
             admitting,
-            origin.map(_.withStartedAt(clock.instant())),
+            origin.map(o => if refreshOriginStart then o.withStartedAt(clock.instant()) else o),
             notAfter
           )
             // the child's first commit is fenced by its parent's claim (#2071)
@@ -1886,6 +1890,87 @@ final class GraphRuntime(
             }
             .map(_ => saved)
         }
+      }
+    }
+  }
+
+  /**
+   * Marks a terminal background child collected by `collector`, under its own claim. Returns the latest checkpoint and
+   * whether this call is authorized to add usage and emit TaskEnded (new mark or same-key replay). No task state is
+   * written to the parent. The terminal run id, status, outcome, origin and execution frontier are preserved.
+   */
+  private[agent] def collectBackgroundChild[I, O](
+    threadId: ThreadId,
+    graph: CompiledGraph[I, O],
+    collector: IdempotencyKey,
+    config: RunConfig
+  ): Result[(Checkpoint, Boolean)] = admission(threadId) {
+    def read: Result[(StoredCheckpoint, Execution, Option[IdempotencyKey])] =
+      checkpointer.latest(threadId).flatMap {
+        case None => Left(GraphError.NothingToRecover(threadId.value))
+        case Some(stored) =>
+          for
+            _ <- checkTenant(threadId, stored, config)
+            _ <- Either.cond(
+              stored.checkpoint.origin.exists(_.isBackground),
+              (),
+              ValidationError("task_id", s"'${threadId.value}' is not a background child")
+            )
+            _ <- Either.cond(
+              stored.checkpoint.status == CheckpointStatus.Completed || stored.checkpoint.status == CheckpointStatus.Failed,
+              (),
+              ValidationError("task_id", s"background child '${threadId.value}' is not terminal")
+            )
+            execution <- graph.restoreStored(stored.checkpoint)
+            marked    <- execution.state.get(DelegationKeys.collected)
+          yield (stored, execution, marked)
+      }
+    holding(threadId, config)(read.map(_ => ())) { held =>
+      read.flatMap { (stored, execution, marked) =>
+        marked match
+          case Some(key) => Right(stored.checkpoint -> (key == collector))
+          case None =>
+            amended(execution, _ => Right(StateUpdate.update(DelegationKeys.collected, Some(collector)))).flatMap {
+              edit =>
+                graph.snapshot(edit).flatMap { snapshot =>
+                  val now      = clock.instant()
+                  val parentId = stored.checkpoint.id
+                  val runId    = RunId(stored.checkpoint.runId)
+                  val saved = Checkpoint(
+                    Checkpoint.CurrentFormat,
+                    GraphRuntime.checkpointId(runId, GraphRuntime.ordinal(Some(parentId)), 1L),
+                    Some(parentId),
+                    threadId.value,
+                    stored.checkpoint.runId,
+                    stored.checkpoint.status,
+                    now,
+                    snapshot,
+                    stored.checkpoint.tenantId,
+                    Some(held.claim.token),
+                    stored.checkpoint.origin,
+                    stored.checkpoint.outcome
+                  ).withTrace(stored.checkpoint.trace)
+                  val event = EventDraft(
+                    stored.checkpoint.runId,
+                    Some(saved.id),
+                    None,
+                    None,
+                    now,
+                    RunEvent.StateUpdated(StateUpdatedDetails(parentId, None, stored.checkpoint.tenantId, None))
+                  )
+                  val commit = Commit(
+                    held.claim.token,
+                    Some(saved),
+                    stored.pendingWrites.map(_.withCheckpointId(saved.id)),
+                    Vector(event)
+                  )
+                  held
+                    .committing(commit)(commitAndDeliver(threadId, commit))
+                    .left
+                    .map(changeRefused(threadId, config))
+                    .map(_ => saved -> true)
+                }
+            }
       }
     }
   }

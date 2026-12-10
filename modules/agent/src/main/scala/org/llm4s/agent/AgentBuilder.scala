@@ -15,10 +15,14 @@ import org.llm4s.agent.graph.toolloop.{ LoopAgent, LoopHandoff, ModelStep, Outpu
 import org.llm4s.agent.delegation.{
   AncestorPermissions,
   AncestorRules,
+  BackgroundCatalog,
+  BackgroundConfig,
+  BackgroundTools,
   BoundAgent,
   DelegationConfig,
   DelegationMiddleware,
   DelegationPlan,
+  InProcessBackgroundDriver,
   ParentScope,
   SubagentPlan,
   TaskTools,
@@ -375,27 +379,44 @@ final class AgentBuilder private (
    * schemas, keys the loop owns, handoffs to self or twice to one target.
    */
   def build(): Result[Agent] =
-    val graphRuntime = runtime.getOrElse(GraphRuntime.inMemory())
+    val graphRuntime      = runtime.getOrElse(GraphRuntime.inMemory())
+    val backgroundCatalog = new BackgroundCatalog
+    val backgroundDriver  = new InProcessBackgroundDriver
     for
       family <- AgentBuilder.family(this)
       _      <- AgentBuilder.idTargetsDefined(family)
       installs <- family.foldLeft[Result[Vector[AgentBuilder.Effective]]](Right(Vector.empty)) { (acc, b) =>
         acc.flatMap(done => b.effective.map(done :+ _))
       }
-      // a handoff stays in the turn, so each agent counts the whole family's task calls in it (#2067)
-      taskNames = installs.flatMap(e => TaskTools.names(e.subagents)).toSet
-      _ <- AgentBuilder.taskNamesUnshared(family, taskNames)
-      // a handoff stays in the turn, so the whole turn runs under one depth cap and one task cap (#2089)
+      // a handoff stays in the turn, so the whole turn runs under one set of bounds (#2089)
       bounds <- AgentBuilder.familyDelegation(family)
+      _      <- AgentBuilder.backgroundValidated(family, installs, bounds)
+      taskNames = installs.flatMap(e => TaskTools.names(e.subagents)).toSet ++
+        bounds.background.fold(Set.empty[String])(_ =>
+          installs.flatMap(e => BackgroundTools.startNames(e.subagents.filter(_.backgroundEligible))).toSet
+        )
+      collisionNames = taskNames ++ bounds.background.fold(Set.empty[String])(_ => BackgroundTools.ReadNames)
+      _ <- AgentBuilder.taskNamesUnshared(family, collisionNames)
       compiled <- family.foldLeft[Result[Vector[(LoopAgent, Vector[SubagentPlan])]]](Right(Vector.empty)) {
         // every member's subagents trace to the root's tracing, which traces the whole family's runs (design 4.47)
         (acc, builder) =>
-          acc.flatMap(done => builder.loopAgent(graphRuntime, tracing, taskNames, bounds).map(done :+ _))
+          acc.flatMap(done =>
+            builder
+              .loopAgent(graphRuntime, tracing, taskNames, bounds, backgroundCatalog, backgroundDriver)
+              .map(done :+ _)
+          )
       }
       agents = compiled.map(_._1)
       root <- AgentId.of(id)
       // the run's spans, and its content to a tracer that captures it (#2950)
-      loop      <- ToolLoop.build(id, AgentBuilder.fingerprint(family), root, agents, tracing)
+      loop <- ToolLoop.build(
+        id,
+        AgentBuilder.fingerprint(family),
+        root,
+        agents,
+        tracing,
+        bounds.background.nonEmpty || inherited.backgroundCollection
+      )
       installed <- effective
     yield new Agent(
       root,
@@ -419,12 +440,24 @@ final class AgentBuilder private (
     graphRuntime: GraphRuntime,
     rootTracing: Option[Tracing],
     familyTaskNames: Set[String],
-    bounds: DelegationConfig
+    bounds: DelegationConfig,
+    backgroundCatalog: BackgroundCatalog,
+    backgroundDriver: InProcessBackgroundDriver
   ): Result[(Option[DelegationMiddleware], Vector[SubagentPlan])] =
     effective.flatMap { installed =>
       // the bounds are checked whether or not any subagent is set, so a bad config never lies latent
-      if installed.subagents.isEmpty then bounds.validated.map(_ => (None, Vector.empty))
-      else delegatingWith(installed, graphRuntime, rootTracing, familyTaskNames, bounds)
+      if installed.subagents.isEmpty && (bounds.background.isEmpty || inherited.depth != 0) then
+        bounds.validated.map(_ => (None, Vector.empty))
+      else
+        delegatingWith(
+          installed,
+          graphRuntime,
+          rootTracing,
+          familyTaskNames,
+          bounds,
+          backgroundCatalog,
+          backgroundDriver
+        )
     }
 
   private def delegatingWith(
@@ -432,7 +465,9 @@ final class AgentBuilder private (
     graphRuntime: GraphRuntime,
     rootTracing: Option[Tracing],
     familyTaskNames: Set[String],
-    bounds: DelegationConfig
+    bounds: DelegationConfig,
+    backgroundCatalog: BackgroundCatalog,
+    backgroundDriver: InProcessBackgroundDriver
   ): Result[(Option[DelegationMiddleware], Vector[SubagentPlan])] =
     val subagents  = installed.subagents
     val ids        = subagents.map(_.id.value)
@@ -460,15 +495,29 @@ final class AgentBuilder private (
         // its tools' and its middleware's, each checked as this agent checks it, to be checked so in a grantee
         (installed.tools ++ installed.middleware.flatMap(_.tools))
           .map(t => t.spec.name -> validatorFor(t.spec.name))
-          .toMap
+          .toMap,
+        backgroundCollection = bounds.background.nonEmpty || inherited.backgroundCollection
       )
       bound <- subagents.foldLeft[Result[Vector[(BoundAgent[?, ?], SubagentPlan)]]](Right(Vector.empty)) {
         (acc, definition) => acc.flatMap(done => definition.bindUnder(scope).map(done :+ _))
       }
-    yield (
-      Some(new DelegationMiddleware(bound.map(_._1), config, inherited.depth, familyTaskNames, maxSteps)),
-      bound.map(_._2)
-    )
+    yield
+      bound.foreach { case (child, _) => backgroundCatalog.add(AgentId.unsafe(id), child) }
+      (
+        Some(
+          new DelegationMiddleware(
+            bound.map(_._1),
+            config,
+            inherited.depth,
+            familyTaskNames,
+            maxSteps,
+            Some(AgentId.unsafe(id)),
+            backgroundCatalog,
+            backgroundDriver
+          )
+        ),
+        bound.map(_._2)
+      )
 
   /**
    * The tool names this agent's model is offered, and its middleware ids in stack order, `delegation` included when it
@@ -480,9 +529,17 @@ final class AgentBuilder private (
       // the order the stack runs them in, `runsBefore` and `runsAfter` applied, as the loop resolves it: with the
       // delegation middleware (its task tools' specs included) where `loopAgent` installs it, so a constraint naming
       // it resolves and every middleware's tools are listed in the order the loop offers them
-      delegation = Option.when(installed.subagents.nonEmpty)(new AgentMiddleware {
-        val id: MiddlewareId                     = DelegationMiddleware.Id
-        override val tools: Vector[AgentTool[?]] = TaskTools.specs(installed.subagents).map(AgentBuilder.planned(_))
+      delegation = Option.when(
+        installed.subagents.nonEmpty || (ownDelegation.flatMap(_.background).isDefined && inherited.depth == 0)
+      )(new AgentMiddleware {
+        val id: MiddlewareId = DelegationMiddleware.Id
+        override val tools: Vector[AgentTool[?]] =
+          (TaskTools.specs(installed.subagents) ++ ownDelegation
+            .flatMap(_.background)
+            .fold(Vector.empty[org.llm4s.agent.graph.tool.AgentToolSpec[?]])(_ =>
+              BackgroundTools.specs(installed.subagents)
+            ))
+            .map(AgentBuilder.planned(_))
       })
       stack <- MiddlewareStack.of(installed.withDelegation(delegation)*)
     yield (installed.tools.map(_.spec.name) ++ stack.tools.map(_.spec.name), stack.ordered.map(_.id))
@@ -580,7 +637,9 @@ final class AgentBuilder private (
     graphRuntime: GraphRuntime,
     rootTracing: Option[Tracing],
     familyTaskNames: Set[String],
-    bounds: DelegationConfig
+    bounds: DelegationConfig,
+    backgroundCatalog: BackgroundCatalog,
+    backgroundDriver: InProcessBackgroundDriver
   ): Result[(LoopAgent, Vector[SubagentPlan])] =
     for
       agentId <- AgentId.of(id)
@@ -600,7 +659,7 @@ final class AgentBuilder private (
       )
       checked = output.map(_.withChecks(outputChecks))
       installed <- effective
-      delegated <- delegating(graphRuntime, rootTracing, familyTaskNames, bounds)
+      delegated <- delegating(graphRuntime, rootTracing, familyTaskNames, bounds, backgroundCatalog, backgroundDriver)
       toolSet   <- ToolSet.of(validator, toolValidators ++ inherited.validators, installed.tools*)
       loopHandoffs <- handoffs.foldLeft[Result[Vector[LoopHandoff]]](Right(Vector.empty)) { (acc, h) =>
         acc.flatMap(done => loopHandoff(h).map(done :+ _))
@@ -647,7 +706,7 @@ final class AgentBuilder private (
       delegation.getOrElse(DelegationConfig.default) == other.delegation.getOrElse(DelegationConfig.default) &&
       harness.map(_.subagents) == other.harness.map(_.subagents)
 
-  private def canonical: ujson.Obj =
+  private def canonical(background: Option[BackgroundConfig]): ujson.Obj =
     val installed = effective.getOrElse(
       AgentBuilder.Effective(
         tools,
@@ -687,10 +746,11 @@ final class AgentBuilder private (
     // only when set, so the version of an agent without a response format is what it was before formats existed
     output.foreach(format => settings("output") = format.schema)
     // only when set, likewise: the task tools the delegation middleware contributes
-    if installed.subagents.nonEmpty then
+    if installed.subagents.nonEmpty || background.isDefined then
       settings("subagents") = ujson.Arr.from(
-        TaskTools
-          .specs(installed.subagents)
+        (TaskTools.specs(installed.subagents) ++ background.fold(
+          Vector.empty[org.llm4s.agent.graph.tool.AgentToolSpec[?]]
+        )(_ => BackgroundTools.specs(installed.subagents)))
           .map(s => ujson.Obj("name" -> s.name, "definition" -> s.toolDefinition.render()))
       )
     if harness.isDefined && effective.isLeft then settings("harness") = "invalid"
@@ -755,7 +815,8 @@ object AgentBuilder:
     ancestors: Vector[AncestorRules],
     tools: Vector[AgentTool[?]],
     middleware: Vector[AgentMiddleware],
-    validators: Map[String, ToolArgumentValidator] = Map.empty
+    validators: Map[String, ToolArgumentValidator] = Map.empty,
+    backgroundCollection: Boolean = false
   )
 
   private[agent] object Inherited:
@@ -798,7 +859,10 @@ object AgentBuilder:
           val targets = next.handoffs.flatMap(_.target)
           found.find(_.id == next.id) match
             case None => walk(rest ++ targets, found :+ next, walked :+ next)
-            case Some(seen) if seen.canonical == next.canonical && seen.delegatesAs(next) =>
+            case Some(seen)
+                if seen.canonical(seen.ownDelegation.flatMap(_.background)) == next.canonical(
+                  next.ownDelegation.flatMap(_.background)
+                ) && seen.delegatesAs(next) =>
               walk(rest ++ targets, found, walked :+ next)
             case Some(_) =>
               Left(ValidationError("handoffs", s"agent id '${next.id}' is defined by two different builders"))
@@ -860,6 +924,29 @@ object AgentBuilder:
             )
       case _ => Right(DelegationConfig.default)
 
+  private def backgroundValidated(
+    family: Vector[AgentBuilder],
+    installs: Vector[Effective],
+    bounds: DelegationConfig
+  ): Result[Unit] =
+    val markers = family.lazyZip(installs).flatMap { (builder, installed) =>
+      if builder.inherited.depth == 0 then
+        installed.subagents.filter(_.backgroundEligible).map(a => builder.id -> a.id.value)
+      else Vector.empty
+    }
+    val missing = if bounds.background.isEmpty && markers.nonEmpty then
+      List(
+        s"background-eligible subagents require DelegationConfig.background: ${markers.map((a, s) => s"$a/$s").mkString(", ")}"
+      )
+    else Nil
+    val notify = bounds.background
+      .filter(_.notifyParent)
+      .map(_ => "notifyParent = true is unsupported until the background wake/run-queue slices")
+      .toList
+    (missing ++ notify) match
+      case Nil      => bounds.validated.map(_ => ())
+      case problems => Left(ValidationError("background", problems))
+
   private def idTargetsDefined(family: Vector[AgentBuilder]): Result[Unit] =
     val ids = family.map(_.id).toSet
     family.flatMap(b => b.handoffs.collect { case h if h.target.isEmpty && !ids(h.id) => b.id -> h.id }).toList match
@@ -885,5 +972,6 @@ object AgentBuilder:
    * §4.29).
    */
   private[agent] def fingerprint(family: Vector[AgentBuilder]): String =
-    val canonical = ujson.Arr.from(family.sortBy(_.id).map(_.canonical)).render()
+    val background = familyDelegation(family).toOption.flatMap(_.background)
+    val canonical  = ujson.Arr.from(family.sortBy(_.id).map(_.canonical(background))).render()
     org.llm4s.util.Hex.of(MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8)))

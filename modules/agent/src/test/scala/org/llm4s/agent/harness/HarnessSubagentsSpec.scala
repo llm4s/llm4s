@@ -1,7 +1,7 @@
 package org.llm4s.agent.harness
 
 import org.llm4s.agent.{ Agent, AgentId, CompletionFixture }
-import org.llm4s.agent.delegation.{ DelegationConfig, Inheritance, ToolGrant, TypedAgent }
+import org.llm4s.agent.delegation.{ BackgroundConfig, DelegationConfig, Inheritance, ToolGrant, TypedAgent }
 import org.llm4s.agent.delegation.DelegationSpec.*
 import org.llm4s.agent.graph.ThreadId
 import org.llm4s.agent.graph.middleware.{ AgentMiddleware, MiddlewareId, PermissionRule }
@@ -54,6 +54,16 @@ class HarnessSubagentsSpec extends AnyFlatSpec with Matchers with EitherValues w
     val parentTools = client.calls.collect { case (ToGeneral(_), _) => None; case (_, o) => Some(o) }.flatten
     parentTools.head.tools.map(_.name) should contain("task")
     client.calls.count { case (m, _) => ToGeneral.unapply(m).isDefined } shouldBe 1
+  }
+
+  it should "offer background tools only for an explicitly marked general-purpose subagent" in {
+    val client = RoutingClient(PartialFunction.empty)
+    val marked = HarnessProfile.deepAgents.subagents
+      .withGeneralPurpose(GeneralPurposeConfig().withBackground())
+      .withDelegation(DelegationConfig().withBackground(BackgroundConfig()))
+    val enabled = assistant(client, HarnessProfile.deepAgents.withSubagents(marked))
+    (enabled.inventory.value._1 should contain).allOf("start_task", "check_task", "list_tasks", "cancel_task")
+    assistant(client, HarnessProfile.deepAgents).inventory.value._1 should not contain "start_task"
   }
 
   it should "keep the general-purpose subagent's files its own: only the report crosses (rule 17)" in {

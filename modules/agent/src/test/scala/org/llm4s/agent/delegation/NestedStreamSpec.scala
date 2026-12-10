@@ -56,6 +56,46 @@ class NestedStreamSpec
     agent.stream(ThreadId("t1"), "go", nested = nested)(seen.add(_): Unit).value.await().value
     seen.asScala.toVector
 
+  "a background start" should "emit BackgroundTaskStarted without nesting child events in the parent stream" in {
+    val release = new CountDownLatch(1)
+    val client = RoutingClient {
+      case Lead(messages) if toolResults(messages).isEmpty =>
+        Right(calling(call("c1", "start_task", ujson.Obj("subagent_type" -> "general", "description" -> "later"))))
+      case Lead(_) => Right(CompletionFixture.simple("parent"))
+      case Child("general", _) =>
+        release.await(5, TimeUnit.SECONDS)
+        Right(CompletionFixture.simple("child"))
+    }
+    val agent = lead(client)
+      .withDelegation(DelegationConfig().withBackground(BackgroundConfig()))
+      .withSubagents(general.withBackground())
+      .build()
+      .value
+    val seen = new CopyOnWriteArrayList[StreamEvent]()
+    agent.stream(ThreadId("background-stream"), "go", nested = true)(seen.add(_): Unit).value.await().value
+    release.countDown()
+
+    val events  = seen.asScala.toVector
+    val started = events.flatMap(SubagentEvents.BackgroundTaskStarted.unapply).loneElement
+    events.collect { case _: StreamEvent.Nested => () } shouldBe empty
+    events.flatMap(SubagentEvents.TaskEnded.unapply) shouldBe empty
+
+    val childEvents = new ConcurrentLinkedQueue[StreamEvent]()
+    val childDone   = new CountDownLatch(1)
+    val subscription = agent
+      .subscribeChild(started.child) { event =>
+        childEvents.add(event)
+        event match
+          case StreamEvent.Durable(r) if r.event == RunEvent.RunCompleted => childDone.countDown()
+          case _                                                          => ()
+      }
+      .value
+    childDone.await(10, TimeUnit.SECONDS) shouldBe true
+    subscription.cancel()
+    childEvents.asScala.toVector.collect { case StreamEvent.Durable(r) => r.threadId }.distinct.loneElement shouldBe
+      started.child.threadId.value
+  }
+
   "a merged stream" should "give TaskStarted, the child's events nested, then TaskEnded, in that order" in {
     val agent = lead(delegatingClient("hello world")).withSubagents(general.withStreaming()).build().value
     val seen  = streamed(agent)

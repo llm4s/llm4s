@@ -176,7 +176,20 @@ the change is binary compatible. A `match` on `ContentPart` needs a default case
 |---|---|
 | Checkpoint format 9 | Format 10: a child's `RunOrigin` may record `background`, the agent whose call started it without waiting for it. A format-9 checkpoint loads unchanged, its child read as one its call waited for; a build from before this change refuses a format-10 checkpoint, so stop every instance of the old build before the first new one writes (no rolling upgrade across it). Neither SQL store's schema changes |
 | `RunOrigin` had six fields | It gains `background: Option[AgentId]` (default `None`), `withBackground` and `isBackground`; the six-argument `apply` stays. A positional pattern on `RunOrigin` needs one more `_` |
-| Child retention abandoned or pruned any child of an earlier run | It leaves a child whose origin has `background` set, settled or not, and does not count it against `childRetention`: no agent starts one yet |
+| Child retention abandoned or pruned any child of an earlier run | It leaves a child whose origin has `background` set, settled or not, and does not count it against `childRetention`, so an in-process background child remains available for collection |
+
+## Background subagent tools in process (#2452)
+
+The Experimental delegation APIs gain opt-in background tools ([B2 design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-09-background-subagents-b2-tools-design.md)).
+
+| Before | After |
+|---|---|
+| `DelegationConfig` had five fields | It gains `background: Option[BackgroundConfig]`, both `withBackground` overloads, and the five-argument `apply` remains. A positional pattern needs one more `_` |
+| `GeneralPurposeConfig` had four fields | It gains a `background` eligibility marker and `withBackground()`; the four-argument `apply` remains and no preset enables the marker. A positional pattern needs one more `_` |
+| Only synchronous `task` tools existed | A marked subagent under `DelegationConfig.background` offers `start_task` or `start_task_<id>`, plus `check_task`, `list_tasks` and `cancel_task` at depth 0. `check_task` collects a terminal child's whole-life usage once; it does not wait |
+| Format-10 background children had no collection mark | The loop-owned `delegation-background-collected` state key may hold the collecting call's idempotency key. An older pre-B2 child reads as uncollected. `BackgroundTaskStarted` is a new ids-only durable event at `agent.background_task_started` v1 |
+
+Checkpoint format remains **10** and neither SQL schema changes. No parent task registry or report field is added. Collected usage enters result/thread usage but not the collecting run's token budget. `notifyParent = true` is refused until the wake/run-queue slices; `maxWait` and `resultTtl` remain unwired in B2.
 
 ## A submission key beginning `llm4s:` is refused, and a scheduler fires schedules (#2446)
 

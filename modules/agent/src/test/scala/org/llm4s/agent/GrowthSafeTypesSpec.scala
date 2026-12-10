@@ -2,7 +2,8 @@ package org.llm4s.agent
 
 import org.llm4s.toolapi.IdempotencyKey
 import org.llm4s.types.ProviderModelTypes.ModelName
-import org.llm4s.agent.delegation.ChildRef
+import org.llm4s.agent.delegation.{ BackgroundConfig, ChildRef, DelegationConfig, Inheritance }
+import org.llm4s.agent.harness.{ GeneralPurposeConfig, PromptMode }
 import org.llm4s.agent.events._
 import org.llm4s.agent.graph._
 import org.llm4s.agent.graph.toolloop._
@@ -45,6 +46,30 @@ class GrowthSafeTypesSpec extends AnyFlatSpec with Matchers {
     RunOrigin(ThreadId("parent-a"), IdempotencyKey("call-a"), AgentId.unsafe("a"), Instant.EPOCH)
   private val originB: RunOrigin =
     RunOrigin(ThreadId("parent-b"), IdempotencyKey("call-b"), AgentId.unsafe("b"), Instant.EPOCH)
+
+  "BackgroundConfig and its opt-in carriers" should "set every new field without changing the old fields" in {
+    val background = BackgroundConfig()
+    background.withMaxBackgroundTasks(2).maxBackgroundTasks shouldBe 2
+    background.withMaxLifetime(2.minutes).maxLifetime shouldBe 2.minutes
+    background.withMaxWait(3.seconds).maxWait shouldBe 3.seconds
+    background.withResultTtl(4.hours).resultTtl shouldBe 4.hours
+    background.withNotifyParent(true).notifyParent shouldBe true
+    background.withMaxBackgroundTasks(2).maxLifetime shouldBe background.maxLifetime
+
+    val delegation = DelegationConfig(1, 2, 3, 64, 4)
+    val enabled    = delegation.withBackground(background)
+    enabled.background shouldBe Some(background)
+    enabled.withBackground(Some(background)).background shouldBe Some(background)
+    enabled.withBackground(None).background shouldBe None
+    (enabled.maxConcurrentChildren, enabled.maxTasksPerTurn, enabled.maxDepth) shouldBe (1, 2, 3)
+    (enabled.maxReportBytes, enabled.childRetention) shouldBe (64, 4)
+
+    val general = GeneralPurposeConfig("description", PromptMode.Replace("prompt"), None, Inheritance.none)
+    val marked  = general.withBackground()
+    marked.background shouldBe true
+    (marked.description, marked.systemPrompt, marked.model, marked.inheritance) shouldBe
+      (general.description, general.systemPrompt, general.model, general.inheritance)
+  }
 
   "ContextWindowConfig" should "set each field through its own setter" in {
     val base = ContextWindowConfig(None, None, false, 1, PruningStrategy.OldestFirst)

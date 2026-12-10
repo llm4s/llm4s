@@ -73,7 +73,8 @@ final case class GeneralPurposeConfig private (
   description: String,
   systemPrompt: PromptMode,
   model: Option[(LLMClient, CompletionOptions)],
-  inheritance: Inheritance
+  inheritance: Inheritance,
+  background: Boolean
 ):
   def withDescription(d: String): GeneralPurposeConfig      = copy(description = d)
   def withSystemPrompt(m: PromptMode): GeneralPurposeConfig = copy(systemPrompt = m)
@@ -81,6 +82,7 @@ final case class GeneralPurposeConfig private (
     copy(model = Some(client -> options))
   def withModel(m: Option[(LLMClient, CompletionOptions)]): GeneralPurposeConfig = copy(model = m)
   def withInheritance(i: Inheritance): GeneralPurposeConfig                      = copy(inheritance = i)
+  def withBackground(): GeneralPurposeConfig                                     = copy(background = true)
 
   /** The subagent for a parent whose tools are named `parentTools`; see the class's Scaladoc for its grant. */
   private[harness] def agent(parentTools: Set[String]): TypedAgent[TaskRequest, String] =
@@ -91,7 +93,8 @@ final case class GeneralPurposeConfig private (
       .text(GeneralPurposeConfig.Id, description)
       .withHarness(HarnessProfile().withSystemPrompt(systemPrompt))
       .withInheritance(inheritance.withTools(grant))
-    model.fold(base)((client, options) => base.withModel(client, options))
+    val configured = model.fold(base)((client, options) => base.withModel(client, options))
+    if background then configured.withBackground() else configured
 
 @Experimental
 object GeneralPurposeConfig:
@@ -119,5 +122,14 @@ object GeneralPurposeConfig:
     description: String = DefaultDescription,
     systemPrompt: PromptMode = PromptMode.Suffix(DefaultPromptSuffix),
     model: Option[(LLMClient, CompletionOptions)] = None,
-    inheritance: Inheritance = DefaultInheritance
-  ): GeneralPurposeConfig = new GeneralPurposeConfig(description, systemPrompt, model, inheritance)
+    inheritance: Inheritance = DefaultInheritance,
+    background: Boolean = false
+  ): GeneralPurposeConfig = new GeneralPurposeConfig(description, systemPrompt, model, inheritance, background)
+
+  /** The pre-background apply, retained for 1.x source and binary compatibility. */
+  def apply(
+    description: String,
+    systemPrompt: PromptMode,
+    model: Option[(LLMClient, CompletionOptions)],
+    inheritance: Inheritance
+  ): GeneralPurposeConfig = apply(description, systemPrompt, model, inheritance, false)

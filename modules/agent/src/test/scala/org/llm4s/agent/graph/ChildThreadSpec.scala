@@ -4,6 +4,7 @@ import org.llm4s.toolapi.IdempotencyKey
 import org.llm4s.testutil.TestTimeLimit
 
 import org.llm4s.agent.AgentId
+import org.llm4s.agent.delegation.DelegationKeys
 import org.llm4s.agent.graph.GraphTestSupport.*
 import org.llm4s.agent.graph.middleware.GuardrailBlocked
 import org.llm4s.error.ValidationError
@@ -809,6 +810,45 @@ class ChildThreadSpec extends AnyFlatSpec with TestTimeLimit with Matchers with 
     latest.outcome shouldBe Some(RunOutcome.Answered)
     store.history(child, None, 100).value.map(_.origin) should contain only Some(backgroundOrigin(parent, 1))
     store.release(parent, next.token).value
+  }
+
+  it should "read a pre-B2 format-10 terminal child as uncollected and preserve its terminal identity" in {
+    val builder = GraphBuilder("background-collection", "v1")
+    val act = builder.node[String]("act", writes = Set(log, DelegationKeys.collected)) { (input, _, _) =>
+      continue(Command.empty.update(log, input))
+    }
+    val collectionGraph = builder.compile(act)(_.get(log)).value
+    val store           = InMemoryCheckpointer()
+    val runtime         = GraphRuntime(store, clock)
+    val parent          = ThreadId("pre-b2-background")
+    val child           = childOf(parent, 90)
+    runtime.registerChild(child, collectionGraph, "done", backgroundOrigin(parent, 90), RunConfig(), None).value
+    runtime.recoverChild(child, collectionGraph, RunConfig()).awaited.value.completed
+
+    val terminal = store.latest(child).value.value.checkpoint
+    terminal.formatVersion shouldBe Checkpoint.CurrentFormat
+    terminal.status shouldBe CheckpointStatus.Completed
+    terminal.outcome shouldBe Some(RunOutcome.Answered)
+    terminal.snapshot.state.contains(DelegationKeys.collected.id.value) shouldBe false
+    collectionGraph.restoreStored(terminal).value.state.get(DelegationKeys.collected).value shouldBe None
+
+    val collector = IdempotencyKey("collector")
+    val (marked, authorized) = runtime
+      .collectBackgroundChild(child, collectionGraph, collector, RunConfig())
+      .value
+    authorized shouldBe true
+    marked.runId shouldBe terminal.runId
+    marked.status shouldBe terminal.status
+    marked.outcome shouldBe terminal.outcome
+    marked.origin shouldBe terminal.origin
+    marked.snapshot.frontier shouldBe terminal.snapshot.frontier
+    collectionGraph.restoreStored(marked).value.state.get(DelegationKeys.collected).value shouldBe Some(collector)
+
+    runtime.collectBackgroundChild(child, collectionGraph, collector, RunConfig()).value._2 shouldBe true
+    runtime
+      .collectBackgroundChild(child, collectionGraph, IdempotencyKey("different"), RunConfig())
+      .value
+      ._2 shouldBe false
   }
 
   it should "register nothing when the parent is taken over before its first commit (#2071)" in {
