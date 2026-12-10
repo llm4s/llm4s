@@ -327,9 +327,13 @@ jobs:
       # deployed. It refuses, copying nothing, when the live site already has /<version>/ or /versions.json. A failure
       # is reported as a warning (each pull request already builds every Starlight version, in docs-site.yml). A ref
       # from before site/versions.yml skips it all.
+      #
+      # PAUSED: the first preview deploy doubled the artifact (351 MB to 740 MB: every version carries its own copy of
+      # the images) and the Pages deploy timed out syncing it, so the live site stopped updating. The preview stays off
+      # until each image is deployed once for all versions (part of #3770). Remove `false &&` below to turn it back on.
       - name: Setup Node for the docs site preview
         id: preview_node
-        if: hashFiles('site/versions.yml') != ''
+        if: false && hashFiles('site/versions.yml') != ''
         continue-on-error: true
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -369,7 +373,7 @@ jobs:
 
       - name: Report a preview left out
         if: >-
-          hashFiles('site/versions.yml') != '' && (steps.preview_node.outcome != 'success'
+          false && hashFiles('site/versions.yml') != '' && (steps.preview_node.outcome != 'success'
           || steps.preview_setup.outcome != 'success' || steps.preview_starlight.outcome != 'success'
           || steps.preview_frozen.outcome != 'success' || steps.preview_merge.outcome != 'success')
         continue-on-error: true
