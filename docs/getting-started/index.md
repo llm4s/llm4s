@@ -28,7 +28,7 @@ Also in this section, in the order of the sidebar:
   tracing.
 - **[Configuration in Code](configuration-in-code)**: configure LLM4S from a `Config` or values your application
   already has.
-- **[Testing Guide](testing-guide)**: test code that calls a model, with no network and no API key.
+- **[Testing LLM code](../guide/testing-with-the-testkit)**: test code that calls a model, with no network and no API key.
 - **[First-Run Troubleshooting](troubleshooting)**: the problems a first run most often hits, with their fixes.
 - **[Using LLM4S from Scala 2.13](scala-2-13)**: call LLM4S from a Scala 2.13 project through the TASTy reader.
 - **[AI Coding Assistants](../ai-assistants)**: `llms.txt` and a rules file that keep an assistant's llm4s code

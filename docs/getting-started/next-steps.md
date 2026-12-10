@@ -34,8 +34,8 @@ answers, tools, an agent, tests and a served, observed service, with exercises a
 | Connect tools and MCP servers | [Built-in tools](../guide/builtin-tools), [Typed tools](../guide/derived-schemas), [MCP](../guide/mcp) | [MultiToolExample](/examples/#multi-tool), [MCPToolExample](/examples/#mcp-tool) |
 | Hold a long conversation | [Multi-turn conversations](../guide/agents/#multi-turn-conversations), [Context window pruning](../guide/context-window-pruning), [Streaming events](../guide/agents/streaming) | [MultiTurnConversationExample](/examples/#multi-turn), [LongConversationExample](/examples/#long-conversation), [ConversationPersistenceExample](/examples/#persistence) |
 | Answer from your own documents (RAG) | [Embeddings](../guide/embeddings), [Vector stores](../guide/vector-store), [RAG evaluation](../guide/rag-evaluation), [RAG for the enterprise](../guide/patterns/rag-enterprise) | [EmbeddingExample](/examples/#embedding-example), [HybridSearchExample](/examples/#hybrid-search) |
-| Run it in production | [Reliability](../guide/reliability), [Observability](../guide/observability/), [Production monitoring](../guide/patterns/production-monitoring), [Security](../guide/patterns/security-best-practices), [Production deployment](../guide/production-deployment) | [ReliableClientExample](/examples/#reliable-client) |
-| Test code that calls a model | [Testing Guide](testing-guide), [The testkit](../guide/testing-with-the-testkit) | |
+| Run it in production | [Reliability](../guide/reliability), [Observability and monitoring](../guide/observability/), [Security and data protection](../guide/data-protection), [Production deployment](../guide/production-deployment) | [ReliableClientExample](/examples/#reliable-client) |
+| Test code that calls a model | [Testing LLM code](../guide/testing-with-the-testkit) | |
 | Call it from Java, Spring Boot or Kotlin | [Java](../guide/java), [Spring Boot](../guide/spring-boot), [Kotlin](../guide/kotlin) | |
 | Bring code over from another library | [Coming from another library](../guide/coming-from), [Coming from Python](../guide/for-python-developers) | |
 

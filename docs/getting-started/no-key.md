@@ -36,6 +36,6 @@ Jlama and Ollama each need their provider module beside `llm4s-core`, as any pro
   GitHub's free monthly Codespaces allowance ([how far it goes](playground#start-a-codespace)).
 - **You want to see what the calls look like before choosing a provider:** the [REPL](repl), with an offline session.
 
-For tests, a scripted client is better than any model: the [Testing Guide](testing-guide) shows `llm4s-testkit`.
+For tests, a scripted client is better than any model: the [Testing LLM code](../guide/testing-with-the-testkit) shows `llm4s-testkit`.
 
 **Next:** [Next steps](next-steps).
