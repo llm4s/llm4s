@@ -3,12 +3,18 @@
 # built llm4s.org site (#2316): its share card and its structured data.
 #
 # Usage: scripts/check-site-share-cards.sh SITE_DIR [PROJECT_YML]
+#        scripts/check-site-share-cards.sh --starlight ROOT BASE [PROJECT_YML]
 #   SITE_DIR     the built site (docs/_site). pages.yml runs this after the Jekyll build, before the deploy.
 #   PROJECT_YML  the data file the site was built with (default: docs/_data/project.yml under this script's repo);
 #                pages.yml writes the latest published release into it before the build.
+#   --starlight  one version of the new docs site (#3784): ROOT is the folder served at the site's root (site/out/site),
+#                BASE the version's folder (/next/); PROJECT_YML is the one of the ref the version was built from
+#                (site/build.sh copies it to out/reports<BASE>project.yml). docs-site.yml runs it on every version.
 #
 # Pages checked: every page Jekyll rendered (it carries `<meta name="generator" content="Jekyll ...">`) except the
-# redirect stubs of jekyll-redirect-from. The Scaladoc, copied in as-is, has no generator tag.
+# redirect stubs of jekyll-redirect-from. The Scaladoc, copied in as-is, has no generator tag. In the Starlight mode,
+# every page under ROOT/BASE that Starlight rendered (`content="Starlight ...`) except Astro's redirect pages; an
+# og:image is looked up under ROOT, since its URL carries the version's folder.
 #
 # Rules, on every page:
 #   - og:image, og:image:alt and twitter:image are present; og:image is an absolute https URL whose file is in the
@@ -25,17 +31,31 @@
 # Exit code 0 = every page passes. Non-zero = each failing page with its reason.
 set -euo pipefail
 
-SITE="${1:?usage: check-site-share-cards.sh SITE_DIR [PROJECT_YML]}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROJECT="${2:-$REPO_ROOT/docs/_data/project.yml}"
+GENERATOR=Jekyll
+if [ "${1:-}" = "--starlight" ]; then
+  GENERATOR=Starlight
+  [ $# -ge 3 ] && [ $# -le 4 ] || { echo "usage: check-site-share-cards.sh --starlight ROOT BASE [PROJECT_YML]" >&2; exit 2; }
+  [[ "$3" =~ ^/([A-Za-z0-9._-]+/)+$ ]] || { echo "check-site-share-cards.sh: BASE must look like /next/: $3" >&2; exit 2; }
+  FILES="$2"
+  SITE="$2$3"
+  PROJECT="${4:-$REPO_ROOT/docs/_data/project.yml}"
+else
+  SITE="${1:?usage: check-site-share-cards.sh SITE_DIR [PROJECT_YML]}"
+  FILES="$SITE"
+  PROJECT="${2:-$REPO_ROOT/docs/_data/project.yml}"
+fi
 [ -d "$SITE" ] || { echo "no such site directory: $SITE" >&2; exit 2; }
 [ -f "$PROJECT" ] || { echo "no such project file: $PROJECT" >&2; exit 2; }
 
-SITE="$SITE" PROJECT="$PROJECT" python3 - <<'PYEOF'
+SITE="$SITE" FILES="$FILES" PROJECT="$PROJECT" GENERATOR="$GENERATOR" python3 - <<'PYEOF'
 import html, json, os, pathlib, re, sys
 from urllib.parse import urlparse
 
 SITE, PROJECT = pathlib.Path(os.environ["SITE"]), pathlib.Path(os.environ["PROJECT"])
+# The folder an og:image URL's path is read from: the site itself, or for a Starlight version the root it is served
+# under (the URL carries the version's folder).
+FILES, GENERATOR = pathlib.Path(os.environ["FILES"]), os.environ["GENERATOR"]
 HANDLE = re.compile(r"@[A-Za-z0-9_]{1,15}")
 
 m = re.search(r'^latest_release:\s*"?([^"\s]+)"?\s*$', PROJECT.read_text(encoding="utf-8"), re.M)
@@ -67,16 +87,16 @@ def local_file(url):
     """The file a same-site URL is served from, or None for another host."""
     u = urlparse(url)
     path = u.path.lstrip("/")
-    return SITE / path if path else None
+    return FILES / path if path else None
 
 problems, checked = [], 0
 for page in sorted(SITE.rglob("*.html")):
     rel = page.relative_to(SITE).as_posix()
     text = page.read_text(encoding="utf-8", errors="replace")
     head = text[: text.find("</head>")] if "</head>" in text else text
-    if not re.search(r'<meta\s+name="generator"\s+content="Jekyll', head):
+    if not re.search(r'<meta\s+name="generator"\s+content="%s' % GENERATOR, head):
         continue
-    if re.search(r'http-equiv="refresh"', head, re.I):     # a redirect_from stub
+    if re.search(r'http-equiv="refresh"', head, re.I):     # a redirect_from stub (Jekyll) or redirect page (Astro)
         continue
     checked += 1
     def bad(reason):
@@ -134,7 +154,7 @@ for required in ("index.html", "foundation/index.html"):
         problems.append(f"{required}: missing from the site")
 
 if checked == 0:
-    print("no Jekyll pages found: wrong directory?", file=sys.stderr)
+    print(f"no {GENERATOR} pages found: wrong directory?", file=sys.stderr)
     sys.exit(2)
 for p in problems:
     print(p)

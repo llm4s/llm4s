@@ -2,8 +2,9 @@
 # Tests for scripts/check-site-share-cards.sh: a good built site passes; a page without og:image, its alt text or a
 # large card fails, so do an image that is not in the site, a twitter:creator that is not a handle, JSON-LD that does not
 # parse or has no @type, a home page whose version is not latest_release or that keeps jekyll-seo-tag's WebSite block,
-# and a /foundation/ without its Organization. Redirect stubs and pages Jekyll did not render are skipped. No Jekyll
-# and no network: each case builds a small fixture site.
+# and a /foundation/ without its Organization. Redirect stubs and pages Jekyll did not render are skipped. The
+# Starlight mode (#3784) checks one version folder of the new site the same way. No Jekyll and no network: each case
+# builds a small fixture site.
 #
 # Usage: scripts/test-check-site-share-cards.sh [CHECK_SCRIPT]
 #   CHECK_SCRIPT  the check to test (default: scripts/check-site-share-cards.sh).
@@ -119,6 +120,40 @@ expect_pass "a redirect stub is not checked"
 
 new_case; mkdir -p "$C/site/scaladoc"; printf '<html><head><title>API</title></head></html>\n' > "$C/site/scaladoc/index.html"
 expect_pass "a page Jekyll did not render (Scaladoc) is not checked"
+
+# ---- Starlight mode (#3784): the same fixture as one version of the new site, $C/site/next/, served under $C/site;
+# its pages are Starlight's and its image URLs carry the version's folder.
+star_case() {
+  new_case
+  local v="$C/site/next"
+  mkdir -p "$v"
+  for f in index.html foundation/index.html guide/java.html image_assets/social/default.png; do
+    mkdir -p "$(dirname "$v/$f")"; mv "$C/site/$f" "$v/$f"
+  done
+  find "$v" -name '*.html' -exec sed -i.bak -e 's/content="Jekyll v3.10.0"/content="Starlight v0.43.2"/' \
+    -e 's#https://llm4s.org/image_assets#https://llm4s.org/next/image_assets#g' {} \;
+}
+star() { OUT=$("$CHECK" --starlight "$C/site" /next/ "$C/project.yml" 2>&1) && RC=0 || RC=$?; }
+star_pass() { star; [ "$RC" -eq 0 ] || fail "$1: expected a pass, got exit $RC"; }
+star_fail() { # NAME PATTERN
+  star
+  if [ "$RC" -eq 0 ]; then fail "$1: expected a failure, got a pass"
+  elif ! echo "$OUT" | grep -qE "$2"; then fail "$1: output does not match /$2/"; fi
+}
+
+star_case; star_pass "a good Starlight version"
+star_case; rm "$C/site/next/image_assets/social/default.png"
+star_fail "a Starlight image the version does not have" "is not a file of the site"
+star_case; drop next/guide/java.html 'og:image:alt'
+star_fail "a Starlight page without og:image:alt" "guide/java.html: has no og:image:alt"
+star_case; sed -i.bak 's/"version":"1.2.3"/"version":"1.0.0"/' "$C/site/next/index.html"
+star_fail "a Starlight home page whose version is not the ref's latest_release" "SoftwareSourceCode.version is '1.0.0'"
+star_case; sed -i.bak 's/content="Starlight v0.43.2"/content="Jekyll v3.10.0"/' "$C/site/next/guide/java.html"; drop next/guide/java.html 'og:image"'
+star_pass "a page Starlight did not render is not checked"
+star_case; find "$C/site/next" -name '*.html' -exec sed -i.bak 's/content="Starlight v0.43.2"/content="Other"/' {} \;
+star_fail "a folder with no Starlight page" "no Starlight pages found"
+star_case; OUT=$("$CHECK" --starlight "$C/site" next "$C/project.yml" 2>&1) && RC=0 || RC=$?
+[ "$RC" -eq 2 ] || fail "a base that is not a folder: expected exit 2, got $RC"
 
 if [ "$FAILURES" -ne 0 ]; then
   echo "$FAILURES of $CASE case(s) failed" >&2

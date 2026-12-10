@@ -49,6 +49,32 @@ pull request's own `docs/`, its page map strict), so a version that no longer bu
 
 While `preview: true`, every Starlight page is `noindex` and carries a banner linking the live docs.
 
+### Checks
+
+The checks `pages.yml` runs on the live Jekyll site also run on every Starlight version that `docs-site.yml` builds
+(#3784). `checks/run.sh <base>` runs them on one built version, and with `--search guides|all` it runs the search
+gate as well.
+
+| Check | Script | Covers |
+|---|---|---|
+| links in the content | `starlight-links-validator`, during `astro build` | internal links and anchors, plus `https://llm4s.org/...` addresses (`sameSitePolicy: 'validate'`); live-only paths (`/scaladoc/`, `/llms*.txt`, the feed) are skipped |
+| theme links | `checks/links.ts` | every `href`, `src` and share image the build writes, theme included, resolves to a file of the version, another version or a live-only path |
+| titles, descriptions | `scripts/check-doc-seo.sh --starlight` | Jekyll's check, run on the Starlight output |
+| share cards | `scripts/check-site-share-cards.sh --starlight` | Jekyll's check, run on the Starlight output |
+| sitemaps | `scripts/check-site-sitemaps.sh --starlight` | the version's `sitemap-index.xml`: every page it serves and nothing else |
+| navigation | `checks/nav.ts` | every page can be reached from a tab, following each reached page's own sidebar (a landing page's cards), except those `ia/page-map.json` takes off the tabs; every tab links a page |
+| search | `checks/search.ts` | each query of `scripts/search-queries.tsv`, typed into the rendered search box (Pagefind UI) in headless Chrome, finds its page in the top 3 |
+
+The search gate runs on `/next/`. `docs-site.yml` runs the 9 guide queries, because it builds no Scaladoc.
+`pages.yml` runs all 20 queries on the deployed `/next/`, which merges in a Pagefind index of the Scaladoc's types
+(`search/scaladoc-index.ts`, served at `/scaladoc/pagefind/`, used by a build only when `DOCS_SCALADOC_SEARCH` names
+it). That run only warns until the cutover. The source checks of `scripts/check-docs.sh` read `docs/` itself, so they
+already cover both sites and are not ported.
+
+Each build also writes `out/reports<base>`. It holds `path-map.json`, which maps each source `.md` file to its live
+URL, its URL in this version and its `redirect_from` URLs; the cutover's move script reads it. It also holds the
+page map's `ia.json` and the `project.yml` that the checks read.
+
 ### At a release
 
 - **1.1:** set the `1.1` version's `ref` to `v1.1.0`, then delete the `docs-1.1-preview` tag.
@@ -70,5 +96,33 @@ The cutover (#3785) makes the new site the live one, in one pull request just af
 7. **Remove Jekyll:** the Jekyll build, its checks and its Ruby setup leave `pages.yml`; `docs/_config.yml`,
    `_layouts`, `_includes`, `_sass`, `_plugins` and the Gemfile go. The frozen Jekyll versions stay, built from their
    tags (they need `docs/`'s Gemfile from that tag, or a pinned one, once main has none).
+
+8. **The checks become the live ones:** in `pages.yml`, the search gate (all 20 queries) stops being
+   `continue-on-error` and fails the deploy, and `checks/run.sh` runs on the latest version before the upload. The
+   `--starlight` modes become the scripts' default, and the Jekyll modes go with Jekyll. The root `robots.txt` and the
+   root sitemap index (items 2 and 3) get their own check, which `check-site-sitemaps.sh`'s Jekyll mode does today.
+   The Starlight mode checks only each version's sitemap.
+
+**What must be repointed when files move.** Snippet compilation and the specs keep reading `docs/` until the move.
+The move script maps each old path to its new one with `out/reports/<latest>/path-map.json` (#3784), and then
+rewrites:
+
+- **`DocSnippets` pages:** `project/DocSnippets.scala`, `pages` (95 paths, relative to `docs/`), and the root those
+  paths are resolved from in `build.sbt` (`DocSnippets.generate` and `DocSnippets.report`, in the `samples` project).
+- **`skip.txt` page names:** `modules/samples/src/test/docs-snippets/skip.txt`, first column (67 pages). The block
+  hashes do not change when a file moves, but `sbt docSnippetsReport` must show no stale entry afterwards.
+- **GuideMirror sources:** the root marker in `modules/core/src/test/scala/org/llm4s/testutil/GuideMirror.scala`
+  (it walks up to the folder that holds `docs/guide` and `build.sbt`), and the page path each user passes to
+  `GuideMirror`. Find the 15 users with `grep -rl GuideMirror --include=*.scala modules`.
+- **Specs that read `docs/`:** every suite tagged `org.llm4s.tags.DocsSpec` (`scripts/check-docs-tests.sh` lists
+  them, and fails an untagged one), plus the other test sources that name a `"docs/...` path (69 files, found with
+  `grep -rln '"docs/' --include=*.scala modules project`). `docsTestProjects` in `build.sbt` lists their modules.
+- **`ci-graph.json` READS:** none name `docs/` today. `.github/ci-graph.json` holds the sbt project graph only, and
+  `generateCiGraph` must still produce the same file after the move.
+- **`scripts/ci-changes.sh` READS and path lists:** the `'^docs/'` entries in `NONCODE` and `DOCS`, and the
+  `CONSUMER_PATHS` pages `^docs/guide/(quarkus|micronaut|helidon|jakarta-ee|spring-boot|spring-ai)\.md$`,
+  `^docs/getting-started/maven\.md$` and `^docs/reference/doctor\.md$`. Run `scripts/test-ci-changes.sh` afterwards.
+- **Scripts that read `docs/`:** `scripts/check-docs.sh` and the scripts it runs, `scripts/build-llms-txt.sh`,
+  `scripts/check-llms-txt.sh`, and `site/build.sh` and the converter (`$SRC` is `docs/`).
 
 Also decided at the cutover: whether the Scaladoc is built per version (a build-time and artifact-size cost).

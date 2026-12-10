@@ -2,6 +2,7 @@
 """Adds the Scaladoc's types to the docs site's search index, so one search finds guides and API pages (#2291).
 
     scripts/add-scaladoc-to-search.py <site-dir>
+    scripts/add-scaladoc-to-search.py --records <scaladoc-dir>
 
 Run on the built site (pages.yml, after `jekyll build`), whose scaladoc/ holds the `sbt docs/doc` output. It reads
 the Scaladoc's own index, scaladoc/scripts/searchData.js, and appends one entry per class, trait, object, enum and
@@ -10,6 +11,10 @@ result list stay just-the-docs's, and an API page appears among the guide pages.
 apart from its class, which links to it. Members (defs, vals) are left to the Scaladoc's own search.
 
 Running it twice gives the same file: entries under scaladoc/ from an earlier run are replaced.
+
+With --records it changes nothing and prints the same entries as a JSON array of {title, content, relUrl}: the new docs
+site (#3784) builds its Pagefind index of the Scaladoc from them (site/search/scaladoc-index.ts), so both sites' searches
+list the same types, described the same way.
 """
 import json
 import re
@@ -35,9 +40,28 @@ def scaladoc_entries(search_js):
     return [p for p in types if not (p["k"] == "object" and (p["d"], p["n"]) in classes)]
 
 
+def type_records(search_js):
+    """One search entry per type of the Scaladoc: its name, a line of text, and its path on the site."""
+    records = []
+    for p in scaladoc_entries(search_js):
+        rel = "/scaladoc/" + p["l"].split("#")[0] + ("#" + p["l"].split("#", 1)[1] if p["k"] == "type" else "")
+        fqn = f"{p['d']}.{p['n']}" if p["d"] else p["n"]
+        kind = "type alias" if p["k"] == "type" else p["k"]
+        records.append({"title": p["n"], "content": f"{fqn}: {kind} in {p['d']}. API reference (Scaladoc). ", "relUrl": rel})
+    if not records:
+        fail(f"{search_js} lists no types")
+    return records
+
+
 def main(argv):
+    if len(argv) == 3 and argv[1] == "--records":
+        search_js = Path(argv[2]) / "scripts" / "searchData.js"
+        if not search_js.is_file():
+            fail(f"{search_js} is missing: point --records at the `sbt docs/doc` output")
+        print(json.dumps(type_records(search_js), ensure_ascii=False, indent=1))
+        return
     if len(argv) != 2:
-        fail("usage: add-scaladoc-to-search.py <site-dir>")
+        fail("usage: add-scaladoc-to-search.py <site-dir> | --records <scaladoc-dir>")
     site = Path(argv[1])
     data_file = site / "assets" / "js" / "search-data.json"
     search_js = site / "scaladoc" / "scripts" / "searchData.js"
@@ -54,20 +78,10 @@ def main(argv):
     first = guides[0]
     base = first["url"][: len(first["url"]) - len(first["relUrl"])] if first["url"].endswith(first["relUrl"]) else ""
 
-    added = []
-    for p in scaladoc_entries(search_js):
-        rel = "/scaladoc/" + p["l"].split("#")[0] + ("#" + p["l"].split("#", 1)[1] if p["k"] == "type" else "")
-        fqn = f"{p['d']}.{p['n']}" if p["d"] else p["n"]
-        kind = "type alias" if p["k"] == "type" else p["k"]
-        added.append({
-            "doc": p["n"],
-            "title": p["n"],
-            "content": f"{fqn}: {kind} in {p['d']}. API reference (Scaladoc). ",
-            "url": base + rel,
-            "relUrl": rel,
-        })
-    if not added:
-        fail(f"{search_js} lists no types")
+    added = [
+        {"doc": r["title"], "title": r["title"], "content": r["content"], "url": base + r["relUrl"], "relUrl": r["relUrl"]}
+        for r in type_records(search_js)
+    ]
 
     merged = {str(i): e for i, e in enumerate(guides + added)}
     data_file.write_text(json.dumps(merged, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

@@ -219,6 +219,14 @@ export function buildInformationArchitecture(
   return { topics, offSidebar, trail, warnings };
 }
 
+/**
+ * A tab's link as starlight-sidebar-topics takes it: the page's path without the version's base (`/guide/`). The
+ * plugin adds the base itself, and finds a page's tab by comparing the link with the page's slug.
+ */
+export function topicLink(link: string, base: string): string {
+  return link.startsWith(base) ? '/' + link.slice(base.length) : link;
+}
+
 /** The information architecture of the content the converter last wrote. */
 export function loadInformationArchitecture(siteRoot: URL, base: string, strict: boolean): InformationArchitecture {
   const nav = JSON.parse(fs.readFileSync(new URL('src/generated/nav.json', siteRoot), 'utf8')) as NavPage[];
