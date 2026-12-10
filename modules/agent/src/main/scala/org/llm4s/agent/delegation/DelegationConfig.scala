@@ -28,17 +28,20 @@ final case class DelegationConfig private (
   maxTasksPerTurn: Int,
   maxDepth: Int,
   maxReportBytes: Int,
-  childRetention: Int
+  childRetention: Int,
+  background: Option[BackgroundConfig]
 ):
-  def withMaxConcurrentChildren(n: Int): DelegationConfig = copy(maxConcurrentChildren = n)
-  def withMaxTasksPerTurn(n: Int): DelegationConfig       = copy(maxTasksPerTurn = n)
-  def withMaxDepth(n: Int): DelegationConfig              = copy(maxDepth = n)
-  def withMaxReportBytes(n: Int): DelegationConfig        = copy(maxReportBytes = n)
-  def withChildRetention(n: Int): DelegationConfig        = copy(childRetention = n)
+  def withMaxConcurrentChildren(n: Int): DelegationConfig           = copy(maxConcurrentChildren = n)
+  def withMaxTasksPerTurn(n: Int): DelegationConfig                 = copy(maxTasksPerTurn = n)
+  def withMaxDepth(n: Int): DelegationConfig                        = copy(maxDepth = n)
+  def withMaxReportBytes(n: Int): DelegationConfig                  = copy(maxReportBytes = n)
+  def withChildRetention(n: Int): DelegationConfig                  = copy(childRetention = n)
+  def withBackground(c: BackgroundConfig): DelegationConfig         = copy(background = Some(c))
+  def withBackground(c: Option[BackgroundConfig]): DelegationConfig = copy(background = c)
 
   /** Every bound positive, else a `ValidationError` naming each one that is not. */
   private[agent] def validated: Result[DelegationConfig] =
-    Vector(
+    val own = Vector(
       "maxConcurrentChildren" -> maxConcurrentChildren,
       "maxTasksPerTurn"       -> maxTasksPerTurn,
       "maxDepth"              -> maxDepth,
@@ -48,7 +51,10 @@ final case class DelegationConfig private (
       case (name, n) if n < 1 => s"$name must be positive, was $n"
       case ("maxReportBytes", n) if n < DelegationConfig.MinReportBytes =>
         s"maxReportBytes must be at least ${DelegationConfig.MinReportBytes}, was $n"
-    }.toList match
+    }
+    val nested =
+      background.flatMap(_.validated.left.toOption).collect { case e: ValidationError => e.violations }.getOrElse(Nil)
+    (own ++ nested).toList match
       case Nil      => Right(this)
       case problems => Left(ValidationError("delegation", problems))
 
@@ -59,9 +65,20 @@ object DelegationConfig:
     maxTasksPerTurn: Int = 16,
     maxDepth: Int = 1,
     maxReportBytes: Int = 64 * 1024,
-    childRetention: Int = 64
+    childRetention: Int = 64,
+    background: Option[BackgroundConfig] = None
   ): DelegationConfig =
-    new DelegationConfig(maxConcurrentChildren, maxTasksPerTurn, maxDepth, maxReportBytes, childRetention)
+    new DelegationConfig(maxConcurrentChildren, maxTasksPerTurn, maxDepth, maxReportBytes, childRetention, background)
+
+  /** The pre-background apply, retained for 1.x source and binary compatibility. */
+  def apply(
+    maxConcurrentChildren: Int,
+    maxTasksPerTurn: Int,
+    maxDepth: Int,
+    maxReportBytes: Int,
+    childRetention: Int
+  ): DelegationConfig =
+    apply(maxConcurrentChildren, maxTasksPerTurn, maxDepth, maxReportBytes, childRetention, None)
 
   /**
    * The least `maxReportBytes`: room for the tool error envelope the loop stores (`{"error":"..."}`, 12 bytes) and a

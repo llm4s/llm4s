@@ -1,6 +1,6 @@
 package org.llm4s.agent.metrics
 
-import org.llm4s.agent.events.{ SubagentEvents, TaskEnded }
+import org.llm4s.agent.events.{ BackgroundTaskStarted, SubagentEvents, TaskEnded }
 import org.llm4s.agent.graph.*
 import org.llm4s.annotation.Experimental
 import org.llm4s.metrics.MetricsCollector
@@ -115,12 +115,17 @@ final class MeteredCheckpointer private (val inner: Checkpointer, metrics: Metri
           began(r, graph, "start")
           commit.checkpoint
             .flatMap(_.origin)
+            .filterNot(_.isBackground)
             .foreach(origin => metrics.increment(TasksStarted, Seq(origin.agent.value)))
         case RunEvent.RunResumed(_)   => began(r, graph, "resume")
         case RunEvent.RunRecovered(_) => began(r, graph, "recover")
         case terminal @ (RunEvent.RunCompleted | RunEvent.RunSuspended(_) | RunEvent.RunFailed(_) |
             RunEvent.RunCancelled(_) | RunEvent.RunTimedOut(_)) =>
           ended(r, graph, runStatus(terminal, commit.checkpoint.flatMap(_.outcome)).name)
+        case RunEvent.Custom(name, _, payload) if name == SubagentEvents.BackgroundTaskStarted.name =>
+          Try(upickle.default.read[BackgroundTaskStarted](payload)).foreach { task =>
+            metrics.increment(TasksStarted, Seq(task.child.agent.value))
+          }
         case RunEvent.Custom(name, _, payload) if name == SubagentEvents.TaskEnded.name =>
           Try(upickle.default.read[TaskEnded](payload)).foreach { task =>
             val labels = Seq(task.child.agent.value, taskStatus(task.status))

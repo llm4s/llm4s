@@ -94,8 +94,7 @@ private[agent] object ChildRunner:
 
   private val logger = org.slf4j.LoggerFactory.getLogger(getClass)
 
-  /** How many events a usage scan reads at a time. */
-  private val EventPage: Int = 256
+  /** Synchronous and background children share the same whole-life roll-up. */
 
   /**
    * Runs `agent` on the child thread `origin` names, or reattaches to it, with `input` as its turn's input, for the
@@ -743,62 +742,9 @@ private[agent] object ChildRunner:
      * The agent model steps of the child's attempts that committed nothing: its prior failed steps and those on the
      * terminals not yet folded. A middleware's model call (a summariser's) is not a step, so it is not counted.
      */
-    private def lostSteps(): Result[Long] =
-      runtime.childAtRest(childId, graph, base).flatMap {
-        case None => Right(0L)
-        case Some((_, exec)) =>
-          for
-            prior <- exec.state.get(DelegationKeys.priorUsage)
-            lost  <- terminalsAfter(prior.foldedThrough)
-          yield prior.failedSteps + lost.map(_._3).sum
-      }
+    private def lostSteps(): Result[Long] = ChildUsage.lostSteps(agent, childId, base)
 
-    private def usage(): Result[UsageSummary] =
-      runtime.childAtRest(childId, graph, base).flatMap {
-        case None => Right(UsageSummary())
-        case Some((_, exec)) =>
-          for
-            committed <- exec.state.get(LoopKeys.usage)
-            prior     <- exec.state.get(DelegationKeys.priorUsage)
-            lost      <- terminalsAfter(prior.foldedThrough)
-          yield committed.merge(prior.total).merge(lost.foldLeft(UsageSummary())((sum, t) => sum.merge(t._2)))
-      }
+    private def usage(): Result[UsageSummary] = ChildUsage.total(agent, childId, base)
 
-    /**
-     * [[recoverChild]]'s and [[settleChild]]'s amendment, under the child's claim: the lost usage of every terminal
-     * event after `foldedThrough` folded into the prior usage, which commits with the claim's checkpoint.
-     */
-    private val foldLostUsage: ThreadState => Result[StateUpdate] = state =>
-      for
-        prior     <- state.get(DelegationKeys.priorUsage)
-        terminals <- terminalsAfter(prior.foldedThrough)
-      yield
-        val folded = terminals.foldLeft(prior)((p, t) => p.fold(t._1, t._2, t._3))
-        if folded == prior then StateUpdate.empty else StateUpdate.update(DelegationKeys.priorUsage, folded)
-
-    /**
-     * The child's terminal events of attempts that committed nothing after `afterSeq`: each one's seq, usage and agent
-     * model steps. Events below the replay floor are skipped: the admission's retention removes only events at or below
-     * its claim's, after the claim checkpoint carrying their fold has committed (design 4.42), so they are already in
-     * the prior usage.
-     */
-    private def terminalsAfter(afterSeq: Long): Result[Vector[(Long, UsageSummary, Long)]] =
-      @tailrec def pages(
-        after: Long,
-        found: Vector[(Long, UsageSummary, Long)]
-      ): Result[Vector[(Long, UsageSummary, Long)]] =
-        runtime.storedEvents(childId, after, EventPage) match
-          case Left(GraphError.ReplayUnavailable(_, earliest)) if earliest - 1 > after => pages(earliest - 1, found)
-          case Left(error)                                                             => Left(error)
-          case Right(page) =>
-            val terminals = page.flatMap { record =>
-              val lost = record.event match
-                case RunEvent.RunFailed(details)    => Some(details.usage -> details.steps)
-                case RunEvent.RunCancelled(details) => Some(details.usage -> details.steps)
-                case RunEvent.RunTimedOut(details)  => Some(details.usage -> details.steps)
-                case _                              => None
-              lost.map((l, steps) => (record.seq, l.getOrElse(UsageSummary()), steps))
-            }
-            if page.size < EventPage then Right(found ++ terminals)
-            else pages(page.last.seq, found ++ terminals)
-      pages(afterSeq, Vector.empty)
+    /** Folds every uncommitted terminal attempt under the child's claim, shared with background recovery. */
+    private val foldLostUsage: ThreadState => Result[StateUpdate] = ChildUsage.foldLost(agent, childId)

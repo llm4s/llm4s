@@ -234,9 +234,17 @@ So rules on the parent are the whole policy for the subagents below it too: allo
 child's history through the runtime by its id. A child thread cannot be run, resumed or forgotten directly; forgetting
 its parent forgets it.
 
-An origin whose `background` names an agent is a background child, one its parent does not wait for: background
-subagents ([#2452](https://github.com/llm4s/llm4s/issues/2452)) are being built in slices, and no agent starts one
-yet. Child retention leaves a background child alone, settled or not, and does not count it against `childRetention`.
+An origin whose `background` names an agent is a background child, one its parent does not wait for. With
+`DelegationConfig.background` and a `TypedAgent.withBackground()` marker, a depth-0 agent offers generic or typed
+`start_task`, plus `check_task`, `list_tasks` and `cancel_task` ([#2452](https://github.com/llm4s/llm4s/issues/2452),
+slice B2). A start returns an id immediately; `check_task` never waits and returns a typed report after the child
+settles. The first terminal check collects whole-life usage and `TaskEnded`; a later check can reread the report
+without collecting again. Background children do not appear in the parent's nested stream: subscribe independently
+with the `ChildRef` in durable `BackgroundTaskStarted`.
+
+These B2 children run in process and survive a parent turn, not a process. Parent-cancel/delete cascades, admission
+re-drive, retention TTL, `wait_tasks`, queue execution, public resume APIs and wake notifications remain later slices.
+Child retention leaves every background child alone for now and does not count it against `childRetention`.
 
 ## Following children
 

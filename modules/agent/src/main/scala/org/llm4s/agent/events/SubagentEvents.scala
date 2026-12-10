@@ -32,6 +32,10 @@ final case class TaskStarted(child: ChildRef) derives ReadWriter
 @Experimental
 final case class TaskEnded(child: ChildRef, status: String, usage: UsageSummary, duration: FiniteDuration)
 
+/** A background child was registered and its start result committed. Ids only; use `subscribeChild` to follow it. */
+@Experimental
+final case class BackgroundTaskStarted(child: ChildRef) derives ReadWriter
+
 @Experimental
 object TaskEnded:
   given ReadWriter[TaskEnded] =
@@ -57,6 +61,8 @@ object TaskEnded:
 object SubagentEvents:
   val TaskStarted: EventType[org.llm4s.agent.events.TaskStarted] = EventType("agent.task_started", 1)
   val TaskEnded: EventType[org.llm4s.agent.events.TaskEnded]     = EventType("agent.task_ended", 1)
+  val BackgroundTaskStarted: EventType[org.llm4s.agent.events.BackgroundTaskStarted] =
+    EventType("agent.background_task_started", 1)
 
   /** The names of the durable subagent events. */
-  val durable: Set[String] = Set(TaskEnded.name)
+  val durable: Set[String] = Set(TaskEnded.name, BackgroundTaskStarted.name)

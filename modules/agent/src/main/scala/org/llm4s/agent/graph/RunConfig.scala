@@ -483,10 +483,28 @@ final private[agent] class TaskUsage:
   /** The child threads whose roll-ups this task's result commits. */
   def countedChildren: Set[String] = children.get
 
-  /** Everything the task's result commits: its own model calls and its children's roll-ups. */
-  def summary: UsageSummary = recorded.get.merge(delegated.get)
+  private val background         = new AtomicReference(UsageSummary())
+  private val backgroundChildren = new AtomicReference(Set.empty[String])
+  private val startedBackground  = new AtomicReference(Set.empty[String])
 
-  def isEmpty: Boolean = recorded.get.requestCount == 0 && delegated.get.requestCount == 0
+  /** Adds a terminal background child's roll-up once per task. Returns whether this call newly added it. */
+  def mergeBackground(other: UsageSummary, child: ThreadId): Boolean =
+    val fresh = !backgroundChildren.getAndUpdate(_ + child.value).contains(child.value)
+    if fresh then background.updateAndGet(_.merge(other)): Unit
+    fresh
+
+  /** BackgroundTaskStarted is emitted at most once per child in a task, even through repeating wrappers. */
+  def backgroundStarted(child: ThreadId): Boolean =
+    !startedBackground.getAndUpdate(_ + child.value).contains(child.value)
+
+  /** Usage counted by the run token budget: own model calls and synchronous children only. */
+  def budgetSummary: UsageSummary = recorded.get.merge(delegated.get)
+
+  /** Everything the task's result commits, including background collection. */
+  def summary: UsageSummary = budgetSummary.merge(background.get)
+
+  def isEmpty: Boolean =
+    recorded.get.requestCount == 0 && delegated.get.requestCount == 0 && background.get.requestCount == 0
 
   /** What a failed task loses: its own model calls only ([[merge]]). */
   def lost: UsageSummary = recorded.get

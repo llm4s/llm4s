@@ -167,8 +167,10 @@ object Suspension:
  * @param runUsage what this run added to `usage`: the model calls it made and committed, per model - a `resume`'s or
  *   a `recover`'s are that run's alone, not the turn's earlier runs'. Counted by the runtime from the thread's usage
  *   as the run was admitted, so a first run on a thread with imported history, a continued conversation and a
- *   streamed run all report their own; a subagent's usage counts in the run its `task` call committed in. Like
- *   `usage`, it leaves out the calls of an attempt that committed nothing
+ *   streamed run all report their own; a synchronous subagent's usage counts in the run its `task` call committed in,
+ *   and a background child's whole-life usage enters with the first committed collecting `check_task`. Background
+ *   collection is excluded from the collecting run's token budget. Like `usage`, it leaves out the calls of an attempt
+ *   that committed nothing
  */
 @Stable
 final case class AgentResult private (
