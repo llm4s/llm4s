@@ -31,6 +31,9 @@ You've successfully:
 
 Now let's explore what you can build with LLM4S!
 
+Before picking a path, read [Concepts](/guide/concepts): one page on how clients, conversations, `Result`,
+provider sections, modules, tools, agents, streaming and tracing fit together.
+
 ---
 
 ## Learning Paths

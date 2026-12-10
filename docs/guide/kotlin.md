@@ -43,11 +43,27 @@ JDK 21, like the Java facade it wraps.
 
 ## Installation
 
-The dependency, the BOM and the provider module you add next to it are in
-[For Kotlin (coroutines and Flow)](../getting-started/installation#for-kotlin-coroutines-and-flow). Two things to know
-from there: `llm4s-kotlin-api` is a Kotlin artifact, so it has no `_3` suffix, and it is built by Gradle, not sbt.
-It is on Maven Central from 0.6.0 only; for an earlier release the module is built locally, and the installation page
-has the steps.
+`llm4s-kotlin-api` is a Kotlin artifact, so it has **no** `_3` suffix, and it is released at the same version as
+every other llm4s module, so the BOM manages it too:
+
+```kotlin
+// build.gradle.kts
+dependencies {
+    implementation(platform("org.llm4s:llm4s-bom:{{ site.data.project.latest_release }}"))
+    implementation("org.llm4s:llm4s-kotlin-api")   // brings llm4s-java-api_3 and kotlinx-coroutines-core
+    implementation("org.llm4s:llm4s-ollama_3")     // the provider module you call
+}
+```
+
+Without the BOM, write the version on it: `implementation("org.llm4s:llm4s-kotlin-api:{{ site.data.project.latest_release }}")`.
+It is on Maven Central from 0.6.0; a release workflow fault left it out of 0.5.0 and 0.5.1.
+
+The module is built by Gradle (`modules/kotlin-api`), not sbt, so `sbt publishLocal` does not build it. To build it
+yourself, check out the release tag (`git checkout v{{ site.data.project.latest_release }}`) and run
+`gradle publishToMavenLocal -Pllm4sVersion={{ site.data.project.latest_release }}` in `modules/kotlin-api`, then add
+`mavenLocal()` to your repositories; it depends on `llm4s-java-api_3` at that version, which is on Maven Central.
+Without `-Pllm4sVersion` it builds at `0.1.0-SNAPSHOT`; to try it from `main`, run `sbt publishM2` first and pass the
+version sbt published. Every other module is listed in [Modules](../reference/modules).
 
 ## A first call
 

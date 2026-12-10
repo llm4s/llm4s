@@ -26,42 +26,7 @@ getting-started/ollama-quickstart.md | 4e9c8e6279 | with | import org.llm4s.llmc
 getting-started/testing-guide.md | 2da8240d29 | skip | conceptual pseudocode by its own comment: InMemoryVectorStore, embedder and RAGPipeline are stand-ins, not llm4s classes
 getting-started/first-example.md | dc23df3294 | with | import org.llm4s.llmconnect.model._
 getting-started/testing-guide.md | 76552d46c3 | skip | sbt build definition, not Scala source
-getting-started/installation.md | f4504f50ef | skip | sbt build definition, not Scala source
-getting-started/installation.md | 9a7b01aa6f | skip | sbt build definition, not Scala source
-getting-started/installation.md | 8288e4a556 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 4fedebd19f | skip | sbt build definition, not Scala source
-getting-started/installation.md | 30efc2e8cd | skip | sbt build definition, not Scala source
 getting-started/installation.md | 7e98f06e0a | skip | Mill build definition (build.mill), not Scala source
-getting-started/installation.md | ef30bdb2b3 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 6c4ea7f583 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 3273fe661f | skip | sbt build definition, not Scala source
-getting-started/installation.md | 4353c88c48 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 2fd6d0e112 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 1e77150533 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 84f607dbd4 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 54a8a6537b | skip | sbt build definition, not Scala source
-getting-started/installation.md | b6a4a474c4 | skip | sbt build definition, not Scala source
-getting-started/installation.md | ae34e42f15 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 9aef71a790 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 975f60b158 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 99cfae3041 | skip | sbt build definition, not Scala source
-getting-started/installation.md | e081f41bf6 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 425f37584b | skip | sbt build definition, not Scala source
-getting-started/installation.md | 6b26cf14c7 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 4f8485e651 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 6ea01941b0 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 6e672cfc37 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 362b0b0114 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 83d814d8aa | skip | sbt build definition, not Scala source
-getting-started/installation.md | b85df8a9fb | skip | sbt build definition, not Scala source
-getting-started/installation.md | 0b97b6dcc7 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 373158eeb7 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 58ca6f7b3f | skip | sbt build definition, not Scala source
-getting-started/installation.md | 0ab7f851fd | skip | sbt build definition, not Scala source
-getting-started/installation.md | 26688d4223 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 975cc0444f | skip | sbt build definition, not Scala source
-getting-started/installation.md | 5c8e7dda9b | skip | sbt build definition, not Scala source
-getting-started/installation.md | 18f032097a | skip | sbt build definition, not Scala source
 getting-started/installation.md | 19c4eb54a5 | skip | Scala CLI directives (the version is a template variable), not Scala source
 reference/providers/openai.md | e116ab7e84 | skip | sbt build definition, not Scala source
 reference/providers/anthropic.md | 42d96ef6be | skip | sbt build definition, not Scala source
@@ -88,11 +53,6 @@ guide/basic-usage.md | 3924ea54e4 | with | import org.llm4s.error.LLMError
 guide/error-handling.md | 3924ea54e4 | with | import org.llm4s.error.LLMError
 guide/evaluation.md | 309519c958 | with | val capitals: org.llm4s.eval.dataset.Dataset[String, String] = ???; val target: org.llm4s.eval.Target[String, String] = ???
 guide/evaluation.md | 7bcb229062 | with | val capitals: org.llm4s.eval.dataset.Dataset[String, String] = ???
-getting-started/installation.md | acebca2c40 | skip | sbt build definition, not Scala source
-getting-started/installation.md | f178be64a2 | skip | sbt build definition, not Scala source
-getting-started/installation.md | ec5eaa078c | skip | sbt build definition, not Scala source
-getting-started/installation.md | 49823275db | skip | sbt build definition, not Scala source
-getting-started/installation.md | a0f61f208f | skip | sbt build definition, not Scala source
 guide/vector-store.md | 82d7940cc0 | skip | sbt build definition, not Scala source
 guide/vector-store.md | 1ec60e6ed3 | skip | sbt build definition, not Scala source
 guide/vector-store.md | 0c5a836dc4 | with | import org.llm4s.vectorstore.elasticsearch._
@@ -187,26 +147,15 @@ guide/agents/index.md | b7deab0a7d | with | import org.llm4s.agent.Agent
 guide/agents/index.md | 3a0a1f8daa | with | import org.llm4s.agent.Agent
 guide/agents/index.md | b24cd6b180 | with | import org.llm4s.agent.Agent
 guide/agents/index.md | be4f20b575 | with | import org.llm4s.agent.Agent
-getting-started/installation.md | 631ae22c61 | skip | sbt build definition, not Scala source
-getting-started/installation.md | fcc67c6b63 | skip | sbt build definition, not Scala source
 reference/doctor.md | ac763e3c9e | skip | sbt build definition, not Scala source
 guide/direct-style.md | 702ec90779 | skip | sbt build definition, not Scala source
 scala-ai/agents.md | 825dc005dd | skip | sbt build definition, not Scala source
 scala-ai/llm-framework.md | f41ac720c4 | skip | sbt build definition, not Scala source
 scala-ai/providers.md | 6bfa1a8590 | skip | sbt build definition, not Scala source
 scala-ai/rag.md | e66ecd7f53 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 2d79f3f834 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 1d766e4f98 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 21b6f45251 | skip | sbt build definition, not Scala source
 guide/prompts.md | 2d79f3f834 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 79c0e24407 | skip | sbt build definition, not Scala source
 guide/tapir-tools.md | eebc6138ab | skip | sbt build definition, not Scala source
-getting-started/installation.md | 0d09a75d93 | skip | sbt build definition, not Scala source
 guide/http-transport.md | 0d09a75d93 | skip | sbt build definition, not Scala source
-getting-started/installation.md | 5668a267bd | skip | sbt build definition, not Scala source
-getting-started/installation.md | c99f578025 | skip | sbt build definition, not Scala source
-getting-started/installation.md | ab9262ecdb | skip | sbt build definition, not Scala source
-getting-started/installation.md | 61f56b2cbe | skip | sbt build definition, not Scala source
 getting-started/local-jlama.md | 8d860f48e1 | skip | sbt build definition, not Scala source
 tutorials/support-assistant/part-1-first-call.md | c0673f0690 | with | import org.llm4s.llmconnect.LLMClient; import org.llm4s.llmconnect.model.CompletionOptions; import org.llm4s.types.Result; import org.llm4s.samples.tutorial.supportassistant.Part1FirstCall.conversationFor
 tutorials/support-assistant/part-1-first-call.md | 243847ae3c | with | import org.llm4s.llmconnect.LLMClient; import org.llm4s.types.Result
@@ -251,6 +200,7 @@ guide/zio.md | 414efc1a84 | with | import zio.ZIO; val client: org.llm4s.zio.LLM
 guide/cats-effect.md | 775e3038cc | skip | sbt build definition, not Scala source
 guide/cats-effect.md | eb8598eb20 | with | import cats.effect.IO; val existingClient: org.llm4s.llmconnect.LLMClient = client
 guide/cats-effect.md | bacb55bd8f | with | import cats.effect.IO; val client: org.llm4s.effect.cats.LLMClientIO[IO] = ???
+guide/concepts.md | 42f96d8a0d | with | import org.llm4s.llmconnect.LLMClient; import org.llm4s.types.Result; val clientResult: Result[LLMClient] = ???
 guide/cats-effect.md | 2a722fa69e | with | import cats.effect.IO; val client: org.llm4s.effect.cats.LLMClientIO[IO] = ???
 guide/cats-effect.md | 90dea943da | with | import cats.effect.IO; val agentIO: org.llm4s.effect.cats.AgentIO[IO] = ???
 guide/cats-effect.md | f822f63401 | with | import cats.effect.IO; val client: org.llm4s.effect.cats.LLMClientIO[IO] = ???

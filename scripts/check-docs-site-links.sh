@@ -62,6 +62,18 @@ import sys
 REPO_ROOT = os.environ["CHECK_REPO_ROOT"]
 GENERATED_PREFIXES = ("/scaladoc", "/llms", "/llms.txt", "/llms-full.txt", "/llm4s-rules.md")
 SKIP_SCHEMES = ("http://", "https://", "mailto:", "tel:", "javascript:", "data:", "//", "ftp://")
+# A link to the site's own origin is checked as the site-absolute path it names: docs/reference/migration.md is read on
+# GitHub (from CHANGELOG.md and the changelog fragments), where an extensionless relative link is a repository path and
+# 404s, so its onward links are llm4s.org URLs (#3771), and they are checked like any other link to a page.
+SITE_ORIGINS = ("https://llm4s.org/", "http://llm4s.org/", "https://www.llm4s.org/")
+
+
+def own_site(target):
+    """`https://llm4s.org/x#y` as the site-absolute `/x#y`; any other target unchanged."""
+    for origin in SITE_ORIGINS:
+        if target.startswith(origin):
+            return target[len(origin) - 1:]
+    return target
 # News posts (#2319): docs/_posts/YYYY-MM-DD-<slug>.md, served at the posts' permalink in docs/_config.yml.
 POST_FILE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-(.+)\.(?:md|markdown)$")
 POST_PERMALINK = "/news/:year/:month/:day/:title/"
@@ -299,6 +311,7 @@ def extract_links(text):
 
 def resolve(site, page, target):
     """Return None when the link is fine, else a cause."""
+    target = own_site(target)
     if target.startswith(SKIP_SCHEMES) or "{{" in target or "{%" in target:
         return None
     base, _, fragment = target.partition("#")
@@ -376,6 +389,7 @@ def anchors_of_file(path):
 
 def resolve_raw(site, page, target):
     """Resolve a link found in a page without front matter the way GitHub does. None when it is fine."""
+    target = own_site(target)
     if target.startswith(SKIP_SCHEMES) or "{{" in target or "{%" in target:
         return None
     base, _, fragment = target.partition("#")

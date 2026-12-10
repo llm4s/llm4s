@@ -25,6 +25,7 @@ passage that shares the most words with the question; only that passage goes int
 The whole program, [`DocumentQaRecipe.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/cookbook/DocumentQaRecipe.scala). `script` is the stand-in for a model that answers without a
 network or a key; `demo` runs the recipe and returns what to print.
 
+{% raw %}
 ```scala
 package org.llm4s.samples.cookbook
 
@@ -122,6 +123,7 @@ object DocumentQaRecipe extends RecipeApp {
     answer(client, handbook, question).map(a => s"${a.text}\n(source: ${a.sources.mkString(", ")})")
 }
 ```
+{% endraw %}
 
 ## Run it
 

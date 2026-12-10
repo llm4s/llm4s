@@ -72,6 +72,15 @@ expect_pass "relative links resolve against the page URL, with and without .html
 new_case; page t '[a](/guide/a) [g](/guide/) [h](/) [x](/guide/a.html) [dir](/guide)'
 expect_pass "site-absolute links, the directory index and the root permalink resolve"
 
+new_case; page t '[a](https://llm4s.org/guide/a#intro) [g](https://llm4s.org/guide/) [ext](https://example.com/x)'
+expect_pass "a link to the site's own origin (https://llm4s.org/...) resolves as the site-absolute path"
+
+new_case; page t '[a](https://llm4s.org/guide/a#no-such-heading)'
+expect_fail "a link to the site's own origin with a stale anchor fails" "-> https://llm4s.org/guide/a#no-such-heading (stale-anchor)"
+
+new_case; page t '[n](https://llm4s.org/guide/nothing-here)'
+expect_fail "a link to a missing page of the site's own origin fails" "-> https://llm4s.org/guide/nothing-here (page-missing)"
+
 new_case; page t '[i](index) [gi](/guide/index) [ri](/index) [ih](index.html)'
 expect_pass "an (index) link to a directory index page resolves, as does /index for the root permalink"
 

@@ -339,7 +339,7 @@ Global / localCacheDirectory := sys.env
 // A module can ship without a stability tier or an install line, because nothing connects what the
 // build publishes to the docs that name it. See project/PublishedArtifacts.scala.
 @transient lazy val publishedArtifactsCheck = taskKey[Unit](
-  "Fail the build if a published llm4s-* artifact is not named in v1-scope.md and installation.md, or has no POM description of its own"
+  "Fail the build if a published llm4s-* artifact is not named in v1-scope.md and the module catalogue (docs/_data/modules.yml), or has no POM description of its own"
 )
 // The `docs` project's `docs/doc` is the site's one Scaladoc tree, from the sources it borrows (see `docs` below). A
 // published module missing from that list vanishes from the site silently; this fails instead. CI's ScalaDoc job used to
@@ -361,6 +361,12 @@ Global / localCacheDirectory := sys.env
 // committed files differ.
 @transient lazy val generateCompatibilityMatrix = taskKey[Unit](
   "Write docs/_data/capabilities.yml (from the discovered provider descriptors) and docs/_data/tested-versions.yml (from the build)"
+)
+// docs/reference/configuration-keys.md (#3774): every llm4s.* key a module's reference.conf defines, with its type,
+// default, variables, artifact and comment. Quick Checks runs it and fails when the committed page differs; see
+// project/ConfigKeys.scala and scripts/check-config-keys.sh.
+@transient lazy val generateConfigKeys = taskKey[Unit](
+  "Write docs/reference/configuration-keys.md from every module's reference.conf"
 )
 // Every published module's -javadoc.jar is the pointer to https://llm4s.org/scaladoc/. See project/JavadocPointer.scala.
 @transient lazy val javadocJarCheck = taskKey[Unit](
@@ -567,6 +573,9 @@ lazy val llm4s = (project in file("."))
     commands += BuildModel.dumpCommand,
     // `generateCiGraph` writes .github/ci-graph.json, the project graph CI selects tests from (#3184).
     commands += CiGraph.command,
+    // `generateModulesCatalogue` writes docs/_data/modules.yml, the published modules docs/reference/modules.md lists
+    // (#3773); `dumpBuildModel` embeds the same text, and scripts/check-modules-catalogue.sh fails when they differ.
+    commands += ModulesCatalogue.command,
     // `sbt testPlatform`: only the tests that exercise platform-specific behaviour, for CI's Windows job.
     // See project/PlatformTests.scala.
     PlatformTests.settings(PerformanceTestTag),
@@ -775,6 +784,27 @@ lazy val llm4s = (project in file("."))
       val paths = Def.spaceDelimited("<pom files>").parsed
       if (paths.isEmpty) sys.error("pomMetadataCheckFiles needs at least one POM file")
       PomMetadata.check(paths.map(file), streams.value.log)
+    },
+    generateConfigKeys / aggregate := false,
+    generateConfigKeys := {
+      val root = (ThisBuild / baseDirectory).value.getCanonicalFile
+      // each module directory, relative to the root, with its artifact (None when it is not published)
+      val projects = Def
+        .task((thisProjectRef.value, baseDirectory.value, moduleName.value, (publish / skip).value))
+        .all(ScopeFilter(inAnyProject))
+        .value
+      val dirOf = projects.map { case (ref, dir, _, _) =>
+        ref -> IO.relativize(root, dir.getCanonicalFile).getOrElse("")
+      }.toMap
+      val modules = projects.map { case (ref, _, artifact, skipped) =>
+        dirOf(ref) -> Option(artifact).filterNot(_ => skipped)
+      }.toMap
+      // each module's in-build dependencies, transitively: their reference.conf files are on its classpath too
+      val deps = buildDependencies.value
+      val dependsOn = projects.map { case (ref, _, _, _) =>
+        dirOf(ref) -> deps.classpathTransitiveRefs(ref).flatMap(dirOf.get).distinct
+      }.toMap
+      ConfigKeys.write(root, modules, dependsOn, streams.value.log)
     },
     generateCompatibilityMatrix / aggregate := false,
     generateCompatibilityMatrix := {

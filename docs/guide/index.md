@@ -10,12 +10,12 @@ has_children: true
 # User Guide
 
 Guides for LLM4S features. They describe the current release, {{ site.data.project.latest_release }}
-(Scala 3.7.x, JDK 21). New to LLM4S? Start with [Getting Started](/getting-started/). Upgrading from an earlier
+(Scala 3.7.x, JDK 21). New to LLM4S? Start with [Getting Started](/getting-started/). Then read [Concepts](concepts) for how the pieces fit together. Upgrading from an earlier
 release? See the [migration guides](/migrations/).
 
 Each feature is its own module next to `llm4s-core` (the agent runtime in `llm4s-agent`, RAG in `llm4s-rag`, each
 provider in its own module, and so on); each guide names the module it needs, and
-[Installation](/getting-started/installation#optional-dependencies) lists them all.
+[Modules](/reference/modules) lists them all.
 
 The sidebar groups the guides as [Core](core), [Agents](agents/), [RAG and Data](rag),
 [Java and Kotlin](java-and-kotlin), [Frameworks and Runtimes](frameworks-and-runtimes),
@@ -25,6 +25,7 @@ The sidebar groups the guides as [Core](core), [Agents](agents/), [RAG and Data]
 
 ### Fundamentals
 
+- **[Concepts](concepts)** - The mental model on one page: clients, conversations, `Result`, provider sections, modules and tiers, tools, agents, streaming and tracing
 - **[Basic Usage](basic-usage)** - Get started with LLM calls, client creation, and error handling
 - **[Providers](providers)** - Overview of supported providers and how to configure them
 - **[Error Handling](error-handling)** - Work with `Result[A]` and `LLMError`: pattern matching, for-comprehensions, every error type, recovery and testing
