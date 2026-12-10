@@ -11,6 +11,24 @@ import org.slf4j.LoggerFactory
 
 import scala.util.Using
 
+/**
+ * Stores a small graph in Neo4j, follows the edges out from Bob, and asks the default model a question with that graph
+ * as the context.
+ *
+ * It connects to `bolt://localhost:7687` as user `neo4j` with the password `password` (the `Neo4jGraphStore.Config`
+ * below). Start a Neo4j that matches:
+ * {{{
+ * docker run --rm -p 7687:7687 -e NEO4J_AUTH=neo4j/password neo4j:5
+ * }}}
+ *
+ * Then run:
+ * {{{
+ * sbt "samples/runMain org.llm4s.samples.knowledge.Neo4jKnowledgeGraphExample"
+ * }}}
+ *
+ * The final question goes to the default provider. Without one configured the graph part still runs and the sample logs
+ * the model error.
+ */
 object Neo4jKnowledgeGraphExample {
   private val logger = LoggerFactory.getLogger(getClass)
 

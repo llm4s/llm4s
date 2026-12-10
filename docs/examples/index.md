@@ -57,6 +57,7 @@ and is run in CI:
 | [Guardrails Examples](#guardrails-examples) | Input/output validation, LLM-as-Judge |
 | [Handoff Examples](#handoff-examples) | Agent-to-agent delegation |
 | [Memory Examples](#memory-examples) | Short/long-term memory, vector search, RAG |
+| [Knowledge Graph Examples](#knowledge-graph-examples) | A Neo4j graph store as context for a model |
 | [Streaming Examples](#streaming-examples) | Real-time responses, agent event streams |
 | [Reasoning Examples](#reasoning-examples) | Extended thinking modes |
 | [Context Management](#context-management) | Token windows, compression, history digests, tool-output externalization |
@@ -330,6 +331,22 @@ sbt "samples/runMain org.llm4s.samples.basic.OllamaStreamingExample /tmp/my-prov
 - Ollama-specific features
 - Performance characteristics
 - Raw provider exchange logging to JSONL
+
+---
+
+### LocalJlamaExample {#local-jlama}
+
+**File:** [`LocalJlamaExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/basic/LocalJlamaExample.scala)
+
+A first answer with no API key and no model server. The samples' `jlama-local` section runs `tjake/Llama-3.2-1B-Instruct-JQ4` inside the JVM with `llm4s-jlama` and streams the reply to one question. The first run downloads the model (about 0.7 GB) to `~/.cache/llm4s/jlama`; later runs load it from there. It needs JDK 21, because Jlama uses the JDK's incubating Vector API. See [Run a model locally with Jlama](../getting-started/local-jlama).
+
+**Needs:** nothing: no API key, no server. The first run downloads the model.
+
+```bash
+sbt localJlamaDemo
+```
+
+The `localJlamaDemo` alias forks a JVM with the flags Jlama needs, so it replaces `samples/runMain` here.
 
 ---
 
@@ -1415,6 +1432,28 @@ sbt "samples/runMain org.llm4s.samples.memory.MemoryConsolidationExample"
 
 ---
 
+## Knowledge Graph Examples
+
+**Location:** `modules/samples/src/main/scala/org/llm4s/samples/knowledge/`
+
+### Neo4jKnowledgeGraphExample {#neo4j-knowledge-graph}
+
+**File:** [`Neo4jKnowledgeGraphExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/knowledge/Neo4jKnowledgeGraphExample.scala)
+
+Stores a small graph in Neo4j through `Neo4jGraphStore`: four nodes (two people, an organization and a place) and three edges (`REPORTS_TO`, `WORKS_AT`, `LOCATED_IN`). It follows the outgoing edges from Bob, then asks the default model "Who does Bob report to and where do they work?" with that graph as the context.
+
+**Needs:** a running Neo4j with the password `password`, which the sample hard-codes (`bolt://localhost:7687`, user `neo4j`). The final question also needs the default provider; without one the graph part still runs and the sample logs the model error.
+
+```bash
+# terminal 1: Neo4j, in the foreground
+docker run --rm -p 7687:7687 -e NEO4J_AUTH=neo4j/password neo4j:5
+
+# terminal 2
+sbt "samples/runMain org.llm4s.samples.knowledge.Neo4jKnowledgeGraphExample"
+```
+
+---
+
 ## Context Management
 
 **Location:** `modules/samples/src/main/scala/org/llm4s/samples/context/`
@@ -1500,6 +1539,20 @@ Token counting and conversation trimming, checked against real calls. It works w
 export OPENAI_API_KEY=sk-...
 export LLM4S_PROVIDER=openai-main
 sbt "samples/runMain org.llm4s.samples.context.tokens.TokenWindowExample"
+```
+
+---
+
+### TokenSample {#token-sample}
+
+**File:** [`TokenSample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/context/tokens/TokenSample.scala)
+
+Encodes the string `Hello Scala!` with the r50k, cl100k and o200k tokenizers and logs the tokens each one produces.
+
+**Needs:** nothing: no API key, no server.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.context.tokens.TokenSample"
 ```
 
 ---
@@ -1732,19 +1785,69 @@ An MCP round trip in one command. It starts `DemonstrationMCPServer`'s tools on 
 sbt "samples/runMain org.llm4s.samples.mcp.OfflineMCPRoundTripExample"
 ```
 
-### MCPToolExample {#mcp-tool}
+### DemonstrationMCPServer {#demonstration-mcp-server}
 
-Basic MCP tool usage with automatic protocol fallback.
+**File:** [`DemonstrationMCPServer.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/mcp/DemonstrationMCPServer.scala)
+
+A demonstration MCP server with two tools, `get_weather` and `currency_convert`, built on `MCPServer`. It speaks Streamable HTTP at `/mcp` and HTTP+SSE at `/mcp/sse` on port 8080 (`MCP_SERVER_PORT` changes it), and runs until you stop it. Start it first when you run `MCPToolExample`.
+
+**Needs:** nothing: no API key, no other process.
 
 ```bash
+sbt "samples/runMain org.llm4s.samples.mcp.DemonstrationMCPServer"
+```
+
+---
+
+### MCPToolExample {#mcp-tool}
+
+**File:** [`MCPToolExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/mcp/MCPToolExample.scala)
+
+Basic MCP tool usage. It connects with `MCPServerConfig.streamableHTTP`, falls back to HTTP+SSE when the server does not take Streamable HTTP, and puts the server's tools in an `MCPToolRegistry` next to a local tool. It uses no stdio: only [`PlaywrightExample`](#playwright-example) starts a server over stdio.
+
+**Needs:** `DemonstrationMCPServer` running first, in another terminal (see above). Without it the example cannot connect.
+
+```bash
+# terminal 1: the server, which runs until you stop it
+sbt "samples/runMain org.llm4s.samples.mcp.DemonstrationMCPServer"
+
+# terminal 2
 sbt "samples/runMain org.llm4s.samples.mcp.MCPToolExample"
 ```
 
 **What it demonstrates:**
-- MCP server connection
+- MCP server connection over Streamable HTTP, with fallback to HTTP+SSE
 - Tool discovery
-- Protocol handling (stdio, HTTP, SSE)
+- Local and MCP tools in one registry
 - Tool execution
+
+---
+
+### AuthenticatedMCPServerSample {#authenticated-mcp-server}
+
+**File:** [`AuthenticatedMCPServerSample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/mcp/AuthenticatedMCPServerSample.scala)
+
+An `MCPServer` with bearer-token authentication through `MCPServerOptions.apiKey`, exposing Streamable HTTP at `POST /mcp` and HTTP+SSE at `GET /mcp/sse`. The key is `my-secret-key-change-me` unless you set `MCP_API_KEY`, and `MCP_PORT` sets the port (default 8080). Without `MCP_API_KEY` it binds to `127.0.0.1` only; with it, to `0.0.0.0`. The sample's Scaladoc shows client configurations for Claude Desktop and for Cursor or VS Code.
+
+**Needs:** nothing: no API key, no other process.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.mcp.AuthenticatedMCPServerSample"
+```
+
+---
+
+### PlaywrightExample {#playwright-example}
+
+**File:** [`PlaywrightExample.scala`](https://github.com/llm4s/llm4s/blob/main/modules/samples/src/main/scala/org/llm4s/samples/mcp/PlaywrightExample.scala)
+
+An agent that drives a browser through the Playwright MCP server. The sample starts a pinned `@playwright/mcp` over stdio with `npx`, so it is the one MCP sample that uses stdio. The agent then navigates and extracts data, and each run writes `playwright-agent-query-*.md` trace files. Do not interfere with the browser while it runs.
+
+**Needs:** the default provider with its API key (see [Choosing a Provider](#choosing-a-provider)), Node.js for `npx`, and network access to download `@playwright/mcp`.
+
+```bash
+sbt "samples/runMain org.llm4s.samples.mcp.PlaywrightExample"
+```
 
 [View all MCP examples →](#mcp-examples)
 
