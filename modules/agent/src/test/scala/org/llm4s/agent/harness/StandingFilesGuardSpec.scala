@@ -55,13 +55,23 @@ class StandingFilesGuardSpec extends AnyFlatSpec with Matchers with EitherValues
           Right(ExecResult(0, "removed", ""))
         case _ => Right(ExecResult(0, "nothing", ""))
 
+  /**
+   * A host backend over `root`. Windows reports no hard-link counts, so there the spec vouches for its own
+   * directory; a volume that makes 8.3 short names is refused whatever is vouched for, so the case is cancelled.
+   */
+  private def openHost(root: Path, locks: Path): HostFileBackend =
+    HostFileBackend.open(root, locks, allowUncheckedIdentity = !HostFileBackend.reportsLinkCounts(root)) match
+      case Right(backend)                                   => backend
+      case Left(e) if e.message.contains("8.3 short names") => cancel(s"unsupported file system: ${e.message}")
+      case Left(e)                                          => fail(e.message)
+
   private def fixture(): (Path, HarnessProfile) =
     val root  = Files.createTempDirectory("standing-guard").toRealPath()
     val locks = Files.createTempDirectory("standing-guard-locks")
     Files.writeString(root.resolve("AGENTS.md"), "be careful\nalways ask")
     Files.createDirectories(root.resolve("skills/a"))
     Files.writeString(root.resolve("skills/a/SKILL.md"), "---\nname: a\ndescription: d\n---\nbody")
-    val files = HostFileBackend.open(root, locks).value
+    val files = openHost(root, locks)
     (root, HarnessProfile.deepAgents.withBackend(files).withSandbox(SandboxBackend(new OnDisk(root))))
 
   private def run(profile: HarnessProfile, command: String): Result[Vector[String]] =
@@ -147,7 +157,7 @@ class StandingFilesGuardSpec extends AnyFlatSpec with Matchers with EitherValues
     val root  = Files.createTempDirectory("standing-guard").toRealPath()
     val locks = Files.createTempDirectory("standing-guard-locks")
     Files.writeString(root.resolve("AGENTS.md"), "be careful")
-    val host = HostFileBackend.open(root, locks).value
+    val host = openHost(root, locks)
     // a third-party backend that keeps FileBackend's default readText
     val lossy = new FileBackend:
       def writes                                                       = host.writes
@@ -202,7 +212,7 @@ class StandingFilesGuardSpec extends AnyFlatSpec with Matchers with EitherValues
   /** `StandingFilesGuard` over `execute`, run straight on this thread, so its interrupt flag can be seen. */
   private def guardedDirectly(root: Path)(execute: () => ToolOutcome): ToolOutcome =
     val locks = Files.createTempDirectory("standing-guard-locks")
-    val files = HostFileBackend.open(root, locks).value
+    val files = openHost(root, locks)
     val spec  = AgentToolSpec[ujson.Value]("execute", "runs", org.llm4s.toolapi.Schema.`object`[ujson.Value]("none"))
     val tool  = AgentTool(spec)((_, _) => execute())
     val guard = StandingFilesGuard(tool, files, Vector(VPath("/AGENTS.md").value), Vector(VPath("/skills").value))
