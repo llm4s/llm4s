@@ -57,7 +57,10 @@ final private[agent] class DelegationMiddleware(
   config: DelegationConfig,
   depth: Int,
   familyTaskNames: Set[String] = Set.empty,
-  maxSteps: Int = Agent.DefaultMaxSteps
+  maxSteps: Int = Agent.DefaultMaxSteps,
+  parentAgent: Option[org.llm4s.agent.AgentId] = None,
+  backgroundCatalog: BackgroundCatalog = new BackgroundCatalog,
+  backgroundDriver: BackgroundDriver = new InProcessBackgroundDriver
 ) extends AgentMiddleware:
 
   val id: MiddlewareId = DelegationMiddleware.Id
@@ -70,8 +73,28 @@ final private[agent] class DelegationMiddleware(
 
   private val toolNames: Set[String] = TaskTools.names(subagents.map(_.definition))
 
-  /** The task tools whose calls in the turn count towards `maxTasksPerTurn`: this agent's and its family's. */
-  private val turnTaskNames: Set[String] = toolNames ++ familyTaskNames
+  private val backgroundNames: Set[String] = config.background.fold(Set.empty[String])(_ =>
+    if depth == 0 then BackgroundTools.startNames(subagents.map(_.definition).filter(_.backgroundEligible))
+    else Set.empty
+  )
+
+  /** Start tools whose calls count towards maxTasksPerTurn; reads and cancellation never do. */
+  private val turnTaskNames: Set[String] = toolNames ++ familyTaskNames ++ backgroundNames
+
+  private val backgroundTools = for
+    c <- config.background
+    p <- parentAgent
+  yield new BackgroundTools(
+    subagents,
+    config,
+    c,
+    p,
+    depth,
+    maxSteps,
+    turnTaskNames,
+    backgroundCatalog,
+    backgroundDriver
+  )
 
   override val tools: Vector[AgentTool[?]] =
     val shared =
@@ -81,10 +104,15 @@ final private[agent] class DelegationMiddleware(
           (args, answers, ctx) => sharedTask(args, Some(answers), ctx)
         )
       )
-    shared.toVector ++ subagents.filterNot(_.definition.takesTaskRequest).map(typedTool(_))
+    shared.toVector ++ subagents.filterNot(_.definition.takesTaskRequest).map(typedTool(_)) ++
+      backgroundTools.toVector.flatMap(_.tools)
 
   override def promptSections(context: ModelContext): Result[Vector[PromptSection]] =
-    Right(Vector(PromptSection(id.value, TaskTools.section(subagents.map(_.definition)), cacheable = true)))
+    backgroundTools
+      .fold[Result[Vector[PromptSection]]](Right(Vector.empty))(_.prompt(context))
+      .map(
+        Vector(PromptSection(id.value, TaskTools.section(subagents.map(_.definition)), cacheable = true)) ++ _
+      )
 
   /** A tool error, cut to `maxReportBytes` (the loop cuts it too: the task tools are `BoundedErrors`). */
   private def error(message: String): ToolOutcome =

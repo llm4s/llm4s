@@ -103,13 +103,14 @@ object AgentMetrics:
 
   // ---- child tasks (MeteredCheckpointer) ----
 
-  /** Delegated tasks whose child run was first admitted: `agent` (the child's agent). */
+  /** Synchronous tasks at first admission, background tasks only at committed BackgroundTaskStarted: `agent`. */
   val TasksStarted: Metric.Counter =
     Metric.counter("llm4s.agent.tasks.started", "Delegated child tasks started", "agent")
 
   /**
-   * Delegated tasks that ended (`agent.task_ended`): `agent`, `status` (`completed`, `blocked`, `step_limit_reached`,
-   * `token_limit_reached`, `truncated`, `output_invalid`, `failed`).
+   * Delegated tasks collected with `agent.task_ended`: `agent`, `status` (`completed`, `cancelled`, `blocked`,
+   * `step_limit_reached`, `token_limit_reached`, `truncated`, `output_invalid`, `failed`). Uncollected background
+   * children appear only in run metrics.
    */
   val TasksEnded: Metric.Counter =
     Metric.counter("llm4s.agent.tasks.ended", "Delegated child tasks ended, by status", "agent", "status")

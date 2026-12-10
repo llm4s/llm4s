@@ -12,6 +12,7 @@ import org.llm4s.agent.graph.{
   RunConfig,
   RunId,
   RunOrigin,
+  RunOutcome,
   StateUpdate,
   ThreadId
 }
@@ -61,7 +62,8 @@ final class TypedAgent[I, O] private (
   val failure: ChildFailure,
   streaming: Boolean,
   val inheritance: Inheritance,
-  private[delegation] val subagents: Vector[TypedAgent[?, ?]]
+  private[delegation] val subagents: Vector[TypedAgent[?, ?]],
+  private[agent] val backgroundEligible: Boolean = false
 )(using private[delegation] val inputCodec: ReadWriter[I], private[delegation] val outputCodec: ReadWriter[O]):
 
   private def copy(
@@ -75,7 +77,8 @@ final class TypedAgent[I, O] private (
     failure: ChildFailure = failure,
     streaming: Boolean = streaming,
     inheritance: Inheritance = inheritance,
-    subagents: Vector[TypedAgent[?, ?]] = subagents
+    subagents: Vector[TypedAgent[?, ?]] = subagents,
+    backgroundEligible: Boolean = backgroundEligible
   ): TypedAgent[I, O] =
     new TypedAgent(
       rawId,
@@ -93,7 +96,8 @@ final class TypedAgent[I, O] private (
       failure,
       streaming,
       inheritance,
-      subagents
+      subagents,
+      backgroundEligible
     )
 
   /** The child's own step limit, when [[withMaxSteps]] set one: it caps any step grant (design 4.45). */
@@ -148,6 +152,9 @@ final class TypedAgent[I, O] private (
    */
   def withSubagents(agents: TypedAgent[?, ?]*): TypedAgent[I, O] = copy(subagents = subagents ++ agents)
 
+  /** Allows a depth-0 parent with `DelegationConfig.background` to offer background start tools for this definition. */
+  def withBackground(): TypedAgent[I, O] = copy(backgroundEligible = true)
+
   /**
    * Compiles the definition onto `runtime`, with no parent: for [[BoundAgent.run]] on a top-level thread. It calls
    * `client` with `options` unless [[withModel]] set both, and traces to `tracing` (rule 16: a child
@@ -175,6 +182,8 @@ final class TypedAgent[I, O] private (
     // its own subagents and its harness's (design 4.48) are offered only when delegation is granted (rule 15)
     val offers    = subagents.nonEmpty || harness.exists(_.subagents.offersAny)
     val delegates = inheritance.delegate && offers && scope.childDepth + 1 <= scope.config.maxDepth
+    // Background tools are root-only; the parent's opt-in is not a nested builder's local configuration.
+    val nestedConfig = scope.config.withBackground(None)
     for
       _ <- Either.cond(
         description.trim.nonEmpty,
@@ -203,7 +212,8 @@ final class TypedAgent[I, O] private (
             grantedMiddleware,
             (grantedTools ++ grantedMiddleware.flatMap(_.tools))
               .flatMap(t => scope.validators.get(t.spec.name).map(t.spec.name -> _))
-              .toMap
+              .toMap,
+            backgroundCollection = scope.backgroundCollection || scope.config.background.nonEmpty
           )
         )
       prompted = systemPrompt.fold(traced)(traced.withSystemPrompt)
@@ -211,7 +221,7 @@ final class TypedAgent[I, O] private (
       // a harness's subagents only when the child delegates, then under the tree's bounds
       harnessed = harness.fold(tooled)(h =>
         tooled.withHarness(
-          h.withSubagents(if delegates then h.subagents.withDelegation(scope.config) else SubagentConfig.none)
+          h.withSubagents(if delegates then h.subagents.withDelegation(nestedConfig) else SubagentConfig.none)
         )
       )
       // under a parent, every call grants a step cap (design 4.45), which an unset own limit must not lower to the
@@ -224,7 +234,7 @@ final class TypedAgent[I, O] private (
       delegating =
         if !delegates then typed
         else if harness.isDefined then typed.withSubagents(subagents*)
-        else typed.withSubagents(subagents*).withDelegation(scope.config)
+        else typed.withSubagents(subagents*).withDelegation(nestedConfig)
       inventory <- delegating.inventory
       agent     <- delegating.build()
     yield
@@ -634,6 +644,56 @@ final class BoundAgent[I, O] private[delegation] (val definition: TypedAgent[I, 
         (taskOutcome, cause, status.map(taskEnded(child, _, childEnd.usage, origin, config)))
       }
 
+  /** Rebuilds a terminal background child's typed outcome, whole-life usage and collection event without running it. */
+  private[delegation] def backgroundOutcome(
+    checkpoint: Checkpoint,
+    execution: Execution,
+    ref: ChildRef,
+    config: RunConfig
+  ): Result[(TaskOutcome[O], UsageSummary, TaskEnded)] =
+    checkpoint.outcome
+      .toRight(
+        GraphError.RestoreRejected(
+          agent.loop.graph.id,
+          List(s"child thread '${checkpoint.threadId}' is ${checkpoint.status} with no recorded outcome")
+        )
+      )
+      .flatMap { stored =>
+        ChildUsage.total(agent, ref.threadId, config).flatMap { usage =>
+          val cancelled = stored match
+            case RunOutcome.Failed(kind, _) => kind.equalsIgnoreCase("Cancelled")
+            case _                          => false
+          val origin = checkpoint.origin.getOrElse(
+            RunOrigin(
+              ref.threadId,
+              org.llm4s.toolapi.IdempotencyKey(ref.toolCallId.fold("background")(_.asString)),
+              agent.id,
+              checkpoint.createdAt,
+              ref.depth
+            )
+          )
+          AgentRun.settledStatus(stored, execution.state) match
+            case Right(status) =>
+              AgentRun
+                .result(ref.threadId, RunId(checkpoint.runId), agent.id, execution.state, None, status, admitted = None)
+                .map { result =>
+                  val made = outcome(result, ref)
+                  val label = made match
+                    case TaskOutcome.Refused(_, reason, _) => TaskRefusal.label(reason)
+                    case _                                 => "completed"
+                  val finalLabel = if cancelled then "cancelled" else label
+                  (made, usage, taskEnded(ref, finalLabel, usage, origin, config))
+                }
+            case Left(error) =>
+              val reason = error match
+                case GraphError.OutputInvalid(all) => TaskRefusal.OutputInvalid(all)
+                case _                             => TaskRefusal.Failed(error.message)
+              val made  = TaskOutcome.Refused(ref, reason, usage)
+              val label = if cancelled then "cancelled" else TaskRefusal.label(reason)
+              Right((made, usage, taskEnded(ref, label, usage, origin, config)))
+        }
+      }
+
   /**
    * `ref` naming the run of the failed child's latest checkpoint - the run that recorded its failure, as replay names
    * it - rather than the run id the call was configured with, which no admission uses; `ref` as it is if the child
@@ -746,7 +806,8 @@ final private[agent] case class ParentScope(
   permissions: Vector[AncestorRules],
   childDepth: Int,
   config: DelegationConfig,
-  validators: Map[String, ToolArgumentValidator] = Map.empty
+  validators: Map[String, ToolArgumentValidator] = Map.empty,
+  backgroundCollection: Boolean = false
 ):
 
   /** The parent's tools `grant` names for subagent `id`; a name the parent does not have is refused. */

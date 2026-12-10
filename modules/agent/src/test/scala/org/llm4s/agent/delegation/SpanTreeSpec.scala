@@ -14,6 +14,7 @@ import org.scalatest.matchers.should.Matchers
 
 import java.util.concurrent.{ CountDownLatch, Executors, TimeUnit }
 import java.util.concurrent.atomic.AtomicInteger
+import scala.concurrent.duration.*
 
 /**
  * One trace per run, across child runs (design 4.58): every event an agent's tracing sends is placed in a span tree -
@@ -94,6 +95,103 @@ class SpanTreeSpec
     tracing.events.collect { case u: TraceEvent.TokenUsageRecorded => u }.foreach { u =>
       Set(Some(runSpan.context), Some(child.span.value.context)) should contain(u.span.value.parent)
     }
+  }
+
+  it should "keep a background child under start_task when it ends after the parent run" in {
+    val tracing = new Recording
+    val release = new CountDownLatch(1)
+    val client = RoutingClient {
+      case Lead(messages) if toolResults(messages).isEmpty =>
+        Right(calling(call("c1", "start_task", ujson.Obj("subagent_type" -> "general", "description" -> "later"))))
+      case Lead(_) => Right(CompletionFixture.simple("parent done"))
+      case Child("general", _) =>
+        release.await(5, TimeUnit.SECONDS)
+        Right(CompletionFixture.simple("child done"))
+    }
+    val agent = lead(client)
+      .withTracing(tracing)
+      .withDelegation(DelegationConfig().withBackground(BackgroundConfig()))
+      .withSubagents(general.withBackground())
+      .build()
+      .value
+    val parentThread = ThreadId("background-trace")
+    val parentResult = agent.run(parentThread, "go").value
+    parentResult.answer.value shouldBe "parent done"
+    release.countDown()
+    val deadline = System.nanoTime() + 5.seconds.toNanos
+    while !runEnds(tracing).exists(_.threadId != parentThread.value) && System.nanoTime() < deadline do
+      TimeUnit.MILLISECONDS.sleep(10L)
+
+    val parent = runEnds(tracing).find(_.threadId == parentThread.value).value
+    val child  = runEnds(tracing).find(_.threadId != parentThread.value).value
+    val start = tracing.events.collect {
+      case e: TraceEvent.CustomEvent if e.name == "agent.tool_executed" => e
+    }.loneElement
+    child.span.value.parent shouldBe Some(start.span.value.context)
+    child.span.value.context.traceId shouldBe parent.span.value.context.traceId
+    child.parentThreadId shouldBe Some(parentThread.value)
+    child.parentRunId shouldBe Some(parentResult.runId.value)
+    agent.children(parentThread).value.loneElement.origin.trace shouldBe Some(start.span.value.context)
+  }
+
+  it should "recover a background child on a fresh runtime under its original start_task span" in {
+    val tracing    = new Recording
+    val store      = InMemoryCheckpointer()
+    val childCalls = new AtomicInteger(0)
+    val leadSteps  = new AtomicInteger(0)
+    lazy val client: RoutingClient = RoutingClient {
+      case Lead(messages) =>
+        leadSteps.getAndIncrement() match
+          case 0 =>
+            Right(
+              calling(call("c1", "start_task", ujson.Obj("subagent_type" -> "general", "description" -> "recover")))
+            )
+          case 1 => Right(CompletionFixture.simple("started"))
+          case 2 =>
+            val id = ujson.read(toolResults(messages).head)("task_id").str
+            Right(calling(call("c2", "check_task", ujson.Obj("task_id" -> id))))
+          case _ => Right(CompletionFixture.simple(toolResults(messages).last))
+      case Child("general", _) =>
+        childCalls.incrementAndGet() match
+          case 1 => Left(ProcessingError("provider", "first background attempt failed"))
+          case _ => Right(CompletionFixture.simple("recovered"))
+    }
+    def freshAgent() = lead(client)
+      .withRuntime(new GraphRuntime(store))
+      .withTracing(tracing)
+      .withDelegation(DelegationConfig().withBackground(BackgroundConfig()))
+      .withSubagents(general.withBackground())
+      .build()
+      .value
+    val parentThread = ThreadId("background-fresh-trace")
+    val initial      = freshAgent()
+    val parentResult = initial.run(parentThread, "go").value
+    parentResult.answer.value shouldBe "started"
+    val child          = initial.children(parentThread).value.loneElement
+    val failedDeadline = System.nanoTime() + 5.seconds.toNanos
+    while !runEnds(tracing).exists(_.threadId == child.threadId.value) && System.nanoTime() < failedDeadline do
+      TimeUnit.MILLISECONDS.sleep(10L)
+    runEnds(tracing).exists(_.threadId == child.threadId.value) shouldBe true
+
+    freshAgent().run(parentThread, "read").value
+    val recoveredDeadline = System.nanoTime() + 5.seconds.toNanos
+    while runEnds(tracing).count(_.threadId == child.threadId.value) < 2 && System.nanoTime() < recoveredDeadline do
+      TimeUnit.MILLISECONDS.sleep(10L)
+
+    val childRuns = runEnds(tracing).filter(_.threadId == child.threadId.value)
+    childRuns should have size 2
+    val recovered = childRuns.find(_.status == TraceEvent.RunStatus.Completed).value
+    val parent    = runEnds(tracing).find(_.runId == parentResult.runId.value).value
+    val start = tracing.events.collect {
+      case e: TraceEvent.CustomEvent
+          if e.name == "agent.tool_executed" && e.data("payload")("tool").str == "start_task" =>
+        e
+    }.loneElement
+    childRuns.foreach(_.span.value.parent shouldBe Some(start.span.value.context))
+    recovered.span.value.context.traceId shouldBe parent.span.value.context.traceId
+    recovered.parentThreadId shouldBe Some(parentThread.value)
+    recovered.parentRunId shouldBe Some(parentResult.runId.value)
+    childCalls.get shouldBe 2
   }
 
   it should "continue a given trace context as the run's remote parent, its children included" in {

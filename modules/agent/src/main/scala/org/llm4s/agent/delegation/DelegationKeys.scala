@@ -3,6 +3,7 @@ package org.llm4s.agent.delegation
 import org.llm4s.agent.graph.StateKey
 import org.llm4s.agent.graph.toolloop.AgentInput
 import org.llm4s.types.Result
+import org.llm4s.toolapi.IdempotencyKey
 import org.llm4s.llmconnect.model.UsageSummary
 import upickle.default.ReadWriter
 
@@ -53,6 +54,10 @@ private[agent] object DelegationKeys:
    */
   val grant: StateKey[Option[ChildGrant], Option[ChildGrant]] =
     StateKey.replace[Option[ChildGrant]]("delegation-grant", None)
+
+  /** The call authorized to collect a terminal background child; absent on pre-B2 format-10 children. */
+  val collected: StateKey[Option[IdempotencyKey], Option[IdempotencyKey]] =
+    StateKey.replace[Option[IdempotencyKey]]("delegation-background-collected", None)
 
   /** The SHA-256 of `input`'s canonical encoding, in hex: what [[input]] records. */
   def digest(input: AgentInput): String =

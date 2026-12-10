@@ -1,6 +1,7 @@
 package org.llm4s.agent
 
 import org.llm4s.agent.AgentFixture._
+import org.llm4s.agent.delegation.{ BackgroundConfig, DelegationConfig, DelegationSpec }
 import org.llm4s.agent.graph.{ GraphError, GraphRuntime, InMemoryCheckpointer, StateKey, ThreadId }
 import org.llm4s.agent.graph.middleware.{
   AgentMiddleware,
@@ -13,11 +14,12 @@ import org.llm4s.types.Result
 import org.llm4s.agent.graph.tool.ToolOutcome
 import org.llm4s.agent.graph.tool.ToolContent
 import org.llm4s.llmconnect.model._
+import org.scalatest.EitherValues
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 /** The graph version is the structural fingerprint of the agent family: what changes it, and what a changed one refuses. */
-class AgentFingerprintSpec extends AnyFlatSpec with Matchers {
+class AgentFingerprintSpec extends AnyFlatSpec with Matchers with EitherValues {
 
   private val client = ScriptedLLMClient.of()
 
@@ -91,6 +93,25 @@ class AgentFingerprintSpec extends AnyFlatSpec with Matchers {
       .withToolSet(SpecTools.set(echo))
       .withMiddleware(new ApprovalMiddleware(_ => None))
     version(changed) should not be version(base)
+  }
+
+  it should "include the offered background tools and leave the synchronous setup unchanged" in {
+    val synchronous = Agent.builder("root", client).withSubagents(DelegationSpec.researcher)
+    val background = Agent
+      .builder("root", client)
+      .withSubagents(DelegationSpec.researcher.withBackground())
+      .withDelegation(DelegationConfig().withBackground(BackgroundConfig()))
+
+    version(background) should not be version(synchronous)
+    version(synchronous.withDelegation(DelegationConfig())) shouldBe version(synchronous)
+    (background.inventory.value._1 should contain).allOf(
+      "task_researcher",
+      "start_task_researcher",
+      "check_task",
+      "list_tasks",
+      "cancel_task"
+    )
+    synchronous.inventory.value._1 should contain only "task_researcher"
   }
 
   "A thread that handed off" should "be refused by the root rebuilt without that handoff, not mis-routed" in {

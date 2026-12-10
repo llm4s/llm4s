@@ -949,7 +949,8 @@ object ToolLoop:
     root: AgentId,
     agents: Vector[LoopAgent],
     tracing: Option[org.llm4s.trace.Tracing],
-    offering: Set[AgentId]
+    offering: Set[AgentId],
+    backgroundCollection: Boolean = false
   ): Result[ToolLoop] =
     for
       _ <- familyValid(root, agents)
@@ -957,7 +958,7 @@ object ToolLoop:
         acc.flatMap(done => prepare(agent).map(done :+ _))
       }
       _    <- boundaryPlacements(root, prepared)
-      loop <- assemble(id, version, root, prepared, tracing, offering)
+      loop <- assemble(id, version, root, prepared, tracing, offering, backgroundCollection)
     yield loop
 
   /**
@@ -1065,7 +1066,8 @@ object ToolLoop:
         DelegationKeys.counted.id,
         DelegationKeys.timedOut.id,
         DelegationKeys.grant.id,
-        Compensations.journal.id
+        Compensations.journal.id,
+        DelegationKeys.collected.id
       )
     def touches(keys: Set[StateKey[?, ?]]) = keys.exists(k => owned.contains(k.id))
     val clause =
@@ -1305,7 +1307,7 @@ object ToolLoop:
     for
       now   <- state.get(LoopKeys.usage)
       start <- context.admitted.fold[Result[UsageSummary]](Right(UsageSummary()))(_.get(LoopKeys.usage))
-    yield tokens(now) - tokens(start) + tokens(context.usage.summary)
+    yield tokens(now) - tokens(start) + tokens(context.usage.budgetSummary)
 
   /** The fingerprint of `key`'s stored value in `state`: its encoded form's SHA-256, or `None` with no entry. */
   private def fingerprint(key: StateKey[?, ?], state: ThreadState): Option[String] =
@@ -1465,7 +1467,8 @@ object ToolLoop:
     root: AgentId,
     prepared: Vector[Prepared],
     tracing: Option[org.llm4s.trace.Tracing],
-    offering: Set[AgentId]
+    offering: Set[AgentId],
+    backgroundCollection: Boolean
   ): Result[ToolLoop] =
     val messages = Messages.key
     val b        = GraphBuilder(id, version)
@@ -1474,6 +1477,7 @@ object ToolLoop:
     b.stateKey(DelegationKeys.input)
     b.stateKey(DelegationKeys.timedOut)
     b.stateKey(DelegationKeys.grant)
+    if backgroundCollection then b.stateKey(DelegationKeys.collected)
     val locking = prepared.exists(_.tools.tools.exists(_.spec.locksOf.isDefined))
     // whether any agent's tool declares a compensation: the journal is then part of the graph (#2454)
     val compensating = prepared.exists(_.tools.tools.exists(_.spec.compensation.isDefined))

@@ -26,6 +26,7 @@ A new breaking change adds its note to the next release's page (now [Upgrading f
 
 On [Upgrading from 1.1 to 1.2](https://llm4s.org/migrations/1-1-to-1-2).
 
+- <a id="background-subagent-tools-in-process-2452"></a>[Background subagent tools](https://llm4s.org/migrations/1-1-to-1-2#background-subagent-tools-in-process-2452) ([#2452](https://github.com/llm4s/llm4s/issues/2452))
 - <a id="piitype-gains-iban-4562"></a>[`PIIType` gains `Iban`](https://llm4s.org/migrations/1-1-to-1-2#piitype-gains-iban-4562) ([#4562](https://github.com/llm4s/llm4s/issues/4562))
 - <a id="toolquestion-gains-an-answer-schema-3456"></a>[`ToolQuestion` and `ToolQuestionRequest` gain an answer schema](https://llm4s.org/migrations/1-1-to-1-2#toolquestion-gains-an-answer-schema-3456) ([#3456](https://github.com/llm4s/llm4s/issues/3456))
 - <a id="suspension-gains-clientcalls-3457"></a>[`Suspension` gains `clientCalls`](https://llm4s.org/migrations/1-1-to-1-2#suspension-gains-clientcalls-3457) ([#3457](https://github.com/llm4s/llm4s/issues/3457))

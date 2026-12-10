@@ -1,0 +1,28 @@
+package org.llm4s.agent.delegation
+
+import org.llm4s.agent.AgentId
+import org.llm4s.agent.graph.RunOrigin
+import org.llm4s.error.ValidationError
+import org.llm4s.types.Result
+
+/** Family-wide real bound agents used to restore a background child through its recorded origin. */
+final private[agent] class BackgroundCatalog:
+  private var bound = Map.empty[(AgentId, AgentId), BoundAgent[?, ?]]
+
+  private[agent] def add(parent: AgentId, child: BoundAgent[?, ?]): Unit =
+    bound = bound.updated((parent, child.id), child)
+
+  def probe: Option[BoundAgent[?, ?]] = bound.values.headOption
+
+  def resolve(origin: RunOrigin): Result[BoundAgent[?, ?]] =
+    for
+      parent <- origin.background.toRight(ValidationError("task_id", "the child is not a background child"))
+      found <- bound
+        .get(parent -> origin.agent)
+        .toRight(
+          ValidationError(
+            "task_id",
+            s"no bound subagent '${origin.agent.value}' for background parent '${parent.value}'"
+          )
+        )
+    yield found
