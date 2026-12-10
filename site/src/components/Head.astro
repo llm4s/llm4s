@@ -1,12 +1,12 @@
 ---
 // The <head> (#3782): Starlight's own (title, description, canonical, og:* and the share image the converter put in
 // each page's `head`), plus
-// - `noindex` on the `next` build, the unreleased docs from main;
+// - `noindex` on the `next` build, the unreleased docs from main, and on every build while the site is a preview (#3783);
 // - the structured data of docs/_includes/structured-data.html and docs/_plugins/structured_data.rb: the home page is
 //   the project (SoftwareSourceCode), /foundation/ is the LLM4S Foundation (Organization), and every page on a tab has
 //   a BreadcrumbList (Home, its tab, the page). Every claim is the same as the page's text.
 import Default from '@astrojs/starlight/components/Head.astro';
-import { isNext, versionBase } from '../lib/version';
+import { isNext, isPreview, versionBase } from '../lib/version';
 
 interface SiteMeta {
   title: string;
@@ -73,7 +73,7 @@ const hasTwitterCard = route.head.some((h) => h.tag === 'meta' && h.attrs?.name 
 ---
 
 <Default />
-{isNext && <meta name="robots" content="noindex" />}
+{(isNext || isPreview) && <meta name="robots" content="noindex" />}
 {shareImage && !hasTwitterCard && <meta name="twitter:card" content="summary_large_image" />}
 <meta name="theme-color" content="#16181d" />
 {structured && <script type="application/ld+json" set:html={JSON.stringify(structured).replace(/</g, '\\u003c')} />}

@@ -7,7 +7,7 @@ Rewritten as if on guide/agents/memory.md, served by Jekyll at /guide/agents/mem
 - dotted: [migration](/next/migrations/v0.2.9-to-v0.3.0/), [migration .html](/next/migrations/v0.2.9-to-v0.3.0/#changes)
 - a post: [1.0.0](/next/news/2026/11/25/llm4s-1.0.0/), [no slash](/next/news/2026/11/25/llm4s-1.0.0/)
 - the live site: [live](/next/guide/agents/#custom-anchor), [www](/next/contribute/contributing/), [unknown live](https://llm4s.org/showcase/)
-- generated: [Scaladoc](/next/scaladoc/org/llm4s/index.html), [llms.txt](https://llm4s.org/llms.txt), [feed](https://llm4s.org/feed.xml), [live Scaladoc](/next/scaladoc/)
+- generated: [Scaladoc](https://llm4s.org/scaladoc/org/llm4s/index.html), [llms.txt](https://llm4s.org/llms.txt), [feed](https://llm4s.org/feed.xml), [live Scaladoc](https://llm4s.org/scaladoc/)
 - anchors: [here](#stores), [top](#_top), [query](/next/guide/?q=1#x)
 - external: [GitHub](https://github.com/llm4s/llm4s), [mail](mailto:a@b.c), [protocol-relative](//cdn.example/x.js)
 - an image: ![diagram](/next/image_assets/diagram.png "A diagram")
