@@ -29,7 +29,17 @@ function fixture(): string {
 
 test('navLinks reads the tabs and the sidebar, not the page body', () => {
   const html = TABS + sidebar('/next/guide/a/') + '<main><a href="/next/elsewhere/">in the text</a></main>';
-  assert.deepEqual(navLinks(html), { tabs: ['/next/guide/'], sidebar: ['/next/guide/a/'] });
+  assert.deepEqual(navLinks(html), { tabs: ['/next/guide/'], sidebar: ['/next/guide/a/'], landing: [] });
+  const landing = TABS + '<main><div class="llm4s-landing not-content"><div><a href="/next/guide/a/">card</a></div></div></main>';
+  assert.deepEqual(navLinks(landing).landing, ['/next/guide/a/']);
+});
+
+test("a landing page's cards lead on like a sidebar; the pages they reach lead on with their own sidebars", () => {
+  const root = fixture();
+  page(root, 'guide/index.html', TABS + '<div class="llm4s-landing not-content"><a href="/next/guide/a/">A</a></div>');
+  page(root, 'guide/b/index.html', TABS + sidebar('/next/guide/a/', '/next/guide/b/'));
+  page(root, 'guide/a/index.html', TABS + sidebar('/next/guide/a/', '/next/guide/b/'));
+  assert.deepEqual(checkNav(root, '/next/', ['/community']).problems, []);
 });
 
 test('slugOf: a link or a page path as its slug under the version', () => {
@@ -49,8 +59,26 @@ test('a page on no tab and not off fails', () => {
   const root = fixture();
   page(root, 'guide/b/index.html', TABS);
   assert.deepEqual(checkNav(root, '/next/', ['/community']).problems, [
-    'guide/b/index.html: no tab or sidebar links it; give it a row on a tab in site/ia/page-map.json, or mark it off',
+    'guide/b/index.html: no tab, or sidebar of a page reached from one, links it; give it a row on a tab in site/ia/page-map.json, or mark it off',
   ]);
+});
+
+test("a tab's landing page with no sidebar leaves its children unreachable, though their own sidebars link them (#3784)", () => {
+  const root = fixture();
+  page(root, 'guide/index.html', TABS);
+  assert.deepEqual(checkNav(root, '/next/', ['/community']).problems, [
+    'guide/a/index.html: no tab, or sidebar of a page reached from one, links it; give it a row on a tab in site/ia/page-map.json, or mark it off',
+  ]);
+});
+
+test('a page linked only from the sidebar of a page nobody reaches is unreachable (#3784)', () => {
+  const root = fixture();
+  page(root, 'orphan/index.html', TABS + sidebar('/next/orphan/', '/next/orphan/child/'));
+  page(root, 'orphan/child/index.html', TABS + sidebar('/next/orphan/', '/next/orphan/child/'));
+  assert.deepEqual(
+    checkNav(root, '/next/', ['/community']).problems.map((p) => p.split(':')[0]),
+    ['orphan/index.html', 'orphan/child/index.html'],
+  );
 });
 
 test('a page off the tabs that a sidebar links, a tab to no page and a tab out of the version fail', () => {

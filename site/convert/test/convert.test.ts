@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { convertSite, editUrlOf, safeDest, safeWrite, isSafeBase, needsComponents, placeholderPage, redirectFile, redirectsOf, slugField, slugOf } from '../src/convert.ts';
+import { convertSite, editUrlOf, safeDest, safeWrite, isSafeBase, needsComponents, placeholderPage, redirectFile, redirectFromOf, redirectsOf, slugField, slugOf } from '../src/convert.ts';
+import type { SourcePage } from '../src/jekyll.ts';
 import { readSite, splitFrontMatter } from '../src/jekyll.ts';
 import { readManifest } from '../src/manifest.ts';
 import { renderReport } from '../src/report.ts';
@@ -64,7 +65,7 @@ test('the path map lists every page: its source, live URL, URL in the version an
     assert.ok(e.liveUrl.startsWith('/') && !e.liveUrl.startsWith('/next/'), e.liveUrl);
   }
   const contributing = result.pathMap.find((e) => e.source === 'docs/reference/contributing.md')!;
-  assert.ok(contributing.redirectFrom.includes('/reference/contributing'), contributing.redirectFrom.join(', '));
+  assert.deepEqual(contributing.redirectFrom, ['/reference/contributing', '/reference/contributing.html', '/reference/contribution-guidelines']);
   assert.deepEqual(result.pathMap.find((e) => e.source === 'docs/index.md'), { source: 'docs/index.md', liveUrl: '/', url: '/next/', redirectFrom: [] });
 });
 
@@ -116,6 +117,21 @@ test('redirect_from becomes redirects under the version, without the page itself
     '/reference/contributing.html': '/next/contribute/contributing/',
     '/reference/contribution-guidelines': '/next/contribute/contributing/',
   });
+});
+
+test('the path map keeps redirect_from as written; the redirects use normalised route keys (#3784)', () => {
+  const page: SourcePage = {
+    rel: 'learn/index.md',
+    frontMatter: { title: 'Learn', redirect_from: ['/learn/', 'start/', '/old/learn.html', '/start'] },
+    body: '',
+    url: '/learning/',
+    accepted: ['/learning/'],
+    isPost: false,
+  };
+  assert.deepEqual(redirectFromOf(page), ['/learn/', 'start/', '/old/learn.html', '/start']);
+  assert.deepEqual(redirectFromOf({ ...page, frontMatter: { redirect_from: '/learn/' } }), ['/learn/']);
+  assert.deepEqual(redirectFromOf({ ...page, frontMatter: {} }), []);
+  assert.deepEqual(Object.keys(redirectsOf('/next/', page)).sort(), ['/learn', '/old/learn', '/old/learn.html', '/start']);
 });
 
 test('a literal .html alias is a static redirect page in public/, beside the directory-style redirect', () => {

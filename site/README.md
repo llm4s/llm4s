@@ -62,7 +62,7 @@ gate as well.
 | titles, descriptions | `scripts/check-doc-seo.sh --starlight` | Jekyll's check, run on the Starlight output |
 | share cards | `scripts/check-site-share-cards.sh --starlight` | Jekyll's check, run on the Starlight output |
 | sitemaps | `scripts/check-site-sitemaps.sh --starlight` | the version's `sitemap-index.xml`: every page it serves and nothing else |
-| navigation | `checks/nav.ts` | every page is on a tab's sidebar, except those `ia/page-map.json` takes off the tabs; every tab links a page |
+| navigation | `checks/nav.ts` | every page can be reached from a tab, following each reached page's own sidebar (a landing page's cards), except those `ia/page-map.json` takes off the tabs; every tab links a page |
 | search | `checks/search.ts` | each query of `scripts/search-queries.tsv`, typed into the rendered search box (Pagefind UI) in headless Chrome, finds its page in the top 3 |
 
 The search gate runs on `/next/`. `docs-site.yml` runs the 9 guide queries, because it builds no Scaladoc.

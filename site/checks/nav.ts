@@ -3,9 +3,11 @@
 //
 //   node checks/nav.ts --root <dir> --base /next/ [--ia <ia.json>]
 //
-// A page is reachable when a tab links it (the header's tabs) or a tab's sidebar does. The sidebars are read from the
-// built pages themselves, every one of them, since each page draws the sidebar of its own tab; so this checks what a
-// reader can click, not what ia/topics.ts meant to draw. The pages taken off the tabs are ia.json's offSidebar (the
+// A page is reachable when a tab links it (the header's tabs), or the sidebar of a reachable page does: the check walks
+// from each tab's destination along the sidebars the pages it reaches draw. A landing page has no sidebar by design;
+// its cards (the body of `div.llm4s-landing`) are its navigation, so the walk follows them instead. The sidebars are read from the built pages
+// themselves, page by page, so this checks what a reader can click, not what ia/topics.ts meant to draw; a page linked
+// only from its own sidebar, or from pages nobody reaches, is not reachable. The pages taken off the tabs are ia.json's offSidebar (the
 // page map's `off` rows, sections with no tab, the 404 page and the news posts), which build.sh copies into the
 // version's reports (default --ia: out/reports<base>ia.json). Astro's redirect pages are not pages.
 //
@@ -33,14 +35,21 @@ export function element(html: string, open: number, tag: string): string {
 
 const hrefs = (html: string): string[] => [...html.matchAll(/<a\s[^>]*?href="([^"]*)"/gi)].map((m) => m[1]);
 
-/** The links of a page's tabs (`nav.llm4s-tabs`, drawn twice: header and sidebar) and of its sidebar (`ul.top-level`). */
-export function navLinks(html: string): { tabs: string[]; sidebar: string[] } {
+/**
+ * The links of a page's tabs (`nav.llm4s-tabs`, drawn twice: header and sidebar), of its sidebar (`ul.top-level`),
+ * and, on a landing page (`div.llm4s-landing`, which has no sidebar by design: landing/render.ts), of its body, whose
+ * cards are that page's navigation.
+ */
+export function navLinks(html: string): { tabs: string[]; sidebar: string[]; landing: string[] } {
   const tabs: string[] = [];
   for (const m of html.matchAll(/<nav\s[^>]*class="llm4s-tabs\b/gi)) tabs.push(...hrefs(element(html, m.index!, 'nav')));
   const sidebar: string[] = [];
   const at = html.search(/<ul\s[^>]*class="top-level"/i);
   if (at >= 0) sidebar.push(...hrefs(element(html, at, 'ul')));
-  return { tabs, sidebar };
+  const landing: string[] = [];
+  const lp = html.search(/<div\s[^>]*class="llm4s-landing\b/i);
+  if (lp >= 0) landing.push(...hrefs(element(html, lp, 'div')));
+  return { tabs, sidebar, landing };
 }
 
 /** A link or a page path as the page's slug under the version: `/next/guide/x/#a` -> `/guide/x`, `/next/` -> `/`. */
@@ -64,35 +73,45 @@ export function checkNav(root: string, base: string, offSidebar: string[]): NavR
   const dir = path.join(root, base);
   const pages = new Map<string, string>();
   const tabLinks = new Set<string>();
+  // Each page's own navigation links: a reader reaches a page by clicking a tab, then the sidebar (or a landing page's
+  // cards) of each page they reach.
+  const sidebarOf = new Map<string, string[]>();
   const onSidebar = new Set<string>();
   const problems: string[] = [];
   for (const f of htmlFiles(dir)) {
     const rel = path.relative(dir, f).split(path.sep).join('/');
     const html = fs.readFileSync(f, 'utf8');
     if (rel === '404.html' || isRedirect(html)) continue;
-    pages.set(slugOf(base + rel, base)!, rel);
-    const { tabs, sidebar } = navLinks(html);
+    const slug = slugOf(base + rel, base)!;
+    pages.set(slug, rel);
+    const { tabs, sidebar, landing } = navLinks(html);
     for (const t of tabs) {
       const s = slugOf(t, base);
       if (s === null) problems.push(`${rel}: a tab links ${t}, outside ${base}`);
       else tabLinks.add(s);
     }
-    for (const l of sidebar) {
-      const s = slugOf(l, base);
-      if (s !== null) onSidebar.add(s);
-    }
+    const slugs = (links: string[]) => links.map((l) => slugOf(l, base)).filter((s): s is string => s !== null);
+    for (const s of slugs(sidebar)) onSidebar.add(s);
+    sidebarOf.set(slug, slugs([...sidebar, ...landing]));
   }
   const off = new Set(offSidebar.map((s) => (s.replace(/\/$/, '') || '/')));
   for (const t of tabLinks) {
     if (!pages.has(t)) problems.push(`a tab links ${base}${t === '/' ? '' : t.slice(1) + '/'}, which is no page of ${base}`);
   }
+  // Walk from the tabs' destinations along the sidebars of the pages reached.
+  const reached = new Set<string>();
+  const todo = [...tabLinks].filter((t) => pages.has(t));
+  for (let s = todo.pop(); s !== undefined; s = todo.pop()) {
+    if (reached.has(s)) continue;
+    reached.add(s);
+    for (const l of sidebarOf.get(s) ?? []) if (pages.has(l) && !reached.has(l)) todo.push(l);
+  }
   let reachable = 0;
   for (const [slug, rel] of [...pages].sort()) {
-    const linked = tabLinks.has(slug) || onSidebar.has(slug);
     if (off.has(slug)) {
       if (onSidebar.has(slug)) problems.push(`${rel}: the page map takes it off the tabs, but a sidebar links it`);
-    } else if (linked) reachable++;
-    else problems.push(`${rel}: no tab or sidebar links it; give it a row on a tab in site/ia/page-map.json, or mark it off`);
+    } else if (reached.has(slug)) reachable++;
+    else problems.push(`${rel}: no tab, or sidebar of a page reached from one, links it; give it a row on a tab in site/ia/page-map.json, or mark it off`);
   }
   return { pages: pages.size, reachable, off: [...pages.keys()].filter((s) => off.has(s)).length, problems };
 }

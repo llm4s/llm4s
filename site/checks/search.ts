@@ -45,19 +45,31 @@ export function parseQueries(text: string, file = 'queries'): Query[] {
 export const isScaladoc = (expected: string): boolean => expected.startsWith('/scaladoc/');
 
 /**
- * A result URL or an expected page as one comparable path: no origin, query or #anchor, the version's base taken off
- * (the queries name pages by their path in docs/, as the live site serves them), and no `.html`, trailing `index` or `/`.
+ * A result URL as the path the site serves it at: no origin, query or #anchor, and no `.html`, trailing `index` or `/`.
+ * The version's base is kept: `/guide/secrets/` is the live Jekyll page, not this version's.
  */
-export function pageOf(url: string, base: string): string {
-  let p = url.replace(/^https?:\/\/[^/]+/, '').split('#')[0].split('?')[0];
-  if (p.startsWith(base)) p = '/' + p.slice(base.length);
-  p = p.replace(/\.html$/, '').replace(/\/index$/, '/');
+export function pathOf(url: string): string {
+  const p = url
+    .replace(/^https?:\/\/[^/]+/, '')
+    .split('#')[0]
+    .split('?')[0]
+    .replace(/\.html$/, '')
+    .replace(/\/index$/, '/');
   return p.length > 1 ? p.replace(/\/$/, '') : p;
+}
+
+/**
+ * Where an expected page is served: a guide page (named by its path in docs/, as the live site serves it) under the
+ * version's base, a Scaladoc page at the root `/scaladoc/`, which no version serves a copy of.
+ */
+export function destinationOf(expected: string, base: string): string {
+  return pathOf(isScaladoc(expected) ? expected : base + expected.replace(/^\//, ''));
 }
 
 /** The 1-based rank of the expected page among the results, or 0. */
 export function rankOf(results: string[], expected: string, base: string): number {
-  return results.findIndex((u) => pageOf(u, base) === pageOf(expected, base)) + 1;
+  const want = destinationOf(expected, base);
+  return results.findIndex((u) => pathOf(u) === want) + 1;
 }
 
 function arg(argv: string[], name: string, fallback?: string): string {
@@ -157,10 +169,12 @@ async function main(): Promise<number> {
   for (const q of run) {
     const links = shown.get(q.query) ?? [];
     const rank = rankOf(links.slice(0, TOP), q.expected, base);
-    const top = links.slice(0, 5).map((u) => pageOf(u, base));
+    const top = links.slice(0, 5).map(pathOf);
     if (rank === 0) {
       missing++;
-      process.stdout.write(`::error::search "${q.query}": ${q.expected} is not in the top ${TOP}: ${top.join(', ') || 'no results'}\n`);
+      process.stdout.write(
+        `::error::search "${q.query}": ${q.expected} (${destinationOf(q.expected, base)}) is not in the top ${TOP}: ${top.join(', ') || 'no results'}\n`,
+      );
     } else {
       process.stdout.write(`ok: "${q.query}" -> ${q.expected} (#${rank})\n`);
     }

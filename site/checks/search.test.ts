@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tempDir } from '../convert/test/helpers.ts';
 import { readTypeRecords, writeIndex } from '../search/scaladoc-index.ts';
-import { isScaladoc, pageOf, parseQueries, rankOf, searchSite } from './search.ts';
+import { destinationOf, isScaladoc, parseQueries, pathOf, rankOf, searchSite } from './search.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SEARCH = path.join(HERE, 'search.ts');
@@ -30,14 +30,22 @@ test('the repository queries: twenty, eleven of them Scaladoc pages', () => {
   assert.equal(qs.filter((q) => isScaladoc(q.expected)).length, 11);
 });
 
-test('a result and an expected page compare without the version, the anchor, .html, index or the slash', () => {
-  assert.equal(pageOf('/next/guide/providers/#keys', '/next/'), '/guide/providers');
-  assert.equal(pageOf('https://llm4s.org/next/guide/', '/next/'), '/guide');
-  assert.equal(pageOf('/guide/providers.html', '/next/'), '/guide/providers');
-  assert.equal(pageOf('/scaladoc/org/llm4s/config/Llm4sConfig$.html', '/next/'), '/scaladoc/org/llm4s/config/Llm4sConfig$');
-  assert.equal(pageOf('/next/', '/next/'), '/');
+test('a result compares by the path it is served at; a guide page is expected under the base, Scaladoc at the root', () => {
+  assert.equal(pathOf('/next/guide/providers/#keys'), '/next/guide/providers');
+  assert.equal(pathOf('https://llm4s.org/next/guide/'), '/next/guide');
+  assert.equal(pathOf('/scaladoc/org/llm4s/config/Llm4sConfig$.html'), '/scaladoc/org/llm4s/config/Llm4sConfig$');
+  assert.equal(pathOf('/next/'), '/next');
+  assert.equal(destinationOf('/guide/x', '/next/'), '/next/guide/x');
+  assert.equal(destinationOf('/scaladoc/org/llm4s/A.html', '/next/'), '/scaladoc/org/llm4s/A');
   assert.equal(rankOf(['/next/a/', '/next/guide/x/', '/next/b/'], '/guide/x', '/next/'), 2);
+  assert.equal(rankOf(['/scaladoc/org/llm4s/A.html#x'], '/scaladoc/org/llm4s/A.html', '/next/'), 1);
   assert.equal(rankOf(['/next/a/'], '/guide/x', '/next/'), 0);
+});
+
+test('a result at the wrong base misses: a live page for a guide query, a versioned copy for a Scaladoc one (#3784)', () => {
+  assert.equal(rankOf(['/guide/secrets/'], '/guide/secrets', '/next/'), 0);
+  assert.equal(rankOf(['/1.1/guide/secrets/'], '/guide/secrets', '/next/'), 0);
+  assert.equal(rankOf(['/next/scaladoc/org/llm4s/A.html'], '/scaladoc/org/llm4s/A.html', '/next/'), 0);
 });
 
 // ---- end to end
@@ -63,7 +71,7 @@ const page = (title: string, body: string) =>
   `<body><main data-pagefind-body><h1>${title}</h1><p>${body}</p></main></body></html>`;
 
 /** A version at <root>/next/: three pages, Pagefind's index of them, and a home page with Starlight's search markup. */
-async function fixture(): Promise<string> {
+async function fixture(guideBaseUrl = '/next/', scaladocBaseUrl = '/'): Promise<string> {
   const root = tempDir();
   write(root, 'next/guide/streaming/index.html', page('Streaming', 'Stream tokens as the model writes them, chunk by chunk, with streamComplete.'));
   write(root, 'next/guide/secrets/index.html', page('Secrets and API keys', 'Where a provider API key comes from: the API key variable, a key file, Vault.'));
@@ -82,8 +90,8 @@ async function fixture(): Promise<string> {
 <body><site-search><button data-open-modal>Search</button><dialog><div id="starlight__search"></div></dialog></site-search>
 <script>
   document.querySelector('button[data-open-modal]').addEventListener('click', () => document.querySelector('dialog').showModal());
-  new PagefindUI({ element: '#starlight__search', bundlePath: '/next/pagefind/', baseUrl: '/next/', showSubResults: true,
-    mergeIndex: [{ bundlePath: '/scaladoc/pagefind/', baseUrl: '/', indexWeight: 0.05 }] });
+  new PagefindUI({ element: '#starlight__search', bundlePath: '/next/pagefind/', baseUrl: '${guideBaseUrl}', showSubResults: true,
+    mergeIndex: [{ bundlePath: '/scaladoc/pagefind/', baseUrl: '${scaladocBaseUrl}', indexWeight: 0.05 }] });
 </script></body></html>`,
   );
   return root;
@@ -112,9 +120,27 @@ test('end to end: the CLI passes, fails on a miss, and leaves the Scaladoc queri
   fs.writeFileSync(queries, 'stream tokens\t/guide/agents\nLLMClient\t/scaladoc/org/llm4s/Missing.html\n');
   r = run('guides');
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, /::error::search "stream tokens": \/guide\/agents is not in the top 3/);
+  assert.match(r.stdout, /::error::search "stream tokens": \/guide\/agents \(\/next\/guide\/agents\) is not in the top 3/);
   assert.match(r.stdout, /1 Scaladoc query not run: --scope guides/);
   assert.doesNotMatch(r.stdout, /Missing/);
+});
+
+test('end to end: either index served at the wrong base fails the gate (#3784)', async (t) => {
+  if (!(await chrome())) return t.skip('no Chrome to start');
+  const queries = 'stream tokens\t/guide/streaming\nLLMClient\t/scaladoc/org/llm4s/llmconnect/LLMClient.html\n';
+  // The guides' index at the root (the live pages' paths), then the Scaladoc's under the version.
+  const cases = [
+    ['/', '/', 'stream tokens', 'LLMClient'],
+    ['/next/', '/next/', 'LLMClient', 'stream tokens'],
+  ] as const;
+  for (const [guide, scaladoc, misses, passes] of cases) {
+    const root = await fixture(guide, scaladoc);
+    fs.writeFileSync(path.join(root, 'q.tsv'), queries);
+    const r = spawnSync(process.execPath, [SEARCH, '--root', root, '--base', '/next/', '--queries', path.join(root, 'q.tsv')], { encoding: 'utf8' });
+    assert.equal(r.status, 1, `${guide} ${scaladoc}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, new RegExp(`::error::search "${misses}"`));
+    assert.match(r.stdout, new RegExp(`ok: "${passes}"`));
+  }
 });
 
 test('the CLI refuses a folder with no Pagefind index', () => {
