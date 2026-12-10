@@ -25,6 +25,10 @@ on:
       - site/**
       - .github/workflows/docs-site.yml
   workflow_dispatch:
+  # So the merge queue can enforce this check once it is made required (a repository setting): a queued group's
+  # tree is built as a push to main would be.
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
