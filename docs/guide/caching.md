@@ -3,8 +3,8 @@ layout: page
 title: Caching
 description: "Avoid paying twice for the same LLM work in LLM4S: an embedding cache for exact repeats and a semantic cache for model responses."
 search_title: "Cache LLM responses and embeddings in Scala"
-parent: Core
-nav_order: 111
+parent: Calling Models
+nav_order: 112
 grand_parent: User Guide
 ---
 

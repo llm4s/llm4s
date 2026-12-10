@@ -3,8 +3,8 @@ layout: page
 title: Secrets and API Keys
 description: "Choose where a provider's API key comes from: config, environment, a mounted file, HashiCorp Vault or AWS Secrets Manager, with caching and rotation."
 search_title: "Read LLM4S API keys from Vault or AWS Secrets Manager"
-parent: Operations
-nav_order: 704
+parent: Configuration and Credentials
+nav_order: 1
 grand_parent: User Guide
 cites_closed_issues: [2479]
 ---
@@ -272,7 +272,7 @@ with `reveal`. `VaultSettings`, `AwsSecretsManagerSettings`, `AwsCredentials` an
 (`mount/path#field`, `secretId#field`) and never the credential. A key read is registered for redaction (as a rotating
 token), so an error from a provider that echoes it is scrubbed. Neither module logs, except the WARN of
 `withStaleOnError`, which names the location and the error's class. Keep your own logging of settings
-to the same rule; see [Security best practices](patterns/security-best-practices).
+to the same rule; see [Security and Data Protection](data-protection#api-keys).
 
 ## Closing
 
@@ -338,4 +338,4 @@ one, and a small class implementing `current()` can count calls or fail on deman
 - [Configuration: API keys](../getting-started/configuration#api-keys) and
   [rotating keys](../getting-started/configuration#rotating-keys-apikeyfile-and-apikeyprovider)
 - [Production deployment: secrets and key rotation](production-deployment#secrets-and-key-rotation)
-- [Security best practices](patterns/security-best-practices)
+- [Security and Data Protection](data-protection)

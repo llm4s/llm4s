@@ -3,8 +3,8 @@ layout: page
 title: Scaling Strategies
 description: "Scale LLM4S applications: caching, local rate limits, batched embedding, parallel delegation and a run queue with workers on several machines."
 search_title: "Scale LLM applications: caching, rate limits, batching"
-parent: Real-World Application Patterns
-grand_parent: Operations
+parent: Production
+grand_parent: User Guide
 nav_order: 4
 ---
 
@@ -87,5 +87,5 @@ Before scaling, measure where the time and money go: request latency and spend b
 ## See also
 
 - [Caching](../caching), [Cost controls](../cost-controls)
-- [Production Monitoring](production-monitoring)
+- [Monitoring](../observability/)
 - [Production Deployment](../production-deployment)

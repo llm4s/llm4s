@@ -27,6 +27,10 @@
 #   - Anchors: heading ids follow the GitHub-style rule (lower case, punctuation dropped, spaces to hyphens,
 #     -1/-2 for repeats), plus kramdown `{#id}` and HTML id=/name= attributes. UNVERIFIED for headings that
 #     contain HTML or unusual Unicode; Setext (underlined) headings are not read.
+#   - A page's `redirect_from:` URLs (jekyll-redirect-from, docs/_config.yml) serve a redirect to it, so a link to one
+#     reaches the page, and its anchors are the page's: a page merged into another keeps its old URL this way (#3776).
+#     /old is served at /old and /old.html, /old/ at /old/, /old and /old/index.html. A real page at the same URL wins.
+#     site/convert/src/jekyll.ts resolves them the same way for the new site.
 #   - Targets containing Liquid ({{ }} or {% %}) cannot be resolved here and are skipped.
 #   - News posts, docs/_posts/YYYY-MM-DD-<slug>.md (#2319), are the one `_` directory that is checked: a post is
 #     served at /news/YYYY/MM/DD/<slug>/ (the posts' `permalink` default in _config.yml, dated by its `date:` front
@@ -190,6 +194,53 @@ def page_anchors(text):
     return anchors
 
 
+def redirect_values(fm):
+    """The values of `redirect_from:` in front matter, in every form YAML gives a list of plain strings: a single
+    value (`redirect_from: /old`), a flow sequence (`redirect_from: [/old, "/older"]`) or a block sequence whose
+    `-` items are indented or start in column one. The script reads no other YAML, so this reads these forms
+    rather than depending on a YAML library."""
+    lines = fm.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"^redirect_from:[ \t]*(.*?)[ \t]*$", line)
+        if not m:
+            continue
+        rest = re.sub(r"[ \t]+#.*$", "", m.group(1))
+        if rest.startswith("["):
+            text = rest
+            j = i + 1
+            while "]" not in text and j < len(lines):  # a flow sequence may run over several lines
+                text += " " + lines[j].strip()
+                j += 1
+            return [v for v in (x.strip() for x in text.strip("[] ").split(",")) if v]
+        if rest:
+            return [rest]
+        values = []
+        for item in lines[i + 1:]:
+            mm = re.match(r"^[ \t]*-[ \t]+(.*?)[ \t]*$", item) or re.match(r"^[ \t]*-()$", item)
+            if not mm:
+                break
+            values.append(re.sub(r"[ \t]+#.*$", "", mm.group(1)))
+        return values
+    return []
+
+
+def redirect_urls(fm):
+    """The URLs a page's `redirect_from:` serves a redirect at."""
+    out = set()
+    for v in redirect_values(fm):
+        v = v.strip().strip("'\"")
+        if not v:
+            continue
+        url = v if v.startswith("/") else "/" + v
+        if url.endswith("/"):
+            out |= {url, url.rstrip("/") or "/", url + "index.html"}
+        elif url.endswith(".html"):
+            out |= {url, url[: -len(".html")]}
+        else:
+            out |= {url, url + ".html"}
+    return out
+
+
 class Site(object):
     def __init__(self, root):
         self.root = root
@@ -222,6 +273,12 @@ class Site(object):
                         self.raw_noext["/" + re.sub(r"\.(md|markdown)$", "", rel)] = rel
                 else:
                     self.assets.add("/" + rel)
+        # jekyll-redirect-from: each `redirect_from:` URL of a rendered page serves a redirect to it. Added after
+        # every page, so that a real page always wins a URL a redirect also names.
+        for rec in list(self.sources.values()):
+            if rec["rendered"]:
+                for u in redirect_urls(front_matter(rec["text"])[1]):
+                    self.urls.setdefault(u, rec)
         posts = os.path.join(root, "_posts")
         if os.path.isdir(posts):
             for fn in sorted(os.listdir(posts)):

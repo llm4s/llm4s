@@ -3,8 +3,8 @@ layout: page
 title: Evaluation
 description: "Run a prompt or a function over a golden set with llm4s-eval, score answers with checks, judges or embeddings, cache them and keep a diffable record."
 search_title: "Evaluate LLM prompts in Scala with llm4s-eval"
-parent: Core
-nav_order: 113.5
+parent: Testing and Evaluation
+nav_order: 3
 grand_parent: User Guide
 cites_issues: [3431]
 ---

@@ -24,13 +24,16 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.{ Files, Path, Paths }
 import scala.annotation.tailrec
 
+import org.llm4s.testutil.GuideMirror
+
 /**
  * The code of `docs/guide/testing-with-the-testkit.md`, compiled and run.
  *
  * Every `scala` block of the page is a run of lines of THIS file, word for word (indentation aside), or of one of
  * the [[TestingWithTestkitGuideSpec.otherSpecs]] - the `llm4s-effect` and `llm4s-zio` examples, which run in those
  * modules' own tests, the cassette example, which runs in `llm4s-testkit`'s own tests (`CassetteGuideSpec`), and the
- * MUnit, munit-cats-effect, weaver and ZIO Test suites beside this spec: the last test reads the page and fails if a block is not found in any of them, so the page
+ * MUnit, munit-cats-effect, weaver and ZIO Test suites beside this spec (the integration example is checked
+ * against `modules/it` instead, by the tests after it): the last test reads the page and fails if a block is not found in any of them, so the page
  * cannot show code that no longer compiles. Change the page and these specs together.
  */
 @org.llm4s.tags.DocsSpec
@@ -164,7 +167,7 @@ class TestingWithTestkitGuideSpec extends AnyFlatSpec with Matchers with EitherV
 
     val specs = (spec +: otherSpecs.map(path => read(root.resolve(path)))).map(text => "\n" + normalised(text) + "\n")
 
-    val blocks = scalaBlocks(page)
+    val blocks = scalaBlocks(page).filterNot(isIntegrationExample)
     blocks should not be empty
     blocks.foreach { block =>
       withClue(s"This block of the page is not in any of the specs, line for line:\n$block\n") {
@@ -172,9 +175,48 @@ class TestingWithTestkitGuideSpec extends AnyFlatSpec with Matchers with EitherV
       }
     }
   }
+
+  "The integration example of the page" should "be the suite modules/it runs, region by region" in {
+    GuideMirror.missingFromPage(Page, IntegrationSuite) shouldBe empty
+  }
+
+  it should "differ from that suite only where the suite gates on its tier" in {
+    // Every line of the page's block is in a marked region of the suite, except the `assume` gates, which the
+    // suite replaces with Tier.require: so the page cannot show code the suite does not compile and run.
+    val covered = GuideMirror.regions(IntegrationSuite).flatMap((_, text) => text.linesIterator.map(_.trim)).toSet
+    val block   = GuideMirror.scalaBlocks(Page).filter(isIntegrationExample)
+    block should have size 1
+    val uncovered = block.head.linesIterator.map(_.trim).filter(_.nonEmpty).filterNot(covered.contains).toList
+    uncovered should have size 2
+    uncovered.foreach(line => line should startWith("assume(ollamaReady"))
+  }
+
+  it should "read the provider section the page shows" in {
+    val hocon = GuideMirror
+      .read(Page)
+      .split("```hocon")
+      .drop(1)
+      .map(_.takeWhile(_ != '`'))
+      .find(_.contains("ollama-test"))
+      .getOrElse(fail("no ollama-test section on the page"))
+    val shown = hocon.linesIterator.filterNot(_.trim.startsWith("#")).mkString("\n")
+    normalised(GuideMirror.read(IntegrationConf)) should include(normalised(shown))
+  }
 }
 
 object TestingWithTestkitGuideSpec {
+
+  val Page: String = "docs/guide/testing-with-the-testkit.md"
+
+  /**
+   * The integration test of the page ("Integration tests against a local model") runs in `modules/it` under
+   * `@Ollama` (`sbt testOllama`), so it is checked against that suite's [[GuideMirror]] regions, and its
+   * configuration against the module's application.conf, rather than against the specs below.
+   */
+  val IntegrationSuite: String = "modules/it/src/test/scala/org/llm4s/testkit/guide/LLMIntegrationSpec.scala"
+  val IntegrationConf: String  = "modules/it/src/test/resources/application.conf"
+
+  def isIntegrationExample(block: String): Boolean = block.contains("class LLMIntegrationSpec")
 
   /** The specs outside this module whose code the page also shows, relative to the checkout's root. */
   val otherSpecs: Seq[String] = Seq(

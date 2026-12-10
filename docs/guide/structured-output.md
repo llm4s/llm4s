@@ -3,7 +3,7 @@ layout: page
 title: Structured Output
 description: "Get a typed value instead of free text with completeStructured: describe the type, set options and handle replies that do not comply."
 search_title: "Structured output from LLMs in Scala with LLM4S"
-parent: Core
+parent: Calling Models
 nav_order: 106
 grand_parent: User Guide
 ---

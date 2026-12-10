@@ -1,16 +1,19 @@
 ---
 layout: page
-title: Testing with the Testkit
-description: "Test code that calls an LLM with llm4s-testkit: a scriptable fake LLMClient that records what you sent and never touches the network."
+title: Testing LLM Code
+description: "Test code that calls an LLM: llm4s-testkit's scripted LLMClient, recorded provider HTTP, integration tests against a local model, and live calls kept out of CI."
 search_title: "Test LLM code in Scala with the LLM4S testkit"
-parent: Core
-nav_order: 113
+parent: Testing and Evaluation
+nav_order: 1
 grand_parent: User Guide
 cites_closed_issues: [1497]
 cites_issues: [459]
+redirect_from:
+  - /getting-started/testing-guide
+  - /getting-started/testing-guide.html
 ---
 
-# Testing with the Testkit
+# Testing LLM Code
 
 `llm4s-testkit` is a scriptable fake `LLMClient` for the tests of **your** code. It answers from a script you write, records what your code sent, and never touches the network, so a test that calls an LLM is fast, free and the same on every run.
 
@@ -22,6 +25,18 @@ libraryDependencies += "org.llm4s" %% "llm4s-testkit" % llm4sVersion % Test
 ```
 
 The module depends on `llm4s-core` only and has no test framework in its API, so it works with whichever one you use. The examples below use ScalaTest; [Other test frameworks](#other-test-frameworks) shows the same test in MUnit, munit-cats-effect, weaver and ZIO Test.
+
+## What to test, and with what
+
+A model's answers vary from run to run, and every live call costs money and time. So most tests give the code a scripted client, and test what the code *does* with an answer: that it called a tool with the right arguments, put the right documents in the prompt, or handled a rate limit. Three kinds of test cover the rest:
+
+| Test | What answers | Runs |
+|---|---|---|
+| Unit test | A `ScriptedLLMClient` (this page, from [A first test](#a-first-test)) | On every build: no network, no key |
+| Recorded provider HTTP | A cassette recorded once from the real provider ([below](#record-and-replay-a-providers-http)) | On every build, replaying the file |
+| Integration test | A local model in Ollama, or a live provider ([below](#integration-tests-against-a-local-model)) | Only where that model is reachable, tagged so the default run leaves it out |
+
+Test a tool's own logic without a model at all: its handler is a function ([Testing a tool on its own](custom-tools#6-testing-a-tool-on-its-own)). Test retrieval apart from generation: fill a store in the test (`VectorStoreFactory.inMemory()` in `llm4s-rag`) and check what a search returns, then give the pipeline a scripted client and check the prompt it sent.
 
 ## A first test
 
@@ -533,6 +548,115 @@ When your code changes what it sends, replay fails with a `CassetteMismatchError
   - What is masked, and so what matches, depends on which secrets the JVM has registered as `Secret`s: a request recorded in a JVM that held a secret may not match the same request replayed in one that did not.
   - Embedding clients that take a supplied HTTP client (`voyage`, `jina`, `cohere`, `openai` embeddings) record and replay too; the `openai`, `anthropic` and `bedrock` chat clients ignore `options.httpClient`.
 
+## Integration tests against a local model
+
+A test that needs a real model, to check a prompt still gets a usable answer or a streamed reply still ends, can run against [Ollama](https://ollama.com) for free. Install it, start the server and pull a small model:
+
+```bash
+ollama serve &
+ollama pull qwen2.5:0.5b
+```
+
+Put a named provider section in your test resources and select it as the default, with `llm4s-ollama` as a test dependency ([Named provider sections](../getting-started/configuration#named-provider-sections)):
+
+```hocon
+# src/test/resources/application.conf
+llm4s {
+  defaultProvider = "ollama-test"
+  providers {
+    ollama-test {
+      provider = "ollama"
+      model    = "qwen2.5:0.5b"
+      baseUrl  = "http://localhost:11434"   # optional: this is the default
+    }
+  }
+}
+```
+
+The test builds its client from that configuration, as the application does. Before each test it asks the server which models it has, and cancels the test when the server does not answer or lacks the model, so a machine without Ollama reports it as canceled, not failed. The `LiveModel` tag marks the tests that need a model, so a run can leave them out ([below](#keep-live-calls-out-of-ci)). This is the whole file, imports included; llm4s runs the same suite against Ollama in its own CI:
+
+```scala
+import org.llm4s.config.Llm4sConfig
+import org.llm4s.llmconnect.LLMConnect
+import org.llm4s.llmconnect.model._
+import org.llm4s.model.ModelRegistryService
+import org.scalatest.Tag
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+import java.net.URI
+import scala.collection.mutable.ArrayBuffer
+import scala.io.Source
+import scala.util.{ Try, Using }
+
+object LiveModel extends Tag("LiveModel")
+
+class LLMIntegrationSpec extends AnyFlatSpec with Matchers {
+
+  // Run only where an Ollama server answers and has the model
+  private lazy val ollamaReady: Boolean =
+    Try {
+      val connection = URI.create("http://localhost:11434/api/tags").toURL.openConnection()
+      connection.setConnectTimeout(1000)
+      Using.resource(Source.fromInputStream(connection.getInputStream))(_.mkString).contains("qwen2.5:0.5b")
+    }.getOrElse(false)
+
+  private def client = for {
+    config   <- Llm4sConfig.defaultProvider()
+    registry <- Llm4sConfig.modelRegistryService()
+    given ModelRegistryService = registry
+    client <- LLMConnect.getClient(config)
+  } yield client
+
+  "LLMClient" should "complete a basic request" taggedAs LiveModel in {
+    assume(ollamaReady, "Ollama with qwen2.5:0.5b not available")
+
+    val reply = client.flatMap(_.complete(Conversation(Seq(UserMessage("Say hello in one word")))))
+
+    reply.map(_.content.trim.nonEmpty) shouldBe Right(true)
+  }
+
+  it should "stream a reply to its end" taggedAs LiveModel in {
+    assume(ollamaReady, "Ollama with qwen2.5:0.5b not available")
+
+    val chunks = ArrayBuffer.empty[StreamedChunk]
+    val reply  = client.flatMap(_.streamComplete(Conversation(Seq(UserMessage("Count: 1, 2, 3"))))(chunks += _))
+
+    reply.isRight shouldBe true
+    chunks should not be empty
+    chunks.last.finishReason should not be empty
+  }
+}
+```
+
+Assert on what is stable - the reply arrived and is not empty, it mentions what it must, a tool was called - never on the exact text. A small model and a low temperature (`CompletionOptions().withTemperature(0.0)`) make answers more repeatable, not identical.
+
+## Keep live calls out of CI
+
+The `LiveModel` tag marks every test that needs a model. ScalaTest's `-l` leaves a tag out and `-n` runs only that tag:
+
+```bash
+# Every test except those that need a model: the default for CI
+sbt "testOnly * -- -l LiveModel"
+
+# Only the tests that need a model, on a machine or a job that has one
+sbt "testOnly * -- -n LiveModel"
+```
+
+A CI job that runs them starts Ollama first:
+
+```yaml
+- name: Start Ollama
+  run: |
+    curl -fsSL https://ollama.com/install.sh | sh
+    ollama serve &
+    sleep 5
+    ollama pull qwen2.5:0.5b
+- name: Tests that need a model
+  run: sbt "testOnly * -- -n LiveModel"
+```
+
+Tests against a paid provider deserve a tag of their own, run by hand or on a schedule rather than on every push. How llm4s's own suites are split into tiers and run in CI is in the [Contributor Testing Guide](/contribute/testing-guide#10-tests-in-ci).
+
 ## Good to know
 
 - The client is thread-safe: calls from several threads are recorded one at a time and each gets its own position in the script.
@@ -540,9 +664,10 @@ When your code changes what it sends, replay fails with a `CassetteMismatchError
 - The kit registers no provider, so it never changes which provider `ProviderRegistry` or `Llm4sConfig` selects. You pass the client to the code under test yourself.
 - It does not contain a fake embedding client or a fake tracer. Real provider traffic is recorded and replayed with `CassetteHttpClient` ([above](#record-and-replay-a-providers-http)).
 - Its API is Scala. Java code tests with `FakeLlmClient` from `llm4s-java-api` instead ([A test with FakeLlmClient](java-migration#a-test-with-fakellmclient), [#1497](https://github.com/llm4s/llm4s/issues/1497)).
-- The hand-written mocks in the [Testing Guide](../getting-started/testing-guide) (`MockLLMClient`, `FailingMockClient` and the rest) do the same job with more code, and are still fine for a one-off.
 
 ## See also
 
 - [Error Handling](error-handling) for the error types a `Reply.failure` can carry.
 - [Reliability Guide](reliability) for `ReliableClient`.
+- [Store Contract Suites](agents/contract-suites) to test a `Checkpointer`, `RunQueue` or `LongTermStore` of your own, and [Evaluation](evaluation) to score a model's answers over a golden set.
+- [ScalaTest](https://www.scalatest.org/) and the [Ollama model library](https://ollama.com/library).

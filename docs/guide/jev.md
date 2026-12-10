@@ -2,8 +2,8 @@
 layout: page
 title: Jev decision model
 description: "Use llm4s-jev, a client for TypeSafe's Jev System One model: send a state and typed questions, and get typed answers your code can act on."
-parent: Core
-nav_order: 119
+parent: Media, Speech and Decisions
+nav_order: 5
 grand_parent: User Guide
 ---
 
