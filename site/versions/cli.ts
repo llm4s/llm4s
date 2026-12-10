@@ -5,16 +5,18 @@
 //   node versions/cli.ts build --kind starlight [--ref <version>=<ref>]... [--strict <version>]...
 //       site/build.sh <ref> <base> for each Starlight version, with DOCS_PREVIEW from the file. --ref builds a version
 //       from another ref (CI builds `next` from the pull request's HEAD); --strict forces that version's strict page map.
-//       Builds every version even when one fails, then exits 1 naming the failures.
+//       Builds each version independently: one that fails does not stop the others. Each that builds is recorded in
+//       out/built/ (deleted before its build starts); exits 1 naming the failures.
 //   node versions/cli.ts build --kind jekyll --bundle-dir <dir>
 //       each frozen version: the ref's docs/ extracted into .work/frozen-<version>, built there by `bundle exec jekyll
 //       build` with <dir>/Gemfile's bundle (docs/ in CI, whose gems setup-ruby installed) and baseurl <base>, then
-//       frozen (noindex, Scaladoc and llms.txt links to the live site's)
-//   node versions/cli.ts json [--include <v,v>]
+//       frozen (noindex, Scaladoc and llms.txt links to the live site's); recorded in out/built/ the same way
+//   node versions/cli.ts json [--include <v,v> | --built yes]
 //       writes out/site/versions.json (for a local preview of out/site)
-//   node versions/cli.ts merge --into <dir> --include <v,v>
-//       copies out/site/<v> for each listed version into <dir> and writes <dir>/versions.json listing them; refuses,
-//       copying nothing, when <dir> already has one of those paths
+//   node versions/cli.ts merge --into <dir> (--include <v,v> | --built yes)
+//       copies out/site/<v> for each listed version (or each recorded as built) into <dir> and writes
+//       <dir>/versions.json listing exactly those, so the menu offers only versions deployed; refuses, copying nothing,
+//       when <dir> already has one of those paths
 //
 // The output root is SITE_OUT (default site/out), as for build.sh. Exits 2 on a usage error or an invalid versions.yml.
 import { spawnSync } from 'node:child_process';
@@ -22,12 +24,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { realResolve, safeRemove, safeWrite } from '../convert/src/safe-fs.ts';
-import { freezeJekyll, isSafeRef, mergeInto, readVersions, releaseOf, versionsJson } from './versions.ts';
+import { builtVersions, clearBuilt, freezeJekyll, isSafeRef, mergeInto, readVersions, recordBuilt, releaseOf, versionsJson } from './versions.ts';
 import type { Kind, Versions } from './versions.ts';
 
 const SITE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FILE = process.env.SITE_VERSIONS ?? path.join(SITE, 'versions.yml');
 const OUT = path.resolve(process.env.SITE_OUT ?? path.join(SITE, 'out'));
+const BUILT = path.join(OUT, 'built');
 const ROOT = spawnSync('git', ['-C', SITE, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout.trim();
 
 function usage(msg: string): never {
@@ -69,6 +72,7 @@ function resolveRef(ref: string): string {
 function buildStarlight(v: Versions, overrides: Map<string, string>, strict: string[]): number {
   const failed: string[] = [];
   for (const x of v.versions.filter((y) => y.kind === 'starlight')) {
+    clearBuilt(BUILT, x.version);
     let ref: string;
     try {
       ref = overrides.get(x.version) ?? resolveRef(x.ref);
@@ -82,7 +86,8 @@ function buildStarlight(v: Versions, overrides: Map<string, string>, strict: str
     delete env.SITE_STRICT_MAP;
     if (strict.includes(x.version)) env.SITE_STRICT_MAP = 'yes';
     const r = spawnSync('bash', [path.join(SITE, 'build.sh'), ref, x.base], { env, stdio: 'inherit' });
-    if (r.status !== 0) failed.push(x.version);
+    if (r.status === 0) recordBuilt(BUILT, x.version);
+    else failed.push(x.version);
   }
   if (failed.length) {
     process.stderr.write(`versions: failed to build ${failed.join(', ')}\n`);
@@ -97,6 +102,7 @@ function buildJekyll(v: Versions, bundleDir: string): number {
   const siteRoot = path.join(OUT, 'site');
   for (const x of v.versions.filter((y) => y.kind === 'jekyll')) {
     try {
+      clearBuilt(BUILT, x.version);
       const ref = resolveRef(x.ref);
       process.stdout.write(`\n== ${x.version}: Jekyll at ${ref} into ${x.base} (frozen)\n`);
       const work = path.join(workRoot, `frozen-${x.version}`);
@@ -129,6 +135,7 @@ function buildJekyll(v: Versions, bundleDir: string): number {
       );
       if (r.status !== 0) throw new Error(`jekyll build failed (exit ${r.status ?? r.error?.message})`);
       process.stdout.write(`froze ${freezeJekyll(dest, x.base)} pages of ${x.version}\n`);
+      recordBuilt(BUILT, x.version);
     } catch (e) {
       process.stderr.write(`versions: ${x.version}: ${(e as Error).message}\n`);
       failed.push(x.version);
@@ -139,6 +146,15 @@ function buildJekyll(v: Versions, bundleDir: string): number {
     return 1;
   }
   return 0;
+}
+
+/** The versions --include names, or with `--built yes` those recorded in out/built/; undefined when neither is given. */
+function selected(v: Versions, args: Map<string, string[]>): string[] | undefined {
+  const built = one(args, 'built');
+  if (built !== undefined && built !== 'yes') usage(`--built must be yes: ${built}`);
+  if (built && args.has('include')) usage('give --include or --built yes, not both');
+  if (built) return builtVersions(v, BUILT);
+  return args.has('include') ? list(one(args, 'include')) : undefined;
 }
 
 const [command, ...rest] = process.argv.slice(2);
@@ -177,7 +193,7 @@ switch (command) {
     usage('build --kind starlight|jekyll');
   }
   case 'json': {
-    const include = args.has('include') ? list(one(args, 'include')) : undefined;
+    const include = selected(versions, args);
     let content: string;
     try {
       content = versionsJson(versions, include);
@@ -193,12 +209,14 @@ switch (command) {
   case 'merge': {
     const into = one(args, 'into');
     if (!into) usage('--into <the Pages site folder> is required');
-    const problems = mergeInto(versions, path.join(OUT, 'site'), path.resolve(into), list(one(args, 'include')));
+    const include = selected(versions, args);
+    if (!include) usage('--include <v,v> or --built yes is required');
+    const problems = mergeInto(versions, path.join(OUT, 'site'), path.resolve(into), include);
     if (problems.length) {
       process.stderr.write(`versions: nothing merged:\n  ${problems.join('\n  ')}\n`);
       process.exit(1);
     }
-    process.stdout.write(`merged ${list(one(args, 'include')).join(', ')} and versions.json into ${into}\n`);
+    process.stdout.write(`merged ${include.join(', ')} and versions.json into ${into}\n`);
     break;
   }
   default:

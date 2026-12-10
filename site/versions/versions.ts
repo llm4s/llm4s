@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { realResolve, safeDest, safeWrite, strictlyInside } from '../convert/src/safe-fs.ts';
+import { realResolve, safeDest, safeRemove, safeWrite, strictlyInside } from '../convert/src/safe-fs.ts';
 
 export type Kind = 'starlight' | 'jekyll';
 
@@ -224,4 +224,26 @@ export function freezeJekyll(dir: string, base: string): number {
 /** The release a tag names (`v1.0.0` -> `1.0.0`), for a frozen build's install snippets; null for any other ref. */
 export function releaseOf(ref: string): string | null {
   return /^v([0-9]+\.[0-9]+\.[0-9]+)$/.exec(ref)?.[1] ?? null;
+}
+
+/**
+ * The record of which versions built: one empty file per version in `dir` (out/built/), deleted before its build
+ * starts and written only when it succeeds, so a failed or partial build is never merged nor listed in versions.json.
+ */
+export function clearBuilt(dir: string, version: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  safeRemove(path.join(dir, version), dir);
+}
+
+export function recordBuilt(dir: string, version: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  const err = safeWrite(realResolve(dir), version, '');
+  if (err) throw new Error(err);
+}
+
+/** The versions recorded as built, in versions.yml's order; a file of a name the list does not have is ignored. */
+export function builtVersions(v: Versions, dir: string): string[] {
+  return v.versions
+    .filter((x) => fs.lstatSync(path.join(dir, x.version), { throwIfNoEntry: false })?.isFile() === true)
+    .map((x) => x.version);
 }

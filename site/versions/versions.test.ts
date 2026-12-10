@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listFiles, tempDir } from '../convert/test/helpers.ts';
-import { freezeJekyll, isSafeRef, menuEntries, mergeInto, parseVersions, readVersions, releaseOf, versionsJson } from './versions.ts';
+import { builtVersions, clearBuilt, freezeJekyll, isSafeRef, menuEntries, mergeInto, parseVersions, readVersions, recordBuilt, releaseOf, versionsJson } from './versions.ts';
 
 const SITE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(SITE, 'versions', 'cli.ts');
@@ -232,4 +232,57 @@ test('the CLI merge exits 1 and copies nothing on a collision', () => {
   assert.equal(r.status, 1);
   assert.match(String(r.stderr), /nothing merged:[\s\S]*collision: the site already has \/next\//);
   assert.deepEqual(listFiles(f.into), before);
+});
+
+test('the built record: written on success, cleared before a build, read in the file order', () => {
+  const v = parseVersions(VALID);
+  const dir = path.join(tempDir(), 'built');
+  assert.deepEqual(builtVersions(v, dir), [], 'no record: nothing built');
+  recordBuilt(dir, '1.0');
+  recordBuilt(dir, 'next');
+  recordBuilt(dir, 'unknown');
+  fs.mkdirSync(path.join(dir, '1.1'));
+  assert.deepEqual(builtVersions(v, dir), ['next', '1.0'], 'versions.yml order; a folder or an unlisted name is not a record');
+  clearBuilt(dir, 'next');
+  assert.deepEqual(builtVersions(v, dir), ['1.0']);
+  const outside = path.join(path.dirname(dir), 'keep');
+  fs.writeFileSync(outside, 'x');
+  assert.throws(() => clearBuilt(dir, '../keep'), /refusing to delete/);
+  assert.ok(fs.existsSync(outside));
+});
+
+test('a partial success merges and lists only the versions that built', () => {
+  // 1.1 failed: its folder may be half written, but it has no record, so neither the merge nor versions.json has it.
+  const v = parseVersions(VALID);
+  const f = fixture();
+  const built = path.join(f.parent, 'out', 'built');
+  recordBuilt(built, 'next');
+  recordBuilt(built, '1.0');
+  const include = builtVersions(v, built);
+  assert.deepEqual(mergeInto(v, f.from, f.into, include), []);
+  assert.ok(!fs.existsSync(path.join(f.into, '1.1')), 'the failed version is not deployed');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.into, 'versions.json'), 'utf8')), [
+    { version: 'next', label: 'next (main)', url: '/next/' },
+    { version: '1.0', label: '1.0', url: 'https://llm4s.org/1.0/' },
+  ]);
+  assert.deepEqual(JSON.parse(versionsJson(v, include)), menuEntries(v, ['next', '1.0']));
+});
+
+test('the CLI merges and lists the recorded versions with --built yes', () => {
+  const f = fixture();
+  const file = path.join(f.parent, 'versions.yml');
+  fs.writeFileSync(file, VALID);
+  const env = { SITE_VERSIONS: file, SITE_OUT: path.join(f.parent, 'out') };
+  recordBuilt(path.join(f.parent, 'out', 'built'), '1.1');
+  const both = cli(['merge', '--into', f.into, '--built', 'yes', '--include', '1.1'], env);
+  assert.equal(both.status, 2);
+  assert.match(String(both.stderr), /not both/);
+  const r = cli(['merge', '--into', f.into, '--built', 'yes'], env);
+  assert.equal(r.status, 0, String(r.stderr));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.into, 'versions.json'), 'utf8')).map((e: { version: string }) => e.version), ['1.1']);
+  assert.ok(!fs.existsSync(path.join(f.into, 'next')));
+  const none = fixture();
+  const n = cli(['merge', '--into', none.into, '--built', 'yes'], { SITE_VERSIONS: file, SITE_OUT: path.join(none.parent, 'out') });
+  assert.equal(n.status, 1, 'nothing built: nothing merged');
+  assert.match(String(n.stderr), /no version to merge/);
 });
