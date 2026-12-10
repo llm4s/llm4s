@@ -119,8 +119,13 @@ Then `export LLM4S_PROVIDER=claude`, or override it for one run with `-Dllm4s.de
 property wins over `application.conf`, which wins over the modules' `reference.conf`. To use several providers at
 once, load a section by name with `Llm4sConfig.provider(ProviderName("claude"))`.
 
-A section billed to a second account sets its own key, which wins over the shared one:
-`apiKey = ${?OPENAI_BATCH_API_KEY}`.
+A section billed to a second account sets its own `apiKey`, which wins over the shared key **only when it is set**.
+With `apiKey = ${?OPENAI_BATCH_API_KEY}` and that variable unset, the `?` leaves `apiKey` out, so the section quietly
+uses `OPENAI_API_KEY` and bills the shared account. Where that must not happen, drop the `?`:
+`apiKey = ${OPENAI_BATCH_API_KEY}`. An unset variable then fails every load of the configuration with
+`Could not resolve substitution to a value: ${OPENAI_BATCH_API_KEY}`, for every section, until it is set. To keep the
+other sections loading, keep the `?` and check that the variable is set before you start a workload that must bill the
+second account.
 
 ## Where to go from here
 
