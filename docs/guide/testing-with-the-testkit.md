@@ -548,6 +548,8 @@ When your code changes what it sends, replay fails with a `CassetteMismatchError
   - What is masked, and so what matches, depends on which secrets the JVM has registered as `Secret`s: a request recorded in a JVM that held a secret may not match the same request replayed in one that did not.
   - Embedding clients that take a supplied HTTP client (`voyage`, `jina`, `cohere`, `openai` embeddings) record and replay too; the `openai`, `anthropic` and `bedrock` chat clients ignore `options.httpClient`.
 
+[CassetteReplayExample](/examples/#cassette-replay) runs all three steps (record, replay, a changed request) against a fake provider, so it needs no API key and no network.
+
 ## Integration tests against a local model
 
 A test that needs a real model, to check a prompt still gets a usable answer or a streamed reply still ends, can run against [Ollama](https://ollama.com) for free. Install it, start the server and pull a small model:
