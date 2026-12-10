@@ -34,6 +34,8 @@ done
 DOCS=(
   "check-doc-versions.sh"
   "check-doc-nav-order.sh"
+  "test-check-config-keys.sh"
+  "check-config-keys.sh"
   "test-check-support-table.sh"
   "check-support-table.sh"
   "test-check-doc-seo.sh"

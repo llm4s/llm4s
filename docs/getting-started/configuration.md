@@ -1238,6 +1238,10 @@ These are the variables bound by a `${?VAR}` in some llm4s module's `reference.c
 work without any configuration of your own. Each sets the config key beside it, which you can
 also set in `application.conf` or with `-D`.
 
+The [Configuration keys](../reference/configuration-keys) reference lists every `llm4s.*` key a
+module's `reference.conf` defines, with its type, default, variable, artifact and meaning. It is
+generated from the `reference.conf` files, so it is never out of date.
+
 | Variable | Config key | Bound by |
 |---|---|---|
 | `TRACING_MODE` | `llm4s.tracing.mode` (`console` - the default - or `none`, both built in; `langfuse`, `opentelemetry`, `file`, or the mode of any other `TracingBackend` on the classpath) | `llm4s-core` |
