@@ -3,8 +3,8 @@ layout: page
 title: Image Generation
 description: "Generate and edit images from Scala with LLM4S: OpenAI GPT Image, Stability AI, Hugging Face or a Stable Diffusion server, with options."
 search_title: "Generate images in Scala with LLM4S"
-parent: Core
-nav_order: 116
+parent: Media, Speech and Decisions
+nav_order: 1
 grand_parent: User Guide
 ---
 

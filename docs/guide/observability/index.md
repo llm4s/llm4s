@@ -3,10 +3,13 @@ layout: page
 title: Monitoring
 description: "Monitor LLM4S applications in production: logging, tracing with Langfuse or OpenTelemetry, metrics, token usage and cost, and provider reliability."
 search_title: "Monitor LLM apps in Scala: tracing, metrics and cost"
-nav_order: 705
-parent: Operations
+nav_order: 7
+parent: Production
 grand_parent: User Guide
 has_children: true
+redirect_from:
+  - /guide/patterns/production-monitoring
+  - /guide/patterns/production-monitoring.html
 ---
 
 # Monitoring LLM4S Applications
@@ -33,7 +36,31 @@ Monitoring LLM applications differs from traditional service monitoring. Key con
 - **Trace debugging** - Understanding multi-turn conversations and tool executions
 - **Quality signals** - Beyond uptime: response relevance, hallucinations, guardrail triggers
 
-LLM4S provides tracing infrastructure through multiple backends. Production monitoring typically combines tracing with your existing logging and alerting stack.
+In production you need two views: traces, to see what one request or agent run did, and metrics, to see whether all
+of them are healthy and what they cost. LLM4S ships both as modules you add, configured rather than hand-written, and
+production monitoring typically combines them with your existing logging and alerting stack.
+
+### What ships
+
+| Need | Component | Module |
+|---|---|---|
+| Traces of LLM calls and agent runs in an LLM tool | Langfuse tracing backend (`TRACING_MODE=langfuse`) | `llm4s-observability` |
+| Traces in your existing APM | OpenTelemetry tracing backend (`TRACING_MODE=opentelemetry`), GenAI semantic conventions | `llm4s-observability-otel` |
+| Request, token, cost, error and latency metrics | `PrometheusMetrics` and its `/metrics` endpoint | `llm4s-observability-prometheus` |
+| The same metrics in an existing Micrometer registry | `MicrometerMetrics` | `llm4s-observability-micrometer` |
+| Runs, claims, commits and run queue metrics of the agent runtime | `MeteredCheckpointer`, and an `AgentWorker` given the collector | `llm4s-agent` |
+| Spend and token totals in process, with no infrastructure | `CostTracker` | `llm4s-observability` |
+| Inspecting traces in tests or in process | the trace collector (`collector` mode) | `llm4s-observability` |
+
+All tracing backends implement the `Tracing` contract in core and can be combined with `TracingComposer.combine`;
+all metrics backends implement `MetricsCollector` and can be combined with `MetricsCollector.compose`.
+
+To trace an agent, read the tracer from configuration and give it to the builder: `Llm4sConfig.tracing()` reads
+`llm4s.tracing.mode` (bound to `TRACING_MODE`), `Tracing.fromSettings` builds the selected backend, and an agent built
+`withTracing` records each run's model calls, tool calls and token usage and ends each run with one
+`TraceEvent.AgentRunEnded`. [Agent tracing and metrics](agents#turning-it-on) has the code. `Tracing.fromSettings`
+returns an error when the backend is missing or cannot start; if tracing must never stop the application, log the
+error and fall back: `Tracing.fromSettings(settings).getOrElse(new NoOpTracing())`.
 
 ---
 
@@ -1069,6 +1096,16 @@ tracing.traceCost(
 )
 ```
 
+### Spend in process, per thread and across the fleet
+
+- **Per process:** `CostTracker.create()` (`llm4s-observability`) is a `MetricsCollector`; pass it, or compose it with
+  Prometheus, to `LLMConnect.getClient`, then read `totalCost`, `byModel` or `summary`.
+- **Per conversation:** `AgentResult.usage` carries the token usage and cost accumulated over the thread, and
+  `runUsage` what this run added; a traced agent sends each model call's usage to its tracing backend as
+  `TokenUsageRecorded`. See [Usage and cost](agents#usage-and-cost).
+- **Fleet-wide:** the Prometheus series include estimated spend by model (`llm4s_cost_usd_total`).
+- **Reducing it:** [Cost controls](../cost-controls) and [Caching](../caching).
+
 ### Budget Awareness
 
 Use context budget methods to prevent runaway costs:
@@ -1133,7 +1170,7 @@ Before deploying, verify monitoring coverage:
 Current monitoring limitations in LLM4S:
 
 - **Prometheus metrics cover LLM and image-generation calls, not traces** (see [Metrics](#metrics)) - `PrometheusMetrics` (`llm4s-observability-prometheus`) records requests, tokens, cost, errors and latency through `MetricsCollector`; for span-level data, read `InMemoryTraceStore` and push to your Prometheus client, or implement a custom `TraceStore` that writes directly to a metrics registry
-- **No automatic cost aggregation** - Langfuse provides this via its dashboard; for in-process aggregation, sum `cost_usd` attributes from `SpanKind.Rag` and `SpanKind.LlmCall` spans in `InMemoryTraceStore`
+- **Cost is aggregated per process, not per trace** - `CostTracker` totals spend by model in process and Langfuse in its dashboard; for a per-trace total, sum `cost_usd` attributes from `SpanKind.Rag` and `SpanKind.LlmCall` spans in `InMemoryTraceStore`
 - **No real-time streaming metrics** - Streaming completions are traced on completion, not in-flight
 - **Guardrail metrics require custom tracing** - Add `traceEvent` calls in guardrail implementations; the resulting spans are then queryable via `InMemoryTraceStore`
 

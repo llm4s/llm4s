@@ -3,9 +3,9 @@ layout: page
 title: RAG for Enterprise
 description: "Production RAG with llm4s-rag: chunking, loading and syncing large document sets, hybrid search with reranking, permissions, evaluation and cost."
 search_title: "Enterprise RAG patterns for Scala LLM applications"
-parent: Real-World Application Patterns
-grand_parent: Operations
-nav_order: 2
+parent: RAG and Data
+grand_parent: User Guide
+nav_order: 309
 ---
 
 # RAG for Enterprise
@@ -96,7 +96,7 @@ Faithfulness, answer relevancy, context precision and context recall (RAGAS), an
 chunking strategies, fusion strategies and embedding providers on your dataset, are in
 [RAG evaluation](../rag-evaluation). Change one setting at a time and compare the scores. In production,
 `withTracing` traces each model call the pipeline makes - answering, reranking, rewriting and condensing - with its
-token usage tagged by operation ([Production Monitoring](production-monitoring)).
+token usage tagged by operation ([Monitoring](../observability/)).
 
 ## See also
 

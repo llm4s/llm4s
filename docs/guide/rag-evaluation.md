@@ -4,7 +4,7 @@ title: RAG Evaluation
 description: "Measure the quality of a RAG pipeline in Scala with RAGAS metrics (faithfulness, relevancy, context precision and recall) and the LLM4S benchmark harness."
 search_title: "Evaluate RAG pipelines in Scala with RAGAS metrics"
 parent: RAG and Data
-nav_order: 305
+nav_order: 307
 grand_parent: User Guide
 cites_issues: [3018]
 ---

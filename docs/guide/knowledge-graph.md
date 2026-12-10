@@ -5,7 +5,7 @@ description: "Build, store and query a knowledge graph in Scala, extract relatio
 search_title: "Knowledge graphs in Scala with LLM4S"
 parent: RAG and Data
 grand_parent: User Guide
-nav_order: 311
+nav_order: 306
 ---
 
 # Knowledge Graph

@@ -3,7 +3,7 @@ layout: page
 title: Writing Middleware
 description: "Write your own LLM4S agent middleware: hooks around the turn, model calls and tool calls, state, prompt sections, ordering, errors and tests."
 search_title: "Custom agent middleware in Scala: hooks and ordering"
-nav_order: 9.6
+nav_order: 10
 parent: Agents
 grand_parent: User Guide
 ---

@@ -2,8 +2,8 @@
 layout: page
 title: Store Contract Suites
 description: "Test your own Checkpointer, RunQueue, LongTermStore or FileBackend with llm4s-agent-testkit: the ScalaTest contract suites, their hooks and what each one checks."
-nav_order: 9.7
-parent: Agents
+nav_order: 2
+parent: Testing and Evaluation
 grand_parent: User Guide
 ---
 

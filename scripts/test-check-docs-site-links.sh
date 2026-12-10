@@ -116,6 +116,14 @@ expect_pass "a relative link on a permalink page resolves against the permalink 
 new_case; printf -- '---\npermalink: /pp/\n---\n# P\n[sib](b)\n' > "$C/docs/p.md"
 expect_fail "a permalink page's sibling link is read under the permalink (/pp/b)" "NEW BROKEN LINK docs/p.md:5 -> b (page-missing)"
 
+new_case; printf -- '---\ntitle: A\nredirect_from:\n  - /old/merged\n  - /old/dir/\n---\n# A\n\n## Intro\n' > "$C/docs/guide/a.md"
+page t '[m](/old/merged) [h](/old/merged.html) [d](/old/dir/) [n](/old/dir) [i](/old/dir/index.html) [x](/old/merged#intro)'
+expect_pass "a redirect_from URL reaches its page, with the page's anchors"
+
+new_case; printf -- '---\ntitle: A\nredirect_from:\n  - /old/merged\n---\n# A\n' > "$C/docs/guide/a.md"
+page t '[x](/old/merged#nope) [y](/old/other)'
+expect_fail "a redirect_from URL has only its page's anchors, and names no other URL" "NEW BROKEN LINK docs/guide/t.md:4 -> /old/merged#nope (stale-anchor)"
+
 # ---- broken links, each with its cause
 new_case; page t 'line one
 [gone](nothing-here)'

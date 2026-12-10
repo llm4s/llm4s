@@ -55,7 +55,6 @@ not convert the same one.
 | `getting-started/next-steps.md` | 10 | checked |
 | `getting-started/ollama-quickstart.md` | 7 | checked |
 | `getting-started/repl.md` | 5 | checked |
-| `getting-started/testing-guide.md` | 8 | checked |
 | `guide/agents/delegation.md` | 6 | checked |
 | `guide/agents/durable-checkpointers.md` | 22 | checked |
 | `guide/agents/graphs.md` | 6 | checked |
@@ -74,7 +73,7 @@ not convert the same one.
 | `guide/context-window-pruning.md` | 25 | checked |
 | `guide/cost-controls.md` | 6 | checked |
 | `guide/custom-tools.md` | 8 | checked |
-| `guide/data-protection.md` | 3 | checked |
+| `guide/data-protection.md` | 5 | checked |
 | `guide/direct-style.md` | 11 | checked |
 | `guide/document-loaders.md` | 12 | checked |
 | `guide/embeddings.md` | 6 | checked |
@@ -92,10 +91,8 @@ not convert the same one.
 | `guide/observability/provider-exchange-logging.md` | 6 | checked |
 | `guide/patterns/error-recovery.md` | 1 | checked |
 | `guide/patterns/multi-agent-orchestration.md` | 1 | checked |
-| `guide/patterns/production-monitoring.md` | 1 | checked |
 | `guide/patterns/rag-enterprise.md` | 1 | checked |
 | `guide/patterns/scaling-strategies.md` | 1 | checked |
-| `guide/patterns/security-best-practices.md` | 2 | checked |
 | `guide/permission-based-rag.md` | 23 | checked |
 | `guide/prompts.md` | 6 | checked |
 | `guide/providers.md` | 23 | checked |
