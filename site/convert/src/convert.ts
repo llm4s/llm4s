@@ -116,7 +116,11 @@ export function liquidCode(body: string): string {
 /** Why a page needs components rather than conversion, or null when it converts. */
 export function needsComponents(page: SourcePage): string | null {
   if (page.frontMatter.layout === 'landing' && !page.isPost) return 'uses the landing layout';
-  const includes = [...new Set([...liquidCode(page.body).matchAll(LANDING_INCLUDE)].map((m) => m[1]))];
+  // A Markdown include (`_includes/*.md`) renders to Markdown through Liquid, so it converts; HTML includes are
+  // components and need a hand-built page.
+  const includes = [...new Set([...liquidCode(page.body).matchAll(LANDING_INCLUDE)].map((m) => m[1]))].filter(
+    (name) => !name.endsWith('.md'),
+  );
   if (includes.length) return `uses the HTML include(s) ${includes.join(', ')}`;
   return null;
 }
