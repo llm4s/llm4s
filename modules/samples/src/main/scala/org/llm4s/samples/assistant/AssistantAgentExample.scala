@@ -53,6 +53,8 @@ import scala.util.Using
  * - "Check the weather in Paris, then visit Wikipedia and search for weather" (combines tools)
  *
  * Sessions are automatically saved to `./sessions/` directory as markdown files.
+ *
+ * @needs service Node.js, for `npx` to start the Playwright MCP server, and a configured provider
  */
 object AssistantAgentExample {
   private val logger = LoggerFactory.getLogger(getClass)

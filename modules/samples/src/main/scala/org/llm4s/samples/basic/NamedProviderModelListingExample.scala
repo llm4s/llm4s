@@ -18,6 +18,8 @@ import org.slf4j.LoggerFactory
  *
  * To run:
  *   sbt "samples/runMain org.llm4s.samples.basic.NamedProviderModelListingExample"
+ *
+ * @needs local-model Ollama running: it lists the models of the `ollama-local` section
  */
 object NamedProviderModelListingExample:
   def main(args: Array[String]): Unit =

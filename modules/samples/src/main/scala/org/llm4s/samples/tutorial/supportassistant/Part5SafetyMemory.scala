@@ -13,6 +13,8 @@ import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
  *   sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part5SafetyMemory"          # scripted, no key
  *   sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part5SafetyMemory --live"   # your provider
  * }}}
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part5SafetyMemory [--live]"
  */
 object Part5SafetyMemory {
 

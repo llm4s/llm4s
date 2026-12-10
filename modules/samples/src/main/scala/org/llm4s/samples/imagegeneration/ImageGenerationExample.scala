@@ -14,6 +14,9 @@ import scala.concurrent.duration.*
  * - Use custom options (size, seed, etc.)
  * - Handle errors gracefully
  * - Save images to disk
+ *
+ * @needs service a Stable Diffusion WebUI API at `http://localhost:7860`; the opt-in OpenAI part needs an OpenAI
+ *   default provider
  */
 object ImageGenerationExample {
   private val logger = LoggerFactory.getLogger(getClass)

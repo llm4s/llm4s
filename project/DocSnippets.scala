@@ -29,7 +29,6 @@ object DocSnippets {
   /** The pages whose snippets are compiled. Paths are relative to `docs/`. */
   val pages: Seq[String] = Seq(
     "ai-assistants.md",
-    "examples/index.md",
     "getting-started/configuration-in-code.md",
     "getting-started/configuration.md",
     "getting-started/configure-a-provider.md",
@@ -79,6 +78,7 @@ object DocSnippets {
     "guide/http-transport.md",
     "guide/hybrid-search.md",
     "guide/image-generation.md",
+    "guide/image-processing.md",
     "guide/jev.md",
     "guide/kafka.md",
     "guide/knowledge-graph.md",
@@ -98,6 +98,7 @@ object DocSnippets {
     "guide/patterns/rag-enterprise.md",
     "guide/patterns/scaling-strategies.md",
     "guide/permission-based-rag.md",
+    "guide/production-deployment.md",
     "guide/prompts.md",
     "guide/providers.md",
     "guide/rag-evaluation.md",

@@ -11,6 +11,8 @@ package org.llm4s.samples.tutorial.supportassistant
  *   sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part6Testing"          # scripted, no key
  *   sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part6Testing --live"   # your provider
  * }}}
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part6Testing [--live]"
  */
 object Part6Testing {
 

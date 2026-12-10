@@ -82,6 +82,9 @@ import org.slf4j.LoggerFactory
  * 5. Stop the metrics server
  *
  * For more information, see: https://github.com/llm4s/llm4s/docs/guide/observability
+ *
+ * @needs api-key `OPENAI_API_KEY`, an OpenAI section selected with `LLM4S_PROVIDER`, and `llm4s.metrics.enabled =
+ *   true`
  */
 object PrometheusMetricsExample {
   private val logger = LoggerFactory.getLogger(getClass)

@@ -576,6 +576,9 @@ lazy val llm4s = (project in file("."))
     // `generateModulesCatalogue` writes docs/_data/modules.yml, the published modules docs/reference/modules.md lists
     // (#3773); `dumpBuildModel` embeds the same text, and scripts/check-modules-catalogue.sh fails when they differ.
     commands += ModulesCatalogue.command,
+    // `generateSamplesCatalogue` writes docs/_data/samples.yml, every runnable sample docs/examples/index.md lists
+    // (#3778); `dumpBuildModel` embeds the same text, and scripts/check-samples-catalogue.sh fails when they differ.
+    commands += SamplesCatalogue.command,
     // `sbt testPlatform`: only the tests that exercise platform-specific behaviour, for CI's Windows job.
     // See project/PlatformTests.scala.
     PlatformTests.settings(PerformanceTestTag),

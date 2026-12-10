@@ -347,7 +347,24 @@ class Site(object):
     def anchors(self, rec):
         if rec["anchors"] is None:
             rec["anchors"] = page_anchors(rec["text"])
+            # The sample catalogue's headings and entries are written by a Liquid include from its data file
+            # (docs/_data/samples.yml, #3778): a page that includes it has the anchors the data names.
+            if re.search(r"\{%-?\s*include\s+samples-catalogue\.md", rec["text"]):
+                rec["anchors"] |= catalogue_anchors(os.path.join(self.root, "_data", "samples.yml"))
         return rec["anchors"]
+
+
+def catalogue_anchors(path):
+    """The `anchor:` values and `aliases:` lists of the generated sample catalogue, read without a YAML library."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return set()
+    found = set(re.findall(r'^\s+anchor:\s*"([^"]+)"', text, re.MULTILINE))
+    for m in re.finditer(r"^\s+aliases:\s*\[([^\]]*)\]", text, re.MULTILINE):
+        found |= set(re.findall(r'"([^"]+)"', m.group(1)))
+    return found
 
 
 def extract_links(text):
