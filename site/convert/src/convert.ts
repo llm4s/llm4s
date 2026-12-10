@@ -65,6 +65,19 @@ export interface ConvertResult {
   /** Literal `.html` aliases, each written to the public folder as a static redirect page. */
   htmlRedirects: Record<string, string>;
   assets: string[];
+  /** Every page's source and its addresses, for the cutover's file moves (#3784): the CLI writes it as path-map.json. */
+  pathMap: PathMapEntry[];
+}
+
+/**
+ * One page of the path map: its source in the repository, the URL the live Jekyll site serves it at, its URL in this
+ * version, and the old URLs its `redirect_from:` keeps (each also redirected under the version).
+ */
+export interface PathMapEntry {
+  source: string;
+  liveUrl: string;
+  url: string;
+  redirectFrom: string[];
 }
 
 export interface PageContext {
@@ -520,7 +533,10 @@ export function convertSite(opts: ConvertOptions): ConvertResult {
   writeJson(opts.dataDir, 'nav.json', nav);
   writeJson(opts.dataDir, 'sidebar.json', sidebar satisfies SidebarItem[]);
   writeJson(opts.dataDir, 'redirects.json', redirects);
-  return { pages: reports, siteWarnings, siteErrors, redirects, htmlRedirects, assets: [...usedAssets].sort() };
+  const pathMap: PathMapEntry[] = site.pages
+    .map((p) => ({ source: `docs/${p.rel}`, liveUrl: p.url, url: newUrlOf(opts.base, p), redirectFrom: Object.keys(redirectsOf(opts.base, p)).sort() }))
+    .sort((a, b) => a.source.localeCompare(b.source));
+  return { pages: reports, siteWarnings, siteErrors, redirects, htmlRedirects, assets: [...usedAssets].sort(), pathMap };
 }
 
 function writeJson(dir: string, name: string, value: unknown): void {

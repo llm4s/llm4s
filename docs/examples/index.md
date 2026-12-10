@@ -32,7 +32,7 @@ and is run in CI:
 - [Extract data from an email](cookbook/email-extraction)
 - [Summarise a long document](cookbook/summarise)
 - [Answer questions over a folder of files](cookbook/folder-qa)
-- [An agent that calls two tools](cookbook/tool-calling)
+- [Call tools from an agent](cookbook/tool-calling)
 - [A guardrailed chatbot](cookbook/guardrails)
 - [Stream tokens](cookbook/streaming)
 - [Fall back between providers](cookbook/fallback)

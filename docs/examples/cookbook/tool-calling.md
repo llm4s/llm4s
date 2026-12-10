@@ -1,6 +1,6 @@
 ---
 layout: page
-title: An agent that calls two tools
+title: Call tools from an agent
 description: "Give an LLM4S agent an exchange-rate tool of your own plus the built-in calculator, and let the model chain the two to answer."
 search_title: "LLM tool calling in Scala: an agent with two tools"
 parent: Cookbook
@@ -8,7 +8,7 @@ grand_parent: Examples
 nav_order: 5
 ---
 
-# An agent that calls two tools
+# Call tools from an agent
 {: .no_toc }
 
 Give an agent an exchange-rate tool of its own and the built-in calculator, and let the model chain them.
@@ -46,7 +46,7 @@ object ToolCallingRecipe extends RecipeApp {
 
   val info: RecipeInfo = RecipeInfo(
     id = "tool-calling",
-    title = "An agent that calls two tools",
+    title = "Call tools from an agent",
     summary = "Give an agent an exchange-rate tool and the calculator, and let the model chain them.",
     mainClass = "org.llm4s.samples.cookbook.ToolCallingRecipe"
   )

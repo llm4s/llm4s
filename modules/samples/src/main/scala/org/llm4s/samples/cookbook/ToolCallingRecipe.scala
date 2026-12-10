@@ -16,7 +16,7 @@ object ToolCallingRecipe extends RecipeApp {
 
   val info: RecipeInfo = RecipeInfo(
     id = "tool-calling",
-    title = "An agent that calls two tools",
+    title = "Call tools from an agent",
     summary = "Give an agent an exchange-rate tool and the calculator, and let the model chain them.",
     mainClass = "org.llm4s.samples.cookbook.ToolCallingRecipe"
   )

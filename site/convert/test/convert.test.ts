@@ -52,6 +52,22 @@ test('the fixture site has no failed page, one skipped page and a report of a st
   assert.deepEqual(result.assets, ['/guide/agents/card.png', '/image_assets/diagram.png', '/image_assets/social/default.png', '/image_assets/social/guide.png']);
 });
 
+test('the path map lists every page: its source, live URL, URL in the version and redirect_from URLs (#3784)', () => {
+  const { result } = convertFixture();
+  const sources = result.pathMap.map((e) => e.source);
+  assert.deepEqual(sources, [...sources].sort());
+  assert.deepEqual(new Set(sources), new Set(result.pages.map((p) => `docs/${p.source}`)));
+  assert.ok(!sources.some((s) => s.includes('design/') || s.includes('raw-notes')));
+  for (const e of result.pathMap) {
+    assert.equal(e.url, result.pages.find((p) => `docs/${p.source}` === e.source)?.url);
+    assert.ok(e.url.startsWith('/next/') && e.url.endsWith('/'), e.url);
+    assert.ok(e.liveUrl.startsWith('/') && !e.liveUrl.startsWith('/next/'), e.liveUrl);
+  }
+  const contributing = result.pathMap.find((e) => e.source === 'docs/reference/contributing.md')!;
+  assert.ok(contributing.redirectFrom.includes('/reference/contributing'), contributing.redirectFrom.join(', '));
+  assert.deepEqual(result.pathMap.find((e) => e.source === 'docs/index.md'), { source: 'docs/index.md', liveUrl: '/', url: '/next/', redirectFrom: [] });
+});
+
 test('an excluded directory and a file without front matter are not pages', () => {
   const site = readSite(path.join(SITE, 'docs'));
   assert.ok(!site.pages.some((p) => p.rel.startsWith('design/')));

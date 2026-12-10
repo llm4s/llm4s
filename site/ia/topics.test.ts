@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { NavPage } from '../convert/src/nav.ts';
-import { buildInformationArchitecture, checkPageMap } from './topics.ts';
+import { buildInformationArchitecture, checkPageMap, topicLink } from './topics.ts';
 import type { MapRow } from './topics.ts';
 
 function page(source: string, label: string, order: number | null = null, post = false): NavPage {
@@ -163,4 +163,11 @@ test('six tabs, groups in map order, index first then nav_order; off pages and p
   assert.deepEqual(offSidebar.sort(), ['/_posts/2026-11-25-llm4s-1.0.0', '/community']);
   assert.deepEqual(trail['guide/providers'], ['Guides', 'Calling models']);
   assert.deepEqual(trail['getting-started/installation'], ['Learn', 'Get started']);
+});
+
+test('a tab link reaches starlight-sidebar-topics without the base, which the plugin adds (#3784)', () => {
+  assert.equal(topicLink('/next/guide/', '/next/'), '/guide/');
+  assert.equal(topicLink('/1.1/getting-started/', '/1.1/'), '/getting-started/');
+  assert.equal(topicLink('/next/', '/next/'), '/');
+  assert.equal(topicLink('https://example.org/x/', '/next/'), 'https://example.org/x/');
 });
