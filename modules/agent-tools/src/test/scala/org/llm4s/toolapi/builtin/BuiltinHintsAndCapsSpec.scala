@@ -40,6 +40,41 @@ class BuiltinHintsAndCapsSpec extends AnyFlatSpec with Matchers {
     hintsOf(posting, "http_request").map(_.readOnly) shouldBe Some(false)
   }
 
+  private def writeHints(config: WriteConfig): Option[ToolHints] =
+    hintsOf(ok(BuiltinTools.registry(Seq(ok(WriteFileTool.createSafe(config))))), "write_file")
+
+  private def httpHints(methods: String*): Option[ToolHints] =
+    hintsOf(
+      ok(BuiltinTools.registry(Seq(ok(HTTPTool.createSafe(HttpConfig(allowedMethods = methods)))))),
+      "http_request"
+    )
+
+  it should "make write_file destructive only when it may overwrite a file" in {
+    val dir   = Files.createTempDirectory("write-hints").toString
+    val hints = writeHints(WriteConfig(allowedPaths = Seq(dir))).getOrElse(fail("write_file reports no hints"))
+    hints.readOnly shouldBe false
+    hints.destructive shouldBe false
+    hints.idempotent shouldBe false
+    hints.openWorld shouldBe false
+    writeHints(WriteConfig(allowedPaths = Seq(dir), allowOverwrite = true)).map(_.destructive) shouldBe Some(true)
+  }
+
+  it should "make http_request read-only, idempotent and not destructive when it allows only safe methods" in {
+    val hints = httpHints("GET", "HEAD", "OPTIONS").getOrElse(fail("http_request reports no hints"))
+    hints.readOnly shouldBe true
+    hints.destructive shouldBe false
+    hints.idempotent shouldBe true
+    hints.openWorld shouldBe true
+    httpHints("get", "head").map(_.readOnly) shouldBe Some(true)
+  }
+
+  it should "make http_request destructive only when it allows PUT or DELETE" in {
+    httpHints("GET", "POST").map(h => (h.readOnly, h.destructive)) shouldBe Some((false, false))
+    Seq("PUT", "DELETE").foreach { method =>
+      withClue(method)(httpHints("GET", method).map(h => (h.readOnly, h.destructive)) shouldBe Some((false, true)))
+    }
+  }
+
   it should "give a tool of one's own that shares a built-in name no hints" in {
     val mine = ok(
       ToolBuilder[String]("read_file", "mine", Schema.`object`[Map[String, Any]]("p"))
