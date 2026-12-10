@@ -16,8 +16,10 @@
 //       writes out/site/versions.json (for a local preview of out/site)
 //   node versions/cli.ts merge --into <dir> (--include <v,v> | --built yes)
 //       copies out/site/<v> for each listed version (or each recorded as built) into <dir> and writes
-//       <dir>/versions.json listing exactly those, so the menu offers only versions deployed; refuses, copying nothing,
-//       when <dir> already has one of those paths
+//       <dir>/versions.json listing exactly those, so the menu offers only versions deployed. Each version's images,
+//       fonts and PDFs go to the shared pool <dir>/_assets/, one file per content, and its references are rewritten to
+//       it (versions/assets.ts). Refuses, writing nothing, when <dir> already has one of those paths or /_assets/, or
+//       when a reference would point at a missing file
 //
 // The output root is SITE_OUT (default site/out), as for build.sh. Exits 2 on a usage error or an invalid versions.yml.
 import { spawnSync } from 'node:child_process';
@@ -218,12 +220,21 @@ switch (command) {
     if (!into) usage('--into <the Pages site folder> is required');
     const include = selected(versions, args);
     if (!include) usage('--include <v,v> or --built yes is required');
-    const problems = mergeInto(versions, path.join(OUT, 'site'), path.resolve(into), include);
+    const mb = (n: number): string => `${(n / 1e6).toFixed(1)} MB`;
+    const problems = mergeInto(versions, path.join(OUT, 'site'), path.resolve(into), include, (r) => {
+      process.stdout.write(
+        `pooled ${r.pooledFiles} asset files (${mb(r.pooledBytes)}) into /_assets/ as ${r.poolFiles} (${mb(r.poolBytes)}); ` +
+          `dropped ${r.droppedFiles} unreferenced frozen image_assets files (${mb(r.droppedBytes)}); rewrote ${r.rewrittenFiles} files\n`,
+      );
+      if (r.unreferencedKept.length) {
+        process.stdout.write(`kept in place, no reference resolves to them: ${r.unreferencedKept.length} files, e.g. ${r.unreferencedKept.slice(0, 3).join(', ')}\n`);
+      }
+    });
     if (problems.length) {
-      process.stderr.write(`versions: nothing merged:\n  ${problems.join('\n  ')}\n`);
+      process.stderr.write(`versions: nothing merged: ${problems.length} problem(s):\n  ${problems.join('\n  ')}\n`);
       process.exit(1);
     }
-    process.stdout.write(`merged ${include.join(', ')} and versions.json into ${into}\n`);
+    process.stdout.write(`merged ${include.join(', ')}, /_assets/ and versions.json into ${into}\n`);
     break;
   }
   default:

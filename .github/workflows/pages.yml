@@ -324,9 +324,14 @@ jobs:
       # The preview never stops the live deploy: from here to the upload, every step is continue-on-error, setup
       # included. Each version builds independently and is recorded in site/out/built/ only when it succeeds; the merge
       # copies just those and writes /versions.json listing just those, so the menu never offers a version that is not
-      # deployed. It refuses, copying nothing, when the live site already has /<version>/ or /versions.json. A failure
-      # is reported as a warning (each pull request already builds every Starlight version, in docs-site.yml). A ref
-      # from before site/versions.yml skips it all.
+      # deployed. Each version's images, fonts and PDFs go to one shared pool, /_assets/<sha-256 prefix>.<ext>, and its
+      # references are rewritten to it, so identical files are deployed once for every version and a frozen Jekyll
+      # build keeps only the image_assets/ files it links (site/versions/assets.ts): a release adds its pages, not
+      # another copy of the photos (the first preview deploy, with a copy per version, doubled the artifact to 740 MB
+      # and timed out the Pages deploy). It refuses, writing nothing, when the live site already has /<version>/,
+      # /_assets/ or /versions.json, or when a reference would point at a missing file. A failure is reported as a
+      # warning (each pull request already builds every Starlight version, in docs-site.yml). A ref from before
+      # site/versions.yml skips it all.
       - name: Setup Node for the docs site preview
         id: preview_node
         if: hashFiles('site/versions.yml') != ''
@@ -402,3 +407,7 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          # Milliseconds (the action's default is 10 minutes): a margin for a slow sync, not a size budget. The artifact's
+          # size is kept down by the shared asset pool above (part of #3770).
+          timeout: 1200000

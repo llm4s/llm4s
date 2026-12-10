@@ -44,7 +44,15 @@ python3 -m http.server -d out/site 4321              # any static server rooted 
 (`/1.1/`, `/next/`, `/1.0/`) and `/versions.json` to it before the upload. Nothing at the root changes: `/`,
 `robots.txt`, the sitemaps and `llms*.txt` stay the live site's. A version that fails to build is left out with a
 warning and never blocks the live deploy; the merge refuses, copying nothing, if the live site already has one of
-those paths. `.github/workflows/docs-site.yml` builds every Starlight version on each pull request (`next` from the
+those paths or `/_assets/`.
+
+The versions share one asset pool, `/_assets/` (`versions/assets.ts`): the merge moves each version's images, fonts
+and PDFs to `/_assets/<first 16 hex of the SHA-256>.<ext>`, one file for identical bytes in any version, and rewrites
+the references to them (`src`, `href`, `srcset`, share-card meta, CSS `url()`, JSON-LD, feed `url`); share cards
+stay absolute (`https://llm4s.org/_assets/...`). A frozen Jekyll build first drops the `image_assets/` files nothing
+links. So a release adds its pages, about 30 MB, and only the assets no earlier version has; GitHub Pages caps a
+site at 1 GB. The merge plans all of it before writing anything, and fails, listing them, if any reference would
+point at a missing file. `.github/workflows/docs-site.yml` builds every Starlight version on each pull request (`next` from the
 pull request's own `docs/`, its page map strict), so a version that no longer builds fails there first.
 
 While `preview: true`, every Starlight page is `noindex` and carries a banner linking the live docs.
