@@ -15,6 +15,7 @@ import org.llm4s.agent.agui.AguiEvent.*
  *  - a `TOOL_CALL_RESULT` follows its call's `TOOL_CALL_END`, unless the call is in `answering`; the tool message it
  *    mints has an id no other message has.
  *  - an interrupt `RUN_FINISHED` comes right after `STATE_SNAPSHOT` then `MESSAGES_SNAPSHOT`.
+ *  - a `STATE_DELTA` patches a state the client has: a `STATE_SNAPSHOT` comes before it (design, decision 5).
  */
 object AguiOrdering:
 
@@ -25,6 +26,7 @@ object AguiOrdering:
     var calls      = Set.empty[String]
     var ended      = Set.empty[String]
     var terminal   = false
+    var stateSeen  = false
 
     def fail(i: Int, rule: String) = out += s"#$i ${events(i).eventType}: $rule"
 
@@ -35,6 +37,8 @@ object AguiOrdering:
       if terminal then fail(i, "after the terminal event")
       e match
         case _: RunStarted if i > 0 => fail(i, "a second RUN_STARTED")
+        case _: StateSnapshot       => stateSeen = true
+        case _: StateDelta          => if !stateSeen then fail(i, "a STATE_DELTA before any STATE_SNAPSHOT")
         case _: RunFinished | _: RunError =>
           terminal = true
           e match
