@@ -412,6 +412,30 @@ class ModelRegistryServiceSpec extends AnyFlatSpec with Matchers:
     for id <- List("claude-opus-4-6", "claude-sonnet-4-6", "claude-3-7-sonnet-latest") do
       service.lookup(ModelName(id)).toOption.get.capabilities.supportsBudgetThinking shouldBe None
 
+  // Haiku 4.5 predates the adaptive-thinking family and returns a 400 on the `effort` parameter, but every
+  // variant's vendored litellm entry still carries `supports_reasoning: true` (#3763); the override patches
+  // flip it to `false` so a ModelCapabilities-driven caller stops sending it instead of hand-matching the id.
+  it should "mark the embedded Haiku 4.5 models as not supporting reasoning" in:
+    val service = defaultService()
+    for id <- List(
+        "claude-haiku-4-5",
+        "claude-haiku-4-5-20251001",
+        "azure_ai/claude-haiku-4-5",
+        "anthropic.claude-haiku-4-5-20251001-v1:0",
+        "apac.anthropic.claude-haiku-4-5-20251001-v1:0",
+        "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+        "jp.anthropic.claude-haiku-4-5-20251001-v1:0",
+        "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+        "databricks/databricks-claude-haiku-4-5"
+      )
+    do
+      withClue(id) {
+        val metadata = service.lookup(ModelName(id)).toOption.get
+        metadata.capabilities.supportsReasoning shouldBe Some(false)
+        metadata.capabilities.supportedReasoningEfforts shouldBe Some(Set.empty)
+        metadata.supports("reasoning") shouldBe false
+      }
+
   it should "read the embedded effort metadata" in:
     val sonnet = defaultService().lookup(ModelName("claude-sonnet-4-6")).toOption.get.capabilities
     sonnet.supportsOutputConfig shouldBe Some(true)
