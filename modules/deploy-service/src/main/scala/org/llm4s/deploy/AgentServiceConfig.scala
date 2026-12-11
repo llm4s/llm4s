@@ -101,7 +101,7 @@ object AgentServiceConfig:
         model    <- modelOf(rawModel)
         delay    <- duration("agent.toolDelay")
         wait     <- duration("events.wait")
-        _        <- Either.cond(wait > Duration.Zero, (), invalid(s"$Path.events.wait", "must be positive"))
+        _        <- Either.cond(wait > Duration.Zero, (), invalid(s"$Path.events.wait", s"must be positive, was $wait"))
         pageSize <- field("events.pageSize")(c.getInt("events.pageSize"))
         _ <- Either.cond(
           pageSize >= 1 && pageSize <= 1000,
@@ -172,7 +172,7 @@ object AgentServiceConfig:
     raw.trim.toLowerCase(Locale.ROOT) match
       case "demo"     => Right(AgentModel.Demo)
       case "provider" => Right(AgentModel.Provider)
-      case other      => Left(invalid(s"$Path.agent.model", s"must be demo or provider, was '$other'"))
+      case _          => Left(invalid(s"$Path.agent.model", s"must be demo or provider, was '$raw'"))
 
   private def invalid(path: String, why: String): ConfigurationError =
     ConfigurationError(s"Invalid $path: $why", List(path))

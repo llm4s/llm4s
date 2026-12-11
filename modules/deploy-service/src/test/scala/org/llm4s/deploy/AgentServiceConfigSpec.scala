@@ -56,6 +56,20 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "report the original value of an unknown model" in {
+    AgentServiceConfig
+      .load(source("""agent.model = "GPT-4o""""))
+      .left.map(_.message)
+      .left.getOrElse(fail("accepted an unknown model")) should include("'GPT-4o'")
+  }
+
+  it should "report the value of a zero events wait" in {
+    AgentServiceConfig
+      .load(source("events.wait = 0 seconds"))
+      .left.map(_.message)
+      .left.getOrElse(fail("accepted a zero events wait")) should include("was 0")
+  }
+
   // ---- the one webhook endpoint (#2447, slice H4) ----
 
   it should "configure no webhook endpoint when no url is set" in {
