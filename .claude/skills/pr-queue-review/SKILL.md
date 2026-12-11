@@ -19,7 +19,7 @@ Review every open PR that is new or updated since it was last reviewed. Approve 
 | `APPROVED`, not queued, head unchanged since the approval | No new review: enqueue once `ci=success`. |
 | `Awaiting updates` without `CHANGES_REQUESTED` | Check the PR's last review and comments: label left behind, or changes asked in a comment. Fix the label to match. |
 | No decision, or `APPROVED` but not queued | Review (§2). |
-| `ci=action_required` | A first-time contributor: CI waits on the user's workflow approval. Review anyway, building and testing locally. |
+| `ci=action_required` | A first-time contributor: CI waits on a workflow-run approval. Review anyway, building and testing locally; once approved, approve the runs yourself (§4). |
 | `draft` untouched for more than 2 weeks | Still skip, but list it under "Needs you": nudge the author, or close it. |
 | `ci=failure` | Find the failing job (`gh run view ID --json jobs`, then `--log-failed`). Infra failure: rerun, review in parallel, and enqueue only once the rerun is green. Real failure: part of the review. |
 
@@ -27,7 +27,7 @@ Review every open PR that is new or updated since it was last reviewed. Approve 
 Group the PRs by size and area, run at most 4 `general-purpose` agents in the background, and start them all in one message. For example: small test-only PRs together, related fixes together, and one agent per large feature PR. Each brief gives:
 - the PR numbers, titles, linked issues and CI state;
 - "Read and follow `.claude/skills/pr-queue-review/reviewer-checklist.md`": its general checks for every PR, then the sections for what the diff touches;
-- PR-specific pointers: the design record or slice doc a feature implements, the mutation a test issue names, a first-time contributor (build and run the touched specs locally, and look for workflow, build or script changes and network calls);
+- PR-specific pointers: the design record or slice doc a feature implements, the mutation a test issue names, a first-time contributor (build and run the touched specs locally, and look for workflow, build or script changes and network calls, and report both as yes or no);
 - "Confirm each finding in the code, with a concrete failing input where possible. Do not post, comment, label or push. Use a git worktree under the scratchpad and remove it afterwards; leave the main checkout on `main`";
 - the return contract (the checklist's "Report" section), with any REQUEST CHANGES body written to `<scratchpad>/r<N>.md`.
 
@@ -46,7 +46,7 @@ Before posting a REQUEST CHANGES, open the cited lines yourself and confirm the 
 |---|---|
 | APPROVE, CI green | The head must still equal the reviewed SHA, and DCO and the other required checks must pass (`ci=` covers only the CI workflow). On a re-review, remove `Awaiting updates`. `bash .claude/skills/pr-queue-review/scripts/approve-enqueue.sh N <full-sha> <patch or minor> "<what was checked>"` does both checks, sets the `semver:` label to the reviewed level, approves, and enqueues pinned to the SHA (`gh pr merge` is refused). For an approval without an enqueue, `gh pr review N --approve --body ...`. |
 | NITS-ONLY | Approve and enqueue as above, with the nit in the approval body marked optional. Fixing it on the contributor's branch is also allowed: an agent makes the fix in a scratchpad worktree at the reviewed SHA, runs the touched suites, and commits signed off (`git commit -s`) without pushing; you push it to the fork. A push to a fork may be blocked: then ask the user, and never work around it. The push restarts CI: enqueue the new head once it is green. |
-| APPROVE, `ci=action_required` or running | Approve now. Tell the user which workflow runs need approving. Never approve a workflow run yourself. Then wait for CI in the background, `bash .claude/skills/pr-queue-review/scripts/wait-ci.sh N...` with `run_in_background: true`, and when it reports success run `approve-enqueue.sh` (which sets the semver label; never `enqueue.sh` directly); if the session ends first, list it under "Needs you". |
+| APPROVE, `ci=action_required` or running | Approve now. For `action_required`, approve the PR's workflow runs with `bash .claude/skills/pr-queue-review/scripts/approve-runs.sh N <full-sha>`, but only when the review reported no workflow, build or script change and no network call outside the code under test. The script refuses a head that moved, a SHA with no approving review, and a diff touching `.github/`, `project/`, `*.sbt`, `scripts/`, `hooks/`, `.claude/`, build files or scripts; any of those, or a refusal, goes to the user under "Needs you". Then wait for CI in the background, `bash .claude/skills/pr-queue-review/scripts/wait-ci.sh N...` with `run_in_background: true`, and when it reports success run `approve-enqueue.sh` (which sets the semver label; never `enqueue.sh` directly); if the session ends first, list it under "Needs you". |
 | The author labelled it `semver:major` but the review assessed patch or minor | Remove the label (`gh pr edit N --remove-label semver:major`), say why in a comment citing the policy section, then `approve-enqueue.sh`. |
 | Assessed `semver:major` | Never enqueue (the script refuses it). Label it `semver:major`, then request changes showing how to avoid the break (the checklist's Semver section). If the author confirms the break is unavoidable, it stays open labelled, or closes with its plan recorded in #3112. Tell the user. |
 | REQUEST CHANGES | `gh pr review N --request-changes --body-file <scratchpad>/r<N>.md`, then `gh pr edit N --add-label "Awaiting updates"`. |
@@ -60,7 +60,7 @@ Record any follow-up that has to wait until a PR merges (e.g. moving an issue to
 Use these sections, each with PR numbers and one line on why:
 1. **Approved and in the queue**, with queue positions and each PR's semver level.
 2. **Changes requested**, with the bug, its impact and the ask.
-3. **Needs you**: workflow approvals, blocked pushes, decisions.
+3. **Needs you**: workflow runs `approve-runs.sh` refused, blocked pushes, decisions.
 4. **No change**: waiting on authors, drafts.
 5. **After merge**: the follow-ups recorded in §4.
 
@@ -71,4 +71,5 @@ Use these sections, each with PR numbers and one line on why:
 - **Posting a subagent's finding unchecked.** Read the cited lines first.
 - **Re-reviewing a PR with `new=no`.** Nothing changed, and the author has not answered yet.
 - **Enqueuing without a semver label.** `docs/reference/release.md` requires one before merging: it decides what a patch release may carry. `approve-enqueue.sh` sets it.
+- **Approving workflow runs before the review.** A run executes the contributor's code: approve runs only for a PR you have just approved at that SHA, through `approve-runs.sh`, never with a bare `gh api .../approve`.
 - **Forgetting the label.** Without `Awaiting updates`, PRs waiting on their authors look like PRs waiting on the maintainers.
