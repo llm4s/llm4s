@@ -7,6 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { realResolve, safeDest, safeRemove, safeWrite, strictlyInside } from '../convert/src/safe-fs.ts';
+import { planAssets, POOL } from './assets.ts';
+import type { AssetPlan, BuiltVersion } from './assets.ts';
 
 export type Kind = 'starlight' | 'jekyll';
 
@@ -103,6 +105,7 @@ export function parseVersions(text: string): Versions {
       const base = str('base');
       const kind = str('kind');
       if (version && !isSafeName(version)) errors.push(`${at}: version must be one segment of [A-Za-z0-9._-], not only dots: ${version}`);
+      if (version === POOL) errors.push(`${at}: version ${POOL} is the shared asset pool's folder`);
       if (ref && !isSafeRef(ref)) errors.push(`${at}: ref is not a plain tag or branch name: ${ref}`);
       if (base && version && base !== `/${version}/`) errors.push(`${at}: base must be /${version}/ (the menu names a build by its base): ${base}`);
       if (kind && !KINDS.includes(kind as Kind)) errors.push(`${at}: kind must be ${KINDS.join(' or ')}: ${kind}`);
@@ -142,14 +145,19 @@ export function versionsJson(v: Versions, include?: string[]): string {
   return JSON.stringify(menuEntries(v, include), null, 2) + '\n';
 }
 
+/** What a merge did, for its log: the pool's numbers (assets.ts). */
+export type MergeReport = AssetPlan['stats'];
+
 /**
- * Copies each included version's folder from `from` (where the builds wrote them) into `into` (the Pages artifact, the
- * live site's _site) and writes `into`/versions.json. Every check runs first: an included version unknown or not
- * built, a source that is a symbolic link, `from` and `into` nested in each other, and above all a version folder or
- * versions.json that `into` already has (the live site emitted that path) each stop the merge before anything is
- * copied. Returns the problems; empty when it merged.
+ * Adds each included version's folder from `from` (where the builds wrote them) to `into` (the Pages artifact, the live
+ * site's _site), with its binary assets moved to the shared pool /_assets/ (assets.ts), and writes `into`/versions.json.
+ * Every check runs first and nothing is written unless all pass: an included version unknown or not built, a source
+ * that is a symbolic link, `from` and `into` nested in each other, a version folder, /_assets/ or versions.json that
+ * `into` already has (the live site emitted that path), a symbolic link inside a build, and any reference that would
+ * point at a missing file once the assets are pooled. The builds in `from` are read, never changed. Returns the problems
+ * (empty when it merged) and, when it merged, the pool's numbers.
  */
-export function mergeInto(v: Versions, from: string, into: string, include: string[]): string[] {
+export function mergeInto(v: Versions, from: string, into: string, include: string[], report?: (r: MergeReport) => void): string[] {
   const errors: string[] = [];
   const realFrom = realResolve(from);
   const realInto = realResolve(into);
@@ -158,10 +166,11 @@ export function mergeInto(v: Versions, from: string, into: string, include: stri
     return [`${from} and ${into} must not be the same folder or inside each other`];
   }
   if (include.length === 0) return ['no version to merge'];
-  const names = new Set(v.versions.map((x) => x.version));
-  const copies: Array<[string, string]> = [];
+  const byName = new Map(v.versions.map((x) => [x.version, x]));
+  const built: BuiltVersion[] = [];
   for (const name of include) {
-    if (!names.has(name)) {
+    const x = byName.get(name);
+    if (!x) {
       errors.push(`${name} is not in versions.yml`);
       continue;
     }
@@ -169,19 +178,46 @@ export function mergeInto(v: Versions, from: string, into: string, include: stri
     const st = fs.lstatSync(src, { throwIfNoEntry: false });
     if (!st) errors.push(`${name} was not built: no ${src}`);
     else if (st.isSymbolicLink() || !st.isDirectory()) errors.push(`${src} is not a folder (a symbolic link is refused)`);
+    else built.push({ name, base: x.base, kind: x.kind, dir: src });
     const dest = safeDest(realInto, name);
     if ('error' in dest) errors.push(dest.error);
     else if (fs.lstatSync(dest.path, { throwIfNoEntry: false })) errors.push(`collision: the site already has /${name}/ (${dest.path})`);
-    else copies.push([src, dest.path]);
   }
-  const json = safeDest(realInto, 'versions.json');
-  if ('error' in json) errors.push(json.error);
-  else if (fs.lstatSync(json.path, { throwIfNoEntry: false })) errors.push(`collision: the site already has /versions.json`);
+  for (const [file, shown] of [['versions.json', '/versions.json'], [POOL, `/${POOL}/`]]) {
+    const d = safeDest(realInto, file);
+    if ('error' in d) errors.push(d.error);
+    else if (fs.lstatSync(d.path, { throwIfNoEntry: false })) errors.push(`collision: the site already has ${shown}`);
+  }
   if (errors.length) return errors;
+  const planned = planAssets(v.site, built);
+  if ('errors' in planned) return planned.errors;
+  const { plan } = planned;
   const content = versionsJson(v, include);
-  for (const [src, dest] of copies) fs.cpSync(src, dest, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+  for (const b of built) {
+    for (const rel of filesUnder(b.dir)) {
+      const abs = path.join(b.dir, rel);
+      if (plan.skip.has(abs)) continue;
+      const err = safeWrite(realInto, path.join(b.name, rel), plan.rewritten.get(abs) ?? { from: abs });
+      if (err) return [err];
+    }
+  }
+  for (const [name, src] of plan.pool) {
+    const err = safeWrite(realInto, path.join(POOL, name), { from: src });
+    if (err) return [err];
+  }
   const err = safeWrite(realInto, 'versions.json', content);
-  return err ? [err] : [];
+  if (err) return [err];
+  report?.(plan.stats);
+  return [];
+}
+
+/** The files under `dir`, relative; planAssets has already refused a build with a symbolic link in it. */
+function filesUnder(dir: string, rel = ''): string[] {
+  return fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((e) => {
+    const r = path.join(rel, e.name);
+    if (e.isDirectory()) return filesUnder(dir, r);
+    return e.isFile() ? [r] : [];
+  });
 }
 
 /** The HTML files under `dir`, symbolic links neither followed nor listed. */
