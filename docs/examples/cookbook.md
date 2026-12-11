@@ -40,7 +40,7 @@ A recipe solves one problem on one page. For one application built a part at a t
 | [Extract structured data from an email](cookbook/email-extraction) | a nested schema with a list of line items, checked against the email |
 | [Summarise a long document](cookbook/summarise) | map-reduce: summarise each part, then the summaries |
 | [Answer questions over a folder of files](cookbook/folder-qa) | the RAG pipeline: ingest a folder, embed, retrieve, answer with sources |
-| [An agent that calls two tools](cookbook/tool-calling) | a tool of your own and the built-in calculator, chained by the model |
+| [Call tools from an agent](cookbook/tool-calling) | a tool of your own and the built-in calculator, chained by the model |
 | [A guardrailed chatbot](cookbook/guardrails) | input and output guardrails around an agent |
 | [Stream tokens to the terminal](cookbook/streaming) | `streamComplete`: print the reply as it is generated |
 | [Fall back between providers](cookbook/fallback) | `ReliableClient` retries, then a second provider |

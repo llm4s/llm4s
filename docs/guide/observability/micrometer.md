@@ -5,7 +5,7 @@ description: "Record LLM4S request, token, cost and error metrics in a Micromete
 search_title: "LLM metrics with Micrometer in Scala and Java"
 parent: Monitoring
 grand_parent: Production
-nav_order: 2
+nav_order: 4
 ---
 
 # Micrometer metrics
@@ -105,7 +105,7 @@ and 120 seconds, and 1, 2, 5, 10, 30, 60, 120 and 300 seconds for image generati
 
 The agent runtime's run, claim, commit, child-task and run-queue metrics (`llm4s.agent.*`) are recorded through the
 collector's generic `increment`, `observe` and `set` and land in the registry under their own names, with the same
-series the Prometheus module exposes: see [Agent runtime metrics](index#agent-runtime-metrics).
+series the Prometheus module exposes: see [Agent runtime metrics](metrics#agent-runtime-metrics).
 
 ## Dashboards built for the Prometheus module
 
@@ -181,7 +181,7 @@ concepts map as follows, and a Micrometer `MeterFilter` can rename a meter if yo
 | `error_type` tag | `error.type` |
 
 The `provider` tag is the llm4s provider id (`gemini`); OpenTelemetry spans report the conventions' well-known value for
-it (`gcp.gemini`) where there is one, as [the span tables](index#genai-semantic-conventions) list.
+it (`gcp.gemini`) where there is one, as [the span tables](tracing#genai-semantic-conventions) list.
 
 ## Spring Boot
 

@@ -36,6 +36,8 @@ import scala.util.Using
  * }}}
  *
  * `DeepResearchAcceptanceSpec` runs the same agent on a scripted model, and asserts each step.
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.harness.DeepResearchExample [--offline]"
  */
 object DeepResearchExample {
 

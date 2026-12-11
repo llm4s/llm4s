@@ -7,7 +7,7 @@
   },
   "scripts": {
     "convert": "node convert/src/cli.ts",
-    "test": "node --test \"convert/test/**/*.test.ts\" \"plugins/**/*.test.ts\" \"ia/**/*.test.ts\" \"landing/**/*.test.ts\" \"versions/**/*.test.ts\"",
+    "test": "node --test \"convert/test/**/*.test.ts\" \"plugins/**/*.test.ts\" \"ia/**/*.test.ts\" \"landing/**/*.test.ts\" \"versions/**/*.test.ts\" \"checks/**/*.test.ts\" \"search/**/*.test.ts\"",
     "typecheck": "tsc --noEmit -p .",
     "build": "astro build"
   },
@@ -17,6 +17,7 @@
     "astro": "7.4.14",
     "liquidjs": "10.31.0",
     "mdast-util-from-markdown": "2.1.0",
+    "pagefind": "1.6.0",
     "sharp": "0.35.6",
     "starlight-links-validator": "0.27.2",
     "starlight-sidebar-topics": "0.9.0",
@@ -24,6 +25,7 @@
   },
   "devDependencies": {
     "@types/node": "24.12.0",
+    "playwright-core": "1.65.2",
     "typescript": "7.0.2"
   }
 }

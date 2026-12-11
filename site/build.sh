@@ -8,7 +8,8 @@
 # ignored) and its report, then Astro builds the version with that base. Outputs, all under site/out/ (git ignored):
 #
 #   out/site<base>               the built version, e.g. out/site/next/
-#   out/reports<base>            conversion-report.md and .json: every page converted, skipped by the manifest, or failed
+#   out/reports<base>            conversion-report.md and .json: every page converted, skipped by the manifest, or failed;
+#                                path-map.json: each page's source and URLs; ia.json and project.yml for checks/run.sh
 #   out/reports<base>build.log   Astro's log, with starlight-links-validator's report
 #
 # Fails when a page fails to convert (Liquid that does not render or is left in the output, a link that resolves to
@@ -127,6 +128,10 @@ fi
 
 # The hand-built pages' scripts reach the built HTML untouched (landing/check-scripts.ts).
 node landing/check-scripts.ts "$DEST" || { echo "build.sh: a script of the hand-built pages of $LABEL was changed" >&2; exit 1; }
+# What the checks of the built version read (checks/run.sh, #3784), beside the conversion report and path-map.json: the
+# tabs and the pages off them (ia.json), and the ref's project.yml, whose latest_release the home page states.
+cp src/generated/ia.json "${REPORTS}ia.json"
+if [ -f "$SRC/_data/project.yml" ]; then cp "$SRC/_data/project.yml" "${REPORTS}project.yml"; fi
 map_warnings=$(grep -c '^\[page-map\] ' "${REPORTS}build.log" || true)
 if [ "$map_warnings" -gt 0 ]; then
   echo "page map (strict: $STRICT_MAP): $map_warnings warning(s), in ${REPORTS}build.log:"

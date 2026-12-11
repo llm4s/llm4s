@@ -290,7 +290,7 @@ The `DerivedToolsExample` sample derives a service's tools and runs an agent on 
 
 ## An agent's answer
 
-An agent's response format is a schema too: pass `SchemaOf[A].definition` to `AgentBuilder.withOutput`, and read the answer with `decodeOutput[A]` (see [the agent guide](agents/#a-typed-answer)). `withOutput` is in `llm4s-agent`, which this module does not depend on.
+An agent's response format is a schema too: pass `SchemaOf[A].definition` to `AgentBuilder.withOutput`, and read the answer with `decodeOutput[A]` (see [the agent guide](agents/runs-and-results#a-typed-answer)). `withOutput` is in `llm4s-agent`, which this module does not depend on.
 
 ```scala
 import org.llm4s.agent.Agent
@@ -358,7 +358,7 @@ def decideWithAgent(client: LLMClient, message: String): Result[Action] =
   } yield action
 ```
 
-The agent asks the model for `{"answer": <the case>}`, as `completeStructuredOf` asks for `{"value": ...}`, and removes that envelope before the answer is checked: `result.answer`, the stored message, `withOutputCheck`, the output guardrails and `decodeOutput` all have the case's own JSON. An answer that matches no case goes back to the model once, with the closest case's problems. See [a union as the answer](agents/#a-union-as-the-answer).
+The agent asks the model for `{"answer": <the case>}`, as `completeStructuredOf` asks for `{"value": ...}`, and removes that envelope before the answer is checked: `result.answer`, the stored message, `withOutputCheck`, the output guardrails and `decodeOutput` all have the case's own JSON. An answer that matches no case goes back to the model once, with the closest case's problems. See [a union as the answer](agents/runs-and-results#a-union-as-the-answer).
 
 A sum type with a case that has no fields (a `case object`, or an enum case without parameters) is not all objects, and `build` refuses it. Make it a field of a case class, `case class Decision(action: Action) derives SchemaOf, ReadWriter`, and read `decodeOutput[Decision].map(_.action)`.
 

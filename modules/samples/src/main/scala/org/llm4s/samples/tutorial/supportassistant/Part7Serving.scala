@@ -15,6 +15,8 @@ import java.net.http.{ HttpClient, HttpRequest, HttpResponse }
  *   sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part7Serving"          # scripted, no key
  *   sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part7Serving --live"   # your provider
  * }}}
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part7Serving [--live]"
  */
 object Part7Serving {
 

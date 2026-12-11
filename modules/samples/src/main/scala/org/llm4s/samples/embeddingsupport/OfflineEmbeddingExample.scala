@@ -20,6 +20,8 @@ import java.util.Locale
  * {{{
  * sbt "samples/runMain org.llm4s.samples.embeddingsupport.OfflineEmbeddingExample"
  * }}}
+ *
+ * @needs none
  */
 object OfflineEmbeddingExample {
 

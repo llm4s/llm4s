@@ -34,7 +34,7 @@ trait SnippetEnv {
   // guide/reliability.md: the client being wrapped
   protected def baseClient: LLMClient = ???
 
-  // guide/vector-store.md: a store, records, a query embedding, filters, a hybrid searcher and text to chunk
+  // guide/vector-store.md and its child pages: a store, records, a query embedding, filters, a hybrid searcher and text to chunk
   protected def store: VectorStore            = ???
   protected def record: VectorRecord          = ???
   protected def records: Seq[VectorRecord]    = ???
@@ -46,7 +46,7 @@ trait SnippetEnv {
   protected def searcher: HybridSearcher      = ???
   protected def documentText: String          = ???
 
-  // guide/agents/index.md, guardrails.md and human-review.md: an agent already built, its thread, the user's text
+  // guide/agents/index.md and its child pages, guardrails.md and human-review.md: an agent already built, its thread, the user's text
   protected def agent: org.llm4s.agent.Agent             = ???
   protected def threadId: org.llm4s.agent.graph.ThreadId = ???
   protected def query: String                            = ???

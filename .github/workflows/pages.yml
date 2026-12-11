@@ -344,11 +344,24 @@ jobs:
         working-directory: site
         run: npm ci --no-audit --no-fund
 
+      # The Scaladoc's types in the preview's search (#3784): a Pagefind index of them beside the Scaladoc, at
+      # /scaladoc/pagefind/, which each Starlight version merges into its own search when DOCS_SCALADOC_SEARCH names it.
+      # The same types the live site's search adds (scripts/add-scaladoc-to-search.py --records). A few seconds.
+      - name: Index the Scaladoc for the preview's search
+        id: preview_scaladoc_index
+        if: steps.preview_setup.outcome == 'success'
+        continue-on-error: true
+        working-directory: site
+        run: node search/scaladoc-index.ts --scaladoc ../docs/_site/scaladoc
+
       - name: Build the preview's Starlight versions
         id: preview_starlight
         if: steps.preview_setup.outcome == 'success'
         continue-on-error: true
         working-directory: site
+        env:
+          # Only when the index exists: a version merging a missing index would have no working search.
+          DOCS_SCALADOC_SEARCH: ${{ steps.preview_scaladoc_index.outcome == 'success' && '/scaladoc/pagefind/' || '' }}
         run: node versions/cli.ts build --kind starlight
 
       # The Jekyll site at the frozen version's tag (v1.0.0), built with this checkout's bundle (docs/Gemfile), and
@@ -367,20 +380,39 @@ jobs:
         working-directory: site
         run: node versions/cli.ts merge --into ../docs/_site --built yes
 
+      # The search gate on the deployed /next/ (#3784): every query of scripts/search-queries.tsv, the 11 Scaladoc ones
+      # included (docs-site.yml runs the guide ones on each pull request), typed into the search box in headless Chrome,
+      # each expected page in the top 3. About 40 seconds. Like every preview step it never stops the live deploy: a miss
+      # is a warning until the cutover (#3785) makes this site the live one and the gate blocking (site/README.md).
+      - name: Search gate of the preview (next, every query)
+        id: preview_search
+        if: steps.preview_merge.outcome == 'success' && steps.preview_scaladoc_index.outcome == 'success'
+        continue-on-error: true
+        working-directory: site
+        run: node checks/search.ts --root ../docs/_site --base /next/
+
+      - name: Report a preview search miss
+        if: steps.preview_search.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          echo "::warning::The docs site preview's search misses a query of scripts/search-queries.tsv on /next/ (see the search gate step). It does not block this deploy before the cutover (#3785)."
+
       - name: Report a preview left out
         if: >-
           hashFiles('site/versions.yml') != '' && (steps.preview_node.outcome != 'success'
           || steps.preview_setup.outcome != 'success' || steps.preview_starlight.outcome != 'success'
-          || steps.preview_frozen.outcome != 'success' || steps.preview_merge.outcome != 'success')
+          || steps.preview_frozen.outcome != 'success' || steps.preview_merge.outcome != 'success'
+          || steps.preview_scaladoc_index.outcome != 'success')
         continue-on-error: true
         env:
           NODE: ${{ steps.preview_node.outcome }}
           SETUP: ${{ steps.preview_setup.outcome }}
+          INDEX: ${{ steps.preview_scaladoc_index.outcome }}
           STARLIGHT: ${{ steps.preview_starlight.outcome }}
           FROZEN: ${{ steps.preview_frozen.outcome }}
           MERGE: ${{ steps.preview_merge.outcome }}
         run: |
-          echo "::warning::The docs site preview is incomplete (setup-node: $NODE, npm ci: $SETUP, Starlight builds: $STARLIGHT, frozen builds: $FROZEN, merge: $MERGE); the live site deploys with only the versions that built, or none. See the steps' logs."
+          echo "::warning::The docs site preview is incomplete (setup-node: $NODE, npm ci: $SETUP, Scaladoc search index: $INDEX, Starlight builds: $STARLIGHT, frozen builds: $FROZEN, merge: $MERGE); the live site deploys with only the versions that built, or none, and without the Scaladoc in their search if its index failed. See the steps' logs."
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

@@ -65,6 +65,20 @@ export interface ConvertResult {
   /** Literal `.html` aliases, each written to the public folder as a static redirect page. */
   htmlRedirects: Record<string, string>;
   assets: string[];
+  /** Every page's source and its addresses, for the cutover's file moves (#3784): the CLI writes it as path-map.json. */
+  pathMap: PathMapEntry[];
+}
+
+/**
+ * One page of the path map: its source in the repository, the URL the live Jekyll site serves it at, its URL in this
+ * version, and its `redirect_from:` values as the front matter writes them, for the cutover's move script to carry over.
+ * The redirects the build generates under the version use normalised route keys instead (`redirectsOf`).
+ */
+export interface PathMapEntry {
+  source: string;
+  liveUrl: string;
+  url: string;
+  redirectFrom: string[];
 }
 
 export interface PageContext {
@@ -366,9 +380,14 @@ export function sourceAnchors(body: string): string[] {
  * The redirects a page's `redirect_from:` asks for, keyed by the old path without its `.html`. A literal `.html` alias
  * also keeps its own key, with the `.html`: Astro's redirects are directories, so that one is written as a static file.
  */
-export function redirectsOf(base: string, page: SourcePage): Record<string, string> {
+/** A page's `redirect_from:` values exactly as its front matter writes them (`/learn/`, `old.html`). */
+export function redirectFromOf(page: SourcePage): string[] {
   const from = page.frontMatter.redirect_from;
-  const list = Array.isArray(from) ? from.map(String) : typeof from === 'string' ? [from] : [];
+  return Array.isArray(from) ? from.map(String) : typeof from === 'string' ? [from] : [];
+}
+
+export function redirectsOf(base: string, page: SourcePage): Record<string, string> {
+  const list = redirectFromOf(page);
   const to = newUrlOf(base, page);
   const own = '/' + slugOf(page.url);
   const out: Record<string, string> = {};
@@ -520,7 +539,10 @@ export function convertSite(opts: ConvertOptions): ConvertResult {
   writeJson(opts.dataDir, 'nav.json', nav);
   writeJson(opts.dataDir, 'sidebar.json', sidebar satisfies SidebarItem[]);
   writeJson(opts.dataDir, 'redirects.json', redirects);
-  return { pages: reports, siteWarnings, siteErrors, redirects, htmlRedirects, assets: [...usedAssets].sort() };
+  const pathMap: PathMapEntry[] = site.pages
+    .map((p) => ({ source: `docs/${p.rel}`, liveUrl: p.url, url: newUrlOf(opts.base, p), redirectFrom: redirectFromOf(p) }))
+    .sort((a, b) => a.source.localeCompare(b.source));
+  return { pages: reports, siteWarnings, siteErrors, redirects, htmlRedirects, assets: [...usedAssets].sort(), pathMap };
 }
 
 function writeJson(dir: string, name: string, value: unknown): void {
