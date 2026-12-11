@@ -244,5 +244,5 @@ private[provider] object OpenAIReasoning {
     EffortPlan(effort, offReport ++ overridden)
   }
 
-  private def baseName(model: String): String = model.trim.toLowerCase.split('/').last
+  private def baseName(model: String): String = model.trim.toLowerCase(java.util.Locale.ROOT).split('/').last
 }

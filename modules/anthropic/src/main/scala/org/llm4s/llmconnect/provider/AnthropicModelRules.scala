@@ -103,7 +103,7 @@ private[llm4s] object AnthropicModelRules {
    * models this rule is about and are `None`.
    */
   private[provider] def generation(modelId: String): Option[Claude] =
-    Id.findFirstMatchIn(modelId.toLowerCase).map { m =>
+    Id.findFirstMatchIn(modelId.toLowerCase(java.util.Locale.ROOT)).map { m =>
       Claude(m.group(1), Option(m.group(2)).map(major => (major.toInt, Option(m.group(3)).fold(0)(_.toInt))))
     }
 }

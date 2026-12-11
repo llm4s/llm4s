@@ -61,7 +61,7 @@ private[provider] object BedrockPromptCache {
   private val CachingNova = """.*amazon\.nova-(micro|lite|pro|2-lite)-.*""".r
 
   private def family(model: String): Family = {
-    val id = model.toLowerCase
+    val id = model.toLowerCase(java.util.Locale.ROOT)
     if (id.contains("anthropic.claude")) Family.Claude(longTtl = !ShortTtlClaude.matches(id))
     else if (CachingNova.matches(id)) Family.Nova
     else Family.Other
