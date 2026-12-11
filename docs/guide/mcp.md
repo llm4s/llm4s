@@ -173,6 +173,45 @@ substitutions are resolved, so a config just parsed with `ConfigFactory.parseStr
 On Windows, write `apiKeyFile` and `workingDirectory` paths with forward slashes (`"C:/secrets/search-mcp-key"`):
 HOCON reads a backslash in a quoted string as an escape.
 
+### Example: Floo
+
+[Floo](https://getfloo.com/docs/guides/mcp) builds and runs production web apps with your agent: hosting, Postgres,
+auth, scheduled jobs and storage, managed through MCP. Its MCP server is hosted and speaks Streamable HTTP at
+`https://api.getfloo.com/mcp`, authenticating with `Authorization: Bearer` carrying your Floo API key, so it connects
+like the `search` server above, with no subprocess to start. An agent given its tools, as below, can create and
+deploy an app and manage its database, sign-in, scheduled jobs and files.
+
+Declared in `application.conf`, with the key in the `FLOO_KEY` environment variable:
+
+```hocon
+llm4s.mcp.servers {
+  floo {
+    transport = "streamable-http"
+    url       = "https://api.getfloo.com/mcp"
+    apiKey    = ${?FLOO_KEY}
+    timeout   = 60s
+  }
+}
+```
+
+Set `FLOO_KEY` before starting: with it unset, the section loads without a credential, as above, and Floo answers
+401. The same server in code, with the key read from a file on every request, as for `search`:
+
+```scala
+import org.llm4s.llmconnect.auth.ApiKeyProvider
+import org.llm4s.mcp.{ MCPHttpOptions, MCPServerConfig }
+
+import java.nio.file.Paths
+import scala.concurrent.duration._
+
+val floo = MCPServerConfig.streamableHTTP(
+  name = "floo",
+  url = "https://api.getfloo.com/mcp",
+  timeout = 60.seconds,
+  http = MCPHttpOptions().withApiKey(ApiKeyProvider.file(Paths.get("/run/secrets/floo-key")))
+)
+```
+
 ## Giving an agent the server's tools
 
 `MCPToolRegistry` is a `ToolRegistry`: it holds your local tools and the tools of each configured server, and an agent
