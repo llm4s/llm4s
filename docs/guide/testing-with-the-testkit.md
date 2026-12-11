@@ -200,9 +200,9 @@ The message reads:
 
 End a test with `client.assertExhausted() shouldBe Right(())`, or let a fixture do it for every test, as the next sections show. `remaining` and `unusedReplies` give the same information as values. A `respondingTo` or `always` client has no fixed script, so for it nothing is ever unused.
 
-## From llm4s-effect and llm4s-zio
+## From llm4s-effect, llm4s-zio and llm4s-pekko
 
-The scripted client is an ordinary `LLMClient`, so it drives an agent run through `AgentIO` (cats-effect, `llm4s-effect`) or `AgentZ` (ZIO, `llm4s-zio`) exactly as through `Agent`. Both examples use the same agent as above, built by a small helper:
+The scripted client is an ordinary `LLMClient`, so it drives an agent run through `AgentIO` (cats-effect, `llm4s-effect`), `AgentZ` (ZIO, `llm4s-zio`) or `AgentPekko` (Pekko, `llm4s-pekko`) exactly as through `Agent`. All three examples use the same agent as above, built by a small helper:
 
 ```scala
 def packingAgent(client: LLMClient): Result[Agent] =
@@ -255,7 +255,32 @@ for {
 )
 ```
 
-A call the script has no reply for fails the effect like any provider error: `AgentIO` raises an `LLMException` whose `error` is the `NodeFailed` around the `UnscriptedCallError`, and `AgentZ` fails with that `NodeFailed`. These examples are the `ScriptedAgentIOSpec` and `ScriptedAgentZSpec` tests of `llm4s-effect` and `llm4s-zio`, which depend on the testkit `% Test` as your build would.
+With Pekko, `run` returns a `Future`, started on the `ExecutionContext` in scope and awaited here:
+
+```scala
+import org.llm4s.pekko.AgentPekko
+import scala.concurrent.{ Await, ExecutionContext }
+import scala.concurrent.duration._
+```
+
+```scala
+given ExecutionContext = ExecutionContext.global
+
+val client = ScriptedLLMClient.sequence(
+  Reply.toolCall("get_temperature", """{"city": "Oslo"}"""),
+  Reply.text("It is 21 degrees in Oslo: pack light layers.")
+)
+
+val run =
+  Await.result(AgentPekko(packingAgent(client).value).run("What should I pack for Oslo today?"), 30.seconds)
+
+run.answer shouldBe Some("It is 21 degrees in Oslo: pack light layers.")
+client.callCount shouldBe 2
+client.calls.head.options.tools.map(_.name) shouldBe Seq("get_temperature")
+client.calls(1).messages.last.content should include("21")
+```
+
+A call the script has no reply for fails the effect like any provider error: `AgentIO` raises an `LLMException` whose `error` is the `NodeFailed` around the `UnscriptedCallError`, and `AgentZ` fails with that `NodeFailed`. These examples are the `ScriptedAgentIOSpec`, `ScriptedAgentZSpec` and `ScriptedAgentPekkoSpec` tests of `llm4s-effect`, `llm4s-zio` and `llm4s-pekko`, which depend on the testkit `% Test` as your build would.
 
 ## Other test frameworks
 
