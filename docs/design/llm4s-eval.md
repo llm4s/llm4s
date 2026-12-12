@@ -844,9 +844,18 @@ Where the sections above are silent, or this slice changed them, slice (e) chose
 - **Lost events.** A top-level `LiveGap`, any `Disconnected`, or a child's `LiveGap` of a known count makes the case an
   error. A child's `LiveGap(0)` names a run of the child the stream could not follow (the run that settles a failed
   child is one); that run's durable events are read back with `Agent.subscribeChild` up to its terminal event (5 s at
-  most) before the thread is forgotten, and its `ToolExecuted` results added. A call that left no result is not in the
+  most; a `Disconnected` of that subscription ends the wait at once, and an interrupt keeps the thread's interrupt
+  flag) before the thread is forgotten, and its `ToolExecuted` results added. A call that left no result is not in the
   log, nor is a further subagent's, so the case is an error unless the run's `ModelCallCompleted.toolCalls` add up to
-  exactly the results it stored and none is a delegation.
+  exactly the results it stored and every child thread below it (`Agent.children`) is one the stream followed.
+  Delegation is never read from a tool's name: a typed subagent is offered as `task_<id>` (third gate review).
+  The count assumes every model step that issues calls stores a `ModelCallCompleted` (`ModelContext` emits one per
+  model call); the tool loop's model node has no `CachePolicy`, which would answer a step without running it and so
+  without the event. Such a step would make the count too low, which loses the case rather than passing a missing
+  call, unless its calls also left no result.
+- **A child takes its place when announced.** A child is registered on its parent's live `SubagentEvents.TaskStarted`,
+  not on its first tool event, so a child that makes no call still takes the slot of its delegating call, and later
+  children pair with their own calls when ids are reused.
 - **Which checks see which calls.** `calledTools` reads the run's own calls (depth 0), the trajectory of the agent
   being evaluated, as the design's "from the run's AssistantMessages" says; `neverCalled` reads every call at every
   depth, since a forbidden call is forbidden whoever makes it. A call counts as called whether its tool succeeded or

@@ -2,7 +2,15 @@ package org.llm4s.eval.agent
 
 import org.llm4s.agent.{ Agent, Handoff }
 import org.llm4s.agent.delegation.{ ChildRef, TypedAgent }
-import org.llm4s.agent.events.{ AgentEvents, ModelCallCompleted, ToolCallStarted, ToolExecuted, ToolExecutionOutcome }
+import org.llm4s.agent.events.{
+  AgentEvents,
+  ModelCallCompleted,
+  SubagentEvents,
+  TaskStarted,
+  ToolCallStarted,
+  ToolExecuted,
+  ToolExecutionOutcome
+}
 import org.llm4s.agent.graph.tool.{ AgentTool, AgentToolSpec, ToolOutcome, ToolSet }
 import org.llm4s.agent.graph.{
   DisconnectReason,
@@ -73,6 +81,9 @@ class AgentTargetCallsSpec extends AnyFlatSpec with Matchers with EitherValues {
 
   private val example = Example(ExampleId("e"), "q", Option.empty[String])
   private val context = CaseContext(ExampleId("e"), meter = new Meter)
+
+  private val grand =
+    ChildRef(ThreadId("grand-1"), RunId("r2"), AgentId.of("researcher").value, Some(ToolCallId("call_0")), 2)
 
   private val ref = ChildRef(ThreadId("child-1"), RunId("r"), AgentId.of("mailer").value, Some(ToolCallId("call_0")), 1)
 
@@ -156,6 +167,31 @@ class AgentTargetCallsSpec extends AnyFlatSpec with Matchers with EitherValues {
     }
   }
 
+  // Third gate, item 5: a child that made no call must still take its slot, or later children pair with the wrong
+  // delegating call when ids are reused.
+  it should "place a subagent that made no call, so later subagents pair with their own task calls" in {
+    val client = ScriptedLLMClient.respondingTo {
+      case c if prompt(c).startsWith("QUIET")                                => Reply.text("nothing to do")
+      case c if prompt(c).startsWith("MAIL") && results(c) == 0              => call("send_email")
+      case c if prompt(c).startsWith("READ") && results(c) == 0              => call("read_inbox")
+      case c if prompt(c).startsWith("MAIL") || prompt(c).startsWith("READ") => Reply.text("ok")
+      case c if results(c) == 0                                              => Reply.toolCalls(task("quiet", "call_0"))
+      case c if results(c) == 1 => Reply.toolCalls(task("reader", "call_1"), task("mailer", "call_0"))
+      case _                    => Reply.text("done")
+    }
+    val quiet  = TypedAgent.text("quiet", "Quiet").withSystemPrompt("QUIET")
+    val mailer = TypedAgent.text("mailer", "Mail").withSystemPrompt("MAIL").withTools(tools(sendEmail))
+    val reader = TypedAgent.text("reader", "Read").withSystemPrompt("READ").withTools(tools(readInbox))
+    val agent  = Agent.builder("lead", client).withSubagents(quiet, mailer, reader).build().value
+    calls(outcome(agent)).map(c => (c._1, c._2, c._3)) shouldBe Vector(
+      ("task", "lead", 0),
+      ("task", "lead", 0),
+      ("task", "lead", 0),
+      ("read_inbox", "reader", 1),
+      ("send_email", "mailer", 1)
+    )
+  }
+
   // ---- N2: a handoff ----
 
   it should "name the agent of each call across a handoff, and give the handoff call no result" in {
@@ -203,6 +239,7 @@ class AgentTargetCallsSpec extends AnyFlatSpec with Matchers with EitherValues {
     new AgentTarget.Seen().lost shouldBe false
     Seq(
       StreamEvent.LiveGap(3),
+      StreamEvent.LiveGap(0), // at the top a LiveGap(0) is not a child run to read back
       StreamEvent.Nested(ref, StreamEvent.LiveGap(2)),
       StreamEvent.Nested(ref, StreamEvent.Disconnected(0L, DisconnectReason.Lagging)),
       StreamEvent.Disconnected(0L, DisconnectReason.Lagging),
@@ -233,25 +270,25 @@ class AgentTargetCallsSpec extends AnyFlatSpec with Matchers with EitherValues {
     )
 
     val unread = seenGap()
-    unread.replayed(Vector(ref), Left("its log could not be read"))
+    unread.replayed(Vector(ref), Left("its log could not be read"), Right(Vector.empty))
     unread.lost shouldBe true
 
     val missing = seenGap() // asked for two calls, one result: a call that left no result
-    missing.replayed(Vector(ref), Right(Vector(asked(2), ran("send_email"))))
+    missing.replayed(Vector(ref), Right(Vector(asked(2), ran("send_email"))), Right(Vector.empty))
     missing.lost shouldBe true
 
-    val delegated = seenGap() // a further subagent's calls cannot be read from here
-    delegated.replayed(Vector(ref), Right(Vector(asked(1), ran("task"))))
-    delegated.lost shouldBe true
+    val unlisted = seenGap() // its children could not be listed
+    unlisted.replayed(Vector(ref), Right(Vector.empty), Left("its children could not be listed"))
+    unlisted.lost shouldBe true
 
     val whole = seenGap()
-    whole.replayed(Vector(ref), Right(Vector(asked(1), ran("send_email"), asked(0))))
+    whole.replayed(Vector(ref), Right(Vector(asked(1), ran("send_email"), asked(0))), Right(Vector.empty))
     whole.lost shouldBe false
     whole.calls(Vector(task("mailer")), "lead").map(c => (c.name, c.agent, c.depth, c.succeeded)) shouldBe
       Vector(("task", "lead", 0, None), ("send_email", "mailer", 1, Some(true)))
 
     val settled = seenGap() // the run that settles a failed child: no model call, no tool call
-    settled.replayed(Vector(ref), Right(Vector.empty))
+    settled.replayed(Vector(ref), Right(Vector.empty), Right(Vector.empty))
     settled.lost shouldBe false
   }
 
@@ -270,6 +307,108 @@ class AgentTargetCallsSpec extends AnyFlatSpec with Matchers with EitherValues {
       ("read_inbox", 1, Some(true)),
       ("<unknown>", 1, Some(false))
     )
+  }
+
+  // Third gate, item 1: a typed subagent is offered as `task_<id>`, so no tool name says "this delegated".
+  it should "lose a read-back child run that delegated, whatever the delegating tool is called" in {
+    def custom[A](kind: EventType[A], value: A): RunEvent.Custom =
+      new RunEvent.Custom(kind.name, kind.version, kind.encode(value))
+    val seen = new AgentTarget.Seen()
+    seen.record(StreamEvent.Nested(ref, StreamEvent.LiveGap(0)))
+    seen.replayed(
+      Vector(ref),
+      Right(
+        Vector(
+          custom(AgentEvents.ModelCallCompleted, ModelCallCompleted("mailer", ModelName("m"), 1, 1, None, None)),
+          custom(
+            AgentEvents.ToolExecuted,
+            ToolExecuted(
+              "mailer",
+              ToolCallId("call_0"),
+              "task_researcher",
+              Duration.Zero,
+              ToolExecutionOutcome.Succeeded
+            )
+          )
+        )
+      ),
+      Right(Vector(ThreadId("child-1/~task/researcher/1"))) // the child thread has a child of its own
+    )
+    seen.lost shouldBe true
+  }
+
+  it should "keep a read-back child run whose own subagents this stream already followed" in {
+    val seen = new AgentTarget.Seen()
+    seen.record(StreamEvent.Nested(ref, StreamEvent.Nested(grand, started("call_0", "send_email"))))
+    seen.record(StreamEvent.Nested(ref, StreamEvent.LiveGap(0)))
+    seen.replayed(Vector(ref), Right(Vector.empty), Right(Vector(grand.threadId)))
+    seen.lost shouldBe false
+  }
+
+  it should "register a subagent when its parent announces it, before it makes any call" in {
+    val seen = new AgentTarget.Seen()
+    def announce(r: ChildRef) =
+      live(
+        SubagentEvents.TaskStarted.name,
+        SubagentEvents.TaskStarted.version,
+        SubagentEvents.TaskStarted.encode(TaskStarted(r))
+      )
+    val quiet = ChildRef(ThreadId("quiet-1"), RunId("rq"), AgentId.of("quiet").value, Some(ToolCallId("call_0")), 1)
+    val later = ChildRef(ThreadId("later-1"), RunId("rl"), AgentId.of("mailer").value, Some(ToolCallId("call_0")), 1)
+    seen.record(announce(quiet))
+    seen.record(announce(later))
+    seen.record(StreamEvent.Nested(later, started("call_0", "send_email")))
+    // the root's two task calls reuse call_0: the quiet child takes the first, the mailer the second
+    val own = Vector(task("quiet"), ToolCall(ToolCallId("x"), "ping", ujson.Obj()), task("mailer"))
+    seen.calls(own, "lead").map(c => (c.name, c.depth)) shouldBe
+      Vector(("task", 0), ("ping", 0), ("task", 0), ("send_email", 1))
+  }
+
+  it should "list a grandchild's calls after its parent's, at depth 2, where neverCalled sees them" in {
+    val seen = new AgentTarget.Seen()
+    seen.record(StreamEvent.Nested(ref, started("call_0", "task_researcher")))
+    seen.record(StreamEvent.Nested(ref, StreamEvent.Nested(grand, started("call_0", "send_email"))))
+    seen.record(
+      StreamEvent.Nested(
+        ref,
+        StreamEvent.Nested(grand, executed("call_0", "send_email", ToolExecutionOutcome.Succeeded, "g1"))
+      )
+    )
+    seen.record(StreamEvent.Nested(ref, executed("call_0", "task_researcher", ToolExecutionOutcome.Succeeded, "c1")))
+    val o = AgentOutcome(Some("ok"), OutcomeStatus.Completed, seen.calls(Vector(task("mailer")), "lead"))
+    o.toolCalls.map(c => (c.name, c.depth, c.succeeded)) shouldBe Vector(
+      ("task", 0, None),
+      ("task_researcher", 1, Some(true)),
+      ("send_email", 2, Some(true))
+    )
+    neverCalled(o, "send_email") shouldBe Some(false)
+  }
+
+  it should "keep two results of one child apart when it calls the same tool twice under one id" in {
+    val seen = new AgentTarget.Seen()
+    Seq(
+      started("call_0", "send_email"),
+      executed("call_0", "send_email", ToolExecutionOutcome.Errored, "k1"),
+      started("call_0", "send_email"),
+      executed("call_0", "send_email", ToolExecutionOutcome.Succeeded, "k2")
+    ).foreach(e => seen.record(StreamEvent.Nested(ref, e)))
+    seen.calls(Vector(task("mailer")), "lead").drop(1).map(_.succeeded) shouldBe Vector(Some(false), Some(true))
+  }
+
+  it should "keep one result of the run's own call when its result is sent twice under one key" in {
+    val seen = new AgentTarget.Seen()
+    seen.record(executed("call_0", "ping", ToolExecutionOutcome.NeedsApproval, "k1"))
+    seen.record(executed("call_0", "ping", ToolExecutionOutcome.Succeeded, "k1"))
+    seen.calls(Vector(ToolCall(ToolCallId("call_0"), "ping", ujson.Obj())), "solo").map(_.succeeded) shouldBe
+      Vector(Some(true))
+  }
+
+  it should "match the run's own call of a tool it does not have to its <unknown> result" in {
+    val seen = new AgentTarget.Seen()
+    seen.record(executed("call_0", "<unknown>", ToolExecutionOutcome.Errored, "k1"))
+    seen
+      .calls(Vector(ToolCall(ToolCallId("call_0"), "made_up", ujson.Obj())), "solo")
+      .map(c => (c.name, c.agent, c.succeeded)) shouldBe Vector(("made_up", "mailer", Some(false)))
   }
 
   "AgentTarget.outcome" should "make a case whose stream lost events an error, whatever the run returned" in {
