@@ -16,7 +16,7 @@ model's answers are.
 
 - **[Testing LLM Code](testing-with-the-testkit)** - Script an `LLMClient` in your tests with `llm4s-testkit`, record and replay a provider's HTTP, run integration tests against a local model, and keep live calls out of CI
 - **[Store Contract Suites](agents/contract-suites)** - Test your own `Checkpointer`, `RunQueue`, `LongTermStore` or `FileBackend` with the suites in `llm4s-agent-testkit`
-- **[Evaluation](evaluation)** - Run a prompt or a function over a golden set, score every answer, bound the calls and cost, and keep a diffable run record (experimental)
+- **[Evaluation](evaluation)** - Run a prompt, a function or an agent over a golden set, score every answer and an agent's tool calls, bound the calls and cost, and keep a diffable run record (experimental)
 
 To measure a retrieval pipeline, see [RAG Evaluation](rag-evaluation). To test a provider module you are writing, see
 [Writing a Provider](writing-a-provider).

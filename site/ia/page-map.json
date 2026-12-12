@@ -167,6 +167,7 @@
   ["Cookbook", "", "examples/cookbook/document-qa.md", "keep", ""],
   ["Cookbook", "", "examples/cookbook/memory.md", "keep", ""],
   ["Cookbook", "", "examples/cookbook/multi-agent-graph.md", "keep", ""],
+  ["Cookbook", "", "examples/cookbook/agent-eval.md", "keep", ""],
   ["Cookbook", "", "examples/index.md", "split", "Generated 'Sample catalogue' table of the 235 samples, filterable by topic and module"],
   ["Reference", "Look-up", "reference/index.md", "rewrite", "Only look-up material; policy moves out"],
   ["Reference", "Look-up", "api/index.md", "keep", "Scaladoc"],
