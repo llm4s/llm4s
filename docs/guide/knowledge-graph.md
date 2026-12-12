@@ -6,6 +6,8 @@ search_title: "Knowledge graphs in Scala with LLM4S"
 parent: RAG and Data
 grand_parent: User Guide
 nav_order: 306
+type: guide
+module: [llm4s-knowledgegraph, llm4s-knowledgegraph-neo4j]
 ---
 
 # Knowledge Graph

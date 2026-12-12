@@ -6,6 +6,8 @@ search_title: "Error handling in Scala LLM apps: Result and LLMError"
 parent: Calling Models
 nav_order: 103
 grand_parent: User Guide
+type: guide
+module: llm4s-core
 ---
 
 # Error Handling with Result

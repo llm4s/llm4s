@@ -6,6 +6,7 @@ search_title: "Test and evaluate LLM code in Scala with LLM4S"
 parent: User Guide
 nav_order: 380
 has_children: true
+type: guide
 ---
 
 # Testing and Evaluation

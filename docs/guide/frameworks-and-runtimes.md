@@ -5,6 +5,7 @@ description: "LLM4S with the Scala runtime you already use: plain Result on virt
 parent: User Guide
 nav_order: 500
 has_children: true
+type: guide
 ---
 
 # Frameworks and runtimes

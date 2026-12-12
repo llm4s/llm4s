@@ -27,6 +27,12 @@ them; today:
 
 The Scaladoc is not built per version: every version links the live site's `/scaladoc/`.
 
+A page whose `since:` front matter is newer than the release a version documents gets a "New in X.Y" badge under its
+heading and beside its sidebar entry (#3779). That release is the tag's own for a release tag (`v1.1.0`, which
+build.sh passes as `--release`), and otherwise `latest_release` in the ref's `docs/_data/project.yml`: so `/next/` and
+the `/1.1/` preview label what 1.0.0 does not have. The front-matter contract (`type`, `module`, `since`) is in
+CONTRIBUTING.md and checked by `scripts/check-doc-front-matter.sh`.
+
 ```bash
 cd site
 npm ci

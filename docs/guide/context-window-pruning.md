@@ -6,6 +6,8 @@ search_title: "Context window pruning for LLM conversations in Scala"
 nav_order: 3
 parent: Agents
 grand_parent: User Guide
+type: guide
+module: llm4s-agent
 ---
 
 # Context Window Pruning Strategies

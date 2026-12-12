@@ -6,6 +6,7 @@ search_title: "LLM4S 0.5.0 API cleanup migration notes"
 parent: Migrations
 nav_order: 65
 cites_issues: all
+type: upgrade
 ---
 
 # 0.4.1 to 0.5.0 in detail: API cleanup

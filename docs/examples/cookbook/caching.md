@@ -6,6 +6,7 @@ search_title: "Cache repeated LLM calls in Scala"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 9
+type: recipe
 ---
 
 # Cache repeated calls

@@ -6,6 +6,8 @@ search_title: "Derive JSON schemas from Scala case classes for LLMs"
 parent: Calling Models
 nav_order: 107
 grand_parent: User Guide
+type: guide
+module: [llm4s-schema-derivation, llm4s-schema-iron]
 ---
 
 # Derived Schemas

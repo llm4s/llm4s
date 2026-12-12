@@ -7,6 +7,7 @@ parent: Reference
 nav_order: 23
 cites_open_issues: [2446, 2447, 2448, 2450, 2451, 2452, 2454, 3431, 3712]
 cites_closed_issues: [876, 2129, 2449, 2453, 2771]
+type: evaluate
 ---
 
 # Agent platform parity: LangGraph Platform, Deep Agents and llm4s

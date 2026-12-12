@@ -356,6 +356,7 @@ object ConfigKeys {
             |search_title: "LLM4S configuration keys reference"
             |parent: Reference
             |nav_order: 20
+            |type: reference
             |---
             |""".stripMargin
     b ++= s"""

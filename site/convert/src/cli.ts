@@ -1,5 +1,5 @@
 // node convert/src/cli.ts --src <docs dir> --base /next/ [--ref <name>] [--out DIR] [--public DIR] [--data DIR]
-//                          [--manifest FILE] [--report-dir DIR] [--edit-links yes|no] [--root DIR]
+//                          [--manifest FILE] [--report-dir DIR] [--edit-links yes|no] [--root DIR] [--release X.Y.Z]
 //
 // --out, --public and --data must be strictly inside --root (default site/), and none of them, nor --src, may equal or
 // contain another: the converter deletes --out and empties --public.
@@ -39,6 +39,8 @@ if (!args.src) usage('--src <docs dir> is required');
 const base = args.base ?? '/next/';
 const editLinks = args['edit-links'] ?? 'no';
 if (editLinks !== 'yes' && editLinks !== 'no') usage(`--edit-links must be yes or no: ${editLinks}`);
+const release = args.release;
+if (release !== undefined && !/^\d+\.\d+\.\d+$/.test(release)) usage(`--release must be X.Y.Z: ${release}`);
 if (!isSafeBase(base)) usage(`--base must be /<segment>/.../, segments of [A-Za-z0-9._-] that are not only dots: '${base}'`);
 const root = path.resolve(args.root ?? SITE);
 const src = path.resolve(args.src);
@@ -58,6 +60,7 @@ const result: ConvertResult = convertSite({
   base,
   manifest: readManifest(path.resolve(args.manifest ?? path.join(SITE, 'convert', 'manifest.yml'))),
   editLinks: editLinks === 'yes',
+  release,
 });
 const seconds = (performance.now() - started) / 1000;
 const reportDir = path.resolve(args['report-dir'] ?? path.join(SITE, 'out'));

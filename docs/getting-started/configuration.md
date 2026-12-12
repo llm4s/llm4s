@@ -6,6 +6,8 @@ search_title: "Configure LLM4S providers and API keys in Scala"
 parent: Getting Started
 nav_order: 7
 cites_closed_issues: [903, 2265, 2273, 2341, 2948]
+type: guide
+module: llm4s-core
 ---
 
 # Configuration Guide

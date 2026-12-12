@@ -7,6 +7,7 @@ parent: Production
 nav_order: 2
 grand_parent: User Guide
 cites_closed_issues: [2115, 2273, 2313]
+type: guide
 ---
 
 # Enterprise Reference Architecture

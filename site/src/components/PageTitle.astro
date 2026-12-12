@@ -5,9 +5,20 @@
 // Tried for the two search-gate misses of #3780 (`api key`, `tool calling`) and dropped: a `data-pagefind-weight` of
 // 10 on this heading, and the page's description indexed beside it (weight 2, then 8). Neither moved either query in
 // Starlight's rendered search; the search check is #3784's.
+//
+// A page whose `since` is newer than the version's release carries `newIn` ("New in 1.1", set by the converter, #3779):
+// drawn as a badge under the heading, as the sidebar draws it beside the page's entry.
 import Default from '@astrojs/starlight/components/PageTitle.astro';
+import { Badge } from '@astrojs/starlight/components';
 
-const { landing } = Astro.locals.starlightRoute.entry.data as { landing?: boolean };
+const { landing, newIn } = Astro.locals.starlightRoute.entry.data as { landing?: boolean; newIn?: string };
 ---
 
 {landing ? <span id="_top" /> : <Default />}
+{!landing && newIn && <p class="new-in"><Badge text={newIn} variant="tip" /></p>}
+
+<style>
+  .new-in {
+    margin-top: 0.5rem;
+  }
+</style>

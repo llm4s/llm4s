@@ -6,6 +6,7 @@ nav_order: 25
 description: "Answers to the questions an open-source intake form asks about LLM4S, each linked to its evidence, with the known gaps."
 cites_open_issues: [2280, 2307, 2310]
 cites_closed_issues: [1465]
+type: evaluate
 ---
 
 # Enterprise Evaluation

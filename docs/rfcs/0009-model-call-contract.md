@@ -6,6 +6,7 @@ parent: RFCs
 grand_parent: Reference
 nav_order: 9
 cites_issues: all
+type: project
 ---
 
 # RFC 0009: The model call contract

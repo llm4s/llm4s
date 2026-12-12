@@ -6,6 +6,7 @@ search_title: "A guardrailed LLM chatbot in Scala"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 6
+type: recipe
 ---
 
 # A guardrailed chatbot

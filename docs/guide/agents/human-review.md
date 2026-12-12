@@ -6,6 +6,8 @@ search_title: "Human-in-the-loop agents in Scala: approvals and review"
 nav_order: 5
 parent: Agents
 grand_parent: User Guide
+type: guide
+module: llm4s-agent
 ---
 
 # Human Review

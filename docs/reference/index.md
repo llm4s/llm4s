@@ -2,8 +2,9 @@
 layout: page
 title: Reference
 description: "Reference for LLM4S: API stability, compatibility and support policy, migration, troubleshooting, security, licences, benchmarks and the roadmap."
-nav_order: 7
+nav_order: 9
 has_children: true
+type: reference
 ---
 
 # Reference Documentation

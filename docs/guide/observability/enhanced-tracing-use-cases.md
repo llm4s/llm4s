@@ -6,6 +6,8 @@ search_title: "In-process LLM tracing use cases in Scala"
 parent: Monitoring
 grand_parent: Production
 nav_order: 6
+type: guide
+module: llm4s-observability
 ---
 
 # Enhanced Tracing: Use Cases

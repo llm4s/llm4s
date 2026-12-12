@@ -7,6 +7,8 @@ parent: RFCs
 grand_parent: Reference
 nav_exclude: true
 cites_issues: all
+type: project
+since: 1.1.0
 ---
 
 # RFC 0011: What a tracer wraps, and whose content an event carries

@@ -5,6 +5,8 @@ description: "Implement the LLM4S Checkpointer contract for a store of your own,
 nav_order: 6
 parent: Durable Checkpointers
 grand_parent: Agents
+type: guide
+module: llm4s-agent
 ---
 
 # Writing a Checkpointer

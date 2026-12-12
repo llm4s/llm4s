@@ -3,8 +3,9 @@ layout: page
 title: Migrations
 description: "Which LLM4S upgrade page do I need? Find the release you are on, then read its page and every later release's, grouped by what you use."
 search_title: "Migrate between LLM4S versions: upgrade guides"
-nav_order: 11
+nav_order: 16
 has_children: true
+type: upgrade
 ---
 
 # Which page do I need?

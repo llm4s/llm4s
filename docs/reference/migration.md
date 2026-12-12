@@ -5,6 +5,7 @@ description: "An index of every LLM4S migration note by release, each linking to
 parent: Reference
 nav_order: 2
 cites_issues: all
+type: upgrade
 ---
 
 # Migration Guide

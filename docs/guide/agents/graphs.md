@@ -6,6 +6,8 @@ search_title: "Custom agent graphs in Scala with GraphBuilder"
 nav_order: 9
 parent: Agents
 grand_parent: User Guide
+type: guide
+module: llm4s-agent
 ---
 
 # Graphs

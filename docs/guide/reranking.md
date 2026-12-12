@@ -6,6 +6,8 @@ search_title: "Rerank RAG search results in Scala"
 nav_order: 8
 parent: Vector Store
 grand_parent: RAG and Data
+type: guide
+module: llm4s-rag
 ---
 
 # Reranking

@@ -6,6 +6,8 @@ search_title: "llm4s-jlama: run an LLM inside the JVM, no API key"
 parent: Try It With No API Key
 nav_order: 1
 grand_parent: Getting Started
+type: start
+module: llm4s-jlama
 ---
 
 # First answer in five minutes: no key, no server

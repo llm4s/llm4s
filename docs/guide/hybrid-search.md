@@ -6,6 +6,8 @@ search_title: "Hybrid vector and BM25 search in Scala"
 nav_order: 7
 parent: Vector Store
 grand_parent: RAG and Data
+type: guide
+module: llm4s-rag
 ---
 
 # Hybrid Search

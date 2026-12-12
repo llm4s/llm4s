@@ -6,6 +6,8 @@ search_title: "Agent harness in Scala: files, sandbox, todos, skills"
 nav_order: 15
 parent: Agents
 grand_parent: User Guide
+type: guide
+module: llm4s-agent
 ---
 
 # The Agent Harness

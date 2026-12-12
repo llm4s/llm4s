@@ -6,6 +6,8 @@ search_title: "LLM4S with cats-effect and fs2: LLM calls in IO"
 parent: Frameworks and Runtimes
 nav_order: 502
 grand_parent: User Guide
+type: guide
+module: llm4s-effect
 ---
 
 # cats-effect Integration

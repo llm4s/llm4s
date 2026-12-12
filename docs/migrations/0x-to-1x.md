@@ -6,6 +6,7 @@ search_title: "Migrate LLM4S from 0.x to 1.0"
 parent: Migrations
 nav_order: 10
 cites_issues: all
+type: upgrade
 ---
 
 # Migrating from 0.x to 1.0

@@ -6,6 +6,8 @@ search_title: "RAG in Scala with LLM4S: overview of the guides"
 parent: User Guide
 nav_order: 300
 has_children: true
+type: guide
+module: llm4s-rag
 ---
 
 # RAG and data pipelines

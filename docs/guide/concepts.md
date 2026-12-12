@@ -5,6 +5,7 @@ description: "The LLM4S mental model on one page: clients, conversations, Result
 search_title: "LLM4S concepts: the mental model before the guides"
 parent: User Guide
 nav_order: 50
+type: guide
 ---
 
 # Concepts

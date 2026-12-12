@@ -5,6 +5,7 @@ description: "Write your first LLM4S program in Scala: build a client from confi
 search_title: "Your first LLM call in Scala with LLM4S"
 parent: Getting Started
 nav_order: 2
+type: start
 ---
 
 # Your First LLM4S Program

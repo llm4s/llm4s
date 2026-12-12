@@ -6,6 +6,7 @@ search_title: "Try LLM4S in the browser with GitHub Codespaces"
 parent: Try It With No API Key
 nav_order: 3
 grand_parent: Getting Started
+type: start
 ---
 
 # Playground: try LLM4S in a Codespace

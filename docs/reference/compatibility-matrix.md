@@ -6,6 +6,7 @@ search_title: "LLM4S provider capabilities and tested versions"
 parent: Reference
 nav_order: 24
 has_children: true
+type: reference
 ---
 
 # Compatibility Matrix

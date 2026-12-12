@@ -6,6 +6,8 @@ search_title: "Compile-time checked prompts in Scala 3"
 parent: Calling Models
 nav_order: 105
 grand_parent: User Guide
+type: guide
+module: llm4s-prompt
 ---
 
 # Typed Prompts

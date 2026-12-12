@@ -6,6 +6,8 @@ search_title: "Custom agent middleware in Scala: hooks and ordering"
 nav_order: 10
 parent: Agents
 grand_parent: User Guide
+type: guide
+module: llm4s-agent
 ---
 
 # Writing Middleware

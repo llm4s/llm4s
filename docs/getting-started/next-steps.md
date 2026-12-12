@@ -7,6 +7,7 @@ parent: Getting Started
 nav_order: 5
 redirect_from:
   - /learn/
+type: start
 ---
 
 # Next steps
