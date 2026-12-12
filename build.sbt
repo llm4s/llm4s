@@ -2137,6 +2137,8 @@ lazy val deployService = (project in file("modules/deploy-service"))
     agentCheckpointSqlite,
     agentCheckpointPostgres,
     observabilityPrometheus,
+    // POST /agui/threads/{threadId} and GET /agui/runs/{entryId}: the AG-UI example routes (#2451, slice U4)
+    agentAgui,
     providerTestkit % Test
   )
   .enablePlugins(JavaAppPackaging, DockerPlugin)
@@ -2291,6 +2293,8 @@ lazy val samples = (project in file("modules//samples"))
     secretsAws   % Test,
     // Test scope: docs/reference/doctor.md's `Doctor.run` snippet is compiled (#2283).
     doctor % Test,
+    // Test scope: docs/guide/agents/ag-ui.md's snippets are compiled (#2451).
+    agentAgui % Test,
     // Test scope: docs/guide/reference-architecture.md's gateway policy is compiled and checked against the
     // enterprise overlay's application.conf (#2315), whose gateway section is driven against provider-testkit's
     // local server.
@@ -2733,7 +2737,7 @@ lazy val agentMemory = (project in file("modules/agent-memory"))
 // `llm4s-agent-agui` (#2451, design docs/superpowers/specs/2026-12-01-agui-protocol-design.md, RFC 0012): AG-UI
 // protocol support, so a front end that speaks AG-UI drives an llm4s agent. Experimental, as it follows the protocol
 // in minor releases. Depends on `llm4s-agent` only (ujson comes through it): no HTTP library and no AG-UI SDK, so
-// every server can use it; the route lives in the server (`modules/deploy-service` in a later slice). Test scope:
+// every server can use it; the route lives in the server (`modules/deploy-service` has the example routes). Test scope:
 // the agent's test fixtures, and a JSON Schema validator that checks the events against AG-UI's published 1.0 schema.
 lazy val agentAgui = (project in file("modules/agent-agui"))
   .dependsOn(agent % "compile->compile;test->test")

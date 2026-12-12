@@ -1,5 +1,6 @@
 package org.llm4s.deploy
 
+import org.llm4s.agent.Agent
 import org.llm4s.agent.graph.{ GraphRuntime, InMemoryCheckpointer }
 import org.llm4s.agent.service.*
 
@@ -10,20 +11,30 @@ final class ServiceFixture(
   toolDelay: FiniteDuration = 50.millis,
   startWorker: Boolean = true,
   eventsWait: FiniteDuration = 200.millis,
-  webhooks: Option[WebhookEndpoints] = None
+  webhooks: Option[WebhookEndpoints] = None,
+  approval: Boolean = false,
+  aguiKeepAlive: FiniteDuration = 15.seconds
 ) {
 
   val config: AgentServiceConfig =
-    AgentServiceConfig.default.copy(toolDelay = toolDelay, eventsWait = eventsWait, pageSize = 3)
+    AgentServiceConfig.default.copy(
+      toolDelay = toolDelay,
+      eventsWait = eventsWait,
+      pageSize = 3,
+      approval = approval,
+      aguiKeepAlive = aguiKeepAlive
+    )
 
   val store: InMemoryCheckpointer = new InMemoryCheckpointer()
 
   private val queueSettings = RunQueueSettings(lease = LeasePolicy(ttl = 2.seconds, renewEvery = 200.millis))
 
-  val worker: AgentWorker = {
-    val agent = ExampleAgent
-      .build(config.agentId, new DemoModel(toolDelay), new GraphRuntime(store), config)
-      .fold(e => throw new IllegalStateException(e.message), identity)
+  /** The agent the worker runs, over its runtime: what the AG-UI route runs in this process. */
+  val agent: Agent = ExampleAgent
+    .build(config.agentId, new DemoModel(toolDelay), new GraphRuntime(store), config)
+    .fold(e => throw new IllegalStateException(e.message), identity)
+
+  val worker: AgentWorker =
     AgentWorker(
       store.runQueue,
       store,
@@ -37,7 +48,6 @@ final class ServiceFixture(
       ),
       queueSettings
     ).fold(e => throw new IllegalStateException(e.message), identity)
-  }
 
   val submitter: RunSubmitter = new RunSubmitter(store.runQueue, store, queueSettings, webhooks = webhooks)
 

@@ -208,7 +208,7 @@ object AgentService:
 
   private def invalid(field: String, why: String): ValidationError = ValidationError(field, why)
 
-  private def threadIdOf(raw: String): Result[ThreadId] =
+  private[deploy] def threadIdOf(raw: String): Result[ThreadId] =
     Either.cond(
       raw.trim.nonEmpty && raw.length <= 256,
       ThreadId(raw),
