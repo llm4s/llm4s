@@ -139,6 +139,7 @@ object SamplesCatalogue {
     "DocumentQAExample"                        -> "documentqaexample-rag",
     "MemoryConsolidationExample"               -> "memory-consolidation",
     "ContextPipelineExample"                   -> "context-pipeline",
+    "OfflineContextPipelineExample"            -> "offline-context-pipeline",
     "DeterministicCompressionExample"          -> "deterministic-compression",
     "HistoryDigestExample"                     -> "history-digest",
     "LlmDigestSqueezeExample"                  -> "llm-digest-squeeze",
