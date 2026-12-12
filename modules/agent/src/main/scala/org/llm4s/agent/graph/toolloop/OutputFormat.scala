@@ -216,9 +216,15 @@ object OutputFormat:
   private[toolloop] def correction(problems: Vector[String]): String = OutputCorrection.message(problems)
 
   /** The invalid answer as it is sent back to the model: cut to [[MaxEchoedAnswerChars]]. */
-  private[toolloop] def echoed(answer: String): String = answer.take(MaxEchoedAnswerChars)
+  private[toolloop] def echoed(answer: String): String = cut(answer, MaxEchoedAnswerChars)
+
+  /** The first `max` characters of `s`, without splitting a surrogate pair (an emoji) in half. */
+  private def cut(s: String, max: Int): String =
+    if s.length <= max then s
+    else if max > 0 && Character.isHighSurrogate(s.charAt(max - 1)) then s.take(max - 1)
+    else s.take(max)
 
   private def bounded(problems: Vector[String]): Vector[String] = problems.take(MaxErrors).map(truncate)
 
-  private def truncate(problem: String): String =
-    if problem.length <= MaxErrorChars then problem else problem.take(MaxErrorChars - 3) + "..."
+  private[toolloop] def truncate(problem: String): String =
+    if problem.length <= MaxErrorChars then problem else cut(problem, MaxErrorChars - 3) + "..."
