@@ -49,7 +49,8 @@ object Cookbook {
       JudgeRecipe,
       DocumentQaRecipe,
       MemoryRecipe,
-      MultiAgentGraphRecipe
+      MultiAgentGraphRecipe,
+      AgentEvalRecipe
     )
 
   val recipes: Seq[RecipeInfo] = apps.map(_.info)
