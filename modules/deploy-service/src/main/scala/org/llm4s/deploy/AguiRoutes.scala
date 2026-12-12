@@ -2,6 +2,7 @@ package org.llm4s.deploy
 
 import org.llm4s.agent.Agent
 import org.llm4s.agent.agui.{
+  AguiMetrics,
   AguiEvent,
   AguiIncomplete,
   AguiInput,
@@ -12,12 +13,12 @@ import org.llm4s.agent.agui.{
   AguiSse
 }
 import org.llm4s.agent.graph.{ Principal, TenantId }
+import org.llm4s.agent.service.QueueEntry
 import org.llm4s.error.{ CancelledError, ValidationError }
 import org.llm4s.metrics.MetricsCollector
 
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import scala.concurrent.duration.FiniteDuration
 import scala.util.{ Try, Using }
@@ -88,10 +89,7 @@ class AguiRoutes(agent: Agent, service: AgentService, config: AgentServiceConfig
             case Right(_) => ()
             // the entry was reclaimed (or the store failed) since the read above, and nothing was written: the
             // stream still opens and closes, so the client sees one terminal event
-            case Left(_) =>
-              val run = entry.id.value.toString
-              emit(AguiEvent.RunStarted(entry.threadId.value, run, None))
-              emit(AguiEvent.RunError(AguiMapper.FailedMessage, Some(AguiMapper.Codes.Failed)))
+            case Left(_) => unreadable(agent.id.value, metrics, entry, emit)
           }
         }
     }
@@ -129,6 +127,28 @@ object AguiRoutes {
       )
     } yield input
 
+  /**
+   * `RUN_STARTED` then `RUN_ERROR` `llm4s:failed` for an entry the follow could no longer read, counted as `AguiRun`
+   * counts a request (`llm4s.agui.runs` `error`, `llm4s.agui.errors`), or `client_gone` when a write fails: a client
+   * that left is not an error, and its `IOException` stays here.
+   */
+  private[deploy] def unreadable(
+    agentId: String,
+    metrics: MetricsCollector,
+    entry: QueueEntry,
+    emit: AguiEvent => Unit
+  ): Unit = {
+    val events = Vector(
+      AguiEvent.RunStarted(entry.threadId.value, entry.id.value.toString, None),
+      AguiEvent.RunError(AguiMapper.FailedMessage, Some(AguiMapper.Codes.Failed))
+    )
+    // forall stops at the first write that fails
+    if events.forall(e => Try(emit(e)).isSuccess) then {
+      metrics.increment(AguiMetrics.Runs, Seq(agentId, "error"))
+      metrics.increment(AguiMetrics.Errors, Seq(agentId, AguiMapper.Codes.Failed))
+    } else metrics.increment(AguiMetrics.Runs, Seq(agentId, "client_gone"))
+  }
+
   private def refused(reply: Reply): cask.Response[geny.Writable] =
     cask.Response(
       geny.Writable.StringWritable(ujson.write(reply.body)),
@@ -154,6 +174,7 @@ object AguiRoutes {
       // to their carrier on JDK 21
       val writes = new ReentrantLock()
       val flag   = new ReentrantLock()
+      val wake   = flag.newCondition()
       var open   = true // guarded by flag: while true the keep-alive may interrupt the request's thread
       val caller = Thread.currentThread()
 
@@ -167,26 +188,34 @@ object AguiRoutes {
         out.flush()
       }
 
+      // whether the stream is still open after one keep-alive interval: close (below) wakes it early. The keep-alive is
+      // never interrupted, since an interrupt during its write would close the connection's channel
+      def waited(): Boolean = locked(flag) {
+        var left = keepAlive.toNanos
+        while open && left > 0 do left = CancelledError.catchInterrupt(wake.awaitNanos(left)).getOrElse(0L)
+        open
+      }
+
       val beat = Thread.ofVirtual().name("agui-keep-alive").start { () =>
         var alive = true
         while alive do
-          alive =
-            // an interrupt is the request's end (close, below): the loop ends quietly. `Try` would not catch it
-            CancelledError.catchInterrupt(TimeUnit.NANOSECONDS.sleep(keepAlive.toNanos)).isRight &&
-              Try(write(AgentRoutes.KeepAlive)).fold(
-                _ => {
-                  locked(flag)(if open then caller.interrupt())
-                  false
-                },
-                _ => true
-              )
+          alive = waited() && Try(write(AgentRoutes.KeepAlive)).fold(
+            _ => {
+              // the client left: the request's thread is interrupted, so `AguiRun` cancels the run
+              locked(flag)(if open then caller.interrupt())
+              false
+            },
+            _ => true
+          )
       }
       Using.resource(new AutoCloseable {
         def close(): Unit = {
-          locked(flag) { open = false }
-          beat.interrupt()
-          // the interrupt was this stream's signal, or `AguiRun` setting it again: not the server's to see. Cleared
-          // before the join, which would otherwise throw, and after it
+          locked(flag) {
+            open = false
+            wake.signalAll()
+          }
+          // an interrupt of this thread was the keep-alive's signal, or `AguiRun` setting it again: not the server's to
+          // see. Cleared before the join, which would otherwise throw, and after it
           Thread.interrupted(): Unit
           while beat.isAlive do CancelledError.catchInterrupt(beat.join()): Unit
           Thread.interrupted(): Unit

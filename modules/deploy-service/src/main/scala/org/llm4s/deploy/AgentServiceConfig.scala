@@ -77,7 +77,16 @@ final case class AgentServiceConfig(
   schedule: Option[ExampleSchedule] = None,
   approval: Boolean = false,
   aguiKeepAlive: FiniteDuration = 15.seconds
-)
+):
+  // built in code too, not only by `load`: no event stream may stay silent long enough for the write timeout
+  require(
+    AgentServiceConfig.withinWriteTimeout(eventsWait),
+    s"eventsWait must be at most ${AgentServiceConfig.MaxSilence}, was $eventsWait"
+  )
+  require(
+    AgentServiceConfig.withinWriteTimeout(aguiKeepAlive),
+    s"aguiKeepAlive must be at most ${AgentServiceConfig.MaxSilence}, was $aguiKeepAlive"
+  )
 
 object AgentServiceConfig:
 
@@ -87,9 +96,17 @@ object AgentServiceConfig:
   /**
    * How long one write to a client may take (`DeployServiceMain`'s server option). Undertow ends the connection at the
    * first write after a silence longer than this, not only on a write that blocks, so every event stream writes more
-   * often: `events.wait` and `agui.keepAlive` must be below it.
+   * often. Defined before [[default]], which checks against it.
    */
   val WriteTimeout: FiniteDuration = 30.seconds
+
+  /**
+   * The longest `events.wait` and `agui.keepAlive`: half the write timeout. A keep-alive follows a wait plus a store
+   * read and its own write (`GET /runs/{entryId}/events`), so a wait just under the timeout could still exceed it.
+   */
+  val MaxSilence: FiniteDuration = WriteTimeout / 2
+
+  private[deploy] def withinWriteTimeout(gap: FiniteDuration): Boolean = gap <= MaxSilence
 
   /** The defaults of `reference.conf`, for tests that build a service in code. */
   val default: AgentServiceConfig =
@@ -197,9 +214,9 @@ object AgentServiceConfig:
 
   private def belowWriteTimeout(key: String, gap: FiniteDuration): Result[Unit] =
     Either.cond(
-      gap < WriteTimeout,
+      withinWriteTimeout(gap),
       (),
-      invalid(s"$Path.$key", s"must be below the server's write timeout ($WriteTimeout), was $gap")
+      invalid(s"$Path.$key", s"must be at most $MaxSilence, half the server's write timeout ($WriteTimeout), was $gap")
     )
 
   private def invalid(path: String, why: String): ConfigurationError =

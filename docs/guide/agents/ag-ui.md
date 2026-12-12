@@ -193,7 +193,8 @@ events, which is [#3458](https://github.com/llm4s/llm4s/issues/3458).
 it shows the wiring, not a production server. Every response sends a keep-alive comment (`agui.keepAlive`, 15
 seconds), which finds a client that left, and the server has a 30-second write timeout. Undertow ends a connection
 at the first write after a silence longer than that, not only on a write that blocks, so the service refuses an
-`agui.keepAlive` or `events.wait` at or above it.
+`agui.keepAlive` or `events.wait` above half of it (15 seconds): a keep-alive comes after a wait, a store read and a
+write.
 
 ```bash
 sbt deployService/run    # the demo model needs no provider or key; LLM4S_SERVICE_APPROVAL=true asks before each tool call
