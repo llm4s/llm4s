@@ -1,5 +1,7 @@
 package org.llm4s.media
 
+import java.util.Locale
+
 /**
  * A media type: its MIME string, its canonical file extension, and its [[MediaCategory]].
  *
@@ -159,7 +161,7 @@ object MediaType {
 
   /** The media type named by a file extension, with or without a leading dot. */
   def fromExtension(extension: String): Option[MediaType] =
-    byExtension.get(extension.trim.toLowerCase.stripPrefix("."))
+    byExtension.get(extension.trim.toLowerCase(Locale.ROOT).stripPrefix("."))
 
   /**
    * The media type named by the extension of a file path or URL.
@@ -175,7 +177,7 @@ object MediaType {
 
   /** The media type with this MIME string, ignoring any `;charset=...` parameters. */
   def fromMimeType(mimeType: String): Option[MediaType] =
-    byMimeType.get(mimeType.trim.toLowerCase.takeWhile(_ != ';').trim)
+    byMimeType.get(mimeType.trim.toLowerCase(Locale.ROOT).takeWhile(_ != ';').trim)
 
   /** As [[fromExtension]], but only matches image types. */
   def imageFromExtension(extension: String): Option[ImageMediaType] =
