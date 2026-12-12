@@ -39,12 +39,13 @@ mixes the trait in and implements its one or two abstract members.
 | `RunQueueContract` | `RunQueue`, the queue that lives in the same database as a checkpointer | `newStores(clock)` |
 | `DelegationContract` | `Checkpointer`, for parent and subagent threads | `newCheckpointer()` |
 | `GuardedContentContract` | `Checkpointer` and its `RunQueue`, for what a guardrail refused | `newStores()` |
+| `KeyRotationContract` | `Checkpointer`, under encryption key rotation | `newStore()` |
 | `LongTermStoreContract` | `LongTermStore` | `newStore(limits)`, `appliedKeys(store)` |
 | `FileBackendContract` | `FileBackend` | `newBackend()` |
 | `FileToolsContract` | `FileBackend`, through the seven file tools as a model calls them | `newBackend()` |
 | `ReplayContract` | any external target whose effects `recover` may run again | `newSubject()` |
 
-`CheckpointerContract` and `RunQueueContract` carry no stability annotation; the other six are `@Experimental`.
+`CheckpointerContract` and `RunQueueContract` carry no stability annotation; the other seven are `@Experimental`.
 The stores LLM4S ships pass the same suites: `InMemoryCheckpointer`, `SqliteCheckpointer` and
 `PostgresCheckpointer` with their run queues, `InMemoryLongTermStore` and the PostgreSQL long-term store, and the
 file backends.
@@ -135,6 +136,30 @@ class InMemoryGuardedContentContractSpec extends AnyFlatSpec with GuardedContent
     val store = new InMemoryCheckpointer()
     RunQueueContract.Stores(store, store.runQueue)
 ```
+
+### Key rotation
+
+`KeyRotationContract` checks that a checkpoint encryption key can be retired over your store. Retention alone never
+makes a retired key droppable, because the latest checkpoint keeps it; a `rewrap` does. After a rewrap, and a
+`scanKeys` that counts nothing under the retired key and nothing in plain, the key and `plaintextReads` can be
+dropped, and every thread still reads, recovers and resumes exactly as before: the same values, ids and sequence
+numbers.
+
+`newStore()` returns a fresh, empty store for each case, and an **unencrypted** one: a scan and a rewrap visit the
+whole store, and the suite wraps it in `EncryptingCheckpointer` itself, with keys of its own. The reference store's
+spec is all it takes:
+
+```scala
+import org.llm4s.agent.graph.{ Checkpointer, InMemoryCheckpointer }
+import org.llm4s.agent.testkit.KeyRotationContract
+import org.scalatest.flatspec.AnyFlatSpec
+
+class InMemoryKeyRotationContractSpec extends AnyFlatSpec with KeyRotationContract:
+  protected def newStore(): Checkpointer = new InMemoryCheckpointer()
+```
+
+The rotation itself (rewrap, scan, then drop the key) is in
+[Encrypting what the store holds](durable-checkpointers#encrypting-what-the-store-holds).
 
 ### Time
 
