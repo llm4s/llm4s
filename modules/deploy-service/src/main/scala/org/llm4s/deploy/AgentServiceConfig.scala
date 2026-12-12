@@ -37,6 +37,8 @@ final case class ExampleSchedule(
  * {{{
  * llm4s.deploy-service {
  *   agent   { id = "assistant", model = "demo", toolDelay = 2 seconds }  # LLM4S_SERVICE_MODEL, LLM4S_SERVICE_TOOL_DELAY
+ *   agent.approval = false                                                 # LLM4S_SERVICE_APPROVAL
+ *   agui    { keepAlive = 15 seconds }
  *   events  { wait = 15 seconds, pageSize = 100 }
  *   metrics { enabled = true }                                             # LLM4S_SERVICE_METRICS
  *   webhook { name = "default", url = ..., secret = ..., allowPrivateAddresses = false }
@@ -61,6 +63,8 @@ final case class ExampleSchedule(
  * @param metricsEnabled whether `GET /metrics` serves the runtime's metrics
  * @param webhook        the one webhook endpoint runs may name, under its name; `None` when no `url` is set
  * @param schedule       the schedule the service creates at start; `None` when no `cron` is set
+ * @param approval       whether the demo model's `pause` call waits for a person's approval, so a run suspends on it
+ * @param aguiKeepAlive  how often an AG-UI response sends a keep-alive comment, which also finds a client that left
  */
 final case class AgentServiceConfig(
   agentId: AgentId,
@@ -70,7 +74,9 @@ final case class AgentServiceConfig(
   pageSize: Int,
   metricsEnabled: Boolean,
   webhook: Option[(WebhookName, WebhookEndpoint)] = None,
-  schedule: Option[ExampleSchedule] = None
+  schedule: Option[ExampleSchedule] = None,
+  approval: Boolean = false,
+  aguiKeepAlive: FiniteDuration = 15.seconds
 )
 
 object AgentServiceConfig:
@@ -111,7 +117,13 @@ object AgentServiceConfig:
         metrics  <- field("metrics.enabled")(c.getBoolean("metrics.enabled"))
         webhook  <- webhookOf(c)
         schedule <- scheduleOf(c)
-      yield AgentServiceConfig(agentId, model, delay, wait, pageSize, metrics, webhook, schedule)
+        approval <-
+          if c.hasPath("agent.approval") then field("agent.approval")(c.getBoolean("agent.approval")) else Right(false)
+        keepAlive <-
+          if !c.hasPath("agui.keepAlive") then Right(15.seconds)
+          else duration("agui.keepAlive")
+        _ <- Either.cond(keepAlive > Duration.Zero, (), invalid(s"$Path.agui.keepAlive", "must be positive"))
+      yield AgentServiceConfig(agentId, model, delay, wait, pageSize, metrics, webhook, schedule, approval, keepAlive)
     }
 
   /**
