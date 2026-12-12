@@ -507,7 +507,9 @@ sbt scalafmtAll       # Format code
     A page about a new, unreleased module needs it. The new site labels a page "New in X.Y" while its `since` is newer
     than the release the version documents.
   - `nav_order` is an integer. A page has at most 800 lines, and a group of `site/ia/page-map.json` at most 12
-    pages: `scripts/doc-long-pages.txt` and `scripts/doc-nav-groups.txt` list today's exceptions, and only shrink.
+    pages: `scripts/doc-long-pages.txt` and `scripts/doc-nav-groups.txt` list today's exceptions, and only shrink. A
+    group's number there is a ceiling, not a count, and `*` marks a collection (Cookbook, Upgrading) with none, so
+    a new recipe or release page does not edit the list.
 
 ### Checked code blocks
 

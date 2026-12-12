@@ -18,12 +18,14 @@
 #   - nav_order: an integer, where a page has one.
 #   - length: a page over 800 lines is listed in scripts/doc-long-pages.txt.
 #   - navigation: a group of site/ia/page-map.json (a section and group; the pages of a group are one list in the new
-#     site's sidebar) has at most 12 pages on the sidebar, or is listed in scripts/doc-nav-groups.txt with its count.
+#     site's sidebar) has at most 12 pages on the sidebar, or is listed in scripts/doc-nav-groups.txt with its ceiling
+#     (`*` for a collection that grows by design: a recipe per page, a page per release).
 #
 # Both lists are ratchets, like the coverage floors: they can only shrink. A listed page that is 800 lines or fewer,
-# or no longer exists, fails until its line is deleted; a listed group fails when it grows past its count, and when it
-# shrinks below it, until the count is lowered (or the line deleted, at 12 or fewer). Never add a line: split the page,
-# or place the new page in another group.
+# or no longer exists, fails until its line is deleted; a listed group fails when it grows past its ceiling, and at 12 pages or fewer until
+# its line is deleted. A ceiling is not a count: a group that shrinks needs no edit, so removing a page never touches
+# the list, and neither does adding one to a `*` collection. Never add a line or raise a ceiling: split the page, or
+# place the new page in another group.
 #
 # Environment (for the tests): DOC_FM_ROOT is the repository root (default: this script's).
 # Exit code 0 = every rule holds. Non-zero = each problem, one per line.
@@ -182,10 +184,10 @@ if page_map.exists():
 allowed_groups = {}
 for line in listed(NAV_GROUPS):
     parts = [x.strip() for x in line.split("|")]
-    if len(parts) != 3 or not parts[2].isdigit():
-        problems.append(f"{NAV_GROUPS}: `{line}` is not `section | group | count`")
+    if len(parts) != 3 or not (parts[2].isdigit() or parts[2] == "*"):
+        problems.append(f"{NAV_GROUPS}: `{line}` is not `section | group | ceiling`")
         continue
-    allowed_groups[(parts[0], parts[1])] = int(parts[2])
+    allowed_groups[(parts[0], parts[1])] = float("inf") if parts[2] == "*" else int(parts[2])
 name = lambda k: f"{k[0]} > {k[1]}" if k[1] else k[0]
 for k, n in sorted(counts.items()):
     cap = allowed_groups.get(k)
@@ -197,8 +199,6 @@ for k, cap in allowed_groups.items():
     n = counts.get(k, 0)
     if n <= MAX_CHILDREN:
         problems.append(f"{NAV_GROUPS}: group '{name(k)}' has {n} pages now, within {MAX_CHILDREN}; delete its line")
-    elif n < cap:
-        problems.append(f"{NAV_GROUPS}: group '{name(k)}' has {n} pages now; lower its count from {cap} to {n}")
 
 for p in problems:
     print(p)

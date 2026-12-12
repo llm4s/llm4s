@@ -1,10 +1,11 @@
 # Groups of the new site's sidebar with more than 12 pages (scripts/check-doc-front-matter.sh, #3779): one per line,
-# `section | group | count`, the section and group as site/ia/page-map.json names them (an empty group for a section's
-# single group), and the pages the group has today.
-# A ratchet: this list can only shrink. The check fails when a group grows past its count, and when it shrinks below
-# it until the count is lowered, or, at 12 or fewer, the line deleted. Never add a line or raise a count: place a new
-# page in another group, or split the group in the page map.
-Cookbook | | 16
+# `section | group | ceiling`, the section and group as site/ia/page-map.json names them (an empty group for a section's
+# single group). The ceiling is the most pages the group may have, or `*` for a collection that grows by design (a
+# recipe per page, a page per release), which has none.
+# A ratchet: this list can only shrink. The check fails when a group grows past its ceiling, and at 12 pages or fewer
+# until its line is deleted. A group that shrinks needs no edit here, so two pull requests never meet on a line.
+# Never add a line or raise a ceiling: place a new page in another group, or split the group in the page map.
+Cookbook | | *
 Guides | Agents | 23
 Guides | Calling models | 15
 Guides | Java and Kotlin | 14
@@ -12,4 +13,4 @@ Guides | Production | 16
 Guides | RAG and data | 23
 Reference | Look-up | 13
 Reference | Providers | 19
-Upgrading | | 26
+Upgrading | | *

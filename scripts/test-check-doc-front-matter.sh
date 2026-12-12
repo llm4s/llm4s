@@ -2,7 +2,7 @@
 # Tests for scripts/check-doc-front-matter.sh (#3779): a good tree passes; a page with no type or an unknown one, an
 # unknown module, a published module no page names, a page of only unreleased modules with no since, a malformed or
 # too-new since and a fractional nav_order fail; both ratchets fail a page or group past the limit that is not listed,
-# and a listed one that shrank, grew or went away. Each case builds a small fixture tree; no sbt, no network.
+# and a listed one that grew or went away; a listed group that shrank, and a `*` collection of any size, pass. Each case builds a small fixture tree; no sbt, no network.
 #
 # Usage: scripts/test-check-doc-front-matter.sh [CHECK_SCRIPT]
 set -euo pipefail
@@ -106,12 +106,14 @@ echo "Guides | Agents | 13" >> "$C/scripts/doc-nav-groups.txt"; expect_pass "a l
 new_case; many_pages 14; map "[[\"Reference\",\"\",\"reference/index.md\",\"keep\",\"\"]$GROUP_ROWS]"
 echo "Guides | Agents | 13" >> "$C/scripts/doc-nav-groups.txt"; expect_fail "a listed group that grew" "has 14 pages, over its 13"
 new_case; many_pages 14; map "[[\"Reference\",\"\",\"reference/index.md\",\"keep\",\"\"]$GROUP_ROWS]"
-echo "Guides | Agents | 15" >> "$C/scripts/doc-nav-groups.txt"; expect_fail "a listed group that shrank" "lower its count from 15 to 14"
+echo "Guides | Agents | 15" >> "$C/scripts/doc-nav-groups.txt"; expect_pass "a listed group that shrank needs no edit"
+new_case; many_pages 14; map "[[\"Reference\",\"\",\"reference/index.md\",\"keep\",\"\"]$GROUP_ROWS]"
+echo "Guides | Agents | *" >> "$C/scripts/doc-nav-groups.txt"; expect_pass "a collection group has no ceiling"
 new_case; echo "Guides | Calling models | 13" >> "$C/scripts/doc-nav-groups.txt"; expect_fail "a listed group within the limit" "'Guides > Calling models' has 2 pages now, within 12; delete its line"
 new_case; many_pages 13; map "[[\"Reference\",\"\",\"reference/index.md\",\"keep\",\"\"]$GROUP_ROWS,[\"Guides\",\"Agents\",\"new: guide/agents/later.md\",\"new\",\"\"]]"
 sed -i.bak 's/"guide\/agents\/p1.md","keep"/"guide\/agents\/p1.md","off"/' "$C/site/ia/page-map.json"
 expect_pass "pages off the sidebar and pages still to write are not counted"
-new_case; echo "Guides | Agents" >> "$C/scripts/doc-nav-groups.txt"; expect_fail "a malformed group line" "is not \`section \| group \| count\`"
+new_case; echo "Guides | Agents" >> "$C/scripts/doc-nav-groups.txt"; expect_fail "a malformed group line" "is not \`section \| group \| ceiling\`"
 
 if [ "$FAILURES" -gt 0 ]; then
   echo "check-doc-front-matter tests: $FAILURES of $CASE case(s) failed" >&2
