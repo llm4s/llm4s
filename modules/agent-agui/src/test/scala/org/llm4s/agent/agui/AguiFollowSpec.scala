@@ -347,6 +347,28 @@ class AguiFollowSpec
     ended(Some(RunEvent.RunCompleted), done).asInstanceOf[RunFinished].result shouldBe Some(ujson.Str("a"))
     // no closing checkpoint: an error, so no empty snapshot replaces the client's messages
     code(ended(Some(RunEvent.RunCompleted), done, None)) shouldBe Some(AguiMapper.Codes.Failed)
+
+    // a cancel of the entry wins over its last attempt's timeout: the client asked for it
+    Seq(EntryOutcome.Cancelled(CancelReason.Requested(None)), EntryOutcome.Interrupted(None)).foreach { outcome =>
+      ended(Some(RunEvent.RunTimedOut(stopped)), Some(outcome)).asInstanceOf[RunFinished].outcome shouldBe
+        AguiOutcome.Cancelled
+    }
+
+    // with exposeErrors the message is the error's own: OutputInvalid's, or the failure's kind, never its details
+    val exposing = AguiOptions.default.withExposeErrors(true)
+    def exposed(outcome: EntryOutcome): String = {
+      val status = AguiFollow.status(thread, None, Some(outcome), Some(closing), noPending)
+      AguiFixtures.mapper(exposing).finished(status.map(AguiFixtures.result(_)), Some(closing)).last match {
+        case RunError(message, _) => message
+        case other                => fail(s"expected RUN_ERROR, got $other")
+      }
+    }
+    exposed(EntryOutcome.Failed(FailureReason.OutputInvalid(Vector("e")))) shouldBe
+      GraphError.OutputInvalid(Vector("e")).message
+    val failed = exposed(EntryOutcome.Failed(FailureReason.RunFailed("secret details")))
+    failed should include("RunFailed")
+    (failed should not).include("secret details")
+    failed should not be GraphError.OutputInvalid(Vector("e")).message
   }
 
   "AguiFollow.settled" should "give each recorded outcome's status, as the run's own result had it" in {

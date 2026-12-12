@@ -65,15 +65,18 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
       .map(c => (c.approval, c.aguiKeepAlive)) shouldBe Right((true, 2.seconds))
   }
 
-  it should "refuse a keep-alive or an events wait at or above the server's write timeout, and a zero keep-alive" in {
-    // Undertow ends a connection at the first write after a silence longer than its write timeout, so every stream
-    // must write more often than that
+  it should "refuse a keep-alive or an events wait above half the server's write timeout, and a zero keep-alive" in {
+    // Undertow ends a connection at the first write after a silence longer than its write timeout; a keep-alive follows
+    // a wait plus a store read and a write, so the wait keeps half the timeout as headroom
     AgentServiceConfig.WriteTimeout shouldBe 30.seconds
+    AgentServiceConfig.MaxSilence shouldBe 15.seconds
     Seq(
+      "agui.keepAlive = 16 seconds"  -> "agui.keepAlive",
+      "agui.keepAlive = 29 seconds"  -> "agui.keepAlive",
       "agui.keepAlive = 30 seconds"  -> "agui.keepAlive",
-      "agui.keepAlive = 1 minute"    -> "agui.keepAlive",
       "agui.keepAlive = 0 seconds"   -> "agui.keepAlive",
-      "events.wait = 30 seconds"     -> "events.wait",
+      "events.wait = 16 seconds"     -> "events.wait",
+      "events.wait = 29 seconds"     -> "events.wait",
       "events.wait = 45 seconds"     -> "events.wait",
       """agent.approval = "maybe"""" -> "agent.approval"
     ).foreach { (setting, key) =>
@@ -84,7 +87,13 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
         }
       }
     }
-    AgentServiceConfig.load(source("agui.keepAlive = 29 seconds\nevents.wait = 29 seconds")).isRight shouldBe true
+    AgentServiceConfig.load(source("agui.keepAlive = 15 seconds\nevents.wait = 15 seconds")).isRight shouldBe true
+  }
+
+  it should "refuse the same silences in a configuration built in code" in {
+    an[IllegalArgumentException] should be thrownBy AgentServiceConfig.default.copy(eventsWait = 16.seconds)
+    an[IllegalArgumentException] should be thrownBy AgentServiceConfig.default.copy(aguiKeepAlive = 29.seconds)
+    AgentServiceConfig.default.copy(eventsWait = 15.seconds, aguiKeepAlive = 15.seconds).eventsWait shouldBe 15.seconds
   }
 
   // ---- the one webhook endpoint (#2447, slice H4) ----

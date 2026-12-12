@@ -48,11 +48,13 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
   private val plain     = new ServiceFixture(toolDelay = 50.millis)
   private val approving = new ServiceFixture(toolDelay = 50.millis, approval = true)
   private val dropping  = new ServiceFixture(toolDelay = 1.second, aguiKeepAlive = 50.millis)
-  private val fixtures  = Seq(plain, approving, dropping)
+  private val busy      = new ServiceFixture(toolDelay = 20.millis, aguiKeepAlive = 2.millis)
+  private val fixtures  = Seq(plain, approving, dropping, busy)
 
   private val plainAt     = instance(plain)
   private val approvingAt = instance(approving)
   private val droppingAt  = instance(dropping)
+  private val busyAt      = instance(busy)
 
   /** A second instance over `plain`'s store: its own runtime and agent, and no worker, as another machine would be. */
   private val otherAt = {
@@ -62,7 +64,7 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     new Instance(plain, agent, new AgentService(plain.submitter, plain.store, plain.config.agentId, None))
   }
 
-  private val instances = Seq(plainAt, approvingAt, droppingAt, otherAt)
+  private val instances = Seq(plainAt, approvingAt, droppingAt, busyAt, otherAt)
 
   private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
 
@@ -338,7 +340,66 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     es.last("code").str shouldBe "llm4s:failed"
   }
 
-  "An AG-UI response body" should "end its keep-alive quietly, and leave the request's thread uninterrupted" in {
+  it should "send every response whole while its keep-alive writes often" in {
+    // a keep-alive every 2 ms: the request ends while one is being written, many times over
+    (1 to 25).foreach { i =>
+      val t  = thread()
+      val es = aguiRun(busyAt, t, input(t, s"turn $i"))
+      es.last("type").str shouldBe "RUN_FINISHED"
+      es.last("result").str shouldBe s"Echo: turn $i"
+    }
+  }
+
+  it should "count an entry it could no longer read, and a client gone while it says so" in {
+    import org.llm4s.agent.agui.{ AguiEvent, AguiMetrics }
+    final class Counting extends org.llm4s.metrics.MetricsCollector {
+      val counts = new java.util.concurrent.ConcurrentHashMap[(String, Seq[String]), Double]()
+      def observeRequest(p: String, m: String, o: org.llm4s.metrics.Outcome, d: FiniteDuration): Unit = ()
+      def addTokens(p: String, m: String, i: Long, o: Long): Unit                                     = ()
+      def recordCost(p: String, m: String, c: Double): Unit                                           = ()
+      override def increment(metric: org.llm4s.metrics.Metric.Counter, labels: Seq[String], amount: Double): Unit =
+        counts.merge((metric.name, labels), amount, _ + _): Unit
+    }
+    val ticket = post(plainAt, s"/threads/${thread()}/runs", """{"query": "x"}""")
+    val id     = org.llm4s.agent.service.EntryId.parse(ujson.read(ticket.body)("entryId").str).toOption.get
+    val entry  = plain.submitter.entry(None, id).toOption.get
+
+    val written = new Counting
+    val seen    = mutable.ArrayBuffer.empty[AguiEvent]
+    AguiRoutes.unreadable("assistant", written, entry, e => seen += e)
+    seen.map(_.eventType) shouldBe Seq("RUN_STARTED", "RUN_ERROR")
+    written.counts.get((AguiMetrics.Runs.name, Seq("assistant", "error"))) shouldBe 1.0
+    written.counts.get((AguiMetrics.Errors.name, Seq("assistant", "llm4s:failed"))) shouldBe 1.0
+
+    val gone = new Counting
+    // the client's IOException stays in the route, and the request counts as client_gone, not as an error
+    AguiRoutes.unreadable("assistant", gone, entry, _ => throw new java.io.IOException("gone"))
+    scala.jdk.CollectionConverters.MapHasAsScala(gone.counts).asScala.toMap shouldBe
+      Map((AguiMetrics.Runs.name, Seq("assistant", "client_gone")) -> 1.0)
+  }
+
+  "An AG-UI response body" should "never interrupt its keep-alive, even mid-write when the request ends" in {
+    val interrupted = new java.util.concurrent.atomic.AtomicInteger(0)
+    (1 to 5).foreach { _ =>
+      val writing = new java.util.concurrent.CountDownLatch(1)
+      // a slow client: the keep-alive's write takes 100 ms, and the request ends during it
+      val out = new java.io.OutputStream {
+        override def write(b: Int): Unit = ()
+        override def write(b: Array[Byte], off: Int, len: Int): Unit =
+          if Thread.currentThread().getName == "agui-keep-alive" then {
+            writing.countDown()
+            if org.llm4s.error.CancelledError.catchInterrupt(Thread.sleep(100)).isLeft then
+              interrupted.incrementAndGet(): Unit
+          }
+      }
+      new AguiRoutes.AguiStream(5.millis, _ => writing.await(5, java.util.concurrent.TimeUnit.SECONDS): Unit)
+        .writeBytesTo(out)
+      writing.getCount shouldBe 0
+    }
+    interrupted.get shouldBe 0
+  }
+
+  it should "end its keep-alive quietly, and leave the request's thread uninterrupted" in {
     // the keep-alive is a virtual thread, so what escapes it goes to the default handler
     val escaped  = new java.util.concurrent.atomic.AtomicInteger(0)
     val previous = Thread.getDefaultUncaughtExceptionHandler
