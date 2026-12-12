@@ -79,7 +79,7 @@ LLM4S provides a simple, robust, and scalable framework for building LLM applica
 
 ## Current Status
 
-The latest published release is [v1.0.0](https://github.com/llm4s/llm4s/releases/tag/v1.0.0), for Scala 3.7.1 and JDK 21. From 1.0.0 llm4s follows semantic versioning: the seven frozen modules (`llm4s-core`, `llm4s-agent`, `llm4s-openai`, `llm4s-openai-compatible`, `llm4s-anthropic`, `llm4s-gemini` and `llm4s-ollama`) are source and binary compatible across 1.x, checked by MiMa on every pull request, and a frozen API is removed only in a major release, after a deprecation. Every other module is Beta or Experimental and may change in a minor release, with a migration note; in `llm4s-agent` a small `@Stable` core is frozen and the rest of the runtime is Experimental. See the [compatibility policy](https://llm4s.org/reference/compatibility-policy) and the [support policy](https://llm4s.org/reference/support-policy).
+The latest published release is [v1.1.0](https://github.com/llm4s/llm4s/releases/tag/v1.1.0), for Scala 3.7.1 and JDK 21. From 1.0.0 llm4s follows semantic versioning: the seven frozen modules (`llm4s-core`, `llm4s-agent`, `llm4s-openai`, `llm4s-openai-compatible`, `llm4s-anthropic`, `llm4s-gemini` and `llm4s-ollama`) are source and binary compatible across 1.x, checked by MiMa on every pull request, and a frozen API is removed only in a major release, after a deprecation. Every other module is Beta or Experimental and may change in a minor release, with a migration note; in `llm4s-agent` a small `@Stable` core is frozen and the rest of the runtime is Experimental. See the [compatibility policy](https://llm4s.org/reference/compatibility-policy) and the [support policy](https://llm4s.org/reference/support-policy).
 
 The framework already provides multi-provider clients, agents and tool calling, RAG and vector stores, memory, guardrails, tracing and metrics, reliability wrappers, workspace isolation, MCP support, and image and speech APIs.
 
@@ -167,14 +167,14 @@ To get started with the LLM4S project, check out this teaser talk presented by *
 
 ### Use LLM4S in your project
 
-LLM4S is on Maven Central; the current release is **1.0.0**, for Scala 3.7.x (built with 3.7.1) on JDK 21.
+LLM4S is on Maven Central; the current release is **1.1.0**, for Scala 3.7.x (built with 3.7.1) on JDK 21.
 `llm4s-core` holds no provider client, so add the module of the provider you call next to it:
 
 ```scala
 // build.sbt
 ThisBuild / scalaVersion := "3.7.1"
 
-val llm4sVersion = "1.0.0"
+val llm4sVersion = "1.1.0"
 
 libraryDependencies ++= Seq(
   "org.llm4s" %% "llm4s-core"   % llm4sVersion,
@@ -456,7 +456,7 @@ sbt new llm4s/llm4s.g8 \
 --name=<your.project.name> \
 --package=<your.organization> \
 --version=<your.project.version> \
---llm4s_version=1.0.0 \
+--llm4s_version=1.1.0 \
 --scala_version=3.7.1 \
 --munit_version=1.1.1 \
 --force

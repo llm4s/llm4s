@@ -14,11 +14,17 @@
 #   ended_on        YYYY-MM-DD, the day the line stopped getting fixes: required for superseded and eol
 #   note            free text
 lines:
+  - line: "1.1"
+    version: "1.1.0"
+    released: "2026-12-12"
+    status: "latest"
+    note: "Every fix; the frozen modules stay source and binary compatible with 1.0."
   - line: "1.0"
     version: "1.0.0"
     released: "2026-11-25"
-    status: "latest"
-    note: "The first stable line: every fix, and semantic versioning from here."
+    status: "security-only"
+    security_until: "2027-03-12"
+    note: "The first stable line: critical security fixes only; upgrade to 1.1."
   - line: "0.7"
     version: "0.7.0"
     released: "2026-11-25"
