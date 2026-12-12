@@ -3,12 +3,9 @@
 # Approves the fork workflow runs (status action_required) of a reviewed first-time contributor's PR, so its CI
 # starts. Only when: the PR is open and not a draft, its head is still the reviewed SHA (checked before and after
 # reading the diff), the current gh user has an approving review on that SHA (another account's approval does not
-# count), and its diff touches nothing that changes what CI runs or can reach:
-#   - folders: .github/, .claude/, project/, scripts/, hooks/, .mvn/, gradle/
-#   - build and launcher files: *.sbt, .sbtopts, .jvmopts, Dockerfile*, *.gradle(.kts), pom.xml, gradlew*, mvnw*
-#   - npm manifests and lockfiles (CI runs npm ci, which runs dependency install scripts): package.json,
-#     package-lock.json, npm-shrinkwrap.json, yarn.lock, pnpm-lock.yaml
-#   - executables and classpath entries: *.sh, *.py, *.js, *.mjs, *.cjs, *.ts, *.bat, *.cmd, *.ps1, *.jar
+# count), and every path its diff touches (300 files at most) is on the allow-list below: sources, tests and
+# resources under a module's src/, docs pages and data, and changelog fragments. Everything else can change what CI
+# runs or can reach (workflows, the build, scripts, lockfiles, .devcontainer/, .scalafix.conf, ...).
 # Anything else is for the user to approve. Fails closed on any query error.
 set -uo pipefail
 [ $# -eq 2 ] || { echo "usage: approve-runs.sh PR SHA"; exit 2; }
@@ -18,13 +15,16 @@ n=$1; sha=$2
 
 # The PR is open, not a draft, and its head is the reviewed SHA.
 check_head() {
-  local info head state draft
-  info=$(gh pr view "$n" --json headRefOid,isDraft,state --jq '"\(.headRefOid)\t\(.state)\t\(.isDraft)"' 2>/dev/null) \
+  local info head state draft count
+  info=$(gh pr view "$n" --json headRefOid,isDraft,state,changedFiles \
+           --jq '"\(.headRefOid)\t\(.state)\t\(.isDraft)\t\(.changedFiles)"' 2>/dev/null) \
     || { echo "SKIP #$n: could not read the PR"; return 1; }
-  IFS=$'\t' read -r head state draft <<<"$info"
+  IFS=$'\t' read -r head state draft count <<<"$info"
   [ "$state" = OPEN ] || { echo "SKIP #$n: $state"; return 1; }
   [ "$draft" = false ] || { echo "SKIP #$n: draft"; return 1; }
   [ "$head" = "$sha" ] || { echo "SKIP #$n: head moved to $head"; return 1; }
+  # The files API stops at 3000 entries: a diff this large is the user's to approve, long before that.
+  [ "$count" -le 300 ] 2>/dev/null || { echo "SKIP #$n: $count changed files: the user approves this run"; return 1; }
 }
 check_head || exit 1
 
@@ -41,15 +41,16 @@ files=$(gh api "repos/llm4s/llm4s/pulls/$n/files?per_page=100" --paginate \
 [ -n "$files" ] || { echo "SKIP #$n: no changed files reported"; exit 1; }
 # The file list is the head's at the time of the call: a push since the first check would make it another commit's.
 check_head || exit 1
-risky=$(printf '%s\n' "$files" | grep -E \
-  -e '^(\.github|\.claude|project|scripts|hooks|\.mvn|gradle)/' \
-  -e '(^|/)[^/]*\.sbt$' \
-  -e '(^|/)(\.sbtopts|\.jvmopts|pom\.xml|Dockerfile[^/]*|[^/]*\.gradle(\.kts)?|gradlew[^/]*|mvnw[^/]*)$' \
-  -e '(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$' \
-  -e '\.(sh|py|js|mjs|cjs|ts|bat|cmd|ps1|jar)$' | paste -sd' ' -)
-[ -z "$risky" ] || { echo "SKIP #$n: touches CI, build or script files ($risky): the user approves this run"; exit 1; }
+# An allow-list: a path nobody thought of is refused. grep -v exits 1 when every path is allowed, 2 on its own error.
+risky=$(printf '%s\n' "$files" | grep -v -E \
+  -e '^modules/([^/]+/)+src/(main|test)/(scala|java|resources)/.+\.(scala|java|conf|json|md|txt|yml|yaml|properties)$' \
+  -e '^docs/.+\.md$' \
+  -e '^docs/_data/[^/]+\.yml$' \
+  -e '^changelog\.d/[^/]+/[^/]+\.md$'); rc=$?
+[ "$rc" -le 1 ] || { echo "SKIP #$n: could not check the changed files"; exit 1; }
+[ -z "$risky" ] || { echo "SKIP #$n: touches files outside the allow-list ($(printf '%s' "$risky" | paste -sd' ' -)): the user approves this run"; exit 1; }
 
-runs=$(gh api "repos/llm4s/llm4s/actions/runs?head_sha=$sha&status=action_required&per_page=50" \
+runs=$(gh api "repos/llm4s/llm4s/actions/runs?head_sha=$sha&status=action_required&per_page=100" \
          --jq '.workflow_runs[]|select(.event=="pull_request")|"\(.id)\t\(.name)"' 2>/dev/null) \
   || { echo "SKIP #$n: could not list the runs"; exit 1; }
 [ -n "$runs" ] || { echo "#$n: no run awaits approval on ${sha:0:9}"; exit 0; }
