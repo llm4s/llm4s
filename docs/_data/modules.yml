@@ -339,7 +339,7 @@ areas:
         usage: "library"
         purpose: "Evaluation for LLM4S: datasets of cases with stable ids, read and written as JSONL and versioned by content."
         depends_on: ["llm4s-core"]
-        optional: []
+        optional: ["llm4s-agent"]
         since: "1.1.0"
         released: false
         guide: "/guide/evaluation"

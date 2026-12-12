@@ -42,6 +42,7 @@ and is run in CI:
 - [Keyword search](cookbook/document-qa)
 - [Memory](cookbook/memory)
 - [Several agents in one graph](cookbook/multi-agent-graph)
+- [Evaluate an agent's tool use](cookbook/agent-eval)
 
 ---
 
