@@ -93,6 +93,10 @@ The graph question-answering pipeline (`GraphQAPipeline`, `GraphQueryTranslator`
 (`maxSchemaEntries`), saying when it cut a list, so the prompt stays bounded on a large graph. A store backed by a
 database overrides `schema` with bounded reads, as `Neo4jGraphStore` does; the default loads the graph.
 
+To run communities, a global search, a local search and `route` in one JVM with no database or API key, use the
+[OfflineGraphRAGExample](/examples/#offlinegraphragexample): it builds two clusters in an `InMemoryGraphStore` and answers
+through a scripted model.
+
 ## Data pipelines
 
 Calling a model from a batch or streaming job rather than a request handler:
