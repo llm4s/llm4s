@@ -14,7 +14,7 @@ import org.llm4s.llmconnect.model.{
   ToolCall,
   ToolCallId
 }
-import org.llm4s.media.MediaSource
+import org.llm4s.media.{ AudioMediaType, MediaSource, MediaType }
 import org.llm4s.model.UnmappedOptions
 import org.llm4s.types.Result
 
@@ -92,12 +92,13 @@ trait OpenAICompatibleDialect:
   def encodeContent(text: String): ujson.Value = ujson.Str(text)
 
   /**
-   * The content parts of a user message that has an image or a document, each as one element of
+   * The content parts of a user message that has an image, a document or audio, each as one element of
    * the message's `content` array; a part it does not cover fails the request with an
    * [[org.llm4s.error.UnsupportedContentPartError]] before it is sent. A user message of text only
    * is sent as [[encodeContent]] of its text, and a tool result takes text only. Standard:
    * [[OpenAICompatibleDialect.standardUserParts]] - text, and an image by URL or inline (`image_url`,
-   * inline as a `data:` URL).
+   * inline as a `data:` URL). [[OpenAICompatibleDialect.standard]], the generic provider's dialect, adds
+   * [[OpenAICompatibleDialect.inputAudio]] for WAV and MP3, as OpenAI's own chat completions takes them.
    */
   def encodeUserPart: PartialFunction[ContentPart, ujson.Value] = OpenAICompatibleDialect.standardUserParts
 
@@ -275,6 +276,20 @@ object OpenAICompatibleDialect:
       imageUrl(PartEncoding.dataUrl(inline, mediaType))
   }
 
+  /**
+   * Inline audio of one of `formats` as an `input_audio` part (`data`, base64, and `format`, the type's extension:
+   * `wav`, `mp3`, `flac`, `ogg`), the shape OpenAI's chat completions takes it in. Audio by URL or provider file, or
+   * of another format, is not covered, so it is refused. A dialect whose provider takes audio adds this to its
+   * [[OpenAICompatibleDialect.encodeUserPart encodeUserPart]] with the formats its provider documents.
+   */
+  def inputAudio(formats: AudioMediaType*): PartialFunction[ContentPart, ujson.Value] = {
+    case ContentPart.Audio(inline: MediaSource.Inline, mediaType) if formats.contains(mediaType) =>
+      ujson.Obj(
+        "type"        -> "input_audio",
+        "input_audio" -> ujson.Obj("data" -> PartEncoding.base64(inline), "format" -> mediaType.extension)
+      )
+  }
+
   private def imageUrl(url: String): ujson.Value =
     ujson.Obj("type" -> "image_url", "image_url" -> ujson.Obj("url" -> url))
 
@@ -285,12 +300,16 @@ object OpenAICompatibleDialect:
    * The plain OpenAI chat-completions format, sending `extraHeaders` on every
    * request and asking for streamed usage when `streamUsage` is set. This is the
    * whole of the generic `openai-compatible` provider's dialect: both come from
-   * config.
+   * config. It sends the standard parts and inline WAV or MP3 audio as `input_audio`
+   * ([[inputAudio]]), as OpenAI's own chat completions does; a server whose model does not
+   * listen answers that with its own error.
    */
   def standard(extraHeaders: Seq[(String, String)] = Seq.empty, streamUsage: Boolean = true): OpenAICompatibleDialect =
     new OpenAICompatibleDialect:
       override val headers: Seq[(String, String)] = extraHeaders
       override val streamUsageOption: Boolean     = streamUsage
+      override val encodeUserPart: PartialFunction[ContentPart, ujson.Value] =
+        standardUserParts.orElse(inputAudio(MediaType.Wav, MediaType.Mp3))
 
   /**
    * Parses a `tool_calls` array, lenient about the call's shape and strict about its arguments

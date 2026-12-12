@@ -3,7 +3,7 @@ layout: page
 title: Memory System
 description: "Give LLM4S agents short-term and long-term memory: user facts, entity knowledge, memory managers and stores that persist across conversations."
 search_title: "Agent memory in Scala: persistent context across turns"
-nav_order: 3
+nav_order: 2
 parent: Agents
 grand_parent: User Guide
 cites_closed_issues: [1579, 1594]
@@ -492,6 +492,10 @@ for {
                       RunConfig().withTenantId(TenantId("alice")))
 } yield result.answer
 ```
+
+For a runnable version with in-memory stores and a scripted model, see the offline
+[TenantMemoryExample](../../examples/index#tenant-memory-example). It shows two threads of Alice's sharing recall
+while Bob's stays isolated, and needs no API key or network access.
 
 - **Per tenant.** `stores` is asked once for each tenant (`RunConfig.tenantId`; `None` for runs
   without one) and must return a store of that tenant's alone: every thread of a tenant recalls what

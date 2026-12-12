@@ -35,7 +35,7 @@ object RerankerFactory {
     case object LLM    extends Backend { val name = "llm"    }
     case object None   extends Backend { val name = "none"   }
 
-    def fromString(s: String): Option[Backend] = s.toLowerCase.trim match {
+    def fromString(s: String): Option[Backend] = s.toLowerCase(java.util.Locale.ROOT).trim match {
       case "cohere"    => Some(Cohere)
       case "llm"       => Some(LLM)
       case "none" | "" => Some(None)

@@ -1,7 +1,7 @@
 ---
 layout: page
 title: "RFC 0010: Audio content and media over 5 MiB"
-description: "Why llm4s 1.x adds no audio case to the Stable ContentPart, and how audio and large private media reach models instead."
+description: "How audio reaches models as a ContentPart.Audio case added in a 1.x minor release, and how private media over 5 MiB is sent by reference."
 parent: RFCs
 grand_parent: Reference
 nav_exclude: true
@@ -10,17 +10,24 @@ cites_issues: all
 
 # RFC 0010: Audio content and media over 5 MiB
 
-- **Status:** Accepted (decision); audio deferred to 2.0
+- **Status:** Accepted; amended 2026-12-06: audio ships in a 1.x minor release
 - **Author(s):** llm4s maintainers
 - **Tracking issue:** [#3154](https://github.com/llm4s/llm4s/issues/3154)
 - **Pull request:** the epic #3137 multimodal PR
 
 ## Summary
 
-llm4s 1.x does not add `ContentPart.Audio`. Audio input waits for 2.0, where it is a new case of the sealed
-`ContentPart`. Large private media (over the 5 MiB inline bound) goes by reference: a URL the provider fetches, or a
+llm4s adds `ContentPart.Audio`, a new case of the sealed `ContentPart`, in a 1.x minor release (amended 2026-12-06;
+as first accepted, this RFC had audio wait for 2.0). Large private media (over the 5 MiB inline bound) goes by reference: a URL the provider fetches, or a
 `MediaSource.ProviderFile` uploaded to the provider's Files API. Each provider adds file references as an internal
 change, with no new API.
+
+**Amendment, 2026-12-06.** The maintainers decided that `ContentPart.Audio` ships in a 1.x minor release and does not
+wait for 2.0. `ContentPart` is a sealed type that the 1.0.0
+[compatibility policy](../reference/compatibility-policy#sealed-types-that-may-gain-a-case) lists among those that
+"may gain a case in a minor release, 1.x included", with users told that a match on one "needs a default case". This
+RFC first read the policy more strictly than it is written. The design of the case is unchanged; the migration note is
+[`ContentPart` gains an `Audio` case](../reference/migration#contentpart-gains-an-audio-case-3154).
 
 ## Motivation
 
@@ -31,7 +38,7 @@ PDF cannot be sent to Anthropic at all ([#3154](https://github.com/llm4s/llm4s/i
 
 ## Detailed design
 
-**Audio.** Not in 1.x. In 2.0: `final case class Audio(source: MediaSource, mediaType: AudioMediaType)` beside `Image`
+**Audio.** In a 1.x minor release: `final case class Audio(source: MediaSource, mediaType: AudioMediaType)` beside `Image`
 and `Document`, encoded by OpenAI (`input_audio`), Gemini and Vertex AI (`inlineData` / `fileData`) and the
 openai-compatible dialects that declare it, and refused with `UnsupportedContentPartError` everywhere else.
 `ContentPartContract` gains its cases.
@@ -45,20 +52,23 @@ it too, so a per-call bound would produce parts a checkpoint cannot read back. L
 
 ## Alternatives
 
-- **Add `ContentPart.Audio` in a 1.x minor release.** This is binary compatible, but it is a source break: every
-  exhaustive `match` on `ContentPart` in user code gains a warning, which `-Werror` turns into an error. The
-  compatibility policy rules that out for a `@Stable` type in 1.x ("no new abstract member", and source compatibility
-  across 1.x). Rejected.
+- **Hold `ContentPart.Audio` for 2.0.** This RFC first chose it, and rejected a 1.x minor release: the case is binary
+  compatible, but a `match` on `ContentPart` with no default case is reported as not exhaustive, which `-Werror`
+  turns into an error, and the RFC took the compatibility policy to rule that out for a `@Stable` type in 1.x.
+  The policy does not: it lists `ContentPart` among the sealed types that may gain a case in a minor release, and asks
+  for a default case. Rejected by the amendment of 2026-12-06, since waiting would keep audio from every 1.x user for
+  a break the policy had already announced.
 - **Carry audio as a `Document` with an audio `MediaType`.** `Document` takes a `DocumentMediaType`, so the media
   type hierarchy would need widening. Every provider's document encoder would then have to tell audio from documents,
   and a provider that sends documents but not audio could silently send an audio file as a PDF-like attachment.
   Rejected: it trades a visible source break for an invisible behaviour hazard.
 - **An `@Experimental` audio part outside the sealed trait** (for example a separate `AudioPart` that only some
   clients take). This would need a parallel path through `Message`, the codecs and every provider. Rejected as more
-  surface than the 2.0 case it would duplicate.
+  surface than the sealed case it would duplicate.
 
 ## Compatibility impact
 
-- **Modules and tiers:** none in 1.x; `llm4s-core` (`@Stable` `ContentPart`) in 2.0.
-- **Binary / source / behaviour / wire formats:** unchanged in 1.x. In 2.0, a new `ContentPart` case and its JSON
-  (`"type": "audio"`), which a 1.x reader refuses.
+- **Modules and tiers:** `llm4s-core` (`@Stable` `ContentPart`), in a 1.x minor release.
+- **Binary / source / behaviour / wire formats:** binary compatible. A `match` on `ContentPart` without a default
+  case is reported as not exhaustive, as the policy says of a sealed type that may gain a case. The new case's JSON
+  (`"type": "audio"`) is refused by a reader from before the release that adds it.

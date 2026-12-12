@@ -147,6 +147,22 @@ final class AguiMapper(
       ended = true
       closed ++ terminal
 
+  /**
+   * Ends the run with `RUN_ERROR` `code`, for a refusal or failure the run's result does not give: the open message
+   * is closed first. Nothing before [[started]] or after the terminal event, as for [[finished]].
+   */
+  private[agui] def failed(message: String, code: String): Vector[AguiEvent] =
+    if ended || !begun then Vector.empty
+    else
+      ended = true
+      close() :+ AguiEvent.RunError(message, Some(code))
+
+  /** Whether the run's terminal event has been answered: a `RUN_ERROR`, or [[finished]]'s. */
+  private[agui] def isEnded: Boolean = ended
+
+  /** Whether [[started]] has answered `RUN_STARTED`. */
+  private[agui] def isStarted: Boolean = begun
+
   private def modelCallStarted(taskId: String, attempt: Int): Vector[AguiEvent] =
     parentText = None
     val previous = attempts.get(taskId)
@@ -281,6 +297,21 @@ object AguiMapper:
     val Blocked: String      = "llm4s:blocked"
     val TimedOut: String     = "llm4s:timed_out"
     val StreamFailed: String = "llm4s:stream_failed"
+
+    // AguiRun's, for input it refuses before a run starts, and for a run it cannot close (design, decisions 4, 7)
+    val InvalidRunId: String        = "llm4s:invalid_run_id"
+    val UnsupportedVersion: String  = "llm4s:unsupported_version"
+    val NoUserMessage: String       = "llm4s:no_user_message"
+    val UnsupportedRole: String     = "llm4s:unsupported_role"
+    val UnsupportedContent: String  = "llm4s:unsupported_content"
+    val ResumeIncomplete: String    = "llm4s:resume_incomplete"
+    val InterruptNotPending: String = "llm4s:interrupt_not_pending"
+    val ResumeRequired: String      = "llm4s:resume_required"
+    val InvalidPayload: String      = "llm4s:invalid_payload"
+    val CancelUnsupported: String   = "llm4s:cancel_unsupported"
+    val IncompleteRun: String       = "llm4s:incomplete_run"
+    val ThreadBusy: String          = "llm4s:thread_busy"
+    val CancelTimeout: String       = "llm4s:cancel_timeout"
 
   /**
    * `CUSTOM` `llm4s.live_gap`: live events were lost; the closing `MESSAGES_SNAPSHOT` repairs the text. Its value is

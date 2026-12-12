@@ -109,6 +109,34 @@ class BenchmarkConfigEdgeCasesSpec extends AnyFlatSpec with Matchers {
     config.description should include("weighted-50v")
   }
 
+  it should "round the vector weight instead of truncating it" in {
+    RAGExperimentConfig.forFusion(FusionStrategy.WeightedScore(0.29, 0.71)).name shouldBe "weighted-29v"
+    RAGExperimentConfig.forFusion(FusionStrategy.WeightedScore(0.57, 0.43)).name shouldBe "weighted-57v"
+  }
+
+  it should "keep the names of weights that sum to 1" in {
+    RAGExperimentConfig.forFusion(FusionStrategy.WeightedScore(0.7, 0.3)).name shouldBe "weighted-70v"
+    RAGExperimentConfig.forFusion(FusionStrategy.WeightedScore(0.5, 0.5)).name shouldBe "weighted-50v"
+  }
+
+  it should "add the keyword weight when the weights do not sum to 1" in {
+    val unnormalised = RAGExperimentConfig.forFusion(FusionStrategy.WeightedScore(0.5, 0.2))
+    unnormalised.name shouldBe "weighted-50v-20k"
+    unnormalised.name should not be RAGExperimentConfig.forFusion(FusionStrategy.WeightedScore(0.5, 0.5)).name
+    RAGExperimentConfig.forFusion(FusionStrategy.WeightedScore(0.29, 0.29)).name shouldBe "weighted-29v-29k"
+  }
+
+  it should "keep the names of the built-in fusion suite" in {
+    BenchmarkSuite.fusionSuite("d.json").experiments.map(_.name) shouldBe Seq(
+      "rrf-60",
+      "rrf-20",
+      "weighted-70v",
+      "weighted-50v",
+      "vector-only",
+      "keyword-only"
+    )
+  }
+
   it should "create config for VectorOnly" in {
     val config = RAGExperimentConfig.forFusion(FusionStrategy.VectorOnly)
     config.name shouldBe "vector-only"
@@ -117,6 +145,44 @@ class BenchmarkConfigEdgeCasesSpec extends AnyFlatSpec with Matchers {
   it should "create config for KeywordOnly" in {
     val config = RAGExperimentConfig.forFusion(FusionStrategy.KeywordOnly)
     config.name shouldBe "keyword-only"
+  }
+
+  // =========================================================================
+  // RAGExperimentConfig factory methods - forChunking names
+  // =========================================================================
+
+  "RAGExperimentConfig.forChunking" should "name the default config <strategy>-default" in {
+    val config = RAGExperimentConfig.forChunking(ChunkerFactory.Strategy.Sentence)
+    config.name shouldBe "sentence-default"
+    config.description shouldBe "sentence chunking with default parameters"
+  }
+
+  it should "name a non-default config from its sizes" in {
+    val sized  = ChunkingConfig(targetSize = 400, maxSize = 600, overlap = 100)
+    val config = RAGExperimentConfig.forChunking(ChunkerFactory.Strategy.Sentence, sized)
+    config.name shouldBe "sentence-t400-m600-o100"
+    config.name should not be RAGExperimentConfig.forChunking(ChunkerFactory.Strategy.Sentence).name
+    config.description should include("sentence-t400-m600-o100")
+    (config.description should not).include("default")
+    config.chunkingConfig shouldBe sized
+  }
+
+  it should "add a suffix for each other setting that differs from the default" in {
+    def name(config: ChunkingConfig) = RAGExperimentConfig.forChunking(ChunkerFactory.Strategy.Simple, config).name
+    name(ChunkingConfig(minChunkSize = 50)) shouldBe "simple-t800-m1200-o150-min50"
+    name(ChunkingConfig(preserveCodeBlocks = false)) shouldBe "simple-t800-m1200-o150-nocode"
+    name(ChunkingConfig(preserveHeadings = false)) shouldBe "simple-t800-m1200-o150-noheadings"
+    name(
+      ChunkingConfig(targetSize = 400, minChunkSize = 0, preserveCodeBlocks = false, preserveHeadings = false)
+    ) shouldBe
+      "simple-t400-m1200-o150-min0-nocode-noheadings"
+  }
+
+  it should "keep the names of the built-in chunking and comprehensive suites" in {
+    BenchmarkSuite.chunkingSuite("d.json").experiments.map(_.name).take(3) shouldBe
+      Seq("simple-default", "sentence-default", "markdown-default")
+    BenchmarkSuite.comprehensiveSuite("d.json").experiments.map(_.name).take(3) shouldBe
+      Seq("simple-default", "sentence-default", "markdown-default")
   }
 
   // =========================================================================
@@ -163,8 +229,21 @@ class BenchmarkConfigEdgeCasesSpec extends AnyFlatSpec with Matchers {
     e.getMessage should endWith("repeated: y, x")
   }
 
-  it should "refuse forChunking twice for one strategy, which gives both the same name" in {
+  it should "refuse forChunking twice with the same strategy and config" in {
     val e = the[IllegalArgumentException] thrownBy BenchmarkSuite.custom(
+      "chunking",
+      "One sentence config twice",
+      Seq(
+        RAGExperimentConfig.forChunking(ChunkerFactory.Strategy.Sentence),
+        RAGExperimentConfig.forChunking(ChunkerFactory.Strategy.Sentence)
+      ),
+      "test.json"
+    )
+    e.getMessage should include("repeated: sentence-default")
+  }
+
+  it should "accept forChunking twice for one strategy with different configs" in {
+    val suite = BenchmarkSuite.custom(
       "chunking",
       "Two sentence configs",
       Seq(
@@ -173,7 +252,7 @@ class BenchmarkConfigEdgeCasesSpec extends AnyFlatSpec with Matchers {
       ),
       "test.json"
     )
-    e.getMessage should include("repeated: sentence-default")
+    suite.experiments.map(_.name) shouldBe Seq("sentence-default", "sentence-t400-m1200-o150")
   }
 
   it should "build every built-in suite, whose names are distinct" in {

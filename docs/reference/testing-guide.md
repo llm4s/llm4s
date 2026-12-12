@@ -12,7 +12,7 @@ redirect_from:
 
 # Contributor Testing Guide
 
-For testing an application built on LLM4S, see the [Testing Guide](../getting-started/testing-guide) in Getting Started.
+For testing an application built on LLM4S, see [Testing LLM Code](../guide/testing-with-the-testkit) in the user guide.
 
 This guide explains **how contributors should write, run, and reason about tests in LLM4S**. It is intended for contributors adding new features, fixing bugs, or refactoring existing code.
 

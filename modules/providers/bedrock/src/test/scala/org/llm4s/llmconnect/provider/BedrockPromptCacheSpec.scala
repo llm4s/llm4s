@@ -250,5 +250,23 @@ class BedrockPromptCacheSpec extends AnyWordSpec with Matchers {
       (body.toString should not).include("cachePoint")
       completion.adjustments shouldBe empty
     }
+
+    "cache an upper-case Nova Lite id like the lower-case one, independently of the default locale" in {
+      // Under a Turkish default locale "AMAZON.NOVA-LITE-V1:0".toLowerCase is "amazon.nova-lıte-v1:0" (dotless i),
+      // which is no longer a Nova model that takes checkpoints (#3603). No finally (scalafix NoKeywordFinally): Try
+      // runs the body, then the locale is restored before .get rethrows.
+      val options  = cache(PromptCache.Ttl.Short, PromptCache.Scope.System, PromptCache.Scope.Conversation)
+      val previous = java.util.Locale.getDefault
+      val outcome = scala.util.Try {
+        java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+        val lower = BedrockPromptCache.plan("amazon.nova-lite-v1:0", options, None)
+        val upper = BedrockPromptCache.plan("AMAZON.NOVA-LITE-V1:0", options, None)
+        lower.scope shouldBe Set(PromptCache.Scope.System, PromptCache.Scope.Conversation)
+        upper.scope shouldBe lower.scope
+        upper.ttl shouldBe lower.ttl
+      }
+      java.util.Locale.setDefault(previous)
+      outcome.get
+    }
   }
 }

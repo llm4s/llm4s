@@ -249,7 +249,7 @@ entry states wins over the name.
 ### Endpoints and the OpenAI API
 
 Two keys say where a model is served, and an `openai` section with no `api` set chooses its API from them
-([Which API a section uses](../guide/providers#which-api-a-section-uses)):
+([Which API a section uses](providers/openai#which-api-a-section-uses)):
 
 | Key | `ModelMetadata` | Effect |
 |-----|-----------------|--------|

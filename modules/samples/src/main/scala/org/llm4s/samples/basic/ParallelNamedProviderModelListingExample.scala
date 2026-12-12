@@ -19,6 +19,8 @@ import scala.concurrent.{ Await, ExecutionContext, Future }
  *
  * To run:
  *   sbt "samples/runMain org.llm4s.samples.basic.ParallelNamedProviderModelListingExample"
+ *
+ * @needs provider the sections under `llm4s.providers`; one that fails to load is reported and the others are listed
  */
 object ParallelNamedProviderModelListingExample:
   private given ExecutionContext = ExecutionContext.global

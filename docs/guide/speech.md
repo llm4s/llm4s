@@ -3,8 +3,8 @@ layout: page
 title: Speech (STT/TTS)
 description: "Speech-to-text and text-to-speech in Scala with the LLM4S speech module: Vosk, Whisper, OpenAI, Azure and ElevenLabs, with configuration."
 search_title: "Speech-to-text and text-to-speech in Scala with LLM4S"
-parent: Core
-nav_order: 117
+parent: Media, Speech and Decisions
+nav_order: 3
 grand_parent: User Guide
 ---
 

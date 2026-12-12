@@ -3,7 +3,7 @@ layout: page
 title: Mill Quick Start
 description: "Use LLM4S in a Mill 1.x project: a complete build.mill, a program that asks a model one question, its configuration and a unit test without an API key."
 search_title: "Call an LLM from Mill with LLM4S in Scala 3"
-parent: Build Tools and Playgrounds
+parent: Build Tools
 nav_order: 4
 grand_parent: Getting Started
 ---
@@ -267,7 +267,7 @@ schema of a structured answer from a case class with `derives SchemaOf` (see [De
 mvn"org.llm4s::llm4s-schema-derivation:$llm4sVersion"
 ```
 
-[Installation](installation#optional-dependencies) lists every module; its sbt lines translate one for one
+[Modules](../reference/modules) lists every module; its sbt lines translate one for one
 (`"org.llm4s" %% "llm4s-rag" % llm4sVersion` is `mvn"org.llm4s::llm4s-rag:$llm4sVersion"`).
 
 ### Aligning versions with llm4s-bom

@@ -111,6 +111,27 @@ class HarnessProfileSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     HarnessProfile().withTodos(TodoConfig()).assembled.value.middleware.map(_.id.value) shouldBe Vector("todos")
   }
 
+  "withSummarization" should "set and clear summarization while preserving the other profile settings" in {
+    val minimal = HarnessProfile()
+    minimal.summarization shouldBe None
+
+    val original = minimal
+      .withRetention(RetentionPolicy(maxCheckpoints = Some(7)))
+      .withTodos(TodoConfig(maxTodos = 3))
+      .withTools(ToolSelection.Only(Set(FileTools.ReadFile)))
+    val config = SummarizationConfig()
+
+    val configured = original.withSummarization(config)
+    configured.summarization shouldBe Some(config)
+    configured.retention shouldBe original.retention
+    configured.todos shouldBe original.todos
+    configured.tools shouldBe original.tools
+
+    val fromOption = original.withSummarization(Some(config))
+    fromOption shouldBe configured
+    fromOption.withSummarization(None) shouldBe original
+  }
+
   "A sandbox" should "add execute, and only then" in {
     HarnessProfile().withSandbox(SandboxBackend(Echo)).assembled.value.tools.map(_.spec.name) shouldBe
       FileTools.Names :+ ExecuteTool.Name

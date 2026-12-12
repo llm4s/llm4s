@@ -12,7 +12,8 @@ import scala.util.Try
  * The example agent service's endpoints (design 4.60), over an [[AgentService]]:
  *
  *  - `POST /threads/{threadId}/runs`: queue a run - `{"query": "..."}`, `{"answers": {...}}` or `{"recover": true}`,
- *    with optional `"policy"` (`reject` | `enqueue` | `interrupt`) and `"submissionKey"`. A `traceparent` header is
+ *    with optional `"policy"` (`reject` | `enqueue` | `interrupt`), `"submissionKey"` and `"webhook"` (the configured
+ *    endpoint's name, told when the entry closes). A `traceparent` header is
  *    continued by every attempt of the run. `202` with the ticket (`entryId`, `position`, `existing`).
  *  - `GET /runs/{entryId}`: the queue entry, open or closed with its outcome.
  *  - `GET /runs/{entryId}/events`: the run's events as Server-Sent Events, each with its thread sequence number as

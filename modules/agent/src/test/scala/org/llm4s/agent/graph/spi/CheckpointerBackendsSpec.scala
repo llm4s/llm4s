@@ -130,6 +130,31 @@ class CheckpointerBackendsSpec extends AnyFlatSpec with Matchers with EitherValu
     plain.withWebhookOutbox(memory.webhookOutbox).runQueue.left.value shouldBe a[ConfigurationError]
   }
 
+  it should "answer a ConfigurationError for the schedule store of a store given none, keeping the queue it was given (#2446)" in {
+    var closes = 0
+    val memory = new InMemoryCheckpointer()
+    val plain  = CheckpointStore("x", memory, () => closes += 1)
+    val error  = plain.scheduleStore.left.value
+    error shouldBe a[ConfigurationError]
+    error.message should include("'x'")
+    val both = plain.withRunQueue(memory.runQueue).withScheduleStore(memory.scheduleStore)
+    both.scheduleStore.value shouldBe theSameInstanceAs(memory.scheduleStore)
+    both.runQueue.value shouldBe theSameInstanceAs(memory.runQueue)
+    // either order: the schedule store keeps the queue, and the queue the schedule store
+    plain.withScheduleStore(memory.scheduleStore).withRunQueue(memory.runQueue).scheduleStore.value shouldBe
+      theSameInstanceAs(memory.scheduleStore)
+    plain.withScheduleStore(memory.scheduleStore).runQueue.isLeft shouldBe true
+    both.close()
+    plain.close()
+    closes shouldBe 1
+  }
+
+  "The built-in memory kind" should "open a store with its run queue and schedule store (#2446)" in {
+    val store = CheckpointerBackends.empty.find("memory").value.open(CheckpointerSettings("memory")).value
+    store.runQueue.isRight shouldBe true
+    store.scheduleStore.value shouldBe a[org.llm4s.agent.service.InMemoryScheduleStore]
+  }
+
   "CheckpointerSettings.redact" should "hide the values of every credential-like key and parameter" in {
     val s = CheckpointerSettings(
       "x",

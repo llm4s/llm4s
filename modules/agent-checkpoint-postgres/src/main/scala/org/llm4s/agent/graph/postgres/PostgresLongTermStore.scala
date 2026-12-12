@@ -6,7 +6,7 @@ import org.llm4s.error.ProcessingError
 import org.llm4s.types.Result
 import upickle.default.ReadWriter
 
-import java.sql.{ Connection, ResultSet }
+import java.sql.{ Connection, ResultSet, SQLException }
 import java.time.Instant
 import scala.annotation.tailrec
 import scala.util.Using
@@ -32,10 +32,10 @@ import scala.util.Using
  *    read. It is a keyword match, not a semantic one.
  *  - '''`semanticSearch`''' (#2771), with a [[org.llm4s.agent.harness.StoreIndex StoreIndex]]: the namespace and its
  *    kept vectors (`checkpoint_store_vectors`) read in one snapshot; the query, and every item whose kept vector does
- *    not embed its current text with this index's model, embedded outside any transaction; the new vectors written in
- *    a transaction of their own, each only if its item is still there; the namespace ranked in this JVM, as the
- *    in-memory store ranks it. Writing the vectors is a cache's write: if it fails, the search still answers, and the
- *    next one embeds those items again. A vector goes with its item (a cascading foreign key).
+ *    not embed its current text with this index's model, embedded outside any transaction; each new vector written in
+ *    a transaction of its own, only if its item is still there; the namespace ranked in this JVM, as the in-memory
+ *    store ranks it. Writing the vectors is a cache's write: if one fails, the search still answers, the other vectors
+ *    stay kept, and the next search embeds the missing items again. A vector goes with its item (a cascading foreign key).
  *  - '''Time''' is the database's: `StoreItem.updated` is its clock at the write, to the microsecond.
  *  - '''Keys''' are compared and ordered byte by byte, in UTF-8. Text in PostgreSQL holds neither NUL nor an
  *    unpaired surrogate, so a key, or a namespace's tenant, with either is refused by `modify` with a
@@ -150,17 +150,37 @@ final private[postgres] class PostgresLongTermStore(
       r.getString(1) -> StoreIndex.Indexed(r.getString(2), r.getString(3), floats(r.getBytes(4)))
     ).toMap
 
-  /** Keeps `fresh` vectors, each only if its item is still there; a failure is logged, as the next search mends it. */
+  /**
+   * Keeps `fresh` vectors, each only if its item is still there. One transaction apiece holds no two items' or vectors'
+   * locks, so a multi-row delete cannot deadlock it. An item deleted mid-write loses only its vector; any other
+   * failure, or cancellation, ends the write-back rather than waiting once more for every remaining vector.
+   */
   private def keep(nsId: String, fresh: Vector[(String, StoreIndex.Indexed)]): Unit =
-    store
-      .writing("store.semanticSearch") { c =>
-        fresh.foreach { (key, indexed) =>
+    val remaining = fresh.iterator
+    var writing   = true
+    while writing && remaining.hasNext && !Thread.currentThread().isInterrupted do
+      val (key, indexed) = remaining.next()
+      store
+        .writing("store.semanticSearch") { c =>
           update(c, Sql.putStoreVector(t), nsId, key, indexed.digest, indexed.model, bytes(indexed.vector), nsId, key)
+          Right(())
         }
-        Right(())
+        .left
+        .foreach { error =>
+          logger.warn(s"the long-term store could not keep one vector of this search: ${error.message}")
+          writing = error match
+            case failed: ProcessingError => itemDeleted(failed)
+            case _                       => false
+        }
+
+  /** Whether `error` is the foreign-key refusal of a vector whose item was deleted between the read and its write. */
+  private def itemDeleted(error: ProcessingError): Boolean =
+    error.cause.exists { cause =>
+      Iterator.iterate(cause)(_.getCause).takeWhile(_ != null).take(8).exists {
+        case sql: SQLException => sql.getSQLState == "23503"
+        case _                 => false
       }
-      .left
-      .foreach(error => logger.warn(s"the long-term store kept no vectors of this search: ${error.message}"))
+    }
 
   // ---- writes ----
 

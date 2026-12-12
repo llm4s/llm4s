@@ -58,6 +58,7 @@ private[eval] object Hashing {
     case ContentPart.Text(text)                  => ujson.Obj("text" -> text)
     case ContentPart.Image(source, mediaType)    => media(source, mediaType.mimeType)
     case ContentPart.Document(source, mediaType) => media(source, mediaType.mimeType)
+    case ContentPart.Audio(source, mediaType)    => media(source, mediaType.mimeType)
   }
 
   private def media(source: MediaSource, mimeType: String): ujson.Value = source match {

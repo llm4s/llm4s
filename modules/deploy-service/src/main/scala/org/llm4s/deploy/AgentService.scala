@@ -39,7 +39,8 @@ final class AgentService(
   /**
    * Queues a run on `threadId` from the JSON `body`: exactly one of `"query"` (a new turn), `"answers"` (an object of
    * interrupt id to answer, resuming a suspended thread) or `"recover": true`; optional `"policy"` (`reject`, the
-   * default, `enqueue` or `interrupt`) and `"submissionKey"`. `traceParent` is the request's W3C `traceparent`
+   * default, `enqueue` or `interrupt`), `"submissionKey"` and `"webhook"`, the name of the configured endpoint to tell
+   * when the run's entry closes (#2447; `400` for one the submitter does not know). `traceParent` is the request's W3C `traceparent`
    * header, which every attempt of the run continues; an invalid one is ignored, as W3C Trace Context asks.
    * `202` with the ticket; `409` when the thread is busy under `reject`, or the key names another submission.
    */
@@ -51,6 +52,7 @@ final class AgentService(
         input  <- inputOf(json)
         policy <- policyOf(json)
         key    <- keyOf(json)
+        hook   <- webhookOf(json)
         ticket <- submitter.submit(
           thread,
           agentId,
@@ -58,7 +60,8 @@ final class AgentService(
           tenant,
           policy,
           key,
-          traceParent.flatMap(traceContextOf)
+          traceParent.flatMap(traceContextOf),
+          webhook = hook
         )
       yield Reply(
         202,
@@ -246,6 +249,12 @@ object AgentService:
       case Some(value) =>
         value.strOpt.toRight(invalid("submissionKey", "must be a string")).flatMap(SubmissionKey.of).map(Some(_))
 
+  private def webhookOf(json: ujson.Obj): Result[Option[WebhookName]] =
+    json.value.get("webhook") match
+      case None => Right(None)
+      case Some(value) =>
+        value.strOpt.toRight(invalid("webhook", "must be a string")).flatMap(WebhookName.of).map(Some(_))
+
   /** The request's trace position, or none for a header that is not a valid `traceparent`. */
   private[deploy] def traceContextOf(header: String): Option[TraceContext] = TraceContext.parse(header.trim).toOption
 
@@ -287,6 +296,7 @@ object AgentService:
       "attempts"  -> e.attempts.size,
       "admitted"  -> e.admitted,
       "position"  -> e.position.fold[ujson.Value](ujson.Null)(p => ujson.Num(p.toDouble)),
+      "webhook"   -> e.webhook.fold[ujson.Value](ujson.Null)(w => ujson.Str(w.value)),
       "submitted" -> e.submittedAt.toString,
       "closed"    -> e.closedAt.fold[ujson.Value](ujson.Null)(t => ujson.Str(t.toString))
     )

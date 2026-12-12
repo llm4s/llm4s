@@ -44,7 +44,7 @@ object DocumentFormat {
   /**
    * Get DocumentFormat from MIME type string.
    */
-  def fromMimeType(mimeType: String): DocumentFormat = mimeType.toLowerCase match {
+  def fromMimeType(mimeType: String): DocumentFormat = mimeType.toLowerCase(java.util.Locale.ROOT) match {
     case "application/pdf"                                                         => PDF
     case "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => DOCX
     case "application/msword"                                                      => DOC
@@ -63,7 +63,7 @@ object DocumentFormat {
   def fromExtension(filename: String): DocumentFormat = {
     val ext = filename.lastIndexOf('.') match {
       case -1 => ""
-      case i  => filename.substring(i + 1).toLowerCase
+      case i  => filename.substring(i + 1).toLowerCase(java.util.Locale.ROOT)
     }
     ext match {
       case "pdf"             => PDF

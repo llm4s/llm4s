@@ -62,7 +62,7 @@ yield TracingComposer.combine(LangfuseTracing.from(langfuse), new ConsoleTracing
 Traces are sent private (`public: false`); `llm4s.tracing.langfuse.public = true` shares them by link. A trace's
 `userId` is the agent run's `RunConfig.principal`, and is not sent when the run has none.
 
-See the [observability guide](../../docs/guide/observability/index.md#langfuse-monitoring-workflow)
+See the [observability guide](../../docs/guide/observability/tracing.md#langfuse-monitoring-workflow)
 for the full Langfuse monitoring workflow, including what gets captured and a trace structure
 example.
 
@@ -74,5 +74,5 @@ external service and no configuration, which makes it the backend for unit-testi
 for in-process analytics. Build one with `TraceCollectorTracing(InMemoryTraceStore())`, which
 returns a `Result`.
 
-See [In-Process Trace Collection](../../docs/guide/observability/index.md#in-process-trace-collection)
+See [In-Process Trace Collection](../../docs/guide/observability/trace-collection.md)
 in the observability guide for querying, span analytics and deterministic agent testing.

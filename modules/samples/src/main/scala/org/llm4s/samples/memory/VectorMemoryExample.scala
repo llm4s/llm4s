@@ -20,6 +20,8 @@ import java.nio.file.{ Files, Path }
  * In production, wire LLMEmbeddingService using Llm4sConfig + EmbeddingClient.from(...)
  *
  * Run with: sbt "samples/runMain org.llm4s.samples.memory.VectorMemoryExample"
+ *
+ * @needs none
  */
 object VectorMemoryExample {
   private val logger = LoggerFactory.getLogger(getClass)

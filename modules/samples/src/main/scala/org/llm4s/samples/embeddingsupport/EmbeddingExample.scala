@@ -18,6 +18,15 @@ import org.slf4j.LoggerFactory
 
 import java.time.{ ZoneId, ZonedDateTime }
 
+/**
+ * Embeds the configured input files, chunked, with the configured embedding model, then ranks the chunks against a
+ * query by cosine similarity and prints them as a table.
+ *
+ * The inputs and query are `EMBEDDING_INPUT_PATH(S)` and `EMBEDDING_QUERY` (the samples' `application.conf`).
+ *
+ * @needs provider an embedding model, `EMBEDDING_MODEL=<provider>/<model>` (for example `openai/text-embedding-3-small`
+ *   with `OPENAI_API_KEY`, or `ollama/nomic-embed-text`)
+ */
 object EmbeddingExample {
 
   private val logger = LoggerFactory.getLogger(getClass)

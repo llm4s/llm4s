@@ -1,0 +1,190 @@
+/* The llm4s theme for Starlight (#3782). Colours come from the logo and docs/_sass/custom/custom.scss: Scala red on
+   warm paper with near-black ink. Starlight's own type, spacing and greys stay; only the accent and the ink change.
+   Text colours meet WCAG AA on the backgrounds they sit on, in both themes. */
+
+/* Dark (Starlight's default theme). Starlight's own colours sit in cascade layers, so these unlayered rules win over
+   them whatever the selector: each theme's rules must name only that theme. */
+:root:not([data-theme='light']) {
+  --sl-color-accent-low: #3a1512;
+  --sl-color-accent: #e8382c;
+  --sl-color-accent-high: #ffb4a8; /* links and the accent text: 9:1 on the ink */
+  --sl-color-black: #16181d; /* $lp-ink */
+  --sl-color-gray-6: #20232b; /* $lp-ink-2 */
+  --sl-color-gray-5: #3a3f4b;
+  --llm4s-red: #e8382c;
+  --llm4s-tint: #1c1f25;
+}
+
+/* Light */
+:root[data-theme='light'] {
+  --sl-color-accent-low: #fbeceb;
+  --sl-color-accent: #c8231b; /* $lp-red: 5.6:1 on white */
+  --sl-color-accent-high: #9f1a13; /* $lp-red-dark */
+  --sl-color-white: #16181d;
+  --sl-color-gray-1: #1d2027; /* $lp-text */
+  --sl-color-gray-2: #353a45;
+  --sl-color-gray-3: #4f5562; /* $lp-muted: 7:1 on white */
+  --sl-color-gray-7: #f7f4ee; /* $lp-cream */
+  --llm4s-red: #c8231b;
+  --llm4s-tint: #f7f4ee;
+}
+
+/* Links in the text are underlined, as on the current site, so they are not told apart by colour alone. */
+.sl-markdown-content a:not(.btn):not(.sl-anchor-link) {
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
+}
+
+/* --- The converter's classes (convert/src/kramdown.ts; base rules in converted.css) --- */
+
+/* A page's lead paragraph, just-the-docs' `.fs-6 .fw-300`. */
+.sl-markdown-content .lead {
+  font-size: var(--sl-text-xl);
+  line-height: 1.5;
+  font-weight: 400;
+  color: var(--sl-color-gray-2);
+}
+
+/* `.label .label-<colour>`: a small badge beside a heading or in a table. */
+.sl-markdown-content .badge {
+  vertical-align: 0.15em;
+  border: 1px solid transparent;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  background: var(--sl-color-gray-6);
+  color: var(--sl-color-gray-2);
+  border-color: var(--sl-color-gray-5);
+}
+.sl-markdown-content .badge-success {
+  background: var(--sl-color-green-low);
+  color: var(--sl-color-green-high);
+  border-color: var(--sl-color-green);
+}
+.sl-markdown-content .badge-note {
+  background: var(--sl-color-blue-low);
+  color: var(--sl-color-blue-high);
+  border-color: var(--sl-color-blue);
+}
+.sl-markdown-content .badge-caution {
+  background: var(--sl-color-orange-low);
+  color: var(--sl-color-orange-high);
+  border-color: var(--sl-color-orange);
+}
+.sl-markdown-content .badge-danger {
+  background: var(--sl-color-red-low);
+  color: var(--sl-color-red-high);
+  border-color: var(--sl-color-red);
+}
+
+/* `{: .btn .btn-primary }`: a link drawn as a button. */
+.sl-markdown-content a.btn {
+  display: inline-block;
+  margin: 0.25rem 0.5rem 0.25rem 0;
+  padding: 0.45rem 1.1rem;
+  border: 1px solid var(--sl-color-gray-4);
+  border-radius: 0.5rem;
+  color: var(--sl-color-white);
+  font-weight: 600;
+  text-decoration: none;
+}
+.sl-markdown-content a.btn:hover {
+  border-color: var(--sl-color-text-accent);
+  color: var(--sl-color-text-accent);
+}
+.sl-markdown-content a.btn-primary,
+.sl-markdown-content a.btn-primary:hover {
+  background: var(--llm4s-red);
+  border-color: var(--llm4s-red);
+  color: #fff;
+}
+.sl-markdown-content a.btn-primary:hover {
+  filter: brightness(1.08);
+}
+
+/* A news post's date and tags. */
+.sl-markdown-content .post-meta {
+  margin-top: 0;
+  color: var(--sl-color-gray-3);
+  font-size: var(--sl-text-sm);
+  letter-spacing: 0.01em;
+}
+
+/* --- The community pages' includes (events, follow links), rendered from docs/_includes --- */
+
+.sl-markdown-content ul.event-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 1rem;
+  padding: 0;
+  list-style: none;
+}
+.sl-markdown-content .event-card {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.5rem;
+  background: var(--sl-color-bg);
+}
+.sl-markdown-content .event-card[hidden] {
+  display: none;
+}
+.sl-markdown-content .event-card__image {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  margin: 0;
+}
+.sl-markdown-content .event-card__body {
+  padding: 0.75rem 1rem 1rem;
+}
+.sl-markdown-content .event-card__body > * {
+  margin: 0 0 0.35rem;
+}
+.sl-markdown-content .event-card__date {
+  color: var(--sl-color-text-accent);
+  font-size: var(--sl-text-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.sl-markdown-content .event-card__title {
+  font-size: var(--sl-text-base);
+  font-weight: 600;
+}
+.sl-markdown-content .event-card__meta,
+.sl-markdown-content .event-card__event {
+  color: var(--sl-color-gray-3);
+  font-size: var(--sl-text-sm);
+}
+.sl-markdown-content .event-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+.sl-markdown-content .event-gallery img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 0.375rem;
+}
+.sl-markdown-content .event-gallery--strip {
+  display: flex;
+  overflow-x: auto;
+}
+.sl-markdown-content .event-gallery--strip > * {
+  flex: 0 0 14rem;
+}
+.sl-markdown-content .follow-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+.sl-markdown-content .follow-links li {
+  margin: 0;
+}

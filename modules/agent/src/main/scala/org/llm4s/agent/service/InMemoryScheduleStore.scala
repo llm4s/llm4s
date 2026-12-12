@@ -60,7 +60,10 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
 
   def now: Result[Instant] = Right(clock.instant())
 
-  def create(schedule: Schedule, nextFireAt: Instant, maxPerTenant: Int): Result[Schedule] = withLock(lock) {
+  def create(schedule: Schedule, nextFireAt: Instant, maxPerTenant: Int): Result[Schedule] =
+    ScheduleStore.unless(ScheduleStore.refusal(schedule, Some(nextFireAt)))(created(schedule, nextFireAt, maxPerTenant))
+
+  private def created(schedule: Schedule, nextFireAt: Instant, maxPerTenant: Int): Result[Schedule] = withLock(lock) {
     val key = keyOf(schedule)
     if schedules.contains(key) then Left(ScheduleError.Exists(schedule.id))
     else if schedules.keysIterator.count(_._1 == schedule.tenantId) >= maxPerTenant then
@@ -72,7 +75,10 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
       Right(isolated(stored))
   }
 
-  def update(schedule: Schedule, nextFireAt: Option[Instant]): Result[Schedule] = withLock(lock) {
+  def update(schedule: Schedule, nextFireAt: Option[Instant]): Result[Schedule] =
+    ScheduleStore.unless(ScheduleStore.refusal(schedule, nextFireAt))(updated(schedule, nextFireAt))
+
+  private def updated(schedule: Schedule, nextFireAt: Option[Instant]): Result[Schedule] = withLock(lock) {
     schedules.get(keyOf(schedule)) match
       case None => Left(ScheduleError.NotFound(schedule.id))
       case Some(current) if current.revision != schedule.revision =>
@@ -169,7 +175,7 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
   ): Result[Option[ClaimedFiring]] =
     if !schedule.nextFireAt.contains(fireAt) then Left(ScheduleStore.notNextFireAt(schedule, fireAt))
     else
-      withLock(lock) {
+      ScheduleStore.unless(ScheduleStore.unkept(nextFireAt))(withLock(lock) {
         val claimable = schedules
           .get(keyOf(schedule))
           // the caller chose `threadId` under the target it read, and computed `nextFireAt` from the cron expression
@@ -186,7 +192,7 @@ final class InMemoryScheduleStore private[agent] (clock: Clock) extends Schedule
           schedules.update(keyOf(moved), moved)
           ClaimedFiring(isolated(moved), firing)
         })
-      }
+      })
 
   def settle(firing: Firing, outcome: FiringOutcome): Result[Firing] = withLock(lock) {
     firings.get(keyOf(firing)) match

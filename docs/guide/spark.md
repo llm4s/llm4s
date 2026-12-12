@@ -4,7 +4,7 @@ title: Spark and Databricks
 description: "Enrich a Spark or Databricks DataFrame with LLM calls from Scala: one client per partition, retries and rate limits, and failed calls kept as data."
 search_title: "Call LLMs from Spark and Databricks with LLM4S"
 parent: RAG and Data
-nav_order: 308
+nav_order: 310
 grand_parent: User Guide
 cites_closed_issues: [1354]
 ---

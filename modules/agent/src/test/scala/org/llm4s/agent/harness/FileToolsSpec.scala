@@ -301,7 +301,7 @@ class FileToolsSpec extends AnyFlatSpec with Matchers with EitherValues {
   "The guide's file tools example" should "compile and run as written" in {
     import org.llm4s.agent.graph.tool.ToolSet
     val client = ScriptedLLMClient.of(batch(write("/a.txt", "x")), CompletionFixture.simple("done"))
-    // as in docs/guide/agents/index.md, "Harness File Tools"
+    // as in docs/guide/agents/harness.md, "Harness File Tools"
     val built = for {
       tools <- ToolSet.of(FileTools(StateFileBackend(), FileToolLimits(maxResultChars = 20000))*)
       agent <- Agent.builder("coder", client).withToolSet(tools).build()

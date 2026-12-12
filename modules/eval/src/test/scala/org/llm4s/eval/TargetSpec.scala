@@ -175,6 +175,19 @@ class TargetSpec extends AnyFlatSpec with Matchers with EitherValues {
     target.promptHash(()) shouldBe Some(expected)
   }
 
+  it should "hash an inline audio part as it does an image, by its media type and the sha-256 of its bytes" in {
+    val bytes = Array[Byte](4, 5, 6)
+    val audio =
+      ContentPart.audio(org.llm4s.media.MediaSource.Inline(IArray.from(bytes)), org.llm4s.media.MediaType.Wav).value
+    val target =
+      Target.prompt[Unit]("t", "1", ScriptedLLMClient.always(Reply.text("x")), model, CompletionOptions())(_ =>
+        Conversation(Seq(UserMessage(Seq(audio))))
+      )
+    val bytesHash = MessageDigest.getInstance("SHA-256").digest(bytes).map(b => f"${b & 0xff}%02x").mkString
+    val expected  = sha256Hex(s"""[{"parts":[{"mediaType":"audio/wav","sha256":"$bytesHash"}],"role":"user"}]""")
+    target.promptHash(()) shouldBe Some(expected)
+  }
+
   it should "give the same prompt hash whatever the name, version, model or options" in {
     val a = prompt(ScriptedLLMClient.always(Reply.text("x")))
     val b = Target.prompt[String](

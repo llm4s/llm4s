@@ -75,12 +75,15 @@ object PlatformTests {
     ),
     // a golden set's JSONL file, written with \n line endings and read back with CRLF ones, and a run record written
     // into directories it creates, beside the target and moved onto it; output and judge cache entries written the same
-    // way, and a cassette recorded and replayed under a full run (#3431)
+    // way, a cassette recorded and replayed under a full run, and a baseline, record and JUnit report written by
+    // EvalSuite into directories it creates (#3431)
     "llm4sEval" -> Seq(
       "org.llm4s.eval.DatasetFileSpec",
       "org.llm4s.eval.EvalRunGoldenSpec",
       "org.llm4s.eval.EvalCacheSpec",
-      "org.llm4s.eval.CassetteReplaySpec"
+      "org.llm4s.eval.CassetteReplaySpec",
+      "org.llm4s.eval.JUnitReportSpec",
+      "org.llm4s.eval.EvalSuiteSpec"
     ),
     // the cassette file CassetteHttpClient writes and rewrites after each recorded exchange (#459)
     "testkit" -> Seq("org.llm4s.testkit.CassetteHttpClientSpec"),

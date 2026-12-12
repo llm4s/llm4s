@@ -1,6 +1,7 @@
 package org.llm4s.agent.encryption
 
-import org.llm4s.agent.graph.ThreadId
+import org.llm4s.agent.graph.{ TenantId, ThreadId }
+import org.llm4s.agent.service.ScheduleId
 import org.llm4s.agent.harness.Namespace
 import org.llm4s.types.Result
 
@@ -107,6 +108,7 @@ private[encryption] object PayloadCipher:
   private val TagBits        = 128
   private val ThreadsLabel   = "llm4s-agent-store-v1\u0000".getBytes(UTF_8)
   private val ItemsLabel     = "llm4s-agent-items-v1\u0000".getBytes(UTF_8)
+  private val SchedulesLabel = "llm4s-agent-schedules-v1\u0000".getBytes(UTF_8)
 
   private val random  = new SecureRandom()
   private val encoder = Base64.getUrlEncoder.withoutPadding()
@@ -141,6 +143,29 @@ private[encryption] object PayloadCipher:
       keys,
       settings,
       place => (EncryptionError.Owner.Item(ns, place.lift(1).getOrElse("")), place.headOption.getOrElse(""))
+    )
+
+  /**
+   * The cipher of schedule `id`'s input (#2446, decision 7), its tenant included, under a subkey of a kind of its own:
+   * no thread's or namespace's derives it. An error names the schedule, and the place as the field.
+   */
+  def ofSchedule(
+    tenantId: Option[TenantId],
+    id: ScheduleId,
+    keys: EncryptionKeySource,
+    settings: EncryptionSettings
+  ): PayloadCipher =
+    // tenant then id, in ASCII, as a namespace is rendered: no two (tenant, id) pairs share a rendering
+    val rendered = ujson.write(
+      ujson.Arr(tenantId.fold[ujson.Value](ujson.Null)(t => ujson.Str(t.value)), ujson.Str(id.value)),
+      escapeUnicode = true
+    )
+    new PayloadCipher(
+      SchedulesLabel ++ rendered.getBytes(UTF_8),
+      rendered,
+      keys,
+      settings,
+      place => (EncryptionError.Owner.Schedule(tenantId, id), ("input" +: place).mkString(" "))
     )
 
   /** The place of the value of the item at `key`. */

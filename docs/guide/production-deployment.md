@@ -2,8 +2,8 @@
 layout: page
 title: Production Deployment
 description: "Deploying LLM4S applications to production: configuration, secrets, reliability, observability, scaling and container images, specific to LLM4S patterns."
-nav_order: 701
-parent: Operations
+nav_order: 1
+parent: Production
 grand_parent: User Guide
 redirect_from:
   - /PRODUCTION_DEPLOYMENT
@@ -150,7 +150,8 @@ LLM4S enforces a strict configuration boundary. Core code never reads configurat
 
 ```scala
 import org.llm4s.config.Llm4sConfig
-import org.llm4s.llmconnect.LLMConnect
+import org.llm4s.llmconnect.{ LLMClient, LLMConnect }
+import org.llm4s.llmconnect.config.TracingSettings
 import org.llm4s.model.ModelRegistryService
 
 // At the application edge (main, controller, etc.)

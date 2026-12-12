@@ -35,7 +35,7 @@ configured with an embedding model and the fields to index.
 3. **Embedded lazily, at search; kept until the text or the model changes.** A `modify` change runs in a transaction
    that holds the namespace's lock and must not block, so a write never calls the provider. A search reads the
    namespace and its kept vectors in one snapshot, embeds - outside any transaction, in batches of 64 - every item whose
-   kept vector does not embed its current text with this index's model, writes the new vectors in a short transaction
+   kept vector does not embed its current text with this index's model, writes each new vector in a short transaction
    of its own, and ranks. A vector is kept with the SHA-256 of the text it embeds (written as ASCII JSON, so two texts
    never share one) and the model as `name/dimensions`: an edit, a renamed model or new dimensions embed again, and a
    vector of a text no longer current is never used. An item with no text in the indexed fields is not indexed and no

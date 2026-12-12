@@ -1,6 +1,6 @@
 package org.llm4s.knowledgegraph.query
 
-import org.llm4s.knowledgegraph.PromptFence
+import org.llm4s.knowledgegraph.{ DocumentProvenance, PromptFence }
 import org.llm4s.knowledgegraph.storage.{ Direction, GraphStore }
 import org.llm4s.error.ProcessingError
 import org.llm4s.llmconnect.LLMClient
@@ -73,7 +73,9 @@ class GraphQueryTranslator(
         if (truncated) s"$names (truncated: the graph has more than $maxSchemaEntries)" else names
       }
       val sampleProperties = schema.nodeLabels
-        .map(label => s"  $label: properties=[${schema.propertyKeys.getOrElse(label, Seq.empty).mkString(", ")}]")
+        .map(label =>
+          s"  $label: properties=[${schema.propertyKeys.getOrElse(label, Seq.empty).filterNot(_ == DocumentProvenance.SourcesKey).mkString(", ")}]"
+        )
         .mkString("\n")
       val edgePatterns = schema.edgePatterns
         .map(p => s"  (${p.sourceLabel})-[:${p.relationship}]->(${p.targetLabel})")

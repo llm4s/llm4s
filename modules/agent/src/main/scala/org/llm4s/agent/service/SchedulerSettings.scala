@@ -21,6 +21,8 @@ import scala.concurrent.duration.*
  *  - `maxSchedulesPerTenant`: the most schedules one tenant may have (100).
  *  - `minInterval`: the least time allowed between two of a schedule's fire times, judged over its next 64 when it is
  *    created or its expression or zone change (1 minute, the dialect's own smallest step).
+ *  - `deleteTimeout`: how long deleting a fresh thread past its `keepFor` waits for an entry that reached the thread
+ *    after the scheduler found none open to close, before it leaves the thread for a later tick (30 seconds).
  *
  * Every duration must be positive and `batchSize` and `maxSchedulesPerTenant` at least 1: `apply` and the `with*`
  * setters throw `IllegalArgumentException` otherwise, and [[SchedulerSettings.of]] returns a `ValidationError`.
@@ -32,7 +34,8 @@ final case class SchedulerSettings private (
   redriveAfter: FiniteDuration,
   firingLifetime: FiniteDuration,
   maxSchedulesPerTenant: Int,
-  minInterval: FiniteDuration
+  minInterval: FiniteDuration,
+  deleteTimeout: FiniteDuration
 ):
   private def changed(
     tickInterval: FiniteDuration = tickInterval,
@@ -40,9 +43,18 @@ final case class SchedulerSettings private (
     redriveAfter: FiniteDuration = redriveAfter,
     firingLifetime: FiniteDuration = firingLifetime,
     maxSchedulesPerTenant: Int = maxSchedulesPerTenant,
-    minInterval: FiniteDuration = minInterval
+    minInterval: FiniteDuration = minInterval,
+    deleteTimeout: FiniteDuration = deleteTimeout
   ): SchedulerSettings =
-    SchedulerSettings(tickInterval, batchSize, redriveAfter, firingLifetime, maxSchedulesPerTenant, minInterval)
+    SchedulerSettings(
+      tickInterval,
+      batchSize,
+      redriveAfter,
+      firingLifetime,
+      maxSchedulesPerTenant,
+      minInterval,
+      deleteTimeout
+    )
 
   def withTickInterval(d: FiniteDuration): SchedulerSettings   = changed(tickInterval = d)
   def withBatchSize(n: Int): SchedulerSettings                 = changed(batchSize = n)
@@ -50,6 +62,7 @@ final case class SchedulerSettings private (
   def withFiringLifetime(d: FiniteDuration): SchedulerSettings = changed(firingLifetime = d)
   def withMaxSchedulesPerTenant(n: Int): SchedulerSettings     = changed(maxSchedulesPerTenant = n)
   def withMinInterval(d: FiniteDuration): SchedulerSettings    = changed(minInterval = d)
+  def withDeleteTimeout(d: FiniteDuration): SchedulerSettings  = changed(deleteTimeout = d)
 
 @Experimental
 object SchedulerSettings:
@@ -60,6 +73,7 @@ object SchedulerSettings:
   val DefaultFiringLifetime: FiniteDuration = 7.days
   val DefaultMaxSchedulesPerTenant: Int     = 100
   val DefaultMinInterval: FiniteDuration    = 1.minute
+  val DefaultDeleteTimeout: FiniteDuration  = 30.seconds
 
   private def problems(
     tickInterval: FiniteDuration,
@@ -67,7 +81,8 @@ object SchedulerSettings:
     redriveAfter: FiniteDuration,
     firingLifetime: FiniteDuration,
     maxSchedulesPerTenant: Int,
-    minInterval: FiniteDuration
+    minInterval: FiniteDuration,
+    deleteTimeout: FiniteDuration
   ): List[String] =
     def positive(name: String, d: FiniteDuration) = Option.when(d.length <= 0)(s"$name must be positive, was $d")
     List(
@@ -76,7 +91,8 @@ object SchedulerSettings:
       positive("redriveAfter", redriveAfter),
       positive("firingLifetime", firingLifetime),
       Option.when(maxSchedulesPerTenant < 1)(s"maxSchedulesPerTenant must be at least 1, was $maxSchedulesPerTenant"),
-      positive("minInterval", minInterval)
+      positive("minInterval", minInterval),
+      positive("deleteTimeout", deleteTimeout)
     ).flatten
 
   /** Throws `IllegalArgumentException` for invalid settings; use [[of]] for untrusted input. */
@@ -86,11 +102,21 @@ object SchedulerSettings:
     redriveAfter: FiniteDuration = DefaultRedriveAfter,
     firingLifetime: FiniteDuration = DefaultFiringLifetime,
     maxSchedulesPerTenant: Int = DefaultMaxSchedulesPerTenant,
-    minInterval: FiniteDuration = DefaultMinInterval
+    minInterval: FiniteDuration = DefaultMinInterval,
+    deleteTimeout: FiniteDuration = DefaultDeleteTimeout
   ): SchedulerSettings =
-    val found = problems(tickInterval, batchSize, redriveAfter, firingLifetime, maxSchedulesPerTenant, minInterval)
+    val found =
+      problems(tickInterval, batchSize, redriveAfter, firingLifetime, maxSchedulesPerTenant, minInterval, deleteTimeout)
     require(found.isEmpty, found.mkString("; "))
-    new SchedulerSettings(tickInterval, batchSize, redriveAfter, firingLifetime, maxSchedulesPerTenant, minInterval)
+    new SchedulerSettings(
+      tickInterval,
+      batchSize,
+      redriveAfter,
+      firingLifetime,
+      maxSchedulesPerTenant,
+      minInterval,
+      deleteTimeout
+    )
 
   def of(
     tickInterval: FiniteDuration = DefaultTickInterval,
@@ -98,9 +124,18 @@ object SchedulerSettings:
     redriveAfter: FiniteDuration = DefaultRedriveAfter,
     firingLifetime: FiniteDuration = DefaultFiringLifetime,
     maxSchedulesPerTenant: Int = DefaultMaxSchedulesPerTenant,
-    minInterval: FiniteDuration = DefaultMinInterval
+    minInterval: FiniteDuration = DefaultMinInterval,
+    deleteTimeout: FiniteDuration = DefaultDeleteTimeout
   ): Result[SchedulerSettings] =
-    problems(tickInterval, batchSize, redriveAfter, firingLifetime, maxSchedulesPerTenant, minInterval) match
+    problems(
+      tickInterval,
+      batchSize,
+      redriveAfter,
+      firingLifetime,
+      maxSchedulesPerTenant,
+      minInterval,
+      deleteTimeout
+    ) match
       case Nil =>
         Right(
           new SchedulerSettings(
@@ -109,7 +144,8 @@ object SchedulerSettings:
             redriveAfter,
             firingLifetime,
             maxSchedulesPerTenant,
-            minInterval
+            minInterval,
+            deleteTimeout
           )
         )
       case found => Left(ValidationError("scheduler", found))

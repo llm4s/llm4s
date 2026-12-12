@@ -111,7 +111,7 @@ object XaiConfig {
    * models and 131072 otherwise.
    */
   private[config] def xaiFallback(modelName: ModelName): ContextLimits =
-    modelName.asString.toLowerCase match {
+    modelName.asString.toLowerCase(java.util.Locale.ROOT) match {
       case HalfMillionWindow()               => ContextLimits(500000, standardReserve)
       case MillionWindow()                   => ContextLimits(1000000, standardReserve)
       case name if name.startsWith("grok-4") => ContextLimits(256000, standardReserve)

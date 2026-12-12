@@ -39,6 +39,8 @@ class SqliteCheckpointerBackendSpec extends AnyFlatSpec with Matchers with Eithe
     store.runQueue.value shouldBe theSameInstanceAs(sqlite.runQueue)
     // and the file's webhook outbox, which the queue's closes write (#2447)
     store.webhookOutbox.value shouldBe theSameInstanceAs(sqlite.webhookOutbox)
+    // and its schedules (#2446)
+    store.scheduleStore.value shouldBe theSameInstanceAs(sqlite.scheduleStore)
     Files.exists(file) shouldBe true
     store.close()
     sqlite.isClosed shouldBe true

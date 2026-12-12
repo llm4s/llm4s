@@ -228,17 +228,18 @@ Evaluate an agent with no memory, or with a fresh store or tenant per case; the 
 final case class AgentOutcome private (
   answer: Option[String],      // AgentResult.answer
   status: OutcomeStatus,
-  toolCalls: Vector[ToolCall], // from the run's AssistantMessages, in order
-  steps: Int,                  // committed model turns in this thread (AssistantMessages the run added)
-  usage: UsageSummary          // AgentResult.runUsage: the committed calls, subagents included
+  toolCalls: Vector[CalledTool], // the run's own calls, in order, then its subagents' (slice e: name, arguments,
+                                 // agent, depth, succeeded; no provider call id)
+  steps: Int,                    // committed model turns in this thread (AssistantMessages the run added)
+  tokens: AgentTokens            // input, output and thinking tokens of AgentResult.runUsage, subagents included
 )
 enum OutcomeStatus:            // AgentStatus without its payloads; Blocked keeps the guardrail's name
   case Completed, Truncated, StepLimitReached, TokenLimitReached, Suspended
   case Blocked(guardrail: String)
 object OutcomeStatus:          // the case's name as a string; Blocked as {"blocked": "<guardrail>"}
   given ReadWriter[OutcomeStatus] = readwriter[ujson.Value].bimap(...)
-object AgentOutcome:
-  given ReadWriter[AgentOutcome] = macroRW
+object AgentOutcome:            // written by hand, not with macroRW (slice e)
+  given ReadWriter[AgentOutcome] = readwriter[ujson.Value].bimap(...)
 
 object AgentTarget:   // not compiled in the sketch: needs llm4s-agent
   def apply(name: String, version: String, agent: Agent, config: RunConfig = RunConfig()): Target[String, AgentOutcome]
@@ -248,8 +249,10 @@ object AgentTarget:   // not compiled in the sketch: needs llm4s-agent
 `Suspension`, and a `Blocked` reason is never stored (#2853). `steps` counts committed model turns in this thread, of
 any agent a handoff moved it to, not graph steps (which are not on `AgentResult`). It is 0 for `Blocked`, since an
 output block removes the turn's messages. `OutcomeStatus` is written as its case's name (`"Completed"`), and `Blocked`
-as `{"blocked": "<guardrail>"}`; it is part of record format 1, so slice (b)'s golden spec pins it. `usage` is `runUsage`, which leaves out the calls of an attempt that committed
-nothing (`AgentResult.scala:155`); the run meter has those. `maxSteps` reads `steps`, `maxTokens` reads `usage`.
+as `{"blocked": "<guardrail>"}`; it is part of record format 1, which slice (e) pins with a golden file of its own (`run-format-1-agent.json`).
+`tokens` are `runUsage`'s, which leaves out the calls of an attempt that committed nothing (`AgentResult.scala:155`);
+the run meter has those. `maxSteps` reads `steps`, `maxTokens` reads `tokens`. (The sketch had `toolCalls:
+Vector[ToolCall]`, `usage: UsageSummary` and `macroRW`; see "Choices made in slice (e)".)
 
 `RagTarget`, in `llm4s-rag`, returns `RagOutput(answer: String, contexts: Seq[String])`, with a `ReadWriter` too.
 
@@ -313,8 +316,9 @@ One call per case, asking for `{"score", "reasoning"}` with a strict `ResponseFo
 (`Judge.scala:11`). A score off the scale is an error, never clamped (the rule `LLMGuardrail` documents). No
 `temperature` is forced, because some models refuse one (#2909). Pairwise shows output and baseline output in an order
 drawn from the case seed and scores 1, 0.5 or 0. The baseline function returns the output to compare with; for a
-baseline run with repeats, `EvalRun.baselineOutput(run)` picks repeat 0. To judge an agent's answer, point the string
-judge at it: `JudgeScorer.graded(judge, model, rubric).on[AgentOutcome](_.answer.getOrElse(""))`.
+baseline run with repeats, `EvalRun.baselineOutput(run)` picks repeat 0. To judge an agent's answer, wrap the string
+judge: `Trajectory.onAnswer(JudgeScorer.graded(judge, model, rubric))`, which fails a turn that did not complete
+rather than judge an empty answer (slice e; this read `.on[AgentOutcome](_.answer.getOrElse(""))`).
 
 **Embedding**: `EmbeddingSimilarity(client: EmbeddingClient, passAt: Option[Double])`, cosine similarity of output
 and reference mapped to [0, 1]. **Trajectory** (`org.llm4s.eval.agent.Trajectory`): `calledTools(expected, order)`
@@ -422,7 +426,7 @@ enum Threshold:
   case MaxDrop(metric: String, drop: Double)        // baseline mean - current mean
   case MinPassRate(metric: String, min: Double)
   case NoNewFailures(metric: String)                // a case that passed in the baseline fails now
-  case MaxErrors(metric: String, extra: Int)        // errors + missing may exceed the baseline's by `extra`
+  case MaxErrors(metric: String, extra: Int)        // at most `extra` shared cases newly err or miss
 
 object Regression:
   def check(current: EvalRun, baseline: EvalRun, thresholds: Seq[Threshold]): Verdict
@@ -435,10 +439,17 @@ final case class ModelChange(baseline: Vector[ModelName], current: Vector[ModelN
 ```
 
 **What cannot be gamed.** A scorer error or a missing case is left out of a mean, so a judge that errors on exactly the
-bad answers, or a run stopped early, could raise it. Two rules close that. A `Partial` current run fails the verdict
-(`Verdict.partial` says why), whatever the thresholds say. And for every metric, the check fails when the current run's
-`errors + missing` over the shared cases exceeds the baseline's; `MaxErrors(metric, extra)` allows `extra` more for that
-metric.
+bad answers, a run stopped early, or a run cut to its good cases could raise it. One rule closes that, in two halves.
+*A baseline is a run update would write*: it has a case and a scorer, an output for every case, no error from a judge,
+and a scored case per metric; the one bad case it may hold is a non-judge scorer's error on a case with an output
+(`exactMatch` on a case with no reference). `EvalSuite`'s update refuses any other run, and the check fails against
+any other baseline, so one committed by hand keeps the rule too. *Against such a baseline, every baseline case that is
+bad now counts*: gone from the current run, with no output, or with an erring or missing score, unless it is that one
+excused error in both runs. A case whose output is gone always counts. A case only the current run has is left out of
+every comparison, so a judge error on one fails the check too, naming the judge and the cases. The check fails past `MaxErrors(metric,
+extra)`'s `extra` such cases (0 without one), and when the current run is `Partial` (`Verdict.partial` says why),
+whatever the thresholds say. (Until slice (d) this read "`errors + missing` exceeds the baseline's"; see "Choices
+made in slice (d)".)
 
 `NoNewFailures` and `MinPassRate` need a pass/fail metric; on a graded one (`passed = None`) `Regression.check` reports
 the threshold as a failure that says so, as it does for a threshold naming a metric the run lacks. Comparison is per
@@ -707,3 +718,206 @@ Where the sections above are silent, or this slice changed them, slice (c) chose
   (the provider's own) and is metered. If a provider gains a native `completeStructured`, an explicit opt-in can
   forward to it then. Judge and embedding clients that throw are recorded as failed calls and returned as a `Left`,
   as `Target.prompt`'s are, so `maxCalls` counts them.
+
+## Choices made in slice (d)
+
+Where the sections above are silent, or this slice changed them, slice (d) chose as follows.
+
+- **Intervals are in format 1.** `MetricSummary` gains `meanInterval` and `passRateInterval`, each an `Interval(lower,
+  upper)` written `{"lower", "upper"}` or `null`, after `mean` and `passRate` in key order. Format 1 is not yet
+  released, so, as "Delivery" says, this changes format 1 rather than bumping it; a format-1 file written before this
+  slice lacks the two fields and is refused. The reader also refuses an interval whose lower end is above its upper,
+  and an interval with no mean or pass rate beside it.
+- **Wilson** is the closed form with z = 1.959963984540054, over the cases the pass rate counts. At 0% or 100% its end is
+  exactly 0 or 1, not the 0.9999999999999999 floating point gives.
+- **The bootstrap resamples cases**, not scores, so with repeats (slice g) a case's repeats stay together: 1,000
+  resamples, each the mean of every score of the cases drawn, and the 26th and 975th of the sorted means. Draws are
+  SplitMix64 from the metric's seed (the first 8 bytes of the sha-256 of `"<run seed>\u0000<metric name>"`, as a case's
+  seed is drawn from its id), each index the unsigned remainder by the number of cases, so the interval is the same on
+  every JVM and an independent script reproduces it.
+- **Which cases a threshold reads.** `MinMean` and `MinPassRate` read the current run's summary, over all its cases: they
+  are absolute. `MaxDrop`, `NoNewFailures` and the errors rule read only the shared cases. Every comparison has a
+  tolerance of 1e-9, so a drop from 0.8 to 0.75 passes `MaxDrop(m, 0.05)`. A threshold whose value is NaN or infinite
+  fails rather than passing every comparison, and so does a negative one (`MaxErrors(m, -1)`, `MaxDrop(m, -0.1)`, a
+  negative minimum), which reads as a typo. A threshold listed twice is checked once. `Threshold.describe` writes a
+  value at full precision, so two thresholds that differ never share a JUnit test case name.
+- **One baseline rule, not one patch per probe.** Review rounds of this slice found, one at a time, an error moved to
+  another case, a run sharing no case with its baseline, a dropped scorer, an empty baseline, a baseline written
+  during a target or judge outage, and a run cut to the cases its baseline scored. The design said two things that
+  disagreed (the errors rule compared totals, while "What cannot be gamed" said it closes the judge-errs-on-the-bad-
+  answers route, which totals leave open), and each fix left the neighbouring hole. So the slice keeps one rule,
+  stated in "What cannot be gamed" above and in `Regression.baselineProblems`, which both `EvalSuite`'s update and
+  `Regression.check` call. Its problems, each named with its cases or metric: a partial run; no case; no scorer; a case with no output
+  (the target failed); an error from a judge (`ScorerFingerprint.judge` is set: an outage or a rate limit must not
+  become the reference); a metric scored on no case. The check then counts, per metric both runs have, every baseline
+  case bad now, excusing only a non-judge scorer's error on a case with an output in both runs, and `MaxErrors(metric,
+  extra)` allows up to `extra` (the design's deliberate exception). The invariant this keeps: a check built from
+  `EvalSuite` and any threshold list does not pass when the current run compares fewer cases or metrics than the
+  baseline holds, or when either side scored nothing, except as a `MaxErrors(metric, extra)` explicitly allows up to
+  `extra` cases. **Cost**: a case a judge always errs on (too long for its context, say) blocks an update until the
+  case or the judge is fixed; with `repeats > 1` (slice g), one erring repeat is enough, so revisit there. An embedding
+  scorer's errors are excused like a deterministic one's, since its fingerprint names no judge; an embedding outage at
+  update time is therefore not caught (open). A case only the current run has is in no comparison and left out of
+  every mean, so a judge error on one, or no output for one (the target failed or timed out), fails the check
+  whatever `MaxErrors` allows, naming the cases (#3729 review). One gap is left for the maintainers: on a judge
+  metric the baseline lacks (a new scorer), a judge error fails only on added cases, since shared cases have no
+  baseline score to compare with.
+- **`MaxErrors` changed meaning.** `MaxErrors(metric, extra)` is now an absolute count of baseline cases bad now (gone,
+  no output, an erring or missing score), not "errors plus missing over the shared cases exceeds the baseline's". It is
+  stricter in every case constructed in review. Its cost: one flaky judge call or target failure blocks a baseline
+  update, and a committed baseline with one missing output fails every check until refreshed. The reviewer left the
+  rule in place and asked for the meaning to be stated; the guide and the Scaladoc of `MaxErrors` say it.
+- **A threshold not checked is skipped in JUnit**, not shown passing: a relative threshold (`MaxDrop`,
+  `NoNewFailures`, `MaxErrors`) on an incomparable metric is a `<skipped message="not compared: the scorer changed
+  (...)"/>` test case. A failed JUnit write on a failed verdict is reported beside the regression, not instead of it.
+  `ModelChange`'s constructor is `private[eval]`, like `Verdict`'s.
+- **Removed metrics.** A metric only the baseline has (a scorer dropped, or renamed, which makes it a new metric) is
+  listed in `Verdict.removedMetrics` and fails the check until the baseline is refreshed, shown in the console report
+  and in JUnit's "scorers are unchanged" check: dropping a failing scorer cannot turn the check green.
+- **Missing metrics.** A threshold naming a metric the current run lacks fails; so does `MaxDrop`, `NoNewFailures` or
+  `MaxErrors` naming one the baseline lacks, which a baseline refresh fixes. An incomparable metric is reported once:
+  its relative thresholds are not checked, its absolute ones are.
+- **Pass and fail per case.** `NoNewFailures` lists a case that passed every repeat in the baseline and was scored in
+  every repeat now with some repeat failing; a case that now errs is left to the errors rule. A metric is graded when it
+  has scores and none, in either run, has a pass flag.
+- **`promptChanged`** lists a shared case only when both runs have a prompt hash for it, so a case the current run did
+  not reach is not listed. `modelsChanged` compares the headers' `models`, the models that answered.
+- **A partial baseline** fails the check: its cases not run have no output, a baseline problem.
+- **Types.** `ThresholdFailure(metric, threshold, reason, cases)`, with `threshold = None` for the errors rule;
+  `Incomparable(metric, baseline, current)` with both fingerprints, and `change` naming the fields that differ (version,
+  judge model, rubric hash, judge options); `Threshold.describe` for reports. `Interval.of(lower, upper)` is the public
+  constructor and refuses what the reader refuses (an end that is not finite, a lower end above the upper). Both case classes
+  and `Verdict` are built only by `Regression.check`.
+- **`JUnitReport.render(name, thresholds, verdict)`** takes the thresholds, since a verdict lists only failures. One
+  `testsuite` with four checks every verdict makes (the run is complete; the baseline is one update would write; no
+  baseline case is bad now and no added case lacks an output or has a judge error; scorers are unchanged), one test
+  case per threshold (skipped, with the reason, when the check did not compare it), and one failing test case per
+  newly failing case. Characters XML 1.0 cannot hold are written as `?`.
+- **`ConsoleReport.render(current, baseline, verdict)`** adds to the run's report the verdict, its reasons, the cases
+  added, removed or with a changed prompt, a model change, and the shared cases whose score moved: a case that lost its
+  score first, then the largest drops. The run's report lists each metric's intervals under the table, which keeps the
+  table's columns as they were.
+- **`EvalSuite`** is a `TestSuiteMixin` with the self-type `AnyFunSuite`: it reads ScalaTest's config map in
+  `withFixture`, the only place a `test` body's config map is visible. Files go under `evalOutputDir`, by default
+  `target/eval/` relative to the working directory, named `<suite id>+<hash>+<test name>` (names lowercased, other
+  characters `_`; `<hash>` the first 8 hex digits of the sha-256 of the raw suite id, so `pkg.Foo$Bar` and
+  `pkg.Foo_Bar`, or ids differing in case, keep apart; `+` is a character no part can hold, so suite `a` with test
+  `b.c` and suite `a.b` with test `c` keep apart), so two suites with a test of one name keep apart; a second test in one suite whose name makes the same file
+  name fails and says to rename one. `<file>.json` is written when the run ran, `<file>.junit.xml` when it compares.
+  Both are removed when the test starts, so a test that fails before writing them (no baseline, an unreadable one, a
+  dataset that does not load) leaves no report of an earlier run behind. With no baseline the test fails and says how to write one.
+  The update writes the baseline and passes without checking thresholds, since the baseline is reviewed in the diff;
+  it refuses a partial run. ScalaTest is an optional dependency of `llm4s-eval`, as the module placement says, not a
+  separate module.
+
+## Choices made in slice (e)
+
+Where the sections above are silent, or this slice changed them, slice (e) chose as follows.
+
+- **`llm4s-agent` is an optional dependency** of `llm4s-eval` (`agent % "optional"`), as "Module placement" says, not a
+  separate `llm4s-eval-agent` module: only `org.llm4s.eval.agent` needs it, a prompt or RAG user never gets it, and
+  `llm4s-agent` (Frozen) never depends on the Experimental module.
+- **`AgentOutcome.toolCalls` is a `Vector[CalledTool]`**, not core's `ToolCall`: a `ToolCall` carries the provider's
+  call id, which differs on every live run, so every agent case's line in the record would change on every run, against
+  "metrics and cases change only when a result did". No check reads the id. A `CalledTool` is the tool's name and
+  arguments, the `agent` that called it, its `depth` (0 for the run's own thread) and `succeeded` (`true`, `false` for
+  an error result, a failed argument check, an unknown tool, a denial or a rejection, `null` with no result: waiting
+  for an approval or an answer, or never run).
+- **Subagents' calls are in the outcome** (#3431 slice (e) gate): a delegated child works in a thread of its own, and
+  its messages never reach the parent's, so reading `AgentResult.messages` alone listed only the `task` call, and a
+  forbidden tool a subagent called passed `neverCalled`. `AgentTarget` runs the turn with `Agent.stream(..., nested =
+  true)` and reads each `AgentEvents.ToolExecuted`: the root's give each own call its `agent` and `succeeded`, and a
+  child's (inside `StreamEvent.Nested`) add the child's calls, with its agent id and depth, and the arguments of its
+  live `ToolCallStarted` (`null` if none came). The run's own calls come first, in message order, then the children's,
+  ordered by the parent's call that delegated to each child (a reused id matched in turn), then within each child,
+  then its own subagents' the same way, so the record's line does not depend on which child finished first.
+  `Agent`'s runtime, where a child's history is, is not public.
+- **Every call exactly once, with its result** (second gate review). The invariant: every tool call the run caused, at
+  every depth, is recorded once with a correct `succeeded`, whatever ids providers send and whether or not its task
+  committed, and any lost event makes the case an error. Providers reuse ids across turns (`OpenAICompatibleClient`
+  gives each turn's first call `call_0` when the server sends none, #3130; `WatsonXClient` too), so nothing is keyed by
+  call id alone: the run's own results are matched to its messages' calls in order, by id and tool, each used once;
+  a child's call is entered on its live `ToolCallStarted` with no result, and its `ToolExecuted` (stored only when the
+  task commits) fills the result, matched by idempotency key, else the earliest open entry with its id and tool. So a
+  child call whose task failed before committing (a `Fatal` tool, a middleware that threw after the tool ran) is
+  recorded with `succeeded = null`. A tool a child does not have is announced only by its result, as `<unknown>`.
+- **Lost events: no reconstruction of a partly lost run** (decided by the reviewer of slice (e), fourth gate). (a) A
+  child's `LiveGap(0)` for a run the stream has seen no event of is a run never followed (the run that settles a
+  failed child is one): it is read back from the child's durable log with `Agent.subscribeChild`, up to its terminal
+  event (5 s at most; the subscription's own `Disconnected` ends the wait at once; an interrupt cancels the
+  subscription, keeps the interrupt flag and still forgets the thread). (b) A `LiveGap` for a child run the stream has
+  seen events of (a forwarder that fell behind, `ChildRunner`), a `LiveGap` with a count, any `Disconnected`, and
+  events of a run after it was reported not followed make the case an error, with no read-back: after such a gap
+  neither the child's nor its grandchildren's events arrive and no gap is reported for the grandchildren, so a
+  grandchild's later forbidden call would be missed. (c) A read-back run is an error unless its model calls'
+  `ModelCallCompleted.toolCalls` sum to exactly the results it stored and its thread has no child at all
+  (`Agent.children`, listed after the read-back reached the run's end, so a child started meanwhile is listed);
+  nothing recurses. Delegation is never read from a tool's name: a typed subagent is offered as `task_<id>`. This errs
+  to an error, never to a pass: the invariant is that a forbidden call at any depth is either recorded or the case is
+  an error. A reader for a child thread's messages in `llm4s-agent` (proposed as a follow-up) would remove these error
+  cases. The count assumes every model step that issues calls stores a `ModelCallCompleted` (`ModelContext` emits one
+  per model call); the tool loop's model node has no `CachePolicy`, which would answer a step without running it and
+  so without the event. Such a step would make the count too low, which loses the case rather than passing a missing
+  call, unless its calls also left no result.
+- **A child takes its place when announced.** A child is registered on its parent's live `SubagentEvents.TaskStarted`,
+  not on its first tool event, so a child that makes no call still takes the slot of its delegating call, and later
+  children pair with their own calls when ids are reused. A child with no delegating call to pair with (its parent's
+  turn was blocked) is placed by agent id, then thread id, not by arrival, so the record line is stable.
+- **Which checks see which calls.** `calledTools` reads the run's own calls (depth 0), the trajectory of the agent
+  being evaluated, as the design's "from the run's AssistantMessages" says; `neverCalled` reads every call at every
+  depth, since a forbidden call is forbidden whoever makes it. A call counts as called whether its tool succeeded or
+  not; `calledTools(..., succeeded = true)` counts only calls that succeeded, under the name `called_tools_succeeded.`
+  and a version with `"succeeded": true` in its parameter (the default's version is unchanged). `maxSteps` reads the
+  run's own steps; `maxTokens` the run's tokens, subagents included.
+- **The outcome's encoding** is written by hand, not with `macroRW`: `{"answer", "status", "steps", "tokens":
+  {"input", "output", "thinking"}, "toolCalls": [{"agent", "arguments", "depth", "name", "succeeded"}]}`, `answer` and
+  `succeeded` `null` when there is none, and `status` as `OutcomeStatus` writes it (`"Completed"`, ...,
+  `{"blocked": "<guardrail>"}`). The reader refuses a missing field, an unknown status, a negative or fractional count
+  and a call missing a field, so a damaged cache entry is a miss.
+  `AgentRunGoldenSpec` pins it with `run-format-1-agent.json`, and `AgentOutcomeSpec` pins each status's text.
+- **Only token counts are in the output** (`AgentTokens`: input, output, thinking), not the sketch's `UsageSummary`:
+  the cost and the per-model split are in the record's `cost` section, which the case meter feeds from `runUsage`.
+  The counts stay because `maxTokens` reads them and a cached outcome must be re-scorable without the case meter, so
+  an agent case's line still changes when its token counts do: the one volatile part outside `cost`, kept on purpose.
+- **A run per case**: a fresh `ThreadId` and a fresh `RunId` (`RunConfig()` is a value, so one passed to `AgentTarget`
+  would give every case the same run id). The thread is forgotten once its outcome is read, whatever the outcome, a
+  suspended one included, and its children with it, so a long dataset does not fill the runtime. The forget runs with
+  the interrupt flag cleared and set again after, as `Agent.forgetUnnamed` does, so a case cancelled at its timeout
+  still removes its thread.
+- **`steps`** counts the run's assistant messages, and `toolCalls` lists their calls in order, each call the model made
+  whether it ran, failed, or waits for an approval. A tool that fails is not the case's error: the model sees the error
+  and goes on.
+- **The fingerprint** has no model (`Agent` does not expose its root model) and options `{"agent": <id>,
+  "maxSupersteps": n}`, plus `"maxTokens"` when the run's budget sets one. The cache key is the kind, name, version,
+  those options and the input. `TargetOutput.models` is the models in `runUsage.byModel`.
+- **An agent that did not complete never passes a trajectory check but `status`.** The design scores `Blocked` as an
+  error in the tool-call checks and `maxSteps`; this slice applies that to `maxTokens` too, and makes every other
+  outcome that is not `Completed` (`Truncated`, `StepLimitReached`, `TokenLimitReached`, `Suspended`) a fail with the
+  reason "the agent did not complete: <status>", value 0, in every check. A fail rather than an error, because a
+  stopped agent is a bad result that belongs in the mean, and its trajectory is still known. `status(expected)` passes
+  exactly when the status is `expected`, so a test that a guardrail blocks or a budget stops the agent can pass.
+- **`Trajectory.onAnswer(scorer)`**, not in the sketch: the design's `scorer.on[AgentOutcome](_.answer.getOrElse(""))`
+  scores a stopped agent's missing answer as `""`, which `exactMatch` against an empty reference, `contains("")` or a
+  lenient judge passes. `onAnswer` scores the answer of a completed turn and fails any other (a block included, since
+  for an answer a block is a bad result), and keeps the scorer's name, kind and fingerprint as `on` does; like `on` it
+  is never cached. A fail carries a pass flag, so on a graded scorer the metric gains flags on those cases.
+- **Names and versions**: `called_tools.<in_order|exact|any_order>.<tools>` (`none` for `Exact` with no tool),
+  `never_called.<tools sorted>`, `max_steps.<n>`, `max_tokens.<n>`, `status.<status in snake case>` (`status.blocked.<guardrail>`),
+  each tool or guardrail name lowercased with other characters `_`. Each version is `1-` and the first 8 hex digits of
+  the sha-256 of the canonical parameter (`{"expected", "order"}`, the sorted forbidden list, the limit, the status's
+  JSON), so two scorers whose names collide after lowercasing still differ in fingerprint.
+- **Order within a step.** Calls are in the order of the assistant messages, and within one message in the order the
+  provider listed them, which a model making parallel calls may change from run to run; `ToolOrder`'s Scaladoc and the
+  guide say to expect an order only between steps.
+- **Pair with `status(Completed)`.** A blocked case is an error in the trajectory checks, and an error leaves the
+  metric's mean and pass-rate denominator, so the guide and the recipe recommend `status(OutcomeStatus.Completed)` beside
+  them, where a block fails.
+- **`ToolOrder`**: `InOrder` passes when the expected names are a subsequence of the calls; `Exact` when they are the
+  calls; `AnyOrder` when each is called at least as often as listed. A tool listed twice must be called twice in every
+  order, so no check passes with fewer calls than expected. `calledTools` has no default order. Arguments are not
+  compared: a model's arguments differ in number formatting, key order and optional fields, so a useful comparison is a
+  predicate, which a scorer of one's own on `AgentOutcome` already gives.
+- **A parameter that checks nothing is an error on every case**, as slice (c) treats a pattern that does not compile:
+  an empty `expected` under `InOrder` or `AnyOrder`, an empty `forbidden`, a negative limit. Under `Exact`, an empty
+  `expected` means "no tool call".
+- **`maxTokens`** counts input and output tokens, as `RunBudgets.maxTokens` does, not thinking tokens.

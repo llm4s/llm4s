@@ -4,7 +4,7 @@ title: Jakarta EE and MicroProfile
 description: "Call a model from a Jakarta EE 10 app on Open Liberty with LLM4S: a CDI-produced client from MicroProfile Config, REST endpoints and a health check."
 search_title: "Use LLM4S with Jakarta EE and MicroProfile on Open Liberty"
 parent: Java and Kotlin
-nav_order: 411.5
+nav_order: 412
 grand_parent: User Guide
 cites_open_issues: [1463]
 ---

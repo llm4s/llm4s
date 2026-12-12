@@ -12,7 +12,8 @@ import upickle.default._
  * Result returned by the graph query tool to the agent.
  *
  * @param answer The generated answer
- * @param citations Sources that contributed to the answer
+ * @param citations The nodes and edges the answer was given, each as `[Label] id` or `[Label] source -[REL]-> target`,
+ *                  followed by ` (documents: ...)` when the element records its source documents (#2979)
  * @param entityCount Number of entities used for context
  */
 case class GraphQueryToolResult(
@@ -136,16 +137,16 @@ object GraphQueryTool {
     }.build()
 
   /**
-   * Converts a GraphQAResult into the tool result format, within `limits`: citation strings carry property values,
-   * which can be whole documents.
+   * Converts a GraphQAResult into the tool result format, within `limits`: citation strings carry ids and document
+   * ids, which can be long.
    */
   private def toToolResult(result: GraphQAResult, limits: Limits): GraphQueryToolResult =
     GraphQueryToolResult(
       answer = cut(result.answer, limits.answerChars),
       citations = result.citations.take(limits.citations).map { c =>
-        val relStr  = c.relationship.map(r => s" via [$r]").getOrElse("")
-        val propStr = if (c.property.nonEmpty) s" (${c.property}: ${c.value})" else ""
-        cut(s"[${c.nodeLabel}] ${c.nodeId}$relStr$propStr", limits.citationChars)
+        val edge = c.relationship.fold("")(r => s" -[$r]-> ${c.targetId.getOrElse("?")}")
+        val docs = if (c.documents.isEmpty) "" else s" (documents: ${c.documents.mkString(", ")})"
+        cut(s"[${c.nodeLabel}] ${c.nodeId}$edge$docs", limits.citationChars)
       },
       entityCount = result.entities.size
     )

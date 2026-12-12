@@ -91,6 +91,56 @@ class EnvCheckPoliciesSpec extends AnyFunSpec with Matchers {
     }
   }
 
+  describe("An unreadable LLM_MAX_TOKENS or LLM_REASONING_BUDGET (#3577)") {
+    val valid = Map(
+      "LLM_PROVIDER"         -> "openai",
+      "LLM_MODEL"            -> "gpt-4o-mini",
+      "LLM_MAX_TOKENS"       -> "1024",
+      "LLM_REASONING_BUDGET" -> "5000",
+      "LLM_REGION"           -> "eastus"
+    )
+    def runProdSafe(env: Map[String, String]): Int =
+      EnvCheckPolicies.run(EnvCheckPolicies.Options(env = "prod", preset = "prod-safe"), env.get)
+
+    it("should fail the check for a reasoning budget that is not a number") {
+      runProdSafe(valid + ("LLM_REASONING_BUDGET" -> "50k")) shouldBe 1
+    }
+
+    it("should fail the check for a max tokens value too big for an Int") {
+      runProdSafe(valid + ("LLM_MAX_TOKENS" -> "99999999999")) shouldBe 1
+    }
+
+    it("should fail the check for a negative max tokens value") {
+      runProdSafe(valid + ("LLM_MAX_TOKENS" -> "-1")) shouldBe 1
+    }
+
+    it("should accept a number with surrounding spaces") {
+      runProdSafe(valid + ("LLM_MAX_TOKENS" -> " 2048 ")) shouldBe 0
+    }
+
+    it("should behave as before when neither variable is set, or one is blank") {
+      runProdSafe(valid - "LLM_MAX_TOKENS" - "LLM_REASONING_BUDGET") shouldBe 0
+      runProdSafe(valid + ("LLM_MAX_TOKENS" -> "  ") + ("LLM_REASONING_BUDGET" -> "")) shouldBe 0
+    }
+
+    it("should still report an unknown preset first") {
+      val env = valid + ("LLM_MAX_TOKENS" -> "8k")
+      EnvCheckPolicies.run(EnvCheckPolicies.Options(env = "prod", preset = "no-such-preset"), env.get) shouldBe 2
+    }
+
+    it("should name each unreadable variable and the value as it was set") {
+      val env = Map("LLM_MAX_TOKENS" -> "8k", "LLM_REASONING_BUDGET" -> "-5")
+      EnvCheckPolicies.unreadableNumbers(env.get) shouldBe List(
+        s"LLM_MAX_TOKENS is '8k': expected a whole number from 0 to ${Int.MaxValue}",
+        s"LLM_REASONING_BUDGET is '-5': expected a whole number from 0 to ${Int.MaxValue}"
+      )
+      EnvCheckPolicies.unreadableNumbers(valid.get) shouldBe empty
+      EnvCheckPolicies.unreadableNumbers(
+        Map("LLM_MAX_TOKENS" -> "0", "LLM_REASONING_BUDGET" -> "2147483647").get
+      ) shouldBe empty
+    }
+  }
+
   describe("When every policy is skipped") {
     val env = Map(
       "LLM_PROVIDER"   -> "some-unapproved-provider",
