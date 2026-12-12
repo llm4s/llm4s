@@ -118,6 +118,7 @@ object SamplesCatalogue {
     "LongConversationExample"                  -> "long-conversation",
     "OfflineContextWindowExample"              -> "offline-context-window",
     "ConversationPersistenceExample"           -> "persistence",
+    "OfflineSubagentExample"                   -> "offline-subagent",
     "DeepResearchExample"                      -> "deep-research",
     "CodingWorkspaceExample"                   -> "coding-workspace",
     "ParallelDeepResearchExample"              -> "parallel-deep-research",

@@ -612,6 +612,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-agent"]
         run: "sbt \"samples/runMain org.llm4s.samples.agent.OfflineRunQueueExample\""
+      - name: "OfflineSubagentExample"
+        anchor: "offline-subagent"
+        main: "org.llm4s.samples.agent.OfflineSubagentExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/agent/OfflineSubagentExample.scala"
+        description: "A lead agent delegating to a text subagent through the `task` tool, with a scripted model."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-agent"]
+        run: "sbt \"samples/runMain org.llm4s.samples.agent.OfflineSubagentExample\""
       - name: "PermissionRulesExample"
         anchor: "permissionrulesexample"
         main: "org.llm4s.samples.agent.PermissionRulesExample"
