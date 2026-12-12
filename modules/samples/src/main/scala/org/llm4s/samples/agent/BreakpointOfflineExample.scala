@@ -117,7 +117,7 @@ object BreakpointOfflineExample {
     s"${request.node.value}, ${request.phase}, $call"
   }
 
-  private def print(title: String, part: Part): Unit = {
+  private def printPart(title: String, part: Part): Unit = {
     println(title)
     part.held.foreach(request => println(s"  held:    ${describe(request)}"))
     println(s"  agent.pending reports the same: ${part.pending == part.held}")
@@ -128,8 +128,8 @@ object BreakpointOfflineExample {
   def main(args: Array[String]): Unit =
     run() match {
       case Right(result) =>
-        print("withInterruptBefore(AgentNode.Tool): the call is held before it runs", result.before)
-        print("withInterruptAfter(AgentNode.Tool): the call is held after it ran", result.after)
+        printPart("withInterruptBefore(AgentNode.Tool): the call is held before it runs", result.before)
+        printPart("withInterruptAfter(AgentNode.Tool): the call is held after it ran", result.after)
       case Left(error) =>
         println(s"Breakpoint example failed: ${error.formatted}")
         sys.exit(1)
