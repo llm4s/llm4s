@@ -61,4 +61,13 @@ object PositionalPatternsGainFieldsTest {
   def requests(result: AgentResult): Long = result match {
     case AgentResult(_, _, _, _, _, usage, _) => usage.requestCount
   }
+
+  // AnthropicConfig gained `headers` (#3133) and VertexAIConfig `baseUrl` (#3134) since 1.0.0, which had 0.6.0's ten
+  def anthropicModel(config: org.llm4s.llmconnect.config.AnthropicConfig): Any = config match {
+    case org.llm4s.llmconnect.config.AnthropicConfig(_, model, _, _, _, _, _, _, _, _, _) => model
+  }
+
+  def vertexProject(config: org.llm4s.llmconnect.config.VertexAIConfig): Any = config match {
+    case org.llm4s.llmconnect.config.VertexAIConfig(project, _, _, _, _, _, _, _, _, _, _) => project
+  }
 }
