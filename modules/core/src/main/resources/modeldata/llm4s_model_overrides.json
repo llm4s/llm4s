@@ -791,6 +791,13 @@
         "supports_none_reasoning_effort": false,
         "supports_response_schema": false
     },
+    "zai/glm-5.4": {
+        "llm4s_patch": true,
+        "supports_high_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_medium_reasoning_effort": false,
+        "supports_response_schema": false
+    },
     "zai/glm-5.2": {
         "llm4s_patch": true,
         "supports_max_reasoning_effort": true,

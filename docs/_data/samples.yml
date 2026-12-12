@@ -1516,7 +1516,7 @@ categories:
         anchor: "capabilitytypedclientexample"
         main: "org.llm4s.samples.capability.CapabilityTypedClientExample"
         source: "modules/samples/src/main/scala/org/llm4s/samples/capability/CapabilityTypedClientExample.scala"
-        description: "Checks once, at the edge, that gpt-4o sees images and answers in a schema, then captions an image and extracts a structured caption through the capability-typed client."
+        description: "Checks once, at the edge, that gpt-6-luna sees images and answers in a schema, then captions an image and extracts a structured caption through the capability-typed client."
         needs: "none"
         needs_detail: ""
         modules: ["llm4s-capabilities", "llm4s-schema-derivation", "llm4s-testkit"]

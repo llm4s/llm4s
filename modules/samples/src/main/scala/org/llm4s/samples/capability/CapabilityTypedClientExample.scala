@@ -12,8 +12,8 @@ import org.slf4j.LoggerFactory
 import java.net.URI
 
 /**
- * Checks once, at the edge, that gpt-4o sees images and answers in a schema, then captions an image and extracts a
- * structured caption through the capability-typed client. The model is named with `model"openai/gpt-4o"`, which the
+ * Checks once, at the edge, that gpt-6-luna sees images and answers in a schema, then captions an image and extracts a
+ * structured caption through the capability-typed client. The model is named with `model"openai/gpt-6-luna"`, which the
  * compiler checks against the bundled model data, and checked again at run time against the registry. The client is
  * scripted, so the sample runs with no API key.
  *
@@ -42,12 +42,12 @@ object CapabilityTypedClientExample extends App {
     Reply.text("""{"altText":"A cat asleep on a red mat","objects":["cat","mat"]}""")
   )
 
-  private val gpt4o = model"openai/gpt-4o" // a compile error if the bundled data did not know the model
+  private val luna = model"openai/gpt-6-luna" // a compile error if the bundled data did not know the model
 
   private val outcome = for {
     registry <- ModelRegistryService.default()
     given ModelRegistryService = registry
-    capable    <- client.requireCapabilities[Vision & StructuredOutput](gpt4o) // checked once, here
+    capable    <- client.requireCapabilities[Vision & StructuredOutput](luna) // checked once, here
     image      <- ContentPart.image(MediaSource.Url(URI.create("https://example.com/cat.png")), MediaType.Png)
     alt        <- caption(capable, image)
     structured <- extract(capable, image)
@@ -55,7 +55,7 @@ object CapabilityTypedClientExample extends App {
 
   outcome match {
     case Right((capable, alt, structured)) =>
-      logger.info("Model literal: {}", gpt4o)
+      logger.info("Model literal: {}", luna)
       logger.info("Checked: {}", capable)
       logger.info("Alt text: {}", alt)
       logger.info("Structured: {}", structured)
