@@ -65,7 +65,8 @@ object AguiRun:
 
   /**
    * [[stream]] with test hooks: `onListen` runs first on every listener call, `onRead` on every store read,
-   * `onBatch` on every writer batch holding state marks (their checkpoint ids), `onStateRead` before each state read.
+   * `onBatch` on every writer batch holding state marks (their checkpoint ids), `onStateRead` before each state read,
+   * `onTerminalQueued` once the terminal event is in the outbound buffer, behind every frame and state mark before it.
    */
   private[agui] def probed(
     agent: Agent,
@@ -83,7 +84,8 @@ object AguiRun:
     onResubscribed: () => Unit = () => (),
     beforeResubscribe: () => Unit = () => (),
     onBatch: Vector[String] => Unit = _ => (),
-    onStateRead: String => Unit = _ => ()
+    onStateRead: String => Unit = _ => (),
+    onTerminalQueued: () => Unit = () => ()
   )
 
   /** The roles that never seed a thread: an agent's history holds no system message (design, decision 7). */
@@ -786,16 +788,19 @@ object AguiRun:
 
     /** Appends one event for the writer; the terminal one is counted in the metrics, once. */
     private def enqueue(event: AguiEvent, interruptible: Boolean): Unit =
-      event match
+      val terminal = event match
         // a client gone first is counted as `client_gone` when the request ends
-        case _ if gone => ()
+        case _ if gone => false
         case AguiEvent.RunFinished(_, _, _, outcome, _) if terminalSent.compareAndSet(false, true) =>
           count(AguiMetrics.Runs, outcome.toJson("type").str)
+          true
         case AguiEvent.RunError(_, code) if terminalSent.compareAndSet(false, true) =>
           count(AguiMetrics.Runs, "error")
           count(AguiMetrics.Errors, code.getOrElse(AguiMapper.Codes.Failed))
-        case _ => ()
+          true
+        case _ => false
       outbound.put(Item.Frame(event), size(event), interruptible)
+      if terminal then probe.onTerminalQueued()
 
     private def count(metric: org.llm4s.metrics.Metric.Counter, label: String): Unit =
       options.metrics.foreach(_.increment(metric, Seq(agent.id.value, label)))
