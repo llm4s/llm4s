@@ -32,14 +32,18 @@ import scala.util.{ Failure, Success, Try, Using }
  * '''Order.''' The database sorts ids, labels and relationship types by code point (`COLLATE "C"`), a Scala `String`
  * by UTF-16 code unit. The two differ only between a supplementary character (U+10000 and above) and one in
  * U+E000..U+FFFF. [[traverse]] and the lists of [[schema]] are sorted here, so they are in `String` order as in every
- * other store. The database's order still decides three things when ids or names mix those two ranges: which nodes
- * share a page of [[queryPage]] (the pages still cover every node once), which `maxEntries` names [[schema]] lists
- * of a longer vocabulary, and which of two equally connected nodes is [[stats]]' `densestNodeId`.
+ * other store. The database's order still decides these when ids or names mix those two ranges: which nodes share a
+ * page of [[queryPage]] (the pages still cover every node once), which `maxEntries` names [[schema]] lists of a longer
+ * vocabulary, which node of a label [[schema]] samples for its property keys and which edge of a relationship type
+ * for its pattern (the smallest id, as the database orders them), which of two equally connected nodes is [[stats]]'
+ * `densestNodeId`, and the order of [[getNeighbors]]' pairs (by neighbour id).
  *
  * '''Reads.''' [[getNeighbors]] is one query and [[traverse]] one recursive query with the depth cap, the direction
  * and the cycle guard in the database. [[query]], [[queryPage]], [[loadAll]], [[stats]] and [[schema]] read in one
- * repeatable-read snapshot. Every call runs in one transaction bounded on the server by `callTimeout`
- * ([[PostgresGraphStoreConfig]]); a call that passes it fails, changing nothing.
+ * repeatable-read snapshot. Every call runs in one transaction, and `callTimeout` ([[PostgresGraphStoreConfig]])
+ * bounds each statement of it on the server, not the call: a statement that passes it fails the call, changing
+ * nothing, but a call of many statements ([[upsertAll]] sends one per 1000 rows, [[schema]] and [[queryPage]]
+ * several) can take longer than `callTimeout` in total.
  *
  * '''Writes.''' [[upsertAll]] writes a whole graph in one transaction: an extraction lands whole or not at all.
  *
@@ -88,6 +92,8 @@ final class PostgresGraphStore private (
   /**
    * Writes `graph` in one transaction (#2976): every relationship type and every edge end outside the graph is
    * checked first, then the nodes and the combined edges are written in batches. A failure anywhere writes nothing.
+   * Nodes are written in id order and edges in key order, so two concurrent calls that share rows lock them in the
+   * same order and cannot deadlock each other.
    */
   override def upsertAll(graph: Graph): Result[Unit] = {
     val edges = Graph.distinctEdges(graph.edges)
@@ -104,8 +110,16 @@ final class PostgresGraphStore private (
           val missing = outside.filterNot(found.contains)
           GraphTraversal.checkEndpoints(missing).map { _ =>
             batch(c, sql.upsertNode, graph.nodes.values.toVector.sortBy(_.id))(bindNode)
-            batch(c, sql.upsertEdge, edges)(bindEdge)
+            batch(c, sql.upsertEdge, edges.sortBy(e => (e.source, e.target, e.relationship)))(bindEdge)
           }
+        }.left.map {
+          // an outside end deleted by another call after `existing` read it
+          case e: ProcessingError if e.cause.exists(t => sqlState(t).contains(ForeignKeyViolation)) =>
+            ProcessingError(
+              "postgres-graph-store",
+              "An edge end is in neither the graph nor the store: it was deleted while the graph was being written"
+            )
+          case other => other
         }
     }
   }
@@ -283,6 +297,15 @@ object PostgresGraphStore {
   /** The SQLSTATE of a foreign-key violation: an edge whose end is not a stored node. */
   private[postgres] val ForeignKeyViolation = "23503"
 
+  /** SQLSTATE `query_canceled`: the statement timeout, or a cancel request from an administrator or the driver. */
+  private val QueryCanceled = "57014"
+
+  /** SQLSTATE `lock_not_available`: `lock_timeout` passed while a statement waited for a lock. */
+  private val LockNotAvailable = "55P03"
+
+  /** SQLSTATE `idle_in_transaction_session_timeout`. */
+  private val IdleInTransactionTimeout = "25P03"
+
   /**
    * Opens the store over a HikariCP pool of its own to `jdbcUrl` (`jdbc:postgresql://host:port/database`), sized and
    * timed out by `config`, and creates or checks its schema (see [[create]]). The pool is closed with the store.
@@ -372,7 +395,8 @@ object PostgresGraphStore {
   /**
    * The statement that opens a call's transaction: the call timeout as `statement_timeout`, `lock_timeout` and
    * `idle_in_transaction_session_timeout`, all `SET LOCAL` so they end with the transaction, and for a read a
-   * repeatable-read, read-only snapshot.
+   * repeatable-read, read-only snapshot. PostgreSQL applies each of the three to one statement (or one wait), so
+   * they do not bound the transaction as a whole.
    */
   private[postgres] def begin(readOnly: Boolean, config: PostgresGraphStoreConfig): String = {
     val millis = DurationRounding.ceilMillis(config.callTimeout)
@@ -384,13 +408,14 @@ object PostgresGraphStore {
 
   /**
    * Runs `body` in one transaction on a connection of `dataSource`: committed when it returns a `Right`, rolled back
-   * when it returns a `Left` or throws, and the connection given back with auto-commit restored either way.
+   * when it returns a `Left` or throws, and the connection given back with auto-commit as it was either way.
    */
   private[postgres] def transaction[A](dataSource: DataSource, operation: String, opening: String)(
     body: Connection => Result[A]
   ): Result[A] =
     Try {
       Using.resource(dataSource.getConnection()) { c =>
+        val autoCommit = c.getAutoCommit
         c.setAutoCommit(false)
         val outcome = Try {
           execute(c, opening)
@@ -400,7 +425,7 @@ object PostgresGraphStore {
           case left             => Success(left)
         }
         if (!outcome.toOption.exists(_.isRight)) Try(c.rollback()): Unit
-        Try(c.setAutoCommit(true)): Unit
+        Try(c.setAutoCommit(autoCommit)): Unit
         outcome
       }
     }.flatten match {
@@ -410,8 +435,12 @@ object PostgresGraphStore {
 
   private[postgres] def failure(operation: String, e: Throwable): ProcessingError = {
     val detail = sqlState(e) match {
-      case Some("57014") => "the call timed out (callTimeout) and was cancelled"
-      case _             => Option(e.getMessage).map(Redaction.scrubKnown).getOrElse(e.getClass.getSimpleName)
+      case Some(QueryCanceled) =>
+        "a statement was cancelled: it passed the statement timeout (callTimeout), or a cancel was requested"
+      case Some(LockNotAvailable) => "a statement timed out waiting for a lock (callTimeout)"
+      case Some(IdleInTransactionTimeout) =>
+        "the call timed out (callTimeout) with its transaction idle, and the server closed it"
+      case _ => Option(e.getMessage).map(Redaction.scrubKnown).getOrElse(e.getClass.getSimpleName)
     }
     ProcessingError("postgres-graph-store", s"Failed to $operation: $detail", Some(e))
   }

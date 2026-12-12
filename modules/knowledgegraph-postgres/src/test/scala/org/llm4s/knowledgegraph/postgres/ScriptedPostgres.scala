@@ -33,6 +33,9 @@ final class ScriptedPostgres(
   /** When set, every commit fails with it. */
   @volatile var failCommit: Option[SQLException] = None
 
+  /** The auto-commit mode of the pool's connections, as the store finds and leaves it. */
+  @volatile var autoCommit: Boolean = true
+
   /** When set, `getConnection` fails as an unreachable server does. */
   @volatile var unreachable: Boolean = false
 
@@ -78,9 +81,13 @@ final class ScriptedPostgres(
         case "rollback" =>
           events.add("ROLLBACK")
           null
-        case "setAutoCommit" | "close" => null
-        case "isClosed"                => java.lang.Boolean.FALSE
-        case other                     => throw new UnsupportedOperationException(other)
+        case "getAutoCommit" => java.lang.Boolean.valueOf(autoCommit)
+        case "setAutoCommit" =>
+          autoCommit = args(0).asInstanceOf[Boolean]
+          null
+        case "close"    => null
+        case "isClosed" => java.lang.Boolean.FALSE
+        case other      => throw new UnsupportedOperationException(other)
       }
     self
   }

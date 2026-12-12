@@ -63,6 +63,12 @@ class PostgresGraphSqlSpec extends AnyFunSuite with Matchers {
     PostgresGraphSql.propertyCandidates("\"x\"") shouldBe Seq(ujson.Str("\"x\""))
   }
 
+  test("a deeply nested property value is compared as text, without overflowing the stack") {
+    val deep = "[" * 20000 + "]" * 20000
+    PostgresGraphSql.propertyCandidates(deep) shouldBe Seq(ujson.Str(deep))
+    PostgresGraphSql.propertyCandidates("[[1,2],{\"a\":[3]}]") should have size 2
+  }
+
   test("a property condition binds the containment object, the key and the value for each candidate") {
     val (conditions, params) =
       sql.nodeConditions("n", GraphFilter(propertyKey = Some("age"), propertyValue = Some("30")))

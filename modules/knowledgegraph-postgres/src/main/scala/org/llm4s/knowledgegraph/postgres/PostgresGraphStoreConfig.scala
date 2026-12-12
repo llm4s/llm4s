@@ -13,9 +13,10 @@ import scala.concurrent.duration._
  *    schema) with pgvector RAG, agent memory and checkpoints; two graphs in two schemas never see each other. It is
  *    created if it does not exist. A lower-case SQL identifier: a letter or `_`, then letters, digits or `_`, at most
  *    63 characters.
- *  - `callTimeout`: how long one call may run in the database: it is set as the call's transaction-scoped
- *    `statement_timeout`, `lock_timeout` and `idle_in_transaction_session_timeout`, so a deep traversal or a large
- *    `upsertAll` fails at the bound, changing nothing, rather than holding its connection.
+ *  - `callTimeout`: how long one statement of a call may run in the database, or wait for a lock: it is set as the
+ *    call's transaction-scoped `statement_timeout`, `lock_timeout` and `idle_in_transaction_session_timeout`, so a
+ *    deep traversal fails at the bound, changing nothing, rather than holding its connection. It does not bound a
+ *    call of many statements: a large `upsertAll`, sent 1000 rows to a statement, can take longer in total.
  *  - `connectionTimeout`: how long a call waits for a connection from the store's own pool (see
  *    [[PostgresGraphStore.open]]); at least 250 milliseconds, HikariCP's minimum. A caller-supplied pool keeps its
  *    own setting.

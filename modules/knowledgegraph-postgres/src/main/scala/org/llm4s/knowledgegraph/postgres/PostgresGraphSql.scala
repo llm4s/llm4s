@@ -274,15 +274,27 @@ final private[postgres] class PostgresGraphSql(schema: String) {
 
 private[postgres] object PostgresGraphSql {
 
+  /** The deepest array or object nesting of a filter value that is still read as JSON. */
+  val MaxNesting: Int = 64
+
+  // shortcut: counts brackets inside JSON strings too, so it can only over-count; use a real scanner if that matters
+  private def nesting(value: String): Int =
+    value.iterator
+      .scanLeft(0) { (depth, ch) =>
+        if (ch == '[' || ch == '{') depth + 1 else if (ch == ']' || ch == '}') depth - 1 else depth
+      }
+      .max
+
   /**
    * The JSON values a filter's property value is compared with: the string itself, and the value it spells if it is
    * written exactly as `ujson` writes that value, so `"30"` also matches the number 30 and `"true"` the boolean,
-   * as `GraphStore.query` compares a value that is not a string by its `toString`.
+   * as `GraphStore.query` compares a value that is not a string by its `toString`. A value nested deeper than
+   * [[MaxNesting]] is compared as text only: `ujson` renders by recursion, and a `StackOverflowError` is not a `Left`.
    */
   def propertyCandidates(value: String): Seq[ujson.Value] = {
-    val spelled = scala.util
-      .Try(ujson.read(value))
-      .toOption
+    val spelled = Option
+      .when(nesting(value) <= MaxNesting)(value)
+      .flatMap(v => scala.util.Try(ujson.read(v)).toOption)
       .filter {
         case _: ujson.Str => false
         case v            => v.render() == value

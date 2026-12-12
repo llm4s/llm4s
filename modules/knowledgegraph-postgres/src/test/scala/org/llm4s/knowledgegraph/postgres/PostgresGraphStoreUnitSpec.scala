@@ -170,7 +170,26 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
       current,
       failing = Map("kg_edges e" -> new SQLException("canceling statement due to statement timeout", "57014"))
     )
-    storeOver(db).traverse("a").left.map(_.message).swap.toOption.get should include("timed out (callTimeout)")
+    storeOver(db).traverse("a").left.map(_.message).swap.toOption.get should
+      include("passed the statement timeout (callTimeout), or a cancel was requested")
+  }
+
+  test("a lock wait or an idle transaction past the call timeout names callTimeout") {
+    Seq("55P03" -> "waiting for a lock (callTimeout)", "25P03" -> "timed out (callTimeout)").foreach {
+      case (state, expected) =>
+        val db = new ScriptedPostgres(current, failing = Map("INSERT INTO" -> new SQLException("raw", state)))
+        storeOver(db).upsertNode(Node("a", "P")).left.map(_.message).swap.toOption.get should include(expected)
+    }
+  }
+
+  test("a connection is given back with the auto-commit mode it came with") {
+    Seq(true, false).foreach { mode =>
+      val db    = new ScriptedPostgres(current)
+      val store = storeOver(db)
+      db.autoCommit = mode
+      ok(store.upsertNode(Node("a", "P")))
+      db.autoCommit shouldBe mode
+    }
   }
 
   test("a failed commit is a Left") {
@@ -193,15 +212,15 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
     db.eventLog shouldBe empty
   }
 
-  test("upsertAll checks the outside ends, then writes nodes by id and combined edges in one transaction") {
+  test("upsertAll checks the outside ends, then writes nodes by id and combined edges by key in one transaction") {
     val db    = new ScriptedPostgres(current.orElse { case (q, _) if q == sql.existingIds => Vector(Vector("z")) })
     val store = storeOver(db)
     val graph = Graph(
       Map("b" -> Node("b", "P"), "a" -> Node("a", "P")),
       List(
+        Edge("a", "z", "S"),
         Edge("a", "b", "R", Map("x" -> ujson.Num(1))),
-        Edge("a", "b", "R", Map("y" -> ujson.Num(2))),
-        Edge("a", "z", "S")
+        Edge("a", "b", "R", Map("y" -> ujson.Num(2)))
       )
     )
     ok(store.upsertAll(graph))
@@ -227,6 +246,23 @@ class PostgresGraphStoreUnitSpec extends AnyFunSuite with Matchers {
       .get should
       include("'ghost'")
     db.made.map(_._1) shouldBe Vector(sql.existingIds)
+    db.eventLog.last shouldBe "ROLLBACK"
+  }
+
+  test("upsertAll with an outside end deleted after it was checked is a Left saying so, not a raw database error") {
+    val db = new ScriptedPostgres(
+      current.orElse { case (q, _) if q == sql.existingIds => Vector(Vector("z")) },
+      failing = Map("INSERT INTO \"kg_unit\".kg_edges" -> new SQLException("violates foreign key", "23503"))
+    )
+    val store = storeOver(db)
+    store
+      .upsertAll(Graph(Map("a" -> Node("a", "P")), List(Edge("a", "z", "R"))))
+      .left
+      .map(_.message)
+      .swap
+      .toOption
+      .get should
+      include("An edge end is in neither the graph nor the store")
     db.eventLog.last shouldBe "ROLLBACK"
   }
 
