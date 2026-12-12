@@ -481,6 +481,13 @@ dependency*: the three operations needed fit in about 100 lines, and the module 
   out run leaves its checkpoint `Running`; the next input meets `AguiOptions.onIncomplete` (decision 7).
 - **A followed queued run** (settled point 1) has durable events only: `RUN_STARTED`, `CUSTOM` and state deltas,
   then the closing snapshot and terminal event, read from the closing checkpoint.
+  As built (U4): `AguiRun.follow(agent, submitter, entryId, scope)` follows a queue entry through
+  `RunSubmitter.follow`, which reads the store and so works from any instance, with no change to `llm4s-agent`. Its
+  `runId` label is the entry id and `RUN_STARTED` carries no llm4s run id (an entry can take several attempts). The
+  terminal event comes from the entry's outcome and closing checkpoint: a cancelled or interrupted entry is
+  `cancelled`, a timed-out run `llm4s:timed_out`, a guardrail block `llm4s:blocked`, other failures `llm4s:failed`,
+  and a `Done` entry the status its checkpoint records, or its pending interrupts. The run belongs to the queue: a
+  client that leaves stops the following, never the run. `RUN_FINISHED` has no `usage`.
 
 **Reasoning.** The content rule is about what is stored; an AG-UI response is a live channel to the caller who asked,
 under the run's tenant, which is what live events already are. Nothing in the mapping needs the log to hold more.

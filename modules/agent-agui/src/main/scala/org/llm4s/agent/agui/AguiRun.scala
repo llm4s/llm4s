@@ -2,6 +2,7 @@ package org.llm4s.agent.agui
 
 import org.llm4s.agent.{ Agent, AgentResult, AgentRun, AgentStatus, Suspension }
 import org.llm4s.agent.graph.*
+import org.llm4s.agent.service.{ EntryId, RunSubmitter }
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.{ CancelledError, LLMError, ValidationError }
 import org.llm4s.llmconnect.model.{ Message, ToolCallId, UsageSummary, UserMessage }
@@ -10,6 +11,7 @@ import org.llm4s.types.Result
 import java.util.concurrent.atomic.{ AtomicBoolean, AtomicReference }
 import java.util.concurrent.locks.ReentrantLock
 import scala.annotation.tailrec
+import scala.concurrent.duration.{ DurationInt, FiniteDuration }
 import scala.collection.mutable
 import scala.util.{ Try, Using }
 import scala.util.chaining.*
@@ -62,6 +64,30 @@ object AguiRun:
     config: RunConfig = RunConfig()
   )(emit: AguiEvent => Unit): Unit =
     new Session(agent, input, scope, options, config, Probe(), emit).run()
+
+  /**
+   * Follows queue entry `entryId`, a run a worker executes on this instance or another over the same store, calling
+   * `emit` with its AG-UI events on the calling thread; returns once the terminal event has been emitted, the client
+   * has gone, or the calling thread was interrupted (its flag set again). The queued-run follow mode (design, settled
+   * point 1 and decision 6): durable fidelity only, `RUN_STARTED`, `CUSTOM` and state events, then the closing
+   * `MESSAGES_SNAPSHOT` and terminal event from the entry's closing checkpoint; no text, reasoning or tool call events,
+   * which are never stored. `runId` in `RUN_STARTED` and `RUN_FINISHED` is the entry id.
+   *
+   * The run belongs to the queue: a failing `emit` or an interrupt stops the following, never the run. `Left`, with
+   * nothing emitted, when the entry cannot be read for `scope`'s tenant (unknown, reclaimed, or another tenant's).
+   * Each read waits up to `pageWait` for a commit and returns at most `pageSize` events (`RunSubmitter.follow`). As
+   * with [[stream]], the server checks that the caller owns the entry's thread within the tenant before calling this.
+   */
+  def follow(
+    agent: Agent,
+    submitter: RunSubmitter,
+    entryId: EntryId,
+    scope: AguiScope,
+    options: AguiOptions = AguiOptions.default,
+    pageSize: Int = 100,
+    pageWait: FiniteDuration = 15.seconds
+  )(emit: AguiEvent => Unit): Result[Unit] =
+    AguiFollow(agent, submitter, entryId, scope, options, pageSize, pageWait)(emit)
 
   /**
    * [[stream]] with test hooks: `onListen` runs first on every listener call, `onRead` on every store read,
