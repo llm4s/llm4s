@@ -76,28 +76,16 @@ final private[agui] class AguiFollow(
   /** The closing: the entry's closing checkpoint and result, as [[AguiMapper.finished]] maps them. */
   private def close(closed: QueueEntry, terminal: Option[RunEvent]): Unit =
     val closing = closingOf(closed)
-    val status = (terminal, closed.outcome) match
-      case (Some(RunEvent.RunCancelled(_)), _) | (_, Some(EntryOutcome.Cancelled(_) | EntryOutcome.Interrupted(_))) =>
-        Left(GraphError.Cancelled(Some(threadId.value), closing.map(_.id)))
-      case (Some(RunEvent.RunTimedOut(_)), _) => Left(GraphError.DeadlineExceeded(threadId.value, closing.map(_.id)))
-      case (_, Some(EntryOutcome.Failed(FailureReason.Blocked(guardrail)))) =>
-        Right(AgentStatus.Blocked(guardrail, None))
-      case (_, Some(EntryOutcome.Failed(FailureReason.OutputInvalid(errors)))) =>
-        Left(GraphError.OutputInvalid(errors))
-      case (_, Some(EntryOutcome.Failed(reason))) => Left(ProcessingError("queued run", reason.productPrefix))
-      case _ =>
-        closing match
-          // its interrupts only while the thread still waits at that checkpoint: once it was resumed, what is pending
-          // (if anything) belongs to another turn
-          case Some(c) if c.status == CheckpointStatus.Suspended =>
-            val still = agent.runtime.history(threadId, limit = 1, config = config).map(_.headOption.map(_.id))
-            if !still.contains(Some(c.id)) then Left(ProcessingError("queued run", "the thread has moved on"))
-            else
-              agent
-                .pending(threadId, config)
-                .flatMap(_.map(AgentStatus.Suspended(_)).toRight(ProcessingError("queued run", "no pending interrupt")))
-          case Some(c) => AguiFollow.settled(c)
-          case None    => Left(ProcessingError("queued run", "the closing checkpoint could not be read"))
+    // its interrupts only while the thread still waits at that checkpoint: once it was resumed, what is pending (if
+    // anything) belongs to another turn
+    def suspended(c: Checkpoint): Result[AgentStatus] =
+      val still = agent.runtime.history(threadId, limit = 1, config = config).map(_.headOption.map(_.id))
+      if !still.contains(Some(c.id)) then Left(ProcessingError("queued run", "the thread has moved on"))
+      else
+        agent
+          .pending(threadId, config)
+          .flatMap(_.map(AgentStatus.Suspended(_)).toRight(ProcessingError("queued run", "no pending interrupt")))
+    val status = AguiFollow.status(threadId, terminal, closed.outcome, closing, suspended)
     // with no closing checkpoint a result's own messages are none here: an empty snapshot would clear the client's
     // list, so such a result is an error, which sends no snapshot
     val result = status.flatMap { s =>
@@ -134,26 +122,33 @@ final private[agui] class AguiFollow(
   private def messageOf(error: LLMError): String =
     if options.exposeErrors then error.message else AguiMapper.FailedMessage
 
-  /** Emits `events` in order; a throw means the client went away, and nothing more is written. */
+  /**
+   * Emits `events` in order; a throw means the client went away, and nothing more is written. A terminal event is
+   * counted once written; a client gone before one was is counted `client_gone` (`AguiMetrics.Runs`).
+   */
   private def send(events: Vector[AguiEvent]): Unit =
     events.foreach { event =>
       if !gone then
-        count(event)
         // a fatal error is not caught by Try, and reaches the caller
-        if Try(emit(event)).isFailure then gone = true
+        if Try(emit(event)).isFailure then
+          gone = true
+          countRun("client_gone")
+        else
+          event match
+            case AguiEvent.RunFinished(_, _, _, outcome, _) => countRun(outcome.toJson("type").str)
+            case AguiEvent.RunError(_, code) =>
+              if countRun("error") then
+                options.metrics.foreach(_.increment(AguiMetrics.Errors, Seq(agent.id.value, code.getOrElse(""))))
+            case _ => ()
     }
 
-  private def count(event: AguiEvent): Unit =
-    val label = event match
-      case AguiEvent.RunFinished(_, _, _, outcome, _) => Some(outcome.toJson("type").str)
-      case AguiEvent.RunError(_, code) =>
-        options.metrics.foreach(_.increment(AguiMetrics.Errors, Seq(agent.id.value, code.getOrElse(""))))
-        Some("error")
-      case _ => None
-    label.filterNot(_ => counted).foreach { l =>
+  /** Counts how the request ended, once; whether this call counted it. */
+  private def countRun(outcome: String): Boolean =
+    if counted then false
+    else
       counted = true
-      options.metrics.foreach(_.increment(AguiMetrics.Runs, Seq(agent.id.value, l)))
-    }
+      options.metrics.foreach(_.increment(AguiMetrics.Runs, Seq(agent.id.value, outcome)))
+      true
 
 private[agui] object AguiFollow:
 
@@ -173,6 +168,35 @@ private[agui] object AguiFollow:
     submitter.entry(tenant, entryId).map { entry =>
       new AguiFollow(agent, submitter, entry, scope, options, pageSize, pageWait, emit).run()
     }
+
+  /**
+   * How a followed entry ended (design, decision 6), from the last attempt's own terminal record, the entry's outcome
+   * and its closing checkpoint: a cancel (`RunCancelled`, or an entry `Cancelled` or `Interrupted`) is
+   * `GraphError.Cancelled`, a timeout `DeadlineExceeded`, a guardrail block `Blocked`, `OutputInvalid` itself, any other
+   * failure a `ProcessingError` naming only its kind; else the status the closing checkpoint records, or for a
+   * suspended one `suspended` of it, and an error when there is no closing checkpoint.
+   */
+  def status(
+    threadId: ThreadId,
+    terminal: Option[RunEvent],
+    outcome: Option[EntryOutcome],
+    closing: Option[Checkpoint],
+    suspended: Checkpoint => Result[AgentStatus]
+  ): Result[AgentStatus] =
+    (terminal, outcome) match
+      case (Some(RunEvent.RunCancelled(_)), _) | (_, Some(EntryOutcome.Cancelled(_) | EntryOutcome.Interrupted(_))) =>
+        Left(GraphError.Cancelled(Some(threadId.value), closing.map(_.id)))
+      case (Some(RunEvent.RunTimedOut(_)), _) => Left(GraphError.DeadlineExceeded(threadId.value, closing.map(_.id)))
+      case (_, Some(EntryOutcome.Failed(FailureReason.Blocked(guardrail)))) =>
+        Right(AgentStatus.Blocked(guardrail, None))
+      case (_, Some(EntryOutcome.Failed(FailureReason.OutputInvalid(errors)))) =>
+        Left(GraphError.OutputInvalid(errors))
+      case (_, Some(EntryOutcome.Failed(reason))) => Left(ProcessingError("queued run", reason.productPrefix))
+      case _ =>
+        closing match
+          case Some(c) if c.status == CheckpointStatus.Suspended => suspended(c)
+          case Some(c)                                           => settled(c)
+          case None => Left(ProcessingError("queued run", "the closing checkpoint could not be read"))
 
   /**
    * The status a closing checkpoint records, as the run's own result had it (`AgentRun.settledStatus`): the answer is

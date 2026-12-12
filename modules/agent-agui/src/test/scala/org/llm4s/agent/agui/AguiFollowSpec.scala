@@ -269,6 +269,86 @@ class AguiFollowSpec
     stateOf(events)("messages").num shouldBe 4
   }
 
+  it should "count a client that left as client_gone, not as an error" in {
+    val instances = new Instances(identity, () => ScriptedLLMClient.of(CompletionFixture.simple("x")), false)
+    def follow(emit: AguiEvent => Unit, interrupt: Boolean): org.llm4s.agent.metrics.RecordingMetrics = {
+      val metrics = new org.llm4s.agent.metrics.RecordingMetrics
+      val entry   = instances.submit(s"f-gone-count-${java.util.UUID.randomUUID()}", "go")
+      val options = AguiOptions.default.withMetrics(metrics)
+      val caller = Thread.ofPlatform().start { () =>
+        AguiRun
+          .follow(instances.follower, instances.submitter, entry, AguiScope.Unscoped, options, pageWait = 30.seconds)(
+            emit
+          ): Unit
+      }
+      if interrupt then
+        // the keep-alive's signal: the caller is interrupted, and the RUN_ERROR it then writes fails
+        while caller.getState != Thread.State.TIMED_WAITING && caller.getState != Thread.State.WAITING do
+          Thread.sleep(10)
+        caller.interrupt()
+      caller.join(10000)
+      caller.isAlive shouldBe false
+      metrics
+    }
+    val atOnce = follow(_ => throw new java.io.IOException("gone"), interrupt = false)
+    val viaKeepAlive = follow(
+      {
+        case _: RunStarted => ()
+        case _             => throw new java.io.IOException("gone")
+      },
+      interrupt = true
+    )
+    Seq(atOnce, viaKeepAlive).foreach { metrics =>
+      metrics.series(AguiMetrics.Runs) shouldBe Map(Vector("assistant", "client_gone") -> 1.0)
+      metrics.series(AguiMetrics.Errors) shouldBe empty
+    }
+  }
+
+  "AguiFollow.status" should "end each way an entry closes with one terminal event, as decision 6 maps it" in {
+    import AguiFixtures.checkpoint
+    val thread  = AguiFixtures.Thread
+    val closing = checkpoint(Seq(UserMessage("q"), AssistantMessage("a"))).withOutcome(RunOutcome.Answered)
+    val stopped = RunStoppedDetails()
+    val noPending: Checkpoint => Result[AgentStatus] = _ => fail("not suspended")
+    def ended(terminal: Option[RunEvent], outcome: Option[EntryOutcome], at: Option[Checkpoint] = Some(closing)) = {
+      val status = AguiFollow.status(thread, terminal, outcome, at, noPending)
+      val events = AguiFixtures.mapper().finished(status.map(AguiFixtures.result(_)), at)
+      events.count(e => e.isInstanceOf[RunFinished] || e.isInstanceOf[RunError]) shouldBe 1
+      events.last
+    }
+    def code(e: AguiEvent): Option[String] = e match {
+      case RunError(_, c) => c
+      case other          => fail(s"expected RUN_ERROR, got $other")
+    }
+    val done = Some(EntryOutcome.Done(Some("c1"), Some(CheckpointStatus.Completed)))
+
+    code(
+      ended(Some(RunEvent.RunTimedOut(stopped)), Some(EntryOutcome.Failed(FailureReason.RunFailed("late"))))
+    ) shouldBe
+      Some(AguiMapper.Codes.TimedOut)
+    ended(Some(RunEvent.RunCancelled(stopped)), done).asInstanceOf[RunFinished].outcome shouldBe AguiOutcome.Cancelled
+    ended(None, Some(EntryOutcome.Interrupted(None))).asInstanceOf[RunFinished].outcome shouldBe AguiOutcome.Cancelled
+    ended(None, Some(EntryOutcome.Cancelled(CancelReason.ThreadDeleted)), None)
+      .asInstanceOf[RunFinished]
+      .outcome shouldBe AguiOutcome.Cancelled
+    Seq(
+      FailureReason.RunFailed("secret details"),
+      FailureReason.AttemptsExhausted(3),
+      FailureReason.Unrunnable("why"),
+      FailureReason.Abandoned
+    ).foreach { reason =>
+      val last = ended(Some(RunEvent.RunCompleted), Some(EntryOutcome.Failed(reason)))
+      code(last) shouldBe Some(AguiMapper.Codes.Failed)
+      last.asInstanceOf[RunError].message shouldBe AguiMapper.FailedMessage
+    }
+    code(ended(None, Some(EntryOutcome.Failed(FailureReason.Blocked("g"))))) shouldBe Some(AguiMapper.Codes.Blocked)
+    code(ended(None, Some(EntryOutcome.Failed(FailureReason.OutputInvalid(Vector("e")))))) shouldBe
+      Some(AguiMapper.Codes.Failed)
+    ended(Some(RunEvent.RunCompleted), done).asInstanceOf[RunFinished].result shouldBe Some(ujson.Str("a"))
+    // no closing checkpoint: an error, so no empty snapshot replaces the client's messages
+    code(ended(Some(RunEvent.RunCompleted), done, None)) shouldBe Some(AguiMapper.Codes.Failed)
+  }
+
   "AguiFollow.settled" should "give each recorded outcome's status, as the run's own result had it" in {
     import AguiFixtures.checkpoint
     val answered = checkpoint(Seq(UserMessage("q"), AssistantMessage("a")))

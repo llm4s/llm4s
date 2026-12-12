@@ -55,8 +55,8 @@ import scala.util.Try
  *    in the store's claim of each fire time, so each fires once. With `llm4s.deploy-service.schedule.cron` set, the
  *    configured schedule is created when the runtime is built, unless the store already has it.
  *
- * The agent the worker runs is [[agent]], over the same runtime, so the AG-UI route ([[AguiRoutes]]) runs a turn in
- * this process on the same threads the queue's runs use.
+ * [[agent]] is the AG-UI route's ([[AguiRoutes]]): the worker's agent with streaming on, over the same runtime, so a
+ * turn the route runs in this process shares the queue's threads. The worker's own agent does not stream.
  *
  * [[start]] starts the worker, the dispatcher and the scheduler; [[drain]] stops the scheduler, then drains the worker
  * (`AgentWorker.shutdown`); [[close]] drains, stops the dispatcher, and closes the client and the store.
@@ -161,8 +161,10 @@ object ServiceRuntime:
         case (Left(missing), Some(_)) => Left(missing)
       client <- ExampleAgent.client(config)
       built = for
-        agent  <- ExampleAgent.build(config.agentId, client, runtime, config, metrics)
-        worker <- AgentWorker(queue, checkpointer, Seq(QueuedAgent(agent)), workerSettings, queueSettings, metrics)
+        // the worker's agent, and the AG-UI route's: the same graph over the same runtime, streaming its model calls
+        agents <- ExampleAgent.queuedAndStreaming(config.agentId, client, runtime, config, metrics)
+        (queued, agent) = agents
+        worker <- AgentWorker(queue, checkpointer, Seq(QueuedAgent(queued)), workerSettings, queueSettings, metrics)
       yield (agent, worker)
       _ = built.left.foreach(_ => Try(client.close()))
       started <- built

@@ -24,9 +24,6 @@ object DeployServiceMain {
 
   private val logger = LoggerFactory.getLogger(getClass)
 
-  /** How long one write to a client may block before it fails. */
-  private val WriteTimeoutMillis = 30000
-
   def main(args: Array[String]): Unit = {
     // the application's edge: the one read of the process's configuration, injected into every loader here
     val source = ConfigSource.default
@@ -44,8 +41,9 @@ object DeployServiceMain {
         val server = Undertow
           .builder()
           .addHttpListener(config.port, config.host)
-          // a client that stops reading fails a write after this long, so an event stream's request ends (AguiRoutes)
-          .setSocketOption(Options.WRITE_TIMEOUT, Integer.valueOf(WriteTimeoutMillis))
+          // a client that stops reading fails a write after this long, so an event stream's request ends (AguiRoutes);
+          // the configuration keeps every stream's silences shorter (AgentServiceConfig.WriteTimeout)
+          .setSocketOption(Options.WRITE_TIMEOUT, Integer.valueOf(AgentServiceConfig.WriteTimeout.toMillis.toInt))
           .setHandler(app.defaultHandler)
           .build()
         // listen first: a port that cannot be bound stops the process before its worker takes any run
