@@ -9,7 +9,7 @@ import org.llm4s.samples.cookbook.ScriptedClient
 import org.llm4s.types.Result
 
 /**
- * Lists [agent skills](../guide/agents/#skills) from an in-memory directory, skips a malformed skill
+ * Lists [agent skills](../guide/agents/harness/#skills) from an in-memory directory, skips a malformed skill
  * and uses `read_file` to load the selected skill's instructions on demand.
  *
  * Run offline with no API key:
@@ -70,7 +70,9 @@ object SkillsOfflineExample {
     run() match {
       case Right(demo) =>
         println(demo.prompt)
-        println(s"Skipped /skills/broken/SKILL.md (name mismatch): ${!demo.prompt.contains("/skills/broken/")}")
+        println(
+          s"Malformed skill /skills/broken/SKILL.md (name mismatch) listed in the prompt: ${demo.prompt.contains("/skills/broken/")}"
+        )
         println(s"read_file returned:\n${demo.toolResult}")
         println(s"Answer: ${demo.answer}")
       case Left(error) =>
