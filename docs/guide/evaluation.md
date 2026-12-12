@@ -275,7 +275,10 @@ order (`InOrder`, `Exact`) only between calls of different steps. An empty list 
 call), an empty forbidden set or a negative limit is an error on every case.
 
 The agent run's `Left` (a provider or tool-loop failure) is the case's error, and so is a run whose event stream
-dropped events, since a subagent's call could be among them. A tool that fails is not: the model sees
+dropped events, since a subagent's call could be among them. Two cases end as errors for that reason, never as passes:
+a subagent that delegated to a subagent of its own and then failed (the run that settles it is read back from its log,
+and a read-back run whose thread has a child of its own is an error), and a run whose events the stream followed and
+then lost. A tool that fails is not: the model sees
 its error and goes on, and the call still counts as called. The case meter gets the run's committed usage; wrap the
 agent's client with `Eval.meter` for the run meter to count every call. A fresh thread does not isolate memory, since
 long-term and semantic memory recall across threads: evaluate an agent with no memory, or a store per case. An agent's

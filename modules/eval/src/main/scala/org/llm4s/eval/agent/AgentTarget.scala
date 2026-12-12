@@ -3,7 +3,7 @@ package org.llm4s.eval.agent
 import org.llm4s.agent.{ Agent, AgentResult, AgentRun, AgentStatus }
 import org.llm4s.agent.delegation.ChildRef
 import org.llm4s.agent.events.{ AgentEvents, SubagentEvents, ToolExecuted, ToolExecutionOutcome }
-import org.llm4s.agent.graph.{ RunConfig, RunEvent, RunId, StreamEvent, ThreadId }
+import org.llm4s.agent.graph.{ RunConfig, RunEvent, RunId, StreamEvent, Subscription, ThreadId }
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.{ CancelledError, LLMError, ProcessingError }
 import org.llm4s.eval.{ CanonicalJson, CaseContext, Hashing, Target, TargetFingerprint, TargetOutput }
@@ -42,13 +42,19 @@ object AgentTarget {
    * case a store of its own.
    *
    * Every tool call the run caused, at every depth, is recorded once with its result, whatever ids the provider sends
-   * (a provider may give every turn's first call `call_0`) and whether or not its task committed. A child run the
-   * stream announced but could not follow (a `Nested(child, LiveGap(0))`, such as the run that settles a failed child)
-   * is read back from the child's durable log before the thread is forgotten. The run's `Left` (a provider, tool-loop
-   * or middleware failure, or a cancelled run at the case's timeout) is the case's error, and so is a run whose stream
-   * lost an event (any other `LiveGap`, a `Disconnected`, or a child run whose log does not show every call it asked
-   * for), since a lost event could be a call a check must see. A guardrail block, a cut-off answer, a spent step or token budget and a suspension are
-   * outcomes, returned as an [[AgentOutcome]] for the scorers to judge. The case meter records `AgentResult.runUsage`,
+   * (a provider may give every turn's first call `call_0`) and whether or not its task committed, or else the case is
+   * an error, never a pass. Lost events follow three rules (docs/design/llm4s-eval.md, "Choices made in slice (e)"):
+   *  - (a) a child's `Nested(child, LiveGap(0))` for a run the stream saw no event of is a run never followed (the run
+   *    that settles a failed child is one): it is read back from the child's durable log before the thread is
+   *    forgotten;
+   *  - (b) a `LiveGap` for a child run the stream saw events of (a forwarder that fell behind), a `LiveGap` with a
+   *    count, any `Disconnected`, and events of a run after it was reported not followed make the case an error, with
+   *    no read-back;
+   *  - (c) a read-back run whose log does not show every call its model asked for, or whose thread has any child of its
+   *    own, makes the case an error; nothing is read back recursively.
+   *
+   * The run's `Left` (a provider, tool-loop or middleware failure, or a cancelled run at the case's timeout) is the
+   * case's error. A guardrail block, a cut-off answer, a spent step or token budget and a suspension are outcomes, returned as an [[AgentOutcome]] for the scorers to judge. The case meter records `AgentResult.runUsage`,
    * the calls the run committed; a failed run's calls are only in the run meter (`Eval.meter` on the agent's client).
    *
    * llm4s cannot see the agent's model or system prompt, so the target is not cached unless
@@ -65,19 +71,25 @@ object AgentTarget {
     agent: Agent,
     config: RunConfig = RunConfig()
   ): Target[String, AgentOutcome] =
-    new AgentRunTarget(name, version, agent, config, _ => ())
+    new AgentRunTarget(name, version, agent, config, _ => (), identity)
 
-  /** [[apply]] with `beforeReadBack` run on the case's thread before each child run is read back: for tests. */
+  /**
+   * [[apply]] for tests: `beforeReadBack` runs on the case's thread before each child run is read back, and
+   * `subscription` wraps each read-back's subscription, so a test can see it cancelled.
+   */
   private[agent] def withReadBackHook(name: String, version: String, agent: Agent, config: RunConfig)(
-    beforeReadBack: ChildRef => Unit
-  ): Target[String, AgentOutcome] = new AgentRunTarget(name, version, agent, config, beforeReadBack)
+    beforeReadBack: ChildRef => Unit,
+    subscription: Subscription => Subscription = identity
+  ): Target[String, AgentOutcome] =
+    new AgentRunTarget(name, version, agent, config, beforeReadBack, subscription)
 
   final private class AgentRunTarget(
     name: String,
     version: String,
     agent: Agent,
     config: RunConfig,
-    beforeReadBack: ChildRef => Unit
+    beforeReadBack: ChildRef => Unit,
+    wrapSubscription: Subscription => Subscription
   ) extends Target[String, AgentOutcome] {
 
     private val options: ujson.Obj = {
@@ -178,24 +190,25 @@ object AgentTarget {
           done.countDown()
         case _ => ()
       }
-      subscribed.left.map(e => s"its log could not be read: ${e.message}").flatMap { subscription =>
-        // A `catch`, not `Try`: `Try` does not catch an InterruptedException. The interrupt (the case's timeout) is
-        // kept: the flag is set again once the subscription is cancelled, so no paid judge runs after it.
-        var interrupted = false
-        // scalafix:off DisableSyntax.NoKeywordCatch, DisableSyntax.NoKeywordFinally
-        val ended =
-          try Right(done.await(ReplayWait.toMillis, TimeUnit.MILLISECONDS))
-          catch {
-            case _: InterruptedException =>
-              interrupted = true
-              Left("reading its log was interrupted")
-          } finally subscription.cancel()
-        // scalafix:on DisableSyntax.NoKeywordCatch, DisableSyntax.NoKeywordFinally
-        if (interrupted) Thread.currentThread().interrupt()
-        ended.flatMap { reached =>
-          if (!reached) Left(s"its log did not reach the run's end in $ReplayWait")
-          else disconnected.get.fold[Either[String, Vector[RunEvent.Custom]]](Right(events.asScala.toVector))(Left(_))
-        }
+      subscribed.left.map(e => s"its log could not be read: ${e.message}").map(wrapSubscription).flatMap {
+        subscription =>
+          // A `catch`, not `Try`: `Try` does not catch an InterruptedException. The interrupt (the case's timeout) is
+          // kept: the flag is set again once the subscription is cancelled, so no paid judge runs after it.
+          var interrupted = false
+          // scalafix:off DisableSyntax.NoKeywordCatch, DisableSyntax.NoKeywordFinally
+          val ended =
+            try Right(done.await(ReplayWait.toMillis, TimeUnit.MILLISECONDS))
+            catch {
+              case _: InterruptedException =>
+                interrupted = true
+                Left("reading its log was interrupted")
+            } finally subscription.cancel()
+          // scalafix:on DisableSyntax.NoKeywordCatch, DisableSyntax.NoKeywordFinally
+          if (interrupted) Thread.currentThread().interrupt()
+          ended.flatMap { reached =>
+            if (!reached) Left(s"its log did not reach the run's end in $ReplayWait")
+            else disconnected.get.fold[Either[String, Vector[RunEvent.Custom]]](Right(events.asScala.toVector))(Left(_))
+          }
       }
     }
 
@@ -258,9 +271,10 @@ object AgentTarget {
    * added. So a call whose task failed before it committed, and so has no `ToolExecuted`, is still recorded.
    *
    * A child is registered when its parent announces it (`SubagentEvents.TaskStarted`), so one that makes no call
-   * still takes the place of its delegating call. A `LiveGap` or a `Disconnected` anywhere makes the case an error,
-   * except a child's `LiveGap(0)`: a run of the child this stream could not follow, which [[AgentRunTarget.replay]]
-   * reads back from the child's log.
+   * still takes the place of its delegating call. Lost events follow the rules [[AgentTarget.apply]] gives: a child's
+   * `LiveGap(0)` for a run the stream saw no event of is listed in [[unfollowed]], to be read back ([[replayed]]);
+   * one for a run it saw events of, a `LiveGap` with a count, any `Disconnected`, and events of a run after it was
+   * listed as not followed make the case lost.
    */
   final private[agent] class Seen {
     final private case class Entry(

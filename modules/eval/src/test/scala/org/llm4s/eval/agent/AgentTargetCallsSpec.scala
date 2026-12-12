@@ -23,6 +23,7 @@ import org.llm4s.agent.graph.{
   RunConfig,
   RunId,
   StreamEvent,
+  Subscription,
   ThreadId,
   ThreadQuery
 }
@@ -164,13 +165,21 @@ class AgentTargetCallsSpec extends AnyFlatSpec with Matchers with EitherValues {
       .withRuntime(new GraphRuntime(store))
       .build()
       .value
-    val target  = AgentTarget.withReadBackHook("t", "1", agent, RunConfig())(_ => Thread.currentThread().interrupt())
+    val cancelled = new java.util.concurrent.atomic.AtomicInteger(0)
+    val target = AgentTarget.withReadBackHook("t", "1", agent, RunConfig())(
+      _ => Thread.currentThread().interrupt(),
+      inner =>
+        new Subscription {
+          def cancel(): Unit = { cancelled.incrementAndGet(); inner.cancel() }
+        }
+    )
     val result  = scala.util.Try(target.run("Do it", context))
     val flagged = Thread.interrupted() // clears it for the rest of the suite
     flagged shouldBe true
     result.isSuccess shouldBe true
     result.get.left.value.message should include("interrupted")
     store.threads(ThreadQuery(None)).value.threads shouldBe empty
+    cancelled.get shouldBe 1 // the read-back's subscription, cancelled on the interrupt
   }
 
   // ---- N1: a stable order ----

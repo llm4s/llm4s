@@ -130,7 +130,9 @@ bound a run with `maxCalls` or `maxCost`. To grade the answer with a judge model
   approval fails. One a guardrail blocked is an error, since a block removes the tool calls it would check, and an
   error is left out of the metric's mean and pass rate: only `status` shows the block as a fail.
 - `calledTools` reads the agent's own calls; a subagent's calls are listed too, at depth 1 or more, and `neverCalled`
-  checks them. A call whose tool failed still counts as called, unless you pass `succeeded = true`.
+  checks them. A call whose tool failed still counts as called, unless you pass `succeeded = true`. A case is an error,
+  never a pass, when a subagent that delegated to a subagent of its own then fails (its settling run is read back,
+  and a read-back run with a child is an error), and when the stream loses events of a run it followed.
 - `ToolOrder.Exact` fails any extra call, a retry included; `InOrder` and `AnyOrder` allow them. Calls the model makes
   in one step come in the provider's order, so expect an order only between steps.
 - Tool calls are compared by name, not by arguments. Check arguments with a scorer of your own on `AgentOutcome`.
