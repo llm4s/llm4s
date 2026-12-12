@@ -68,7 +68,11 @@ object PlatformTests {
       "org.llm4s.http.Llm4sHttpClientSpec",
       "org.llm4s.util.PrivateSqliteFileSpec"
     ),
-    "agent" -> Seq("org.llm4s.assistant.*", "org.llm4s.agent.harness.HostFileBackendSpec"),
+    "agent" -> Seq(
+      "org.llm4s.assistant.*",
+      "org.llm4s.agent.harness.HostFileBackendSpec",
+      "org.llm4s.agent.harness.StandingFilesGuardSpec"
+    ),
     "agentTestkit" -> Seq(
       "org.llm4s.agent.testkit.HostFileBackendContractSpec",
       "org.llm4s.agent.testkit.HostFileBackendReplaySpec"
