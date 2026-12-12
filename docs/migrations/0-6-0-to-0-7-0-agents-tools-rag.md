@@ -436,7 +436,7 @@ Issues: [#2728](https://github.com/llm4s/llm4s/issues/2728), [#2729](https://git
 Issue: [#2453](https://github.com/llm4s/llm4s/issues/2453).
 
 `PostgresCheckpointer` gains a long-term store, `longTermStore(limits)`
-([guide](../guide/agents/durable-checkpointers#long-term-memory-on-the-same-database)). Nothing in source changes
+([guide](../guide/agents/postgres-checkpointer#long-term-memory-on-the-same-database)). Nothing in source changes
 unless you use it.
 
 - **The schema moves on, with no way back.** Opening a store brings its PostgreSQL schema from version 5 to 6: three

@@ -8,12 +8,18 @@
 # `_posts`) and the paths `exclude:` in docs/_config.yml names (design records, repository-only files). In the
 # built-site mode it is every .html except the generated Scaladoc under scaladoc/ and redirect_from stubs.
 #
-# Two modes, one rule set:
+# Three modes, one rule set:
 #   scripts/check-doc-seo.sh                   the source: every page's front matter. No Jekyll needed, so it runs
 #                                              in CI's Quick Checks.
 #   scripts/check-doc-seo.sh --site docs/_site the built site: the <title>, og:title and description the pages are
 #                                              really served with. pages.yml runs it after the Jekyll build, before
 #                                              the deploy.
+#   scripts/check-doc-seo.sh --starlight ROOT BASE
+#                                              one version of the new docs site (#3784): ROOT is the folder served at
+#                                              the site's root (site/out/site), BASE the version's folder (/next/).
+#                                              The built-site rules, on every .html under ROOT/BASE but redirect
+#                                              stubs; the site-wide description is the Starlight one in
+#                                              site/astro.config.mjs. docs-site.yml runs it on every version it builds.
 #
 # Rules:
 #   - description: present, 50 to 170 characters, no Liquid, not the site-wide description, and unique across pages.
@@ -26,7 +32,8 @@
 #   - source: a page has a `title`.
 #
 # scripts/doc-seo-baseline.txt lists pages that are exempt from every rule above, one key per line: `src:docs/<file>.md`
-# in the source mode, `site:<path>.html` in the site mode. The baseline can only shrink: the check fails on a listed
+# in the source mode, `site:<path>.html` in the site mode, `starlight:<path under the version>.html` in the Starlight
+# mode. The baseline can only shrink: the check fails on a listed
 # page that passes (or no longer exists), so delete its line. It is empty: add no line to hide a new page.
 #
 # Environment (for the tests): DOC_SEO_ROOT is the repository root (default: this script's), DOC_SEO_BASELINE the
@@ -41,8 +48,13 @@ SITE=""
 if [ "${1:-}" = "--site" ]; then
   MODE=site
   SITE="${2:?usage: check-doc-seo.sh [--site DIR]}"
+elif [ "${1:-}" = "--starlight" ]; then
+  MODE=starlight
+  [ $# -eq 3 ] || { echo "usage: check-doc-seo.sh --starlight ROOT BASE" >&2; exit 2; }
+  [[ "$3" =~ ^/([A-Za-z0-9._-]+/)+$ ]] || { echo "check-doc-seo.sh: BASE must look like /next/: $3" >&2; exit 2; }
+  SITE="$(cd "$2" && pwd)$3"
 elif [ $# -gt 0 ]; then
-  echo "usage: check-doc-seo.sh [--site DIR]" >&2
+  echo "usage: check-doc-seo.sh [--site DIR | --starlight ROOT BASE]" >&2
   exit 2
 fi
 cd "$REPO_ROOT"
@@ -61,6 +73,11 @@ def norm(s):
     return re.sub(r"\s+", " ", s).strip().casefold()
 
 def site_description():
+    if MODE == "starlight":
+        # Starlight serves its configured description on a page that sets none.
+        cfg = pathlib.Path("site/astro.config.mjs")
+        m = re.search(r"^\s*description:\s*(['\"])(.*?)\1", cfg.read_text(encoding="utf-8"), re.M) if cfg.exists() else None
+        return norm(m.group(2)) if m else ""
     cfg = pathlib.Path("docs/_config.yml")
     if not cfg.exists():
         return ""
@@ -128,7 +145,7 @@ def collect_source():
 def collect_site():
     root = pathlib.Path(SITE)
     pages = {}
-    files = [p for p in sorted(root.rglob("*.html")) if p.relative_to(root).parts[0] != "scaladoc"]
+    files = [p for p in sorted(root.rglob("*.html")) if MODE == "starlight" or p.relative_to(root).parts[0] != "scaladoc"]
     for p in files:
         text = p.read_text(encoding="utf-8", errors="replace")
         head = text[: text.find("</head>")] if "</head>" in text else text
@@ -138,7 +155,7 @@ def collect_site():
             m = re.search(r'<meta\s+(?:[^>]*?\s)?%s="%s"\s+content="([^"]*)"' % (attr, re.escape(name)), head)
             return html.unescape(m.group(1)) if m else None
         t = re.search(r"<title>([^<]*)</title>", head)
-        pages["site:" + p.relative_to(root).as_posix()] = {
+        pages[("starlight:" if MODE == "starlight" else "site:") + p.relative_to(root).as_posix()] = {
             "rendered_title": html.unescape(t.group(1)).strip() if t else None,
             "og_title": meta("property", "og:title"),
             "description": meta("name", "description"),
@@ -221,9 +238,9 @@ bp = pathlib.Path(BASELINE)
 if bp.exists():
     for line in bp.read_text(encoding="utf-8").splitlines():
         line = line.strip()
-        if line and not line.startswith("#") and line.startswith(("src:", "site:")):
+        if line and not line.startswith("#") and line.startswith(("src:", "site:", "starlight:")):
             baseline.add(line)
-baseline = {b for b in baseline if b.startswith("src:" if MODE == "source" else "site:")}
+baseline = {b for b in baseline if b.startswith({"source": "src:", "site": "site:", "starlight": "starlight:"}[MODE])}
 
 checked = {k: v for k, v in pages.items() if k not in baseline}
 problems = check(checked, site_description())

@@ -370,6 +370,14 @@ jobs:
           scripts/test-check-modules-catalogue.sh
           scripts/check-modules-catalogue.sh --model target/build-model.json
 
+      # docs/_data/samples.yml, the sample catalogue docs/examples/index.md renders (#3778), is generated from the
+      # samples' Scaladoc and imports (`sbt generateSamplesCatalogue`, project/SamplesCatalogue.scala); the build model
+      # embeds the same text. Fails when the committed file differs, so a sample cannot be added or changed unlisted.
+      - name: Check the sample catalogue is up to date
+        run: |
+          scripts/test-check-samples-catalogue.sh
+          scripts/check-samples-catalogue.sh --model target/build-model.json
+
       # Fails when a script, hook, dev container command or doc runs sbt with several commands as separate arguments:
       # sbt 2's native client joins them into one command line, which fails on a contributor's machine (#3191).
       - name: Check every sbt call passes its commands as one argument

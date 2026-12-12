@@ -81,6 +81,12 @@ object JevTicketTriage {
     } yield (decision, response)
 }
 
+/**
+ * Routes three support tickets with Jev: Jev answers narrow typed questions with probabilities and a confidence, and
+ * ordinary code decides where each ticket goes.
+ *
+ * @needs api-key `TYPESAFE_API_KEY`
+ */
 object JevTicketTriageExample {
 
   private val logger = LoggerFactory.getLogger(getClass)

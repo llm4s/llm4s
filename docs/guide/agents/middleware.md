@@ -247,7 +247,7 @@ final class ToolPolicy(denied: Set[String], reviewed: Set[String]) extends Agent
 
 Once a reviewer approves, the whole chain runs again with `context.approved` set, so the policy lets the call
 through. For rules over what a call touches (paths, URLs, commands), use `PermissionMiddleware` rather than
-writing your own; see [Tool Permissions](index#tool-permissions-timeouts-and-locks).
+writing your own; see [Tool Permissions](agent-tools#tool-permissions-timeouts-and-locks).
 
 `wrapToolCall` runs concurrently for the calls of one batch (up to `RunBudgets.maxConcurrency`), on task
 threads, so anything a middleware keeps in its own fields must be thread-safe.
@@ -433,7 +433,7 @@ not the agent installs its own; `MiddlewareId.reserved` lists them in code.
 | `response-format` | the response format's prompt section (`withOutput`); the section's id too |
 
 A constraint may name one: `MiddlewareRef(MiddlewareId.Delegation)`. A
-[harness profile](index#harness-profile)'s middleware run outside the builder's own, in a fixed order, under
+[harness profile](harness#harness-profile)'s middleware run outside the builder's own, in a fixed order, under
 their own default ids (`permissions`, `summarization`, ...), which are not reserved: giving yours the same id
 beside a harness is an ordinary duplicate.
 
@@ -500,7 +500,7 @@ So:
 - Give an external system a key that is the same in every run of the step: `context.run.taskKey` in a
   boundary or model hook, `context.idempotencyKey` in a tool wrapper. Perform an effect on a target that
   takes no key through `ReplayGuard`, keyed with `context.run.effectKey(operation, discriminator*)`; see
-  [Tool Side Effects](index#tool-side-effects).
+  [Tool Side Effects](agent-tools#tool-side-effects).
 - Build prompt sections from state, not from fields that change, since they are rebuilt for every model
   call.
 - A block restores thread state, not an external system: an effect that applied stays applied.
@@ -587,13 +587,13 @@ Notes on what it relies on:
 | `GuardrailMiddleware` | `admit`, `afterAgent`: runs input and output guardrails, blocks on failure | [Guardrails](guardrails) |
 | `GuardrailReviewMiddleware` | as `GuardrailMiddleware`, but asks a reviewer instead of blocking | [Human Review](human-review#reviewing-what-guardrails-refuse) |
 | `ApprovalMiddleware` | `wrapToolCall`: asks for approval when its function gives a reason | [Human Review](human-review#five-ways-a-turn-waits) |
-| `PermissionMiddleware` | `wrapToolCall`: allows, denies or asks by rules over each call's resources | [Tool Permissions](index#tool-permissions-timeouts-and-locks) |
-| `ContextWindowMiddleware` | `wrapModelCall`: prunes the messages sent, not the stored history | [Context Window Management](index#context-window-management) |
-| `SummarizationMiddleware` | `wrapModelCall`: replaces older messages with a summary kept in the thread | [Summarisation](index#summarisation) |
-| `ToolOutputOffload` | `wrapToolCall`, `wrapModelCall`: keeps large tool results out of the conversation | [Large tool results](index#large-tool-results) |
-| `TodoMiddleware` | `tools`, `promptSections`: a `write_todos` tool and the plan in the prompt | [Todos](index#todos) |
-| `SkillsMiddleware` | `promptSections`: lists the agent's skills | [Skills](index#skills) |
-| `InstructionMemoryMiddleware` | `promptSections`: shows `AGENTS.md` files | [Instruction Memory](index#instruction-memory) |
+| `PermissionMiddleware` | `wrapToolCall`: allows, denies or asks by rules over each call's resources | [Tool Permissions](agent-tools#tool-permissions-timeouts-and-locks) |
+| `ContextWindowMiddleware` | `wrapModelCall`: prunes the messages sent, not the stored history | [Context Window Management](context-and-history#context-window-management) |
+| `SummarizationMiddleware` | `wrapModelCall`: replaces older messages with a summary kept in the thread | [Summarisation](context-and-history#summarisation) |
+| `ToolOutputOffload` | `wrapToolCall`, `wrapModelCall`: keeps large tool results out of the conversation | [Large tool results](context-and-history#large-tool-results) |
+| `TodoMiddleware` | `tools`, `promptSections`: a `write_todos` tool and the plan in the prompt | [Todos](harness#todos) |
+| `SkillsMiddleware` | `promptSections`: lists the agent's skills | [Skills](harness#skills) |
+| `InstructionMemoryMiddleware` | `promptSections`: shows `AGENTS.md` files | [Instruction Memory](harness#instruction-memory) |
 | `SemanticMemoryMiddleware` (`llm4s-agent-memory`) | `beforeAgent`, `promptSections`, `afterAgent`: recalls and records long-term memory; `runsBefore` the guardrail middleware, if any | [Semantic Memory Middleware](memory#semantic-memory-middleware) |
 
 Their sources, in `modules/agent` and `modules/agent-memory`, are the best examples of each hook.

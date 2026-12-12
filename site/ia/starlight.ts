@@ -4,7 +4,7 @@
 import { fileURLToPath } from 'node:url';
 import starlightSidebarTopics from 'starlight-sidebar-topics';
 import { safeWrite } from '../convert/src/safe-fs.ts';
-import { loadInformationArchitecture } from './topics.ts';
+import { loadInformationArchitecture, topicLink } from './topics.ts';
 
 const SITE = new URL('../', import.meta.url);
 
@@ -14,11 +14,12 @@ export function scaffold(base: string) {
   const ia = loadInformationArchitecture(SITE, base, strict);
   // build.sh counts these lines in the build log.
   for (const w of ia.warnings) console.warn(`[page-map] ${w}`);
-  // Head.astro reads the tabs and each page's trail for its breadcrumb structured data.
+  // Head.astro reads the tabs and each page's trail for its breadcrumb structured data; checks/nav.ts reads offSidebar,
+  // the pages the map takes off every tab (build.sh keeps a copy of this file in the version's reports).
   const err = safeWrite(
     fileURLToPath(new URL('src/generated/', SITE)),
     'ia.json',
-    JSON.stringify({ topics: ia.topics.map(({ label, link }) => ({ label, link })), trail: ia.trail }, null, 2) + '\n',
+    JSON.stringify({ topics: ia.topics.map(({ label, link }) => ({ label, link })), trail: ia.trail, offSidebar: ia.offSidebar }, null, 2) + '\n',
   );
   if (err) throw new Error(`ia/starlight.ts: ${err}`);
   return {
@@ -32,6 +33,9 @@ export function scaffold(base: string) {
     },
     customCss: ['./src/styles/theme.css', './src/styles/landing.css'],
     routeMiddleware: './src/route-middleware.ts',
-    plugins: [starlightSidebarTopics(ia.topics, { exclude: ia.offSidebar })],
+    // A topic's link is given without the version's base: the plugin adds it (astro:i18n's getRelativeLocaleUrl), and
+    // compares it with the page's slug to find the tab a page is on. Given with it, every tab linked /next/next/...
+    // (found by checks/links.ts, #3784). ia.json keeps the full link for Head.astro's breadcrumbs.
+    plugins: [starlightSidebarTopics(ia.topics.map((t) => ({ ...t, link: topicLink(t.link, base) })), { exclude: ia.offSidebar })],
   };
 }

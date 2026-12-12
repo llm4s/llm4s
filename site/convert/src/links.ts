@@ -41,6 +41,20 @@ const GENERATED: Array<{ prefix: string; to: 'version' | 'live' }> = [
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const LIVE = /^https?:\/\/(?:www\.)?llm4s\.org(?=\/|$|[?#])/i;
 
+/**
+ * Whether `link` is an address on llm4s.org that only the live site serves (GENERATED's `live` paths: the Scaladoc, the
+ * llms.txt files, the feeds). The links validator skips these (astro.config.mjs) and validates every other llm4s.org
+ * link as a page of the version (#3784).
+ */
+export function isLiveOnlyLink(link: string): boolean {
+  const m = LIVE.exec(link);
+  if (!m) return false;
+  const url = (link.slice(m[0].length) || '/').split(/[?#]/)[0];
+  return GENERATED.some(
+    (g) => g.to === 'live' && (url === g.prefix || url.startsWith(g.prefix + '/') || url.startsWith(g.prefix + '.')),
+  );
+}
+
 /** The directory a page's relative links resolve against: a directory-style URL is its own directory. */
 export function directoryOf(url: string): string {
   return url.endsWith('/') ? url : url.slice(0, url.lastIndexOf('/') + 1);

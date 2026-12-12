@@ -294,7 +294,7 @@ println(turn.answer().orElse("(" + turn.status().kind() + ")"))
 ```
 
 *Adapted from `AgentKtPendingTest` ("a partial resume leaves the rest pending...") and the Java loop in
-[Suspended turns from Java and Kotlin](agents/#suspended-turns-from-java-and-kotlin).*
+[Suspended turns from Java and Kotlin](agents/runs-and-results#suspended-turns-from-java-and-kotlin).*
 
 An agent suspends only if something asks it to, such as an approval middleware, which the `agent` block does not set:
 build that agent with `Agent.builder` and `Llm4s.wrapAgent`. A malformed answer, an id the thread is not waiting for or
@@ -446,6 +446,6 @@ The same works for an agent: pass the wrapped client to `agent("id", client) { .
 
 - [Java guide](java): the facade `llm4s-kotlin-api` wraps, and the source of the client builders' fields.
 - [Threading and cancellation](java-threading-and-cancellation): which thread a call blocks, and what an interrupt does.
-- [Streaming agents](agents/streaming#java-and-kotlin) and [Suspended turns](agents/#suspended-turns-from-java-and-kotlin):
+- [Streaming agents](agents/streaming#java-and-kotlin) and [Suspended turns](agents/runs-and-results#suspended-turns-from-java-and-kotlin):
   the agent concepts behind `stream` and `resume`.
 - [Human review](agents/human-review): approvals, questions and breakpoints.

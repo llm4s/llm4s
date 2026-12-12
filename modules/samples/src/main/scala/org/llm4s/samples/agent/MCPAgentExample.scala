@@ -19,6 +19,8 @@ import scala.util.Using
  *
  * Start the MCPServer first: sbt "samples/runMain org.llm4s.samples.mcp.DemonstrationMCPServer"
  * Then run: sbt "samples/runMain org.llm4s.samples.agent.MCPAgentExample"
+ *
+ * @needs service `DemonstrationMCPServer` running first, and a configured provider
  */
 object MCPAgentExample {
   private val logger = LoggerFactory.getLogger(getClass)

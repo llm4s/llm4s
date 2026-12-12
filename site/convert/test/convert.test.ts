@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { convertSite, editUrlOf, safeDest, safeWrite, isSafeBase, needsComponents, placeholderPage, redirectFile, redirectsOf, slugField, slugOf } from '../src/convert.ts';
+import { convertSite, editUrlOf, safeDest, safeWrite, isSafeBase, needsComponents, placeholderPage, redirectFile, redirectFromOf, redirectsOf, slugField, slugOf } from '../src/convert.ts';
+import type { SourcePage } from '../src/jekyll.ts';
 import { readSite, splitFrontMatter } from '../src/jekyll.ts';
 import { readManifest } from '../src/manifest.ts';
 import { renderReport } from '../src/report.ts';
@@ -50,6 +51,22 @@ test('the fixture site has no failed page, one skipped page and a report of a st
     'not a page: reference/raw-notes.md has no front matter, so Jekyll serves it as a raw file; add front matter to make it a page',
   ]);
   assert.deepEqual(result.assets, ['/guide/agents/card.png', '/image_assets/diagram.png', '/image_assets/social/default.png', '/image_assets/social/guide.png']);
+});
+
+test('the path map lists every page: its source, live URL, URL in the version and redirect_from URLs (#3784)', () => {
+  const { result } = convertFixture();
+  const sources = result.pathMap.map((e) => e.source);
+  assert.deepEqual(sources, [...sources].sort());
+  assert.deepEqual(new Set(sources), new Set(result.pages.map((p) => `docs/${p.source}`)));
+  assert.ok(!sources.some((s) => s.includes('design/') || s.includes('raw-notes')));
+  for (const e of result.pathMap) {
+    assert.equal(e.url, result.pages.find((p) => `docs/${p.source}` === e.source)?.url);
+    assert.ok(e.url.startsWith('/next/') && e.url.endsWith('/'), e.url);
+    assert.ok(e.liveUrl.startsWith('/') && !e.liveUrl.startsWith('/next/'), e.liveUrl);
+  }
+  const contributing = result.pathMap.find((e) => e.source === 'docs/reference/contributing.md')!;
+  assert.deepEqual(contributing.redirectFrom, ['/reference/contributing', '/reference/contributing.html', '/reference/contribution-guidelines']);
+  assert.deepEqual(result.pathMap.find((e) => e.source === 'docs/index.md'), { source: 'docs/index.md', liveUrl: '/', url: '/next/', redirectFrom: [] });
 });
 
 test('an excluded directory and a file without front matter are not pages', () => {
@@ -100,6 +117,21 @@ test('redirect_from becomes redirects under the version, without the page itself
     '/reference/contributing.html': '/next/contribute/contributing/',
     '/reference/contribution-guidelines': '/next/contribute/contributing/',
   });
+});
+
+test('the path map keeps redirect_from as written; the redirects use normalised route keys (#3784)', () => {
+  const page: SourcePage = {
+    rel: 'learn/index.md',
+    frontMatter: { title: 'Learn', redirect_from: ['/learn/', 'start/', '/old/learn.html', '/start'] },
+    body: '',
+    url: '/learning/',
+    accepted: ['/learning/'],
+    isPost: false,
+  };
+  assert.deepEqual(redirectFromOf(page), ['/learn/', 'start/', '/old/learn.html', '/start']);
+  assert.deepEqual(redirectFromOf({ ...page, frontMatter: { redirect_from: '/learn/' } }), ['/learn/']);
+  assert.deepEqual(redirectFromOf({ ...page, frontMatter: {} }), []);
+  assert.deepEqual(Object.keys(redirectsOf('/next/', page)).sort(), ['/learn', '/old/learn', '/old/learn.html', '/start']);
 });
 
 test('a literal .html alias is a static redirect page in public/, beside the directory-style redirect', () => {

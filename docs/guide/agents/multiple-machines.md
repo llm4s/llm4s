@@ -36,7 +36,7 @@ and your service puts its own endpoints, authentication and protocol in front of
 
 - a **store** over the shared database (`PostgresCheckpointer`, `llm4s-agent-checkpoint-postgres`), which holds every
   thread's checkpoints and events and the **run queue**, and, if your agents keep files or memories across threads,
-  their [long-term store](durable-checkpointers#long-term-memory-on-the-same-database) (`store.longTermStore()`);
+  their [long-term store](postgres-checkpointer#long-term-memory-on-the-same-database) (`store.longTermStore()`);
 - a **`RunSubmitter`** that your endpoints call to queue a run, follow its events, cancel it or delete a thread;
 - an **`AgentWorker`** that takes queued runs, runs them on your agents, recovers runs whose worker died, runs the
   retention sweep and drains on shutdown.
@@ -98,7 +98,7 @@ yield (store, runtime, queue)
   every instance.
 
 The store's details - fencing, notification, the registry - are in
-[Durable Checkpointers](durable-checkpointers#the-postgresql-store).
+[Durable Checkpointers](postgres-checkpointer).
 
 ## The queue and the workers
 
@@ -227,7 +227,7 @@ should not be - the tool call it died in would only hang again - cancel the entr
 `ThreadBusy`). The thread is settled at once and is free for its next turn; the entry closes
 `Failed(FailureReason.Abandoned)` when a worker next takes it, with nothing run again, even if the thread has taken
 other turns by then, and the entries queued behind it run after it. See
-[Tool Side Effects](index#tool-side-effects) in the agents guide.
+[Tool Side Effects](agent-tools#tool-side-effects) in the agents guide.
 
 **A message for a busy thread** - one with an open entry or a live run of the submitter's tenant - follows the
 submission's `policy`. Another tenant's entries and runs on the same thread id are never reported: they do not make
@@ -568,7 +568,7 @@ A store schema change does not roll: there are no expand-then-contract migration
   on the kernel; the example service shows one shape and authenticates nothing (its `X-Tenant-Id` header is not auth).
 - **Not yet:** semantic search in the shared long-term store, durable versioned assistants
   ([in memory](#versioned-assistants) only), background subagents. See the [parity matrix](../../reference/agent-platform-parity) for where each went. (Encryption at rest is
-  [here](durable-checkpointers#encrypting-what-the-store-holds): wrap the store, its queue and its long-term store
+  [here](checkpoint-encryption): wrap the store, its queue and its long-term store
   on every instance, with the same keys.)
 
 ## See also

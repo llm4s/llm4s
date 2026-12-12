@@ -23,7 +23,9 @@ import sbt.Keys._
  *  - the modules and suites `sbt testPlatform` runs (project/PlatformTests.scala), for
  *    scripts/check-platform-tests.sh to check that every platform-sensitive source file is tested on Windows;
  *  - docs/_data/modules.yml as `generateModulesCatalogue` writes it (project/ModulesCatalogue.scala), for
- *    scripts/check-modules-catalogue.sh to check that the committed catalogue is current.
+ *    scripts/check-modules-catalogue.sh to check that the committed catalogue is current;
+ *  - docs/_data/samples.yml as `generateSamplesCatalogue` writes it (project/SamplesCatalogue.scala), for
+ *    scripts/check-samples-catalogue.sh.
  */
 object BuildModel {
 
@@ -148,6 +150,12 @@ object BuildModel {
       // docs/_data/modules.yml as `sbt generateModulesCatalogue` would write it, or why it cannot be written, for
       // scripts/check-modules-catalogue.sh (project/ModulesCatalogue.scala)
       "modulesCatalogue" -> (ModulesCatalogue.render(state) match {
+        case Right(text)  => obj("yaml" -> str(text))
+        case Left(errors) => obj("errors" -> strs(errors))
+      }),
+      // docs/_data/samples.yml as `sbt generateSamplesCatalogue` would write it, or why it cannot be written, for
+      // scripts/check-samples-catalogue.sh (project/SamplesCatalogue.scala)
+      "samplesCatalogue" -> (SamplesCatalogue.render(state) match {
         case Right(text)  => obj("yaml" -> str(text))
         case Left(errors) => obj("errors" -> strs(errors))
       }),

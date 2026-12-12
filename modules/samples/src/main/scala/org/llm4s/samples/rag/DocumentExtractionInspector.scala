@@ -32,6 +32,8 @@ import scala.util.{ Try, Using }
  * sbt "samples/runMain org.llm4s.samples.rag.DocumentExtractionInspector /path/to/report.pdf"
  * sbt "samples/runMain org.llm4s.samples.rag.DocumentExtractionInspector /path/to/docs"
  * }}}
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.rag.DocumentExtractionInspector [file-or-directory]"
  */
 object DocumentExtractionInspector {
   def main(args: Array[String]): Unit =

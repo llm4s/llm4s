@@ -123,7 +123,7 @@ agent
 | Event | Fields | Sent |
 |---|---|---|
 | `ModelCallStarted` | `agent`, `attempt` | before each attempt of a model call |
-| `TextDelta` | `attempt`, `text` | per chunk of the answer as the model writes it (needs `withStreaming()`); with `withOutput` that is the raw JSON, including the `{"answer": ...}` envelope of a [union answer](index#a-union-as-the-answer). With output guardrails, the answer once, after they pass it ([Guarded answers](#guarded-answers)) |
+| `TextDelta` | `attempt`, `text` | per chunk of the answer as the model writes it (needs `withStreaming()`); with `withOutput` that is the raw JSON, including the `{"answer": ...}` envelope of a [union answer](runs-and-results#a-union-as-the-answer). With output guardrails, the answer once, after they pass it ([Guarded answers](#guarded-answers)) |
 | `ThinkingDelta` | `attempt`, `text` | per chunk of the model's reasoning (needs `withStreaming()`) |
 | `ToolCallStarted` | `toolCallId`, `tool`, `arguments` | after the arguments validate, before middleware runs |
 | `ToolCallResult` | `toolCallId`, `content`, `isError` | when the call's result is recorded |
@@ -413,7 +413,7 @@ ends the stream with the run's error; and cancelling the stream cancels the run 
 has ended, so the thread can be recovered at once. Both take the thread id as a `String`, as fs2 and
 ZIO take a `ThreadId`; `streamResume` and `streamRecover` exist on both. To read what a suspended
 turn waits for (`result.status().pending()`, or `JAgent.pending` and `AgentKt.pending`), or to resume or recover without a stream, see
-[Suspended turns from Java and Kotlin](index#suspended-turns-from-java-and-kotlin).
+[Suspended turns from Java and Kotlin](runs-and-results#suspended-turns-from-java-and-kotlin).
 
 **Java.** `JAgent.stream(threadId, query, listener)` returns an `LlmResult<AgentStream>` at once - a
 failed result for a refused start, and the listener hears nothing. An `AgentStreamListener` gets

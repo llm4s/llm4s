@@ -424,7 +424,7 @@ Issues: [#3027](https://github.com/llm4s/llm4s/issues/3027), [#3023](https://git
 | `DocumentLoader` had no `close`; `S3DocumentSource`'s client was never closed, and each copy built another | `DocumentLoader` extends `AutoCloseable` with a no-op `close()`; `SourceBackedLoader` closes an `AutoCloseable` source, and `S3DocumentSource.close()` closes its client, which `withPrefix`, `withExtensions` and `withMetadata` copies share. A loader subclass that already declares a `close()` of another type no longer compiles. The pipeline never closes a loader |
 | `Document.ensureVersion` threw on a `lastModified` that is not a number, such as `WebCrawlerLoader`'s HTTP date | An HTTP date is read; anything else is ignored |
 | `UrlLoader.retryCount` was never read | A connection or read failure, or a 429, 500, 502, 503 or 504, is retried up to `retryCount` (2) more times, with a 250 ms delay doubling to 4 s. `withRetries(0)` keeps one attempt. The Scaladoc no longer claims ETag-based fetching: every load downloads each URL |
-| A Qdrant, Elasticsearch, OpenSearch or Redis store could not back `RAG` | `RAGConfig.withVectorStore` and `withKeywordIndex` take any store. The caller owns it: `RAG.close()` closes only the stores the pipeline built ([Vector Store](../guide/vector-store#any-store-in-the-rag-pipeline)) |
+| A Qdrant, Elasticsearch, OpenSearch or Redis store could not back `RAG` | `RAGConfig.withVectorStore` and `withKeywordIndex` take any store. The caller owns it: `RAG.close()` closes only the stores the pipeline built ([Vector Store](../guide/vector-store-rag#any-store-in-the-rag-pipeline)) |
 
 ### `llm4s-rag-testkit`, a new module {#llm4s-rag-testkit-a-new-module-3000}
 
@@ -433,7 +433,7 @@ Issue: [#3000](https://github.com/llm4s/llm4s/issues/3000).
 Nothing to change: `llm4s-rag-testkit` is a new, experimental test library over `llm4s-rag`, and no published module
 depends on it. To test a `VectorStore` or `KeywordIndex` of your own against the behaviour the in-repo stores pass, add
 it in test scope and extend `VectorStoreContract` or `KeywordIndexContract`; see
-[Vector Store](../guide/vector-store#testing-a-store-with-the-contract-suites).
+[Vector Store](../guide/vector-store-practices#testing-a-store-with-the-contract-suites).
 
 ### A directory that cannot be listed fails `sync`, and robots.txt follows RFC 9309 {#a-directory-that-cannot-be-listed-fails-sync-and-robotstxt-follows-rfc-9309-2998-2999}
 

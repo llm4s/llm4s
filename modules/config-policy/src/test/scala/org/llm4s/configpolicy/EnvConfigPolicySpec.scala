@@ -102,6 +102,77 @@ class EnvConfigPolicySpec extends AnyFunSpec with Matchers {
     }
   }
 
+  describe("PolicyBuilder.allowedModelPatterns") {
+    it("should pass a model that matches one of several patterns") {
+      val p = PolicyBuilder.allowedModelPatterns(Seq("claude-.*", "gpt-4o-.*"), Set("prod"))
+      p.evaluate(base, "prod") shouldBe PolicyPass("allowed-models")
+    }
+
+    it("should match a pattern against the whole model id") {
+      val exact = PolicyBuilder.allowedModelPatterns(Seq("gpt-4o"), Set("prod"))
+      exact.evaluate(base, "prod") shouldBe PolicyFail(
+        "allowed-models",
+        "model 'gpt-4o-mini' is not allowed in env 'prod'"
+      )
+      exact.evaluate(base.copy(model = Some("my-gpt-4o")), "prod") shouldBe PolicyFail(
+        "allowed-models",
+        "model 'my-gpt-4o' is not allowed in env 'prod'"
+      )
+      exact.evaluate(base.copy(model = Some("gpt-4o")), "prod") shouldBe PolicyPass("allowed-models")
+
+      val prefix = PolicyBuilder.allowedModelPatterns(Seq("gpt-4o.*"), Set("prod"))
+      prefix.evaluate(base, "prod") shouldBe PolicyPass("allowed-models")
+    }
+
+    it("should fail a model that matches none of the patterns, naming the model and env") {
+      val p = PolicyBuilder.allowedModelPatterns(Seq("claude-.*", "gemini-.*"), Set("prod"))
+      p.evaluate(base.copy(model = Some("x")), "prod") shouldBe PolicyFail(
+        "allowed-models",
+        "model 'x' is not allowed in env 'prod'"
+      )
+    }
+
+    it("should fail an unset model, even against a pattern that matches the empty string") {
+      val p = PolicyBuilder.allowedModelPatterns(Seq(".*"), Set("prod"))
+      p.evaluate(base.copy(model = None), "prod") shouldBe PolicyFail(
+        "allowed-models",
+        "model '' is not allowed in env 'prod'"
+      )
+      p.evaluate(base.copy(model = Some("")), "prod") shouldBe PolicyFail(
+        "allowed-models",
+        "model '' is not allowed in env 'prod'"
+      )
+    }
+
+    it("should fail every model when there are no patterns") {
+      val p = PolicyBuilder.allowedModelPatterns(Seq.empty, Set("prod"))
+      p.evaluate(base, "prod") shouldBe PolicyFail(
+        "allowed-models",
+        "model 'gpt-4o-mini' is not allowed in env 'prod'"
+      )
+    }
+
+    it("should skip outside its envs, and apply in every env when envs is empty") {
+      val scoped = PolicyBuilder.allowedModelPatterns(Seq("claude-.*"), Set("prod"))
+      scoped.evaluate(base, "dev") shouldBe PolicySkip("allowed-models")
+
+      val everywhere = PolicyBuilder.allowedModelPatterns(Seq("claude-.*"))
+      everywhere.evaluate(base, "dev") shouldBe PolicyFail(
+        "allowed-models",
+        "model 'gpt-4o-mini' is not allowed in env 'dev'"
+      )
+      everywhere.evaluate(base.copy(model = Some("claude-3-5-sonnet")), "staging") shouldBe PolicyPass(
+        "allowed-models"
+      )
+    }
+
+    it("should throw when a pattern does not compile, as the policy is built rather than as a PolicyFail") {
+      intercept[java.util.regex.PatternSyntaxException] {
+        PolicyBuilder.allowedModelPatterns(Seq("("))
+      }
+    }
+  }
+
   describe("PolicyBuilder.maxTokensLimit") {
     it("should pass when tokens are within limit") {
       val p = PolicyBuilder.maxTokensLimit(4096, Set("prod"))

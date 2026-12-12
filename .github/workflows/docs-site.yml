@@ -11,6 +11,13 @@ name: Docs site v2
 # so a change to the converter or the site that an older ref (the 1.1 docs) cannot build fails here, before the deploy.
 # `next` is built from HEAD: a pull request's own docs/ (the merge commit's), or main's on a push; only its page map is
 # strict. Locally: site/build.sh <ref> /next/, or `node versions/cli.ts build --kind starlight` in site/.
+#
+# Then the checks pages.yml runs on the live Jekyll site run on every version built here (#3784, site/checks/run.sh):
+# titles and descriptions, share cards, sitemaps, the links the theme adds, and navigation (every page on a tab, but
+# those the page map takes off). The search gate types scripts/search-queries.tsv into /next/'s search box in headless
+# Chrome (the runner's own; nothing is downloaded) and fails on a query whose page is not in the top 3. This build has
+# no Scaladoc (sbt docs/doc takes minutes), so the 11 Scaladoc queries run in pages.yml, where the Scaladoc is merged
+# into the search; here the 9 guide queries run.
 
 on:
   pull_request:
@@ -18,12 +25,23 @@ on:
       - docs/**
       - site/**
       - .github/workflows/docs-site.yml
+      # The checks the new site shares with the live one (#3784)
+      - scripts/check-doc-seo.sh
+      - scripts/check-site-share-cards.sh
+      - scripts/check-site-sitemaps.sh
+      - scripts/add-scaladoc-to-search.py
+      - scripts/search-queries.tsv
   push:
     branches: [main]
     paths:
       - docs/**
       - site/**
       - .github/workflows/docs-site.yml
+      - scripts/check-doc-seo.sh
+      - scripts/check-site-share-cards.sh
+      - scripts/check-site-sitemaps.sh
+      - scripts/add-scaladoc-to-search.py
+      - scripts/search-queries.tsv
   workflow_dispatch:
   # So the merge queue can enforce this check once it is made required (a repository setting): a queued group's
   # tree is built as a push to main would be.
@@ -60,7 +78,7 @@ jobs:
       - name: Install the site's pinned dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Test the converter and the heading-id plugin
+      - name: Test the converter, the site's code and its checks
         run: npm test
 
       - name: Typecheck
@@ -72,6 +90,21 @@ jobs:
 
       - name: Write versions.json
         run: node versions/cli.ts json
+
+      # Each version's titles and descriptions, share cards, sitemaps, theme links and navigation (site/checks/run.sh):
+      # a few seconds a version. Every version is checked even when one fails.
+      - name: Check every built version
+        run: |
+          status=0
+          while IFS=$'\t' read -r _version _ref base; do
+            checks/run.sh "$base" || status=1
+          done < <(node versions/cli.ts list --kind starlight)
+          exit "$status"
+
+      # The search gate (#3784) on next: the guide queries of scripts/search-queries.tsv, each in the top 3 of the
+      # rendered search. About 15 seconds.
+      - name: Search gate (next, guide queries)
+        run: node checks/search.ts --root out/site --base /next/ --scope guides
 
       - name: Conversion reports
         if: always()

@@ -11,6 +11,8 @@ import java.nio.file.Files
 /**
  * Reranking Example
  *
+ * Retrieves documents by vector similarity, re-ranks them with `LLMReranker`, and compares the order before and after.
+ *
  * Demonstrates how to:
  * 1. Store documents in a vector database
  * 2. Retrieve documents using vector similarity search

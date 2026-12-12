@@ -69,6 +69,8 @@ MODEL_CHECKS=(
   "check-docs-tests.sh --model MODEL"
   "test-check-modules-catalogue.sh"
   "check-modules-catalogue.sh --model MODEL"
+  "test-check-samples-catalogue.sh"
+  "check-samples-catalogue.sh --model MODEL"
 )
 # Documentation checks Quick Checks runs that fetch the latest release from Maven Central and run its tool, so they
 # are left to CI.

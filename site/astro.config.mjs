@@ -7,6 +7,7 @@ import starlight from '@astrojs/starlight';
 import { satteri } from '@astrojs/markdown-satteri';
 import starlightLinksValidator from 'starlight-links-validator';
 import { headingIds } from './plugins/heading-ids.ts';
+import { isLiveOnlyLink } from './convert/src/links.ts';
 import { scaffold } from './ia/starlight.ts';
 
 const base = process.env.DOCS_BASE ?? '/next/';
@@ -34,6 +35,16 @@ export default defineConfig({
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/llm4s/llm4s' }],
       // No editLink.baseUrl: it would point at src/content/docs/. The converter sets each page's editUrl to its docs/ source.
       tableOfContents: { minHeadingLevel: 2, maxHeadingLevel: 3 },
+      // The Scaladoc's types join the search (#3784): DOCS_SCALADOC_SEARCH is the path of their Pagefind index on the
+      // site (search/scaladoc-index.ts writes it). pages.yml sets it, beside the Scaladoc it deploys; a build without
+      // it (a pull request's, a local one) searches the guides only. The records' URLs are site paths (/scaladoc/...),
+      // so the index's own base is the root. Its weight: a type's record is a dozen words, and Pagefind matches the
+      // parts of a compound name (`tool calling` finds ToolCall), so at full weight API pages crowd guides out of
+      // `tool calling`, `ollama` and `guardrails`. At 0.05 every query of scripts/search-queries.tsv finds its page,
+      // a type name its API page (#1 or #2) and a task its guide; 0.1 loses `tool calling`, 0.03 loses `VectorStore`.
+      ...(process.env.DOCS_SCALADOC_SEARCH
+        ? { pagefind: { mergeIndex: [{ bundlePath: process.env.DOCS_SCALADOC_SEARCH, baseUrl: '/', indexWeight: 0.05 }] } }
+        : {}),
       customCss: ['./src/styles/converted.css', ...site.customCss],
       favicon: site.favicon,
       components: site.components,
@@ -47,9 +58,12 @@ export default defineConfig({
           errorOnInvalidHashes: true,
           // The pages show `http://localhost:11434` and the like as addresses to open, on purpose.
           errorOnLocalLinks: false,
-          // A bare `#` is a link the page's script fills in (the 404 page's suggestion). The Scaladoc is the live
-          // site's, linked by its absolute address (convert/src/links.ts, #3783).
-          exclude: ({ link }) => link === '#',
+          // A link written with the site's address (https://llm4s.org/next/guide/x/, from a page that links llm4s.org on
+          // purpose, such as the migration guide read on GitHub) is checked as the page it names, anchor included (#3784).
+          sameSitePolicy: 'validate',
+          // A bare `#` is a link the page's script fills in (the 404 page's suggestion). The Scaladoc, the llms.txt files
+          // and the feeds are the live site's, linked by their absolute address (convert/src/links.ts, #3783).
+          exclude: ({ link }) => link === '#' || isLiveOnlyLink(link),
         }),
       ],
     }),

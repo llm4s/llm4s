@@ -243,4 +243,4 @@ for a question; `middleware()` for a middleware question; `node()` and `phase()`
 `BreakpointPhase`, `BEFORE` or `AFTER`) for a breakpoint. `Answer.proceed(id)` continues a breakpoint;
 `Answer.reply(id, json)` answers either kind of question. An agent with breakpoints or asking
 middleware is built with `Agent.builder` and wrapped with `Llm4s.wrapAgent`. See
-[Suspended turns from Java and Kotlin](index#suspended-turns-from-java-and-kotlin).
+[Suspended turns from Java and Kotlin](runs-and-results#suspended-turns-from-java-and-kotlin).

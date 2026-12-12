@@ -222,7 +222,7 @@ the run is admitted; the run itself executes on a virtual thread. `handle.await(
 - `RunResult.Failed(state, error)`, with the last committed state.
 
 `runtime.history(threadId)` lists the thread's checkpoints, newest first. `fork` and `updateState` are covered in
-[checkpoint history, fork and updateState](durable-checkpointers#checkpoint-history-fork-and-updatestate).
+[checkpoint history, fork and updateState](checkpoint-history#checkpoint-history-fork-and-updatestate).
 
 ### Budgets
 

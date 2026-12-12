@@ -5,7 +5,7 @@ description: "Instrument an LLM4S agent service: the trace each run sends to Lan
 search_title: "Trace and monitor LLM agent runs in Scala"
 parent: Monitoring
 grand_parent: Production
-nav_order: 4
+nav_order: 5
 ---
 
 # Agent tracing and metrics
@@ -36,7 +36,7 @@ Three independent pieces, each off until you ask for it:
 `llm4s.tracing.mode` (bound to `TRACING_MODE`) selects the backend; core builds `console` (the default) and `noop`
 itself and finds any other mode's backend on the classpath. `Tracing.fromSettings` returns a missing or failing backend
 as an error; whether to run untraced instead (`.getOrElse(new NoOpTracing())`) is the application's choice. The backends' own keys
-are in [Monitoring](index#configuration).
+are in [Monitoring](tracing#configuration).
 
 An agent service that queues its runs ([Running agents on several machines](../agents/multiple-machines)) wires all
 three like this:
@@ -157,7 +157,7 @@ In Langfuse, a top-level run's span also sets the trace itself (`langfuse.trace.
 `agent`, `conversation`) and adds one span per message of the turn under the run (`User Input <n>`,
 `LLM Generation <n>`, `System Message <n>`, or the message's class name). Every Langfuse observation is an
 OpenTelemetry span sent to Langfuse's OTLP endpoint, with its fields as `langfuse.*` attributes (see
-[Monitoring](index#what-gets-captured)).
+[Monitoring](tracing#what-gets-captured)).
 
 A tool call and a model call span their duration: a `chat <model>` span starts when the agent called the client and
 ends when the call's result was recorded, so it covers a `ReliableClient`'s retries of that call. Every other event is
@@ -276,7 +276,7 @@ call is recorded once, when it ends.
 | `llm4s.reliability.errors` (`provider`, `error_type`) | `llm4s_reliability_errors_total` | Micrometer only, from `ReliableClient` |
 
 Tag values and the image series are in [Micrometer metrics](micrometer#what-is-recorded); the Prometheus wiring, the
-`/metrics` endpoint and its limits are in [Monitoring](index#metrics).
+`/metrics` endpoint and its limits are in [Monitoring](metrics).
 
 ### Agent runtime and run queue
 

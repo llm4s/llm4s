@@ -119,6 +119,13 @@ levers, tried briefly:
   metadata, or revisiting whether `first-example` is still the right answer for `tool calling` (the site now has
   `examples/cookbook/tool-calling`, which Pagefind ranks first).
 
+**Met in #3784.** `site/checks/search.ts` types each query into the rendered search box in headless Chrome. All 20
+queries now find their page in the first three on `/next/`, with Scaladoc's types merged in at `indexWeight: 0.05`.
+The ranking was left alone. The fix was to revisit two expected pages:
+
+- `api key` now expects `guide/secrets`, because the providers split (#3787) moved key handling out of `guide/providers`.
+- `tool calling` now expects the tool-calling recipe, because `first-example` became Getting Started's "First call".
+
 The candidates also differ in what else they can index. The current site adds the Scaladoc types to search. Pagefind can
 add them with `addCustomRecord` or merge a Scaladoc index (`mergeIndex`). The Docusaurus local-search plugin indexes
 only docs, blog and pages. Zensical's index format is internal and undocumented.

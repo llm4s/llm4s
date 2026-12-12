@@ -5,8 +5,9 @@
 // contain another: the converter deletes --out and empties --public.
 //
 // Converts docs/ (as extracted from a git ref) into the site's content collection, and writes conversion-report.json
-// and conversion-report.md: every page, converted, skipped by the manifest or failed, with its problems. Exits 1 when
-// a page failed or the site has an error, 2 on a usage error.
+// and conversion-report.md: every page, converted, skipped by the manifest or failed, with its problems. Also writes
+// path-map.json: each page's source (docs/...), its live Jekyll URL, its URL in this version and its redirect_from
+// URLs. Exits 1 when a page failed or the site has an error, 2 on a usage error.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,7 +63,10 @@ const seconds = (performance.now() - started) / 1000;
 const reportDir = path.resolve(args['report-dir'] ?? path.join(SITE, 'out'));
 fs.mkdirSync(reportDir, { recursive: true });
 const meta = { ref: args.ref ?? '', base, seconds: Math.round(seconds * 100) / 100 };
-fs.writeFileSync(path.join(reportDir, 'conversion-report.json'), JSON.stringify({ ...meta, ...result }, null, 2) + '\n');
+const { pathMap, ...report } = result;
+fs.writeFileSync(path.join(reportDir, 'conversion-report.json'), JSON.stringify({ ...meta, ...report }, null, 2) + '\n');
+// Every page's source and URLs (#3784): what the cutover's move script (#3785) reads to move files and write redirects.
+fs.writeFileSync(path.join(reportDir, 'path-map.json'), JSON.stringify({ ref: meta.ref, base, pages: pathMap }, null, 2) + '\n');
 fs.writeFileSync(path.join(reportDir, 'conversion-report.md'), renderReport(result, meta));
 const t = totals(result);
 process.stdout.write(
