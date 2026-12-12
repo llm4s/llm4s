@@ -119,6 +119,35 @@ printf '# Changelog\n\n## [Unreleased]\n\n### Core\n\n- **Added** a core thing %
   "$(link 6)" "$(link 5)" > "$WORK/expected-empty.md"
 diff -u "$WORK/expected-empty.md" "$E/CHANGELOG.md" > "$WORK/diff" && ok || { ko "headings created in order:"; cat "$WORK/diff"; }
 
+# Breaking lines that touch a frozen module come first, then the rest, each group by area (in `areas` order) and issue; lines already there stay ahead
+# of the new ones of their group, and the labels appear because both groups do.
+G="$WORK/grouped"
+mkdir -p "$G/changelog.d/tools" "$G/changelog.d/providers" "$G/changelog.d/agent-runtime" "$G/docs/reference"
+touch "$G/docs/reference/migration.md"
+mig='([migration](docs/reference/migration.md#n))'
+printf '# Changelog\n\n## [Unreleased]\n\n### Breaking changes\n\n- `llm4s-secrets-vault` (experimental): old other %s.\n- `llm4s-openai`, behaviour: old frozen %s.\n\n## [1.0.0] - 2026-11-25\n\n- old\n' \
+  "$(link 3)" "$(link 4)" > "$G/CHANGELOG.md"
+frag() { printf -- '---\nbreaking: %s %s %s.\n---\n- **Fixed** it %s.\n' "$2" "$mig" "$(link "$3")" "$(link "$3")" > "$G/changelog.d/$1/$3.md"; }
+frag tools '`llm4s-agent-tools` (Beta): a tool' 40
+frag providers '`llm4s-anthropic` and Beta `llm4s-bedrock`: a provider' 50
+frag providers 'Beta `llm4s-bedrock`: bedrock alone' 45
+frag agent-runtime '`llm4s-agent` run queue (Experimental): the queue' 30
+frag agent-runtime '`llm4s-agent`: the stable agent' 60
+"$SCRIPT" assemble --root "$G" > "$WORK/out" 2>&1 || { ko "assemble fails on grouped breaking lines"; cat "$WORK/out"; }
+got="$(sed -n '/^### Breaking changes/,/^### [^B]/p' "$G/CHANGELOG.md" | grep -v '^$' | sed -E 's/ \(\[migration.*//; s/ \[#[0-9]+\].*//')"
+want='### Breaking changes
+**Frozen modules**
+- `llm4s-openai`, behaviour: old frozen
+- `llm4s-anthropic` and Beta `llm4s-bedrock`: a provider
+- `llm4s-agent`: the stable agent
+**Beta and Experimental modules**
+- `llm4s-secrets-vault` (experimental): old other
+- Beta `llm4s-bedrock`: bedrock alone
+- `llm4s-agent` run queue (Experimental): the queue
+- `llm4s-agent-tools` (Beta): a tool
+### Providers'
+[ "$got" = "$want" ] && ok || ko "breaking lines grouped frozen-first, by area:"$'\n'"$got"
+
 # The real CHANGELOG.md, whatever [Unreleased] holds now: folding one fragment only adds lines (its entry, and the
 # `### Tools` heading with its blank lines when the list is not there yet) and removes or changes nothing.
 R="$WORK/real"
