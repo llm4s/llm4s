@@ -157,7 +157,7 @@ object BenchmarkExample {
         val elapsed = (System.currentTimeMillis() - startTime) / 1000.0
 
         // Print console report
-        logger.debug("Benchmark report:\n{}", BenchmarkReport.console(results))
+        logger.info("Benchmark report:\n{}", BenchmarkReport.console(results))
 
         // Save JSON report
         val jsonPath = s"data/results/${suite.name}-${System.currentTimeMillis()}.json"
