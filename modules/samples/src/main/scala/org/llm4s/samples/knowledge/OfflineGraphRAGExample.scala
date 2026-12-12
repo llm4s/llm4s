@@ -13,7 +13,6 @@ import org.llm4s.knowledgegraph.{ Edge, Node }
 import org.llm4s.llmconnect.model.{ AssistantMessage, MessageRole }
 import org.llm4s.samples.cookbook.ScriptedClient
 import org.llm4s.types.Result
-import org.slf4j.LoggerFactory
 
 /**
  * GraphRAG offline: communities, a global search and a local search over an in-memory graph, answered by a scripted
@@ -50,8 +49,6 @@ import org.slf4j.LoggerFactory
  */
 object OfflineGraphRAGExample {
 
-  private val logger = LoggerFactory.getLogger(getClass)
-
   /** The question for the global search: broad, so `route` picks Global. */
   val GlobalQuestion = "What are the main themes?"
 
@@ -75,10 +72,12 @@ object OfflineGraphRAGExample {
   )
 
   def main(args: Array[String]): Unit =
-    run().fold(
-      error => logger.error("[OfflineGraphRAGExample] Failed: {}", error.formatted),
-      report => render(report).foreach(println)
-    )
+    run() match {
+      case Right(report) => render(report).foreach(println)
+      case Left(error) =>
+        println(s"GraphRAG example failed: ${error.formatted}")
+        sys.exit(1)
+    }
 
   /** Builds the graph, asks GraphRAG the questions above through `client` and returns what it found. */
   private[samples] def run(client: ScriptedClient = script): Result[Report] =
@@ -174,7 +173,7 @@ object OfflineGraphRAGExample {
         "   ranked communities:"
       ) ++
       report.global.rankedCommunities.map { case (c, score) =>
-        f"     ${nodes(c.nodeIds)} (score $score%.2f)"
+        s"     ${nodes(c.nodeIds)} (score ${"%.2f".formatLocal(java.util.Locale.ROOT, score)})"
       } ++
       Seq(
         "",
