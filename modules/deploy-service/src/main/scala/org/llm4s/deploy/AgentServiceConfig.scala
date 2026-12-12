@@ -84,6 +84,13 @@ object AgentServiceConfig:
   /** The path of the service's block. */
   val Path: String = "llm4s.deploy-service"
 
+  /**
+   * How long one write to a client may take (`DeployServiceMain`'s server option). Undertow ends the connection at the
+   * first write after a silence longer than this, not only on a write that blocks, so every event stream writes more
+   * often: `events.wait` and `agui.keepAlive` must be below it.
+   */
+  val WriteTimeout: FiniteDuration = 30.seconds
+
   /** The defaults of `reference.conf`, for tests that build a service in code. */
   val default: AgentServiceConfig =
     AgentServiceConfig(AgentId.of("assistant").toOption.get, AgentModel.Demo, 2.seconds, 15.seconds, 100, true)
@@ -108,6 +115,7 @@ object AgentServiceConfig:
         delay    <- duration("agent.toolDelay")
         wait     <- duration("events.wait")
         _        <- Either.cond(wait > Duration.Zero, (), invalid(s"$Path.events.wait", "must be positive"))
+        _        <- belowWriteTimeout("events.wait", wait)
         pageSize <- field("events.pageSize")(c.getInt("events.pageSize"))
         _ <- Either.cond(
           pageSize >= 1 && pageSize <= 1000,
@@ -123,6 +131,7 @@ object AgentServiceConfig:
           if !c.hasPath("agui.keepAlive") then Right(15.seconds)
           else duration("agui.keepAlive")
         _ <- Either.cond(keepAlive > Duration.Zero, (), invalid(s"$Path.agui.keepAlive", "must be positive"))
+        _ <- belowWriteTimeout("agui.keepAlive", keepAlive)
       yield AgentServiceConfig(agentId, model, delay, wait, pageSize, metrics, webhook, schedule, approval, keepAlive)
     }
 
@@ -185,6 +194,13 @@ object AgentServiceConfig:
       case "demo"     => Right(AgentModel.Demo)
       case "provider" => Right(AgentModel.Provider)
       case other      => Left(invalid(s"$Path.agent.model", s"must be demo or provider, was '$other'"))
+
+  private def belowWriteTimeout(key: String, gap: FiniteDuration): Result[Unit] =
+    Either.cond(
+      gap < WriteTimeout,
+      (),
+      invalid(s"$Path.$key", s"must be below the server's write timeout ($WriteTimeout), was $gap")
+    )
 
   private def invalid(path: String, why: String): ConfigurationError =
     ConfigurationError(s"Invalid $path: $why", List(path))

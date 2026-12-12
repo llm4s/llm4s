@@ -123,26 +123,59 @@ object ExampleAgent:
 
   /**
    * The agent `id` over `runtime`, calling `client`, with the `pause` tool when the model is the demo one, reporting
-   * its calls in progress on `metrics`. Its answers stream (`withStreaming`), which only an in-process listener sees:
-   * the AG-UI route's text events. With `config.approval`, each `pause` call waits for a person's approval.
+   * its calls in progress on `metrics`. With `config.approval`, each `pause` call waits for a person's approval.
+   *
+   * With `streaming` its model calls stream (`withStreaming`), which only an in-process listener sees: the AG-UI
+   * route's text events. The worker's agent does not stream, so queued runs call the model as before; streaming is
+   * not part of the graph's version, so a thread either agent started, the other continues.
    */
   def build(
     id: AgentId,
     client: LLMClient,
     runtime: GraphRuntime,
     config: AgentServiceConfig,
-    metrics: MetricsCollector = MetricsCollector.noop
+    metrics: MetricsCollector = MetricsCollector.noop,
+    streaming: Boolean = false
   ): Result[Agent] =
-    val builder = Agent
+    toolsOf(config, metrics).flatMap(built(id, client, runtime, config, _, streaming))
+
+  /**
+   * The worker's agent and the AG-UI route's, which streams ([[build]]), sharing one `pause` tool, so
+   * [[ActiveCalls]] counts the calls of both.
+   */
+  def queuedAndStreaming(
+    id: AgentId,
+    client: LLMClient,
+    runtime: GraphRuntime,
+    config: AgentServiceConfig,
+    metrics: MetricsCollector = MetricsCollector.noop
+  ): Result[(Agent, Agent)] =
+    for
+      tools     <- toolsOf(config, metrics)
+      queued    <- built(id, client, runtime, config, tools, streaming = false)
+      streaming <- built(id, client, runtime, config, tools, streaming = true)
+    yield (queued, streaming)
+
+  private def toolsOf(config: AgentServiceConfig, metrics: MetricsCollector): Result[ToolSet] =
+    config.model match
+      case AgentModel.Demo     => ToolSet.of(pauseTool(config.toolDelay, metrics))
+      case AgentModel.Provider => Right(ToolSet.empty)
+
+  private def built(
+    id: AgentId,
+    client: LLMClient,
+    runtime: GraphRuntime,
+    config: AgentServiceConfig,
+    tools: ToolSet,
+    streaming: Boolean
+  ): Result[Agent] =
+    val base = Agent
       .builder(id.value, client)
       .withRuntime(runtime)
       .withSystemPrompt("You are the llm4s example agent service's assistant.")
-      .withStreaming()
-    val tools = config.model match
-      case AgentModel.Demo     => ToolSet.of(pauseTool(config.toolDelay, metrics))
-      case AgentModel.Provider => Right(ToolSet.empty)
+    val builder = if streaming then base.withStreaming() else base
     val approving =
       if config.approval then
         builder.withMiddleware(new ApprovalMiddleware(r => Option.when(r.call.name == PauseTool)(ApprovalReason)))
       else builder
-    tools.flatMap(set => approving.withToolSet(set).build())
+    approving.withToolSet(tools).build()

@@ -29,16 +29,22 @@ final class ServiceFixture(
 
   private val queueSettings = RunQueueSettings(lease = LeasePolicy(ttl = 2.seconds, renewEvery = 200.millis))
 
-  /** The agent the worker runs, over its runtime: what the AG-UI route runs in this process. */
-  val agent: Agent = ExampleAgent
-    .build(config.agentId, new DemoModel(toolDelay), new GraphRuntime(store), config)
+  /**
+   * The worker's agent, and the AG-UI route's (`agent`), which streams, over one runtime, as `ServiceRuntime` builds
+   * them.
+   */
+  private val (queued, streaming) = ExampleAgent
+    .queuedAndStreaming(config.agentId, new DemoModel(toolDelay), new GraphRuntime(store), config)
     .fold(e => throw new IllegalStateException(e.message), identity)
+
+  /** What the AG-UI route runs in this process. */
+  val agent: Agent = streaming
 
   val worker: AgentWorker =
     AgentWorker(
       store.runQueue,
       store,
-      Seq(QueuedAgent(agent)),
+      Seq(QueuedAgent(queued)),
       WorkerSettings(
         pollInterval = 20.millis,
         sweepEvery = None,

@@ -283,25 +283,85 @@ class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers wi
     val t     = thread()
     val owner = aguiRun(plainAt, t, input(t, "private words"), "X-Tenant-Id" -> "tenant-a")
     owner.last("result").str shouldBe "Echo: private words"
+    val before = get(plainAt, s"/threads/$t", "X-Tenant-Id" -> "tenant-a").body
 
     val other = aguiRun(plainAt, t, input(t, "show me", runId = "client-run-2"), "X-Tenant-Id" -> "tenant-b")
     other.last("type").str shouldBe "RUN_ERROR"
     other.foreach(e => (ujson.write(e) should not).include("private words"))
     val none = aguiRun(plainAt, t, input(t, "and me", runId = "client-run-3"))
     none.last("type").str shouldBe "RUN_ERROR"
+    // neither attempt touched tenant-a's thread: its checkpoint, status and messages are as they were
+    get(plainAt, s"/threads/$t", "X-Tenant-Id" -> "tenant-a").body shouldBe before
+    ujson.read(before)("status").str shouldBe "completed"
 
     val ticket = post(plainAt, s"/threads/${thread()}/runs", """{"query": "x"}""", "X-Tenant-Id" -> "tenant-a")
     val entry  = ujson.read(ticket.body)("entryId").str
-    // the queue answers an id it shows the caller no entry for as unknown or expired, as GET /runs/{entryId} does
+    // RunQueue.entry: an id issued but not held for the caller's tenant, another tenant's included, is TicketExpired
     Seq(get(plainAt, s"/agui/runs/$entry", "X-Tenant-Id" -> "tenant-b"), get(plainAt, s"/agui/runs/$entry")).foreach {
       response =>
-        Set(404, 410) should contain(response.statusCode)
+        response.statusCode shouldBe 410
         (response.body should not).include("RUN_STARTED")
         (response.body should not).include("threadId")
     }
   }
 
-  it should "answer a body that is no RunAgentInput, or names another thread, with 400 and no stack trace" in {
+  it should "still open and close the stream when the entry is gone between the route's check and the follow" in {
+    import org.llm4s.agent.service.{ QueueError, RunQueue, RunQueueSettings, RunSubmitter }
+    val reads = new java.util.concurrent.atomic.AtomicInteger(0)
+    val real  = plain.store.runQueue
+    // a queue whose entry reads fail after the first, as when retention reclaims the entry just after the route's check
+    val reclaiming = java.lang.reflect.Proxy
+      .newProxyInstance(
+        classOf[RunQueue].getClassLoader,
+        Array(classOf[RunQueue]),
+        (_, method, args) =>
+          if method.getName == "entry" && reads.incrementAndGet() > 1 then
+            Left(QueueError.TicketExpired(args(1).asInstanceOf[org.llm4s.agent.service.EntryId]))
+          else method.invoke(real, (if args == null then Array.empty[AnyRef] else args)*)
+      )
+      .asInstanceOf[RunQueue]
+    val service = new AgentService(
+      new RunSubmitter(reclaiming, plain.store, RunQueueSettings()),
+      plain.store,
+      plain.config.agentId,
+      None
+    )
+    val at       = new Instance(plain, plain.agent, service)
+    val ticket   = post(plainAt, s"/threads/${thread()}/runs", """{"query": "x"}""")
+    val entry    = ujson.read(ticket.body)("entryId").str
+    val response = get(at, s"/agui/runs/$entry")
+    at.server.stop()
+    response.statusCode shouldBe 200
+    val es = closed(events(response.body))
+    types(es) shouldBe Vector("RUN_STARTED", "RUN_ERROR")
+    es.head("runId").str shouldBe entry
+    es.last("code").str shouldBe "llm4s:failed"
+  }
+
+  "An AG-UI response body" should "end its keep-alive quietly, and leave the request's thread uninterrupted" in {
+    // the keep-alive is a virtual thread, so what escapes it goes to the default handler
+    val escaped  = new java.util.concurrent.atomic.AtomicInteger(0)
+    val previous = Thread.getDefaultUncaughtExceptionHandler
+    Thread.setDefaultUncaughtExceptionHandler { (thread, error) =>
+      if thread.getName == "agui-keep-alive" then escaped.incrementAndGet(): Unit
+      else if previous != null then previous.uncaughtException(thread, error)
+    }
+    val out = new java.io.ByteArrayOutputStream()
+    scala.util.Using.resource(new AutoCloseable {
+      def close(): Unit = Thread.setDefaultUncaughtExceptionHandler(previous)
+    }) { _ =>
+      (1 to 3).foreach { _ =>
+        // the body outlasts a few keep-alives, so the request ends while the keep-alive sleeps; the stream joins the
+        // keep-alive before it returns, and a thread runs its uncaught handler before it ends
+        new AguiRoutes.AguiStream(20.millis, _ => Thread.sleep(110)).writeBytesTo(out)
+        Thread.currentThread().isInterrupted shouldBe false
+      }
+      escaped.get shouldBe 0
+      new String(out.toByteArray, StandardCharsets.UTF_8) should include(AgentRoutes.KeepAlive)
+    }
+  }
+
+  "The AG-UI routes" should "answer a body that is no RunAgentInput, or names another thread, with 400 and no stack trace" in {
     val t = thread()
     Seq(
       "not json",

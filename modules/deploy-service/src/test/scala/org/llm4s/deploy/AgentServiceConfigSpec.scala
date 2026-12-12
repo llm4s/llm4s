@@ -56,6 +56,37 @@ class AgentServiceConfigSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  // ---- the AG-UI settings (#2451, slice U4) ----
+
+  it should "read the approval switch and the AG-UI keep-alive, both optional" in {
+    AgentServiceConfig.load(source()).map(c => (c.approval, c.aguiKeepAlive)) shouldBe Right((false, 15.seconds))
+    AgentServiceConfig
+      .load(source("agent.approval = true\nagui.keepAlive = 2 seconds"))
+      .map(c => (c.approval, c.aguiKeepAlive)) shouldBe Right((true, 2.seconds))
+  }
+
+  it should "refuse a keep-alive or an events wait at or above the server's write timeout, and a zero keep-alive" in {
+    // Undertow ends a connection at the first write after a silence longer than its write timeout, so every stream
+    // must write more often than that
+    AgentServiceConfig.WriteTimeout shouldBe 30.seconds
+    Seq(
+      "agui.keepAlive = 30 seconds"  -> "agui.keepAlive",
+      "agui.keepAlive = 1 minute"    -> "agui.keepAlive",
+      "agui.keepAlive = 0 seconds"   -> "agui.keepAlive",
+      "events.wait = 30 seconds"     -> "events.wait",
+      "events.wait = 45 seconds"     -> "events.wait",
+      """agent.approval = "maybe"""" -> "agent.approval"
+    ).foreach { (setting, key) =>
+      withClue(setting) {
+        AgentServiceConfig.load(source(setting)).left.map(_.message) match {
+          case Left(message) => message should include(s"llm4s.deploy-service.$key")
+          case Right(config) => fail(s"accepted $config")
+        }
+      }
+    }
+    AgentServiceConfig.load(source("agui.keepAlive = 29 seconds\nevents.wait = 29 seconds")).isRight shouldBe true
+  }
+
   // ---- the one webhook endpoint (#2447, slice H4) ----
 
   it should "configure no webhook endpoint when no url is set" in {

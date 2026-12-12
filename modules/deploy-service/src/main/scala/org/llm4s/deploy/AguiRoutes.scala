@@ -12,7 +12,7 @@ import org.llm4s.agent.agui.{
   AguiSse
 }
 import org.llm4s.agent.graph.{ Principal, TenantId }
-import org.llm4s.error.ValidationError
+import org.llm4s.error.{ CancelledError, ValidationError }
 import org.llm4s.metrics.MetricsCollector
 
 import java.io.OutputStream
@@ -33,8 +33,8 @@ import scala.util.{ Try, Using }
  *    without one gets them again. `400` for a body that is not a `RunAgentInput`; what the run refuses is a `RUN_ERROR`.
  *  - `GET /agui/runs/{entryId}`: a run queued through `POST /threads/{threadId}/runs`, followed wherever a worker runs
  *    it (`AguiRun.follow`): no text events, which are never stored, then the closing `MESSAGES_SNAPSHOT` and terminal
- *    event. `404` or `410`, as for `GET /runs/{entryId}`, for an entry that is unknown, reclaimed or
- *    another tenant's.
+ *    event. As for `GET /runs/{entryId}`: `404` for an id never issued, `410` for an entry reclaimed or
+ *    another tenant's (`RunQueue.entry`).
  *
  * `X-Tenant-Id` names the tenant, as for [[AgentRoutes]]; nothing in the body picks the tenant, the principal or the
  * llm4s run. That header is not authentication, and this example does not check which user within a tenant owns a
@@ -171,13 +171,15 @@ object AguiRoutes {
         var alive = true
         while alive do
           alive =
-            Try(TimeUnit.NANOSECONDS.sleep(keepAlive.toNanos)).isSuccess && Try(write(AgentRoutes.KeepAlive)).fold(
-              _ => {
-                locked(flag)(if open then caller.interrupt())
-                false
-              },
-              _ => true
-            )
+            // an interrupt is the request's end (close, below): the loop ends quietly. `Try` would not catch it
+            CancelledError.catchInterrupt(TimeUnit.NANOSECONDS.sleep(keepAlive.toNanos)).isRight &&
+              Try(write(AgentRoutes.KeepAlive)).fold(
+                _ => {
+                  locked(flag)(if open then caller.interrupt())
+                  false
+                },
+                _ => true
+              )
       }
       Using.resource(new AutoCloseable {
         def close(): Unit = {
@@ -186,7 +188,7 @@ object AguiRoutes {
           // the interrupt was this stream's signal, or `AguiRun` setting it again: not the server's to see. Cleared
           // before the join, which would otherwise throw, and after it
           Thread.interrupted(): Unit
-          while beat.isAlive do Try(beat.join()): Unit
+          while beat.isAlive do CancelledError.catchInterrupt(beat.join()): Unit
           Thread.interrupted(): Unit
         }
       })(_ => body(event => write(AguiSse.frame(event))))

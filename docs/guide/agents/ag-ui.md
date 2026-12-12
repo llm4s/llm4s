@@ -6,7 +6,8 @@ search_title: "AG-UI for Scala agents: CopilotKit and @ag-ui/client"
 nav_order: 17
 parent: Agents
 grand_parent: User Guide
-cites_open_issues: [2451, 3456, 3457, 3458]
+cites_open_issues: [3456, 3457, 3458]
+cites_issues: [2451]
 ---
 
 # AG-UI front ends
@@ -185,12 +186,14 @@ events, which is [#3458](https://github.com/llm4s/llm4s/issues/3458).
 
 - `POST /agui/threads/{threadId}`: a `RunAgentInput` whose `threadId` is the path's, run in-process with
   `Abandon`; `400` for a body that is not one.
-- `GET /agui/runs/{entryId}`: a run queued through `POST /threads/{threadId}/runs`, followed; `404` or `410` for
-  an entry that is unknown, reclaimed or another tenant's.
+- `GET /agui/runs/{entryId}`: a run queued through `POST /threads/{threadId}/runs`, followed; `404` for an id
+  never issued, `410` for an entry reclaimed or another tenant's, as the run queue answers both.
 
 `X-Tenant-Id` names the tenant. It is **not authentication**, and the example checks no ownership within a tenant:
 it shows the wiring, not a production server. Every response sends a keep-alive comment (`agui.keepAlive`, 15
-seconds), which finds a client that left, and the server has a 30-second write timeout.
+seconds), which finds a client that left, and the server has a 30-second write timeout. Undertow ends a connection
+at the first write after a silence longer than that, not only on a write that blocks, so the service refuses an
+`agui.keepAlive` or `events.wait` at or above it.
 
 ```bash
 sbt deployService/run    # the demo model needs no provider or key; LLM4S_SERVICE_APPROVAL=true asks before each tool call
