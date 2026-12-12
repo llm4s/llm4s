@@ -760,6 +760,64 @@ class WebhookDispatcherSpec
     m.gauges.asScala.map(_._1).toSet shouldBe Set("llm4s.agent.webhook.pending", "llm4s.agent.webhook.oldest.seconds")
   }
 
+  it should "back off from a poll interval after reclaims that throw, doubling up to the reclaim interval" in {
+    val waits = (1 to 12).map(WebhookDispatcher.reclaimBackoff(1.second, 10.minutes, _))
+    waits.take(10) shouldBe (0 until 10).map(n => (1L << n).seconds)
+    waits.drop(10) shouldBe Vector.fill(2)(10.minutes)
+    WebhookDispatcher.reclaimBackoff(1.second, 10.minutes, Int.MaxValue) shouldBe 10.minutes
+  }
+
+  /** The times of the calls to a dispatcher's outbox's reclaim, which throws unless `succeeds` says otherwise. */
+  final private class ReclaimCalls(succeeds: Int => Boolean = _ => false):
+    val times = new CopyOnWriteArrayList[Long]()
+    def outbox(f: Fixture): WebhookOutbox = new WebhookOutbox:
+      export f.outbox.{ delivery, redeliver, depth, settle, take }
+      def reclaim(lifetime: FiniteDuration, limit: Int): Result[Int] =
+        times.add(System.nanoTime())
+        if succeeds(times.size) then Right(0) else throw new IllegalStateException("the store fell over")
+    def awaitCalls(n: Int): Unit =
+      val deadline = System.nanoTime() + 15.seconds.toNanos
+      while times.size < n && System.nanoTime() < deadline do Thread.sleep(5)
+    def gaps: Vector[FiniteDuration] = times.asScala.toVector.sliding(2).map(p => (p(1) - p(0)).nanos).toVector
+
+  private def reclaimFailures: Vector[String] = logged.filter(_.contains("a reclaim failed"))
+
+  it should "try a reclaim that keeps throwing less and less often, logging each try with the count" in {
+    val f          = Fixture(always(200), endpointsOf())
+    val calls      = new ReclaimCalls()
+    val settings   = WebhookSettings.default.withPollInterval(10.millis)
+    val dispatcher = new WebhookDispatcher(calls.outbox(f), endpointsOf(), always(200), settings, MetricsCollector.noop)
+    dispatcher.start()
+    calls.awaitCalls(7)
+    Thread.sleep(300)
+    dispatcher.shutdown()
+    val n       = calls.times.size
+    val elapsed = (calls.times.asScala.last - calls.times.asScala.head).nanos
+    n should be >= 7
+    // only lower bounds, which a busy machine makes truer: each wait is at least 4/5 of its backoff, 10 ms doubled per
+    // try, so the tries in `elapsed` are at most 1 + log2(elapsed / 8 ms + 1), where a loop without a backoff makes
+    // elapsed / 10 ms
+    calls.gaps.zipWithIndex.foreach((gap, i) => gap should be >= 8.millis * (1L << i))
+    n should be <= 1 + (math.log(elapsed / 8.millis + 1) / math.log(2)).toInt
+    reclaimFailures.size shouldBe n
+    reclaimFailures.head should include("(1 in a row)")
+    reclaimFailures.last should include(s"($n in a row)")
+  }
+
+  it should "start the backoff again after a reclaim that did not throw" in {
+    val f          = Fixture(always(200), endpointsOf())
+    val calls      = new ReclaimCalls(succeeds = _ == 4)
+    val settings   = WebhookSettings.default.withPollInterval(10.millis)
+    val dispatcher = new WebhookDispatcher(calls.outbox(f), endpointsOf(), always(200), settings, MetricsCollector.noop)
+    dispatcher.reclaimEvery = 200.millis
+    dispatcher.start()
+    calls.awaitCalls(6)
+    dispatcher.shutdown()
+    // three throw, the fourth succeeds, and the count, which sets the backoff, starts again from the fifth
+    val inARow = """\((\d+) in a row\)""".r
+    reclaimFailures.take(5).flatMap(inARow.findFirstMatchIn(_).map(_.group(1))) shouldBe Vector("1", "2", "3", "1", "2")
+  }
+
   it should "send no more than its concurrency at once, and wait for the attempts in flight on shutdown" in {
     val inFlight = new AtomicInteger()
     val most     = new AtomicInteger()
