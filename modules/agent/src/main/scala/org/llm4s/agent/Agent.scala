@@ -4,7 +4,7 @@ import org.llm4s.annotation.{ Experimental, Stable }
 import org.llm4s.agent.delegation.{ ChildRef, DelegatedAnswers, DelegatedRequest, DelegationPlan }
 import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.middleware.GuardrailBlocked
-import org.llm4s.agent.graph.toolloop.{ AgentInput, LoopKeys, SettledTurn, ToolLoop, TurnOutput }
+import org.llm4s.agent.graph.toolloop.{ AgentInput, Compensations, LoopKeys, SettledTurn, ToolLoop, TurnOutput }
 import org.llm4s.error.{ CancelledError, ValidationError }
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.model.{ Message, SystemMessage, UserMessage }
@@ -310,7 +310,9 @@ final class Agent private[agent] (
         RunOutcome.Failed(Agent.AbandonedKind, Agent.AbandonedMessage),
         Agent.AbandonedMessage,
         settled,
-        amend = state => SettledTurn.closing(state, s"${settled.runId.value}/abandoned", reason)
+        amend = state => SettledTurn.closing(state, s"${settled.runId.value}/abandoned", reason),
+        // a run that stopped at its input cleared nothing: the turn before's records must not pass for its own
+        unstarted = Compensations.cleared
       )
 
   /**
@@ -343,11 +345,13 @@ final class Agent private[agent] (
    * The records are the latest turn's only: a new turn clears them, so compensate before the thread's next turn.
    * A turn refused at its input - an admission's block, a `beforeAgent` `Left`, a blank query - clears them too, so
    * compensating after it undoes nothing, never the turn before it. A run that failed at its input before its turn
-   * was stored (a cancel, an unavailable guardrail) committed nothing and cleared nothing: after [[abandon]]ing such
-   * a run the records are still the turn before's.
+   * was stored (a cancel, an unavailable guardrail) committed nothing, so [[abandon]] clears them in its place:
+   * abandon then compensate undoes nothing of the turn before.
    * An agent none of whose tools declares a compensation has no journal in its graph: a thread that holds records
-   * does not restore into it, for this call as for [[run]] (a `Left` naming the state key `compensations`), so keep
-   * a compensating tool on an agent whose threads hold records.
+   * does not restore into it, for this call as for [[run]] (a `Left` naming the state key `compensations`), until a
+   * turn on an agent that has such a tool, or the abandon of a run that stopped at its input, has cleared them.
+   * A subagent's calls are recorded in its child thread, which this refuses: its parent's compensate does not undo
+   * them. A `Failed` record stores the compensation's error message in the thread as given.
    * A thread with nothing recorded returns its records unchanged; one that does not exist is
    * `GraphError.NothingToRecover`, another tenant's `GraphError.TenantMismatch`, a child thread a
    * `ValidationError`. Do not start a turn on the thread meanwhile: an update that finds it moved on is refused
@@ -358,7 +362,7 @@ final class Agent private[agent] (
     threadId: ThreadId,
     config: RunConfig = RunConfig()
   ): Result[Vector[org.llm4s.agent.graph.toolloop.CompensationRecord]] =
-    import org.llm4s.agent.graph.toolloop.{ CompensationRecord, CompensationStatus, CompensationUpdate, Compensations }
+    import org.llm4s.agent.graph.toolloop.{ CompensationRecord, CompensationStatus, CompensationUpdate }
     val settled = configured(config)
     def latest: Result[Checkpoint] =
       runtime
@@ -881,7 +885,8 @@ final class Agent private[agent] (
       message,
       configured(config),
       amend = state => SettledTurn.closing(state, s"${config.runId.value}/settled", result),
-      owns = checkpoint => runs.contains(RunId(checkpoint.runId))
+      owns = checkpoint => runs.contains(RunId(checkpoint.runId)),
+      unstarted = Compensations.cleared
     )
 
   /** An observer whose listener is `listening`'s scoped to the run `config` starts, calling its `onEnd` at the scope's end. */

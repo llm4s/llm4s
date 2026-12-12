@@ -65,8 +65,7 @@ class CompensationJournalWireFormatSpec extends AnyFlatSpec with Matchers {
       """{"$type":"Settled","key":"key-1","status":"Compensated"}""" ->
         CompensationUpdate.Settled(IdempotencyKey("key-1"), CompensationStatus.Compensated),
       """{"$type":"Settled","key":"key-1","status":{"$type":"Failed","message":"backend down"}}""" ->
-        CompensationUpdate.Settled(IdempotencyKey("key-1"), CompensationStatus.Failed("backend down")),
-      "\"Reset\"" -> CompensationUpdate.Reset
+        CompensationUpdate.Settled(IdempotencyKey("key-1"), CompensationStatus.Failed("backend down"))
     )
     updates.foreach { (json, update) =>
       upickle.default.write(update) shouldBe json

@@ -8,6 +8,7 @@ import org.llm4s.agent.graph.middleware.{
   ApprovalMiddleware,
   BoundaryResult,
   GuardrailMiddleware,
+  GuardrailUnavailable,
   MiddlewareId,
   ModelContext
 }
@@ -319,6 +320,27 @@ class AgentCompensationSpec extends AnyFlatSpec with TestTimeLimit with Matchers
     undone shouldBe empty
   }
 
+  // #3523 review: a run that fails at its input commits nothing, so only its abandon can clear the turn before's
+  // records; without that, the guide's abandon-then-compensate undid a completed turn.
+  it should "undo nothing of a completed turn after the next turn fails at its input and is abandoned" in {
+    val undone = new ConcurrentLinkedQueue[Undo]()
+    val down = new AgentMiddleware {
+      val id: MiddlewareId = MiddlewareId("down")
+      override def beforeAgent(input: String, context: ModelContext): Result[BoundaryResult] =
+        if (input.contains("card")) Left(GuardrailUnavailable("cards", ValidationError("cards", "judge is down")))
+        else Right(BoundaryResult(input))
+    }
+    val agent  = bookedThenRefused(undone, _.withMiddleware(down))
+    val thread = ThreadId("failed-at-input")
+    agent.run(thread, "book").value.answer shouldBe Some("booked")
+
+    agent.run(thread, "my card is 4111").isLeft shouldBe true
+
+    agent.abandon(thread) shouldBe Right(())
+    agent.compensate(thread) shouldBe Right(Vector.empty)
+    undone shouldBe empty
+  }
+
   // #3523 review: the journal of a thread outlives the tool that wrote it
   it should "answer a record whose tool is gone, or no longer declares a compensation, Failed" in {
     val undone = new ConcurrentLinkedQueue[Undo]()
@@ -364,7 +386,7 @@ class AgentCompensationSpec extends AnyFlatSpec with TestTimeLimit with Matchers
 
     val without = built(
       Agent
-        .builder("assistant", ScriptedLLMClient.of(CompletionFixture.simple("never sent")))
+        .builder("assistant", ScriptedLLMClient.of(CompletionFixture.simple("without the tool")))
         .withRuntime(new GraphRuntime(store))
     )
     val refusal = "state key 'compensations' was removed from this graph"
@@ -377,6 +399,9 @@ class AgentCompensationSpec extends AnyFlatSpec with TestTimeLimit with Matchers
     again.run(thread, "anything else?").value.answer shouldBe Some("still here")
     again.compensate(thread) shouldBe Right(Vector.empty)
     undone shouldBe empty
+
+    // the clearing turn removed the key, so the thread now restores into the agent without the tool
+    without.run(thread, "and now?").value.answer shouldBe Some("without the tool")
   }
 
   it should "undo a completed turn when the caller asks, and not record a tool without a compensation" in {

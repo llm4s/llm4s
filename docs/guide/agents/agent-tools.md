@@ -396,14 +396,21 @@ A core `ToolFunction` gets one when it is adapted: `AgentTool.fromToolFunction(f
   at its input (an input guardrail or `admit` block, a `beforeAgent` `Left`, a blank query) clears them as well, so
   compensating after it undoes nothing: the turn before it is never undone in its place. A `fork` copies the
   records with the source calls' keys, so undoing a call from either thread sends the same key.
-- **A run that failed before its turn was stored cleared nothing.** A run cancelled, or stopped by an unavailable
-  guardrail or a failing hook, while still at its input is a failure `recover` continues, and it commits nothing.
-  After `abandon`, the records are still the turn before's: do not `compensate` then unless that turn is the one
-  to undo.
-- **Keep a compensating tool on an agent whose threads hold records.** The records are a state key that is part of
-  the agent's graph only while one of its tools declares a compensation. An agent built with none refuses a thread
-  that holds records, for `run` and `compensate` alike, as an agent refuses a thread that holds the state of a
-  middleware it no longer has. Any turn on an agent that still has one clears the records.
+- **Abandoning a run that failed before its turn was stored clears them too.** A run cancelled, or stopped by an
+  unavailable guardrail or a failing hook, while still at its input commits nothing, so it cannot clear the records
+  itself. `abandon` does it in its place: `abandon` then `compensate` undoes nothing, never the turn before.
+- **Keep a compensating tool on an agent while its threads hold records.** The records are a state key that is part
+  of the agent's graph only while one of its tools declares a compensation. An agent built with none refuses a
+  thread that holds records, for `run` and `compensate` alike, as an agent refuses a thread that holds the state of
+  a middleware it no longer has. Clearing removes the key, so once a turn on an agent that still has such a tool
+  has cleared the records, an agent without one runs the thread again. Compensated records stay until then.
+- **A record is of a call that returned a result, whether or not the tool ran.** A `wrapToolCall` middleware that
+  answers a call itself (a cache, a stub) still leaves a record, so an undo must be safe for a call that had no
+  effect.
+- **A subagent's calls are not undone by its parent's `compensate`.** They are recorded in the subagent's own
+  thread, which `compensate` refuses.
+- **A `Failed` record stores the undo's error message as given**, in the thread's checkpoint: keep content you
+  would not store out of the errors a compensation returns.
 
 The decisions behind these rules are in the
 [compensating tool actions spec](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-compensating-tool-actions-design.md).

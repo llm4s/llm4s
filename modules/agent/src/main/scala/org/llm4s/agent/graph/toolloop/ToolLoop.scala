@@ -1381,11 +1381,10 @@ object ToolLoop:
     val journalWrites: Set[StateKey[?, ?]] = if compensating then Set(Compensations.journal) else Set.empty
     // A turn's input clears the journal, so that it holds the latest turn's calls only - on every path that commits,
     // an input Block included: a turn refused at its input must not leave the turn before it to be compensated in
-    // its place. Nothing is written to a thread that holds no journal, nor by a graph without the key.
+    // its place. The key is removed, not emptied, so the thread restores into a family without it again. Nothing is
+    // written to a thread that holds no journal, nor by a graph without the key.
     def journalReset(state: ThreadState): StateUpdate =
-      if compensating && state.isSet(Compensations.journal) then
-        StateUpdate.update(Compensations.journal, CompensationUpdate.Reset)
-      else StateUpdate.empty
+      if compensating then Compensations.cleared(state) else StateUpdate.empty
     // whether a transfer keeps the context, by (source, target)
     val preserves = prepared.flatMap(p => p.agent.handoffs.map(h => (p.agent.id, h.target) -> h.preserveContext)).toMap
     // every key a tool or middleware of the family may write: the input and the finish write them all

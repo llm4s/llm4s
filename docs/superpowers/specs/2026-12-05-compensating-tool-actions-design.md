@@ -43,7 +43,8 @@ newest call first, without the undo itself running twice.
    - The cost: a snapshot that holds a value for a key the graph lacks does not restore, so a thread that holds
      records is refused by an agent rebuilt with no compensating tool at all (`run` and `compensate` alike), as a
      thread holding a removed middleware's state is. An agent that keeps any compensating tool restores it, and
-     answers a record whose own tool is gone `Failed`.
+     answers a record whose own tool is gone `Failed`. Clearing the journal removes the key rather than storing an
+     empty journal, so the refusal lasts only until a turn on an agent with a compensating tool has cleared it.
    - *Not done: the key in every loop's graph.* It would lift that refusal, but a snapshot records its graph's keys
      (its fingerprint and shape), so every agent's checkpoints would differ from those 1.0.0 wrote
      (`ObjectOutputFormatPinSpec` pins them byte for byte). Left for a decision of its own.
@@ -107,8 +108,12 @@ newest call first, without the undo itself running twice.
 - Compensation covers the latest turn. Start the next turn only after compensating, because the new turn clears the
   records.
 - A run that fails at its input before the turn is stored (a cancel, an unavailable guardrail, a failing hook)
-  commits nothing, so it does not clear the journal. After `abandon`, `compensate` would undo the turn before it.
-  Telling the two apart needs the abandoned run's position, which `abandon` does not pass on; a later issue.
+  commits nothing, so it does not clear the journal. `abandon`, and a queue worker's settle, clear it instead: the
+  runtime tells them the run was still at the graph's entry task. Until one of them runs the thread has an
+  incomplete run, which `compensate` refuses.
+- A `wrapToolCall` middleware that returns a success without running the tool still leaves a record: the loop
+  records the call's outcome, and cannot tell who produced it.
+- `CompensationStatus.Failed` stores the compensation's error message in the checkpoint as given.
 - A subagent's calls are recorded in its child thread. `compensate` refuses a child thread, and the parent's
   `compensate` does not reach into children. Compensating delegated work is a later issue.
 - A turn must not start on the thread while `compensate` runs. The runtime detects it (`CheckpointConflict` or

@@ -1,7 +1,7 @@
 package org.llm4s.agent.graph.toolloop
 
 import org.llm4s.agent.AgentId
-import org.llm4s.agent.graph.StateKey
+import org.llm4s.agent.graph.{ StateKey, StateUpdate, ThreadState }
 import org.llm4s.agent.graph.tool.{ AgentTool, ToolCompensation, ToolContent }
 import org.llm4s.annotation.Experimental
 import org.llm4s.error.{ CancelledError, ValidationError }
@@ -78,9 +78,6 @@ private[agent] enum CompensationUpdate derives ReadWriter:
   /** The compensation of the call keyed `key` ran: its record takes `status`. */
   case Settled(key: IdempotencyKey, status: CompensationStatus)
 
-  /** A new turn: the journal holds only the latest turn's calls. */
-  case Reset
-
 /** The compensation journal (#2454): the key, and running one record's compensation. */
 private[agent] object Compensations:
 
@@ -89,9 +86,10 @@ private[agent] object Compensations:
    * owns it: a call's record commits with the call's result, so a call whose result is stored is recorded, and one
    * cut short is not. The input clears it as a turn starts - also a turn it refuses, by an admission's block, a
    * `beforeAgent` `Left` or a blank query, so a refused turn never leaves the turn before it to be compensated; an
-   * output Block's retraction leaves it, since a blocked turn's effects outlive its state. Part of the
-   * graph only when a tool of the family declares a compensation, so a thread that holds a journal does not restore
-   * into a family with none.
+   * output Block's retraction leaves it, since a blocked turn's effects outlive its state. A run that stops at its
+   * input having committed nothing is cleared of it when it is abandoned or settled instead. Clearing removes the
+   * key ([[cleared]]), it does not store an empty journal: the key is part of the graph only when a tool of the
+   * family declares a compensation, and a thread that holds a value for it does not restore into a family with none.
    */
   val journal: StateKey[Vector[CompensationRecord], CompensationUpdate] =
     StateKey[Vector[CompensationRecord], CompensationUpdate]("compensations", Vector.empty)((records, update) =>
@@ -99,9 +97,12 @@ private[agent] object Compensations:
         case CompensationUpdate.Recorded(record) => records :+ record
         case CompensationUpdate.Settled(key, status) =>
           records.map(r => if r.idempotencyKey == key then r.withStatus(status) else r)
-        case CompensationUpdate.Reset => Vector.empty
       ): Result[Vector[CompensationRecord]]
     )
+
+  /** The update that clears `state`'s journal: its key removed, and nothing for a thread that holds none. */
+  def cleared(state: ThreadState): StateUpdate =
+    if state.isSet(journal) then StateUpdate.remove(journal) else StateUpdate.empty
 
   /** The record of `tool`'s successful call, or `None` when the tool declares no compensation. */
   def recorded(
