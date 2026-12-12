@@ -199,9 +199,10 @@ class OpenAICompatibleGrowthSafeConfigsSpec extends AnyFlatSpec with Matchers {
       s.fields(s.withReserveCompletion(base, 200)) shouldBe f.copy(reserveCompletion = 200)
       s.fields(s.withModel(base, "m2")) shouldBe f.copy(model = "m2")
       s.fields(s.withTimeouts(base, timeouts)) shouldBe f.copy(timeouts = timeouts)
-      val networked = s.withNetwork(base, network)
+      // non-default timeouts, so a withNetwork that resets them is seen
+      val networked = s.withNetwork(s.withTimeouts(base, timeouts), network)
       s.network(networked) shouldBe network
-      s.fields(networked) shouldBe f
+      s.fields(networked) shouldBe f.copy(timeouts = timeouts)
     }
 
     it should "keep the network through every other setter" in {
