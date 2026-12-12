@@ -1,0 +1,391 @@
+package org.llm4s.agent.agui
+
+import org.llm4s.agent.*
+import org.llm4s.agent.AgentFixture.built
+import org.llm4s.agent.SpecTools.{ call, calling }
+import org.llm4s.agent.agui.AguiEvent.*
+import org.llm4s.agent.agui.AguiRunSpec.{ deploy, stateOf, Seen, StreamingClient }
+import org.llm4s.agent.graph.*
+import org.llm4s.agent.graph.middleware.ApprovalMiddleware
+import org.llm4s.agent.guardrails.OutputGuardrail
+import org.llm4s.agent.service.*
+import org.llm4s.error.ValidationError
+import org.llm4s.llmconnect.LLMClient
+import org.llm4s.llmconnect.model.*
+import org.llm4s.testutil.TestTimeLimit
+import org.llm4s.types.Result
+import org.scalatest.{ BeforeAndAfterEach, EitherValues, OptionValues }
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import java.util.concurrent.{ ConcurrentLinkedQueue, CopyOnWriteArrayList }
+import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
+
+/**
+ * Slice U4 of #2451: the queued-run follow mode, `AguiRun.follow` (design, settled point 1 and decision 6). A queued
+ * run, executed by a worker over its own runtime, is followed by an agent over another runtime on the same store, as
+ * another instance would: durable fidelity only, so no text, reasoning or tool call events, then the closing
+ * `MESSAGES_SNAPSHOT` and terminal event from the entry's closing checkpoint. The expected values come from the design.
+ */
+class AguiFollowSpec
+    extends AnyFlatSpec
+    with TestTimeLimit
+    with Matchers
+    with EitherValues
+    with OptionValues
+    with BeforeAndAfterEach {
+
+  private val workers = new ConcurrentLinkedQueue[AgentWorker]()
+
+  override def afterEach(): Unit = {
+    workers.asScala.foreach(_.shutdown())
+    workers.clear()
+  }
+
+  private val queueSettings = RunQueueSettings(lease = LeasePolicy(ttl = 2.seconds, renewEvery = 200.millis))
+
+  /** A store, a worker's agent over one runtime, and a follower's agent over another: two instances. */
+  final private class Instances(build: AgentBuilder => AgentBuilder, client: () => LLMClient, startWorker: Boolean) {
+    val store = new InMemoryCheckpointer()
+    private def agent(): Agent =
+      built(build(Agent.builder("assistant", client()).withRuntime(new GraphRuntime(store))))
+    val worker: AgentWorker =
+      AgentWorker(
+        store.runQueue,
+        store,
+        Seq(QueuedAgent(agent())),
+        WorkerSettings(pollInterval = 20.millis, sweepEvery = None, drainGrace = 2.seconds),
+        queueSettings
+      ).value
+    workers.add(worker)
+    if startWorker then worker.start()
+    val follower: Agent         = agent()
+    val submitter: RunSubmitter = new RunSubmitter(store.runQueue, store, queueSettings)
+
+    def submit(thread: String, query: String, tenant: Option[TenantId] = None): EntryId =
+      submitter.submit(ThreadId(thread), follower.id, QueuedInput.query(query), tenant).value.entryId
+
+    def follow(
+      entry: EntryId,
+      scope: AguiScope = AguiScope.Unscoped,
+      options: AguiOptions = AguiOptions.default
+    ): Vector[AguiEvent] = {
+      val seen = new Seen
+      AguiRun.follow(follower, submitter, entry, scope, options, pageSize = 2, pageWait = 200.millis)(seen.emit).value
+      checked(seen.all)
+    }
+  }
+
+  private def streamingTool(replies: Completion*): Instances =
+    new Instances(
+      _.withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]()))).withStreaming(),
+      () => new StreamingClient(ScriptedLLMClient.of(replies*)),
+      startWorker = true
+    )
+
+  /** Answers the n-th reply for a conversation holding n tool results, then "ok": the same on every instance. */
+  final private class ByToolResults(replies: Completion*) extends LLMClient {
+    override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] =
+      Right(
+        replies.lift(conversation.messages.count(_.isInstanceOf[ToolMessage])).getOrElse(CompletionFixture.simple("ok"))
+      )
+    override def streamComplete(conversation: Conversation, options: CompletionOptions)(
+      onChunk: StreamedChunk => Unit
+    ): Result[Completion] = complete(conversation, options)
+    override def contextWindow: Int     = 128000
+    override def reserveCompletion: Int = 4096
+  }
+
+  private def checked(events: Vector[AguiEvent]): Vector[AguiEvent] = {
+    withClue(events.map(_.eventType)) {
+      events.flatMap(e => AguiSchema.errors(e.toJson)) shouldBe empty
+      AguiOrdering.violations(events, Set.empty) shouldBe empty
+    }
+    events
+  }
+
+  private def contentTypes(events: Vector[AguiEvent]): Vector[String] =
+    events.map(_.eventType).filter(t => t.startsWith("TEXT_") || t.startsWith("TOOL_CALL") || t.startsWith("REASONING"))
+
+  private def texts(events: Vector[AguiEvent]): Vector[(String, String)] =
+    events
+      .collect { case MessagesSnapshot(ms) => ms }
+      .lastOption
+      .getOrElse(fail("no MESSAGES_SNAPSHOT"))
+      .map(m => m("role").str -> m.value.get("content").map(_.str).getOrElse(""))
+
+  "AguiRun.follow" should "follow a queued run another runtime executes: no content events, the snapshot, then RUN_FINISHED" in {
+    val instances = streamingTool(calling(call("c1", "deploy", "a")), CompletionFixture.simple("Deployed it"))
+    val entry     = instances.submit("f-done", "deploy a")
+    val events    = instances.follow(entry)
+
+    events.head shouldBe RunStarted("f-done", entry.value.toString, None)
+    contentTypes(events) shouldBe empty
+    texts(events).map(_._1) shouldBe Vector("user", "assistant", "tool", "assistant")
+    (texts(events).head, texts(events).last) shouldBe (("user" -> "deploy a"), ("assistant" -> "Deployed it"))
+    events.init.last shouldBe a[MessagesSnapshot]
+    events.last match {
+      case RunFinished(thread, run, result, AguiOutcome.Success, _) =>
+        (thread, run, result) shouldBe (("f-done", entry.value.toString, Some(ujson.Str("Deployed it"))))
+      case other => fail(s"expected RUN_FINISHED, got $other")
+    }
+  }
+
+  it should "end a queued run that suspends on an approval with the interrupt outcome, state {} first" in {
+    val instances = new Instances(
+      _.withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+        .withMiddleware(new ApprovalMiddleware(_ => Some("review"))),
+      () => ScriptedLLMClient.of(calling(call("c1", "deploy", "prod")), CompletionFixture.simple("ok")),
+      startWorker = true
+    )
+    val events = instances.follow(instances.submit("f-approval", "deploy prod"))
+
+    contentTypes(events) shouldBe empty
+    events.takeRight(3).map(_.eventType) shouldBe Vector("STATE_SNAPSHOT", "MESSAGES_SNAPSHOT", "RUN_FINISHED")
+    events.takeRight(3).head shouldBe StateSnapshot(ujson.Obj())
+    events.last match {
+      case RunFinished(_, _, None, AguiOutcome.Interrupt(Vector(interrupt)), _) =>
+        interrupt.reason shouldBe "tool_call"
+        interrupt.toolCallId shouldBe Some("c1")
+        interrupt.message shouldBe Some("review")
+      case other => fail(s"expected one interrupt, got $other")
+    }
+  }
+
+  it should "not give a suspended entry another turn's interrupts once its thread was resumed" in {
+    val instances = new Instances(
+      _.withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+        .withMiddleware(new ApprovalMiddleware(_ => Some("review"))),
+      () => new ByToolResults(calling(call("c1", "deploy", "prod")), calling(call("c2", "deploy", "again"))),
+      startWorker = true
+    )
+    val entry = instances.submit("f-moved", "deploy prod")
+    val first = instances.follow(entry)
+    val c1    = first.last.asInstanceOf[RunFinished].outcome.asInstanceOf[AguiOutcome.Interrupt].interrupts.head
+    // the client resumes the thread in-process: the follower's model then asks for c2, which waits too
+    val resume = AguiRunSpec.resuming(
+      "f-moved",
+      AguiRunSpec.answer(c1.id, AguiRunSpec.resolved(ujson.Obj("approved" -> true)))
+    )
+    val seen = new Seen
+    AguiRun.stream(instances.follower, AguiInput.parse(resume).value, AguiScope.Unscoped)(seen.emit)
+    seen.all.last.asInstanceOf[RunFinished].outcome shouldBe a[AguiOutcome.Interrupt]
+
+    // following the first entry again: its own interrupt is no longer pending, and c2 is not its
+    val again = instances.follow(entry)
+    again.last shouldBe RunError(AguiMapper.FailedMessage, Some(AguiMapper.Codes.Failed))
+    (again.mkString should not).include("c2")
+  }
+
+  it should "end an entry cancelled before any worker takes it with RUN_FINISHED cancelled" in {
+    val queued = new Instances(identity, () => ScriptedLLMClient.of(CompletionFixture.simple("never")), false)
+    val entry  = queued.submit("f-cancel", "go")
+    queued.submitter.cancel(None, CancelTarget.Entry(entry)).value
+    val events = queued.follow(entry)
+    events.map(_.eventType) shouldBe Vector("RUN_STARTED", "RUN_FINISHED")
+    events.last.asInstanceOf[RunFinished].outcome shouldBe AguiOutcome.Cancelled
+  }
+
+  it should "refuse another tenant's entry with Left and emit nothing" in {
+    val instances = new Instances(identity, () => ScriptedLLMClient.of(CompletionFixture.simple("x")), false)
+    val entry     = instances.submit("f-tenant", "mine", Some(TenantId("a")))
+    val seen      = new Seen
+    val other     = AguiScope.Tenant(TenantId("b"), Principal("p"))
+    AguiRun
+      .follow(instances.follower, instances.submitter, entry, other, pageWait = 100.millis)(seen.emit)
+      .isLeft shouldBe
+      true
+    seen.all shouldBe empty
+    // the owner follows it under its own tenant
+    instances.worker.start()
+    val own = instances.follow(entry, AguiScope.Tenant(TenantId("a"), Principal("p")))
+    own.last shouldBe a[RunFinished]
+  }
+
+  it should "stop following when the client goes, and leave the run to the queue" in {
+    val instances = new Instances(identity, () => ScriptedLLMClient.of(CompletionFixture.simple("still ran")), false)
+    val entry     = instances.submit("f-gone", "go")
+    var calls     = 0
+    AguiRun
+      .follow(instances.follower, instances.submitter, entry, AguiScope.Unscoped, pageWait = 100.millis) { _ =>
+        calls += 1
+        throw new java.io.IOException("the client went away")
+      }
+      .value
+    calls shouldBe 1
+    instances.worker.start()
+    val closed = instances.submitter.await(None, entry, 10.seconds).value
+    closed.outcome.value shouldBe a[EntryOutcome.Done]
+  }
+
+  it should "stop following with one RUN_ERROR when the caller is interrupted, the run left open" in {
+    val instances = new Instances(identity, () => ScriptedLLMClient.of(CompletionFixture.simple("x")), false)
+    val entry     = instances.submit("f-interrupt", "go")
+    val seen      = new Seen
+    var flagged   = false
+    val caller = Thread.ofPlatform().start { () =>
+      AguiRun.follow(instances.follower, instances.submitter, entry, AguiScope.Unscoped, pageWait = 30.seconds)(
+        seen.emit
+      ): Unit
+      flagged = Thread.currentThread().isInterrupted
+    }
+    while !seen.all.exists(_.isInstanceOf[RunStarted]) do Thread.sleep(10)
+    caller.interrupt()
+    caller.join(10000)
+    caller.isAlive shouldBe false
+    flagged shouldBe true
+    checked(seen.all).map(_.eventType) shouldBe Vector("RUN_STARTED", "RUN_ERROR")
+    seen.all.last shouldBe RunError("following the run stopped; the run goes on", Some(AguiMapper.Codes.Failed))
+    instances.submitter.entry(None, entry).value.outcome shouldBe None
+  }
+
+  it should "end a turn an output guardrail blocks with RUN_ERROR llm4s:blocked, its answer in no event" in {
+    val refuses = new OutputGuardrail {
+      val name: String                            = "NoSecrets"
+      def validate(value: String): Result[String] = Left(ValidationError.invalid("output", "no secrets"))
+    }
+    val instances = new Instances(
+      _.withOutputGuardrails(refuses),
+      () => ScriptedLLMClient.of(CompletionFixture.simple("the secret")),
+      startWorker = true
+    )
+    val events = instances.follow(instances.submit("f-blocked", "tell me"))
+    events.foreach(e => (ujson.write(e.toJson) should not).include("the secret"))
+    events.last shouldBe RunError("the turn was blocked by guardrail 'NoSecrets'", Some(AguiMapper.Codes.Blocked))
+  }
+
+  it should "with a state view, send state events that end at the view of the closing checkpoint" in {
+    val counting = AguiStateView { c =>
+      val n = c.snapshot.state.get("messages").fold(0)(_.value.arr.size)
+      Right(Some(ujson.Obj("messages" -> n, "note" -> "how many messages the thread holds")))
+    }
+    val instances = streamingTool(calling(call("c1", "deploy", "a")), CompletionFixture.simple("Deployed it"))
+    val entry     = instances.submit("f-state", "deploy a")
+    val events    = instances.follow(entry, options = AguiOptions.default.withStateView(counting))
+    events.count(_.isInstanceOf[StateSnapshot]) should be >= 1
+    val closing = instances.follower.runtime.history(ThreadId("f-state"), limit = 1).value.head
+    stateOf(events) shouldBe counting.view(closing).value.value
+    stateOf(events)("messages").num shouldBe 4
+  }
+
+  it should "count a client that left as client_gone, not as an error" in {
+    val instances = new Instances(identity, () => ScriptedLLMClient.of(CompletionFixture.simple("x")), false)
+    def follow(emit: AguiEvent => Unit, interrupt: Boolean): org.llm4s.agent.metrics.RecordingMetrics = {
+      val metrics = new org.llm4s.agent.metrics.RecordingMetrics
+      val entry   = instances.submit(s"f-gone-count-${java.util.UUID.randomUUID()}", "go")
+      val options = AguiOptions.default.withMetrics(metrics)
+      val caller = Thread.ofPlatform().start { () =>
+        AguiRun
+          .follow(instances.follower, instances.submitter, entry, AguiScope.Unscoped, options, pageWait = 30.seconds)(
+            emit
+          ): Unit
+      }
+      if interrupt then
+        // the keep-alive's signal: the caller is interrupted, and the RUN_ERROR it then writes fails
+        while caller.getState != Thread.State.TIMED_WAITING && caller.getState != Thread.State.WAITING do
+          Thread.sleep(10)
+        caller.interrupt()
+      caller.join(10000)
+      caller.isAlive shouldBe false
+      metrics
+    }
+    val atOnce = follow(_ => throw new java.io.IOException("gone"), interrupt = false)
+    val viaKeepAlive = follow(
+      {
+        case _: RunStarted => ()
+        case _             => throw new java.io.IOException("gone")
+      },
+      interrupt = true
+    )
+    Seq(atOnce, viaKeepAlive).foreach { metrics =>
+      metrics.series(AguiMetrics.Runs) shouldBe Map(Vector("assistant", "client_gone") -> 1.0)
+      metrics.series(AguiMetrics.Errors) shouldBe empty
+    }
+  }
+
+  "AguiFollow.status" should "end each way an entry closes with one terminal event, as decision 6 maps it" in {
+    import AguiFixtures.checkpoint
+    val thread  = AguiFixtures.Thread
+    val closing = checkpoint(Seq(UserMessage("q"), AssistantMessage("a"))).withOutcome(RunOutcome.Answered)
+    val stopped = RunStoppedDetails()
+    val noPending: Checkpoint => Result[AgentStatus] = _ => fail("not suspended")
+    def ended(terminal: Option[RunEvent], outcome: Option[EntryOutcome], at: Option[Checkpoint] = Some(closing)) = {
+      val status = AguiFollow.status(thread, terminal, outcome, at, noPending)
+      val events = AguiFixtures.mapper().finished(status.map(AguiFixtures.result(_)), at)
+      events.count(e => e.isInstanceOf[RunFinished] || e.isInstanceOf[RunError]) shouldBe 1
+      events.last
+    }
+    def code(e: AguiEvent): Option[String] = e match {
+      case RunError(_, c) => c
+      case other          => fail(s"expected RUN_ERROR, got $other")
+    }
+    val done = Some(EntryOutcome.Done(Some("c1"), Some(CheckpointStatus.Completed)))
+
+    code(
+      ended(Some(RunEvent.RunTimedOut(stopped)), Some(EntryOutcome.Failed(FailureReason.RunFailed("late"))))
+    ) shouldBe
+      Some(AguiMapper.Codes.TimedOut)
+    ended(Some(RunEvent.RunCancelled(stopped)), done).asInstanceOf[RunFinished].outcome shouldBe AguiOutcome.Cancelled
+    ended(None, Some(EntryOutcome.Interrupted(None))).asInstanceOf[RunFinished].outcome shouldBe AguiOutcome.Cancelled
+    ended(None, Some(EntryOutcome.Cancelled(CancelReason.ThreadDeleted)), None)
+      .asInstanceOf[RunFinished]
+      .outcome shouldBe AguiOutcome.Cancelled
+    Seq(
+      FailureReason.RunFailed("secret details"),
+      FailureReason.AttemptsExhausted(3),
+      FailureReason.Unrunnable("why"),
+      FailureReason.Abandoned
+    ).foreach { reason =>
+      val last = ended(Some(RunEvent.RunCompleted), Some(EntryOutcome.Failed(reason)))
+      code(last) shouldBe Some(AguiMapper.Codes.Failed)
+      last.asInstanceOf[RunError].message shouldBe AguiMapper.FailedMessage
+    }
+    code(ended(None, Some(EntryOutcome.Failed(FailureReason.Blocked("g"))))) shouldBe Some(AguiMapper.Codes.Blocked)
+    code(ended(None, Some(EntryOutcome.Failed(FailureReason.OutputInvalid(Vector("e")))))) shouldBe
+      Some(AguiMapper.Codes.Failed)
+    ended(Some(RunEvent.RunCompleted), done).asInstanceOf[RunFinished].result shouldBe Some(ujson.Str("a"))
+    // no closing checkpoint: an error, so no empty snapshot replaces the client's messages
+    code(ended(Some(RunEvent.RunCompleted), done, None)) shouldBe Some(AguiMapper.Codes.Failed)
+
+    // a cancel of the entry wins over its last attempt's timeout: the client asked for it
+    Seq(EntryOutcome.Cancelled(CancelReason.Requested(None)), EntryOutcome.Interrupted(None)).foreach { outcome =>
+      ended(Some(RunEvent.RunTimedOut(stopped)), Some(outcome)).asInstanceOf[RunFinished].outcome shouldBe
+        AguiOutcome.Cancelled
+    }
+
+    // with exposeErrors the message is the error's own: OutputInvalid's, or the failure's kind, never its details
+    val exposing = AguiOptions.default.withExposeErrors(true)
+    def exposed(outcome: EntryOutcome): String = {
+      val status = AguiFollow.status(thread, None, Some(outcome), Some(closing), noPending)
+      AguiFixtures.mapper(exposing).finished(status.map(AguiFixtures.result(_)), Some(closing)).last match {
+        case RunError(message, _) => message
+        case other                => fail(s"expected RUN_ERROR, got $other")
+      }
+    }
+    exposed(EntryOutcome.Failed(FailureReason.OutputInvalid(Vector("e")))) shouldBe
+      GraphError.OutputInvalid(Vector("e")).message
+    val failed = exposed(EntryOutcome.Failed(FailureReason.RunFailed("secret details")))
+    failed should include("RunFailed")
+    (failed should not).include("secret details")
+    failed should not be GraphError.OutputInvalid(Vector("e")).message
+  }
+
+  "AguiFollow.settled" should "give each recorded outcome's status, as the run's own result had it" in {
+    import AguiFixtures.checkpoint
+    val answered = checkpoint(Seq(UserMessage("q"), AssistantMessage("a")))
+    AguiFollow.settled(answered.withOutcome(RunOutcome.Answered)).value shouldBe AgentStatus.Completed("a")
+    AguiFollow.settled(answered.withOutcome(RunOutcome.Truncated)).value shouldBe AgentStatus.Truncated("a")
+    AguiFollow.settled(checkpoint(Seq(UserMessage("q"))).withOutcome(RunOutcome.Truncated)).value shouldBe
+      AgentStatus.Truncated("")
+    AguiFollow.settled(answered.withOutcome(RunOutcome.StepLimitReached)).value shouldBe AgentStatus.StepLimitReached
+    AguiFollow.settled(answered.withOutcome(RunOutcome.TokenLimitReached)).value shouldBe AgentStatus.TokenLimitReached
+    AguiFollow.settled(answered.withOutcome(RunOutcome.Blocked("g"))).value shouldBe AgentStatus.Blocked("g", None)
+    AguiFollow.settled(answered.withOutcome(RunOutcome.OutputInvalid(Vector("e")))).left.value shouldBe
+      GraphError.OutputInvalid(Vector("e"))
+    AguiFollow.settled(answered.withOutcome(RunOutcome.Failed("kind", "a message"))).left.value.message should not
+    include("a message")
+    AguiFollow.settled(answered).isLeft shouldBe true
+    AguiFollow.settled(checkpoint(Seq(UserMessage("q"))).withOutcome(RunOutcome.Answered)).isLeft shouldBe true
+  }
+}

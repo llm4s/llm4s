@@ -37,6 +37,8 @@ final case class ExampleSchedule(
  * {{{
  * llm4s.deploy-service {
  *   agent   { id = "assistant", model = "demo", toolDelay = 2 seconds }  # LLM4S_SERVICE_MODEL, LLM4S_SERVICE_TOOL_DELAY
+ *   agent.approval = false                                                 # LLM4S_SERVICE_APPROVAL
+ *   agui    { keepAlive = 15 seconds }
  *   events  { wait = 15 seconds, pageSize = 100 }
  *   metrics { enabled = true }                                             # LLM4S_SERVICE_METRICS
  *   webhook { name = "default", url = ..., secret = ..., allowPrivateAddresses = false }
@@ -61,6 +63,8 @@ final case class ExampleSchedule(
  * @param metricsEnabled whether `GET /metrics` serves the runtime's metrics
  * @param webhook        the one webhook endpoint runs may name, under its name; `None` when no `url` is set
  * @param schedule       the schedule the service creates at start; `None` when no `cron` is set
+ * @param approval       whether the demo model's `pause` call waits for a person's approval, so a run suspends on it
+ * @param aguiKeepAlive  how often an AG-UI response sends a keep-alive comment, which also finds a client that left
  */
 final case class AgentServiceConfig(
   agentId: AgentId,
@@ -70,13 +74,39 @@ final case class AgentServiceConfig(
   pageSize: Int,
   metricsEnabled: Boolean,
   webhook: Option[(WebhookName, WebhookEndpoint)] = None,
-  schedule: Option[ExampleSchedule] = None
-)
+  schedule: Option[ExampleSchedule] = None,
+  approval: Boolean = false,
+  aguiKeepAlive: FiniteDuration = 15.seconds
+):
+  // built in code too, not only by `load`: no event stream may stay silent long enough for the write timeout
+  require(
+    AgentServiceConfig.withinWriteTimeout(eventsWait),
+    s"eventsWait must be at most ${AgentServiceConfig.MaxSilence}, was $eventsWait"
+  )
+  require(
+    AgentServiceConfig.withinWriteTimeout(aguiKeepAlive),
+    s"aguiKeepAlive must be at most ${AgentServiceConfig.MaxSilence}, was $aguiKeepAlive"
+  )
 
 object AgentServiceConfig:
 
   /** The path of the service's block. */
   val Path: String = "llm4s.deploy-service"
+
+  /**
+   * How long one write to a client may take (`DeployServiceMain`'s server option). Undertow ends the connection at the
+   * first write after a silence longer than this, not only on a write that blocks, so every event stream writes more
+   * often. Defined before [[default]], which checks against it.
+   */
+  val WriteTimeout: FiniteDuration = 30.seconds
+
+  /**
+   * The longest `events.wait` and `agui.keepAlive`: half the write timeout. A keep-alive follows a wait plus a store
+   * read and its own write (`GET /runs/{entryId}/events`), so a wait just under the timeout could still exceed it.
+   */
+  val MaxSilence: FiniteDuration = WriteTimeout / 2
+
+  private[deploy] def withinWriteTimeout(gap: FiniteDuration): Boolean = gap <= MaxSilence
 
   /** The defaults of `reference.conf`, for tests that build a service in code. */
   val default: AgentServiceConfig =
@@ -102,6 +132,7 @@ object AgentServiceConfig:
         delay    <- duration("agent.toolDelay")
         wait     <- duration("events.wait")
         _        <- Either.cond(wait > Duration.Zero, (), invalid(s"$Path.events.wait", "must be positive"))
+        _        <- belowWriteTimeout("events.wait", wait)
         pageSize <- field("events.pageSize")(c.getInt("events.pageSize"))
         _ <- Either.cond(
           pageSize >= 1 && pageSize <= 1000,
@@ -111,7 +142,14 @@ object AgentServiceConfig:
         metrics  <- field("metrics.enabled")(c.getBoolean("metrics.enabled"))
         webhook  <- webhookOf(c)
         schedule <- scheduleOf(c)
-      yield AgentServiceConfig(agentId, model, delay, wait, pageSize, metrics, webhook, schedule)
+        approval <-
+          if c.hasPath("agent.approval") then field("agent.approval")(c.getBoolean("agent.approval")) else Right(false)
+        keepAlive <-
+          if !c.hasPath("agui.keepAlive") then Right(15.seconds)
+          else duration("agui.keepAlive")
+        _ <- Either.cond(keepAlive > Duration.Zero, (), invalid(s"$Path.agui.keepAlive", "must be positive"))
+        _ <- belowWriteTimeout("agui.keepAlive", keepAlive)
+      yield AgentServiceConfig(agentId, model, delay, wait, pageSize, metrics, webhook, schedule, approval, keepAlive)
     }
 
   /**
@@ -173,6 +211,13 @@ object AgentServiceConfig:
       case "demo"     => Right(AgentModel.Demo)
       case "provider" => Right(AgentModel.Provider)
       case other      => Left(invalid(s"$Path.agent.model", s"must be demo or provider, was '$other'"))
+
+  private def belowWriteTimeout(key: String, gap: FiniteDuration): Result[Unit] =
+    Either.cond(
+      withinWriteTimeout(gap),
+      (),
+      invalid(s"$Path.$key", s"must be at most $MaxSilence, half the server's write timeout ($WriteTimeout), was $gap")
+    )
 
   private def invalid(path: String, why: String): ConfigurationError =
     ConfigurationError(s"Invalid $path: $why", List(path))

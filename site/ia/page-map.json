@@ -60,6 +60,7 @@
   ["Guides", "Agents", "guide/context-window-pruning.md", "move", "Into guide/agents/"],
   ["Guides", "Agents", "guide/agents/streaming.md", "keep", ""],
   ["Guides", "Agents", "guide/agents/human-review.md", "keep", ""],
+  ["Guides", "Agents", "guide/agents/ag-ui.md", "new", "AG-UI front ends (#2451)"],
   ["Guides", "Agents", "guide/agents/handoffs.md", "keep", ""],
   ["Guides", "Agents", "guide/agents/delegation.md", "keep", ""],
   ["Guides", "Agents", "guide/patterns/multi-agent-orchestration.md", "move", "Beside handoffs and graphs"],

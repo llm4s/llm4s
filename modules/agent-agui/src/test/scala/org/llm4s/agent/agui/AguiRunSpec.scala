@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.{ AtomicBoolean, AtomicInteger }
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
+import scala.util.chaining.*
 
 /**
  * Slice U2 of #2451: `AguiRun`, an AG-UI request run in-process against an agent with a scripted model (design,
@@ -1009,6 +1010,829 @@ class AguiRunSpec
     ))
   }
 
+  // ---- state and messages (slice U3, design decision 5)
+
+  it should "send no state event without a view, except the {} snapshot of an interrupt ending" in {
+    val ran = new CopyOnWriteArrayList[String]()
+    val tools = runAgui(
+      streaming(ScriptedLLMClient.of(calling(call("c1", "deploy", "x")), CompletionFixture.simple("ok"))),
+      input("t-nostate")
+    )
+    tools.collect { case e @ (_: StateSnapshot | _: StateDelta) => e } shouldBe empty
+    tools.last shouldBe a[RunFinished]
+
+    val suspended =
+      runAgui(approving(ScriptedLLMClient.of(calling(call("c1", "deploy", "prod"))), ran), input("t-nostate-i"))
+    suspended.collect { case e @ (_: StateSnapshot | _: StateDelta) => e } shouldBe Vector(StateSnapshot(ujson.Obj()))
+    types(suspended).takeRight(3) shouldBe Vector("STATE_SNAPSHOT", "MESSAGES_SNAPSHOT", "RUN_FINISHED")
+  }
+
+  it should "with a view, send its snapshot after RUN_STARTED and deltas that end at the view of the closing checkpoint" in {
+    val client = ScriptedLLMClient.of(
+      calling(call("c1", "deploy", "a")),
+      CompletionFixture.simple("first"),
+      calling(call("c2", "deploy", "b")),
+      CompletionFixture.simple("second")
+    )
+    val agent   = streaming(client)
+    val options = AguiOptions.default.withStateView(Counting)
+    val first   = runAgui(agent, input("t-view", "one"), options = options)
+    // a new thread has no checkpoint before the turn: its first state event is the first view's snapshot (the
+    // ordering checker refuses a delta before it)
+    stateOf(first) shouldBe viewOfLatest(agent, "t-view")
+    lastStateIndex(first) should be < (first.length - 1)
+
+    val before = viewOfLatest(agent, "t-view")
+    val second = runAgui(agent, input("t-view", "two"), options = options)
+    second(1) shouldBe StateSnapshot(before)
+    second.count(_.isInstanceOf[StateDelta]) should be >= 1
+    stateOf(second) shouldBe viewOfLatest(agent, "t-view")
+    stateOf(second) should not be before
+    second.last shouldBe a[RunFinished]
+  }
+
+  it should "read one checkpoint per writer batch, the batch's newest, off the listener, and send STATE_DELTA only on a change" in {
+    def burstRun(thread: String, view: AguiStateView) =
+      val listeners = new CopyOnWriteArrayList[Thread]()
+      val batches   = new CopyOnWriteArrayList[Vector[String]]()
+      val reads     = new CopyOnWriteArrayList[(String, Thread)]()
+      val gate      = new CountDownLatch(1)
+      val probe = AguiRun.Probe(
+        onListen = e =>
+          listeners.add(Thread.currentThread())
+          e match
+            case StreamEvent.Durable(r) if r.event == RunEvent.RunCompleted => gate.countDown()
+            case _                                                          => ()
+        ,
+        onBatch = ids => batches.add(ids): Unit,
+        onStateRead = id => reads.add(id -> Thread.currentThread()): Unit
+      )
+      val agent = streaming(
+        ScriptedLLMClient.of(
+          calling(call("c1", "deploy", "a")),
+          calling(call("c2", "deploy", "b")),
+          calling(call("c3", "deploy", "c")),
+          CompletionFixture.simple("done")
+        )
+      )
+      val seen = new Seen
+      // the writer is held at its first frame until the run has committed its last checkpoint
+      val emit: AguiEvent => Unit = e =>
+        gate.await(30, TimeUnit.SECONDS)
+        seen.emit(e)
+      AguiRun.probed(
+        agent,
+        AguiInput.parse(input(thread)).value,
+        AguiScope.Unscoped,
+        AguiOptions.default.withStateView(view),
+        RunConfig(),
+        probe
+      )(emit)
+      val events = checked(seen.all)
+      (agent, events, batches.asScala.toVector, reads.asScala.toVector, listeners.asScala.toSet)
+
+    val (agent, events, batches, reads, listeners) = burstRun("t-burst", Counting)
+    val marked                                     = batches.filter(_.nonEmpty)
+    marked.flatten.size should be >= 4
+    // coalesced: the commits made while the writer was held are one batch, read once, its newest; a batch whose
+    // newest was read already (the closing's mark of the checkpoint the run ended on) is not read again
+    reads.size should be < marked.flatten.size
+    reads.map(_._1) shouldBe marked
+      .map(_.last)
+      .foldLeft(Vector.empty[String])((acc, id) => if acc.lastOption.contains(id) then acc else acc :+ id)
+    reads.map(_._2).toSet.intersect(listeners) shouldBe empty
+    events.last shouldBe a[RunFinished]
+    stateOf(events) shouldBe viewOfLatest(agent, "t-burst")
+
+    // a view that never changes: one snapshot, no delta, though checkpoints are read
+    val fixed                      = AguiStateView(_ => Right(Some(ujson.Obj("fixed" -> 1))))
+    val (_, same, _, sameReads, _) = burstRun("t-burst-fixed", fixed)
+    sameReads should not be empty
+    same.collect { case e @ (_: StateSnapshot | _: StateDelta) => e } shouldBe Vector(
+      StateSnapshot(ujson.Obj("fixed" -> 1))
+    )
+  }
+
+  it should "give the closing snapshot's messages ids <thread>.<index> and their AG-UI roles" in {
+    val agent  = streaming(ScriptedLLMClient.of(calling(call("c1", "deploy", "x")), CompletionFixture.simple("done")))
+    val events = runAgui(agent, input("t-ids", "go"))
+    val ms     = events.collect { case MessagesSnapshot(ms) => ms }.loneElement
+    ms.map(_("id").str) shouldBe Vector("t-ids.0", "t-ids.1", "t-ids.2", "t-ids.3")
+    ms.map(_("role").str) shouldBe Vector("user", "assistant", "tool", "assistant")
+    ms(1)("toolCalls")(0)("id").str shouldBe "c1"
+    ms(2)("toolCallId").str shouldBe "c1"
+    ms(3)("content").str shouldBe "done"
+  }
+
+  it should "leave a blocked turn out of the closing snapshot and of every state event, the state ending retracted" in {
+    // F2: with and without a tool call before the blocked answer; the block retracts the whole turn (from its user
+    // message), so the state the events build is the view of the retracted closing checkpoint, with no message
+    Seq(
+      "t-blocked-view"      -> Seq(CompletionFixture.simple(Secret)),
+      "t-blocked-view-tool" -> Seq(calling(call("c1", "deploy", "x")), CompletionFixture.simple(Secret))
+    ).foreach { (thread, script) =>
+      val agent  = guarded(ScriptedLLMClient.of(script*), noSecrets())
+      val events = runAgui(agent, input(thread), options = AguiOptions.default.withStateView(Messages))
+      codeOf(events) shouldBe "llm4s:blocked"
+      events.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+      events.exists(_.isInstanceOf[MessagesSnapshot]) shouldBe true
+      events.exists(_.isInstanceOf[StateSnapshot]) shouldBe true
+      val closing = viewOfLatest(agent, thread, view = Messages)
+      closing shouldBe ujson.Obj("messages" -> ujson.Arr())
+      stateOf(events) shouldBe closing
+    }
+  }
+
+  it should "show no answer committed before its output guardrails ran, when a deadline ends the run while they run" in {
+    // F1: the deadline lands while the guardrail runs, so the run ends RunTimedOut on the model step's checkpoint,
+    // which holds the answer the guardrail was about to block
+    val entered = new CountDownLatch(1)
+    val agent   = guarded(ScriptedLLMClient.of(CompletionFixture.simple(Secret)), noSecrets(entered, 1500.millis))
+    val config  = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    val events =
+      runAgui(agent, input("t-guard-deadline"), options = AguiOptions.default.withStateView(Messages), config = config)
+    entered.getCount shouldBe 0
+    codeOf(events) shouldBe "llm4s:timed_out"
+    snapshotsHoldNo(events, Secret)
+  }
+
+  it should "show no answer committed before its output guardrails ran, when the run is cancelled while they run" in {
+    // F1, the cancel variant: the calling thread is interrupted while the guardrail runs
+    val entered = new CountDownLatch(1)
+    val agent   = guarded(ScriptedLLMClient.of(CompletionFixture.simple(Secret)), noSecrets(entered, 1500.millis))
+    val seen    = new Seen
+    val caller = Thread.ofPlatform().start { () =>
+      AguiRun.stream(
+        agent,
+        AguiInput.parse(input("t-guard-cancel")).value,
+        AguiScope.Unscoped,
+        AguiOptions.default.withStateView(Messages)
+      )(seen.emit)
+    }
+    entered.await(10, TimeUnit.SECONDS) shouldBe true
+    caller.interrupt()
+    caller.join(20000)
+    caller.isAlive shouldBe false
+    val events = checked(seen.all)
+    events.count(e => e.isInstanceOf[RunFinished] || e.isInstanceOf[RunError]) shouldBe 1
+    snapshotsHoldNo(events, Secret)
+  }
+
+  it should "show no answer an afterAgent question holds for review, in the suspending run or the reload after it" in {
+    // F3: the review middleware guards the answer and asks at finish, so the run suspends with the answer stored but
+    // not yet passed; once it is passed, the next run shows it
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple(Secret))))
+        .withStreaming()
+        .withMiddleware(new HeldReview)
+    )
+    val options = AguiOptions.default.withStateView(Messages)
+    val parked  = runAgui(agent, input("t-review", "write"), options = options)
+    interrupts(parked) should not be empty
+    parked.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    // the unpassed answer is left out; the user's own message is kept
+    snapshotTexts(parked) shouldBe Vector("user" -> "write")
+
+    val reload = runAgui(agent, input("t-review", "write"), options = options)
+    interrupts(reload) should not be empty
+    reload.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+
+    val id = interrupts(parked).head.id
+    val passed =
+      runAgui(agent, resuming("t-review", answer(id, resolved(ujson.Obj("value" -> "ok")))), options = options)
+    passed.last shouldBe a[RunFinished]
+    snapshotTexts(passed).last shouldBe ("assistant" -> Secret)
+  }
+
+  it should "with a view, send the view of the closing checkpoint as an interrupt ending's STATE_SNAPSHOT" in {
+    val agent =
+      approving(ScriptedLLMClient.of(calling(call("c1", "deploy", "prod"))), new CopyOnWriteArrayList[String]())
+    val events = runAgui(agent, input("t-view-i"), options = AguiOptions.default.withStateView(Counting))
+    val at     = events.length - 3
+    events(at) shouldBe StateSnapshot(viewOfLatest(agent, "t-view-i"))
+    interrupts(events) should not be empty
+  }
+
+  it should "go on to the run's own terminal event when the view returns Left or throws, sending no state" in {
+    val failing = Vector(
+      AguiStateView(_ => Left(ValidationError("view", "no"))),
+      AguiStateView(_ => throw new IllegalStateException("a bug in the view"))
+    )
+    failing.zipWithIndex.foreach { (view, i) =>
+      val agent  = streaming(ScriptedLLMClient.of(calling(call("c1", "deploy", "x")), CompletionFixture.simple("ok")))
+      val events = runAgui(agent, input(s"t-view-fails-$i"), options = AguiOptions.default.withStateView(view))
+      events.collect { case e @ (_: StateSnapshot | _: StateDelta) => e } shouldBe empty
+      finishedResult(events) shouldBe Some(ujson.Str("ok"))
+    }
+  }
+
+  it should "with a view on a lagging subscription, write the last STATE_DELTA, from the end's checkpoint, before the terminal event" in {
+    val l      = new LagScenario(maxResubscribes = 3, view = Some(Counting), thread = "t-lag-view")
+    val events = l.events
+    gaps(events) shouldBe 2
+    events.last.asInstanceOf[RunFinished].outcome shouldBe AguiOutcome.Success
+    lastStateIndex(events) should be < (events.length - 1)
+    stateOf(events) shouldBe viewOfLatest(l.agent, "t-lag-view", RunConfig().withTenantId(TenantId("lagging")))
+    burst(events, "burst-2") shouldBe (0 until Burst).toVector
+  }
+
+  // ---- the state a client ends at does not depend on how far its writer lags
+
+  it should "end an afterAgent suspension at the same state whether or not the writer lags" in {
+    // the run commits the user's message, the tool call and its result (3 messages), then the answer the review holds
+    def run(thread: String, lag: Boolean) =
+      val agent = reviewed(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret))
+      paced(agent, input(thread), lag)
+    val fast = run("t-fast", lag = false)
+    val slow = run("t-slow", lag = true)
+    Seq(fast, slow).foreach { events =>
+      interrupts(events) should not be empty
+      counted(events).last shouldBe 3
+      events(events.length - 3) shouldBe a[StateSnapshot]
+    }
+    stateOf(slow) shouldBe stateOf(fast)
+  }
+
+  it should "never move the state back when a lagging run suspends on a thread with an earlier turn" in {
+    Seq(false, true).foreach { lag =>
+      val thread = s"t-back-$lag"
+      val agent = reviewed(
+        CompletionFixture.simple("first"),
+        calling(call("c1", "deploy", "a")),
+        CompletionFixture.simple(Secret)
+      )
+      // the first turn's answer is passed, so the thread holds 2 messages before the turn that suspends
+      val asked = paced(agent, input(thread, "one"), lag = false)
+      runAgui(agent, resuming(thread, answer(interrupts(asked).head.id, resolved(ujson.Obj("value" -> "ok")))))
+      val states = counted(paced(agent, input(thread, "two"), lag))
+      withClue(s"lag = $lag: $states") {
+        states.head shouldBe 2
+        states shouldBe states.sorted
+        states.last shouldBe 5
+      }
+    }
+  }
+
+  it should "end at the same state whether or not the writer lags, when a deadline lands while the guardrails run" in {
+    def run(thread: String, lag: Boolean) =
+      val entered = new CountDownLatch(1)
+      val agent = guarded(
+        ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret)),
+        noSecrets(entered, 5.seconds)
+      )
+      val config = RunConfig().withBudgets(RunConfig().budgets.withTimeout(2.seconds))
+      val events = paced(agent, input(thread), lag, config = config)
+      entered.getCount shouldBe 0
+      codeOf(events) shouldBe "llm4s:timed_out"
+      events
+    counted(run("t-fast-deadline", lag = false)).last shouldBe 3
+    counted(run("t-slow-deadline", lag = true)).last shouldBe 3
+  }
+
+  it should "give a reload, and the resume after it, the state the suspending run ended at" in {
+    val agent  = reviewed(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret))
+    val parked = paced(agent, input("t-again"), lag = false)
+    counted(parked).last shouldBe 3
+    // the interrupt's STATE_SNAPSHOT replaces what the client holds: a reload must not empty it
+    stateOf(paced(agent, input("t-again"), lag = false)) shouldBe stateOf(parked)
+
+    val ok      = answer(interrupts(parked).head.id, resolved(ujson.Obj("value" -> "ok")))
+    val resumed = paced(agent, resuming("t-again", ok), lag = false)
+    resumed(1) shouldBe StateSnapshot(stateOf(parked))
+    counted(resumed).last shouldBe 4
+  }
+
+  it should "end at the newest state the view shows, whether or not the writer lags, when it refuses the last checkpoint" in {
+    // the view refuses the closing checkpoint (4 messages), so the state stands at the tool step's (3)
+    def run(thread: String, lag: Boolean) =
+      val agent  = streaming(ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple("ok")))
+      val events = paced(agent, input(thread), lag, view = refusingAt(4))
+      finishedResult(events) shouldBe Some(ujson.Str("ok"))
+      events
+    counted(run("t-fast-refused", lag = false)).last shouldBe 3
+    counted(run("t-slow-refused", lag = true)).last shouldBe 3
+  }
+
+  it should "end at the newest state the view shows when following stopped before the run's last commits" in {
+    // maxResubscribes = 1: the second lag ends the subscription, so the commits after it are never marked
+    val l = new LagScenario(maxResubscribes = 1, view = Some(refusingAt(6)), thread = "t-lag-refused")
+    gaps(l.events) shouldBe 2
+    counted(l.events).last shouldBe 5
+  }
+
+  it should "read each of the run's checkpoints at most once for a view that shows nothing, and none from before it" in {
+    val nothing = AguiStateView(_ => Right(None))
+    Seq(false, true).foreach { lag =>
+      val thread = s"t-nothing-$lag"
+      val agent = streaming(
+        ScriptedLLMClient.of(
+          CompletionFixture.simple("first"),
+          calling(call("c1", "deploy", "a")),
+          CompletionFixture.simple("second")
+        )
+      )
+      runAgui(agent, input(thread, "one"))
+      val before = agent.runtime.history(ThreadId(thread)).value.map(_.id).toSet
+      val reads  = new CopyOnWriteArrayList[String]()
+      val events = paced(agent, input(thread, "two"), lag, view = nothing, onStateRead = id => reads.add(id): Unit)
+      events.collect { case e @ (_: StateSnapshot | _: StateDelta) => e } shouldBe empty
+      reads.asScala should not be empty
+      reads.asScala.toSet.intersect(before) shouldBe empty
+      reads.asScala.distinct shouldBe reads.asScala
+    }
+  }
+
+  it should "end at the state before a turn its afterAgent refuses without a guardrail, whether or not the writer lags" in {
+    // the refusal retracts the turn and deletes its checkpoints, closing with a plain RunOutcome.Failed: the thread is
+    // back at the first turn's 2 messages. Refused twice, so the second turn also opens on such a closing
+    Seq(false, true).foreach { lag =>
+      val thread = s"t-refused-$lag"
+      val agent  = refusing()
+      counted(paced(agent, input(thread, "one"), lag = false)).last shouldBe 2
+      Seq("two", "three").foreach { text =>
+        val events = paced(agent, input(thread, text), lag)
+        withClue(s"lag = $lag, $text: ${counted(events)}") {
+          events.last shouldBe a[RunError]
+          viewOfLatest(agent, thread)("messages").num shouldBe 2
+          counted(events).last shouldBe 2
+        }
+      }
+    }
+  }
+
+  it should "take back a retracted turn's state when the view shows nothing for the thread it leaves" in {
+    // what a client holds after both requests, 0 for none: a fast one was sent the retracted turn's steps
+    def held(requests: Vector[AguiEvent]*) = counted(requests.toVector.flatten).lastOption.getOrElse(0)
+    val quiet                              = AguiStateView(c => Counting.view(c).map(_.filter(_("messages").num > 0)))
+    Seq(false, true).foreach { lag =>
+      withClue(s"a new thread, its first turn blocked by a guardrail, lag = $lag: ") {
+        val agent = guarded(
+          ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret)),
+          noSecrets(slow = 300.millis)
+        )
+        val events = paced(agent, input(s"t-quiet-$lag"), lag, view = quiet)
+        codeOf(events) shouldBe "llm4s:blocked"
+        held(events) shouldBe 0
+      }
+      withClue(s"a first turn whose closing the view refuses, the second refused by its hook, lag = $lag: ") {
+        val agent = refusing()
+        val one   = paced(agent, input(s"t-back1-$lag", "one"), lag = false, view = refusingAt(2))
+        held(one) shouldBe 1
+        val two = paced(agent, input(s"t-back1-$lag", "two"), lag, view = refusingAt(2))
+        two.last shouldBe a[RunError]
+        held(one, two) shouldBe 1
+        // the third opens on the second's closing, so the state is two turns back
+        val three = paced(agent, input(s"t-back1-$lag", "three"), lag, view = refusingAt(2))
+        three.last shouldBe a[RunError]
+        held(one, two, three) shouldBe 1
+      }
+      withClue(s"the same, the second turn suspended and resumed before it is refused, lag = $lag: ") {
+        // the retraction deletes the checkpoint the resume opened on, with the rest of the turn
+        val agent = built(
+          Agent
+            .builder(
+              "assistant",
+              new StreamingClient(
+                ScriptedLLMClient.of(
+                  CompletionFixture.simple("first"),
+                  calling(call("c1", "deploy", "a")),
+                  CompletionFixture.simple("bad")
+                )
+              )
+            )
+            .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+            .withStreaming()
+            .withMiddleware(new ApprovalMiddleware(_ => Some("reviewed")), new RefusesBad)
+        )
+        val thread   = s"t-back2-$lag"
+        val one      = paced(agent, input(thread, "one"), lag = false, view = refusingAt(2))
+        val asked    = paced(agent, input(thread, "two"), lag = false, view = refusingAt(2))
+        val approved = answer(interrupts(asked).head.id, resolved(ujson.Obj("approved" -> true)))
+        val resumed  = paced(agent, resuming(thread, approved), lag, view = refusingAt(2), answering = Set("c1"))
+        resumed.last shouldBe a[RunError]
+        held(one, asked, resumed) shouldBe 1
+      }
+    }
+  }
+
+  it should "keep the state sent when the run's earlier checkpoints are pruned under a lagging client" in {
+    // nothing is retracted: the thread suspends on its held answer, and the states before it can no longer be read
+    val agent  = reviewed(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret))
+    val id     = ThreadId("t-pruned")
+    val first  = new AtomicBoolean(true)
+    val seen   = new Seen
+    val queued = new CountDownLatch(1)
+    AguiRun.probed(
+      agent,
+      AguiInput.parse(input(id.value)).value,
+      AguiScope.Unscoped,
+      AguiOptions.default.withStateView(Counting),
+      RunConfig(),
+      AguiRun.Probe(onTerminalQueued = () => queued.countDown())
+    ) { e =>
+      if e.isInstanceOf[StateSnapshot] && first.getAndSet(false) then
+        queued.await(20, TimeUnit.SECONDS) shouldBe true
+        agent.runtime.prune(id, RetentionPolicy(maxCheckpoints = Some(1))).value
+      seen.emit(e)
+    }
+    val states = counted(checked(seen.all))
+    withClue(states) {
+      states.head should be >= 1
+      states shouldBe states.sorted
+    }
+  }
+
+  it should "end a resume that suspends again at the thread's state though the state it opened on could not be read" in {
+    val failures = new AtomicInteger(0)
+    val store    = failingReads(m => m == "history" && failures.getAndUpdate(n => math.max(0, n - 1)) > 0)
+    val agent = built(
+      Agent
+        .builder(
+          "assistant",
+          new StreamingClient(
+            ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret))
+          )
+        )
+        .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+        .withStreaming()
+        .withMiddleware(new HeldReview("review"), new HeldReview("review-again"))
+        .withRuntime(new GraphRuntime(store))
+    )
+    val parked = paced(agent, input("t-twice"), lag = false)
+    counted(parked).last shouldBe 3
+    failures.set(2)
+    val ok    = answer(interrupts(parked).head.id, resolved(ujson.Obj("value" -> "ok")))
+    val again = paced(agent, resuming("t-twice", ok), lag = false)
+    failures.get shouldBe 0
+    interrupts(again) should not be empty
+    counted(again).last shouldBe 3
+    snapshotsHoldNo(again, Secret)
+  }
+
+  it should "end at the state before a refused turn though the state the request opened on could not be read" in {
+    Seq(false, true).foreach { lag =>
+      val failures = new AtomicInteger(0)
+      val store    = failingReads(m => m == "history" && failures.getAndUpdate(n => math.max(0, n - 1)) > 0)
+      val agent    = refusing(_.withRuntime(new GraphRuntime(store)))
+      val thread   = s"t-opening-$lag"
+      val before   = Seq("one", "two").map(t => paced(agent, input(thread, t), lag = false))
+      // the third turn opens on the second's closing, whose state is the checkpoint before it: that read fails, twice
+      failures.set(2)
+      val three = paced(agent, input(thread, "three"), lag)
+      failures.get shouldBe 0
+      withClue(s"lag = $lag: ")(counted(before.toVector.flatten ++ three).last shouldBe 2)
+    }
+  }
+
+  it should "end at the same state whether or not the writer lags, when the caller cancels while the guardrails run" in {
+    Seq(false, true).foreach { lag =>
+      val entered = new CountDownLatch(1)
+      val agent = guarded(
+        ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret)),
+        noSecrets(entered, 5.seconds)
+      )
+      val events = new java.util.concurrent.atomic.AtomicReference(Vector.empty[AguiEvent])
+      val caller = Thread.ofPlatform().start(() => events.set(paced(agent, input(s"t-cancel-$lag"), lag)))
+      entered.await(20, TimeUnit.SECONDS) shouldBe true
+      caller.interrupt()
+      caller.join(30000)
+      events.get.last.asInstanceOf[RunFinished].outcome shouldBe AguiOutcome.Cancelled
+      counted(events.get).last shouldBe 3
+      snapshotsHoldNo(events.get, Secret)
+    }
+  }
+
+  it should "give a reload the state the suspending run ended at when the view refuses the suspended checkpoint" in {
+    def agent = approving(
+      ScriptedLLMClient.of(calling(call("c1", "deploy", "prod"))),
+      new CopyOnWriteArrayList[String]()
+    )
+    val one = agent
+    counted(paced(one, input("t-refused-park"), lag = false, view = refusingAt(2))).last shouldBe 1
+    counted(paced(one, input("t-refused-park"), lag = false, view = refusingAt(2))).last shouldBe 1
+    counted(paced(agent, input("t-refused-park-slow"), lag = true, view = refusingAt(2))).last shouldBe 1
+  }
+
+  it should "end at the run's state though a read of one of its checkpoints fails once, whichever it is" in {
+    // the nth read for the state view, of either kind; a lagging run makes fewer, so a late one may not be reached
+    (1 to 5).foreach { nth =>
+      Seq(false, true).foreach { lag =>
+        val reads = new AtomicInteger(0)
+        val store = failingReads(_ => reads.incrementAndGet() == nth)
+        val agent = built(
+          Agent
+            .builder(
+              "assistant",
+              new StreamingClient(
+                ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple(Secret))
+              )
+            )
+            .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+            .withStreaming()
+            .withMiddleware(new HeldReview)
+            .withRuntime(new GraphRuntime(store))
+        )
+        withClue(s"read $nth fails, lag = $lag: ") {
+          counted(paced(agent, input(s"t-read-$nth-$lag"), lag)).last shouldBe 3
+        }
+      }
+    }
+  }
+
+  it should "end at the closing checkpoint's state though no checkpoint can be read by its id" in {
+    val agent = built(
+      Agent
+        .builder(
+          "assistant",
+          new StreamingClient(ScriptedLLMClient.of(calling(call("c1", "deploy", "a")), CompletionFixture.simple("ok")))
+        )
+        .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+        .withStreaming()
+        .withRuntime(new GraphRuntime(failingReads(_ == "checkpoint")))
+    )
+    counted(paced(agent, input("t-unreadable"), lag = false)).last shouldBe 4
+  }
+
+  // ---- the invariant swept: no content of a turn whose afterAgent hooks have not all passed reaches a client event
+
+  it should "show no answer when a resumed afterAgent question is stopped by a deadline while the hooks re-run" in {
+    val entered = new CountDownLatch(1)
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple(Secret))))
+        .withStreaming()
+        .withMiddleware(new HeldReview)
+        .withOutputGuardrails(slowPass(entered, 1500.millis))
+    )
+    val options = AguiOptions.default.withStateView(Messages)
+    val parked  = runAgui(agent, input("t-review-stop", "write"), options = options)
+    val id      = interrupts(parked).head.id
+    snapshotsHoldNo(parked, Secret)
+    val deadline = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    val resumed = runAgui(
+      agent,
+      resuming("t-review-stop", answer(id, resolved(ujson.Obj("value" -> "ok")))),
+      options = options,
+      config = deadline
+    )
+    entered.getCount shouldBe 0
+    codeOf(resumed) shouldBe "llm4s:timed_out"
+    snapshotsHoldNo(resumed, Secret)
+  }
+
+  it should "show no answer held by a breakpoint before its finish" in {
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple(Secret))))
+        .withStreaming()
+        .withOutputGuardrails(noSecrets())
+        .withInterruptBefore(AgentNode.Finish)
+    )
+    val events = runAgui(agent, input("t-bp-finish", "write"), options = AguiOptions.default.withStateView(Messages))
+    interrupts(events).loneElement.reason shouldBe "llm4s:breakpoint"
+    events.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    snapshotTexts(events) shouldBe Vector("user" -> "write")
+  }
+
+  it should "show an answer at a breakpoint after its finish: its hooks have passed" in {
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple("a fine answer"))))
+        .withStreaming()
+        .withOutputGuardrails(noSecrets())
+        .withInterruptAfter(AgentNode.Finish)
+    )
+    val events = runAgui(agent, input("t-bp-after", "write"), options = AguiOptions.default.withStateView(Messages))
+    interrupts(events).loneElement.reason shouldBe "llm4s:breakpoint"
+    snapshotTexts(events).last shouldBe ("assistant" -> "a fine answer")
+    stateOf(events)("messages").arr.last("message")("content").str shouldBe "a fine answer"
+  }
+
+  it should "show no answer held by a breakpoint after the model step, in the run, a reload or the state" in {
+    // the graph is held at the model node, its route to finish only in the held routes: no finish node in sight
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple(Secret))))
+        .withStreaming()
+        .withOutputGuardrails(noSecrets())
+        .withInterruptAfter(AgentNode.Model)
+    )
+    val options = AguiOptions.default.withStateView(Messages)
+    val first   = runAgui(agent, input("t-bp-model", "write"), options = options)
+    interrupts(first).loneElement.reason shouldBe "llm4s:breakpoint"
+    first.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    snapshotTexts(first) shouldBe Vector("user" -> "write")
+    val reload = runAgui(agent, input("t-bp-model", "write"), options = options)
+    reload.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+  }
+
+  it should "show no answer held by a breakpoint after a wrapModelCall question's node" in {
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple(Secret))))
+        .withStreaming()
+        .withMiddleware(new SpendGate)
+        .withOutputGuardrails(noSecrets())
+    )
+    val options = AguiOptions.default.withStateView(Messages)
+    val asked   = runAgui(agent, input("t-bp-asked", "write"), options = options)
+    val id      = interrupts(asked).loneElement.id
+    val held    = RunConfig().withInterruptAfter(Set(NodeId("assistant/asked/spend/wrapModelCall")))
+    val resumed = runAgui(
+      agent,
+      resuming("t-bp-asked", answer(id, resolved(ujson.Obj("value" -> "ok")))),
+      options = options,
+      config = held
+    )
+    interrupts(resumed).loneElement.reason shouldBe "llm4s:breakpoint"
+    resumed.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    val reload = runAgui(agent, input("t-bp-asked", "write"), options = options)
+    reload.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+  }
+
+  it should "show no answer of a guarded handoff target stopped by a deadline while the root's guardrail runs" in {
+    val entered = new CountDownLatch(1)
+    val client  = ScriptedLLMClient.of(calling(call("h1", "handoff_to_expert")), CompletionFixture.simple(Secret))
+    val expert  = Agent.builder("expert", new StreamingClient(client)).withStreaming()
+    val agent = built(
+      Agent
+        .builder("assistant", new StreamingClient(client))
+        .withStreaming()
+        .withHandoffs(Handoff.to("expert", expert))
+        .withOutputGuardrails(noSecrets(entered, 1500.millis))
+    )
+    val config = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    val events =
+      runAgui(agent, input("t-handoff-stop"), options = AguiOptions.default.withStateView(Messages), config = config)
+    entered.getCount shouldBe 0
+    codeOf(events) shouldBe "llm4s:timed_out"
+    snapshotsHoldNo(events, Secret)
+  }
+
+  it should "show no answer a delegated subagent holds for review: the child's thread is never read" in {
+    import org.llm4s.agent.delegation.DelegationSpec.{ lead, researcher }
+    import org.llm4s.agent.delegation.DelegatedSuspensionSpec.{ approvingClient, probe }
+    val child = researcher
+      .withTools(org.llm4s.agent.graph.tool.ToolSet.of(probe(new AtomicInteger(0))).value)
+      .withMiddleware(new HeldReview)
+    val agent  = lead(approvingClient()).withSubagents(child).build().value
+    val events = runAgui(agent, input("t-child-review", "go"), options = AguiOptions.default.withStateView(Messages))
+    interrupts(events) should not be empty
+    // the child's answer is {"summary": "probed once", ...}
+    events.foreach(e => (ujson.write(e.toJson) should not).include("summary"))
+  }
+
+  it should "under Abandon, recover a thread stopped before its answer passed its hooks, then run the turn" in {
+    // W1: a deadline (or a client gone) while the guardrail runs leaves the thread incomplete with the answer unpassed;
+    // abandoning would keep it as history, so the hooks run again first (here they block it), then the turn runs
+    val entered = new CountDownLatch(1)
+    val agent = guarded(
+      ScriptedLLMClient.of(CompletionFixture.simple(Secret), CompletionFixture.simple("a fine answer")),
+      noSecrets(entered, 1500.millis)
+    )
+    val config  = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    val options = AguiOptions.default.withStateView(Messages).withOnIncomplete(AguiIncomplete.Abandon)
+    codeOf(runAgui(agent, input("t-abandon-unpassed"), options = options, config = config)) shouldBe "llm4s:timed_out"
+    val next = runAgui(agent, input("t-abandon-unpassed", "again"), options = options)
+    next.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    finishedResult(next) shouldBe Some(ujson.Str("a fine answer"))
+    snapshotTexts(next) shouldBe Vector("user" -> "again", "assistant" -> "a fine answer")
+  }
+
+  it should "under Abandon, refuse with a message of its own when that recovery fails" in {
+    // W2: the guardrail cannot decide on the recovery, which fails the run: the input is refused, nothing shown
+    val calls = new AtomicInteger(0)
+    val undecided = new OutputGuardrail {
+      val name: String = "Undecided"
+      def validate(value: String): Result[String] =
+        if calls.incrementAndGet() == 1 then
+          val end = System.nanoTime() + 1500.millis.toNanos
+          while System.nanoTime() < end do Try(Thread.sleep(50))
+          Right(value)
+        else
+          Left(
+            org.llm4s.agent.graph.middleware.GuardrailUnavailable("Undecided", ValidationError("judge", "unavailable"))
+          )
+    }
+    val agent   = guarded(ScriptedLLMClient.of(CompletionFixture.simple(Secret)), undecided)
+    val config  = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    val options = AguiOptions.default.withStateView(Messages).withOnIncomplete(AguiIncomplete.Abandon)
+    codeOf(runAgui(agent, input("t-abandon-fails"), options = options, config = config)) shouldBe "llm4s:timed_out"
+    val next = runAgui(agent, input("t-abandon-fails", "again"), options = options)
+    next.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    codeOf(next) shouldBe "llm4s:incomplete_run"
+    next.last.asInstanceOf[RunError].message shouldBe AguiRun.UnpassedRefusal
+    calls.get shouldBe 2
+  }
+
+  it should "under Abandon, write RUN_STARTED before a slow recovery, then the turn's events" in {
+    // W1: the recovery re-runs a slow guardrail; the client has RUN_STARTED while it runs
+    val seen      = new Seen
+    val calls     = new AtomicInteger(0)
+    val startedAt = new java.util.concurrent.atomic.AtomicReference[Option[Boolean]](None)
+    val slow = new OutputGuardrail {
+      val name: String = "Slow"
+      def validate(value: String): Result[String] =
+        val n = calls.incrementAndGet()
+        // the recovery's call (the second) sees whether RUN_STARTED was written before it, waiting up to a second
+        // for the writer
+        if n == 2 then
+          val until = System.nanoTime() + 1.second.toNanos
+          while !seen.all.exists(_.isInstanceOf[RunStarted]) && System.nanoTime() < until do Try(Thread.sleep(10))
+          startedAt.set(Some(seen.all.exists(_.isInstanceOf[RunStarted])))
+        val end = System.nanoTime() + 1500.millis.toNanos
+        while n == 1 && System.nanoTime() < end do Try(Thread.sleep(50))
+        if value.contains("secret") then Left(ValidationError.invalid("output", "no secrets")) else Right(value)
+    }
+    val agent = guarded(
+      ScriptedLLMClient.of(CompletionFixture.simple(Secret), CompletionFixture.simple("a fine answer")),
+      slow
+    )
+    val options = AguiOptions.default.withStateView(Messages).withOnIncomplete(AguiIncomplete.Abandon)
+    val config  = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    codeOf(runAgui(agent, input("t-abandon-started"), options = options, config = config)) shouldBe "llm4s:timed_out"
+    AguiRun.stream(agent, AguiInput.parse(input("t-abandon-started", "again")).value, AguiScope.Unscoped, options)(
+      seen.emit
+    )
+    val events = checked(seen.all)
+    startedAt.get shouldBe Some(true)
+    types(events).count(_ == "RUN_STARTED") shouldBe 1
+    // the state the recovery left (the blocked turn retracted, a new thread: no message) opens the turn
+    events(1) shouldBe StateSnapshot(ujson.Obj("messages" -> ujson.Arr()))
+    finishedResult(events) shouldBe Some(ujson.Str("a fine answer"))
+    events.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+  }
+
+  it should "under Abandon, send a recovery's interrupts without taking the message, or resume_required when strict" in {
+    // W2: the recovery re-runs a review that asks: the thread waits on it, so the new message is not taken
+    val agent = built(
+      Agent
+        .builder(
+          "assistant",
+          new StreamingClient(ScriptedLLMClient.of(CompletionFixture.simple(Secret), CompletionFixture.simple("never")))
+        )
+        .withStreaming()
+        .withMiddleware(new SlowReview(1500.millis))
+    )
+    val options = AguiOptions.default.withStateView(Messages).withOnIncomplete(AguiIncomplete.Abandon)
+    val config  = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    codeOf(runAgui(agent, input("t-abandon-asks"), options = options, config = config)) shouldBe "llm4s:timed_out"
+    val strict = runAgui(agent, input("t-abandon-asks", "again"), options = options.withStrictInterrupts(true))
+    codeOf(strict) shouldBe "llm4s:resume_required"
+    strict.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    val again = runAgui(agent, input("t-abandon-asks", "again"), options = options)
+    interrupts(again) should not be empty
+    again.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+    snapshotTexts(again).map(_._2) should not contain "again"
+  }
+
+  it should "under Abandon, end RUN_FINISHED cancelled when the caller is interrupted during the recovery, freeing it" in {
+    // the recovery's guardrail call waits (interruptibly); the caller is interrupted then: one RUN_STARTED, then
+    // RUN_FINISHED cancelled, no turn; a later request recovers again and runs
+    val calls      = new AtomicInteger(0)
+    val inRecovery = new CountDownLatch(1)
+    val guard = new OutputGuardrail {
+      val name: String = "Waits"
+      def validate(value: String): Result[String] =
+        calls.incrementAndGet() match
+          case 1 =>
+            val end = System.nanoTime() + 1500.millis.toNanos
+            while System.nanoTime() < end do Try(Thread.sleep(50))
+          case 2 =>
+            inRecovery.countDown()
+            Try(Thread.sleep(5000))
+          case _ => ()
+        if value.contains("secret") then Left(ValidationError.invalid("output", "no secrets")) else Right(value)
+    }
+    val agent = guarded(
+      ScriptedLLMClient.of(CompletionFixture.simple(Secret), CompletionFixture.simple("a fine answer")),
+      guard
+    )
+    val options = AguiOptions.default.withStateView(Messages).withOnIncomplete(AguiIncomplete.Abandon)
+    val config  = RunConfig().withBudgets(RunConfig().budgets.withTimeout(600.millis))
+    codeOf(runAgui(agent, input("t-recover-cancel"), options = options, config = config)) shouldBe "llm4s:timed_out"
+    val seen = new Seen
+    val caller = Thread.ofPlatform().start { () =>
+      AguiRun.stream(agent, AguiInput.parse(input("t-recover-cancel", "again")).value, AguiScope.Unscoped, options)(
+        seen.emit
+      )
+    }
+    inRecovery.await(10, TimeUnit.SECONDS) shouldBe true
+    caller.interrupt()
+    caller.join(20000)
+    caller.isAlive shouldBe false
+    val cancelled = checked(seen.all)
+    types(cancelled).count(_ == "RUN_STARTED") shouldBe 1
+    cancelled.last.asInstanceOf[RunFinished].outcome shouldBe AguiOutcome.Cancelled
+    cancelled.collect { case e: TextMessageContent => e } shouldBe empty
+    cancelled.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+
+    val after = runAgui(agent, input("t-recover-cancel", "again"), options = options)
+    finishedResult(after) shouldBe Some(ujson.Str("a fine answer"))
+    after.foreach(e => (ujson.write(e.toJson) should not).include(Secret))
+  }
+
   // ---- helpers bound to this spec's matchers
 
   private def runAgui(
@@ -1078,6 +1902,94 @@ class AguiRunSpec
 
   private def plain(client: LLMClient): Agent = built(Agent.builder("assistant", client))
 
+  /** A streaming agent with `guardrail` as its output guardrail, and the `deploy` tool. */
+  private def guarded(client: ScriptedLLMClient, guardrail: OutputGuardrail): Agent =
+    built(
+      Agent
+        .builder("assistant", new StreamingClient(client))
+        .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+        .withStreaming()
+        .withOutputGuardrails(guardrail)
+    )
+
+  /** A streaming agent with the `deploy` tool whose answers [[HeldReview]] holds at finish. */
+  private def reviewed(script: Completion*): Agent =
+    built(
+      Agent
+        .builder("assistant", new StreamingClient(ScriptedLLMClient.of(script*)))
+        .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+        .withStreaming()
+        .withMiddleware(new HeldReview)
+    )
+
+  /** An agent that answers its first turn and, by [[RefusesBad]], refuses its second and third, each after a tool call. */
+  private def refusing(more: AgentBuilder => AgentBuilder = identity): Agent =
+    built(
+      more(
+        Agent
+          .builder(
+            "assistant",
+            new StreamingClient(
+              ScriptedLLMClient.of(
+                CompletionFixture.simple("first"),
+                calling(call("c1", "deploy", "a")),
+                CompletionFixture.simple("bad"),
+                calling(call("c2", "deploy", "b")),
+                CompletionFixture.simple("bad")
+              )
+            )
+          )
+          .withToolSet(SpecTools.set(deploy(new CopyOnWriteArrayList[String]())))
+          .withStreaming()
+          .withMiddleware(new RefusesBad)
+      )
+    )
+
+  /**
+   * One request with a state view. With `lag` its writer is held at the first frame until the request has queued its
+   * terminal event (the probe's `onTerminalQueued`), so every state mark waits behind that frame.
+   */
+  private def paced(
+    agent: Agent,
+    json: ujson.Value,
+    lag: Boolean,
+    view: AguiStateView = Counting,
+    config: RunConfig = RunConfig(),
+    onStateRead: String => Unit = _ => (),
+    answering: Set[String] = Set.empty
+  ): Vector[AguiEvent] =
+    val queued  = new CountDownLatch(1)
+    val first   = new AtomicBoolean(true)
+    val seen    = new Seen
+    val probe   = AguiRun.Probe(onStateRead = onStateRead, onTerminalQueued = () => queued.countDown())
+    val options = AguiOptions.default.withStateView(view)
+    AguiRun.probed(agent, AguiInput.parse(json).value, AguiScope.Unscoped, options, config, probe) { e =>
+      if lag && first.getAndSet(false) then queued.await(20, TimeUnit.SECONDS) shouldBe true
+      seen.emit(e)
+    }
+    checked(seen.all, answering)
+
+  /** How many messages [[Counting]] showed, after each state event of `events`. */
+  private def counted(events: Vector[AguiEvent]): Vector[Int] =
+    events.indices
+      .filter(i => events(i).isInstanceOf[StateSnapshot] || events(i).isInstanceOf[StateDelta])
+      .map(i => stateOf(events.take(i + 1)).obj.get("messages").fold(0)(_.num.toInt))
+      .toVector
+
+  /** [[Counting]], but a `Left` for a checkpoint that holds `messages` messages. */
+  private def refusingAt(messages: Int): AguiStateView = AguiStateView { c =>
+    Counting.view(c).flatMap { shown =>
+      if shown.exists(_("messages").num.toInt == messages) then Left(ValidationError("view", "not this one"))
+      else Right(shown)
+    }
+  }
+
+  /** No `STATE_*` or `MESSAGES_SNAPSHOT` event of `events` holds `text`. */
+  private def snapshotsHoldNo(events: Vector[AguiEvent], text: String): Unit =
+    events.collect { case e @ (_: StateSnapshot | _: StateDelta | _: MessagesSnapshot) => e }.foreach { e =>
+      withClue(e.eventType)((ujson.write(e.toJson) should not).include(text))
+    }
+
   private def streaming(client: ScriptedLLMClient): Agent =
     built(
       Agent
@@ -1091,7 +2003,11 @@ class AguiRunSpec
    * (`Agent.StreamCapacity`), while the writer is blocked, and a second burst follows once the first resubscription has
    * caught up. Run under a `Tenant` scope, so a resubscription without the tenant would be refused.
    */
-  final private class LagScenario(maxResubscribes: Int):
+  final private class LagScenario(
+    maxResubscribes: Int,
+    view: Option[AguiStateView] = None,
+    thread: String = "t-lag"
+  ):
     private val secondMayRun = new CountDownLatch(1)
     private val secondWaits  = new CountDownLatch(1)
     private val writerGate   = new CountDownLatch(1)
@@ -1109,7 +2025,7 @@ class AguiRunSpec
       calls.incrementAndGet()
       ToolOutcome.success(ToolContent.Json(ujson.Str(s"burst ${t.text}")))
     }
-    private val agent = built(
+    val agent: Agent = built(
       Agent
         .builder(
           "assistant",
@@ -1140,9 +2056,12 @@ class AguiRunSpec
     private val caller = Thread.ofPlatform().start { () =>
       AguiRun.probed(
         agent,
-        AguiInput.parse(input("t-lag")).value,
+        AguiInput.parse(input(thread)).value,
         AguiScope.Tenant(TenantId("lagging"), Principal("p")),
-        AguiOptions.default.withOutboundBytes(256).withMaxResubscribes(maxResubscribes),
+        view
+          .fold(AguiOptions.default)(AguiOptions.default.withStateView)
+          .withOutboundBytes(256)
+          .withMaxResubscribes(maxResubscribes),
         RunConfig(),
         probe
       )(emit)
@@ -1258,6 +2177,184 @@ object AguiRunSpec {
       .lastOption
       .getOrElse(fail("no MESSAGES_SNAPSHOT"))
       .map(m => m("role").str -> m.value.get("content").map(_.str).getOrElse(""))
+
+  /**
+   * A view of how many messages the thread holds, as `{messages: n, note}`: it changes at every checkpoint that adds
+   * one, so a run's state events can be checked against the view of its closing checkpoint. The note makes the value
+   * longer than a one-change patch, so a change is a `STATE_DELTA`, not a new snapshot (decision 5).
+   */
+  val Counting: AguiStateView = AguiStateView { c =>
+    Right(
+      Some(
+        ujson.Obj(
+          "messages" -> c.snapshot.state.get("messages").map(_.value.arr.size).getOrElse(0),
+          "note"     -> "how many messages the thread holds, as the view of each checkpoint shows it"
+        )
+      )
+    )
+  }
+
+  /** The `messages` state key, as `AguiStateView.keys` shows it. */
+  val Messages: AguiStateView = AguiStateView.keys("messages")
+
+  /** An answer the output guardrails of these specs block. */
+  val Secret: String = "the secret is 42"
+
+  /**
+   * An output guardrail that blocks an answer holding `secret`; it counts `entered` down when it starts, then takes
+   * `slow` (an interrupt cuts that short), so a deadline or a cancel can land while it runs.
+   */
+  def noSecrets(
+    entered: CountDownLatch = new CountDownLatch(1),
+    slow: FiniteDuration = Duration.Zero
+  ): OutputGuardrail =
+    new OutputGuardrail {
+      val name: String = "NoSecrets"
+      def validate(value: String): Result[String] =
+        entered.countDown()
+        if slow > Duration.Zero then Try(Thread.sleep(slow.toMillis))
+        if value.contains("secret") then Left(ValidationError.invalid("output", "no secrets")) else Right(value)
+    }
+
+  /** An output guardrail that passes every answer, after `slow` it waits out whatever interrupts it. */
+  def slowPass(entered: CountDownLatch, slow: FiniteDuration): OutputGuardrail =
+    new OutputGuardrail {
+      val name: String = "SlowPass"
+      def validate(value: String): Result[String] =
+        entered.countDown()
+        val end         = System.nanoTime() + slow.toNanos
+        var interrupted = false
+        while System.nanoTime() < end do
+          if Try(Thread.sleep(math.max(1L, (end - System.nanoTime()) / 1000000L))).isFailure then interrupted = true
+        if interrupted then Thread.currentThread().interrupt()
+        Right(value)
+    }
+
+  /** Asks before the model is called; once answered, the call goes ahead. */
+  final class SpendGate
+      extends org.llm4s.agent.graph.middleware.AgentMiddleware.Asking[
+        AgentMiddlewareQuestionSpec.Need,
+        AgentMiddlewareQuestionSpec.Info
+      ] {
+    val id: org.llm4s.agent.graph.middleware.MiddlewareId = org.llm4s.agent.graph.middleware.MiddlewareId("spend")
+    override def wrapModelCall(
+      request: org.llm4s.agent.graph.middleware.ModelRequest,
+      context: org.llm4s.agent.graph.middleware.ModelContext
+    )(
+      next: org.llm4s.agent.graph.middleware.ModelRequest => Result[org.llm4s.agent.graph.middleware.ModelResponse]
+    ): Result[org.llm4s.agent.graph.middleware.ModelResponse] =
+      answered(context) match {
+        case Some(_) => next(request)
+        case None    => ask(AgentMiddlewareQuestionSpec.Need("spend tokens?"))
+      }
+  }
+
+  /** Reviews the answer at finish: takes `slow` before it asks (waiting out interrupts), so a deadline lands there. */
+  final class SlowReview(slow: FiniteDuration)
+      extends org.llm4s.agent.graph.middleware.AgentMiddleware.Asking[
+        AgentMiddlewareQuestionSpec.Need,
+        AgentMiddlewareQuestionSpec.Info
+      ] {
+    private val first                                     = new AtomicBoolean(true)
+    val id: org.llm4s.agent.graph.middleware.MiddlewareId = org.llm4s.agent.graph.middleware.MiddlewareId("review")
+    override def guardsAnswer: Boolean                    = true
+    override def afterAgent(
+      answer: String,
+      context: org.llm4s.agent.graph.middleware.ModelContext
+    ): Result[org.llm4s.agent.graph.middleware.BoundaryResult] =
+      answered(context) match {
+        case Some(_) => Right(org.llm4s.agent.graph.middleware.BoundaryResult(answer))
+        case None =>
+          if first.getAndSet(false) then
+            val end = System.nanoTime() + slow.toNanos
+            while System.nanoTime() < end do Try(Thread.sleep(50))
+          ask(AgentMiddlewareQuestionSpec.Need("review the answer"))
+      }
+  }
+
+  /** Refuses the answer "bad" at finish, not as a guardrail does, after time for a client to be sent the turn's steps. */
+  final class RefusesBad extends org.llm4s.agent.graph.middleware.AgentMiddleware {
+    val id: org.llm4s.agent.graph.middleware.MiddlewareId = org.llm4s.agent.graph.middleware.MiddlewareId("refuses")
+    override def afterAgent(
+      answer: String,
+      context: org.llm4s.agent.graph.middleware.ModelContext
+    ): Result[org.llm4s.agent.graph.middleware.BoundaryResult] =
+      if answer == "bad" then
+        Thread.sleep(300)
+        Left(ValidationError("answer", "not this one"))
+      else Right(org.llm4s.agent.graph.middleware.BoundaryResult(answer))
+  }
+
+  /**
+   * An in-memory store whose reads for the state view fail when `fails` says so, given the method: `checkpoint` (one by
+   * its id) or `history` (the one before another; a read of the latest never fails).
+   */
+  def failingReads(fails: String => Boolean): Checkpointer = {
+    val real = new InMemoryCheckpointer()
+    java.lang.reflect.Proxy
+      .newProxyInstance(
+        classOf[Checkpointer].getClassLoader,
+        Array(classOf[Checkpointer]),
+        (_, method, args) =>
+          def back = method.getName == "history" && args.exists { case Some(_) => true; case _ => false }
+          if (method.getName == "checkpoint" || back) && fails(method.getName) then
+            Left(ValidationError("store", "a read that failed"))
+          else
+            Try(method.invoke(real, Option(args).getOrElse(Array.empty[AnyRef])*)).fold(
+              {
+                case e: java.lang.reflect.InvocationTargetException => throw e.getCause
+                case e                                              => throw e
+              },
+              identity
+            )
+      )
+      .asInstanceOf[Checkpointer]
+  }
+
+  /** Holds the answer for review at finish (it guards the answer, so none is streamed); `{value: "ok"}` passes it. */
+  final class HeldReview(name: String = "review")
+      extends org.llm4s.agent.graph.middleware.AgentMiddleware.Asking[
+        AgentMiddlewareQuestionSpec.Need,
+        AgentMiddlewareQuestionSpec.Info
+      ] {
+    val id: org.llm4s.agent.graph.middleware.MiddlewareId = org.llm4s.agent.graph.middleware.MiddlewareId(name)
+    override def guardsAnswer: Boolean                    = true
+    override def afterAgent(
+      answer: String,
+      context: org.llm4s.agent.graph.middleware.ModelContext
+    ): Result[org.llm4s.agent.graph.middleware.BoundaryResult] =
+      answered(context) match {
+        case Some(_) => Right(org.llm4s.agent.graph.middleware.BoundaryResult(answer))
+        case None    => ask(AgentMiddlewareQuestionSpec.Need("review the answer"))
+      }
+  }
+
+  /** The view (`Counting` unless named) of `thread`'s latest checkpoint, read after the run. */
+  def viewOfLatest(
+    agent: Agent,
+    thread: String,
+    config: RunConfig = RunConfig(),
+    view: AguiStateView = Counting
+  ): ujson.Value =
+    agent.runtime
+      .history(ThreadId(thread), limit = 1, config = config)
+      .fold(e => fail(e.message), _.headOption.getOrElse(fail(s"no checkpoint on $thread")))
+      .pipe(c => view.view(c).fold(e => fail(e.message), _.getOrElse(fail("no view"))))
+
+  /** The state a client holds after `events`: each `STATE_SNAPSHOT` replaces it, each `STATE_DELTA` patches it. */
+  def stateOf(events: Vector[AguiEvent]): ujson.Value =
+    events
+      .foldLeft[Option[ujson.Value]](None) {
+        case (_, StateSnapshot(s)) => Some(s)
+        case (Some(state), StateDelta(patch)) =>
+          Some(Rfc6902(patch, state).fold(e => fail(s"a STATE_DELTA does not apply: $e"), identity))
+        case (_, StateDelta(_)) => fail("a STATE_DELTA before any STATE_SNAPSHOT")
+        case (state, _)         => state
+      }
+      .getOrElse(fail("no state event"))
+
+  def lastStateIndex(events: Vector[AguiEvent]): Int =
+    events.lastIndexWhere(e => e.isInstanceOf[StateSnapshot] || e.isInstanceOf[StateDelta])
 
   def gaps(events: Vector[AguiEvent]): Int =
     events.count { case Custom(AguiMapper.LiveGap, v) => v("lagging").bool; case _ => false }

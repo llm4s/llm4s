@@ -1,0 +1,454 @@
+package org.llm4s.deploy
+
+import io.undertow.Undertow
+import org.llm4s.agent.Agent
+import org.llm4s.agent.graph.GraphRuntime
+import org.llm4s.testutil.TestTimeLimit
+import org.scalatest.BeforeAndAfterAll
+import org.scalatest.concurrent.Eventually
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+import org.scalatest.time.{ Millis, Seconds, Span }
+
+import java.io.{ BufferedReader, InputStreamReader }
+import java.net.{ InetSocketAddress, Socket, URI }
+import java.net.http.{ HttpClient, HttpRequest, HttpResponse }
+import java.nio.charset.StandardCharsets
+import java.time.Duration
+import scala.collection.mutable
+import scala.concurrent.duration.*
+
+/**
+ * Slice U4 of #2451: the AG-UI routes behind a real server on an ephemeral port, over the in-memory store with the demo
+ * agent and a real worker (design `docs/superpowers/specs/2026-12-01-agui-protocol-design.md`, the U4 row): a turn run
+ * in-process to `RUN_FINISHED`, an approval round trip over two requests, a reload during a suspension, a dropped
+ * connection followed by a new message (`Abandon`), and a queued run followed from another instance. Every response
+ * is checked for exactly one terminal event. The expected values come from the design and the demo model's script
+ * (a `pause` call, then `Echo: <the user's last message>`).
+ */
+class AguiRoutesHttpSpec extends AnyFlatSpec with TestTimeLimit with Matchers with Eventually with BeforeAndAfterAll {
+
+  implicit override val patienceConfig: PatienceConfig =
+    PatienceConfig(timeout = Span(10, Seconds), interval = Span(20, Millis))
+
+  /** One instance: a fixture's routes, the AG-UI ones included, behind a real server. */
+  final private class Instance(fixture: ServiceFixture, agent: Agent, service: AgentService) {
+    private val routes = Seq(
+      new AgentRoutes(service, fixture.config, None),
+      new AguiRoutes(agent, service, fixture.config, org.llm4s.metrics.MetricsCollector.noop)
+    )
+    private val app      = new DeployApp(DeployServiceConfig("127.0.0.1", 0), () => LlmCheckOutcome.Ready("x"), routes)
+    val server: Undertow = Undertow.builder().addHttpListener(0, "127.0.0.1").setHandler(app.defaultHandler).build()
+    server.start()
+    val port: Int = server.getListenerInfo.get(0).getAddress.asInstanceOf[InetSocketAddress].getPort
+  }
+
+  private def instance(fixture: ServiceFixture): Instance = new Instance(fixture, fixture.agent, fixture.service)
+
+  private val plain     = new ServiceFixture(toolDelay = 50.millis)
+  private val approving = new ServiceFixture(toolDelay = 50.millis, approval = true)
+  private val dropping  = new ServiceFixture(toolDelay = 1.second, aguiKeepAlive = 50.millis)
+  private val busy      = new ServiceFixture(toolDelay = 20.millis, aguiKeepAlive = 2.millis)
+  private val fixtures  = Seq(plain, approving, dropping, busy)
+
+  private val plainAt     = instance(plain)
+  private val approvingAt = instance(approving)
+  private val droppingAt  = instance(dropping)
+  private val busyAt      = instance(busy)
+
+  /** A second instance over `plain`'s store: its own runtime and agent, and no worker, as another machine would be. */
+  private val otherAt = {
+    val agent = ExampleAgent
+      .build(plain.config.agentId, new DemoModel(50.millis), new GraphRuntime(plain.store), plain.config)
+      .fold(e => throw new IllegalStateException(e.message), identity)
+    new Instance(plain, agent, new AgentService(plain.submitter, plain.store, plain.config.agentId, None))
+  }
+
+  private val instances = Seq(plainAt, approvingAt, droppingAt, busyAt, otherAt)
+
+  private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
+
+  override def afterAll(): Unit = {
+    fixtures.foreach(_.stop())
+    instances.foreach(_.server.stop())
+  }
+
+  private def request(at: Instance, path: String, headers: Seq[(String, String)]): HttpRequest.Builder = {
+    val builder =
+      HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:${at.port}$path")).timeout(Duration.ofSeconds(30))
+    headers.foreach((k, v) => builder.header(k, v))
+    builder
+  }
+
+  private def post(at: Instance, path: String, body: String, headers: (String, String)*): HttpResponse[String] =
+    client.send(
+      request(at, path, headers)
+        .POST(HttpRequest.BodyPublishers.ofString(body))
+        .header("Content-Type", "application/json")
+        .build(),
+      HttpResponse.BodyHandlers.ofString()
+    )
+
+  private def get(at: Instance, path: String, headers: (String, String)*): HttpResponse[String] =
+    client.send(request(at, path, headers).GET().build(), HttpResponse.BodyHandlers.ofString())
+
+  private def thread(): String = s"ag-${java.util.UUID.randomUUID().toString.take(8)}"
+
+  /** A `RunAgentInput` whose last message is the user's `text`. */
+  private def input(thread: String, text: String, runId: String = "client-run-1"): ujson.Obj =
+    ujson.Obj(
+      "threadId" -> thread,
+      "runId"    -> runId,
+      "messages" -> ujson.Arr(ujson.Obj("id" -> "u1", "role" -> "user", "content" -> text))
+    )
+
+  /** The AG-UI events of an SSE body, keep-alive comments dropped, each checked to be one `data:` line. */
+  private def events(body: String): Vector[ujson.Obj] =
+    body
+      .split("\n\n")
+      .toVector
+      .map(_.linesIterator.filterNot(_.startsWith(":")).toVector)
+      .filter(_.nonEmpty)
+      .map { lines =>
+        withClue(lines)(lines.size shouldBe 1)
+        lines.head should startWith("data: ")
+        ujson.read(lines.head.stripPrefix("data: ")).obj
+      }
+      .map(ujson.Obj.from)
+
+  private def types(es: Vector[ujson.Obj]): Vector[String] = es.map(_("type").str)
+
+  /** `es`, after checking it opens with `RUN_STARTED` and ends with its one terminal event. */
+  private def closed(es: Vector[ujson.Obj]): Vector[ujson.Obj] = {
+    withClue(types(es)) {
+      types(es).headOption shouldBe Some("RUN_STARTED")
+      types(es).count(t => t == "RUN_FINISHED" || t == "RUN_ERROR") shouldBe 1
+      Set("RUN_FINISHED", "RUN_ERROR") should contain(types(es).last)
+    }
+    es
+  }
+
+  private def aguiRun(
+    at: Instance,
+    thread: String,
+    body: ujson.Value,
+    headers: (String, String)*
+  ): Vector[ujson.Obj] = {
+    val response = post(at, s"/agui/threads/$thread", ujson.write(body), headers*)
+    withClue(response.body)(response.statusCode shouldBe 200)
+    response.headers().firstValue("Content-Type").orElse("") should startWith("text/event-stream")
+    closed(events(response.body))
+  }
+
+  private def snapshot(es: Vector[ujson.Obj]): Vector[(String, String)] =
+    es.filter(_("type").str == "MESSAGES_SNAPSHOT")
+      .lastOption
+      .getOrElse(fail("no MESSAGES_SNAPSHOT"))("messages")
+      .arr
+      .toVector
+      .map(m => m("role").str -> m.obj.get("content").collect { case ujson.Str(s) => s }.getOrElse(""))
+
+  private def interrupts(es: Vector[ujson.Obj]): Vector[ujson.Obj] = {
+    val outcome = es.last("outcome")
+    outcome("type").str shouldBe "interrupt"
+    outcome("interrupts").arr.toVector.map(v => ujson.Obj.from(v.obj))
+  }
+
+  // ---- the U4 row
+
+  "POST /agui/threads/{threadId}" should "run the turn in this process and stream its events, text included, to RUN_FINISHED" in {
+    val t       = thread()
+    val es      = aguiRun(plainAt, t, input(t, "hello"))
+    val started = es.head
+    started("threadId").str shouldBe t
+    started("runId").str shouldBe "client-run-1"
+    es.filter(_("type").str == "TOOL_CALL_START").map(_("toolCallName").str) shouldBe Vector(ExampleAgent.PauseTool)
+    es.filter(_("type").str == "TEXT_MESSAGE_CONTENT").map(_("delta").str).mkString shouldBe "Echo: hello"
+    types(es).init.last shouldBe "MESSAGES_SNAPSHOT"
+    snapshot(es).head shouldBe ("user"      -> "hello")
+    snapshot(es).last shouldBe ("assistant" -> "Echo: hello")
+    val finished = es.last
+    finished("type").str shouldBe "RUN_FINISHED"
+    finished("runId").str shouldBe "client-run-1"
+    finished("result").str shouldBe "Echo: hello"
+    finished("outcome")("type").str shouldBe "success"
+  }
+
+  it should "answer an approval over two requests: the interrupt, then the resumed call's result only" in {
+    val t     = thread()
+    val first = aguiRun(approvingAt, t, input(t, "deploy"))
+    val call = first.filter(_("type").str == "TOOL_CALL_START").map(_("toolCallId").str) match {
+      case Vector(id) => id
+      case other      => fail(s"expected one tool call, got $other")
+    }
+    val interrupt = interrupts(first) match {
+      case Vector(i) => i
+      case other     => fail(s"expected one interrupt, got $other")
+    }
+    interrupt("reason").str shouldBe "tool_call"
+    interrupt("toolCallId").str shouldBe call
+    interrupt("message").str shouldBe ExampleAgent.ApprovalReason
+    types(first).takeRight(3) shouldBe Vector("STATE_SNAPSHOT", "MESSAGES_SNAPSHOT", "RUN_FINISHED")
+
+    val resume = input(t, "deploy", runId = "client-run-2")
+    resume("resume") = ujson.Arr(
+      ujson.Obj(
+        "interruptId" -> interrupt("id").str,
+        "status"      -> "resolved",
+        "payload"     -> ujson.Obj("approved" -> true)
+      )
+    )
+    val second = aguiRun(approvingAt, t, resume)
+    second.filter(_("type").str == "TOOL_CALL_START") shouldBe empty
+    second.filter(_("type").str == "TOOL_CALL_RESULT").map(_("toolCallId").str) shouldBe Vector(call)
+    second.last("type").str shouldBe "RUN_FINISHED"
+    second.last("outcome")("type").str shouldBe "success"
+    second.last("result").str shouldBe "Echo: deploy"
+  }
+
+  it should "send a reload during a suspension its interrupts again, without taking the new message" in {
+    val t       = thread()
+    val first   = aguiRun(approvingAt, t, input(t, "deploy"))
+    val pending = interrupts(first).map(_("id").str)
+    pending should have size 1
+
+    val reload = aguiRun(approvingAt, t, input(t, "a new question", runId = "client-run-2"))
+    reload.head.obj.get("metadata") shouldBe None // no llm4s run started
+    types(reload) shouldBe Vector("RUN_STARTED", "STATE_SNAPSHOT", "MESSAGES_SNAPSHOT", "RUN_FINISHED")
+    interrupts(reload).map(_("id").str) shouldBe pending
+    snapshot(reload).map(_._2) should not contain "a new question"
+    val stored = get(approvingAt, s"/threads/$t")
+    ujson.read(stored.body)("status").str shouldBe "suspended"
+  }
+
+  it should "run a new message after the client of a cut-off run left (Abandon)" in {
+    val t      = thread()
+    val socket = new Socket("127.0.0.1", droppingAt.port)
+    val body   = ujson.write(input(t, "first")).getBytes(StandardCharsets.UTF_8)
+    val head =
+      s"POST /agui/threads/$t HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
+        s"Content-Length: ${body.length}\r\nConnection: close\r\n\r\n"
+    socket.getOutputStream.write(head.getBytes(StandardCharsets.UTF_8) ++ body)
+    socket.getOutputStream.flush()
+    // read until the pause call has started (it takes a second), then leave without a word
+    val reader = new BufferedReader(new InputStreamReader(socket.getInputStream, StandardCharsets.UTF_8))
+    val read   = mutable.ArrayBuffer.empty[String]
+    while !read.lastOption.exists(_.contains("\"TOOL_CALL_START\"")) do
+      Option(reader.readLine()).fold(fail(s"the stream ended early: $read"))(read += _)
+    socket.close()
+
+    // the server finds the client gone at its next keep-alive, then cancels the run; until the thread is free, a new
+    // request is refused as busy, and the client tries again (design, decision 7)
+    val second = eventually {
+      val es = aguiRun(droppingAt, t, input(t, "second", runId = "client-run-2"))
+      es.last.obj.get("code").map(_.str) should not be Some("llm4s:thread_busy")
+      es
+    }
+    second.last("type").str shouldBe "RUN_FINISHED"
+    second.last("result").str shouldBe "Echo: second"
+    // the first run was cancelled with its call unanswered, and abandoned: the call's result is the abandon's
+    val texts = snapshot(second)
+    texts.map(_._1) shouldBe Vector("user", "assistant", "tool", "user", "assistant", "tool", "assistant")
+    texts(2) shouldBe ("tool"        -> Agent.AbandonedResult)
+    texts.last shouldBe ("assistant" -> "Echo: second")
+  }
+
+  "GET /agui/runs/{entryId}" should "follow a run queued on another instance: no text events, then the snapshot" in {
+    val t      = thread()
+    val ticket = post(otherAt, s"/threads/$t/runs", """{"query": "queued hello"}""")
+    withClue(ticket.body)(ticket.statusCode shouldBe 202)
+    val entry    = ujson.read(ticket.body)("entryId").str
+    val response = get(otherAt, s"/agui/runs/$entry")
+    response.statusCode shouldBe 200
+    val es = closed(events(response.body))
+
+    es.head("threadId").str shouldBe t
+    es.head("runId").str shouldBe entry
+    types(es).filter(x => x.startsWith("TEXT_") || x.startsWith("TOOL_CALL") || x.startsWith("REASONING")) shouldBe
+      empty
+    types(es).init.last shouldBe "MESSAGES_SNAPSHOT"
+    snapshot(es).last shouldBe ("assistant" -> "Echo: queued hello")
+    es.last("type").str shouldBe "RUN_FINISHED"
+    es.last("result").str shouldBe "Echo: queued hello"
+    // the worker of `plain`'s instance ran it: the other instance has none
+    plain.submitter
+      .entry(None, org.llm4s.agent.service.EntryId.parse(entry).toOption.get)
+      .toOption
+      .get
+      .attempts
+      .map(_.holder) should contain only plain.worker.holder
+  }
+
+  // ---- the sweep: tenants, malformed input
+
+  "The AG-UI routes" should "keep one tenant's thread and run from another tenant" in {
+    val t     = thread()
+    val owner = aguiRun(plainAt, t, input(t, "private words"), "X-Tenant-Id" -> "tenant-a")
+    owner.last("result").str shouldBe "Echo: private words"
+    val before = get(plainAt, s"/threads/$t", "X-Tenant-Id" -> "tenant-a").body
+
+    val other = aguiRun(plainAt, t, input(t, "show me", runId = "client-run-2"), "X-Tenant-Id" -> "tenant-b")
+    other.last("type").str shouldBe "RUN_ERROR"
+    other.foreach(e => (ujson.write(e) should not).include("private words"))
+    val none = aguiRun(plainAt, t, input(t, "and me", runId = "client-run-3"))
+    none.last("type").str shouldBe "RUN_ERROR"
+    // neither attempt touched tenant-a's thread: its checkpoint, status and messages are as they were
+    get(plainAt, s"/threads/$t", "X-Tenant-Id" -> "tenant-a").body shouldBe before
+    ujson.read(before)("status").str shouldBe "completed"
+
+    val ticket = post(plainAt, s"/threads/${thread()}/runs", """{"query": "x"}""", "X-Tenant-Id" -> "tenant-a")
+    val entry  = ujson.read(ticket.body)("entryId").str
+    // RunQueue.entry: an id issued but not held for the caller's tenant, another tenant's included, is TicketExpired
+    Seq(get(plainAt, s"/agui/runs/$entry", "X-Tenant-Id" -> "tenant-b"), get(plainAt, s"/agui/runs/$entry")).foreach {
+      response =>
+        response.statusCode shouldBe 410
+        (response.body should not).include("RUN_STARTED")
+        (response.body should not).include("threadId")
+    }
+  }
+
+  it should "still open and close the stream when the entry is gone between the route's check and the follow" in {
+    import org.llm4s.agent.service.{ QueueError, RunQueue, RunQueueSettings, RunSubmitter }
+    val reads = new java.util.concurrent.atomic.AtomicInteger(0)
+    val real  = plain.store.runQueue
+    // a queue whose entry reads fail after the first, as when retention reclaims the entry just after the route's check
+    val reclaiming = java.lang.reflect.Proxy
+      .newProxyInstance(
+        classOf[RunQueue].getClassLoader,
+        Array(classOf[RunQueue]),
+        (_, method, args) =>
+          if method.getName == "entry" && reads.incrementAndGet() > 1 then
+            Left(QueueError.TicketExpired(args(1).asInstanceOf[org.llm4s.agent.service.EntryId]))
+          else method.invoke(real, (if args == null then Array.empty[AnyRef] else args)*)
+      )
+      .asInstanceOf[RunQueue]
+    val service = new AgentService(
+      new RunSubmitter(reclaiming, plain.store, RunQueueSettings()),
+      plain.store,
+      plain.config.agentId,
+      None
+    )
+    val at       = new Instance(plain, plain.agent, service)
+    val ticket   = post(plainAt, s"/threads/${thread()}/runs", """{"query": "x"}""")
+    val entry    = ujson.read(ticket.body)("entryId").str
+    val response = get(at, s"/agui/runs/$entry")
+    at.server.stop()
+    response.statusCode shouldBe 200
+    val es = closed(events(response.body))
+    types(es) shouldBe Vector("RUN_STARTED", "RUN_ERROR")
+    es.head("runId").str shouldBe entry
+    es.last("code").str shouldBe "llm4s:failed"
+  }
+
+  it should "send every response whole while its keep-alive writes often" in {
+    // a keep-alive every 2 ms: the request ends while one is being written, many times over
+    (1 to 25).foreach { i =>
+      val t  = thread()
+      val es = aguiRun(busyAt, t, input(t, s"turn $i"))
+      es.last("type").str shouldBe "RUN_FINISHED"
+      es.last("result").str shouldBe s"Echo: turn $i"
+    }
+  }
+
+  it should "count an entry it could no longer read, and a client gone while it says so" in {
+    import org.llm4s.agent.agui.{ AguiEvent, AguiMetrics }
+    final class Counting extends org.llm4s.metrics.MetricsCollector {
+      val counts = new java.util.concurrent.ConcurrentHashMap[(String, Seq[String]), Double]()
+      def observeRequest(p: String, m: String, o: org.llm4s.metrics.Outcome, d: FiniteDuration): Unit = ()
+      def addTokens(p: String, m: String, i: Long, o: Long): Unit                                     = ()
+      def recordCost(p: String, m: String, c: Double): Unit                                           = ()
+      override def increment(metric: org.llm4s.metrics.Metric.Counter, labels: Seq[String], amount: Double): Unit =
+        counts.merge((metric.name, labels), amount, _ + _): Unit
+    }
+    val ticket = post(plainAt, s"/threads/${thread()}/runs", """{"query": "x"}""")
+    val id     = org.llm4s.agent.service.EntryId.parse(ujson.read(ticket.body)("entryId").str).toOption.get
+    val entry  = plain.submitter.entry(None, id).toOption.get
+
+    val written = new Counting
+    val seen    = mutable.ArrayBuffer.empty[AguiEvent]
+    AguiRoutes.unreadable("assistant", written, entry, e => seen += e)
+    seen.map(_.eventType) shouldBe Seq("RUN_STARTED", "RUN_ERROR")
+    written.counts.get((AguiMetrics.Runs.name, Seq("assistant", "error"))) shouldBe 1.0
+    written.counts.get((AguiMetrics.Errors.name, Seq("assistant", "llm4s:failed"))) shouldBe 1.0
+
+    val gone = new Counting
+    // the client's IOException stays in the route, and the request counts as client_gone, not as an error
+    AguiRoutes.unreadable("assistant", gone, entry, _ => throw new java.io.IOException("gone"))
+    scala.jdk.CollectionConverters.MapHasAsScala(gone.counts).asScala.toMap shouldBe
+      Map((AguiMetrics.Runs.name, Seq("assistant", "client_gone")) -> 1.0)
+  }
+
+  "An AG-UI response body" should "never interrupt its keep-alive, even mid-write when the request ends" in {
+    val interrupted = new java.util.concurrent.atomic.AtomicInteger(0)
+    (1 to 5).foreach { _ =>
+      val writing = new java.util.concurrent.CountDownLatch(1)
+      // a slow client: the keep-alive's write takes 100 ms, and the request ends during it
+      val out = new java.io.OutputStream {
+        override def write(b: Int): Unit = ()
+        override def write(b: Array[Byte], off: Int, len: Int): Unit =
+          if Thread.currentThread().getName == "agui-keep-alive" then {
+            writing.countDown()
+            if org.llm4s.error.CancelledError.catchInterrupt(Thread.sleep(100)).isLeft then
+              interrupted.incrementAndGet(): Unit
+          }
+      }
+      new AguiRoutes.AguiStream(5.millis, _ => writing.await(5, java.util.concurrent.TimeUnit.SECONDS): Unit)
+        .writeBytesTo(out)
+      writing.getCount shouldBe 0
+    }
+    interrupted.get shouldBe 0
+  }
+
+  it should "end its keep-alive quietly, and leave the request's thread uninterrupted" in {
+    // the keep-alive is a virtual thread, so what escapes it goes to the default handler
+    val escaped  = new java.util.concurrent.atomic.AtomicInteger(0)
+    val previous = Thread.getDefaultUncaughtExceptionHandler
+    Thread.setDefaultUncaughtExceptionHandler { (thread, error) =>
+      if thread.getName == "agui-keep-alive" then escaped.incrementAndGet(): Unit
+      else if previous != null then previous.uncaughtException(thread, error)
+    }
+    val out = new java.io.ByteArrayOutputStream()
+    scala.util.Using.resource(new AutoCloseable {
+      def close(): Unit = Thread.setDefaultUncaughtExceptionHandler(previous)
+    }) { _ =>
+      (1 to 3).foreach { _ =>
+        // the body outlasts a few keep-alives, so the request ends while the keep-alive sleeps; the stream joins the
+        // keep-alive before it returns, and a thread runs its uncaught handler before it ends
+        new AguiRoutes.AguiStream(20.millis, _ => Thread.sleep(110)).writeBytesTo(out)
+        Thread.currentThread().isInterrupted shouldBe false
+      }
+      escaped.get shouldBe 0
+      new String(out.toByteArray, StandardCharsets.UTF_8) should include(AgentRoutes.KeepAlive)
+    }
+  }
+
+  "The AG-UI routes" should "answer a body that is no RunAgentInput, or names another thread, with 400 and no stack trace" in {
+    val t = thread()
+    Seq(
+      "not json",
+      "[]",
+      """{"threadId": "x"}""",
+      ujson.write(input("another-thread", "hi"))
+    ).foreach { body =>
+      withClue(body) {
+        val response = post(plainAt, s"/agui/threads/$t", body)
+        response.statusCode shouldBe 400
+        response.headers().firstValue("Content-Type").orElse("") should startWith("application/json")
+        ujson.read(response.body)("error").str shouldBe "ValidationError"
+        // no stack trace: the message may name a parser's exception class, never its frames
+        (response.body should not).include("\tat ")
+        (response.body should not).include("at org.")
+      }
+    }
+    get(plainAt, "/agui/runs/not-an-entry").statusCode shouldBe 400
+    // entry ids are positive numbers: one far above any issued is unknown
+    get(plainAt, s"/agui/runs/${Long.MaxValue}").statusCode shouldBe 404
+  }
+
+  it should "refuse what the run refuses as RUN_ERROR in the stream: an invalid runId" in {
+    val t  = thread()
+    val es = aguiRun(plainAt, t, input(t, "hi", runId = "not valid!"))
+    types(es) shouldBe Vector("RUN_STARTED", "RUN_ERROR")
+    es.last("code").str shouldBe "llm4s:invalid_run_id"
+  }
+}

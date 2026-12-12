@@ -2,6 +2,7 @@ package org.llm4s.deploy
 
 import io.prometheus.metrics.expositionformats.PrometheusTextFormatWriter
 import io.prometheus.metrics.model.registry.PrometheusRegistry
+import org.llm4s.agent.Agent
 import org.llm4s.agent.graph.spi.CheckpointStore
 import org.llm4s.agent.metrics.MeteredCheckpointer
 import org.llm4s.agent.service.{
@@ -54,11 +55,16 @@ import scala.util.Try
  *    in the store's claim of each fire time, so each fires once. With `llm4s.deploy-service.schedule.cron` set, the
  *    configured schedule is created when the runtime is built, unless the store already has it.
  *
+ * [[agent]] is the AG-UI route's ([[AguiRoutes]]): the worker's agent with streaming on, over the same runtime, so a
+ * turn the route runs in this process shares the queue's threads. The worker's own agent does not stream.
+ *
  * [[start]] starts the worker, the dispatcher and the scheduler; [[drain]] stops the scheduler, then drains the worker
  * (`AgentWorker.shutdown`); [[close]] drains, stops the dispatcher, and closes the client and the store.
  */
 final class ServiceRuntime private (
   val service: AgentService,
+  val agent: Agent,
+  val metrics: MetricsCollector,
   val worker: AgentWorker,
   val store: CheckpointStore,
   client: LLMClient,
@@ -155,11 +161,13 @@ object ServiceRuntime:
         case (Left(missing), Some(_)) => Left(missing)
       client <- ExampleAgent.client(config)
       built = for
-        agent  <- ExampleAgent.build(config.agentId, client, runtime, config, metrics)
-        worker <- AgentWorker(queue, checkpointer, Seq(QueuedAgent(agent)), workerSettings, queueSettings, metrics)
-      yield worker
+        // the worker's agent, and the AG-UI route's: the same graph over the same runtime, streaming its model calls
+        agents <- ExampleAgent.queuedAndStreaming(config.agentId, client, runtime, config, metrics)
+        (queued, agent) = agents
+        worker <- AgentWorker(queue, checkpointer, Seq(QueuedAgent(queued)), workerSettings, queueSettings, metrics)
+      yield (agent, worker)
       _ = built.left.foreach(_ => Try(client.close()))
-      worker <- built
+      started <- built
       submitter = new RunSubmitter(queue, checkpointer, queueSettings, metrics, hooks.map(_._1))
       scheduler = schedules.map(new RunScheduler(_, submitter, runtime, metrics = metrics))
       _ <- scheduler
@@ -172,8 +180,11 @@ object ServiceRuntime:
     yield
       val dispatcher =
         hooks.map((endpoints, outbox, settings) => new WebhookDispatcher(outbox, endpoints, settings, metrics))
+      val (agent, worker) = started
       new ServiceRuntime(
         new AgentService(submitter, checkpointer, config.agentId, Some(worker)),
+        agent,
+        metrics,
         worker,
         store,
         client,
