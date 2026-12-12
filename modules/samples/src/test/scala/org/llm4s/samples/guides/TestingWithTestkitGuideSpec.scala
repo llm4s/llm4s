@@ -30,7 +30,7 @@ import org.llm4s.testutil.GuideMirror
  * The code of `docs/guide/testing-with-the-testkit.md`, compiled and run.
  *
  * Every `scala` block of the page is a run of lines of THIS file, word for word (indentation aside), or of one of
- * the [[TestingWithTestkitGuideSpec.otherSpecs]] - the `llm4s-effect` and `llm4s-zio` examples, which run in those
+ * the [[TestingWithTestkitGuideSpec.otherSpecs]] - the cats-effect, ZIO and Pekko examples, which run in those
  * modules' own tests, the cassette example, which runs in `llm4s-testkit`'s own tests (`CassetteGuideSpec`), and the
  * MUnit, munit-cats-effect, weaver and ZIO Test suites beside this spec (the integration example is checked
  * against `modules/it` instead, by the tests after it): the last test reads the page and fails if a block is not found in any of them, so the page
@@ -222,6 +222,7 @@ object TestingWithTestkitGuideSpec {
   val otherSpecs: Seq[String] = Seq(
     "modules/llm4s-effect/src/test/scala/org/llm4s/effect/cats/ScriptedAgentIOSpec.scala",
     "modules/llm4s-zio/src/test/scala/org/llm4s/zio/ScriptedAgentZSpec.scala",
+    "modules/llm4s-pekko/src/test/scala/org/llm4s/pekko/ScriptedAgentPekkoSpec.scala",
     "modules/samples/src/test/scala/org/llm4s/samples/guides/TestkitMUnitSuite.scala",
     "modules/samples/src/test/scala/org/llm4s/samples/guides/TestkitMUnitCatsEffectSuite.scala",
     "modules/samples/src/test/scala/org/llm4s/samples/guides/TestkitWeaverSuite.scala",
