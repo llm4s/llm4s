@@ -135,6 +135,7 @@ object SamplesCatalogue {
     "PromptInjectionExample"                   -> "prompt-injection",
     "OfflineLLMJudgeGuardrailExample"          -> "offline-llm-judge-guardrail",
     "OfflineToolGuardrailExample"              -> "offline-tool-guardrail",
+    "GuardrailReviewExample"                   -> "guardrail-review",
     "TenantMemoryExample"                      -> "tenant-memory-example",
     "DocumentQAExample"                        -> "documentqaexample-rag",
     "MemoryConsolidationExample"               -> "memory-consolidation",

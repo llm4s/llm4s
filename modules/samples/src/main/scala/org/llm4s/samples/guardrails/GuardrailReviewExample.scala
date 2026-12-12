@@ -66,25 +66,28 @@ object GuardrailReviewExample {
   private def echoClient: ScriptedClient =
     new ScriptedClient((conversation, _) => Right(AssistantMessage(s"Echo: ${lastUserText(conversation)}")))
 
+  private def agentWithReview(client: ScriptedClient): Result[Agent] =
+    Agent
+      .builder("guardrail-review-example", client)
+      .withMiddleware(new GuardrailReviewMiddleware(input = Seq(LengthCheck(1, 40)), output = Seq.empty))
+      .build()
+
   private def reviewOnce(query: String, verdict: GuardrailVerdict, decision: String): Result[ReviewRun] = {
     val client = echoClient
     for {
-      agent <- Agent
-        .builder("guardrail-review-example", client)
-        .withMiddleware(new GuardrailReviewMiddleware(input = Seq(LengthCheck(1, 40)), output = Seq.empty))
-        .build()
+      agent <- agentWithReview(client)
       parked <- agent.run(query)
       suspension <- parked.status match {
         case AgentStatus.Suspended(s) if s.middlewareQuestions.sizeIs == 1 => Right(s)
         case other =>
           Left(ValidationError("guardrail review example", s"expected one middleware question, got $other"))
       }
-      idAndRequest = suspension.middlewareQuestions.head
+      (id, request) = suspension.middlewareQuestions.head
       review <- ToolLoop
-        .middlewareQuestion[GuardrailReview](idAndRequest._2)
+        .middlewareQuestion[GuardrailReview](request)
         .left
         .map(error => ValidationError("guardrail review example", error.message))
-      completed <- agent.resume(parked.threadId, Map(parked.reply[GuardrailVerdict](idAndRequest._1, verdict)))
+      completed <- agent.resume(parked.threadId, Map(parked.reply[GuardrailVerdict](id, verdict)))
       outcome <- completed.status match {
         case AgentStatus.Blocked(guardrail, _) => Right(s"blocked by $guardrail")
         case _ =>
@@ -109,10 +112,7 @@ object GuardrailReviewExample {
   private def passThrough(query: String): Result[ReviewRun] = {
     val client = echoClient
     for {
-      agent <- Agent
-        .builder("guardrail-review-example", client)
-        .withMiddleware(new GuardrailReviewMiddleware(input = Seq(LengthCheck(1, 40)), output = Seq.empty))
-        .build()
+      agent <- agentWithReview(client)
       completed <- agent.run(query)
       _ <- completed.status match {
         case AgentStatus.Suspended(_) =>
