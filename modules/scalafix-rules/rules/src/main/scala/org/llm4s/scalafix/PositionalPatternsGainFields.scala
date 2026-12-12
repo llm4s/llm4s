@@ -100,7 +100,40 @@ object PositionalPatternsGainFields {
     "org/llm4s/llmconnect/auth/aws/AwsSecretsManagerSettings"   -> 10,
     "org/llm4s/llmconnect/auth/vault/VaultSettings"             -> 12,
     "org/llm4s/knowledgegraph/query/GraphQAConfig"              -> 15,
-    "org/llm4s/knowledgegraph/graphrag/GraphRAGConfig"          -> 10
+    "org/llm4s/knowledgegraph/graphrag/GraphRAGConfig"          -> 10,
+    "org/llm4s/mcp/MCPTool"                                     -> 5,
+    "org/llm4s/mcp/MCPServerConfig"                             -> 6,
+    "org/llm4s/mcp/MCPServerOptions"                            -> 10,
+    "org/llm4s/mcp/StdioTransport"                              -> 5,
+    "org/llm4s/mcp/SSETransport"                                -> 3,
+    "org/llm4s/mcp/StreamableHTTPTransport"                     -> 3,
+    "org/llm4s/imagegeneration/GeneratedImage"                  -> 10,
+    "org/llm4s/imagegeneration/OpenAIConfig"                    -> 5,
+    "org/llm4s/imagegeneration/HuggingFaceConfig"               -> 5,
+    "org/llm4s/imagegeneration/StabilityAIConfig"               -> 5,
+    "org/llm4s/imagegeneration/StableDiffusionConfig"           -> 5,
+    "org/llm4s/imageprocessing/config/OpenAIVisionConfig"       -> 7,
+    "org/llm4s/imageprocessing/config/AnthropicVisionConfig"    -> 7,
+    "org/llm4s/imageprocessing/config/GeminiVisionConfig"       -> 7,
+    "org/llm4s/imageprocessing/ImageAnalysisResult"             -> 8,
+    "org/llm4s/speech/config/STTConfig"                         -> 6,
+    "org/llm4s/speech/config/TTSConfig"                         -> 7,
+    "org/llm4s/knowledgegraph/extraction/ExtractionConfig"      -> 7,
+    "org/llm4s/knowledgegraph/extraction/SourceTrackedGraph"    -> 5,
+    "org/llm4s/knowledgegraph/query/GraphQuery.FindPath"        -> 4,
+    "org/llm4s/knowledgegraph/query/GraphQueryResult"           -> 5,
+    "org/llm4s/knowledgegraph/graphrag/GraphHybridSearchResult" -> 5,
+    "org/llm4s/knowledgegraph/neo4j/Neo4jGraphStore.Config"     -> 6,
+    "org/llm4s/rag/loader/CrawlerConfig"                        -> 14,
+    "org/llm4s/rag/loader/SyncStats"                            -> 6,
+    "org/llm4s/rag/benchmark/BenchmarkRunnerOptions"            -> 6,
+    "org/llm4s/rag/permissions/pg/MigrationStats"               -> 5,
+    "org/llm4s/vectorstore/PgKeywordIndex.Config"               -> 9,
+    "org/llm4s/vectorstore/SQLiteKeywordIndex.Config"           -> 3,
+    "org/llm4s/llmconnect/config/LangfuseConfig"                -> 8,
+    "org/llm4s/shared/ExecuteCommandResponse"                   -> 7,
+    "org/llm4s/shared/GetWorkspaceInfoResponse"                 -> 6,
+    "org/llm4s/shared/WorkspaceSandboxConfig"                   -> 15
   )
 
   /** `old` (a type's arity in some release) as `(old, current)` pairs. */
@@ -202,7 +235,8 @@ object PositionalPatternsGainFields {
    * `VaultSettings` `allowCleartext` (#3102), `tokenSource` (#3104) and `staleOnError` (#3105), `GraphQAConfig`
    * `maxQueryDepth`, `maxCompositeSteps` and `maxPaths` (#2974), `maxEntities`, `maxPropertyChars` and
    * `maxContextTokens` (#2975) and `maxNodeCitations` and `maxEdgeCitations` (#2979), and `GraphRAGConfig`
-   * `routeToHybrid` (#3336) and `summaryConcurrency` and `summaryStore` (#2981). 0.7.0 had the same arities, so
+   * `routeToHybrid` (#3336) and `summaryConcurrency` and `summaryStore` (#2981), and, in the modules outside the
+   * frozen tier (mcp, image, speech, knowledgegraph, knowledgegraph-neo4j, rag, observability, workspace-shared), `MCPTool` `outputSchema`, `MCPServerConfig` `onToolChange` and `toolPrefix`, `MCPServerOptions` `allowedHosts`, `allowedOrigins`, `sessionIdleTimeout` and `maxSessions`, `StdioTransport` `env`, `workingDirectory` and `inheritEnvironment`, `SSETransport` `http`, `StreamableHTTPTransport` `http`, `GeneratedImage` `quality` and `usage`, `imagegeneration.OpenAIConfig` `apiKeyProvider`, `HuggingFaceConfig` `apiKeyProvider`, `StabilityAIConfig` `apiKeyProvider`, `StableDiffusionConfig` `apiKeyProvider`, `OpenAIVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `AnthropicVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `GeminiVisionConfig` `maxOutputTokens` and `apiKeyProvider`, `ImageAnalysisResult` `usage`, `STTConfig` `apiKeyProvider`, `TTSConfig` `apiKeyProvider`, `ExtractionConfig` `maxChunkChars`, `maxDisambiguationCandidates` and `disambiguationBatchSize`, `SourceTrackedGraph` `propertyConflicts`, `GraphQuery.FindPath` `direction`, `GraphQueryResult` `missingNodeIds`, `GraphHybridSearchResult` `communities`, `Neo4jGraphStore.Config` `connectionTimeout`, `CrawlerConfig` `maxCrawlDelay`, `SyncStats` `failed` and `failures`, `BenchmarkRunnerOptions` `maxConcurrentExperiments` and `evaluatorOptions`, `MigrationStats` `vectorsSkipped`, `PgKeywordIndex.Config` `url`, `SQLiteKeywordIndex.Config` `tokenizer`, `LangfuseConfig` `captureContent`, `ExecuteCommandResponse` `outOfMemory`, `GetWorkspaceInfoResponse` `protocolVersion` and `runnerVersion`, `WorkspaceSandboxConfig` `trustedLaunchers`, `readExecPaths`, `inheritedVariables`, `maxConcurrentCommands`, `commandMemoryBytes`, `commandPidsLimit` and `commandCpus`. Three of these also changed a field in place, which no `_` mends: `GeminiVisionConfig`'s two timeouts became `FiniteDuration`s and `ImageAnalysisResult.confidence` an `Option` (#3147), and `MigrationStats.defaultCollectionId` was renamed `collectionId`. 0.7.0 had the same arities, so
    * [[Llm4sMigrateFrom_0_7]] and [[Llm4sMigrateFrom_1_0]] both run this map.
    */
   val arity10: Map[String, (Int, Int)] = toCurrent(
@@ -248,7 +282,40 @@ object PositionalPatternsGainFields {
       "org/llm4s/llmconnect/auth/aws/AwsSecretsManagerSettings"   -> 8,
       "org/llm4s/llmconnect/auth/vault/VaultSettings"             -> 9,
       "org/llm4s/knowledgegraph/query/GraphQAConfig"              -> 7,
-      "org/llm4s/knowledgegraph/graphrag/GraphRAGConfig"          -> 7
+      "org/llm4s/knowledgegraph/graphrag/GraphRAGConfig"          -> 7,
+      "org/llm4s/mcp/MCPTool"                                     -> 4,
+      "org/llm4s/mcp/MCPServerConfig"                             -> 4,
+      "org/llm4s/mcp/MCPServerOptions"                            -> 6,
+      "org/llm4s/mcp/StdioTransport"                              -> 2,
+      "org/llm4s/mcp/SSETransport"                                -> 2,
+      "org/llm4s/mcp/StreamableHTTPTransport"                     -> 2,
+      "org/llm4s/imagegeneration/GeneratedImage"                  -> 8,
+      "org/llm4s/imagegeneration/OpenAIConfig"                    -> 4,
+      "org/llm4s/imagegeneration/HuggingFaceConfig"               -> 4,
+      "org/llm4s/imagegeneration/StabilityAIConfig"               -> 4,
+      "org/llm4s/imagegeneration/StableDiffusionConfig"           -> 4,
+      "org/llm4s/imageprocessing/config/OpenAIVisionConfig"       -> 5,
+      "org/llm4s/imageprocessing/config/AnthropicVisionConfig"    -> 5,
+      "org/llm4s/imageprocessing/config/GeminiVisionConfig"       -> 5,
+      "org/llm4s/imageprocessing/ImageAnalysisResult"             -> 7,
+      "org/llm4s/speech/config/STTConfig"                         -> 5,
+      "org/llm4s/speech/config/TTSConfig"                         -> 6,
+      "org/llm4s/knowledgegraph/extraction/ExtractionConfig"      -> 4,
+      "org/llm4s/knowledgegraph/extraction/SourceTrackedGraph"    -> 4,
+      "org/llm4s/knowledgegraph/query/GraphQuery.FindPath"        -> 3,
+      "org/llm4s/knowledgegraph/query/GraphQueryResult"           -> 4,
+      "org/llm4s/knowledgegraph/graphrag/GraphHybridSearchResult" -> 4,
+      "org/llm4s/knowledgegraph/neo4j/Neo4jGraphStore.Config"     -> 5,
+      "org/llm4s/rag/loader/CrawlerConfig"                        -> 13,
+      "org/llm4s/rag/loader/SyncStats"                            -> 4,
+      "org/llm4s/rag/benchmark/BenchmarkRunnerOptions"            -> 4,
+      "org/llm4s/rag/permissions/pg/MigrationStats"               -> 4,
+      "org/llm4s/vectorstore/PgKeywordIndex.Config"               -> 8,
+      "org/llm4s/vectorstore/SQLiteKeywordIndex.Config"           -> 2,
+      "org/llm4s/llmconnect/config/LangfuseConfig"                -> 7,
+      "org/llm4s/shared/ExecuteCommandResponse"                   -> 6,
+      "org/llm4s/shared/GetWorkspaceInfoResponse"                 -> 4,
+      "org/llm4s/shared/WorkspaceSandboxConfig"                   -> 8
     )
   )
 

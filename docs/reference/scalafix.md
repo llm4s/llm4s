@@ -132,8 +132,22 @@ to 17), `TraceEvent.ToolExecuted` (6 to 8), `AnthropicConfig` (10 to 11), `Verte
 (4 to 5), `SweepPolicy` (3 to 4), `ThreadQuery` (7 to 9), `AgentInput` (3 to 4), `QueueEntry` (19 to 23),
 `TakeRequest` (4 to 5), `RunQueueSettings` (3 to 5), `Submission` (8 to 12), `WorkerSettings` (9 to 12),
 `PostgresCheckpointerConfig` (4 to 5), `JevConfig` (6 to 7), `AwsSecretsManagerSettings` (8 to 10), `VaultSettings` (9
-to 12), `GraphQAConfig` (7 to 15) and `GraphRAGConfig` (7 to 10). A pattern with any other number of arguments is left
-alone.
+to 12), `GraphQAConfig` (7 to 15), `GraphRAGConfig` (7 to 10), `MCPTool` (4 to 5), `MCPServerConfig` (4 to 6),
+`MCPServerOptions` (6 to 10), `StdioTransport` (2 to 5), `SSETransport` (2 to 3), `StreamableHTTPTransport` (2 to 3),
+`GeneratedImage` (8 to 10), image generation's `OpenAIConfig`, `HuggingFaceConfig`, `StabilityAIConfig` and
+`StableDiffusionConfig` (4 to 5 each), `OpenAIVisionConfig`, `AnthropicVisionConfig` and `GeminiVisionConfig` (5 to 7
+each), `ImageAnalysisResult` (7 to 8), `STTConfig` (5 to 6), `TTSConfig` (6 to 7), `ExtractionConfig` (4 to 7),
+`SourceTrackedGraph` (4 to 5), `GraphQuery.FindPath` (3 to 4), `GraphQueryResult` (4 to 5), `GraphHybridSearchResult`
+(4 to 5), `Neo4jGraphStore.Config` (5 to 6), `CrawlerConfig` (13 to 14), `SyncStats` (4 to 6),
+`BenchmarkRunnerOptions` (4 to 6), `MigrationStats` (4 to 5), `PgKeywordIndex.Config` (8 to 9),
+`SQLiteKeywordIndex.Config` (2 to 3), `LangfuseConfig` (7 to 8), and the workspace protocol's `ExecuteCommandResponse`
+(6 to 7), `GetWorkspaceInfoResponse` (4 to 6) and `WorkspaceSandboxConfig` (8 to 15): 75 types, every public case
+class of a published module whose constructor is longer than in 1.0.0. A pattern with any other number of arguments is
+left alone.
+
+The `_` restores the arity, not a field that changed where it stands: in `GeminiVisionConfig` the fourth and fifth
+fields are now `FiniteDuration`s, `ImageAnalysisResult`'s `confidence` is an `Option[Double]`, and `MigrationStats`'s
+third field is named `collectionId`, so code that uses what such a pattern binds may still need a change by hand.
 
 `Llm4sMigrateFrom_0_5` runs every rule for the breaking changes since 0.5.1 (the notes in the
 [Migration Guide](migration)), those since 0.6.0 and 0.7.0 among them:

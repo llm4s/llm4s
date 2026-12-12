@@ -3642,7 +3642,13 @@ lazy val scalafixOutput = (project in file("modules/scalafix-rules/output"))
     jev,
     secretsAws,
     secretsVault,
-    knowledgegraph
+    knowledgegraph,
+    knowledgegraphNeo4j,
+    mcp,
+    image,
+    speech,
+    observability,
+    workspaceShared
   )
   .settings(scalafixTestLayout)
 
@@ -3692,7 +3698,13 @@ lazy val scalafixInput10 = (project in file("modules/scalafix-rules/input-1.0"))
       "jev",
       "secrets-aws",
       "secrets-vault",
-      "knowledgegraph"
+      "knowledgegraph",
+      "knowledgegraph-neo4j",
+      "mcp",
+      "image",
+      "speech",
+      "observability",
+      "workspace-shared"
     ).map(m => "org.llm4s" %% s"llm4s-$m" % scalafix10Llm4s)
   )
 
