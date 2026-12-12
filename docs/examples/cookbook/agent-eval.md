@@ -6,6 +6,7 @@ search_title: "Evaluate a Scala agent's tool calls with llm4s-eval"
 parent: Cookbook
 grand_parent: Examples
 nav_order: 14
+type: recipe
 ---
 
 # Evaluate an agent's tool use
