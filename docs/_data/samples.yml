@@ -648,6 +648,20 @@ categories:
         needs_detail: ""
         modules: ["llm4s-agent"]
         run: "sbt \"samples/runMain org.llm4s.samples.agent.TodoPlanOfflineExample\""
+  - name: "Graphs"
+    folder: "graph"
+    anchor: "graph-examples"
+    aliases: []
+    samples:
+      - name: "OfflineGraphRuntimeExample"
+        anchor: "offline-graph-runtime"
+        main: "org.llm4s.samples.graph.OfflineGraphRuntimeExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/graph/OfflineGraphRuntimeExample.scala"
+        description: "The graph runtime with no model: a fan-out and a join, a retried node, a node cache and the Mermaid diagram."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-agent"]
+        run: "sbt \"samples/runMain org.llm4s.samples.graph.OfflineGraphRuntimeExample\""
   - name: "Tools"
     folder: "toolapi"
     anchor: "tool-examples"
