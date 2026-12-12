@@ -18,6 +18,14 @@ object SummarizationOfflineExample {
   final case class Turn(sent: Int, hasSummary: Boolean, stored: Int, summaryCalls: Int)
 
   private val Summary = "The user is planning a trip to Lisbon in May."
+  private val Replies =
+    Vector("Try Baixa.", "Take the metro.", "Explore Alfama.", "Try a pastel de nata.", "Visit Sintra.")
+
+  private[context] def reply(turn: Int): Result[AssistantMessage] =
+    Replies
+      .lift(turn - 1)
+      .map(text => AssistantMessage(text))
+      .toRight(ValidationError("summarization", s"No scripted reply for turn $turn"))
 
   def run(): Result[Vector[Turn]] = {
     val firstQuestion = "I'm visiting Lisbon in May. Where should I stay?"
@@ -27,8 +35,7 @@ object SummarizationOfflineExample {
       "What should I try for breakfast?",
       "Where can I take a day trip?"
     )
-    val replies = Vector("Try Baixa.", "Take the metro.", "Explore Alfama.", "Try a pastel de nata.", "Visit Sintra.")
-    val model   = new ScriptedClient((_, turn) => Right(AssistantMessage(replies(turn - 1))))
+    val model      = new ScriptedClient((_, turn) => reply(turn))
     val summariser = new ScriptedClient((_, _) => Right(AssistantMessage(Summary)))
     val middleware = new SummarizationMiddleware(
       trigger = SummaryTrigger.Messages(6),

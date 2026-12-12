@@ -18,4 +18,9 @@ class SummarizationOfflineExampleSpec extends AnyFlatSpec with Matchers with Eit
       turn.sent should be < turn.stored - 1
     }
   }
+
+  it should "return an error when the script runs out of replies" in {
+    SummarizationOfflineExample.reply(5).value.content shouldBe "Visit Sintra."
+    SummarizationOfflineExample.reply(6).left.value.message should include("No scripted reply for turn 6")
+  }
 }
