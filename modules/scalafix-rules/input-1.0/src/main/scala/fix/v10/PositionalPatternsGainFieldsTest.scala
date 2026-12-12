@@ -119,6 +119,92 @@ object PositionalPatternsGainFieldsTest {
     case Suspension(approvals, _, _, _, _) => approvals.size
   }
 
+  // AnthropicConfig gained `headers` (#3133)
+  def gained1(value: org.llm4s.llmconnect.config.AnthropicConfig): Any = value match {
+    case org.llm4s.llmconnect.config.AnthropicConfig(_, first, _, _, _, _, _, _, _, _) => first
+  }
+
+  // VertexAIConfig gained `baseUrl` (#3134)
+  def gained2(value: org.llm4s.llmconnect.config.VertexAIConfig): Any = value match {
+    case org.llm4s.llmconnect.config.VertexAIConfig(first, _, _, _, _, _, _, _, _, _) => first
+  }
+
+  // StringSchema gained `pattern` (#2954)
+  def gained3(value: org.llm4s.toolapi.StringSchema): Any = value match {
+    case org.llm4s.toolapi.StringSchema(first, _, _, _) => first
+  }
+
+  // SweepPolicy gained `threadAge` (#3260)
+  def gained4(value: org.llm4s.agent.graph.SweepPolicy): Any = value match {
+    case org.llm4s.agent.graph.SweepPolicy(first, _, _) => first
+  }
+
+  // ThreadQuery gained `updatedBefore` and `oldestFirst` (#3260)
+  def gained5(value: org.llm4s.agent.graph.ThreadQuery): Any = value match {
+    case org.llm4s.agent.graph.ThreadQuery(first, _, _, _, _, _, _) => first
+  }
+
+  // AgentInput gained `media` (#3153)
+  def gained6(value: org.llm4s.agent.graph.toolloop.AgentInput): Any = value match {
+    case org.llm4s.agent.graph.toolloop.AgentInput(first, _, _) => first
+  }
+
+  // QueueEntry gained `crashes` (#3287), `retryAt` (#3257), `priority` (#3370) and `webhook` (#2447)
+  def gained7(value: org.llm4s.agent.service.QueueEntry): Any = value match {
+    case org.llm4s.agent.service.QueueEntry(first, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) => first
+  }
+
+  // TakeRequest gained `after` (#3096)
+  def gained8(value: org.llm4s.agent.service.TakeRequest): Any = value match {
+    case org.llm4s.agent.service.TakeRequest(first, _, _, _) => first
+  }
+
+  // RunQueueSettings gained `maxOpenPerThread` and `maxInputBytes` (#3095)
+  def gained9(value: org.llm4s.agent.service.RunQueueSettings): Any = value match {
+    case org.llm4s.agent.service.RunQueueSettings(first, _, _) => first
+  }
+
+  // Submission gained `maxOpenPerThread` and `maxInputBytes` (#3095), `priority` (#3370) and `webhook` (#2447)
+  def gained10(value: org.llm4s.agent.service.Submission): Any = value match {
+    case org.llm4s.agent.service.Submission(first, _, _, _, _, _, _, _) => first
+  }
+
+  // WorkerSettings gained `retryDelay` and `maxRetryDelay` (#3257) and `maxCrashes` (#3287)
+  def gained11(value: org.llm4s.agent.service.WorkerSettings): Any = value match {
+    case org.llm4s.agent.service.WorkerSettings(first, _, _, _, _, _, _, _, _) => first
+  }
+
+  // PostgresCheckpointerConfig gained `migrationTimeout` (#3089)
+  def gained12(value: org.llm4s.agent.graph.postgres.PostgresCheckpointerConfig): Any = value match {
+    case org.llm4s.agent.graph.postgres.PostgresCheckpointerConfig(first, _, _, _) => first
+  }
+
+  // JevConfig gained `apiKeyProvider` (#3107)
+  def gained13(value: org.llm4s.jev.JevConfig): Any = value match {
+    case org.llm4s.jev.JevConfig(_, first, _, _, _, _) => first
+  }
+
+  // AwsSecretsManagerSettings gained `allowCleartext` (#3102) and `staleOnError` (#3105)
+  def gained14(value: org.llm4s.llmconnect.auth.aws.AwsSecretsManagerSettings): Any = value match {
+    case org.llm4s.llmconnect.auth.aws.AwsSecretsManagerSettings(first, _, _, _, _, _, _, _) => first
+  }
+
+  // VaultSettings gained `allowCleartext` (#3102), `tokenSource` (#3104) and `staleOnError` (#3105)
+  def gained15(value: org.llm4s.llmconnect.auth.vault.VaultSettings): Any = value match {
+    case org.llm4s.llmconnect.auth.vault.VaultSettings(first, _, _, _, _, _, _, _, _) => first
+  }
+
+  // GraphQAConfig gained `maxQueryDepth`, `maxCompositeSteps` and `maxPaths` (#2974), `maxEntities`, `maxPropertyChars` and
+  // `maxContextTokens` (#2975) and `maxNodeCitations` and `maxEdgeCitations` (#2979)
+  def gained16(value: org.llm4s.knowledgegraph.query.GraphQAConfig): Any = value match {
+    case org.llm4s.knowledgegraph.query.GraphQAConfig(first, _, _, _, _, _, _) => first
+  }
+
+  // GraphRAGConfig gained `routeToHybrid` (#3336), `summaryConcurrency` and `summaryStore` (#2981)
+  def gained17(value: org.llm4s.knowledgegraph.graphrag.GraphRAGConfig): Any = value match {
+    case org.llm4s.knowledgegraph.graphrag.GraphRAGConfig(first, _, _, _, _, _, _) => first
+  }
+
   // Not positional patterns: left as they are.
   def isOpenAI(value: Any): Boolean = value match {
     case _: OpenAIConfig => true

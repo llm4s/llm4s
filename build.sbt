@@ -3635,7 +3635,12 @@ lazy val scalafixOutput = (project in file("modules/scalafix-rules/output"))
     gemini,
     agent,
     memory,
-    memoryPostgres
+    memoryPostgres,
+    agentCheckpointPostgres,
+    jev,
+    secretsAws,
+    secretsVault,
+    knowledgegraph
   )
   .settings(scalafixTestLayout)
 
@@ -3680,7 +3685,12 @@ lazy val scalafixInput10 = (project in file("modules/scalafix-rules/input-1.0"))
       "agent",
       "memory",
       "memory-postgres",
-      "agent-tools"
+      "agent-tools",
+      "agent-checkpoint-postgres",
+      "jev",
+      "secrets-aws",
+      "secrets-vault",
+      "knowledgegraph"
     ).map(m => "org.llm4s" %% s"llm4s-$m" % scalafix10Llm4s)
   )
 

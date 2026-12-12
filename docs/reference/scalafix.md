@@ -111,13 +111,29 @@ version to the current release, so you run one rule, once, and no rule runs twic
 |---|---|---|
 | 0.5.x | `Llm4sMigrateFrom_0_5` | every rule in the table below |
 | 0.6.x | `Llm4sMigrateFrom_0_6` | the rules marked "Since 0.6.0" or "Since 0.7.0" below, and `PositionalPatternsGainFields` |
-| 0.7.x | `Llm4sMigrateFrom_0_7` | the rules marked "Since 0.7.0" below: `ErrorProviderIdTyped`, and `PositionalPatternsGainFields` for `OpenAIConfig` (11 to 14 fields), `ModelMetadata` (8 to 9), `MemoryBounds` (2 to 3) and `PostgresMemoryStore.Config` (7 to 8) |
-| 1.0.x | `Llm4sMigrateFrom_1_0` | `PositionalPatternsGainFields` for `OpenAIConfig` (11 to 14 fields), `ModelMetadata` (8 to 9), `MemoryBounds` (2 to 3) and `PostgresMemoryStore.Config` (7 to 8) |
+| 0.7.x | `Llm4sMigrateFrom_0_7` | the rules marked "Since 0.7.0" below: `ErrorProviderIdTyped`, and `PositionalPatternsGainFields` for the [types that gained fields since 1.0.0](#types-that-gained-fields-since-100) |
+| 1.0.x | `Llm4sMigrateFrom_1_0` | `PositionalPatternsGainFields` for the [types that gained fields since 1.0.0](#types-that-gained-fields-since-100) |
 
 A rule for a later break is added to every umbrella whose starting version is older than the break. `Llm4sMigrateFrom_1_0`
 is published from the release after 1.0.0. A 1.x class built with `apply` and `with*` setters gains fields in a minor release, which
 breaks a positional pattern on it, and that umbrella rewrites each one ([migration note](migration#an-openai-section-on-apiopenaicom-uses-the-responses-api-2900)). Code on 0.4.x runs
 `Llm4sMigrate_0_5` first, compiles against 0.5.1, then runs `Llm4sMigrateFrom_0_5`.
+
+#### Types that gained fields since 1.0.0
+
+`Llm4sMigrateFrom_1_0` and `Llm4sMigrateFrom_0_7` (0.7.0 had the same arities) give a positional pattern with the
+1.0.0 number of arguments one `_` per field gained, on `OpenAIConfig` (11 to 14), `ModelMetadata` (8 to 9), `Commit`
+(8 to 9), `RunOrigin` (6 to 7), `ClaimRequest` (3 to 4), `RunResumedDetails` (3 to 5), `Suspension` (5 to 6),
+`MemoryBounds` (2 to 3), `PostgresMemoryStore.Config` (7 to 9), `ConsolidationConfig` (2 to 3), `MemoryRecall` (2 to
+4), `MemoryConsolidation` (2 to 3), `RAGConfig` (28 to 33), `DirectoryLoader` (6 to 9), `RAGAnswerResult` (5 to 8),
+`ChunkMetadata` (6 to 7), `EvalResult` (4 to 5), `EvalSummary` (4 to 5), `FileConfig` (4 to 6), `WriteConfig` (4 to
+7), `ReadFileResult` (5 to 6), `DateTimeResult` (5 to 7), `HTTPResult` (10 to 11), `TraceEvent.CompletionReceived` (15
+to 17), `TraceEvent.ToolExecuted` (6 to 8), `AnthropicConfig` (10 to 11), `VertexAIConfig` (10 to 11), `StringSchema`
+(4 to 5), `SweepPolicy` (3 to 4), `ThreadQuery` (7 to 9), `AgentInput` (3 to 4), `QueueEntry` (19 to 23),
+`TakeRequest` (4 to 5), `RunQueueSettings` (3 to 5), `Submission` (8 to 12), `WorkerSettings` (9 to 12),
+`PostgresCheckpointerConfig` (4 to 5), `JevConfig` (6 to 7), `AwsSecretsManagerSettings` (8 to 10), `VaultSettings` (9
+to 12), `GraphQAConfig` (7 to 15) and `GraphRAGConfig` (7 to 10). A pattern with any other number of arguments is left
+alone.
 
 `Llm4sMigrateFrom_0_5` runs every rule for the breaking changes since 0.5.1 (the notes in the
 [Migration Guide](migration)), those since 0.6.0 and 0.7.0 among them:
@@ -184,7 +200,7 @@ the 0.7.0 artifacts and its expected output under `output/.../fix/v07`: `ErrorPr
 so far, and `Llm4sMigrateFrom_0_7Test`, which pins that the umbrella runs it and leaves alone what the older umbrellas
 would rewrite. `scalafixTests10` is the same for `Llm4sMigrateFrom_1_0`, with `modules/scalafix-rules/input-1.0`
 compiled against the 1.0.0 artifacts and its expected output under `output/.../fix/v10`: `PositionalPatternsGainFieldsTest`
-for its one rule, the `OpenAIConfig`, `ModelMetadata`, `MemoryBounds` and `PostgresMemoryStore.Config` patterns, and `Llm4sMigrateFrom_1_0ChangesNothingTest`, which
+for its one rule, a pattern on each type that gained fields, and `Llm4sMigrateFrom_1_0ChangesNothingTest`, which
 pins that it leaves the rest of 1.0.0 code alone, including what `Llm4sMigrateFrom_0_7` would rewrite. A rule for a
 later break adds its fixtures there.
 
