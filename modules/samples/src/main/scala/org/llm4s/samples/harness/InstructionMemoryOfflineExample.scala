@@ -8,7 +8,7 @@ import org.llm4s.samples.cookbook.ScriptedClient
 import org.llm4s.types.Result
 
 /**
- * Shows how [instruction memory](../guide/agents/#instruction-memory) layers user and project `AGENTS.md`
+ * Shows how [instruction memory](../guide/agents/harness/#instruction-memory) layers user and project `AGENTS.md`
  * files, skips missing files and marks instructions cut by a per-file token limit.
  *
  * Run offline with no API key:

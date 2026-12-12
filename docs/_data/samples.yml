@@ -1369,7 +1369,7 @@ categories:
         anchor: "instructionmemoryofflineexample"
         main: "org.llm4s.samples.harness.InstructionMemoryOfflineExample"
         source: "modules/samples/src/main/scala/org/llm4s/samples/harness/InstructionMemoryOfflineExample.scala"
-        description: "Shows how [instruction memory](../guide/agents/#instruction-memory) layers user and project `AGENTS.md` files, skips missing files and marks instructions cut by a per-file token limit."
+        description: "Shows how [instruction memory](../guide/agents/harness/#instruction-memory) layers user and project `AGENTS.md` files, skips missing files and marks instructions cut by a per-file token limit."
         needs: "none"
         needs_detail: ""
         modules: ["llm4s-agent"]
