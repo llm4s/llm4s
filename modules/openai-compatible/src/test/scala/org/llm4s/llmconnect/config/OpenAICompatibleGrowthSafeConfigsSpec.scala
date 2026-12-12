@@ -1,5 +1,6 @@
 package org.llm4s.llmconnect.config
 
+import org.llm4s.http.{ HttpNetworkSettings, HttpProxy }
 import org.llm4s.types.ProviderModelTypes.BaseUrl
 import org.llm4s.types.ProviderModelTypes.ModelName
 import org.llm4s.security.Secret
@@ -16,6 +17,8 @@ import scala.concurrent.duration._
 class OpenAICompatibleGrowthSafeConfigsSpec extends AnyFlatSpec with Matchers {
 
   private val timeouts = ProviderTimeouts(Some(3.seconds), Some(7.seconds))
+
+  private val network = HttpNetworkSettings.default.withProxy(HttpProxy("proxy.example.com", 3128))
 
   /** What the spec needs of one config type, read through its own accessors. */
   final private case class Fields(
@@ -51,6 +54,8 @@ class OpenAICompatibleGrowthSafeConfigsSpec extends AnyFlatSpec with Matchers {
     def withReserveCompletion(c: C, v: Int): C
     def withModel(c: C, v: String): C
     def withTimeouts(c: C, v: ProviderTimeouts): C
+    def network(c: C): HttpNetworkSettings
+    def withNetwork(c: C, v: HttpNetworkSettings): C
   }
 
   private object DeepSeek extends Subject {
@@ -66,12 +71,14 @@ class OpenAICompatibleGrowthSafeConfigsSpec extends AnyFlatSpec with Matchers {
     def short(a: String, m: String) = DeepSeekConfig(Secret(a), ModelName(m))
     def fields(c: C) =
       Fields(c.apiKey.reveal, c.model.asString, c.baseUrl.asUrl, c.contextWindow, c.reserveCompletion, c.timeouts)
-    def withApiKey(c: C, v: String)             = c.withApiKey(Secret(v))
-    def withBaseUrl(c: C, v: String)            = c.withBaseUrl(BaseUrl(v))
-    def withContextWindow(c: C, v: Int)         = c.withContextWindow(v)
-    def withReserveCompletion(c: C, v: Int)     = c.withReserveCompletion(v)
-    def withModel(c: C, v: String)              = c.withModel(ModelName(v))
-    def withTimeouts(c: C, v: ProviderTimeouts) = c.withTimeouts(v)
+    def withApiKey(c: C, v: String)               = c.withApiKey(Secret(v))
+    def withBaseUrl(c: C, v: String)              = c.withBaseUrl(BaseUrl(v))
+    def withContextWindow(c: C, v: Int)           = c.withContextWindow(v)
+    def withReserveCompletion(c: C, v: Int)       = c.withReserveCompletion(v)
+    def withModel(c: C, v: String)                = c.withModel(ModelName(v))
+    def withTimeouts(c: C, v: ProviderTimeouts)   = c.withTimeouts(v)
+    def network(c: C)                             = c.network
+    def withNetwork(c: C, v: HttpNetworkSettings) = c.withNetwork(v)
   }
 
   private object Zai extends Subject {
@@ -87,12 +94,14 @@ class OpenAICompatibleGrowthSafeConfigsSpec extends AnyFlatSpec with Matchers {
     def short(a: String, m: String) = ZaiConfig(Secret(a), ModelName(m))
     def fields(c: C) =
       Fields(c.apiKey.reveal, c.model.asString, c.baseUrl.asUrl, c.contextWindow, c.reserveCompletion, c.timeouts)
-    def withApiKey(c: C, v: String)             = c.withApiKey(Secret(v))
-    def withBaseUrl(c: C, v: String)            = c.withBaseUrl(BaseUrl(v))
-    def withContextWindow(c: C, v: Int)         = c.withContextWindow(v)
-    def withReserveCompletion(c: C, v: Int)     = c.withReserveCompletion(v)
-    def withModel(c: C, v: String)              = c.withModel(ModelName(v))
-    def withTimeouts(c: C, v: ProviderTimeouts) = c.withTimeouts(v)
+    def withApiKey(c: C, v: String)               = c.withApiKey(Secret(v))
+    def withBaseUrl(c: C, v: String)              = c.withBaseUrl(BaseUrl(v))
+    def withContextWindow(c: C, v: Int)           = c.withContextWindow(v)
+    def withReserveCompletion(c: C, v: Int)       = c.withReserveCompletion(v)
+    def withModel(c: C, v: String)                = c.withModel(ModelName(v))
+    def withTimeouts(c: C, v: ProviderTimeouts)   = c.withTimeouts(v)
+    def network(c: C)                             = c.network
+    def withNetwork(c: C, v: HttpNetworkSettings) = c.withNetwork(v)
   }
 
   private object Xai extends Subject {
@@ -108,12 +117,14 @@ class OpenAICompatibleGrowthSafeConfigsSpec extends AnyFlatSpec with Matchers {
     def short(a: String, m: String) = XaiConfig(Secret(a), ModelName(m))
     def fields(c: C) =
       Fields(c.apiKey.reveal, c.model.asString, c.baseUrl.asUrl, c.contextWindow, c.reserveCompletion, c.timeouts)
-    def withApiKey(c: C, v: String)             = c.withApiKey(Secret(v))
-    def withBaseUrl(c: C, v: String)            = c.withBaseUrl(BaseUrl(v))
-    def withContextWindow(c: C, v: Int)         = c.withContextWindow(v)
-    def withReserveCompletion(c: C, v: Int)     = c.withReserveCompletion(v)
-    def withModel(c: C, v: String)              = c.withModel(ModelName(v))
-    def withTimeouts(c: C, v: ProviderTimeouts) = c.withTimeouts(v)
+    def withApiKey(c: C, v: String)               = c.withApiKey(Secret(v))
+    def withBaseUrl(c: C, v: String)              = c.withBaseUrl(BaseUrl(v))
+    def withContextWindow(c: C, v: Int)           = c.withContextWindow(v)
+    def withReserveCompletion(c: C, v: Int)       = c.withReserveCompletion(v)
+    def withModel(c: C, v: String)                = c.withModel(ModelName(v))
+    def withTimeouts(c: C, v: ProviderTimeouts)   = c.withTimeouts(v)
+    def network(c: C)                             = c.network
+    def withNetwork(c: C, v: HttpNetworkSettings) = c.withNetwork(v)
   }
 
   private object Mistral extends Subject {
@@ -129,12 +140,14 @@ class OpenAICompatibleGrowthSafeConfigsSpec extends AnyFlatSpec with Matchers {
     def short(a: String, m: String) = MistralConfig(Secret(a), ModelName(m))
     def fields(c: C) =
       Fields(c.apiKey.reveal, c.model.asString, c.baseUrl.asUrl, c.contextWindow, c.reserveCompletion, c.timeouts)
-    def withApiKey(c: C, v: String)             = c.withApiKey(Secret(v))
-    def withBaseUrl(c: C, v: String)            = c.withBaseUrl(BaseUrl(v))
-    def withContextWindow(c: C, v: Int)         = c.withContextWindow(v)
-    def withReserveCompletion(c: C, v: Int)     = c.withReserveCompletion(v)
-    def withModel(c: C, v: String)              = c.withModel(ModelName(v))
-    def withTimeouts(c: C, v: ProviderTimeouts) = c.withTimeouts(v)
+    def withApiKey(c: C, v: String)               = c.withApiKey(Secret(v))
+    def withBaseUrl(c: C, v: String)              = c.withBaseUrl(BaseUrl(v))
+    def withContextWindow(c: C, v: Int)           = c.withContextWindow(v)
+    def withReserveCompletion(c: C, v: Int)       = c.withReserveCompletion(v)
+    def withModel(c: C, v: String)                = c.withModel(ModelName(v))
+    def withTimeouts(c: C, v: ProviderTimeouts)   = c.withTimeouts(v)
+    def network(c: C)                             = c.network
+    def withNetwork(c: C, v: HttpNetworkSettings) = c.withNetwork(v)
   }
 
   private object Cohere extends Subject {
@@ -150,12 +163,14 @@ class OpenAICompatibleGrowthSafeConfigsSpec extends AnyFlatSpec with Matchers {
     def short(a: String, m: String) = CohereConfig(Secret(a), ModelName(m))
     def fields(c: C) =
       Fields(c.apiKey.reveal, c.model.asString, c.baseUrl.asUrl, c.contextWindow, c.reserveCompletion, c.timeouts)
-    def withApiKey(c: C, v: String)             = c.withApiKey(Secret(v))
-    def withBaseUrl(c: C, v: String)            = c.withBaseUrl(BaseUrl(v))
-    def withContextWindow(c: C, v: Int)         = c.withContextWindow(v)
-    def withReserveCompletion(c: C, v: Int)     = c.withReserveCompletion(v)
-    def withModel(c: C, v: String)              = c.withModel(ModelName(v))
-    def withTimeouts(c: C, v: ProviderTimeouts) = c.withTimeouts(v)
+    def withApiKey(c: C, v: String)               = c.withApiKey(Secret(v))
+    def withBaseUrl(c: C, v: String)              = c.withBaseUrl(BaseUrl(v))
+    def withContextWindow(c: C, v: Int)           = c.withContextWindow(v)
+    def withReserveCompletion(c: C, v: Int)       = c.withReserveCompletion(v)
+    def withModel(c: C, v: String)                = c.withModel(ModelName(v))
+    def withTimeouts(c: C, v: ProviderTimeouts)   = c.withTimeouts(v)
+    def network(c: C)                             = c.network
+    def withNetwork(c: C, v: HttpNetworkSettings) = c.withNetwork(v)
   }
 
   private val subjects: Seq[Subject] = Seq(DeepSeek, Zai, Xai, Mistral, Cohere)
@@ -166,6 +181,8 @@ class OpenAICompatibleGrowthSafeConfigsSpec extends AnyFlatSpec with Matchers {
         Fields("k", "m", s.defaultBaseUrl, s.defaultContextWindow, s.defaultReserve, ProviderTimeouts.default)
       s.fields(s.withDefaults("k", "m")) shouldBe expected
       s.fields(s.short("k", "m")) shouldBe expected
+      s.network(s.withDefaults("k", "m")) shouldBe HttpNetworkSettings.default
+      s.network(s.short("k", "m")) shouldBe HttpNetworkSettings.default
     }
 
     it should "keep every argument given to the full apply" in {
@@ -182,6 +199,22 @@ class OpenAICompatibleGrowthSafeConfigsSpec extends AnyFlatSpec with Matchers {
       s.fields(s.withReserveCompletion(base, 200)) shouldBe f.copy(reserveCompletion = 200)
       s.fields(s.withModel(base, "m2")) shouldBe f.copy(model = "m2")
       s.fields(s.withTimeouts(base, timeouts)) shouldBe f.copy(timeouts = timeouts)
+      val networked = s.withNetwork(base, network)
+      s.network(networked) shouldBe network
+      s.fields(networked) shouldBe f
+    }
+
+    it should "keep the network through every other setter" in {
+      val networked =
+        s.withNetwork(s.full("k", "m", "http://localhost:1", 1000, 100, ProviderTimeouts.default), network)
+      Seq(
+        s.withApiKey(networked, "k2"),
+        s.withBaseUrl(networked, "http://localhost:2"),
+        s.withContextWindow(networked, 2000),
+        s.withReserveCompletion(networked, 200),
+        s.withModel(networked, "m2"),
+        s.withTimeouts(networked, timeouts)
+      ).foreach(c => s.network(c) shouldBe network)
     }
 
     it should "redact the API key a setter sets" in {
