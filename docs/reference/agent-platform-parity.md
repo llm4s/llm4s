@@ -5,7 +5,7 @@ description: "How the LLM4S agent runtime compares with LangGraph Platform and D
 search_title: "LLM4S vs LangGraph Platform and Deep Agents"
 parent: Reference
 nav_order: 23
-cites_open_issues: [2446, 2447, 2448, 2450, 2451, 2452, 2454, 3431, 3712]
+cites_open_issues: [2446, 2447, 2448, 2450, 2451, 2452, 2454, 3431, 3457, 3458, 3712]
 cites_closed_issues: [876, 2129, 2449, 2453, 2771]
 ---
 
@@ -78,7 +78,7 @@ marked *deferred* are the Stage 5 spec's Decision 11 ("deferred, as later issues
 | Capability | LangGraph Platform | Deep Agents | llm4s | Where it went |
 |---|---|---|---|---|
 | HTTP API for threads and runs | Agent Server, a superset of Agent Protocol ([Agent Protocol](https://www.langchain.com/blog/agent-protocol-interoperability-for-llm-agents)) | Inherits | An example service (`modules/deploy-service`); the kernel is transport-neutral | The separate HTTP server project (Decisions 2) |
-| A2A, MCP and AG-UI endpoints | MCP at `/mcp`, A2A at `/a2a/{assistant_id}` ([MCP](https://docs.langchain.com/langsmith/server-mcp), [A2A](https://docs.langchain.com/langsmith/server-a2a)) | Inherits | MCP client and server in `llm4s-mcp`, not exposed per agent; no A2A or AG-UI | *Deferred*: A2A ([#2450](https://github.com/llm4s/llm4s/issues/2450)), AG-UI ([#2451](https://github.com/llm4s/llm4s/issues/2451); [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-01-agui-protocol-design.md)); the server's endpoints: the HTTP server project |
+| A2A, MCP and AG-UI endpoints | MCP at `/mcp`, A2A at `/a2a/{assistant_id}` ([MCP](https://docs.langchain.com/langsmith/server-mcp), [A2A](https://docs.langchain.com/langsmith/server-a2a)) | Inherits | MCP client and server in `llm4s-mcp`, not exposed per agent; AG-UI 1.0 in `llm4s-agent-agui` (experimental): a turn streamed in-process, interrupts answered by `resume`, an opt-in state view, a queued run followed without its text, and example routes in `modules/deploy-service` ([guide](../guide/agents/ag-ui)); no A2A | AG-UI: parity for runs, interrupts and state ([#2451](https://github.com/llm4s/llm4s/issues/2451); [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-01-agui-protocol-design.md)); *Deferred*: frontend tools ([#3457](https://github.com/llm4s/llm4s/issues/3457)), a queued run's text across instances ([#3458](https://github.com/llm4s/llm4s/issues/3458)), A2A ([#2450](https://github.com/llm4s/llm4s/issues/2450)); the server's endpoints: the HTTP server project |
 | Authentication | Custom auth handlers with owner filters; none by default when self-hosted ([auth](https://docs.langchain.com/langsmith/auth)) | Inherits | Every registry, queue and cancel call is tenant-scoped; authentication is the server's | The HTTP server project |
 | Versioned assistants | Assistants: graph plus config, every update a version, rollback by activating one ([assistants](https://docs.langchain.com/langsmith/assistants)) | Inherits | `Assistants` over an `AssistantStore` (experimental): configuration versions (prompt, model, tools, settings) over a fixed graph, activate or roll back by a call; a thread in flight finishes on a version at its own graph version, one at rest moves at its next turn ([guide](../guide/agents/multiple-machines#versioned-assistants)) | Durable stores, queued runs naming an assistant, delete ([#2448](https://github.com/llm4s/llm4s/issues/2448); [design](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-05-versioned-assistants-design.md)) |
 | Deployment | Cloud, Hybrid, self-hosted, or a standalone server that needs a license key and Postgres plus Redis ([deployment](https://docs.langchain.com/langsmith/deployment), [standalone](https://docs.langchain.com/langsmith/deploy-standalone-server)) | MIT library; deploy through LangSmith Deployment or Managed Deep Agents | MIT library in your own service; a Kubernetes overlay running three instances on one Postgres | Parity for self-hosting; no hosted offering (out of scope) |
@@ -99,5 +99,5 @@ marked *deferred* are the Stage 5 spec's Decision 11 ("deferred, as later issues
 On durable execution and scale-out, llm4s matches LangGraph Platform's capabilities with one database and no Redis,
 and is a library you run rather than a server you license. The gaps are the server product (HTTP API, auth,
 protocol endpoints: a separate project), platform conveniences the spec deferred (cron, versioned
-assistants, A2A, AG-UI, async subagents, compensating actions),
+assistants, A2A, AG-UI's frontend tools, async subagents, compensating actions),
 `rollback` on cancel and double texting, and evaluation, which is Stage 6.

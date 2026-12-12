@@ -1,0 +1,215 @@
+---
+layout: page
+title: AG-UI front ends
+description: "Drive an LLM4S agent from an AG-UI front end such as CopilotKit: stream a turn as AG-UI events, answer approvals, and follow queued runs."
+search_title: "AG-UI for Scala agents: CopilotKit and @ag-ui/client"
+nav_order: 17
+parent: Agents
+grand_parent: User Guide
+cites_open_issues: [2451, 3456, 3457, 3458]
+---
+
+# AG-UI front ends
+{: .no_toc }
+
+Let a front end that speaks [AG-UI](https://docs.ag-ui.com) drive an llm4s agent: send a message, watch the answer
+and tool calls stream, and answer approvals, with no llm4s-specific client code.
+{: .fs-6 .fw-300 }
+
+{: .note }
+> **Experimental.** `llm4s-agent-agui` is an Experimental module: it follows the AG-UI protocol, which still moves
+> often, so its API can change in a minor release, with a migration note. The design is
+> [`2026-12-01-agui-protocol-design.md`](https://github.com/llm4s/llm4s/blob/main/docs/superpowers/specs/2026-12-01-agui-protocol-design.md)
+> and [RFC 0012](../../rfcs/0012-agui-protocol); the issue is [#2451](https://github.com/llm4s/llm4s/issues/2451).
+
+## Table of contents
+{: .no_toc .text-delta }
+
+1. TOC
+{:toc}
+
+---
+
+## What you get
+
+`llm4s-agent-agui` turns an agent's turn into AG-UI 1.0 events and writes them as Server-Sent Events. It opens no
+socket and depends on no HTTP library: your server reads the request, calls one function, and writes each event to
+its response.
+
+```sbt
+libraryDependencies += "org.llm4s" %% "llm4s-agent-agui" % llm4sVersion // same version as llm4s-agent
+```
+
+A turn becomes `RUN_STARTED`, then text, reasoning and tool-call events as they happen, then a `MESSAGES_SNAPSHOT` of
+the thread and exactly one `RUN_FINISHED` or `RUN_ERROR`. A blocked answer is never streamed: llm4s holds a guarded
+answer until its output guardrails pass it.
+
+There are two ways to serve a request:
+
+| | `AguiRun.stream` | `AguiRun.follow` |
+|---|---|---|
+| Where the run executes | in the process that holds the connection | wherever a queue worker takes it |
+| Input | the client's `RunAgentInput` | a queue entry you submitted |
+| Text and tool-call events | yes, as they happen | no: they are never stored |
+| Ends with | the closing snapshot and terminal event | the same, read from the stored run |
+
+## Serve a turn in your process
+
+Parse the body, check the caller may use the thread, then stream:
+
+```scala
+import org.llm4s.agent.Agent
+import org.llm4s.agent.agui.*
+import org.llm4s.agent.graph.{ Principal, TenantId }
+
+import java.io.OutputStream
+import java.nio.charset.StandardCharsets
+
+/** One AG-UI request. `Left` is a 400; after `Right` the response is `text/event-stream`. */
+def serve(
+  agent: Agent,
+  tenant: TenantId,
+  user: Principal,
+  owns: String => Boolean,
+  body: String,
+  out: OutputStream
+): Either[String, Unit] =
+  AguiInput.parse(body) match
+    case Left(error) => Left(error.message)
+    case Right(input) if !owns(input.threadId.value) => Left("not your thread")
+    case Right(input) =>
+      val options = AguiOptions.default.withOnIncomplete(AguiIncomplete.Abandon)
+      AguiRun.stream(agent, input, AguiScope.Tenant(tenant, user), options) { event =>
+        out.write(AguiSse.frame(event).getBytes(StandardCharsets.UTF_8))
+        out.flush()
+      }
+      Right(())
+```
+
+`AguiRun.stream` returns once the terminal event is written. A write that throws means the client left: the run is
+cancelled and its thread freed.
+
+{: .warning }
+> **The server picks the tenant and checks ownership.** `AguiScope` has no default: name a tenant, or
+> `AguiScope.Unscoped` for a server that has none. Nothing in the body chooses the tenant, the principal or the llm4s
+> run id. llm4s refuses another tenant's thread, but it does not know which user within a tenant owns a thread: the
+> `threadId` is the client's, so your server must check that the caller owns it before calling `AguiRun`.
+
+Some more server duties:
+
+- **Give writes a timeout.** `emit` must not block forever; a client that stops reading should make a write fail.
+- **Find a client that left during a long tool call.** No event is due while a tool runs, so a dead connection is
+  found only at the next write. Write an SSE comment (`: keep-alive`) on a timer and interrupt the request's thread when
+  one fails: `AguiRun` then cancels the run as for a failed write.
+- **Error messages stay on the server.** A failed run is `RUN_ERROR` `llm4s:failed` with the fixed text `the run
+  failed`, because a stored error can quote content. `AguiOptions.withExposeErrors(true)` sends the real message.
+- **Image, audio and document URLs** in a user message are passed to the provider as they are. A server that cannot
+  trust its clients should filter them first.
+
+## Approvals and questions
+
+A run that suspends ends with `RUN_FINISHED` and `outcome: {type: "interrupt", interrupts: [...]}`, one interrupt per
+pending approval, question or breakpoint ([Human Review](human-review)). The client answers with `resume` in its next
+`RunAgentInput`, every pending interrupt and no other:
+
+```json
+{
+  "threadId": "t1",
+  "runId": "r2",
+  "messages": [],
+  "resume": [
+    { "interruptId": "c1", "status": "resolved", "payload": { "approved": true } }
+  ]
+}
+```
+
+An approval takes `{approved: true}`, `{approved: true, editedArgs: {...}}` or `{approved: false, reason?: "..."}`.
+A tool question takes the tool's answer as JSON. The resumed run sends the approved call's `TOOL_CALL_RESULT` against
+its original id, never a second `TOOL_CALL_START`.
+
+A client that reloads during a suspension has lost the interrupts. Input with no `resume` on a suspended thread
+runs nothing and does not take the new message: it gets the same interrupts again, so the client can render and
+answer them. This departs from the protocol's interrupt rule 4 on purpose; `AguiOptions.withStrictInterrupts(true)`
+answers `RUN_ERROR` `llm4s:resume_required` instead.
+
+## State
+
+No state is sent unless you choose a view: `AguiOptions.withStateView(AguiStateView.keys("todos"))` sends the named
+state keys as `STATE_SNAPSHOT`, then `STATE_DELTA` patches as the run commits. `RunAgentInput.state` is ignored:
+state flows from server to client only.
+
+{: .important }
+> **An interrupt resets the client's state.** The protocol needs a `STATE_SNAPSHOT` before an interrupt ending. With
+> no view that snapshot is `{}`, and a snapshot replaces whatever state the client holds, local state included. Keep
+> client-only state out of the agent's AG-UI state, or set a view, whose value is sent there instead.
+
+## Runs cut off, and new messages after them
+
+A client that leaves mid-run leaves the thread's run incomplete. `AguiOptions.onIncomplete` decides what the next
+input does: `Refuse` (the default) answers `RUN_ERROR` `llm4s:incomplete_run`, so your application can still
+`recover` the thread; `Abandon` closes the cut-off run and runs the new turn, so a reload just works. A run stopped
+before its answer passed the output guardrails is recovered first instead, so the guardrails run again. While a run
+still holds the thread the input is `llm4s:thread_busy`, and the client tries again.
+
+## Follow a queued run
+
+A run submitted to the run queue ([Running agents on several machines](multiple-machines)) executes on whichever
+worker takes it, so no load balancer can send the client there. `AguiRun.follow` follows its queue entry from any
+instance over the same store:
+
+```scala
+import org.llm4s.agent.Agent
+import org.llm4s.agent.agui.*
+import org.llm4s.agent.service.{ EntryId, RunSubmitter }
+import org.llm4s.types.Result
+
+def followQueued(
+  agent: Agent,
+  submitter: RunSubmitter,
+  entry: EntryId,
+  scope: AguiScope,
+  emit: AguiEvent => Unit
+): Result[Unit] =
+  AguiRun.follow(agent, submitter, entry, scope)(emit)
+```
+
+It reads the stored events, so it has no text, reasoning or tool-call events: `RUN_STARTED`, `CUSTOM` and state
+events, then the closing `MESSAGES_SNAPSHOT`, which has the answer, and the terminal event. The run belongs to the
+queue: a client that leaves stops the following, never the run. `runId` in its events is the entry id. `Left` means the
+entry is unknown or another tenant's, and nothing was written. Streaming text across instances needs a relay of live
+events, which is [#3458](https://github.com/llm4s/llm4s/issues/3458).
+
+## Try it: the example service
+
+`modules/deploy-service` serves both on top of its run queue and worker:
+
+- `POST /agui/threads/{threadId}`: a `RunAgentInput` whose `threadId` is the path's, run in-process with
+  `Abandon`; `400` for a body that is not one.
+- `GET /agui/runs/{entryId}`: a run queued through `POST /threads/{threadId}/runs`, followed; `404` or `410` for
+  an entry that is unknown, reclaimed or another tenant's.
+
+`X-Tenant-Id` names the tenant. It is **not authentication**, and the example checks no ownership within a tenant:
+it shows the wiring, not a production server. Every response sends a keep-alive comment (`agui.keepAlive`, 15
+seconds), which finds a client that left, and the server has a 30-second write timeout.
+
+```bash
+sbt deployService/run    # the demo model needs no provider or key; LLM4S_SERVICE_APPROVAL=true asks before each tool call
+
+curl -N -X POST localhost:8080/agui/threads/t1 -H 'Content-Type: application/json' \
+  -d '{"threadId": "t1", "runId": "r1", "messages": [{"id": "m1", "role": "user", "content": "hello"}]}'
+```
+
+An `@ag-ui/client` `HttpAgent` pointed at `http://localhost:8080/agui/threads/<threadId>` works the same way.
+
+## Limits
+
+- **Frontend tools** (`RunAgentInput.tools`) are ignored and counted (`llm4s.agui.ignored`); a tool that runs in the
+  browser is [#3457](https://github.com/llm4s/llm4s/issues/3457). `context` and `forwardedProps` are ignored too.
+- **A tool question has no answer schema** in its interrupt yet ([#3456](https://github.com/llm4s/llm4s/issues/3456)).
+- **No reconnect to a running turn**: AG-UI defines none. A reload during a suspension is covered (above); a reload
+  while a turn runs gets `llm4s:thread_busy` until it ends.
+- **A followed run's `RUN_FINISHED` has no `usage`.**
+- **SSE only**: no protobuf transport.
+
+Metrics, with `AguiOptions.withMetrics`: `llm4s.agui.runs` (by outcome), `llm4s.agui.errors` (by code) and
+`llm4s.agui.ignored` (by field), labelled by agent, never by thread or run.
