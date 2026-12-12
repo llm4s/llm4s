@@ -10,7 +10,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
+import java.nio.file.{ Files, Path }
 import java.util.Base64
 
 /**
@@ -187,6 +187,6 @@ class WebhookEndpointSpec extends AnyFlatSpec with TestTimeLimit with Matchers w
         |  secretFiles = ["/no/such/webhook/secret/file"]
         |}""".stripMargin
     )
-    WebhookEndpoints.from(config).left.value.message should include("/no/such/webhook/secret/file")
+    WebhookEndpoints.from(config).left.value.message should include(Path.of("/no/such/webhook/secret/file").toString)
   }
 }
