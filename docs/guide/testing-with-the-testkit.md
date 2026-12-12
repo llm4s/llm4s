@@ -280,7 +280,7 @@ client.calls.head.options.tools.map(_.name) shouldBe Seq("get_temperature")
 client.calls(1).messages.last.content should include("21")
 ```
 
-A call the script has no reply for fails the effect like any provider error: `AgentIO` raises an `LLMException` whose `error` is the `NodeFailed` around the `UnscriptedCallError`, and `AgentZ` fails with that `NodeFailed`. These examples are the `ScriptedAgentIOSpec`, `ScriptedAgentZSpec` and `ScriptedAgentPekkoSpec` tests of `llm4s-effect`, `llm4s-zio` and `llm4s-pekko`, which depend on the testkit `% Test` as your build would.
+A call the script has no reply for fails the effect like any provider error: `AgentIO` raises an `LLMException` whose `error` is the `NodeFailed` around the `UnscriptedCallError`, `AgentPekko` fails its `Future` with an `LLMException` carrying the same `NodeFailed`, and `AgentZ` fails with that `NodeFailed`. These examples are the `ScriptedAgentIOSpec`, `ScriptedAgentZSpec` and `ScriptedAgentPekkoSpec` tests of `llm4s-effect`, `llm4s-zio` and `llm4s-pekko`, which depend on the testkit `% Test` as your build would.
 
 ## Other test frameworks
 
