@@ -9,7 +9,7 @@ import org.llm4s.samples.cookbook.ScriptedClient
 import org.llm4s.types.Result
 
 /**
- * Lists [agent skills](../guide/agents/harness/#skills) from an in-memory directory, skips a malformed skill
+ * Lists [agent skills](../guide/agents/harness#skills) from an in-memory directory, skips a malformed skill
  * and uses `read_file` to load the selected skill's instructions on demand.
  *
  * Run offline with no API key:
