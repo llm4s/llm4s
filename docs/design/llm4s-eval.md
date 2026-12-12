@@ -841,21 +841,28 @@ Where the sections above are silent, or this slice changed them, slice (e) chose
   task commits) fills the result, matched by idempotency key, else the earliest open entry with its id and tool. So a
   child call whose task failed before committing (a `Fatal` tool, a middleware that threw after the tool ran) is
   recorded with `succeeded = null`. A tool a child does not have is announced only by its result, as `<unknown>`.
-- **Lost events.** A top-level `LiveGap`, any `Disconnected`, or a child's `LiveGap` of a known count makes the case an
-  error. A child's `LiveGap(0)` names a run of the child the stream could not follow (the run that settles a failed
-  child is one); that run's durable events are read back with `Agent.subscribeChild` up to its terminal event (5 s at
-  most; a `Disconnected` of that subscription ends the wait at once, and an interrupt keeps the thread's interrupt
-  flag) before the thread is forgotten, and its `ToolExecuted` results added. A call that left no result is not in the
-  log, nor is a further subagent's, so the case is an error unless the run's `ModelCallCompleted.toolCalls` add up to
-  exactly the results it stored and every child thread below it (`Agent.children`) is one the stream followed.
-  Delegation is never read from a tool's name: a typed subagent is offered as `task_<id>` (third gate review).
-  The count assumes every model step that issues calls stores a `ModelCallCompleted` (`ModelContext` emits one per
-  model call); the tool loop's model node has no `CachePolicy`, which would answer a step without running it and so
-  without the event. Such a step would make the count too low, which loses the case rather than passing a missing
+- **Lost events: no reconstruction of a partly lost run** (decided by the reviewer of slice (e), fourth gate). (a) A
+  child's `LiveGap(0)` for a run the stream has seen no event of is a run never followed (the run that settles a
+  failed child is one): it is read back from the child's durable log with `Agent.subscribeChild`, up to its terminal
+  event (5 s at most; the subscription's own `Disconnected` ends the wait at once; an interrupt cancels the
+  subscription, keeps the interrupt flag and still forgets the thread). (b) A `LiveGap` for a child run the stream has
+  seen events of (a forwarder that fell behind, `ChildRunner`), a `LiveGap` with a count, any `Disconnected`, and
+  events of a run after it was reported not followed make the case an error, with no read-back: after such a gap
+  neither the child's nor its grandchildren's events arrive and no gap is reported for the grandchildren, so a
+  grandchild's later forbidden call would be missed. (c) A read-back run is an error unless its model calls'
+  `ModelCallCompleted.toolCalls` sum to exactly the results it stored and its thread has no child at all
+  (`Agent.children`, listed after the read-back reached the run's end, so a child started meanwhile is listed);
+  nothing recurses. Delegation is never read from a tool's name: a typed subagent is offered as `task_<id>`. This errs
+  to an error, never to a pass: the invariant is that a forbidden call at any depth is either recorded or the case is
+  an error. A reader for a child thread's messages in `llm4s-agent` (proposed as a follow-up) would remove these error
+  cases. The count assumes every model step that issues calls stores a `ModelCallCompleted` (`ModelContext` emits one
+  per model call); the tool loop's model node has no `CachePolicy`, which would answer a step without running it and
+  so without the event. Such a step would make the count too low, which loses the case rather than passing a missing
   call, unless its calls also left no result.
 - **A child takes its place when announced.** A child is registered on its parent's live `SubagentEvents.TaskStarted`,
   not on its first tool event, so a child that makes no call still takes the slot of its delegating call, and later
-  children pair with their own calls when ids are reused.
+  children pair with their own calls when ids are reused. A child with no delegating call to pair with (its parent's
+  turn was blocked) is placed by agent id, then thread id, not by arrival, so the record line is stable.
 - **Which checks see which calls.** `calledTools` reads the run's own calls (depth 0), the trajectory of the agent
   being evaluated, as the design's "from the run's AssistantMessages" says; `neverCalled` reads every call at every
   depth, since a forbidden call is forbidden whoever makes it. A call counts as called whether its tool succeeded or

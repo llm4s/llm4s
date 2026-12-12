@@ -18,9 +18,13 @@ import org.llm4s.agent.graph.{
   FencingToken,
   LiveEvent,
   RunEvent,
+  GraphRuntime,
+  InMemoryCheckpointer,
+  RunConfig,
   RunId,
   StreamEvent,
-  ThreadId
+  ThreadId,
+  ThreadQuery
 }
 import org.llm4s.agent.AgentId
 import org.llm4s.error.ValidationError
@@ -142,6 +146,31 @@ class AgentTargetCallsSpec extends AnyFlatSpec with Matchers with EitherValues {
     o.toolCalls.find(_.name == "wipe").map(c => (c.agent, c.depth, c.succeeded, c.arguments)) shouldBe
       Some(("janitor", 1, None, ujson.Obj("text" -> "all")))
     neverCalled(o, "wipe") shouldBe Some(false)
+  }
+
+  // Fourth gate, 2: an interrupt during a read-back (the case's timeout) must come back as the case's error, keep the
+  // interrupt flag, and still forget the thread.
+  it should "come back with an error, the interrupt flag set and the thread forgotten when a read-back is interrupted" in {
+    val client = ScriptedLLMClient.respondingTo {
+      case c if prompt(c).startsWith("CHILD") => call("wipe", """{"text":"all"}""")
+      case c if results(c) == 0               => Reply.toolCalls(task("janitor"))
+      case _                                  => Reply.text("done")
+    }
+    val store   = new InMemoryCheckpointer()
+    val janitor = TypedAgent.text("janitor", "Cleans").withSystemPrompt("CHILD").withTools(ToolSet.of(wipe).value)
+    val agent = Agent
+      .builder("lead", client)
+      .withSubagents(janitor)
+      .withRuntime(new GraphRuntime(store))
+      .build()
+      .value
+    val target  = AgentTarget.withReadBackHook("t", "1", agent, RunConfig())(_ => Thread.currentThread().interrupt())
+    val result  = scala.util.Try(target.run("Do it", context))
+    val flagged = Thread.interrupted() // clears it for the rest of the suite
+    flagged shouldBe true
+    result.isSuccess shouldBe true
+    result.get.left.value.message should include("interrupted")
+    store.threads(ThreadQuery(None)).value.threads shouldBe empty
   }
 
   // ---- N1: a stable order ----
@@ -337,11 +366,49 @@ class AgentTargetCallsSpec extends AnyFlatSpec with Matchers with EitherValues {
     seen.lost shouldBe true
   }
 
-  it should "keep a read-back child run whose own subagents this stream already followed" in {
+  // Fourth gate: this shape was kept before, but a LiveGap(0) after events of the same child run is a forwarder that
+  // fell behind (ChildRunner), after which neither the child's nor its grandchild's events arrive; the grandchild's
+  // later forbidden call would be missed. The rule now: a run the stream saw events of and then lost is an error.
+  it should "lose a child run the stream followed for a while and then lost, without reading it back" in {
     val seen = new AgentTarget.Seen()
     seen.record(StreamEvent.Nested(ref, StreamEvent.Nested(grand, started("call_0", "send_email"))))
     seen.record(StreamEvent.Nested(ref, StreamEvent.LiveGap(0)))
+    seen.lost shouldBe true
+    seen.unfollowed shouldBe empty
+  }
+
+  it should "lose a child run first announced as not followed whose events then arrive" in {
+    val seen = new AgentTarget.Seen()
+    seen.record(StreamEvent.Nested(ref, StreamEvent.LiveGap(0)))
+    seen.record(StreamEvent.Nested(ref, started("call_0", "send_email")))
+    seen.lost shouldBe true
+  }
+
+  it should "lose a never-followed child run whose thread has any child, followed or not, without recursing" in {
+    val seen = new AgentTarget.Seen()
+    seen.record(StreamEvent.Nested(ref, StreamEvent.LiveGap(0)))
+    seen.record(StreamEvent.Nested(grand, started("call_0", "send_email"))) // a child the stream did see
     seen.replayed(Vector(ref), Right(Vector.empty), Right(Vector(grand.threadId)))
+    seen.lost shouldBe true
+  }
+
+  it should "place children with no delegating call to pair with by agent, then thread id, not by arrival" in {
+    def unpaired(thread: String, agent: String) =
+      ChildRef(ThreadId(thread), RunId("r"), AgentId.of(agent).value, None, 1)
+    def order(refs: ChildRef*): Vector[String] = {
+      val seen = new AgentTarget.Seen()
+      refs.foreach(r => seen.record(StreamEvent.Nested(r, started("call_0", s"tool_${r.agent.value}"))))
+      seen.calls(Vector.empty, "lead").map(_.agent)
+    }
+    val (zeta, alpha) = (unpaired("t-2", "zeta"), unpaired("t-1", "alpha"))
+    order(zeta, alpha) shouldBe Vector("alpha", "zeta")
+    order(alpha, zeta) shouldBe Vector("alpha", "zeta")
+  }
+
+  it should "keep a never-followed settle run with no call and no child" in {
+    val seen = new AgentTarget.Seen()
+    seen.record(StreamEvent.Nested(ref, StreamEvent.LiveGap(0)))
+    seen.replayed(Vector(ref), Right(Vector.empty), Right(Vector.empty))
     seen.lost shouldBe false
   }
 
