@@ -1,14 +1,15 @@
 package org.llm4s.javaapi.rag
 
+import org.llm4s.error.{ SimpleError, ValidationError }
+import org.llm4s.javaapi.LlmException
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.util.{ ArrayList, List as JList }
+import java.util.{ ArrayList, List as JList, Map as JMap }
 
 /**
- * The value semantics (`equals`, `hashCode`, `toString`) of the three option classes of the Java RAG facade:
- * `JRagFilter`, `JRagFusion` and `JRagReranker` (#3605). A Java user puts them in a `Set`, compares them and logs
- * them, so each is checked here, not only as a search option.
+ * The value semantics (`equals`, `hashCode`, `toString`) of the Java RAG facade’s value types.
+ * Java callers use these as collection keys, compare their results and log them.
  */
 class JRagValuesSpec extends AnyFlatSpec with Matchers {
 
@@ -166,5 +167,88 @@ class JRagValuesSpec extends AnyFlatSpec with Matchers {
     reranker.equals(null) shouldBe false
     reranker.equals("a string") shouldBe false
     reranker.equals(JRagFusion.rrf()) shouldBe false
+  }
+
+  "JRagQueryOptions" should "compare every option and omit fallback text from its string" in {
+    val defaults = JRagQueryOptions.defaults()
+    defaults shouldBe JRagQueryOptions.defaults()
+    defaults.topK(3) shouldBe JRagQueryOptions.defaults().topK(3)
+    defaults.toString shouldBe "JRagQueryOptions(topK=default, minScore=none, filter=none, noContextAnswer=default)"
+
+    val fallback = "Private fallback text"
+    val options  = defaults.topK(3).minScore(0.5).filter(JRagFilter.equalTo("type", "guide")).noContextAnswer(fallback)
+    val equalOptions =
+      JRagQueryOptions
+        .defaults()
+        .topK(3)
+        .minScore(0.5)
+        .filter(JRagFilter.equalTo("type", "guide"))
+        .noContextAnswer(fallback)
+
+    options shouldBe equalOptions
+    options.hashCode() shouldBe equalOptions.hashCode()
+    (options should not).equal(options.topK(4))
+    (options should not).equal(options.minScore(0.75))
+    (options should not).equal(options.filter(JRagFilter.equalTo("type", "note")))
+    (options should not).equal(options.noContextAnswer("Another fallback"))
+    val rendered = options.toString
+    rendered shouldBe "JRagQueryOptions(topK=3, minScore=0.5, filter=type = guide, noContextAnswer=set)"
+    (rendered should not).include(fallback)
+  }
+
+  "JRagSyncFailure" should "compare the document ID and the error kind and message" in {
+    val error        = ValidationError("source", "missing")
+    val failure      = new JRagSyncFailure("doc-1", new LlmException(error))
+    val equalFailure = new JRagSyncFailure("doc-1", new LlmException(ValidationError("source", "missing")))
+
+    failure shouldBe equalFailure
+    failure.hashCode() shouldBe equalFailure.hashCode()
+    (failure should not).equal(new JRagSyncFailure("doc-2", new LlmException(error)))
+
+    val differentKind    = new JRagSyncFailure("doc-1", new LlmException(SimpleError(error.message)))
+    val differentMessage = new JRagSyncFailure("doc-1", new LlmException(ValidationError("source", "unreadable")))
+    (failure should not).equal(differentKind)
+    (failure should not).equal(differentMessage)
+
+    val noDocument = new JRagSyncFailure(null, new LlmException(error))
+    noDocument shouldBe new JRagSyncFailure(null, new LlmException(error))
+    noDocument.toString should include("no document")
+  }
+
+  "JRagSyncStats" should "compare the counters and failures and render the failure count" in {
+    val failures      = JList.of(new JRagSyncFailure("doc-1", new LlmException(SimpleError("unreadable"))))
+    val equalFailures = JList.of(new JRagSyncFailure("doc-1", new LlmException(SimpleError("unreadable"))))
+    val noFailures    = new JRagSyncStats(1, 2, 3, 4, JList.of[JRagSyncFailure]())
+    val stats         = new JRagSyncStats(1, 2, 3, 4, failures)
+    val equalStats    = new JRagSyncStats(1, 2, 3, 4, equalFailures)
+
+    stats shouldBe equalStats
+    stats.hashCode() shouldBe equalStats.hashCode()
+    (stats should not).equal(new JRagSyncStats(5, 2, 3, 4, failures))
+    (stats should not).equal(new JRagSyncStats(1, 5, 3, 4, failures))
+    (stats should not).equal(new JRagSyncStats(1, 2, 5, 4, failures))
+    (stats should not).equal(new JRagSyncStats(1, 2, 3, 5, failures))
+    (stats should not).equal(noFailures)
+    stats.hasFailures() shouldBe true
+    noFailures.hasFailures() shouldBe false
+    stats.toString shouldBe "JRagSyncStats(added=1, updated=2, deleted=3, unchanged=4, failures=1)"
+    noFailures.toString should include("failures=0")
+  }
+
+  "JRagSource" should "compare every field and omit content from its string" in {
+    val content     = "Retrieved text"
+    val metadata    = JMap.of("type", "guide")
+    val source      = new JRagSource("chunk-1", "doc-1", content, 0.75, metadata)
+    val equalSource = new JRagSource("chunk-1", "doc-1", content, 0.75, JMap.of("type", "guide"))
+
+    source shouldBe equalSource
+    source.hashCode() shouldBe equalSource.hashCode()
+    (source should not).equal(new JRagSource("chunk-2", "doc-1", content, 0.75, metadata))
+    (source should not).equal(new JRagSource("chunk-1", "doc-2", content, 0.75, metadata))
+    (source should not).equal(new JRagSource("chunk-1", "doc-1", "Different text", 0.75, metadata))
+    (source should not).equal(new JRagSource("chunk-1", "doc-1", content, 0.5, metadata))
+    (source should not).equal(new JRagSource("chunk-1", "doc-1", content, 0.75, JMap.of("type", "note")))
+    source.toString shouldBe "JRagSource(chunk-1, score 0.75)"
+    (source.toString should not).include(content)
   }
 }
