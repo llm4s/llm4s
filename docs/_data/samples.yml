@@ -856,7 +856,7 @@ categories:
     folder: "memory"
     anchor: "memory-examples"
     aliases: []
-    count: 7
+    count: 8
     samples:
       - name: "BasicMemoryExample"
         anchor: "basicmemoryexample"
@@ -894,6 +894,15 @@ categories:
         needs_detail: ""
         modules: ["llm4s-agent", "llm4s-memory", "llm4s-prompt"]
         run: "sbt \"samples/runMain org.llm4s.samples.memory.MemoryWithAgentExample\""
+      - name: "OfflineMemoryConsolidationExample"
+        anchor: "offlinememoryconsolidationexample"
+        main: "org.llm4s.samples.memory.OfflineMemoryConsolidationExample"
+        source: "modules/samples/src/main/scala/org/llm4s/samples/memory/OfflineMemoryConsolidationExample.scala"
+        description: "Consolidates old user facts with `LLMMemoryManager` and a scripted model, so it runs offline: the same output every time, with no API key or network access."
+        needs: "none"
+        needs_detail: ""
+        modules: ["llm4s-memory"]
+        run: "sbt \"samples/runMain org.llm4s.samples.memory.OfflineMemoryConsolidationExample\""
       - name: "SQLiteMemoryExample"
         anchor: "sqlitememoryexample"
         main: "org.llm4s.samples.memory.SQLiteMemoryExample"
