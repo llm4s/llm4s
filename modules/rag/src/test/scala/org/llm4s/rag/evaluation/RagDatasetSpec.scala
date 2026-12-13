@@ -88,9 +88,44 @@ class RagDatasetSpec extends AnyFlatSpec with Matchers with EitherValues {
     RagDataset.fromTestDataset(TestDataset("d", Seq(withTruth, null))).isLeft shouldBe true
   }
 
+  // Review W3: the dataset's own metadata (generateFromDocuments' failedDocuments, #3020) is kept, in the description
+  it should "keep the dataset's own metadata in the description as canonical JSON, read back exactly" in {
+    val golden =
+      TestDataset("d", Seq(withTruth), Map("failedDocuments" -> "2", "generated" -> "true", "a\"b" -> "x\ny"))
+    val ds = RagDataset.fromTestDataset(golden).value
+    ds.description shouldBe """{"a\"b":"x\ny","failedDocuments":"2","generated":"true"}"""
+    RagDataset.datasetMetadata(ds).value shouldBe golden.metadata
+    RagDataset
+      .datasetMetadata(RagDataset.fromTestDataset(TestDataset("d", Seq(withTruth))).value)
+      .value shouldBe Map.empty
+  }
+
+  it should "refuse a blank dataset name and an empty sample list" in {
+    RagDataset.fromTestDataset(TestDataset(" ", Seq(withTruth))).isLeft shouldBe true
+    RagDataset.fromTestDataset(TestDataset("d", Seq.empty)).isLeft shouldBe true
+  }
+
+  it should "draw the id from the trimmed question, so two samples differing only in surrounding spaces collide" in {
+    val spaced = withTruth.copy(question = withTruth.question + "  ")
+    RagDataset.fromTestDataset(TestDataset("d", Seq(withTruth, spaced))).left.value.message should include(
+      "share an id"
+    )
+  }
+
   "RagDataset.contexts" should "be a Left on an example the conversion did not write" in {
     val ex = org.llm4s.eval.dataset.Example[String, String](org.llm4s.eval.dataset.ExampleId("x"), "q", None)
     RagDataset.contexts(ex).isLeft shouldBe true
+    RagDataset
+      .datasetMetadata(
+        org.llm4s.eval.dataset.Dataset[String, String](
+          id = org.llm4s.eval.dataset.DatasetId("x"),
+          name = "x",
+          description = "not json",
+          examples = List(ex),
+          createdAt = java.time.Instant.EPOCH
+        )
+      )
+      .isLeft shouldBe true
     RagDataset.contexts(ex.copy(metadata = Map(RagDataset.ContextsKey -> "{oops"))).isLeft shouldBe true
   }
 }

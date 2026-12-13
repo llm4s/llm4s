@@ -22,9 +22,22 @@ import org.llm4s.types.Result
  *  - a case the metric cannot read, refused before any call: an empty or blank question or answer (where
  *    Faithfulness would score a blank answer 1.0), `null` contexts, and, for a metric that needs ground truth
  *    (`ContextPrecision`, `ContextRecall`), a case with no reference or a blank one (where `ContextPrecision` would
- *    score 0.0).
+ *    score 0.0);
+ *  - a result that does not cover every unit it scores: a partial Faithfulness result (a claim batch failed or a
+ *    reply left a claim without a row), a result over zero judged units (no claim, fact, generated question or
+ *    context judged), and a ContextRecall result with fewer or more attributions than facts. A RAGAS result is a score
+ *    only when every unit it covers was judged. Not caught: `ContextPrecision` reads a context its judge's reply
+ *    leaves out as irrelevant and reports no count of them. A pipeline that retrieved nothing is a result, scored by
+ *    the context metrics with no call (#3017), not an error.
  *
- * An interrupt (the case's timeout) is a `CancelledError`, with the thread's interrupt flag set again.
+ * An interrupt (the case's timeout) is a `CancelledError`, with the thread's interrupt flag set again, also when the
+ * metric had returned a partial result.
+ *
+ * '''A judge, always.''' The fingerprint names a judge in both forms (model [[UnspecifiedJudge]] without one), so
+ * `Regression` refuses a baseline holding one of its errors. That includes a case refused before any call, such as a
+ * case with no reference under `ContextPrecision` or `ContextRecall`, since a record keeps an error's message, not
+ * its kind: a dataset mixing cases with and without ground truth never makes a baseline under those two metrics.
+ * Score such a dataset in two runs, the cases with ground truth under the context metrics and the rest without them.
  *
  * '''Metering.''' The metric's judge and embedding calls go through the clients it was built with. Build it over
  * `Eval.meter(client, meter)` (and, for `AnswerRelevancy`, an `EmbeddingClient` over `Eval.meter(provider, meter)`)
@@ -39,12 +52,15 @@ import org.llm4s.types.Result
 @Experimental
 object RagasScorer {
 
+  /** The judge model a scorer made without one names: the fingerprint still carries a judge (see `apply`). */
+  val UnspecifiedJudge: ModelName = ModelName("unspecified")
+
   /**
-   * The metric as a scorer, with no judge in its fingerprint: a regression check then treats its errors as it does a
-   * deterministic scorer's. Prefer the overload with the judge's model for a metric that calls an LLM.
+   * The metric as a scorer. Its fingerprint names a judge, model [[UnspecifiedJudge]], as every RAGAS metric calls an
+   * LLM: a regression check then treats its errors as judge errors, which a baseline may not hold. Prefer the overload
+   * with the judge's model, so a changed judge also makes the metric incomparable with its baseline.
    */
-  def apply(metric: RAGASMetric): Scorer[String, String, RagOutput] =
-    new Ragas(s"ragas.${RagEvalSupport.namePart(metric.name)}", metric, None)
+  def apply(metric: RAGASMetric): Scorer[String, String, RagOutput] = apply(metric, UnspecifiedJudge)
 
   /**
    * The metric as a scorer whose fingerprint names its judge: `judgeModel`, the model the metric's client was built
@@ -56,7 +72,7 @@ object RagasScorer {
     new Ragas(
       s"ragas.${RagEvalSupport.namePart(metric.name)}",
       metric,
-      Some(JudgeRecord(judgeModel, RagEvalSupport.sha256Hex(descriptor(metric))))
+      JudgeRecord(judgeModel, RagEvalSupport.sha256Hex(descriptor(metric)))
     )
 
   private def descriptor(metric: RAGASMetric): String =
@@ -68,20 +84,23 @@ object RagasScorer {
       )
     )
 
-  final private class Ragas(val name: String, metric: RAGASMetric, judge: Option[JudgeRecord])
+  final private class Ragas(val name: String, metric: RAGASMetric, judge: JudgeRecord)
       extends Scorer[String, String, RagOutput] {
 
     val kind: ScorerKind = ScorerKind.Judge
 
     val fingerprint: ScorerFingerprint =
-      ScorerFingerprint(name, "1-" + RagEvalSupport.sha256Hex(descriptor(metric)).take(8), judge)
+      ScorerFingerprint(name, "1-" + RagEvalSupport.sha256Hex(descriptor(metric)).take(8), Some(judge))
 
     def named(n: String): Scorer[String, String, RagOutput] = new Ragas(n, metric, judge)
 
     def score(example: Example[String, String], output: RagOutput, context: CaseContext): Result[Score] =
       for {
         sample <- sampleOf(example, output)
-        result <- RagEvalSupport.guarded("ragas", s"the metric ${metric.name}")(metric.evaluate(sample))
+        // inside `guarded`, so a partial result returned while the thread is interrupted is a cancellation
+        result <- RagEvalSupport.guarded("ragas", s"the metric ${metric.name}")(
+          metric.evaluate(sample).flatMap(RagasScorer.covered(metric.name, _))
+        )
         score <- Score.of(
           result.score,
           passed = None,
@@ -113,6 +132,35 @@ object RagasScorer {
             else refused(s"${metric.name} needs inputs the case lacks: ${metric.requiredInputs.mkString(", ")}")
           }
       }
+  }
+
+  private def count(details: Map[String, Any], key: String): Option[Long] = details.get(key).collect {
+    case i: Int  => i.toLong
+    case l: Long => l
+  }
+
+  /**
+   * The result, when every unit it covers was judged; otherwise an error (review of slice f, 2026-12-13). Read from the
+   * details the four RAGAS metrics report, whatever the metric: `partial` (Faithfulness: a claim batch failed, or a
+   * reply left a claim without a row), zero units (`totalClaims`, `totalFacts`, `numQuestions` or `totalContexts` of
+   * 0: the judge extracted or generated nothing, so the score is a default, not a judgement), and fewer or more
+   * `factAttributions` than `totalFacts` (ContextRecall: a fact left unjudged, or one the judge split).
+   */
+  private def covered(metric: String, result: MetricResult): Result[MetricResult] = {
+    val d                   = result.details
+    def refuse(why: String) = Left(ValidationError(metric, s"not scored: $why"))
+    val zero = Seq("totalClaims", "totalFacts", "numQuestions", "totalContexts").find(k => count(d, k).contains(0L))
+    val attributions = d.get("factAttributions").collect { case s: Seq[?] => s.size.toLong }
+    if (d.get("partial").contains(true)) {
+      val unjudged = count(d, "unverifiedClaims").fold("some")(_.toString)
+      val total    = count(d, "totalClaims").fold("its")(_.toString)
+      refuse(s"the result is partial: $unjudged of $total units were not judged")
+    } else if (zero.isDefined) refuse(s"the judge gave no unit to score (${zero.get} is 0)")
+    else if (attributions.isDefined && count(d, "totalFacts").exists(t => !attributions.contains(t)))
+      refuse(
+        s"${attributions.get} attributions for ${count(d, "totalFacts").get} facts: not every fact was judged once"
+      )
+    else Right(result)
   }
 
   /** A detail as JSON: scalars as themselves, collections and case classes walked, anything else as its text. */

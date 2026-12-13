@@ -211,12 +211,137 @@ class RagasScorerSpec extends AnyFlatSpec with Matchers with EitherValues {
     renamed.fingerprint.name shouldBe "faith.v2"
   }
 
-  it should "pin no judge without a judge model, and the judge model when given one" in {
-    val judge = new MockLLMClients.SimpleMock("[]")
-    RagasScorer(Faithfulness(judge)).fingerprint.judge shouldBe None
+  // Review B1 (2026-12-13): every RAGAS scorer is a judge, so a judge's error blocks a baseline whichever overload made
+  // it. The one-argument form names the model "unspecified".
+  it should "pin a judge in both forms: the given model, or \"unspecified\", with the metric's descriptor hash" in {
+    val judge  = new MockLLMClients.SimpleMock("[]")
+    val bare   = RagasScorer(Faithfulness(judge)).fingerprint.judge.get
     val pinned = RagasScorer(Faithfulness(judge), ModelName("gpt-judge")).fingerprint.judge.get
+    bare.model shouldBe ModelName("unspecified")
     pinned.model shouldBe ModelName("gpt-judge")
+    bare.rubricHash shouldBe pinned.rubricHash
     RagasScorer(ContextPrecision(judge), ModelName("gpt-judge")).fingerprint.judge.get.rubricHash should not be
       pinned.rubricHash
+  }
+
+  // Review B2: Faithfulness returns a Right marked partial when a claim batch failed; a score covers every unit or is
+  // an error.
+  it should "make a partial Faithfulness result (a claim batch failed) a scoring error naming the unverified claims" in {
+    val judge = RagEvalFixtures.inTurn(
+      Right("""["Paris is the capital of France", "Paris has 10 million people"]"""),
+      Right("""[{"claim": "Paris is the capital of France", "supported": true}]"""),
+      Left(org.llm4s.error.NetworkError("judge dropped the call", None, "test"))
+    )
+    val result = scoring(
+      new Faithfulness(judge, batchSize = 1),
+      RagOutput("Paris is the capital, 10 million live there.", Seq(paris))
+    )
+    judge.calls.get shouldBe 3
+    result.left.value.message should include("1 of 2")
+  }
+
+  it should "make a Faithfulness reply with a row missing (a claim left unjudged) a scoring error" in {
+    val judge = RagEvalFixtures.inTurn(
+      Right("""["Paris is the capital of France", "Paris has 10 million people"]"""),
+      Right("""[{"claim": "Paris is the capital of France", "supported": true}]""")
+    )
+    scoring(Faithfulness(judge), RagOutput("Paris is the capital, 10 million live there.", Seq(paris))).isLeft shouldBe
+      true
+  }
+
+  // the reviewer's suspicion: an interrupt after one batch succeeded must be a cancellation, not a partial anything
+  it should "make an interrupt after one claim batch succeeded a CancelledError with the flag set" in {
+    val judge = new RagEvalFixtures.ScriptedJudge((n, _) =>
+      n match {
+        case 0 => Right("""["Paris is the capital of France", "Paris has 10 million people"]""")
+        case 1 => Right("""[{"claim": "Paris is the capital of France", "supported": true}]""")
+        case _ =>
+          Thread.currentThread().interrupt() // as an HTTP client does when its call is interrupted
+          Left(org.llm4s.error.NetworkError("interrupted", None, "test"))
+      }
+    )
+    val result = scoring(
+      new Faithfulness(judge, batchSize = 1),
+      RagOutput("Paris is the capital, 10 million live there.", Seq(paris))
+    )
+    Thread.interrupted() shouldBe true
+    result.left.value shouldBe a[CancelledError]
+  }
+
+  // Review W1: a result over zero judged units is no score
+  it should "make ContextRecall over zero facts extracted from a non-blank ground truth a scoring error, not 1.0" in {
+    val result = scoring(
+      ContextRecall(new MockLLMClients.SimpleMock("[]")),
+      RagOutput(paris, Seq(paris)),
+      example(reference = Some("Paris is the capital of France."))
+    )
+    result.isLeft shouldBe true
+  }
+
+  it should "make ContextRecall with fewer attributions than facts (a fact left unjudged) a scoring error" in {
+    val judge = RagEvalFixtures.inTurn(
+      Right("""["Paris is the capital", "France is in Europe"]"""),
+      Right("""[{"fact": "Paris is the capital", "covered": true, "source": 1}]""")
+    )
+    scoring(
+      ContextRecall(judge),
+      RagOutput(paris, Seq(paris)),
+      example(reference = Some("Paris; Europe."))
+    ).isLeft shouldBe
+      true
+  }
+
+  it should "make AnswerRelevancy over zero generated questions a scoring error, not 0.0" in {
+    given org.llm4s.model.ModelRegistryService = org.llm4s.model.ModelRegistryTestSupport.defaultService()
+    val embedder = org.llm4s.llmconnect.EmbeddingClient(new org.llm4s.llmconnect.provider.EmbeddingProvider {
+      def embed(request: org.llm4s.llmconnect.model.EmbeddingRequest) =
+        Right(org.llm4s.llmconnect.model.EmbeddingResponse(embeddings = request.input.map(_ => Seq(1.0, 0.0, 0.0))))
+    })
+    val metric = org.llm4s.rag.evaluation.metrics.AnswerRelevancy(
+      new MockLLMClients.SimpleMock("[]"),
+      embedder,
+      org.llm4s.llmconnect.config.EmbeddingModelConfig(ModelName("e"), 3)
+    )
+    scoring(metric, RagOutput(paris, Seq(paris))).isLeft shouldBe true
+  }
+
+  it should "make ContextPrecision over zero contexts judged a scoring error, through a metric reporting totalContexts 0" in {
+    val metric = new Fixed(
+      name = "context_precision_like",
+      f = _ =>
+        MetricResult.of(
+          "context_precision_like",
+          0.0,
+          Map("totalContexts" -> 0, "relevancePerPosition" -> Seq.empty[Double])
+        )
+    )
+    scoring(metric, RagOutput(paris, Seq(paris))).isLeft shouldBe true
+  }
+
+  it should "keep a ContextPrecision score over every context judged, and a ContextRecall one over every fact" in {
+    val precision = ContextPrecision(new MockLLMClients.SimpleMock("""[{"index": 0, "relevant": true}]"""))
+    scoring(precision, RagOutput(paris, Seq(paris)), example(reference = Some("Paris"))).isRight shouldBe true
+    val recall = ContextRecall(
+      RagEvalFixtures.inTurn(
+        Right("""["Paris is the capital"]"""),
+        Right("""[{"fact": "Paris is the capital", "covered": true, "source": 1}]""")
+      )
+    )
+    scoring(
+      recall,
+      RagOutput(paris, Seq(paris)),
+      example(reference = Some("Paris is the capital."))
+    ).value.value shouldBe 1.0
+  }
+
+  // A pipeline that retrieved nothing is a determined result (#3017): no unit to judge, and the context metrics say 0
+  it should "keep ContextRecall's 0.0 for a pipeline that retrieved nothing, with no judge call" in {
+    val judge = RagEvalFixtures.inTurn(Right("[]"))
+    scoring(
+      ContextRecall(judge),
+      RagOutput(paris, Seq.empty),
+      example(reference = Some("Paris."))
+    ).value.value shouldBe 0.0
+    judge.calls.get shouldBe 0
   }
 }

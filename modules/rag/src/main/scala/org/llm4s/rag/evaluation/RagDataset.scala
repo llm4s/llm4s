@@ -15,11 +15,12 @@ import scala.util.Try
  * Each sample becomes one case: its question the input, its ground truth the reference output, and its contexts and
  * answer (the run that produced the sample, kept for reference) in the case's metadata under [[ContextsKey]] (a JSON
  * array of strings) and [[AnswerKey]], read back exactly with [[contexts]] and [[answer]]. The sample's own metadata is
- * kept beside them. The dataset's own metadata is not carried: a `Dataset` has no field for it.
+ * kept beside them. The dataset's own metadata (such as `generateFromDocuments`' `failedDocuments`, #3020) is the
+ * dataset's description, as canonical JSON (keys sorted), read back with [[datasetMetadata]].
  *
  * A case's id is the sample's `id` metadata when it has one, otherwise `q-` and the first 16 hex digits of the sha-256
- * of its question, so the id does not move when samples are added, removed or reordered, and a baseline still matches
- * its cases.
+ * of its question with surrounding spaces trimmed, so the id does not move when samples are added, removed or
+ * reordered, and a baseline still matches its cases.
  */
 @Experimental
 object RagDataset {
@@ -39,10 +40,16 @@ object RagDataset {
    * `null` context; a `null` sample or metadata value; a blank `id`; metadata using [[ContextsKey]] or [[AnswerKey]];
    * and two samples with one id (a repeated question with no `id`, say).
    *
+   * Refused as a whole: a blank dataset name, no sample, or a `null` in the dataset's metadata.
+   *
    * The dataset's id is its name; its creation time is now, which, like its id, is not part of its `DatasetVersion`.
    */
   def fromTestDataset(dataset: TestDataset): Result[Dataset[String, String]] =
     if (dataset == null || dataset.samples == null) Left(ValidationError("dataset", "no dataset"))
+    else if (blank(dataset.name)) Left(ValidationError("dataset", "the dataset's name is blank"))
+    else if (dataset.samples.isEmpty) Left(ValidationError("dataset", s"${dataset.name} has no sample"))
+    else if (dataset.metadata == null || dataset.metadata.exists { case (k, v) => k == null || v == null })
+      Left(ValidationError("dataset", s"the metadata of ${dataset.name} holds a null"))
     else {
       val converted = dataset.samples.zipWithIndex.map { case (sample, i) =>
         exampleOf(sample).left.map(why => s"sample $i: $why")
@@ -65,7 +72,9 @@ object RagDataset {
           Dataset[String, String](
             id = DatasetId(dataset.name),
             name = dataset.name,
-            description = "",
+            description = RagEvalSupport.canonical(
+              ujson.Obj.from(dataset.metadata.toSeq.map { case (k, v) => k -> ujson.Str(v) })
+            ),
             examples = examples,
             createdAt = Instant.now()
           )
@@ -81,6 +90,12 @@ object RagDataset {
           ValidationError(ContextsKey, s"case ${example.id.value}: stored contexts do not read: ${e.getMessage}")
         )
     }
+
+  /** The `TestDataset`'s own metadata the conversion stored in the description, exactly; a `Left` for another. */
+  def datasetMetadata(dataset: Dataset[?, ?]): Result[Map[String, String]] =
+    Try(ujson.read(dataset.description).obj.map { case (k, v) => k -> v.str }.toMap).toEither.left.map(e =>
+      ValidationError("description", s"dataset ${dataset.name}: the description is no stored metadata: ${e.getMessage}")
+    )
 
   /** The answer the sample was recorded with, if the conversion stored one. */
   def answer(example: Example[?, ?]): Option[String] = example.metadata.get(AnswerKey)
@@ -101,7 +116,7 @@ object RagDataset {
       val id = sample.metadata.get(IdKey) match {
         case Some(named) if blank(named) => Left(s"the `$IdKey` metadata is blank")
         case Some(named)                 => Right(named)
-        case None                        => Right("q-" + RagEvalSupport.sha256Hex(sample.question).take(16))
+        case None                        => Right("q-" + RagEvalSupport.sha256Hex(sample.question.trim).take(16))
       }
       id.map { value =>
         Example[String, String](
