@@ -23,8 +23,9 @@ import org.llm4s.llmconnect.model.ContentPart
  *    arguments, whose strings (keys included) hold such a character get a second pass once the first has passed them:
  *    the guardrails see the same JSON with its strings written as they are, and a refusal there refuses too. That
  *    pass only refuses: a rewrite in it is dropped, and what is returned is what the first pass left. It is for what
- *    the text says, so a `JSONValidator` or `LengthCheck`, alone or inside a `CompositeGuardrail`, passes it,
- *    having checked the JSON text. A guardrail of your own that checks the JSON's form sees both.
+ *    the text says, so a `JSONValidator` or `LengthCheck`, alone, inside a `CompositeGuardrail` or behind
+ *    `InputGuardrail.from` / `OutputGuardrail.from`, passes it, having checked the JSON text. A guardrail of your
+ *    own that checks the JSON's form, or that wraps one of those two, sees both.
  *
  * What the model sees is what the thread stores: the rewritten or refused result is the call's outcome, so its tool
  * message, its durable event and every checkpoint after it hold that, never the original. A guardrail that fails

@@ -4,7 +4,7 @@ import org.llm4s.agent.{ Agent, CompletionFixture, ScriptedLLMClient }
 import org.llm4s.agent.AgentFixture.built
 import org.llm4s.agent.SpecTools.{ call, calling }
 import org.llm4s.agent.graph.tool.{ ToolContent, ToolOutcome }
-import org.llm4s.agent.guardrails.{ CompositeGuardrail, Guardrail }
+import org.llm4s.agent.guardrails.{ CompositeGuardrail, Guardrail, InputGuardrail, OutputGuardrail }
 import org.llm4s.agent.guardrails.builtin.{ JSONValidator, LengthCheck, PromptInjectionDetector }
 import org.llm4s.error.ValidationError
 import org.llm4s.llmconnect.model.{ ContentPart, ToolMessage }
@@ -129,7 +129,14 @@ class ToolGuardrailMiddlewareSpec extends AnyFlatSpec with Matchers with EitherV
       "an exact length" -> LengthCheck(rendered.length, rendered.length),
       "all"             -> CompositeGuardrail.all(Seq(JSONValidator(), PromptInjectionDetector())),
       "any"             -> CompositeGuardrail.any(Seq(JSONValidator.withSchema(schema), PromptInjectionDetector())),
-      "sequential"      -> CompositeGuardrail.sequential(Seq(JSONValidator(), PromptInjectionDetector()))
+      "sequential"      -> CompositeGuardrail.sequential(Seq(JSONValidator(), PromptInjectionDetector())),
+      // the library's own adapters, round a composite and round a bare check
+      "from(all)"       -> OutputGuardrail.from(CompositeGuardrail.all(Seq(JSONValidator()))),
+      "from(JSON)"      -> InputGuardrail.from(JSONValidator.withSchema(schema)),
+      "from(from(all))" -> InputGuardrail.from(OutputGuardrail.from(CompositeGuardrail.all(Seq(JSONValidator())))),
+      "from(length)" -> InputGuardrail.from(
+        CompositeGuardrail.sequential(Seq(LengthCheck(rendered.length, rendered.length)))
+      )
     )
 
   it should "give a check of the JSON's form only the JSON text, for a result" in {
