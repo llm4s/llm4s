@@ -100,7 +100,7 @@ object RagDataset {
   /** The answer the sample was recorded with, if the conversion stored one. */
   def answer(example: Example[?, ?]): Option[String] = example.metadata.get(AnswerKey)
 
-  private def blank(s: String): Boolean = s == null || s.trim.isEmpty
+  private def blank(s: String): Boolean = RagEvalSupport.blank(s)
 
   private def exampleOf(sample: EvalSample): Either[String, Example[String, String]] =
     if (sample == null) Left("no sample (null)")
@@ -116,7 +116,7 @@ object RagDataset {
       val id = sample.metadata.get(IdKey) match {
         case Some(named) if blank(named) => Left(s"the `$IdKey` metadata is blank")
         case Some(named)                 => Right(named)
-        case None                        => Right("q-" + RagEvalSupport.sha256Hex(sample.question.trim).take(16))
+        case None => Right("q-" + RagEvalSupport.sha256Hex(RagEvalSupport.stripped(sample.question)).take(16))
       }
       id.map { value =>
         Example[String, String](

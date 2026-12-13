@@ -27,6 +27,22 @@ private[evaluation] object RagEvalSupport {
     case other        => other
   }
 
+  /**
+   * Whether `text` is missing or holds nothing to read: `null`, empty, or only whitespace, Unicode's included.
+   * `String.trim` strips only characters up to U+0020, and `isBlank` (`Character.isWhitespace`) leaves out the
+   * no-break spaces U+00A0, U+2007 and U+202F, so both are read here as blank too.
+   */
+  def blank(text: String): Boolean = text == null || text.forall(space)
+
+  /** `text` without the blank characters [[blank]] reads at either end. */
+  def stripped(text: String): String = text.dropWhile(space).reverse.dropWhile(space).reverse
+
+  private def space(c: Char): Boolean = Character.isWhitespace(c) || Character.isSpaceChar(c)
+
+  /** Text compared as a unit's identity: stripped, inner whitespace collapsed, lowercased. */
+  def identity(text: String): String =
+    if (text == null) "" else text.strip.split("\\s+").mkString(" ").toLowerCase(Locale.ROOT)
+
   /** A part of a scorer name: lowercased, every character outside `[a-z0-9_.-]` replaced by `_`. */
   def namePart(text: String): String =
     text

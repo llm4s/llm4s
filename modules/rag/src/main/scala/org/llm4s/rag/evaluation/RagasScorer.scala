@@ -99,7 +99,7 @@ object RagasScorer {
         sample <- sampleOf(example, output)
         // inside `guarded`, so a partial result returned while the thread is interrupted is a cancellation
         result <- RagEvalSupport.guarded("ragas", s"the metric ${metric.name}")(
-          metric.evaluate(sample).flatMap(RagasScorer.covered(metric.name, _))
+          metric.evaluate(sample).flatMap(RagasCoverage.check(metric, sample, _))
         )
         score <- Score.of(
           result.score,
@@ -118,12 +118,13 @@ object RagasScorer {
 
     private def sampleOf(example: Example[String, String], output: RagOutput): Result[EvalSample] =
       if (output == null) refused("no output")
-      else if (example.input == null || example.input.trim.isEmpty) refused("the question is empty")
-      else if (output.answer == null || output.answer.trim.isEmpty) refused("the answer is empty")
+      else if (RagEvalSupport.blank(example.input)) refused("the question is empty")
+      else if (RagEvalSupport.blank(output.answer)) refused("the answer is empty")
       else if (output.contexts == null || output.contexts.contains(null)) refused("the contexts are missing")
+      else if (output.contexts.exists(RagEvalSupport.blank)) refused("a context is blank")
       else {
         val needsTruth = metric.requiredInputs.contains(RequiredInput.GroundTruth)
-        val truth      = example.referenceOutput.filter(r => r != null && r.trim.nonEmpty)
+        val truth      = example.referenceOutput.filterNot(RagEvalSupport.blank)
         if (needsTruth && truth.isEmpty)
           refused(s"${metric.name} needs ground truth, and the case has no reference output")
         else
@@ -132,35 +133,6 @@ object RagasScorer {
             else refused(s"${metric.name} needs inputs the case lacks: ${metric.requiredInputs.mkString(", ")}")
           }
       }
-  }
-
-  private def count(details: Map[String, Any], key: String): Option[Long] = details.get(key).collect {
-    case i: Int  => i.toLong
-    case l: Long => l
-  }
-
-  /**
-   * The result, when every unit it covers was judged; otherwise an error (review of slice f, 2026-12-13). Read from the
-   * details the four RAGAS metrics report, whatever the metric: `partial` (Faithfulness: a claim batch failed, or a
-   * reply left a claim without a row), zero units (`totalClaims`, `totalFacts`, `numQuestions` or `totalContexts` of
-   * 0: the judge extracted or generated nothing, so the score is a default, not a judgement), and fewer or more
-   * `factAttributions` than `totalFacts` (ContextRecall: a fact left unjudged, or one the judge split).
-   */
-  private def covered(metric: String, result: MetricResult): Result[MetricResult] = {
-    val d                   = result.details
-    def refuse(why: String) = Left(ValidationError(metric, s"not scored: $why"))
-    val zero = Seq("totalClaims", "totalFacts", "numQuestions", "totalContexts").find(k => count(d, k).contains(0L))
-    val attributions = d.get("factAttributions").collect { case s: Seq[?] => s.size.toLong }
-    if (d.get("partial").contains(true)) {
-      val unjudged = count(d, "unverifiedClaims").fold("some")(_.toString)
-      val total    = count(d, "totalClaims").fold("its")(_.toString)
-      refuse(s"the result is partial: $unjudged of $total units were not judged")
-    } else if (zero.isDefined) refuse(s"the judge gave no unit to score (${zero.get} is 0)")
-    else if (attributions.isDefined && count(d, "totalFacts").exists(t => !attributions.contains(t)))
-      refuse(
-        s"${attributions.get} attributions for ${count(d, "totalFacts").get} facts: not every fact was judged once"
-      )
-    else Right(result)
   }
 
   /** A detail as JSON: scalars as themselves, collections and case classes walked, anything else as its text. */

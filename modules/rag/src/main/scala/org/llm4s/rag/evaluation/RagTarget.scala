@@ -87,7 +87,7 @@ object RagTarget {
     def promptHash(input: String): Option[String] = None
 
     def run(input: String, context: CaseContext): Result[TargetOutput[RagOutput]] =
-      if (input == null || input.trim.isEmpty)
+      if (RagEvalSupport.blank(input))
         Left(ValidationError("question", "the case's question is empty"))
       else {
         val startedAt = System.nanoTime()
@@ -102,8 +102,9 @@ object RagTarget {
 
   private def checked(output: RagOutput): Result[RagOutput] =
     if (output == null) Left(noAnswer("no output"))
-    else if (output.answer == null || output.answer.trim.isEmpty) Left(noAnswer("no answer"))
+    else if (RagEvalSupport.blank(output.answer)) Left(noAnswer("no answer"))
     else if (output.contexts == null) Left(noAnswer("no contexts (null); return an empty list for none"))
     else if (output.contexts.contains(null)) Left(noAnswer("a null context"))
+    else if (output.contexts.exists(RagEvalSupport.blank)) Left(noAnswer("a blank context"))
     else Right(output)
 }

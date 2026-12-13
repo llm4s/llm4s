@@ -92,7 +92,11 @@ class AnswerRelevancy(
       details = Map(
         "generatedQuestions" -> generatedQuestions,
         "similarities"       -> similarities,
-        "numQuestions"       -> generatedQuestions.size
+        "numQuestions"       -> generatedQuestions.size,
+        // what was asked for and each embedding's length, the question's first, so a reader can check every generated
+        // question was embedded once, like the question (#3431 slice f)
+        "requestedQuestions"  -> numGeneratedQuestions,
+        "embeddingDimensions" -> (originalEmbedding +: generatedEmbeddings).map(_.size)
       )
     )
   }

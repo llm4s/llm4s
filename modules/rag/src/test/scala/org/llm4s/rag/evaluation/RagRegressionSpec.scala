@@ -60,7 +60,7 @@ class RagRegressionSpec extends AnyFlatSpec with Matchers with EitherValues {
       val run = runWith(scorer())
       run.metric("ragas.faithfulness").get.errors shouldBe 1
       val problems = Regression.baselineProblems(run)
-      problems.exists(p => p.contains("ragas.faithfulness") && p.contains("b")) shouldBe true
+      problems.exists(p => p.contains("the judge ragas.faithfulness erred on b")) shouldBe true
       Regression.check(run, run, Nil).passed shouldBe false
     }
 

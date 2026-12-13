@@ -82,7 +82,9 @@ class ContextRecall(llmClient: LLMClient) extends RAGASMetric {
             "totalFacts"       -> gtFacts.size,
             "coveredFacts"     -> coveredCount,
             "missingFacts"     -> attributions.filterNot(_.covered).map(_.fact),
-            "factAttributions" -> attributions
+            "factAttributions" -> attributions,
+            // the facts extracted from the ground truth, so a reader can check each was attributed once (#3431 slice f)
+            "facts" -> gtFacts
           )
         )
     }

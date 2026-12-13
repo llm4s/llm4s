@@ -69,28 +69,32 @@ class ContextPrecision(llmClient: LLMClient) extends RAGASMetric {
         }
 
         for {
-          relevanceScores <- assessRelevance(sample.question, sample.contexts, gt)
-          score = calculateAveragePrecision(relevanceScores)
+          assessed <- assessRelevance(sample.question, sample.contexts, gt)
+          (relevanceScores, judgedIndices) = assessed
+          score                            = calculateAveragePrecision(relevanceScores)
         } yield MetricResult(
           metricName = name,
           score = math.max(0.0, math.min(1.0, score)),
           details = Map(
             "relevancePerPosition" -> relevanceScores,
             "relevantCount"        -> relevanceScores.count(_ == 1.0),
-            "totalContexts"        -> relevanceScores.size
+            "totalContexts"        -> relevanceScores.size,
+            // the context indices the judge's reply gave, in its order, as read (a missing one falls back to not
+            // relevant above), so a reader can check each context was judged once (#3431 slice f)
+            "judgedIndices" -> judgedIndices
           )
         )
     }
 
   /**
    * Assess relevance of each context to the question/ground truth.
-   * Returns a sequence of relevance scores (0.0 or 1.0) in the same order as contexts.
+   * Returns a sequence of relevance scores (0.0 or 1.0) in the same order as contexts, and the indices the reply gave.
    */
   private def assessRelevance(
     question: String,
     contexts: Seq[String],
     groundTruth: String
-  ): Result[Seq[Double]] = {
+  ): Result[(Seq[Double], Seq[Int])] = {
     val systemPrompt =
       """You are an expert at assessing document relevance.
         |Given a question, its ground truth answer, and a list of contexts,
@@ -166,7 +170,7 @@ Respond with ONLY a JSON array:"""
   /**
    * Parse relevance assessments from LLM response.
    */
-  private def parseRelevances(response: String, expectedCount: Int): Result[Seq[Double]] =
+  private def parseRelevances(response: String, expectedCount: Int): Result[(Seq[Double], Seq[Int])] =
     Judge
       .readArray(response, "relevances")
       .flatMap { arr =>
@@ -193,7 +197,7 @@ Respond with ONLY a JSON array:"""
           case None =>
             val relevanceMap = shifted.map((i, r) => i -> (if (r) 1.0 else 0.0)).toMap
             // Return relevances in order, defaulting to 0.0 for missing indices
-            Right((0 until expectedCount).map(i => relevanceMap.getOrElse(i, 0.0)))
+            Right(((0 until expectedCount).map(i => relevanceMap.getOrElse(i, 0.0)), shifted.map(_._1).toSeq))
         }
       }
       .left

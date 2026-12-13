@@ -90,7 +90,9 @@ class Faithfulness(
         "unsupportedClaims"  -> verified.filterNot(_.supported).map(_.claim),
         "unverifiedClaims"   -> unverified,
         "partial"            -> (unverified > 0),
-        "claimVerifications" -> verified
+        "claimVerifications" -> verified,
+        // the claims extracted from the answer, so a reader can check each was verified once (#3431 slice f)
+        "claims" -> claims
       )
     )
   }
