@@ -298,7 +298,7 @@ class WorkspaceAgentInterfaceImpl(
         }
         total <= maxFileSize
       }
-      if (within) "sha256:" + digest.digest().map(b => f"${b & 0xff}%02x").mkString
+      if (within) "sha256:" + org.llm4s.util.Hex.of(digest.digest())
       else FileSnapshotResponse.Kind.Oversized
     }
 
@@ -643,7 +643,7 @@ class WorkspaceAgentInterfaceImpl(
 
   /** A file's hash, as [[currentHash]] gives it, from the bytes read. */
   private def digestOf(bytes: Array[Byte]): String =
-    "sha256:" + java.security.MessageDigest.getInstance("SHA-256").digest(bytes).map(b => f"${b & 0xff}%02x").mkString
+    "sha256:" + org.llm4s.util.Hex.sha256(bytes)
 
   /**
    * Commits `bytes` as the content of `target`, where `path` really leads, atomically and in time: every file change
