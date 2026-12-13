@@ -72,6 +72,15 @@ expect_pass "relative links resolve against the page URL, with and without .html
 new_case; page t '[a](/guide/a) [g](/guide/) [h](/) [x](/guide/a.html) [dir](/guide)'
 expect_pass "site-absolute links, the directory index and the root permalink resolve"
 
+new_case; page t '[a](https://llm4s.org/guide/a#intro) [g](https://llm4s.org/guide/) [ext](https://example.com/x)'
+expect_pass "a link to the site's own origin (https://llm4s.org/...) resolves as the site-absolute path"
+
+new_case; page t '[a](https://llm4s.org/guide/a#no-such-heading)'
+expect_fail "a link to the site's own origin with a stale anchor fails" "-> https://llm4s.org/guide/a#no-such-heading (stale-anchor)"
+
+new_case; page t '[n](https://llm4s.org/guide/nothing-here)'
+expect_fail "a link to a missing page of the site's own origin fails" "-> https://llm4s.org/guide/nothing-here (page-missing)"
+
 new_case; page t '[i](index) [gi](/guide/index) [ri](/index) [ih](index.html)'
 expect_pass "an (index) link to a directory index page resolves, as does /index for the root permalink"
 
@@ -87,6 +96,15 @@ expect_fail "an (index) link under a page that is not an index still fails" "-> 
 new_case; page t '[i](a#intro) [i2](a#intro-1) [s](a#setup-steps-v2) [c](a#uses-config-here) [m](#my-section)
 ## My section'
 expect_pass "anchors: headings, the repeat suffix, punctuation, inline code, and the page's own headings"
+
+new_case; mkdir -p "$C/docs/_data"
+printf 'categories:\n  - name: "Agents"\n    anchor: "agent-examples"\n    aliases: ["agents-old"]\n    samples:\n      - name: "X"\n        anchor: "x-sample"\n' > "$C/docs/_data/samples.yml"
+printf -- '---\ntitle: E\n---\n# E\n\n{%% include samples-catalogue.md %%}\n' > "$C/docs/guide/e.md"
+page t '[a](e#agent-examples) [o](e#agents-old) [x](e#x-sample)'
+expect_pass "a page that includes the sample catalogue has the anchors of docs/_data/samples.yml"
+
+page t '[x](e#not-a-sample) [y](a#x-sample)'
+expect_fail "a catalogue anchor that is not in the data, or on a page without the include, is stale" "-> e#not-a-sample (stale-anchor)"
 
 new_case; page t '[img](/img/x.png) [ext](https://example.org/x) [m](mailto:a@b.c) [t](tel:1) [l](/guide/{{ page.x }}) [s](/scaladoc/) [sd](/scaladoc/org/llm4s/index.html)'
 expect_pass "assets pass; external, mailto, Liquid and the generated /scaladoc/ are skipped"
@@ -106,6 +124,21 @@ expect_pass "a relative link on a permalink page resolves against the permalink 
 
 new_case; printf -- '---\npermalink: /pp/\n---\n# P\n[sib](b)\n' > "$C/docs/p.md"
 expect_fail "a permalink page's sibling link is read under the permalink (/pp/b)" "NEW BROKEN LINK docs/p.md:5 -> b (page-missing)"
+
+new_case; printf -- '---\ntitle: A\nredirect_from:\n  - /old/merged\n  - /old/dir/\n---\n# A\n\n## Intro\n' > "$C/docs/guide/a.md"
+page t '[m](/old/merged) [h](/old/merged.html) [d](/old/dir/) [n](/old/dir) [i](/old/dir/index.html) [x](/old/merged#intro)'
+expect_pass "a redirect_from URL reaches its page, with the page's anchors"
+
+new_case; printf -- '---\ntitle: A\nredirect_from: [/old/one, "/old/two.html"]\n---\n# A\n' > "$C/docs/guide/a.md"
+printf -- '---\ntitle: B\nredirect_from:\n- /old/three\n- old/four/\nlayout: page\n---\n# B\n' > "$C/docs/guide/b.md"
+printf -- '---\ntitle: C\nredirect_from: [\n  /old/five,\n  /old/six\n]\n---\n# C\n' > "$C/docs/guide/sub/c.md"
+printf -- '---\ntitle: R\nredirect_from: /old/seven\n---\n# R\n' > "$C/docs/r.md"
+page t '[1](/old/one) [2](/old/two) [3](/old/three.html) [4](/old/four/) [5](/old/five) [6](/old/six) [7](/old/seven)'
+expect_pass "redirect_from as a flow sequence, a column-one block list, a multi-line flow sequence and a single value"
+
+new_case; printf -- '---\ntitle: A\nredirect_from:\n  - /old/merged\n---\n# A\n' > "$C/docs/guide/a.md"
+page t '[x](/old/merged#nope) [y](/old/other)'
+expect_fail "a redirect_from URL has only its page's anchors, and names no other URL" "NEW BROKEN LINK docs/guide/t.md:4 -> /old/merged#nope (stale-anchor)"
 
 # ---- broken links, each with its cause
 new_case; page t 'line one

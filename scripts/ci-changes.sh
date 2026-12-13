@@ -128,7 +128,7 @@ PROJECT_FILES=(
   '^project/Relocation\.scala$ relocationCore:compile relocationWorkspaceClient:compile relocationWorkspaceShared:compile relocationTraceOpentelemetry:compile relocationKnowledgegraphNeo4j:compile'
   '^project/DeployServiceDocker\.scala$ deployService:compile job:integration'
   '^project/(PomDescriptions|PomMetadata|PublishedArtifacts|CentralBundle|Bom|JavadocPointer)\.scala$ job:consumers'
-  '^project/(StabilityTiers|LicencePolicy|FrozenDependencies|CompatibilityMatrix|BuildModel|SbomPrune)\.scala$ -'
+  '^project/(StabilityTiers|LicencePolicy|FrozenDependencies|CompatibilityMatrix|ConfigKeys|BuildModel|SbomPrune)\.scala$ -'
 )
 # Not code: no compile or test reads them. Everything else is code, so a new kind of file runs the tests until it is
 # listed here. scripts/ is here because Quick Checks runs every script's own tests; the scripts a test job runs are
@@ -141,6 +141,7 @@ NONCODE=(
   '^scripts/'
   '^hooks/'
   '^\.devcontainer/'
+  '^site/'               # the docs site v2 (#3770): its own Node build, tested by .github/workflows/docs-site.yml
   '^LICENSE'
   '^NOTICE'
   '^\.git(ignore|attributes)$'
@@ -181,7 +182,7 @@ INTEGRATION=(
   '^modules/it/'
   '^deploy/'
   '^config/'
-  '^modules/(media|core|rag|rag-testkit|vectorstore-elasticsearch|vectorstore-redis|knowledgegraph|knowledgegraph-neo4j)/'
+  '^modules/(media|core|rag|rag-testkit|vectorstore-elasticsearch|vectorstore-redis|knowledgegraph|knowledgegraph-neo4j|knowledgegraph-postgres)/'
   '^modules/(memory|memory-postgres|memory-testkit|observability|openai|openai-compatible|testkit|provider-testkit)/'
   '^modules/(agent|agent-testkit|agent-memory|agent-checkpoint-sqlite|agent-checkpoint-postgres|deploy-service)/'
   '^modules/(secrets-vault|secrets-aws)/'

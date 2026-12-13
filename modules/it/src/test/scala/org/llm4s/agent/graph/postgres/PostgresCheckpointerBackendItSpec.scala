@@ -38,7 +38,14 @@ class PostgresCheckpointerBackendItSpec extends AnyFlatSpec with Matchers with E
     RuntimeConfigLoader.runtime(source, store.checkpointer).isRight shouldBe true
     // the schema's queue, on the store's own pool: no queue setting repeats the connection
     store.runQueue.value shouldBe theSameInstanceAs(pg.runQueue)
+    // and the schema's webhook outbox, which the queue's closes write (#2447)
+    store.webhookOutbox.value shouldBe theSameInstanceAs(pg.webhookOutbox)
     store.runQueue.value.openEntries(None, ThreadId("absent")).value shouldBe empty
+    // and its schedules (#2446)
+    store.scheduleStore.value shouldBe theSameInstanceAs(pg.scheduleStore)
+    store.scheduleStore.value
+      .firings(None, org.llm4s.agent.service.ScheduleId.of("absent").toOption.get, 10)
+      .value shouldBe empty
     store.close()
     pg.isClosed shouldBe true
     PgCheckpointerDb.dropSchema(schema)

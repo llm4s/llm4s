@@ -72,6 +72,20 @@ class EmbeddingParserSpec extends AnyWordSpec with Matchers with OptionValues {
       EmbeddingParser.parse("[0.1,,0.3]") shouldBe None
     }
 
+    "return None for a trailing comma, which would drop a missing value" in {
+      EmbeddingParser.parse("[0.1,0.2,]") shouldBe None
+      EmbeddingParser.parse("[0.1, ]") shouldBe None
+    }
+
+    "return None for a leading comma" in {
+      EmbeddingParser.parse("[,0.1]") shouldBe None
+    }
+
+    "return None for only commas, never an empty vector" in {
+      EmbeddingParser.parse("[,]") shouldBe None
+      EmbeddingParser.parse("[,,]") shouldBe None
+    }
+
     "return None for text without brackets" in {
       EmbeddingParser.parse("not-an-array") shouldBe None
     }

@@ -1,12 +1,13 @@
 package org.llm4s.rag.benchmark
 
 import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.OptionValues
 import org.scalatest.matchers.should.Matchers
 import org.llm4s.rag.evaluation.EvalSummary
 import java.time.Instant
 import scala.concurrent.duration.*
 
-class BenchmarkResultEdgeCasesSpec extends AnyFlatSpec with Matchers {
+class BenchmarkResultEdgeCasesSpec extends AnyFlatSpec with Matchers with OptionValues {
 
   // =========================================================================
   // TimingInfo edge cases
@@ -157,6 +158,29 @@ class BenchmarkResultEdgeCasesSpec extends AnyFlatSpec with Matchers {
     results.compare("bad1", "bad2") shouldBe None
   }
 
+  it should "report a tie, naming neither experiment better, when the scores are equal" in {
+    val results = BenchmarkResults(
+      suite = BenchmarkSuite.quickSuite("test.json"),
+      results = Seq(createResult("a", 0.8), createResult("b", 0.8))
+    )
+
+    val (diff, details) = results.compare("a", "b").value
+    diff shouldBe 0.0
+    details should include("(tie)")
+    (details should not).include("better")
+  }
+
+  it should "still name the better experiment when the scores differ" in {
+    val results = BenchmarkResults(
+      suite = BenchmarkSuite.quickSuite("test.json"),
+      results = Seq(createResult("a", 0.7), createResult("b", 0.8))
+    )
+
+    val (_, details) = results.compare("a", "b").value
+    details should include("b is better")
+    (details should not).include("tie")
+  }
+
   it should "get result by experiment name" in {
     val suite = BenchmarkSuite.quickSuite("test.json")
     val results = BenchmarkResults(
@@ -241,6 +265,24 @@ class BenchmarkResultEdgeCasesSpec extends AnyFlatSpec with Matchers {
 
     comp.summary should include("+20.0%")
     comp.summary should include("improvement")
+  }
+
+  it should "say no change, and not improvement or regression, when the scores are equal" in {
+    val comp = ExperimentComparison(createResult("base", 0.8), createResult("comp", 0.8))
+
+    comp.ragasDiff shouldBe 0.0
+    comp.isImprovement shouldBe false
+    comp.summary should include("no change")
+    (comp.summary should not).include("improvement")
+    (comp.summary should not).include("regression")
+  }
+
+  it should "still say regression when the comparison is worse" in {
+    val comp = ExperimentComparison(createResult("base", 0.8), createResult("comp", 0.7))
+
+    comp.isImprovement shouldBe false
+    comp.summary should include("regression")
+    (comp.summary should not).include("no change")
   }
 
   private def createResult(name: String, score: Double): ExperimentResult = {

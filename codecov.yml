@@ -44,6 +44,10 @@ flags:
     paths:
       - modules/rag-testkit/src/main/scala
     carryforward: true
+  eval:
+    paths:
+      - modules/eval/src/main/scala
+    carryforward: true
   vectorstore-elasticsearch:
     paths:
       - modules/vectorstore-elasticsearch/src/main/scala
@@ -200,6 +204,10 @@ flags:
     paths:
       - modules/knowledgegraph-neo4j/src/main/scala
     carryforward: true
+  knowledgegraph-postgres:
+    paths:
+      - modules/knowledgegraph-postgres/src/main/scala
+    carryforward: true
   observability:
     paths:
       - modules/observability/src/main/scala
@@ -247,6 +255,10 @@ flags:
   agent-a2a:
     paths:
       - modules/agent-a2a/src/main/scala
+    carryforward: true
+  agent-agui:
+    paths:
+      - modules/agent-agui/src/main/scala
     carryforward: true
   java-api:
     paths:

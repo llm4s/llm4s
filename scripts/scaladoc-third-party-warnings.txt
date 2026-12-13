@@ -22,6 +22,7 @@ org/scalatest/Assertions.scala | NullArgumentException | assert/assume/fail/canc
 org/scalatest/Assertions.scala | TestCanceledException | assume docs, inherited by the testkits
 org/scalatest/Assertions.scala | TestPendingException | pending docs, inherited by the testkits
 org/scalatest/Suite.scala | NullArgumentException | Suite.run docs, inherited by the agent-testkit contracts via AnyFlatSpecLike
+org/scalatest/SuiteMixin.scala | NullArgumentException | run/runNestedSuites/runTests/runTest docs, inherited by llm4s-eval's EvalSuite via Suite
 org/scalatest/flatspec/AnyFlatSpecLike.scala | NullArgumentException | registerTest/registerIgnoredTest/run docs, inherited by the agent-testkit contracts
 org/scalatest/funsuite/AnyFunSuiteLike.scala | NullArgumentException | test/ignore/registerTest/run docs, inherited by the rag-testkit contracts (VectorStoreContract, KeywordIndexContract)
 org/scalatest/funsuite/AnyFunSuiteLike.scala | DuplicateTestNameException | test/ignore/registerTest docs, inherited by the rag-testkit contracts

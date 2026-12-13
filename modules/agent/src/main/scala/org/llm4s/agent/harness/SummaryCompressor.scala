@@ -145,7 +145,10 @@ object SummaryCompressor:
    * characters, so any part `ContentPart` accepts - a provider file's provider is any non-blank string - parses back.
    */
   private def marker(part: ContentPart): String =
-    val word  = if part.isInstanceOf[ContentPart.Image] then "image" else "document"
+    val word = part match
+      case _: ContentPart.Image => "image"
+      case _: ContentPart.Audio => "audio"
+      case _                    => "document"
     val inner = part.kind.stripPrefix(word).trim.stripPrefix("(").stripSuffix(")")
     val safe  = inner.map(c => if "()[]".contains(c) || Character.isISOControl(c) then '_' else c).take(100)
     s"[$word ($safe)]"
@@ -163,7 +166,7 @@ object SummaryCompressor:
   /** The prefix of a media line that counts parts rather than naming them. */
   private val CountedPrefix = s"${MediaPrefix}counted "
 
-  private val Kind = "(image|document)"
+  private val Kind = "(image|document|audio)"
 
   /** A named line: `Media: [image (url, image/png)], [document (inline, application/pdf)]`. */
   private val Named = s"""\\Q$MediaPrefix\\E\\[$Kind \\([^()\\[\\]]*\\)\\](?:, \\[$Kind \\([^()\\[\\]]*\\)\\])*""".r

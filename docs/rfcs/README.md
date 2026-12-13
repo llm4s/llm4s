@@ -25,8 +25,9 @@ For:
 - Any change to the public API of a **Frozen** module ([API Stability](../reference/api-stability)): a new, changed
   or removed public type or member, whether or not MiMa would flag it.
 - A module's **tier**: making a module Frozen, Beta or Experimental, or moving it between tiers.
-- A new **SPI**, something users or other modules implement (`ProviderDescriptor` and `TracingBackend` are the
-  existing ones).
+- A new **SPI**, something users or other modules implement, that is `@Stable`: part of a Frozen module's promised
+  API (`ProviderDescriptor` and `TracingBackend` are the existing ones). Making an `@Experimental` SPI `@Stable`
+  later needs one too.
 - A change to a **published wire format**: a checkpoint or session format, a persisted schema, a config key that
   existing `application.conf` files use.
 
@@ -38,8 +39,16 @@ For:
 - Internals: anything `private`, `private[llm4s]` or in a non-public package.
 - **Beta** and **Experimental** APIs. Their changes need only a migration note in the CHANGELOG. Write an RFC anyway
   if the change is large or contested; nothing forbids one.
+- A new SPI introduced as `@Experimental`. It needs what any Experimental API needs, and a merged design record
+  (under `docs/design/` or `docs/superpowers/specs/`) that the pull request links, because implementers outside the
+  repository will build on it.
 - A purely additive change that follows a pattern an accepted RFC already settled, for example a new field on a
   growth-prone data type added as [RFC 0002](#index) prescribes. Say which RFC it follows in the pull request.
+- A new **version** of a checkpoint format or store schema that reads everything earlier versions wrote and is
+  rolled out as [Upgrades](../guide/agents/multiple-machines#upgrades) already documents (a full stop: every
+  instance stopped before the new release starts). It needs a *Breaking changes* line in the CHANGELOG and a
+  migration note saying the release changes the format. The RFC is for changing that upgrade rule, or for a version
+  that can no longer read an older one.
 
 When in doubt, ask on the issue; a maintainer says whether an RFC is needed.
 
@@ -69,7 +78,7 @@ An accepted RFC can be amended by a later pull request; a change of direction is
 | 0007 | Typed agent runtime: one execution model for the agent harness | Implemented (0.5.0 to 0.6.0; recorded retroactively) | [#1266](https://github.com/llm4s/llm4s/issues/1266); [design](https://github.com/llm4s/llm4s/blob/main/docs/design/typed-agent-runtime-design.md) |
 | [0008](0008-generation-controls) | Generation controls and reported adjustments: `thinking`, `promptCache`, `Completion.adjustments` | Implemented (0.7.0; follow-ups open) | [#2115](https://github.com/llm4s/llm4s/issues/2115); PRs [#2532](https://github.com/llm4s/llm4s/pull/2532), [#2617](https://github.com/llm4s/llm4s/pull/2617), [#2666](https://github.com/llm4s/llm4s/pull/2666), [#2706](https://github.com/llm4s/llm4s/pull/2706), [#2699](https://github.com/llm4s/llm4s/pull/2699), [#2710](https://github.com/llm4s/llm4s/pull/2710) |
 | [0009](0009-model-call-contract) | The model call contract: a `FinishReason` on every `Completion`, stream endings, tool-call arguments | Implemented (0.7.0) | [#2613](https://github.com/llm4s/llm4s/issues/2613); PRs [#2681](https://github.com/llm4s/llm4s/pull/2681), [#2688](https://github.com/llm4s/llm4s/pull/2688), [#2700](https://github.com/llm4s/llm4s/pull/2700), [#2691](https://github.com/llm4s/llm4s/pull/2691), [#2702](https://github.com/llm4s/llm4s/pull/2702), [#2687](https://github.com/llm4s/llm4s/pull/2687) |
-| [0010](0010-audio-and-large-media) | Audio content and media over 5 MiB: no `ContentPart.Audio` in 1.x; large media by reference | Accepted (audio deferred to 2.0) | [#3154](https://github.com/llm4s/llm4s/issues/3154) |
+| [0010](0010-audio-and-large-media) | Audio content and media over 5 MiB: `ContentPart.Audio` in a 1.x minor release; large media by reference | Accepted (amended 2026-12-06: audio in 1.x) | [#3154](https://github.com/llm4s/llm4s/issues/3154) |
 | [0011](0011-tracer-parts-and-agent-content) | What a tracer wraps, and whose content an event carries: `Tracing.parts`, `TraceEvent.agentContent` | Proposed (implemented in the proposing pull request) | [#3459](https://github.com/llm4s/llm4s/issues/3459) |
 | [0012](0012-agui-protocol) | AG-UI protocol support: `Agent.pending`, `Suspension.taskCalls` and an `Agent.stream` overload in the frozen `llm4s-agent`, all `@Experimental`; the new Experimental module `llm4s-agent-agui` | Accepted | [#2451](https://github.com/llm4s/llm4s/issues/2451); design [#3449](https://github.com/llm4s/llm4s/pull/3449) |
 | [0013](0013-llm4s-eval) | `llm4s-eval`: a new Experimental module, the `Scorer` and `Target` SPI, and run-record format 1; `org.llm4s.eval.dataset` moves in at Beta | Accepted | [#3431](https://github.com/llm4s/llm4s/issues/3431); design [#3445](https://github.com/llm4s/llm4s/pull/3445) |

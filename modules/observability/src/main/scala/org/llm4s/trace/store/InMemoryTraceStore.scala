@@ -41,7 +41,10 @@ class InMemoryTraceStore extends TraceStore[Id] {
    * last trace on the current page.  Pass it back as `query.cursor` to fetch the
    * next page.  An unrecognised cursor (e.g. from a deleted trace or a stale
    * reference) is treated as absent — the query starts from the beginning of the
-   * result set rather than returning an error.
+   * result set rather than returning an error, and its `nextCursor` pages on from
+   * there as usual.
+   *
+   * A `limit` below 1 returns an empty page with no `nextCursor`.
    *
    * == Filter combination ==
    * All non-empty filter fields in `TraceQuery` are combined with AND semantics.
@@ -55,25 +58,14 @@ class InMemoryTraceStore extends TraceStore[Id] {
 
     val sorted = filtered.sortBy(_.startTime.toEpochMilli)
 
-    query.cursor match {
-      case Some(cursor) =>
-        val cursorIndex = sorted.indexWhere(_.traceId.value == cursor)
-        if (cursorIndex >= 0) {
-          val startIndex = cursorIndex + 1
-          val page       = sorted.slice(startIndex, startIndex + query.limit)
-          val nextCursor = if (startIndex + query.limit < sorted.length) {
-            Some(sorted(startIndex + query.limit - 1).traceId.value)
-          } else None
-          TracePage(page, nextCursor)
-        } else {
-          TracePage(sorted.take(query.limit), None)
-        }
-      case None =>
-        val page = sorted.take(query.limit)
-        val nextCursor = if (query.limit < sorted.length) {
-          Some(sorted(query.limit - 1).traceId.value)
-        } else None
-        TracePage(page, nextCursor)
+    if (query.limit < 1) TracePage(List.empty, None)
+    else {
+      // After the cursor's trace; from the start when the cursor is absent or names no matching trace.
+      val startIndex = query.cursor.fold(0)(cursor => sorted.indexWhere(_.traceId.value == cursor) + 1)
+      val endIndex   = math.min(sorted.length.toLong, startIndex.toLong + query.limit).toInt // no Int overflow
+      val page       = sorted.slice(startIndex, endIndex)
+      val nextCursor = if (endIndex < sorted.length) page.lastOption.map(_.traceId.value) else None
+      TracePage(page, nextCursor)
     }
   }
 
@@ -88,17 +80,17 @@ class InMemoryTraceStore extends TraceStore[Id] {
    * Removes the trace and all associated spans from the store.
    *
    * Both the trace record and every span with the same `traceId` are deleted in
-   * a single synchronised operation.  Returns `false` when no trace with the
-   * given `traceId` exists; span cleanup is still attempted in that case.
+   * a single synchronised operation.  Spans are removed even when no trace with
+   * the given `traceId` was saved (`saveSpan` does not require one), in which
+   * case the method returns `false`.
    *
-   * @return `true` when the trace existed and was removed; `false` otherwise
+   * @return `true` when a trace existed and was removed; `false` otherwise
    */
   override def deleteTrace(traceId: TraceId): Boolean = synchronized {
-    if (traces.contains(traceId)) {
-      traces = traces - traceId
-      spans = spans - traceId
-      true
-    } else false
+    val existed = traces.contains(traceId)
+    traces = traces - traceId
+    spans = spans - traceId
+    existed
   }
 
   override def clear(): Unit = synchronized {

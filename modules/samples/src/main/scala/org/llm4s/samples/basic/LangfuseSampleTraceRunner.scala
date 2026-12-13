@@ -12,6 +12,15 @@ import org.llm4s.llmconnect.model.{
 }
 import org.llm4s.trace.{ ConsoleTracing, TraceEvent, Tracing }
 
+/**
+ * Sends one made-up agent run, with a user query, an assistant reply, a tool call and its result, to the configured
+ * tracing backend, so you can see how a run looks in Langfuse without calling a model.
+ *
+ * With no backend configured it falls back to console tracing.
+ *
+ * @needs api-key `TRACING_MODE=langfuse`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` to reach Langfuse; without
+ *   them the trace is printed to the console
+ */
 object LangfuseSampleTraceRunner {
   def main(args: Array[String]): Unit =
     exportSampleTrace()

@@ -177,6 +177,21 @@ class AnthropicModelRulesSpec extends AnyFlatSpec with Matchers with TableDriven
       Some(false)
   }
 
+  "AnthropicModelRules.generation" should "place an upper-case model id independently of the default locale" in {
+    // Under a Turkish default locale "CLAUDE-HAIKU-4-5".toLowerCase is "claude-haıku-4-5" (dotless i), which names
+    // no generation (#3603). No finally (scalafix NoKeywordFinally): Try runs the body, then the locale is restored
+    // before .get rethrows.
+    val previous = java.util.Locale.getDefault
+    val outcome = scala.util.Try {
+      java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+      val lower = AnthropicModelRules.generation("claude-haiku-4-5")
+      lower should not be empty
+      AnthropicModelRules.generation("CLAUDE-HAIKU-4-5") shouldBe lower
+    }
+    java.util.Locale.setDefault(previous)
+    outcome.get
+  }
+
   // -------- the request on the wire --------
 
   private def okReply = LocalProviderTestServer.anthropicMessage("ok")

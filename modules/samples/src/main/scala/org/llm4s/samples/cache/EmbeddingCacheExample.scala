@@ -27,6 +27,9 @@ import scala.concurrent.duration._
  * (`EMBEDDING_MODEL=openai/text-embedding-3-small` and the provider's API key).
  *
  * Run with: sbt "samples/runMain org.llm4s.samples.cache.EmbeddingCacheExample"
+ *
+ * @needs provider an embedding model, `EMBEDDING_MODEL` (such as `openai/text-embedding-3-small`) and its provider's
+ *   key
  */
 object EmbeddingCacheExample {
 

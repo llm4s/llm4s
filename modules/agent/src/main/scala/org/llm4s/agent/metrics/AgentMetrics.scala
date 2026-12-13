@@ -210,3 +210,89 @@ object AgentMetrics:
    */
   val DrainedRuns: Metric.Counter =
     Metric.counter("llm4s.agent.worker.drained", "Runs of a draining worker, by how they ended", "result")
+
+  // ---- scheduled runs (RunScheduler, #2446) ----
+
+  /**
+   * Fire times settled by a scheduler: `agent`, `outcome` (`submitted`, `skipped_busy` - a thread-bound schedule's
+   * thread was busy under `Reject` - `skipped_missed` - later than `Skip(lateAfter)` allows - `abandoned` - left
+   * unsubmitted past half the ticket lifetime, or its schedule deleted first - or `refused` by the queue).
+   */
+  val ScheduleFirings: Metric.Counter =
+    Metric.counter("llm4s.agent.schedule.firings", "Scheduled fire times settled, by outcome", "agent", "outcome")
+
+  /** Fire times passed over after an outage, each counted on the one firing that ran or was skipped for them: `agent`. */
+  val ScheduleMissed: Metric.Counter =
+    Metric.counter("llm4s.agent.schedule.missed", "Scheduled fire times passed over after an outage", "agent")
+
+  /** How late each submitted firing was queued, from its fire time, by the store's clock: `agent`. */
+  val ScheduleLateness: Metric.Timer =
+    Metric.timer("llm4s.agent.schedule.lateness", "Lateness of submitted scheduled firings", RunBuckets, "agent")
+
+  /** Firings a scheduler took up after their claimant left them unsettled for `redriveAfter`: `agent`. */
+  val ScheduleRedrives: Metric.Counter =
+    Metric.counter("llm4s.agent.schedule.redrives", "Unsettled scheduled firings taken up again", "agent")
+
+  /** Scheduler ticks: `result` (`done`, or `failed` - the read of the due schedules failed). */
+  val ScheduleTicks: Metric.Counter =
+    Metric.counter("llm4s.agent.schedule.ticks", "Scheduler ticks, by result", "result")
+
+  /**
+   * Due schedules a tick skipped because the store could not read them back - a zone id this JVM does not know, an
+   * expression or input this build cannot parse. Each stays due, and is counted on every tick, until an instance that
+   * can read it fires it or it is deleted or replaced.
+   */
+  val ScheduleUnreadable: Metric.Counter =
+    Metric.counter("llm4s.agent.schedule.unreadable", "Due schedules skipped because they could not be read")
+
+  // ---- run-completion webhooks (WebhookDispatcher, #2447) ----
+
+  private val AttemptBuckets: Seq[FiniteDuration] =
+    Seq(
+      10.millis,
+      50.millis,
+      100.millis,
+      250.millis,
+      500.millis,
+      1.second,
+      2500.millis,
+      5.seconds,
+      10.seconds,
+      30.seconds
+    )
+
+  private val LagBuckets: Seq[FiniteDuration] =
+    Seq(100.millis, 1.second, 5.seconds, 30.seconds, 1.minute, 5.minutes, 30.minutes, 1.hour, 6.hours, 24.hours)
+
+  /**
+   * Webhook delivery attempts: `agent`, `result` (`delivered`, `retry`, `dead`), `status` - the response's status class
+   * (`1xx` to `5xx`) or `none` when there was no response (a transport error, a timeout, an unknown endpoint or a
+   * refused address). Never labelled by endpoint, URL or tenant.
+   */
+  val WebhookAttempts: Metric.Counter =
+    Metric.counter("llm4s.agent.webhook.attempts", "Webhook delivery attempts, by result", "agent", "result", "status")
+
+  /** How long a webhook attempt took, from resolving its endpoint to its response's headers: `agent`, `result`. */
+  val WebhookAttemptDuration: Metric.Timer =
+    Metric.timer(
+      "llm4s.agent.webhook.attempt.duration",
+      "Webhook delivery attempt duration, by result",
+      AttemptBuckets,
+      "agent",
+      "result"
+    )
+
+  /** From an entry's close to its webhook's delivery, both by the store's clock: `agent`. */
+  val WebhookLag: Metric.Timer =
+    Metric.timer("llm4s.agent.webhook.lag", "Webhook lag from entry close to delivery", LagBuckets, "agent")
+
+  /**
+   * Pending webhook deliveries, store-wide, as a dispatcher last sampled them: `state` (`waiting`, `leased`). Every
+   * dispatcher reports the same numbers; aggregate with `max`, not `sum`.
+   */
+  val WebhookPending: Metric.Gauge =
+    Metric.gauge("llm4s.agent.webhook.pending", "Pending webhook deliveries, by state", "state")
+
+  /** How long the oldest waiting webhook delivery has waited since its entry closed, in seconds; 0 when none waits. */
+  val WebhookOldest: Metric.Gauge =
+    Metric.gauge("llm4s.agent.webhook.oldest.seconds", "Age of the oldest waiting webhook delivery")

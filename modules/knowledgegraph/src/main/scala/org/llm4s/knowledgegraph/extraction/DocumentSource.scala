@@ -1,7 +1,7 @@
 package org.llm4s.knowledgegraph.extraction
 
 import org.llm4s.error.ValidationError
-import org.llm4s.knowledgegraph.{ Edge, Graph, Node }
+import org.llm4s.knowledgegraph.{ DocumentProvenance, Edge, Graph, Node }
 import org.llm4s.types.Result
 
 /**
@@ -135,8 +135,16 @@ case class SourceTrackedGraph(
    * @param source   The document source metadata
    * @return A new SourceTrackedGraph with the document incorporated
    */
-  def addDocument(docGraph: Graph, source: DocumentSource): SourceTrackedGraph = {
-    val remapped    = SourceTrackedGraph.namespaced(docGraph, source.id)
+  def addDocument(docGraph: Graph, source: DocumentSource): SourceTrackedGraph =
+    addDocument(docGraph, source, source.id)
+
+  /** [[addDocument]] with the node ids namespaced by `namespace` rather than the source id. */
+  private[knowledgegraph] def addDocument(
+    docGraph: Graph,
+    source: DocumentSource,
+    namespace: String
+  ): SourceTrackedGraph = {
+    val remapped    = SourceTrackedGraph.namespaced(docGraph, namespace)
     val mergedGraph = graph.merge(remapped)
 
     val updatedNodeSources = remapped.nodes.keys.foldLeft(nodeSources) { (acc, nodeId) =>
@@ -221,6 +229,43 @@ case class SourceTrackedGraph(
    */
   def withPropertyConflicts(conflicts: List[PropertyConflict]): SourceTrackedGraph =
     copy(propertyConflicts = conflicts)
+
+  /**
+   * This graph without a document (#2979): the document leaves every node's and edge's sources, and an element it was
+   * the last source of is removed, a node with the edges it ends. An element with no recorded sources is kept, and a
+   * kept element's properties stay as they are. A document the graph does not hold changes nothing.
+   *
+   * @param documentId The id of the document to remove
+   * @return The graph as if the document had never been added, except for what entity linking merged into kept nodes
+   */
+  def removeDocument(documentId: String): SourceTrackedGraph = {
+    val goneNodes = nodeSources.collect { case (id, docs) if docs == Set(documentId) => id }.toSet
+    val goneEdges = edgeSources.collect { case (key, docs) if docs == Set(documentId) => key }.toSet
+    val keptEdges = graph.edges.filter { e =>
+      !goneEdges.contains(e.key) && !goneNodes.contains(e.source) && !goneNodes.contains(e.target)
+    }
+    val keptKeys = keptEdges.map(_.key).toSet
+    copy(
+      graph = Graph(graph.nodes -- goneNodes, keptEdges),
+      sources = sources.filterNot(_.id == documentId),
+      nodeSources = nodeSources.collect { case (id, docs) if !goneNodes.contains(id) => id -> (docs - documentId) },
+      edgeSources = edgeSources.collect { case (key, docs) if keptKeys.contains(key) => key -> (docs - documentId) }
+    )
+  }
+
+  /**
+   * The graph with each element's sources written into its
+   * [[org.llm4s.knowledgegraph.DocumentProvenance.SourcesKey]] property, ready for a `GraphStore` (#2979): write it
+   * with `upsertAll`, read it back with [[SourceTrackedGraph.fromStamped]], and remove a document from the store with
+   * `GraphStore.removeDocument`. An element with no recorded sources is written as it is.
+   */
+  def stamped: Graph =
+    Graph(
+      graph.nodes.map { case (id, node) =>
+        id -> nodeSources.get(id).fold(node)(docs => DocumentProvenance.withSources(node, docs))
+      },
+      graph.edges.map(e => edgeSources.get(e.key).fold(e)(docs => DocumentProvenance.withSources(e, docs)))
+    )
 }
 
 object SourceTrackedGraph {
@@ -249,6 +294,31 @@ object SourceTrackedGraph {
     val remappedEdges = g.edges.map(edge => edge.copy(source = remap(edge.source), target = remap(edge.target)))
 
     Graph(remappedNodes, remappedEdges)
+  }
+
+  /**
+   * The tracked graph a stamped graph records (#2979), as [[SourceTrackedGraph.stamped]] wrote it or a `GraphStore`
+   * returned it: each element's sources are read from, and taken out of, its
+   * [[org.llm4s.knowledgegraph.DocumentProvenance.SourcesKey]] property. A store keeps only document ids, so each
+   * source is a `DocumentSource` with its id alone, in id order. Pass the result to
+   * `MultiDocumentGraphBuilder.extractDocuments` as `existingGraph` to link new documents against a stored graph.
+   *
+   * @param graph A graph read from a store, such as `store.loadAll()`'s
+   */
+  def fromStamped(graph: Graph): SourceTrackedGraph = {
+    val distinct = Graph.distinctEdges(graph.edges)
+    val nodeSrcs = graph.nodes.collect {
+      case (id, n) if DocumentProvenance.isTracked(n.properties) => id -> DocumentProvenance.sources(n)
+    }
+    val edgeSrcs = distinct.collect {
+      case e if DocumentProvenance.isTracked(e.properties) => e.key -> DocumentProvenance.sources(e)
+    }.toMap
+    val plain = Graph(
+      graph.nodes.map { case (id, n) => id -> n.copy(properties = DocumentProvenance.facts(n.properties)) },
+      distinct.map(e => e.copy(properties = DocumentProvenance.facts(e.properties)))
+    )
+    val ids = (nodeSrcs.values ++ edgeSrcs.values).flatten.toSeq.distinct.sorted
+    SourceTrackedGraph(plain, ids.map(DocumentSource(_)), nodeSrcs, edgeSrcs)
   }
 
   /** Creates an empty source-tracked graph. */

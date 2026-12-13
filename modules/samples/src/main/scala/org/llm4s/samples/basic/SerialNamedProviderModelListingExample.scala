@@ -14,6 +14,8 @@ import org.slf4j.LoggerFactory
  *
  * To run:
  *   sbt "samples/runMain org.llm4s.samples.basic.SerialNamedProviderModelListingExample"
+ *
+ * @needs provider the sections under `llm4s.providers`; one that fails to load is reported and the others are listed
  */
 object SerialNamedProviderModelListingExample:
   def main(args: Array[String]): Unit =

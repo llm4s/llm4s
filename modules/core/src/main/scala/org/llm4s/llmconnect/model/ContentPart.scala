@@ -2,7 +2,7 @@ package org.llm4s.llmconnect.model
 
 import org.llm4s.annotation.Stable
 import org.llm4s.error.ValidationError
-import org.llm4s.media.{ DocumentMediaType, ImageMediaType, MediaSource, MediaType }
+import org.llm4s.media.{ AudioMediaType, DocumentMediaType, ImageMediaType, MediaSource, MediaType }
 import org.llm4s.types.Result
 import upickle.default.{ readwriter, ReadWriter => RW }
 
@@ -10,10 +10,10 @@ import java.net.URI
 import java.util.Base64
 
 /**
- * One part of a user or tool message's content: text, an image, or a document.
+ * One part of a user or tool message's content: text, an image, a document, or audio.
  *
- * Text is built directly. An image or a document is built with [[ContentPart.image]] or
- * [[ContentPart.document]], which check its source and return a `Result`:
+ * Text is built directly. An image, a document or audio is built with [[ContentPart.image]],
+ * [[ContentPart.document]] or [[ContentPart.audio]], which check its source and return a `Result`:
  *
  *  - '''Inline bytes are bounded''' by [[ContentPart.MaxInlineBytes]] (5 MiB), also when a part is
  *    read from JSON. An agent thread's every checkpoint is a full snapshot of its state, so
@@ -33,8 +33,9 @@ import java.util.Base64
 sealed trait ContentPart extends Product with Serializable {
 
   /**
-   * The part's kind, for errors and logs: `text`, or the category, source and media type of an image or
-   * document, e.g. `image (url, image/png)` or `document (provider file openai, application/pdf)`.
+   * The part's kind, for errors and logs: `text`, or the category, source and media type of an image, a
+   * document or audio, e.g. `image (url, image/png)`, `document (provider file openai, application/pdf)` or
+   * `audio (inline, audio/wav)`.
    */
   def kind: String
 }
@@ -67,6 +68,15 @@ object ContentPart {
   }
 
   /**
+   * Audio - WAV, MP3, FLAC or Ogg - for a model that listens to it (OpenAI's `input_audio`, Gemini's
+   * `inlineData`); build one with [[ContentPart.audio]]. A provider that takes no audio refuses it with an
+   * [[org.llm4s.error.UnsupportedContentPartError]].
+   */
+  final case class Audio private[model] (source: MediaSource, mediaType: AudioMediaType) extends ContentPart {
+    def kind: String = s"audio (${source.kind}, ${mediaType.mimeType})"
+  }
+
+  /**
    * The bound on an inline part's bytes: 5 MiB. One bound for every part, wherever it is built - a smart
    * constructor or the codec reading stored or imported JSON - so no part over it can exist.
    */
@@ -80,6 +90,10 @@ object ContentPart {
   def document(source: MediaSource, mediaType: DocumentMediaType): Result[Document] =
     notNull(mediaType).flatMap(_ => checked(source, MaxInlineBytes)).map(new Document(_, mediaType))
 
+  /** Audio from `source`, checked as described on [[ContentPart]]. */
+  def audio(source: MediaSource, mediaType: AudioMediaType): Result[Audio] =
+    notNull(mediaType).flatMap(_ => checked(source, MaxInlineBytes)).map(new Audio(_, mediaType))
+
   /** The text parts of `parts`, joined by newlines: a message's text view. Empty when there are none. */
   def text(parts: Seq[ContentPart]): String =
     if (parts == null) "" else parts.collect { case Text(t) => t }.mkString("\n")
@@ -89,6 +103,7 @@ object ContentPart {
     parts.map {
       case Image(inline: MediaSource.Inline, _)    => inline.length.toLong
       case Document(inline: MediaSource.Inline, _) => inline.length.toLong
+      case Audio(inline: MediaSource.Inline, _)    => inline.length.toLong
       case _                                       => 0L
     }.sum
 
@@ -116,6 +131,11 @@ object ContentPart {
    *  - a document at a URL or in a provider file, whose size is unknown here, [[EstimatedReferencedDocumentTokens]]:
    *    a large document's cost, since nothing here bounds it; a caller that knows a document is small and is short of
    *    room can send it inline, where its size is counted.
+   *  - inline audio, one token for every [[audioBytesPerToken]] bytes of its format, rounded up, at least
+   *    [[EstimatedAudioTokens]]: a provider counts audio by its length in time (Gemini 32 tokens a second), and
+   *    nothing here reads the length, so it is taken from the size at the lowest byte rate in common use for the
+   *    format;
+   *  - audio at a URL or in a provider file, [[EstimatedReferencedDocumentTokens]], as for a referenced document.
    * Text parts are 0: they are counted by the tokenizer.
    */
   private[llm4s] def estimatedTokens(part: ContentPart): Int = part match {
@@ -124,7 +144,40 @@ object ContentPart {
     case Document(inline: MediaSource.Inline, MediaType.Pdf) => math.max(EstimatedDocumentTokens, inline.length)
     case Document(inline: MediaSource.Inline, _)             => inline.length
     case _: Document                                         => EstimatedReferencedDocumentTokens
+    case Audio(inline: MediaSource.Inline, mediaType) =>
+      val perToken = audioBytesPerToken(mediaType)
+      // rounded up, so the estimate never falls as the audio grows and is never 0
+      math.max(EstimatedAudioTokens, (inline.length + perToken - 1) / perToken)
+    case _: Audio => EstimatedReferencedDocumentTokens
   }
+
+  /**
+   * The bytes of inline audio [[estimatedTokens]] counts as one token: the format's assumed bytes a second over
+   * [[AudioTokensPerSecond]]. Each rate is an estimate, the lowest in common use for the format, so the token count
+   * is an upper bound for ordinary audio; audio encoded below it is undercounted:
+   *  - WAV, 8,000 bytes a second: 8 kHz 8-bit mono PCM, the smallest in common use (16 kHz 16-bit mono speech is
+   *    32,000 bytes a second, and is counted four times over);
+   *  - MP3, 4,000 bytes a second: 32 kbit/s, the lowest MPEG-1 Layer III bitrate (speech is usually 32 to 64 kbit/s,
+   *    music 128 kbit/s and up);
+   *  - FLAC, 4,000 bytes a second: lossless coding about halves PCM, so half of the WAV rate above;
+   *  - Ogg, 1,000 bytes a second: Opus speech at 8 kbit/s (voice is usually 16 to 32 kbit/s, Vorbis 64 kbit/s and
+   *    up). A type added later is counted at this rate, the lowest, until it has its own.
+   */
+  private[llm4s] def audioBytesPerToken(mediaType: AudioMediaType): Int = {
+    val bytesPerSecond = mediaType match {
+      case MediaType.Wav  => 8000
+      case MediaType.Mp3  => 4000
+      case MediaType.Flac => 4000
+      case _              => 1000
+    }
+    bytesPerSecond / AudioTokensPerSecond
+  }
+
+  /** The tokens a second of audio is taken to cost: Gemini's documented rate. */
+  private[llm4s] val AudioTokensPerSecond: Int = 32
+
+  /** The least [[estimatedTokens]] gives inline audio. */
+  private[llm4s] val EstimatedAudioTokens: Int = 100
 
   /** What [[estimatedTokens]] gives an image. */
   private[llm4s] val EstimatedImageTokens: Int = 1600
@@ -138,7 +191,7 @@ object ContentPart {
   /** The least [[estimatedTokens]] gives an inline PDF. */
   private[llm4s] val EstimatedDocumentTokens: Int = 3000
 
-  /** Whether `part` is an image or a document. */
+  /** Whether `part` is an image, a document or audio. */
   def isMedia(part: ContentPart): Boolean = !part.isInstanceOf[Text]
 
   private def notNull(mediaType: MediaType): Result[Unit] =
@@ -214,6 +267,8 @@ object ContentPart {
         ujson.Obj("type" -> "image", "mediaType" -> mt.mimeType, "source" -> sourceJson(source))
       case Document(source, mt) =>
         ujson.Obj("type" -> "document", "mediaType" -> mt.mimeType, "source" -> sourceJson(source))
+      case Audio(source, mt) =>
+        ujson.Obj("type" -> "audio", "mediaType" -> mt.mimeType, "source" -> sourceJson(source))
     },
     json =>
       json("type").str match {
@@ -223,6 +278,8 @@ object ContentPart {
           valid(image(readSource(json("source")), mediaType(json, "image") { case i: ImageMediaType => i }))
         case "document" =>
           valid(document(readSource(json("source")), mediaType(json, "document") { case d: DocumentMediaType => d }))
+        case "audio" =>
+          valid(audio(readSource(json("source")), mediaType(json, "audio") { case a: AudioMediaType => a }))
         case other => throw new IllegalArgumentException(s"unknown content part '$other'")
       }
   )

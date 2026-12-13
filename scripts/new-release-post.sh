@@ -149,7 +149,7 @@ lines += [
     ")",
     "```",
     "",
-    "Every artifact, with its tier: [installation guide](/getting-started/installation).",
+    "Every artifact, with its tier: [Modules](/reference/modules).",
     "",
     "Full list of changes: [CHANGELOG](%s/blob/v%s/CHANGELOG.md#%s) &middot; "
     "[GitHub release](%s/releases/tag/v%s)" % (REPO, version, anchor, REPO, version),

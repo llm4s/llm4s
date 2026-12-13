@@ -3,8 +3,8 @@ layout: page
 title: Scaling Strategies
 description: "Scale LLM4S applications: caching, local rate limits, batched embedding, parallel delegation and a run queue with workers on several machines."
 search_title: "Scale LLM applications: caching, rate limits, batching"
-parent: Real-World Application Patterns
-grand_parent: Operations
+parent: Production
+grand_parent: User Guide
 nav_order: 4
 ---
 
@@ -66,7 +66,7 @@ divide the provider's quota between processes. See the [reliability guide](../re
   bounded by `DelegationConfig.withMaxConcurrentChildren`. A fixed fan-out is an
   [agent graph](../../examples/cookbook/multi-agent-graph), whose parallel nodes run in one superstep.
 - **Tool calls.** The tool calls of one model message run in parallel, bounded by `RunBudgets.maxConcurrency` in the
-  `RunConfig` you pass to `run`; see [parallel tool calls](../agents/#parallel-tool-calls).
+  `RunConfig` you pass to `run`; see [parallel tool calls](../agents/agent-tools#parallel-tool-calls).
 
 ## Run agents on several machines
 
@@ -81,11 +81,11 @@ example deployment; [Durable Checkpointers](../agents/durable-checkpointers) cov
 ## Measure first
 
 Before scaling, measure where the time and money go: request latency and spend by model from
-[metrics](../observability/#metrics), and queue depth and wait from the
-[agent runtime metrics](../observability/#agent-runtime-metrics).
+[metrics](../observability/metrics), and queue depth and wait from the
+[agent runtime metrics](../observability/metrics#agent-runtime-metrics).
 
 ## See also
 
 - [Caching](../caching), [Cost controls](../cost-controls)
-- [Production Monitoring](production-monitoring)
+- [Monitoring](../observability/)
 - [Production Deployment](../production-deployment)

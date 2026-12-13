@@ -58,11 +58,16 @@ private[llm4s] object TroubleshootingLinks:
   def withoutDoctorLine(text: String): String =
     text.linesIterator.filterNot(_ == DoctorLine).mkString("\n")
 
-  /** `message` followed by `sentence` and the entry's link, as one paragraph. */
+  /**
+   * `message` followed by `sentence` and the entry's link, as one paragraph. A message that already ends a sentence
+   * (with `.`, `!`, `?` or `…`) is followed by a space; any other gets a full stop first.
+   */
   def withAction(message: String, sentence: String, entry: Entry): String =
     val trimmed = message.trim
-    val joiner  = if trimmed.isEmpty then "" else if trimmed.endsWith(".") then " " else ". "
+    val joiner  = if trimmed.isEmpty then "" else if SentenceEnds.contains(trimmed.last) then " " else ". "
     s"$trimmed$joiner$sentence ${forId(entry)}"
+
+  private val SentenceEnds = Set('.', '!', '?', '…')
 
   /** The next action for a 401 or 403. */
   val AuthenticationAction: String =

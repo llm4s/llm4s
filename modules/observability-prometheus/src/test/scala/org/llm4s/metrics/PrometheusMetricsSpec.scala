@@ -169,6 +169,23 @@ class PrometheusMetricsSpec extends AnyWordSpec with Matchers {
   }
 
   "MetricsCollector.addTokens" should {
+    "record the output tokens when the input count is negative, and the reverse (#3599)" in {
+      val metrics = PrometheusMetrics.create()
+
+      metrics.addTokens("openai", "gpt-4o", -5L, 7L)
+      metrics.addTokens("anthropic", "claude", 11L, -3L)
+
+      def tokens(provider: String, model: String, tokenType: String) =
+        getMetricValue(
+          metrics.registry,
+          "llm4s_tokens_total",
+          Map("provider" -> provider, "model" -> model, "type" -> tokenType)
+        )
+
+      tokens("openai", "gpt-4o", "output") shouldBe 7.0
+      tokens("anthropic", "claude", "input") shouldBe 11.0
+    }
+
     "record input and output tokens separately" in {
       val metrics = PrometheusMetrics.create()
 
@@ -309,6 +326,22 @@ class PrometheusMetricsSpec extends AnyWordSpec with Matchers {
       )
 
       cost shouldBe 0.08 +- 0.001
+    }
+
+    // The Prometheus client refuses only a negative increment; NaN or infinity would stick in the counter (#3599)
+    "drop a negative, NaN or infinite cost" in {
+      val metrics = PrometheusMetrics.create()
+
+      metrics.recordCost("openai", "gpt-4o", 1.0)
+      Seq(-1.0, Double.NaN, Double.PositiveInfinity, Double.NegativeInfinity).foreach { bad =>
+        noException should be thrownBy metrics.recordCost("openai", "gpt-4o", bad)
+      }
+
+      getMetricValue(
+        metrics.registry,
+        "llm4s_cost_usd_total",
+        Map("provider" -> "openai", "model" -> "gpt-4o")
+      ) shouldBe 1.0
     }
   }
 

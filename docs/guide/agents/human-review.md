@@ -3,7 +3,7 @@ layout: page
 title: Human Review
 description: "Pause an LLM4S agent for a person: approve a tool call, answer a question, review an answer or inspect a step, then resume the run."
 search_title: "Human-in-the-loop agents in Scala: approvals and review"
-nav_order: 7
+nav_order: 5
 parent: Agents
 grand_parent: User Guide
 ---
@@ -243,4 +243,4 @@ for a question; `middleware()` for a middleware question; `node()` and `phase()`
 `BreakpointPhase`, `BEFORE` or `AFTER`) for a breakpoint. `Answer.proceed(id)` continues a breakpoint;
 `Answer.reply(id, json)` answers either kind of question. An agent with breakpoints or asking
 middleware is built with `Agent.builder` and wrapped with `Llm4s.wrapAgent`. See
-[Suspended turns from Java and Kotlin](index#suspended-turns-from-java-and-kotlin).
+[Suspended turns from Java and Kotlin](runs-and-results#suspended-turns-from-java-and-kotlin).

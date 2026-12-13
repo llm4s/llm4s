@@ -343,7 +343,7 @@ object BenchmarkReport {
     sb.append(f"  Baseline:   ${comparison.baseline.ragasScore}%.4f\n")
     sb.append(f"  Comparison: ${comparison.comparison.ragasScore}%.4f\n")
     sb.append(f"  Difference: ${comparison.ragasDiff}%+.4f")
-    if (comparison.isImprovement) sb.append(" (improvement)") else sb.append(" (regression)")
+    sb.append(s" (${comparison.direction})")
     sb.append(f" (${comparison.relativeImprovement}%+.1f%%)\n")
     sb.append("\n")
 

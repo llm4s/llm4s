@@ -48,6 +48,7 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
 
   /** The file as a version-16 build left it: no priority or latest take on queue entries (#3370). */
   private def asVersionSixteen(path: Path): Unit =
+    SqliteWebhookOutboxSpec.asVersionSeventeen(path)
     exec(
       path,
       "DROP INDEX llm4s_checkpoint_queue_entries_turn",
@@ -236,9 +237,10 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
           _ == 1,
           s"round $round: not exactly one schema version row"
         ),
-        // one row each: the last token, the reclamation mark, the last entry and lease issued, and the last child place
+        // one row each: the last token, the reclamation mark, the last entry and lease issued, the last child place
+        // and the last webhook delivery issued (#2447)
         read("SELECT COUNT(*) FROM llm4s_checkpoint_meta")(_.getInt(1)).filterOrElse(
-          _ == 5,
+          _ == 6,
           s"round $round: not exactly one row per meta key"
         ),
         read("PRAGMA journal_mode")(_.getString(1)).filterOrElse(_ == "wal", s"round $round: not in WAL mode")
@@ -1432,6 +1434,38 @@ class SqliteCheckpointerSpec extends AnyFlatSpec with Matchers with EitherValues
       steps.exists(_.contains("USING INDEX llm4s_checkpoint_history_run")) shouldBe true
       steps.exists(_.contains("TEMP B-TREE")) shouldBe false
     }
+  }
+
+  "A version-18 file" should "open at the current version, its queue untouched and schedules kept from then on (#2446)" in {
+    import org.llm4s.agent.service.*
+    val db     = SqliteFiles.fresh()
+    val agent  = org.llm4s.agent.AgentId.unsafe("upgraded-v18")
+    val first  = SqliteCheckpointer.open(db).value
+    val queued = first.runQueue.submit(Submission(ThreadId("v18-thread"), agent, QueuedInput.query("q"))).value
+    first.close()
+    SqliteWebhookOutboxSpec.asVersionEighteen(db)
+    scalar(db, "SELECT version FROM llm4s_checkpoint_schema")(_.getInt(1)) shouldBe 18
+    scalar(db, "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'llm4s_checkpoint_schedule%'")(
+      _.getInt(1)
+    ) shouldBe 0
+
+    val reopened = SqliteCheckpointer.open(db).value
+    scalar(db, "SELECT version FROM llm4s_checkpoint_schema")(_.getInt(1)) shouldBe SqliteSchema.Current
+    // the version-18 file's queue is as it was
+    reopened.runQueue.entry(None, queued.entryId).value.isOpen shouldBe true
+    // and its schedules are kept from now on, claimed and read back through a restart
+    val schedules = reopened.scheduleStore
+    val hourly    = CronExpression.parse("0 * * * *").value
+    val id        = ScheduleId.of("nightly").value
+    val created   = schedules.create(Schedule(id, agent, hourly, QueuedInput.query("report")), start, 10).value
+    created.revision shouldBe 1L
+    val claimed = schedules.claim(created, start, start.plusSeconds(3600), ThreadId("fresh"), 0).value.value
+    claimed.schedule.nextFireAt shouldBe Some(start.plusSeconds(3600))
+    reopened.close()
+    val again = SqliteCheckpointer.open(db).value
+    again.scheduleStore.firings(None, id, 10).value shouldBe Vector(claimed.firing)
+    again.scheduleStore.schedule(None, id).value shouldBe claimed.schedule
+    again.close()
   }
 
   "A version-16 file" should "open at the current version, its entries at priority 0 and a leased one served (#3370)" in {

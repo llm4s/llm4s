@@ -12,6 +12,8 @@ import org.llm4s.testkit.{ Reply, ScriptedLLMClient }
  *   sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part3Tools"          # scripted, no key
  *   sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part3Tools --live"   # your provider
  * }}}
+ *
+ * @run sbt "samples/runMain org.llm4s.samples.tutorial.supportassistant.Part3Tools [--live]"
  */
 object Part3Tools {
 

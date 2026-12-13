@@ -12,7 +12,7 @@ import org.llm4s.agent.graph.toolloop.{
   ToolQuestionRequest
 }
 import org.llm4s.error.ValidationError
-import org.llm4s.llmconnect.model.{ Message, UsageSummary }
+import org.llm4s.llmconnect.model.{ Message, ToolCallId, UsageSummary }
 import org.llm4s.types.Result
 import upickle.default.ReadWriter
 
@@ -109,6 +109,9 @@ enum AgentStatus:
  * @param middlewareQuestions questions middleware asked
  * @param breakpoints static breakpoints holding a task
  * @param delegated interrupts of suspended subagents
+ * @param taskCalls for each delegated interrupt's first segment (the root thread's interrupt it goes through), the id
+ *   of the root thread's `task` call that waits on the child (#2451). A nested interrupt's `ChildRef.toolCallId` names
+ *   the child's own `task` call instead. Empty when nothing is delegated
  */
 @Experimental
 final case class Suspension private (
@@ -116,7 +119,8 @@ final case class Suspension private (
   questions: Vector[(InterruptId, ToolQuestionRequest)],
   middlewareQuestions: Vector[(InterruptId, MiddlewareQuestionRequest)],
   breakpoints: Vector[(InterruptId, BreakpointRequest)],
-  delegated: Vector[(InterruptId, DelegatedRequest)]
+  delegated: Vector[(InterruptId, DelegatedRequest)],
+  taskCalls: Map[InterruptId, ToolCallId]
 ):
   def withApprovals(value: Vector[(InterruptId, ApprovalRequest)]): Suspension     = copy(approvals = value)
   def withQuestions(value: Vector[(InterruptId, ToolQuestionRequest)]): Suspension = copy(questions = value)
@@ -124,6 +128,7 @@ final case class Suspension private (
     copy(middlewareQuestions = value)
   def withBreakpoints(value: Vector[(InterruptId, BreakpointRequest)]): Suspension = copy(breakpoints = value)
   def withDelegated(value: Vector[(InterruptId, DelegatedRequest)]): Suspension    = copy(delegated = value)
+  def withTaskCalls(value: Map[InterruptId, ToolCallId]): Suspension               = copy(taskCalls = value)
 
 @Experimental
 object Suspension:
@@ -133,9 +138,20 @@ object Suspension:
     questions: Vector[(InterruptId, ToolQuestionRequest)] = Vector.empty,
     middlewareQuestions: Vector[(InterruptId, MiddlewareQuestionRequest)] = Vector.empty,
     breakpoints: Vector[(InterruptId, BreakpointRequest)] = Vector.empty,
-    delegated: Vector[(InterruptId, DelegatedRequest)] = Vector.empty
+    delegated: Vector[(InterruptId, DelegatedRequest)] = Vector.empty,
+    taskCalls: Map[InterruptId, ToolCallId] = Map.empty
   ): Suspension =
-    new Suspension(approvals, questions, middlewareQuestions, breakpoints, delegated)
+    new Suspension(approvals, questions, middlewareQuestions, breakpoints, delegated, taskCalls)
+
+  /** The 1.0 signature, kept for binary compatibility: no `taskCalls`. */
+  def apply(
+    approvals: Vector[(InterruptId, ApprovalRequest)],
+    questions: Vector[(InterruptId, ToolQuestionRequest)],
+    middlewareQuestions: Vector[(InterruptId, MiddlewareQuestionRequest)],
+    breakpoints: Vector[(InterruptId, BreakpointRequest)],
+    delegated: Vector[(InterruptId, DelegatedRequest)]
+  ): Suspension =
+    new Suspension(approvals, questions, middlewareQuestions, breakpoints, delegated, Map.empty)
 
 /**
  * The outcome of one agent run: where it ran, how it ended, and the thread's state at its end. A

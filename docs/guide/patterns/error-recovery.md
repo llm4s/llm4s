@@ -3,8 +3,8 @@ layout: page
 title: Error Recovery
 description: "Recover from LLM failures with LLM4S: ReliableClient retries, circuit breaker and deadline, falling back between providers, and recovering agent runs."
 search_title: "LLM error recovery: retries, fallback, circuit breaker"
-parent: Real-World Application Patterns
-grand_parent: Operations
+parent: Production
+grand_parent: User Guide
 nav_order: 5
 ---
 

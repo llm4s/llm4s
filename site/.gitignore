@@ -1,0 +1,13 @@
+# Written by convert/ from docs/ at a git ref (#3781): never edited, never committed. Content is authored in docs/.
+/src/content/docs/
+/src/generated/
+# The docs/ files the converted pages link (images, share cards). The site's own static files go in public/site/.
+/public/*
+!/public/site/
+
+# Builds, reports and the docs/ trees build.sh extracts
+/out/
+/dist/
+/.work/
+/.astro/
+/node_modules/

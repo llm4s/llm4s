@@ -1,7 +1,7 @@
 package org.llm4s.agent.graph.postgres
 
 import com.zaxxer.hikari.HikariDataSource
-import org.llm4s.agent.harness.{ LongTermStore, StoreLimits }
+import org.llm4s.agent.harness.{ LongTermStore, StoreIndex, StoreLimits }
 
 import java.util.concurrent.ConcurrentLinkedQueue
 
@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
  */
 final class PgLongTermStores {
 
-  final private case class Opened(checkpointer: PostgresCheckpointer, limits: StoreLimits)
+  final private case class Opened(checkpointer: PostgresCheckpointer, limits: StoreLimits, index: Option[StoreIndex])
 
   private var pool: Option[HikariDataSource] = None
   private val schemas                        = new ConcurrentLinkedQueue[String]()
@@ -45,20 +45,30 @@ final class PgLongTermStores {
     schema
   }
 
-  private def register(checkpointer: PostgresCheckpointer, limits: StoreLimits): LongTermStore = synchronized {
-    val store = checkpointer.longTermStore(limits)
-    opened.put(store, Opened(checkpointer, limits))
+  private def register(
+    checkpointer: PostgresCheckpointer,
+    limits: StoreLimits,
+    index: Option[StoreIndex]
+  ): LongTermStore = synchronized {
+    val store = index.fold(checkpointer.longTermStore(limits))(checkpointer.longTermStore(limits, _))
+    opened.put(store, Opened(checkpointer, limits, index))
     store
   }
 
-  /** An empty store, in a schema of its own. */
-  def fresh(limits: StoreLimits = StoreLimits.default): LongTermStore =
-    register(checkpointer(freshSchema()), limits)
+  /** An empty store, in a schema of its own, with semantic search over `index` if one is given (#2771). */
+  def fresh(limits: StoreLimits = StoreLimits.default, index: Option[StoreIndex] = None): LongTermStore =
+    register(checkpointer(freshSchema()), limits, index)
 
-  /** Another instance over `store`'s schema, with its limits. */
+  /** Another instance over `store`'s schema, with its limits and index. */
   def sibling(store: LongTermStore): LongTermStore = {
     val first = synchronized(opened.get(store))
-    register(checkpointer(first.checkpointer.schema), first.limits)
+    register(checkpointer(first.checkpointer.schema), first.limits, first.index)
+  }
+
+  /** Another instance over `store`'s schema, with its limits and `index` in place of its own. */
+  def reindexed(store: LongTermStore, index: StoreIndex): LongTermStore = {
+    val first = synchronized(opened.get(store))
+    register(checkpointer(first.checkpointer.schema), first.limits, Some(index))
   }
 
   def schemaOf(store: LongTermStore): String = synchronized(opened.get(store)).checkpointer.schema

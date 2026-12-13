@@ -32,6 +32,8 @@ import pureconfig.ConfigSource
  * export BRAVE_SEARCH_API_KEY=your-brave-api-key
  * sbt "samples/runMain org.llm4s.samples.agent.ResearcherAgentExample"
  * }}}
+ *
+ * @needs api-key `BRAVE_SEARCH_API_KEY` for Brave Search, and a configured provider
  */
 
 object ResearcherAgentExample {

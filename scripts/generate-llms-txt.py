@@ -5,8 +5,9 @@
   generate-llms-txt.py --check docs                               # check built files (the deploy gate)
 
 The files are built from the pages, never kept by hand: the getting-started pages, the user guide (which holds the
-Java and Kotlin guides), the cookbook and docs/ai-assistants.md, in navigation order. Design documents, RFCs, talks
-and events are not listed.
+Java and Kotlin guides), the cookbook, docs/ai-assistants.md and the Modules reference page, in navigation order. The
+Modules page's tables are rendered from docs/_data/modules.yml, as docs/_includes/modules-table.md renders them on the
+site. Design documents, RFCs, talks and events are not listed.
 
 llms-full.txt starts each page with `<!-- llms-page: <path> | compile-checked -->` when the page is in
 `DocSnippets.pages` (project/DocSnippets.scala: its Scala blocks are compiled against the release) and with
@@ -32,7 +33,10 @@ SECTIONS = [
     ("Getting started", ["getting-started", "ai-assistants.md"]),
     ("User guide (including Java and Kotlin)", ["guide"]),
     ("Cookbook", ["examples/cookbook.md", "examples/cookbook"]),
+    # The catalogue of every published module (#3773): its tables are rendered from docs/_data/modules.yml.
+    ("Reference", ["reference/modules.md"]),
 ]
+MODULES_INCLUDE_RE = re.compile(r'\{%-?\s*include\s+modules-table\.md\s+area="([^"]*)"\s*-?%\}')
 
 
 def fail(msg):
@@ -91,9 +95,58 @@ def provider_counts(docs):
     return chat, emb
 
 
-def render(body, values, counts, path):
+def version_key(v):
+    return tuple(int(re.match(r"\d*", p).group(0) or 0) for p in (v.split(".") + ["0", "0"])[:3])
+
+
+def modules_catalogue(docs):
+    """docs/_data/modules.yml (written by `sbt generateModulesCatalogue`) as {area: [module, ...]}.
+
+    The file's shape is fixed by project/ModulesCatalogue.scala: areas, each a `- name:` with `modules:`, each module a
+    `- artifact:` followed by `key: value` lines whose values are JSON (quoted strings, lists, booleans)."""
+    import json
+    f = docs / "_data" / "modules.yml"
+    if not f.is_file():
+        return {}
+    areas, area, mod = {}, None, None
+    for line in f.read_text(encoding="utf-8").splitlines():
+        m = re.match(r'^  - name: (.*)$', line)
+        if m:
+            area = json.loads(m.group(1))
+            areas[area] = []
+            continue
+        m = re.match(r'^      (- |  )([a-z_]+): (.*)$', line)
+        if m and area is not None:
+            if m.group(1) == "- ":
+                mod = {}
+                areas[area].append(mod)
+            mod[m.group(2)] = json.loads(m.group(3))
+    return areas
+
+
+def modules_table(catalogue, area, version, path):
+    """The table docs/_includes/modules-table.md renders for one area, with the guide links made absolute."""
+    if area not in catalogue:
+        fail(f"docs/{path} includes the modules table of area '{area}', which docs/_data/modules.yml does not have")
+    code = lambda xs: ", ".join(f"`{x}`" for x in xs)
+    rows = ["| Artifact | Tier | What it is for | Depends on | Guide |", "|---|---|---|---|---|"]
+    for m in catalogue[area]:
+        usage = {"test": " (test)", "build-tool": " (build tool)", "bom": " (POM)"}.get(m["usage"], "")
+        if version_key(m["since"]) > version_key(version):
+            usage += " **Not yet released** (next release)"
+        tier = m["tier"] + (f" (also {', '.join(m['other_tiers'])})" if m["other_tiers"] else "")
+        deps = code(m["depends_on"])
+        if m["optional"]:
+            deps += ("; " if deps else "") + "optional: " + code(m["optional"])
+        rows.append(f"| `{m['artifact']}`{usage} | {tier} | {m['purpose']} | {deps or '-'} | [Guide]({SITE}{m['guide']}) |")
+    return "\n".join(rows) + "\n"
+
+
+def render(body, values, counts, path, catalogue=None):
     """The page's Markdown with the Liquid the site would have resolved: only what the pages use, nothing else."""
     body = re.sub(r"\{%-?\s*comment\s*-?%\}.*?\{%-?\s*endcomment\s*-?%\}", "", body, flags=re.S)
+    body = MODULES_INCLUDE_RE.sub(
+        lambda m: modules_table(catalogue or {}, m.group(1), values["latest_release"], path), body)
     body = re.sub(r"\{%-?\s*assign[^\n]*endfor\s*-?%\}", "", body)
 
     def unless(m):
@@ -219,6 +272,7 @@ def build(docs, snippets, version, out, prefix=""):
         fail(f"{docs} is not a directory")
     checked = checked_pages(Path(snippets))
     values, counts = data_values(docs, version), provider_counts(docs)
+    catalogue = modules_catalogue(docs)
 
     assistants = docs / "ai-assistants.md"
     text = assistants.read_text(encoding="utf-8") if assistants.is_file() else ""
@@ -238,7 +292,7 @@ def build(docs, snippets, version, out, prefix=""):
     ]
     full = [
         f"# LLM4S {version} documentation", "",
-        f"> The getting-started pages, the user guide, the cookbook and the Java and Kotlin guides of {SITE}, "
+        f"> The getting-started pages, the user guide, the cookbook, the Java and Kotlin guides and the module catalogue of {SITE}, "
         f"release {version}, in navigation order.",
         "",
         f"A Scala block under a page marked `not-compile-checked` is followed by `{MARKER}`: other blocks are "
@@ -248,7 +302,7 @@ def build(docs, snippets, version, out, prefix=""):
     for heading, entries in SECTIONS:
         index += [f"## {heading}", ""]
         for p in section_pages(docs, entries):
-            body = render(p.body, values, counts, p.rel)
+            body = render(p.body, values, counts, p.rel, catalogue)
             url = page_url(p.rel, p.meta)
             desc = description(p.meta, body)
             index.append(f"- [{p.title}]({url})" + (f": {desc}" if desc else ""))

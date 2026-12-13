@@ -67,6 +67,15 @@ node "$CHK" "$WORK/a" "$WORK/a/bad.tsv" >/dev/null 2>&1; expect "a line without 
 printf '# only a comment\n' > "$WORK/a/empty.tsv"
 node "$CHK" "$WORK/a" "$WORK/a/empty.tsv" >/dev/null 2>&1; expect "no queries fail" 1 $?
 
+# --records (#3784): the same types as JSON, for the new site's Pagefind index, and the site left unchanged.
+site "$WORK/r"; before="$(cat "$WORK/r/assets/js/search-data.json")"
+recs="$(python3 "$ADD" --records "$WORK/r/scaladoc")"; expect "--records prints the types" 0 $?
+[ "$(printf '%s' "$recs" | python3 -c 'import json,sys; print(" ".join(r["relUrl"] for r in json.load(sys.stdin)))')" = \
+  "/scaladoc/org/llm4s/llmconnect/LLMClient.html /scaladoc/org/llm4s/config/Llm4sConfig\$.html /scaladoc/org/llm4s/types.html#Result-0" ]
+expect "--records lists the types the index gets" 0 $?
+[ "$(cat "$WORK/r/assets/js/search-data.json")" = "$before" ]; expect "--records changes no file" 0 $?
+python3 "$ADD" --records "$WORK/r/nowhere" >/dev/null 2>&1; expect "--records without a Scaladoc fails" 1 $?
+
 site "$WORK/b"; rm "$WORK/b/scaladoc/scripts/searchData.js"
 python3 "$ADD" "$WORK/b" >/dev/null 2>&1; expect "a site without the Scaladoc fails" 1 $?
 site "$WORK/c"; printf 'var x = 1;' > "$WORK/c/scaladoc/scripts/searchData.js"

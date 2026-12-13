@@ -27,6 +27,9 @@ import scala.util.Try
  * ## Output:
  * - Console logs showing agent execution
  * - Trace files: playwright-agent-query-*.md with detailed tool usage
+ *
+ * @needs service Node.js and network access, for `npx` to fetch and start `@playwright/mcp`, and a configured
+ *   provider
  */
 
 object PlaywrightExample {

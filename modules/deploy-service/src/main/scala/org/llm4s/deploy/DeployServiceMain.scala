@@ -12,7 +12,8 @@ import scala.util.{ Failure, Success, Try }
  * (`java -cp <deployService's runtime classpath> org.llm4s.deploy.DeployServiceMain`), configured entirely by
  * `application.conf`, system properties and environment variables (design 4.60): `PORT`, `LLM4S_CHECKPOINTER`,
  * `LLM4S_CHECKPOINTER_POSTGRES_URL` / `_USER` / `_PASSWORD`, `LLM4S_RUNTIME_LABEL`, `LLM4S_WORKER_LABEL`,
- * `LLM4S_SERVICE_MODEL`, `LLM4S_SERVICE_TOOL_DELAY` and `LLM4S_SERVICE_METRICS`.
+ * `LLM4S_SERVICE_MODEL`, `LLM4S_SERVICE_TOOL_DELAY`, `LLM4S_SERVICE_METRICS`, and `LLM4S_SERVICE_WEBHOOK_URL` /
+ * `_SECRET` / `_ALLOW_PRIVATE` for the one webhook endpoint runs may name.
  *
  * It opens the store, starts the worker, then serves; on SIGTERM (a JVM shutdown hook) it drains the worker, stops
  * the server and closes the store. Exits with status 1 when the configuration is invalid or the store cannot be

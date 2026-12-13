@@ -208,6 +208,18 @@ class BenchmarkReportEdgeCasesSpec extends AnyFlatSpec with Matchers {
     report should include("-0.2000")
   }
 
+  it should "show no change, not regression, when the scores are equal" in {
+    val comp = ExperimentComparison(
+      createResult("base", 0.8, Map("faithfulness" -> 0.9)),
+      createResult("same", 0.8, Map("faithfulness" -> 0.9))
+    )
+
+    val report = BenchmarkReport.comparison(comp)
+    report should include("(no change)")
+    (report should not).include("regression")
+    (report should not).include("improvement")
+  }
+
   it should "show per-metric differences" in {
     val baseline   = createResult("base", 0.8, Map("faithfulness" -> 0.9, "answer_relevancy" -> 0.7))
     val comparison = createResult("comp", 0.85, Map("faithfulness" -> 0.8, "answer_relevancy" -> 0.9))

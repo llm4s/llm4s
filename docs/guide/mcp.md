@@ -3,8 +3,8 @@ layout: page
 title: MCP Client and Server
 description: "Use the tools of a Model Context Protocol server in an LLM4S agent, and expose your own tools as an MCP server, with llm4s-mcp."
 search_title: "Model Context Protocol (MCP) client and server in Scala"
-parent: Agents
-nav_order: 216
+parent: Tools and MCP
+nav_order: 4
 grand_parent: User Guide
 ---
 

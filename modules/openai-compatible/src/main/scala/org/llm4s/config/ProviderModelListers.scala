@@ -7,6 +7,7 @@ import org.llm4s.error.ValidationError
 import org.llm4s.http.{ HttpResponse, Llm4sHttpClient }
 import org.llm4s.http.HttpResponse.*
 import org.llm4s.llmconnect.config.OpenAIConfig
+import org.llm4s.llmconnect.provider.OpenAICompatibleUrls
 import org.llm4s.types.Result
 import org.llm4s.util.{ BoundedJson, Redaction }
 
@@ -58,7 +59,7 @@ object ProviderModelListers:
           baseUrl = normalized.baseUrlOrDefault(defaultBaseUrl)
           headers = requestHeaders(normalized, apiKey, sectionHeaders(normalized), extraHeaders)
           response <- httpClient
-            .get(s"${baseUrl.asUrl}$modelsPath", headers = headers, timeout = 10.seconds)
+            .get(OpenAICompatibleUrls.endpoint(baseUrl, modelsPath), headers = headers, timeout = 10.seconds)
             .mapServiceError(provider, "Failed to discover models")
           // The body of a rejection may echo the bearer (an exchanged access token, or the key) back.
           okResponse <-

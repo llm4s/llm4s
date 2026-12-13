@@ -534,6 +534,40 @@ final class GraphRuntime(
       parentClaim.map(origin.parent -> _)
     )
 
+  /**
+   * Registers the background child `threadId` (#2452): [[startChild]]'s admission - the child's first checkpoint,
+   * recording `origin` (which names the agent that started it in [[RunOrigin.background]]) and fenced by the parent's
+   * claim `parentClaim` - and then nothing run: the child's claim is given back at once, leaving the child `Running`
+   * at its first checkpoint, the state a crash just after a start's first commit leaves. Whoever drives it continues it
+   * with [[recoverChild]] and no parent claim, so none of its later commits depends on the parent's run, which may have
+   * ended by then. The thread must be new (an existing one is [[GraphError.ThreadExists]]); a parent claim lost
+   * meanwhile writes nothing and is [[GraphError.ClaimLost]] on the parent. The run id is `config`'s.
+   */
+  private[agent] def registerChild[I, O](
+    threadId: ThreadId,
+    graph: CompiledGraph[I, O],
+    input: I,
+    origin: RunOrigin,
+    config: RunConfig,
+    parentClaim: Option[FencingToken],
+    amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty)
+  ): Result[Unit] =
+    val childConfig = GraphRuntime.childConfig(config)
+    registering(threadId, childConfig)(
+      startAdmission(
+        threadId,
+        graph,
+        input,
+        childConfig,
+        Durability.Sync,
+        Some(() => GraphError.ThreadExists(threadId.value)),
+        Some(origin),
+        None,
+        amend,
+        parentClaim.map(origin.parent -> _)
+      )
+    )
+
   private def startOn[I, O](
     threadId: ThreadId,
     graph: CompiledGraph[I, O],
@@ -546,7 +580,23 @@ final class GraphRuntime(
     notAfter: Option[Instant] = None,
     amend: ThreadState => Result[StateUpdate] = _ => Right(StateUpdate.empty),
     parentFence: Option[(ThreadId, FencingToken)] = None
-  ): Result[RunHandle[O]] = exclusively(threadId, config, observer) { admitting =>
+  ): Result[RunHandle[O]] = exclusively(threadId, config, observer)(
+    startAdmission(threadId, graph, input, config, durability, newOnly, origin, notAfter, amend, parentFence)
+  )
+
+  /** A start's admission, for [[exclusively]] (a run that is launched) or [[registering]] (a child that is not). */
+  private def startAdmission[I, O](
+    threadId: ThreadId,
+    graph: CompiledGraph[I, O],
+    input: I,
+    config: RunConfig,
+    durability: Durability,
+    newOnly: Option[() => LLMError],
+    origin: Option[RunOrigin],
+    notAfter: Option[Instant],
+    amend: ThreadState => Result[StateUpdate],
+    parentFence: Option[(ThreadId, FencingToken)]
+  )(admitting: Admitting): Result[Run[I, O]] = {
     // a top-level start sets the thread's metadata (design 4.52) in its claim commit; a child's never does
     val metadata =
       if origin.isDefined || config.metadata.isEmpty then Right(None)
@@ -627,6 +677,10 @@ final class GraphRuntime(
    * update it returns commits with that claim's checkpoint (design 4.42): the child runner folds the usage of the
    * attempts that committed nothing into the child's prior usage there, so a crash before the commit folds nothing and
    * one after it leaves the fold recorded once. Reading events is up to `amend` ([[storedEvents]]).
+   *
+   * `parentClaim` fences the claim's commit on the parent's claim, as a call that waits for its child does (#2071).
+   * Without it nothing about the parent is checked: how a background child ([[registerChild]], #2452) is continued
+   * after the parent's run that registered it has ended.
    */
   private[agent] def recoverChild[I, O](
     threadId: ThreadId,
@@ -932,6 +986,18 @@ final class GraphRuntime(
       }
     }
 
+  /**
+   * `threadId`'s latest checkpoint, with no restore; `None` for a thread with none. Tenant-checked as [[storedGraphId]]
+   * is. For `Assistants.agentFor` (#2448), to find the assistant version whose graph can take the thread on.
+   */
+  private[agent] def storedCheckpoint(threadId: ThreadId, config: RunConfig): Result[Option[Checkpoint]] =
+    admission(threadId) {
+      checkpointer.latest(threadId).flatMap {
+        case None         => Right(None)
+        case Some(stored) => checkTenant(threadId, stored, config).map(_ => Some(stored.checkpoint))
+      }
+    }
+
   /** A suspended `execution` of `graph` as the run result a live run that suspended there returned. */
   private[agent] def suspendedResult[I, O](graph: CompiledGraph[I, O], execution: Execution): RunResult[O] =
     RunResult.Suspended(execution.state, graph.pendingInterrupts(execution), execution)
@@ -980,9 +1046,22 @@ final class GraphRuntime(
     message: String,
     config: RunConfig,
     amend: ThreadState => Result[StateUpdate],
-    owns: Checkpoint => Boolean
+    owns: Checkpoint => Boolean,
+    unstarted: ThreadState => StateUpdate = _ => StateUpdate.empty
   ): Result[Unit] =
-    settling(threadId, graph, outcome, message, config, amend, owns, None, child = false, abandoning = false)
+    settling(
+      threadId,
+      graph,
+      outcome,
+      message,
+      config,
+      amend,
+      owns,
+      None,
+      child = false,
+      abandoning = false,
+      unstarted
+    )
 
   /**
    * Abandons the incomplete run on the top-level thread `threadId` ([[https://github.com/llm4s/llm4s/issues/1750 #1750]]):
@@ -1006,6 +1085,9 @@ final class GraphRuntime(
    * A thread a run holds - in this runtime, or by a live claim in the store - is [[GraphError.ThreadBusy]], another
    * tenant's [[GraphError.TenantMismatch]], a child thread [[GraphError.ChildThread]]; none of them is changed. Never
    * throws, as an admission never does.
+   *
+   * `unstarted` adds to `amend`'s update when the run stopped at the graph's entry task, having committed nothing of
+   * its own: what the entry node would have cleared of the run before it (#2454). [[settleQueued]] takes it too.
    */
   private[agent] def abandon[I, O](
     threadId: ThreadId,
@@ -1013,9 +1095,22 @@ final class GraphRuntime(
     outcome: RunOutcome,
     message: String,
     config: RunConfig,
-    amend: ThreadState => Result[StateUpdate]
+    amend: ThreadState => Result[StateUpdate],
+    unstarted: ThreadState => StateUpdate = _ => StateUpdate.empty
   ): Result[Unit] = admission(threadId) {
-    settling(threadId, graph, outcome, message, config, amend, _ => true, None, child = false, abandoning = true)
+    settling(
+      threadId,
+      graph,
+      outcome,
+      message,
+      config,
+      amend,
+      _ => true,
+      None,
+      child = false,
+      abandoning = true,
+      unstarted
+    )
   }
 
   private def settling[I, O](
@@ -1028,7 +1123,9 @@ final class GraphRuntime(
     owns: Checkpoint => Boolean,
     parentClaim: Option[FencingToken],
     child: Boolean,
-    abandoning: Boolean
+    abandoning: Boolean,
+    // added to `amend`'s update when the run being settled is still at its entry task
+    unstarted: ThreadState => StateUpdate = _ => StateUpdate.empty
   ): Result[Unit] =
     def latest: Result[Option[StoredCheckpoint]] = checkpointer.latest(threadId)
     // an abandoned thread must be incomplete: there is a turn to close only where `recover` would continue one
@@ -1070,8 +1167,11 @@ final class GraphRuntime(
           for
             restored  <- graph.restoreStored(open)
             execution <- if abandoning then withFinishedWrites(graph, restored, stored) else Right(restored)
-            settled   <- amended(execution, amend)
-            snapshot  <- graph.snapshot(settled)
+            settled <- amended(
+              execution,
+              state => amend(state).map(u => if graph.atEntry(restored) then u.combine(unstarted(state)) else u)
+            )
+            snapshot <- graph.snapshot(settled)
             now = clock.instant()
             // an abandoned run is settled as itself, so its queue entry's run-id lookup finds the settlement
             run = if abandoning then RunId(open.runId) else config.runId
@@ -1400,6 +1500,8 @@ final class GraphRuntime(
    * is first settled `RunOutcome.Failed("abandoned", ...)` under its own claim ([[abandonChild]]) and then counts; one
    * that is busy is skipped and returned, for the same run's terminal pass to revisit (#2073), and is otherwise left
    * to the next `start`. Any other `Running` or `Suspended` child - a child of the current run - is never touched.
+   * Nor is a background child ([[RunOrigin.background]], #2452), settled or not: it is neither abandoned, pruned nor
+   * counted against `childRetention`, and goes with its parent's thread.
    *
    * The judgment holds for the children that existed while the parent's latest checkpoint was `base`, the one the
    * caller judged by, and only while the caller holds the parent's claim. So the pass is fenced twice:
@@ -1445,10 +1547,12 @@ final class GraphRuntime(
               skipped()
             !stopped
           val busy = Set.newBuilder[ThreadId]
-          // in creation order, and lazily, so nothing is settled once a fence fails
+          // in creation order, and lazily, so nothing is settled once a fence fails. A background child (#2452) is
+          // outside the pass: it outlives the run that started it, so it is never abandoned, and its result waits
+          // for its parent to collect it, so it is never pruned or counted
           val prunable = children.iterator
             .filter { c =>
-              c.status match
+              !c.origin.isBackground && (c.status match
                 case CheckpointStatus.Completed | CheckpointStatus.Failed => true
                 case CheckpointStatus.Running | CheckpointStatus.Suspended =>
                   abandon(c.threadId) && holds() && {
@@ -1456,6 +1560,7 @@ final class GraphRuntime(
                     if !settled then busy += c.threadId
                     settled
                   }
+              )
             }
             .map(_.threadId)
             .toVector
@@ -2456,6 +2561,33 @@ final class GraphRuntime(
                 handle
               }
             }
+  }
+
+  /**
+   * [[exclusively]] for an admission whose run is never launched ([[registerChild]]): the thread is held in this
+   * runtime while `admit` claims it and commits, then the store claim and the thread are given back, whatever `admit`
+   * returned. Its commit lands or nothing does; no run executes and nothing observes it.
+   */
+  private def registering[I, O](threadId: ThreadId, config: RunConfig)(
+    admit: Admitting => Result[Run[I, O]]
+  ): Result[Unit] = admission(threadId) {
+    if ThreadId.isReserved(threadId) then Left(ThreadId.reservedError(threadId))
+    else
+      val reserving = (config.tenantId.map(_.value), config.runId)
+      val holder = withLock(activeLock) {
+        val existing = active.get(threadId.value)
+        if existing.isEmpty then active.update(threadId.value, reserving)
+        existing
+      }
+      holder match
+        case Some((holderTenant, holderRun)) => busy(threadId, config, holderTenant, holderRun)
+        case None =>
+          var admitted = Option.empty[Run[I, O]]
+          Using.resource(new AutoCloseable {
+            def close(): Unit =
+              admitted.foreach(_.releaseClaim())
+              release(threadId)
+          })(_ => admit(Admitting(StopSignal(), _ => ())).map(run => admitted = Some(run)))
   }
 
   /**

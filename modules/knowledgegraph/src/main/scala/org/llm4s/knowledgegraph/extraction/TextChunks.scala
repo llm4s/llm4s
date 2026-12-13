@@ -29,12 +29,24 @@ private[extraction] object TextChunks {
     var rest = s
     while (rest.length > maxChars) {
       val space = rest.lastIndexOf(' ', maxChars)
-      val cut   = if (space > maxChars / 2) space else maxChars
+      val cut   = keepSurrogatePair(rest, if (space > maxChars / 2) space else maxChars)
       out += rest.substring(0, cut).trim
       rest = rest.substring(cut).trim
     }
     if (rest.nonEmpty) out += rest
     out.result()
+  }
+
+  /**
+   * Moves a cut that falls between the two halves of a surrogate pair one character back, so neither piece holds a
+   * lone surrogate (#3638). A cut at 1 takes the whole pair instead, so the loop always makes progress.
+   */
+  private def keepSurrogatePair(s: String, cut: Int): Int = {
+    val splitsPair = cut > 0 && cut < s.length &&
+      Character.isHighSurrogate(s.charAt(cut - 1)) && Character.isLowSurrogate(s.charAt(cut))
+    if (!splitsPair) cut
+    else if (cut > 1) cut - 1
+    else cut + 1
   }
 
   /** Joins consecutive pieces with `sep` while the result stays within `maxChars`. */

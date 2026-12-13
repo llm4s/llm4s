@@ -1,6 +1,7 @@
 ---
 layout: page
 title: "RFC 0011: What a tracer wraps, and whose content an event carries"
+search_title: "RFC 0011: tracer parts and whose content an event carries"
 description: "Tracing.parts and TraceEvent.agentContent: additive 1.x changes that route an agent's model call to each tracing backend, and what waits for 2.0."
 parent: RFCs
 grand_parent: Reference

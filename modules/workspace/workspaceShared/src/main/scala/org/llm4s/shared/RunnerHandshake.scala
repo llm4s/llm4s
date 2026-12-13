@@ -58,7 +58,8 @@ private[llm4s] object RunnerHandshake {
 
   /**
    * Whether a WebSocket handshake with `headers` may open: `Right` when it carries no `Origin` header and exactly one
-   * `Authorization: Bearer <expected>`, else why not. Header names are matched case-insensitively.
+   * `Authorization: Bearer <expected>`, else why not. Header names and the `Bearer` scheme are matched
+   * case-insensitively, as HTTP's are (RFC 9110, section 11.1); the token is not.
    */
   def check(expected: String, headers: Map[String, Seq[String]]): Either[String, Unit] = {
     def values(name: String): Seq[String] =
@@ -66,11 +67,16 @@ private[llm4s] object RunnerHandshake {
     if (values("Origin").nonEmpty) Left("a handshake with an Origin header (a browser's) is refused")
     else
       values(AuthorizationHeader) match {
-        case Seq(only) if only.startsWith("Bearer ") && sameToken(only.stripPrefix("Bearer "), expected) => Right(())
+        case Seq(only)
+            if only.regionMatches(true, 0, BearerPrefix, 0, BearerPrefix.length) &&
+              sameToken(only.substring(BearerPrefix.length), expected) =>
+          Right(())
         case Seq() => Left("no token")
         case _     => Left("wrong token")
       }
   }
+
+  private val BearerPrefix = "Bearer "
 
   /**
    * Compares two tokens in constant time: their SHA-256 digests, so neither the position of the first difference nor

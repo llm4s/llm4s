@@ -1,6 +1,9 @@
 # Representative searches of the docs site and the page each should find (#2291): a type name finds its Scaladoc page,
 # a task finds its guide. scripts/check-site-search.cjs runs every line against the built site's search index (guides
 # plus Scaladoc, the one the search box loads) in pages.yml and fails when the page is not among the first three results.
+# The new docs site runs the same list in its own search box (site/checks/search.ts, #3784): every line on /next/ in
+# pages.yml, where the Scaladoc is merged in, and the lines expecting a guide in docs-site.yml on each pull request.
+# A page is named by its path in docs/ on both sites (the new site's version folder, /next/, is left off).
 # Format: <query><TAB><expected page, as a site path; .html, a trailing index and an #anchor are ignored>
 LLMClient	/scaladoc/org/llm4s/llmconnect/LLMClient.html
 ReliableClient	/scaladoc/org/llm4s/reliability/ReliableClient.html
@@ -14,8 +17,8 @@ StreamedChunk	/scaladoc/org/llm4s/llmconnect/model/StreamedChunk.html
 VectorStore	/scaladoc/org/llm4s/vectorstore/VectorStore.html
 GuardrailMiddleware	/scaladoc/org/llm4s/agent/graph/middleware/GuardrailMiddleware.html
 stream tokens	/examples/cookbook/streaming
-api key	/guide/providers
-tool calling	/getting-started/first-example
+api key	/guide/secrets
+tool calling	/examples/cookbook/tool-calling
 postgres vector store	/guide/vector-store
 structured output	/guide/structured-output
 guardrails	/guide/agents/guardrails

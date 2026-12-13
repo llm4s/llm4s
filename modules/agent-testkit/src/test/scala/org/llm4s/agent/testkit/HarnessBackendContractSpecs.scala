@@ -153,6 +153,8 @@ class LongTermStoreReplaySpec extends AnyFlatSpec with ReplayContract:
 /** The in-memory store passes the contract every `LongTermStore` must (#2453). */
 class InMemoryLongTermStoreContractSpec extends AnyFlatSpec with LongTermStoreContract:
   protected def newStore(limits: StoreLimits): LongTermStore = InMemoryLongTermStore(limits)
+  override protected def newIndexedStore(limits: StoreLimits, index: StoreIndex): Option[LongTermStore] =
+    Some(InMemoryLongTermStore(limits, java.time.Clock.systemUTC(), index))
   protected def appliedKeys(store: LongTermStore): Int = store match
     case inMemory: InMemoryLongTermStore => inMemory.appliedKeys
     case other                           => fail(s"not the in-memory store: $other")

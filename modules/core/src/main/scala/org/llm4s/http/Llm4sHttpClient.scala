@@ -1190,7 +1190,24 @@ private[llm4s] object HttpFailures {
         val port = if (u.getPort >= 0) s":${u.getPort}" else ""
         s"${u.getScheme}://${u.getHost}$port${Option(u.getRawPath).getOrElse("")}"
       }
-      .getOrElse(url.takeWhile(c => c != '?' && c != '#'))
+      .getOrElse(withoutUserInfo(url.takeWhile(c => c != '?' && c != '#')))
+
+  /**
+   * `url` without the user info of its authority, if it has one: everything between `://` and the last `@` before the
+   * first `/` after it. The fallback of [[safeEndpoint]] uses it for a URL `java.net.URI` cannot parse or reports
+   * without a host (a host name with an underscore, for one), which can still carry `user:password@`.
+   */
+  private def withoutUserInfo(url: String): String = {
+    val schemeEnd = url.indexOf("://")
+    if (schemeEnd < 0) url
+    else {
+      val authorityStart = schemeEnd + 3
+      val slash          = url.indexOf('/', authorityStart)
+      val authorityEnd   = if (slash < 0) url.length else slash
+      val at             = url.lastIndexOf('@', authorityEnd - 1)
+      if (at < authorityStart) url else url.substring(0, authorityStart) + url.substring(at + 1)
+    }
+  }
 
   /**
    * Runs `thunk`, catching non-fatal throwables and `InterruptedException` (which `NonFatal`

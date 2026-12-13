@@ -134,6 +134,17 @@ class TraceCollectorTracingSpec extends AnyFlatSpec with Matchers with BeforeAnd
     span.status shouldBe SpanStatus.Ok
   }
 
+  it should "find a failed tool execution by filtering the trace spans" in {
+    val successful = TraceEvent.ToolExecuted("search", "input", "output", 100.millis, success = true)
+    val failed     = TraceEvent.ToolExecuted("lookup", "input", "failure", 100.millis, success = false)
+    collector.traceEvent(successful) shouldBe Right(())
+    collector.traceEvent(failed) shouldBe Right(())
+
+    val failedSpans = store.getSpans(collector.traceId).filter(_.status.isInstanceOf[SpanStatus.Error])
+    failedSpans.loneElement.status shouldBe SpanStatus.Error("Tool lookup failed")
+    store.getTrace(collector.traceId).map(_.status) shouldBe Some(SpanStatus.Running)
+  }
+
   it should "convert ErrorOccurred event to Error status span" in {
     val error = new RuntimeException("test error")
     val event = TraceEvent.ErrorOccurred.of(error, "test-context")

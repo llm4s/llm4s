@@ -189,13 +189,17 @@ class Llm4sOpenAICompatibleModuleSpec extends AnyWordSpec with Matchers with Pro
     "send the content parts its dialect takes and refuse the rest before sending (#1913)" in {
       val images = Seq(ContentPartCase.UserImageUrl, ContentPartCase.UserImageInline)
       val supported: Map[ProviderDescriptor, Seq[ContentPartCase]] = Map(
-        OpenAICompatibleProvider -> images,
+        OpenAICompatibleProvider -> (images :+ ContentPartCase.UserAudioInline),
         DeepSeekProvider         -> Nil,
         ZaiProvider              -> images,
-        OpenRouterProvider       -> (images ++ Seq(ContentPartCase.UserPdfUrl, ContentPartCase.UserPdfInline)),
-        MistralProvider          -> (images :+ ContentPartCase.UserPdfUrl),
-        CohereProvider           -> images,
-        XaiProvider              -> images
+        OpenRouterProvider -> (images ++ Seq(
+          ContentPartCase.UserPdfUrl,
+          ContentPartCase.UserPdfInline,
+          ContentPartCase.UserAudioInline
+        )),
+        MistralProvider -> (images :+ ContentPartCase.UserPdfUrl),
+        CohereProvider  -> images,
+        XaiProvider     -> images
       )
       expectations.foreach { (descriptor, _, _) =>
         withClue(s"${descriptor.id.asString}: ") {

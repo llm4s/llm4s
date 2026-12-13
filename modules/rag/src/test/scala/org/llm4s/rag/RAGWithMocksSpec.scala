@@ -4,7 +4,7 @@ import org.llm4s.types.ProviderModelTypes.{ BaseUrl, ModelName, ProviderId }
 import org.llm4s.chunking.DocumentChunk
 import org.llm4s.security.Secret
 import org.llm4s.error.{ ConfigurationError, ProcessingError }
-import org.llm4s.knowledgegraph.graphrag.{ GraphRAGConfig, GraphRAGMode }
+import org.llm4s.knowledgegraph.graphrag.{ CommunitySummaryStore, GraphRAGConfig, GraphRAGMode }
 import org.llm4s.knowledgegraph.storage.InMemoryGraphStore
 import org.llm4s.knowledgegraph.{ Edge, Node }
 import org.llm4s.llmconnect.{ EmbeddingClient, LLMClient }
@@ -1010,6 +1010,31 @@ class RAGWithMocksSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach
     optedIn.toOption.get.mode shouldBe GraphRAGMode.Hybrid
     optedIn.toOption.get.answer shouldBe "routed answer"
     mockEmbeddingProvider.embedCalls should be > 0
+  }
+
+  "RAG.summarizeGraphCommunities" should "summarise every community once, and a new RAG on the same summary store reuses them (#2981)" in {
+    val graphStore   = createSeededGraphStore()
+    val summaryStore = CommunitySummaryStore.inMemory()
+    val config = RAGConfig.default
+      .withGraphStore(graphStore)
+      .withGraphRAG(GraphRAGConfig(summaryConcurrency = 1).withSummaryStore(summaryStore))
+
+    mockLLMClient.responseOverride = Some("community summary")
+    val first     = createMockRAG(withLLM = true, config = config).toOption.get
+    val hierarchy = first.summarizeGraphCommunities().toOption.get
+    hierarchy.allCommunities.forall(_.summary.isDefined) shouldBe true
+    val made = mockLLMClient.completeCalls
+    made should be > 0
+
+    val second = createMockRAG(withLLM = true, config = config).toOption.get
+    second.summarizeGraphCommunities().map(_.allCommunities.flatMap(_.summary)) shouldBe
+      Right(hierarchy.allCommunities.flatMap(_.summary))
+    mockLLMClient.completeCalls shouldBe made
+  }
+
+  it should "fail when GraphRAG is not configured" in {
+    val rag = createMockRAG(withLLM = true).toOption.get
+    rag.summarizeGraphCommunities().left.toOption.get shouldBe a[ConfigurationError]
   }
 
   // ==========================================================================

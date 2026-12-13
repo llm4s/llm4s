@@ -106,7 +106,7 @@ object OllamaEmbeddingProvider extends EmbeddingProviderDescriptor {
           "prompt" -> text
         )
 
-        val url = s"${cfg.baseUrl}/api/embeddings"
+        val url = OllamaUrls.endpoint(cfg.baseUrl, "/api/embeddings")
 
         logger.debug(s"[OllamaEmbeddingProvider] POST $url model=$model text_length=${text.length}")
 

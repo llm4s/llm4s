@@ -45,6 +45,10 @@ class CheckpointerBackendsSpec extends AnyFlatSpec with Matchers with EitherValu
     store.checkpointer shouldBe a[InMemoryCheckpointer]
     // the queue in the same store: what a submission through it records, the checkpointer's commit fence sees
     store.runQueue.value shouldBe theSameInstanceAs(store.checkpointer.asInstanceOf[InMemoryCheckpointer].runQueue)
+    // and the outbox its queue's closes write (#2447)
+    store.webhookOutbox.value shouldBe theSameInstanceAs(
+      store.checkpointer.asInstanceOf[InMemoryCheckpointer].webhookOutbox
+    )
     CheckpointerBackends.empty.kinds shouldBe Vector("memory")
     CheckpointerBackends.empty.find("sqlite") shouldBe None
   }
@@ -108,6 +112,47 @@ class CheckpointerBackendsSpec extends AnyFlatSpec with Matchers with EitherValu
     plain.close()
     closes shouldBe 1
     plain.isClosed shouldBe true
+  }
+
+  it should "answer a ConfigurationError for the webhook outbox of a store given none, and keep each through the other's with (#2447)" in {
+    val memory = new InMemoryCheckpointer()
+    val plain  = CheckpointStore.unmanaged("x", memory)
+    val error  = plain.webhookOutbox.left.value
+    error shouldBe a[ConfigurationError]
+    error.message should include("'x'")
+    val both = plain.withWebhookOutbox(memory.webhookOutbox).withRunQueue(memory.runQueue)
+    both.webhookOutbox.value shouldBe theSameInstanceAs(memory.webhookOutbox)
+    both.runQueue.value shouldBe theSameInstanceAs(memory.runQueue)
+    val reversed = plain.withRunQueue(memory.runQueue).withWebhookOutbox(memory.webhookOutbox)
+    reversed.runQueue.value shouldBe theSameInstanceAs(memory.runQueue)
+    reversed.webhookOutbox.value shouldBe theSameInstanceAs(memory.webhookOutbox)
+    // an outbox alone is no queue
+    plain.withWebhookOutbox(memory.webhookOutbox).runQueue.left.value shouldBe a[ConfigurationError]
+  }
+
+  it should "answer a ConfigurationError for the schedule store of a store given none, keeping the queue it was given (#2446)" in {
+    var closes = 0
+    val memory = new InMemoryCheckpointer()
+    val plain  = CheckpointStore("x", memory, () => closes += 1)
+    val error  = plain.scheduleStore.left.value
+    error shouldBe a[ConfigurationError]
+    error.message should include("'x'")
+    val both = plain.withRunQueue(memory.runQueue).withScheduleStore(memory.scheduleStore)
+    both.scheduleStore.value shouldBe theSameInstanceAs(memory.scheduleStore)
+    both.runQueue.value shouldBe theSameInstanceAs(memory.runQueue)
+    // either order: the schedule store keeps the queue, and the queue the schedule store
+    plain.withScheduleStore(memory.scheduleStore).withRunQueue(memory.runQueue).scheduleStore.value shouldBe
+      theSameInstanceAs(memory.scheduleStore)
+    plain.withScheduleStore(memory.scheduleStore).runQueue.isLeft shouldBe true
+    both.close()
+    plain.close()
+    closes shouldBe 1
+  }
+
+  "The built-in memory kind" should "open a store with its run queue and schedule store (#2446)" in {
+    val store = CheckpointerBackends.empty.find("memory").value.open(CheckpointerSettings("memory")).value
+    store.runQueue.isRight shouldBe true
+    store.scheduleStore.value shouldBe a[org.llm4s.agent.service.InMemoryScheduleStore]
   }
 
   "CheckpointerSettings.redact" should "hide the values of every credential-like key and parameter" in {

@@ -7,7 +7,7 @@ main:
   - title: Why LLM4S
     url: /why-llm4s/
   - title: Learn
-    url: /learn/
+    url: /getting-started/next-steps
   - title: Showcase
     url: /showcase/
   - title: News
@@ -35,7 +35,7 @@ footer:
   - heading: Learn and contribute
     links:
       - title: Learning path
-        url: /learn/
+        url: /getting-started/next-steps
       - title: Contributing guide
         url: /contribute/contributing
       - title: Good first issues

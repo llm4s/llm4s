@@ -671,6 +671,14 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
   private val appended = lock.newCondition()
 
   /**
+   * The store's webhook outbox (#2447), in the same memory as its run queue and under the same lock: [[runQueue]]
+   * writes an entry's delivery under the lock its close is made under, so an entry never closes without it.
+   */
+  @Experimental
+  val webhookOutbox: org.llm4s.agent.service.InMemoryWebhookOutbox =
+    new org.llm4s.agent.service.InMemoryWebhookOutbox(clock, lock)
+
+  /**
    * The store's run queue (design 4.55), in the same memory as its checkpoints and under the same lock: its open
    * entries learn of their thread's deletion in [[deleteThread]], under the lock the delete is made under, and
    * [[prune]] keeps the newest checkpoint of every run an open entry of it recorded.
@@ -680,6 +688,7 @@ final class InMemoryCheckpointer(clock: Clock = Clock.systemUTC()) extends Check
     new org.llm4s.agent.service.InMemoryRunQueue(
       clock,
       lock,
+      webhookOutbox,
       (threadId, runId) => withLock(lock)(record(threadId).runs.contains(runId.value)),
       threadId => withLock(lock)(record(threadId).nextSeq - 1),
       (threadId, tenant) =>

@@ -167,7 +167,8 @@ object ImagePricingRegistry {
   /**
    * Look up the cost per image with automatic quality defaulting.
    *
-   * Uses "standard" as the default quality if the provided quality is empty or not found.
+   * Uses "standard" as the default quality if the provided quality is `None` or empty. Any other quality is looked
+   * up as given, so an unknown one (`Some("ultra")`) gives `None`, not the standard price.
    *
    * @param model Model name
    * @param quality Quality level (defaults to "standard" if None or empty)
@@ -191,7 +192,8 @@ object ImagePricingRegistry {
    * @param quality Quality level
    * @param size Image size
    * @param count Number of images to generate
-   * @return Total estimated cost in USD, or None if pricing is unknown
+   * @return Total estimated cost in USD, or None if pricing is unknown or `count` is negative; `0` images of a priced
+   *         model cost `0.0`
    */
   def estimateCost(
     model: String,
@@ -199,7 +201,7 @@ object ImagePricingRegistry {
     size: ImageSize,
     count: Int
   ): Option[Double] =
-    costPerImageWithDefaults(model, quality, size).map(_ * count)
+    if (count < 0) None else costPerImageWithDefaults(model, quality, size).map(_ * count)
 
   /**
    * List all known models in the pricing registry.

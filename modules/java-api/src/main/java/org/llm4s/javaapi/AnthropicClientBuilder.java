@@ -100,6 +100,7 @@ public final class AnthropicClientBuilder {
   /**
    * The hosts reached directly, not through the proxy: a name ({@code localhost}), a domain suffix
    * ({@code *.internal}), a prefix ({@code 10.*}) or {@code *}. Replaces the default, the loopback addresses.
+   * A {@code null} or blank host is ignored.
    */
   public AnthropicClientBuilder nonProxyHosts(String... hosts) {
     return new AnthropicClientBuilder(settings.network(settings.network.nonProxyHosts(hosts)));

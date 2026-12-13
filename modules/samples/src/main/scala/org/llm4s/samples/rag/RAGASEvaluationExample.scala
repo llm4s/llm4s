@@ -26,6 +26,8 @@ import org.slf4j.LoggerFactory
  * export EMBEDDING_MODEL=openai/text-embedding-3-small
  * sbt "samples/runMain org.llm4s.samples.rag.RAGASEvaluationExample"
  * }}}
+ *
+ * @needs provider a configured provider and an embedding model (`EMBEDDING_MODEL`)
  */
 object RAGASEvaluationExample extends App {
 

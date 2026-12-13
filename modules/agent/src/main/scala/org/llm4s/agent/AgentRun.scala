@@ -6,7 +6,7 @@ import org.llm4s.agent.graph.*
 import org.llm4s.agent.graph.middleware.GuardrailBlocked
 import org.llm4s.agent.graph.toolloop.{ LoopKeys, Messages, StoredMessage, ToolLoop, TurnOutcome, TurnOutput }
 import org.llm4s.error.{ ProcessingError, ValidationError }
-import org.llm4s.llmconnect.model.{ AssistantMessage, Message, ModelUsage, UsageSummary, UserMessage }
+import org.llm4s.llmconnect.model.{ AssistantMessage, Message, ModelUsage, ToolCallId, UsageSummary, UserMessage }
 import org.llm4s.trace.{ TraceContext, Tracing }
 import org.llm4s.types.Result
 import org.slf4j.LoggerFactory
@@ -353,26 +353,36 @@ private[agent] object AgentRun:
           middleware  <- loop.middlewareQuestions(suspended)
           breakpoints <- loop.breakpoints(suspended)
           delegated   <- delegatedOf(loop, suspended)
-        yield AgentStatus.Suspended(Suspension(approvals, questions, middleware, breakpoints, delegated))
+        yield AgentStatus.Suspended(
+          Suspension(approvals, questions, middleware, breakpoints, delegated.flatMap(_._2), taskCalls(delegated))
+        )
       case RunResult.Failed(_, blocked: GuardrailBlocked) if isBlock =>
         val live = refused.filter(_.guardrail == blocked.guardrail).flatMap(_.reason)
         Right(AgentStatus.Blocked(blocked.guardrail, blocked.reason.orElse(live)))
       case RunResult.Failed(_, error) => Left(error)
 
+  /** Each root interrupt waiting on a child, with its `task` call's id, and the child's interrupts flattened under it. */
+  private type Delegated = Vector[((InterruptId, ToolCallId), Vector[(InterruptId, DelegatedRequest)])]
+
   /**
-   * The interrupts of the children `suspended`'s `task` calls wait on, flattened under composite ids (design 4.46).
+   * The interrupts of the children `suspended`'s `task` calls wait on, flattened under composite ids (design 4.46),
+   * grouped by the root interrupt each goes through, with that interrupt's `task` call: read from the call's request
+   * before flattening, since a nested interrupt's `ChildRef` names the child's own `task` call (#2451).
    */
-  private def delegatedOf(
-    loop: ToolLoop,
-    suspended: RunResult.Suspended
-  ): Result[Vector[(InterruptId, DelegatedRequest)]] =
+  private def delegatedOf(loop: ToolLoop, suspended: RunResult.Suspended): Result[Delegated] =
     loop.delegatedQuestions(suspended).flatMap { asks =>
-      asks.foldLeft[Result[Vector[(InterruptId, DelegatedRequest)]]](Right(Vector.empty)) { case (acc, (id, request)) =>
+      asks.foldLeft[Result[Delegated]](Right(Vector.empty)) { case (acc, (id, request)) =>
         acc.flatMap(found =>
-          ToolLoop.question[DelegatedQuestion](request).map(q => found ++ DelegatedQuestion.flatten(id, q))
+          ToolLoop
+            .question[DelegatedQuestion](request)
+            .map(q => found :+ ((id, request.call.id) -> DelegatedQuestion.flatten(id, q)))
         )
       }
     }
+
+  /** Each root interrupt that lists a delegated interrupt, mapped to its `task` call (`Suspension.taskCalls`). */
+  private def taskCalls(delegated: Delegated): Map[InterruptId, ToolCallId] =
+    delegated.collect { case (root, flattened) if flattened.nonEmpty => root }.toMap
 
   /**
    * The status of a settled turn, rebuilt from the thread alone (design 4.41): `outcome`, recorded on the turn's

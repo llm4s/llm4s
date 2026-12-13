@@ -2,9 +2,20 @@ package org.llm4s.configpolicy
 
 import org.llm4s.types.ProviderModelTypes.BaseUrl
 import org.llm4s.types.ProviderModelTypes.ModelName
+import org.llm4s.types.ProviderModelTypes.ProviderId
+import org.llm4s.types.Result
+import org.llm4s.http.HttpNetworkSettings
+import org.llm4s.llmconnect.auth.ApiKeyProvider
 import org.llm4s.security.Secret
 import org.scalatest.EitherValues
-import org.llm4s.llmconnect.config.{ ContextWindowResolver, OllamaConfig, OpenAICompatibleConfig, OpenAIConfig }
+import org.llm4s.llmconnect.config.{
+  ContextWindowResolver,
+  OllamaConfig,
+  OpenAICompatibleConfig,
+  OpenAIConfig,
+  ProviderConfig,
+  ProviderTimeouts
+}
 import org.llm4s.model.{ ModelRegistryConfig, ModelRegistryService }
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -13,6 +24,22 @@ class ConfigPolicyEngineSpec extends AnyWordSpec with Matchers with EitherValues
 
   private given ContextWindowResolver =
     ContextWindowResolver(ModelRegistryService.fromConfig(ModelRegistryConfig.default).toOption.get)
+
+  /** A config with no single URL: `endpointUrl` is `None`, as `ProviderConfig` allows. */
+  private object NoEndpointConfig extends ProviderConfig {
+    val providerId: ProviderId                                        = ProviderId("no-endpoint")
+    val model: ModelName                                              = ModelName("no-endpoint-model")
+    val contextWindow: Int                                            = 8192
+    val reserveCompletion: Int                                        = 1024
+    val endpointUrl: Option[BaseUrl]                                  = None
+    def withModel(model: ModelName): ProviderConfig                   = this
+    def timeouts: ProviderTimeouts                                    = ProviderTimeouts.default
+    def withTimeouts(timeouts: ProviderTimeouts): ProviderConfig      = this
+    def network: HttpNetworkSettings                                  = HttpNetworkSettings.default
+    def withNetwork(network: HttpNetworkSettings): ProviderConfig     = this
+    def apiKeyProvider: Option[ApiKeyProvider]                        = None
+    def withApiKeyProvider(provider: ApiKeyProvider): Result[Nothing] = ProviderConfig.noApiKeyProvider(providerId)
+  }
 
   "ConfigPolicyEngine.check" should {
     "pass for dev ollama config under dev policy" in {
@@ -100,6 +127,86 @@ class ConfigPolicyEngineSpec extends AnyWordSpec with Matchers with EitherValues
       val policy     = ConfigPolicy.permissive.withAllowedModelPatterns("[invalid")
       val violations = ConfigPolicyEngine.check(cfg, policy, CatalogEnvironment.Prod)
       violations.map(_.rule) should contain("allowedModelPatterns")
+    }
+
+    "report only the first of several invalid model patterns, with its index" in {
+      val cfg =
+        OpenAIConfig.fromValues(ModelName("gpt-4o"), Secret("test-key"), BaseUrl("https://api.openai.com/v1")).value
+      val policy     = ConfigPolicy.permissive.withAllowedModelPatterns("openai/gpt-4o", "[first", "(second")
+      val violations = ConfigPolicyEngine.check(cfg, policy, CatalogEnvironment.Prod)
+      violations.map(_.rule) shouldBe List("allowedModelPatterns")
+      violations.head.message should startWith("Invalid regex at index 1 ('[first')")
+    }
+
+    "surface an invalid base-URL pin as a requiredBaseUrl violation" in {
+      val cfg =
+        OpenAIConfig.fromValues(ModelName("gpt-4o"), Secret("test-key"), BaseUrl("https://api.openai.com/v1")).value
+      val policy     = ConfigPolicy.permissive.withRequiredBaseUrlPattern(CatalogEnvironment.Prod, "[invalid")
+      val violations = ConfigPolicyEngine.check(cfg, policy, CatalogEnvironment.Prod)
+      violations.map(_.rule) shouldBe List("requiredBaseUrl")
+      violations.head.message should startWith("Invalid regex at index 0 ('[invalid')")
+    }
+
+    "fail a config that has no endpoint when a base-URL pin applies to it" in {
+      val pinned =
+        ConfigPolicy.permissive.withRequiredBaseUrlPattern(CatalogEnvironment.Prod, "https://api\\.openai\\.com/.*")
+      ConfigPolicyEngine.check(NoEndpointConfig, pinned, CatalogEnvironment.Prod) shouldBe
+        List(PolicyViolation("requiredBaseUrl", "No endpoint/baseUrl found"))
+      ConfigPolicyEngine.check(NoEndpointConfig, ConfigPolicy.permissive, CatalogEnvironment.Prod) shouldBe empty
+    }
+
+    "apply a base-URL pin only in the environment it is set for" in {
+      val cfg = OpenAIConfig.fromValues(ModelName("gpt-4o"), Secret("k"), BaseUrl("https://example.com/v1")).value
+      val pin = "https://api\\.openai\\.com/v1"
+      Seq(
+        "environment-wide" -> ConfigPolicy.permissive.withRequiredBaseUrlPattern(CatalogEnvironment.Dev, pin),
+        "per-provider"     -> ConfigPolicy.permissive.withRequiredBaseUrlPattern(CatalogEnvironment.Dev, "openai", pin)
+      ).foreach { case (kind, policy) =>
+        withClue(s"$kind pin: ") {
+          ConfigPolicyEngine.check(cfg, policy, CatalogEnvironment.Prod) shouldBe empty
+          ConfigPolicyEngine.check(cfg, policy, CatalogEnvironment.Staging) shouldBe empty
+          val inDev = ConfigPolicyEngine.check(cfg, policy, CatalogEnvironment.Dev)
+          inDev.map(_.rule) shouldBe List("requiredBaseUrl")
+          inDev.head.message should startWith("Endpoint must match")
+        }
+      }
+    }
+
+    "apply a context-window cap only in the environment it is set for" in {
+      val cfg = OpenAICompatibleConfig
+        .fromValues(ModelName("m"), BaseUrl("https://gateway.example/v1"), contextWindow = Some(50000))
+        .value
+      Seq(
+        "environment-wide" -> ConfigPolicy.permissive.withMaxContextWindow(CatalogEnvironment.Dev, 1000),
+        "per-provider" -> ConfigPolicy.permissive.withMaxContextWindow(
+          CatalogEnvironment.Dev,
+          "openai-compatible",
+          1000
+        )
+      ).foreach { case (kind, policy) =>
+        withClue(s"$kind cap: ") {
+          ConfigPolicyEngine.check(cfg, policy, CatalogEnvironment.Prod) shouldBe empty
+          ConfigPolicyEngine.check(cfg, policy, CatalogEnvironment.Staging) shouldBe empty
+          ConfigPolicyEngine.check(cfg, policy, CatalogEnvironment.Dev) shouldBe
+            List(PolicyViolation("maxContextWindow", "contextWindow 50000 exceeds 1000"))
+        }
+      }
+    }
+
+    "not apply another provider's context cap, leaving the environment-wide cap in force" in {
+      val cfg = OpenAICompatibleConfig
+        .fromValues(ModelName("m"), BaseUrl("https://gateway.example/v1"), contextWindow = Some(50000))
+        .value
+      val underEnvCap = ConfigPolicy.permissive
+        .withMaxContextWindow(CatalogEnvironment.Prod, 100000)
+        .withMaxContextWindow(CatalogEnvironment.Prod, "ollama", 1000)
+      ConfigPolicyEngine.check(cfg, underEnvCap, CatalogEnvironment.Prod) shouldBe empty
+
+      val overEnvCap = ConfigPolicy.permissive
+        .withMaxContextWindow(CatalogEnvironment.Prod, 10000)
+        .withMaxContextWindow(CatalogEnvironment.Prod, "ollama", 1000000)
+      ConfigPolicyEngine.check(cfg, overEnvCap, CatalogEnvironment.Prod) shouldBe
+        List(PolicyViolation("maxContextWindow", "contextWindow 50000 exceeds 10000"))
     }
 
     "match model patterns against the whole value, so a pin is not a prefix" in {

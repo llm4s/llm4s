@@ -113,6 +113,7 @@ map_file_to_project() {
     modules/observability-prometheus/*)   echo "observabilityPrometheus" ;;
     modules/observability-micrometer/*)   echo "observabilityMicrometer" ;;
     modules/knowledgegraph-neo4j/*)       echo "knowledgegraphNeo4j" ;;
+    modules/knowledgegraph-postgres/*)    echo "knowledgegraphPostgres" ;;
     modules/trace-opentelemetry/*)        echo "traceOpentelemetry" ;;
     modules/openai-compatible/*)          echo "openaiCompatible" ;;
     modules/providers/azure-identity/*)   echo "azureIdentity" ;;
@@ -120,6 +121,7 @@ map_file_to_project() {
     modules/schema-derivation/*)          echo "schemaDerivation" ;;
     modules/schema-iron/*)                echo "schemaIron" ;;
     modules/prompt/*)                     echo "prompt" ;;
+    modules/eval/*)                       echo "llm4sEval" ;;
     modules/testkit/*)                    echo "testkit" ;;
     modules/capabilities/*)               echo "capabilities" ;;
     modules/providers/bedrock/*)          echo "bedrock" ;;
@@ -146,6 +148,7 @@ map_file_to_project() {
     modules/agent-checkpoint-postgres/*)  echo "agentCheckpointPostgres" ;;
     modules/agent-memory/*)               echo "agentMemory" ;;
     modules/agent-a2a/*)                  echo "agentA2a" ;;
+    modules/agent-agui/*)                 echo "agentAgui" ;;
     modules/benchmarks/*)                 echo "benchmarks" ;;
     # The comparative benchmarks (#2288): not in the root aggregate, so only a change to them compiles them.
     modules/benchmarks-comparative/llm4s/*) echo "benchmarksComparativeLlm4s" ;;
@@ -297,6 +300,7 @@ propagate_downstream() {
       ;;
     core)
       set_add DOWNSTREAM_COMPILE knowledgegraph
+      set_add DOWNSTREAM_COMPILE llm4sEval
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE memory
       set_add DOWNSTREAM_COMPILE memoryPostgres
@@ -334,10 +338,12 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE agentCheckpointPostgres
       set_add DOWNSTREAM_COMPILE agentMemory
       set_add DOWNSTREAM_COMPILE agentA2a
+      set_add DOWNSTREAM_COMPILE agentAgui
       set_add DOWNSTREAM_COMPILE agentTools
       set_add DOWNSTREAM_COMPILE llm4sTapir
       set_add DOWNSTREAM_COMPILE llm4sSttp
       set_add DOWNSTREAM_COMPILE knowledgegraphNeo4j
+      set_add DOWNSTREAM_COMPILE knowledgegraphPostgres
       set_add DOWNSTREAM_COMPILE gradleDemo
       set_add DOWNSTREAM_COMPILE providerTestkit
       set_add DOWNSTREAM_COMPILE schemaDerivation
@@ -368,6 +374,18 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples
       set_add DOWNSTREAM_COMPILE knowledgegraphNeo4j
+      set_add DOWNSTREAM_COMPILE knowledgegraphPostgres
+      set_add DOWNSTREAM_COMPILE it
+      set_add DOWNSTREAM_COMPILE benchmarks
+      set_add DOWNSTREAM_COMPILE javaRag
+      set_add DOWNSTREAM_COMPILE vectorstoreElasticsearch
+      set_add DOWNSTREAM_COMPILE vectorstoreRedis
+      set_add DOWNSTREAM_COMPILE ragTestkit
+      ;;
+    llm4sEval)
+      set_add DOWNSTREAM_COMPILE rag
+      set_add DOWNSTREAM_COMPILE samples
+      set_add DOWNSTREAM_COMPILE workspaceSamples
       set_add DOWNSTREAM_COMPILE it
       set_add DOWNSTREAM_COMPILE benchmarks
       set_add DOWNSTREAM_COMPILE javaRag
@@ -581,6 +599,7 @@ propagate_downstream() {
       set_add DOWNSTREAM_COMPILE agentCheckpointPostgres
       set_add DOWNSTREAM_COMPILE agentMemory
       set_add DOWNSTREAM_COMPILE agentA2a
+      set_add DOWNSTREAM_COMPILE agentAgui
       set_add DOWNSTREAM_COMPILE rag
       set_add DOWNSTREAM_COMPILE workspaceClient
       set_add DOWNSTREAM_COMPILE samples
@@ -656,6 +675,10 @@ propagate_downstream() {
     knowledgegraphNeo4j)
       set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE workspaceSamples
+      set_add DOWNSTREAM_COMPILE it
+      ;;
+    knowledgegraphPostgres)
+      set_add DOWNSTREAM_COMPILE samples
       set_add DOWNSTREAM_COMPILE it
       ;;
     schemaDerivation)

@@ -1,6 +1,7 @@
 package org.llm4s.util
 
 import org.slf4j.LoggerFactory
+import java.util.Locale
 
 import java.nio.file.attribute.{ PosixFilePermission, PosixFilePermissions }
 import java.nio.file.{ FileAlreadyExistsException, Files, Path, Paths }
@@ -71,7 +72,7 @@ private[llm4s] object PrivateSqliteFile:
       case delimiter =>
         val parameters =
           address.substring(delimiter + 1).split("&").reverseIterator.map(_.trim).filter(_.nonEmpty).toVector
-        val keys = parameters.map(_.split("=").headOption.map(_.trim.toLowerCase))
+        val keys = parameters.map(_.split("=").headOption.map(_.trim.toLowerCase(Locale.ROOT)))
         Option.when(keys.forall(_.isDefined)) {
           val kept = parameters.zip(keys.flatten).collect { case (parameter, key) if !pragmaNames(key) => parameter }
           address.substring(0, delimiter) + (if kept.isEmpty then "" else kept.mkString("?", "&", ""))
